@@ -78,16 +78,16 @@ pub const Diags = struct {
     }
 
     // 记一条；message 是从 self.a 新分配的，交给它（记不下时也放掉）
-    pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) mem.Error!void {
+    pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) !void {
         self.list.push(self.a, .{ .code, .begin, .end, .message }) catch |err| { mem.free(self.a, message); return err; };
     }
 };
 
 // 切 text；诊断记到 diags；记号归调用方 mem.free
-pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) mem.Error![]Token {
+pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) ![]Token {
     var l = Lexer{ .a, .s = text, .diags };
     l.run() catch |err| { l.out.deinit(a); l.modes.deinit(a); return err; };
-    const outcome: mem.Error![]Token = l.out.to_owned_slice(a);
+    const outcome: ![]Token = l.out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { l.out.deinit(a); }
     l.modes.deinit(a);
     return outcome;
@@ -291,7 +291,7 @@ const Lexer = struct {
     newline_before: bool = false,
     modes: List(ModeEntry) = .{},
 
-    fn run(self: *Lexer) mem.Error!void {
+    fn run(self: *Lexer) !void {
         try self.modes.push(self.a, .{ .mode = .code });
         const len = self.s.len as u32;
         // 整个文件先查一遍 UTF-8
@@ -335,20 +335,20 @@ const Lexer = struct {
     }
 
     // 说法是从诊断表的分配器新分配的（交给它）
-    fn error_at(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []u8) mem.Error!void {
+    fn error_at(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []u8) !void {
         return self.diags.add(code, begin, end, message);
     }
 
-    fn error_text(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []const u8) mem.Error!void {
+    fn error_text(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []const u8) !void {
         return self.diags.add(code, begin, end, try mem.dupe(self.diags.a, u8, message));
     }
 
-    fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) mem.Error!void {
+    fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) !void {
         try self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
         self.newline_before = false;
     }
 
-    fn push_mode(self: *Lexer, m: Mode) mem.Error!void {
+    fn push_mode(self: *Lexer, m: Mode) !void {
         if (self.modes.items.len >= 64) return self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply");
         try self.modes.push(self.a, .{ .mode = m });
     }
@@ -362,7 +362,7 @@ const Lexer = struct {
     }
 
     // 转义，pos 指着反斜杠；成功时前进到转义之后
-    fn escape(self: *Lexer) mem.Error!bool {
+    fn escape(self: *Lexer) !bool {
         const start = self.pos;
         const c = self.peek(1);
         switch (c) {
@@ -413,7 +413,7 @@ const Lexer = struct {
         }
     }
 
-    fn number(self: *Lexer) mem.Error!void {
+    fn number(self: *Lexer) !void {
         const start = self.pos;
         var base: u32 = 10;
         var ok = true;
@@ -483,7 +483,7 @@ const Lexer = struct {
         try self.emit(if (is_float) .float_lit else .int_lit, start, self.pos);
     }
 
-    fn char_lit(self: *Lexer) mem.Error!void {
+    fn char_lit(self: *Lexer) !void {
         const start = self.pos;
         self.pos += 1;
         var count: u32 = 0;
@@ -509,7 +509,7 @@ const Lexer = struct {
         try self.emit(if (ok) .char_lit else .invalid, start, self.pos);
     }
 
-    fn string_lit(self: *Lexer) mem.Error!void {
+    fn string_lit(self: *Lexer) !void {
         const start = self.pos;
         self.pos += 1;
         var ok = true;
@@ -529,7 +529,7 @@ const Lexer = struct {
     }
 
     // 插值字符串里的一段文字，直到引号、洞、换行（单行的到行尾是错误，多行的到行尾就结束）
-    fn istring_text(self: *Lexer, multiline: bool) mem.Error!void {
+    fn istring_text(self: *Lexer, multiline: bool) !void {
         const start = self.pos;
         while (true) {
             const c = self.peek(0);
@@ -573,14 +573,14 @@ const Lexer = struct {
         }
     }
 
-    fn identifier(self: *Lexer) mem.Error!void {
+    fn identifier(self: *Lexer) !void {
         const start = self.pos;
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
         try self.emit(keyword_kind(self.s[start..self.pos]), start, self.pos);
     }
 
     // 带前缀的名字 @x、#x、$x：前缀后面必须紧跟名字
-    fn prefixed(self: *Lexer, kind: Tok, prefix: u8) mem.Error!void {
+    fn prefixed(self: *Lexer, kind: Tok, prefix: u8) !void {
         const start = self.pos;
         self.pos += 1;
         if (!is_ident_start(self.peek(0))) {
@@ -593,7 +593,7 @@ const Lexer = struct {
     }
 
     // 跳过空白和注释。洞里遇到换行是错误（洞不能跨行）
-    fn skip_trivia(self: *Lexer, in_hole: bool) mem.Error!void {
+    fn skip_trivia(self: *Lexer, in_hole: bool) !void {
         while (self.pos < self.len()) {
             const c = self.s[self.pos];
             if (c == ' ') {
@@ -698,7 +698,7 @@ const Lexer = struct {
     }
 
     // 代码里（含洞里）的一个记号
-    fn code_token(self: *Lexer) mem.Error!void {
+    fn code_token(self: *Lexer) !void {
         const in_hole = self.top().mode == .hole;
         try self.skip_trivia(in_hole);
         if (self.pos >= self.len()) return;
@@ -839,11 +839,11 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
 }
 
 // 转储：一行一个记号“种类 起 止”（前面有换行的加“ nl”），然后一行一条诊断“! 编号 起 止 说明”（同 C 接口的 bs_lex，对照用）
-pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
+pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var diags = Diags{ .a };
     const toks = lex(a, text, &diags) catch |err| { diags.deinit(); return err; };
     var out: List(u8) = .{};
-    const run_dump: Fn() mem.Error![]u8 = || => {
+    const run_dump: Fn() ![]u8 = || => {
         var w = io.ListWriter{ .list = &out, .a };
         for t in toks {
             w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;

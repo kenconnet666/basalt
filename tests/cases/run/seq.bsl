@@ -32,7 +32,7 @@ async fn multiples(step: u32) co.Gen(u32) {
 }
 
 // 查询和普通方法链都可以使用。
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
 
     // 切片 → filter → map → collect
@@ -105,7 +105,7 @@ pub fn main() anyerror!void {
 
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         try m.put(a, 1, 10);
         try m.put(a, 2, 20);
         try m.put(a, 3, 30);

@@ -34,7 +34,7 @@ pub fn span(p: [*:0]const u8) [:0]const u8 {
 }
 
 // 切片 → 新分配的、后面跟着 0 的一份（.ptr 是 [*:0]u8，交给 C）；用完 free_z
-pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![:0]u8 {
+pub fn dupe_z(a: mem.Allocator, s: []const u8) ![:0]u8 {
     const buf = try mem.alloc(a, u8, s.len + 1);
     mem.copy(buf[0..s.len], s);
     buf[s.len] = 0;

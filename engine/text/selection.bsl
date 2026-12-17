@@ -46,29 +46,29 @@ pub const SelectionSet = struct {
     primary: usize = 0, // 主选区的下标（最后加的那个；合并时跟着合进去的那个走）
 
     // 一个在 0 的光标
-    pub fn init(a: mem.Allocator) mem.Error!SelectionSet {
+    pub fn init(a: mem.Allocator) !SelectionSet {
         return one(a, .{});
     }
 
-    pub fn one(a: mem.Allocator, s: Selection) mem.Error!SelectionSet {
+    pub fn one(a: mem.Allocator, s: Selection) !SelectionSet {
         var set = SelectionSet{};
-        set.list.push(a, s) catch |err| return err;
+        try set.list.push(a, s);
         return set;
     }
 
     // 一组选区，最后一个是主选区（排好、合并；空的给一个在 0 的光标）
-    pub fn of(a: mem.Allocator, sels: []const Selection) mem.Error!SelectionSet {
+    pub fn of(a: mem.Allocator, sels: []const Selection) !SelectionSet {
         if (sels.len == 0) return init(a);
         var set = SelectionSet{ .primary = sels.len - 1 };
         set.list.append_slice(a, sels) catch |err| { set.deinit(a); return err; };
         set.normalize(a) catch |err| { set.deinit(a); return err; };
-        const outcome: mem.Error!SelectionSet = set;
+        const outcome: !SelectionSet = set;
         if (outcome) |_| {} else |_| { set.deinit(a); }
         return outcome;
     }
 
-    pub fn clone(self: *const SelectionSet, a: mem.Allocator) mem.Error!SelectionSet {
-        return .{ .list = self.list.clone(a) catch |err| return err, .primary = self.primary };
+    pub fn clone(self: *const SelectionSet, a: mem.Allocator) !SelectionSet {
+        return .{ .list = try self.list.clone(a), .primary = self.primary };
     }
 
     pub fn deinit(self: *SelectionSet, a: mem.Allocator) void {
@@ -101,10 +101,10 @@ pub const SelectionSet = struct {
     }
 
     // 加一个选区并设为主选区（和已有的重叠就合并）
-    pub fn add(self: *SelectionSet, a: mem.Allocator, s: Selection) mem.Error!void {
-        self.list.push(a, s) catch |err| return err;
+    pub fn add(self: *SelectionSet, a: mem.Allocator, s: Selection) !void {
+        try self.list.push(a, s);
         self.primary = self.list.items.len - 1;
-        self.normalize(a) catch |err| return err;
+        try self.normalize(a);
     }
 
     // 换成一个选区
@@ -115,35 +115,35 @@ pub const SelectionSet = struct {
     }
 
     // 改第 i 个（改完重新排序合并）
-    pub fn replace(self: *SelectionSet, a: mem.Allocator, i: usize, s: Selection) mem.Error!void {
+    pub fn replace(self: *SelectionSet, a: mem.Allocator, i: usize, s: Selection) !void {
         self.list.items[i] = s;
-        self.normalize(a) catch |err| return err;
+        try self.normalize(a);
     }
 
     // 经补丁变换：两端都按 bias 映射（right：在光标处打的字跑到光标前面，被替换的选区缩成替换文字之后的光标）
-    pub fn transform(self: *SelectionSet, a: mem.Allocator, patch: *const Patch, bias: Bias) mem.Error!void {
+    pub fn transform(self: *SelectionSet, a: mem.Allocator, patch: *const Patch, bias: Bias) !void {
         if (patch.is_empty()) return;
         for *s in self.list.items {
             s.anchor = patch.map(s.anchor, bias);
             s.head = patch.map(s.head, bias);
         }
-        self.normalize(a) catch |err| return err;
+        try self.normalize(a);
     }
 
     // 夹到 [0, size]
-    pub fn clamp(self: *SelectionSet, a: mem.Allocator, size: usize) mem.Error!void {
+    pub fn clamp(self: *SelectionSet, a: mem.Allocator, size: usize) !void {
         for *s in self.list.items {
             s.anchor = #min(s.anchor, size);
             s.head = #min(s.head, size);
         }
-        self.normalize(a) catch |err| return err;
+        try self.normalize(a);
     }
 
     // 按起点排好（稳定），重叠或相接的就地合并：方向跟着主选区（主选区不在里面就跟着前一个），主选区跟着合进去的那个走
-    fn normalize(self: *SelectionSet, a: mem.Allocator) mem.Error!void {
+    fn normalize(self: *SelectionSet, a: mem.Allocator) !void {
         self.primary = #min(self.primary, self.list.items.len - 1);
         const p = self.list.items[self.primary];
-        sort.sort_by(a, self.list.items, by_range) catch |err| return err;
+        try sort.sort_by(a, self.list.items, by_range);
         const xs = self.list.items;
         var n: usize = 0;
         for s in xs {

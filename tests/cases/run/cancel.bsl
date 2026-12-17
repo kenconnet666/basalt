@@ -57,7 +57,7 @@ fn fast(fs: io.Io, hits: *u32) void {
     hits.* += 1;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var log = Log{};
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     var g = io.Group.init(fs, a);
@@ -82,7 +82,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     l.close(fs);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var ev = try io.Evented.init(a, .{});
     ev.run(exercise, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };

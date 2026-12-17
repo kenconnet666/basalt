@@ -16,7 +16,7 @@ test "命令行参数和当前目录" {
     #expect(dir.len > 0) catch |err| { mem.free(a, dir); args.deinit(a); return err; };
     // MSVC 的规矩（和 spawn 拼的反过来）；两个平台都跑得了
     var s = io.process.split_command_line(a, "\"C:\\Program Files\\x.exe\" a\\\\b \"c d\" e\\\"f \"g\"\"h\" \\\\\"i j\" \"\"") catch |err| { mem.free(a, dir); args.deinit(a); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(s.list.len == 7);
         try #expect(s.list[0] == "C:\\Program Files\\x.exe");
         try #expect(s.list[1] == "a\\\\b");

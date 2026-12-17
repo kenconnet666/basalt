@@ -124,7 +124,7 @@ fn sign_words(x: i64) i64 {
     return #trunc(i64, v >> 640);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     const n = args.list.len as u32;

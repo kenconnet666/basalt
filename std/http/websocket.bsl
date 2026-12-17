@@ -67,21 +67,21 @@ pub const WebSocket = struct {
         if (self.on_deinit) |d| d.f(d.ctx);
     }
 
-    pub fn send_text(self: *WebSocket, data: []const u8) Error!void {
+    pub fn send_text(self: *WebSocket, data: []const u8) !void {
         return self.send_frame(1, data);
     }
 
-    pub fn send_binary(self: *WebSocket, data: []const u8) Error!void {
+    pub fn send_binary(self: *WebSocket, data: []const u8) !void {
         return self.send_frame(2, data);
     }
 
-    pub fn ping(self: *WebSocket, data: []const u8) Error!void {
+    pub fn ping(self: *WebSocket, data: []const u8) !void {
         if (data.len > 125) return error.protocol_error;
         return self.send_frame(9, data);
     }
 
     // 发关闭（code 1000 是正常；reason 最多 123 个字节），之后不能再发；receive 读到对面的关闭给 null
-    pub fn close(self: *WebSocket, code: u16, reason: []const u8) Error!void {
+    pub fn close(self: *WebSocket, code: u16, reason: []const u8) !void {
         if (self.sent_close) return;
         var body: [125]u8 = undefined;
         body[0] = #trunc(u8, code >> 8);
@@ -92,7 +92,7 @@ pub const WebSocket = struct {
         self.sent_close = true;
     }
 
-    fn send_frame(self: *WebSocket, opcode: u8, data: []const u8) Error!void {
+    fn send_frame(self: *WebSocket, opcode: u8, data: []const u8) !void {
         if (self.sent_close) return error.closed;
         var head: [14]u8 = undefined;
         head[0] = 0x80 | opcode;
@@ -132,7 +132,7 @@ pub const WebSocket = struct {
         self.w.flush() catch return error.write_failed;
     }
 
-    fn read_full(self: *WebSocket, out: []u8) Error!void {
+    fn read_full(self: *WebSocket, out: []u8) !void {
         var got: usize = 0;
         while (got < out.len) {
             const n = self.r.read(out[got..]) catch return error.read_failed;
@@ -142,7 +142,7 @@ pub const WebSocket = struct {
     }
 
     // 下一个消息（分片的拼起来）；对面关了是 null（已经回了关闭）。消息的字节从 self.a 分配，用完 deinit
-    pub fn receive(self: *WebSocket) Error!?Message {
+    pub fn receive(self: *WebSocket) !?Message {
         if (self.got_close) return null;
         var data: List(u8) = .{};
         var kind: ?Kind = null;
@@ -254,7 +254,7 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     const m1 = (ws.receive() catch |err| { ws.deinit(); out.deinit(a); input.deinit(a); return err; }).!;
     #expect(m1.kind == .text and m1.data == "Hello") catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; };
     const m2 = (ws.receive() catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; }).!;
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
         try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
         // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
@@ -285,7 +285,7 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     var w2 = io.ListWriter{ .list = &out2, .a };
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
     const m = (server.receive() catch |err| { server.deinit(); out2.deinit(a); big.deinit(a); ws.deinit(); out.deinit(a); return err; }).!;
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(m.data == big.items);
         // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
         const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };

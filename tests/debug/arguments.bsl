@@ -7,7 +7,7 @@ import std.core.mem;
 extern fn bs_debugger_present() bool;
 extern fn bs_stop_in_debugger() void;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try process.args(a);
     if (args.list.len == 2 and args.list[1] == "debugging") {

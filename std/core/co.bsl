@@ -268,7 +268,7 @@ extern fn __sanitizer_start_switch_fiber(fake_stack_save: ?*?*anyopaque, bottom:
 extern fn __sanitizer_finish_switch_fiber(fake_stack_save: ?*anyopaque, bottom_old: ?*?[*]const u8, size_old: ?*usize) void;
 
 // 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
-pub fn yield_now() Error!void {
+pub fn yield_now() !void {
     const f = current_fiber orelse #panic("co.yield_now: not inside a coroutine");
     if (f.canceled) return error.canceled;
     switch_out(f, .suspended);
@@ -276,7 +276,7 @@ pub fn yield_now() Error!void {
 }
 
 // 让出 n 次（按帧推进的脚本：每帧 resume 一次）
-pub fn wait_frames(n: u32) Error!void {
+pub fn wait_frames(n: u32) !void {
     for _ in [0..n) { (try yield_now()); }
 }
 
@@ -363,7 +363,7 @@ pub const Coroutine(R: type) = struct {
 };
 
 // 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
-pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)) {
+pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64) orelse return error.out_of_memory;
     var size = #checked_add(opts.stack_size, overhead) orelse return error.out_of_memory;
@@ -383,7 +383,7 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 }
 
 // 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
-pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
+pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !*Fiber {
     var c = try spawn(opts, call_raw, .{ start, ctx });
     return c.into_fiber();
 }

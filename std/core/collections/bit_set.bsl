@@ -18,7 +18,7 @@ pub const BitSet = struct {
     bits: usize = 0,
 
     // n 位，全是 0
-    pub fn init(a: mem.Allocator, n: usize) mem.Error!BitSet {
+    pub fn init(a: mem.Allocator, n: usize) !BitSet {
         var s: BitSet = .{};
         try s.resize(a, n);
         return s;
@@ -30,7 +30,7 @@ pub const BitSet = struct {
     }
 
     // 改成 n 位：多出来的是 0，少了就去掉后面的
-    pub fn resize(self: *BitSet, a: mem.Allocator, n: usize) mem.Error!void {
+    pub fn resize(self: *BitSet, a: mem.Allocator, n: usize) !void {
         const want = n.div_ceil(64);
         if (want != self.words.len) {
             const old = self.words.len;

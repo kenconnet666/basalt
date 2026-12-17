@@ -6,7 +6,7 @@ extern fn bs_stack_alloc(size: *usize) ?[*]u8;
 
 extern fn bs_stack_free(lo: [*]u8, size: usize) void;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var size: usize = 65536;
     const first = bs_stack_alloc(&size) orelse return error.no_stack;
     bs_stack_free(first, size);

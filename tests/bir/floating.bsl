@@ -122,7 +122,7 @@ fn exact_extended() bool {
     return #bit_cast(u64, x) == 0x3fb999999999999a;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (arithmetic(2.0, 5.0) != 4.625) return error.arithmetic;
     const nan = from_bits(0x7ff8000000000042);
     const inf = from_bits(0x7ff0000000000000);

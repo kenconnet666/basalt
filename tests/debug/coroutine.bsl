@@ -23,7 +23,7 @@ async fn parent(start: u32) co.Task(u32) {
     return before + received;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var a = pairs(41);
     var b = pairs(100);
     const one = a.next() orelse { b.deinit(); a.deinit(); return error.empty; };

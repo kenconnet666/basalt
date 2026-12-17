@@ -2284,7 +2284,7 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
     const case = io.path.join(al, root, "tests/cases/run/concat.bsl").!;
     var res = process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe }) catch |cause| { mem.free(a, r.exe); arena.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
         try #expect(res.code == 0);
         try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
@@ -2302,7 +2302,7 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     const al = arena.allocator();
     if (toolchain.compiler_dir(al) == null) { arena.deinit(); return; }; // 不经 basalt 跑时没有工具链
     var tmp = io.TempDir.create(a, "basalt-embed-test") catch |cause| { arena.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const main_path = try tmp.file(al, "main.bsl");
         const msg = try tmp.file(al, "msg.txt");
         try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");

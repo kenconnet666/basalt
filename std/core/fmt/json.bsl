@@ -74,7 +74,7 @@ pub const Case = enum { exact, camel };
 pub const Enums = enum { names, numbers };
 
 // 解析整段文字成 T（后面只能有空白）
-pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T {
+pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) !T {
     var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
     if (p.peek() != 0) return p.fail(error.syntax);
@@ -119,7 +119,7 @@ pub const Diagnostic = struct {
 };
 
 // 同 parse，出错时把位置和路径写进 d（报给用的人：LSP / MCP 的参数不对时说是哪个字段）
-pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) Error!T {
+pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) !T {
     d.len = 0;
     d.append("$");
     var p = Parser{ .s = text, .a, .opts, .diag = d };
@@ -185,7 +185,7 @@ pub const Parser = struct {
     skip_key: []const u8 = "", // 读下一个结构体时跳过这个键（带标签的联合的标签：载荷的结构体里没有它）；读的时候就清掉
 
     // 读一个 T（json_parse 里读载荷用）
-    pub fn read(self: *Parser, T: type) Error!T {
+    pub fn read(self: *Parser, T: type) !T {
         return value(T, self);
     }
 
@@ -285,7 +285,7 @@ pub const Parser = struct {
     }
 
     // 数组、对象里一个元素读完：逗号后面接着读下一个（真）；jsonc 时逗号后面直接是 close 也行（尾逗号）；不然要是 close
-    fn next(self: *Parser, close: u8) Error!bool {
+    fn next(self: *Parser, close: u8) !bool {
         if (self.eat(',')) {
             if (self.opts.jsonc and self.eat(close)) return false;
             return true;
@@ -306,7 +306,7 @@ pub const Parser = struct {
         return true;
     }
 
-    fn expect(self: *Parser, c: u8) Error!void {
+    fn expect(self: *Parser, c: u8) !void {
         if (self.eat(c)) return;
         return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.syntax);
     }
@@ -320,13 +320,13 @@ pub const Parser = struct {
         return true;
     }
 
-    fn enter(self: *Parser) Error!void {
+    fn enter(self: *Parser) !void {
         self.depth += 1;
         if (self.depth > self.opts.max_depth) return self.fail(error.too_deep);
     }
 
     // 一个数的文字（照 JSON 的写法查：-?(0|[1-9]数字*)(.数字+)?([eE][+-]?数字+)?）
-    fn number(self: *Parser) Error![]const u8 {
+    fn number(self: *Parser) ![]const u8 {
         self.ws();
         const start = self.i;
         if (self.i < self.s.len and self.s[self.i] == '-') self.i += 1;
@@ -357,11 +357,11 @@ pub const Parser = struct {
     const ScanV = #Vector(scan, u8);
 
     // 一个字符串（去掉引号、转义展开），从 a 分配
-    fn string(self: *Parser) Error![]u8 {
+    fn string(self: *Parser) ![]u8 {
         if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
         self.i += 1;
         var out: collections.List(u8) = .{};
-        const run_string: Fn() Error![]u8 = || => {
+        const run_string: Fn() ![]u8 = || => {
             while (true) {
                 // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
                 // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
@@ -423,7 +423,7 @@ pub const Parser = struct {
         return outcome;
     }
 
-    fn hex4(self: *Parser) Error!u32 {
+    fn hex4(self: *Parser) !u32 {
         if (self.s.len - self.i < 4) return self.fail(error.unexpected_end);
         var v: u32 = 0;
         for c in self.s[self.i .. self.i + 4] {
@@ -435,7 +435,7 @@ pub const Parser = struct {
     }
 
     // 跳过一个值（忽略的字段）
-    pub fn skip(self: *Parser) Error!void {
+    pub fn skip(self: *Parser) !void {
         const c = self.peek();
         if (c == '"') {
             const s = try self.string();
@@ -464,7 +464,7 @@ pub const Parser = struct {
 };
 
 // 一个不知道形状的值
-fn any(p: *Parser) Error!Value {
+fn any(p: *Parser) !Value {
     const c = p.peek();
     if (c == '{' or c == '[') {
         p.i += 1;
@@ -478,7 +478,7 @@ fn any(p: *Parser) Error!Value {
                     break;
                 }
             }
-            const exit_value: Error!Value = .{ .array = items.to_owned_slice(p.a) catch |err| { items.deinit(p.a); p.depth -= 1; return err; } };
+            const exit_value: !Value = .{ .array = items.to_owned_slice(p.a) catch |err| { items.deinit(p.a); p.depth -= 1; return err; } };
             p.depth -= 1;
             return exit_value;
         }
@@ -492,7 +492,7 @@ fn any(p: *Parser) Error!Value {
                 break;
             }
         }
-        const exit_value: Error!Value = .{ .object = members.to_owned_slice(p.a) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } };
+        const exit_value: !Value = .{ .object = members.to_owned_slice(p.a) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } };
         p.depth -= 1;
         return exit_value;
     }
@@ -512,12 +512,12 @@ fn any(p: *Parser) Error!Value {
     return float_value(p, tok);
 }
 
-fn float_value(p: *Parser, tok: []const u8) Error!Value {
+fn float_value(p: *Parser, tok: []const u8) !Value {
     return .{ .float = fmt.parse_f64(tok) catch return p.fail(error.invalid_number) };
 }
 
 // 一个值按 T 解析（按类型分开写成 if / else if 的一串：条件编译期就知道，只查走得到的那支，最后的 else 是不支持的类型）
-fn value(T: type, p: *Parser) Error!T {
+fn value(T: type, p: *Parser) !T {
     if (comptime #has_method(T, "json_parse")) {
         return T.json_parse(p);
     } else if (T == Value) {
@@ -560,7 +560,7 @@ fn value(T: type, p: *Parser) Error!T {
             }
         }
         p.depth -= 1;
-        const exit_value: Error!T = list.to_owned_slice(p.a);
+        const exit_value: !T = list.to_owned_slice(p.a);
         if (exit_value) |_| {} else |_| { list.deinit(p.a); }
         return exit_value;
     } else if (#type_kind(T) == .array) {
@@ -589,9 +589,9 @@ fn value(T: type, p: *Parser) Error!T {
         }
         const s = try p.string();
         for m in #fields(T) {
-            if (s == m.name) { const exit_value: Error!T = m.value as T; mem.free(p.a, s); return exit_value; };
+            if (s == m.name) { const exit_value: !T = m.value as T; mem.free(p.a, s); return exit_value; };
         }
-        const exit_value: Error!T = p.fail(error.wrong_type);
+        const exit_value: !T = p.fail(error.wrong_type);
         mem.free(p.a, s);
         return exit_value;
     } else if (#type_kind(T) == .struct_) {
@@ -618,7 +618,7 @@ fn value(T: type, p: *Parser) Error!T {
                     }
                 }
                 if (!hit) {
-                    if (!p.opts.ignore_unknown) { const exit_value: Error!T = p.fail(error.unknown_field); mem.free(p.a, key); return exit_value; };
+                    if (!p.opts.ignore_unknown) { const exit_value: !T = p.fail(error.unknown_field); mem.free(p.a, key); return exit_value; };
                     p.skip() catch |err| { mem.free(p.a, key); return err; };
                 }
                 if (p.next('}') catch |err| { mem.free(p.a, key); return err; }) { mem.free(p.a, key); continue; };
@@ -649,7 +649,7 @@ fn value(T: type, p: *Parser) Error!T {
 }
 
 // 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
-fn union_untagged(T: type, p: *Parser) Error!T {
+fn union_untagged(T: type, p: *Parser) !T {
     const m = p.mark();
     for f in #fields(T) {
         if (comptime f.type == void) {
@@ -663,12 +663,12 @@ fn union_untagged(T: type, p: *Parser) Error!T {
 }
 
 // 带标签的联合：先在对象里找标签的键（字符串，变体的名字），再退回来按那个变体读（载荷的结构体跳过标签的键）
-fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
+fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     const m = p.mark();
     try p.expect('{');
     var name: ?[]u8 = null;
     const release: Fn() void = || => { if (name) |nm| mem.free(p.a, nm); };
-    const run_union_tagged: Fn() Error!T = || => {
+    const run_union_tagged: Fn() !T = || => {
         if (!p.eat('}')) {
             while (true) {
                 const k = try p.string();
@@ -709,12 +709,12 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
 }
 
 // 把 v 写成 JSON（紧凑的，没有空白）
-pub fn write(w: io.Writer, v: $T) io.Error!void {
+pub fn write(w: io.Writer, v: $T) !void {
     return write_with(w, v, .{});
 }
 
 // 同 write，按 opts 写（case、enums、omit_null）
-pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
+pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     if (comptime #has_method(T, "json_write")) {
         return v.json_write(w, opts);
     } else if (T == Raw) {
@@ -804,7 +804,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
 }
 
 // 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
-fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.Error!void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
+fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
     for f in #fields(T) {
         var emit = true;
@@ -822,7 +822,7 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.
 }
 
 // 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
-pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
+pub fn write_string(w: io.Writer, s: []const u8) !void {
     try w.write("\"");
     var start: usize = 0;
     for c, i in s, [0..) {
@@ -843,11 +843,11 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
 }
 
 // 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
-pub fn quote(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: collections.List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     write_string(w.writer(), s) catch { out.deinit(a); return error.out_of_memory; };
-    const outcome: mem.Error![]u8 = out.to_owned_slice(a);
+    const outcome: ![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -878,7 +878,7 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
 
 // 写 camelCase 的键（带引号）：text_document → "textDocument"、开头的 _ 照原样（_meta → "_meta"）；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。
 // 字段名是标识符，不用转义
-fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
+fn write_camel_key(w: io.Writer, n: []const u8) !void {
     try w.write("\"");
     var buf: [64]u8 = undefined;
     var len: usize = 0;
@@ -905,7 +905,7 @@ fn ascii_upper(c: u8) u8 {
 }
 
 // 码点编成 UTF-8
-fn utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!void {
+fn utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) !void {
     if (cp < 0x80) return out.push(a, cp as u8);
     if (cp < 0x800) {
         try out.push(a, (0xC0 | (cp >> 6)) as u8);

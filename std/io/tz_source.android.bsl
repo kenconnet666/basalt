@@ -11,11 +11,11 @@ const places = [_][]const u8{
     "/system/usr/share/zoneinfo/tzdata", // Android 9 以前
 };
 
-pub fn zone_source(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone {
+pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     for path in places {
         const data = fs.read_file(fs.blocking(), a, path) catch continue;
         const tzif = time.android_tzdata_entry(data, name) orelse { mem.free(a, data); return error.not_found; };
-        const exit_value: time.ZoneError!time.Zone = time.parse_tzif(a, tzif);
+        const exit_value: !time.Zone = time.parse_tzif(a, tzif);
         mem.free(a, data);
         return exit_value;
     }

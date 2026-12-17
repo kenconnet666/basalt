@@ -14,7 +14,7 @@ pub const Clamp(comptime r: Range) = struct {
         if (r.lo > r.hi) #compile_error("Clamp: lo > hi");
     }
 
-    pub fn check(v: u32) Error!u32 {
+    pub fn check(v: u32) !u32 {
         if (v < r.lo or v > r.hi) return error.out_of_range;
         return v;
     }

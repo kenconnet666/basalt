@@ -16,7 +16,7 @@ pub fn main() void {
     run() catch |e| io.println($"error {#error_name(e)}");
 }
 
-fn run() anyerror!void {
+fn run() !void {
     const a = mem.c_allocator();
     var buf: List(u8) = .{};
     var w = io.ListWriter{ .list = &buf, .a };

@@ -26,7 +26,7 @@ pub const Type = union(enum) {
         };
     }
 
-    pub fn layout(self: Type, types: []const Layout) Error!Size {
+    pub fn layout(self: Type, types: []const Layout) !Size {
         if (self == .composite) {
             if (self.composite >= types.len) return error.invalid_object;
             return types[self.composite].size;
@@ -49,12 +49,12 @@ pub fn valid_name(s: []const u8) bool {
     return s.len != 0 and s.len <= 65488 and s.index_of_byte(0) == null;
 }
 
-fn aligned(bytes: u32, alignment: u32) Error!u32 {
+fn aligned(bytes: u32, alignment: u32) !u32 {
     if (bytes > 0xffffffff - (alignment - 1)) return error.invalid_object;
     return mem.align_forward(bytes, alignment) as u32;
 }
 
-pub fn resolve(arena: *mem.Arena, defs: []const Definition) Error![]const Layout {
+pub fn resolve(arena: *mem.Arena, defs: []const Definition) ![]const Layout {
     const a = arena.allocator();
     const types = try mem.alloc(a, Layout, defs.len);
     var names = arena.map([]const u8, bool);

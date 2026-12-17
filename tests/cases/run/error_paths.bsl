@@ -2,13 +2,13 @@
 // #release
 const E = error{ failed, missing };
 
-fn read(mode: u8) E!?u32 {
+fn read(mode: u8) !?u32 {
     if (mode == 0) return null;
     if (mode == 1) return error.failed;
     return 42;
 }
 
-fn lookup(mode: u8, state: *u32) E!?u32 {
+fn lookup(mode: u8, state: *u32) !?u32 {
     const result = read(mode);
     if (result) |_| {} else |err| {
         if (err != error.failed) #panic("unexpected error");
@@ -18,7 +18,7 @@ fn lookup(mode: u8, state: *u32) E!?u32 {
     return result;
 }
 
-fn require(mode: u8, rollback: *bool) E!u32 {
+fn require(mode: u8, rollback: *bool) !u32 {
     const value = read(mode) catch |err| {
         rollback.* = true;
         return err;
@@ -29,7 +29,7 @@ fn require(mode: u8, rollback: *bool) E!u32 {
     };
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var state: u32 = 0;
     if ((try lookup(0, &state)) != null or state != 1) #panic("null");
     if (lookup(1, &state)) |_| {
@@ -42,6 +42,7 @@ pub fn main() anyerror!void {
     const fallback = require(0, &rollback) catch |err| switch (err) {
         error.missing => 7,
         error.failed => return err,
+        else => return err,
     };
     if (!rollback or fallback != 7) #panic("missing item");
 }

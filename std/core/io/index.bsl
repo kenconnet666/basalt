@@ -16,16 +16,16 @@ pub const Error = error{ write_failed, read_failed, end_of_stream, no_space, out
 // 能往里写字节的东西：有这个方法的类型都算（按结构满足），&x as Writer 转成接口值
 pub const Writer = interface {
     // 全写进去
-    fn write(self: *Self, bytes: []const u8) Error!void;
+    fn write(self: *Self, bytes: []const u8) !void;
 
     // 自己缓冲着的都推出去（一路推到底：包着别的 Writer 的也让里面的 flush）；没有缓冲的不用写。
     // 交互的协议（LSP、MCP）每条消息写完调它：标准输出接到管道时 C 的 stdio 整块缓冲，不推对面就一直等
-    fn flush(self: *Self) Error!void {
+    fn flush(self: *Self) !void {
         _ = self;
     }
 
     // w.print($"…")：插值字符串展开成一串写入（贴进调用处）
-    pub fn print(self: *const Self, s: fmt.Interp) Error!void {
+    pub fn print(self: *const Self, s: fmt.Interp) !void {
         return #write(self.*, s);
     }
 };
@@ -33,10 +33,10 @@ pub const Writer = interface {
 // 能从里面读字节的东西：有这个方法的类型都算，&x as Reader 转成接口值
 pub const Reader = interface {
     // 读进 buf，返回读了几个；0 是读完了（buf 不空时）。读到的可能比 buf 少
-    fn read(self: *Self, buf: []u8) Error!usize;
+    fn read(self: *Self, buf: []u8) !usize;
 
     // 读满 buf；没读满就完了是 error.end_of_stream
-    pub fn read_exact(self: *Self, buf: []u8) Error!void {
+    pub fn read_exact(self: *Self, buf: []u8) !void {
         var got: usize = 0;
         while (got < buf.len) {
             const n = try self.read(buf[got..]);

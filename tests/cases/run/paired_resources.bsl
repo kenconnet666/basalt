@@ -29,7 +29,7 @@ const Budget = struct {
     }
 };
 
-fn allocations() anyerror!void {
+fn allocations() !void {
     var reached_success = false;
     for n in [0..16) {
         var budget = Budget{ .available = n as u32 };
@@ -74,7 +74,7 @@ fn allocations() anyerror!void {
     }
 }
 
-fn files(sim: *io.SimIo) anyerror!void {
+fn files(sim: *io.SimIo) !void {
     const fs = sim.io();
     var visits: u32 = 0;
     io.with_open(fs, "missing", .{}, |_| => { visits += 1; }) catch {};
@@ -100,7 +100,7 @@ fn files(sim: *io.SimIo) anyerror!void {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try allocations();
     var sim = io.SimIo.init(mem.c_allocator(), .{});
     const result = sim.run(files, .{&sim});

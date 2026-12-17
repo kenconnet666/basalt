@@ -241,7 +241,7 @@ pub const Queue(T: type) = struct {
     not_full: u32 = 0,
 
     // 最多放 capacity 个（capacity > 0）
-    pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
+    pub fn init(a: mem.Allocator, capacity: usize) !Self {
         if (capacity == 0) #panic("io.Queue.init: the capacity must be at least 1");
         return .{ .items = try mem.alloc(a, T, capacity) };
     }
@@ -252,7 +252,7 @@ pub const Queue(T: type) = struct {
     }
 
     // 放进去：满了等有空位；关了是 error.closed
-    pub fn put(self: *Self, io: Io, x: T) Closed!void {
+    pub fn put(self: *Self, io: Io, x: T) !void {
         var g = self.m.lock(io);
         while (self.len == self.items.len and !self.closed) {
             const seq = #atomic_load(&self.not_full, .acquire);

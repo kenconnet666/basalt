@@ -124,7 +124,7 @@ fn via_lambda(counter: Counter) Report {
     return transform(.{ .before = 0, .after = 3, .name = "" }, |r, name| => counter.add(r.after, name));
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var up = Up{ .n = 10 };
     var down = Down{ .n = 50 };
     const a = select_counter(&up, &down, true);

@@ -130,7 +130,7 @@ pub fn encode(cp_in: u32, buf: *[4]u8) usize {
     return 4;
 }
 
-fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!void {
+fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) !void {
     var buf: [4]u8 = undefined;
     const n = encode(cp, &buf);
     try out.append_slice(a, buf[0..n]);
@@ -789,7 +789,7 @@ fn ccc(cp: u32) u32 {
 }
 
 // 一个码点的规范（compat 时是兼容）分解（递归到底）追加到 out
-fn decompose_into(a: mem.Allocator, out: *collections.List(u32), cp: u32, compat: bool) mem.Error!void {
+fn decompose_into(a: mem.Allocator, out: *collections.List(u32), cp: u32, compat: bool) !void {
     if (cp >= s_base and cp < s_base + s_count) {
         const i = cp - s_base;
         try out.push(a, l_base + i / n_count);
@@ -830,7 +830,7 @@ fn compose(first: u32, second: u32) ?u32 {
 }
 
 // 规范化成 NFC / NFKC（合成）或 NFD / NFKD（分解）；新分配的一份，用完 mem.free。全是 ASCII 时直接拷
-pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
+pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
     const compat = form == .nfkc or form == .nfkd;
     var all_ascii = true;
     for b in s { if (b >= 0x80) all_ascii = false; }
@@ -852,7 +852,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
         }
     }
     var out: collections.List(u8) = .{};
-    const run_normalize: Fn() mem.Error![]u8 = || => {
+    const run_normalize: Fn() ![]u8 = || => {
         if (form == .nfd or form == .nfkd) {
             for cp in xs { (try push_utf8(a, &out, cp)); }
             return out.to_owned_slice(a);
@@ -888,9 +888,9 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 大小写
 
-fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) mem.Error![]u8 {
+fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) ![]u8 {
     var out: collections.List(u8) = .{};
-    const run_map_case: Fn() mem.Error![]u8 = || => {
+    const run_map_case: Fn() ![]u8 = || => {
         try out.ensure_capacity(a, s.len);
         const lower = t.ptr == lower_table.ptr;
         var drop_dot = false; // 土耳其语的小写：I 和后面的 U+0307 并成了 i，那个 U+0307 不要
@@ -983,27 +983,27 @@ fn dot_follows(s: []const u8, from: usize) bool {
 }
 
 // 小写（完整的映射：一个字可能变几个，İ → i̇；词尾的 Σ 变 ς）；新分配的一份
-pub fn to_lower(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn to_lower(a: mem.Allocator, s: []const u8) ![]u8 {
     return map_case(a, s, lower_table, 'A', 'Z', 32, false);
 }
 
 // 大写（ß → SS、ﬁ → FI）；新分配的一份
-pub fn to_upper(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn to_upper(a: mem.Allocator, s: []const u8) ![]u8 {
     return map_case(a, s, upper_table, 'a', 'z', -32, false);
 }
 
 // 土耳其语 / 阿塞拜疆语的小写：I → ı、İ → i、I 加 U+0307 → i；别的同 to_lower
-pub fn to_lower_turkic(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn to_lower_turkic(a: mem.Allocator, s: []const u8) ![]u8 {
     return map_case(a, s, lower_table, 'A', 'Z', 32, true);
 }
 
 // 土耳其语 / 阿塞拜疆语的大写：i → İ；别的同 to_upper
-pub fn to_upper_turkic(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn to_upper_turkic(a: mem.Allocator, s: []const u8) ![]u8 {
     return map_case(a, s, upper_table, 'a', 'z', -32, true);
 }
 
 // 大小写折叠（CaseFolding 的 C + F：比较、查找用，不是给人看的小写）；新分配的一份
-pub fn fold(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+pub fn fold(a: mem.Allocator, s: []const u8) ![]u8 {
     return map_case(a, s, fold_table, 'A', 'Z', 32, false);
 }
 

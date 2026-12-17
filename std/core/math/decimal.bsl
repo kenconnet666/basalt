@@ -341,7 +341,7 @@ pub fn to_f64_bits(U: type, x: U) f64 {
 // ---------------------------------------------------------------- 写、读
 
 // {d}：带上自己的小数位数（2.50）；{d:.N}：N 位小数（多的就近、一样近取偶，少的在末尾补 0）；宽度、对齐、补 0、+ 同数
-pub fn write_bits(U: type, w: io.Writer, x: U, spec: fmt.Spec) io.Error!void {
+pub fn write_bits(U: type, w: io.Writer, x: U, spec: fmt.Spec) !void {
     var c = coef_of(U, x);
     var s = scale_of(U, x);
     var pad: u32 = 0;
@@ -566,7 +566,7 @@ pub fn to_f64(x: $T) f64 {
 }
 
 // 插值 {d} 调它（同 fmt.write_* 的参数次序）
-pub fn write(w: io.Writer, x: $T, spec: fmt.Spec) io.Error!void {
+pub fn write(w: io.Writer, x: $T, spec: fmt.Spec) !void {
     const U = #Int(.unsigned, #bits(T));
     return write_bits(U, w, #bit_cast(U, x), spec);
 }

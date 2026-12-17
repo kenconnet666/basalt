@@ -271,7 +271,7 @@ fn copy_slots(dst: []usize, src: []const usize) void {
 }
 
 // 编译一个正则；用完 deinit
-pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
+pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
     var b = Builder.init(a);
     b.build(pattern) catch |err| { b.deinit(); return err; };
     const prog = b.prog.to_owned() catch |err| { b.deinit(); return err; };
@@ -287,7 +287,7 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
         names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; }, .index = n.index };
         copied += 1;
     }
-    const outcome: Error!Regex = from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
+    const outcome: !Regex = from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
     if (outcome) |_| {} else |_| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); }
     b.deinit();
     return outcome;
@@ -297,7 +297,7 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
 写法是常量的正则：编译期编好（程序、字符类做成常量数组），写法错、太大是编译错误；跑的时候只分配匹配用的内存，用完照样 deinit。
 编译期的缓冲有上限（指令 8192 条一份、字符类的区间 4096 段），装不下时改用 compile
 *//
-pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) mem.Error!Regex {
+pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) !Regex {
     const sp = comptime static_program(pattern);
     if (sp.bad_at != none) #compile_error_at(pattern, sp.bad_at, if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)" else "regex: bad pattern here");
     return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false) catch return error.out_of_memory;
@@ -347,7 +347,7 @@ fn static_program(pattern: []const u8) Static {
 }
 
 // 编好的程序 → Regex：分配 Pike VM 用的内存（两块：u32 的线程表 / 标记 / 栈，usize 的槽，再切成各部分）
-fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) Error!Regex {
+fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) !Regex {
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
@@ -396,14 +396,14 @@ const Vec(T: type) = struct {
         return self.items.len;
     }
 
-    fn push(self: *Self, x: T) Error!void {
+    fn push(self: *Self, x: T) !void {
         const n = self.items.len;
         if (n == self.cap) (try self.grow(n + 1));
         self.items = self.items.ptr[0 .. n + 1];
         self.items[n] = x;
     }
 
-    fn append(self: *Self, xs: []const T) Error!void {
+    fn append(self: *Self, xs: []const T) !void {
         const n = self.items.len;
         if (n + xs.len > self.cap) (try self.grow(n + xs.len));
         self.items = self.items.ptr[0 .. n + xs.len];
@@ -421,7 +421,7 @@ const Vec(T: type) = struct {
         self.items = self.items[0..n];
     }
 
-    fn grow(self: *Self, need: usize) Error!void {
+    fn grow(self: *Self, need: usize) !void {
         const a = self.a orelse return error.too_big;
         var cap = if (self.cap < 16) 16 else self.cap * 2;
         if (cap < need) cap = need;
@@ -431,7 +431,7 @@ const Vec(T: type) = struct {
     }
 
     // 交出装着的（按长度重新分配）；之后是空的
-    fn to_owned(self: *Self) Error![]T {
+    fn to_owned(self: *Self) ![]T {
         const a = self.a orelse return error.too_big;
         const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
@@ -478,7 +478,7 @@ const Builder = struct {
     }
 
     // 解析，编正着的（save 0、树、save 1、match）和倒着的（倒着的树、match）
-    fn build(self: *Builder, pattern: []const u8) Error!void {
+    fn build(self: *Builder, pattern: []const u8) !void {
         self.parser.p = pattern;
         const root = try self.parser.alt();
         if (self.parser.i != pattern.len) return error.syntax;
@@ -486,7 +486,7 @@ const Builder = struct {
         try self.emit_program(root, true, &self.rprog);
     }
 
-    fn emit_program(self: *Builder, root: u32, reverse: bool, out: *Vec(Inst)) Error!void {
+    fn emit_program(self: *Builder, root: u32, reverse: bool, out: *Vec(Inst)) !void {
         var e = Emitter{ .nodes = self.parser.nodes.items, .kids = self.parser.kids.items, .ranges = self.parser.ranges.items, .reverse, .prog = out, .classes = &self.classes, .trie = &self.trie, .leaves = &self.leaves };
         if (!reverse) (try e.inst(.{ .op = .save, .a = 0 }));
         try e.emit(root);
@@ -527,13 +527,13 @@ const Parser = struct {
         self.names.deinit();
     }
 
-    fn node(self: *Parser, n: Node) Error!u32 {
+    fn node(self: *Parser, n: Node) !u32 {
         try self.nodes.push(n);
         return (self.nodes.len() - 1) as u32;
     }
 
     // scratch[from..] 搬进 kids：返回在 kids 里的起点
-    fn take_kids(self: *Parser, from: usize) Error!u32 {
+    fn take_kids(self: *Parser, from: usize) !u32 {
         const at = self.kids.len() as u32;
         try self.kids.append(self.scratch.items[from..]);
         self.scratch.truncate(from);
@@ -541,7 +541,7 @@ const Parser = struct {
     }
 
     // a|b|c
-    fn alt(self: *Parser) Error!u32 {
+    fn alt(self: *Parser) !u32 {
         const from = self.scratch.len();
         const first = try self.concat();
         try self.scratch.push(first);
@@ -556,7 +556,7 @@ const Parser = struct {
         return self.node(.{ .kind = .alt, .a = at, .b = n as u32 });
     }
 
-    fn concat(self: *Parser) Error!u32 {
+    fn concat(self: *Parser) !u32 {
         const from = self.scratch.len();
         while (self.i < self.p.len and self.p[self.i] != '|' and self.p[self.i] != ')') {
             const x = try self.repeat();
@@ -570,7 +570,7 @@ const Parser = struct {
     }
 
     // 一个原子加上后面的 * + ? {m,n}
-    fn repeat(self: *Parser) Error!u32 {
+    fn repeat(self: *Parser) !u32 {
         var x = try self.atom();
         while (self.i < self.p.len) {
             const c = self.p[self.i];
@@ -626,7 +626,7 @@ const Parser = struct {
         return true;
     }
 
-    fn atom(self: *Parser) Error!u32 {
+    fn atom(self: *Parser) !u32 {
         if (self.i >= self.p.len) return error.syntax;
         const c = self.p[self.i];
         if (c == '(') {
@@ -691,7 +691,7 @@ const Parser = struct {
     }
 
     // 字面：(?i) 时换成和它折叠成同一个的那几个
-    fn lit(self: *Parser, cp: u32) Error!u32 {
+    fn lit(self: *Parser, cp: u32) !u32 {
         if (self.fold) {
             var buf: [8]u32 = undefined;
             const n = text.case_orbit(cp, &buf);
@@ -705,7 +705,7 @@ const Parser = struct {
     }
 
     // (?P<name> 或 (?<name>：给出名字；不是这两种时什么都没读、给 null（(?<= (?<! 这类环视不支持，是写法错）
-    fn group_name(self: *Parser) Error!?[]const u8 {
+    fn group_name(self: *Parser) !?[]const u8 {
         var j = self.i;
         if (j < self.p.len and self.p[j] == 'P') j += 1;
         if (j >= self.p.len or self.p[j] != '<') return null;
@@ -721,7 +721,7 @@ const Parser = struct {
         return name;
     }
 
-    fn next_cp(self: *Parser) Error!u32 {
+    fn next_cp(self: *Parser) !u32 {
         const d = text.decode(self.p[self.i..]);
         if (!d.ok) return error.syntax;
         self.i += d.len;
@@ -729,7 +729,7 @@ const Parser = struct {
     }
 
     // \ 后面（\b、字符类的转义、单个字符的转义）
-    fn escape(self: *Parser) Error!u32 {
+    fn escape(self: *Parser) !u32 {
         if (self.i >= self.p.len) return error.syntax;
         if (self.p[self.i] == 'b') {
             self.i += 1;
@@ -741,7 +741,7 @@ const Parser = struct {
     }
 
     // \d \w \s（只算 ASCII）、大写的反面、\p{…} \P{…}：区间加进 tmp；不是这些返回 false（什么都没读）
-    fn class_escape(self: *Parser) Error!bool {
+    fn class_escape(self: *Parser) !bool {
         const c = self.p[self.i];
         var buf: [4]Range = undefined;
         var n: usize = 0;
@@ -771,7 +771,7 @@ const Parser = struct {
     }
 
     // \p{名字} 或者 \p 加一个字母：一般类别（L、Lu……）、文字（Greek、Han……，不分大小写）、Any
-    fn unicode_class(self: *Parser, neg: bool) Error!void {
+    fn unicode_class(self: *Parser, neg: bool) !void {
         if (self.i >= self.p.len) return error.syntax;
         var name: []const u8 = self.p[self.i .. self.i + 1];
         if (self.p[self.i] == '{') {
@@ -807,7 +807,7 @@ const Parser = struct {
     }
 
     // 单个字符的转义：\n \t \r、\xHH、\x{H…}、标点和非 ASCII 的照字面；别的字母、数字留着以后用，算写法错
-    fn char_escape(self: *Parser) Error!u32 {
+    fn char_escape(self: *Parser) !u32 {
         const c = self.p[self.i];
         if (c == 'n' or c == 't' or c == 'r') {
             self.i += 1;
@@ -821,7 +821,7 @@ const Parser = struct {
         return self.next_cp();
     }
 
-    fn hex(self: *Parser) Error!u32 {
+    fn hex(self: *Parser) !u32 {
         var v: u32 = 0;
         if (self.i < self.p.len and self.p[self.i] == '{') {
             self.i += 1;
@@ -847,7 +847,7 @@ const Parser = struct {
     }
 
     // [abc] [^a-z] [\d_] [α-ω] [\p{Greek}]
-    fn bracket(self: *Parser) Error!u32 {
+    fn bracket(self: *Parser) !u32 {
         self.tmp.truncate(0);
         var neg = false;
         if (self.i < self.p.len and self.p[self.i] == '^') {
@@ -903,7 +903,7 @@ const Parser = struct {
     }
 
     // tmp 里的区间排好、合并（(?i) 时加上折叠成同一个的，neg 时再取反）放进 ranges，出一个 class 节点
-    fn class_from_tmp(self: *Parser, neg: bool) Error!u32 {
+    fn class_from_tmp(self: *Parser, neg: bool) !u32 {
         var n = self.merge_tmp();
         if (self.fold) {
             // 两遍：[K] 第一遍加进 k，第二遍才加得进同样折成 k 的开尔文符号
@@ -952,7 +952,7 @@ fn sort_ranges(rs: []Range) void {
 }
 
 // 加一段（按顺序来的）：和前一段挨着就并上
-fn add_merged(out: *Vec(Range), lo: u32, hi: u32) Error!void {
+fn add_merged(out: *Vec(Range), lo: u32, hi: u32) !void {
     const n = out.len();
     if (n > 0 and out.items[n - 1].hi + 1 == lo) {
         out.items[n - 1].hi = hi;
@@ -962,7 +962,7 @@ fn add_merged(out: *Vec(Range), lo: u32, hi: u32) Error!void {
 }
 
 // set（排好、不重叠）在 [0, max_cp] 里的补集，加到 out 后面
-fn push_complement(set: []const Range, out: *Vec(Range)) Error!void {
+fn push_complement(set: []const Range, out: *Vec(Range)) !void {
     var next: u32 = 0;
     for r in set {
         if (r.lo > next) (try out.push(.{ .lo = next, .hi = r.lo - 1 }));
@@ -1004,7 +1004,7 @@ const Emitter = struct {
         return self.prog.len() as u32;
     }
 
-    fn inst(self: *Emitter, in: Inst) Error!void {
+    fn inst(self: *Emitter, in: Inst) !void {
         if (self.prog.len() >= max_inst) return error.too_big;
         try self.prog.push(in);
     }
@@ -1024,7 +1024,7 @@ const Emitter = struct {
         self.prog.items[at as usize].b = if (lazy) body else out;
     }
 
-    fn emit(self: *Emitter, idx: u32) Error!void {
+    fn emit(self: *Emitter, idx: u32) !void {
         const n = self.nodes[idx as usize];
         switch (n.kind) {
             .empty => {},
@@ -1072,7 +1072,7 @@ const Emitter = struct {
     }
 
     // 先铺 lo 份，再是可选的：不限时是循环，限了是一串嵌套的可选（跳过一份就跳过剩下的全部）
-    fn repeat(self: *Emitter, n: Node) Error!void {
+    fn repeat(self: *Emitter, n: Node) !void {
         var k: u32 = 0;
         while (k < n.b) : (k += 1) (try self.emit(n.a));
         if (n.c == inf) { // L: split body, END; body; jmp L
@@ -1099,7 +1099,7 @@ const Emitter = struct {
     }
 
     // 字符类：ASCII 的部分一条指令（位图 / 区间 / 字节）；多字节的按 UTF-8 拆成字节区间的序列，插进前缀树，编成 split 链
-    fn class(self: *Emitter, rs: []const Range) Error!void {
+    fn class(self: *Emitter, rs: []const Range) !void {
         var ascii = Class{};
         var nascii: u32 = 0;
         var lo1: u32 = 0;
@@ -1146,7 +1146,7 @@ const Emitter = struct {
     }
 
     // trie 里从 k 开始的一串兄弟编成 split 链；叶子编成 range + jmp END（同一个区间的叶子只编一次，后面的直接跳过去）
-    fn alts(self: *Emitter, k0: u32, chain: *u32) Error!void {
+    fn alts(self: *Emitter, k0: u32, chain: *u32) !void {
         var k = k0;
         while (k != nil) {
             const t = self.trie.items[k as usize];
@@ -1181,13 +1181,13 @@ const Emitter = struct {
         }
     }
 
-    fn byte_range(self: *Emitter, lo: u8, hi: u8) Error!void {
+    fn byte_range(self: *Emitter, lo: u8, hi: u8) !void {
         if (lo == hi) return self.inst(.{ .op = .byte, .a = lo as u32 });
         return self.inst(.{ .op = .range, .a = lo as u32, .b = hi as u32 });
     }
 
     // [lo, hi]（都 ≥ 0x80）按 UTF-8 拆成序列：每个序列的各个字节各是一个区间、序列是它们的乘积（Russ Cox 的 utf8 ranges）
-    fn utf8_ranges(self: *Emitter, lo0: u32, hi0: u32) Error!void {
+    fn utf8_ranges(self: *Emitter, lo0: u32, hi0: u32) !void {
         var stack: [32]Range = undefined;
         stack[0] = .{ .lo = lo0, .hi = hi0 };
         var sp: usize = 1;
@@ -1254,7 +1254,7 @@ const Emitter = struct {
 
     // at 的孩子里 [lo, hi] 那个，没有就加在最后。正着的序列是按码点从小到大来的，共用前缀的只会是最后一个孩子：先看它（O(1)）；
     // 倒着的不按顺序，再从头找
-    fn child(self: *Emitter, at: u32, lo: u8, hi: u8) Error!u32 {
+    fn child(self: *Emitter, at: u32, lo: u8, hi: u8) !u32 {
         const last = self.trie.items[at as usize].last;
         if (last != nil and self.trie.items[last as usize].lo == lo and self.trie.items[last as usize].hi == hi) return last;
         if (self.reverse) {
@@ -1347,7 +1347,7 @@ const Dfa = struct {
 
     // 从 from 往后跑，返回匹配的结尾（leftmost_first 时是最左、优先级最高的那个；不然是最后一个），没有是 none。
     // anchored 时只从 from 开始；first 时碰到第一个匹配就返回（只问有没有）
-    fn forward(self: *Dfa, a: mem.Allocator, s: []const u8, from: usize, anchored: bool, first: bool) DfaError!usize {
+    fn forward(self: *Dfa, a: mem.Allocator, s: []const u8, from: usize, anchored: bool, first: bool) !usize {
         try self.prepare(a);
         var flags: u8 = if (anchored) 0 else searching;
         if (from == 0) flags |= at_start;
@@ -1370,7 +1370,7 @@ const Dfa = struct {
     }
 
     // 倒着的程序从 end 往回跑到 lo，返回最小的开头（[开头, end) 匹配），没有是 none
-    fn backward(self: *Dfa, a: mem.Allocator, s: []const u8, end: usize, lo: usize) DfaError!usize {
+    fn backward(self: *Dfa, a: mem.Allocator, s: []const u8, end: usize, lo: usize) !usize {
         try self.prepare(a);
         var flags: u8 = 0;
         if (end == s.len) flags |= at_start; // 倒着的“开头”是正着的结尾（倒着的程序里 $ 编成了 bol）
@@ -1396,7 +1396,7 @@ const Dfa = struct {
         return best;
     }
 
-    fn prepare(self: *Dfa, a: mem.Allocator) DfaError!void {
+    fn prepare(self: *Dfa, a: mem.Allocator) !void {
         self.clears = 0;
         if (self.mark.len == 0) {
             self.mark = try mem.alloc(a, u32, self.prog.len);
@@ -1405,7 +1405,7 @@ const Dfa = struct {
     }
 
     // 状态 si 吃字节 c 到哪个状态（缓存着；缓存满了先清掉，只留 si）
-    fn go(self: *Dfa, a: mem.Allocator, si_in: u32, c: u8) DfaError!u32 {
+    fn go(self: *Dfa, a: mem.Allocator, si_in: u32, c: u8) !u32 {
         var si = si_in;
         const idx = (si * self.nclass + self.byte_class[c] as u32) as usize;
         const t = self.trans.items[idx];
@@ -1416,7 +1416,7 @@ const Dfa = struct {
         return next;
     }
 
-    fn eof_match(self: *Dfa, a: mem.Allocator, si: u32) DfaError!bool {
+    fn eof_match(self: *Dfa, a: mem.Allocator, si: u32) !bool {
         if (self.states.items[si as usize].eof == 0) {
             const m = try self.closure(a, si, eof);
             self.states.items[si as usize].eof = if (m) 2 else 1;
@@ -1425,7 +1425,7 @@ const Dfa = struct {
     }
 
     // 吃 c：先按上下文走完 ε（碰到 match 记下），再让要吃字节的指令吃 c
-    fn step(self: *Dfa, a: mem.Allocator, si: u32, c: u32) DfaError!u32 {
+    fn step(self: *Dfa, a: mem.Allocator, si: u32, c: u32) !u32 {
         const flags = self.states.items[si as usize].flags;
         const m = try self.closure(a, si, c);
         self.nxt.clear();
@@ -1441,7 +1441,7 @@ const Dfa = struct {
 
     // 从 si 的指令（按优先级；searching 时最后加上新开的线程）走 ε：要吃字节的按顺序收进 cons，碰到 match 返回 true。
     // leftmost_first 时碰到 match 就停（优先级更低的都丢掉）
-    fn closure(self: *Dfa, a: mem.Allocator, si: u32, c: u32) DfaError!bool {
+    fn closure(self: *Dfa, a: mem.Allocator, si: u32, c: u32) !bool {
         const st = self.states.items[si as usize];
         self.round +%= 1;
         if (self.round == 0) { // 转了一圈：清掉标记重来
@@ -1490,7 +1490,7 @@ const Dfa = struct {
     }
 
     // 找一样的状态（标记、指令列表都一样），没有就加一个
-    fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) DfaError!u32 {
+    fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) !u32 {
         if ((self.states.len() + 1) * 2 > self.table.len) (try self.grow(a));
         var h: u64 = 0xcbf29ce484222325 ^ (flags as u64);
         for x in list { h = (h ^ (x as u64)) *% 0x100000001b3; }
@@ -1516,7 +1516,7 @@ const Dfa = struct {
         return true;
     }
 
-    fn grow(self: *Dfa, a: mem.Allocator) DfaError!void {
+    fn grow(self: *Dfa, a: mem.Allocator) !void {
         const n = if (self.table.len == 0) 64 else self.table.len * 2;
         const t = try mem.alloc(a, u32, n);
         for *x in t { x.* = 0; }
@@ -1536,7 +1536,7 @@ const Dfa = struct {
     }
 
     // 缓存满了：全清掉，只把 keep 这个状态再放回去（返回它新的下标）；一次匹配里清太多次就放弃，改用 Pike VM
-    fn reset(self: *Dfa, a: mem.Allocator, keep: u32) DfaError!u32 {
+    fn reset(self: *Dfa, a: mem.Allocator, keep: u32) !u32 {
         self.clears += 1;
         if (self.clears > 8) return error.gave_up;
         const st = self.states.items[keep as usize];

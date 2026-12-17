@@ -137,11 +137,11 @@ pub const Seq(I: type) = struct {
 
     // 收进新的 List（调用方 deinit 它）
     @releases
-    pub fn collect(self: Self, a: mem.Allocator) mem.Error!List(T) {
+    pub fn collect(self: Self, a: mem.Allocator) !List(T) {
         var s = self;
         var out: List(T) = .{};
         while (s.next()) |x| (out.push(a, x) catch |err| { out.deinit(a); s.deinit(); return err; });
-        const outcome: mem.Error!List(T) = out;
+        const outcome: !List(T) = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         s.deinit();
         return outcome;

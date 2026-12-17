@@ -49,7 +49,7 @@ import std.io;
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
         // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）

@@ -41,7 +41,7 @@ pub const Watcher = struct {
     root: []u8, // Linux：监视的目录（递归时补监视用）
     dirs: HashMap(i32, []u8), // Linux：监视号 → 相对的目录（根是空的）
 
-    pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) FsError!Watcher {
+    pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) !Watcher {
         const buf = mem.alloc(a, u64, 8192) catch return error.out_of_memory; // 64 KB
         const root = mem.dupe(a, u8, dir) catch { mem.free(a, buf); return error.out_of_memory; };
         var w = Watcher{
@@ -62,7 +62,7 @@ pub const Watcher = struct {
             mem.free(a, root); mem.free(a, buf);
             return e;
         };
-        const outcome: FsError!Watcher = w;
+        const outcome: !Watcher = w;
         if (outcome) |_| {} else |_| { mem.free(a, root); mem.free(a, buf); }
         return outcome;
     }
@@ -84,7 +84,7 @@ pub const Watcher = struct {
     }
 
     // 等下一个变化
-    pub fn next(self: *Watcher, io: Io) FsError!Change {
+    pub fn next(self: *Watcher, io: Io) !Change {
         while (true) {
             if (self.at < self.have) {
                 if (try self.take()) |c| return c;
@@ -98,14 +98,14 @@ pub const Watcher = struct {
     }
 
     // 从 buf 里取一个事件（跳过的返回 null）：按系统解析（watch_events.*.bsl 填好 path、给出哪种变化），这里去重
-    fn take(self: *Watcher) FsError!?Change {
+    fn take(self: *Watcher) !?Change {
         const kind = (try watch_take(self)) orelse return null;
         if (kind == .overflow) return Change{ .kind = .overflow, .path = "" };
         return self.emit(kind);
     }
 
     // 和这一批里上一个报的一样就不报
-    fn emit(self: *Watcher, kind: ChangeKind) FsError!?Change {
+    fn emit(self: *Watcher, kind: ChangeKind) !?Change {
         if (kind == self.last_kind and self.path.items == self.last_path.items) return null;
         self.last_kind = kind;
         self.last_path.clear();

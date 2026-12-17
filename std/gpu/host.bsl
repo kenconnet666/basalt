@@ -37,7 +37,7 @@ const max_bindings: u32 = 16;
 // push constant 最多几个字节：Vulkan 保证的 maxPushConstantsSize 的最小值；管线布局都按它声明（计算核用到的是它的前面一段）
 const max_push: u32 = 128;
 
-fn check(r: vk.Result) Error!void {
+fn check(r: vk.Result) !void {
     if (r != vk.success) return error.vulkan;
 }
 
@@ -56,7 +56,7 @@ pub const Device = struct {
     fence: u64 = 0,
     descriptors: u64 = 0, // 描述符池：一个集、至多 max_bindings 个存储缓冲，每次下发重置
 
-    pub fn init(a: mem.Allocator) Error!Device {
+    pub fn init(a: mem.Allocator) !Device {
         const name = if (builtin.os == .windows) "vulkan-1.dll" else if (builtin.os == .macos) "libvulkan.1.dylib" else "libvulkan.so.1";
         var lib = sys.Library.open(name) catch return error.no_vulkan;
         const f = vk.Fns.load(&lib) orelse {
@@ -79,13 +79,13 @@ pub const Device = struct {
         check(f.create_fence(d.device, &.{}, null, &d.fence)) catch |err| { d.deinit(); return err; };
         const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
         check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors)) catch |err| { d.deinit(); return err; };
-        const outcome: Error!Device = d;
+        const outcome: !Device = d;
         if (outcome) |_| {} else |_| { d.deinit(); }
         return outcome;
     }
 
     // 第一个有计算队列的物理设备
-    fn pick(self: *Device) Error!void {
+    fn pick(self: *Device) !void {
         var n: u32 = 16;
         var devices: [16]vk.Handle = undefined;
         const r = self.f.enumerate_physical_devices(self.instance, &n, &devices);
@@ -119,11 +119,11 @@ pub const Device = struct {
     }
 
     // n 个 T 的存储缓冲（宿主看得见：items 直接读写；内容没初始化）
-    pub fn buffer(self: *Device, T: type, n: usize) Error!DeviceBuffer(T) {
+    pub fn buffer(self: *Device, T: type, n: usize) !DeviceBuffer(T) {
         const f = &self.f;
         const size: u64 = #max(n * #size_of(T), 4) as u64;
         var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
-        const run_buffer: Fn() Error!DeviceBuffer(T) = || => {
+        const run_buffer: Fn() !DeviceBuffer(T) = || => {
             try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
             var req = vk.MemoryRequirements{};
             f.get_buffer_memory_requirements(self.device, b.handle, &req);
@@ -149,14 +149,14 @@ pub const Device = struct {
     }
 
     // 计算核：spv 是 .spv 的字节（#gpu_module 给的），entry 是 @kernel 的函数名
-    pub fn kernel(self: *Device, spv: []const u8, entry: []const u8) Error!Kernel {
+    pub fn kernel(self: *Device, spv: []const u8, entry: []const u8) !Kernel {
         if (spv.len == 0 or spv.len % 4 != 0) return error.vulkan;
         // Vulkan 要按 4 字节对齐的字：嵌进程序的字节不一定对齐，拷一份
         const words = mem.alloc(self.a, u32, spv.len / 4) catch return error.out_of_memory;
         mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
         var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch { mem.free(self.a, words); return error.out_of_memory; } };
         check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module)) catch |err| { k.deinit(); mem.free(self.a, words); return err; };
-        const outcome: Error!Kernel = k;
+        const outcome: !Kernel = k;
         if (outcome) |_| {} else |_| { k.deinit(); }
         mem.free(self.a, words);
         return outcome;
@@ -210,7 +210,7 @@ pub const Kernel = struct {
     }
 
     // 管线：描述符集 0 的 n 个存储缓冲（绑定 0、1……）、这个入口
-    fn build(self: *Kernel, n: u32) Error!void {
+    fn build(self: *Kernel, n: u32) !void {
         self.drop_pipeline();
         const f = &self.dev.f;
         const d = self.dev.device;
@@ -232,7 +232,7 @@ pub const Kernel = struct {
 
     // 下发：args 是元组（.{ out, src, 2.0 as f32 }），缓冲（DeviceBuffer 或者它的指针）按先后绑定（描述符集 0 的绑定 0、1……），
     // 32 / 64 位的数按先后排进 push constant；groups 是三个方向的工作组数；等 GPU 跑完再返回
-    pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) Error!void {
+    pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) !void {
         comptime {
             if (buffer_count(A) > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
             if (push_bytes(A) > max_push) #compile_error("a dispatch's numbers (push constants) take at most 128 bytes");
@@ -257,7 +257,7 @@ pub const Kernel = struct {
         return self.submit(handles[0..n], push[0..used], groups);
     }
 
-    fn submit(self: *Kernel, buffers: []const u64, push: []const u8, groups: [3]u32) Error!void {
+    fn submit(self: *Kernel, buffers: []const u64, push: []const u8, groups: [3]u32) !void {
         const n = buffers.len as u32;
         if (self.pipeline == 0 or self.bindings != n) (try self.build(n));
         const dev = self.dev;

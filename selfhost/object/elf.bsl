@@ -6,7 +6,7 @@ import std.core.mem.leb128;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
 import std.diag.sym.frame.{Scopes, coro_marker};
-import .x64.{Bytes, Error, Function, Frame, Type};
+import .x64.{Bytes, Function, Frame, Type};
 
 const Section = struct {
     name: []const u8,
@@ -19,7 +19,7 @@ const Section = struct {
     entry: u64 = 0,
 };
 
-fn symbol(o: *Bytes, name: u32, info: u8, section: u16, size: u64) Error!void {
+fn symbol(o: *Bytes, name: u32, info: u8, section: u16, size: u64) !void {
     try o.dword(name);
     try o.byte(info);
     try o.byte(0);
@@ -28,7 +28,7 @@ fn symbol(o: *Bytes, name: u32, info: u8, section: u16, size: u64) Error!void {
     try o.quad(size);
 }
 
-fn rela(o: *Bytes, at: u64, sym: u32, kind: u32, addend: i64) Error!void {
+fn rela(o: *Bytes, at: u64, sym: u32, kind: u32, addend: i64) !void {
     try o.quad(at);
     try o.dword(kind);
     try o.dword(sym);
@@ -36,7 +36,7 @@ fn rela(o: *Bytes, at: u64, sym: u32, kind: u32, addend: i64) Error!void {
 }
 
 // CIE 用 zR、pcrel|sdata4。每次改变 rsp/rbp 都在指令结束处更新 CFA，包含尾声。
-fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8 {
+fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) ![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(0);
     try o.dword(0);
@@ -89,7 +89,7 @@ const TypeTable = struct {
     }
 };
 
-fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) Error!dw.Sections {
+fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) !dw.Sections {
     const a = arena.allocator();
     var types = TypeTable{ .data = try mem.alloc(a, dw.Type, f.types.len + 8), .ids = try mem.alloc(a, u32, f.types.len) };
     for def, i in f.types, [0..) {
@@ -161,7 +161,7 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         // R_X86_64_64 写运行地址，R_X86_64_32 写合并后调试段的节内偏移。
         rela(if (r.section == .info) info_rel else line_rel, r.offset, target, if (r.target == .text) 1 else 10, r.addend as i64) catch |cause| { refs.deinit(a); return cause; };
     }
-    const outcome: Error!dw.Sections = sections;
+    const outcome: !dw.Sections = sections;
     refs.deinit(a);
     return outcome;
 }
@@ -172,9 +172,9 @@ fn reloc_section(name: []const u8, rel: *const Bytes, target: u32) Section {
     return .{ .name, .body = rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab, .info = target, .entry = 24 };
 }
 
-pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
+pub fn encode(a: mem.Allocator, f: *const Function) ![]u8 {
     var arena = mem.Arena.init(a);
-    const run_encode: Fn() Error![]u8 = || => {
+    const run_encode: Fn() ![]u8 = || => {
         const layout = try f.layout(&arena, false);
         var symbols = Bytes.init(&arena);
         var strings = Bytes.init(&arena);

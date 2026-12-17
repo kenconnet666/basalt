@@ -41,7 +41,7 @@ pub const Pool(T: type) = struct {
     }
 
     // 一个 T（没初始化）；用完 destroy
-    pub fn create(self: *Self) Error!*T {
+    pub fn create(self: *Self) !*T {
         if (self.free_slots) |slot| {
             self.free_slots = slot.next;
             return slot as *T;
@@ -66,7 +66,7 @@ pub const Pool(T: type) = struct {
     }
 
     // 新的一块：格子数是上一块的两倍
-    fn grow(self: *Self) Error!void {
+    fn grow(self: *Self) !void {
         const head = align_forward(#size_of(Block), Self.slot_align());
         var slots = first_slots;
         if (self.blocks) |block| slots = (block.size - head) / Self.slot_size() * 2;

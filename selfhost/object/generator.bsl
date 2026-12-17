@@ -8,7 +8,6 @@ import ..sema.hir;
 import ..sema.types;
 import .x64;
 import .abi;
-import .lower.{Error};
 
 const ptr_slot: u32 = 8;
 const mode_slot: u32 = 12;
@@ -30,7 +29,7 @@ const Context = struct {
     states: ArenaList(u32),
     exits: ArenaList(u32),
 
-    fn declare(self: *Context, local: *hir.Local) Error!u32 {
+    fn declare(self: *Context, local: *hir.Local) !u32 {
         if (!word(local.ty) or local.hidden or local.align != 0 or self.offsets.contains(local)) return error.unsupported;
         const offset = promise + 8 + (self.fields.len() as u32) * 8;
         try self.fields.push(.{ .name = local.name, .ty = .u64, .param = local.is_param, .offset, .start = 0 });
@@ -38,12 +37,12 @@ const Context = struct {
         return offset;
     }
 
-    fn address(self: *Context, x: *hir.Expr) Error!u32 {
+    fn address(self: *Context, x: *hir.Expr) !u32 {
         if (x.data != .local) return error.unsupported;
         return self.offsets.get(x.data.local) orelse return error.unsupported;
     }
 
-    fn operand(self: *Context, x: *hir.Expr, reg: u8) Error!void {
+    fn operand(self: *Context, x: *hir.Expr, reg: u8) !void {
         switch (x.data) {
             .local => try abi.load(&self.code, reg, frame, (try self.address(x)) as i32, 8, false),
             .int => |v| {
@@ -55,7 +54,7 @@ const Context = struct {
         }
     }
 
-    fn binary(self: *Context, op: hir.BinOp, lhs: *hir.Expr, rhs: *hir.Expr) Error!void {
+    fn binary(self: *Context, op: hir.BinOp, lhs: *hir.Expr, rhs: *hir.Expr) !void {
         try self.operand(lhs, rax);
         try self.operand(rhs, r10);
         switch (op) {
@@ -66,7 +65,7 @@ const Context = struct {
         }
     }
 
-    fn value(self: *Context, x: *hir.Expr) Error!void {
+    fn value(self: *Context, x: *hir.Expr) !void {
         if (!word(x.ty) and x.data != .int) return error.unsupported;
         if (x.data == .binary) {
             const b = x.data.binary;
@@ -74,11 +73,11 @@ const Context = struct {
         } else try self.operand(x, rax);
     }
 
-    fn save(self: *Context, offset: u32) Error!void {
+    fn save(self: *Context, offset: u32) !void {
         try abi.store(&self.code, rax, frame, offset as i32, 8);
     }
 
-    fn branch(self: *Context, opcode: []const u8) Error!u32 {
+    fn branch(self: *Context, opcode: []const u8) !u32 {
         try self.code.add(opcode);
         const at = self.code.pos();
         try self.code.dword(0);
@@ -90,7 +89,7 @@ const Context = struct {
     }
 };
 
-pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *const LineIndex) Error!x64.Function {
+pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *const LineIndex) !x64.Function {
     if (f.promise != null or f.has_errors or f.naked or f.variadic or f.is_extern or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
     if (!word(f.yields orelse return error.unsupported)) return error.unsupported;
     const body = (f.body orelse return error.unsupported).stmts.items;

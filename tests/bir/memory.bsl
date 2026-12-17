@@ -82,13 +82,13 @@ fn narrow(x: u32) u8 {
 const Problem = error{missing};
 
 @inline(.never)
-fn lookup(items: []const u32, i: usize) Problem!u32 {
+fn lookup(items: []const u32, i: usize) !u32 {
     if (i >= items.len) return error.missing;
     return items[i];
 }
 
 @inline(.never)
-fn relay_error(items: []const u32, i: usize) Problem!u32 {
+fn relay_error(items: []const u32, i: usize) !u32 {
     const value = try lookup(items, i);
     return value + 1;
 }
@@ -99,12 +99,12 @@ fn force(items: []const u32, i: usize) u32 {
 }
 
 @inline(.never)
-fn ensure(present: bool) Problem!void {
+fn ensure(present: bool) !void {
     if (!present) return error.missing;
 }
 
 @inline(.never)
-fn forward(present: bool) Problem!void {
+fn forward(present: bool) !void {
     try ensure(present);
 }
 
@@ -137,7 +137,7 @@ fn recover(items: []const u32, i: usize) ?u32 {
     return lookup(items, i) catch null;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const alloc = mem.c_allocator();
     var args = try io.process.args(alloc);
     const n = args.list.len;

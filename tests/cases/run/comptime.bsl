@@ -72,7 +72,7 @@ fn name_of(x: u32) []const u8 {
 
 const ParseError = error{bad};
 
-fn parse(s: []const u8) ParseError!u32 {
+fn parse(s: []const u8) !u32 {
     var v: u32 = 0;
     for ch in s {
         if (ch < '0' or ch > '9') return error.bad;

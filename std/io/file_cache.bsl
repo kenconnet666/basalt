@@ -111,7 +111,7 @@ pub const FileCache = struct {
     }
 
     // 整个文件（归缓存：别放、别改）
-    pub fn read(self: *FileCache, io: Io, path: []const u8) FsError![]const u8 {
+    pub fn read(self: *FileCache, io: Io, path: []const u8) ![]const u8 {
         const old = self.texts.get_ptr(path);
         if (old) |e| {
             if (fresh(e.seen)) return e.text;
@@ -136,13 +136,13 @@ pub const FileCache = struct {
     }
 
     // stat（不存在是 not_found，也记下来）
-    pub fn stat(self: *FileCache, io: Io, path: []const u8) FsError!Stat {
+    pub fn stat(self: *FileCache, io: Io, path: []const u8) !Stat {
         if (self.probes.get(path)) |p| {
             if (fresh(p.seen)) return p.st orelse return error.not_found;
         }
         const seen = self.now(path);
         var got: ?Stat = null;
-        var failure: ?FsError = null;
+        var failure: ?anyerror = null;
         if (io.stat(path)) |st| got = st else |e| failure = e;
         if (failure) |e| {
             if (e != error.not_found) return e; // 别的错不记：下次再问
@@ -169,7 +169,7 @@ pub const FileCache = struct {
     }
 
     // 目录里的条目（归缓存：别放、别改）
-    pub fn read_dir(self: *FileCache, io: Io, dir: []const u8) FsError![]const DirEntry {
+    pub fn read_dir(self: *FileCache, io: Io, dir: []const u8) ![]const DirEntry {
         const old = self.listings.get_ptr(dir);
         if (old) |l| {
             if (fresh(l.seen)) return l.entries;
@@ -227,7 +227,7 @@ fn watch_loop(r: *FileCache.Root, w: *Watcher) void {
 }
 
 // 比较用的写法：/ 分隔，Windows 上小写（路径不分大小写），去掉结尾的 /
-fn comparable(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
+fn comparable(a: mem.Allocator, p: []const u8) ![]u8 {
     const out = try mem.dupe(a, u8, p);
     for *c in out {
         if (c.* == '\\') c.* = '/';
@@ -261,7 +261,7 @@ test "文件缓存：没变给同一份；改了重读（监视着的目录等�
     write_file(fs, f, "one") catch |err| { mem.free(a, g); mem.free(a, f); mem.free(a, dir); mem.free(a, tmp); return err; };
     blocking().delete(g) catch {};
     var c = FileCache.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         c.watch(fs, dir);
         const t1 = try c.read(fs, f);
         try #expect(t1 == "one");

@@ -46,7 +46,7 @@ pub const Session = struct {
     }
 
     // path 的文字换成 text（null 是回到磁盘上的）
-    pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) mem.Error!void {
+    pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) !void {
         var arena = mem.Arena.init(self.a);
         const key = io.path.absolute(arena.allocator(), path).!;
         if (self.overlay.remove_entry(key)) |old| {
@@ -61,16 +61,16 @@ pub const Session = struct {
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（destroy 放掉）
-    pub fn analyze(self: *Session, path: []const u8) mem.Error!*Analysis {
+    pub fn analyze(self: *Session, path: []const u8) !*Analysis {
         return Analysis.run(self.a, path, &self.overlay, null);
     }
 
     // 补全：path 的文字换成 text（光标处的名字换成了探针）再查一遍，探针记下那里能写的名字（不记索引）
-    pub fn probe(self: *Session, path: []const u8, text: []const u8, p: *Probe) mem.Error!*Analysis {
+    pub fn probe(self: *Session, path: []const u8, text: []const u8, p: *Probe) !*Analysis {
         var arena = mem.Arena.init(self.a);
         const al = arena.allocator();
         var ov: HashMap([]const u8, []u8) = .{}; // 借着 overlay 的文字，只换 path 的
-        const run_probe: Fn() mem.Error!*Analysis = || => {
+        const run_probe: Fn() !*Analysis = || => {
             var it = self.overlay.iter();
             while (it.next()) |e| (try ov.put(al, e.key, e.value));
             try ov.put(al, io.path.absolute(al, path).!, try mem.dupe(al, u8, text));
@@ -95,7 +95,7 @@ pub const Analysis = struct {
     loaded: bool = false,
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
 
-    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) mem.Error!*Analysis {
+    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) !*Analysis {
         const self = try mem.create(gpa, Analysis);
         self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
         const al = self.arena.allocator();
@@ -174,7 +174,7 @@ pub const Analysis = struct {
         return self.text_of(unit).offset_of(pos, enc) as u32;
     }
 
-    pub fn location(self: *const Analysis, a: mem.Allocator, s: Span, enc: Encoding) mem.Error!protocol.Location {
+    pub fn location(self: *const Analysis, a: mem.Allocator, s: Span, enc: Encoding) !protocol.Location {
         return .{ .uri = try lsp.path_to_uri(a, self.path_of(s.unit)), .range = self.range(s, enc) };
     }
 
@@ -197,7 +197,7 @@ pub const FileDiagnostics = struct {
 };
 
 // 按文件分好的诊断：装模块时的（语法错、import 找不到）和检查的；从 a 分配
-pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Error![]FileDiagnostics {
+pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]FileDiagnostics {
     var files: List(FileDiagnostics) = .{};
     for u in [0..an.unit_count()) { (try files.push(a, .{ .path = an.path_of(u as u32) })); } // C 头文件翻出来的模块没有路径（是空的）：不发
     for d in an.prog.diags.items {
@@ -227,7 +227,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
 }
 
 // 检查的一条诊断 → LSP 的（附注成 relatedInformation）
-pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: Encoding) mem.Error!protocol.Diagnostic {
+pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: Encoding) !protocol.Diagnostic {
     var related: List(protocol.DiagnosticRelatedInformation) = .{};
     for n in d.notes.items {
         if (!an.known(n.span)) continue;

@@ -32,7 +32,7 @@ fn loops() void {
     io.println(" done");
 }
 
-fn plain(fail: bool) anyerror!void {
+fn plain(fail: bool) !void {
     defer io.print(" d");
     errdefer io.print(" e");
     if (fail) return error.bad;
@@ -40,18 +40,18 @@ fn plain(fail: bool) anyerror!void {
     return;
 }
 
-fn mixed() anyerror!void {
+fn mixed() !void {
     defer io.print(" d1");
     errdefer io.print(" e2");
     return error.bad;
 }
 
-fn inner(fail: bool) anyerror!void {
+fn inner(fail: bool) !void {
     if (fail) return error.bad;
     return;
 }
 
-fn forward(fail: bool) anyerror!void {
+fn forward(fail: bool) !void {
     errdefer io.print(" e");
     return inner(fail);
 }

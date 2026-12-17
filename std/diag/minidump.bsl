@@ -71,22 +71,22 @@ pub const Dump = struct {
     exception: ?Exception = null,
 };
 
-fn put16(o: *List(u8), a: mem.Allocator, v: u16) Error!void {
+fn put16(o: *List(u8), a: mem.Allocator, v: u16) !void {
     o.push(a, #trunc(u8, v)) catch return error.out_of_memory;
     o.push(a, #trunc(u8, v >> 8)) catch return error.out_of_memory;
 }
 
-fn put32(o: *List(u8), a: mem.Allocator, v: u32) Error!void {
+fn put32(o: *List(u8), a: mem.Allocator, v: u32) !void {
     try put16(o, a, #trunc(u16, v));
     try put16(o, a, #trunc(u16, v >> 16));
 }
 
-fn put64(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
+fn put64(o: *List(u8), a: mem.Allocator, v: u64) !void {
     try put32(o, a, #trunc(u32, v));
     try put32(o, a, #trunc(u32, v >> 32));
 }
 
-fn zeros(o: *List(u8), a: mem.Allocator, n: usize) Error!void {
+fn zeros(o: *List(u8), a: mem.Allocator, n: usize) !void {
     for _ in [0..n) { o.push(a, 0) catch return error.out_of_memory; }
 }
 
@@ -98,7 +98,7 @@ const Data = struct {
 
     const Seen = struct { ptr: usize, len: usize, at: u32 };
 
-    fn add(self: *Data, a: mem.Allocator, b: []const u8) Error!u32 {
+    fn add(self: *Data, a: mem.Allocator, b: []const u8) !u32 {
         const key = #int_from_ptr(b.ptr);
         for s in self.seen.items { if (s.ptr == key and s.len == b.len) return s.at; }
         while (self.bytes.items.len % 8 != 0) self.bytes.push(a, 0) catch return error.out_of_memory;
@@ -109,19 +109,19 @@ const Data = struct {
     }
 
     // MINIDUMP_STRING：字节数（不含结尾）、UTF-16 字符、两个字节的 0
-    fn add_string(self: *Data, a: mem.Allocator, s: []const u16) Error!u32 {
+    fn add_string(self: *Data, a: mem.Allocator, s: []const u16) !u32 {
         var t: List(u8) = .{};
         put32(&t, a, (s.len * 2) as u32) catch |err| { t.deinit(a); return err; };
         for c in s { (put16(&t, a, c) catch |err| { t.deinit(a); return err; }); }
         put16(&t, a, 0) catch |err| { t.deinit(a); return err; };
-        const outcome: Error!u32 = self.add(a, t.items);
+        const outcome: !u32 = self.add(a, t.items);
         t.deinit(a);
         return outcome;
     }
 };
 
 // 一份转储的全部字节（调用方用 a 释放）
-pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
+pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     var streams: u32 = 4 + 1 + 1; // 系统、线程、模块、内存、杂项（进程号）+ 有异常时的异常
     if (d.exception == null) streams -= 1;
     // 内存表：每个线程的栈 + 额外的区域，按地址排
@@ -154,7 +154,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
     var data = Data{ .start = exc_at + (if (d.exception != null) exc_len else 0) };
 
     var out: List(u8) = .{};
-    const run_encode: Fn() Error![]u8 = || => {
+    const run_encode: Fn() ![]u8 = || => {
         // 文件头
         try put32(&out, a, 0x504d444d); // "MDMP"
         try put32(&out, a, 0xa793); // 版本
@@ -262,7 +262,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
 }
 
 // 现在写一份当前进程的转储到 path。ex：未处理的异常的 EXCEPTION_POINTERS 的地址（没有异常是 0）
-pub fn write(a: mem.Allocator, path: []const u8, ex: usize) Error!void {
+pub fn write(a: mem.Allocator, path: []const u8, ex: usize) !void {
     var arena = mem.Arena.init(a);
     const aa = arena.allocator();
     const d = os_collect(aa, ex, 0) catch |err| { arena.deinit(); return err; };
@@ -273,7 +273,7 @@ pub fn write(a: mem.Allocator, path: []const u8, ex: usize) Error!void {
 
 // 以后进程里有未处理的异常（访问违例、栈溢出……）时，在 dir 里写 basalt-<进程号>-<时间>.dmp，再交给原来的处理（运行时的崩溃报告、退出码 102）。
 // 一个进程装一次；a 要一直有效（崩溃时用它分配）
-pub fn install(a: mem.Allocator, dir: []const u8) Error!void {
+pub fn install(a: mem.Allocator, dir: []const u8) !void {
     try os_install(a, dir);
 }
 
@@ -313,7 +313,7 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
     const params = [_]u64{ 1, 0xdead };
     const d = Dump{ .time = 5, .pid = 4242, .threads = &threads, .modules = &modules, .exception = .{ .thread_id = 77, .code = 0xc0000005, .address = 0x1234, .params = &params, .context = &ctx } };
     const b = try encode(a, &d);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(u32_at(b, 0) == 0x504d444d);
         try #expect(u32_at(b, 8) == 6); // 系统、线程、模块、内存、杂项、异常
         try #expect(u32_at(b, 20) == 5);
@@ -349,7 +349,7 @@ test "minidump：写自己这个进程的转储（Windows），线程、模块�
     const path = "minidump_test.dmp";
     try write(a, path, 0);
     const bytes = try io.read_file(io.blocking(), a, path);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(u32_at(bytes, 0) == 0x504d444d);
         const th = find_stream(bytes, 3).!;
         const nthreads = u32_at(bytes, th[0] as usize);

@@ -69,7 +69,7 @@ pub const Text = struct {
     lines: []const u32, // 每行开头的字节偏移，第一个是 0（text.line_starts）
 
     // 行表从 a 分配；bytes 不拷
-    pub fn init(a: mem.Allocator, bytes: []const u8) mem.Error!Text {
+    pub fn init(a: mem.Allocator, bytes: []const u8) !Text {
         return .{ .bytes, .lines = try text.line_starts(a, bytes) };
     }
 
@@ -142,13 +142,13 @@ const Doc = struct {
     }
 
     // 重算每行的开头
-    fn reindex(self: *Doc, a: mem.Allocator) mem.Error!void {
+    fn reindex(self: *Doc, a: mem.Allocator) !void {
         const fresh = try text.line_starts(a, self.bytes.items);
         mem.free(a, self.lines);
         self.lines = fresh;
     }
 
-    fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) mem.Error!void {
+    fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) !void {
         switch (c) {
             .text_document_content_change_partial => |p| {
                 const s = self.view().span_of(p.range, enc);
@@ -181,7 +181,7 @@ pub const Documents = struct {
     }
 
     // didOpen：已经开着的换成新的（规格说不会发生，照新的来）
-    pub fn open(self: *Documents, item: protocol.TextDocumentItem) mem.Error!void {
+    pub fn open(self: *Documents, item: protocol.TextDocumentItem) !void {
         var d = Doc{ .uri = try mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
         d.language_id = mem.dupe(self.a, u8, item.language_id) catch |err| { d.deinit(self.a); return err; };
         d.bytes.append_slice(self.a, item.text) catch |err| { d.deinit(self.a); return err; };
@@ -196,7 +196,7 @@ pub const Documents = struct {
     }
 
     // didChange：按顺序套上每一处改动（后一处的位置是按套完前一处的文字算的）；没开着的不管
-    pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) mem.Error!void {
+    pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) !void {
         var g = self.lock.lock(self.fs);
         const d = self.map.get_ptr(p.text_document.uri) orelse { g.deinit(); return; };
         for c in p.content_changes { (d.apply(self.a, c, self.encoding) catch |err| { g.deinit(); return err; }); }
@@ -215,9 +215,9 @@ pub const Documents = struct {
     }
 
     // 拷一份（从 a 分配）；没开着是 null
-    pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) mem.Error!?Snapshot {
+    pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) !?Snapshot {
         var g = self.lock.lock(self.fs);
-        const run_get: Fn() mem.Error!?Snapshot = || => {
+        const run_get: Fn() !?Snapshot = || => {
             const d = self.map.get_ptr(uri) orelse return null;
             return Snapshot{
                 .uri = try mem.dupe(a, u8, d.uri),
@@ -239,7 +239,7 @@ pub const Documents = struct {
     }
 
     // 开着的文档的 URI（各拷一份，从 a 分配）
-    pub fn uris(self: *Documents, a: mem.Allocator) mem.Error![][]u8 {
+    pub fn uris(self: *Documents, a: mem.Allocator) ![][]u8 {
         var g = self.lock.lock(self.fs);
         const out = mem.alloc(a, []u8, self.map.len()) catch |err| { g.deinit(); return err; };
         var n: usize = 0;
@@ -252,7 +252,7 @@ pub const Documents = struct {
             out[n] = mem.dupe(a, u8, e.key) catch |err| { rollback(); g.deinit(); return err; };
             n += 1;
         }
-        const outcome: mem.Error![][]u8 = out;
+        const outcome: ![][]u8 = out;
         if (outcome) |_| {} else |_| { rollback(); }
         g.deinit();
         return outcome;
@@ -269,7 +269,7 @@ pub const Documents = struct {
 // ---------------------------------------------------------------- 文件的 URI 和路径
 
 // file:///C:/x/y.bsl → C:/x/y.bsl（%xx 解开）；Linux 的 file:///home/x → /home/x
-pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
+pub fn uri_to_path(a: mem.Allocator, uri: []const u8) ![]u8 {
     var rest = uri;
     if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
@@ -291,15 +291,15 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
     }
     // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
     if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
-    const outcome: mem.Error![]u8 = out.to_owned_slice(a);
+    const outcome: ![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
 
 // 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
-pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+pub fn path_to_uri(a: mem.Allocator, path: []const u8) ![]u8 {
     var out: List(u8) = .{};
-    const run_path_to_uri: Fn() mem.Error![]u8 = || => {
+    const run_path_to_uri: Fn() ![]u8 = || => {
         try out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///");
         const digits = "0123456789ABCDEF";
         for c0 in path {
@@ -354,7 +354,7 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
     var docs = Documents.init(io.blocking(), a);
     docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" }) catch |err| { docs.deinit(); return err; };
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const before = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
         const changes = [_]protocol.TextDocumentContentChangeEvent{
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
@@ -382,7 +382,7 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
 
 test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头的 /" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         if (io.path.drive_letters) {
             try #expect((try uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");

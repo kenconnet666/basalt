@@ -8,7 +8,7 @@ import std.io;
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
 
-fn check(a: mem.Allocator, size: usize, align: usize) anyerror!void {
+fn check(a: mem.Allocator, size: usize, align: usize) !void {
     const p = a.alloc(size, align) orelse return error.out_of_memory;
     if (#int_from_ptr(p) % align != 0) { a.free(p, size, align); return error.bad_alignment; };
     if (size != 0) {
@@ -19,7 +19,7 @@ fn check(a: mem.Allocator, size: usize, align: usize) anyerror!void {
     a.free(p, size, align);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     if (a.alloc(~(0 as usize), 64)) |ptr| {
         a.free(ptr, ~(0 as usize), 64);

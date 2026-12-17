@@ -18,12 +18,12 @@ const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
 
 // 修整过的字节（从 a 分配，调用的人放）；不像 SPIR-V 的原样拷一份
-pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
+pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
     const words = try mem.alloc(a, u32, n);
     for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
-    if (words[0] != magic) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
+    if (words[0] != magic) { const exit_value: ![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
 
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
@@ -36,7 +36,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     while (at < n) {
         const count = (words[at] >> 16) as usize;
         const op = words[at] & 0xFFFF;
-        if (count == 0 or at + count > n) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return exit_value; };
+        if (count == 0 or at + count > n) { const exit_value: ![]u8 = mem.dupe(a, u8, bytes); calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return exit_value; };
         const w = words[at .. at + count];
         if (op == op_function and count >= 3) {
             func = w[2];
@@ -56,7 +56,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     }
     // 第二遍：改写入口的接口，别的照拷
     var out: List(u32) = .{};
-    const run_trim_interfaces: Fn() mem.Error![]u8 = || => {
+    const run_trim_interfaces: Fn() ![]u8 = || => {
         try out.append_slice(a, words[0..5]);
         at = 5;
         while (at < n) {
@@ -101,14 +101,14 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     return outcome;
 }
 
-fn new_set(al: mem.Allocator) mem.Error!*Set(u32) {
+fn new_set(al: mem.Allocator) !*Set(u32) {
     const s = try mem.create(al, Set(u32));
     s.* = .{};
     return s;
 }
 
 // 入口的调用树里用到的变量
-fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) mem.Error!Set(u32) {
+fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) !Set(u32) {
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
     var todo: List(u32) = .{};
@@ -124,7 +124,7 @@ fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)),
             while (it.next()) |g| (todo.push(al, g) catch |err| { todo.deinit(al); seen.deinit(al); return err; });
         }
     }
-    const outcome: mem.Error!Set(u32) = out;
+    const outcome: !Set(u32) = out;
     todo.deinit(al);
     seen.deinit(al);
     return outcome;

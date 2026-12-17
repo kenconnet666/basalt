@@ -219,7 +219,7 @@ import std.core.testing;
 import std.core.time;
 
 // 同一时钟刻度可能有并行用例启动。只使用这次调用亲自创建的目录。
-fn fix_test_dir(al: mem.Allocator, stamp: u64) anyerror![]const u8 {
+fn fix_test_dir(al: mem.Allocator, stamp: u64) ![]const u8 {
     const fs = io.blocking();
     try fs.make_path("basalt-out");
     var index: usize = 0;
@@ -323,14 +323,14 @@ test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
-fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) anyerror![]const u8 {
+fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) ![]const u8 {
     const dir = try fix_test_dir(al, time.Instant.now().ns);
     const result = fix_in_dir(a, al, dir, before, clean);
     try io.blocking().delete_tree(al, dir);
     return result;
 }
 
-fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []const u8, clean: bool) anyerror![]const u8 {
+fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []const u8, clean: bool) ![]const u8 {
     const file = try fmt.alloc_print(al, $"{dir}/app.bsl");
     try io.write_file(io.blocking(), file, before);
     try #expect(fix_cmd(a, &.{ "--check", file }) == 1);

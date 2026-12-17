@@ -37,7 +37,7 @@ pub const RootStore = struct {
     }
 
     // 加一份 DER 的证书（拷一份）；解析不了的不加、返回假
-    pub fn add_der(self: *RootStore, der: []const u8) mem.Error!bool {
+    pub fn add_der(self: *RootStore, der: []const u8) !bool {
         const copy = try mem.dupe(self.a, u8, der);
         const cert = x509.Certificate.parse(copy) catch {
             mem.free(self.a, copy);
@@ -49,7 +49,7 @@ pub const RootStore = struct {
     }
 
     // PEM 里的每个 CERTIFICATE；返回加了几个
-    pub fn add_pem(self: *RootStore, pem: []const u8) mem.Error!usize {
+    pub fn add_pem(self: *RootStore, pem: []const u8) !usize {
         const begin = "-----BEGIN CERTIFICATE-----";
         const end = "-----END CERTIFICATE-----";
         var rest = pem;
@@ -64,17 +64,17 @@ pub const RootStore = struct {
             const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
             if (self.add_der(buf.items.ptr[0..n]) catch |err| { buf.deinit(self.a); return err; }) added += 1;
         }
-        const outcome: mem.Error!usize = added;
+        const outcome: !usize = added;
         buf.deinit(self.a);
         return outcome;
     }
 
     // 系统的根证书；一个都没有是 no_roots
-    pub fn system(a: mem.Allocator) Error!RootStore {
+    pub fn system(a: mem.Allocator) !RootStore {
         var self = RootStore.init(a);
         add_system(&self) catch |err| { self.deinit(); return err; }; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
         if (self.certs.items.len == 0) { self.deinit(); return error.no_roots; };
-        const outcome: Error!RootStore = self;
+        const outcome: !RootStore = self;
         if (outcome) |_| {} else |_| { self.deinit(); }
         return outcome;
     }

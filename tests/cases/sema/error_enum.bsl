@@ -15,8 +15,8 @@ fn inferred_record(v: !Data) void {
     _ = v; // #error(S002): cannot discard
 }
 
-fn bad_flags(v: !Bits) void { // #error(S002): needs a non-flags enum
-    _ = v;
+fn inferred_flags(v: !Bits) void {
+    _ = v; // #error(S002): cannot discard
 }
 
 const Legacy = error{denied};

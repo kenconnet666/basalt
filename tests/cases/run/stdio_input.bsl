@@ -18,7 +18,7 @@ fn close_fd(fd: i32) void {
     if (builtin.os == .windows) _ = _close(fd) else _ = close(fd);
 }
 
-fn pipe_input() anyerror!void {
+fn pipe_input() !void {
     var fds: [2]i32 = undefined;
     const win = builtin.os == .windows;
     const rc = if (win) _pipe(&fds, 4096, 0x8000) else posix.pipe_cloexec(&fds);
@@ -40,7 +40,7 @@ fn pipe_input() anyerror!void {
     try #expect((try reader.read(&buf)) == 0);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try pipe_input();
     const a = mem.c_allocator();
     const name = "BASALT_ENV_ROUNDTRIP";
@@ -59,7 +59,7 @@ pub fn main() anyerror!void {
     mem.set(&long, 'X');
     io.process.set_env(&long, "long") catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     const value = (io.process.env_var(a, &long) catch |err| { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return err; }) orelse { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return error.missing_long; };
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         try #expect(value == "long");
         try #expect_error(error.invalid_argument, io.process.set_env("", "bad"));
         try #expect_error(error.invalid_argument, io.process.set_env("a=b", "bad"));

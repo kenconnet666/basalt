@@ -39,12 +39,12 @@ const Builder = struct {
     locals: List(Binding) = .{},
     loops: List(Loop) = .{},
 
-    fn find(self: *Builder, l: *hir.Local) anyerror!*Binding {
+    fn find(self: *Builder, l: *hir.Local) !*Binding {
         for *b in self.locals.items { if (b.local == l) return b; }
         return error.local;
     }
 
-    fn arguments(self: *Builder, args: []*hir.Expr, aggregate: bool = false) anyerror![]Id {
+    fn arguments(self: *Builder, args: []*hir.Expr, aggregate: bool = false) ![]Id {
         const ids = mem.alloc(self.f.a, Id, args.len).!;
         for x, i in args, [0..) {
             // 整块未初始化的字段不用先分配一个同样大的临时值。
@@ -63,7 +63,7 @@ const Builder = struct {
     }
 
     // 表达式的值与被改写的外层局部量共同合流。每支只看见条件求值后的绑定。
-    fn choose(self: *Builder, x: *hir.Expr, test: *hir.Expr, yes: ?*hir.Expr, no: ?*hir.Expr) anyerror!Id {
+    fn choose(self: *Builder, x: *hir.Expr, test: *hir.Expr, yes: ?*hir.Expr, no: ?*hir.Expr) !Id {
         if (!ir.passable(x.ty)) return error.condition_type;
         const cond = try self.expr(test);
         const origin = self.bb;
@@ -107,7 +107,7 @@ const Builder = struct {
         return self.f.put(self.bb, x.ty, span, .{ .address = loc });
     }
 
-    fn address(self: *Builder, x: *hir.Expr, for_ref: bool = false) anyerror!Id {
+    fn address(self: *Builder, x: *hir.Expr, for_ref: bool = false) !Id {
         // Thread(void) 仍保存结果字段的地址。只取址，不读取 void 作为值。
         if (!ir.passable(x.ty) and !(for_ref and x.ty.data == .void_ and x.data == .field)) return error.place;
         var p = x;
@@ -161,11 +161,11 @@ const Builder = struct {
     }
 
     // 保留仍可见变量的新值，只撤销表达式内部的声明和词法作用域。
-    fn sequence(self: *Builder, x: *hir.Expr) anyerror!?Id {
+    fn sequence(self: *Builder, x: *hir.Expr) !?Id {
         const se = x.data.stmt_expr;
         const scope = self.f.scope;
         const count = self.locals.items.len;
-        const run_sequence: Fn() anyerror!?Id = || => {
+        const run_sequence: Fn() !?Id = || => {
             try self.block(se.body);
             if (!self.open()) return null;
             if (se.value) |value| return self.evaluate(value);
@@ -182,7 +182,7 @@ const Builder = struct {
         return self.f.put(self.bb, x.ty, x.span, op);
     }
 
-    fn binary(self: *Builder, ty: *Type, op: hir.BinOp, lhs: Id, rhs: Id, span: Span) anyerror!Id {
+    fn binary(self: *Builder, ty: *Type, op: hir.BinOp, lhs: Id, rhs: Id, span: Span) !Id {
         if (ty.data == .pointer and ty.data.pointer.many and (op == .add or op == .sub)) {
             return self.f.put(self.bb, ty, span, .{ .offset = .{ .base = lhs, .count = rhs, .subtract = op == .sub } });
         }
@@ -190,7 +190,7 @@ const Builder = struct {
         return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
     }
 
-    fn call(self: *Builder, x: *hir.Expr) anyerror!ir.Call {
+    fn call(self: *Builder, x: *hir.Expr) !ir.Call {
         switch (x.data) {
             .iface_call => |c| {
                 if (!ir.callable(c.sig)) return error.call;
@@ -214,7 +214,7 @@ const Builder = struct {
     }
 
     // 只有继续执行的路径才能向合流块交值。noreturn 调用本身是终止指令。
-    fn evaluate(self: *Builder, x: *hir.Expr) anyerror!?Id {
+    fn evaluate(self: *Builder, x: *hir.Expr) !?Id {
         if (x.data == .stmt_expr) return self.sequence(x);
         if (x.ty.data != .noreturn) return try self.expr(x);
         switch (x.data) {
@@ -235,7 +235,7 @@ const Builder = struct {
         return null;
     }
 
-    fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
+    fn expr(self: *Builder, x: *hir.Expr) !Id {
         if (!ir.result(x.ty)) return error.type;
         switch (x.data) {
             .local => |l| {
@@ -434,7 +434,7 @@ const Builder = struct {
     }
 
     // 清理体可以再开作用域或循环，期间列表可能扩容。只保存下标，倒序处理进入时已有的项。
-    fn cleanup(self: *Builder, start: usize, errors: hir.ErrExit) anyerror!void {
+    fn cleanup(self: *Builder, start: usize, errors: hir.ErrExit) !void {
         const scope = self.f.scope;
         var i = self.cleanups.items.len;
         while (i > start and self.open()) {
@@ -455,7 +455,7 @@ const Builder = struct {
         }
         self.f.scope = scope;
     }
-    fn return_stmt(self: *Builder, span: Span, r: hir.Return) anyerror!void {
+    fn return_stmt(self: *Builder, span: Span, r: hir.Return) !void {
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
@@ -466,11 +466,11 @@ const Builder = struct {
         if (self.open()) self.f.finish(self.bb, span, if (result) |id| .{ .ret = id } else .ret_void);
     }
 
-    fn scoped(self: *Builder, s: *hir.Stmt) anyerror!void {
+    fn scoped(self: *Builder, s: *hir.Stmt) !void {
         const count = self.locals.items.len;
         const scope = self.f.scope;
         const start = self.cleanups.items.len;
-        const run_scoped: Fn() anyerror!void = || => {
+        const run_scoped: Fn() !void = || => {
             try self.stmt(s);
             if (self.open()) (try self.cleanup(start, .no));
         };
@@ -482,14 +482,14 @@ const Builder = struct {
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
-    fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *List(Exit)) anyerror!void {
+    fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *List(Exit)) !void {
         self.restore(before);
         self.bb = entry;
         if (s) |body| (try self.scoped(body));
         if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() }).!;
     }
 
-    fn merge(self: *Builder, exits: []const Exit, span: Span, result_block: ?Id = null) anyerror!void {
+    fn merge(self: *Builder, exits: []const Exit, span: Span, result_block: ?Id = null) !void {
         if (exits.len == 0) return;
         self.restore(exits[0].values);
         if (exits.len == 1 and result_block == null) {
@@ -524,7 +524,7 @@ const Builder = struct {
         changed.deinit(self.f.a);
     }
 
-    fn branch(self: *Builder, x: hir.If, span: Span) anyerror!void {
+    fn branch(self: *Builder, x: hir.If, span: Span) !void {
         // 编译期折叠的 switch 在 HIR 中只保留选中的体，包在 if (true) 里。
         if (x.cond.data == .bool_) {
             if (x.cond.data.bool_) (try self.scoped(x.then)) else if (x.otherwise) |s| (try self.scoped(s));
@@ -542,7 +542,7 @@ const Builder = struct {
         exits.deinit(self.f.a);
     }
 
-    fn dispatch(self: *Builder, sw: hir.Switch, span: Span) anyerror!void {
+    fn dispatch(self: *Builder, sw: hir.Switch, span: Span) !void {
         if (!ir.switch_key(sw.subject.ty)) return error.switch_key;
         const subject = try self.expr(sw.subject);
         const before = self.snapshot();
@@ -565,7 +565,7 @@ const Builder = struct {
     }
 
     // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
-    fn jump(self: *Builder, target: *hir.While, is_break: bool) anyerror!void {
+    fn jump(self: *Builder, target: *hir.While, is_break: bool) !void {
         var i = self.loops.items.len;
         while (i != 0) {
             i -= 1;
@@ -582,7 +582,7 @@ const Builder = struct {
         return error.jump_target;
     }
 
-    fn loop(self: *Builder, w: *hir.While, span: Span) anyerror!void {
+    fn loop(self: *Builder, w: *hir.While, span: Span) !void {
         if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
         const body = w.body orelse return error.loop;
         const slot = self.loops.items.len;
@@ -649,7 +649,7 @@ const Builder = struct {
         _ = self.loops.pop();
     }
 
-    fn block(self: *Builder, blk: *hir.Block) anyerror!void {
+    fn block(self: *Builder, blk: *hir.Block) !void {
         if (blk.inlined) |callee| self.f.enter(blk.call_site, callee);
         const start = self.cleanups.items.len;
         for s in blk.stmts.items {
@@ -660,7 +660,7 @@ const Builder = struct {
         self.cleanups.items = self.cleanups.items[0..start];
     }
 
-    fn stmt(self: *Builder, s: *hir.Stmt) anyerror!void {
+    fn stmt(self: *Builder, s: *hir.Stmt) !void {
         switch (s.data) {
             .expr => |x| _ = try self.evaluate(x),
             .same_len => |x| {
@@ -731,7 +731,7 @@ const Builder = struct {
     }
 };
 
-pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) anyerror!ir.Function {
+pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) !ir.Function {
     const sig = src.ty.!.data.function;
     if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };

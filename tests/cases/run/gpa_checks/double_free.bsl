@@ -4,7 +4,7 @@
 import std.core.mem;
 import std.heap;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = heap.gpa();
     const p = try mem.alloc(a, u8, 40);
     mem.free(a, p);

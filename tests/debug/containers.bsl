@@ -5,7 +5,7 @@ import std.core.mem;
 import std.core.collections.{List, HashMap, Deque, Set};
 import std.core.atomic.{Atomic};
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var xs: List(i32) = .{};
     xs.push(a, 4) catch |err| { xs.deinit(a); return err; };

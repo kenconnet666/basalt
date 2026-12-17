@@ -8,7 +8,7 @@ fn forty_two() u32 {
     return 42;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 });
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
     tasks.group(pool, |g| => {

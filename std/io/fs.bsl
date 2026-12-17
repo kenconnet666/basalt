@@ -52,35 +52,35 @@ fn lock_os(f: File, kind: LockKind, wait: bool) bool {
 pub const File = struct {
     handle: i64,
 
-    pub fn read(self: File, io: Io, buf: []u8) FsError!usize {
+    pub fn read(self: File, io: Io, buf: []u8) !usize {
         return io.read(self, buf);
     }
 
-    pub fn write_all(self: File, io: Io, data: []const u8) FsError!void {
+    pub fn write_all(self: File, io: Io, data: []const u8) !void {
         var done: usize = 0;
         while (done < data.len) done += (try io.write(self, data[done..]));
     }
 
     // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
-    pub fn read_op(self: File, io: Io, buf: []u8) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf, .offset = no_offset } });
+    pub fn read_op(self: File, io: Io, buf: []u8) Pending(!usize) {
+        return pending(io, !usize, .{ .read = .{ .f = self, .buf, .offset = no_offset } });
     }
 
-    pub fn write_op(self: File, io: Io, data: []const u8) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data, .offset = no_offset } });
+    pub fn write_op(self: File, io: Io, data: []const u8) Pending(!usize) {
+        return pending(io, !usize, .{ .write = .{ .f = self, .data, .offset = no_offset } });
     }
 
-    pub fn read_at_op(self: File, io: Io, buf: []u8, offset: u64) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf, .offset } });
+    pub fn read_at_op(self: File, io: Io, buf: []u8, offset: u64) Pending(!usize) {
+        return pending(io, !usize, .{ .read = .{ .f = self, .buf, .offset } });
     }
 
-    pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data, .offset } });
+    pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(!usize) {
+        return pending(io, !usize, .{ .write = .{ .f = self, .data, .offset } });
     }
 
     // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
     //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
-    pub fn lock(self: File, io: Io, kind: LockKind) FsError!void {
+    pub fn lock(self: File, io: Io, kind: LockKind) !void {
         if (!io.lock_file(self, kind, true)) return error.access_denied;
     }
 
@@ -93,7 +93,7 @@ pub const File = struct {
         io.unlock_file(self);
     }
 
-    pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {
+    pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(!void) {
         var done: usize = 0;
         while (done < data.len) done += (try await self.write_op(io, data[done..]));
     }
@@ -119,29 +119,29 @@ IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上�
 要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些同步的写法和能 await 的写法（pending、各类型的 _op）都经它。
 *//
 pub const Io = interface {
-    fn open(self: *Self, path: []const u8, opts: OpenOptions) FsError!File;
+    fn open(self: *Self, path: []const u8, opts: OpenOptions) !File;
     fn close(self: *Self, f: File) void;
     // 交给它一个要等的操作：还在做（做完时叫醒 op.frame）返回 true；做完了（结果已经在 op.res 里）返回 false
     fn submit(self: *Self, op: *Op) bool;
     // 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个有栈协程）；ctx 归调用方管，start 跑完以前别放。
     // 返回取消它用的句柄（事件版有，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
-    fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
+    fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque;
     // 跑一个无栈任务（frame 是还没开始的任务的帧）：事件版交给循环（一个任务单元，只占帧），阻塞版一个线程跑完；
     // 根任务做完时调 done(ctx)（帧由它放）。返回取消用的句柄（同 spawn）
-    fn spawn_task(self: *Self, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
+    fn spawn_task(self: *Self, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque;
     // 取消 spawn / spawn_task 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
     fn cancel(self: *Self, unit: *anyopaque) void;
     // 叫醒等 addr 的（1 个或者全部）
     fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
     // 不用等的网络、监视、进程的操作（net.bsl、watch.bsl、process.bsl 经它们）
-    fn tcp_listen(self: *Self, addr: Address) NetError!Socket;
-    fn local_listen(self: *Self, path: []const u8) NetError!Socket;
-    fn udp_bind(self: *Self, addr: Address) NetError!Socket;
+    fn tcp_listen(self: *Self, addr: Address) !Socket;
+    fn local_listen(self: *Self, path: []const u8) !Socket;
+    fn udp_bind(self: *Self, addr: Address) !Socket;
     fn close_socket(self: *Self, s: Socket) void;
     // 文件监视（watch.bsl）的句柄；关用 close
-    fn watch_open(self: *Self, path: []const u8) FsError!i64;
+    fn watch_open(self: *Self, path: []const u8) !i64;
     // 起子进程（process.bsl；管道的父进程这头用 read / write / close）
-    fn process_spawn(self: *Self, cmd: *const Command) ProcessError!Child;
+    fn process_spawn(self: *Self, cmd: *const Command) !Child;
     // 结束子进程和它起的进程
     fn process_kill(self: *Self, c: *Child) void;
 
@@ -155,51 +155,51 @@ pub const Io = interface {
     }
 
     // 读进 buf，返回读了几个（0 是读完了）
-    pub fn read(self: *Self, f: File, buf: []u8) FsError!usize {
+    pub fn read(self: *Self, f: File, buf: []u8) !usize {
         return self.perform(.{ .read = .{ .f, .buf, .offset = no_offset } }).n;
     }
 
     // 写一些，返回写了几个
-    pub fn write(self: *Self, f: File, data: []const u8) FsError!usize {
+    pub fn write(self: *Self, f: File, data: []const u8) !usize {
         return self.perform(.{ .write = .{ .f, .data, .offset = no_offset } }).n;
     }
 
-    pub fn read_at(self: *Self, f: File, buf: []u8, offset: u64) FsError!usize {
+    pub fn read_at(self: *Self, f: File, buf: []u8, offset: u64) !usize {
         return self.perform(.{ .read = .{ .f, .buf, .offset } }).n;
     }
 
-    pub fn write_at(self: *Self, f: File, data: []const u8, offset: u64) FsError!usize {
+    pub fn write_at(self: *Self, f: File, data: []const u8, offset: u64) !usize {
         return self.perform(.{ .write = .{ .f, .data, .offset } }).n;
     }
 
     // ---- 没有异步的系统接口的几样：接口的方法，默认事件版交给常驻线程（run_blocking）、阻塞版就地做；
     // io.SimIo 换成内存里的文件系统（所以要经接口，不直接调系统）
 
-    fn stat(self: *Self, path: []const u8) FsError!Stat {
+    fn stat(self: *Self, path: []const u8) !Stat {
         return run_blocking(self as Io, stat_path, .{path});
     }
 
     // 删文件或空目录（目录不空是 not_empty）
-    fn delete(self: *Self, path: []const u8) FsError!void {
+    fn delete(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, delete_path, .{path});
     }
 
     // 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）
-    fn touch(self: *Self, path: []const u8) FsError!void {
+    fn touch(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, touch_path, .{path});
     }
 
     // 改名（目标已经有了就换掉）
-    fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void {
+    fn rename(self: *Self, from: []const u8, to: []const u8) !void {
         return run_blocking(self as Io, rename_path, .{ from, to });
     }
 
-    fn make_dir(self: *Self, path: []const u8) FsError!void {
+    fn make_dir(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, make_dir_path, .{path});
     }
 
     // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
-    fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+    fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) ![]DirEntry {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
     }
 
@@ -215,7 +215,7 @@ pub const Io = interface {
     }
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
-    pub fn make_path(self: *Self, path: []const u8) FsError!void {
+    pub fn make_path(self: *Self, path: []const u8) !void {
         for i in [0 .. path.len + 1) {
             if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;
             if (path[i - 1] == ':') continue; // C: 这样的盘符
@@ -226,7 +226,7 @@ pub const Io = interface {
     }
 
     // 删掉整个目录树（文件也行）；不在了不算错（同 rm -rf、Zig 的 deleteTree）。a 只在读目录时临时用
-    pub fn delete_tree(self: *Self, a: mem.Allocator, path: []const u8) FsError!void {
+    pub fn delete_tree(self: *Self, a: mem.Allocator, path: []const u8) !void {
         const entries = self.read_dir(a, path) catch |e| {
             if (e == error.not_found) return;
             if (e == error.not_dir) return self.delete(path); // 是文件
@@ -240,7 +240,7 @@ pub const Io = interface {
         };
     }
 
-    fn delete_entries(self: *Self, a: mem.Allocator, path: []const u8, entries: []DirEntry) FsError!void {
+    fn delete_entries(self: *Self, a: mem.Allocator, path: []const u8, entries: []DirEntry) !void {
         for e in entries {
             const child = join_rel(a, path, e.name) catch return error.out_of_memory;
             const removed = if (e.is_dir) self.delete_tree(a, child) else self.delete(child);
@@ -250,7 +250,7 @@ pub const Io = interface {
     }
 
     // 睡 d（被取消时提前醒、返回 error.canceled）
-    pub fn sleep(self: *Self, d: time.Duration) Canceled!void {
+    pub fn sleep(self: *Self, d: time.Duration) !void {
         if (self.perform(.{ .sleep = d }).is_canceled()) return error.canceled;
     }
 
@@ -259,42 +259,42 @@ pub const Io = interface {
         _ = self.perform(.{ .futex_wait = .{ .addr, .expect } });
     }
 
-    pub fn tcp_accept(self: *Self, l: Socket) NetError!Socket {
+    pub fn tcp_accept(self: *Self, l: Socket) !Socket {
         return self.perform(.{ .accept = l }).sock;
     }
 
-    pub fn tcp_connect(self: *Self, addr: Address) NetError!Socket {
+    pub fn tcp_connect(self: *Self, addr: Address) !Socket {
         return self.perform(.{ .connect = addr }).sock;
     }
 
     // 收进 buf，返回收了几个（0 是对方关了）
-    pub fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize {
+    pub fn sock_recv(self: *Self, s: Socket, buf: []u8) !usize {
         return self.perform(.{ .recv = .{ .s, .buf } }).sent;
     }
 
     // 发一些，返回发了几个
-    pub fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize {
+    pub fn sock_send(self: *Self, s: Socket, data: []const u8) !usize {
         return self.perform(.{ .send = .{ .s, .data } }).sent;
     }
 
-    pub fn local_accept(self: *Self, l: Socket) NetError!Socket {
+    pub fn local_accept(self: *Self, l: Socket) !Socket {
         return self.perform(.{ .local_accept = l }).sock;
     }
 
-    pub fn local_connect(self: *Self, path: []const u8) NetError!Socket {
+    pub fn local_connect(self: *Self, path: []const u8) !Socket {
         return self.perform(.{ .local_connect = path }).sock;
     }
 
-    pub fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize {
+    pub fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) !usize {
         return self.perform(.{ .send_to = .{ .s, .data, .to } }).sent;
     }
 
-    pub fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram {
+    pub fn udp_recv_from(self: *Self, s: Socket, buf: []u8) !Datagram {
         return self.perform(.{ .recv_from = .{ .s, .buf } }).dgram;
     }
 
     // 读一批原始的文件变化（0 是系统的缓冲满了）
-    pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize {
+    pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) !usize {
         return self.perform(.{ .watch_read = .{ .h, .buf, .recursive } }).n;
     }
 
@@ -358,10 +358,10 @@ pub const CallReq = struct { start: *fn (?*anyopaque) void, ctx: ?*anyopaque };
 pub const Res = union(enum) {
     done, // 没有结果的（futex_wait、call）、睡够了
     canceled, // 睡的时候被取消了
-    n: FsError!usize, // 文件的读写、watch_read
-    sent: NetError!usize, // 套接字的收发
-    sock: NetError!Socket, // accept / connect
-    dgram: NetError!Datagram,
+    n: !usize, // 文件的读写、watch_read
+    sent: !usize, // 套接字的收发
+    sock: !Socket, // accept / connect
+    dgram: !Datagram,
     exit: u32, // 子进程的退出码
 
     pub fn is_canceled(self: Res) bool {
@@ -387,20 +387,21 @@ pub const Pending(R: type) = struct {
 
     pub fn await_resume(self: *Self) R {
         const r = self.op.res;
-        if (R == Canceled!void) {
+        if (R == !void) {
             if (r.is_canceled()) return error.canceled;
             return;
-        } else if (R == FsError!usize) {
-            return r.n;
-        } else if (R == NetError!usize) {
-            return r.sent;
-        } else if (R == NetError!Socket) {
+        } else if (R == !usize) { // 文件读写放在 .n，套接字收发放在 .sent
+            return switch (r) {
+                .sent => |sent| sent,
+                else => r.n,
+            };
+        } else if (R == !Socket) {
             return r.sock;
-        } else if (R == NetError!TcpStream) {
+        } else if (R == !TcpStream) {
             return TcpStream{ .sock = try r.sock };
-        } else if (R == NetError!LocalStream) {
+        } else if (R == !LocalStream) {
             return LocalStream{ .sock = try r.sock };
-        } else if (R == NetError!Datagram) {
+        } else if (R == !Datagram) {
             return r.dgram;
         } else if (R == u32) {
             return r.exit;
@@ -418,8 +419,8 @@ pub fn pending(io: Io, R: type, req: Req) Pending(R) {
 }
 
 // 能 await 的 sleep
-pub fn sleep_op(io: Io, d: time.Duration) Pending(Canceled!void) {
-    return pending(io, Canceled!void, .{ .sleep = d });
+pub fn sleep_op(io: Io, d: time.Duration) Pending(!void) {
+    return pending(io, !void, .{ .sleep = d });
 }
 
 // 能 await 的 futex_wait（io.Mutex 这些的 _op 版搭在它上面）
@@ -524,7 +525,7 @@ const Blocked(F: type, A: type) = struct {
 };
 
 // 打开成功才调用回调，返回成功或错误时都先关文件。回调借用文件，不能自行关闭或带到外面。
-pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) FsError!void) FsError!void {
+pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) !void) !void {
     const file = try io.open(path, options);
     const result = body(file);
     io.close(file);
@@ -532,7 +533,7 @@ pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) 
 }
 
 // 整个文件读进来（从 a 分配）
-pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
+pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
     var out: collections.List(u8) = .{};
     with_open(io, path, .{}, |f| => {
         var buf: [65536]u8 = undefined;
@@ -552,7 +553,7 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
 }
 
 // 写整个文件（没有就建、有就清空）
-pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
+pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
     return with_open(io, path, .{ .read = false, .write = true, .create = true, .truncate = true }, |f| => f.write_all(io, data));
 }
 
@@ -582,7 +583,7 @@ pub const WalkEntry = struct {
 // 文件夹 root 下所有的文件（递归，同 Zig 的 Dir.walk；2026-12-13 从编译器里收拢来的：explain、fmt / fix、包的哈希各写过一份）：
 // 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去）。root 读不了是错误，
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
-pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) FsError![][]u8 {
+pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) ![][]u8 {
     var out: collections.List([]u8) = .{};
     walk_into(io, a, root, "", skip, &out) catch |err| {
         discard_walk(a, &out);
@@ -605,7 +606,7 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
     mem.free(a, paths);
 }
 
-fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) FsError!void {
+fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) !void {
     const dir = if (rel.len == 0) (try mem.dupe(a, u8, root)) else join_rel(a, root, rel) catch return error.out_of_memory;
     const listing = io.read_dir(a, dir);
     mem.free(a, dir);
@@ -618,7 +619,7 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
     return result;
 }
 
-fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) FsError!void {
+fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) !void {
     for e in entries {
         const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
         if (skip) |f| {
@@ -640,7 +641,7 @@ fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, ski
     }
 }
 
-fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
+fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) ![]u8 {
     const sep = if (x.ends_with("/") or x.ends_with("\\")) "" else "/";
     const out = try mem.alloc(a, u8, x.len + sep.len + y.len);
     mem.copy(out, x);
@@ -653,7 +654,7 @@ fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
 // 临时文件的编号：几个线程 / 进程同时写同一个文件时各用各的临时文件（只差在换上去的先后）
 var tmp_serial: u64 = 0;
 
-pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) FsError!void {
+pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) !void {
     // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
@@ -666,7 +667,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     return result;
 }
 
-fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) FsError!void {
+fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) !void {
     try write_file(io, tmp_path, data);
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
@@ -683,7 +684,7 @@ pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
 // ---------------------------------------------------------------- 阻塞版
 
 pub const Blocking = struct {
-    pub fn open(self: *Blocking, path: []const u8, opts: OpenOptions) FsError!File {
+    pub fn open(self: *Blocking, path: []const u8, opts: OpenOptions) !File {
         _ = self;
         return open_file(path, opts, false);
     }
@@ -701,7 +702,7 @@ pub const Blocking = struct {
     }
 
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
-    pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         _ = self;
         var t = try thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx });
         t.detach();
@@ -709,7 +710,7 @@ pub const Blocking = struct {
     }
 
     // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
-    pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         _ = self;
         var t = try thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx });
         t.detach();
@@ -727,17 +728,17 @@ pub const Blocking = struct {
         sync.futex_wake(addr, all);
     }
 
-    pub fn tcp_listen(self: *Blocking, addr: Address) NetError!Socket {
+    pub fn tcp_listen(self: *Blocking, addr: Address) !Socket {
         _ = self;
         return tcp_listen_sync(addr);
     }
 
-    pub fn local_listen(self: *Blocking, path: []const u8) NetError!Socket {
+    pub fn local_listen(self: *Blocking, path: []const u8) !Socket {
         _ = self;
         return local_listen_sync(path);
     }
 
-    pub fn udp_bind(self: *Blocking, addr: Address) NetError!Socket {
+    pub fn udp_bind(self: *Blocking, addr: Address) !Socket {
         _ = self;
         return udp_bind_sync(addr);
     }
@@ -747,12 +748,12 @@ pub const Blocking = struct {
         close_sock(s);
     }
 
-    pub fn watch_open(self: *Blocking, path: []const u8) FsError!i64 {
+    pub fn watch_open(self: *Blocking, path: []const u8) !i64 {
         _ = self;
         return watch_open_path(path, false);
     }
 
-    pub fn process_spawn(self: *Blocking, cmd: *const Command) ProcessError!Child {
+    pub fn process_spawn(self: *Blocking, cmd: *const Command) !Child {
         _ = self;
         return spawn_child(cmd, false);
     }
@@ -792,40 +793,40 @@ pub fn close_file(f: File) void {
     os_close_file(f);
 }
 
-pub fn read_sync(f: File, buf: []u8) FsError!usize {
+pub fn read_sync(f: File, buf: []u8) !usize {
     return os_read_sync(f, buf);
 }
 
-pub fn write_sync(f: File, data: []const u8) FsError!usize {
+pub fn write_sync(f: File, data: []const u8) !usize {
     return os_write_sync(f, data);
 }
 
-pub fn read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
+pub fn read_at_sync(f: File, buf: []u8, offset: u64) !usize {
     return os_read_at_sync(f, buf, offset);
 }
 
-pub fn write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
+pub fn write_at_sync(f: File, data: []const u8, offset: u64) !usize {
     return os_write_at_sync(f, data, offset);
 }
 
 // 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
-pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
+pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
     return os_open_file(path, opts, overlapped);
 }
 
-pub fn stat_path(path: []const u8) FsError!Stat {
+pub fn stat_path(path: []const u8) !Stat {
     return os_stat_path(path);
 }
 
-pub fn touch_path(path: []const u8) FsError!void {
+pub fn touch_path(path: []const u8) !void {
     return os_touch_path(path);
 }
 
-pub fn delete_path(path: []const u8) FsError!void {
+pub fn delete_path(path: []const u8) !void {
     return os_delete_path(path);
 }
 
-pub fn rename_path(from: []const u8, to: []const u8) FsError!void {
+pub fn rename_path(from: []const u8, to: []const u8) !void {
     return os_rename_path(from, to);
 }
 
@@ -842,7 +843,7 @@ pub const TempDir = struct {
     a: mem.Allocator,
     path: []u8,
 
-    pub fn create(a: mem.Allocator, prefix: []const u8) FsError!TempDir {
+    pub fn create(a: mem.Allocator, prefix: []const u8) !TempDir {
         const base = process.temp_dir(a) catch return error.out_of_memory;
         var bytes: [8]u8 = undefined;
         random_bytes(&bytes);
@@ -868,34 +869,34 @@ pub const TempDir = struct {
     }
 
     // 里面叫 name 的那个的路径（从 a 分配）
-    pub fn file(self: *const TempDir, a: mem.Allocator, name: []const u8) mem.Error![]u8 {
+    pub fn file(self: *const TempDir, a: mem.Allocator, name: []const u8) ![]u8 {
         return fmt.alloc_print(a, $"{self.path}/{name}");
     }
 };
 
-pub fn make_dir_path(path: []const u8) FsError!void {
+pub fn make_dir_path(path: []const u8) !void {
     return os_make_dir_path(path);
 }
 
 // 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
-pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
+pub fn watch_open_path(path: []const u8, overlapped: bool) !i64 {
     return os_watch_open_path(path, overlapped);
 }
 
 // Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
-pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
+pub fn watch_add_path(fd: i64, path: []const u8) !i32 {
     return os_watch_add_path(fd, path);
 }
 
 // 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
-pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
+pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
     return os_watch_read_sync(h, buf, recursive);
 }
 
 // Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
 pub const watch_filter: u32 = 0x1 | 0x2 | 0x8 | 0x10 | 0x40;
 
-pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+pub fn read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     return os_read_dir_path(a, path);
 }
 

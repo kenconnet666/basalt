@@ -31,7 +31,7 @@ pub const Reader = struct {
     }
 
     // 下一条消息的正文（指着缓冲里，下一次 next 以前有效）；流完了（不在一条的中间）是 null
-    pub fn next(self: *Reader, a: mem.Allocator, framing: Framing) Error!?[]const u8 {
+    pub fn next(self: *Reader, a: mem.Allocator, framing: Framing) !?[]const u8 {
         self.compact(a) catch return error.out_of_memory;
         if (framing == .newline) {
             while (true) {
@@ -69,7 +69,7 @@ pub const Reader = struct {
     }
 
     // 下一行（不含 \r\n / \n），往后挪；流完了时缓冲里剩下没换行的一段也算一行，什么都不剩是 null
-    fn line(self: *Reader, a: mem.Allocator) Error!?[]const u8 {
+    fn line(self: *Reader, a: mem.Allocator) !?[]const u8 {
         var scanned = self.start;
         while (true) {
             const items = self.buf.items;
@@ -95,7 +95,7 @@ pub const Reader = struct {
     }
 
     // 从底下再读一块进缓冲；底下读完了返回 false
-    fn fill(self: *Reader, a: mem.Allocator) Error!bool {
+    fn fill(self: *Reader, a: mem.Allocator) !bool {
         var chunk: [4096]u8 = undefined;
         const n = self.r.read(chunk[0..]) catch return error.read_failed;
         if (n == 0) return false;
@@ -104,7 +104,7 @@ pub const Reader = struct {
     }
 
     // 交出去的部分不留：都交完了就清空，攒得多了把剩下的挪到新的缓冲里（之前交出去的正文到这里失效）
-    fn compact(self: *Reader, a: mem.Allocator) mem.Error!void {
+    fn compact(self: *Reader, a: mem.Allocator) !void {
         if (self.start == self.buf.items.len) {
             self.buf.clear();
             self.start = 0;
@@ -121,7 +121,7 @@ pub const Reader = struct {
 // 写一条：按分帧加上头或者换行，再 flush（对面等着这一条：标准输出接到管道时 C 的 stdio 整块缓冲）。
 // 一行一条时正文里的换行（\r、\n）写成空格：合法的 JSON 里它们只能是记号之间的空白（字符串里的要转义），换掉意思不变，
 // 正文怎么拼出来的（多行的字面量、别人给的 Raw）都不会把一条拆成几行
-pub fn write(w: io.Writer, framing: Framing, body: []const u8) io.Error!void {
+pub fn write(w: io.Writer, framing: Framing, body: []const u8) !void {
     if (framing == .content_length) {
         try w.print($"Content-Length: {body.len}\r\n\r\n");
         try w.write(body);
@@ -165,7 +165,7 @@ test "content_length：两条、别的头跳过、头的名字不分大小写、
     const a = testing.allocator();
     var src = io.BytesReader.init("Content-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}content-length:2\r\n\r\n[]");
     var r = Reader{ .r = src.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const one = (try r.next(a, .content_length)) orelse return error.missing;
         try #expect(one == "{\"a\":1}");
         const two = (try r.next(a, .content_length)) orelse return error.missing;
@@ -181,7 +181,7 @@ test "newline：一行一条，\\r\\n 和空行，最后一行没有换行也算
     const a = testing.allocator();
     var src = io.BytesReader.init("{\"x\":1}\r\n\n{\"y\":2}\n{\"z\":3}");
     var r = Reader{ .r = src.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(((try r.next(a, .newline)) orelse "") == "{\"x\":1}");
         try #expect(((try r.next(a, .newline)) orelse "") == "{\"y\":2}");
         try #expect(((try r.next(a, .newline)) orelse "") == "{\"z\":3}");
@@ -226,7 +226,7 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     write(lw.writer(), .newline, "{\"id\":3}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };
     var src2 = io.BytesReader.init(lines.items);
     var r2 = Reader{ .r = src2.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(((try r2.next(a, .newline)) orelse "") == "{\"a\":   1, \"b\":2}");
         try #expect(((try r2.next(a, .newline)) orelse "") == "{\"id\":3}");
     };

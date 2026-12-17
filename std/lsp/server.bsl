@@ -70,7 +70,7 @@ pub const Server = struct {
     }
 
     // 跑到 exit（或者输入完了）；返回进程的退出码
-    pub fn run(self: *Server, h: Handler) jsonrpc.Error!u8 {
+    pub fn run(self: *Server, h: Handler) !u8 {
         self.h = h;
         try self.ep.run(self as jsonrpc.Handler);
         return if (#atomic_load(&self.state, .acquire) == shut_down) 0 else 1;
@@ -97,26 +97,26 @@ pub const Server = struct {
     }
 
     // 往客户端发通知（textDocument/publishDiagnostics、window/logMessage……）
-    pub fn notify(self: *Server, method: []const u8, params: $P) jsonrpc.Error!void {
+    pub fn notify(self: *Server, method: []const u8, params: $P) !void {
         return self.ep.notify(method, params);
     }
 
     // 往客户端发请求、等回复（workspace/applyEdit、workspace/configuration……）：只在请求的任务、自己的线程里调，
     // 在 Handler.notification 里调会一直等（回复也要读的循环来读）
-    pub fn call(self: *Server, a: mem.Allocator, method: []const u8, params: $P, R: type) jsonrpc.Error!jsonrpc.Reply(R) {
+    pub fn call(self: *Server, a: mem.Allocator, method: []const u8, params: $P, R: type) !jsonrpc.Reply(R) {
         return self.ep.call(a, method, params, R);
     }
 
     // 往客户端发请求、不等回复（client/registerCapability 这类不关心结果的）：哪里都能调
-    pub fn call_detached(self: *Server, method: []const u8, params: $P) jsonrpc.Error!void {
+    pub fn call_detached(self: *Server, method: []const u8, params: $P) !void {
         return self.ep.call_detached(method, params);
     }
 
-    pub fn publish_diagnostics(self: *Server, p: protocol.PublishDiagnosticsParams) jsonrpc.Error!void {
+    pub fn publish_diagnostics(self: *Server, p: protocol.PublishDiagnosticsParams) !void {
         return self.ep.notify("textDocument/publishDiagnostics", p);
     }
 
-    pub fn log(self: *Server, kind: protocol.MessageType, message: []const u8) jsonrpc.Error!void {
+    pub fn log(self: *Server, kind: protocol.MessageType, message: []const u8) !void {
         return self.ep.notify("window/logMessage", protocol.LogMessageParams{ .type_ = kind, .message });
     }
 
@@ -236,20 +236,20 @@ const Seen = struct {
 };
 
 // 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
-fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) anyerror!u8 {
+fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) !u8 {
     var input: List(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
     for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; }); }
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
-    const exit_value: anyerror!u8 = srv.run(h);
+    const exit_value: !u8 = srv.run(h);
     srv.deinit();
     input.deinit(a);
     return exit_value;
 }
 
-fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Seen {
+fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
     var got: [8]?Seen = undefined;
     for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out);
@@ -258,7 +258,7 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Se
         const s = json.parse(Seen, al, body, .{}) catch |err| { r.deinit(a); return err; };
         got[s.id as usize] = s;
     }
-    const outcome: anyerror![8]?Seen = got;
+    const outcome: ![8]?Seen = got;
     r.deinit(a);
     return outcome;
 }
@@ -282,7 +282,7 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
     #expect(echo.notes == 3) catch |err| { out.deinit(a); return err; }; // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const got = try replies(al, a, out.items);
         const init = try json.parse(protocol.InitializeResult, al, got[1].!.result.!.text, json_options);
@@ -312,7 +312,7 @@ test "生命周期：initialize 以前的请求回 server_not_initialized、通�
     #expect(code == 1) catch |err| { out.deinit(a); return err; };
     #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const got = try replies(arena.allocator(), a, out.items);
         try #expect(got[1].!.error_.!.code == protocol.ErrorCodes.server_not_initialized);
     };

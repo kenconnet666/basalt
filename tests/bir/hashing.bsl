@@ -72,7 +72,7 @@ fn record_key(key: Key) u64 {
 }
 
 @inline(.never)
-fn check_map(a: mem.Allocator, key: Key) anyerror!void {
+fn check_map(a: mem.Allocator, key: Key) !void {
     var map: HashMap(Key, u32) = .{};
     map.put(a, key, 42) catch |err| { map.deinit(a); return err; };
     var buf = [_]u8{ 65, 0, 66 };
@@ -91,7 +91,7 @@ fn expected(v: u64, seed: u64) u64 {
     return fold(v ^ seed, 0x8bb84b93962eacc9);
 }
 
-fn verify(seed: u64) anyerror!void {
+fn verify(seed: u64) !void {
     const all = expected(65535, seed);
     if (number(-1) != all or state(.negative) != all) return error.signed;
     if (state(.ok) != expected(7, seed) or flag(true) != expected(1, seed)) return error.integer;
@@ -111,7 +111,7 @@ fn verify(seed: u64) anyerror!void {
     try check_map(mem.c_allocator(), key);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try verify(bs_hash_seed);
     bs_test_init();
     try verify(0x2d358dccaa6c78a5);

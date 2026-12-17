@@ -9,7 +9,7 @@ const FileError = enum(i16) { missing = -7, denied = 42 };
 const NetworkError = enum { timeout, denied };
 const Outcome = u32 | !FileError | !NetworkError | null;
 
-fn legacy() anyerror!Status {
+fn legacy() !Status {
     return .ready;
 }
 
@@ -49,7 +49,10 @@ fn kind(r: Outcome) u32 {
     return 200;
 }
 
-fn mark(code: FileError) !FileError {
+// 返回类型位置的 !T 是“可能出错的 T”，要返回标记的错误值用别名
+const MarkedFile = !FileError;
+
+fn mark(code: FileError) MarkedFile {
     return code;
 }
 
@@ -104,7 +107,7 @@ fn parse_id(id: []const u8) !Registration | null {
     return null;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (kind(open(0)) != 404 or kind(qualified(false)) != 403 or kind(qualified(true)) != 503) {
         return error.mapping;
     }

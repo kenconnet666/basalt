@@ -3,12 +3,12 @@
 import std.core.mem;
 
 // 开始监视：目录的句柄已经打开（Io.watch_open），子目录由系统一起报，没别的要做
-pub fn watch_start(w: *Watcher) FsError!void {
+pub fn watch_start(w: *Watcher) !void {
     _ = w;
 }
 
 // 从 w.buf 里解析一个事件：路径放进 w.path，给出哪种变化；不报的给 null
-pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
+pub fn watch_take(w: *Watcher) !?ChangeKind {
     const bytes = #ptr_from_int([*]u8, #int_from_ptr(w.buf.ptr));
     // FILE_NOTIFY_INFORMATION：下一个的偏移、动作、名字的字节数、UTF-16 的名字
     const p = bytes + w.at;
@@ -29,7 +29,7 @@ pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
 }
 
 // Windows：UTF-16 的相对路径（\ 分隔）→ UTF-8（/ 分隔）放进 path
-fn set_path_wide(w: *Watcher, p: [*]const u8, units: usize) FsError!void {
+fn set_path_wide(w: *Watcher, p: [*]const u8, units: usize) !void {
     w.path.clear();
     var i: usize = 0;
     while (i < units) : (i += 1) {

@@ -58,7 +58,7 @@ pub const Suspension = struct {
 };
 
 // 只取跨挂起点存放在帧里的值。恢复函数栈上的临时量和寄存器在这里都已失效。
-fn append(d: *Debugger, out: mem.Allocator, vars: *List(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) DebugError!void {
+fn append(d: *Debugger, out: mem.Allocator, vars: *List(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) !void {
     const delta = indirect orelse return;
     if ((parent.initial and !param) or delta < (#size_of(CoroHeader) as i64)) return;
     const address = #checked_add(parent.address, delta as u64) orelse return;
@@ -66,12 +66,12 @@ fn append(d: *Debugger, out: mem.Allocator, vars: *List(LocalValue), parent: Val
     vars.push(out, read_value(d, parent.symbols, out, name, param, address, ti, ty)) catch return error.out_of_memory;
 }
 
-pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
+pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) ![]LocalValue {
     const s = parent.symbols;
     if (parent.coro_pc < s.base) return error.no_symbols;
     const pc = parent.coro_pc - s.base;
     var result: List(LocalValue) = .{};
-    const run_suspended_locals: Fn() DebugError![]LocalValue = || => {
+    const run_suspended_locals: Fn() ![]LocalValue = || => {
         if (s.dwarf) |*dw| {
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
             for v in vars { (try append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect)); }

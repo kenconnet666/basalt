@@ -6,7 +6,7 @@ import std.core.collections;
 import std.sys;
 
 // 系统带的 ICU（icu.dll，Windows 10 1903 起都有），运行时载进来：从它要每次变换的时刻和偏移
-pub fn zone_source(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone {
+pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     var lib = sys.Library.open("icu.dll") catch return error.not_found;
     const canonical = lib.symbol(*fn ([*]const u16, i32, [*]u16, i32, ?*i8, *i32) i32, "ucal_getCanonicalTimeZoneID") orelse { lib.deinit(); return error.not_found; };
     const open = lib.symbol(*fn ([*]const u16, i32, ?[*:0]const u8, i32, *i32) ?*anyopaque, "ucal_open") orelse { lib.deinit(); return error.not_found; };
@@ -39,7 +39,7 @@ pub fn zone_source(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone 
     if (status > 0) { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.bad_data; };
     const ts = times.to_owned_slice(a) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
     const os = offs.to_owned_slice(a) catch { mem.free(a, ts); offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
-    const outcome: time.ZoneError!time.Zone = .{ .a, .times = ts, .offsets = os };
+    const outcome: !time.Zone = .{ .a, .times = ts, .offsets = os };
     if (outcome) |_| {} else |_| { mem.free(a, ts); }
     offs.deinit(a);
     times.deinit(a);

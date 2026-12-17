@@ -65,7 +65,7 @@ fn read_register(p: *volatile u32) u32 {
 }
 
 @inline(.never)
-fn boxed(a: mem.Allocator, n: u32) anyerror!u32 {
+fn boxed(a: mem.Allocator, n: u32) !u32 {
     const f: Fn(u32) u32 = try #fn_box(a, [n] |x| => x + n);
     const result = f(4);
     #fn_free(a, f);
@@ -82,7 +82,7 @@ fn optional_ne(a: *Pair, b: ?*Pair) bool {
     return a != b;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var xs = [_]Pair{ .{ .lo = 1, .hi = 2 }, .{ .lo = 3, .hi = 4 }, .{ .lo = 5, .hi = 6 } };
     if (!optional_eq(null, null) or !optional_eq(&xs[1], &xs[1]) or optional_eq(null, &xs[1])) return error.optional_eq;
     if (!optional_ne(&xs[0], null) or !optional_ne(&xs[0], &xs[1]) or optional_ne(&xs[1], &xs[1])) return error.optional_ne;

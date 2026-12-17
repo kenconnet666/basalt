@@ -97,7 +97,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     const a = d.a;
     var cmd: List(u8) = .{};
     cmd.push(a, '"') catch { cmd.deinit(a); return error.out_of_memory; };
@@ -118,7 +118,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         DeleteProcThreadAttributeList(v.ptr);
         mem.free(a, v);
     } };
-    const run_os_launch: Fn() DebugError!void = || => {;
+    const run_os_launch: Fn() !void = || => {;
         var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
         if (d.capture) {
             var reader: isize = 0;
@@ -209,7 +209,7 @@ fn mem_write(d: *Debugger, addr: u64, buf: []const u8) bool {
     return ok;
 }
 
-pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) !void {
     var one: [1]u8 = undefined;
     if (!mem_read(d, bp.addr, &one)) return error.system_error;
     bp.saved = one[0];
@@ -225,13 +225,13 @@ pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
     bp.inserted = false;
 }
 
-fn ctx_buf(a: mem.Allocator) DebugError![]u8 {
+fn ctx_buf(a: mem.Allocator) ![]u8 {
     const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
     const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
     return raw[off .. off + context_size];
 }
 
-fn get_ctx(d: *Debugger, h: isize, ctx: []u8) DebugError!void {
+fn get_ctx(d: *Debugger, h: isize, ctx: []u8) !void {
     _ = d;
     wr32(ctx, 0x30, ctx_all);
     if (GetThreadContext(h, ctx.ptr) == 0) return error.system_error;
@@ -245,12 +245,12 @@ fn thread_handle(d: *Debugger) isize {
     return d.thread;
 }
 
-pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+pub fn os_reg(d: *Debugger, r: Reg) !u64 {
     var arena = mem.Arena.init(d.a);
     const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
     const h = thread_handle(d);
     get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
-    const outcome: DebugError!u64 = switch (r) {
+    const outcome: !u64 = switch (r) {
         .rax => rd64(ctx, 0x78),
         .rcx => rd64(ctx, 0x80),
         .rdx => rd64(ctx, 0x88),
@@ -271,7 +271,7 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 }
 
 // 当前线程的寄存器（展开栈的起点）
-pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+pub fn os_regs(d: *Debugger) !unwind.Regs {
     var arena = mem.Arena.init(d.a);
     const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
     get_ctx(d, thread_handle(d), ctx) catch |err| { arena.deinit(); return err; };
@@ -279,12 +279,12 @@ pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     r.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
     for i in [0..16) { r.r[i] = rd64(ctx, 0x78 + i * 8); }
-    const outcome: DebugError!unwind.Regs = r;
+    const outcome: !unwind.Regs = r;
     arena.deinit();
     return outcome;
 }
 
-pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
     if (!mem_read(d, addr, buf)) {
         mem.free(a, buf);
@@ -294,7 +294,7 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![
 }
 
 // 改线程的 RIP 和 EFlags 的单步位
-fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) DebugError!void {
+fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) !void {
     var arena = mem.Arena.init(d.a);
     const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
     get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
@@ -317,7 +317,7 @@ pub fn os_interrupt(d: *Debugger) bool {
 }
 
 // ContinueDebugEvent 会放行进程里所有线程。越过 int3 时，其他线程必须等到恢复断点后才能继续。
-fn park_thread(d: *Debugger, id: u32, h: isize) DebugError!void {
+fn park_thread(d: *Debugger, id: u32, h: isize) !void {
     d.parked.push(d.a, id) catch return error.out_of_memory;
     if (SuspendThread(h) == 0xffffffff) {
         const last = GetLastError();
@@ -337,7 +337,7 @@ fn release_peers(d: *Debugger) void {
 }
 
 // 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
-pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+pub fn os_resume(d: *Debugger, single: bool) !Event {
     if (d.done) return error.bad_state;
     var status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue;
     d.pending_exception = false;
@@ -375,7 +375,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
 }
 
 // 继续进程、等下一个事件；返回要报告的，中途的无关事件（加载 DLL、起线程、系统的第一个断点）自己处理掉
-fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
+fn wait_for(d: *Debugger, first_status: u32) !Event {
     var status = first_status;
     var ev: [176]u8 = undefined;
     var loader_bp_seen = true; // 第一次 resume 时系统会先给一个断点（进程入口前），第一次遇到的当它是
@@ -516,7 +516,7 @@ fn unload_dll(d: *Debugger, base: u64) void {
 
 // ---------------------------------------------------------------- 符号（PDB）和栈
 
-pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
+pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     const a = d.a;
     const bytes = os_read_file(a, exe) orelse return error.launch_failed;
     d.files.push(a, bytes) catch return error.out_of_memory;
@@ -545,20 +545,20 @@ fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     return d.base + rva;
 }
 
-pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
+pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (d.pdb == null) return error.no_symbols;
     const spot = (d.pdb.!.find_function(name) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, spot.off);
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: List(Spot) = .{};
     const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) orelse { spots.deinit(a); return null; };
     for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch { spots.deinit(a); return error.out_of_memory; };
     }
-    const outcome: DebugError!?u64 = addr_of(d, spot.isect, spot.off);
+    const outcome: !?u64 = addr_of(d, spot.isect, spot.off);
     spots.deinit(a);
     return outcome;
 }
@@ -568,7 +568,7 @@ fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     return mem_read(d, addr, buf);
 }
 
-pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     // 读新出现的模块的异常表
     while (d.mods.items.len < d.module_bases.items.len) {
         const base = d.module_bases.items[d.mods.items.len];
@@ -584,7 +584,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
-    const outcome: DebugError![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
+    const outcome: ![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -599,7 +599,7 @@ fn cv_register(code: u16) ?usize {
     return null;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
     const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
@@ -651,18 +651,18 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
 
-pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.!.type_info(out, ti) catch return error.no_symbols;
 }
 
-pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
+pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.!.fields(out, ti) catch return error.no_symbols;
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
-pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
+pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;
     if (entry < d.base) return null;
     const spot = d.image.!.locate(#trunc(u32, entry - d.base)) orelse return null;
@@ -671,11 +671,11 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
 }
 
 // 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
-pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) !void {
     for h in d.thandles.items { (try set_watch_thread(d, w, on, h)); }
 }
 
-fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {
+fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) !void {
     var arena = mem.Arena.init(d.a);
     const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
     get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };

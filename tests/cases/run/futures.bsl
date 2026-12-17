@@ -15,17 +15,17 @@ fn square(x: u32) u32 {
 
 const Boom = error{boom};
 
-fn fail(fs: io.Io) Boom!u32 {
+fn fail(fs: io.Io) !u32 {
     fs.sleep(.from_ms(1)) catch {};
     return error.boom;
 }
 
-fn nap(fs: io.Io, ms: u64, tag: u32) io.Canceled!u32 {
+fn nap(fs: io.Io, ms: u64, tag: u32) !u32 {
     try fs.sleep(.from_ms(ms));
     return tag;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) !void {
     const sq = try io.future(fs, a, square, .{7 as u32});
     try #expect(sq.wait() == 49);
 

@@ -12,7 +12,7 @@ test "排序、重叠和相接的合并、主选区跟着合并走" {
     const a = testing.allocator();
     const start = [_]Selection{ Selection.cursor(10), Selection{ .anchor = 3, .head = 1 }, Selection{ .anchor = 2, .head = 6 }, Selection.cursor(10) };
     var s = try SelectionSet.of(a, start[0..]);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(s.len() == 2);
         try #expect(s.at(0) == Selection{ .anchor = 6, .head = 1 }); // 反向的 [1,3) 和 [2,6) 合并：方向跟着排在前面的那个
         try #expect(s.at(1) == Selection.cursor(10));
@@ -48,7 +48,7 @@ test "经补丁变换（多光标打字、替换选中的文字）" {
     const two = [_]Selection{ Selection.cursor(2), Selection.cursor(6) };
     var m = SelectionSet.of(a, two[0..]) catch |err| { replaced.deinit(a); r.deinit(a); typed.deinit(a); s.deinit(a); return err; };
     var removed = Patch.init(a, &.{Edit{ .old_start = 2, .old_end = 6, .new_start = 2, .new_end = 2 }}) catch |err| { m.deinit(a); replaced.deinit(a); r.deinit(a); typed.deinit(a); s.deinit(a); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try m.transform(a, &removed, .right);
         try #expect(m.len() == 1);
     };

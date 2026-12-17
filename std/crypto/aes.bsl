@@ -249,7 +249,7 @@ pub const AesGcm(K: type) = struct {
     }
 
     // 先验标签再解密：标签不对时 pt 一个字节都不写
-    pub fn decrypt(pt: []u8, ct: []const u8, tag: [16]u8, ad: []const u8, nonce: [12]u8, key: [K.len]u8) AuthenticationError!void {
+    pub fn decrypt(pt: []u8, ct: []const u8, tag: [16]u8, ad: []const u8, nonce: [12]u8, key: [K.len]u8) !void {
         const aes = K.schedule(&key);
         const want = tag_of(&aes, ct, ad, nonce);
         if (!timing_safe_eql(&want, &tag)) return error.authentication_failed;

@@ -114,7 +114,7 @@ fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
     }
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var s: Shared = .{};
     var counters = io.Group.init(fs, a);
     for _ in [0..5) { (try counters.spawn(bump, .{ fs, &s })); }
@@ -157,7 +157,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
     var q = try io.Queue(u32).init(a, 4);
-    const run_exercise: Fn() anyerror!void = || => {
+    const run_exercise: Fn() !void = || => {
         var sum: u64 = 0;
         var sm: io.Mutex = .{};
         var consumers = io.Group.init(fs, a);

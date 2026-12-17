@@ -380,7 +380,7 @@ pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
 // 只在常驻进程处理请求的那个线程上用（同时一个请求）；给出去的内容归缓存，请求做完由它 sweep
 pub var file_cache: ?*io.FileCache = null;
 
-fn read_source(a: mem.Allocator, path: []const u8) io.FsError![]const u8 {
+fn read_source(a: mem.Allocator, path: []const u8) ![]const u8 {
     if (file_cache) |fc| return fc.read(io.blocking(), path);
     return io.read_file(io.blocking(), a, path);
 }
@@ -1663,7 +1663,7 @@ fn std_sort(a: mem.Allocator, items: [][]const u8) void {
 
 // ---------------------------------------------------------------- 转储（同 C 接口的 bs_units）
 
-fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32) mem.Error!void {
+fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32) !void {
     if (xs.len == 0) return;
     try out.append_slice(a, "  ");
     try out.append_slice(a, what);
@@ -1672,11 +1672,11 @@ fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32)
 }
 
 // 装 path 的程序，转储成 bs_units 的写法；结果从 a 分配
-pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+pub fn dump(a: mem.Allocator, path: []const u8) ![]u8 {
     var p = Program.init(a);
     const al = p.al();
     var out: List(u8) = .{};
-    const run_dump: Fn() mem.Error![]u8 = || => {
+    const run_dump: Fn() ![]u8 = || => {
         if (!p.load(path)) (try out.append_slice(al, "failed\n"));
         for pk, i in p.packages.items, [0..) {
             try out.append_slice(al, try fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
@@ -1774,7 +1774,7 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         \\
     ) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     var p = Program.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         p.tests = true;
         p.hosted_runtime = true;
         try #expect(p.load(main) and p.diags.items.len == 0);
@@ -1806,7 +1806,7 @@ test "未链接的库对象不自带宿主入口，带 main 的自举保留运�
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-object");
     const source = tmp.file(a, "object.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for library in ([_]bool{ true, false }) {
             try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
             var p = Program.init(a);
@@ -1829,7 +1829,7 @@ test "半精度转换运行时只在匹配目标和类型时加载一次" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-half");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for mode in [0..3) {
             try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
             var p = Program.init(a);
@@ -1857,7 +1857,7 @@ test "普通构建和基准不把测试运行器的导出当成根" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-runners");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try io.write_file(io.blocking(), main, "pub fn main() void {}");
         for mode in [0..3) {
             var p = Program.init(a);
@@ -1893,7 +1893,7 @@ test "快照检查只在活动测试里引入运行器，普通断言和注释�
     return result;
 }
 
-fn check_snapshot_import(a: mem.Allocator, path: []const u8) anyerror!void {
+fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {
     const text = "test \"case\" { #expect_snapshot(42) catch unreachable; }";
     const regular = "test \"case\" { #expect(true) catch unreachable; } // #expect_snapshot(42)";
     for mode in [0..3) {
@@ -1914,7 +1914,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-assertion-import");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const sources = [_][]const u8{
             "fn hint(x: bool) bool { return #expect(x, true); }",
             "test \"case\" { #expect(true) catch |err| return err; }",
@@ -1946,7 +1946,7 @@ test "只有作为值的惰性查询才隐式引入协程帧" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-query-frames");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const sources = [_][]const u8{
             "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
             "fn f(xs: []u32) void { _ = from x in xs select x into count; }",

@@ -107,7 +107,7 @@ pub const Compressor = struct {
     pending: []u8,
     plen: usize = 0,
 
-    pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) mem.Error!Compressor {
+    pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) !Compressor {
         const level = #min(opts.level, 9);
         const win = try mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
         const head = mem.alloc(a, u16, hash_size) catch |err| { mem.free(a, win); return err; };
@@ -135,7 +135,7 @@ pub const Compressor = struct {
         return self as io.Writer;
     }
 
-    pub fn write(self: *Compressor, bytes: []const u8) io.Error!void {
+    pub fn write(self: *Compressor, bytes: []const u8) !void {
         if (self.finished) return error.write_failed;
         try self.start();
         switch (self.container) {
@@ -156,7 +156,7 @@ pub const Compressor = struct {
     }
 
     // 到现在为止写进来的都推出去（结束当前块、补一个空的不压缩块），再让底下的 flush
-    pub fn flush(self: *Compressor) io.Error!void {
+    pub fn flush(self: *Compressor) !void {
         if (self.finished) return;
         try self.start();
         try self.process(true);
@@ -169,7 +169,7 @@ pub const Compressor = struct {
     }
 
     // 写最后一块和容器的尾、推出去；之后不能再写
-    pub fn finish(self: *Compressor) io.Error!void {
+    pub fn finish(self: *Compressor) !void {
         if (self.finished) return;
         try self.start();
         try self.process(true);
@@ -191,7 +191,7 @@ pub const Compressor = struct {
     }
 
     // 容器的头（第一次写的时候）
-    fn start(self: *Compressor) io.Error!void {
+    fn start(self: *Compressor) !void {
         if (self.header_done) return;
         self.header_done = true;
         switch (self.container) {
@@ -218,7 +218,7 @@ pub const Compressor = struct {
     // ------------------------------------------------ 窗口
 
     // 后一半挪到前一半：位置都减 32 KiB，挪出去的链断开
-    fn slide(self: *Compressor) io.Error!void {
+    fn slide(self: *Compressor) !void {
         if (self.level == 0) (try self.flush_block(false)); // 不压缩的块要用窗口里的原文
         mem.copy(self.win[0..window_len], self.win[window_len..win_cap]);
         self.strstart -= window_len;
@@ -282,7 +282,7 @@ pub const Compressor = struct {
     // ------------------------------------------------ 找匹配
 
     // 处理窗口里没处理的：all 为假时留下 min_lookahead 个（后面的数据可能接上更长的匹配）
-    fn process(self: *Compressor, all: bool) io.Error!void {
+    fn process(self: *Compressor, all: bool) !void {
         if (self.level == 0) {
             self.strstart += self.lookahead;
             self.lookahead = 0;
@@ -293,7 +293,7 @@ pub const Compressor = struct {
     }
 
     // 级别 1～3：找到匹配就用；短的匹配里的位置也插进链
-    fn process_greedy(self: *Compressor, all: bool) io.Error!void {
+    fn process_greedy(self: *Compressor, all: bool) !void {
         while (true) {
             if (self.lookahead < min_lookahead) {
                 if (!all or self.lookahead == 0) return;
@@ -325,7 +325,7 @@ pub const Compressor = struct {
     }
 
     // 级别 4～9：找到匹配先不用，看下一个位置有没有更长的（惰性求值）
-    fn process_lazy(self: *Compressor, all: bool) io.Error!void {
+    fn process_lazy(self: *Compressor, all: bool) !void {
         while (true) {
             if (self.lookahead < min_lookahead) {
                 if (!all or self.lookahead == 0) break;
@@ -389,7 +389,7 @@ pub const Compressor = struct {
     // ------------------------------------------------ 出块
 
     // 这一块（block_start 到 strstart）用三种里最短的写出去
-    fn flush_block(self: *Compressor, last: bool) io.Error!void {
+    fn flush_block(self: *Compressor, last: bool) !void {
         const stored_len = (self.strstart as i64) - self.block_start;
         if (!last and stored_len == 0 and self.nsyms == 0) return;
         if (self.level == 0) {
@@ -446,7 +446,7 @@ pub const Compressor = struct {
         return n;
     }
 
-    fn emit_stored(self: *Compressor, last: bool) io.Error!void {
+    fn emit_stored(self: *Compressor, last: bool) !void {
         var start = self.block_start as usize;
         const end = self.strstart;
         while (true) {
@@ -462,7 +462,7 @@ pub const Compressor = struct {
         }
     }
 
-    fn emit_syms(self: *Compressor, lit: *Code, dist: *Code) io.Error!void {
+    fn emit_syms(self: *Compressor, lit: *Code, dist: *Code) !void {
         lit.make_codes();
         dist.make_codes();
         for s in self.syms[0..self.nsyms] {
@@ -486,7 +486,7 @@ pub const Compressor = struct {
     // ------------------------------------------------ 位
 
     // 低位先出的 n 位（n ≤ 32）
-    fn put(self: *Compressor, v: u32, n: u32) io.Error!void {
+    fn put(self: *Compressor, v: u32, n: u32) !void {
         self.bitbuf |= (v as u64) << (self.bitcount as u6);
         self.bitcount += n;
         if (self.bitcount >= 32) {
@@ -507,7 +507,7 @@ pub const Compressor = struct {
     }
 
     // 位缓冲里的整字节放进 pending
-    fn drain_bits(self: *Compressor) io.Error!void {
+    fn drain_bits(self: *Compressor) !void {
         while (self.bitcount >= 8) {
             if (self.plen == pending_cap) {
                 try self.dst.write(self.pending[0..self.plen]);
@@ -521,13 +521,13 @@ pub const Compressor = struct {
     }
 
     // 原样的字节（先对齐）
-    fn out(self: *Compressor, bytes: []const u8) io.Error!void {
+    fn out(self: *Compressor, bytes: []const u8) !void {
         try self.drain();
         try self.dst.write(bytes);
     }
 
     // pending 连位缓冲里的整字节写给底下（不够一个字节的留着）
-    fn drain(self: *Compressor) io.Error!void {
+    fn drain(self: *Compressor) !void {
         try self.drain_bits();
         if (self.plen > 0) {
             try self.dst.write(self.pending[0..self.plen]);
@@ -626,7 +626,7 @@ const Header = struct {
         freq[sym] += 1;
     }
 
-    fn emit(self: *Header, c: *Compressor) io.Error!void {
+    fn emit(self: *Header, c: *Compressor) !void {
         try c.put(self.nlit - 257, 5);
         try c.put(self.ndist - 1, 5);
         try c.put(self.npre - 4, 4);
@@ -728,11 +728,11 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
 }
 
 // 一次压完：结果从 a 分配
-pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) mem.Error![]u8 {
+pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
     var out: List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var c = Compressor.init(a, w.writer(), opts) catch |err| { out.deinit(a); return err; };
-    const run_compress: Fn() mem.Error![]u8 = || => {
+    const run_compress: Fn() ![]u8 = || => {
         c.write(data) catch return error.out_of_memory; // 写进 List 只会缺内存
         c.finish() catch return error.out_of_memory;
         return out.to_owned_slice(a);
@@ -749,7 +749,7 @@ import std.core.testing;
 import .inflate.{decompress, Decompressor};
 
 // 像文字的数据：小词表里按 LCG 挑词（重复多、远近都有），n 个字节
-fn words(a: mem.Allocator, n: usize, seed: u64) mem.Error![]u8 {
+fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
     const vocab = [_][]const u8{ "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ", "压缩 ", "stream ", "\n", ". ", "a ", "of " };
     var out: List(u8) = .{};
     var x = seed;
@@ -758,12 +758,12 @@ fn words(a: mem.Allocator, n: usize, seed: u64) mem.Error![]u8 {
         out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]) catch |err| { out.deinit(a); return err; };
     }
     out.items = out.items[0..n];
-    const outcome: mem.Error![]u8 = out.to_owned_slice(a);
+    const outcome: ![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
 
-fn noise(a: mem.Allocator, n: usize) mem.Error![]u8 {
+fn noise(a: mem.Allocator, n: usize) ![]u8 {
     const out = try mem.alloc(a, u8, n);
     var x: u64 = 12345;
     for *b in out {
@@ -778,7 +778,7 @@ const Gated = struct {
     data: []const u8,
     pos: usize = 0,
 
-    pub fn read(self: *Gated, buf: []u8) io.Error!usize {
+    pub fn read(self: *Gated, buf: []u8) !usize {
         if (self.pos == self.data.len) return error.read_failed;
         const n = #min(buf.len, self.data.len - self.pos);
         mem.copy(buf[0..n], self.data[self.pos .. self.pos + n]);
@@ -787,11 +787,11 @@ const Gated = struct {
     }
 };
 
-fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) anyerror!usize {
+fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) !usize {
     const packed = try compress(a, data, opts);
     const back = decompress(a, packed, opts.container) catch |err| { mem.free(a, packed); return err; };
     #expect(back == data) catch |err| { mem.free(a, back); mem.free(a, packed); return err; };
-    const outcome: anyerror!usize = packed.len;
+    const outcome: !usize = packed.len;
     mem.free(a, back);
     mem.free(a, packed);
     return outcome;
@@ -812,7 +812,7 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
     }
     // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
     const t2 = words(a, 24000, 1) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect((try round_trip(a, t2, .{ .level = 9 })) < 24000 / 3);
         try #expect((try round_trip(a, rnd, .{ .level = 6 })) < rnd.len + rnd.len / 100);
     };
@@ -827,7 +827,7 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
 test "压缩：流式写（零碎的长度、中间 flush 几次），解回来一样；flush 以后的部分对面能先解出来" {
     const a = testing.allocator();
     const data = try words(a, 100000, 3);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for level in ([_]u8{ 0, 1, 6, 9 }) {
             var out: List(u8) = .{};
             var w = io.ListWriter{ .list = &out, .a };

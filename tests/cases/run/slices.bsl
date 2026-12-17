@@ -26,7 +26,7 @@ const Opts = struct {
     weights: ?[]const i32 = null,
 };
 
-fn defaults(fail: bool) error{nope}![]const i32 {
+fn defaults(fail: bool) ![]const i32 {
     if (fail) return error.nope;
     return &.{ 4, 5 };
 }

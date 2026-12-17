@@ -26,7 +26,7 @@ test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     #expect(p.map(9, .left) == 10) catch |err| { p.deinit(a); return err; };
     #expect(p.map(20, .right) == 21) catch |err| { p.deinit(a); return err; };
     var inv = p.invert(a) catch |err| { p.deinit(a); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(inv.map(5, .left) == 2);
         try #expect(inv.map(10, .left) == 9);
     };
@@ -53,14 +53,14 @@ const Rng = struct {
 };
 
 // 在 s 上随机做几处不重叠的替换，返回补丁（新文字写回 s）
-fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
+fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
     var cuts: [8]usize = undefined;
     const n = rng.below(5);
     for k in [0 .. 2 * n) { cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1); }
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
     var out: List(u8) = .{};
-    const run_random_edits: Fn() anyerror!Patch = || => {
+    const run_random_edits: Fn() !Patch = || => {
         var pos: usize = 0;
         var k: usize = 0;
         while (k + 1 < 2 * n) : (k += 2) {
@@ -97,7 +97,7 @@ fn sort_small(xs: []usize) void {
 }
 
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
-fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) anyerror!bool {
+fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) !bool {
     var out: List(u8) = .{};
     var pos: usize = 0;
     for e in p.edits.items {
@@ -106,7 +106,7 @@ fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []
         pos = e.old_end;
     }
     out.append_slice(a, old_text[pos..]) catch |err| { out.deinit(a); return err; };
-    const outcome: anyerror!bool = out.items == new_text;
+    const outcome: !bool = out.items == new_text;
     out.deinit(a);
     return outcome;
 }

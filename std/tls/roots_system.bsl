@@ -3,7 +3,7 @@
 import std.io;
 import std.core.mem;
 
-pub fn add_system(roots: *RootStore) mem.Error!void {
+pub fn add_system(roots: *RootStore) !void {
     // 各发行版的 CA 包（同 Go 的 crypto/x509/root_linux.go）
     const paths = [_][]const u8{
         "/etc/ssl/certs/ca-certificates.crt", // Debian / Ubuntu / Gentoo / Arch

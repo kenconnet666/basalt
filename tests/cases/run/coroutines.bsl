@@ -12,7 +12,7 @@ import std.core.co;
 
 var log_buf: [256]u8 = undefined;
 
-fn script(name: []const u8, n: u32) co.Error!u32 {
+fn script(name: []const u8, n: u32) !u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         step(name, i + 1);
@@ -26,13 +26,13 @@ fn step(name: []const u8, i: u32) void {
     io.print($" {name}{i}");
 }
 
-fn inner(k: u32) co.Error!void {
+fn inner(k: u32) !void {
     io.print($">inner {k}");
     try co.yield_now();
 }
 
 // 协程里 resume 别的协程：别的让出时回到这里，不是回到最外面
-fn outer() co.Error!u32 {
+fn outer() !u32 {
     var c = co.spawn(.{}, inner, .{1 as u32}) catch unreachable;
     io.print(" outer");
     c.resume();
@@ -47,7 +47,7 @@ fn outer() co.Error!u32 {
     return 3;
 }
 
-fn ticker() co.Error!void {
+fn ticker() !void {
     while (true) {
         io.print(" tick");
         co.yield_now() catch |e| {
@@ -69,18 +69,18 @@ fn deep() u64 {
     return sum_to(100);
 }
 
-fn float_worker(x: f64) co.Error!f64 {
+fn float_worker(x: f64) !f64 {
     var acc = x;
     try co.yield_now();
     acc += 1.0;
     return acc;
 }
 
-fn counter(n: *u32) co.Error!void {
+fn counter(n: *u32) !void {
     n.* += 1;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     // 按帧推进的脚本：每 resume 一次跑到下一个让出
     var a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
     io.print("script:");
@@ -120,7 +120,7 @@ pub fn main() anyerror!void {
     // 两个协程交替跑浮点：各自的值不串
     var f1 = co.spawn(.{}, float_worker, .{0.5 as f64}) catch |err| { big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
     var f2 = co.spawn(.{}, float_worker, .{1.5 as f64}) catch |err| { f1.deinit(); big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         f1.resume();
         f2.resume();
         f1.resume();

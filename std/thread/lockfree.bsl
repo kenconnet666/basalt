@@ -31,7 +31,7 @@ pub const MpmcQueue(T: type) = struct {
     tail: CachePadded(usize) = .{ .value = 0 }, // 下一个放的位置
 
     // 容量取整到 2 的幂（至少 2）
-    pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
+    pub fn init(a: mem.Allocator, capacity: usize) !Self {
         var cap: usize = 2;
         while (cap < capacity) cap *= 2;
         const cells = try mem.alloc(a, Cell, cap);
@@ -93,7 +93,7 @@ pub const SpscRing(T: type) = struct {
     tail: CachePadded(usize) = .{ .value = 0 }, // 写的位置（只有生产者改）
 
     // 容量取整到 2 的幂（至少 2）
-    pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
+    pub fn init(a: mem.Allocator, capacity: usize) !Self {
         var cap: usize = 2;
         while (cap < capacity) cap *= 2;
         return .{ .buf = try mem.alloc(a, T, cap), .mask = cap - 1 };

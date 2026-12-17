@@ -40,18 +40,18 @@ pub const Edits = struct {
     }
 
     // 原文 at 处插入 text（同一处插几次按插的先后）
-    pub fn insert(self: *Edits, a: mem.Allocator, at: usize, text: []const u8) EditsError!void {
+    pub fn insert(self: *Edits, a: mem.Allocator, at: usize, text: []const u8) !void {
         return self.replace(a, at, at, text);
     }
 
     // 原文 [start, end) 换成 text
-    pub fn replace(self: *Edits, a: mem.Allocator, start: usize, end: usize, text: []const u8) EditsError!void {
+    pub fn replace(self: *Edits, a: mem.Allocator, start: usize, end: usize, text: []const u8) !void {
         if (start > end or end > self.src.len) return error.out_of_range;
         try self.list.push(a, .{ .start, .end, .text, .seq = self.list.len() });
     }
 
     // 删掉原文 [start, end)
-    pub fn remove(self: *Edits, a: mem.Allocator, start: usize, end: usize) EditsError!void {
+    pub fn remove(self: *Edits, a: mem.Allocator, start: usize, end: usize) !void {
         return self.replace(a, start, end, "");
     }
 
@@ -61,7 +61,7 @@ pub const Edits = struct {
     }
 
     // 应用全部改动，结果从 a 分配；两处改动的原文范围重叠（插入落在别的替换的中间也算）报 error.overlap
-    pub fn apply(self: *Edits, a: mem.Allocator) EditsError![]u8 {
+    pub fn apply(self: *Edits, a: mem.Allocator) ![]u8 {
         self.sorted();
         const es = self.list.as_slice();
         var n = self.src.len;
@@ -123,7 +123,7 @@ test "改动：替换、插入、删除一次应用，位置都按原文" {
     e.insert(a, 0, "// 第二行\n") catch |err| { e.deinit(a); return err; }; // 同一处：按插的先后
     e.remove(a, 9, 10) catch |err| { e.deinit(a); return err; }; // 第一行的分号
     const out = e.apply(a) catch |err| { e.deinit(a); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n");
         // 原文的 y（第 15 个字节）：前面插了两行、两个 var 变成 const（各 +2）、删了一个分号（-1）
         try #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1);
@@ -138,7 +138,7 @@ test "改动：替换、插入、删除一次应用，位置都按原文" {
 test "改动：重叠的报错，越界的报错" {
     const a = testing.allocator();
     var e = Edits.init("abcdef");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try e.replace(a, 1, 4, "x");
         try e.insert(a, 2, "y"); // 落在 [1, 4) 中间
         try #expect_error(error.overlap, e.apply(a));

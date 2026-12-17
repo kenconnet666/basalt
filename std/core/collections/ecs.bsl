@@ -49,7 +49,7 @@ pub const Store(C: type) = struct {
     }
 
     // 有了就换掉
-    pub fn put(self: *Self, a: mem.Allocator, e: u32, v: C) mem.Error!void {
+    pub fn put(self: *Self, a: mem.Allocator, e: u32, v: C) !void {
         if (self.pos(e)) |k| {
             self.data.items[k] = v;
             return;
@@ -117,7 +117,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 新的实体，带着这些组件（组件的元组，可以是空的 .{}）
-    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) anyerror!Entity {
+    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) !Entity {
         var e: Entity = undefined;
         if (self.free.pop()) |i| {
             e = .{ .index = i, .gen = self.gens.items[i] };
@@ -133,7 +133,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 删掉实体和它的组件；句柄已经失效的什么也不做
-    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) anyerror!void {
+    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) !void {
         if (!self.alive(e)) return;
         for f in #fields(T) { _ = #field(self.stores, f.name).remove(e.index); }
         self.gens.items[e.index] += 1;
@@ -152,7 +152,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 加上（有了就换掉）；实体失效了是 error.dead_entity
-    pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) anyerror!void {
+    pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) !void {
         if (!self.alive(e)) return error.dead_entity;
         try self.store(V).put(a, e.index, v);
     }
@@ -293,7 +293,7 @@ const Game = World(.{ Position, Velocity, Health, Frozen });
 test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取实体的句柄" {
     const a = testing.allocator();
     var w = Game{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const e1 = try w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
         const e2 = try w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
         const e3 = try w.spawn(a, .{Position{ .x = 100 }});
@@ -319,7 +319,7 @@ test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取�
 test "ecs：despawn 以后句柄失效，下标重用、代数加一；去掉组件时挪动的那个还找得到" {
     const a = testing.allocator();
     var w = Game{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const e1 = try w.spawn(a, .{Health{ .hp = 1 }});
         const e2 = try w.spawn(a, .{Health{ .hp = 2 }});
         const e3 = try w.spawn(a, .{Health{ .hp = 3 }});

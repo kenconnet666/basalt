@@ -13,7 +13,7 @@ fn slow() u32 {
     return 1;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     log.output = io.stdout(); // 用例比对标准输出
     var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1, .slow_task_ms = 1 });
     var total: u32 = 0;

@@ -21,7 +21,7 @@ fn add(a: i32, b: i32) i32 {
     return a + b;
 }
 
-fn parse(s: []const u8) E!u32 {
+fn parse(s: []const u8) !u32 {
     if (s.len == 0) return error.empty;
     return 1;
 }

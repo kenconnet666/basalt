@@ -13,7 +13,7 @@ pub const BytesReader = struct {
         return .{ .bytes };
     }
 
-    pub fn read(self: *BytesReader, buf: []u8) Error!usize {
+    pub fn read(self: *BytesReader, buf: []u8) !usize {
         const n = #min(buf.len, self.bytes.len - self.pos);
         mem.copy(buf[0..n], self.bytes[self.pos .. self.pos + n]);
         self.pos += n;
@@ -35,7 +35,7 @@ pub const FixedWriter = struct {
     }
 
     // 放不下就一个字节都不写，是 error.no_space
-    pub fn write(self: *FixedWriter, bytes: []const u8) Error!void {
+    pub fn write(self: *FixedWriter, bytes: []const u8) !void {
         if (bytes.len > self.buf.len - self.len) return error.no_space;
         mem.copy(self.buf[self.len..], bytes);
         self.len += bytes.len;
@@ -56,7 +56,7 @@ pub const ListWriter = struct {
     list: *List(u8),
     a: mem.Allocator,
 
-    pub fn write(self: *ListWriter, bytes: []const u8) Error!void {
+    pub fn write(self: *ListWriter, bytes: []const u8) !void {
         self.list.append_slice(self.a, bytes) catch return error.out_of_memory;
     }
 

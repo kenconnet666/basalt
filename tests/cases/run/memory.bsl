@@ -28,7 +28,7 @@ test "放了就没事" {
     p.* = .{ .x = 1, .y = 2 };
     var xs = mem.alloc(a, u32, 2) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
     xs = mem.realloc(a, xs, 100) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(xs.len == 100);
         try #expect((try mem.alloc(a, u64, 0)).len == 0);
     };
@@ -53,7 +53,7 @@ test "按字节的" {
 
 test "arena" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         var total: usize = 0;
         for i in [0..1000) {
@@ -90,7 +90,7 @@ test "固定缓冲" {
 
 test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var last: *Point = try pool.create();
         for i in [0..200) {
             last = try pool.create();

@@ -18,12 +18,12 @@ fn deep(n: u32) u32 {
     return r + (buf[n % 64] as u32) - n;
 }
 
-fn run_deep(out: *u32) co.Error!void {
+fn run_deep(out: *u32) !void {
     out.* = deep(30);
 }
 
 // 协程的栈上越界写一个字节（[*]T 不查边界）：ASan 查到
-fn overflow() co.Error!void {
+fn overflow() !void {
     var buf: [16]u8 = undefined;
     const p: [*]u8 = &buf;
     var i: usize = 16;
@@ -32,7 +32,7 @@ fn overflow() co.Error!void {
     p[i] = 1;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var sum: u32 = 0;
     var c = try co.spawn(.{}, run_deep, .{&sum});
     var rounds: u32 = 0;

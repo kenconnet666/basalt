@@ -23,7 +23,7 @@ fn child(n: u32) u32 {
     return exit_value;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     log.output = io.stdout(); // 用例比对标准输出
     log.info("logged to tracy too");
     prof.thread_name("main");
@@ -72,7 +72,7 @@ pub fn main() anyerror!void {
     mem.free(a, xs);
 }
 
-fn walker(steps: *u32) co.Error!void {
+fn walker(steps: *u32) !void {
     var z = prof.zone(#src(), "walk"); // 跨过让出的区段
     for _ in [0..3) {
         steps.* += 1;

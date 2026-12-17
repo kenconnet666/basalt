@@ -123,7 +123,7 @@ pub const Server = struct {
     }
 
     // 读到输入关掉；返回前等还在跑的请求做完
-    pub fn run(self: *Server, h: Handler) jsonrpc.Error!void {
+    pub fn run(self: *Server, h: Handler) !void {
         self.h = h;
         return self.ep.run(self as jsonrpc.Handler);
     }
@@ -303,7 +303,7 @@ const Seen = struct {
 };
 
 // 跑一遍：输入是一行一条的消息，给出按 id 排好的回复
-fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerror![10]?Seen {
+fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?Seen {
     var input: List(u8) = .{};
     for m in msgs {
         input.append_slice(a, m) catch |err| { input.deinit(a); return err; };
@@ -319,7 +319,7 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerr
     for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_session: Fn() anyerror![10]?Seen = || => {
+    const run_session: Fn() ![10]?Seen = || => {
         while (try r.next(a, .newline)) |body| {
             const s = try json.parse(Seen, al, body, .{});
             got[s.id as usize] = s;
@@ -337,7 +337,7 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerr
 test "旧版：initialize 握手（回客户端要的版本），之后不带 _meta 的请求照做；工具、资源、提示" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const got = try session(a, arena.allocator(), &.{
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
@@ -372,7 +372,7 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
 test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32022 带上认的；没握手也没带版本的回 -32602" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const got = try session(a, arena.allocator(), &.{
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"yo\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",

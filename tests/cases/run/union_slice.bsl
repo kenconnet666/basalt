@@ -15,7 +15,7 @@ const items = [_]Entry{
 const groups = [_]Group{.{ .entries = &items }};
 
 @inline(.never)
-fn verify(entries: []const Entry) anyerror!void {
+fn verify(entries: []const Entry) !void {
     if (entries.len != 4) return error.length;
     for v, i in entries, [0..) {
         if (v.before != i + 1 or v.after != 1000 + i) return error.adjacent;
@@ -29,7 +29,7 @@ fn verify(entries: []const Entry) anyerror!void {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     // 让验证函数在运行时真正读取底层数组，避免优化器把整段校验折成常量。
     try verify(#black_box(groups[0].entries));
     io.println("union slice ok");

@@ -9,12 +9,12 @@
 // #output: error.bad_digit
 // #output: errors.bsl:21  parse
 // #output: errors.bsl:28  total
-// #output: errors.bsl:58  main
+// #output: errors.bsl:59  main
 import std.io;
 
 const ParseError = error{ empty, bad_digit };
 
-fn parse(s: []const u8) ParseError!u32 {
+fn parse(s: []const u8) !u32 {
     if (s.len == 0) return error.empty;
     var n: u32 = 0;
     for ch in s {
@@ -24,19 +24,19 @@ fn parse(s: []const u8) ParseError!u32 {
     return n;
 }
 
-fn total(a: []const u8, b: []const u8) anyerror!u32 {
+fn total(a: []const u8, b: []const u8) !u32 {
     const x = try parse(a);
     const y = parse(b) catch 0;
     return x + y;
 }
 
-fn step(fail: bool) anyerror!void {
+fn step(fail: bool) !void {
     if (fail) { io.print(""); io.println("rollback"); return error.empty; };
     io.println("ok path");
     io.print("");
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     io.print("parse 42 = ");
     io.print($"{try parse("42")}");
     io.println("");
@@ -51,6 +51,7 @@ pub fn main() anyerror!void {
     const r = parse("") catch |e| switch (e) {
         error.empty => 7,
         error.bad_digit => 8,
+        else => 9,
     };
     if (r != 7) io.println("wrong catch");
     step(true) catch {};

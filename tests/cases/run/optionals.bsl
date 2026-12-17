@@ -103,7 +103,7 @@ pub fn main() void {
     io.println($"caught {digits_or_null("42") orelse 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) orelse 0} {(maybe_digits("") catch null) orelse 9}");
 }
 
-fn mutable_or_fail(ok: bool, b: []u8) ParseError![]u8 {
+fn mutable_or_fail(ok: bool, b: []u8) ![]u8 {
     if (!ok) return error.bad;
     return b;
 }
@@ -121,19 +121,19 @@ fn digits_or_null(s: []const u8) ?u32 {
     return digits(s) catch null;
 }
 
-fn maybe_digits(s: []const u8) ParseError!?u32 {
+fn maybe_digits(s: []const u8) !?u32 {
     if (s.len == 0) return null;
     return try digits(s);
 }
 
 // E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）
-fn pick(warm: bool) ParseError!Color {
+fn pick(warm: bool) !Color {
     return if (warm) .red else .green;
 }
 
 const ParseError = error{bad};
 
-fn digits(s: []const u8) ParseError!u32 {
+fn digits(s: []const u8) !u32 {
     var n: u32 = 0;
     for ch in s {
         if (ch < '0' or ch > '9') return error.bad;

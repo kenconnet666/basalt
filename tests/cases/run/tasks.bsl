@@ -45,12 +45,12 @@ fn note(c: u8) void {
     next += 1;
 }
 
-fn fails(x: u32) anyerror!u32 {
+fn fails(x: u32) !u32 {
     if (x == 2) return error.boom;
     return x;
 }
 
-fn run_failing(pool: *tasks.Pool) anyerror!void {
+fn run_failing(pool: *tasks.Pool) !void {
     try tasks.group(pool, |g| => {
         const a = try g.spawn(fails, .{1 as u32});
         const b = try g.spawn(fails, .{2 as u32});
@@ -59,7 +59,7 @@ fn run_failing(pool: *tasks.Pool) anyerror!void {
     });
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     var r1: u64 = 0;
@@ -84,7 +84,7 @@ pub fn main() anyerror!void {
     io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
 
     var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         try tasks.group(solo, |g| => {
             _ = try g.spawn(note, .{'1' as u8});
             _ = try g.spawn(note, .{'2' as u8});
@@ -151,7 +151,7 @@ fn worker_asks_main(pool: *tasks.Pool) void {
     }) catch {};
 }
 
-fn main_thread(a: mem.Allocator) anyerror!void {
+fn main_thread(a: mem.Allocator) !void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     tasks.group(pool, |g| => {
@@ -187,14 +187,14 @@ fn mark(c: u8, last: ?*sync.Event) void {
     if (last) |e| e.set();
 }
 
-fn priorities(a: mem.Allocator) anyerror!void {
+fn priorities(a: mem.Allocator) !void {
     var one = try tasks.Pool.init(a, .{ .threads = 1 });
     var gate = sync.Event{};
     var all_done = sync.Event{};
     const no_event: ?*sync.Event = null;
     const done_event: ?*sync.Event = &all_done;
     var g = tasks.Group{ .pool = one };
-    const run_priorities: Fn() anyerror!void = || => {
+    const run_priorities: Fn() !void = || => {
         _ = try g.spawn(blocker, .{&gate});
         _ = try g.spawn(mark, .{ 'n' as u8, no_event });
         _ = try g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event });

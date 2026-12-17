@@ -108,7 +108,7 @@ fn ordered(items: []u32, trace: *u32) ?u32 {
     return #atomic_cmpxchg(&items[mark(trace, 1)], mark(trace, 2), mark(trace, 3), .acq_rel, .acquire);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var thread_handle = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
     worker();
     thread_handle.join();

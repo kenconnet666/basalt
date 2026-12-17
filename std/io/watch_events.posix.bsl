@@ -5,12 +5,12 @@ import std.core.mem;
 import std.core.collections.{List};
 
 // 开始监视：给根目录（递归时连它下面的）加 inotify 的监视
-pub fn watch_start(w: *Watcher) FsError!void {
+pub fn watch_start(w: *Watcher) !void {
     try add_dir(w, "");
 }
 
 // 从 w.buf 里解析一个 inotify_event：路径放进 w.path，给出哪种变化；不报的给 null
-pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
+pub fn watch_take(w: *Watcher) !?ChangeKind {
     const bytes = #ptr_from_int([*]u8, #int_from_ptr(w.buf.ptr));
     // struct inotify_event：监视号、掩码、cookie、名字的长度（含补齐的 0）、名字
     const p = bytes + w.at;
@@ -52,7 +52,7 @@ pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
 }
 
 // Linux：给 root/rel 加监视（递归时连它下面的目录）
-fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
+fn add_dir(w: *Watcher, rel: []const u8) !void {
     var full: List(u8) = .{};
     full.append_slice(w.a, w.root) catch { full.deinit(w.a); return error.out_of_memory; };
     if (rel.len > 0) {
@@ -70,7 +70,7 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
     }
     if (!w.recursive) { full.deinit(w.a); return; };
     const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(w.a); return err; };
-    const run_add_dir: Fn() FsError!void = || => {
+    const run_add_dir: Fn() !void = || => {
         for e in entries {
             if (!e.is_dir) continue;
             var sub: List(u8) = .{};

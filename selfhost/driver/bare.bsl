@@ -81,7 +81,7 @@ import std.core.testing;
 test "裸机的链接脚本：内存、向量表、没有处理的异常指到 DefaultHandler" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const t = platform.parse("thumbv7em-none").!;
         const ld = linker_script(al, t, &.{ .{ .name = "FLASH", .origin = 0, .length = 262144 }, .{ .name = "RAM", .origin = 0x2000_0000, .length = 65536 } }, &.{ "UART0", "", "TIMER0" });

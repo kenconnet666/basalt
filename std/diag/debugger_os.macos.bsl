@@ -14,20 +14,20 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     return io.read_file(io.blocking(), a, path) catch null;
 }
 
-pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
+pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     load_macho(d, exe, null) catch |e| {
         io.eprintln($"error: reading Mach-O and dSYM for {exe}: {#error_name(e)}");
         return e;
     };
 }
 
-fn loaded_images(s: *remote_protocol.Session, a: mem.Allocator) DebugError![]const remote_protocol.LoadedImage {
+fn loaded_images(s: *remote_protocol.Session, a: mem.Allocator) ![]const remote_protocol.LoadedImage {
     const raw = s.request(a, "jGetLoadedDynamicLibrariesInfos:{\"fetch_all_solibs\":true}") catch return error.system_error;
     return remote_protocol.images(a, raw) catch return error.no_symbols;
 }
 
 // 与 Xcode 的 LLDB 和 build.sh 使用同一个系统签名的服务，兼容只安装命令行工具的机器。
-fn server_path(a: mem.Allocator) DebugError![]const u8 {
+fn server_path(a: mem.Allocator) ![]const u8 {
     const fs = io.blocking();
     if (process.env_var(a, "LLDB_DEBUGSERVER_PATH") catch null) |path| {
         if (path.starts_with("/") and io.exists(fs, path)) return path;
@@ -35,7 +35,7 @@ fn server_path(a: mem.Allocator) DebugError![]const u8 {
     if (process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe })) |found| {
         var server = found;
         const path = server.stdout.trim();
-        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) { const exit_value: DebugError![]const u8 = mem.dupe(a, u8, path) catch { server.deinit(a); return error.out_of_memory; }; server.deinit(a); return exit_value; };
+        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) { const exit_value: ![]const u8 = mem.dupe(a, u8, path) catch { server.deinit(a); return error.out_of_memory; }; server.deinit(a); return exit_value; };
         server.deinit(a);
     } else |_| {}
     var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
@@ -47,14 +47,14 @@ fn server_path(a: mem.Allocator) DebugError![]const u8 {
         "usr/libexec/debugserver",
     }) {
         const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}") catch { sdk.deinit(a); return error.out_of_memory; };
-        if (io.exists(fs, path)) { const outcome: DebugError![]const u8 = path; sdk.deinit(a); return outcome; };
+        if (io.exists(fs, path)) { const outcome: ![]const u8 = path; sdk.deinit(a); return outcome; };
     }
     io.eprintln("error: cannot find Xcode debugserver (set LLDB_DEBUGSERVER_PATH)");
     sdk.deinit(a);
     return error.unsupported;
 }
 
-fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) DebugError![]const u8 {
+fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) ![]const u8 {
     const reply = s.request(a, packet) catch |e| {
         io.eprintln($"error: debugserver {packet}: {#error_name(e)}");
         return error.launch_failed;
@@ -66,13 +66,13 @@ fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) 
     return reply;
 }
 
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     var scratch = mem.Arena.init(mem.c_allocator());
     const a = scratch.allocator();
     const tool = server_path(a) catch |err| { scratch.deinit(); return err; };
     const line = fmt.alloc_print(a, $"_ {args}") catch { scratch.deinit(); return error.out_of_memory; };
     var parsed = process.split_command_line(a, line) catch { scratch.deinit(); return error.out_of_memory; };
-    const run_os_launch: Fn() DebugError!void = || => {
+    const run_os_launch: Fn() !void = || => {
         const s = mem.create(d.a, remote_protocol.Session) catch return error.out_of_memory;
         s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
             io.eprintln($"error: starting {tool}: {#error_name(e)}");
@@ -130,7 +130,7 @@ pub fn os_refresh(d: *Debugger) void {
     arena.deinit();
 }
 
-fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) DebugError!void {
+fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) !void {
     if (reply.len < 3 or (reply[0] != 'T' and reply[0] != 'S')) return error.bad_state;
     const list = d.remote.!.request(a, "qfThreadInfo") catch return error.system_error;
     if (list.len < 2 or list[0] != 'm') return error.system_error;
@@ -166,16 +166,16 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     return true;
 }
 
-pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
     if (!os_mem_read(d, addr, buf)) { mem.free(a, buf); return error.system_error; };
-    const outcome: DebugError![]u8 = buf;
+    const outcome: ![]u8 = buf;
     if (outcome) |_| {} else |_| { mem.free(a, buf); }
     return outcome;
 }
 
 // debugserver 在 arm64 上按 x0..x28、fp、lr、sp、pc、cpsr 报通用寄存器。
-fn read_reg(d: *Debugger, index: u32) DebugError!u64 {
+fn read_reg(d: *Debugger, index: u32) !u64 {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     const s = d.remote.!;
@@ -184,12 +184,12 @@ fn read_reg(d: *Debugger, index: u32) DebugError!u64 {
     if (reply.len != 16 and reply.len != 8) { arena.deinit(); return error.system_error; };
     var b = #zero([8]u8);
     remote_protocol.decode(reply, b[0 .. reply.len / 2]) catch { arena.deinit(); return error.system_error; };
-    const outcome: DebugError!u64 = mem.read(u64, &b, .little);
+    const outcome: !u64 = mem.read(u64, &b, .little);
     arena.deinit();
     return outcome;
 }
 
-pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+pub fn os_reg(d: *Debugger, r: Reg) !u64 {
     const index: u32 = switch (r) {
         .rip => 32,
         .rsp => 31,
@@ -200,7 +200,7 @@ pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     return read_reg(d, index);
 }
 
-pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+pub fn os_regs(d: *Debugger) !unwind.Regs {
     var regs = unwind.Regs.init();
     regs.rip = try read_reg(d, 32);
     regs.r[4] = try read_reg(d, 31);
@@ -208,7 +208,7 @@ pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     return regs;
 }
 
-fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) DebugError!void {
+fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) !void {
     const a = mem.c_allocator();
     const prefix = if (set) "Z" else "z";
     const cmd = fmt.alloc_print(a, $"{prefix}{kind},{addr:x},{size:x}") catch return error.out_of_memory;
@@ -216,7 +216,7 @@ fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) DebugError!voi
     mem.free(a, cmd);
 }
 
-pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) !void {
     try change(d, true, 0, bp.addr, 4);
     bp.inserted = true;
 }
@@ -227,13 +227,13 @@ pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
     bp.inserted = false;
 }
 
-pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) !void {
     return change(d, on, if (w.kind == .write) 2 else 4, w.addr, w.len);
 }
 
-fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
+fn advance_remote(d: *Debugger, single: bool) !Event {
     var scratch = mem.Arena.init(mem.c_allocator());
-    const run_advance_remote: Fn() DebugError!Event = || => {
+    const run_advance_remote: Fn() !Event = || => {
         const t = scratch.allocator();
         const cmd = if (single) fmt.alloc_print(t, $"vCont;s:{d.tid:x}").! else "c";
         const reply = d.remote.!.request(t, cmd) catch return error.system_error;
@@ -274,7 +274,7 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
     return outcome;
 }
 
-pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+pub fn os_resume(d: *Debugger, single: bool) !Event {
     if (d.done) return error.bad_state;
     if (d.pending_exception) {
         // 等继续时再改 PC，检查堆栈时仍能看到真正的停点。read_reg 选择事件线程。
@@ -297,7 +297,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
 }
 
 // arm64 帧记录是上一帧的 x29 和返回地址。只在对齐、地址递增时继续，避开损坏的帧链。
-pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     const regs = try os_regs(d);
     var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] };
     var stack: List(StackFrame) = .{};
@@ -311,12 +311,12 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         if (caller == 0 or (fp != 0 and fp <= cur.rbp)) break;
         cur = .{ .pc = caller, .rsp = cur.rbp +% 16, .rbp = fp };
     }
-    const outcome: DebugError![]StackFrame = stack.to_owned_slice(a) catch { stack.deinit(a); return error.out_of_memory; };
+    const outcome: ![]StackFrame = stack.to_owned_slice(a) catch { stack.deinit(a); return error.out_of_memory; };
     stack.deinit(a);
     return outcome;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
@@ -342,7 +342,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch { vals.deinit(out); return error.out_of_memory; };
         }
     }
-    const outcome: DebugError![]LocalValue = vals.to_owned_slice(out) catch { vals.deinit(out); return error.out_of_memory; };
+    const outcome: ![]LocalValue = vals.to_owned_slice(out) catch { vals.deinit(out); return error.out_of_memory; };
     vals.deinit(out);
     return outcome;
 }
@@ -352,35 +352,35 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
     return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
 }
 
-pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
+pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_function(name) catch return error.no_symbols) orelse return null;
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
     for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
 
-pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
     if (d.dwarf == null) return error.no_symbols;
     return d.dwarf.!.type_info(out, ti) catch return error.no_symbols;
 }
 
-pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
+pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (d.dwarf == null) return error.no_symbols;
     return d.dwarf.!.fields(out, ti) catch return error.no_symbols;
 }
 
-pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
+pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
     const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
-    const outcome: DebugError!?u64 = at + d.base;
+    const outcome: !?u64 = at + d.base;
     arena.deinit();
     return outcome;
 }

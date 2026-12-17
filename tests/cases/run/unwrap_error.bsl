@@ -6,12 +6,12 @@
 // #release
 import std.io;
 
-fn find(ok: bool) error{missing}!u32 {
+fn find(ok: bool) !u32 {
     if (!ok) return error.missing;
     return 42;
 }
 
-fn touch(ok: bool) error{missing}!void {
+fn touch(ok: bool) !void {
     if (!ok) return error.missing;
 }
 

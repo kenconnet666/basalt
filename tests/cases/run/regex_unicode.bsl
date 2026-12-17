@@ -37,7 +37,7 @@ fn err_name(p: []const u8) []const u8 {
     return "ok";
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = heap.gpa();
 
     var one = try regex.compile(a, "^.$");

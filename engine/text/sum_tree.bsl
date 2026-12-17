@@ -600,8 +600,8 @@ pub const SumTree(T: type) = struct {
         const inr = own_inner(a, l);
         const last = count_of(&inr.head) - 1;
         const p = push_right(a, inr.kids[last], r);
-        inr.kids[last] = p.a.?;
-        inr.sums[last] = node_summary(p.a.?);
+        inr.kids[last] = p.a.!;
+        inr.sums[last] = node_summary(p.a.!);
         if (p.b) |b| return insert_kid(a, inr, last + 1, b);
         return .{ .a = &inr.head, .b = null };
     }
@@ -611,8 +611,8 @@ pub const SumTree(T: type) = struct {
         if (l.height == r.height) return merge_nodes(a, l, r);
         const inr = own_inner(a, r);
         const p = push_left(a, l, inr.kids[0]);
-        inr.kids[0] = p.a.?;
-        inr.sums[0] = node_summary(p.a.?);
+        inr.kids[0] = p.a.!;
+        inr.sums[0] = node_summary(p.a.!);
         if (p.b) |b| return insert_kid(a, inr, 1, b);
         return .{ .a = &inr.head, .b = null };
     }
@@ -622,7 +622,7 @@ pub const SumTree(T: type) = struct {
         const l = l0 orelse return r0;
         const r = r0 orelse return l0;
         const p = if (l.height >= r.height) push_right(a, l, r) else push_left(a, l, r);
-        const pa = p.a.?;
+        const pa = p.a.!;
         const pb = p.b orelse return collapse(a, pa);
         const root = new_inner(a, pa.height + 1);
         push_kid(root, pa);

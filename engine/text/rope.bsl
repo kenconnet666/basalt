@@ -461,7 +461,7 @@ pub const Rope = struct {
     pub fn clip_offset(self: *const Rope, offset: usize, bias: Bias) usize {
         if (offset >= self.size()) return self.size();
         const l = self.locate(offset);
-        const ch = l.chunk.?;
+        const ch = l.chunk.!;
         const local = offset - l.before.bytes;
         if ((ch.chars >> local) & 1 != 0) return offset;
         if (bias == .left) {
@@ -476,7 +476,7 @@ pub const Rope = struct {
     pub fn byte_at(self: *const Rope, offset: usize) u8 {
         if (offset >= self.size()) return 0;
         const l = self.locate(offset);
-        return l.chunk.?.text[offset - l.before.bytes];
+        return l.chunk.!.text[offset - l.before.bytes];
     }
 
     // ------------------------------------------------------------ 取内容
@@ -558,12 +558,12 @@ pub const Rope = struct {
         const end = #min(end_in, self.size());
         if (start >= end) return .{};
         const la = self.locate(start);
-        const ca = la.chunk.?;
+        const ca = la.chunk.!;
         const a0 = la.before.bytes;
         const a_end = a0 + ca.len;
         if (end <= a_end) return Rope.from_text(a, null, ca.text[start - a0 .. end - a0]);
         const lb = self.locate(end - 1);
-        const cb = lb.chunk.?;
+        const cb = lb.chunk.!;
         const b0 = lb.before.bytes;
         var out = Rope.from_text(a, null, ca.text[start - a0 .. ca.len]);
         var tail = Rope.from_text(a, null, cb.text[0 .. end - b0]);
@@ -610,11 +610,11 @@ pub const Rope = struct {
         }
         // 起点所在的块 a、终点所在的块 b（终点就在 a 里时 b = a），新文字 = a 里起点之前 + text + b 里终点之后
         const la = self.locate(start);
-        const ca = la.chunk.?;
+        const ca = la.chunk.!;
         var first = la.before.bytes;
         const a_end = first + ca.len;
         const lb = if (end <= a_end) la else self.locate(end - 1);
-        const cb = lb.chunk.?;
+        const cb = lb.chunk.!;
         var last = lb.before.bytes + cb.len;
         var buf = Scratch{ .a };
         buf.append(ca.text[0 .. start - first]);
@@ -623,12 +623,12 @@ pub const Rope = struct {
         if (buf.len < min_chunk) { // 太小：并上一个邻居
             if (first > 0) {
                 const lp = self.locate(first - 1);
-                buf.prepend(lp.chunk.?.view());
+                buf.prepend(lp.chunk.!.view());
                 first = lp.before.bytes;
             } else if (last < n) {
                 const lq = self.locate(last);
-                buf.append(lq.chunk.?.view());
-                last += lq.chunk.?.len;
+                buf.append(lq.chunk.!.view());
+                last += lq.chunk.!.len;
             }
         }
         self.replace_chunks(a, first, last, buf.view());
@@ -684,8 +684,8 @@ pub const Rope = struct {
         self.tree = Tree.join(a, self.tree, other.tree.clone());
         const la = self.locate(seam - 1);
         const lb = self.locate(seam);
-        const ca = la.chunk.?;
-        const cb = lb.chunk.?;
+        const ca = la.chunk.!;
+        const cb = lb.chunk.!;
         if (ca.len >= min_chunk and cb.len >= min_chunk) return;
         var buf = Scratch{ .a };
         buf.append(ca.view());

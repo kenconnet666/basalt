@@ -13,7 +13,7 @@ const Button = struct {
     on_click: Fn(u32) u32 = undefined,
 };
 
-fn setup(a: mem.Allocator, b: *Button, base: u32, scale: u32) mem.Error!void {
+fn setup(a: mem.Allocator, b: *Button, base: u32, scale: u32) !void {
     b.on_click = try #fn_box(a, [base, scale] |x| => base + x * scale);
 }
 
@@ -39,7 +39,7 @@ test "要不到内存" {
     var buf: [8]u8 = undefined;
     var fb = mem.FixedBuffer.init(&buf);
     const label: []const u8 = "hello";
-    const r: mem.Error!Fn() usize = #fn_box(fb.allocator(), [label] || => label.len);
+    const r: !Fn() usize = #fn_box(fb.allocator(), [label] || => label.len);
     try #expect_error(error.out_of_memory, r);
 }
 

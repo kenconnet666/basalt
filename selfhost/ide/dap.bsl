@@ -70,7 +70,7 @@ const Body = struct {
 // 只有 body 的字段转驼峰，外层的 request_seq 按协议保留下划线。
 const Payload = struct {
     body: Body,
-    pub fn json_write(self: Payload, w: io.Writer, opts: json.Options) io.Error!void {
+    pub fn json_write(self: Payload, w: io.Writer, opts: json.Options) !void {
         _ = opts;
         try json.write_with(w, self.body, .{ .case = .camel, .omit_null = true });
     }
@@ -332,7 +332,7 @@ const Session = struct {
     }
 
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
-    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) anyerror![]const debugger.LocalValue {
+    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) ![]const debugger.LocalValue {
         if (args.filter == "indexed") return d.elements(t, parent, args.start, args.count);
         if (parent.element != 0) {
             if (args.filter == "named") return &.{};

@@ -22,7 +22,7 @@ pub fn os_close_file(f: File) void {
     _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
 }
 
-pub fn os_read_sync(f: File, buf: []u8) FsError!usize {
+pub fn os_read_sync(f: File, buf: []u8) !usize {
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
     if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
@@ -32,14 +32,14 @@ pub fn os_read_sync(f: File, buf: []u8) FsError!usize {
     return got as usize;
 }
 
-pub fn os_write_sync(f: File, data: []const u8) FsError!usize {
+pub fn os_write_sync(f: File, data: []const u8) !usize {
     var put: u32 = 0;
     const n = #min(data.len, 0x40000000) as u32;
     if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, null) == 0) return win_write_error();
     return put as usize;
 }
 
-pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
+pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
     var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
@@ -50,7 +50,7 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
     return got as usize;
 }
 
-pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
+pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
     var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
     var put: u32 = 0;
     const n = #min(data.len, 0x40000000) as u32;
@@ -58,7 +58,7 @@ pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
     return put as usize;
 }
 
-pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
+pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     var access: u32 = 0;
@@ -81,7 +81,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
     return File{ .handle = #int_from_ptr(h) as i64 };
 }
 
-pub fn os_stat_path(path: []const u8) FsError!Stat {
+pub fn os_stat_path(path: []const u8) !Stat {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     var d: FileAttributeData = undefined;
@@ -90,7 +90,7 @@ pub fn os_stat_path(path: []const u8) FsError!Stat {
     return Stat{ .size = ((d.size_high as u64) << 32) | (d.size_low as u64), .is_dir = d.attributes & 0x10 != 0, .modified_ns = ((ft as i64) - 116444736000000000) * 100 };
 }
 
-pub fn os_touch_path(path: []const u8) FsError!void {
+pub fn os_touch_path(path: []const u8) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
@@ -98,11 +98,11 @@ pub fn os_touch_path(path: []const u8) FsError!void {
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
     var now: u64 = 0;
     GetSystemTimeAsFileTime(&now);
-    if (SetFileTime(h, null, null, &now) == 0) { const exit_value: FsError!void = win_error(); _ = CloseHandle(h); return exit_value; };
+    if (SetFileTime(h, null, null, &now) == 0) { const exit_value: !void = win_error(); _ = CloseHandle(h); return exit_value; };
     _ = CloseHandle(h);
 }
 
-pub fn os_delete_path(path: []const u8) FsError!void {
+pub fn os_delete_path(path: []const u8) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     if (DeleteFileW(w) != 0) return;
@@ -113,7 +113,7 @@ pub fn os_delete_path(path: []const u8) FsError!void {
     return win_error_code(if (d == 267) e else d); // 不是目录（真的没权限）报原来的；目录不空报 not_empty
 }
 
-pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
+pub fn os_rename_path(from: []const u8, to: []const u8) !void {
     var wf: WidePath = undefined;
     var wt: WidePath = undefined;
     const a = try wide_path(from, &wf);
@@ -123,13 +123,13 @@ pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
     if (MoveFileExW(a, b, 1) == 0) return win_error();
 }
 
-pub fn os_make_dir_path(path: []const u8) FsError!void {
+pub fn os_make_dir_path(path: []const u8) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     if (CreateDirectoryW(w, null) == 0) return win_error();
 }
 
-pub fn os_watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
+pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
@@ -139,19 +139,19 @@ pub fn os_watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
     return #int_from_ptr(h) as i64;
 }
 
-pub fn os_watch_add_path(fd: i64, path: []const u8) FsError!i32 {
+pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
     _ = fd;
     _ = path;
     return error.invalid_path;
 }
 
-pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
+pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
     var got: u32 = 0;
     if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, &got, null, null) == 0) return win_error();
     return got as usize;
 }
 
-pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var out: collections.List(DirEntry) = .{};
     const rollback: Fn() void = || => {
         for e in out.items { mem.free(a, e.name); }
@@ -165,8 +165,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var wide: WidePath = undefined;
     const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd) orelse { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
-    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const h = FindFirstFileW(w, &fd) orelse { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     while (true) {
         var name: [1040]u8 = undefined;
         const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
@@ -184,7 +184,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         }
         if (FindNextFileW(h, &fd) == 0) break;
     }
-    const outcome: FsError![]DirEntry = out.to_owned_slice(a) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
+    const outcome: ![]DirEntry = out.to_owned_slice(a) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
     _ = FindClose(h);
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;
@@ -200,7 +200,7 @@ pub fn os_unlock_file(f: File) void {
 const WidePath = [4096]u16;
 // UTF-8 → 以 0 结尾的 UTF-16（Windows）；绝对路径（C:\…）加 \\?\，斜杠换成反斜杠、去掉 . 和 .. 这样的段
 // （\\?\ 下 Windows 不再规范化路径：不认 /，. 和 .. 当成名字；同 Rust 的 GetFullPathNameW、Zig 的 wToPrefixedFileW）
-fn wide_path(path: []const u8, buf: *WidePath) FsError![*]const u16 {
+fn wide_path(path: []const u8, buf: *WidePath) ![*]const u16 {
     var start: usize = 0;
     const absolute = (path.len >= 3 and path[1] == ':' and (path[2] == '\\' or path[2] == '/'));
     if (absolute) {

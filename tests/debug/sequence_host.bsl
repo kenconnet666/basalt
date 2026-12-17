@@ -23,7 +23,7 @@ fn init(slot: *Storage, entry: Resume, seed: u64) co.Gen(u64) {
 }
 
 @inline(.never)
-fn run(entry: Resume) anyerror!void {
+fn run(entry: Resume) !void {
     @align(16) var slot: Storage = undefined;
     // 初始化后先读帧，再让生成器第一次恢复。
     var g = init(&slot, entry, 41);
@@ -47,11 +47,11 @@ fn run(entry: Resume) anyerror!void {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
-    const result: anyerror!void = if (lib.symbol(Resume, "sequence.series")) |entry| run(entry) else error.no_symbol;
+    const result: !void = if (lib.symbol(Resume, "sequence.series")) |entry| run(entry) else error.no_symbol;
     lib.deinit();
     args.deinit(a);
     return result;

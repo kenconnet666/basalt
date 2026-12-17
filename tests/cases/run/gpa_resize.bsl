@@ -6,7 +6,7 @@ import std.core.mem;
 import std.heap;
 import std.io;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = heap.gpa();
     const limit: usize = 8192;
     const p = a.alloc(limit + 1, 1) orelse return error.out_of_memory;
@@ -15,7 +15,7 @@ pub fn main() anyerror!void {
     a.free(p, if (shrunk) limit else limit + 1, 1);
 
     var data = try mem.alloc(a, u8, limit + 1);
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         data[0] = 11;
         data[limit - 1] = 22;
         data = try mem.realloc(a, data, limit);

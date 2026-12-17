@@ -18,13 +18,13 @@ import std.core.mem;
 import std.core.collections.{List};
 
 // 每行开头的字节偏移，第一个是 0
-pub fn line_starts(a: mem.Allocator, s: []const u8) mem.Error![]u32 {
+pub fn line_starts(a: mem.Allocator, s: []const u8) ![]u32 {
     var out: List(u32) = .{};
     out.push(a, 0) catch |err| { out.deinit(a); return err; };
     for c, i in s, [0..) {
         if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| { out.deinit(a); return err; });
     }
-    const outcome: mem.Error![]u32 = out.to_owned_slice(a);
+    const outcome: ![]u32 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -34,7 +34,7 @@ pub const LineIndex = struct {
     starts: []const u32, // line_starts 的结果
 
     // 行表从 a 分配
-    pub fn init(a: mem.Allocator, s: []const u8) mem.Error!LineIndex {
+    pub fn init(a: mem.Allocator, s: []const u8) !LineIndex {
         return .{ .text = s, .starts = try line_starts(a, s) };
     }
 

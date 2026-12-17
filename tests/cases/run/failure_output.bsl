@@ -45,7 +45,7 @@ fn middle() usize {
 }
 
 @inline(.never)
-fn verify_inline() anyerror!void {
+fn verify_inline() !void {
     const addr = middle();
     if (addr == 0) return error.no_frame;
     const pc = #ptr_from_int(*const anyopaque, addr);
@@ -66,7 +66,7 @@ fn verify_inline() anyerror!void {
 }
 
 @inline(.never)
-fn verify() anyerror!void {
+fn verify() !void {
     var pcs: [3]usize = undefined;
     if (bs_capture_stack(&pcs, 1, 0) != 1) return error.no_frame;
     address = pcs[0];
@@ -94,7 +94,7 @@ fn verify() anyerror!void {
     io.redirect_output(null, null);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try verify_inline();
     try verify();
     io.println("diagnostics ok");

@@ -23,11 +23,11 @@ const User = struct {
 
 const Small = struct { v: u8 };
 
-fn err_name(r: json.Error!Small) []const u8 {
+fn err_name(r: !Small) []const u8 {
     if (r) |_| return "ok" else |e| return #error_name(e);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     const text =
         \\{ "name": "ada", "age": 36, "admin": true, "extra": {"x": [1, {"y": null}]},

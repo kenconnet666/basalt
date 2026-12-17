@@ -12,7 +12,7 @@ fn boom() void {
     #panic("boom in a coroutine");
 }
 
-fn count(n: u32) co.Error!u32 {
+fn count(n: u32) !u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) (try co.yield_now());
     return n;

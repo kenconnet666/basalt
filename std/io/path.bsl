@@ -71,19 +71,19 @@ pub fn extension(p: []const u8) []const u8 {
 }
 
 // 接起来（同 Python 的 os.path.join：y 是绝对路径时就是 y）
-pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
+pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) ![]u8 {
     if (is_absolute(y) or x.len == 0) return mem.dupe(a, u8, y);
     if (is_sep(x[^1])) return fmt.alloc_print(a, $"{x}{y}");
     return fmt.alloc_print(a, $"{x}/{y}");
 }
 
 // 和 file 在同一个文件夹里的 name（file 没有文件夹时就是 name）
-pub fn sibling(a: mem.Allocator, file: []const u8, name: []const u8) mem.Error![]u8 {
+pub fn sibling(a: mem.Allocator, file: []const u8, name: []const u8) ![]u8 {
     return join(a, parent(file), name);
 }
 
 // 去掉 . 和 ..、分隔符换成 /、去掉重复的 /（只按文字：相对路径开头的 .. 留着，“C:” 后面的 .. 不往上）；空的是 "."
-pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
+pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
     var root: []const u8 = "";
     var rest = p;
     if (windows and p.len >= 2 and p[1] == ':') {
@@ -108,7 +108,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
         parts.push(a, seg) catch |err| { parts.deinit(a); return err; };
     }
     var out: List(u8) = .{};
-    const run_normalize: Fn() mem.Error![]u8 = || => {
+    const run_normalize: Fn() ![]u8 = || => {
         // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
         // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
         if (root.len == 2) {
@@ -130,11 +130,11 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
 }
 
 // 绝对路径：相对的拼上当前目录，再 normalize（编译器拿它当文件的键：同一个文件不管怎么写都一样）
-pub fn absolute(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
+pub fn absolute(a: mem.Allocator, p: []const u8) ![]u8 {
     if (is_absolute(p)) return normalize(a, p);
     const here = try process.cwd(a);
     const whole = join(a, here, p) catch |err| { mem.free(a, here); return err; };
-    const exit_value: mem.Error![]u8 = normalize(a, whole);
+    const exit_value: ![]u8 = normalize(a, whole);
     mem.free(a, whole);
     mem.free(a, here);
     return exit_value;
@@ -149,7 +149,7 @@ pub fn inside(key: []const u8, dir: []const u8) bool {
 
 // 能当文件名的一份：控制字符和 Windows 不许的字符（/ \ : * ? " < > |）换成 _，去掉末尾的点和空格（Windows 不许），空的是 "_"；
 // 中文这些照原样。测试名、用例的路径当文件夹名用（快照、模糊测试的产物、各用例的输出目录）
-pub fn safe_name(a: mem.Allocator, name: []const u8) mem.Error![]u8 {
+pub fn safe_name(a: mem.Allocator, name: []const u8) ![]u8 {
     var n = name.len;
     while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
     if (n == 0) return mem.dupe(a, u8, "_");
@@ -169,10 +169,10 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) mem.Error![]u8 {
 // 没有 LOCALAPPDATA / HOME 时是 null。不建目录；分隔符是 /，从 a 分配
 pub const AppDir = enum { data, cache, runtime };
 
-pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 {
+pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
-        const exit_value: mem.Error!?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| { mem.free(a, local); return err; }) else fmt.alloc_print(a, $"{local}/{app}") catch |err| { mem.free(a, local); return err; };
+        const exit_value: !?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| { mem.free(a, local); return err; }) else fmt.alloc_print(a, $"{local}/{app}") catch |err| { mem.free(a, local); return err; };
         mem.free(a, local);
         return exit_value;
     }
@@ -182,19 +182,19 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 
         .runtime => "XDG_RUNTIME_DIR",
     };
     if (process.env_var(a, xdg) catch null) |d| {
-        if (d.len != 0) { const exit_value: mem.Error!?[]u8 = fmt.alloc_print(a, $"{d}/{app}") catch |err| { mem.free(a, d); return err; }; mem.free(a, d); return exit_value; };
+        if (d.len != 0) { const exit_value: !?[]u8 = fmt.alloc_print(a, $"{d}/{app}") catch |err| { mem.free(a, d); return err; }; mem.free(a, d); return exit_value; };
         mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = (process.env_var(a, "HOME") catch null) orelse return null;
     const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
-    const outcome: mem.Error!?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| { mem.free(a, home); return err; };
+    const outcome: !?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| { mem.free(a, home); return err; };
     mem.free(a, home);
     return outcome;
 }
 
 // 显示用：分隔符统一成 /、去掉开头的 ./
-pub fn display(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
+pub fn display(a: mem.Allocator, p: []const u8) ![]u8 {
     const out = try mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
     for *c in out {
         if (c.* == '\\') c.* = '/';

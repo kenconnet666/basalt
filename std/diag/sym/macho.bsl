@@ -67,18 +67,18 @@ fn cstr(b: []const u8) []const u8 {
     return b[0..e];
 }
 
-fn u32_at(b: []const u8, off: usize) Error!u32 {
+fn u32_at(b: []const u8, off: usize) !u32 {
     if (off + 4 > b.len) return error.bad_macho;
     return mem.read(u32, b[off..].ptr, .little);
 }
 
-fn u64_at(b: []const u8, off: usize) Error!u64 {
+fn u64_at(b: []const u8, off: usize) !u64 {
     if (off + 8 > b.len) return error.bad_macho;
     return mem.read(u64, b[off..].ptr, .little);
 }
 
 // 解析整个文件（字符串指回 data：data 要活得比结果久）
-pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
+pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
     if (data.len < 32) return error.bad_macho;
     const magic = try u32_at(data, 0);
     if (magic == 0xbebafeca or magic == 0xcafebabe) return error.unsupported; // 通用二进制
@@ -87,7 +87,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     const command_end = 32 + ((try u32_at(data, 20)) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs: List(Section) = .{};
-    const run_parse: Fn() Error!MachO = || => {
+    const run_parse: Fn() !MachO = || => {
         var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
         var at: usize = 32;
         var i: u32 = 0;
@@ -215,7 +215,7 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     #expect(m.sections.len == 2) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     var other = parse(a, f.items) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(m.matches(&other));
         other.uuid[4] ^= 1;
         try #expect(!m.matches(&other));

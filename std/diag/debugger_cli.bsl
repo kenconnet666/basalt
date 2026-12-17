@@ -49,15 +49,15 @@ pub const Cli = struct {
     }
 
     // 执行一条命令；出错的命令把原因写进文本、不返回错误（命令行里敲错一条不该结束会话）
-    pub fn execute(self: *Cli, line: []const u8) DebugError!Result {
+    pub fn execute(self: *Cli, line: []const u8) !Result {
         self.out.clear();
         var pos: usize = 0;
         const cmd = next_word(line, &pos);
         const arg = rest(line, pos);
         var arena = mem.Arena.init(self.a);
         const t = arena.allocator();
-        if (cmd.len == 0) { const outcome: DebugError!Result = .{ .text = "" }; arena.deinit(); return outcome; };
-        if (cmd == "quit" or cmd == "q") { const outcome: DebugError!Result = .{ .text = "", .quit = true }; arena.deinit(); return outcome; };
+        if (cmd.len == 0) { const outcome: !Result = .{ .text = "" }; arena.deinit(); return outcome; };
+        if (cmd == "quit" or cmd == "q") { const outcome: !Result = .{ .text = "", .quit = true }; arena.deinit(); return outcome; };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("p NAME.frame   inspect a coroutine handle   p NAME.frame.LOCAL   read its saved variable");
@@ -127,7 +127,7 @@ pub const Cli = struct {
             self.put(cmd);
             self.putf("' (try help)");
         }
-        const outcome: DebugError!Result = .{ .text = self.out.items };
+        const outcome: !Result = .{ .text = self.out.items };
         arena.deinit();
         return outcome;
     }
@@ -154,7 +154,7 @@ pub const Cli = struct {
         for c, i in arg, [0..) {
             if (c == ':' and i > 1) colon = i; // 跳过 C:\ 这样的盘符
         }
-        var id: DebugError!u32 = undefined;
+        var id: !u32 = undefined;
         if (colon) |ci| {
             const line = fmt.parse_int(u32, arg[ci + 1 ..], 10) catch {
                 self.putf("error: bad line number");
@@ -171,7 +171,7 @@ pub const Cli = struct {
     }
 
     // 停下以后打印：为什么停、停在哪
-    fn report(self: *Cli, t: mem.Allocator, r: DebugError!Event) void {
+    fn report(self: *Cli, t: mem.Allocator, r: !Event) void {
         const ev = r catch {
             self.putf("error: the program can't continue");
             return;
@@ -279,7 +279,7 @@ pub const Cli = struct {
         if (self.out.items.len == 0) self.putf("no locals here");
     }
 
-    fn selected_locals(self: *Cli, t: mem.Allocator) DebugError![]LocalValue {
+    fn selected_locals(self: *Cli, t: mem.Allocator) ![]LocalValue {
         if (self.frame == 0) return self.d.locals(t);
         const frames = try self.d.source_stack(t, self.frame + 1);
         if (self.frame >= frames.len) return error.not_found;
@@ -373,7 +373,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
     var cli = Cli.init(a, &d);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(contains((try cli.execute("help")).text, "break FUNC"));
         try #expect(contains((try cli.execute("delete 42")).text, "error:"));
         try #expect(contains((try cli.execute("ignore 1 abc")).text, "error:"));

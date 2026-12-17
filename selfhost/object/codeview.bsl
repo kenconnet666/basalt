@@ -4,7 +4,7 @@ import std.core.fmt;
 import std.core.collections.{ArenaList};
 import std.diag.sym.frame.{Scopes, coro_marker};
 import std.diag.sym.codeview.{Annotation};
-import .x64.{Bytes, Error, Function, Frame, Type, Line};
+import .x64.{Bytes, Function, Frame, Type, Line};
 
 fn index_of(ty: Type, ids: []const u32) u32 {
     return switch (ty) {
@@ -15,17 +15,17 @@ fn index_of(ty: Type, ids: []const u32) u32 {
 }
 
 // 类型流按 LF_PADn 对齐，符号流按零对齐；字段列表内的每个子记录也要独立对齐。
-fn type_pad(o: *Bytes) Error!void {
+fn type_pad(o: *Bytes) !void {
     while (o.pos() % 4 != 0) (try o.byte(0xf0 + (4 - o.pos() % 4) as u8));
 }
 
-fn end_type(o: *Bytes, start: u32) Error!void {
+fn end_type(o: *Bytes, start: u32) !void {
     try type_pad(o);
     if (o.pos() - start - 2 > 65535) return error.invalid_object;
     mem.write(u16, o.data()[start .. start + 2].ptr, (o.pos() - start - 2) as u16, .little);
 }
 
-fn numeric(o: *Bytes, value: u32) Error!void {
+fn numeric(o: *Bytes, value: u32) !void {
     if (value < 0x8000) {
         try o.word(value as u16);
     } else {
@@ -36,7 +36,7 @@ fn numeric(o: *Bytes, value: u32) Error!void {
 
 pub const Types = struct { data: []const u8, ids: []const u32, procedure_id: u32, inline_ids: []const u32 };
 
-pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!Types {
+pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) !Types {
     var o = Bytes.init(arena);
     try o.dword(4);
     const ids = try mem.alloc(arena.allocator(), u32, f.types.len);
@@ -111,7 +111,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     return .{ .data = o.data(), .ids, .procedure_id, .inline_ids };
 }
 
-fn function_id(o: *Bytes, name: []const u8, procedure: u32) Error!void {
+fn function_id(o: *Bytes, name: []const u8, procedure: u32) !void {
     const id = try record(o, 0x1601); // LF_FUNC_ID，链接时移入 IPI 流
     try o.dword(0);
     try o.dword(procedure);
@@ -119,37 +119,37 @@ fn function_id(o: *Bytes, name: []const u8, procedure: u32) Error!void {
     try end_type(o, id);
 }
 
-fn end_scope(o: *Bytes, inlined: bool) Error!void {
+fn end_scope(o: *Bytes, inlined: bool) !void {
     try o.word(2);
     try o.word(if (inlined) 0x114e else 6); // S_INLINESITE_END / S_END
 }
 
-fn subsection(o: *Bytes, kind: u32) Error!u32 {
+fn subsection(o: *Bytes, kind: u32) !u32 {
     try o.dword(kind);
     try o.dword(0);
     return o.pos();
 }
 
-fn finish(o: *Bytes, start: u32) Error!void {
+fn finish(o: *Bytes, start: u32) !void {
     o.set32(start - 4, o.pos() - start);
     try o.pad(4);
 }
 
-fn record(o: *Bytes, kind: u16) Error!u32 {
+fn record(o: *Bytes, kind: u16) !u32 {
     const at = o.pos();
     try o.word(0);
     try o.word(kind);
     return at;
 }
 
-fn end_record(o: *Bytes, start: u32) Error!void {
+fn end_record(o: *Bytes, start: u32) !void {
     try o.pad(4);
     if (o.pos() - start - 2 > 65535) return error.invalid_object;
     mem.write(u16, o.data()[start .. start + 2].ptr, (o.pos() - start - 2) as u16, .little);
 }
 
 // 同一个代码位置分开写节内偏移和节号。两个值都要重定位，链接器可能拼接前面的 .text。
-fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) Error!void {
+fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) !void {
     try rel.dword(o.pos());
     try rel.dword(sym);
     try rel.word(11); // IMAGE_REL_AMD64_SECREL
@@ -162,7 +162,7 @@ fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) Error!void {
 
 // CodeView 行表把内联体投影为外层的调用行，每个 S_INLINESITE 单独保存内层行号。
 // 行和块都按地址前进，每层只记录自己执行的行和直接调用点，普通词法块沿用所属函数。
-fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error![]ArenaList(Line) {
+fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) ![]ArenaList(Line) {
     const blocks = layout.blocks;
     const lists = try mem.alloc(arena.allocator(), ArenaList(Line), blocks.len + 1);
     const owners = try mem.alloc(arena.allocator(), u32, lists.len);
@@ -185,7 +185,7 @@ fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) Erro
     return lists;
 }
 
-fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) Error!void {
+fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) !void {
     if (rows.len == 0) return error.invalid_object;
     var line = initial;
     var addr: u32 = 0; // 相对实体函数入口，嵌套调用也不改变基址
@@ -201,7 +201,7 @@ fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) Error!void 
 }
 
 // 帧指针保存在 [rbp - slot]，解引用后再加字段偏移。与 LLVM 路径共用同一个读取器。
-fn saved_variable(o: *Bytes, rel: *Bytes, sym: u32, slot: u32, name: []const u8, param: bool, ty: u32, offset: u32, start: u32, end: u32) Error!void {
+fn saved_variable(o: *Bytes, rel: *Bytes, sym: u32, slot: u32, name: []const u8, param: bool, ty: u32, offset: u32, start: u32, end: u32) !void {
     if (offset > 0x7fffffff or start >= end or end - start > 65535) return error.invalid_object;
     const local = try record(o, 0x113e);
     try o.dword(ty);
@@ -218,7 +218,7 @@ fn saved_variable(o: *Bytes, rel: *Bytes, sym: u32, slot: u32, name: []const u8,
     try end_record(o, range);
 }
 
-pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) Error![]const u8 {
+pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) ![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
     const header = try subsection(&o, 0xf1);

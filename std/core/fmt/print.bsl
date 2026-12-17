@@ -6,14 +6,14 @@ import std.core.mem;
 import std.core.collections.list.{List};
 
 // 写进调用方给的缓冲，返回写了的那段：fmt.buf_print(&buf, $"{x},{y}")；放不下是 error.no_space
-pub fn buf_print(buf: []u8, s: Interp) io.Error![]u8 {
+pub fn buf_print(buf: []u8, s: Interp) ![]u8 {
     var w = io.FixedWriter.init(buf);
     try #write(&w, s);
     return w.written();
 }
 
 // 写进新分配的字符串（调用方 mem.free）：const name = try fmt.alloc_print(a, $"{base}_{i}.png");
-pub fn alloc_print(a: mem.Allocator, s: Interp) mem.Error![]u8 {
+pub fn alloc_print(a: mem.Allocator, s: Interp) ![]u8 {
     var list: List(u8) = .{};
     var w = io.ListWriter{ .list = &list, .a };
     #write(&w, s) catch {

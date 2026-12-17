@@ -36,7 +36,7 @@ test "SVG 路径：相对命令、省略命令字母、H / V、闭合、连写�
     svg_path.parse_path(a, "M.5.5l1e1-1", &dense, null) catch |err| { dense.deinit(a); c.deinit(a); return err; };
     #expect(approx(dense.items[1].p[0].x, 10.5) and approx(dense.items[1].p[0].y, -0.5)) catch |err| { dense.deinit(a); c.deinit(a); return err; };
     var broken: List(Cmd) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var where = Problem{};
         if (svg_path.parse_path(a, "M1 2 L3", &broken, &where)) |_| {
             try #expect(false);
@@ -61,7 +61,7 @@ test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中�
     #expect(c.items[2].p[2] == v2(22, 12)) catch |err| { c.deinit(a); return err; };
     #expect(approx(c.items[1].p[2].x, 12) and approx(c.items[1].p[2].y, 2)) catch |err| { c.deinit(a); return err; };
     var packed: List(Cmd) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try svg_path.parse_path(a, "M2 12a10 10 0 0120 0", &packed, null);
         try #expect(packed.items.len == c.items.len);
         for x, i in packed.items, [0..) { (try #expect(x == c.items[i])); }
@@ -75,7 +75,7 @@ test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中�
 test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文档顺序" {
     const a = testing.allocator();
     var c: List(Cmd) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try svg_path.parse_shapes(a,
             \\<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><rect width="18" height="11" x="3" y="11" rx="2" />
             \\<polyline points="1 2 3 4"/><polygon points="0,0 1,0 1,1"/><line x1="0" y1="1" x2="5" y2="6"/></svg>
@@ -104,7 +104,7 @@ test "三角网格：立方体的体积、面积、封闭、相对原点转 f32�
     #expect(m.is_closed(a) catch |err| { m.deinit(a); return err; }) catch |err| { m.deinit(a); return err; };
     #expect(m.bounds().max == RVec3{ .x = 2, .y = 2, .z = 2 }) catch |err| { m.deinit(a); return err; };
     const local = m.positions_local(a, null, .{ .x = 1, .y = 1, .z = 1 }) catch |err| { m.deinit(a); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(local[0] == -1.0 and local[21] == 1.0);
         m.scale(0.001); // 毫米转米
         try #expect(approx(m.volume() * 1e9, 8));

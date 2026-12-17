@@ -58,7 +58,7 @@ fn trim_right(s: []const u8) []const u8 {
 }
 
 // 两个记号之间的空白和注释（注释不出记号）；after 是最后一个东西到下一个记号之间的换行数
-fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(Comment), after: *u32) mem.Error!void {
+fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(Comment), after: *u32) !void {
     var newlines: u32 = 0;
     var spaces: u32 = 0;
     var i = from;
@@ -95,7 +95,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
 }
 
 // 比较用的注释：各行去掉行尾空白，续行去掉缩进（多行的注释跟着代码重新缩进）
-fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) mem.Error!void {
+fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) !void {
     var first = true;
     var start: usize = 0;
     var i: usize = 0;
@@ -153,9 +153,9 @@ const Formatter = struct {
         self.stack.deinit(self.a);
     }
 
-    fn run(self: *Formatter, m: *const Module) mem.Error![]u8 {
+    fn run(self: *Formatter, m: *const Module) ![]u8 {
         var nodes: List(*Node) = .{};
-        const run_run: Fn() mem.Error![]u8 = || => {
+        const run_run: Fn() ![]u8 = || => {
             for d in m.decls { (try ast.walk(self.a, d, &nodes)); }
             for n in nodes.items { self.mark(n); }
             self.operator_names();
@@ -523,13 +523,13 @@ const Formatter = struct {
         return base + (if (cont.*) 4 else 0);
     }
 
-    fn spaces(self: *Formatter, n: u32) mem.Error!void {
+    fn spaces(self: *Formatter, n: u32) !void {
         for _ in [0..n) { (try self.out.push(self.a, ' ')); }
     }
 
     // 一个注释（原文里的 [begin, end)）：//* … *// 的块，后面的行跟着 //* 那一行挪了多少列就挪多少（只动开头的空格，
     // 写在最左边的正文不往左挪），各行去掉行尾空白
-    fn comment(self: *Formatter, begin: u32, end: u32) mem.Error!void {
+    fn comment(self: *Formatter, begin: u32, end: u32) !void {
         const body = self.text[begin..end];
         if (body.index_of_byte('\n') == null) {
             try self.out.append_slice(self.a, trim_right(body));
@@ -562,7 +562,7 @@ const Formatter = struct {
     }
 
     // 另起一行（newlines 是原文里的换行数，多的并成一个空行）；next 是这一行之后（或这一行开头）的记号
-    fn new_line(self: *Formatter, newlines: u32, next: usize, comment_line: bool) mem.Error!void {
+    fn new_line(self: *Formatter, newlines: u32, next: usize, comment_line: bool) !void {
         if (self.out.items.len > 0) { // 括号刚开的下一行、括号要关的上一行不留空行
             const blank = newlines >= 2 and !self.after_open and (comment_line or !is_close(self.kind(next)));
             try self.out.append_slice(self.a, if (blank) "\n\n" else "\n");
@@ -582,10 +582,10 @@ const Formatter = struct {
     }
 
     // 两个记号之间的注释和换行；返回下一个记号是不是另起一行
-    fn emit_gap(self: *Formatter, from: u32, next: usize) mem.Error!bool {
+    fn emit_gap(self: *Formatter, from: u32, next: usize) !bool {
         var after: u32 = 0;
         var cs: List(Comment) = .{};
-        const run_emit_gap: Fn() mem.Error!bool = || => {
+        const run_emit_gap: Fn() !bool = || => {
             try gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
             for c in cs.items {
                 if (c.newlines == 0 and self.out.items.len > 0) {
@@ -621,7 +621,7 @@ const Formatter = struct {
 };
 
 // 两份文本只差在空白：记号（种类、文字、前面有没有换行）和普通注释都一样
-fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.Error!bool {
+fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) !bool {
     var d = Diags{ .a };
     const ty = lexer.lex(a, yt, &d) catch |err| { d.deinit(); return err; };
     if (d.list.items.len > 0 or tx.len != ty.len) { mem.free(a, ty); d.deinit(); return false; };
@@ -629,7 +629,7 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.
     var cy: List(Comment) = .{};
     var kx: List(u8) = .{};
     var ky: List(u8) = .{};
-    const run_same_code: Fn() mem.Error!bool = || => {
+    const run_same_code: Fn() !bool = || => {
         for i in [0..tx.len) {
             if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
             if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
@@ -663,7 +663,7 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.
 }
 
 // 格式化 text：有语法错的、格式化完记号或注释对不上原文的（格式化器的错）是 null；结果从 a 分配
-pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
+pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var diags = Diags{ .a };
@@ -675,7 +675,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
     const snug = mem.alloc(al, bool, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
     for *s in snug { s.* = false; }
     var f = Formatter{ .a, .text, .t = toks, .role, .snug };
-    const run_format: Fn() mem.Error!?[]u8 = || => {
+    const run_format: Fn() !?[]u8 = || => {
         const out = try f.run(&m);
         if (!(try same_code(a, text, toks, out))) {
             mem.free(a, out);
@@ -694,7 +694,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
 
 import std.core.testing;
 
-fn fmt_text(a: mem.Allocator, text: []const u8) anyerror![]u8 {
+fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
     return (try format(a, text)) orelse (try mem.dupe(a, u8, "<format failed>"));
 }
 

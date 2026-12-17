@@ -2065,12 +2065,12 @@ pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *D
 }
 
 // 转储：语法树（ast.dump），然后一行一条诊断“! 编号 起 止 说法”、改法“  fix "标题" 起-止 "新文字"”（同 C 接口的 bs_parse）
-pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
+pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var arena = mem.Arena.init(a);
     var diags = Diags{ .a };
     const m = parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
-    const run_dump: Fn() mem.Error![]u8 = || => {
+    const run_dump: Fn() ![]u8 = || => {
         try ast.dump(a, &out, &m);
         for d in diags.list.items {
             const line = try fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");

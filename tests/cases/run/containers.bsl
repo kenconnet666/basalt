@@ -14,7 +14,7 @@ import std.core.testing;
 test "deque" {
     const a = testing.allocator();
     var q: Deque(u32) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for i in [0..20) { (try q.push_back(a, i as u32)); }
         try q.push_front(a, 100);
         try #expect(q.len() == 21 and q.front().! == 100 and q.back().! == 19);
@@ -39,7 +39,7 @@ fn smaller(x: *const i32, y: *const i32) bool {
 test "priority queue" {
     const a = testing.allocator();
     var q = PriorityQueue(i32).init(smaller);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const xs = [_]i32{ 5, -1, 9, 3, 3, 0, 12, -7 };
         for x in xs { (try q.push(a, x)); }
         try #expect(q.peek().! == -7);
@@ -60,7 +60,7 @@ test "priority queue" {
 test "bit set" {
     const a = testing.allocator();
     var s = try BitSet.init(a, 130);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         s.set(0);
         s.set(64);
         s.set(129);
@@ -89,7 +89,7 @@ test "bit set" {
 test "small list" {
     const a = testing.allocator();
     var xs: SmallList(u32, 4) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for i in [0..4) { (try xs.push(a, i as u32)); }
         try #expect(xs.is_inline() and xs.len() == 4);
         try xs.push(a, 4);
@@ -105,7 +105,7 @@ test "small list" {
 test "slot map" {
     const a = testing.allocator();
     var m: SlotMap([]const u8) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const h1 = try m.insert(a, "one");
         const h2 = try m.insert(a, "two");
         try #expect(m.len() == 2 and m.get(h1).! == "one");

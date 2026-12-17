@@ -6,7 +6,7 @@ import std.io;
 extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
 
 @inline(.never)
-fn read_pair() anyerror!void {
+fn read_pair() !void {
     var full: [9]usize = #zero([9]usize);
     var one = [_]usize{ 0, 71 };
     full[8] = 73;
@@ -18,7 +18,7 @@ fn read_pair() anyerror!void {
     try #expect(full[1] == one[0] and one[0] != 0);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try read_pair();
     io.println("capture ok");
 }

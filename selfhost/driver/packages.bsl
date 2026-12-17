@@ -356,7 +356,7 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     var blk = io.blocking();
     const cwd = process.cwd(al) catch |err| { arena.deinit(); return err; };
     const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}").!).!;
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const src = io.path.join(al, tmp, "src").!;
         try blk.make_path(io.path.join(al, src, "geo-1.0").!);
         try io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc").!, "{ \"name\": \"geo\" }\n");

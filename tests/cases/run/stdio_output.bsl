@@ -48,7 +48,7 @@ fn send() void {
     io.eprint("e");
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (bs_output_redirected()) return error.unexpected_sink;
     io.redirect_output(switch_once, &left);
     io.print("o");
@@ -68,7 +68,7 @@ pub fn main() anyerror!void {
     bs_capture_begin();
     io.print("other");
     const other = bs_capture_end(&n) orelse { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; };
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
         bs_capture_begin();
         try #expect(bs_capture_end(&n) == null and n == 0);

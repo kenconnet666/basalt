@@ -11,10 +11,10 @@ import std.core.{List};
 import std.core.text.diff;
 
 // 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数
-fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerror!usize {
+fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize {
     const al = testing.allocator();
     var out: List(u32) = .{};
-    const run_check_hunks: Fn() anyerror!usize = || => {
+    const run_check_hunks: Fn() !usize = || => {
         var pos: usize = 0;
         var changed: usize = 0;
         for h in hunks {
@@ -36,7 +36,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerro
 }
 
 // 最短编辑距离（只有插入删除），O(nm) 的动态规划，给小例子对照 Myers 是不是最短
-fn edit_distance(a: []const u32, b: []const u32) anyerror!usize {
+fn edit_distance(a: []const u32, b: []const u32) !usize {
     const al = testing.allocator();
     var prev = try mem.alloc(al, usize, b.len + 1);
     var cur = mem.alloc(al, usize, b.len + 1) catch |err| { mem.free(al, prev); return err; };
@@ -48,7 +48,7 @@ fn edit_distance(a: []const u32, b: []const u32) anyerror!usize {
         prev = cur;
         cur = t;
     }
-    const exit_value: anyerror!usize = prev[b.len];
+    const exit_value: !usize = prev[b.len];
     mem.free(al, cur);
     mem.free(al, prev);
     return exit_value;
@@ -131,7 +131,7 @@ test "按行：改动集中在真正改了的行" {
     for part in ([_][]const u8{ head.items, "abc", tail.items }) { (x.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     for part in ([_][]const u8{ head.items, "abd", tail.items }) { (y.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     const bp = diff.edits(al, x.items, y.items, .histogram) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }; // 同一行里的改动：整行换
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(bp.len == 1);
         try #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 });
     };

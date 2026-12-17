@@ -24,7 +24,7 @@ pub const RsaPublicKey = struct {
     k: usize, // 模数的字节数
 
     // 大端的模数和指数（前导 0 可以有）
-    pub fn from_components(n_be: []const u8, e_be: []const u8) RsaError!RsaPublicKey {
+    pub fn from_components(n_be: []const u8, e_be: []const u8) !RsaPublicKey {
         var n = n_be;
         while (n.len > 0 and n[0] == 0) n = n[1..];
         var e = e_be;
@@ -42,7 +42,7 @@ pub const RsaPublicKey = struct {
     }
 
     // PKCS#1 的 RSAPublicKey：SEQUENCE { INTEGER n, INTEGER e }
-    pub fn from_pkcs1_der(der: []const u8) RsaError!RsaPublicKey {
+    pub fn from_pkcs1_der(der: []const u8) !RsaPublicKey {
         var r = Der{ .s = der };
         var seq = Der{ .s = try r.take(0x30) };
         if (r.s.len != 0) return error.bad_encoding;
@@ -57,7 +57,7 @@ pub const RsaPublicKey = struct {
 const Der = struct {
     s: []const u8,
 
-    fn take(self: *Der, tag: u8) RsaError![]const u8 {
+    fn take(self: *Der, tag: u8) ![]const u8 {
         if (self.s.len < 2 or self.s[0] != tag) return error.bad_encoding;
         var len: usize = self.s[1];
         var at: usize = 2;
@@ -75,12 +75,12 @@ const Der = struct {
     }
 
     // INTEGER 的内容（不管正负，版本号用）
-    fn integer_any(self: *Der) RsaError![]const u8 {
+    fn integer_any(self: *Der) ![]const u8 {
         return self.take(0x02);
     }
 
     // 正的 INTEGER（去掉补的那个前导 0）
-    fn integer(self: *Der) RsaError![]const u8 {
+    fn integer(self: *Der) ![]const u8 {
         const v = try self.take(0x02);
         if (v.len == 0 or v[0] & 0x80 != 0) return error.bad_encoding;
         return v;
@@ -88,7 +88,7 @@ const Der = struct {
 };
 
 // sig^e mod n，写成 k 个字节（大端）；sig 要正好 k 个字节、小于 n
-fn public_op(out: []u8, sig: []const u8, pk: *const RsaPublicKey) RsaError!void {
+fn public_op(out: []u8, sig: []const u8, pk: *const RsaPublicKey) !void {
     if (sig.len != pk.k) return error.signature_verification_failed;
     const nl = pk.limbs;
     var s = #zero([max_limbs]u64);
@@ -137,7 +137,7 @@ pub const RsaPrivateKey = struct {
     hl: usize, // p、q 的字数
 
     // PKCS#1 的 RSAPrivateKey（SEQUENCE { 0, n, e, d, p, q, dp, dq, qinv }）或者包着它的 PKCS#8
-    pub fn from_der(der: []const u8) RsaError!RsaPrivateKey {
+    pub fn from_der(der: []const u8) !RsaPrivateKey {
         var r = Der{ .s = der };
         var seq = Der{ .s = try r.take(0x30) };
         const ver = try seq.integer_any();
@@ -169,7 +169,7 @@ pub const RsaPrivateKey = struct {
     }
 
     // m^d mod n（m 是 k 个字节的大端，要小于 n），结果写进 out（k 个字节）
-    fn private_op(self: *const RsaPrivateKey, out: []u8, m_bytes: []const u8) RsaError!void {
+    fn private_op(self: *const RsaPrivateKey, out: []u8, m_bytes: []const u8) !void {
         const k = self.pk.k;
         const nl = self.pk.limbs;
         const hl = self.hl;
@@ -227,7 +227,7 @@ fn strip(v: []const u8) []const u8 {
 }
 
 // 大端的正整数 → 小端的字（放得下）
-fn load(out: []u64, be: []const u8) RsaError!void {
+fn load(out: []u64, be: []const u8) !void {
     const v = strip(be);
     if (v.len > 8 * out.len) return error.unsupported_key;
     for *x in out { x.* = 0; }
@@ -295,7 +295,7 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
 }
 
 // PKCS#1 v1.5 签名：EM = 00 01 FF…FF 00 || DigestInfo || 哈希，签名写进 out（k 个字节），返回它
-pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) ![]u8 {
     const k = sk.pk.k;
     if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
     const info = digest_info(H);
@@ -314,7 +314,7 @@ pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPriva
 }
 
 // PSS 签名（RFC 8017 第 9.1.1 节），盐是随机的、和哈希一样长，MGF1 用同一个哈希
-pub fn sign_pss(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+pub fn sign_pss(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) ![]u8 {
     const k = sk.pk.k;
     if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
     const top = sk.pk.n[sk.pk.limbs - 1];
@@ -354,7 +354,7 @@ fn digest_info(H: type) []const u8 {
 }
 
 // PKCS#1 v1.5：EM = 00 01 FF…FF 00 || DigestInfo || 哈希
-pub fn verify_pkcs1v15(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
+pub fn verify_pkcs1v15(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) !void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em: [8 * max_limbs]u8 = undefined;
     try public_op(em[0..pk.k], sig, pk);
@@ -388,7 +388,7 @@ fn mgf1_xor(H: type, out: []u8, seed: []const u8) void {
 }
 
 // PSS（RFC 8017 第 9.1.2 节的 EMSA-PSS-VERIFY），MGF1 用同一个哈希，盐的长度等于哈希的长度
-pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
+pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) !void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em_full: [8 * max_limbs]u8 = undefined;
     try public_op(em_full[0..pk.k], sig, pk);
@@ -430,7 +430,7 @@ pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPu
 import .sha2.{Sha256, Sha384};
 import .kdf.{unhex};
 
-fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) anyerror!void {
+fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) !void {
     var der: [600]u8 = undefined;
     const pk = try RsaPublicKey.from_pkcs1_der(unhex(&der, der_hex));
     var digest: [H.digest_len]u8 = undefined;

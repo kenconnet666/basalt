@@ -4694,7 +4694,7 @@ pub const Definition = union(enum) {
     location: Location,
     location_array: []const Location,
 
-    pub fn json_parse(p: *json.Parser) json.Error!Definition {
+    pub fn json_parse(p: *json.Parser) !Definition {
         const m = p.mark();
         if (p.read(Location)) |v| return Definition{ .location = v } else |_| p.reset(m);
         return Definition{ .location_array = try p.read([]const Location) };
@@ -4705,7 +4705,7 @@ pub const Declaration = union(enum) {
     location: Location,
     location_array: []const Location,
 
-    pub fn json_parse(p: *json.Parser) json.Error!Declaration {
+    pub fn json_parse(p: *json.Parser) !Declaration {
         const m = p.mark();
         if (p.read(Location)) |v| return Declaration{ .location = v } else |_| p.reset(m);
         return Declaration{ .location_array = try p.read([]const Location) };
@@ -4717,7 +4717,7 @@ pub const InlineValue = union(enum) {
     inline_value_variable_lookup: InlineValueVariableLookup,
     inline_value_evaluatable_expression: InlineValueEvaluatableExpression,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlineValue {
+    pub fn json_parse(p: *json.Parser) !InlineValue {
         const m = p.mark();
         if (p.read(InlineValueText)) |v| return InlineValue{ .inline_value_text = v } else |_| p.reset(m);
         if (p.read(InlineValueVariableLookup)) |v| return InlineValue{ .inline_value_variable_lookup = v } else |_| p.reset(m);
@@ -4729,7 +4729,7 @@ pub const DocumentDiagnosticReport = union(enum) {
     related_full_document_diagnostic_report: RelatedFullDocumentDiagnosticReport,
     related_unchanged_document_diagnostic_report: RelatedUnchangedDocumentDiagnosticReport,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DocumentDiagnosticReport {
+    pub fn json_parse(p: *json.Parser) !DocumentDiagnosticReport {
         const m = p.mark();
         if (p.read(RelatedFullDocumentDiagnosticReport)) |v| return DocumentDiagnosticReport{ .related_full_document_diagnostic_report = v } else |_| p.reset(m);
         return DocumentDiagnosticReport{ .related_unchanged_document_diagnostic_report = try p.read(RelatedUnchangedDocumentDiagnosticReport) };
@@ -4740,7 +4740,7 @@ pub const DocumentDiagnosticReportProgress = union(enum) {
     document_diagnostic_report: DocumentDiagnosticReport,
     document_diagnostic_report_partial_result: DocumentDiagnosticReportPartialResult,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DocumentDiagnosticReportProgress {
+    pub fn json_parse(p: *json.Parser) !DocumentDiagnosticReportProgress {
         const m = p.mark();
         if (p.read(DocumentDiagnosticReport)) |v| return DocumentDiagnosticReportProgress{ .document_diagnostic_report = v } else |_| p.reset(m);
         return DocumentDiagnosticReportProgress{ .document_diagnostic_report_partial_result = try p.read(DocumentDiagnosticReportPartialResult) };
@@ -4752,7 +4752,7 @@ pub const PrepareRenameResult = union(enum) {
     prepare_rename_placeholder: PrepareRenamePlaceholder,
     prepare_rename_default_behavior: PrepareRenameDefaultBehavior,
 
-    pub fn json_parse(p: *json.Parser) json.Error!PrepareRenameResult {
+    pub fn json_parse(p: *json.Parser) !PrepareRenameResult {
         const m = p.mark();
         if (p.read(Range)) |v| return PrepareRenameResult{ .range = v } else |_| p.reset(m);
         if (p.read(PrepareRenamePlaceholder)) |v| return PrepareRenameResult{ .prepare_rename_placeholder = v } else |_| p.reset(m);
@@ -4764,7 +4764,7 @@ pub const ProgressToken = union(enum) {
     integer: i32,
     string: []const u8,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ProgressToken {
+    pub fn json_parse(p: *json.Parser) !ProgressToken {
         const m = p.mark();
         if (p.read(i32)) |v| return ProgressToken{ .integer = v } else |_| p.reset(m);
         return ProgressToken{ .string = try p.read([]const u8) };
@@ -4775,7 +4775,7 @@ pub const WorkspaceDocumentDiagnosticReport = union(enum) {
     workspace_full_document_diagnostic_report: WorkspaceFullDocumentDiagnosticReport,
     workspace_unchanged_document_diagnostic_report: WorkspaceUnchangedDocumentDiagnosticReport,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceDocumentDiagnosticReport {
+    pub fn json_parse(p: *json.Parser) !WorkspaceDocumentDiagnosticReport {
         const m = p.mark();
         if (p.read(WorkspaceFullDocumentDiagnosticReport)) |v| return WorkspaceDocumentDiagnosticReport{ .workspace_full_document_diagnostic_report = v } else |_| p.reset(m);
         return WorkspaceDocumentDiagnosticReport{ .workspace_unchanged_document_diagnostic_report = try p.read(WorkspaceUnchangedDocumentDiagnosticReport) };
@@ -4786,7 +4786,7 @@ pub const TextDocumentContentChangeEvent = union(enum) {
     text_document_content_change_partial: TextDocumentContentChangePartial,
     text_document_content_change_whole_document: TextDocumentContentChangeWholeDocument,
 
-    pub fn json_parse(p: *json.Parser) json.Error!TextDocumentContentChangeEvent {
+    pub fn json_parse(p: *json.Parser) !TextDocumentContentChangeEvent {
         const m = p.mark();
         if (p.read(TextDocumentContentChangePartial)) |v| return TextDocumentContentChangeEvent{ .text_document_content_change_partial = v } else |_| p.reset(m);
         return TextDocumentContentChangeEvent{ .text_document_content_change_whole_document = try p.read(TextDocumentContentChangeWholeDocument) };
@@ -4797,7 +4797,7 @@ pub const MarkedString = union(enum) {
     string: []const u8,
     marked_string_with_language: MarkedStringWithLanguage,
 
-    pub fn json_parse(p: *json.Parser) json.Error!MarkedString {
+    pub fn json_parse(p: *json.Parser) !MarkedString {
         const m = p.mark();
         if (p.read([]const u8)) |v| return MarkedString{ .string = v } else |_| p.reset(m);
         return MarkedString{ .marked_string_with_language = try p.read(MarkedStringWithLanguage) };
@@ -4808,7 +4808,7 @@ pub const DocumentFilter = union(enum) {
     text_document_filter: TextDocumentFilter,
     notebook_cell_text_document_filter: NotebookCellTextDocumentFilter,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DocumentFilter {
+    pub fn json_parse(p: *json.Parser) !DocumentFilter {
         const m = p.mark();
         if (p.read(TextDocumentFilter)) |v| return DocumentFilter{ .text_document_filter = v } else |_| p.reset(m);
         return DocumentFilter{ .notebook_cell_text_document_filter = try p.read(NotebookCellTextDocumentFilter) };
@@ -4819,7 +4819,7 @@ pub const GlobPattern = union(enum) {
     pattern: Pattern,
     relative_pattern: RelativePattern,
 
-    pub fn json_parse(p: *json.Parser) json.Error!GlobPattern {
+    pub fn json_parse(p: *json.Parser) !GlobPattern {
         const m = p.mark();
         if (p.read(Pattern)) |v| return GlobPattern{ .pattern = v } else |_| p.reset(m);
         return GlobPattern{ .relative_pattern = try p.read(RelativePattern) };
@@ -4831,7 +4831,7 @@ pub const NotebookDocumentFilter = union(enum) {
     notebook_document_filter_scheme: NotebookDocumentFilterScheme,
     notebook_document_filter_pattern: NotebookDocumentFilterPattern,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentFilter {
+    pub fn json_parse(p: *json.Parser) !NotebookDocumentFilter {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterNotebookType)) |v| return NotebookDocumentFilter{ .notebook_document_filter_notebook_type = v } else |_| p.reset(m);
         if (p.read(NotebookDocumentFilterScheme)) |v| return NotebookDocumentFilter{ .notebook_document_filter_scheme = v } else |_| p.reset(m);
@@ -4844,7 +4844,7 @@ pub const TextDocumentFilter = union(enum) {
     text_document_filter_scheme: TextDocumentFilterScheme,
     text_document_filter_pattern: TextDocumentFilterPattern,
 
-    pub fn json_parse(p: *json.Parser) json.Error!TextDocumentFilter {
+    pub fn json_parse(p: *json.Parser) !TextDocumentFilter {
         const m = p.mark();
         if (p.read(TextDocumentFilterLanguage)) |v| return TextDocumentFilter{ .text_document_filter_language = v } else |_| p.reset(m);
         if (p.read(TextDocumentFilterScheme)) |v| return TextDocumentFilter{ .text_document_filter_scheme = v } else |_| p.reset(m);
@@ -4859,7 +4859,7 @@ pub const SemanticTokensRegistrationOptionsRange = union(enum) {
     boolean: bool,
     object1: SemanticTokensRegistrationOptionsRangeV1,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensRegistrationOptionsRange {
+    pub fn json_parse(p: *json.Parser) !SemanticTokensRegistrationOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsRange{ .boolean = v } else |_| p.reset(m);
         return SemanticTokensRegistrationOptionsRange{ .object1 = try p.read(SemanticTokensRegistrationOptionsRangeV1) };
@@ -4870,7 +4870,7 @@ pub const SemanticTokensRegistrationOptionsFull = union(enum) {
     boolean: bool,
     semantic_tokens_full_delta: SemanticTokensFullDelta,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensRegistrationOptionsFull {
+    pub fn json_parse(p: *json.Parser) !SemanticTokensRegistrationOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsFull{ .boolean = v } else |_| p.reset(m);
         return SemanticTokensRegistrationOptionsFull{ .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta) };
@@ -4883,7 +4883,7 @@ pub const WorkspaceEditDocumentChangesItem = union(enum) {
     rename_file: RenameFile,
     delete_file: DeleteFile,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceEditDocumentChangesItem {
+    pub fn json_parse(p: *json.Parser) !WorkspaceEditDocumentChangesItem {
         const m = p.mark();
         if (p.read(TextDocumentEdit)) |v| return WorkspaceEditDocumentChangesItem{ .text_document_edit = v } else |_| p.reset(m);
         if (p.read(CreateFile)) |v| return WorkspaceEditDocumentChangesItem{ .create_file = v } else |_| p.reset(m);
@@ -4896,7 +4896,7 @@ pub const InlayHintLabel = union(enum) {
     string: []const u8,
     inlay_hint_label_part_array: []const InlayHintLabelPart,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlayHintLabel {
+    pub fn json_parse(p: *json.Parser) !InlayHintLabel {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintLabel{ .string = v } else |_| p.reset(m);
         return InlayHintLabel{ .inlay_hint_label_part_array = try p.read([]const InlayHintLabelPart) };
@@ -4907,7 +4907,7 @@ pub const InlayHintTooltip = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlayHintTooltip {
+    pub fn json_parse(p: *json.Parser) !InlayHintTooltip {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintTooltip{ .string = v } else |_| p.reset(m);
         return InlayHintTooltip{ .markup_content = try p.read(MarkupContent) };
@@ -4918,7 +4918,7 @@ pub const NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem = union(en
     notebook_document_filter_with_notebook: NotebookDocumentFilterWithNotebook,
     notebook_document_filter_with_cells: NotebookDocumentFilterWithCells,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem {
+    pub fn json_parse(p: *json.Parser) !NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
         return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
@@ -4929,7 +4929,7 @@ pub const InlineCompletionItemInsertText = union(enum) {
     string: []const u8,
     string_value: StringValue,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlineCompletionItemInsertText {
+    pub fn json_parse(p: *json.Parser) !InlineCompletionItemInsertText {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlineCompletionItemInsertText{ .string = v } else |_| p.reset(m);
         return InlineCompletionItemInsertText{ .string_value = try p.read(StringValue) };
@@ -4940,7 +4940,7 @@ pub const DidChangeConfigurationRegistrationOptionsSection = union(enum) {
     string: []const u8,
     string_array: []const []const u8,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DidChangeConfigurationRegistrationOptionsSection {
+    pub fn json_parse(p: *json.Parser) !DidChangeConfigurationRegistrationOptionsSection {
         const m = p.mark();
         if (p.read([]const u8)) |v| return DidChangeConfigurationRegistrationOptionsSection{ .string = v } else |_| p.reset(m);
         return DidChangeConfigurationRegistrationOptionsSection{ .string_array = try p.read([]const []const u8) };
@@ -4951,7 +4951,7 @@ pub const CompletionItemDocumentation = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CompletionItemDocumentation {
+    pub fn json_parse(p: *json.Parser) !CompletionItemDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return CompletionItemDocumentation{ .string = v } else |_| p.reset(m);
         return CompletionItemDocumentation{ .markup_content = try p.read(MarkupContent) };
@@ -4962,7 +4962,7 @@ pub const CompletionItemTextEdit = union(enum) {
     text_edit: TextEdit,
     insert_replace_edit: InsertReplaceEdit,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CompletionItemTextEdit {
+    pub fn json_parse(p: *json.Parser) !CompletionItemTextEdit {
         const m = p.mark();
         if (p.read(TextEdit)) |v| return CompletionItemTextEdit{ .text_edit = v } else |_| p.reset(m);
         return CompletionItemTextEdit{ .insert_replace_edit = try p.read(InsertReplaceEdit) };
@@ -4974,7 +4974,7 @@ pub const HoverContents = union(enum) {
     marked_string: MarkedString,
     marked_string_array: []const MarkedString,
 
-    pub fn json_parse(p: *json.Parser) json.Error!HoverContents {
+    pub fn json_parse(p: *json.Parser) !HoverContents {
         const m = p.mark();
         if (p.read(MarkupContent)) |v| return HoverContents{ .markup_content = v } else |_| p.reset(m);
         if (p.read(MarkedString)) |v| return HoverContents{ .marked_string = v } else |_| p.reset(m);
@@ -4986,7 +4986,7 @@ pub const WorkspaceSymbolLocation = union(enum) {
     location: Location,
     location_uri_only: LocationUriOnly,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceSymbolLocation {
+    pub fn json_parse(p: *json.Parser) !WorkspaceSymbolLocation {
         const m = p.mark();
         if (p.read(Location)) |v| return WorkspaceSymbolLocation{ .location = v } else |_| p.reset(m);
         return WorkspaceSymbolLocation{ .location_uri_only = try p.read(LocationUriOnly) };
@@ -4997,7 +4997,7 @@ pub const CancelParamsId = union(enum) {
     integer: i32,
     string: []const u8,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CancelParamsId {
+    pub fn json_parse(p: *json.Parser) !CancelParamsId {
         const m = p.mark();
         if (p.read(i32)) |v| return CancelParamsId{ .integer = v } else |_| p.reset(m);
         return CancelParamsId{ .string = try p.read([]const u8) };
@@ -5011,7 +5011,7 @@ pub const SemanticTokensOptionsRange = union(enum) {
     boolean: bool,
     object1: SemanticTokensOptionsRangeV1,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensOptionsRange {
+    pub fn json_parse(p: *json.Parser) !SemanticTokensOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensOptionsRange{ .boolean = v } else |_| p.reset(m);
         return SemanticTokensOptionsRange{ .object1 = try p.read(SemanticTokensOptionsRangeV1) };
@@ -5022,7 +5022,7 @@ pub const SemanticTokensOptionsFull = union(enum) {
     boolean: bool,
     semantic_tokens_full_delta: SemanticTokensFullDelta,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensOptionsFull {
+    pub fn json_parse(p: *json.Parser) !SemanticTokensOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensOptionsFull{ .boolean = v } else |_| p.reset(m);
         return SemanticTokensOptionsFull{ .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta) };
@@ -5034,7 +5034,7 @@ pub const TextDocumentEditEditsItem = union(enum) {
     annotated_text_edit: AnnotatedTextEdit,
     snippet_text_edit: SnippetTextEdit,
 
-    pub fn json_parse(p: *json.Parser) json.Error!TextDocumentEditEditsItem {
+    pub fn json_parse(p: *json.Parser) !TextDocumentEditEditsItem {
         const m = p.mark();
         if (p.read(TextEdit)) |v| return TextDocumentEditEditsItem{ .text_edit = v } else |_| p.reset(m);
         if (p.read(AnnotatedTextEdit)) |v| return TextDocumentEditEditsItem{ .annotated_text_edit = v } else |_| p.reset(m);
@@ -5046,7 +5046,7 @@ pub const InlayHintLabelPartTooltip = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlayHintLabelPartTooltip {
+    pub fn json_parse(p: *json.Parser) !InlayHintLabelPartTooltip {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintLabelPartTooltip{ .string = v } else |_| p.reset(m);
         return InlayHintLabelPartTooltip{ .markup_content = try p.read(MarkupContent) };
@@ -5057,7 +5057,7 @@ pub const NotebookDocumentSyncOptionsNotebookSelectorItem = union(enum) {
     notebook_document_filter_with_notebook: NotebookDocumentFilterWithNotebook,
     notebook_document_filter_with_cells: NotebookDocumentFilterWithCells,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentSyncOptionsNotebookSelectorItem {
+    pub fn json_parse(p: *json.Parser) !NotebookDocumentSyncOptionsNotebookSelectorItem {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
         return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
@@ -5068,7 +5068,7 @@ pub const ServerCapabilitiesTextDocumentSync = union(enum) {
     text_document_sync_options: TextDocumentSyncOptions,
     text_document_sync_kind: TextDocumentSyncKind,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesTextDocumentSync {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTextDocumentSync {
         const m = p.mark();
         if (p.read(TextDocumentSyncOptions)) |v| return ServerCapabilitiesTextDocumentSync{ .text_document_sync_options = v } else |_| p.reset(m);
         return ServerCapabilitiesTextDocumentSync{ .text_document_sync_kind = try p.read(TextDocumentSyncKind) };
@@ -5079,7 +5079,7 @@ pub const ServerCapabilitiesNotebookDocumentSync = union(enum) {
     notebook_document_sync_options: NotebookDocumentSyncOptions,
     notebook_document_sync_registration_options: NotebookDocumentSyncRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesNotebookDocumentSync {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesNotebookDocumentSync {
         const m = p.mark();
         if (p.read(NotebookDocumentSyncOptions)) |v| return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_options = v } else |_| p.reset(m);
         return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_registration_options = try p.read(NotebookDocumentSyncRegistrationOptions) };
@@ -5090,7 +5090,7 @@ pub const ServerCapabilitiesHoverProvider = union(enum) {
     boolean: bool,
     hover_options: HoverOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesHoverProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesHoverProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesHoverProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesHoverProvider{ .hover_options = try p.read(HoverOptions) };
@@ -5102,7 +5102,7 @@ pub const ServerCapabilitiesDeclarationProvider = union(enum) {
     declaration_options: DeclarationOptions,
     declaration_registration_options: DeclarationRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDeclarationProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDeclarationProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDeclarationProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(DeclarationOptions)) |v| return ServerCapabilitiesDeclarationProvider{ .declaration_options = v } else |_| p.reset(m);
@@ -5114,7 +5114,7 @@ pub const ServerCapabilitiesDefinitionProvider = union(enum) {
     boolean: bool,
     definition_options: DefinitionOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDefinitionProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDefinitionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDefinitionProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesDefinitionProvider{ .definition_options = try p.read(DefinitionOptions) };
@@ -5126,7 +5126,7 @@ pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
     type_definition_options: TypeDefinitionOptions,
     type_definition_registration_options: TypeDefinitionRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesTypeDefinitionProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTypeDefinitionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(TypeDefinitionOptions)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_options = v } else |_| p.reset(m);
@@ -5139,7 +5139,7 @@ pub const ServerCapabilitiesImplementationProvider = union(enum) {
     implementation_options: ImplementationOptions,
     implementation_registration_options: ImplementationRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesImplementationProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesImplementationProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesImplementationProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(ImplementationOptions)) |v| return ServerCapabilitiesImplementationProvider{ .implementation_options = v } else |_| p.reset(m);
@@ -5151,7 +5151,7 @@ pub const ServerCapabilitiesReferencesProvider = union(enum) {
     boolean: bool,
     reference_options: ReferenceOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesReferencesProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesReferencesProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesReferencesProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesReferencesProvider{ .reference_options = try p.read(ReferenceOptions) };
@@ -5162,7 +5162,7 @@ pub const ServerCapabilitiesDocumentHighlightProvider = union(enum) {
     boolean: bool,
     document_highlight_options: DocumentHighlightOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentHighlightProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentHighlightProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentHighlightProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesDocumentHighlightProvider{ .document_highlight_options = try p.read(DocumentHighlightOptions) };
@@ -5173,7 +5173,7 @@ pub const ServerCapabilitiesDocumentSymbolProvider = union(enum) {
     boolean: bool,
     document_symbol_options: DocumentSymbolOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentSymbolProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentSymbolProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentSymbolProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesDocumentSymbolProvider{ .document_symbol_options = try p.read(DocumentSymbolOptions) };
@@ -5184,7 +5184,7 @@ pub const ServerCapabilitiesCodeActionProvider = union(enum) {
     boolean: bool,
     code_action_options: CodeActionOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesCodeActionProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesCodeActionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesCodeActionProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesCodeActionProvider{ .code_action_options = try p.read(CodeActionOptions) };
@@ -5196,7 +5196,7 @@ pub const ServerCapabilitiesColorProvider = union(enum) {
     document_color_options: DocumentColorOptions,
     document_color_registration_options: DocumentColorRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesColorProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesColorProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesColorProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(DocumentColorOptions)) |v| return ServerCapabilitiesColorProvider{ .document_color_options = v } else |_| p.reset(m);
@@ -5208,7 +5208,7 @@ pub const ServerCapabilitiesWorkspaceSymbolProvider = union(enum) {
     boolean: bool,
     workspace_symbol_options: WorkspaceSymbolOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesWorkspaceSymbolProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesWorkspaceSymbolProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesWorkspaceSymbolProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesWorkspaceSymbolProvider{ .workspace_symbol_options = try p.read(WorkspaceSymbolOptions) };
@@ -5219,7 +5219,7 @@ pub const ServerCapabilitiesDocumentFormattingProvider = union(enum) {
     boolean: bool,
     document_formatting_options: DocumentFormattingOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentFormattingProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentFormattingProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentFormattingProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesDocumentFormattingProvider{ .document_formatting_options = try p.read(DocumentFormattingOptions) };
@@ -5230,7 +5230,7 @@ pub const ServerCapabilitiesDocumentRangeFormattingProvider = union(enum) {
     boolean: bool,
     document_range_formatting_options: DocumentRangeFormattingOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentRangeFormattingProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentRangeFormattingProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentRangeFormattingProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesDocumentRangeFormattingProvider{ .document_range_formatting_options = try p.read(DocumentRangeFormattingOptions) };
@@ -5241,7 +5241,7 @@ pub const ServerCapabilitiesRenameProvider = union(enum) {
     boolean: bool,
     rename_options: RenameOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesRenameProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesRenameProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesRenameProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesRenameProvider{ .rename_options = try p.read(RenameOptions) };
@@ -5253,7 +5253,7 @@ pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
     folding_range_options: FoldingRangeOptions,
     folding_range_registration_options: FoldingRangeRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesFoldingRangeProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesFoldingRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesFoldingRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(FoldingRangeOptions)) |v| return ServerCapabilitiesFoldingRangeProvider{ .folding_range_options = v } else |_| p.reset(m);
@@ -5266,7 +5266,7 @@ pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
     selection_range_options: SelectionRangeOptions,
     selection_range_registration_options: SelectionRangeRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesSelectionRangeProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesSelectionRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesSelectionRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(SelectionRangeOptions)) |v| return ServerCapabilitiesSelectionRangeProvider{ .selection_range_options = v } else |_| p.reset(m);
@@ -5279,7 +5279,7 @@ pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
     call_hierarchy_options: CallHierarchyOptions,
     call_hierarchy_registration_options: CallHierarchyRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesCallHierarchyProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesCallHierarchyProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesCallHierarchyProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(CallHierarchyOptions)) |v| return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_options = v } else |_| p.reset(m);
@@ -5292,7 +5292,7 @@ pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
     linked_editing_range_options: LinkedEditingRangeOptions,
     linked_editing_range_registration_options: LinkedEditingRangeRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesLinkedEditingRangeProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesLinkedEditingRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(LinkedEditingRangeOptions)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_options = v } else |_| p.reset(m);
@@ -5304,7 +5304,7 @@ pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
     semantic_tokens_options: SemanticTokensOptions,
     semantic_tokens_registration_options: SemanticTokensRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesSemanticTokensProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesSemanticTokensProvider {
         const m = p.mark();
         if (p.read(SemanticTokensOptions)) |v| return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_options = v } else |_| p.reset(m);
         return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_registration_options = try p.read(SemanticTokensRegistrationOptions) };
@@ -5316,7 +5316,7 @@ pub const ServerCapabilitiesMonikerProvider = union(enum) {
     moniker_options: MonikerOptions,
     moniker_registration_options: MonikerRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesMonikerProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesMonikerProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesMonikerProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(MonikerOptions)) |v| return ServerCapabilitiesMonikerProvider{ .moniker_options = v } else |_| p.reset(m);
@@ -5329,7 +5329,7 @@ pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
     type_hierarchy_options: TypeHierarchyOptions,
     type_hierarchy_registration_options: TypeHierarchyRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesTypeHierarchyProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTypeHierarchyProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(TypeHierarchyOptions)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_options = v } else |_| p.reset(m);
@@ -5342,7 +5342,7 @@ pub const ServerCapabilitiesInlineValueProvider = union(enum) {
     inline_value_options: InlineValueOptions,
     inline_value_registration_options: InlineValueRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesInlineValueProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlineValueProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineValueProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(InlineValueOptions)) |v| return ServerCapabilitiesInlineValueProvider{ .inline_value_options = v } else |_| p.reset(m);
@@ -5355,7 +5355,7 @@ pub const ServerCapabilitiesInlayHintProvider = union(enum) {
     inlay_hint_options: InlayHintOptions,
     inlay_hint_registration_options: InlayHintRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesInlayHintProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlayHintProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlayHintProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(InlayHintOptions)) |v| return ServerCapabilitiesInlayHintProvider{ .inlay_hint_options = v } else |_| p.reset(m);
@@ -5367,7 +5367,7 @@ pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
     diagnostic_options: DiagnosticOptions,
     diagnostic_registration_options: DiagnosticRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDiagnosticProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDiagnosticProvider {
         const m = p.mark();
         if (p.read(DiagnosticOptions)) |v| return ServerCapabilitiesDiagnosticProvider{ .diagnostic_options = v } else |_| p.reset(m);
         return ServerCapabilitiesDiagnosticProvider{ .diagnostic_registration_options = try p.read(DiagnosticRegistrationOptions) };
@@ -5378,7 +5378,7 @@ pub const ServerCapabilitiesInlineCompletionProvider = union(enum) {
     boolean: bool,
     inline_completion_options: InlineCompletionOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesInlineCompletionProvider {
+    pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlineCompletionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineCompletionProvider{ .boolean = v } else |_| p.reset(m);
         return ServerCapabilitiesInlineCompletionProvider{ .inline_completion_options = try p.read(InlineCompletionOptions) };
@@ -5389,7 +5389,7 @@ pub const DiagnosticCode = union(enum) {
     integer: i32,
     string: []const u8,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DiagnosticCode {
+    pub fn json_parse(p: *json.Parser) !DiagnosticCode {
         const m = p.mark();
         if (p.read(i32)) |v| return DiagnosticCode{ .integer = v } else |_| p.reset(m);
         return DiagnosticCode{ .string = try p.read([]const u8) };
@@ -5400,7 +5400,7 @@ pub const DiagnosticMessage = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DiagnosticMessage {
+    pub fn json_parse(p: *json.Parser) !DiagnosticMessage {
         const m = p.mark();
         if (p.read([]const u8)) |v| return DiagnosticMessage{ .string = v } else |_| p.reset(m);
         return DiagnosticMessage{ .markup_content = try p.read(MarkupContent) };
@@ -5411,7 +5411,7 @@ pub const CompletionItemDefaultsEditRange = union(enum) {
     range: Range,
     edit_range_with_insert_replace: EditRangeWithInsertReplace,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CompletionItemDefaultsEditRange {
+    pub fn json_parse(p: *json.Parser) !CompletionItemDefaultsEditRange {
         const m = p.mark();
         if (p.read(Range)) |v| return CompletionItemDefaultsEditRange{ .range = v } else |_| p.reset(m);
         return CompletionItemDefaultsEditRange{ .edit_range_with_insert_replace = try p.read(EditRangeWithInsertReplace) };
@@ -5422,7 +5422,7 @@ pub const SignatureInformationDocumentation = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SignatureInformationDocumentation {
+    pub fn json_parse(p: *json.Parser) !SignatureInformationDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return SignatureInformationDocumentation{ .string = v } else |_| p.reset(m);
         return SignatureInformationDocumentation{ .markup_content = try p.read(MarkupContent) };
@@ -5433,7 +5433,7 @@ pub const NotebookDocumentFilterWithNotebookNotebook = union(enum) {
     string: []const u8,
     notebook_document_filter: NotebookDocumentFilter,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentFilterWithNotebookNotebook {
+    pub fn json_parse(p: *json.Parser) !NotebookDocumentFilterWithNotebookNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookDocumentFilterWithNotebookNotebook{ .string = v } else |_| p.reset(m);
         return NotebookDocumentFilterWithNotebookNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
@@ -5444,7 +5444,7 @@ pub const NotebookDocumentFilterWithCellsNotebook = union(enum) {
     string: []const u8,
     notebook_document_filter: NotebookDocumentFilter,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentFilterWithCellsNotebook {
+    pub fn json_parse(p: *json.Parser) !NotebookDocumentFilterWithCellsNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookDocumentFilterWithCellsNotebook{ .string = v } else |_| p.reset(m);
         return NotebookDocumentFilterWithCellsNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
@@ -5455,7 +5455,7 @@ pub const TextDocumentSyncOptionsSave = union(enum) {
     boolean: bool,
     save_options: SaveOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!TextDocumentSyncOptionsSave {
+    pub fn json_parse(p: *json.Parser) !TextDocumentSyncOptionsSave {
         const m = p.mark();
         if (p.read(bool)) |v| return TextDocumentSyncOptionsSave{ .boolean = v } else |_| p.reset(m);
         return TextDocumentSyncOptionsSave{ .save_options = try p.read(SaveOptions) };
@@ -5466,7 +5466,7 @@ pub const WorkspaceOptionsTextDocumentContent = union(enum) {
     text_document_content_options: TextDocumentContentOptions,
     text_document_content_registration_options: TextDocumentContentRegistrationOptions,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceOptionsTextDocumentContent {
+    pub fn json_parse(p: *json.Parser) !WorkspaceOptionsTextDocumentContent {
         const m = p.mark();
         if (p.read(TextDocumentContentOptions)) |v| return WorkspaceOptionsTextDocumentContent{ .text_document_content_options = v } else |_| p.reset(m);
         return WorkspaceOptionsTextDocumentContent{ .text_document_content_registration_options = try p.read(TextDocumentContentRegistrationOptions) };
@@ -5477,7 +5477,7 @@ pub const ParameterInformationLabel = union(enum) {
     string: []const u8,
     value1: [2]u32,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ParameterInformationLabel {
+    pub fn json_parse(p: *json.Parser) !ParameterInformationLabel {
         const m = p.mark();
         if (p.read([]const u8)) |v| return ParameterInformationLabel{ .string = v } else |_| p.reset(m);
         return ParameterInformationLabel{ .value1 = try p.read([2]u32) };
@@ -5488,7 +5488,7 @@ pub const ParameterInformationDocumentation = union(enum) {
     string: []const u8,
     markup_content: MarkupContent,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ParameterInformationDocumentation {
+    pub fn json_parse(p: *json.Parser) !ParameterInformationDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return ParameterInformationDocumentation{ .string = v } else |_| p.reset(m);
         return ParameterInformationDocumentation{ .markup_content = try p.read(MarkupContent) };
@@ -5499,7 +5499,7 @@ pub const WorkspaceFoldersServerCapabilitiesChangeNotifications = union(enum) {
     string: []const u8,
     boolean: bool,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceFoldersServerCapabilitiesChangeNotifications {
+    pub fn json_parse(p: *json.Parser) !WorkspaceFoldersServerCapabilitiesChangeNotifications {
         const m = p.mark();
         if (p.read([]const u8)) |v| return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .string = v } else |_| p.reset(m);
         return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .boolean = try p.read(bool) };
@@ -5510,7 +5510,7 @@ pub const NotebookCellTextDocumentFilterNotebook = union(enum) {
     string: []const u8,
     notebook_document_filter: NotebookDocumentFilter,
 
-    pub fn json_parse(p: *json.Parser) json.Error!NotebookCellTextDocumentFilterNotebook {
+    pub fn json_parse(p: *json.Parser) !NotebookCellTextDocumentFilterNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookCellTextDocumentFilterNotebook{ .string = v } else |_| p.reset(m);
         return NotebookCellTextDocumentFilterNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
@@ -5521,7 +5521,7 @@ pub const RelativePatternBaseUri = union(enum) {
     workspace_folder: WorkspaceFolder,
     uri: []const u8,
 
-    pub fn json_parse(p: *json.Parser) json.Error!RelativePatternBaseUri {
+    pub fn json_parse(p: *json.Parser) !RelativePatternBaseUri {
         const m = p.mark();
         if (p.read(WorkspaceFolder)) |v| return RelativePatternBaseUri{ .workspace_folder = v } else |_| p.reset(m);
         return RelativePatternBaseUri{ .uri = try p.read([]const u8) };
@@ -5535,7 +5535,7 @@ pub const ClientSemanticTokensRequestOptionsRange = union(enum) {
     boolean: bool,
     object1: ClientSemanticTokensRequestOptionsRangeV1,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ClientSemanticTokensRequestOptionsRange {
+    pub fn json_parse(p: *json.Parser) !ClientSemanticTokensRequestOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsRange{ .boolean = v } else |_| p.reset(m);
         return ClientSemanticTokensRequestOptionsRange{ .object1 = try p.read(ClientSemanticTokensRequestOptionsRangeV1) };
@@ -5546,7 +5546,7 @@ pub const ClientSemanticTokensRequestOptionsFull = union(enum) {
     boolean: bool,
     client_semantic_tokens_request_full_delta: ClientSemanticTokensRequestFullDelta,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ClientSemanticTokensRequestOptionsFull {
+    pub fn json_parse(p: *json.Parser) !ClientSemanticTokensRequestOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsFull{ .boolean = v } else |_| p.reset(m);
         return ClientSemanticTokensRequestOptionsFull{ .client_semantic_tokens_request_full_delta = try p.read(ClientSemanticTokensRequestFullDelta) };
@@ -5557,7 +5557,7 @@ pub const ImplementationRequestResult = union(enum) {
     definition: Definition,
     definition_link_array: []const DefinitionLink,
 
-    pub fn json_parse(p: *json.Parser) json.Error!ImplementationRequestResult {
+    pub fn json_parse(p: *json.Parser) !ImplementationRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return ImplementationRequestResult{ .definition = v } else |_| p.reset(m);
         return ImplementationRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
@@ -5568,7 +5568,7 @@ pub const TypeDefinitionRequestResult = union(enum) {
     definition: Definition,
     definition_link_array: []const DefinitionLink,
 
-    pub fn json_parse(p: *json.Parser) json.Error!TypeDefinitionRequestResult {
+    pub fn json_parse(p: *json.Parser) !TypeDefinitionRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return TypeDefinitionRequestResult{ .definition = v } else |_| p.reset(m);
         return TypeDefinitionRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
@@ -5579,7 +5579,7 @@ pub const DeclarationRequestResult = union(enum) {
     declaration: Declaration,
     declaration_link_array: []const DeclarationLink,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DeclarationRequestResult {
+    pub fn json_parse(p: *json.Parser) !DeclarationRequestResult {
         const m = p.mark();
         if (p.read(Declaration)) |v| return DeclarationRequestResult{ .declaration = v } else |_| p.reset(m);
         return DeclarationRequestResult{ .declaration_link_array = try p.read([]const DeclarationLink) };
@@ -5590,7 +5590,7 @@ pub const SemanticTokensDeltaRequestResult = union(enum) {
     semantic_tokens: SemanticTokens,
     semantic_tokens_delta: SemanticTokensDelta,
 
-    pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensDeltaRequestResult {
+    pub fn json_parse(p: *json.Parser) !SemanticTokensDeltaRequestResult {
         const m = p.mark();
         if (p.read(SemanticTokens)) |v| return SemanticTokensDeltaRequestResult{ .semantic_tokens = v } else |_| p.reset(m);
         return SemanticTokensDeltaRequestResult{ .semantic_tokens_delta = try p.read(SemanticTokensDelta) };
@@ -5601,7 +5601,7 @@ pub const InlineCompletionRequestResult = union(enum) {
     inline_completion_list: InlineCompletionList,
     inline_completion_item_array: []const InlineCompletionItem,
 
-    pub fn json_parse(p: *json.Parser) json.Error!InlineCompletionRequestResult {
+    pub fn json_parse(p: *json.Parser) !InlineCompletionRequestResult {
         const m = p.mark();
         if (p.read(InlineCompletionList)) |v| return InlineCompletionRequestResult{ .inline_completion_list = v } else |_| p.reset(m);
         return InlineCompletionRequestResult{ .inline_completion_item_array = try p.read([]const InlineCompletionItem) };
@@ -5612,7 +5612,7 @@ pub const CompletionRequestResult = union(enum) {
     completion_item_array: []const CompletionItem,
     completion_list: CompletionList,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CompletionRequestResult {
+    pub fn json_parse(p: *json.Parser) !CompletionRequestResult {
         const m = p.mark();
         if (p.read([]const CompletionItem)) |v| return CompletionRequestResult{ .completion_item_array = v } else |_| p.reset(m);
         return CompletionRequestResult{ .completion_list = try p.read(CompletionList) };
@@ -5623,7 +5623,7 @@ pub const DefinitionRequestResult = union(enum) {
     definition: Definition,
     definition_link_array: []const DefinitionLink,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DefinitionRequestResult {
+    pub fn json_parse(p: *json.Parser) !DefinitionRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return DefinitionRequestResult{ .definition = v } else |_| p.reset(m);
         return DefinitionRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
@@ -5634,7 +5634,7 @@ pub const DocumentSymbolRequestResult = union(enum) {
     symbol_information_array: []const SymbolInformation,
     document_symbol_array: []const DocumentSymbol,
 
-    pub fn json_parse(p: *json.Parser) json.Error!DocumentSymbolRequestResult {
+    pub fn json_parse(p: *json.Parser) !DocumentSymbolRequestResult {
         const m = p.mark();
         if (p.read([]const SymbolInformation)) |v| return DocumentSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
         return DocumentSymbolRequestResult{ .document_symbol_array = try p.read([]const DocumentSymbol) };
@@ -5645,7 +5645,7 @@ pub const CodeActionRequestResultItem = union(enum) {
     command: Command,
     code_action: CodeAction,
 
-    pub fn json_parse(p: *json.Parser) json.Error!CodeActionRequestResultItem {
+    pub fn json_parse(p: *json.Parser) !CodeActionRequestResultItem {
         const m = p.mark();
         if (p.read(Command)) |v| return CodeActionRequestResultItem{ .command = v } else |_| p.reset(m);
         return CodeActionRequestResultItem{ .code_action = try p.read(CodeAction) };
@@ -5656,7 +5656,7 @@ pub const WorkspaceSymbolRequestResult = union(enum) {
     symbol_information_array: []const SymbolInformation,
     workspace_symbol_array: []const WorkspaceSymbol,
 
-    pub fn json_parse(p: *json.Parser) json.Error!WorkspaceSymbolRequestResult {
+    pub fn json_parse(p: *json.Parser) !WorkspaceSymbolRequestResult {
         const m = p.mark();
         if (p.read([]const SymbolInformation)) |v| return WorkspaceSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
         return WorkspaceSymbolRequestResult{ .workspace_symbol_array = try p.read([]const WorkspaceSymbol) };

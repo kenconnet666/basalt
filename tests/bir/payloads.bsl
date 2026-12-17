@@ -20,17 +20,17 @@ fn freeze(view: ?[]u8) ?[]const u8 {
 }
 
 @inline(.never)
-fn require_view(bytes: []u8, ok: bool) ReadError![]u8 {
+fn require_view(bytes: []u8, ok: bool) ![]u8 {
     return maybe_view(bytes, ok) orelse return error.missing;
 }
 
 @inline(.never)
-fn forward(bytes: []u8, ok: bool) anyerror![]const u8 {
+fn forward(bytes: []u8, ok: bool) ![]const u8 {
     return require_view(bytes, ok);
 }
 
 @inline(.never)
-fn nested(bytes: []u8, mode: u32) ReadError!?[]const u8 {
+fn nested(bytes: []u8, mode: u32) !?[]const u8 {
     if (mode == 0) return null;
     const got = try require_view(bytes, mode == 1);
     return got;
@@ -43,7 +43,7 @@ fn record(n: u32, name: []const u8) ?Item {
 }
 
 @inline(.never)
-fn result(n: u32) ReadError!Item {
+fn result(n: u32) !Item {
     return record(n, "abc") orelse return error.missing;
 }
 
@@ -189,7 +189,7 @@ fn release_list(source: List(u32) | null, a: mem.Allocator) usize {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     const argc = args.list.len;

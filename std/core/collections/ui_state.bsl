@@ -84,7 +84,7 @@ pub const Store = struct {
         return self.slots.len();
     }
 
-    pub fn push_id(self: *Store, a: mem.Allocator, key: $K) mem.Error!void {
+    pub fn push_id(self: *Store, a: mem.Allocator, key: $K) !void {
         try self.ids.push(a, #hash(.{ self.top(), #hash(key) }));
     }
 
@@ -93,20 +93,20 @@ pub const Store = struct {
     }
 
     // 块里压着 key：ui.id(a, i, || => { … })
-    pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) mem.Error!void {
+    pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) !void {
         try self.push_id(a, key);
         body();
         self.pop_id();
     }
 
     // 调用处的状态：第一次是 init，之后是上一帧留下的；指针在这份状态放掉以前一直有效
-    pub fn state(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src = #src()) mem.Error!*T {
+    pub fn state(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src = #src()) !*T {
         const c = try self.cell(a, T, init, at);
         return &c.value;
     }
 
     // 调用处记住的结果：deps 的 #hash 和上一次一样就直接给，不一样（或者第一次）才调 f
-    pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) mem.Error!R {
+    pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) !R {
         const h = #hash(deps);
         const c = try self.cell(a, R, undefined, at);
         if (!c.valid or c.deps != h) {
@@ -121,7 +121,7 @@ pub const Store = struct {
         return if (self.ids.items.len == 0) 0 else self.ids.items[^1];
     }
 
-    fn cell(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src) mem.Error!*Cell(T) {
+    fn cell(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src) !*Cell(T) {
         const k = #hash(.{ self.top(), at.file, at.line, at.func });
         const tn = #type_name(T);
         if (self.slots.get_ptr(k)) |s| {
@@ -135,7 +135,7 @@ pub const Store = struct {
         const c = try mem.create(a, Cell(T));
         c.* = .{ .value = init };
         self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame }) catch |err| { mem.destroy(a, c); return err; };
-        const outcome: mem.Error!*Cell(T) = c;
+        const outcome: !*Cell(T) = c;
         if (outcome) |_| {} else |_| { mem.destroy(a, c); }
         return outcome;
     }
@@ -143,18 +143,18 @@ pub const Store = struct {
 
 import std.core.testing;
 
-fn checkbox(ui: *Store, a: mem.Allocator, click: bool) anyerror!bool {
+fn checkbox(ui: *Store, a: mem.Allocator, click: bool) !bool {
     const on = try ui.state(a, bool, false);
     if (click) on.* = !on.*;
     return on.*;
 }
 
 // 循环里的一行：压着 i，里面的 state 是同一个调用处
-fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
+fn row(ui: *Store, a: mem.Allocator, i: usize) !u32 {
     try ui.push_id(a, i);
     const n = ui.state(a, u32, 10) catch |err| { ui.pop_id(); return err; };
     n.* += i as u32;
-    const outcome: anyerror!u32 = n.*;
+    const outcome: !u32 = n.*;
     ui.pop_id();
     return outcome;
 }
@@ -162,7 +162,7 @@ fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
 test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没画的放掉" {
     const a = testing.allocator();
     var ui = Store{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         ui.begin();
         try #expect(try checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
         for i in [0..3) { _ = try row(&ui, a, i); } // 10、11、12

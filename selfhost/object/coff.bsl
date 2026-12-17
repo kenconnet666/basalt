@@ -1,6 +1,6 @@
 // AMD64 COFF。节符号排在前面，再写本函数和未定义的外部函数；时间戳置零。
 import std.core.mem;
-import .x64.{Bytes, Error, Function};
+import .x64.{Bytes, Function};
 import .codeview;
 
 const Section = struct {
@@ -10,12 +10,12 @@ const Section = struct {
     flags: u32,
 };
 
-fn fixed(o: *Bytes, name: []const u8) Error!void {
+fn fixed(o: *Bytes, name: []const u8) !void {
     try o.add(name);
     try o.zeros(8 - name.len);
 }
 
-fn symbol(o: *Bytes, names: *Bytes, name: []const u8, section: u16, local: bool) Error!void {
+fn symbol(o: *Bytes, names: *Bytes, name: []const u8, section: u16, local: bool) !void {
     if (name.len <= 8) {
         try fixed(o, name);
     } else {
@@ -30,15 +30,15 @@ fn symbol(o: *Bytes, names: *Bytes, name: []const u8, section: u16, local: bool)
     try o.byte(0);
 }
 
-fn relocation(o: *Bytes, at: u32, sym: u32, kind: u16) Error!void {
+fn relocation(o: *Bytes, at: u32, sym: u32, kind: u16) !void {
     try o.dword(at);
     try o.dword(sym);
     try o.word(kind);
 }
 
-pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
+pub fn encode(a: mem.Allocator, f: *const Function) ![]u8 {
     var arena = mem.Arena.init(a);
-    const run_encode: Fn() Error![]u8 = || => {
+    const run_encode: Fn() ![]u8 = || => {
         const layout = try f.layout(&arena, true);
         const proc: u32 = 5; // 五个节符号后是本函数
         var calls = Bytes.init(&arena);

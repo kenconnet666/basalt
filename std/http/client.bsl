@@ -35,7 +35,7 @@ pub const Url = struct {
 };
 
 // scheme://[用户@]主机[:端口][/路径][?查询][#片段]；端口默认 http 80、https 443
-pub fn parse_url(s: []const u8) Error!Url {
+pub fn parse_url(s: []const u8) !Url {
     const sep = s.index_of("://") orelse return error.bad_url;
     const scheme = s[0..sep];
     if (scheme.len == 0) return error.bad_url;
@@ -100,7 +100,7 @@ pub const Client = struct {
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
-    pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!*Response {
+    pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) !*Response {
         var url = try parse_url(url_text);
         var method = opts.method;
         var send_body = opts.body;
@@ -132,7 +132,7 @@ pub const Client = struct {
     }
 
     // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
-    pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!WebSocket {
+    pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) !WebSocket {
         var url = try parse_url(url_text);
         if (text.ascii.eql_ignore_case(url.scheme, "ws")) url.scheme = "http"
         else if (text.ascii.eql_ignore_case(url.scheme, "wss")) url.scheme = "https"
@@ -159,14 +159,14 @@ pub const Client = struct {
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
-    pub fn get(self: *const Client, url: []const u8, limit: usize) Error![]u8 {
+    pub fn get(self: *const Client, url: []const u8, limit: usize) ![]u8 {
         const resp = try self.fetch(url, .{});
-        const exit_value: Error![]u8 = resp.read_all(self.a, limit);
+        const exit_value: ![]u8 = resp.read_all(self.a, limit);
         resp.deinit();
         return exit_value;
     }
 
-    fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) Error!*Response {
+    fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) !*Response {
         const https = text.ascii.eql_ignore_case(url.scheme, "https");
         if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
         for h in opts.headers { (try check_header(h)); }
@@ -191,13 +191,13 @@ pub const Client = struct {
         };
         if (!upgrade) resp.pool = self.pool;
         self.exchange(resp, url, https, method, body, opts) catch |err| { rollback(); return err; };
-        const outcome: Error!*Response = resp;
+        const outcome: !*Response = resp;
         if (outcome) |_| {} else |_| { rollback(); }
         return outcome;
     }
 
     // 新连一个（https 的握 TLS）
-    fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) Error!*Response {
+    fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) !*Response {
         if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
         var sock: ?io.TcpStream = null;
@@ -244,13 +244,13 @@ pub const Client = struct {
             resp.input.r = resp.tls.!.reader();
             store.deinit();
         }
-        const outcome: Error!*Response = resp;
+        const outcome: !*Response = resp;
         mem.free(self.a, addrs);
         return outcome;
     }
 
     // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
-    fn exchange(self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions) Error!void {
+    fn exchange(self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions) !void {
         resp.stale = false;
         resp.head = .{};
         // 请求头一次写出去
@@ -370,7 +370,7 @@ fn has(headers: []const Header, name: []const u8) bool {
 }
 
 // 重定向的 Location 拼成完整的 URL：绝对的照用，/ 开头的换掉路径，别的接在当前路径的目录后面
-fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) Error![]const u8 {
+fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) ![]const u8 {
     if (loc.index_of("://") != null) return loc;
     var w = io.FixedWriter.init(buf);
     const ww = w.writer();
@@ -429,11 +429,11 @@ pub const Response = struct {
     }
 
     // 正文整个读进来（超过 limit 是 body_too_large）
-    pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) Error![]u8 {
+    pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
         const d = self.decomp.!.reader();
         var list: List(u8) = .{};
-        const run_read_all: Fn() Error![]u8 = || => {
+        const run_read_all: Fn() ![]u8 = || => {
             while (true) {
                 list.ensure_capacity(a, list.items.len + 16384) catch return error.out_of_memory;
                 const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
@@ -509,19 +509,19 @@ fn test_server(l: io.TcpListener) void {
 // "zstd body, zstd body, zstd body" 用 libzstd 3 级压的（std.compress 只有 zstd 的解压）
 const hello_zst = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1f, 0x8d, 0x00, 0x00, 0x58, 0x7a, 0x73, 0x74, 0x64, 0x20, 0x62, 0x6f, 0x64, 0x79, 0x2c, 0x20, 0x01, 0x00, 0xa6, 0x8b, 0x17 };
 
-fn route(a: mem.Allocator, req: *Request) anyerror!void {
+fn route(a: mem.Allocator, req: *Request) !void {
     const t = req.head.target;
     if (t == "/hello") return req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
     if (t == "/gzip") {
         const z = try compress.compress(a, "zipped body, zipped body, zipped body", .{ .container = .gzip });
-        const exit_value: anyerror!void = req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
+        const exit_value: !void = req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
         mem.free(a, z);
         return exit_value;
     }
     if (t == "/zstd") return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "zstd" }}, &hello_zst);
     if (t == "/echo") {
         const b = try req.read_all(a, 1 << 20);
-        const exit_value: anyerror!void = req.respond(200, &.{}, b);
+        const exit_value: !void = req.respond(200, &.{}, b);
         mem.free(a, b);
         return exit_value;
     }
@@ -573,7 +573,7 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const chunks = c.get(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/chunks") catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     #expect(chunks == "abc") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     const missing = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/nope") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(missing.head.status == 404);
         if (c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop"), .{ .max_redirects = 2 })) |r| {
             r.deinit();
@@ -710,7 +710,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
         if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
     };
     var pool = Pool.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var c = Client{ .io = fs, .a, .pool = &pool };
         var ub: [64]u8 = undefined;
         const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");

@@ -65,10 +65,10 @@ const Rng = struct {
 const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", "中", "文", "😀", "𝄞" };
 
 // 随机文字：ASCII、换行、制表符、两三四字节的字
-fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) anyerror![]u8 {
+fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) ![]u8 {
     var s: List(u8) = .{};
     for _ in [0..pieces) { (s.append_slice(a, alphabet[rng.below(alphabet.len)]) catch |err| { s.deinit(a); return err; }); }
-    const outcome: anyerror![]u8 = s.to_owned_slice(a);
+    const outcome: ![]u8 = s.to_owned_slice(a);
     if (outcome) |_| {} else |_| { s.deinit(a); }
     return outcome;
 }
@@ -80,12 +80,12 @@ fn random_boundary(rng: *Rng, s: []const u8) usize {
     return o;
 }
 
-fn check_all_positions(r: *const Rope, s: []const u8) anyerror!void {
+fn check_all_positions(r: *const Rope, s: []const u8) !void {
     try #expect(r.size() == s.len);
     try #expect(r.summary().* == TextSummary.of(s));
     var line_starts: List(usize) = .{};
     const a = testing.allocator();
-    const run_check_all_positions: Fn() anyerror!void = || => {
+    const run_check_all_positions: Fn() !void = || => {
         try line_starts.push(a, 0);
         for c, i in s, [0..) {
             if (c == '\n') (try line_starts.push(a, i + 1));
@@ -146,7 +146,7 @@ test "各种换算和照字面算的一致（ASCII、中文、表情、制表符
         r.deinit(a);
     }
     var r = Rope.from_text(a, null, "a😀b");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(r.utf16_to_offset(2) == 5); // 代理对中间：取这个字之后
         try #expect(r.clip_offset(2, .left) == 1);
         try #expect(r.clip_offset(2, .right) == 5);
@@ -198,7 +198,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     }
     #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
     const all = r.to_string(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(all == ref.items);
         try check_all_positions(&r, ref.items);
         // 删光再打字
@@ -247,7 +247,7 @@ test "快照和原文互不影响" {
     #expect(b.check()) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     #expect(snap.equals(text)) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var fresh = Rope.from_text(a, null, cut.items);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(r.same_text(&fresh)); // 分块不同、内容相同
         try #expect(!r.same_text(&snap));
     };
@@ -319,7 +319,7 @@ test "slice、append、按行和按块遍历" {
     #expect(pieces >= text.len / 128) catch |err| { back.deinit(a); cs.deinit(a); forward.deinit(a); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var reader = r.chunks(0);
     var read_all: List(u8) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var o: usize = 0;
         while (o < r.size()) {
             const v = reader.read(o);
@@ -359,7 +359,7 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
     var hi: usize = 0;
     var n: usize = 0;
     var cs = r.chunks(0);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (cs.valid()) : (cs.next()) {
             lo = #min(lo, cs.text().len);
             hi = #max(hi, cs.text().len);

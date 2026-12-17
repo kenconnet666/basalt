@@ -50,7 +50,7 @@ const TxError = error{full};
 const Tx = struct {
     fail: bool,
 
-    fn commit(self: *Tx) TxError!void {
+    fn commit(self: *Tx) !void {
         if (self.fail) return error.full;
         io.print("commit ");
     }
@@ -61,14 +61,14 @@ const Tx = struct {
     }
 };
 
-fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
+fn transaction(fail: bool, body: Fn(*Tx) void) !void {
     var tx = Tx{ .fail };
     io.print("begin ");
     body(&tx);
     tx.commit() catch |err| { tx.rollback(); return err; };
 }
 
-fn transfer(fail: bool) TxError!void {
+fn transfer(fail: bool) !void {
     try transaction(fail, |tx| => {
         _ = tx;
         io.print("exec ");
@@ -76,7 +76,7 @@ fn transfer(fail: bool) TxError!void {
 }
 
 // 结果是整个错误联合，出错时先清理再跳出
-fn guarded(fail: bool, body: Fn() void) TxError!u32 {
+fn guarded(fail: bool, body: Fn() void) !u32 {
     body();
     if (fail) { io.print("undo "); return error.full; };
     return 7;

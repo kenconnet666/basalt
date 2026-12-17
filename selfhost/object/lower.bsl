@@ -30,7 +30,7 @@ const Context = struct {
     top: u32 = 0,
 
     // 以实际展开次序建立本对象的文件表，0 号永远是实体函数所在的文件。
-    fn source(self: *Context, unit: u32) Error!Source {
+    fn source(self: *Context, unit: u32) !Source {
         if (self.sources.get(unit)) |src| return src;
         if (unit >= self.program.units.items.len) return error.unsupported;
         const u = &self.program.units.items[unit];
@@ -40,7 +40,7 @@ const Context = struct {
         return src;
     }
 
-    fn describe(self: *Context, ty: *types.Type) Error!schema.Type {
+    fn describe(self: *Context, ty: *types.Type) !schema.Type {
         if (ty.distinct_name != null) return error.unsupported;
         if (ty.data == .int) {
             const n = ty.data.int;
@@ -76,7 +76,7 @@ const Context = struct {
         return .{ .composite = id };
     }
 
-    fn declare(self: *Context, instance: *Instance, local: *hir.Local) Error!void {
+    fn declare(self: *Context, instance: *Instance, local: *hir.Local) !void {
         if (local.align != 0 or local.hidden or local.ty.data == .array or instance.slots.contains(local)) return error.unsupported;
         const ty = try self.describe(local.ty);
         try instance.slots.put(local, self.locals.len() as u32);
@@ -84,7 +84,7 @@ const Context = struct {
     }
 
     // 用 rbp 向下的正距离标记各槽。先量完类型，再统一分配，避免按源文件重复计算布局。
-    fn allocate(self: *Context, shapes: []const schema.Layout) Error!void {
+    fn allocate(self: *Context, shapes: []const schema.Layout) !void {
         for *v in self.locals.items() {
             const size = try v.ty.layout(shapes);
             if (size.bytes > x64.max_stack - self.top) return error.unsupported;
@@ -94,7 +94,7 @@ const Context = struct {
     }
 
     // 一个定义只写一次。形参和局部变量随调用点分配，不复用上一次展开的 HIR 指针映射。
-    fn origin(self: *Context, f: *hir.Function) Error!u32 {
+    fn origin(self: *Context, f: *hir.Function) !u32 {
         if (self.origins.get(f)) |id| return id;
         const sig = (f.ty orelse return error.unsupported).data.function;
         const params = try mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
@@ -106,7 +106,7 @@ const Context = struct {
         return id;
     }
 
-    fn prepare(self: *Context, f: *hir.Function, scope: u32, depth: usize) Error!*Instance {
+    fn prepare(self: *Context, f: *hir.Function, scope: u32, depth: usize) !*Instance {
         if (depth > 64 or f.is_extern or f.has_errors or f.variadic or f.naked or f.promise != null or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
         if (f.kernel != null or f.comptime_only or f.version_of != null or f.versions.items.len != 0) return error.unsupported;
         const sig = (f.ty orelse return error.unsupported).data.function;
@@ -168,7 +168,7 @@ const Instance = struct {
     result: u32,
     return_line: u32,
 
-    fn index(self: *Instance, x: *hir.Expr) Error!u32 {
+    fn index(self: *Instance, x: *hir.Expr) !u32 {
         if (x.data != .local) return error.unsupported;
         return self.slots.get(x.data.local) orelse return error.unsupported;
     }
@@ -185,7 +185,7 @@ const Generator = struct {
     rows: ArenaList(x64.Line),
     args: ArenaList(x64.Local),
 
-    fn row(self: *Generator, line: u32) Error!void {
+    fn row(self: *Generator, line: u32) !void {
         const offset = self.code.pos();
         if (offset >= 65535) return error.unsupported;
         // 无参内联展开在调用行上没有传参指令，实际执行行采用最内层的位置。
@@ -195,7 +195,7 @@ const Generator = struct {
         } else try self.rows.push(.{ .offset, .line });
     }
 
-    fn emit(self: *Generator, instance: *Instance) Error!void {
+    fn emit(self: *Generator, instance: *Instance) !void {
         for call, i in instance.calls, [0..) {
             try self.row(call.line);
             const dst = &self.locals[instance.base + instance.params + i];
@@ -222,7 +222,7 @@ const Generator = struct {
 };
 
 // 借用 HIR 的名字和源文件路径，产物必须在所属 World 释放前写完。
-pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, program: *const load.Program) Error!x64.Function {
+pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, program: *const load.Program) !x64.Function {
     if (target.arch != .x86_64 or (target.os != .windows and target.os != .linux) or !f.is_export) return error.unsupported;
     var ctx = Context{
         .arena, .program, .files = arena.list([]const u8), .sources = arena.map(u32, Source),
@@ -261,7 +261,7 @@ import .elf;
 
 const Sample = enum { calls, reject_calls, generator, reject_generators };
 
-fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) anyerror!void {
+fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) !void {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var p = load.Program.init(a);
@@ -269,7 +269,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
     p.object_library = true;
     #expect(p.load(path) and p.diags.items.len == 0) catch |err| { p.deinit(); arena.deinit(); return err; };
     var tt = types.TypeTable.init(al);
-    const run_exercise: Fn() anyerror!void = || => {
+    const run_exercise: Fn() !void = || => {
         var world = checker.World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .target } };
         world.setup();
         checker.check_world(&world);
@@ -309,7 +309,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
         const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/aggregate.bsl"));
@@ -328,7 +328,7 @@ test "目标文件写出：从检查后的聚合函数生成双平台对象" {
 test "目标文件写出：从检查后的生成器写出恢复函数和状态标记" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
         const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/sequence.bsl"));

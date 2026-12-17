@@ -29,15 +29,15 @@ pub const ArenaList(T: type) = struct {
         return self.inner.as_slice();
     }
 
-    pub fn push(self: *Self, x: T) mem.Error!void {
+    pub fn push(self: *Self, x: T) !void {
         return self.inner.push(self.arena.allocator(), x);
     }
 
-    pub fn append_slice(self: *Self, xs: []const T) mem.Error!void {
+    pub fn append_slice(self: *Self, xs: []const T) !void {
         return self.inner.append_slice(self.arena.allocator(), xs);
     }
 
-    pub fn insert(self: *Self, i: usize, x: T) mem.Error!void {
+    pub fn insert(self: *Self, i: usize, x: T) !void {
         return self.inner.insert(self.arena.allocator(), i, x);
     }
 
@@ -78,7 +78,7 @@ pub const ArenaMap(K: type, V: type) = struct {
         return self.inner.contains(k);
     }
 
-    pub fn put(self: *Self, k: K, v: V) mem.Error!void {
+    pub fn put(self: *Self, k: K, v: V) !void {
         return self.inner.put(self.arena.allocator(), k, v);
     }
 
@@ -101,7 +101,7 @@ import std.core.testing;
 
 test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放掉时一起没了（测试分配器查泄漏）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var xs = arena.list(u32);
         for i in [0..100) { (try xs.push(i as u32)); }
         const more = [_]u32{ 7, 8 };

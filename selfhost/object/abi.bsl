@@ -2,7 +2,7 @@
 // Windows 的间接参数占一个普通参数位置。SysV 的内存参数不消耗寄存器。
 import ..platform;
 import .schema;
-import .x64.{Bytes, Error, Local, Call, max_stack};
+import .x64.{Bytes, Local, Call, max_stack};
 
 const rax: u8 = 0;
 const rdx: u8 = 2;
@@ -48,7 +48,7 @@ pub const Cursor = struct {
     }
 };
 
-fn displacement(out: *Bytes, reg: u8, base: u8, offset: i32) Error!void {
+fn displacement(out: *Bytes, reg: u8, base: u8, offset: i32) !void {
     const short = offset >= -128 and offset <= 127;
     const mode: u8 = if (short) 0x40 else 0x80;
     try out.byte(mode | ((reg & 7) << 3) | (base & 7));
@@ -56,13 +56,13 @@ fn displacement(out: *Bytes, reg: u8, base: u8, offset: i32) Error!void {
     if (short) (try out.byte(#trunc(u8, offset))) else try out.dword(#bit_cast(u32, offset));
 }
 
-fn prefix(out: *Bytes, reg: u8, base: u8, wide: bool, force: bool) Error!void {
+fn prefix(out: *Bytes, reg: u8, base: u8, wide: bool, force: bool) !void {
     const rex: u8 = 0x40 | (if (wide) 8 else 0) | (if (reg >= 8) 4 else 0) | (if (base >= 8) 1 else 0);
     if (rex != 0x40 or force) (try out.byte(rex));
 }
 
 // 读到整数寄存器，窄值按调用约定扩展。写入 eax 等 32 位寄存器时高位自动清零。
-pub fn load(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32, signed: bool) Error!void {
+pub fn load(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32, signed: bool) !void {
     try prefix(out, reg, base, width == 8 or signed, false);
     switch (width) {
         1 => try out.add(&.{ 0x0f, if (signed) 0xbe else 0xb6 }),
@@ -74,14 +74,14 @@ pub fn load(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32, signed: boo
     try displacement(out, reg, base, offset);
 }
 
-pub fn store(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32) Error!void {
+pub fn store(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32) !void {
     if (width == 2) (try out.byte(0x66));
     try prefix(out, reg, base, width == 8, width == 1 and reg >= 4);
     try out.byte(if (width == 1) 0x88 else 0x89);
     try displacement(out, reg, base, offset);
 }
 
-fn address(out: *Bytes, reg: u8, base: u8, offset: i32) Error!void {
+fn address(out: *Bytes, reg: u8, base: u8, offset: i32) !void {
     try prefix(out, reg, base, true, false);
     try out.byte(0x8d);
     try displacement(out, reg, base, offset);
@@ -92,14 +92,14 @@ fn chunk(left: u32) u32 {
 }
 
 // mov reg, [base + r10 + offset] 或反方向。REX.X 固定选 r10，SIB 的倍率为 1。
-fn indexed(out: *Bytes, write: bool, reg: u8, base: u8, offset: i32) Error!void {
+fn indexed(out: *Bytes, write: bool, reg: u8, base: u8, offset: i32) !void {
     const rex: u8 = 0x4a | (if (reg >= 8) 4 else 0) | (if (base >= 8) 1 else 0);
     try out.add(&.{ rex, if (write) 0x89 else 0x8b, 0x84 | ((reg & 7) << 3), 0x10 | (base & 7) });
     try out.dword(#bit_cast(u32, offset));
 }
 
 // ABI 的源和目标互不重叠。大块按八字节倒序循环，剩余尾部与小对象一样只读写实际字节。
-fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) Error!void {
+fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) !void {
     var i: u32 = 0;
     if (size >= 64) {
         // 隐藏返回地址在 rax，栈上传入的间接指针在 r11。只用空闲的那一个搬数据。
@@ -122,19 +122,19 @@ fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) Error!voi
 }
 
 // 进入内联调用时把实参放进自己的帧槽，返回时把结果送回调用方。两端都已分配。
-pub fn move_local(out: *Bytes, types: []const schema.Layout, dst: Local, src: Local) Error!void {
+pub fn move_local(out: *Bytes, types: []const schema.Layout, dst: Local, src: Local) !void {
     const size = (try dst.storage(types)).bytes;
     if ((try src.storage(types)).bytes != size or #max(dst.slot, src.slot) - #min(dst.slot, src.slot) < size) return error.invalid_object;
     try copy(out, rbp, -(dst.slot as i32), rbp, -(src.slot as i32), size);
 }
 
-fn shift(out: *Bytes, reg: u8, left: bool, n: u32) Error!void {
+fn shift(out: *Bytes, reg: u8, left: bool, n: u32) !void {
     try prefix(out, 0, reg, true, false);
     try out.add(&.{ 0xc1, (if (left) 0xe0 else 0xe8) | (reg & 7), (n * 8) as u8 });
 }
 
 // 从一个最多 8 字节的参数块写入帧。寄存器已经消费，可以右移取出剩下的字节。
-fn unpack(out: *Bytes, reg: u8, dest: i32, size: u32) Error!void {
+fn unpack(out: *Bytes, reg: u8, dest: i32, size: u32) !void {
     var i: u32 = 0;
     while (i < size) {
         const width = chunk(size - i);
@@ -145,7 +145,7 @@ fn unpack(out: *Bytes, reg: u8, dest: i32, size: u32) Error!void {
 }
 
 // 3、5、6、7 字节的块从高位开始拼，不能为凑满寄存器越界读取。
-fn pack(out: *Bytes, reg: u8, src: i32, size: u32, signed: bool) Error!void {
+fn pack(out: *Bytes, reg: u8, src: i32, size: u32, signed: bool) !void {
     var left = size;
     var first = true;
     while (left != 0) {
@@ -163,11 +163,11 @@ fn pack(out: *Bytes, reg: u8, src: i32, size: u32, signed: bool) Error!void {
     }
 }
 
-pub fn save_hidden(out: *Bytes, reg: u8, slot: u32) Error!void {
+pub fn save_hidden(out: *Bytes, reg: u8, slot: u32) !void {
     try store(out, reg, rbp, -(slot as i32), 8);
 }
 
-pub fn receive(out: *Bytes, place: Place, slot: u32) Error!void {
+pub fn receive(out: *Bytes, place: Place, slot: u32) !void {
     const dest = -(slot as i32);
     const incoming = 16 + place.stack as i32;
     if (place.indirect) {
@@ -182,7 +182,7 @@ pub fn receive(out: *Bytes, place: Place, slot: u32) Error!void {
 }
 
 // 被调用方返回聚合。间接返回还要把调用者提供的地址送回 rax。
-pub fn send_result(out: *Bytes, slot: u32, size: u32, hidden_slot: ?u32) Error!void {
+pub fn send_result(out: *Bytes, slot: u32, size: u32, hidden_slot: ?u32) !void {
     const src = -(slot as i32);
     if (hidden_slot) |hidden| {
         try load(out, rax, rbp, -(hidden as i32), 8, false);
@@ -195,7 +195,7 @@ pub fn send_result(out: *Bytes, slot: u32, size: u32, hidden_slot: ?u32) Error!v
 
 // 把帧槽中的实参交给外部 C 函数。返回的 Call 和正文一起传给 Function，
 // 多个调用复用最大的一块传出区。所有实参都已求值，不会在摆放参数期间调用其他函数。
-pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: u32, args: []const Local, result: Local) Error!Call {
+pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: u32, args: []const Local, result: Local) !Call {
     const size = try result.storage(types);
     var top = result.slot;
     var cursor = Cursor.init(windows, size.bytes);

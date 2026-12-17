@@ -25,18 +25,18 @@ pub fn field(data: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-fn digit(ch: u8) ProtocolError!u8 {
+fn digit(ch: u8) !u8 {
     if (ch >= '0' and ch <= '9') return ch - '0';
     const low = ch | 32;
     if (low >= 'a' and low <= 'f') return low - 'a' + 10;
     return error.protocol;
 }
 
-fn byte(hi: u8, lo: u8) ProtocolError!u8 {
+fn byte(hi: u8, lo: u8) !u8 {
     return (try digit(hi)) * 16 + (try digit(lo));
 }
 
-pub fn decode(data: []const u8, dst: []u8) ProtocolError!void {
+pub fn decode(data: []const u8, dst: []u8) !void {
     if (data.len != dst.len * 2) return error.protocol;
     for *v, i in dst, [0..) { v.* = try byte(data[2 * i], data[2 * i + 1]); }
 }
@@ -74,7 +74,7 @@ pub const LoadedImage = struct {
 const ImageList = struct { images: []const LoadedImage };
 
 // 返回值借用本次停顿的临时分配器。
-pub fn images(a: mem.Allocator, raw: []const u8) ProtocolError![]const LoadedImage {
+pub fn images(a: mem.Allocator, raw: []const u8) ![]const LoadedImage {
     const result = json.parse(ImageList, a, raw, .{}) catch return error.protocol;
     return result.images;
 }
@@ -88,14 +88,14 @@ pub fn executable(loaded: []const LoadedImage) ?*const LoadedImage {
     return null;
 }
 
-pub fn number(data: []const u8) ProtocolError!u64 {
+pub fn number(data: []const u8) !u64 {
     return fmt.parse_int(u64, data, 16) catch return error.protocol;
 }
 
-fn encode(a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
+fn encode(a: mem.Allocator, body: []const u8) ![]u8 {
     const hex = "0123456789abcdef";
     var buf: List(u8) = .{};
-    const run_encode: Fn() ProtocolError![]u8 = || => {
+    const run_encode: Fn() ![]u8 = || => {
         try buf.push(a, '$');
         var sum: u8 = 0;
         for ch in body {
@@ -127,7 +127,7 @@ pub const Session = struct {
     output: ?io.File = null, // DAP 独占标准输出，目标的输出交给它的读线程
     exited: bool = false,
 
-    pub fn launch(a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8) ProtocolError!Session {
+    pub fn launch(a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8) !Session {
         if (builtin.os != .linux and !posix.darwin) return error.unsupported;
         var fds: [2]i32 = undefined;
         if (socketpair(1, posix.sock_stream, 0, &fds) != 0) return error.launch_failed;
@@ -147,7 +147,7 @@ pub const Session = struct {
             _ = child.wait(io.blocking());
         };
         local.write_all(io.blocking(), "+") catch { rollback(); mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return error.disconnected; }; // LLDB 连上时的第一个确认字节
-        const outcome: ProtocolError!Session = .{ .socket = local, .child };
+        const outcome: !Session = .{ .socket = local, .child };
         if (outcome) |_| {} else |_| { rollback(); }
         mem.free(a, fd);
         argv.deinit(a);
@@ -171,7 +171,7 @@ pub const Session = struct {
         return true;
     }
 
-    fn get(self: *Session) ProtocolError!u8 {
+    fn get(self: *Session) !u8 {
         if (self.at == self.end) {
             self.at = 0;
             self.end = self.socket.read(io.blocking(), &self.input) catch return error.disconnected;
@@ -182,7 +182,7 @@ pub const Session = struct {
     }
 
     // 校验按传输的字节算，解转义和游程压缩之后再交给上层。
-    fn packet(self: *Session, a: mem.Allocator, buf: *List(u8)) ProtocolError!void {
+    fn packet(self: *Session, a: mem.Allocator, buf: *List(u8)) !void {
         buf.clear();
         var sum: u8 = 0;
         while (true) {
@@ -208,11 +208,11 @@ pub const Session = struct {
         self.socket.write_all(io.blocking(), "+") catch return error.disconnected;
     }
 
-    pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
+    pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ![]u8 {
         const frame = try encode(a, body);
         self.socket.write_all(io.blocking(), frame) catch { mem.free(a, frame); return error.disconnected; };
         var reply: List(u8) = .{};
-        const run_request: Fn() ProtocolError![]u8 = || => {
+        const run_request: Fn() ![]u8 = || => {
             var retries: usize = 0;
             while (true) {
                 const ch = try self.get();
@@ -247,14 +247,14 @@ pub const Session = struct {
     }
 
     // x86_64 和 Apple ARM64 都用小端。寄存器编号按整数写，值按目标内存字节顺序写。
-    pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) ProtocolError!void {
+    pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) !void {
         const le = #byte_swap(pc);
         const packet = try fmt.alloc_print(a, $"P{index:x}={le:016x}");
         self.ok(a, packet) catch |err| { mem.free(a, packet); return err; };
         mem.free(a, packet);
     }
 
-    pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError!void {
+    pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) !void {
         const reply = try self.request(a, body);
         if (reply != "OK") { mem.free(a, reply); return error.unsupported; };
         mem.free(a, reply);
@@ -268,7 +268,7 @@ test "调试协议：特殊字节转义和十六进制字段" {
     const packet = try encode(a, "qSupported:");
     #expect(packet == "$qSupported:#71") catch |err| { mem.free(a, packet); return err; };
     const escaped = encode(a, "}$#*") catch |err| { mem.free(a, packet); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(escaped.len == 12);
         try #expect((try number(field("pid:2a;ppid:1;", "pid").!)) == 42);
     };
@@ -289,7 +289,7 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; }) orelse { arena.deinit(); return; };
     const path = (process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
     var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         if (posix.darwin) (try s.ok(a, "qLaunchSuccess"));
         _ = try s.request(a, "qSupported:");
         const info = try s.request(a, "qProcessInfo");

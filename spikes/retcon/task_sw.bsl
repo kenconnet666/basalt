@@ -28,7 +28,7 @@ async fn chain(d: u64, steps: u64) co.Task(u64) {
 fn run(d: u64, steps: u64) u64 {
     var t = chain(d, steps);
     #coro_resume(t.handle);
-    while (!#coro_done(t.handle)) #coro_resume(pending.?);
+    while (!#coro_done(t.handle)) #coro_resume(pending.!);
     const r = #coro_promise(t.handle, co.TaskPromise(u64)).result;
     t.deinit();
     return r;

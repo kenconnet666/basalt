@@ -21,9 +21,9 @@ pub const Patch = struct {
     edits: List(Edit) = .{},
 
     // edits 要按旧坐标排好、互不重叠，新坐标和旧坐标一致（每段之间不变的部分一样长）；debug 档查
-    pub fn init(a: mem.Allocator, edits: []const Edit) mem.Error!Patch {
+    pub fn init(a: mem.Allocator, edits: []const Edit) !Patch {
         var p = Patch{};
-        for e in edits { (p.push(a, e) catch |err| return err); }
+        for e in edits { (try p.push(a, e)); }
         return p;
     }
 
@@ -36,14 +36,14 @@ pub const Patch = struct {
     }
 
     // 接一段在已有各段之后的编辑（坐标照上面的规矩，debug 档查）
-    pub fn push(self: *Patch, a: mem.Allocator, e: Edit) mem.Error!void {
+    pub fn push(self: *Patch, a: mem.Allocator, e: Edit) !void {
         if (e.old_start > e.old_end or e.new_start > e.new_end) #panic("patch: bad edit");
         if (self.edits.last()) |p| {
             if (p.old_end > e.old_start or e.old_start - p.old_end != e.new_start - p.new_end) #panic("patch: edit out of order or inconsistent");
         } else if (e.old_start != e.new_start) {
             #panic("patch: the first edit's unchanged prefix differs");
         }
-        self.edits.push(a, e) catch |err| return err;
+        try self.edits.push(a, e);
     }
 
     // 旧坐标 → 新坐标。落在被换掉的区间里（含起点、不含终点）或纯插入的位置上时：left 到换上的开头，right 到结尾
@@ -52,7 +52,7 @@ pub const Patch = struct {
     }
 
     // 先 self 再 next：旧 → 更新的坐标（相邻、重叠的段合并）
-    pub fn compose(self: *const Patch, a: mem.Allocator, next: *const Patch) mem.Error!Patch {
+    pub fn compose(self: *const Patch, a: mem.Allocator, next: *const Patch) !Patch {
         // 在中间坐标（self 的新坐标 = next 的旧坐标）上扫：两边的段按中间坐标的区间重叠或相接就并成一组；
         // 组的起点、终点在中间坐标上，换回最旧的坐标减去 self 在它之前的增量，换到最新的坐标加上 next 在它之前的增量
         const xs = self.edits.items;
@@ -93,17 +93,17 @@ pub const Patch = struct {
                 .new_end = ((end as i64) + dy) as usize,
             }) catch |err| { out.deinit(a); return err; };
         }
-        const outcome: mem.Error!Patch = out;
+        const outcome: !Patch = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         return outcome;
     }
 
     // 新 → 旧
-    pub fn invert(self: *const Patch, a: mem.Allocator) mem.Error!Patch {
+    pub fn invert(self: *const Patch, a: mem.Allocator) !Patch {
         var out = Patch{};
         out.edits.ensure_capacity(a, self.edits.len()) catch |err| { out.deinit(a); return err; };
         for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| { out.deinit(a); return err; }); }
-        const outcome: mem.Error!Patch = out;
+        const outcome: !Patch = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         return outcome;
     }

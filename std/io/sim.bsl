@@ -61,7 +61,7 @@ pub const Fault = struct {
     path: []const u8 = "", // 路径里有这一段的（空是哪个都算；切片要活得比模拟久）
     after: u32 = 0, // 前几次照常
     times: u32 = 1, // 之后失败几次（0 是一直失败）
-    err: FsError,
+    err: anyerror,
     seen: u32 = 0, // 匹配过几次（内部）
 };
 
@@ -229,7 +229,7 @@ pub const SimIo = struct {
     }
 
     // 注入的故障：匹配的第 after 次以后、times 次以内给 err
-    fn fault(self: *SimIo, op: FaultOp, path: []const u8) ?FsError {
+    fn fault(self: *SimIo, op: FaultOp, path: []const u8) ?anyerror {
         for *f in self.faults.items {
             if (f.op != .any and f.op != op) continue;
             if (f.path.len > 0 and path.index_of(f.path) == null) continue;
@@ -280,7 +280,7 @@ pub const SimIo = struct {
     }
 
     // 上一层是不是在、是目录（根总在）
-    fn parent_ok(self: *SimIo, key: []const u8) FsError!void {
+    fn parent_ok(self: *SimIo, key: []const u8) !void {
         const p = parent(key);
         if (is_root(p)) return;
         const n = self.nodes.get(p) orelse return error.not_found;
@@ -305,7 +305,7 @@ pub const SimIo = struct {
     }
 
     // 读：按偏移或者接着位置读，返回读了几个
-    fn mem_read(self: *SimIo, h: *Handle, buf: []u8, offset: u64) FsError!usize {
+    fn mem_read(self: *SimIo, h: *Handle, buf: []u8, offset: u64) !usize {
         _ = self;
         if (!h.read) return error.access_denied;
         const data = h.node.data.items;
@@ -318,7 +318,7 @@ pub const SimIo = struct {
     }
 
     // 写：append 的接在末尾，别的按偏移或者接着位置写（中间空出来的补 0）
-    fn mem_write(self: *SimIo, h: *Handle, src: []const u8, offset: u64) FsError!usize {
+    fn mem_write(self: *SimIo, h: *Handle, src: []const u8, offset: u64) !usize {
         if (!h.write) return error.access_denied;
         const d = &h.node.data;
         const at: usize = if (h.append) d.items.len else if (offset == no_offset) h.pos as usize else offset as usize;
@@ -332,10 +332,10 @@ pub const SimIo = struct {
 
     // ---------------------------------------------------------------- Io 的方法
 
-    pub fn open(self: *SimIo, path: []const u8, opts: OpenOptions) FsError!File {
+    pub fn open(self: *SimIo, path: []const u8, opts: OpenOptions) !File {
         if (self.fault(.open, path)) |e| return e;
         const key = norm(self.a, path);
-        const run_open: Fn() FsError!File = || => {
+        const run_open: Fn() !File = || => {
             if (is_root(key)) return error.is_dir;
             var n = self.nodes.get(key);
             if (n) |x| {
@@ -392,17 +392,17 @@ pub const SimIo = struct {
         mem.destroy(self.a, n);
     }
 
-    pub fn stat(self: *SimIo, path: []const u8) FsError!Stat {
+    pub fn stat(self: *SimIo, path: []const u8) !Stat {
         if (self.fault(.stat, path)) |e| return e;
         const key = norm(self.a, path);
-        if (is_root(key)) { const outcome: FsError!Stat = .{ .size = 0, .is_dir = true, .modified_ns = 0 }; mem.free(self.a, key); return outcome; };
+        if (is_root(key)) { const outcome: !Stat = .{ .size = 0, .is_dir = true, .modified_ns = 0 }; mem.free(self.a, key); return outcome; };
         const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
-        const outcome: FsError!Stat = .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
+        const outcome: !Stat = .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
         mem.free(self.a, key);
         return outcome;
     }
 
-    pub fn delete(self: *SimIo, path: []const u8) FsError!void {
+    pub fn delete(self: *SimIo, path: []const u8) !void {
         if (self.fault(.delete, path)) |e| return e;
         const key = norm(self.a, path);
         if (is_root(key)) { mem.free(self.a, key); return error.access_denied; };
@@ -418,7 +418,7 @@ pub const SimIo = struct {
         mem.free(self.a, key);
     }
 
-    pub fn touch(self: *SimIo, path: []const u8) FsError!void {
+    pub fn touch(self: *SimIo, path: []const u8) !void {
         const key = norm(self.a, path);
         const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
         n.modified_ns = self.stamp();
@@ -426,7 +426,7 @@ pub const SimIo = struct {
     }
 
     // 改名：目标已经有了就换掉（目标是不空的目录时 not_empty）；目录连下面的一起挪
-    pub fn rename(self: *SimIo, from: []const u8, to: []const u8) FsError!void {
+    pub fn rename(self: *SimIo, from: []const u8, to: []const u8) !void {
         if (self.fault(.rename, from)) |e| return e;
         const a = self.a;
         const src = norm(a, from);
@@ -435,7 +435,7 @@ pub const SimIo = struct {
         if (src == dst) { mem.free(a, dst); mem.free(a, src); return; };
         self.parent_ok(dst) catch |cause| { mem.free(a, dst); mem.free(a, src); return cause; };
         if (self.nodes.get(dst)) |old| {
-            if (old.is_dir != n.is_dir) { const exit_value: FsError!void = if (old.is_dir) error.is_dir else error.not_dir; mem.free(a, dst); mem.free(a, src); return exit_value; };
+            if (old.is_dir != n.is_dir) { const exit_value: !void = if (old.is_dir) error.is_dir else error.not_dir; mem.free(a, dst); mem.free(a, src); return exit_value; };
             if (old.is_dir and self.has_children(dst)) { mem.free(a, dst); mem.free(a, src); return error.not_empty; };
             self.delete(to) catch |cause| { mem.free(a, dst); mem.free(a, src); return cause; };
         }
@@ -457,7 +457,7 @@ pub const SimIo = struct {
         mem.free(a, src);
     }
 
-    pub fn make_dir(self: *SimIo, path: []const u8) FsError!void {
+    pub fn make_dir(self: *SimIo, path: []const u8) !void {
         if (self.fault(.make_dir, path)) |e| return e;
         const key = norm(self.a, path);
         if (is_root(key) or self.nodes.contains(key)) { mem.free(self.a, key); return error.already_exists; };
@@ -467,7 +467,7 @@ pub const SimIo = struct {
     }
 
     // 目录里的条目（按名字排，结果每次一样）；名字从 a 分配，用完 free_dir
-    pub fn read_dir(self: *SimIo, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+    pub fn read_dir(self: *SimIo, a: mem.Allocator, path: []const u8) ![]DirEntry {
         if (self.fault(.read_dir, path)) |e| return e;
         const key = norm(self.a, path);
         if (!is_root(key)) {
@@ -492,7 +492,7 @@ pub const SimIo = struct {
             };
         }
         out.items.sort_by(|x, y| => mem.less(x.name, y.name));
-        const outcome: FsError![]DirEntry = out.to_owned_slice(a) catch { rollback(); mem.free(self.a, key); return error.out_of_memory; };
+        const outcome: ![]DirEntry = out.to_owned_slice(a) catch { rollback(); mem.free(self.a, key); return error.out_of_memory; };
         if (outcome) |_| {} else |_| { rollback(); }
         mem.free(self.a, key);
         return outcome;
@@ -540,7 +540,7 @@ pub const SimIo = struct {
         return false;
     }
 
-    pub fn spawn(self: *SimIo, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn(self: *SimIo, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
         self.push_ready(.{ .fiber = f, .frame = null, .task = null });
@@ -548,7 +548,7 @@ pub const SimIo = struct {
     }
 
     // 句柄是任务单元的地址加 1（同事件版）；在模拟跑的任务里起的挂在那个任务下面
-    pub fn spawn_task(self: *SimIo, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn_task(self: *SimIo, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const t = SimTask.create(self.a, frame, done, ctx, if (self.on_sim()) self.cur_task else null) catch return error.out_of_memory;
         self.live += 1;
         self.push_ready(.{ .frame, .task = t });
@@ -581,19 +581,19 @@ pub const SimIo = struct {
         sync.futex_wake(addr, all); // 不在模拟里等的
     }
 
-    pub fn tcp_listen(self: *SimIo, addr: Address) NetError!Socket {
+    pub fn tcp_listen(self: *SimIo, addr: Address) !Socket {
         _ = self;
         _ = addr;
         return error.net_failed;
     }
 
-    pub fn local_listen(self: *SimIo, path: []const u8) NetError!Socket {
+    pub fn local_listen(self: *SimIo, path: []const u8) !Socket {
         _ = self;
         _ = path;
         return error.net_failed;
     }
 
-    pub fn udp_bind(self: *SimIo, addr: Address) NetError!Socket {
+    pub fn udp_bind(self: *SimIo, addr: Address) !Socket {
         _ = self;
         _ = addr;
         return error.net_failed;
@@ -604,13 +604,13 @@ pub const SimIo = struct {
         _ = s;
     }
 
-    pub fn watch_open(self: *SimIo, path: []const u8) FsError!i64 {
+    pub fn watch_open(self: *SimIo, path: []const u8) !i64 {
         _ = self;
         _ = path;
         return error.access_denied;
     }
 
-    pub fn process_spawn(self: *SimIo, cmd: *const Command) ProcessError!Child {
+    pub fn process_spawn(self: *SimIo, cmd: *const Command) !Child {
         _ = self;
         return blocking().process_spawn(cmd);
     }

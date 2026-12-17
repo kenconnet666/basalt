@@ -192,7 +192,7 @@ pub const FloatBig = struct {
     // ------------------------------------------------------------ 写
 
     // {x}：最短的、按这个精度读回来还是它的十进制；{x:.N}：N 位小数（精确的值舍入）
-    pub fn format(self: FloatBig, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: FloatBig, w: io.Writer, spec: fmt.Spec) !void {
         const r = self.to_rat();
         const exact = DecimalBig.from_rat(r, 0); // 尾数 × 2^exp 总是有限小数
         if (spec.has_precision) return exact.round(spec.precision as i64).format(w, spec);
@@ -268,7 +268,7 @@ fn same(x: FloatBig, spec: fmt.Spec, want: []const u8) bool {
 
 test "FloatBig：精度、四则、开方、比较、写法" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = &arena;
         const two = FloatBig.init(a, 2 as i64, 200);
         try #expect(same(two.sqrt(), .{}, "1.41421356237309504880168872420969807856967187537694807317668"));

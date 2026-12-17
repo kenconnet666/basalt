@@ -1618,7 +1618,7 @@ import std.core.testing;
 
 test "整数范围：区分符号相反的同位模式，覆盖窄标签和大整数边界" {
     var tt = TypeTable.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const u = tt.u8_t();
         const i = tt.int_t(8, true, false);
         try #expect(!fits(-1, u) and fits(-1, i));
@@ -1637,7 +1637,7 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     const a = testing.allocator();
     var t = TypeTable.init(a);
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const n = arena.allocator();
         try #expect(t.builtin("u8").! == t.u8_t());
         try #expect(t.builtin("u3").! == t.int_t(3, false, false));
@@ -1682,7 +1682,7 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
 test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
     const a = testing.allocator();
     var t = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const lay = &t.layout; // 默认的：64 位目标的
         const u8_t = t.u8_t();
         const u32_t = t.int_t(32, false, false);

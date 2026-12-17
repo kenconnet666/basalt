@@ -102,7 +102,7 @@ fn is_token(s: []const u8) bool {
 }
 
 // 下一行（不含行尾；CRLF 和单独的 LF 都算行尾）；pos 前进到下一行开头
-fn next_line(s: []const u8, pos: *usize) Error![]const u8 {
+fn next_line(s: []const u8, pos: *usize) ![]const u8 {
     const start = pos.*;
     const nl = s[start..].index_of_byte('\n') orelse return error.bad_header;
     var end = start + nl;
@@ -111,7 +111,7 @@ fn next_line(s: []const u8, pos: *usize) Error![]const u8 {
     return s[start..end];
 }
 
-fn parse_version(s: []const u8) Error!Version {
+fn parse_version(s: []const u8) !Version {
     if (s == "HTTP/1.1") return .http11;
     if (s == "HTTP/1.0") return .http10;
     if (s.len == 8 and s.starts_with("HTTP/") and s[6] == '.') return error.bad_version;
@@ -136,7 +136,7 @@ pub fn method_name(m: Method) []const u8 {
 }
 
 // text 是请求头（到空行为止，含空行）
-pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
+pub fn parse_request(text_in: []const u8, head: *Head) !void {
     head.* = .{};
     var pos: usize = 0;
     // 请求行前面的空行忽略（RFC 9112 第 2.2 节）
@@ -157,7 +157,7 @@ pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
 }
 
 // text 是响应头（到空行为止，含空行）
-pub fn parse_response(text_in: []const u8, head: *Head) Error!void {
+pub fn parse_response(text_in: []const u8, head: *Head) !void {
     head.* = .{};
     var pos: usize = 0;
     const line = try next_line(text_in, &pos);
@@ -174,7 +174,7 @@ pub fn parse_response(text_in: []const u8, head: *Head) Error!void {
     try parse_fields(text_in, &pos, head, false);
 }
 
-fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error!void {
+fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void {
     var te_seen = false;
     var connection_close = false;
     var connection_keep = false;
@@ -277,7 +277,7 @@ pub fn status_has_body(status: u16) bool {
 }
 
 // 头字段写出去之前查一下：名字是 token、值里没有 CR / LF / NUL（不然对面会当成另一个头，是注入）
-pub fn check_header(h: Header) Error!void {
+pub fn check_header(h: Header) !void {
     if (!is_token(h.name)) return error.bad_header;
     for c in h.value {
         if (c == '\r' or c == '\n' or c == 0) return error.bad_header;
@@ -329,7 +329,7 @@ fn two(dst: []u8, v: u64) void {
 }
 
 // 写一个请求头（headers 里写了 Host 就不再补）
-pub fn write_request_head(w: io.Writer, method: []const u8, target: []const u8, headers: []const Header) io.Error!void {
+pub fn write_request_head(w: io.Writer, method: []const u8, target: []const u8, headers: []const Header) !void {
     try w.print($"{method} {target} HTTP/1.1\r\n");
     for h in headers { (try w.print($"{h.name}: {h.value}\r\n")); }
     try w.write("\r\n");

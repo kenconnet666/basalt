@@ -62,7 +62,7 @@ async fn parent(fs: io.Io, a: mem.Allocator, naps: u32, count: *u32, fut_out: *u
     fut_out.* = await fut.wait_op();
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) !void {
     var count: u32 = 0;
     var fut_out: u32 = 0;
     var echo: [64]u8 = undefined;
@@ -71,7 +71,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!v
     var text_n: usize = 0;
     var answer: u32 = 0;
     const l = try io.TcpListener.listen(fs, io.Address.ip4(127, 0, 0, 1, 0));
-    const run_exercise: Fn() anyerror!void = || => {
+    const run_exercise: Fn() !void = || => {
         const port = try l.port();
         const path = "tasks_io_case.tmp";
         var g = io.Group.init(fs, a);
@@ -99,7 +99,7 @@ async fn long_nap(fs: io.Io, out: *bool) co.Task(void) {
     };
 }
 
-fn cancel_case(fs: io.Io, a: mem.Allocator) anyerror!void {
+fn cancel_case(fs: io.Io, a: mem.Allocator) !void {
     var canceled = false;
     var g = io.Group.init(fs, a);
     try g.spawn(long_nap, .{ fs, &canceled });
@@ -121,7 +121,7 @@ fn in_fiber(fs: io.Io) u32 {
     return t.run() - 2;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking", 50);
 

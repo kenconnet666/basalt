@@ -25,7 +25,7 @@ fn writer(fs: io.Io, dir: []const u8, seen: *Seen) void {
     write_steps(fs, dir, seen) catch {};
 }
 
-fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) anyerror!void {
+fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) !void {
     var buf: [256]u8 = undefined;
     const a = try path(&buf, dir, "a.txt");
     try io.write_file(fs, a, "one");
@@ -45,7 +45,7 @@ fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) anyerror!void {
     try io.write_file(fs, try path(&buf5, dir, "done.txt"), "");
 }
 
-fn path(buf: *[256]u8, dir: []const u8, name: []const u8) anyerror![]const u8 {
+fn path(buf: *[256]u8, dir: []const u8, name: []const u8) ![]const u8 {
     return fmt.buf_print(buf, $"{dir}/{name}");
 }
 
@@ -58,7 +58,7 @@ fn clean(fs: io.Io, dir: []const u8) void {
     fs.delete(dir) catch {};
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     fs.make_dir("basalt-out") catch {}; // 临时目录放在 basalt-out 下面（已经被 git 忽略）
     clean(fs, dir);
     fs.make_dir(dir) catch {};

@@ -79,7 +79,7 @@ fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
 }
 
 // basalt dump check <file>：查一个文件（同用例的比法），打出诊断（带附注）
-pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
+pub fn dump_check(a: mem.Allocator, path: []const u8) !void {
     var p = load.Program.init(a);
     if (!load_case(&p, a, path)) {
         io.println($"failed to load {path}");
@@ -109,7 +109,7 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 }
 
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
-pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!CaseResult {
+pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
     var p = load.Program.init(a);
     if (!load_case(&p, a, path)) {
         p.deinit();
@@ -133,7 +133,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
     var why: List(u8) = .{};
-    const run_check_case: Fn() mem.Error!CaseResult = || => {
+    const run_check_case: Fn() !CaseResult = || => {
         for d in p.diags.items {
             if (!ported(d.code)) continue;
             if (d.file != p.units.items[0].path) {
@@ -185,10 +185,10 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
 }
 
 // lex/、syntax/ 的用例：只切词（parse 是 false）或者切词加语法分析，诊断和期望一条条对上（同 C++ 的 match_diags）
-pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!CaseResult {
+pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) !CaseResult {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    const text = io.read_file(io.blocking(), al, path) catch { const exit_value: mem.Error!CaseResult = .{ .loaded = false, .ok = false, .why = "  can't read it\n" }; arena.deinit(); return exit_value; };
+    const text = io.read_file(io.blocking(), al, path) catch { const exit_value: !CaseResult = .{ .loaded = false, .ok = false, .why = "  can't read it\n" }; arena.deinit(); return exit_value; };
     var expects: List(Expect) = .{};
     parse_expects(al, text, &expects);
     var diags = Diags{ .a = al };
@@ -198,7 +198,7 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
         if (lexer.lex(al, text, &diags)) |_| {} else |_| {} // 诊断进 diags
     }
     var why: List(u8) = .{};
-    const run_syntax_case: Fn() mem.Error!CaseResult = || => {
+    const run_syntax_case: Fn() !CaseResult = || => {
         for d in diags.list.items {
             const line = line_of(text, d.begin);
             if (!match(expects.items, line, d.code, d.message)) (try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
@@ -254,7 +254,7 @@ import std.diag.log;
 
 const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0 };
 
-fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
+fn run_cases(dir: []const u8, hints: bool) !Tally {
     const a = testing.allocator();
     var listing = mem.Arena.init(a);
     const entries = io.blocking().read_dir(listing.allocator(), dir) catch |err| { listing.deinit(); return err; };
@@ -291,7 +291,7 @@ fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
 
 test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
         const t = try run_cases(io.path.join(al, root, "tests/cases/sema").!, true);
@@ -319,7 +319,7 @@ test "自举的检查器：按测试模式加载快照和断言，检查回显�
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
 test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
         const t = try run_cases(io.path.join(al, root, "tests/cases/run").!, false);

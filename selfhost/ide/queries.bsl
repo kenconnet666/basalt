@@ -1481,13 +1481,13 @@ const Fixture = struct {
     tmp: io.TempDir,
     an: *Analysis,
 
-    fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) anyerror!Fixture {
+    fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) !Fixture {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
         var tmp = try io.TempDir.create(a, try fmt.alloc_print(al, $"basalt-{name}"));
         for f in files { (io.write_file(io.blocking(), tmp.file(al, f[0]) catch |err| { tmp.deinit(); return err; }, f[1]) catch |err| { tmp.deinit(); return err; }); }
         var s = analysis.Session.init(a);
-        const outcome: anyerror!Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry) catch |err| { s.deinit(); tmp.deinit(); return err; }) catch |err| { s.deinit(); tmp.deinit(); return err; } };
+        const outcome: !Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry) catch |err| { s.deinit(); tmp.deinit(); return err; }) catch |err| { s.deinit(); tmp.deinit(); return err; } };
         s.deinit();
         if (outcome) |_| {} else |_| { tmp.deinit(); }
         return outcome;
@@ -1547,7 +1547,7 @@ test "LSP 的查询：用处高亮（读写）、按名字找符号、类型的�
         .{ "main.bsl", "import .geo.{Vec2};\nimport .geo;\nimport std.core.mem;\n\n// 两行的\n// 注释\npub fn main() void {\n    var p = Vec2{ .x = 1, .y = 2 };\n    p.x = 3;\n    _ = geo.len2(p);\n    _ = twice(p);\n}\n\nfn twice(v: Vec2) f32 {\n    return geo.len2(v) * 2;\n}\n" },
     };
     var f = try Fixture.init(testing.allocator(), "navigation", files[0..], "main.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = f.arena.allocator();
         const m = f.unit("main.bsl");
         const g = f.unit("geo.bsl");
@@ -1609,7 +1609,7 @@ test "LSP 的查询：改名——类型、字段（解构和结构体字面量�
         .{ "main.bsl", "import .geo.{Vec2, Color};\nimport .geo;\n\npub fn main() void {\n    const v = Vec2{ .x = 1, .y = 2 };\n    const z: Vec2 = Vec2.zero();\n    const c: Color = .red;\n    _ = geo.len2(v) + z.x;\n    _ = c == Color.red;\n}\n" },
     };
     var f = try Fixture.init(testing.allocator(), "rename", files[0..], "main.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(f.an.loaded and f.an.w.errors == 0);
         const m = f.unit("main.bsl");
         const g = f.unit("geo.bsl");
@@ -1632,7 +1632,7 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
         .{ "app.bsl", "pub const Color = enum(u8) {\n    red,\n    green = 3,\n\n    pub fn warm(self: Color) bool {\n        return self == .red;\n    }\n};\n\nconst Point = struct { x: i32, y: i32 = 0 };\n\npub fn main() void {\n    const c: Color = .green;\n    const p = Point{ .x = 1 };\n    _ = c.warm();\n    _ = p.x;\n}\n" },
     };
     var f = try Fixture.init(testing.allocator(), "hover_types", files[0..], "app.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
         try #expect(f.an.loaded and f.an.w.errors == 0);
@@ -1678,7 +1678,7 @@ test "LSP：缩小联合类型后保留原声明、引用和当前位置类型" 
     const source = "const Fault = enum { bad };\nfn read(v: u32 | !Fault | null) u32 {\n    if (false and v == null) #compile_error_at(\"x\", ~(0 as usize), \"unreachable\");\n    if (v is !Fault) { return 0; }\n    if (v == null) { return 1; }\n    return v + 1;\n}";
     const files = [_][2][]const u8{.{ "app.bsl", source }};
     var f = try Fixture.init(testing.allocator(), "narrowed", files[0..], "app.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const u = f.unit("app.bsl");
         const a = f.arena.allocator();
         try #expect(f.an.loaded and f.an.w.errors == 0);
@@ -1696,7 +1696,7 @@ test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是�
     const source = "fn inside(not: i32, in: i32) bool { return not not in [0..in) and in in [1..5); }";
     const files = [_][2][]const u8{.{ "app.bsl", source }};
     var f = try Fixture.init(testing.allocator(), "membership", files[0..], "app.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const u = f.unit("app.bsl");
         try #expect(f.an.loaded and f.an.w.errors == 0);
         const data = semantic_tokens(f.an, f.arena.allocator(), u, .utf16).data;
@@ -1722,7 +1722,7 @@ test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和�
         .{ "app.bsl", "// 答案\nconst answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + 1;\n    _ = add(x, 2);\n}\n\n// 加起来\n// @param p 左边\nfn add(p: u32, q: u32) u32 {\n    return p + q;\n}\n" },
     };
     var f = try Fixture.init(testing.allocator(), "queries", files[0..], "app.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
         try #expect(f.an.loaded and f.an.w.errors == 0);
@@ -1751,7 +1751,7 @@ test "LSP 的查询：重构——给函数加文档注释的骨架；把选中�
         .{ "app.bsl", "fn area(w: u32, h: u32) u32 {\n    return w * h + 1;\n}\n\npub fn main() void {\n    const ok = true and area(1, 2) > 0;\n    _ = ok;\n    _ = area(2, 3) * 2;\n}\n" },
     };
     var f = try Fixture.init(testing.allocator(), "refactor", files[0..], "app.bsl");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
         const b = f.pos(u, "fn area");

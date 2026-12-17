@@ -281,7 +281,7 @@ pub const IntBig = struct {
     // ------------------------------------------------------------ 写
 
     // {n}：十进制；{n:x} / {n:X} / {n:b} / {n:o}：别的进制（不带前缀）；宽度、对齐、补 0、+ 同整数
-    pub fn format(self: IntBig, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: IntBig, w: io.Writer, spec: fmt.Spec) !void {
         const sign_text = if (self.neg) "-" else if (spec.plus) "+" else "";
         if (self.mag.len == 0) return fmt.write_numeric(w, sign_text, "0", spec);
         return fmt.write_numeric(w, sign_text, self.digits(if (spec.base == 0) 10 else spec.base, spec.upper), spec);
@@ -610,7 +610,7 @@ import std.core.testing;
 
 test "IntBig：四则、截断的除法、移位、比较、写法" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = IntBig.parse(&arena, "123456789012345678901234567890").!;
         const b = IntBig.parse(&arena, "-0xffff_ffff_ffff_ffff_ffff").!;
         try #expect(fmt.alloc_print(arena.allocator(), $"{a * a}").! == "15241578753238836750495351562536198787501905199875019052100");
@@ -625,7 +625,7 @@ test "IntBig：四则、截断的除法、移位、比较、写法" {
 
 test "IntBig：和整数类型互转（i128 的最小值、u256、装不下的）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const m: i128 = -170141183460469231731687303715884105728;
         const w: u256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe;
         try #expect(IntBig.init(&arena, m).to(i128).! == m and IntBig.init(&arena, w).to(u256).! == w);

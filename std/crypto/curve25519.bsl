@@ -261,7 +261,7 @@ pub const X25519 = struct {
     }
 
     // 共享的秘密；对方给的点在小的子群里（结果全 0）报错
-    pub fn shared(secret: [32]u8, their_public: [32]u8) IdentityError![32]u8 {
+    pub fn shared(secret: [32]u8, their_public: [32]u8) ![32]u8 {
         const s = scalarmult(secret, their_public);
         var acc: u8 = 0;
         for b in s { acc |= b; }
@@ -443,7 +443,7 @@ pub const Ed25519 = struct {
     };
 
     // [S]B == R + [k]A；S 要小于 L，A、R 要解得开
-    pub fn verify(sig: [64]u8, msg: []const u8, public_key: [32]u8) SignatureError!void {
+    pub fn verify(sig: [64]u8, msg: []const u8, public_key: [32]u8) !void {
         var s: [4]u64 = undefined;
         limbs_le(&s, sig[32..64]);
         if (!less(&s, &ell)) return error.bad_encoding;

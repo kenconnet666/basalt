@@ -41,7 +41,7 @@ pub const Server = struct {
     closed: bool = false,
     scratch: List(u8) = .{}, // 拼响应头
 
-    pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) mem.Error!Server {
+    pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) !Server {
         const buf = try mem.alloc(a, u8, opts.max_head);
         return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
     }
@@ -52,7 +52,7 @@ pub const Server = struct {
     }
 
     // 下一个请求；连接关了（或者该关了）是 null。返回的请求到下一次 next 之前有效
-    pub fn next(self: *Server) Error!?*Request {
+    pub fn next(self: *Server) !?*Request {
         if (self.active) {
             self.active = false;
             try self.req.wrap_up();
@@ -86,7 +86,7 @@ pub const Server = struct {
     }
 
     // 坏的请求：回一个只有状态行的响应、关连接（写不出去就算了：反正要关）
-    fn reject(self: *Server, status: u16) Error!void {
+    fn reject(self: *Server, status: u16) !void {
         self.out.print($"HTTP/1.1 {status} {reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
         self.out.flush() catch return;
     }
@@ -107,18 +107,18 @@ pub const Request = struct {
         return self as io.Reader;
     }
 
-    pub fn read(self: *Request, out: []u8) io.Error!usize {
+    pub fn read(self: *Request, out: []u8) !usize {
         try self.send_continue();
         return self.body.read(out);
     }
 
     // 正文全读进来（超过 limit 是 body_too_large）
-    pub fn read_all(self: *Request, a: mem.Allocator, limit: usize) Error![]u8 {
+    pub fn read_all(self: *Request, a: mem.Allocator, limit: usize) ![]u8 {
         self.send_continue() catch return error.write_failed;
         return self.body.read_all(a, limit);
     }
 
-    fn send_continue(self: *Request) io.Error!void {
+    fn send_continue(self: *Request) !void {
         if (!self.head.expect_continue or self.continue_sent or self.responded or self.body.done) return;
         self.continue_sent = true;
         try self.srv.out.write("HTTP/1.1 100 Continue\r\n\r\n");
@@ -126,14 +126,14 @@ pub const Request = struct {
     }
 
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
-    pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) Error!void {
+    pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) !void {
         try self.start(status, headers, if (status_has_body(status)) .length else .none, data.len);
         if (status_has_body(status) and self.head.method != .head) self.srv.out.write(data) catch return error.write_failed;
         self.srv.out.flush() catch return error.write_failed;
     }
 
     // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）
-    pub fn respond_stream(self: *Request, status: u16, headers: []const Header) Error!*BodyWriter {
+    pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none else if (self.head.version == .http11) .chunked else .until_close;
         if (framing == .until_close) self.keep_alive = false;
         try self.start(status, headers, framing, 0);
@@ -143,7 +143,7 @@ pub const Request = struct {
     }
 
     // 写状态行和头
-    fn start(self: *Request, status: u16, headers: []const Header, framing: Framing, len: usize) Error!void {
+    fn start(self: *Request, status: u16, headers: []const Header, framing: Framing, len: usize) !void {
         if (self.responded) return error.write_failed;
         self.responded = true;
         // 带了 Expect: 100-continue、我们没读正文就回了：对面可能还要发正文，分不清，关连接
@@ -178,7 +178,7 @@ pub const Request = struct {
 
     // 升级成 WebSocket（RFC 6455 第 4.2 节）：查握手、回 101（protocol 是选中的子协议）；之后这个连接归 WebSocket，next 给 null。
     // 不是合法的握手：回 400（版本不对回 426 带上 13）、报 bad_header
-    pub fn websocket(self: *Request, protocol: ?[]const u8) Error!WebSocket {
+    pub fn websocket(self: *Request, protocol: ?[]const u8) !WebSocket {
         if (!self.is_websocket() or self.responded) {
             try self.respond(400, &.{}, "");
             return error.bad_header;
@@ -211,7 +211,7 @@ pub const Request = struct {
     }
 
     // 收尾（next 里调）：没回的回 500，流着的写完，正文没读完的读掉
-    fn wrap_up(self: *Request) Error!void {
+    fn wrap_up(self: *Request) !void {
         if (!self.responded) {
             self.keep_alive = false;
             try self.respond(500, &.{}, "");
@@ -226,7 +226,7 @@ pub const Request = struct {
 import std.core.testing;
 
 // 输出里的 Date 头换成 "Date: -"（时间每次不一样）
-fn normalize(a: mem.Allocator, s: []const u8) anyerror![]u8 {
+fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: List(u8) = .{};
     var rest = s;
     while (rest.index_of("Date: ")) |i| {
@@ -235,18 +235,18 @@ fn normalize(a: mem.Allocator, s: []const u8) anyerror![]u8 {
         rest = rest[i + 6 + 29 ..];
     }
     out.append_slice(a, rest) catch |err| { out.deinit(a); return err; };
-    const outcome: anyerror![]u8 = out.to_owned_slice(a);
+    const outcome: ![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
 
 // 请求流 input 交给服务器，每个请求：回 "方法 目标 正文"（HEAD 也这样回；/stream 分两块流着回；/ignore 不读正文）
-fn serve(a: mem.Allocator, input: []const u8) anyerror![]u8 {
+fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
     var src = io.BytesReader.init(input);
     var out: List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var srv = Server.init(a, src.reader(), w.writer(), .{}) catch |err| { out.deinit(a); return err; };
-    const run_serve: Fn() anyerror![]u8 = || => {
+    const run_serve: Fn() ![]u8 = || => {
         while (try srv.next()) |req| {
             if (req.head.target == "/stream") {
                 const bw = try req.respond_stream(200, &.{});

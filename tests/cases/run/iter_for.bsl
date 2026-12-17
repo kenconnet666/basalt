@@ -45,7 +45,7 @@ fn first_over(limit: u32) u32 {
     return 0;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var c = Countdown{ .n = 5 };
     io.print("countdown");
     for x in c { io.print($" {x}"); }

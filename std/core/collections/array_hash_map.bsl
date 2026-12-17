@@ -50,7 +50,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 放进去（放在最后）；已经有这个键就换掉值、位置不变
-    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) mem.Error!void {
+    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) !void {
         if (self.index.get(k)) |i| {
             self.entries.items[i].value = v;
             return;

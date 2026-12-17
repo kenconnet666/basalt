@@ -39,7 +39,7 @@ pub const PriorityQueue(T: type) = struct {
         return self.items[0];
     }
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
         const n = self.items.len;
         if (n == self.cap) {
             const cap: usize = if (self.cap < 8) 8 else self.cap * 2;

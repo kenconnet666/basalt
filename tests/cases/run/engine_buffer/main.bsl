@@ -65,7 +65,7 @@ test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" 
 }
 
 // 在主选区的光标处打 s（打字、给定的时间），选区跟着走，时间往后 50 ms
-fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) anyerror!void {
+fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) !void {
     const at = sel.primary_selection().head;
     var before = try sel.clone(a);
     _ = b.edit_one(at, at, s, .{ .kind = .typing, .before = &before, .time_ms = t.* }) catch |err| { before.deinit(a); return err; };
@@ -76,7 +76,7 @@ fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []con
     before.deinit(a);
 }
 
-fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) anyerror!void {
+fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) !void {
     const one = [_]u8{c};
     try type_text(a, b, sel, t, one[0..]);
 }
@@ -100,7 +100,7 @@ test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复
     #expect((b.undo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }) == null) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
     #expect(!b.modified()) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
     var r = (b.redo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }).!;
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(b.text().equals("hello "));
         try #expect(r.primary_selection() == Selection.cursor(6));
         var r2 = (try b.redo()).!;
@@ -130,7 +130,7 @@ test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复
 test "连续退格合并；关掉事务后不再合并；存盘点" {
     const a = testing.allocator();
     var b = try Buffer.init(a, "abcdef");
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var t: u64 = 0;
         var at: usize = 6;
         while (at > 3) : (at -= 1) {
@@ -166,7 +166,7 @@ test "外部修改按行差异合成一次编辑，没改的行上的锚点不�
     #expect(b.resolve(a3) == 14) catch |err| { b.deinit(); return err; };
     #expect(b.line_ending == .lf) catch |err| { b.deinit(); return err; };
     var last = b.changes_since(a, b.version - 1) catch |err| { b.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(last.edits.items.len == 2);
         var u = (try b.undo()).!;
         u.deinit(a);
@@ -207,7 +207,7 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     const release_next: Fn() void = || => {
         for s in future.items { mem.free(a, s); }
     };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try past.push(a, b.text().to_string(a));
         for _ in [0..400) {
             const op = rng.below(10);

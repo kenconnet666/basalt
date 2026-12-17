@@ -77,9 +77,9 @@ fn fields(n: u32) u32 {
 }
 
 @inline(.never)
-fn leave(out: *u32, fail: bool) Failure!u32 {
+fn leave(out: *u32, fail: bool) !u32 {
     var n: u32 = 13;
-    const outcome: Failure!u32 = if (fail) error.bad else n;
+    const outcome: !u32 = if (fail) error.bad else n;
     if (fail) add(&n, 2);
     add(&n, 7);
     out.* = n;
@@ -198,7 +198,7 @@ fn volatile_array(p: *volatile Packet, i: usize) void {
     p.data[i] += 1;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     const n = args.list.len;

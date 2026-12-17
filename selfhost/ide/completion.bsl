@@ -215,7 +215,7 @@ const Items = struct {
     }
 };
 
-pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32) mem.Error!protocol.CompletionList {
+pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32) !protocol.CompletionList {
     const offset = #min(offset0 as usize, text.len) as u32;
     var start = offset;
     var end = offset;
@@ -322,7 +322,7 @@ test "LSP 的错误补全只列出标记枚举中的无歧义成员" {
     return result;
 }
 
-fn check_error_members(s: *Session, a: mem.Allocator, tmp: *io.TempDir) anyerror!void {
+fn check_error_members(s: *Session, a: mem.Allocator, tmp: *io.TempDir) !void {
     const path = try tmp.file(a, "app.bsl");
     const text = "const Kind = enum { normal };\nconst Disk = enum { missing, denied };\nconst Net = enum { timeout, denied };\nfn read() Kind | !Disk | !Net | null { return error.; }";
     try io.write_file(io.blocking(), path, text);
@@ -334,7 +334,7 @@ fn check_error_members(s: *Session, a: mem.Allocator, tmp: *io.TempDir) anyerror
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         const doc = try Text.init(a, "const m = a \\otim");
         const l = symbols(a, doc, 17, .utf16).!;

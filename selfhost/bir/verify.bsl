@@ -43,7 +43,7 @@ const Check = struct {
     sites: []?Site,
     nodes: []Node,
 
-    fn define(self: *Check, id: Id, bb: Id, pos: usize) anyerror!void {
+    fn define(self: *Check, id: Id, bb: Id, pos: usize) !void {
         if (id >= self.sites.len or self.sites[id] != null) return error.definition;
         const v = &self.f.values.items[id];
         if (v.scope > self.f.scopes.items.len) return error.scope;
@@ -53,13 +53,13 @@ const Check = struct {
         self.sites[id] = .{ .block = bb, .index = pos };
     }
 
-    fn edge(self: *Check, from: Id, e: ir.Edge) anyerror!void {
+    fn edge(self: *Check, from: Id, e: ir.Edge) !void {
         if (e.target == 0 or e.target >= self.nodes.len) return error.target;
         if (e.args.len != self.f.blocks.items[e.target].params.items.len) return error.arity;
         self.nodes[e.target].pred.push(self.f.a, from).!;
     }
 
-    fn graph(self: *Check) anyerror!void {
+    fn graph(self: *Check) !void {
         for *b, bb in self.f.blocks.items, [0..) {
             if (b.scope > self.f.scopes.items.len) return error.scope;
             for id in b.params.items { (try self.define(id, bb, 0)); }
@@ -96,7 +96,7 @@ const Check = struct {
         return x;
     }
 
-    fn order(self: *Check) anyerror![]Id {
+    fn order(self: *Check) ![]Id {
         const a = self.f.a;
         const Visit = struct { id: Id, leave: bool = false };
         var stack: List(Visit) = .{};
@@ -148,12 +148,12 @@ const Check = struct {
                 }
             }
         }
-        const outcome: anyerror![]Id = rpo;
+        const outcome: ![]Id = rpo;
         stack.deinit(a);
         return outcome;
     }
 
-    fn definition(self: *Check, id: Id, at: Site) anyerror!*const ir.Value {
+    fn definition(self: *Check, id: Id, at: Site) !*const ir.Value {
         if (id >= self.sites.len) return error.operand;
         const def = self.sites[id].!;
         if (def.block == at.block) {
@@ -166,21 +166,21 @@ const Check = struct {
         return &self.f.values.items[id];
     }
 
-    fn use(self: *Check, id: Id, at: Site) anyerror!*Type {
+    fn use(self: *Check, id: Id, at: Site) !*Type {
         const value = try self.definition(id, at);
         if (value.op == .slot or value.op == .address or value.op == .uninitialized or value.ty.data == .void_) return error.operand;
         return value.ty;
     }
 
     // 这两种占位只在构造字段和元素时有效，不能借此读取地址或未初始化的值。
-    fn initializer(self: *Check, id: Id, at: Site, t: *Type) anyerror!bool {
+    fn initializer(self: *Check, id: Id, at: Site, t: *Type) !bool {
         const init = try self.definition(id, at);
         if (t.data == .void_) return init.ty == t and init.op == .unit;
         if (init.op == .slot or init.op == .address) return error.operand;
         return init.ty == t;
     }
 
-    fn access(self: *Check, id: Id, at: Site, writing: bool) anyerror!*Type {
+    fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {
         const addr = try self.definition(id, at);
         if (addr.op != .address) return error.address;
         switch (addr.op.address.base) {
@@ -201,7 +201,7 @@ const Check = struct {
         return addr.ty;
     }
 
-    fn address(self: *Check, a: ir.Address, at: Site, t: *Type) anyerror!void {
+    fn address(self: *Check, a: ir.Address, at: Site, t: *Type) !void {
         var elem: *Type = undefined;
         switch (a.base) {
             .variant => |p| {
@@ -249,21 +249,21 @@ const Check = struct {
         if (!ir.passable(t)) return error.type;
     }
 
-    fn view(_self: *Check, base: *Type, dest: *Type) anyerror!void {
+    fn view(_self: *Check, base: *Type, dest: *Type) !void {
         const elem = ir.element(base) orelse return error.type;
         const to = ir.element(dest) orelse return error.type;
         if (elem != to or (ir.read_only(base) and !ir.read_only(dest))) return error.type;
         if (ir.volatile_access(base) != ir.volatile_access(dest)) return error.type;
     }
 
-    fn arguments(self: *Check, e: ir.Edge, at: Site) anyerror!void {
+    fn arguments(self: *Check, e: ir.Edge, at: Site) !void {
         const params = self.f.blocks.items[e.target].params.items;
         for id, i in e.args, [0..) {
             if ((try self.use(id, at)) != self.f.values.items[params[i]].ty) return error.argument_type;
         }
     }
 
-    fn atomic(self: *Check, a: ir.Atomic, at: Site, ty: *Type) anyerror!void {
+    fn atomic(self: *Check, a: ir.Atomic, at: Site, ty: *Type) !void {
         if (a.args.len != a.op.arity()) return error.argument_count;
         if (a.args.len == 0) {
             if (ty.data != .void_) return error.type;
@@ -298,7 +298,7 @@ const Check = struct {
         }
     }
 
-    fn call(self: *Check, c: ir.Call, at: Site, result: ?*Type) anyerror!void {
+    fn call(self: *Check, c: ir.Call, at: Site, result: ?*Type) !void {
         if (!ir.callable(c.sig)) return error.signature;
         switch (c.target) {
             .direct => |f| if (f.ty == null or f.ty.! != c.sig or f.variadic) return error.signature,
@@ -330,7 +330,7 @@ const Check = struct {
         }
     }
 
-    fn instruction(self: *Check, id: Id) anyerror!void {
+    fn instruction(self: *Check, id: Id) !void {
         const at = self.sites[id].!;
         const v = &self.f.values.items[id];
         switch (v.op) {
@@ -707,14 +707,14 @@ const Check = struct {
     }
 
     // 按闭区间排序后检查重叠和空洞，不枚举大区间里的每个整数。
-    fn dispatch(self: *Check, sw: ir.Switch, at: Site) anyerror!void {
+    fn dispatch(self: *Check, sw: ir.Switch, at: Site) !void {
         const t = try self.use(sw.subject, at);
         if (!ir.switch_key(t)) return error.switch_key;
         const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
         const a = self.f.a;
         var ranges: List(hir.Range) = .{};
         var names: Set([]const u8) = .{};
-        const run_dispatch: Fn() anyerror!void = || => {
+        const run_dispatch: Fn() !void = || => {
             for cs in sw.cases {
                 if (self.f.blocks.items[cs.target].end == .missing_case) return error.target;
                 if (cs.values.len == 0 and cs.ranges.len == 0 and cs.errors.len == 0) return error.empty_case;
@@ -773,7 +773,7 @@ const Check = struct {
         return result;
     }
 
-    fn body(self: *Check, bb: Id) anyerror!void {
+    fn body(self: *Check, bb: Id) !void {
         const b = &self.f.blocks.items[bb];
         for id in b.body.items { (try self.instruction(id)); }
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
@@ -810,7 +810,7 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
     return x.lo < y.lo;
 }
 
-pub fn verify(f: *const Function) anyerror![]Id {
+pub fn verify(f: *const Function) ![]Id {
     if (f.blocks.items.len == 0) return error.entry;
     for scope, i in f.scopes.items, [0..) {
         if (scope.parent > i) return error.scope;
@@ -840,7 +840,7 @@ test "BIR：指针转换保留访问限定，位移按元素计数，地址整�
     return result;
 }
 
-fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) !void {
     const elem = tt.int_t(32, false, false);
     const many = tt.pointer(elem, false, true, false);
     const readonly = tt.pointer(elem, true, true, false);
@@ -907,7 +907,7 @@ test "BIR：断言检查比较的类型、来源、失败结果和支配关系" 
     return result;
 }
 
-fn check_assertions(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_assertions(a: mem.Allocator, tt: *TypeTable) !void {
     const word = tt.int_t(32, true, false);
     const failed = tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
     var f = Function{ .a, .name = "assertions", .args = &.{word}, .ret = failed };
@@ -950,7 +950,7 @@ test "BIR：哈希按输入种类检查参数，错误编号只接受错误集�
     return result;
 }
 
-fn check_hashes(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_hashes(a: mem.Allocator, tt: *TypeTable) !void {
     const word = tt.int_t(64, false, false);
     const code = tt.int_t(16, false, false);
     const bytes = tt.slice(tt.u8_t(), true);
@@ -1003,7 +1003,7 @@ test "BIR：常量切片不借运行时数据，非空数据只读，void 字段
     return result;
 }
 
-fn check_static_slices(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_static_slices(a: mem.Allocator, tt: *TypeTable) !void {
     const elem = tt.u8_t();
     const view = tt.slice(elem, true);
     const writable = tt.slice(elem, false);
@@ -1077,7 +1077,7 @@ test "BIR：原子操作保留内存序、指针权限和比较交换的结果�
     return result;
 }
 
-fn check_atomics(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_atomics(a: mem.Allocator, tt: *TypeTable) !void {
     const t = tt.u8_t();
     const ptr = tt.pointer(t, false, false, false);
     const ro = tt.pointer(t, true, false, false);
@@ -1134,7 +1134,7 @@ test "BIR：数值内建检查位宽、结果类型、实参数量与定义顺�
     return result;
 }
 
-fn check_numeric(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_numeric(a: mem.Allocator, tt: *TypeTable) !void {
     const t = tt.f32_t();
     const signed = tt.int_t(32, true, false);
     const count = tt.int_t(32, false, false);
@@ -1184,7 +1184,7 @@ test "BIR：浮点位宽、运算和转换必须与声明类型一致" {
     return result;
 }
 
-fn check_floating(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_floating(a: mem.Allocator, tt: *TypeTable) !void {
     const t = tt.f32_t();
     const i = tt.int_t(32, true, false);
     var f = Function{ .a, .name = "float", .args = &.{t}, .ret = i };
@@ -1223,7 +1223,7 @@ fn check_floating(a: mem.Allocator, tt: *TypeTable) anyerror!void {
 test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易变约束" {
     var arena = mem.Arena.init(testing.allocator());
     var tt = TypeTable.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.u8_t();
         const row = tt.array(t, 2);
         const matrix = tt.array(row, 1);
@@ -1311,7 +1311,7 @@ test "BIR：聚合构造、标签和投影必须符合声明，空分支没有�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.u8_t();
         const pair = tt.tuple(&.{ t, t });
         const choice = tt.choice(&.{pair}, true);
@@ -1358,7 +1358,7 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(32, true, false);
         var f = Function{ .a = arena.allocator(), .name = "loop", .args = &.{t}, .ret = t };
         const entry = f.block();
@@ -1415,7 +1415,7 @@ test "BIR：128 位整数按完整位宽验常量，宽原子和超宽枚举仍�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(ir.passable(tt.int_t(max_int_bits, false, false)));
         try #expect(!ir.passable(tt.int_t(max_int_bits + 1, true, false)));
         const too_wide = tt.new_enum();
@@ -1453,7 +1453,7 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(8, true, false);
         var f = Function{ .a = arena.allocator(), .name = "sum", .args = &.{t}, .ret = tt.optional(t) };
         const entry = f.block();
@@ -1496,7 +1496,7 @@ test "BIR：展开作用域按父层排序，拒绝缺失的调用点和无效�
     return result;
 }
 
-fn check_inline_scopes(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_inline_scopes(a: mem.Allocator, tt: *TypeTable) !void {
     var decl = ast.FnDecl{ .name = "emit", .name_span = .{} };
     var inl = hir.Function{ .decl = &decl, .display = "emit", .symbol = "emit", .unit = 2, .ty = tt.function(&.{}, tt.void_t) };
     var f = Function{ .a, .name = "caller", .args = &.{}, .ret = tt.void_t };
@@ -1525,7 +1525,7 @@ test "BIR：接口表、方法接收者和闭包上下文必须与签名匹配" 
     return result;
 }
 
-fn check_dynamic(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_dynamic(a: mem.Allocator, tt: *TypeTable) !void {
     const t = tt.int_t(32, false, false);
     const ctx = tt.pointer(t, false, false, false);
     const erased = tt.pointer(tt.u8_t(), false, false, false);
@@ -1577,7 +1577,7 @@ test "BIR：回调的函数指针和实参都要受定义支配，签名、个�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(8, true, false);
         const u = tt.int_t(8, false, false);
         const sig = tt.function(&.{t}, t);
@@ -1623,7 +1623,7 @@ test "BIR：切片地址必须受类型和读写权限约束，地址和写入�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(32, false, false);
         const list = tt.slice(t, false);
         const ro = tt.slice(t, true);
@@ -1680,7 +1680,7 @@ test "BIR：嵌套载荷的访问限定、零结尾、错误集和状态不能�
     return result;
 }
 
-fn check_payloads(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+fn check_payloads(a: mem.Allocator, tt: *TypeTable) !void {
     const bytes = tt.slice(tt.u8_t(), false);
     const text = tt.slice(tt.u8_t(), true);
     const opt = tt.optional(bytes);
@@ -1736,7 +1736,7 @@ test "BIR：子切片不能恢复写权限，错误联合不能当可选值解�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(8, false, false);
         const list = tt.slice(t, true);
         const index = tt.usize_t();
@@ -1766,7 +1766,7 @@ test "BIR：全局地址不能跨过只读限制，字符串常量不能当成�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(8, false, false);
         const ptr = tt.pointer(t, false, false, false);
         var g = hir.Global{ .name = "byte", .symbol = "test.byte", .unit = 0, .span = .{}, .ty = t, .is_mut = true, .is_threadlocal = true };
@@ -1800,7 +1800,7 @@ test "BIR：位数和指数允许更宽的无符号数，普通运算保持两�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.int_t(7, true, false);
         const u = tt.int_t(32, false, false);
         var f = Function{ .a = arena.allocator(), .name = "shift", .args = &.{ t, u }, .ret = t };
@@ -1834,7 +1834,7 @@ test "BIR：循环长度、可选指针比较和终止消息都要检查类型�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const size = tt.usize_t();
         const ptr = tt.optional(tt.pointer(tt.u8_t(), true, false, false));
         const bytes = tt.slice(tt.u8_t(), true);
@@ -1871,7 +1871,7 @@ test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const t = tt.u8_t();
         var f = Function{ .a = arena.allocator(), .name = "ranges", .args = &.{t}, .ret = t };
         const entry = f.block();
@@ -1914,7 +1914,7 @@ test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const errors = tt.new_error_set(&.{ "one", "two" }, "Problems");
         const tag = tt.new_enum();
         tag.data.enum_.tag = tt.int_t(16, true, false);

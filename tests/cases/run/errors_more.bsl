@@ -16,13 +16,13 @@ const ParseError = error{ empty, too_long };
 const IoError = error{closed};
 const Point = struct { x: i32, y: i32 };
 
-fn check_len(s: []const u8) ParseError!usize {
+fn check_len(s: []const u8) !usize {
     if (s.len == 0) return error.empty;
     if (s.len > 3) return error.too_long;
     return s.len;
 }
 
-fn with_undo(s: []const u8) anyerror!usize {
+fn with_undo(s: []const u8) !usize {
     return check_len(s) catch |e| {
         io.print("undo ");
         if (e == error.empty) io.println("empty") else io.println("too_long");
@@ -30,7 +30,7 @@ fn with_undo(s: []const u8) anyerror!usize {
     };
 }
 
-fn order() anyerror!void {
+fn order() !void {
     io.print("order: work");
     io.print(" d2");
     io.print(" e1");
@@ -38,23 +38,23 @@ fn order() anyerror!void {
     return error.closed;
 }
 
-fn pass_through(s: []const u8) ParseError!usize {
-    const exit_value: ParseError!usize = check_len(s);
+fn pass_through(s: []const u8) !usize {
+    const exit_value: !usize = check_len(s);
     if (exit_value) |_| {} else |_| { io.print("pass-through undo "); }
     return exit_value;
 }
 
-fn point(ok: bool) ParseError!Point {
+fn point(ok: bool) !Point {
     if (!ok) return error.empty;
     return Point{ .x = 3, .y = 4 };
 }
 
-fn name(ok: bool) anyerror!([]const u8) {
+fn name(ok: bool) !([]const u8) {
     if (!ok) return error.closed;
     return "abc";
 }
 
-fn big(ok: bool) IoError!i64 {
+fn big(ok: bool) !i64 {
     if (!ok) return error.closed;
     return 9000000000;
 }

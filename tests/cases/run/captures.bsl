@@ -46,7 +46,7 @@ fn each_pair(xs: []const Vec2, body: Fn(Vec2) void) void {
     for v in xs { body(v); }
 }
 
-fn work(fail: bool) Bad!void {
+fn work(fail: bool) !void {
     if (fail) {
         io.println("cleanup after bad");
         return error.bad;

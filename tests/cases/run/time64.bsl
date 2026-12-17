@@ -10,7 +10,7 @@ import std.core.time;
 
 extern fn tzset() void;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (#size_of(c.Timespec) != 16 or #offset_of(c.Timespec, "nsec") != 8) #panic("timespec layout");
     try process.set_env("TZ", "EST5EDT,M3.2.0/2,M11.1.0/2");
     tzset();

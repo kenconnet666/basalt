@@ -122,7 +122,7 @@ pub const Evented = struct {
         wake_from_threads: bool = false,
     };
 
-    pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
+    pub fn init(a: mem.Allocator, opts: Options) !Evented {
         return Evented{
             .a,
             .stack_size = opts.stack_size,
@@ -261,7 +261,7 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 不用等的 Io 方法
 
-    pub fn open(self: *Evented, path: []const u8, opts: OpenOptions) FsError!File {
+    pub fn open(self: *Evented, path: []const u8, opts: OpenOptions) !File {
         return ev_open(&self.os, path, opts);
     }
 
@@ -271,7 +271,7 @@ pub const Evented = struct {
     }
 
     // 一个有栈协程（放进就绪队列，循环接着跑它）；句柄就是它（做完以前有效）
-    pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
         self.push_ready(.{ .fiber = f, .frame = null, .task = null });
@@ -280,7 +280,7 @@ pub const Evented = struct {
 
     // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）。在这个循环跑的任务里起的挂在那个任务下面
     // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
-    pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+    pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const t = TaskUnit.create(self.a, frame, done, ctx, if (self.on_loop()) self.cur_task else null) catch return error.out_of_memory;
         self.live += 1;
         self.push_ready(.{ .frame, .task = t });
@@ -337,19 +337,19 @@ pub const Evented = struct {
     }
 
     // 监听、绑定的套接字交给后端（Windows 接到完成端口上），接不上关掉
-    pub fn tcp_listen(self: *Evented, addr: Address) NetError!Socket {
+    pub fn tcp_listen(self: *Evented, addr: Address) !Socket {
         return self.adopt(try tcp_listen_sync(addr), addr.v6);
     }
 
-    pub fn local_listen(self: *Evented, path: []const u8) NetError!Socket {
+    pub fn local_listen(self: *Evented, path: []const u8) !Socket {
         return self.adopt(try local_listen_sync(path), false);
     }
 
-    pub fn udp_bind(self: *Evented, addr: Address) NetError!Socket {
+    pub fn udp_bind(self: *Evented, addr: Address) !Socket {
         return self.adopt(try udp_bind_sync(addr), addr.v6);
     }
 
-    fn adopt(self: *Evented, s: Socket, v6: bool) NetError!Socket {
+    fn adopt(self: *Evented, s: Socket, v6: bool) !Socket {
         ev_adopt_socket(&self.os, s, v6) catch |e| {
             close_sock(s);
             return e;
@@ -363,12 +363,12 @@ pub const Evented = struct {
     }
 
     // Windows：overlapped 地打开目录、接完成端口；Linux：inotify 的 fd（读的时候交给 io_uring）
-    pub fn watch_open(self: *Evented, path: []const u8) FsError!i64 {
+    pub fn watch_open(self: *Evented, path: []const u8) !i64 {
         return ev_watch_open(&self.os, path);
     }
 
     // Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
-    pub fn process_spawn(self: *Evented, cmd: *const Command) ProcessError!Child {
+    pub fn process_spawn(self: *Evented, cmd: *const Command) !Child {
         return ev_process_spawn(&self.os, cmd);
     }
 

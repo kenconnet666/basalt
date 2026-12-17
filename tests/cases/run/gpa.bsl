@@ -10,7 +10,7 @@ import std.heap;
 import std.thread;
 import std.thread.sync;
 
-fn churn(a: mem.Allocator, seed: u32, done: *sync.Locked(u32)) anyerror!void {
+fn churn(a: mem.Allocator, seed: u32, done: *sync.Locked(u32)) !void {
     var s = seed;
     var ptrs: [200][]u8 = undefined;
     for _ in [0..10) {
@@ -34,11 +34,11 @@ fn release_all(a: mem.Allocator, xs: [][]u32) void {
     for x in xs { mem.free(a, x); }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = heap.gpa();
     // 每种大小：同时拿着全部，写满以后再查（块大小算小了就会串）
     const all = try mem.alloc(a, []u8, 9000);
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         for *p, i in all, [0..) {
             p.* = try mem.alloc(a, u8, i + 1);
             mem.set(p.*, ((i + 1) % 253) as u8);

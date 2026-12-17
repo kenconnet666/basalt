@@ -12,7 +12,7 @@ pub const Options = struct {
     count: usize,
     index: usize = 1,
 
-    pub fn init(a: mem.Allocator, argc: i32, argv: [*]const [*:0]const u8) mem.Error!Options {
+    pub fn init(a: mem.Allocator, argc: i32, argv: [*]const [*:0]const u8) !Options {
         if (builtin.os == .windows) {
             const args = try process.args(a);
             return .{ .wide = args, .argv, .count = args.list.len };

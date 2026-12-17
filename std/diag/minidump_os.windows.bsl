@@ -94,7 +94,7 @@ fn image_info(a: mem.Allocator, m: *Module) void {
     }
 }
 
-fn collect_modules(a: mem.Allocator) Error![]Module {
+fn collect_modules(a: mem.Allocator) ![]Module {
     var mods: List(Module) = .{};
     const snap = CreateToolhelp32Snapshot(0x8 | 0x10, GetCurrentProcessId()); // TH32CS_SNAPMODULE | SNAPMODULE32
     if (snap == -1) return error.system_error;
@@ -112,7 +112,7 @@ fn collect_modules(a: mem.Allocator) Error![]Module {
         image_info(a, &m);
         mods.push(a, m) catch { _ = CloseHandle(snap); return error.out_of_memory; };
     }
-    const outcome: Error![]Module = mods.to_owned_slice(a) catch { _ = CloseHandle(snap); return error.out_of_memory; };
+    const outcome: ![]Module = mods.to_owned_slice(a) catch { _ = CloseHandle(snap); return error.out_of_memory; };
     _ = CloseHandle(snap);
     return outcome;
 }
@@ -141,14 +141,14 @@ fn add_thread(a: mem.Allocator, t: *Thread, ctx: []const u8) void {
     }
 }
 
-fn aligned_context(a: mem.Allocator) Error![]u8 {
+fn aligned_context(a: mem.Allocator) ![]u8 {
     const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
     const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
     return raw[off .. off + context_size];
 }
 
 // fault_tid：出事的线程（它的上下文用异常带的）；跳过 skip_tid（正在写转储的这个线程）
-pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
+pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     var d = Dump{ .pid = GetCurrentProcessId() };
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
@@ -184,7 +184,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
     // 线程
     const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
     if (snap == -1) return error.system_error;
-    const run_os_collect: Fn() Error!Dump = || => {
+    const run_os_collect: Fn() !Dump = || => {
         const e = mem.alloc(a, u8, 28) catch return error.out_of_memory; // THREADENTRY32
         var threads: List(Thread) = .{};
         var regions: List(Region) = .{};
@@ -230,7 +230,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
     return outcome;
 }
 
-pub fn os_write_file(path: []const u8, bytes: []const u8) Error!void {
+pub fn os_write_file(path: []const u8, bytes: []const u8) !void {
     var w: [1024]u16 = undefined; // 路径不长；崩溃的路径上也不分配
     const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, &w, 1023);
     if (n <= 0) return error.system_error;
@@ -283,7 +283,7 @@ fn on_crash(ex: usize) i32 {
     return 0; // EXCEPTION_CONTINUE_SEARCH
 }
 
-pub fn os_install(a: mem.Allocator, dir: []const u8) Error!void {
+pub fn os_install(a: mem.Allocator, dir: []const u8) !void {
     install_alloc = a;
     install_dir = mem.dupe(a, u8, dir) catch return error.out_of_memory;
     previous = SetUnhandledExceptionFilter(on_crash);

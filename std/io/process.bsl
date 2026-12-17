@@ -78,14 +78,14 @@ pub const Child = struct {
 };
 
 // 起一个子进程
-pub fn spawn(io: Io, cmd: Command) ProcessError!Child {
+pub fn spawn(io: Io, cmd: Command) !Child {
     return io.process_spawn(&cmd);
 }
 
 // 起一个后台进程，不等它（常驻的服务：句柄当场放掉，父进程退了它照跑）。Windows：不进作业、能脱离父进程所在的作业就脱离，
 // 自己一个隐藏的控制台（CREATE_NO_WINDOW：它再起的控制台程序也不弹窗）、自己一个进程组；POSIX：自己一个会话（关终端的 SIGHUP、Ctrl+C 都到不了）。
 // 标准流一般给 .ignore（跟着父进程的话，父进程的管道要等它也退了才关）
-pub fn spawn_detached(cmd: Command) ProcessError!void {
+pub fn spawn_detached(cmd: Command) !void {
     if (cmd.argv.len == 0) return error.invalid_argument;
     os_release(try os_spawn(&cmd, false, true));
 }
@@ -104,7 +104,7 @@ pub const Output = struct {
 };
 
 // 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
-pub fn run(io: Io, a: mem.Allocator, cmd: Command) ProcessError!Output {
+pub fn run(io: Io, a: mem.Allocator, cmd: Command) !Output {
     return run_with(io, a, cmd, .{});
 }
 
@@ -115,7 +115,7 @@ pub const RunOptions = struct {
 
 // 同 run，多几个选项。限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
 // 早结束就马上回来、到时间就 kill（管道随之关掉，读的那两个读完回来）
-pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) ProcessError!Output {
+pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Output {
     var c = cmd;
     c.stdout = .pipe;
     c.stderr = .pipe;
@@ -144,7 +144,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     if (out_failed or err_failed) { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
     const out = mem.dupe(a, u8, out_buf.items) catch { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
     const err = mem.dupe(a, u8, err_buf.items) catch { mem.free(a, out); out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
-    const outcome: ProcessError!Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
+    const outcome: !Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
     if (outcome) |_| {} else |_| { mem.free(a, out); }
     out_buf.deinit(scratch);
     err_buf.deinit(scratch);
@@ -178,7 +178,7 @@ fn drain(io: Io, a: mem.Allocator, f: File, into: *List(u8), failed: *bool) void
 // （按系统的实现在 process_os.windows.bsl / process_os.posix.bsl：os_spawn、os_wait 这些，build.md 第 1 节的按目标挑实现）
 
 // 起子进程；overlapped：Windows 上父进程这头的管道是 overlapped 的（事件版接完成端口）
-pub fn spawn_child(cmd: *const Command, overlapped: bool) ProcessError!Child {
+pub fn spawn_child(cmd: *const Command, overlapped: bool) !Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
     return os_spawn(cmd, overlapped, false);
 }
@@ -208,13 +208,13 @@ pub const Args = struct {
 
 // 这个进程的命令行参数（UTF-8）。Windows 把 GetCommandLineW 按 MSVC 运行时的规矩分开（和 spawn 拼的正好反过来；
 // 不用 CommandLineToArgvW：它在 shell32 里，链接了每个程序启动时都要载）；Linux 是 main 拿到的 argv
-pub fn args(a: mem.Allocator) mem.Error!Args {
+pub fn args(a: mem.Allocator) !Args {
     return os_args(a);
 }
 
 // argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
 // 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
-pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *List(u8)) ProcessError!void {
+pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *List(u8)) !void {
     for arg, i in argv, [0..) {
         for ch in arg { if (ch == 0) return error.invalid_argument; }
         if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
@@ -245,10 +245,10 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
 
 // 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
-pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
+pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
     const bytes = try mem.alloc(a, u8, line.len); // 分出来只会变短
     var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
-    const run_split_command_line: Fn() mem.Error!Args = || => {
+    const run_split_command_line: Fn() !Args = || => {
         var out: usize = 0;
         var i: usize = 0;
         // 程序
@@ -330,30 +330,30 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
 }
 
 // 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）
-pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
+pub fn cwd(a: mem.Allocator) ![]u8 {
     return os_cwd(a);
 }
 
 // 换这个进程的当前目录（整个进程的：别的线程同时按相对路径开文件时不安全，同 C 的 chdir）；不是文件夹、没有都是 not_found
-pub fn set_cwd(path: []const u8) ProcessError!void {
+pub fn set_cwd(path: []const u8) !void {
     return os_set_cwd(path);
 }
 
 // 放临时文件的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.TempDir、Rust 的 env::temp_dir，2026-12-13 从编译器的测试里收拢来的）：
 // Windows 的 GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后，去掉结尾的 \）；别的系统看 TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
-pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
+pub fn temp_dir(a: mem.Allocator) ![]u8 {
     return os_temp_dir(a);
 }
 
 // 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
-pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     const all = (try env_var(a, "PATH")) orelse return null;
     var dirs = all.split(list_sep);
     while (dirs.next()) |d| {
         if (d.len == 0) continue;
         const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| { mem.free(a, all); return cause; };
-        if (exists(io, full)) { const outcome: mem.Error!?[]u8 = full; mem.free(a, all); return outcome; };
+        if (exists(io, full)) { const outcome: !?[]u8 = full; mem.free(a, all); return outcome; };
         mem.free(a, full);
     }
     mem.free(a, all);
@@ -361,7 +361,7 @@ pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 
 }
 
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
-pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
+pub fn exe_path(a: mem.Allocator) !?[]u8 {
     return os_exe_path(a);
 }
 
@@ -376,7 +376,7 @@ pub fn exit(code: u8) noreturn {
 // ---------------------------------------------------------------- 环境变量
 
 // 环境变量 name 的值（新分配的一份，用完 mem.free）；没有这个变量是 null
-pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+pub fn env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     if (!valid_env_name(name)) return null;
     return os_env_var(a, name);
 }
@@ -386,7 +386,7 @@ fn valid_env_name(name: []const u8) bool {
 }
 
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
-pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;
     if (value) |v| {
         if (v.index_of_byte(0) != null) return error.invalid_argument;
@@ -395,14 +395,14 @@ pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
 }
 
 // 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
-pub fn environ(a: mem.Allocator) mem.Error!Args {
+pub fn environ(a: mem.Allocator) !Args {
     var bytes: List(u8) = .{};
     var ends: List(usize) = .{};
     os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
     const all = bytes.to_owned_slice(a) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
     const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| { mem.free(a, all); ends.deinit(a); bytes.deinit(a); return cause; };
     for k in [0..list.len) { list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]]; }
-    const outcome: mem.Error!Args = .{ .list, .bytes = all };
+    const outcome: !Args = .{ .list, .bytes = all };
     if (outcome) |_| {} else |_| { mem.free(a, all); }
     ends.deinit(a);
     if (outcome) |_| {} else |_| { bytes.deinit(a); }

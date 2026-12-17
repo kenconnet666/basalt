@@ -6,7 +6,7 @@ import std.core.mem;
 import std.core.time;
 
 // 按名字找时区（IANA 的名字；找不到、名字不对是 not_found，数据坏了是 bad_data）
-pub fn time_zone(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone {
+pub fn time_zone(a: mem.Allocator, name: []const u8) !time.Zone {
     if (!zone_name_ok(name)) return error.not_found;
     return zone_source(a, name); // 按系统：tz_source.windows.bsl（ICU）、tz_source.bsl（TZif）
 }

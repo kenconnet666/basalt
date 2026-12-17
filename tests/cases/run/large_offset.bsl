@@ -6,7 +6,7 @@ import std.io;
 import std.core.mem;
 import std.sys.posix;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-offset");
     const path = dir.file(a, "sparse") catch |err| { dir.deinit(); return err; };

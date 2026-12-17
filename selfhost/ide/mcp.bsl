@@ -36,7 +36,7 @@ pub const Tools = struct {
     exe: []const u8, // build / run / … 起的程序（默认是这个程序自己）
     cwd: []u8, // 分隔符换成了 /
 
-    pub fn init(fs: io.Io, a: mem.Allocator) mem.Error!Tools {
+    pub fn init(fs: io.Io, a: mem.Allocator) !Tools {
         const dir = process.cwd(a) catch return error.out_of_memory;
         for *ch in dir {
             if (ch.* == '\\') ch.* = '/';
@@ -543,7 +543,7 @@ pub const Tools = struct {
     }
 
     // 相对当前目录的换成绝对的；分隔符都换成 /
-    fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) mem.Error![]u8 {
+    fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) ![]u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
         const out = if (abs) (try mem.dupe(a, u8, file)) else try fmt.alloc_print(a, $"{self.cwd}/{file}");
         for *ch in out {
@@ -625,7 +625,7 @@ const Lines = struct {
         self.add(s);
     }
 
-    fn write(self: *Lines, bytes: []const u8) io.Error!void {
+    fn write(self: *Lines, bytes: []const u8) !void {
         self.buf.append_slice(self.a, bytes) catch return error.out_of_memory;
     }
 
@@ -1161,7 +1161,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (try r.next(a, .newline)) |body| {
             const s = try json.parse(Seen, al, body, .{});
             got[s.id as usize] = s.result;
@@ -1213,7 +1213,7 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const file = try tmp.file(al, "act.bsl");
         try io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n");
         // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
@@ -1249,7 +1249,7 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try io.write_file(io.blocking(), try tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
         const lib = try tmp.file(al, "shapes.bsl");
         try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");

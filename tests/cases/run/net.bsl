@@ -44,7 +44,7 @@ fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
     c.close(fs);
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var total: u32 = 0;
@@ -89,7 +89,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     // UDP：a 发 ping 给 b，b 照发来的地址回 pong；缓冲小了只收前面那截
     const ua = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { mem.free(a, addrs); l.close(fs); return err; };
     const ub = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { ua.close(fs); mem.free(a, addrs); l.close(fs); return err; };
-    const run_exercise: Fn() anyerror!void = || => {
+    const run_exercise: Fn() !void = || => {
         const pa = try ua.port();
         const pb = try ub.port();
         _ = try ua.send_to(fs, "ping", io.Address.localhost(pb));
@@ -160,7 +160,7 @@ fn ticker(fs: io.Io, ticks: *u32, stop: *bool) void {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const p1 = io.Address.parse("127.0.0.1:8080");
     const p2 = io.Address.parse("[::1]:443");
     io.print($"parse 127.0.0.1:8080 {p1 != null and p1.!.port == 8080 and p1.!.ip[3] == 1} | [::1]:443 {p2 != null and p2.!.v6 and p2.!.ip[15] == 1}");

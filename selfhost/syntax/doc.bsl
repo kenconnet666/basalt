@@ -479,7 +479,7 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
 
 // ---------------------------------------------------------------- 转储
 
-fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) mem.Error!void {
+fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) !void {
     const doc = d orelse {
         try out.append_slice(a, "  none\n");
         return;
@@ -508,7 +508,7 @@ fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) mem.Error!void {
 }
 
 // “种类 名字 起”一行
-fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, begin: u32) mem.Error!void {
+fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, begin: u32) !void {
     try out.append_slice(a, what);
     try out.append_slice(a, " ");
     try ast.quote(a, out, name);
@@ -526,7 +526,7 @@ fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, be
     try out.append_slice(a, "\n");
 }
 
-fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) mem.Error!void {
+fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) !void {
     for fd in fs {
         try head(a, out, "field", fd.name, fd.span.begin);
         try dump_doc(a, out, doc_before(a, f, fd.span.begin));
@@ -534,7 +534,7 @@ fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []Field
 }
 
 // 同 C 接口的 bs_docs：模块的说明，每个函数、变量、字段、接口的关联类型的文档，函数另带签名；结果从 a 分配
-pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
+pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator(); // 树、文档、转储都在这里，最后拷一份给 a
     var diags = Diags{ .a };
@@ -544,7 +544,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     out.append_slice(al, "module\n") catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
     dump_doc(al, &out, module_doc(al, &f)) catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
     var nodes: List(*Node) = .{};
-    const run_dump: Fn() mem.Error![]u8 = || => {
+    const run_dump: Fn() ![]u8 = || => {
         for d in m.decls { (try ast.walk(al, d, &nodes)); }
         for n in nodes.items {
             switch (n.data) {
@@ -591,7 +591,7 @@ fn find(text: []const u8, what: []const u8) u32 {
 
 test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) anyerror!u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
         const f = LineIndex.init(a, text).!;
@@ -624,7 +624,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
 
 test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
         const f = LineIndex.init(a, text).!;

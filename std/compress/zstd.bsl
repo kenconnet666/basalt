@@ -36,7 +36,7 @@ const FwdBits = struct {
     s: []const u8,
     pos: usize = 0, // 位
 
-    fn read(self: *FwdBits, n: u32) Error!u32 {
+    fn read(self: *FwdBits, n: u32) !u32 {
         if (self.pos + n > self.s.len * 8) return error.corrupt;
         var v: u32 = 0;
         for i in [0..n) {
@@ -67,7 +67,7 @@ const RevBits = struct {
     bits: u64,
     used: u32,
 
-    fn init(s: []const u8) Error!RevBits {
+    fn init(s: []const u8) !RevBits {
         if (s.len == 0 or s[^1] == 0) return error.corrupt;
         var r = RevBits{ .s, .ptr = 0, .bits = 0, .used = 0 };
         if (s.len >= 8) {
@@ -135,7 +135,7 @@ const Fse = struct {
 };
 
 // 按归一化的计数（-1 是“小于 1”）建解码表（RFC 8878 第 4.1.1 节）
-fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
+fn build_fse(t: *Fse, counts: []const i16, log: u32) !void {
     const size = (1 as usize) << (log as u6);
     if (size > t.entries.len) return error.corrupt;
     t.log = log;
@@ -174,7 +174,7 @@ fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
 }
 
 // FSE 表的描述（计数），返回读掉了几个字节
-fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize {
+fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) !usize {
     var b = FwdBits{ .s = src };
     const log = 5 + (try b.read(4));
     if (log > max_log) return error.corrupt;
@@ -251,7 +251,7 @@ const Huffman = struct {
 };
 
 // 权重 → 表：权重 w 的符号码长是 max_bits + 1 - w；按权重从小到大、同权重按符号排，依次占表里连续的一段
-fn build_huffman(h: *Huffman, weights: []u8) Error!void {
+fn build_huffman(h: *Huffman, weights: []u8) !void {
     if (weights.len == 0 or weights.len > 255) return error.corrupt;
     var sum: u32 = 0;
     for w in weights {
@@ -282,7 +282,7 @@ fn build_huffman(h: *Huffman, weights: []u8) Error!void {
 }
 
 // 霍夫曼树的描述，返回读掉了几个字节
-fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
+fn read_huffman(h: *Huffman, src: []const u8) !usize {
     if (src.len == 0) return error.corrupt;
     const header = src[0];
     var weights: [256]u8 = undefined;
@@ -335,7 +335,7 @@ fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
 }
 
 // 一条霍夫曼流解出 out.len 个字面量。中间不查读没读过头：过了头 used 只会更大、回不到正好 64，最后一查就知道
-fn decode_stream(h: *const Huffman, src: []const u8, out: []u8) Error!void {
+fn decode_stream(h: *const Huffman, src: []const u8, out: []u8) !void {
     var bits = try RevBits.init(src);
     const mb = h.max_bits;
     var i: usize = 0;
@@ -364,7 +364,7 @@ const State = enum { frame_header, block, checksum, done };
 pub const Decompressor = struct {
     a: mem.Allocator,
     src: io.Reader,
-    failure: ?Error = null,
+    failure: ?anyerror = null,
     state: State = .frame_header,
     // 输入：一块一块整个读进来
     block: List(u8) = .{},
@@ -403,7 +403,7 @@ pub const Decompressor = struct {
         return self as io.Reader;
     }
 
-    pub fn read(self: *Decompressor, buf: []u8) io.Error!usize {
+    pub fn read(self: *Decompressor, buf: []u8) !usize {
         if (buf.len == 0) return 0;
         while (self.rpos == self.win.items.len) {
             if (self.failure != null) return error.read_failed;
@@ -419,7 +419,7 @@ pub const Decompressor = struct {
         return n;
     }
 
-    fn read_full(self: *Decompressor, out: []u8) Error!void {
+    fn read_full(self: *Decompressor, out: []u8) !void {
         var got: usize = 0;
         while (got < out.len) {
             const n = self.src.read(out[got..]) catch return error.read_failed;
@@ -429,14 +429,14 @@ pub const Decompressor = struct {
     }
 
     // 读得到第一个字节就是真；一个字节都没有是假（流完了）
-    fn read_first(self: *Decompressor, out: []u8) Error!bool {
+    fn read_first(self: *Decompressor, out: []u8) !bool {
         const n = self.src.read(out[0..1]) catch return error.read_failed;
         if (n == 0) return false;
         try self.read_full(out[1..]);
         return true;
     }
 
-    fn step(self: *Decompressor) Error!void {
+    fn step(self: *Decompressor) !void {
         // 给出去的都给了：历史只留一个窗口那么长
         if (self.rpos == self.win.items.len and self.win.items.len > 2 * self.window + max_block) {
             const keep = self.window;
@@ -469,7 +469,7 @@ pub const Decompressor = struct {
         self.summed = self.win.items.len;
     }
 
-    fn frame_header(self: *Decompressor) Error!void {
+    fn frame_header(self: *Decompressor) !void {
         var m: [4]u8 = undefined;
         if (!(try self.read_first(&m))) {
             if (self.frames == 0) return error.truncated;
@@ -532,7 +532,7 @@ pub const Decompressor = struct {
         self.state = .block;
     }
 
-    fn next_block(self: *Decompressor) Error!void {
+    fn next_block(self: *Decompressor) !void {
         if (self.last_block) {
             self.sum();
             if (self.content_size) |n| {
@@ -578,13 +578,13 @@ pub const Decompressor = struct {
         self.sum();
     }
 
-    fn compressed_block(self: *Decompressor, src: []const u8, limit: usize) Error!void {
+    fn compressed_block(self: *Decompressor, src: []const u8, limit: usize) !void {
         const used = try self.literals_section(src);
         try self.sequences(src[used..], limit);
     }
 
     // 字面量的一段，解到 self.literals；返回读掉了几个字节
-    fn literals_section(self: *Decompressor, src: []const u8) Error!usize {
+    fn literals_section(self: *Decompressor, src: []const u8) !usize {
         if (src.len == 0) return error.corrupt;
         const b0 = src[0];
         const typ = b0 & 3;
@@ -671,7 +671,7 @@ pub const Decompressor = struct {
     }
 
     // 一张序列的表：0 预设、1 RLE、2 FSE、3 复用上一块的；返回读掉了几个字节
-    fn table(self: *Decompressor, t: *Fse, mode: u8, src: []const u8, defaults: []const i16, default_log: u32, max_symbol: u32, max_log: u32) Error!usize {
+    fn table(self: *Decompressor, t: *Fse, mode: u8, src: []const u8, defaults: []const i16, default_log: u32, max_symbol: u32, max_log: u32) !usize {
         switch (mode) {
             0 => {
                 try build_fse(t, defaults, default_log);
@@ -690,7 +690,7 @@ pub const Decompressor = struct {
         }
     }
 
-    fn sequences(self: *Decompressor, src: []const u8, limit: usize) Error!void {
+    fn sequences(self: *Decompressor, src: []const u8, limit: usize) !void {
         if (src.len == 0) return error.corrupt;
         var n: usize = src[0];
         var p: usize = 1;
@@ -781,11 +781,11 @@ pub const Decompressor = struct {
 
 // 一次解完：data 是一个或几个帧，结果从 a 分配。
 // 不经 read 一直解到完：没给出去过（rpos 是 0）就不挪窗口，win 里就是全部的输出，直接交出去（省一份缓冲和一遍拷贝）
-pub fn decompress(a: mem.Allocator, data: []const u8) Error![]u8 {
+pub fn decompress(a: mem.Allocator, data: []const u8) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader());
     while (d.state != .done) (d.step() catch |err| { d.deinit(); return err; });
-    const outcome: Error![]u8 = d.win.to_owned_slice(a) catch { d.deinit(); return error.out_of_memory; };
+    const outcome: ![]u8 = d.win.to_owned_slice(a) catch { d.deinit(); return error.out_of_memory; };
     d.deinit();
     return outcome;
 }
@@ -828,7 +828,7 @@ test "zstd 解压：当 Reader 一次读一个字节、一次读 7 个，和一�
     const a = testing.allocator();
     const f = fixtures[6];
     const whole = try decompress(a, f.data);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for step in ([_]usize{ 1, 7 }) {
             var src = io.BytesReader.init(f.data);
             var d = Decompressor.init(a, src.reader());
@@ -866,7 +866,7 @@ test "zstd 解压：坏数据报对原因" {
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xf8 }) == "window_too_large");
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00 }) == "bad_frame_header");
     var bad: List(u8) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try bad.append_slice(a, z);
         bad.items[z.len / 2] ^= 1; // 原样的块里改一位：内容的校验对不上
         try #expect(fails(bad.items) == "checksum_mismatch");

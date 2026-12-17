@@ -13,11 +13,11 @@ import std.thread;
 
 var shared: [100][]u8 = undefined;
 
-fn fill(a: mem.Allocator) anyerror!void {
+fn fill(a: mem.Allocator) !void {
     for *p in &shared { p.* = try mem.alloc(a, u8, 2000); } // 2048 那档：一页 31 块，100 块占 4 页
 }
 
-fn use_class(a: mem.Allocator) anyerror!void {
+fn use_class(a: mem.Allocator) !void {
     var mine: [124][]u8 = undefined;
     for *p in &mine { p.* = try mem.alloc(a, u8, 2000); } // 4 页 × 31 块：先把没主的 4 页都收养了
     io.println($"adopted {before_adopt - heap.gpa_stats().pages_abandoned}");
@@ -29,21 +29,21 @@ var before_adopt: usize = 0;
 // 放弃的页是满的（块都还在外面）：别的线程要这一档时收养了也拿不到块，要接着要新页（以前当成了没内存）
 var full: [31][]u8 = undefined;
 
-fn fill_page(a: mem.Allocator) anyerror!void {
+fn fill_page(a: mem.Allocator) !void {
     for *p in &full { p.* = try mem.alloc(a, u8, 2000); } // 2048 那档一页正好 31 块
 }
 
-fn alloc_one(a: mem.Allocator) anyerror!void {
+fn alloc_one(a: mem.Allocator) !void {
     const p = try mem.alloc(a, u8, 2000);
     io.println("a full abandoned page is passed over true");
     mem.free(a, p);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = heap.gpa();
     const base = heap.gpa_stats().pages_used;
     const big = try mem.alloc(a, []u8, 4000);
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         for *p in big { p.* = try mem.alloc(a, u8, 1000); } // 1024 那档：一页 63 块，约 64 页
         const peak = heap.gpa_stats().pages_used;
         for p in big { mem.free(a, p); }

@@ -248,7 +248,7 @@ pub const ChaCha20Poly1305 = struct {
     }
 
     // 先验标签再解密：标签不对时 pt 一个字节都不写
-    pub fn decrypt(pt: []u8, ct: []const u8, tag: [16]u8, ad: []const u8, nonce: [12]u8, key: [32]u8) AuthenticationError!void {
+    pub fn decrypt(pt: []u8, ct: []const u8, tag: [16]u8, ad: []const u8, nonce: [12]u8, key: [32]u8) !void {
         const want = tag_of(ct, ad, nonce, key);
         if (!timing_safe_eql(&want, &tag)) return error.authentication_failed;
         chacha20_xor(pt, ct, key, 1, nonce);

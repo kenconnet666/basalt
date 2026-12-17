@@ -22,7 +22,7 @@ pub const Elf = struct {
     is_pie: bool, // ET_DYN：地址要加加载基址
 
     // 名字叫 name 的节的内容（没有是空的）
-    pub fn section(self: *const Elf, name: []const u8) Error![]const u8 {
+    pub fn section(self: *const Elf, name: []const u8) ![]const u8 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = try self.u32_at(at);
@@ -34,7 +34,7 @@ pub const Elf = struct {
     }
 
     // 节在运行时的地址（sh_addr，没加载偏移）；没有这个节是 null
-    pub fn section_addr(self: *const Elf, name: []const u8) Error!?u64 {
+    pub fn section_addr(self: *const Elf, name: []const u8) !?u64 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = try self.u32_at(at);
@@ -73,7 +73,7 @@ pub const Elf = struct {
         return null;
     }
 
-    fn table_function(self: *const Elf, at: usize, addr: u64) Error!?[]const u8 {
+    fn table_function(self: *const Elf, at: usize, addr: u64) !?[]const u8 {
         const table = try self.header_fields(at);
         const stride: usize = if (self.is64) 24 else 16;
         const entsize = try self.word(at + (if (self.is64) 56 else 36));
@@ -114,19 +114,19 @@ pub const Elf = struct {
         return best;
     }
 
-    fn section_bytes(self: *const Elf, sh: Sh) Error![]const u8 {
+    fn section_bytes(self: *const Elf, sh: Sh) ![]const u8 {
         if (sh.flags & 0x800 != 0) return error.unsupported; // SHF_COMPRESSED
         if (sh.kind == 8) return ""; // SHT_NOBITS
         if (sh.offset > self.data.len or sh.size > self.data.len - sh.offset) return error.bad_elf;
         return self.data[sh.offset .. sh.offset + sh.size];
     }
 
-    fn word(self: *const Elf, off: usize) Error!u64 {
+    fn word(self: *const Elf, off: usize) !u64 {
         if (self.is64) return self.u64_at(off);
         return (try self.u32_at(off)) as u64;
     }
 
-    fn file_size(self: *const Elf, off: usize) Error!usize {
+    fn file_size(self: *const Elf, off: usize) !usize {
         const n = try self.word(off);
         if (n > ~(0 as usize)) return error.bad_elf;
         return n as usize;
@@ -150,7 +150,7 @@ pub const Elf = struct {
         return b[16 .. 16 + len];
     }
 
-    pub fn dwarf_sections(self: *const Elf) Error!dwarf.Sections {
+    pub fn dwarf_sections(self: *const Elf) !dwarf.Sections {
         return .{
             .order = self.order,
             .info = try self.section(".debug_info"),
@@ -168,7 +168,7 @@ pub const Elf = struct {
     }
 
     // 加载偏移：文件头在内存里的地址（ehdr）减去它所在的 PT_LOAD 段的 p_vaddr；用这个偏移把运行时地址换回文件里的地址
-    pub fn load_bias(self: *const Elf, ehdr_addr: u64) Error!u64 {
+    pub fn load_bias(self: *const Elf, ehdr_addr: u64) !u64 {
         for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
             if ((try self.u32_at(at)) != 1) continue; // PT_LOAD
@@ -179,22 +179,22 @@ pub const Elf = struct {
         return error.bad_elf;
     }
 
-    fn u16_at(self: *const Elf, off: usize) Error!u16 {
+    fn u16_at(self: *const Elf, off: usize) !u16 {
         if (off + 2 > self.data.len) return error.bad_elf;
         return mem.read_ordered(u16, self.data[off..].ptr, self.order);
     }
 
-    fn u32_at(self: *const Elf, off: usize) Error!u32 {
+    fn u32_at(self: *const Elf, off: usize) !u32 {
         if (off + 4 > self.data.len) return error.bad_elf;
         return mem.read_ordered(u32, self.data[off..].ptr, self.order);
     }
 
-    fn u64_at(self: *const Elf, off: usize) Error!u64 {
+    fn u64_at(self: *const Elf, off: usize) !u64 {
         if (off + 8 > self.data.len) return error.bad_elf;
         return mem.read_ordered(u64, self.data[off..].ptr, self.order);
     }
 
-    fn header_fields(self: *const Elf, at: usize) Error!Sh {
+    fn header_fields(self: *const Elf, at: usize) !Sh {
         return .{
             .kind = try self.u32_at(at + 4),
             .flags = try self.word(at + 8),
@@ -237,7 +237,7 @@ fn cstr(b: []const u8, off: usize) []const u8 {
     return b[off..e];
 }
 
-pub fn parse(data: []const u8) Error!Elf {
+pub fn parse(data: []const u8) !Elf {
     if (data.len < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F') return error.bad_elf;
     const order: mem.Endian = switch (data[5]) { 1 => .little, 2 => .big, else => return error.bad_elf };
     const is64 = data[4] == 2;

@@ -278,7 +278,7 @@ pub const RatBig = struct {
 
     // ------------------------------------------------------------ 写
 
-    pub fn format(self: RatBig, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: RatBig, w: io.Writer, spec: fmt.Spec) !void {
         const sign_text = if (self.num.neg) "-" else if (spec.plus) "+" else "";
         const a = self.num.arena;
         if (spec.has_precision) return fmt.write_numeric(w, sign_text, self.abs().decimal(spec.precision), spec);
@@ -381,7 +381,7 @@ import std.core.testing;
 
 test "RatBig：解析小数、十六进制浮点、分数，写法" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const s = fmt.alloc_print(arena.allocator(), $"{RatBig.parse(&arena, "1_000.25").!} {RatBig.parse(&arena, ".5").!} {RatBig.parse(&arena, "-2.5e+3").!} {RatBig.parse(&arena, "0x1.8p3").!} {RatBig.parse(&arena, "6/-4").!} {RatBig.parse(&arena, "1/3").!:.4} {RatBig.parse(&arena, "2.5").!:.0}").!;
         try #expect(s == "1000.25 0.5 -2500 12 -1.5 0.3333 2"); // -3/2 是有限小数，写成小数
         try #expect(RatBig.parse(&arena, "1.2.3") == null and RatBig.parse(&arena, "0x1.8") == null and RatBig.parse(&arena, "1e") == null and RatBig.parse(&arena, "1/0") == null);
@@ -394,7 +394,7 @@ test "RatBig：解析小数、十六进制浮点、分数，写法" {
 
 test "RatBig：舍入成二进制浮点（就近、一样近取偶，次正规数、溢出）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const tenth = RatBig.parse(&arena, "0.1").!;
         try #expect(tenth.to_float_bits(f16_format) == 0x2e66 and tenth.to_float_bits(f32_format) == 0x3dcccccd and tenth.to_f64() == 0.1);
         try #expect(tenth.to_float_bits(f80_format) == 0x3ffb_cccc_cccc_cccc_cccd and tenth.to_float_bits(f128_format) == 0x3ffb_9999_9999_9999_9999_9999_9999_999a);

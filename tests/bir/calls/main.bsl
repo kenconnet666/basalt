@@ -71,7 +71,7 @@ fn through_global(n: u32) u32 {
     return read_number();
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (through_global(2) != 42) return error.shared;
     if (logic(false, false) or consume() != 0) return error.none;
     if (!logic(true, true) or consume() != 1) return error.first;

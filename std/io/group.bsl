@@ -41,13 +41,13 @@ pub const Group = struct {
     }
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
-    pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
+    pub fn spawn(self: *Group, f: $F, args: $A) !void {
         _ = try self.spawn_unit(f, args);
     }
 
     // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
     // 阻塞版没有能取消的句柄（线程里的阻塞调用打不断）、记不下的，票是 null
-    pub fn spawn_unit(self: *Group, f: $F, args: $A) SpawnError!?usize {
+    pub fn spawn_unit(self: *Group, f: $F, args: $A) !?usize {
         if (comptime co.is_task(#return_type(F))) {
             if (co.TaskOutput(#return_type(F)) != void) #compile_error("io.Group.spawn: the task must return void (results and errors: Future)");
             const tj = mem.create(self.a, TaskJob(#return_type(F))) catch return error.out_of_memory;
@@ -273,7 +273,7 @@ pub const Future(F: type, A: type) = struct {
 };
 
 // 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程；async fn 当无栈任务跑），返回它的 Future（从 a 分配，wait 时放）
-pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A) {
+pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) !*Future(F, A) {
     const fut = mem.create(a, Future(F, A)) catch return error.out_of_memory;
     fut.f = f;
     fut.args = args;
@@ -327,7 +327,7 @@ pub const SelectWord = struct {
 
 // 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
 // 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
-pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usize {
+pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) !usize {
     for it, i in items, [0..) {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
@@ -520,7 +520,7 @@ pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };
 const TimeoutState = struct { done: bool, timed_out: bool };
 
 // 跑 f(args…)，超过 d 还没做完就取消它（它等的操作返回 error.canceled）并返回 error.timed_out；做完了马上返回（计时器取消掉）
-pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, args: $A) TimeoutError!void {
+pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, args: $A) !void {
     if (#return_type(F) != void) #compile_error("io.with_timeout: the function must return void");
     var st = TimeoutState{ .done = false, .timed_out = false };
     var g = Group.init(io, a);

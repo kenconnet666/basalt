@@ -339,7 +339,7 @@ pub const Module = struct {
 // ---------------------------------------------------------------- 遍历
 
 // 一个节点的直接子节点按写的先后放进 out（同 C++ 的 for_each_child：捕获、名字不算节点；表测试的体是表的 for 的体）
-pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!void {
+pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
         .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .break_expr, .error_node => {},
@@ -481,15 +481,15 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
     }
 }
 
-fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) mem.Error!void {
+fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) !void {
     if (n) |x| (try out.push(a, x));
 }
 
-fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) mem.Error!void {
+fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) !void {
     for at in list { (try out.append_slice(a, at.args)); }
 }
 
-fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!void {
+fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) !void {
     for p in list {
         try attr_args(a, out, p.attrs);
         try add(a, out, p.ty);
@@ -497,7 +497,7 @@ fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!
     }
 }
 
-fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Error!void {
+fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) !void {
     for f in list {
         try attr_args(a, out, f.attrs);
         try add(a, out, f.ty);
@@ -506,10 +506,10 @@ fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Er
 }
 
 // 先序遍历整棵子树（含 n 自己），一个个放进 out（同 C++ 的 walk 的先后）
-pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
+pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) !void {
     var stack: List(*Node) = .{};
     var kids: List(*Node) = .{};
-    const run_walk: Fn() mem.Error!void = || => {
+    const run_walk: Fn() !void = || => {
         try stack.push(a, n);
         while (stack.items.len > 0) {
             const x = stack.items[^1];
@@ -537,11 +537,11 @@ const Dumper = struct {
     a: mem.Allocator,
     out: *List(u8),
 
-    fn put(self: *Dumper, s: []const u8) mem.Error!void {
+    fn put(self: *Dumper, s: []const u8) !void {
         try self.out.append_slice(self.a, s);
     }
 
-    fn num(self: *Dumper, v: u32) mem.Error!void {
+    fn num(self: *Dumper, v: u32) !void {
         var buf: [16]u8 = undefined;
         var n: usize = 0;
         var x = v;
@@ -554,14 +554,14 @@ const Dumper = struct {
         try self.put(buf[16 - n ..]);
     }
 
-    fn span(self: *Dumper, s: Span) mem.Error!void {
+    fn span(self: *Dumper, s: Span) !void {
         try self.num(s.begin);
         try self.put("-");
         try self.num(s.end);
     }
 
     // 带引号：" 和 \ 前面加 \，控制字符写成 \xNN
-    fn q(self: *Dumper, s: []const u8) mem.Error!void {
+    fn q(self: *Dumper, s: []const u8) !void {
         const hex = "0123456789abcdef";
         try self.put("\"");
         for c in s {
@@ -580,30 +580,30 @@ const Dumper = struct {
     }
 
     // 一行的开头：缩进和角色（内容由调用方接着写，最后 end）
-    fn begin(self: *Dumper, d: u32, role: []const u8) mem.Error!void {
+    fn begin(self: *Dumper, d: u32, role: []const u8) !void {
         for _ in [0 .. d * 2) { (try self.out.push(self.a, ' ')); }
         try self.put(role);
     }
 
-    fn end(self: *Dumper) mem.Error!void {
+    fn end(self: *Dumper) !void {
         try self.out.push(self.a, '\n');
     }
 
     // “ 名字 起-止”（前面带空格）
-    fn name_at(self: *Dumper, name: []const u8, s: Span) mem.Error!void {
+    fn name_at(self: *Dumper, name: []const u8, s: Span) !void {
         try self.put(" ");
         try self.q(name);
         try self.put(" ");
         try self.span(s);
     }
 
-    fn flag(self: *Dumper, on: bool, name: []const u8) mem.Error!void {
+    fn flag(self: *Dumper, on: bool, name: []const u8) !void {
         if (!on) return;
         try self.put(" ");
         try self.put(name);
     }
 
-    fn attrs(self: *Dumper, d: u32, list: []Attr) mem.Error!void {
+    fn attrs(self: *Dumper, d: u32, list: []Attr) !void {
         for at in list {
             try self.begin(d, "attr");
             try self.name_at(at.name, at.span);
@@ -612,7 +612,7 @@ const Dumper = struct {
         }
     }
 
-    fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) mem.Error!void {
+    fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) !void {
         const cp = c orelse return;
         try self.begin(d, role);
         try self.name_at(cp.name, cp.span);
@@ -628,7 +628,7 @@ const Dumper = struct {
         }
     }
 
-    fn params(self: *Dumper, d: u32, list: []Param) mem.Error!void {
+    fn params(self: *Dumper, d: u32, list: []Param) !void {
         for p in list {
             try self.begin(d, "param");
             try self.name_at(p.name, p.span);
@@ -641,7 +641,7 @@ const Dumper = struct {
         }
     }
 
-    fn fields(self: *Dumper, d: u32, role: []const u8, list: []FieldDecl) mem.Error!void {
+    fn fields(self: *Dumper, d: u32, role: []const u8, list: []FieldDecl) !void {
         for f in list {
             try self.begin(d, role);
             try self.name_at(f.name, f.span);
@@ -652,7 +652,7 @@ const Dumper = struct {
         }
     }
 
-    fn items(self: *Dumper, d: u32, list: []InitItem) mem.Error!void {
+    fn items(self: *Dumper, d: u32, list: []InitItem) !void {
         for it in list {
             try self.begin(d, "item");
             try self.name_at(it.name, it.name_span);
@@ -662,16 +662,16 @@ const Dumper = struct {
         }
     }
 
-    fn nodes(self: *Dumper, d: u32, role: []const u8, list: []*Node) mem.Error!void {
+    fn nodes(self: *Dumper, d: u32, role: []const u8, list: []*Node) !void {
         for n in list { (try self.node(d, role, n)); }
     }
 
-    fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) mem.Error!void {
+    fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) !void {
         if (n) |x| (try self.node(d, role, x));
     }
 
     // 一行只有角色和一段文字（lparam、key、where……）
-    fn plain(self: *Dumper, d: u32, role: []const u8, text: []const u8) mem.Error!void {
+    fn plain(self: *Dumper, d: u32, role: []const u8, text: []const u8) !void {
         try self.begin(d, role);
         if (text.len > 0) {
             try self.put(" ");
@@ -680,7 +680,7 @@ const Dumper = struct {
         try self.end();
     }
 
-    fn node(self: *Dumper, d: u32, role: []const u8, n: *const Node) mem.Error!void {
+    fn node(self: *Dumper, d: u32, role: []const u8, n: *const Node) !void {
         try self.begin(d, role);
         try self.put(" ");
         try self.put(#tag_name(n.data));
@@ -1093,7 +1093,7 @@ const Dumper = struct {
 };
 
 // 整个文件：一行一个声明（角色 decl）和它的子树，最后一行上下文关键字的位置；out 从 a 分配
-pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
+pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) !void {
     var d = Dumper{ .a, .out };
     for n in m.decls { (try d.node(0, "decl", n)); }
     try d.put("keywords");
@@ -1105,12 +1105,12 @@ pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
 }
 
 // 一个字符串当带引号的写（诊断的改法也用）
-pub fn quote(a: mem.Allocator, out: *List(u8), s: []const u8) mem.Error!void {
+pub fn quote(a: mem.Allocator, out: *List(u8), s: []const u8) !void {
     var d = Dumper{ .a, .out };
     try d.q(s);
 }
 
-pub fn put_span(a: mem.Allocator, out: *List(u8), s: Span) mem.Error!void {
+pub fn put_span(a: mem.Allocator, out: *List(u8), s: Span) !void {
     var d = Dumper{ .a, .out };
     try d.span(s);
 }

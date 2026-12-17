@@ -176,7 +176,7 @@ import std.core.testing;
 
 test "工具链：找得到 clang 和运行时" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
         const tc = find(al, dir).!;

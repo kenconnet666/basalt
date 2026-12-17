@@ -19,7 +19,7 @@ fn takes_z(s: [:0]const u8) usize {
     return strlen(s.ptr); // .ptr 是 [*:0]const u8
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const lit: [:0]const u8 = "hello";
     io.println($"lit {strlen("hello")} {lit.len} {lit}");
     const a = mem.c_allocator();

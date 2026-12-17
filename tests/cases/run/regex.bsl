@@ -24,7 +24,7 @@ fn err_name(p: []const u8) []const u8 {
     return "ok";
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
 
     var email = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");

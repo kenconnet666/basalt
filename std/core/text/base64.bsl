@@ -70,7 +70,7 @@ fn value(c: u8, url: bool) ?u32 {
     return null;
 }
 
-fn decode_with(out: []u8, text: []const u8, url: bool) Error!usize {
+fn decode_with(out: []u8, text: []const u8, url: bool) !usize {
     var acc: u32 = 0;
     var bits: u32 = 0;
     var o: usize = 0;
@@ -104,11 +104,11 @@ fn decode_with(out: []u8, text: []const u8, url: bool) Error!usize {
 }
 
 // 解码进 out，返回写了几个字节
-pub fn decode(out: []u8, text: []const u8) Error!usize {
+pub fn decode(out: []u8, text: []const u8) !usize {
     return decode_with(out, text, false);
 }
 
-pub fn decode_url(out: []u8, text: []const u8) Error!usize {
+pub fn decode_url(out: []u8, text: []const u8) !usize {
     return decode_with(out, text, true);
 }
 

@@ -42,7 +42,7 @@ pub const Der = struct {
     }
 
     // 下一个元素（定长的；长度要最短的写法）
-    pub fn next(self: *Der) Error!Element {
+    pub fn next(self: *Der) !Element {
         const s = self.s;
         if (s.len < 2) return error.bad_certificate;
         const tag = s[0];
@@ -63,14 +63,14 @@ pub const Der = struct {
     }
 
     // 下一个元素，标签要是 tag
-    pub fn expect(self: *Der, tag: u8) Error![]const u8 {
+    pub fn expect(self: *Der, tag: u8) ![]const u8 {
         const e = try self.next();
         if (e.tag != tag) return error.bad_certificate;
         return e.body;
     }
 
     // 下一个元素标签是 tag 就拿走，不是就不动
-    pub fn optional(self: *Der, tag: u8) Error!?[]const u8 {
+    pub fn optional(self: *Der, tag: u8) !?[]const u8 {
         if (self.s.len == 0 or self.s[0] != tag) return null;
         return try self.expect(tag);
     }
@@ -113,7 +113,7 @@ const oid_inhibit_any = "\x55\x1d\x36";
 const oid_common_name = "\x55\x04\x03";
 
 // AlgorithmIdentifier 里的签名算法（RSA-PSS 的参数要是“同一个哈希、MGF1 同一个哈希、盐长等于哈希长”，TLS / 证书里都是这样）
-fn sig_algo(alg: []const u8) Error!SigAlgo {
+fn sig_algo(alg: []const u8) !SigAlgo {
     var d = Der{ .s = alg };
     const oid = try d.expect(0x06);
     if (oid == oid_rsa_sha256) return .rsa_pkcs1_sha256;
@@ -157,7 +157,7 @@ pub const Certificate = struct {
     key_usage: ?u16 = null, // 有 keyUsage 扩展时的位（bit 5 = keyCertSign，bit 0 = digitalSignature）
     san: ?[]const u8 = null, // subjectAltName 的 GeneralNames 的内容
 
-    pub fn parse(der: []const u8) Error!Certificate {
+    pub fn parse(der: []const u8) !Certificate {
         var outer = Der{ .s = der };
         var cert_seq = Der{ .s = try outer.expect(0x30) };
         if (!outer.done()) return error.bad_certificate;
@@ -216,7 +216,7 @@ pub const Certificate = struct {
         return c;
     }
 
-    fn extension(self: *Certificate, id: []const u8, value: []const u8, critical: bool) Error!void {
+    fn extension(self: *Certificate, id: []const u8, value: []const u8, critical: bool) !void {
         var v = Der{ .s = value };
         if (id == oid_san) {
             self.san = try v.expect(0x30);
@@ -247,13 +247,13 @@ pub const Certificate = struct {
     }
 
     // self 是 issuer 签的（签发人的名字对得上、签名验得过）
-    pub fn verify_signed_by(self: *const Certificate, issuer: *const Certificate) Error!void {
+    pub fn verify_signed_by(self: *const Certificate, issuer: *const Certificate) !void {
         if (!(self.issuer == issuer.subject)) return error.unknown_issuer;
         return verify_signature(self.sig_algo, self.tbs, self.signature, issuer.key_algo, issuer.public_key);
     }
 
     // 主机名对得上 subjectAltName 里的 DNS 名字（*.example.com 只配最左边的一段）或者 IP
-    pub fn verify_hostname(self: *const Certificate, host: []const u8) Error!void {
+    pub fn verify_hostname(self: *const Certificate, host: []const u8) !void {
         const san = self.san orelse return error.hostname_mismatch;
         var ip: [16]u8 = undefined;
         const ip_len = parse_ip(host, &ip);
@@ -268,7 +268,7 @@ pub const Certificate = struct {
 };
 
 // UTCTime（YYMMDDHHMMSSZ，50 以前是 20xx）或者 GeneralizedTime（YYYYMMDDHHMMSSZ）→ Unix 秒
-fn parse_time(e: Element) Error!i64 {
+fn parse_time(e: Element) !i64 {
     const s = e.body;
     var year: i64 = 0;
     var rest: []const u8 = "";
@@ -292,7 +292,7 @@ fn parse_time(e: Element) Error!i64 {
     return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
 }
 
-fn digits(s: []const u8) Error!i64 {
+fn digits(s: []const u8) !i64 {
     var v: i64 = 0;
     for c in s {
         if (c < '0' or c > '9') return error.bad_certificate;
@@ -400,7 +400,7 @@ fn hash_for(buf: *[64]u8, algo: SigAlgo, data: []const u8) []const u8 {
 }
 
 // 用公钥验一段数据的签名（证书链、TLS 的 CertificateVerify 都用它）
-pub fn verify_signature(algo: SigAlgo, data: []const u8, sig: []const u8, key_algo: KeyAlgo, key: []const u8) Error!void {
+pub fn verify_signature(algo: SigAlgo, data: []const u8, sig: []const u8, key_algo: KeyAlgo, key: []const u8) !void {
     var buf: [64]u8 = undefined;
     switch (algo) {
         .rsa_pkcs1_sha256, .rsa_pkcs1_sha384, .rsa_pkcs1_sha512, .rsa_pss_sha256, .rsa_pss_sha384, .rsa_pss_sha512 => {
@@ -459,7 +459,7 @@ pub const Roots = struct {
 };
 
 // 服务器给的链（第一个是自己的证书，后面的中间证书顺序不限）验到信任的根，再查主机名；now 是 Unix 秒
-pub fn verify_chain(chain: []const Certificate, roots: *const Roots, host: []const u8, now: i64) Error!void {
+pub fn verify_chain(chain: []const Certificate, roots: *const Roots, host: []const u8, now: i64) !void {
     if (chain.len == 0) return error.bad_certificate;
     try chain[0].verify_hostname(host);
     var cur = &chain[0];

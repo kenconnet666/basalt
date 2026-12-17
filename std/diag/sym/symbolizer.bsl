@@ -227,7 +227,7 @@ pub const Symbolizer = struct {
         return self.shared.!.loaded.lookup(out, at, frames);
     }
 
-    fn load(self: *Symbolizer) Error!void {
+    fn load(self: *Symbolizer) !void {
         if (posix.darwin) return self.load_macho(); // macOS：Mach-O，调试信息在 dsymutil 收进的 .dSYM 里
         const exe = os_read_exe(self.a) orelse return error.no_image;
         self.files.push(self.a, exe) catch { mem.free(self.a, exe); return error.out_of_memory; };
@@ -246,7 +246,7 @@ pub const Symbolizer = struct {
     }
 
     // macOS：可执行文件旁边的 <名字>.dSYM/Contents/Resources/DWARF/<名字>（Mach-O，DWARF 在 __DWARF 段里）；地址是链接时的，运行时加 dyld 给的 slide
-    fn load_macho(self: *Symbolizer) Error!void {
+    fn load_macho(self: *Symbolizer) !void {
         if (!posix.darwin) return error.no_image;
         const path = os_exe_path(self.a) orelse return error.no_image;
         self.files.push(self.a, path) catch { mem.free(self.a, path); return error.out_of_memory; };
@@ -269,7 +269,7 @@ pub const Symbolizer = struct {
         const bytes = os_read_file(self.a, dsym[0..n]) orelse { mem.free(self.a, dsym); return error.no_debug_info; };
         self.files.push(self.a, bytes) catch { mem.free(self.a, bytes); mem.free(self.a, dsym); return error.out_of_memory; };
         var img = macho.parse(self.a, bytes) catch { mem.free(self.a, dsym); return error.no_debug_info; };
-        const run_load_macho: Fn() Error!void = || => {
+        const run_load_macho: Fn() !void = || => {
             const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
             self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw }; // bias 在 macOS 上是 slide
         };
@@ -294,7 +294,7 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
     var frames: List(Frame) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const fp: *fn () u64 = marker;
         // 给的是返回地址：函数开头 + 1 落在这个函数里
         try #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames));
@@ -345,7 +345,7 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
     var image = pe.parse(a, exe) catch |err| { arena.deinit(); return err; };
     const bytes = os_read_file(a, image.pdb_path).!;
     var db = Pdb.open(a, bytes) catch |err| { image.deinit(a); arena.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const fp: *fn () u64 = marker;
         const want = #int_from_ptr(fp) - os_main_base().!;
         // 函数名（带或不带包前缀）→ 地址
@@ -385,7 +385,7 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     #expect((dw.find_function("no_such_function_here") catch |err| { dw.deinit(); arena.deinit(); return err; }) == null) catch |err| { dw.deinit(); arena.deinit(); return err; };
     // 地址 → 行 → 地址
     var frames: List(Frame) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(try dw.lookup(a, at + 1, &frames));
         const line = frames.items[0].line;
         const back = (try dw.find_line(a, "sym/symbolizer.bsl", line)).!;

@@ -33,7 +33,7 @@ pub const Spec = struct {
 };
 
 // 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
-pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
+pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) !void {
     const body = if (spec.has_precision and spec.precision < s.len) s[0..spec.precision] else s;
     if (spec.base != 16) return pad(w, "", body, spec, false);
     const width = body.len * 2;
@@ -56,17 +56,17 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
     return fill(w, fill_char, gap - before);
 }
 
-pub fn write_bool(w: io.Writer, b: bool, spec: Spec) io.Error!void {
+pub fn write_bool(w: io.Writer, b: bool, spec: Spec) !void {
     return write_str(w, if (b) "true" else "false", spec);
 }
 
-pub fn write_uint(w: io.Writer, v: u64, spec: Spec) io.Error!void {
+pub fn write_uint(w: io.Writer, v: u64, spec: Spec) !void {
     var buf: [64]u8 = undefined;
     const digits = to_digits(&buf, v, spec);
     return pad(w, if (spec.plus) "+" else "", digits, spec, true);
 }
 
-pub fn write_int(w: io.Writer, v: i64, spec: Spec) io.Error!void {
+pub fn write_int(w: io.Writer, v: i64, spec: Spec) !void {
     var buf: [64]u8 = undefined;
     // 负数的绝对值：-(v + 1) + 1，INT64_MIN 也装得下
     const magnitude: u64 = if (v < 0) ((-(v + 1)) as u64) + 1 else v as u64;
@@ -76,7 +76,7 @@ pub fn write_int(w: io.Writer, v: i64, spec: Spec) io.Error!void {
 
 // 比 128 位还宽的（u129 … u8388608）：按值自己的类型展开，一位一位除（宽的除法 LLVM 展开成循环、很慢；多宽是用的人自己定的）。
 // 字符放在栈上，按二进制最多的位数留（类型的位数个字节）
-pub fn write_uint_wide(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+pub fn write_uint_wide(w: io.Writer, v: $T, spec: Spec) !void {
     var buf: [#size_of(T) * 8]u8 = undefined;
     const base: T = if (spec.base == 0) 10 else spec.base;
     var i: usize = buf.len;
@@ -91,7 +91,7 @@ pub fn write_uint_wide(w: io.Writer, v: $T, spec: Spec) io.Error!void {
 }
 
 // 有符号的：负数按向零取整除，余数是负的、取它的相反数（最小的负数也不溢出）
-pub fn write_int_wide(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+pub fn write_int_wide(w: io.Writer, v: $T, spec: Spec) !void {
     var buf: [#size_of(T) * 8]u8 = undefined;
     const base: T = if (spec.base == 0) 10 else spec.base;
     var i: usize = buf.len;
@@ -111,13 +111,13 @@ fn digit_char(d: u8, spec: Spec) u8 {
 }
 
 // 128 位的（u128 / i128）：另一条路（64 位的不掉进 128 位的除法）
-pub fn write_uint128(w: io.Writer, v: u128, spec: Spec) io.Error!void {
+pub fn write_uint128(w: io.Writer, v: u128, spec: Spec) !void {
     var buf: [128]u8 = undefined;
     const digits = to_digits128(&buf, v, spec);
     return pad(w, if (spec.plus) "+" else "", digits, spec, true);
 }
 
-pub fn write_int128(w: io.Writer, v: i128, spec: Spec) io.Error!void {
+pub fn write_int128(w: io.Writer, v: i128, spec: Spec) !void {
     var buf: [128]u8 = undefined;
     const magnitude: u128 = if (v < 0) ((-(v + 1)) as u128) + 1 else v as u128;
     const digits = to_digits128(&buf, magnitude, spec);
@@ -140,16 +140,16 @@ fn to_digits128(buf: *[128]u8, v: u128, spec: Spec) []u8 {
 }
 
 // 浮点：没写精度时是最短的、读回来一样的写法（f32 按 f32 的精度找，3.14 还是 3.14）
-pub fn write_f64(w: io.Writer, v: f64, spec: Spec) io.Error!void {
+pub fn write_f64(w: io.Writer, v: f64, spec: Spec) !void {
     return write_float_bits(w, v, 64, spec);
 }
 
-pub fn write_f32(w: io.Writer, v: f32, spec: Spec) io.Error!void {
+pub fn write_f32(w: io.Writer, v: f32, spec: Spec) !void {
     return write_float_bits(w, v, 32, spec);
 }
 
 // f16 / bf16 / f80 / f128（插值按类型调这个；f32 / f64 也收）。泛型：按值的类型展开，几种少用的浮点一个函数管
-pub fn write_float(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+pub fn write_float(w: io.Writer, v: $T, spec: Spec) !void {
     var f = wide.f128_format;
     var bits: u128 = 0;
     if (T == f16) {
@@ -198,7 +198,7 @@ pub fn write_float(w: io.Writer, v: $T, spec: Spec) io.Error!void {
     return pad(w, sign, layout(&buf, digits[40 - n ..], d.exp), spec, true);
 }
 
-fn write_float_bits(w: io.Writer, v: f64, bits: u32, spec: Spec) io.Error!void {
+fn write_float_bits(w: io.Writer, v: f64, bits: u32, spec: Spec) !void {
     if (v != v) return pad(w, "", "nan", spec, true);
     const raw = #bit_cast(u64, v);
     const sign = if ((raw >> 63) != 0) "-" else if (spec.plus) "+" else ""; // -0 也写负号
@@ -315,12 +315,12 @@ fn to_digits(buf: *[64]u8, v: u64, spec: Spec) []u8 {
 }
 
 // 自己写数的类型（math.IntBig 这些）用：正负号 + 数字，照整数的规矩补齐（默认右对齐、{n:08} 的 0 补在正负号后面）
-pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec) io.Error!void {
+pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec) !void {
     return pad(w, sign, body, spec, true);
 }
 
 // 前缀（正负号）+ 正文，按宽度补齐：数默认右对齐、补 0 的补在正负号后面；字符串默认左对齐
-fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) io.Error!void {
+fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) !void {
     const len = sign.len + body.len;
     if (spec.width <= len) {
         if (sign.len > 0) (try w.write(sign));
@@ -341,7 +341,7 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
     return fill(w, fill_char, gap - before);
 }
 
-fn fill(w: io.Writer, c: u8, n: usize) io.Error!void {
+fn fill(w: io.Writer, c: u8, n: usize) !void {
     var chunk: [16]u8 = undefined;
     for i in [0..chunk.len) { chunk[i] = c; }
     var left = n;

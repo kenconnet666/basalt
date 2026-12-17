@@ -25,7 +25,7 @@ const Point = struct {
     x: i32,
     y: i32,
 
-    pub fn format(self: Point, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: Point, w: io.Writer, spec: fmt.Spec) !void {
         _ = spec;
         try w.print($"({self.x}, {self.y})");
     }
@@ -36,7 +36,7 @@ const Buffer = struct {
     bytes: [64]u8 = undefined,
     len: usize = 0,
 
-    pub fn write(self: *Buffer, data: []const u8) io.Error!void {
+    pub fn write(self: *Buffer, data: []const u8) !void {
         if (self.bytes.len - self.len < data.len) return error.write_failed;
         for b, i in data, [0..) { self.bytes[self.len + i] = b; }
         self.len += data.len;
@@ -47,16 +47,16 @@ const Buffer = struct {
     }
 };
 
-fn fail() E!void {
+fn fail() !void {
     return error.bad;
 }
 
-fn get(ok: bool) E!u32 {
+fn get(ok: bool) !u32 {
     if (!ok) return error.bad;
     return 7;
 }
 
-fn show(ok: bool) E!void {
+fn show(ok: bool) !void {
     io.print($"a {try get(ok)} b ");
 }
 

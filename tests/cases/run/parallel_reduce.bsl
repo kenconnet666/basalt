@@ -8,7 +8,7 @@ import std.core.mem;
 import std.thread.tasks;
 import std.core.collections.{List};
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
 

@@ -59,7 +59,7 @@ pub const Llvm = struct {
     ext: Ext,
 
     // 缺函数是 missing_symbol
-    pub fn open(a: mem.Allocator) Error!Llvm {
+    pub fn open(a: mem.Allocator) !Llvm {
         const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, platform.host.basalt_lib()) catch return error.out_of_memory;
         var l = find_lib(a, name) catch |cause| { mem.free(a, name); return cause; };
         const api = llvm.Api.load(&l) orelse {
@@ -79,7 +79,7 @@ pub const Llvm = struct {
             mem.free(a, name);
             return error.missing_symbol;
         };
-        const outcome: Error!Llvm = .{ .lib = l, .api, .ext_lib, .ext };
+        const outcome: !Llvm = .{ .lib = l, .api, .ext_lib, .ext };
         mem.free(a, name);
         return outcome;
     }
@@ -149,18 +149,18 @@ pub const RemarkSink = *fn (?*anyopaque, i32, [*:0]const u8, [*:0]const u8, u32,
 pub var load_failure: []const u8 = "";
 var load_failure_buf: [1024]u8 = undefined;
 
-pub fn failure_text(a: mem.Allocator, err: Error) []const u8 {
+pub fn failure_text(a: mem.Allocator, err: anyerror) []const u8 {
     if (err == error.missing_symbol) return fmt.alloc_print(a, $"the library has no '{llvm.missing_symbol}' (built against another LLVM version?)") catch "";
     return if (load_failure.len != 0) load_failure else "not found";
 }
 
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
-fn find_lib(a: mem.Allocator, name: []const u8) Error!sys.Library {
+fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
     const release_value: Fn() void = || => { if (near) |p| mem.free(a, p); };
     const self = process.exe_path(a) catch { release_value(); return error.out_of_memory; };
     const release_value_next: Fn() void = || => { if (self) |p| mem.free(a, p); };
-    const run_find_lib: Fn() Error!sys.Library = || => {
+    const run_find_lib: Fn() !sys.Library = || => {
         const bases = [_]?[]u8{ near, self };
         for base in bases {
             const bp = base orelse continue;
@@ -1955,7 +1955,7 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
     #expect(api.verify_module(m, .return_status, &why) == 0) catch |cause| { api.dispose_module(m); api.context_dispose(ctx); l.deinit(); return cause; };
     if (why) |w| api.dispose_message(w);
     const ir = api.print_module_to_string(m).!;
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const text = c.span(ir);
         try #expect(text.index_of("define i32 @answer()") != null);
         try #expect(text.index_of("ret i32 42") != null);
@@ -1981,7 +1981,7 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
     #expect(api.orc_create_lljit(&jit, null) == null) catch |cause| { l.deinit(); return cause; };
     const ctx = api.context_create();
     const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const tsm = api.orc_create_new_thread_safe_module(answer_module(api, ctx), tsc);
         try #expect(api.orc_lljit_add_llvmir_module(jit, api.orc_lljit_get_main_jit_dylib(jit), tsm) == null);
         var addr: u64 = 0;
@@ -2004,7 +2004,7 @@ const Case = struct {
     tt: types.TypeTable,
     w: World,
 
-    fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) anyerror!*Case {
+    fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) !*Case {
         const self = try mem.create(a, Case);
         self.arena = mem.Arena.init(a);
         const al = self.arena.allocator();
@@ -2024,7 +2024,7 @@ const Case = struct {
             if (d.severity == .error_) io.println($"{d.code} {d.message}");
         }
         if (self.w.errors != 0) { self.tt.deinit(); self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return error.not_found; };
-        const outcome: anyerror!*Case = self;
+        const outcome: !*Case = self;
         if (outcome) |_| {} else |_| { self.tt.deinit(); self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); }
         return outcome;
     }
@@ -2050,9 +2050,9 @@ const Case = struct {
 // 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）按静态库挂上，Windows 另外挂 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现；
 // Linux 上 libc 的函数从测试程序自己里找，LLJIT 默认链进程的符号）。
 // ORC 没有平台的运行时、不认 TLS 的重定位，生成的代码用模拟的 TLS（JITTargetMachineBuilder 的默认）：运行时也按 -femulated-tls 编
-fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) anyerror!void {
+fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !void {
     var arena = mem.Arena.init(a);
-    const run_attach_runtime: Fn() anyerror!void = || => {
+    const run_attach_runtime: Fn() !void = || => {
         const al = arena.allocator();
         var blk = io.blocking();
         const tc = toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found;
@@ -2136,9 +2136,9 @@ const TestJit = struct {
     tests: bool = false, // 按测试构建查（有 test 块、生成测试表）
     ir: ?[]u8 = null,
 
-    fn open(a: mem.Allocator) anyerror!TestJit {
+    fn open(a: mem.Allocator) !TestJit {
         var l = try Llvm.open(a);
-        const run_open: Fn() anyerror!TestJit = || => {
+        const run_open: Fn() !TestJit = || => {
             const api = &l.api;
             // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
             // 并行时先跑到这里就建不出 LLJIT（macOS 的 CI，2026-12-13）
@@ -2170,7 +2170,7 @@ const TestJit = struct {
     }
 
     // 宿主进程里的函数交给 JIT：生成的代码里 extern 的 name 指到 addr
-    fn define(self: *TestJit, name: [*:0]const u8, addr: usize) anyerror!void {
+    fn define(self: *TestJit, name: [*:0]const u8, addr: usize) !void {
         const api = &self.l.api;
         const flags = llvm.JitSymbolFlags{ .generic_flags = 3, .target_flags = 0 }; // exported | callable
         var pairs = [_]llvm.OrcCSymbolMapPair{.{ .name = api.orc_lljit_mangle_and_intern(self.jit, name), .sym = .{ .address = addr as u64, .flags } }};
@@ -2179,7 +2179,7 @@ const TestJit = struct {
 
     // 编译临时源码和依赖，交给 LLJIT，返回入口函数地址。
     // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
-    fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) anyerror!u64 {
+    fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) !u64 {
         const api = &self.l.api;
         var cs = try Case.open(a, name, src, self.tests);
         const al = cs.arena.allocator();
@@ -2192,7 +2192,7 @@ const TestJit = struct {
         api.set_target(m, api.orc_lljit_get_triple_string(self.jit));
         const td = api.create_target_data(layout);
         var e = Emitter.init(api, a, w, m, td, .{ .checks = false, .all_external = true, .debug_info = self.debug_info });
-        const run_compile: Fn() anyerror!u64 = || => {
+        const run_compile: Fn() !u64 = || => {
             e.emit_all();
             for u in e.unsupported.items { io.println($"unsupported: {u}"); }
             var why: ?[*:0]u8 = null;
@@ -2264,7 +2264,7 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
 test "生成：整数运算、局部变量、调用" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (i32, i32) i32, (try j.compile(a, "add",
             \\fn twice(x: i32) i32 {
             \\    const y = x;
@@ -2290,7 +2290,7 @@ test "生成：整数运算、局部变量、调用" {
 test "生成：窄整数保留完整移位量，单比特指数不执行越界右移" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "edges",
             \\pub fn edges(n: u32) u32 {
             \\    const left = (1 as u7) << n;
@@ -2315,7 +2315,7 @@ test "生成：窄整数保留完整移位量，单比特指数不执行越界�
 test "生成：循环、if、break / continue" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "sum_odd",
             \\pub fn sum_odd(n: u32) u64 {
             \\    var s: u64 = 0;
@@ -2378,7 +2378,7 @@ test "生成：结构体、数组、切片、字符串" {
 test "生成：可选值、错误联合、switch、枚举、联合" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "pick",
             \\const Color = enum { red, green, blue };
             \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
@@ -2503,7 +2503,7 @@ fn host_neg(x: i32) i32 {
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const hm: *fn (Pair, Big, u8, bool, []const u8, Mix) Big = host_mix;
         try j.define("host_mix", #int_from_ptr(hm));
         const f = #ptr_from_int(*fn (Pair, Big, u8, bool, []const u8, Mix, *fn (i32) i32) Big, (try j.compile(a, "jit_mix",
@@ -2744,7 +2744,7 @@ fn type_text(e: *Emitter, t: *llvm.Type, out: *List(u8)) void {
 }
 
 // s 里的 from 都换成 to（%struct.X 后面紧跟着名字里能有的字符时不算）
-fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) mem.Error![]const u8 {
+fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) ![]const u8 {
     var out: List(u8) = .{};
     var i: usize = 0;
     while (i < s.len) {
@@ -2817,7 +2817,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
     var l = try Llvm.open(a);
     const api = &l.api;
     var cs = Case.open(a, "abi_cases", abi_bsl, false) catch |cause| { l.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const al = cs.arena.allocator();
         const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
         try io.write_file(io.blocking(), c_path, abi_c);
@@ -2915,7 +2915,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.debug_info = true;
         j.keep_ir = true;
         const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "dbg_main",
@@ -3015,7 +3015,7 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理
 test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值、取地址、整个结构体的拷贝），照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "vol_main",
             \\const Regs = struct { data: u32, dir: u32, buf: [4]u8 };
@@ -3053,7 +3053,7 @@ test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值�
 test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输出的屏障），照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         // JIT 跑在宿主上：x86-64 是 AT&T 的两操作数（add 的输入绑到输出上），aarch64（macOS 的 CI）是三操作数
         const x86 = builtin.arch == "x86_64";
@@ -3088,7 +3088,7 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
 test "生成：@naked（没有序言尾声、导出的名字就是它自己、末尾 unreachable），按约定从寄存器返回照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         // 汇编自己把结果放进返回值的寄存器、自己返回（x86-64：eax、ret；aarch64：w0、ret）
         const src = if (builtin.arch == "x86_64")
@@ -3122,7 +3122,7 @@ test "生成：@naked（没有序言尾声、导出的名字就是它自己、�
 test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         _ = try j.compile(a, "main",
             \\const E = error{bad};
@@ -3156,7 +3156,7 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     // @target 的特性按宿主的架构写（另一个架构的检查器报 S002）
     const feats = if (builtin.arch == "aarch64") "@target(.{ \"sve2\", \"dotprod\" })" else "@target(.{ \"avx512f\", \"avx2\" })";
     const src = fmt.alloc_print(a, $"{misc_head}{feats}\n{misc_tail}") catch |cause| { j.deinit(a); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc", src)) as usize);
         try #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000);
         const ir = j.ir.!;
@@ -3208,7 +3208,7 @@ const misc_tail =
 test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权重、#unpredictable、显式转交错误的路径）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "hints",
             \\const E = error{bad};
@@ -3270,7 +3270,7 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
 test "生成：测试构建的入口（测试表、bs_test_main）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         j.tests = true;
         _ = try j.compile(a, "tests_entry",

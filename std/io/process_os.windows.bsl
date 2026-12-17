@@ -7,7 +7,7 @@ import std.core.collections.{List};
 // ---------------------------------------------------------------- 接口：起、等、结束
 
 // 起子进程；overlapped：父进程这头的管道是 overlapped 的（事件版接完成端口）；detached：后台的服务（不进作业、自己一个控制台）
-pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
+pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     return spawn_windows(cmd, overlapped, detached);
 }
 
@@ -54,19 +54,19 @@ pub const ExitWatch = struct {
 // ---------------------------------------------------------------- 接口：本进程
 
 // GetCommandLineW 按 MSVC 运行时的规矩分开（和 spawn 拼的正好反过来；不用 CommandLineToArgvW：它在 shell32 里，链接了每个程序启动时都要载）
-pub fn os_args(a: mem.Allocator) mem.Error!Args {
+pub fn os_args(a: mem.Allocator) !Args {
     const w = GetCommandLineW();
     var n: usize = 0;
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
     const line = try mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
-    const exit_value: mem.Error!Args = split_command_line(a, line);
+    const exit_value: !Args = split_command_line(a, line);
     mem.free(a, line);
     return exit_value;
 }
 
-pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
+pub fn os_cwd(a: mem.Allocator) ![]u8 {
     var w: [32768]u16 = undefined;
     const n = GetCurrentDirectoryW(w.len as u32, &w);
     if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
@@ -84,7 +84,7 @@ fn long_form(w: []u16, out: *[1024]u16) []const u16 {
     return out[0..n];
 }
 
-pub fn os_set_cwd(path: []const u8) ProcessError!void {
+pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
     var w: List(u16) = .{};
     append_wide(a, path, &w, true) catch |err| { w.deinit(a); return err; };
@@ -93,7 +93,7 @@ pub fn os_set_cwd(path: []const u8) ProcessError!void {
 }
 
 // GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），短名字换成长名字（long_form），去掉结尾的 \
-pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
+pub fn os_temp_dir(a: mem.Allocator) ![]u8 {
     var w: [261]u16 = undefined;
     const n = GetTempPathW(w.len as u32, &w);
     if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
@@ -103,7 +103,7 @@ pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
     return utf8_of(a, p);
 }
 
-pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
+pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
     var w: [32768]u16 = undefined;
     const n = GetModuleFileNameW(null, &w, w.len as u32);
     if (n == 0 or n >= w.len) return null;
@@ -112,11 +112,11 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 
 // ---------------------------------------------------------------- 接口：环境变量
 
-pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
     var local: [256]u16 = undefined;
     const wname = if (name.len < local.len) local[0..] else try mem.alloc(a, u16, name.len + 1);
-    const run_os_env_var: Fn() mem.Error!?[]u8 = || => {
+    const run_os_env_var: Fn() !?[]u8 = || => {
         const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
         if (n <= 0) return null;
         wname[n as usize] = 0;
@@ -136,12 +136,12 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     return outcome;
 }
 
-pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
     var wname: List(u16) = .{};
     append_wide(a, name, &wname, true) catch |err| { wname.deinit(a); return err; };
     var wval: List(u16) = .{};
-    const run_os_set_env: Fn() ProcessError!void = || => {
+    const run_os_set_env: Fn() !void = || => {
         if (value) |v| (try append_wide(a, v, &wval, true));
         if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
             const e = GetLastError();
@@ -158,7 +158,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
-pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Error!void {
+pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
     const block = GetEnvironmentStringsW() orelse return;
     var i: usize = 0;
     while (block[i] != 0) {
@@ -179,7 +179,7 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
 }
 
 // UTF-16 → 新分配的 UTF-8
-fn utf8_of(a: mem.Allocator, w: []const u16) mem.Error![]u8 {
+fn utf8_of(a: mem.Allocator, w: []const u16) ![]u8 {
     const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
     const out = try mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
@@ -218,7 +218,7 @@ var pipe_serial: u32 = 0;
 // 一个标准流的两头：child 给子进程（可继承），parent 是父进程这头（管道才有）
 const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 
-fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
+fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const a = heap.gpa();
     var line: List(u16) = .{};
     command_line(a, cmd.argv, &line) catch |err| { line.deinit(a); return err; };
@@ -252,7 +252,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
     const attrs = mem.alloc(a, u8, attr_size) catch { rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.out_of_memory; };
     if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) { mem.free(a, attrs); rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
-    const run_spawn_windows: Fn() ProcessError!Child = || => {
+    const run_spawn_windows: Fn() !Child = || => {
         if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
         const jobs = [1]?*anyopaque{job};
         if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -311,7 +311,7 @@ fn no_handle(h: ?*anyopaque) bool {
 }
 
 // 第 which 个标准流（0 是 stdin）给子进程的那头：跟着父进程的复制一份可继承的，不要的开 NUL，管道建一对
-fn std_end(mode: Stdio, which: usize, overlapped: bool) ProcessError!Ends {
+fn std_end(mode: Stdio, which: usize, overlapped: bool) !Ends {
     var sa = SecurityAttributes{ .len = #size_of(SecurityAttributes) as u32, .descriptor = null, .inherit = 1 };
     const input = which == 0;
     switch (mode) {
@@ -382,7 +382,7 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
     return n;
 }
 
-fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
+fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) !void {
     var line: List(u8) = .{};
     append_command_line(a, argv, &line) catch |err| { line.deinit(a); return err; };
     append_wide(a, line.items, out, true) catch |err| { line.deinit(a); return err; };
@@ -390,7 +390,7 @@ fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) Pro
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
-fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) ProcessError!void {
+fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) !void {
     if (s.len > 0) {
         const n = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, null, 0);
         if (n <= 0) return error.invalid_argument;

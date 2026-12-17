@@ -87,7 +87,7 @@ fn stack_worker() void {
     _ = #atomic_rmw(&bumps, .add, done, .relaxed);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
 
     mpmc = try sync.MpmcQueue(u64).init(a, 1000); // 取整到 1024
@@ -104,7 +104,7 @@ pub fn main() anyerror!void {
     io.println($"mpmc {popped} sum {popped_sum} full {full} empty {small.pop() == null}");
 
     ring = sync.SpscRing(u32).init(a, 64) catch |err| { small.deinit(a); mpmc.deinit(a); return err; };
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         var p = try thread.spawn(a, .{}, spsc_producer, .{});
         var c = try thread.spawn(a, .{}, spsc_consumer, .{});
         p.join();

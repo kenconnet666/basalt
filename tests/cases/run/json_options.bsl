@@ -62,7 +62,7 @@ const Contents = union(enum) {
     markup: MarkupContent,
     none,
 
-    pub fn json_parse(p: *json.Parser) json.Error!Contents {
+    pub fn json_parse(p: *json.Parser) !Contents {
         if (p.peek() == 'n') {
             _ = try p.read(?u8);
             return Contents.none;
@@ -79,11 +79,11 @@ pub fn main() void {
     run() catch |e| io.print($"error {#error_name(e)}\n");
 }
 
-fn run() anyerror!void {
+fn run() !void {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     var out: List(u8) = .{};
-    const run_run: Fn() anyerror!void = || => {
+    const run_run: Fn() !void = || => {
         var w = io.ListWriter{ .list = &out, .a };
 
         const p = Params{ .text_document = .{ .uri = "file:///a.bsl" }, .position = .{ .line = 3, .character = 7 }, .kind = .function };

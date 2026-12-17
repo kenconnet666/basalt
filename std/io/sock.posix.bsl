@@ -24,7 +24,7 @@ pub fn sock_family(b: *const [28]u8) u16 {
     return if (posix.darwin) (b[1] as u16) else mem.read(u16, b, mem.native);
 }
 
-pub fn sock_open(af: i32, kind: i32, proto: i32) NetError!Socket {
+pub fn sock_open(af: i32, kind: i32, proto: i32) !Socket {
     const s = posix_socket(af, kind | posix.sock_cloexec, proto);
     if (s < 0) return sock_error_code(posix.errno());
     posix.after_socket(s); // macOS：补 CLOEXEC、SO_NOSIGPIPE
@@ -111,7 +111,7 @@ pub fn sock_listen_setup(s: Socket) void {
 }
 
 // getaddrinfo：一个地址只给一次（SOCK_STREAM）；EAI_NONAME / EAI_NODATA 在 BSD 上是正数
-pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) NetError!void {
+pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) !void {
     var hints = #zero(PosixAddrInfo);
     hints.socktype = 1;
     var res: ?*PosixAddrInfo = null;

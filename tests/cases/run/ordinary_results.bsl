@@ -94,7 +94,7 @@ fn project(v: Second | First) u32 {
     }
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (project(pick(true)) != 25 or project(pick(false)) != 10) {
         return error.identity;
     }

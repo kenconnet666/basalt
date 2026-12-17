@@ -75,7 +75,7 @@ pub fn init(api: *const llvm.Api) void {
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
-pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) Error!*llvm.TargetMachine {
+pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) !*llvm.TargetMachine {
     // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
     const norm = api.normalize_target_triple(t.triple()).!;
     var lt: ?*llvm.Target = null;
@@ -91,7 +91,7 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     api.target_machine_options_set_abi(o, t.abi());
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
-    const exit_value: Error!*llvm.TargetMachine = api.create_target_machine_with_options(lt, norm, o);
+    const exit_value: !*llvm.TargetMachine = api.create_target_machine_with_options(lt, norm, o);
     api.dispose_target_machine_options(o);
     api.dispose_message(norm);
     return exit_value;
@@ -132,7 +132,7 @@ pub const Passes = struct {
 
 // 优化管线；插桩和消毒器（--sanitize=address / thread）同 clang 放在管线的后面（先插桩、再消毒器），只插标了 sanitize_* 的函数；
 // 最后再去一次没人用的内部函数和全局变量（同 C++ 版）
-pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) Error!void {
+pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) !void {
     const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>" else if (p.release) "default<O2>" else "default<O0>";
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
@@ -144,7 +144,7 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed);
 }
 
-fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8) Error!void {
+fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8) !void {
     var buf: [128]u8 = undefined;
     const pipeline = fmt.buf_print(&buf, $"{text}\x00") catch return error.passes_failed;
     const o = api.create_pass_builder_options();
@@ -231,12 +231,12 @@ fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {
 // LLVM C 接口没有 UseInitArray，默认生成的 .ctors / .dtors 在当前 ELF 启动链里不会执行。
 // 优化和插桩结束后、直接出目标文件之前，按系统 ABI 发出注册表。保留优先级和关联的 COMDAT，
 // 同一插桩函数在多个编译单元里的记录必须一起去重。ThinLTO 的位码留给链接器处理。
-pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) Error!void {
+pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) !void {
     try init_array(api, m, "llvm.global_ctors", ".init_array");
     try init_array(api, m, "llvm.global_dtors", ".fini_array");
 }
 
-fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) Error!void {
+fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) !void {
     const table = api.get_named_global(m, name) orelse return;
     const entries = api.get_initializer(table) orelse return;
     const count = api.get_num_operands(entries);
@@ -262,7 +262,7 @@ fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, sectio
 }
 
 // 出目标文件（.o），放进 a 分配的内存
-pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) Error![]u8 {
+pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) ![]u8 {
     var why: ?[*:0]u8 = null;
     var buf: ?*llvm.MemoryBuffer = null;
     if (api.target_machine_emit_to_memory_buffer(tm, m, .object, &why, &buf) != 0) {
@@ -273,11 +273,11 @@ pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: 
 }
 
 // LLVM 的内存缓冲拷一份出来、放掉它（null 是出错）；ThinLTO 的 bitcode（中间层的 Ext.thin_bitcode）也经这里
-pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuffer) Error![]u8 {
+pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuffer) ![]u8 {
     if (buf == null) return error.emit_failed;
     const n = api.get_buffer_size(buf);
     const p = api.get_buffer_start(buf).! as [*]const u8;
-    const outcome: Error![]u8 = mem.dupe(a, u8, p[0..n]) catch { api.dispose_memory_buffer(buf); return error.out_of_memory; };
+    const outcome: ![]u8 = mem.dupe(a, u8, p[0..n]) catch { api.dispose_memory_buffer(buf); return error.out_of_memory; };
     api.dispose_memory_buffer(buf);
     return outcome;
 }
@@ -312,7 +312,7 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     const ir = api.print_module_to_string(m).!;
     #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const img = try elf.parse(obj);
         try #expect((try img.section(".init_array.1")).len == 8);
         try #expect((try img.section(".init_array.2")).len == 8);
@@ -353,7 +353,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const ir = api.print_module_to_string(m).!;
     #expect(c.span(ir).index_of("alloca") == null) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; }; // 栈槽消掉了
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const arm = platform.host.arch == .aarch64;
         switch (platform.host.os) {
             .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664

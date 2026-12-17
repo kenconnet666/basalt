@@ -43,7 +43,7 @@ threadlocal var snapshots_taken: u32 = 0; // 这个测试里第几个 #expect_sn
 
 // #expect_snapshot(v)：v 写成文字（{v}）和存着的快照比；快照在测试文件旁边的 __snapshots__/<文件名>/<测试名>-<第几个>.txt。
 // 没有、不一样都算失败（打出差在哪），--bless 时写进去；key 是测试文件的绝对路径，shown / line 是报错用的位置
-pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) anyerror!void {
+pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) !void {
     const a = mem.c_allocator();
     const text = fmt.alloc_print(a, $"{v}").!;
     snapshots_taken += 1;
@@ -53,7 +53,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
     const release_value: Fn() void = || => { if (old) |o| mem.free(a, o); };
-    const run_expect_snapshot: Fn() anyerror!void = || => {
+    const run_expect_snapshot: Fn() !void = || => {
         if (old != null and old.! == text) return;
         if (bless) {
             fsio.make_path(dir) catch {};

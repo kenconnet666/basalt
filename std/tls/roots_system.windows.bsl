@@ -2,7 +2,7 @@
 
 import std.core.mem;
 
-pub fn add_system(roots: *RootStore) mem.Error!void {
+pub fn add_system(roots: *RootStore) !void {
     const name = [_]u16{ 'R', 'O', 'O', 'T', 0 };
     const store = CertOpenSystemStoreW(0, &name) orelse return;
     var ctx: ?*const CertContext = null;

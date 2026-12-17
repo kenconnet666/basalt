@@ -58,7 +58,7 @@ fn empty(T: type) [*]T {
 }
 
 // n 个 T（没初始化）；用完 free
-pub fn alloc(a: Allocator, T: type, n: usize) Error![]T {
+pub fn alloc(a: Allocator, T: type, n: usize) ![]T {
     const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
     if (size == 0) return empty(T)[0..n];
     const p = a.alloc(size, #align_of(T)) orelse return error.out_of_memory;
@@ -66,7 +66,7 @@ pub fn alloc(a: Allocator, T: type, n: usize) Error![]T {
 }
 
 // 临时缓冲区只在同步回调期间有效。分配失败不调用回调，回调提前返回也释放整段。
-pub fn with_buffer(a: Allocator, T: type, n: usize, body: Fn([]T) void) Error!void {
+pub fn with_buffer(a: Allocator, T: type, n: usize, body: Fn([]T) void) !void {
     const buf = try alloc(a, T, n);
     body(buf);
     free(a, buf);
@@ -87,7 +87,7 @@ pub fn free(a: Allocator, s: []const $T) void {
 }
 
 // 一个 T（没初始化）；用完 destroy
-pub fn create(a: Allocator, T: type) Error!*T {
+pub fn create(a: Allocator, T: type) !*T {
     if (#size_of(T) == 0) return #ptr_from_int(*T, #align_of(T));
     const p = a.alloc(#size_of(T), #align_of(T)) orelse return error.out_of_memory;
     return p as *T;
@@ -100,14 +100,14 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 }
 
 // 拷一份到分配器里
-pub fn dupe(a: Allocator, T: type, s: []const T) Error![]T {
+pub fn dupe(a: Allocator, T: type, s: []const T) ![]T {
     const out = try alloc(a, T, s.len);
     for x, i in s, [0..) { out[i] = x; }
     return out;
 }
 
 // 改成 n 个：原地改得了就原地改，不然新分配、拷过去、放掉旧的（新加的那些没初始化）
-pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
+pub fn realloc(a: Allocator, s: []$T, n: usize) ![]T {
     if (s.len == 0) return alloc(a, T, n);
     if (n == 0) {
         free(a, s);

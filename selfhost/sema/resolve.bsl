@@ -913,7 +913,7 @@ pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
 }
 
 // !T：T 是写明的普通枚举时是联合里的错误分支（`u32 | !E`、`switch` 的分支、接住的错误值）；别的类型、泛型参数是“可能出错的 T”
-fn bang_type(x: Ctx, base: *Type, node: *const ast.Node, span: ast.Span) *Type {
+pub fn bang_type(x: Ctx, base: *Type, node: *const ast.Node, span: ast.Span) *Type {
     if (is_error(base)) return base;
     const generic = node.data == .ident and bound(x, node.data.ident) != null;
     if (base.data == .enum_) named_ready(x.c.w, base);

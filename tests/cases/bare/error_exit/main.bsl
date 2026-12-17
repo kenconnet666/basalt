@@ -4,11 +4,11 @@
 // #output: error.bad_input
 const E = error{bad_input};
 
-fn check(n: u32) E!u32 {
+fn check(n: u32) !u32 {
     if (n > 10) return error.bad_input;
     return n;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     _ = try check(#black_box(11 as u32));
 }

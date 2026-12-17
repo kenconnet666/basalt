@@ -45,23 +45,23 @@ pub const Pe = struct {
     }
 };
 
-fn u16_at(b: []const u8, off: usize) Error!u16 {
+fn u16_at(b: []const u8, off: usize) !u16 {
     if (off + 2 > b.len) return error.bad_pe;
     return mem.read(u16, b[off..].ptr, .little);
 }
 
-fn u32_at(b: []const u8, off: usize) Error!u32 {
+fn u32_at(b: []const u8, off: usize) !u32 {
     if (off + 4 > b.len) return error.bad_pe;
     return mem.read(u32, b[off..].ptr, .little);
 }
 
-fn u64_at(b: []const u8, off: usize) Error!u64 {
+fn u64_at(b: []const u8, off: usize) !u64 {
     if (off + 8 > b.len) return error.bad_pe;
     return mem.read(u64, b[off..].ptr, .little);
 }
 
 // 解析整个文件的字节（字符串指回 data：data 要活得比结果久）
-pub fn parse(a: mem.Allocator, data: []const u8) Error!Pe {
+pub fn parse(a: mem.Allocator, data: []const u8) !Pe {
     if (data.len < 64 or data[0] != 'M' or data[1] != 'Z') return error.bad_pe;
     const pe_at = (try u32_at(data, 0x3c)) as usize;
     if (pe_at + 24 > data.len or data[pe_at] != 'P' or data[pe_at + 1] != 'E' or data[pe_at + 2] != 0 or data[pe_at + 3] != 0) return error.bad_pe;
@@ -91,7 +91,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!Pe {
     return out;
 }
 
-fn read_sections(data: []const u8, sec_at: usize, secs: []Section) Error!void {
+fn read_sections(data: []const u8, sec_at: usize, secs: []Section) !void {
     for *s, i in secs, [0..) {
         const at = sec_at + i * 40;
         for k in [0..8) { s.name[k] = data[at + k]; }
@@ -102,7 +102,7 @@ fn read_sections(data: []const u8, sec_at: usize, secs: []Section) Error!void {
     }
 }
 
-fn read_codeview(data: []const u8, dirs: usize, out: *Pe) Error!void {
+fn read_codeview(data: []const u8, dirs: usize, out: *Pe) !void {
     // 调试目录是第 7 项（下标 6）：8 字节一项（rva、大小）；目录项 28 字节，类型 2 是 CodeView
     const dd = dirs + 6 * 8;
     if (dd + 8 <= data.len) {

@@ -278,7 +278,7 @@ pub const Curve(C: type) = struct {
         y: Fe,
 
         // SEC 1 的写法：04 || X || Y，或者压缩的 02 / 03 || X
-        pub fn from_sec1(bytes: []const u8) EccError!PublicKey {
+        pub fn from_sec1(bytes: []const u8) !PublicKey {
             var ctx: Ctx = undefined;
             ctx.init();
             if (bytes.len == 0) return error.bad_encoding;
@@ -330,7 +330,7 @@ pub const Curve(C: type) = struct {
         public_key: PublicKey,
 
         // 秘密是 [1, n-1] 里的数（大端）
-        pub fn from_secret(secret: [C.bytes]u8) EccError!KeyPair {
+        pub fn from_secret(secret: [C.bytes]u8) !KeyPair {
             const k = from_be(&secret);
             if (is_zero(k) or !less(k[0..L], C.n[0..L])) return error.bad_encoding;
             var ctx: Ctx = undefined;
@@ -448,7 +448,7 @@ pub const Curve(C: type) = struct {
     };
 
     // ECDH：[secret]peer 的 x 坐标（大端）
-    pub fn ecdh(secret: [C.bytes]u8, peer: PublicKey) EccError![C.bytes]u8 {
+    pub fn ecdh(secret: [C.bytes]u8, peer: PublicKey) ![C.bytes]u8 {
         var ctx: Ctx = undefined;
         ctx.init();
         const q = Point{ .x = ctx.to_mont(peer.x), .y = ctx.to_mont(peer.y), .z = ctx.one };
@@ -495,7 +495,7 @@ pub const Curve(C: type) = struct {
         }
 
         // DER：SEQUENCE { INTEGER r, INTEGER s }（严格的 DER：长度最短、整数不多前导 0）
-        pub fn from_der(der: []const u8) EccError!Signature {
+        pub fn from_der(der: []const u8) !Signature {
             if (der.len < 8 or der[0] != 0x30) return error.bad_encoding;
             var pos: usize = 2;
             if (der[1] & 0x80 != 0) {
@@ -513,7 +513,7 @@ pub const Curve(C: type) = struct {
         }
     };
 
-    fn der_int(der: []const u8, pos: usize, out: *[C.bytes]u8) EccError!usize {
+    fn der_int(der: []const u8, pos: usize, out: *[C.bytes]u8) !usize {
         if (pos + 2 > der.len or der[pos] != 0x02) return error.bad_encoding;
         const n = der[pos + 1] as usize;
         const start = pos + 2;
@@ -529,7 +529,7 @@ pub const Curve(C: type) = struct {
     }
 
     // ECDSA 验签（FIPS 186-5 第 6.4.2 节）：digest 是消息的哈希（比阶长的取左边的）
-    pub fn verify(digest: []const u8, sig: Signature, pk: PublicKey) EccError!void {
+    pub fn verify(digest: []const u8, sig: Signature, pk: PublicKey) !void {
         var ctx: Ctx = undefined;
         ctx.init();
         const r = from_be(&sig.r);
@@ -583,7 +583,7 @@ pub const Curve(C: type) = struct {
 import .kdf.{unhex};
 
 // 一条曲线：从固定的秘密推出公钥、和对方（压缩的公钥）做 ECDH、验 OpenSSL 的签名，改了的签名验不过
-fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) anyerror!void {
+fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) !void {
     var buf: [256]u8 = undefined;
     var sa: [K.scalar_len]u8 = undefined;
     var sb: [K.scalar_len]u8 = undefined;
@@ -633,7 +633,7 @@ test "P-256 / P-384：公钥、ECDH、压缩的点、ECDSA 验签和 cryptograph
 }
 
 // RFC 6979 附录 A.2.5 / A.2.6 的例子（"sample"）：确定的 k 给出一样的签名，DER 一样，自己验得过
-fn check_sign(K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) anyerror!void {
+fn check_sign(K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) !void {
     var sk: [K.scalar_len]u8 = undefined;
     _ = unhex(&sk, secret_hex);
     const kp = try K.KeyPair.from_secret(sk);

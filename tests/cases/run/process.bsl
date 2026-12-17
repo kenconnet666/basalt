@@ -29,7 +29,7 @@ fn trim(s: []const u8) []const u8 {
     return s[0..n];
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
     var out = try io.process.run(fs, a, .{ .argv = &argv });
@@ -103,7 +103,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     io.process.set_env("BASALT_PROCESS_CASE", "from parent") catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
     var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| { io.process.set_env("BASALT_PROCESS_CASE", null) catch {}; both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    const run_exercise: Fn() anyerror!void = || => {
+    const run_exercise: Fn() !void = || => {
         try #expect(trim(got_env.stdout) == "from parent");
         var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
         var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
@@ -169,7 +169,7 @@ test "环境变量、程序自己的路径" {
     #expect((io.process.env_var(a, "") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
     // 这个程序自己的全路径（找放在旁边的库、配置用）
     const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; }) orelse { mem.free(a, path); return error.no_exe_path; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
         try #expect(self.len > 0 and sep);
         var blk = io.blocking();

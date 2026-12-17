@@ -17,12 +17,12 @@
 // #output: #expect_error(error.missing, read_item(4)) failed: got no error, want error.missing
 const E = error{ missing, busy };
 
-fn result(fail: bool) E!u32 {
+fn result(fail: bool) !u32 {
     if (fail) return error.busy;
     return 1;
 }
 
-fn failed(r: error{expect_failed}!void) void {
+fn failed(r: !void) void {
     if (r) |_| {
         #panic("missing assertion failure");
     } else |e| {
@@ -48,7 +48,7 @@ fn read_item(n: u32) u32 | !ReadError | !NetworkError | null {
     return n;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     try #expect(true);
     const min: i64 = -9223372036854775808;
     const max: u64 = 0xffffffffffffffff;

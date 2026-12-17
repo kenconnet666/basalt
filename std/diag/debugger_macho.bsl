@@ -6,7 +6,7 @@ import .debugserver as remote_protocol;
 import .sym.macho;
 import .sym.dwarf.{Dwarf};
 
-pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.LoadedImage) DebugError!void {
+pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.LoadedImage) !void {
     const a = d.a;
     // 先找 dSYM。系统共享缓存里的库通常没有独立的调试文件，不应逐个读入整个映像。
     const path = fmt.alloc_print(a, $"{exe}.dSYM/Contents/Resources/DWARF/{io.path.file_name(exe)}") catch return error.out_of_memory;
@@ -19,7 +19,7 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
     var dsym = macho.parse(a, symbols) catch { mem.free(a, path); return error.no_symbols; };
     const bytes = os_read_file(a, exe) orelse { dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
     var img = macho.parse(a, bytes) catch { mem.free(a, bytes); dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
-    const run_load_macho: Fn() DebugError!void = || => {
+    const run_load_macho: Fn() !void = || => {
         if (!img.matches(&dsym) or img.text_size == 0) return error.no_symbols;
         d.macho_uuid = img.uuid;
         d.lo = img.text_vmaddr;
@@ -36,7 +36,7 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
 }
 
 // lo / hi 是进程里的半开区间，base 是把 DWARF 链接地址换成进程地址用的 slide。
-pub fn relocate_macho(d: *Symbols, image: *const remote_protocol.LoadedImage) DebugError!void {
+pub fn relocate_macho(d: *Symbols, image: *const remote_protocol.LoadedImage) !void {
     if (image.load_address < d.lo or d.hi <= d.lo) return error.no_symbols;
     if ((image.library() or image.uuid.len != 0) and !image.matches(&d.macho_uuid)) return error.no_symbols;
     const hi = #checked_add(image.load_address, d.hi - d.lo) orelse return error.no_symbols;
@@ -52,7 +52,7 @@ fn still_loaded(lib: *const Symbols, loaded: []const remote_protocol.LoadedImage
     return false;
 }
 
-fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) DebugError!void {
+fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) !void {
     for lib in d.libraries.items { if (lib.lo == image.load_address) return; }
     const a = mem.c_allocator();
     const lib = mem.create(a, Symbols) catch return error.out_of_memory;
@@ -99,7 +99,7 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
     const exe = remote_protocol.executable(loaded) orelse { arena.deinit(); return error.no_symbols; };
     #expect(exe.load_address == 4096 and !exe.library()) catch |err| { arena.deinit(); return err; };
     var d = Debugger{ .a, .primary = .{ .a, .lo = 4096, .hi = 8192 }, .done = true };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const lib = try mem.create(a, Symbols);
         lib.* = .{ .a, .lo = 0, .hi = 1024 };
         try d.libraries.push(a, lib);

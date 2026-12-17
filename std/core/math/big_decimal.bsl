@@ -230,7 +230,7 @@ pub const DecimalBig = struct {
     // ------------------------------------------------------------ 写
 
     // {d}：带上自己的小数位数（2.50）；{d:.N}：舍入到 N 位小数；宽度、对齐、补 0、+ 同数
-    pub fn format(self: DecimalBig, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: DecimalBig, w: io.Writer, spec: fmt.Spec) !void {
         const v = if (spec.has_precision) self.round(spec.precision as i64) else self;
         const sign_text = if (v.coef.neg) "-" else if (spec.plus) "+" else "";
         const a = v.coef.arena;
@@ -322,7 +322,7 @@ fn same(a: *mem.Arena, x: DecimalBig, spec: fmt.Spec, want: []const u8) bool {
 
 test "DecimalBig：留着小数位数、加减乘精确、除法、舍入、比较" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = &arena;
         const price = dec(a, "19.99");
         const total = price * 3 - dec(a, "0.97");

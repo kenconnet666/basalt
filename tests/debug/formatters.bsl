@@ -6,7 +6,7 @@ const Boom = error{boom};
 const Vec2 = struct { x: i32, y: i32 };
 const Shape = union(enum) { circle: f64, rect: Vec2, none };
 
-fn half(n: u32) Boom!u32 {
+fn half(n: u32) !u32 {
     if (n % 2 == 1) return error.boom;
     return n / 2;
 }

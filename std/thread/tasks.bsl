@@ -146,7 +146,7 @@ pub const Pool = struct {
     main_q: PrioQueue = .{}, // 钉在主线程上的（先进先出）
     quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
 
-    pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
+    pub fn init(a: mem.Allocator, opts: Options) !*Pool {
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
         const workers = try mem.alloc(a, Worker, opts.threads);
@@ -456,12 +456,12 @@ pub const Group = struct {
     unobserved: bool = false, // wait 时查到：有任务返回了错误、没人 wait 它
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
-    pub fn spawn(self: *Group, f: $F, args: $A) mem.Error!*Future(F, A) {
+    pub fn spawn(self: *Group, f: $F, args: $A) !*Future(F, A) {
         return self.spawn_with(.{}, f, args);
     }
 
     // 同 spawn，带选项（优先级）
-    pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) mem.Error!*Future(F, A) {
+    pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) !*Future(F, A) {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
@@ -525,7 +525,7 @@ pub const Group = struct {
 
 // 任务组等到所有任务结束。回调返回错误时先取消尚未开始的任务，再等待并交回错误。
 // 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
-pub fn group(pool: *Pool, body: Fn(*Group) anyerror!void) anyerror!void {
+pub fn group(pool: *Pool, body: Fn(*Group) !void) !void {
     var g = Group{ .pool, .parent = current_group };
     body(&g) catch |err| {
         g.cancel();

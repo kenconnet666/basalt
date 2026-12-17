@@ -420,9 +420,9 @@ const kind_names = [_][]const u8{ "type", "fn", "global", "builtin_module", "mod
 const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
 
 // 装 path 的程序、每个模块收名字，转储成 bs_names 的写法；结果从 a 分配
-pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+pub fn names_dump(a: mem.Allocator, path: []const u8) ![]u8 {
     var p = load.Program.init(a);
-    if (!p.load(path)) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, "failed\n"); p.deinit(); return exit_value; };
+    if (!p.load(path)) { const exit_value: ![]u8 = mem.dupe(a, u8, "failed\n"); p.deinit(); return exit_value; };
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tt = TypeTable.init(al);
@@ -430,7 +430,7 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     w.setup();
     for *m in w.mods { collect_names(m); }
     var out: List(u8) = .{};
-    const run_names_dump: Fn() mem.Error![]u8 = || => {
+    const run_names_dump: Fn() ![]u8 = || => {
         for *m, i in w.mods, [0..) {
             const prefix = p.units.items[i].prefix;
             try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {prefix}\n"));
@@ -473,7 +473,7 @@ import std.core.testing;
 
 test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         try #expect(conventional_name(a, "bad_type", true) == "BadType");
         try #expect(conventional_name(a, "HTTPServer", true) == "HttpServer");

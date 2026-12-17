@@ -104,7 +104,7 @@ fn indirect(f: *fn (Pair) Pair, p: Pair) i32 {
     return reversed.a * 10 + reversed.b;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (indirect(swap, .{ .a = 2, .b = 7 }) != 72) {
         return error.callback;
     }

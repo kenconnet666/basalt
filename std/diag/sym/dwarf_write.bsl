@@ -84,43 +84,43 @@ const form_sec_offset: u8 = 0x17;
 const form_ref4: u8 = 0x13;
 const form_exprloc: u8 = 0x18;
 
-fn b(o: *List(u8), a: mem.Allocator, v: u8) Error!void {
+fn b(o: *List(u8), a: mem.Allocator, v: u8) !void {
     o.push(a, v) catch return error.out_of_memory;
 }
 
-fn u16le(o: *List(u8), a: mem.Allocator, v: u16) Error!void {
+fn u16le(o: *List(u8), a: mem.Allocator, v: u16) !void {
     try b(o, a, #trunc(u8, v));
     try b(o, a, #trunc(u8, v >> 8));
 }
 
-fn u32le(o: *List(u8), a: mem.Allocator, v: u32) Error!void {
+fn u32le(o: *List(u8), a: mem.Allocator, v: u32) !void {
     try u16le(o, a, #trunc(u16, v));
     try u16le(o, a, #trunc(u16, v >> 16));
 }
 
-fn u64le(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
+fn u64le(o: *List(u8), a: mem.Allocator, v: u64) !void {
     try u32le(o, a, #trunc(u32, v));
     try u32le(o, a, #trunc(u32, v >> 32));
 }
 
-fn uleb(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
+fn uleb(o: *List(u8), a: mem.Allocator, v: u64) !void {
     var buf: leb128.Buffer = undefined;
     const len = leb128.encode_unsigned(&buf, v);
     o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
 }
 
-fn sleb(o: *List(u8), a: mem.Allocator, v: i64) Error!void {
+fn sleb(o: *List(u8), a: mem.Allocator, v: i64) !void {
     var buf: leb128.Buffer = undefined;
     const len = leb128.encode_signed(&buf, v);
     o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
 }
 
-fn cstr(o: *List(u8), a: mem.Allocator, s: []const u8) Error!void {
+fn cstr(o: *List(u8), a: mem.Allocator, s: []const u8) !void {
     o.append_slice(a, s) catch return error.out_of_memory;
     try b(o, a, 0);
 }
 
-fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) Error!void {
+fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) !void {
     try uleb(o, a, at);
     try uleb(o, a, form);
 }
@@ -137,7 +137,7 @@ pub const Fixup = struct {
 };
 
 // 无返回类型的函数保留原缩写 2 / 4。16 / 17 带结果类型，引用与变量共用的类型表。
-fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) Error!void {
+fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) !void {
     const children = id == 4 or id == 17;
     try uleb(abbrev, a, id);
     try uleb(abbrev, a, tag_subprogram);
@@ -152,12 +152,12 @@ fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) Error!void {
     try attr(abbrev, a, 0, 0);
 }
 
-pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
+pub fn encode(a: mem.Allocator, u: *const Unit) !Sections {
     return encode_relocatable(a, u, null);
 }
 
 // fixups 非空时写入 RELA 所用的零占位，把实际节内偏移作为加数交给调用者。
-pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) Error!Sections {
+pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) !Sections {
     // 缩写表：1 编译单元（有子项）、2 函数
     var abbrev: List(u8) = .{};
     uleb(&abbrev, a, 1) catch |err| { abbrev.deinit(a); return err; };
@@ -442,7 +442,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     const ab = abbrev.to_owned_slice(a) catch { line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     const di = info.to_owned_slice(a) catch { mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     const dl = line.to_owned_slice(a) catch { mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    const outcome: Error!Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; } };
+    const outcome: !Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; } };
     if (outcome) |_| {} else |_| { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); }
     tb.deinit(a);
     type_at.deinit(a);
@@ -450,12 +450,12 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     return outcome;
 }
 
-fn type_ref(refs: []const u32, i: u32) Error!u32 {
+fn type_ref(refs: []const u32, i: u32) !u32 {
     if (i >= refs.len) return error.invalid_type;
     return refs[i];
 }
 
-fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error!void {
+fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) !void {
     switch (ty.kind) {
         .base => {
             try uleb(o, a, 3);
@@ -510,7 +510,7 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
     buf[at + 3] = #trunc(u8, v >> 24);
 }
 
-fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) Error!void {
+fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) !void {
     if (fixups) |list| {
         list.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
         try u64le(o, a, 0);
@@ -518,7 +518,7 @@ fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup
 }
 
 // 行号程序（DWARF 5）：每个序列设一次地址，后续行和序列结束只记录增量。
-fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) Error!void {
+fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) !void {
     try u32le(o, a, 0); // 单元长度（回填）
     try u16le(o, a, 5);
     try b(o, a, 8); // 地址宽度
@@ -596,13 +596,13 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
 
 // 把调试段包成 ELF64 可重定位目标文件（x86-64，小端）：工具（llvm-dwarfdump、llvm-symbolizer）能直接读。
 // 段里的地址都是绝对的、没有重定位。返回的字节归调用方
-pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
+pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     const names = "\x00.debug_abbrev\x00.debug_info\x00.debug_line\x00.shstrtab\x00.debug_loclists\x00";
     const all = [_][]const u8{ s.abbrev, s.info, s.line, names, s.loclists };
     const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
     const name_at = [_]u32{ 1, 15, 27, 39, 49 };
     var out: List(u8) = .{};
-    const run_to_elf: Fn() Error![]u8 = || => {
+    const run_to_elf: Fn() ![]u8 = || => {
         // ELF 头（64 字节）
         for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (try b(&out, a, x)); }
         try u64le(&out, a, 0);
@@ -693,9 +693,9 @@ fn sample() Unit {
     return .{ .name = "main.bsl", .comp_dir = "/proj", .dirs = &F.dirs, .files = &F.files, .types = &sample_types, .funcs = &F.funcs, .rows = &F.rows };
 }
 
-fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) anyerror!void {
+fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {
     var frames: List(Frame) = .{};
-    const run_expect_frame: Fn() anyerror!void = || => {
+    const run_expect_frame: Fn() !void = || => {
         try #expect(try d.lookup(a, addr, &frames));
         try #expect(frames.items.len == 1);
         try #expect(frames.items[0].func == func);
@@ -731,7 +731,7 @@ test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
     const unit = Unit{ .name = "answer.bsl", .funcs = &funcs, .types = &types };
     const sections = encode(a, &unit) catch |err| { arena.deinit(); return err; };
     var reader = Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line }) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect((try reader.find_function("answer")).! == 0x1000);
         funcs[0].result_type = 1;
         try #expect_error(error.invalid_type, encode(a, &unit));
@@ -753,7 +753,7 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
     const unit = Unit{ .name = "vars.bsl", .funcs = &funcs, .types = &sample_types };
     const s = encode(a, &unit) catch |err| { arena.deinit(); return err; };
     var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists }) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         for off in ([_]u64{ 8, 9, 19, 20 }) {
             const found = try d.locals_at(a, 0x1100 + off);
             try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
@@ -798,7 +798,7 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     var frames: List(Frame) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try #expect(!(try d.lookup(a, 0x2000, &frames)));
     };
     const result = run_checks();

@@ -9,7 +9,7 @@ import std.core.collections.{List};
 // ---------------------------------------------------------------- 接口：起、等、结束
 
 // 起子进程（posix_spawn）；detached：自己一个会话
-pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
+pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     _ = overlapped;
     return spawn_posix(cmd, detached);
 }
@@ -81,7 +81,7 @@ fn exit_code(status: i32) u32 {
 // ---------------------------------------------------------------- 接口：本进程
 
 // main 拿到的 argv（运行时记下的）
-pub fn os_args(a: mem.Allocator) mem.Error!Args {
+pub fn os_args(a: mem.Allocator) !Args {
     var argc: i32 = 0;
     const argv = bs_rt_args(&argc) orelse return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
@@ -99,13 +99,13 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     return .{ .list, .bytes };
 }
 
-pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
+pub fn os_cwd(a: mem.Allocator) ![]u8 {
     var buf: [4096]u8 = undefined;
     const p = getcwd(&buf, buf.len) orelse return mem.dupe(a, u8, ".");
     return mem.dupe(a, u8, span(p));
 }
 
-pub fn os_set_cwd(path: []const u8) ProcessError!void {
+pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
     const z = try dupe_z(a, path);
     if (chdir(z.ptr) != 0) { free_z(a, z); return error.not_found; };
@@ -113,7 +113,7 @@ pub fn os_set_cwd(path: []const u8) ProcessError!void {
 }
 
 // TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
-pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
+pub fn os_temp_dir(a: mem.Allocator) ![]u8 {
     if (try os_env_var(a, "TMPDIR")) |d| {
         if (d.len != 0) return d;
         mem.free(a, d);
@@ -122,7 +122,7 @@ pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
 }
 
 // Linux 读 /proc/self/exe 这个链接；macOS 没有 /proc：dyld 给的路径（可能经符号链接、带 ..），realpath 理成真的全路径
-pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
+pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
     if (posix.darwin) {
         var raw: [4096]u8 = undefined;
         var size: u32 = raw.len as u32;
@@ -139,23 +139,23 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 
 // ---------------------------------------------------------------- 接口：环境变量
 
-pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     var local: [256]u8 = undefined;
     const z = if (name.len < local.len) local[0 .. name.len + 1] else try mem.alloc(a, u8, name.len + 1);
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
     const v = getenv(z.ptr) orelse { if (name.len >= local.len) mem.free(a, z); return null; };
-    const outcome: mem.Error!?[]u8 = mem.dupe(a, u8, span(v)) catch |err| { if (name.len >= local.len) mem.free(a, z); return err; };
+    const outcome: !?[]u8 = mem.dupe(a, u8, span(v)) catch |err| { if (name.len >= local.len) mem.free(a, z); return err; };
     if (name.len >= local.len) mem.free(a, z);
     return outcome;
 }
 
-pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
     const zname = try dupe_z(a, name);
     if (value) |v| {
         const zval = dupe_z(a, v) catch |err| { free_z(a, zname); return err; };
-        if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: ProcessError!void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
+        if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: !void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
         free_z(a, zval);
     } else {
         if (unsetenv(zname.ptr) != 0) { free_z(a, zname); return error.invalid_argument; };
@@ -164,7 +164,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ
-pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Error!void {
+pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
     const env = posix.environment() orelse return;
     var k: usize = 0;
     while (env[k]) |s| : (k += 1) {
@@ -176,7 +176,7 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
 
 // ---------------------------------------------------------------- 起进程（posix_spawn）
 
-fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
+fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     const a = heap.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings: List(u8) = .{};
@@ -241,7 +241,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
     var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
-    const run_spawn_posix: Fn() ProcessError!Child = || => {
+    const run_spawn_posix: Fn() !Child = || => {
         if (cmd.cwd != null) {
             if (posix.bionic) {
                 // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）

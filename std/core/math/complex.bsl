@@ -92,7 +92,7 @@ pub const Complex(T: type) = struct {
     pub fn operator==(a: Self, b: Self) bool { return a.re == b.re and a.im == b.im; }
 
     // a+bi / a-bi（实部、虚部按 T 的写法；{z:.3} 两边都按这个精度）
-    pub fn format(self: Self, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: Self, w: io.Writer, spec: fmt.Spec) !void {
         var plain = spec;
         plain.width = 0;
         try fmt.write_float(w, self.re, plain);

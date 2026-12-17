@@ -9,7 +9,7 @@ extern fn bs_stack_free(lo: [*]u8, size: usize) void;
 
 fn noop() void {}
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const max = ~(0 as usize);
     for request in ([_]usize{ 0, max, max - 4095, max >> 1 }) {
         var n = request;
@@ -30,7 +30,7 @@ pub fn main() anyerror!void {
     #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| { bs_stack_free(first, page); return err; };
     var size = page + 1;
     const p = bs_stack_alloc(&size) orelse { bs_stack_free(first, page); return error.no_stack; };
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
         p[0] = 17;
         p[size - 1] = 29;

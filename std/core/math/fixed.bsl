@@ -8,7 +8,7 @@
 import std.core.io;
 import std.core.fmt;
 
-pub fn write(comptime F: u32, w: io.Writer, raw: $T, spec: fmt.Spec) io.Error!void {
+pub fn write(comptime F: u32, w: io.Writer, raw: $T, spec: fmt.Spec) !void {
     const X = #Int(.signed, #bits(T) + 4 * F + 16); // raw × 10^F 也装得下（10^F < 2^(4F)）
     const wide = raw as X;
     const neg = wide < 0;

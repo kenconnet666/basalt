@@ -124,13 +124,13 @@ fn note(digit: u64) void {
 const Problem = error{bad};
 
 @inline(.never)
-fn checked(fail: bool) Problem!u32 {
+fn checked(fail: bool) !u32 {
     if (fail) return error.bad;
     return 42;
 }
 
 @inline(.never)
-fn forward(fail: bool) Problem!u32 {
+fn forward(fail: bool) !u32 {
     const value = checked(fail);
     note(3);
     if (value) |_| {} else |err| {
@@ -141,7 +141,7 @@ fn forward(fail: bool) Problem!u32 {
 }
 
 @inline(.never)
-fn propagate(fail: bool) Problem!u32 {
+fn propagate(fail: bool) !u32 {
     const value = checked(fail);
     note(5);
     if (value) |n| return n else |err| {
@@ -216,7 +216,7 @@ fn stop_if(mode: usize, message: []const u8) void {
 }
 
 @inline(.never)
-fn may_fail(fail: bool) Problem!void {
+fn may_fail(fail: bool) !void {
     if (fail) return error.bad;
 }
 
@@ -242,7 +242,7 @@ fn choose_exit(mode: usize, stop: *fn (u8) noreturn) u8 {
     return item orelse exit_code(37);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     const n = args.list.len;

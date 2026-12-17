@@ -27,7 +27,7 @@ const book_schema = comptime schema.of(Book).with(.{
     .tags = schema.array(schema.str().min(1)).max(3).optional(),
 });
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var issues: [4]schema.Issue = undefined;
     const good = User{ .name = "ada", .age = 36, .email = "ada@example.com" };
     io.println($"ok: {user_schema.check(&good, &issues)}");

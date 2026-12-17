@@ -13,7 +13,7 @@ import std.io;
 import std.core.mem;
 import std.core.time;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var sh = try io.time_zone(a, "Asia/Shanghai");
     io.println($"shanghai {sh.at(1704067200)}");

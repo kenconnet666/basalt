@@ -214,7 +214,7 @@ const Line = struct {
     buf: [1024]u8 = undefined,
     len: usize = 0,
 
-    pub fn write(self: *Line, bytes: []const u8) io.Error!void {
+    pub fn write(self: *Line, bytes: []const u8) !void {
         if (self.len + bytes.len > self.buf.len) {
             self.emit();
             if (bytes.len > self.buf.len) return sink().write(bytes);
@@ -230,7 +230,7 @@ const Line = struct {
     }
 
     // io.Writer 的 flush：攒着的写出去、再让输出 flush
-    pub fn flush(self: *Line) io.Error!void {
+    pub fn flush(self: *Line) !void {
         self.emit();
         return sink().flush();
     }
@@ -240,7 +240,7 @@ const Line = struct {
 const Escaped = struct {
     w: io.Writer,
 
-    pub fn write(self: *Escaped, bytes: []const u8) io.Error!void {
+    pub fn write(self: *Escaped, bytes: []const u8) !void {
         var start: usize = 0;
         for c, i in bytes, [0..) {
             if (c != '"' and c != '\\' and c >= 0x20) continue;

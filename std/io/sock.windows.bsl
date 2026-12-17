@@ -19,7 +19,7 @@ pub fn sock_family(b: *const [28]u8) u16 {
 }
 
 // socket() 给的本来就能 overlapped
-pub fn sock_open(af: i32, kind: i32, proto: i32) NetError!Socket {
+pub fn sock_open(af: i32, kind: i32, proto: i32) !Socket {
     wsa_init();
     const s = win_socket(af, kind, proto);
     if (s == 0xFFFFFFFFFFFFFFFF) return sock_error_code(WSAGetLastError()); // INVALID_SOCKET
@@ -111,7 +111,7 @@ pub fn sock_listen_setup(s: Socket) void {
 }
 
 // getaddrinfo：一个地址只给一次（SOCK_STREAM）
-pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) NetError!void {
+pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) !void {
     wsa_init();
     var hints = #zero(WinAddrInfo);
     hints.socktype = 1;

@@ -22,13 +22,13 @@ pub fn os_close_file(f: File) void {
     _ = close(f.handle as i32);
 }
 
-pub fn os_read_sync(f: File, buf: []u8) FsError!usize {
+pub fn os_read_sync(f: File, buf: []u8) !usize {
     const n = posix.read_retry(f.handle as i32, buf.ptr, buf.len);
     if (n < 0) return error.read_failed;
     return n as usize;
 }
 
-pub fn os_write_sync(f: File, data: []const u8) FsError!usize {
+pub fn os_write_sync(f: File, data: []const u8) !usize {
     while (true) {
         const n = write(f.handle as i32, data.ptr, data.len);
         if (n >= 0) return n as usize;
@@ -38,7 +38,7 @@ pub fn os_write_sync(f: File, data: []const u8) FsError!usize {
     }
 }
 
-pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
+pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
     while (true) {
         const n = posix.pread(f.handle as i32, buf.ptr, buf.len, offset as i64);
         if (n >= 0) return n as usize;
@@ -46,7 +46,7 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
     }
 }
 
-pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
+pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
     while (true) {
         const n = posix.pwrite(f.handle as i32, data.ptr, data.len, offset as i64);
         if (n >= 0) return n as usize;
@@ -56,7 +56,7 @@ pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
     }
 }
 
-pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
+pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
     _ = overlapped;
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
@@ -74,7 +74,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
     }
 }
 
-pub fn os_stat_path(path: []const u8) FsError!Stat {
+pub fn os_stat_path(path: []const u8) !Stat {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     var st: posix.Stat = undefined;
@@ -82,13 +82,13 @@ pub fn os_stat_path(path: []const u8) FsError!Stat {
     return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
 }
 
-pub fn os_touch_path(path: []const u8) FsError!void {
+pub fn os_touch_path(path: []const u8) !void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     if (posix.touch_path(p) != 0) return posix_error(errno());
 }
 
-pub fn os_delete_path(path: []const u8) FsError!void {
+pub fn os_delete_path(path: []const u8) !void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     if (unlink(p) == 0) return;
@@ -100,7 +100,7 @@ pub fn os_delete_path(path: []const u8) FsError!void {
     return posix_error(if (e == posix.eperm and d == posix.enotdir) e else d); // 目录不空报 not_empty
 }
 
-pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
+pub fn os_rename_path(from: []const u8, to: []const u8) !void {
     var zf: ZPath = undefined;
     var zt: ZPath = undefined;
     const a = try z_path(from, &zf);
@@ -108,13 +108,13 @@ pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
     if (rename(a, b) != 0) return posix_error(errno());
 }
 
-pub fn os_make_dir_path(path: []const u8) FsError!void {
+pub fn os_make_dir_path(path: []const u8) !void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     if (mkdir(p, 0o777) != 0) return posix_error(errno());
 }
 
-pub fn os_watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
+pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
     _ = path;
     _ = overlapped;
     if (posix.darwin) {
@@ -126,7 +126,7 @@ pub fn os_watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
     }
 }
 
-pub fn os_watch_add_path(fd: i64, path: []const u8) FsError!i32 {
+pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
     if (posix.darwin) {
         return error.unsupported;
     } else {
@@ -138,12 +138,12 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) FsError!i32 {
     }
 }
 
-pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
+pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
     _ = recursive;
     return os_read_sync(.{ .handle = h }, buf);
 }
 
-pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var out: collections.List(DirEntry) = .{};
     const rollback: Fn() void = || => {
         for e in out.items { mem.free(a, e.name); }
@@ -151,7 +151,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     };
     var z: ZPath = undefined;
     const p = z_path(path, &z) catch |err| { rollback(); return err; };
-    const d = posix.dir_open(p) orelse { const exit_value: FsError![]DirEntry = posix_error(errno()); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const d = posix.dir_open(p) orelse { const exit_value: ![]DirEntry = posix_error(errno()); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     var dir_flag: i32 = 0;
     while (posix.dir_next(d, &dir_flag)) |name| {
         const s = span(name);
@@ -165,8 +165,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         };
     }
     const e = errno();
-    if (e != 0) { const outcome: FsError![]DirEntry = posix_error(e); posix.dir_close(d); if (outcome) |_| {} else |_| { rollback(); } return outcome; };
-    const outcome: FsError![]DirEntry = out.to_owned_slice(a) catch { posix.dir_close(d); rollback(); return error.out_of_memory; };
+    if (e != 0) { const outcome: ![]DirEntry = posix_error(e); posix.dir_close(d); if (outcome) |_| {} else |_| { rollback(); } return outcome; };
+    const outcome: ![]DirEntry = out.to_owned_slice(a) catch { posix.dir_close(d); rollback(); return error.out_of_memory; };
     posix.dir_close(d);
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;
@@ -181,7 +181,7 @@ pub fn os_unlock_file(f: File) void {
 const ZPath = [4096]u8;
 
 // 以 0 结尾的副本（Linux 的系统调用要）
-fn z_path(path: []const u8, buf: *ZPath) FsError![*:0]const u8 {
+fn z_path(path: []const u8, buf: *ZPath) ![*:0]const u8 {
     if (path.len == 0 or path.len >= buf.len) return error.invalid_path;
     mem.copy(buf[0..path.len], path);
     buf[path.len] = 0;

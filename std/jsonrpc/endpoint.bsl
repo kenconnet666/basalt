@@ -55,7 +55,7 @@ pub const Message = struct {
     a: mem.Allocator,
     opts: json.Options = .{},
 
-    pub fn params(self: *const Message, T: type) json.Error!T {
+    pub fn params(self: *const Message, T: type) !T {
         const text = if (self.params_raw) |p| p.text else "null";
         return json.parse(T, self.a, text, self.opts);
     }
@@ -75,7 +75,7 @@ pub const Request = struct {
         return self.msg.method;
     }
 
-    pub fn params(self: *const Request, T: type) json.Error!T {
+    pub fn params(self: *const Request, T: type) !T {
         return self.msg.params(T);
     }
 
@@ -93,29 +93,29 @@ pub const Request = struct {
     }
 
     // 回结果（json.write 写得出的任何值）
-    pub fn reply(self: *Request, result: $T) Error!void {
+    pub fn reply(self: *Request, result: $T) !void {
         self.replied = true;
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
         write_reply(w.writer(), self.id, result, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
-        const exit_value: Error!void = self.ep.send(body.items);
+        const exit_value: !void = self.ep.send(body.items);
         body.deinit(self.ep.a);
         return exit_value;
     }
 
     // 回错误
-    pub fn fail(self: *Request, code: i64, message: []const u8) Error!void {
+    pub fn fail(self: *Request, code: i64, message: []const u8) !void {
         self.replied = true;
         return self.ep.send_error(self.id, code, message);
     }
 
     // 回错误，带 data（json.write 写得出的任何值，按 ep.json 写）
-    pub fn fail_with(self: *Request, code: i64, message: []const u8, data: $D) Error!void {
+    pub fn fail_with(self: *Request, code: i64, message: []const u8, data: $D) !void {
         self.replied = true;
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
         write_error_data(w.writer(), self.id, code, message, data, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
-        const exit_value: Error!void = self.ep.send(body.items);
+        const exit_value: !void = self.ep.send(body.items);
         body.deinit(self.ep.a);
         return exit_value;
     }
@@ -182,7 +182,7 @@ pub const Endpoint = struct {
     }
 
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
-    pub fn run(self: *Endpoint, h: Handler) Error!void {
+    pub fn run(self: *Endpoint, h: Handler) !void {
         while (#atomic_load(&self.stopping, .acquire) == 0) {
             const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; }) orelse break;
             self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
@@ -196,17 +196,17 @@ pub const Endpoint = struct {
     }
 
     // 发通知
-    pub fn notify(self: *Endpoint, method: []const u8, params: $P) Error!void {
+    pub fn notify(self: *Endpoint, method: []const u8, params: $P) !void {
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), null, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: Error!void = self.send(body.items);
+        const exit_value: !void = self.send(body.items);
         body.deinit(self.a);
         return exit_value;
     }
 
     // 发请求、等回复：结果按 R 解析，从 a 分配
-    pub fn call(self: *Endpoint, a: mem.Allocator, method: []const u8, params: $P, R: type) Error!Reply(R) {
+    pub fn call(self: *Endpoint, a: mem.Allocator, method: []const u8, params: $P, R: type) !Reply(R) {
         var wt = Waiter{};
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         var g = self.state_lock.lock(self.fs);
@@ -217,7 +217,7 @@ pub const Endpoint = struct {
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         self.send(body.items) catch |cause| { body.deinit(self.a); return cause; };
         wt.done.wait(self.fs);
-        const run_call: Fn() Error!Reply(R) = || => {
+        const run_call: Fn() !Reply(R) = || => {
             if (wt.code) |code| {
                 const msg = mem.dupe(a, u8, wt.message) catch return error.out_of_memory;
                 return .{ .err = .{ .code, .message = msg } };
@@ -234,18 +234,18 @@ pub const Endpoint = struct {
 
     // 发请求、不等回复（回复到了丢掉）：通知在读的循环里处理，在那里调 call 等不到回复（回复也要这个循环来读），
     // 不关心结果的请求（LSP 的 client/registerCapability 这类）用这个
-    pub fn call_detached(self: *Endpoint, method: []const u8, params: $P) Error!void {
+    pub fn call_detached(self: *Endpoint, method: []const u8, params: $P) !void {
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: Error!void = self.send(body.items);
+        const exit_value: !void = self.send(body.items);
         body.deinit(self.a);
         return exit_value;
     }
 
     // 一条消息：请求交给任务，通知就地处理，回复配上等它的 call
-    fn dispatch(self: *Endpoint, h: Handler, body: []const u8) Error!void {
+    fn dispatch(self: *Endpoint, h: Handler, body: []const u8) !void {
         const arena = mem.create(self.a, mem.Arena) catch return error.out_of_memory;
         arena.* = mem.Arena.init(self.a);
         var handed = false; // 交给请求的任务了：任务做完再放
@@ -256,7 +256,7 @@ pub const Endpoint = struct {
             env = v;
         } else |e| {
             const shape = e == error.wrong_type or e == error.missing_field;
-            const exit_value: Error!void = self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
+            const exit_value: !void = self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
             if (!handed) {
                 arena.deinit();
                 mem.destroy(self.a, arena);
@@ -298,7 +298,7 @@ pub const Endpoint = struct {
                 } else |e| {
                     _ = self.running.remove(id.text);
                     mem.destroy(self.a, req);
-                    const exit_value: Error!void = if (e == error.out_of_memory) error.out_of_memory else error.system_resources;
+                    const exit_value: !void = if (e == error.out_of_memory) error.out_of_memory else error.system_resources;
                     g.deinit();
                     if (!handed) {
                         arena.deinit();
@@ -313,7 +313,7 @@ pub const Endpoint = struct {
                 }
                 return;
             }
-            if (method == self.cancel_method) { const exit_value: Error!void = self.cancel_from(&msg); if (!handed) {
+            if (method == self.cancel_method) { const exit_value: !void = self.cancel_from(&msg); if (!handed) {
                 arena.deinit();
                 mem.destroy(self.a, arena);
             } return exit_value; };
@@ -355,7 +355,7 @@ pub const Endpoint = struct {
     }
 
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
-    fn cancel_from(self: *Endpoint, msg: *const Message) Error!void {
+    fn cancel_from(self: *Endpoint, msg: *const Message) !void {
         const p = msg.params(CancelParams) catch return;
         const target = p.id orelse p.request_id orelse return;
         var g = self.state_lock.lock(self.fs);
@@ -372,17 +372,17 @@ pub const Endpoint = struct {
     }
 
     // 发一条（几个任务同时回的时候排队写）
-    fn send(self: *Endpoint, body: []const u8) Error!void {
+    fn send(self: *Endpoint, body: []const u8) !void {
         var g = self.write_lock.lock(self.fs);
         framing.write(self.w, self.kind, body) catch { g.deinit(); return error.write_failed; };
         g.deinit();
     }
 
-    fn send_error(self: *Endpoint, id: json.Raw, code: i64, message: []const u8) Error!void {
+    fn send_error(self: *Endpoint, id: json.Raw, code: i64, message: []const u8) !void {
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_error(w.writer(), id, code, message) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: Error!void = self.send(body.items);
+        const exit_value: !void = self.send(body.items);
         body.deinit(self.a);
         return exit_value;
     }
@@ -410,7 +410,7 @@ fn serve(ep: *Endpoint, h: Handler, req: *Request) void {
     mem.destroy(ep.a, req);
 }
 
-fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Error!void {
+fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) !void {
     try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
     try w.write(id.text);
     try w.write(",\"result\":");
@@ -418,7 +418,7 @@ fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Er
     return w.write("}");
 }
 
-fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, data: $D, opts: json.Options) io.Error!void {
+fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, data: $D, opts: json.Options) !void {
     try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
     try w.write(id.text);
     try w.print($",\"error\":{{\"code\":{code},\"message\":");
@@ -428,7 +428,7 @@ fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, 
     return w.write("}}");
 }
 
-fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Error!void {
+fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) !void {
     try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
     try w.write(id.text);
     try w.print($",\"error\":{{\"code\":{code},\"message\":");
@@ -437,7 +437,7 @@ fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Er
 }
 
 // 请求（id 不空）或通知
-fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) io.Error!void {
+fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) !void {
     try w.write("{\"jsonrpc\":\"2.0\",");
     if (id) |n| (try w.print($"\"id\":{n},"));
     try w.write("\"method\":");
@@ -513,7 +513,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     const al = arena.allocator();
     var back = io.BytesReader.init(output.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var sum: i64 = 0;
         var codes: [8]i64 = undefined;
         var ncodes: usize = 0;
@@ -552,13 +552,13 @@ const Echo = struct {
     back: *io.Queue([]u8),
     pending: List(u8) = .{},
 
-    pub fn write(self: *Echo, bytes: []const u8) io.Error!void {
+    pub fn write(self: *Echo, bytes: []const u8) !void {
         self.pending.append_slice(self.a, bytes) catch return error.out_of_memory;
         var src = io.BytesReader.init(self.pending.items);
         var r = framing.Reader{ .r = src.reader() };
         const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; }) orelse { r.deinit(self.a); return; }; // 一条还没写完
         var arena = mem.Arena.init(self.a);
-        const run_write: Fn() io.Error!void = || => {
+        const run_write: Fn() !void = || => {
             const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
             var out: List(u8) = .{};
             var ow = io.ListWriter{ .list = &out, .a = self.a };
@@ -592,7 +592,7 @@ const QueueReader = struct {
     cur: []u8 = &.{},
     at: usize = 0,
 
-    pub fn read(self: *QueueReader, buf: []u8) io.Error!usize {
+    pub fn read(self: *QueueReader, buf: []u8) !usize {
         if (self.at == self.cur.len) {
             if (self.cur.len > 0) mem.free(self.a, self.cur);
             self.cur = &.{};
@@ -618,7 +618,7 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var g = io.Group.init(fs, a);
         try g.spawn(run_ep, .{ &ep, &calc as Handler });
         const r1 = try ep.call(a, "double", 21 as i64, i64);

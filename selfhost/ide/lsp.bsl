@@ -68,7 +68,7 @@ const TraceFile = struct {
         return outcome;
     }
 
-    pub fn write(self: *TraceFile, bytes: []const u8) io.Error!void {
+    pub fn write(self: *TraceFile, bytes: []const u8) !void {
         if (self.file) |f| f.write_all(io.blocking(), bytes) catch return error.write_failed;
     }
 
@@ -125,12 +125,12 @@ pub const Server = struct {
     }
 
     // 跑到 exit；回来以前停掉后台的线程（它往 srv 里发诊断：srv 要比它活得长）。没做完的改动、备注不等
-    pub fn serve(self: *Server, srv: *lsp.Server) jsonrpc.Error!u8 {
+    pub fn serve(self: *Server, srv: *lsp.Server) !u8 {
         // 每个请求、通知记一行到 basalt-out/lsp-trace/<进程号>.log（起服务的目录下：CLion、VS Code 都在项目的根上起）——查编辑器发了什么、
         // 哪个慢；几个服务同时跑各写各的，一天以前的删掉（2026-12-14 加的：用户的 CLion 里语义着色不出来、沙箱里好好的，要看真实的请求）
         var trace = TraceFile.open("basalt-out/lsp-trace");
         if (trace.file != null) srv.trace_to(&trace as io.Writer);
-        const exit_value: jsonrpc.Error!u8 = srv.run(self as lsp.Handler);
+        const exit_value: !u8 = srv.run(self as lsp.Handler);
         trace.close();
         self.stop();
         return exit_value;
@@ -459,7 +459,7 @@ pub const Server = struct {
     // ------------------------------------------------------------ 分析
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
-    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) anyerror!void {
+    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
         const path = try lsp.uri_to_path(a, uri);
         const doc = (try srv.docs.get(a, uri)) orelse return;
         var g = self.session_lock.lock(self.fs);
@@ -484,7 +484,7 @@ pub const Server = struct {
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
-    fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) mem.Error!void {
+    fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) !void {
         const e = mem.create(self.a, Entry) catch |cause| { an.destroy(); return cause; };
         e.* = .{ .path = mem.dupe(self.a, u8, path) catch |cause| { mem.destroy(self.a, e); an.destroy(); return cause; }, .an, .version };
         self.replace(path, e) catch |cause| { mem.free(self.a, e.path); mem.destroy(self.a, e); an.destroy(); return cause; };
@@ -553,7 +553,7 @@ pub const Server = struct {
     }
 
     // 表里 path 的分析换成 e（null 是拿掉）；换下来的那份还有请求在查的由最后一个查完的放
-    fn replace(self: *Server, path: []const u8, e: ?*Entry) mem.Error!void {
+    fn replace(self: *Server, path: []const u8, e: ?*Entry) !void {
         var g = self.table_lock.lock(self.fs);
         const old = self.analyses.remove(path);
         if (e) |n| (self.analyses.put(self.a, n.path, n) catch |cause| { g.deinit(); return cause; });
@@ -653,7 +653,7 @@ const Diagnostics = struct {
     }
 
     // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
-    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) anyerror!void {
+    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
         for f in files {
             if (f.path.len != 0) (self.set(srv, tmp, f.path, .found, json_text(tmp, f.items.items) catch |cause| { g.deinit(); return cause; }) catch |cause| { g.deinit(); return cause; });
@@ -662,7 +662,7 @@ const Diagnostics = struct {
     }
 
     // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
-    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) anyerror!void {
+    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
             for f in old.value.files.items {
@@ -711,7 +711,7 @@ const Diagnostics = struct {
     }
 
     // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
-    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) anyerror!void {
+    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) !void {
         const empty = items.len <= 2; // "[]"
         var f: *File = undefined;
         if (self.files.get(path)) |existing| f = existing else {
@@ -757,17 +757,17 @@ const Diagnostics = struct {
 };
 
 // 两个 Diagnostic[] 的 JSON 并成一个（null 是没有；至少一个不是 null）
-fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 {
+fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) ![]const u8 {
     const p = x orelse return y.!;
     const q = y orelse return p;
     return fmt.alloc_print(a, $"[{p[1 .. ^1]},{q[1 .. ^1]}]");
 }
 
-fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) mem.Error![]const u8 {
+fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) ![]const u8 {
     var out: List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     json.write_with(w.writer(), v, lsp.json_options) catch { out.deinit(a); return error.out_of_memory; };
-    const outcome: mem.Error![]const u8 = out.to_owned_slice(a);
+    const outcome: ![]const u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -841,7 +841,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     for *f in &failures { f.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const s = try json.parse(Seen, al, body, .{});
             if (s.method) |m| {
@@ -918,7 +918,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var seen: u32 = 0;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const s = try json.parse(Seen, al, body, .{});
             if (s.method) |m| {
@@ -987,7 +987,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var others: u32 = 0;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const m = try json.parse(Seen, al, body, .{});
             const method = m.method orelse continue;
@@ -1050,7 +1050,7 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     var seen: List([]const u8) = .{};
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const m = try json.parse(Seen, al, body, .{});
             if (m.method) |name| {
@@ -1084,7 +1084,7 @@ const Staged = struct {
     fixed: []const u8 = "",
     switched: bool = false,
 
-    pub fn read(self: *Staged, buf: []u8) io.Error!usize {
+    pub fn read(self: *Staged, buf: []u8) !usize {
         if (!self.switched) {
             const n = try self.first.read(buf);
             if (n > 0) return n;

@@ -47,7 +47,7 @@ fn forward_item(mode: u32) ReadResult {
     return result;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const names = [_][*:0]const u8{ "", "missing" };
     io.redirect_output(sink, null);
     bs_err_trace(true, "outer.bsl", 3, "outer");

@@ -106,7 +106,7 @@ fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
     };
 }
 
-pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
+pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     if (posix.darwin) return error.unsupported;
     const bytes = os_read_file(d.a, exe) orelse return error.launch_failed;
     d.files.push(d.a, bytes) catch return error.out_of_memory;
@@ -117,7 +117,7 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
 }
 
 // 起程序：fork 出的子进程声明被跟踪、关地址随机化、execv；它在 exec 后收到 SIGTRAP 停下，父进程等到这一停
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     if (!supported_host) return error.unsupported;
     const a = d.a;
     // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
@@ -135,7 +135,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         if (posix.pipe_cloexec(&fds) != 0) { parsed.deinit(t); scratch.deinit(); return error.launch_failed; };
         d.output = .{ .handle = fds[0] as i64 };
     }
-    const run_os_launch: Fn() DebugError!void = || => {
+    const run_os_launch: Fn() !void = || => {
         const pid = fork();
         if (pid < 0) return error.launch_failed;
         if (pid == 0) { // 子进程：只调异步信号安全的函数
@@ -188,7 +188,7 @@ fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
     return outcome;
 }
 
-fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) anyerror!void {
+fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) !void {
     var tmp: [10]u8 = undefined;
     var n: usize = 0;
     var x = v;
@@ -207,7 +207,7 @@ fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) anyerror!void {
 }
 
 // PIE 的加载地址：/proc/<pid>/maps 里这个可执行文件偏移 0 的那一行的起始地址（取最小的）
-fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
+fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
     var p: List(u8) = .{};
     p.append_slice(a, "/proc/") catch { p.deinit(a); return error.out_of_memory; };
     push_num(&p, a, pid) catch { p.deinit(a); return error.out_of_memory; };
@@ -227,7 +227,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
         for c in line[0..dash] { v = v * 16 + hex_val(c); }
         if (best == null or v < best.!) best = v;
     }
-    const outcome: DebugError!u64 = best orelse { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
+    const outcome: !u64 = best orelse { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
     mem.free(a, maps);
     p.deinit(a);
     return outcome;
@@ -278,7 +278,7 @@ fn mem_poke(d: *Debugger, addr: u64, byte: u8) bool {
     return ptrace(pt_poke, d.tid as i32, addr, nw) == 0;
 }
 
-pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) !void {
     if (posix.darwin) return error.unsupported;
     var one: [1]u8 = undefined;
     if (!os_mem_read(d, bp.addr, &one)) return error.system_error;
@@ -294,18 +294,18 @@ pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
     bp.inserted = false;
 }
 
-fn get_regs(d: *Debugger, regs: *[27]u64) DebugError!void {
+fn get_regs(d: *Debugger, regs: *[27]u64) !void {
     if (ptrace(pt_getregs, d.tid as i32, 0, #int_from_ptr(regs)) != 0) return error.system_error;
 }
 
-fn set_rip(d: *Debugger, rip: u64) DebugError!void {
+fn set_rip(d: *Debugger, rip: u64) !void {
     var regs: [27]u64 = undefined;
     try get_regs(d, &regs);
     regs[r_rip] = rip;
     if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
 }
 
-pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+pub fn os_reg(d: *Debugger, r: Reg) !u64 {
     if (posix.darwin) return error.unsupported;
     var regs: [27]u64 = undefined;
     try get_regs(d, &regs);
@@ -323,7 +323,7 @@ pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     };
 }
 
-pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
     if (!os_mem_read(d, addr, buf)) {
         mem.free(a, buf);
@@ -361,7 +361,7 @@ fn wait_thread(tid: i32, status: *i32) i32 {
 
 // 和 Delve 一样，给每个其他线程单独发 SIGSTOP，在信号交给目标以前截住。
 // 先收齐再撤 int3，否则工作线程会穿过临时还原的断点。撞上真实事件时保存现场，不能吞掉它。
-fn park_peers(d: *Debugger) DebugError!void {
+fn park_peers(d: *Debugger) !void {
     if (!supported_host) return error.unsupported;
     var i: usize = 0;
     while (i < d.tids.items.len) {
@@ -404,14 +404,14 @@ fn park_peers(d: *Debugger) DebugError!void {
     }
 }
 
-fn release_peers(d: *Debugger) DebugError!void {
+fn release_peers(d: *Debugger) !void {
     while (d.parked.pop()) |id| {
         if (ptrace(pt_cont, id as i32, 0, 0) != 0 and posix.errno() != 3) return error.system_error;
     }
 }
 
 // 等子进程的下一次停下，翻成事件。single：这是单步请求之后
-fn wait_event(d: *Debugger, single: bool) DebugError!Event {
+fn wait_event(d: *Debugger, single: bool) !Event {
     var status: i32 = 0;
     var tid: i32 = 0;
     wait: while (true) {
@@ -506,7 +506,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     }
 }
 
-pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+pub fn os_resume(d: *Debugger, single: bool) !Event {
     if (posix.darwin) return error.unsupported;
     if (d.done) return error.bad_state;
     var sig: u64 = 0;
@@ -552,14 +552,14 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
     return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
 }
 
-pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
+pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_function(name) catch return error.no_symbols) orelse return null;
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
@@ -659,7 +659,7 @@ pub fn os_refresh(d: *Debugger) void {
     p.deinit(a);
 }
 
-fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64) DebugError!void {
+fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64) !void {
     const bytes = os_read_file(a, path) orelse return error.not_found;
     const img = elf.parse(bytes) catch { mem.free(a, bytes); return error.no_symbols; };
     const bias = img.load_bias(lo) catch { mem.free(a, bytes); return error.no_symbols; };
@@ -686,7 +686,7 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
 }
 
 // 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
-pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     if (posix.darwin) return error.unsupported;
     os_refresh(d);
     var raw: [27]u64 = undefined;
@@ -710,7 +710,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         first = false;
         if (!ok or regs.rip == 0) break;
     }
-    const outcome: DebugError![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
+    const outcome: ![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -739,13 +739,13 @@ fn frame_chain_step(d: *Debugger, m: unwind.Mem, regs: *eh_frame.Regs, first: bo
     return regs.rip != 0;
 }
 
-pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     return d.dwarf.!.type_info(out, ti) catch return error.no_symbols;
 }
 
-pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
+pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     return d.dwarf.!.fields(out, ti) catch return error.no_symbols;
@@ -763,7 +763,7 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
 }
 
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
@@ -803,7 +803,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
 
-pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+pub fn os_regs(d: *Debugger) !unwind.Regs {
     var regs: [27]u64 = undefined;
     try get_regs(d, &regs);
     var r = unwind.Regs.init();
@@ -814,13 +814,13 @@ pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
-pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
+pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
     const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
-    const outcome: DebugError!?u64 = at + d.base;
+    const outcome: !?u64 = at + d.base;
     arena.deinit();
     return outcome;
 }
@@ -828,7 +828,7 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
 // 观察点：struct user 里 u_debugreg 在偏移 848，PTRACE_POKEUSER 写 DR0～3、DR7
 const dr_base: u64 = 848;
 
-pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) !void {
     if (posix.darwin) return error.unsupported;
     try set_watch_thread(d.tid as i32, w, on); // 停着的这个线程必须成功
     for t in d.tids.items {
@@ -836,7 +836,7 @@ pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     }
 }
 
-fn set_watch_thread(pid: i32, w: Watch, on: bool) DebugError!void {
+fn set_watch_thread(pid: i32, w: Watch, on: bool) !void {
     const cur = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 7 * 8, 0));
     var dr7 = cur;
     const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);

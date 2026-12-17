@@ -269,7 +269,7 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     const al = arena.allocator();
     const dir = fmt.alloc_print(al, $"basalt-out/doc-test-{time.Instant.now().ns}").!;
     io.blocking().make_path(dir) catch {};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         const src =
             \\// 平面几何。
             \\

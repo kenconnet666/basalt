@@ -115,7 +115,7 @@ pub const DateTime = struct {
 
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格。月日时分秒超范围、格式不对是 error.syntax
-    pub fn parse(s: []const u8) ParseError!DateTime {
+    pub fn parse(s: []const u8) !DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
         d.year = (try p.digits(4)) as i32;
@@ -151,7 +151,7 @@ pub const DateTime = struct {
         return d;
     }
 
-    pub fn format(self: DateTime, w: io.Writer, spec: fmt.Spec) io.Error!void {
+    pub fn format(self: DateTime, w: io.Writer, spec: fmt.Spec) !void {
         _ = spec;
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}");
         if (self.offset == 0) return w.write("Z");
@@ -286,7 +286,7 @@ pub fn android_tzdata_entry(d: []const u8, name: []const u8) ?[]const u8 {
 }
 
 // 解析 TZif：第 2 版起跳过 32 位的那段、读 64 位的，再读尾部的 POSIX TZ 规则
-pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
+pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     if (d.len < 44 or d[0..4] != "TZif") return error.bad_data;
     var at: usize = 0;
     var size: usize = 4; // 时刻几个字节
@@ -536,11 +536,11 @@ const DateParser = struct {
         return true;
     }
 
-    fn expect(self: *DateParser, c: u8) ParseError!void {
+    fn expect(self: *DateParser, c: u8) !void {
         if (!self.eat(c)) return error.syntax;
     }
 
-    fn digits(self: *DateParser, n: usize) ParseError!u32 {
+    fn digits(self: *DateParser, n: usize) !u32 {
         if (self.i + n > self.s.len) return error.syntax;
         var v: u32 = 0;
         for c in self.s[self.i .. self.i + n] {

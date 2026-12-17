@@ -262,7 +262,7 @@ pub const Dwarf = struct {
     s: Sections,
     units: []Unit,
 
-    pub fn open(a: mem.Allocator, s: Sections) Error!Dwarf {
+    pub fn open(a: mem.Allocator, s: Sections) !Dwarf {
         var units: List(Unit) = .{};
         const rollback: Fn() void = || => {
             for u in units.items { free_abbrevs(a, u.abbrevs); }
@@ -309,7 +309,7 @@ pub const Dwarf = struct {
     }
 
     // 地址 → 帧（最里面的在前；内联的每层一帧）。没有这个地址的信息是 false。字符串拷进 out
-    pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) Error!bool {
+    pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) !bool {
         for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
             if (try self.lookup_unit(out, u, addr, frames)) return true;
@@ -469,7 +469,7 @@ pub const Dwarf = struct {
         return self.name_of(ou, od, depth + 1);
     }
 
-    fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *List(Frame)) Error!bool {
+    fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *List(Frame)) !bool {
         const Match = struct { die: Die, depth: u32 };
         var stack: List(Match) = .{};
         var best: List(Match) = .{}; // 走到过的最深的一串（走完整棵子树以后栈已经空了）
@@ -517,7 +517,7 @@ pub const Dwarf = struct {
         }
         // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
         var funcs: List(Match) = .{};
-        const run_lookup_unit: Fn() Error!bool = || => {
+        const run_lookup_unit: Fn() !bool = || => {
             for m in best.items {
                 if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
             }
@@ -562,7 +562,7 @@ pub const Dwarf = struct {
     }
 
     // 单元的行号程序头：版本、各个常数、目录和文件表（字符串指回段里；表是从 out 分配的）
-    fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) Error!?LineHeader {
+    fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) !?LineHeader {
         const off = u.stmt_list orelse return null;
         const sec = self.s.line;
         if (off as usize >= sec.len) return null;
@@ -621,7 +621,7 @@ pub const Dwarf = struct {
     }
 
     // 跑行号程序：addr 落在哪一行（取地址不超过 addr、下一行比 addr 大的那行）
-    fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) Error!?Row {
+    fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) !?Row {
         var c = Cursor{ .order = self.s.order, .b = h.prog };
         var st = LineState{ .is_stmt = h.default_is_stmt };
         var prev: ?Row = null; // 上一行（地址已定，等下一行的地址来确定范围）
@@ -778,9 +778,9 @@ pub const Dwarf = struct {
     }
 
     // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
-    pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) Error![]Var {
+    pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) ![]Var {
         var vars: List(Var) = .{};
-        const run_locals_at: Fn() Error![]Var = || => {
+        const run_locals_at: Fn() ![]Var = || => {
             for *u in self.units {
                 if (!self.unit_contains(u, addr)) continue;
                 const Scope = struct { depth: u32, base: []const u8, site: usize };
@@ -845,7 +845,7 @@ pub const Dwarf = struct {
                         depth += 1;
                     }
                 }
-                const exit_value: Error![]Var = vars.to_owned_slice(out) catch { scopes.deinit(out); return error.out_of_memory; };
+                const exit_value: ![]Var = vars.to_owned_slice(out) catch { scopes.deinit(out); return error.out_of_memory; };
                 scopes.deinit(out);
                 return exit_value;
             }
@@ -858,7 +858,7 @@ pub const Dwarf = struct {
 
     // DWARF 数组经常只记录元素类型和 DW_TAG_subrange_type。沿固定长度数组、
     // typedef 与限定符迭代求字节数，避免为计算布局递归创建类型名。
-    fn array_bytes(self: *const Dwarf, off: usize) Error!u32 {
+    fn array_bytes(self: *const Dwarf, off: usize) !u32 {
         var at = off;
         var count: u64 = 1;
         for _ in [0..32) {
@@ -890,7 +890,7 @@ pub const Dwarf = struct {
     }
 
     // 类型 DIE（.debug_info 里的绝对偏移）→ 名字、大小、种类；typedef / const / volatile 跟到底下的类型
-    pub fn type_info(self: *const Dwarf, out: mem.Allocator, off: u32) Error!frame.TypeInfo {
+    pub fn type_info(self: *const Dwarf, out: mem.Allocator, off: u32) !frame.TypeInfo {
         var at = off as usize;
         var hops: u32 = 0;
         while (hops < 16) : (hops += 1) {
@@ -927,9 +927,9 @@ pub const Dwarf = struct {
     }
 
     // 结构体类型 DIE 的数据成员：名字、类型、偏移
-    pub fn fields(self: *const Dwarf, out: mem.Allocator, off: u32) Error![]frame.Field {
+    pub fn fields(self: *const Dwarf, out: mem.Allocator, off: u32) ![]frame.Field {
         var list: List(frame.Field) = .{};
-        const run_fields: Fn() Error![]frame.Field = || => {
+        const run_fields: Fn() ![]frame.Field = || => {
             var at = off as usize;
             var hops: u32 = 0;
             // 先跟 typedef / const 到结构体本身
@@ -967,7 +967,7 @@ pub const Dwarf = struct {
     }
 
     // 函数体断点优先用编译器标出的序言终点。优化后的叶函数可能在入口就已进入正文。
-    pub fn next_row_after(self: *const Dwarf, out: mem.Allocator, addr: u64) Error!?u64 {
+    pub fn next_row_after(self: *const Dwarf, out: mem.Allocator, addr: u64) !?u64 {
         for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
@@ -996,7 +996,7 @@ pub const Dwarf = struct {
     }
 
     // 标签名按状态号生成，只有对应恢复函数内的标签可以用来定位帧。
-    pub fn coro_site(self: *const Dwarf, entry: u64, label: []const u8) Error!?u64 {
+    pub fn coro_site(self: *const Dwarf, entry: u64, label: []const u8) !?u64 {
         for *u in self.units {
             if (!self.unit_contains(u, entry)) continue;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
@@ -1022,7 +1022,7 @@ pub const Dwarf = struct {
     }
 
     // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
-    pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
+    pub fn find_function(self: *const Dwarf, name: []const u8) !?u64 {
         var best: ?u64 = null;
         for *u in self.units {
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
@@ -1040,7 +1040,7 @@ pub const Dwarf = struct {
 
     // 同一语句可能因越界检查、协程恢复分派等被拆到多个不连续的区间。
     // 每个实体函数或内联调用点只取首地址，防止一次执行连续停在同一行。
-    fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *List(u64), start: usize) Error!void {
+    fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *List(u64), start: usize) !void {
         const addresses = hits.items[start..];
         if (addresses.len < 2) return;
         const owners = try mem.alloc(a, usize, addresses.len);
@@ -1078,7 +1078,7 @@ pub const Dwarf = struct {
     }
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
-    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) Error!?u64 {
+    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) !?u64 {
         if (all) |items| items.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
@@ -1160,7 +1160,7 @@ const LineHeader = struct {
     }
 
     // 文件号 → 完整路径（相对的拼上目录和单元的 comp_dir；从 out 分配）
-    fn path(self: *const LineHeader, out: mem.Allocator, u: *const Unit, idx: u64) Error![]const u8 {
+    fn path(self: *const LineHeader, out: mem.Allocator, u: *const Unit, idx: u64) ![]const u8 {
         var name: []const u8 = "";
         var dir: []const u8 = "";
         if (self.version >= 5) {
@@ -1194,7 +1194,7 @@ const LineHeader = struct {
 };
 
 // 版本 5 的目录 / 文件表：先是格式（内容类型 + form 的几对），再是个数和各项
-fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*List([]const u8), files: ?*List(LineFile)) Error!void {
+fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*List([]const u8), files: ?*List(LineFile)) !void {
     const nfmt = c.u8_() as usize;
     var fmts: [8]AbbrevAttr = undefined;
     if (nfmt > 8) return error.unsupported;
@@ -1222,7 +1222,7 @@ fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
 }
 
 // 缩写表：编号一般是 1、2、3… 连着的；不连着的不支持
-fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
+fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) ![]Abbrev {
     var out: List(Abbrev) = .{};
     const rollback: Fn() void = || => {
         for ab in out.items { mem.free(a, ab.attrs); }
@@ -1252,7 +1252,7 @@ fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
             return error.out_of_memory; } }) catch { attrs.deinit(a); rollback();
                 return error.out_of_memory; };
     }
-    const outcome: Error![]Abbrev = out.to_owned_slice(a) catch { rollback(); return error.out_of_memory; };
+    const outcome: ![]Abbrev = out.to_owned_slice(a) catch { rollback(); return error.out_of_memory; };
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;
 }

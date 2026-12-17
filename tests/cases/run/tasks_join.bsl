@@ -22,13 +22,13 @@ async fn greet(fs: io.Io) co.Task([]const u8) {
 
 const Boom = error{boom};
 
-async fn fail_soon(fs: io.Io) co.Task(Boom!u32) {
+async fn fail_soon(fs: io.Io) co.Task(!u32) {
     await io.sleep_op(fs, .from_ms(1)) catch {};
     return error.boom;
 }
 
 // 睡得久：被取消时记下来
-async fn sleepy(fs: io.Io, ms: u64, value: u32, canceled: *bool) co.Task(io.Canceled!u32) {
+async fn sleepy(fs: io.Io, ms: u64, value: u32, canceled: *bool) co.Task(!u32) {
     await io.sleep_op(fs, .from_ms(ms)) catch |e| {
         canceled.* = true;
         return e;
@@ -59,7 +59,7 @@ async fn parent(fs: io.Io, canceled: *bool) co.Task(void) {
     _ = await io.all(fs, .{sleepy(fs, 30000, 0, canceled)});
 }
 
-fn nested(fs: io.Io, a: mem.Allocator) anyerror!void {
+fn nested(fs: io.Io, a: mem.Allocator) !void {
     var canceled = false;
     var g = io.Group.init(fs, a);
     try g.spawn(parent, .{ fs, &canceled });
@@ -69,7 +69,7 @@ fn nested(fs: io.Io, a: mem.Allocator) anyerror!void {
     if (canceled) io.println("nested canceled") else io.println("nested not canceled");
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var b = exercise(io.blocking(), "blocking");
     b.run();

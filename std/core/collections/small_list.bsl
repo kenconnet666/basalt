@@ -40,7 +40,7 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         return self.heap.len == 0;
     }
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
         if (self.heap.len == 0 and self.count < n) {
             self.inline_buf[self.count] = x;
             self.count += 1;

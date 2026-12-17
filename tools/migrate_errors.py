@@ -3,6 +3,7 @@
 
   x catch |e| return e   ->  try x
   x.?                    ->  x.!
+  E!T、anyerror!T        ->  !T
 """
 import argparse
 import os
@@ -45,6 +46,12 @@ def rewrite(src, tree):
         if "unwrap".encode() in words and words[-1] == b"unwrap":
             if src[end - 2:end] == b".?":
                 edits.append((end - 1, end, b"!"))
+        if words[-1] == b"error_union_type":  # E!T -> !T：去掉错误集，种类交给推断
+            kids = [all_nodes[j] for j in children(all_nodes, i)]
+            es = next((k for k in kids if k[1][0] == b"set"), None)
+            if es and src[es[3]:es[3] + 1] == b"!":
+                edits.append((es[2], es[3], b""))
+            continue
         if words[-1] != b"catch_expr":
             continue
         op = re.match(rb"(\d+)-(\d+)", rest)
@@ -84,7 +91,7 @@ def one(compiler, path, write):
     total = 0
     for _ in range(6):
         src = path.read_bytes()
-        if b".?" not in src and b"catch |" not in src:
+        if b".?" not in src and b"catch |" not in src and not re.search(rb"[A-Za-z_\]]!", src):
             break
         r = subprocess.run([compiler, "dump", "ast", str(path)], capture_output=True, timeout=120,
                            env={**os.environ, "BASALT_DAEMON": "0"})

@@ -10,7 +10,7 @@ import std.core.mem;
 const run: usize = 16;
 
 // 按 less 排好（稳定）
-pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) mem.Error!void {
+pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) !void {
     if (items.len <= run) {
         insertion(items, less);
         return;

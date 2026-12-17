@@ -22,7 +22,7 @@ pub const Input = struct {
 
     // 读一个头（到空行为止，含空行）：返回指在 buf 里的那段，到下一次 read_head 之前有效。连接一个字节都没来就关了是 null；
     // 头比缓冲大是 head_too_large；读到一半关了是 truncated
-    pub fn read_head(self: *Input) Error!?[]const u8 {
+    pub fn read_head(self: *Input) !?[]const u8 {
         self.floor = 0;
         self.compact();
         var scanned: usize = 0;
@@ -64,7 +64,7 @@ pub const Input = struct {
     }
 
     // 往缓冲后面读一些；连接关了是假
-    fn fill(self: *Input) Error!bool {
+    fn fill(self: *Input) !bool {
         if (self.eof) return false;
         const n = self.r.read(self.buf[self.end..]) catch return error.read_failed;
         if (n == 0) {
@@ -76,7 +76,7 @@ pub const Input = struct {
     }
 
     // 最多 out.len 个：先给缓冲里的，空了再读；0 是连接关了
-    pub fn read(self: *Input, out: []u8) Error!usize {
+    pub fn read(self: *Input, out: []u8) !usize {
         if (self.start == self.end) {
             self.start = self.floor;
             self.end = self.floor;
@@ -96,7 +96,7 @@ pub const Input = struct {
     }
 
     // 一行（不含行尾，最多 limit 个字节），分块的长度行、尾部用
-    fn read_line(self: *Input, limit: usize) Error![]const u8 {
+    fn read_line(self: *Input, limit: usize) ![]const u8 {
         self.compact();
         var from: usize = 0;
         while (true) {
@@ -122,7 +122,7 @@ pub const BodyReader = struct {
     framing: Framing,
     left: u64 = 0, // length：还剩多少；chunked：这一块还剩多少
     done: bool = false,
-    failure: ?Error = null,
+    failure: ?anyerror = null,
 
     pub fn init(in: *Input, framing: Framing, length: u64) BodyReader {
         return .{ .in, .framing, .left = length, .done = framing == .none or (framing == .length and length == 0) };
@@ -132,7 +132,7 @@ pub const BodyReader = struct {
         return self as io.Reader;
     }
 
-    pub fn read(self: *BodyReader, out: []u8) io.Error!usize {
+    pub fn read(self: *BodyReader, out: []u8) !usize {
         if (self.failure != null) return error.read_failed;
         return self.next(out) catch |e| {
             self.failure = e;
@@ -140,7 +140,7 @@ pub const BodyReader = struct {
         };
     }
 
-    fn next(self: *BodyReader, out: []u8) Error!usize {
+    fn next(self: *BodyReader, out: []u8) !usize {
         if (self.done or out.len == 0) return 0;
         switch (self.framing) {
             .none => return 0,
@@ -174,7 +174,7 @@ pub const BodyReader = struct {
     }
 
     // 下一块的长度行；长度 0 是最后一块：读掉尾部的头字段
-    fn chunk_header(self: *BodyReader) Error!void {
+    fn chunk_header(self: *BodyReader) !void {
         const line = try self.in.read_line(4096);
         const semi = line.index_of_byte(';') orelse line.len;
         const digits = line[0..semi].trim_chars(" \t");
@@ -206,7 +206,7 @@ pub const BodyReader = struct {
     }
 
     // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large）
-    pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize) Error![]u8 {
+    pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize) ![]u8 {
         var list: List(u8) = .{};
         while (true) {
             list.ensure_capacity(a, list.items.len + 16384) catch { list.deinit(a); return error.out_of_memory; };
@@ -219,7 +219,7 @@ pub const BodyReader = struct {
             list.items = list.items.ptr[0 .. list.items.len + n];
             if (list.items.len > limit) { list.deinit(a); return error.body_too_large; };
         }
-        const outcome: Error![]u8 = list.to_owned_slice(a) catch { list.deinit(a); return error.out_of_memory; };
+        const outcome: ![]u8 = list.to_owned_slice(a) catch { list.deinit(a); return error.out_of_memory; };
         if (outcome) |_| {} else |_| { list.deinit(a); }
         return outcome;
     }
@@ -237,7 +237,7 @@ pub const BodyWriter = struct {
         return self as io.Writer;
     }
 
-    pub fn write(self: *BodyWriter, data: []const u8) io.Error!void {
+    pub fn write(self: *BodyWriter, data: []const u8) !void {
         if (self.finished) return error.write_failed;
         if (data.len == 0) return;
         switch (self.framing) {
@@ -266,12 +266,12 @@ pub const BodyWriter = struct {
         }
     }
 
-    pub fn flush(self: *BodyWriter) io.Error!void {
+    pub fn flush(self: *BodyWriter) !void {
         return self.w.flush();
     }
 
     // 写完了：分块的写最后的 0 块；按长度的没写够是错
-    pub fn finish(self: *BodyWriter) io.Error!void {
+    pub fn finish(self: *BodyWriter) !void {
         if (self.finished) return;
         self.finished = true;
         if (self.framing == .chunked) (try self.w.write("0\r\n\r\n"));

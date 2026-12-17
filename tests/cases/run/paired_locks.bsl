@@ -13,7 +13,7 @@ fn increment(counter: *sync.Locked(u32)) void {
     });
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var counter = sync.Locked(u32){ .value = 9 };
     increment(&counter);
     increment(&counter);

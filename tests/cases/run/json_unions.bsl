@@ -51,7 +51,7 @@ fn show_any(v: Any) []const u8 {
     };
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
 
@@ -71,7 +71,7 @@ pub fn main() anyerror!void {
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
     var out: List(u8) = .{};
-    const run_main: Fn() anyerror!void = || => {
+    const run_main: Fn() !void = || => {
         var ow = io.ListWriter{ .list = &out, .a };
         try json.write(ow.writer(), c);
         try ow.writer().write(" ");

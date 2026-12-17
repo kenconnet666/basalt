@@ -22,7 +22,7 @@ pub fn os_poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
 
 const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（SOCKET 是 64 位）
 
-pub fn os_lib_open(path: []const u8) LibraryError!*anyopaque {
+pub fn os_lib_open(path: []const u8) !*anyopaque {
     var wide: [2048]u16 = undefined;
     const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, &wide, (wide.len - 1) as i32); // MB_ERR_INVALID_CHARS
     if (n <= 0) return error.invalid_path;

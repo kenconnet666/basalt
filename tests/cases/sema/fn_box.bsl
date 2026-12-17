@@ -1,7 +1,7 @@
 // #fn_box 的编译期检查（syntax.md 第 13.3 节）：要 mem.Allocator，跟 std 接成包
 import std.core.mem;
 
-fn boxes(a: mem.Allocator) anyerror!void {
+fn boxes(a: mem.Allocator) !void {
     const k: i32 = 2;
     const j: i32 = 3;
     const f: Fn(i32) i32 = try #fn_box(a, [k] |x| => x + j); // #error(S002): #fn_box keeps only the values it lists; add 'j'

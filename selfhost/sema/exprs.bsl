@@ -1057,7 +1057,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     switch (u.op) {
         .bang => {
             const v = check(b, u.operand, if (expected != null and expected.!.data == .vector) expected else tt.bool_t);
-            if (v.data == .type_value) return type_value(b, error_enum_type(b.ctx(), v.data.type_value, u.operand.span), n.span);
+            if (v.data == .type_value) return type_value(b, bang_type(b.ctx(), v.data.type_value, u.operand, u.operand.span), n.span);
             if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
             const e = coerce(b, v, tt.bool_t);
             if (e.data == .bool_) return mk(b, tt.bool_t, n.span, .{ .bool_ = !e.data.bool_ });
@@ -2398,7 +2398,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
         return error_expr(b, n.span);
     }
     if (b.func != null and b.paste == null) { // 贴进来的函数体里，return 出的是那段体
-        const f = b.func.?;
+        const f = b.func.!;
         const ret = fn_body_ret(f);
         if (ret.data != .error_union and !ret.has_error_branch()) {
             rep(b, "S002", n.span, $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'");
@@ -2554,7 +2554,8 @@ fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
 // 错误集 → 装得下它的错误集
 fn error_set_to(b: *Body, e: *hir.Expr, to: *Type, ts: *types.ErrorSetInfo) *hir.Expr {
     const fs = e.ty.data.error_set;
-    if (fs.subset_of(ts)) return cast_to(b, e, to, .error_set);
+    // 过渡期：任意错误（!T 的错误）可以交给写了具体错误集的地方；旧错误集删掉时一起去掉
+    if (fs.any or fs.subset_of(ts)) return cast_to(b, e, to, .error_set);
     var missing: List(u8) = .{};
     var n: u32 = 0;
     if (fs.any) {

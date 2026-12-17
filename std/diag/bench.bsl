@@ -39,7 +39,7 @@ const Baseline = struct {
     benches: []Result = &.{},
 };
 
-const Bench = *fn () anyerror!void;
+const Bench = *fn () !void;
 
 // 生成的 main 调的：benches 是基准表，error_names 是按编号排的错误名
 export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {

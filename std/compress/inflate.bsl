@@ -76,7 +76,7 @@ fn sym_entry(comptime code: Code, sym: u32) u32 {
 
 // 按码长建解码表：主表 2^bits 项，码长超过 bits 的同一个前缀接一张子表（放在主表后面）。
 // 码超额都不行；不完整的只在全空（距离码全是 0）、或者只有一个长 1 的码时可以，而且码长的码不行（同 zlib）
-fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) Error!void {
+fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) !void {
     var count = #zero([16]u32);
     for l in lens { count[l] += 1; }
     count[0] = 0;
@@ -167,7 +167,7 @@ pub const Decompressor = struct {
     a: mem.Allocator,
     src: io.Reader,
     container: Container,
-    failure: ?Error = null, // 读到坏数据（read 报了 read_failed）的原因
+    failure: ?anyerror = null, // 读到坏数据（read 报了 read_failed）的原因
     in_buf: []u8,
     in_pos: usize = keep_back,
     in_end: usize = keep_back,
@@ -188,7 +188,7 @@ pub const Decompressor = struct {
     fixed_built: bool = false, // 表里现在是固定码的
     tables: *Tables,
 
-    pub fn init(a: mem.Allocator, src: io.Reader, container: Container) mem.Error!Decompressor {
+    pub fn init(a: mem.Allocator, src: io.Reader, container: Container) !Decompressor {
         const in_buf = try mem.alloc(a, u8, in_len);
         const win = mem.alloc(a, u8, win_len) catch |err| { mem.free(a, in_buf); return err; };
         const tables = mem.create(a, Tables) catch |err| { mem.free(a, win); mem.free(a, in_buf); return err; };
@@ -207,7 +207,7 @@ pub const Decompressor = struct {
     }
 
     // 读进 buf；0 是流完了。坏数据是 error.read_failed（原因在 failure）
-    pub fn read(self: *Decompressor, buf: []u8) io.Error!usize {
+    pub fn read(self: *Decompressor, buf: []u8) !usize {
         if (buf.len == 0) return 0;
         while (self.rpos == self.wpos) {
             if (self.failure != null) return error.read_failed;
@@ -229,7 +229,7 @@ pub const Decompressor = struct {
     }
 
     // 解一段（给出去的都给完了才调）：窗口后面不够就把最后 32 KiB 挪到前面
-    fn fill(self: *Decompressor) Error!void {
+    fn fill(self: *Decompressor) !void {
         if (self.wpos >= slide_at) {
             const shift = self.wpos - window_len;
             mem.copy(self.win[0..window_len], self.win[shift..self.wpos]);
@@ -280,7 +280,7 @@ pub const Decompressor = struct {
     // ------------------------------------------------ 位
 
     // 输入缓冲用完了：留下最后 8 个字节，后面从底下读
-    fn refill_input(self: *Decompressor) Error!void {
+    fn refill_input(self: *Decompressor) !void {
         if (self.in_eof) return;
         mem.copy(self.in_buf[0..keep_back], self.in_buf[self.in_end - keep_back .. self.in_end]);
         const n = self.src.read(self.in_buf[keep_back..]) catch return error.read_failed;
@@ -290,12 +290,12 @@ pub const Decompressor = struct {
     }
 
     // 位缓冲里至少 n 位（n ≤ 56）；输入完了垫 0（吃到垫的由 check_overread 查出来）
-    fn need(self: *Decompressor, n: u32) Error!void {
+    fn need(self: *Decompressor, n: u32) !void {
         while (self.bitsleft < n) (try self.pull_byte());
     }
 
     // 补一个字节进位缓冲（输入缓冲空了从底下读，读完了垫 0）
-    fn pull_byte(self: *Decompressor) Error!void {
+    fn pull_byte(self: *Decompressor) !void {
         if (self.in_pos == self.in_end) (try self.refill_input());
         if (self.in_pos < self.in_end) {
             self.bitbuf |= (self.in_buf[self.in_pos] as u64) << (self.bitsleft as u6);
@@ -307,7 +307,7 @@ pub const Decompressor = struct {
         self.bitsleft += 8;
     }
 
-    fn check_overread(self: *const Decompressor) Error!void {
+    fn check_overread(self: *const Decompressor) !void {
         if (self.bitsleft < self.overread * 8) return error.truncated;
     }
 
@@ -319,14 +319,14 @@ pub const Decompressor = struct {
         return v;
     }
 
-    fn bits(self: *Decompressor, n: u32) Error!u32 {
+    fn bits(self: *Decompressor, n: u32) !u32 {
         try self.need(n);
         const v = self.take(n);
         try self.check_overread();
         return v;
     }
 
-    fn byte(self: *Decompressor) Error!u8 {
+    fn byte(self: *Decompressor) !u8 {
         return (try self.bits(8)) as u8;
     }
 
@@ -337,7 +337,7 @@ pub const Decompressor = struct {
 
     // ------------------------------------------------ 容器
 
-    fn header(self: *Decompressor) Error!void {
+    fn header(self: *Decompressor) !void {
         self.hist_floor = self.wpos;
         self.member_out = 0;
         switch (self.container) {
@@ -354,7 +354,7 @@ pub const Decompressor = struct {
         self.state = .block_header;
     }
 
-    fn gzip_header(self: *Decompressor) Error!void {
+    fn gzip_header(self: *Decompressor) !void {
         var crc: u32 = 0;
         var head: [10]u8 = undefined;
         for i in [0..10) { head[i] = try self.byte(); }
@@ -391,7 +391,7 @@ pub const Decompressor = struct {
         self.check = 0;
     }
 
-    fn trailer(self: *Decompressor) Error!void {
+    fn trailer(self: *Decompressor) !void {
         self.sum();
         self.align_byte();
         switch (self.container) {
@@ -420,7 +420,7 @@ pub const Decompressor = struct {
     }
 
     // gzip 后面还有数据就是下一个成员
-    fn next_member(self: *Decompressor) Error!void {
+    fn next_member(self: *Decompressor) !void {
         if (self.in_pos == self.in_end) (try self.refill_input());
         if (self.in_pos < self.in_end) {
             self.state = .header;
@@ -432,7 +432,7 @@ pub const Decompressor = struct {
 
     // ------------------------------------------------ 块
 
-    fn block_header(self: *Decompressor) Error!void {
+    fn block_header(self: *Decompressor) !void {
         if (self.last_block) {
             self.state = .trailer;
             return;
@@ -468,7 +468,7 @@ pub const Decompressor = struct {
         }
     }
 
-    fn dynamic_header(self: *Decompressor) Error!void {
+    fn dynamic_header(self: *Decompressor) !void {
         const nlit = 257 + (try self.bits(5));
         const ndist = 1 + (try self.bits(5));
         const npre = 4 + (try self.bits(4));
@@ -511,7 +511,7 @@ pub const Decompressor = struct {
     }
 
     // 不压缩的块：先拿位缓冲里的整字节，再直接从输入缓冲拷。假：先停下（要等底下读）
-    fn stored(self: *Decompressor) Error!bool {
+    fn stored(self: *Decompressor) !bool {
         while (self.stored_left > 0 and self.wpos < limit) {
             if (self.bitsleft >= 8) {
                 self.win[self.wpos] = self.take(8) as u8;
@@ -539,7 +539,7 @@ pub const Decompressor = struct {
     // 霍夫曼编码的块：一直解到块结束或者窗口满；假：先停下（要等底下读）。输入缓冲里够 8 个字节走快路：
     // 一次补满位缓冲、不查；不够了走慢路 slow_symbol。快路的位缓冲、位置放在局部变量里
     // （写输出的字节可能和任何字段重叠，放在字段里每写一个字节都要重新读）
-    fn huffman(self: *Decompressor) Error!bool {
+    fn huffman(self: *Decompressor) !bool {
         const lit: [*]const u32 = &self.tables.litlen;
         const dt: [*]const u32 = &self.tables.dist;
         const out: [*]u8 = self.win.ptr;
@@ -631,7 +631,7 @@ pub const Decompressor = struct {
     // 慢路解一个符号：先按位缓冲里现有的位查（更高的位不知道），这个符号连额外位、距离要的位都在里面才解，
     // 不够就补一个字节再查——只补这个符号真要的（sync flush 的数据后面对面可能还没发，多要几位会卡在 read 上）。
     // 要补的得等底下读、窗口里又有解出来还没交出去的：先不解（.wait）
-    fn slow_symbol(self: *Decompressor) Error!Step {
+    fn slow_symbol(self: *Decompressor) !Step {
         const lit = &self.tables.litlen;
         const dt = &self.tables.dist;
         while (true) {
@@ -697,11 +697,11 @@ pub const Decompressor = struct {
 };
 
 // 一次解完：data 整个是压缩的流，结果从 a 分配
-pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) Error![]u8 {
+pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = try Decompressor.init(a, src.reader(), container);
     var out: List(u8) = .{};
-    const run_decompress: Fn() Error![]u8 = || => {
+    const run_decompress: Fn() ![]u8 = || => {
         while (true) {
             try out.ensure_capacity(a, out.items.len + 64 * 1024);
             const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure orelse error.out_of_memory;
@@ -778,7 +778,7 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     joined.append_slice(a, tail) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
     var src = io.BytesReader.init(joined.items);
     var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         var sink: [8192]u8 = undefined;
         while ((try d.read(&sink)) != 0) {}
         try #expect(d.rest() == tail);

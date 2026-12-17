@@ -33,7 +33,7 @@ fn reader() void {
     sync.unregister_reader();
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
     for *t in &ts { t.* = try thread.spawn(a, .{}, reader, .{}); }

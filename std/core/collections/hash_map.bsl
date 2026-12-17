@@ -91,7 +91,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 放进去；已经有这个键就换掉值
-    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) mem.Error!void {
+    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) !void {
         const h = #hash(k);
         if (self.find(k, h)) |i| {
             self.slots[i].value = v;
@@ -191,7 +191,7 @@ pub const HashMap(K: type, V: type) = struct {
     // 满了：删过的多（东西不到一半）就原样大小重排，不然容量翻倍（少走的那条路，同 List.grow）
     @cold
     @inline(.never)
-    fn grow(self: *Self, a: mem.Allocator) mem.Error!void {
+    fn grow(self: *Self, a: mem.Allocator) !void {
         const cap = self.slots.len;
         var want: usize = 8;
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
@@ -252,7 +252,7 @@ pub const Set(K: type) = struct {
     }
 
     // 放进去；返回原来有没有
-    pub fn put(self: *Self, a: mem.Allocator, k: K) mem.Error!bool {
+    pub fn put(self: *Self, a: mem.Allocator, k: K) !bool {
         if (self.map.contains(k)) return true;
         try self.map.put(a, k, .{});
         return false;

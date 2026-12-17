@@ -23,7 +23,7 @@ fn to_half(bits: u16) u16 {
     return #bit_cast(u16, #bit_cast(bf16, bits) as f16);
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     if (from_half(0x3e00) != 0x3fc0 or to_half(0x3fc0) != 0x3e00) return error.half;
     if (narrow(0x3f808000) != 0x3f80 or narrow(0x3f818000) != 0x3f82) return error.tie;
     if (narrow(0x00008000) != 0 or narrow(0x00008001) != 1) return error.tiny;

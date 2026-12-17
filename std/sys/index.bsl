@@ -35,7 +35,7 @@ pub fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
 }
 
 const Stderr = struct {
-    pub fn write(self: *Stderr, bytes: []const u8) io.Error!void {
+    pub fn write(self: *Stderr, bytes: []const u8) !void {
         _ = self;
         bs_write_stderr(bytes.ptr, bytes.len);
     }
@@ -62,7 +62,7 @@ pub const Library = struct {
     // 载进来：给全路径最稳。Windows 给全路径时它依赖的 DLL 也先在它自己的目录里找（LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR，
     // 同 Python 的 ctypes；不然只在程序的目录、系统目录、PATH 里找），给名字时按 LoadLibraryW 的规矩找；
     // Linux 的 dlopen 带 RTLD_NOW：缺符号这时就报（依赖照 RUNPATH / LD_LIBRARY_PATH 找）
-    pub fn open(path: []const u8) LibraryError!Library {
+    pub fn open(path: []const u8) !Library {
         if (path.len == 0 or path.len >= 2048) return error.invalid_path;
         return .{ .handle = try os_lib_open(path) };
     }

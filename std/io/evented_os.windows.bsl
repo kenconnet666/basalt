@@ -37,7 +37,7 @@ const FilePos = struct { pos: u64, append: bool };
 const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
 const UdpScratch = struct { wb: WsaBuf, flags: u32, from_len: i32, from: [28]u8, sa: SockAddr };
 
-pub fn ev_init(a: mem.Allocator) InitError!Backend {
+pub fn ev_init(a: mem.Allocator) !Backend {
     const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
     return .{ .a, .port, .files = .{}, .socks = .{}, .accept_ex = 0, .connect_ex = 0, .entries = undefined, .count = 0, .at = 0 };
 }
@@ -95,7 +95,7 @@ pub fn ev_cancel(b: *Backend, e: *EvOp) void {
 
 // ---------------------------------------------------------------- 句柄：接到完成端口上
 
-pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) FsError!File {
+pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
     const f = try open_file(path, opts, true);
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
     if (CreateIoCompletionPort(h, b.port, 0, 0) == null) {
@@ -117,7 +117,7 @@ pub fn ev_owns_file(b: *const Backend, h: i64) bool {
     return b.files.contains(h);
 }
 
-pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) NetError!void {
+pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null) return error.system_resources;
     b.socks.put(b.a, s.handle, v6) catch return error.system_resources;
 }
@@ -133,7 +133,7 @@ fn drop_socket(b: *Backend, s: Socket) void {
 }
 
 // overlapped 地打开目录、接完成端口
-pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
+pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     const h = try watch_open_path(path, true);
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, h as usize), b.port, 0, 0) == null) {
         _ = CloseHandle(#ptr_from_int(*anyopaque, h as usize));
@@ -143,7 +143,7 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
 }
 
 // 父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
-pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
+pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
     var c = try spawn_child(cmd, true);
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for end in ends {
@@ -185,7 +185,7 @@ pub fn ev_after_pool(b: *Backend, e: *EvOp) void {
 // ---------------------------------------------------------------- 等的操作
 
 // 交上去就失败了的套接字操作：结果填好，马上返回
-fn failed(e: *EvOp, err: NetError) Start {
+fn failed(e: *EvOp, err: anyerror) Start {
     e.op.res = .{ .sock = err };
     return .done;
 }
@@ -215,7 +215,7 @@ pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offs
     return .pending;
 }
 
-pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) FsError!usize {
+pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) !usize {
     _ = canceled; // 撤掉的带着 STATUS_CANCELLED 完成
     const status = e.os.status;
     var n: usize = 0;
@@ -248,7 +248,7 @@ pub fn ev_start_watch(b: *Backend, e: *EvOp, w: WatchReq) Start {
     return .pending;
 }
 
-pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) FsError!usize {
+pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) !usize {
     _ = b;
     _ = canceled;
     if (e.os.status == 0x10C) return 0; // STATUS_NOTIFY_ENUM_DIR：系统的缓冲满了
@@ -285,7 +285,7 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     return .pending;
 }
 
-pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) NetError!Socket {
+pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) !Socket {
     _ = canceled;
     const s = Socket{ .handle = e.aux as i64 };
     if (e.os.status != 0) {
@@ -343,7 +343,7 @@ pub fn ev_start_local_connect(b: *Backend, e: *EvOp, path: []const u8) Start {
     return .pool;
 }
 
-pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) NetError!Socket {
+pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) !Socket {
     _ = canceled;
     const s = Socket{ .handle = e.aux as i64 };
     if (e.os.status != 0) {
@@ -376,7 +376,7 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
 }
 
 // 收发、UDP 发的结果：字节数
-pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) NetError!usize {
+pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
     _ = b;
     _ = canceled;
     if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(s, &e.os.ov);
@@ -421,7 +421,7 @@ pub fn ev_start_recv_from(b: *Backend, e: *EvOp, r: RecvReq) Start {
     return .pending;
 }
 
-pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) NetError!Datagram {
+pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Datagram {
     _ = b;
     _ = canceled;
     const u = &e.scratch as *UdpScratch;
@@ -467,7 +467,7 @@ fn zero_ov(offset: u64) WinOverlapped {
 }
 
 // 读写文件没交出去时的错误
-fn win_rw_failed(err: u32, is_write: bool) FsError!usize {
+fn win_rw_failed(err: u32, is_write: bool) !usize {
     if ((err == 38 or err == 109) and !is_write) return 0; // ERROR_HANDLE_EOF、ERROR_BROKEN_PIPE（管道的另一头关了）
     if (err == 112) return error.no_space; // ERROR_DISK_FULL
     return if (is_write) error.write_failed else error.read_failed;

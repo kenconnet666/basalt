@@ -27,7 +27,7 @@ fn b_then_a() void {
     gb.deinit();
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const al = mem.c_allocator();
     var t1 = try thread.spawn(al, .{}, a_then_b, .{});
     t1.join();

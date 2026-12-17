@@ -15,7 +15,7 @@ import std.core.mem;
 const n: usize = 256;
 const spv = #gpu_module("kernels/scale.bsl");
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var dev = try gpu.Device.init(a);
     var src = dev.buffer(f32, n) catch |err| { dev.deinit(); return err; };

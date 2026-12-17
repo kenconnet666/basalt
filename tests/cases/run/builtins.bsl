@@ -18,7 +18,7 @@ import builtin;
 // #size_of 在 C 里是 sizeof；编译期（comptime、数组的长度）按 C 的布局算，两边要一样
 const P = struct { a: u8, b: u32, c: u64 };
 const E = error{bad};
-const Big = struct { p: ?P, e: E!u16, s: []const u8, arr: [3]u16 };
+const Big = struct { p: ?P, e: !u16, s: []const u8, arr: [3]u16 };
 const U = union(enum) { i: i64, f: f32, none };
 @layout(.packed) const Packed = struct { a: u8, b: u32 };
 const Pair = struct { x: f32, y: f32 };

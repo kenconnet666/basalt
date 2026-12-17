@@ -18,17 +18,17 @@ fn f32_bits(b: u32) f32 {
     return #bit_cast(f32, b);
 }
 
-fn expect_text(got: []const u8, want: []const u8) anyerror!void {
+fn expect_text(got: []const u8, want: []const u8) !void {
     if (got != want) io.println($"got {got}, want {want}");
     try #expect(got == want);
 }
 
-fn expect_f64(v: f64, want: []const u8) anyerror!void {
+fn expect_f64(v: f64, want: []const u8) !void {
     var buf: [64]u8 = undefined;
     try expect_text(try fmt.buf_print(&buf, $"{v}"), want);
 }
 
-fn expect_f32(v: f32, want: []const u8) anyerror!void {
+fn expect_f32(v: f32, want: []const u8) !void {
     var buf: [64]u8 = undefined;
     try expect_text(try fmt.buf_print(&buf, $"{v}"), want);
 }
@@ -108,11 +108,11 @@ test "随机的位：写出来读回来一样" {
     }
 }
 
-fn bits64(s: []const u8) anyerror!u64 {
+fn bits64(s: []const u8) !u64 {
     return #bit_cast(u64, fmt.parse_f64(s) catch return error.invalid_number);
 }
 
-fn bits32(s: []const u8) anyerror!u32 {
+fn bits32(s: []const u8) !u32 {
     return #bit_cast(u32, fmt.parse_f32(s) catch return error.invalid_number);
 }
 

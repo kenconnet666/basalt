@@ -15,7 +15,7 @@ pub const List(T: type) = struct {
     cap: usize = 0,
 
     // 先分配好 n 个的地方
-    pub fn init_capacity(a: mem.Allocator, n: usize) mem.Error!Self {
+    pub fn init_capacity(a: mem.Allocator, n: usize) !Self {
         var self: Self = .{};
         try self.ensure_capacity(a, n);
         return self;
@@ -37,7 +37,7 @@ pub const List(T: type) = struct {
 
     // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后 List 是空的
     @releases
-    pub fn to_owned_slice(self: *Self, a: mem.Allocator) mem.Error![]T {
+    pub fn to_owned_slice(self: *Self, a: mem.Allocator) ![]T {
         const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.* = .{};
         return out;
@@ -55,7 +55,7 @@ pub const List(T: type) = struct {
     }
 
     // 至少能放 n 个（不够时按两倍长）
-    pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
+    pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) !void {
         if (n <= self.cap) return;
         return self.grow(a, n);
     }
@@ -64,7 +64,7 @@ pub const List(T: type) = struct {
     // 不内联：push 这些热的内联进调用方时不把扩容的代码一起带进去
     @cold
     @inline(.never)
-    fn grow(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
+    fn grow(self: *Self, a: mem.Allocator, n: usize) !void {
         var cap = if (self.cap < 8) 8 else self.cap * 2;
         if (cap < n) cap = n;
         const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
@@ -73,7 +73,7 @@ pub const List(T: type) = struct {
     }
 
     // 放到最后
-    pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
         const n = self.items.len;
         if (n == self.cap) (try self.grow(a, n + 1));
         self.items = self.items.ptr[0 .. n + 1];
@@ -81,7 +81,7 @@ pub const List(T: type) = struct {
     }
 
     // 一串都放到最后
-    pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) mem.Error!void {
+    pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) !void {
         const n = self.items.len;
         try self.ensure_capacity(a, n + xs.len);
         self.items = self.items.ptr[0 .. n + xs.len];
@@ -98,7 +98,7 @@ pub const List(T: type) = struct {
     }
 
     // 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
-    pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) mem.Error!void {
+    pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) !void {
         const n = self.items.len;
         _ = self.items.ptr[0..n][i..]; // i ≤ 长度（debug 档查）
         try self.ensure_capacity(a, n + 1);
@@ -109,7 +109,7 @@ pub const List(T: type) = struct {
     }
 
     // 把 [start, start + n) 换成 xs（长度可以不同，后面的跟着挪；同 Zig 的 replaceRange）
-    pub fn replace_range(self: *Self, a: mem.Allocator, start: usize, n: usize, xs: []const T) mem.Error!void {
+    pub fn replace_range(self: *Self, a: mem.Allocator, start: usize, n: usize, xs: []const T) !void {
         const old = self.items.len;
         const end = start + n;
         _ = self.items[start..end]; // 范围在里面（debug 档查）
@@ -149,7 +149,7 @@ pub const List(T: type) = struct {
     }
 
     // 拷一份（元素按值拷）
-    pub fn clone(self: *const Self, a: mem.Allocator) mem.Error!Self {
+    pub fn clone(self: *const Self, a: mem.Allocator) !Self {
         var out = try Self.init_capacity(a, self.items.len);
         out.items = out.items.ptr[0..self.items.len];
         for x, i in self.items, [0..) { out.items[i] = x; }
@@ -162,7 +162,7 @@ import std.core.testing;
 test "replace_range：变长、变短、一样长、在末尾" {
     const a = testing.allocator();
     var xs: List(u8) = .{};
-    const run_checks: Fn() anyerror!void = || => {
+    const run_checks: Fn() !void = || => {
         try xs.append_slice(a, "hello world");
         try xs.replace_range(a, 6, 5, "basalt!");
         try #expect(xs.items == "hello basalt!");

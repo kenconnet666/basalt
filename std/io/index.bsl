@@ -38,26 +38,26 @@ export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
 }
 
 const Stdout = struct {
-    pub fn write(self: *Stdout, bytes: []const u8) Error!void {
+    pub fn write(self: *Stdout, bytes: []const u8) !void {
         _ = self;
         bs_write_stdout(bytes.ptr, bytes.len);
     }
 
-    pub fn flush(self: *Stdout) Error!void {
+    pub fn flush(self: *Stdout) !void {
         _ = self;
         bs_flush_stdout();
     }
 };
 
 const Stderr = struct {
-    pub fn write(self: *Stderr, bytes: []const u8) Error!void {
+    pub fn write(self: *Stderr, bytes: []const u8) !void {
         _ = self;
         bs_write_stderr(bytes.ptr, bytes.len);
     }
 };
 
 const Stdin = struct {
-    pub fn read(self: *Stdin, buf: []u8) Error!usize {
+    pub fn read(self: *Stdin, buf: []u8) !usize {
         _ = self;
         const n = bs_read_stdin(buf.ptr, buf.len);
         if (n < 0) return error.read_failed;

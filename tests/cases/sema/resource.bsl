@@ -20,7 +20,7 @@ fn make() Res {
     return .{};
 }
 
-fn step() anyerror!void {}
+fn step() !void {}
 
 async fn managed() co.Gen(u32) {
     var r = make();
@@ -37,7 +37,7 @@ async fn conditional(stop: bool) co.Gen(u32) {
     yield r.n;
 }
 
-fn released_then_returned() anyerror!Res {
+fn released_then_returned() !Res {
     var r = make();
     step() catch |err| {
         r.deinit();
@@ -53,7 +53,7 @@ fn released_then_returned_plain() Res {
     return r; // #error(S022): already been released
 }
 
-fn early_manual(c: bool) anyerror!void {
+fn early_manual(c: bool) !void {
     var r = make(); // #error(S110): a 'return' between 'r' and its 'r.deinit()'
     try step();
     if (c) return;
@@ -75,7 +75,7 @@ fn drops() void {
 // ---------------------------------------------------------------- 不该报的
 
 // 初始化失败时释放，成功时交给调用方
-fn build() anyerror!Res {
+fn build() !Res {
     var r = make();
     step() catch |err| {
         r.deinit();
@@ -92,7 +92,7 @@ fn adjacent() void {
 }
 
 // 分支里先放了再 return：不漏
-fn branch_release(c: bool) anyerror!void {
+fn branch_release(c: bool) !void {
     var r = make();
     if (c) {
         r.deinit();

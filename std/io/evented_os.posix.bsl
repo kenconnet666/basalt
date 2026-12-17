@@ -31,7 +31,7 @@ const UdpScratch = struct { from: [28]u8, sa: SockAddr, iov: Iovec, msg: MsgHdr 
 // io_uring 只有 Linux 有（别的系统上同号的系统调用是别的）：编译期就知道，别的系统上用环的那些分支不生成
 const has_uring = builtin.os == .linux;
 
-pub fn ev_init(a: mem.Allocator) InitError!Backend {
+pub fn ev_init(a: mem.Allocator) !Backend {
     _ = a;
     return .{ .ring = Uring.init(), .wake_fd = -1, .wake_wr = -1, .wake_buf = 0, .wake_armed = false, .notified = false, .cq_head = 0, .cq_tail = 0 };
 }
@@ -126,7 +126,7 @@ pub fn ev_cancel(b: *Backend, e: *EvOp) void {
 
 // ---------------------------------------------------------------- 句柄：照常打开，不用登记
 
-pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) FsError!File {
+pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
     _ = b;
     return open_file(path, opts, false);
 }
@@ -142,7 +142,7 @@ pub fn ev_owns_file(b: *const Backend, h: i64) bool {
     return false;
 }
 
-pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) NetError!void {
+pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
     _ = b;
     _ = s;
     _ = v6;
@@ -154,12 +154,12 @@ pub fn ev_forget_socket(b: *Backend, h: i64) void {
 }
 
 // inotify 的 fd（Linux；读的时候交给 io_uring）、kqueue 的（macOS，交给常驻线程读）
-pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
+pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     _ = b;
     return watch_open_path(path, false);
 }
 
-pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
+pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
     _ = b;
     return spawn_child(cmd, false);
 }
@@ -188,7 +188,7 @@ pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offs
     return .pending;
 }
 
-pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) FsError!usize {
+pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) !usize {
     _ = b;
     _ = f;
     _ = offset;
@@ -203,7 +203,7 @@ pub fn ev_start_watch(b: *Backend, e: *EvOp, w: WatchReq) Start {
     return ev_start_rw(b, e, File{ .handle = w.h }, #int_from_ptr(w.buf.ptr), w.buf.len, no_offset, false);
 }
 
-pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) FsError!usize {
+pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) !usize {
     return ev_finish_rw(b, e, File{ .handle = -1 }, 0, false, canceled);
 }
 
@@ -215,7 +215,7 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     return .pending;
 }
 
-pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) NetError!Socket {
+pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) !Socket {
     _ = b;
     _ = l;
     if (e.os.res < 0) return if (canceled_or(e, canceled)) error.canceled else net_error_code(-e.os.res);
@@ -246,7 +246,7 @@ pub fn ev_start_local_connect(b: *Backend, e: *EvOp, path: []const u8) Start {
     return .pending;
 }
 
-pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) NetError!Socket {
+pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) !Socket {
     _ = b;
     const s = Socket{ .handle = e.aux as i64 };
     if (e.os.res < 0) {
@@ -264,7 +264,7 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
     return .pending;
 }
 
-pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) NetError!usize {
+pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
     _ = b;
     _ = s;
     if (e.os.res < 0) return if (canceled_or(e, canceled)) error.canceled else net_error_code(-e.os.res);
@@ -301,7 +301,7 @@ pub fn ev_start_recv_from(b: *Backend, e: *EvOp, r: RecvReq) Start {
     return .pending;
 }
 
-pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) NetError!Datagram {
+pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Datagram {
     _ = b;
     _ = s;
     const u = &e.scratch as *UdpScratch;
@@ -326,7 +326,7 @@ pub fn ev_finish_process_wait(b: *Backend, e: *EvOp, c: *Child) u32 {
 }
 
 // 交上去就失败了的套接字操作：结果填好，马上返回
-fn failed(e: *EvOp, err: NetError) Start {
+fn failed(e: *EvOp, err: anyerror) Start {
     e.op.res = .{ .sock = err };
     return .done;
 }
