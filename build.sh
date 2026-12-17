@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在 Linux（WSL 的 Debian 13）里构建 basalt、跑测试（同 build.ps1；docs/compiler.md 第 3 节）：
-#   bash build.sh [debug|release] [--test] [--pgo] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试；
+#   bash build.sh [debug|release] [--test] [--slow] [--pgo] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试；
+#   --slow：另外跑慢的自查（test-cases --o2-again；用户 2026-12-17 定平时不跑）；
 #   --pgo：编译器本体按 PGO 编（docs/build.md 第 4.6 节），打发布的包、换种子以前用
 # 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
 # 第一级再编自己出 build/<预设>/basalt-core（编得出来、能编自己才算数）和小客户端 build/<预设>/basalt。
@@ -10,12 +11,14 @@ cd "$(dirname "$0")"
 config=debug
 test=0
 pgo=0
+slow=0
 filter=""
 for a in "$@"; do
     case "$a" in
         debug|release) config=$a ;;
         --test) test=1 ;;
         --pgo) pgo=1 ;;
+        --slow) slow=1 ;;
         *) filter=$a ;;
     esac
 done
@@ -80,8 +83,10 @@ if [ "$test" = 1 ]; then
             fi
         fi
         step "test the workspace"
-        "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || fail "test-cases --o2-again" "${PIPESTATUS[*]}" # 没过的、跳过的和汇总都留着
-        step "test-cases --o2-again"
+        if [ "$slow" = 1 ]; then
+            "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || fail "test-cases --o2-again" "${PIPESTATUS[*]}" # 没过的、跳过的和汇总都留着
+            step "test-cases --o2-again"
+        fi
         if [ "$(uname -s)" = Darwin ] && [ -z "${LLDB_DEBUGSERVER_PATH:-}" ]; then
             # 官方包的 lldb 用苹果签过名的 debugserver（Xcode 命令行工具里的）：没签名的起不了被调试的程序
             # Xcode 的在 Contents/SharedFrameworks（xcode-select -p 是 Contents/Developer），只装了命令行工具的在 PrivateFrameworks

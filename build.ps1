@@ -4,6 +4,7 @@
 #                                和 basalt.exe（小客户端 selfhost/daemon/client.bsl：一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
 #   .\build.ps1 release          薄层按 release 编
 #   .\build.ps1 -Test            构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
+#   .\build.ps1 -Test -Slow      另外跑慢的自查：用例按 release 编后再过一遍 O2（test-cases --o2-again，两个平台各一分多钟；用户 2026-12-17 定平时不跑）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
 #   .\build.ps1 -Pgo             编译器本体按 PGO 编（docs/build.md 第 4.6 节）：打发布的包、换种子以前用，日常的构建不用
 param(
@@ -11,6 +12,7 @@ param(
     [switch]$Test,
     [string]$Filter = '',
     [switch]$Linux,
+    [switch]$Slow,
     [switch]$Pgo
 )
 $ErrorActionPreference = 'Stop'
@@ -22,6 +24,7 @@ Set-Location $PSScriptRoot
 if ($Linux) {
     $a = @($Config)
     if ($Test) { $a += '--test' }
+    if ($Slow) { $a += '--slow' }
     if ($Filter) { $a += $Filter }
     wsl -d Debian --cd $PSScriptRoot --exec bash build.sh @a
     exit $LASTEXITCODE
@@ -113,9 +116,11 @@ if ($Test) {
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'test the workspace'
         Pop-Location
-        & $Exe test-cases --o2-again | Where-Object { $_ -notmatch '^ok ' } # “再过一遍 O2”的自查（llvm.md 第 7 节）；没过的、跳过的和汇总都留着
-        if ($LASTEXITCODE) { $Failed = 1 }
-        Step 'test-cases --o2-again'
+        if ($Slow) {
+            & $Exe test-cases --o2-again | Where-Object { $_ -notmatch '^ok ' } # “再过一遍 O2”的自查（llvm.md 第 7 节）；没过的、跳过的和汇总都留着
+            if ($LASTEXITCODE) { $Failed = 1 }
+            Step 'test-cases --o2-again'
+        }
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
