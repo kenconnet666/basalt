@@ -1,0 +1,330 @@
+// 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出、非法指令、总线错误、算术异常……打出是什么、正在跑的测试（有的话）、
+// 调用栈，退出码 102（panic 是 101）。调试器挂着时不管（Windows 的未处理异常过滤器本来就轮不到；POSIX 上调试器先截信号）。
+// panic 打调用栈（bs_panic_stack）也在这里：同一套按平台走栈。
+//
+// Windows：未处理异常过滤器在另一个线程里报（栈溢出时出事的线程没有栈可用了），按出事时的 CONTEXT 用系统的
+// RtlLookupFunctionEntry / RtlVirtualUnwind 走栈（x64 和 ARM64 都按 .pdata；没有展开信息的是叶函数）。
+// POSIX：信号处理在备用栈上跑（std.sys.startup 给每个线程装的），先经展开器跨过信号帧往上走；没跨过去（静态链接的 musl：
+// sigreturn 的跳板没有展开信息）就按出事时的帧指针走。信号上下文、sigaction 的布局按系统、架构、C 库各不相同，
+// 下面的表照各自的头文件（Linux 的 uapi、glibc / musl / bionic、Darwin；对照 Zig 的 std/debug/cpu_context.zig、std/c.zig）。
+import builtin;
+import .output.{Buffer};
+import .streams;
+import .frames;
+
+extern fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void;
+extern fn bs_current_test() ?[*:0]const u8;
+extern fn bs_thread_init() void;
+extern fn _exit(code: i32) noreturn;
+extern fn setvbuf(file: *anyopaque, buf: ?[*]u8, mode: i32, size: usize) i32;
+
+// std.sys.startup 在进程开头调：装崩溃处理。开了消毒器时让给它的处理（报告更全），只把标准输出改成不缓冲：
+// 消毒器报了错直接中止进程，不刷 stdio 的缓冲，中止前写的都要在
+export fn bs_crash_install() void {
+    if (builtin.sanitize != .none) {
+        _ = setvbuf(streams.stream(1), null, if (builtin.os == .windows) 4 else 2, 0); // _IONBF
+        return;
+    }
+    bs_thread_init(); // 主线程的处理栈（Windows 是栈溢出时留的余量，POSIX 是备用栈）；别的线程起来时 std 调它
+    if (builtin.os == .windows) {
+        _ = SetUnhandledExceptionFilter(on_exception);
+    } else {
+        var act = Action{};
+        act.set(on_signal);
+        for sig in signals { _ = sigaction(sig, &act, null); }
+    }
+}
+
+// 打调用栈的时候（符号化本身出了 panic、崩溃）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
+threadlocal var in_stack_trace = false;
+
+pub const panic_stack = bs_panic_stack;
+
+// panic（std.diag.runtime 的 bs_panic）打调用栈：从这里开始走，运行时自己的帧按名字去掉（frames.FrameInfo.runtime）
+@inline(.never)
+export fn bs_panic_stack() void {
+    if (in_stack_trace) return;
+    in_stack_trace = true;
+    var pcs: [64]usize = undefined;
+    var n: u32 = 0;
+    if (builtin.os == .windows) {
+        // 同崩溃处理按上下文走：Windows ARM64 上 RtlCaptureStackBackTrace 跨过了生成的函数的帧（2026-12-13 CI 的 run/index_oob）
+        var ctx: Context = .{};
+        RtlCaptureContext(&ctx);
+        n = walk_context(&ctx, &pcs);
+    } else {
+        n = frames.capture_stack(&pcs, 64, 1);
+    }
+    frames.print_frames(&pcs, n, true);
+    in_stack_trace = false;
+}
+
+fn print_crash_frames(pcs: []usize) void {
+    if (in_stack_trace) return;
+    in_stack_trace = true;
+    frames.print_frames(pcs.ptr, pcs.len as u32, false);
+    in_stack_trace = false;
+}
+
+// ---------------------------------------------------------------- Windows
+
+// CONTEXT：整块按字节存（x64 1232 字节、ARM64 912 字节，16 对齐），只读写下面几个寄存器
+const arm64 = builtin.arch == "aarch64";
+const context_size: usize = if (arm64) 0x390 else 0x4d0;
+const Context = struct {
+    @align(16) bytes: [context_size]u8 = #zero([context_size]u8),
+
+    fn reg(self: *Context, offset: usize) *u64 {
+        return &self.bytes[offset] as *u64;
+    }
+    fn pc(self: *Context) *u64 {
+        return self.reg(if (arm64) 0x108 else 0xf8); // Pc / Rip
+    }
+    fn sp(self: *Context) *u64 {
+        return self.reg(if (arm64) 0x100 else 0x98); // Sp / Rsp
+    }
+    fn lr(self: *Context) *u64 {
+        return self.reg(0xf8); // ARM64 的 Lr
+    }
+};
+
+const ExceptionRecord = struct {
+    code: u32,
+    flags: u32,
+    record: ?*anyopaque,
+    address: ?*anyopaque,
+    count: u32,
+    info: [15]usize,
+};
+const ExceptionPointers = struct { record: *ExceptionRecord, context: *Context };
+
+// 在报告线程上：出事的线程的异常和它正在跑的测试（测试名是按线程的）
+const Crash = struct { info: *ExceptionPointers, running: ?[*:0]const u8 };
+
+fn on_exception(info: *ExceptionPointers) i32 {
+    streams.dump_capture(); // 这个测试到出事为止的输出
+    var crash = Crash{ .info, .running = bs_current_test() };
+    const thread = CreateThread(null, 1 << 20, report, &crash, 0, null);
+    if (thread != null) _ = WaitForSingleObject(thread, 10000);
+    _ = TerminateProcess(GetCurrentProcess(), 102);
+    return 1; // EXCEPTION_EXECUTE_HANDLER（到不了）
+}
+
+fn report(crash: *Crash) u32 {
+    const rec = crash.info.record;
+    var what: Buffer = .{};
+    switch (rec.code) {
+        0xc00000fd => what.text("stack overflow"),
+        0xc0000005 => {
+            what.text("access violation ");
+            what.text(switch (rec.info[0]) {
+                1 => "writing",
+                8 => "executing",
+                else => "reading",
+            });
+            what.text(" address ");
+            what.hex(rec.info[1]);
+        },
+        0xc000001d => what.text("illegal instruction"),
+        else => {
+            what.text("exception ");
+            what.hex(rec.code);
+        },
+    }
+    bs_crash_header(what.end_z(), crash.running);
+    var ctx = crash.info.context.*; // 走栈会改它
+    var pcs: [64]usize = undefined;
+    const n = walk_context(&ctx, &pcs);
+    // 异常位置指向出错的指令，符号化按返回地址减一
+    if (n != 0) pcs[0] += 1;
+    print_crash_frames(pcs[0..n]);
+    return 0;
+}
+
+// 按寄存器走栈：第一个是 ctx 的 PC，往后是一层层的返回地址
+fn walk_context(ctx: *Context, pcs: []usize) u32 {
+    var n: u32 = 0;
+    while (n < pcs.len) {
+        const pc = ctx.pc().*;
+        if (pc == 0) break;
+        pcs[n] = pc as usize;
+        n += 1;
+        const sp = ctx.sp().*;
+        var base: u64 = 0;
+        if (RtlLookupFunctionEntry(pc, &base, null)) |entry| {
+            var data: ?*anyopaque = null;
+            var frame: u64 = 0;
+            _ = RtlVirtualUnwind(0, base, pc, entry, ctx, &data, &frame, null);
+        } else if (arm64) {
+            ctx.pc().* = ctx.lr().*; // 叶函数：返回地址在 LR
+            ctx.lr().* = 0;
+        } else {
+            ctx.pc().* = #ptr_from_int(*const u64, sp as usize).*; // 叶函数：返回地址在栈顶
+            ctx.sp().* = sp + 8;
+        }
+        if (ctx.sp().* < sp) break; // 栈只往高处退；对不上就停
+    }
+    return n;
+}
+
+extern fn SetUnhandledExceptionFilter(filter: *fn (*ExceptionPointers) i32) ?*anyopaque;
+extern fn CreateThread(attrs: ?*anyopaque, stack: usize, start: *fn (*Crash) u32, arg: *Crash, flags: u32, id: ?*u32) ?*anyopaque;
+extern fn WaitForSingleObject(handle: *anyopaque, ms: u32) u32;
+extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
+extern fn GetCurrentProcess() *anyopaque;
+extern fn RtlCaptureContext(ctx: *Context) void;
+extern fn RtlLookupFunctionEntry(pc: u64, base: *u64, history: ?*anyopaque) ?*anyopaque;
+extern fn RtlVirtualUnwind(kind: u32, base: u64, pc: u64, entry: *anyopaque, ctx: *Context, data: *?*anyopaque, frame: *u64, pointers: ?*anyopaque) ?*anyopaque;
+
+// ---------------------------------------------------------------- POSIX
+
+const darwin = builtin.os == .macos;
+const mips = builtin.arch == "mips64el";
+const word = #size_of(usize);
+
+const sig_ill: i32 = 4;
+const sig_fpe: i32 = 8;
+const sig_segv: i32 = 11;
+const sig_bus: i32 = if (darwin or mips) 10 else 7;
+const signals = [_]i32{ sig_segv, sig_bus, sig_ill, sig_fpe };
+const bus_adraln: i32 = 1;
+
+// SA_SIGINFO | SA_ONSTACK | SA_NODEFER（报的时候又出事要能再进来，见 on_signal）
+const action_flags: u32 = if (darwin) 0x40 | 0x1 | 0x10 else if (mips) 0x8 | 0x08000000 | 0x40000000 else 0x4 | 0x08000000 | 0x40000000;
+
+const Handler = *fn (i32, *anyopaque, *anyopaque) void;
+
+// struct sigaction：处理函数、标志的位置按 C 库；掩码留空（全 0），整块比哪个 C 库的都大
+const handler_offset: usize = if (builtin.libc == "bionic" or (mips and builtin.libc == "glibc")) word else 0;
+const flags_offset: usize = if (darwin) 12 else if (builtin.libc == "bionic" or (mips and builtin.libc == "glibc")) 0 else if (builtin.arch == "s390x" and builtin.libc == "glibc") 12 else word + 128;
+const Action = struct {
+    words: [48]usize = #zero([48]usize),
+
+    fn set(self: *Action, handler: Handler) void {
+        const bytes = &self.words as [*]u8;
+        ((bytes + handler_offset) as *usize).* = #int_from_ptr(handler);
+        ((bytes + flags_offset) as *u32).* = action_flags;
+    }
+};
+
+// siginfo：si_code 在第三个 int（MIPS 是第二个）；si_addr 在 Linux 64 位的 16、32 位的 12，Darwin 的 24
+const code_offset: usize = if (mips) 4 else 8;
+const addr_offset: usize = if (darwin) 24 else if (word == 8) 16 else 12;
+
+// ucontext 里出事时的寄存器（字节偏移，-1 是没有）：sp、pc、帧指针、返回地址寄存器；kind 是按帧指针怎么往回走：
+//   above：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i686；32 位 ARM 的 ARM 状态下 LLVM 的 r11 也是）
+//   below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
+//   backchain：PPC64 的回链——0(sp) 是上一帧的栈顶，返回地址存在上一帧的 16(sp)；出事时常在入口，先看 LR
+//   none：不按帧指针走（s390x、MIPS：只靠展开器）
+const Walk = enum { above, below, backchain, none };
+const Regs = struct { sp: isize, pc: isize = -1, fp: isize = -1, lr: isize = -1, walk: Walk = .none };
+// Linux：uc_flags、uc_link、uc_stack 以后，x86_64 这类直接是 mcontext；AArch64 这类先有 128 字节的掩码区，mcontext 再按 16 对齐
+const regs: Regs = if (darwin and builtin.arch == "aarch64") .{ .sp = 264, .pc = 272, .fp = 248, .walk = .above } // 经 uc_mcontext 指针
+else if (darwin) .{ .sp = 72, .pc = 144, .fp = 64, .walk = .above } // 经 uc_mcontext 指针（__es 16 字节，再是 __ss）
+else if (builtin.arch == "x86_64") .{ .sp = 40 + 15 * 8, .pc = 40 + 16 * 8, .fp = 40 + 10 * 8, .walk = .above } // REG_RSP、REG_RIP、REG_RBP
+else if (builtin.arch == "aarch64") .{ .sp = 176 + 256, .pc = 176 + 264, .fp = 176 + 8 + 29 * 8, .walk = .above } // fault_address、x[0..30]、sp、pc
+else if (builtin.arch == "riscv64") .{ .sp = 176 + 2 * 8, .pc = 176, .fp = 176 + 8 * 8, .walk = .below } // pc、x1..x31：sp 是 x2、s0 是 x8
+else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp = 176 + 8 + 22 * 8, .walk = .below } // pc、r0..r31：sp 是 r3、fp 是 r22
+else if (builtin.arch == "powerpc64le") .{ .sp = 168 + 64 + 8, .pc = 168 + 64 + 32 * 8, .fp = 168 + 64 + 8, .lr = 168 + 64 + 36 * 8, .walk = .backchain } // gp_regs：r1、NIP、LNK
+else if (builtin.arch == "s390x") .{ .sp = 40 + 16 + 15 * 8 } // psw 以后 r0..r15：r15 是 sp
+else if (mips) .{ .sp = 40 + 29 * 8 } // r0..r31：$29 是 sp
+else if (builtin.arch == "armv7") .{ .sp = 20 + 12 + 13 * 4, .pc = 20 + 12 + 15 * 4, .fp = 20 + 12 + 11 * 4, .lr = 20 + 12 + 14 * 4, .walk = .above } // trap_no、error_code、oldmask，r0..r15
+else if (builtin.arch == "i686") .{ .sp = 20 + 7 * 4, .pc = 20 + 14 * 4, .fp = 20 + 6 * 4, .walk = .above } // gs fs es ds edi esi ebp esp … eip
+else .{ .sp = -1 };
+
+fn read_reg(uc: *anyopaque, offset: isize) usize {
+    if (offset < 0) return 0;
+    // Darwin 的 ucontext 里是 mcontext 的指针（第 48 字节）
+    const at = uc as [*]const u8;
+    const base = if (darwin) #ptr_from_int([*]const u8, ((at + 48) as *const usize).*) else at;
+    return ((base + offset as usize) as *const usize).*;
+}
+
+threadlocal var in_crash = false; // 这个线程正在报崩溃
+
+fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
+    // 报的时候又出事（栈不够、读调试信息出错）：SA_NODEFER 让它再进来，直接按崩溃退出——打了的那部分留着，退出码还是 102（不然内核杀掉是 139）
+    if (in_crash) _exit(102);
+    in_crash = true;
+    const bytes = info as [*]const u8;
+    const code = ((bytes + code_offset) as *const i32).*;
+    const addr = ((bytes + addr_offset) as *const usize).*;
+    const sp = read_reg(uc, regs.sp);
+    var what: Buffer = .{};
+    // 不对齐的访存（MIPS 这些不容忍的架构；qemu-user 不像内核那样代为模拟）：地址常在栈上，别报成栈溢出。
+    // 还要看地址真的不对齐：macOS 上线程碰到栈的保护页也报 SIGBUS / BUS_ADRALN（地址是对齐的）
+    if (sig == sig_bus and code == bus_adraln and (addr & 7) != 0) {
+        what.text("misaligned memory access at address ");
+        what.hex(addr);
+    } else if ((sig == sig_segv or sig == sig_bus) and sp != 0 and addr +% 65536 > sp and addr < sp +% 65536) {
+        what.text("stack overflow");
+    } else if (sig == sig_segv) {
+        what.text("access violation at address ");
+        what.hex(addr);
+    } else if (sig == sig_bus) {
+        what.text("bus error at address ");
+        what.hex(addr);
+    } else if (sig == sig_ill) {
+        what.text("illegal instruction");
+    } else {
+        what.text("arithmetic exception (signal ");
+        what.number(sig as u64);
+        what.text(")");
+    }
+    streams.dump_capture(); // 这个测试到出事为止的输出
+    bs_crash_header(what.end_z(), bs_current_test());
+    var pcs: [64]usize = undefined;
+    var n = frames.capture_stack(&pcs, 64, 0); // 经信号帧往上走到出事的函数
+    // 展开器没跨过信号帧：出事的 PC 不在里面，改按帧指针从出事时的上下文走
+    if (regs.walk != .none) {
+        const fault = read_reg(uc, regs.pc);
+        var crossed = false;
+        for pc in pcs[0..n] { crossed = crossed or pc -% 1 == fault; }
+        if (!crossed) {
+            const m = walk_frames(uc, &pcs);
+            if (m != 0) n = m;
+        }
+    }
+    print_crash_frames(pcs[0..n]);
+    _exit(102);
+}
+
+// 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
+// 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）
+fn walk_frames(uc: *anyopaque, pcs: []usize) u32 {
+    var fp = read_reg(uc, regs.fp);
+    var n: u32 = 0;
+    pcs[n] = read_reg(uc, regs.pc) + 1; // 同返回地址的写法（符号化统一减一）
+    n += 1;
+    const far: usize = 1 << 24;
+    if (regs.walk == .backchain) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
+        const lr = read_reg(uc, regs.lr);
+        if (lr != 0 and n < pcs.len) {
+            pcs[n] = lr;
+            n += 1;
+        }
+        while (n < pcs.len and fp != 0 and (fp & 15) == 0) {
+            const next = #ptr_from_int(*const usize, fp).*;
+            if (next <= fp or next - fp > far) break;
+            const ra = #ptr_from_int([*]const usize, next)[2];
+            if (ra == 0) break;
+            pcs[n] = ra;
+            n += 1;
+            fp = next;
+        }
+        return n;
+    }
+    while (n < pcs.len and fp != 0 and (fp & (word - 1)) == 0) {
+        const f = #ptr_from_int([*]const usize, if (regs.walk == .below) fp - 16 else fp);
+        const next = f[0];
+        const ra = f[1];
+        if (ra == 0) break;
+        pcs[n] = ra;
+        n += 1;
+        if (next <= fp or next - fp > far) break;
+        fp = next;
+    }
+    return n;
+}
+
+extern fn sigaction(sig: i32, act: ?*const Action, old: ?*Action) i32;

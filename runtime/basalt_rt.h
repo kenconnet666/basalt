@@ -48,14 +48,15 @@ uint8_t *bs_ctx_stack_limit(void *sp);
 
 [[noreturn]] void bs_panic(const char *msg, const char *file, int line); // std.diag.runtime：头、调用栈、测试里切回运行器，不然退出码 101
 [[noreturn]] void bs_exit_now(int code); // 写出 C 的流和覆盖率的数据，不跑 atexit、析构就结束进程
-void bs_panic_stack(void); // panic 打调用栈（这里按平台走栈，同崩溃处理）
+void bs_panic_stack(void); // panic 打调用栈（std.diag.runtime.crash：同崩溃处理按平台走栈）
 [[noreturn]] void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line); // #panic(msg)
 [[noreturn]] void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line); // x.! 出错：错误名
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
-void bs_platform_init(void); // 安装崩溃处理，按编译开关调整缓冲并启动热重载
+void bs_crash_install(void); // std.diag.runtime.crash：装崩溃处理（开了消毒器时只把标准输出改成不缓冲）
+void bs_platform_init(void); // C 运行时：basalt run --hot 编的起热重载的线程
 char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：
 // POSIX 上安装 / 释放备用栈；Windows 上预留栈溢出处理空间

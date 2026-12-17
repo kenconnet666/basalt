@@ -236,11 +236,6 @@ pub const Target = struct {
         return self.os == .windows or self.os == .linux or self.os == .android;
     }
 
-    // 运行时的栈展开也用 basalt 写的（std.diag.sym.unwind）：只有 Windows x64（.pdata 的展开信息；Linux 的 libbacktrace / _Unwind_Backtrace 照旧）
-    pub fn sym_unwind(self: Target) bool {
-        return self.os == .windows and self.arch == .x86_64;
-    }
-
     // Cortex-M（ARM 的 M 系列，只有 Thumb 指令）
     pub fn is_cortex_m(self: Target) bool {
         return self.bare_runtime() == "cortex_m";

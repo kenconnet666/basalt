@@ -13,7 +13,7 @@ extern fn realloc(p: ?[*]u8, size: usize) ?[*]u8;
 extern fn free(p: ?[*]u8) void;
 extern fn memcpy(dst: [*]u8, src: [*]const u8, size: usize) [*]u8;
 
-fn stream(fd: u32) *anyopaque {
+pub fn stream(fd: u32) *anyopaque {
     if (builtin.os == .windows) {
         return __acrt_iob_func(fd);
     } else if (builtin.os == .macos) {

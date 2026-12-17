@@ -7,7 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 # 头文件以外的双向入口。自举目标文件还带一个供调试器读取的全局符号。
-EXTRA = {"bs_co_after_panic", "bs_sym_lookup", "bs_sym_unwind",
+EXTRA = {"bs_co_after_panic", "bs_sym_lookup",
          "bs_test_main", "bs_debug_error_names"}
 WIDE = {"__divti3", "__modti3", "__udivti3", "__umodti3"}
 SYMBOL = r"(?:bs_\w+|__u?(?:div|mod)ti3)"
