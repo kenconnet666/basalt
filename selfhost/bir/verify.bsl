@@ -67,7 +67,7 @@ const Check = struct {
             for id, i in b.body.items, [0..) { (try self.define(id, bb, i + 1)); }
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret, .ret_void, .call_exit, .panic, .panic_error, .trap, .missing_case, .unreachable_ => {},
+                .ret, .ret_void, .call_exit, .tail, .panic, .panic_error, .trap, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
                     for cs in sw.cases { (try self.edge(bb, .{ .target = cs.target })); }
                     try self.edge(bb, .{ .target = sw.otherwise });
@@ -301,7 +301,7 @@ const Check = struct {
     fn call(self: *Check, c: ir.Call, at: Site, result: ?*Type) !void {
         if (!ir.callable(c.sig)) return error.signature;
         switch (c.target) {
-            .direct => |f| if (f.ty == null or f.ty.! != c.sig or f.variadic) return error.signature,
+            .direct => |f| if (f.ty == null or f.ty.! != c.sig or f.variadic != c.variadic or (c.variadic and !f.is_extern)) return error.signature,
             .indirect => |ptr| {
                 const sig = ir.callback(try self.use(ptr, at)) ?? return error.callback;
                 if (sig != c.sig) return error.signature;
@@ -324,9 +324,12 @@ const Check = struct {
             if (result != ft.ret or ft.ret.data == .noreturn) return error.return_type;
         } else if (ft.ret.data != .noreturn) return error.return_type;
         const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
-        if (c.args.len != params.len) return error.arity;
-        for arg, param in c.args, params {
+        if (c.args.len != params.len and !(c.variadic and c.args.len > params.len)) return error.arity;
+        for arg, param in c.args[0..params.len], params {
             if ((try self.use(arg, at)) != param) return error.argument_type;
+        }
+        for arg in c.args[params.len..] { // 变参的部分：提升过的标量
+            if (!ir.scalar(try self.use(arg, at))) return error.argument_type;
         }
     }
 
@@ -794,6 +797,10 @@ const Check = struct {
             .switch_ => |sw| (try self.dispatch(sw, at)),
             .unreachable_, .trap => {},
             .call_exit => |c| try self.call(c, at, null),
+            .tail => |c| {
+                if (c.sig.data.function.ret != self.f.ret) return error.return_type;
+                try self.call(c, at, if (self.f.ret.data == .noreturn) null else self.f.ret);
+            },
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
                 for pred in self.nodes[bb].pred.items {

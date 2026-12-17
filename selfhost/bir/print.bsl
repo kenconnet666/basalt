@@ -228,6 +228,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 w.write("  noreturn ").!;
                 call(w, c);
             },
+            .tail => |c| {
+                w.write("  tail ").!;
+                call(w, c);
+            },
             .trap => w.write("  trap").!,
             .panic => |id| w.print($"  panic %{id}").!,
             .panic_error => |id| w.print($"  panic_error %{id}").!,

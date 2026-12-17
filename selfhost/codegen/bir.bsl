@@ -18,17 +18,18 @@ import .exprs;
 import .intrinsics;
 import .stmts;
 
-pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
+pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8, note: []const u8 = "") void {
     var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
-    w.writer().print($"llvm fn {src.symbol} ({reason})\n").!;
+    if (note.len == 0) w.writer().print($"llvm fn {src.symbol} ({reason})\n").! else w.writer().print($"llvm fn {src.symbol} ({reason}) [{note}]\n").!;
 }
 
 pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
     defer arena.deinit();
     const a = arena.allocator();
-    const f = lower.lower(a, src, e.w.types, e.opts.checks) catch |err| {
-        fallback(e, src, #error_name(err));
+    var note: []const u8 = "";
+    const f = lower.lower(a, src, e.w.types, e.opts.checks, &note) catch |err| {
+        fallback(e, src, #error_name(err), note);
         return false;
     };
     var culprit: ?ir.Id = null;
@@ -539,6 +540,11 @@ const Output = struct {
                 stmts.switch_dispatch(e, self.values[sw.subject].a.!, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },
             .call_exit => |c| _ = self.call(c),
+            .tail => |c| {
+                e.last_call = null;
+                _ = self.call(c);
+                stmts.finish_tail(e);
+            },
             .trap => intrinsics.trap(e),
             .panic => |id| intrinsics.stop(e, self.values[id], false, b.span),
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),

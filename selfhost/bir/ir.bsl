@@ -18,7 +18,8 @@ pub const Target = union(enum) {
     method: struct { receiver: Id, slot: u32 },
     closure: Id,
 };
-pub const Call = struct { target: Target, sig: *Type, args: []const Id };
+// variadic：C 的变参函数，sig 之外多给的实参检查时按 C 的默认提升做好了
+pub const Call = struct { target: Target, sig: *Type, args: []const Id, variadic: bool = false };
 // 普通、回绕、饱和沿用 HIR 运算符。只有三个检查内建产生 ?T。
 pub const Binary = struct {
     op: hir.BinOp,
@@ -167,7 +168,8 @@ pub const Case = struct {
     hint: hir.Hint = .none,
 };
 pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, panic: Id, panic_error: Id, trap };
+// tail：return #tail f(…)，强制尾调用（musttail）后原样返回它的结果
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, tail: Call, panic: Id, panic_error: Id, trap };
 
 pub const Block = struct {
     params: RawList(Id) = .{},
