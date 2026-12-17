@@ -35,6 +35,7 @@ const ElfImage = struct {
     bias: u64,
     dw: ?Dwarf,
     image: ?elf.Elf = null, // macOS 的 dSYM 只用 DWARF
+    names: ?macho.MachO = null, // macOS：可执行文件自己的符号表（没有调试信息的函数——导出的转接、C 的入口——靠它显示名字）
     separate: []u8 = &.{},
     inflated: RawList([]u8) = .{}, // 解压出来的调试段（DWARF 借着它们的字节，deinit 时放）
     compressed: bool = false,
@@ -110,9 +111,17 @@ const ElfImage = struct {
 
     fn deinit(self: *ElfImage, a: mem.Allocator) void {
         if (self.dw) |*dw| dw.deinit();
+        if (self.names) |*n| n.deinit(a);
         mem.free(a, self.separate);
         for b in self.inflated.items { mem.free(a, b); }
         self.inflated.deinit(a);
+    }
+
+    // 符号表里包着 relative 的函数名（ELF 的 symtab / dynsym，Mach-O 的 nlist）
+    fn symbol_at(self: *const ElfImage, relative: u64) ?[]const u8 {
+        if (self.image) |*image| return image.function_at(relative);
+        if (self.names) |*n| return n.function_at(relative);
+        return null;
     }
 
     fn lookup(self: *const ElfImage, out: mem.Allocator, at: u64, frames: *RawList(Frame)) bool {
@@ -122,9 +131,7 @@ const ElfImage = struct {
         if (self.dw) |*dw| {
             if (dw.lookup(out, relative, frames) catch false) {
                 if (frames.items.len > begin and frames.items[begin].func.len == 0) {
-                    if (self.image) |*image| {
-                        if (image.function_at(relative)) |name| frames.items[begin].func = mem.dupe(out, u8, name);
-                    }
+                    if (self.symbol_at(relative)) |name| frames.items[begin].func = mem.dupe(out, u8, name);
                 }
                 return true;
             }
@@ -132,8 +139,7 @@ const ElfImage = struct {
         }
         // 压缩的 DWARF 仍交给平台后备，避免只返回函数名而遮住它能恢复的源码行。
         if (self.compressed) return false;
-        const img = self.image ?? return false;
-        const name = img.function_at(relative) ?? return false;
+        const name = self.symbol_at(relative) ?? return false;
         const owned = mem.dupe(out, u8, name);
         frames.push(out, .{ .func = owned });
         return true;
@@ -267,12 +273,20 @@ pub const Symbolizer = struct {
             dsym[n] = c;
             n += 1;
         }
-        const bytes = os_read_file(self.a, dsym[0..n]) ?? return error.no_debug_info;
-        self.files.push(self.a, bytes);
-        var img = macho.parse(self.a, bytes) catch return error.no_debug_info;
-        defer img.deinit(self.a);
-        const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
-        self.elf_img = .{ .bias = os_main_base() ?? return error.no_image, .dw }; // bias 在 macOS 上是 slide
+        const bias = os_main_base() ?? return error.no_image; // macOS 上是 slide
+        const exe = os_read_file(self.a, path) ?? return error.no_image;
+        self.files.push(self.a, exe);
+        var loaded = ElfImage{ .bias, .dw = null, .names = macho.parse(self.a, exe) catch null };
+        if (os_read_file(self.a, dsym[0..n])) |bytes| {
+            self.files.push(self.a, bytes);
+            if (macho.parse(self.a, bytes)) |img| {
+                var debug = img;
+                defer debug.deinit(self.a);
+                loaded.dw = Dwarf.open(self.a, debug.dwarf_sections()) catch null;
+            } else |_| {}
+        }
+        if (loaded.dw == null and loaded.names == null) return error.no_debug_info;
+        self.elf_img = loaded;
     }
 };
 

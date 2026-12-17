@@ -178,6 +178,6 @@ pub fn set_current_name(name: []const u8) void {
     os_set_name(name);
 }
 
-// 运行时（basalt_rt.c）：线程开头 / 结束前（Linux 上装 / 放处理栈溢出用的备用栈）
+// 运行时（std.sys.startup）：线程开头 / 结束前（Linux 上装 / 放处理栈溢出用的备用栈）
 extern fn bs_thread_init() void;
 extern fn bs_thread_exit() void;

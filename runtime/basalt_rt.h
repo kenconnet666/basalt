@@ -1,4 +1,4 @@
-// 宿主运行时的 C ABI（docs/syntax.md 第 21 节）。std.diag.runtime、std.core.hash 与 basalt_rt.c 共同提供。
+// 宿主运行时的 C ABI（docs/syntax.md 第 21 节）。都由 std 提供（std.diag.runtime、std.sys、std.core……；2026-12-17 起没有 C 的实现）。
 // 编译器生成的 IR 按这里的签名调用（selfhost/codegen/emit.bsl 的 runtime），
 // std 经 extern fn 调分配、有栈协程的切栈、标准输入输出（标量参数，不按 C 的规矩传结构体）。
 // 下标、移位、as 装不下这些检查和整数运算直接生成在 IR 里，不经运行时。

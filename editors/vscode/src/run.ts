@@ -140,7 +140,7 @@ export interface TestOutcome {
   line?: number; // 1 起
 }
 
-/** 测试程序的输出（runtime/basalt_rt.c 的 bs_test_main）：过了的 "ok   名字"；没过的 "FAIL 名字  (文件:行)"，
+/** 测试程序的输出（std.diag.runner 的 bs_test_main）：过了的 "ok   名字"；没过的 "FAIL 名字  (文件:行)"，
  *  它前面是这个测试打的（#expect 的原文和两边的值、panic、泄漏），后面紧跟的 "error.X" 和缩进的调用栈是没接住的错误。
  *  表测试的每组、模糊测试块的每个语料各一行（名字[下标]）。开始了没有结果的是程序中途崩了 */
 export function parseTestOutput(output: string): Map<string, TestOutcome> {

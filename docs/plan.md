@@ -232,7 +232,7 @@
 ③ 🟡 panic、退出、崩溃处理（Windows 用系统的 `RtlVirtualUnwind`，不再链 DbgHelp；POSIX 的 `sigaction` 和信号上下文按系统 / 架构 / C 库列表）、
 各架构的有栈协程切换、aarch64 的 CPU 特性、热重载线程（`std.diag.hot`，`builtin.hot`，种子 `seed-2026-12-17c`）都挪进了 std，C 运行时只剩
 认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化（下一步：`Target.symbolizable()` 打开 macOS 的 Mach-O / dSYM、s390x 的大端 DWARF，在 ports 的工作树经 GitHub CI 验证）。
-顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
+临时：`runtime/basalt_rt.c` 留成空文件给旧种子（它们的驱动链接时要找到、编它），下一版种子发了以后删。顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |
 | | QEMU 上的标准库回归 | ✅ | 在 7 个 Linux 模拟目标分别编译链接 `std.core` 和 `std.diag` 测试程序，QEMU 11.1.3 实跑 LEB128、半精度互转、DWARF 每目标 2 + 2 + 10 项，合计 98 过。整包扫描不再无条件加入四精度 ABI，避免 s390x、PowerPC64LE、MIPS64EL 编译无关的 bf16 入口失败。这三者与 LoongArch64 按需使用 [半精度转换](../std/core/math/soft_f16_abi.bsl)，保持 f16 签名以选对寄存器。ARMv7 Linux 用 [RTABI 入口](../std/core/math/soft_f16_abi.linux-armv7.bsl) 补齐双精度到半精度的直接舍入。 |

@@ -190,7 +190,7 @@ fn env_cmd(a: mem.Allocator) u8 {
     json_field(al, &out, "exe", exe, false);
     if (debugger.supported) json_field(al, &out, "dap", exe, false);
     const dir = toolchain.install_dir(al);
-    if (toolchain.runtime_dir(al, dir, "basalt_rt.c")) |rt| json_field(al, &out, "runtime", rt, false);
+    if (toolchain.runtime_dir(al, dir, "basalt_rt.h")) |rt| json_field(al, &out, "runtime", rt, false);
     if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py"), false);
     if (toolchain.binary(al, dir, "clang")) |cc| json_field(al, &out, "clang", cc.path, false);
     if (toolchain.lldb(al, dir, false)) |path| json_field(al, &out, "lldb", path, false);

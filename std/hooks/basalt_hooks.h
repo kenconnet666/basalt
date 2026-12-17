@@ -1,5 +1,5 @@
 // 钩子的宏（docs/std.md 第 9.1 节）：生成的 basalt_std.h 末尾 include 它，包里的 C / C++ 源文件不用自己 include。
-// 断言、错误返回追踪、Tracy 区段；背后是运行时（basalt_rt.c）的函数和 Tracy 的 C 接口
+// 断言、错误返回追踪、Tracy 区段；背后是运行时（std.diag.runtime 这些导出的）函数和 Tracy 的 C 接口
 #ifndef BASALT_HOOKS_H
 #define BASALT_HOOKS_H
 
