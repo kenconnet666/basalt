@@ -245,8 +245,8 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         if (cmd.cwd != null) {
             if (posix.bionic) {
                 // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-                sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
-                sh_argv.append_slice(argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
+                sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path });
+                sh_argv.append_slice(argv.items[1..]); // argv 的末尾是 null
                 path = "/system/bin/sh";
             } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
                 return error.out_of_memory;

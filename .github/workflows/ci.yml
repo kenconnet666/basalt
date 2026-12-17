@@ -362,6 +362,7 @@ jobs:
           mkdir -p "$seed"
           "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
           cp build/macos-debug/libbasalt.dylib "$seed/"
+          awk '!/^#/ && $1 == "tag" { printf "%s", $2 }' tools/seed.txt > "$seed/tag" # 按当前源码现编的：算 seed.txt 那版（build.sh 不再去下 Linux 的）
           BASALT_HOME="$PWD" "$seed/basalt" env
       - name: 允许调试器起进程（lldb 经系统的 debugserver 起被调试的程序要开发者工具的授权，没人点确认时一直卡着）
         run: |
