@@ -1,7 +1,9 @@
 // ELF 映像（Linux、Android 等的可执行文件和 .so）：节表按名字取出 DWARF 的几个段，程序头给出加载偏移。
-// 32 位和 64 位 ELF，字节序取自文件头；压缩的调试段（SHF_COMPRESSED）暂不认。
+// 32 位和 64 位 ELF，字节序取自文件头；压缩的调试段（SHF_COMPRESSED：zlib、zstd）读的时候解压。
 
 import std.core.mem;
+import std.core.collections.{RawList};
+import std.compress;
 import .dwarf;
 
 pub const Elf = struct {
@@ -148,21 +150,56 @@ pub const Elf = struct {
         return b[16 .. 16 + len];
     }
 
-    pub fn dwarf_sections(self: *const Elf) !dwarf.Sections {
+    // DWARF 的几个段；压缩的解压到 a 上，解出来的缓冲放进 owned（调用方用完放：段借着它们的字节）
+    pub fn dwarf_sections(self: *const Elf, a: mem.Allocator, owned: *RawList([]u8)) !dwarf.Sections {
         return .{
             .order = self.order,
-            .info = try self.section(".debug_info"),
-            .abbrev = try self.section(".debug_abbrev"),
-            .str = try self.section(".debug_str"),
-            .line = try self.section(".debug_line"),
-            .line_str = try self.section(".debug_line_str"),
-            .loc = try self.section(".debug_loc"),
-            .loclists = try self.section(".debug_loclists"),
-            .ranges = try self.section(".debug_ranges"),
-            .rnglists = try self.section(".debug_rnglists"),
-            .addr = try self.section(".debug_addr"),
-            .str_offsets = try self.section(".debug_str_offsets"),
+            .info = try self.debug_section(a, ".debug_info", owned),
+            .abbrev = try self.debug_section(a, ".debug_abbrev", owned),
+            .str = try self.debug_section(a, ".debug_str", owned),
+            .line = try self.debug_section(a, ".debug_line", owned),
+            .line_str = try self.debug_section(a, ".debug_line_str", owned),
+            .loc = try self.debug_section(a, ".debug_loc", owned),
+            .loclists = try self.debug_section(a, ".debug_loclists", owned),
+            .ranges = try self.debug_section(a, ".debug_ranges", owned),
+            .rnglists = try self.debug_section(a, ".debug_rnglists", owned),
+            .addr = try self.debug_section(a, ".debug_addr", owned),
+            .str_offsets = try self.debug_section(a, ".debug_str_offsets", owned),
         };
+    }
+
+    // 同 section，压缩的（SHF_COMPRESSED）解压
+    fn debug_section(self: *const Elf, a: mem.Allocator, name: []const u8, owned: *RawList([]u8)) ![]const u8 {
+        for i in [0..self.shnum) {
+            const at = self.shoff + i * self.shentsize;
+            if (cstr(self.names, try self.u32_at(at)) != name) continue;
+            const sh = try self.header_fields(at);
+            if (sh.flags & 0x800 == 0) return self.section_bytes(sh);
+            return self.inflate(a, sh, owned);
+        }
+        return "";
+    }
+
+    // 压缩的节：前面是 Elf64_Chdr / Elf32_Chdr（ch_type 1 是 zlib、2 是 zstd，ch_size 是解出来多大），后面是数据
+    fn inflate(self: *const Elf, a: mem.Allocator, sh: Sh, owned: *RawList([]u8)) ![]const u8 {
+        if (sh.offset > self.data.len or sh.size > self.data.len - sh.offset) return error.bad_elf;
+        const raw = self.data[sh.offset .. sh.offset + sh.size];
+        const head: usize = if (self.is64) 24 else 12;
+        if (raw.len < head) return error.bad_elf;
+        const kind = mem.read_ordered(u32, raw.ptr, self.order);
+        const size: u64 = if (self.is64) mem.read_ordered(u64, raw[8..].ptr, self.order) else mem.read_ordered(u32, raw[4..].ptr, self.order) as u64;
+        const body = raw[head..];
+        const out = switch (kind) {
+            1 => compress.decompress(a, body, .zlib) catch return error.bad_elf,
+            2 => compress.zstd.decompress(a, body) catch return error.bad_elf,
+            else => return error.unsupported,
+        };
+        if (out.len != size) {
+            mem.free(a, out);
+            return error.bad_elf;
+        }
+        owned.push(a, out);
+        return out;
     }
 
     // 加载偏移：文件头在内存里的地址（ehdr）减去它所在的 PT_LOAD 段的 p_vaddr；用这个偏移把运行时地址换回文件里的地址
@@ -270,6 +307,8 @@ pub fn parse(data: []const u8) !Elf {
     return e;
 }
 
+import std.core.testing;
+
 test "DWARF：大端 ELF 的节名、目标架构和文件范围" {
     // ELF64，节表紧跟 64 字节文件头，三节依次为空、节名表和 .debug_info。
     var data = #zero([274]u8);
@@ -286,7 +325,10 @@ test "DWARF：大端 ELF 的节名、目标架构和文件范围" {
     mem.write(u64, data[224..].ptr, 5, .big);
     mem.copy(data[256..], "\x00.debug_info\x00hello");
     const image = try parse(&data);
-    const sections = try image.dwarf_sections();
+    var owned: RawList([]u8) = .{};
+    defer owned.deinit(testing.allocator());
+    const sections = try image.dwarf_sections(testing.allocator(), &owned);
+    try #expect(owned.items.len == 0);
     try #expect(image.machine == 22 and sections.order == .big and sections.info == "hello");
     try #expect_error(error.bad_elf, parse(data[0..267]));
     data[5] = 0;
