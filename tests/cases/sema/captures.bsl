@@ -21,7 +21,7 @@ fn f(s: Shape, xs: []const i32, opt: ?i32) void {
         .rect => {},
     }
     for *x in xs { x.* = 0; } // #error(S009): can't assign through a constant
-    for x, i, j in xs, [0..), [0..) { // #error(S005): the only range is one '0..'
+    for x, i, j in xs, [0..), [0..) { // #error(S005): the only range is one '[0..)'
         _ = x;
         _ = i;
         _ = j;

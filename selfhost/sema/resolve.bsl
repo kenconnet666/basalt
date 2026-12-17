@@ -1591,8 +1591,6 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
         for a in f.attrs {
             if (a.name == "deprecated") {
                 sf.deprecated = deprecation(x, a);
-            } else if (a.name == "bits") {
-                report(x, "S025", a.span, $"'@bits' was removed: lay bits out with a 'packed struct(u8) {{ kind: u3, … }}'");
             } else if (a.name == "align") {
                 sf.align = attr_align(x, a);
             } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）

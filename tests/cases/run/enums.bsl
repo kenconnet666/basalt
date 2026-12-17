@@ -28,8 +28,8 @@ const Shape = union(enum) {
 
 fn grade(score: u32) u8 {
     return switch (score) {
-        [90..100] => 'A',
-        [70..89] => 'C',
+        in [90..100] => 'A',
+        in [70..89] => 'C',
         else => 'F',
     };
 }

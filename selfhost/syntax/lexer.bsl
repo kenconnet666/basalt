@@ -24,7 +24,7 @@ pub const Tok = enum(u8) {
     eof, invalid, identifier, builtin, annotation, infer, int_lit, float_lit, char_lit, string_lit, ml_string_line,
     istring_begin, istring_text, istring_end, hole_begin, hole_end, format_spec,
     l_paren, r_paren, l_bracket, r_bracket, l_brace, r_brace, comma, semicolon, colon, fat_arrow,
-    dot, dot2, dot2_eq, dot3, dot_star, dot_bang, question_dot, dot_brace,
+    dot, dot2, dot2_eq, dot3, dot_star, dot_bang, question_dot, question2, dot_brace,
     plus, minus, star, slash, percent, plus_percent, minus_percent, star_percent, plus_pipe, minus_pipe, star_pipe,
     shl, shr, shl_pipe, amp, pipe, caret, tilde, bang, eq_eq, bang_eq, lt, gt, lt_eq, gt_eq, plus_plus,
     eq, plus_eq, minus_eq, star_eq, slash_eq, percent_eq, plus_percent_eq, minus_percent_eq, star_percent_eq,
@@ -35,7 +35,7 @@ pub const Tok = enum(u8) {
     u_in, u_notin, u_subset, u_subseteq, u_supset, u_supseteq, u_approx, u_equiv,
     kw_and, kw_as, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
     kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import,
-    kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
+    kw_interface, kw_null, kw_opaque, kw_or, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
     kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while,
     kw_is, // 只在比较位置由解析器识别
 };
@@ -156,7 +156,7 @@ pub fn tok_text(k: Tok) []const u8 {
         .dot2_eq => "..=",
         .dot3 => "...",
         .dot_star => ".*",
-        .kw_orelse => "??",
+        .question2 => "??",
         .dot_bang => ".!",
         .plus_plus => "++",
         .pipe_gt => "|>",
@@ -654,7 +654,7 @@ const Lexer = struct {
             ':' => Op.of(1, .colon),
             '~' => if (c1 == '>') Op.of(2, .tilde_gt) else Op.of(1, .tilde),
             '.' => if (c1 == '.' and c2 == '.') Op.of(3, .dot3) else if (c1 == '.' and c2 == '=') Op.of(3, .dot2_eq) else if (c1 == '.') Op.of(2, .dot2) else if (c1 == '*') Op.of(2, .dot_star) else if (c1 == '!') Op.of(2, .dot_bang) else if (c1 == '{') Op.of(2, .dot_brace) else Op.of(1, .dot),
-            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else if (c1 == '?') Op.of(2, .kw_orelse) else Op.of(1, .question), // ?? 就是“没有值时”（过渡期和 orelse 同一个记号）
+            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else if (c1 == '?') Op.of(2, .question2) else Op.of(1, .question), // ??：没有值时（表达式里）、两层可空（类型里）
             '=' => if (c1 == '=') Op.of(2, .eq_eq) else if (c1 == '>') Op.of(2, .fat_arrow) else Op.of(1, .eq),
             '!' => if (c1 == '=') Op.of(2, .bang_eq) else Op.of(1, .bang),
             '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else if (c1 == '|' and c2 == '>') Op.of(3, .lt_pipe_gt) else if (c1 == '|') Op.of(2, .lt_pipe) else if (c1 == '>') Op.of(2, .lt_gt) else if (c1 == '+' and c2 == '>') Op.of(3, .lt_plus_gt) else if (c1 == '*' and c2 == '>') Op.of(3, .lt_star_gt) else Op.of(1, .lt),

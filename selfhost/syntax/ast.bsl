@@ -66,7 +66,7 @@ pub const LambdaParam = struct {
     ty: ?*Node = null,
 };
 
-// switch 的一个分支：值, 值, a...b => |捕获| where (守卫) 体
+// switch 的一个分支：值, 值, in [a..b] => |捕获| where (守卫) 体
 pub const Prong = struct {
     items: []*Node = &.{},
     is_else: bool = false,
@@ -155,7 +155,7 @@ pub const Block = struct { stmts: []*Node };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
 pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, attrs: []Attr = &.{} };
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
-pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false, math: bool = false };
+pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
 pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
@@ -884,10 +884,8 @@ const Dumper = struct {
                 self.node(c, "body", x.body);
             },
             .range, .switch_range => |x| {
-                if (x.math) {
-                    self.put(if (x.open_left) " (" else " [");
-                    self.put(if (x.inclusive) "..]" else "..)");
-                } else if (n.data == .range and x.inclusive) (self.put(" inclusive"));
+                self.put(if (x.open_left) " (" else " [");
+                self.put(if (x.inclusive) "..]" else "..)");
                 self.end();
                 self.opt(c, "lo", x.lo);
                 self.opt(c, "hi", x.hi);

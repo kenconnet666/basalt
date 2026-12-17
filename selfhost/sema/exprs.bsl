@@ -736,7 +736,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     const tt = b.tt();
     if (k == .kw_is) return choice_test(b, n, check(b, bin.lhs, null), bin.rhs, .eq);
-    if (k == .kw_orelse) return orelse_expr(b, n, bin);
+    if (k == .question2) return coalesce_expr(b, n, bin);
     if (k == .kw_and or k == .kw_or) {
         const x = expr(b, bin.lhs, tt.bool_t);
         // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
@@ -2473,7 +2473,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
 }
 
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
-fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const tt = b.tt();

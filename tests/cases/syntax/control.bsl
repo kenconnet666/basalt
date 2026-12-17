@@ -7,9 +7,12 @@ fn legacy(items: []u8, n: u32) void {
     for (1..5) |i| { use(i); } // #error(P001): write 'for item in items
     _ = n in 0..5; // #error(P001): write an interval with explicit endpoints
     _ = n in 0..=5; // #error(P001): write an interval with explicit endpoints
+    for i in 0..5 { use(i); } // #error(P001): write the range with brackets
+    for i in 0..=5 { use(i); } // #error(P001): write the range with brackets
+    switch (n) { [1..5] => {}, else => {} } // #error(P001): write 'in' before an interval
     for x in items use(x); // #error(P001): a braced loop body
     for x in items { use(x); }
     for i in (1..5) { use(i); }
     for i in [1..5) { use(i); }
-    switch (n) { [1..5] => {}, else => {} }
+    switch (n) { in [1..5] => {}, else => {} }
 }

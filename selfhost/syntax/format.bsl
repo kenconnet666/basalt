@@ -343,7 +343,7 @@ const Formatter = struct {
             .binary => |x| if (x.op == .kw_is) self.set(self.lower_bound(x.op_span.end) - 1, .membership), // x is .circle r：is 后面的 . 不是取字段
             .range => |r| {
                 if (!infix(r.lo) and !infix(r.hi)) return;
-                if (r.lo) |lo| self.set(self.next_is(lo.span.end, if (r.inclusive and !r.math) .dot2_eq else .dot2), .spaced_range);
+                if (r.lo) |lo| self.set(self.next_is(lo.span.end, .dot2), .spaced_range);
             },
             .anon_init => |its| self.mark_snug(self.at(b), its),
             .typed_init => |x| {
