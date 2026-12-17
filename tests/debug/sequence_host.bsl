@@ -28,12 +28,9 @@ fn run(entry: Resume) !void {
     // 初始化后先读帧，再让生成器第一次恢复。
     var g = init(&slot, entry, 41);
     // 逐次观察初始帧、三个挂起点和完成后的帧。
-    const a = g.next();
-    if (a == null) { g.deinit(); return error.empty; }
-    const b = g.next();
-    if (b == null) { g.deinit(); return error.empty; }
-    const c = g.next();
-    if (c == null) { g.deinit(); return error.empty; }
+    const a = g.next(); if (a == null) { g.deinit(); return error.empty; }
+    const b = g.next(); if (b == null) { g.deinit(); return error.empty; }
+    const c = g.next(); if (c == null) { g.deinit(); return error.empty; }
     if (g.next() != null) { g.deinit(); return error.extra; };
     io.println($"series {a} {b} {c}");
     g.deinit();
@@ -42,8 +39,7 @@ fn run(entry: Resume) !void {
         var early = init(&slot, entry, 0xffffffffffffffff);
         const expected = [_]u64{ 0, 10, 20 };
         for i in [0..limit) {
-            const value = early.next();
-            if (value == null) { early.deinit(); return error.empty; }
+            const value = early.next(); if (value == null) { early.deinit(); return error.empty; }
             if (value != expected[i]) { early.deinit(); return error.value; };
         }
         early.deinit();

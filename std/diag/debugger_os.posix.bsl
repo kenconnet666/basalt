@@ -231,7 +231,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
         for c in line[0..dash] { v = v * 16 + hex_val(c); }
         if (best == null or v < best.!) best = v;
     }
-    const outcome: ?!u64 = best;
+    const outcome = best;
     if (outcome == null) { mem.free(a, maps); p.deinit(a); return error.launch_failed; }
     mem.free(a, maps);
     p.deinit(a);
