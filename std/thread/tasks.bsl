@@ -1,18 +1,15 @@
 //*
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
-    var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;
-    tasks.group(&pool, |g| => {
+    var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });
+    defer pool.deinit();
+    try tasks.group(&pool, |g| => {
         const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
         lv.mesh = mesh.wait() catch |err| return err;
-    }) catch |err| {
-        pool.deinit();
-        return err;
-    };
+    });
     tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| => {
         for i in [r.start..r.end) { pixels[i] = shade(i); }
     });
-    pool.deinit();
 
 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
 公共队列。没活的线程在信号量上睡。等的时候这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。

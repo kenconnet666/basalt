@@ -23,20 +23,20 @@ pub fn attached() bool {
     } else if (descriptors.linux) {
         const fd = descriptors.open("/proc/self/status", descriptors.o_cloexec, 0);
         if (fd < 0) return false;
+        defer _ = close(fd);
         // TracerPid 是十进制进程号，0 代表没有调试器。跨短读保留行首，长行只取前缀。
         var bytes: [256]u8 = undefined;
         var line: [32]u8 = undefined;
         var used: usize = 0;
         while (true) {
             const n = descriptors.read_retry(fd, &bytes, bytes.len);
-            if (n <= 0) { _ = close(fd); return false; };
+            if (n <= 0) return false;
             for ch in bytes[0 .. n as usize] {
                 if (ch == '\n') {
                     if (used >= 10 and line[0..10] == "TracerPid:") {
                         for c in line[10..used] {
-                            if (c != ' ' and c != '\t') { const exit_value: bool = c >= '1' and c <= '9'; _ = close(fd); return exit_value; };
+                            if (c != ' ' and c != '\t') return c >= '1' and c <= '9';
                         }
-                        _ = close(fd);
                         return false;
                     }
                     used = 0;

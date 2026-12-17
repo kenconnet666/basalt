@@ -265,8 +265,9 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
 test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 didOpen / didChange、shutdown 以后的请求、exit 以后不再读、退出码 0" {
     const a = testing.allocator();
     var out: RawList(u8) = .{};
+    defer out.deinit(a);
     var echo = Echo{};
-    const code = session(a, &.{
+    const code = try session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\",\"utf-8\"]}}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"languageId\":\"x\",\"version\":1,\"text\":\"héllo\\nworld\"}}}",
@@ -276,12 +277,11 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
-    }, &echo as Handler, &out) catch |err| { out.deinit(a); return err; };
-    #expect(code == 0) catch |err| { out.deinit(a); return err; };
-    #expect(echo.notes == 3) catch |err| { out.deinit(a); return err; }; // initialized、didOpen、didChange
+    }, &echo as Handler, &out);
+    try #expect(code == 0);
+    try #expect(echo.notes == 3); // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
-    defer out.deinit(a);
     defer arena.deinit();
     const al = arena.allocator();
     const got = try replies(al, a, out.items);
@@ -298,16 +298,16 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
     const a = testing.allocator();
     var out: RawList(u8) = .{};
+    defer out.deinit(a);
     var echo = Echo{};
-    const code = session(a, &.{
+    const code = try session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
-    }, &echo as Handler, &out) catch |err| { out.deinit(a); return err; };
-    #expect(code == 1) catch |err| { out.deinit(a); return err; };
-    #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
+    }, &echo as Handler, &out);
+    try #expect(code == 1);
+    try #expect(echo.notes == 0);
     var arena = mem.Arena.init(a);
-    defer out.deinit(a);
     defer arena.deinit();
     const got = try replies(arena.allocator(), a, out.items);
     try #expect(got[1].!.error_.!.code == protocol.ErrorCodes.server_not_initialized);

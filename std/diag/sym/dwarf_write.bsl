@@ -158,6 +158,7 @@ pub fn encode(a: mem.Allocator, u: *const Unit) !Sections {
 pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fixup)) !Sections {
     // 缩写表：1 编译单元（有子项）、2 函数
     var abbrev: RawList(u8) = .{};
+    errdefer abbrev.deinit(a);
     uleb(&abbrev, a, 1);
     uleb(&abbrev, a, tag_compile_unit);
     b(&abbrev, a, 1); // DW_CHILDREN_yes
@@ -288,12 +289,13 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     var hi: u64 = 0;
     for f in u.funcs {
         lo = #min(lo, f.low);
-        const end = #checked_add(f.low, f.size) ?? { abbrev.deinit(a); return error.invalid_range; };
+        const end = #checked_add(f.low, f.size) ?? return error.invalid_range;
         hi = #max(hi, end);
     }
     if (u.funcs.len == 0) lo = 0;
 
     var info: RawList(u8) = .{};
+    errdefer info.deinit(a);
     u32le(&info, a, 0); // 单元长度（最后回填）
     u16le(&info, a, 5); // 版本
     b(&info, a, 1); // DW_UT_compile
@@ -313,27 +315,31 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
     const unit_head = info.items.len as u32;
     var type_at = List(u32).init(a);
+    defer type_at.deinit();
     for _ in [0..u.types.len) { type_at.push(0); }
     var tb: RawList(u8) = .{};
+    defer tb.deinit(a);
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         tb.clear();
         for ty, i in u.types, [0..) {
             type_at.items[i] = unit_head + (tb.items.len as u32);
-            write_type(&tb, a, ty, type_at.items) catch |err| { tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            try write_type(&tb, a, ty, type_at.items);
         }
     }
     var lists: RawList(u8) = .{};
+    errdefer lists.deinit(a);
     info.append_slice(a, tb.items);
     for f in u.funcs {
         var origins = List(u32).init(a);
+        defer origins.deinit();
         for origin in f.inlinees {
-            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) return error.invalid_type;
             origins.push(info.items.len as u32);
             uleb(&info, a, 20);
             cstr(&info, a, origin.name);
             u32le(&info, a, type_at.items[origin.result_type]);
-            if (origin.file >= #max(u.files.len, 1)) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            if (origin.file >= #max(u.files.len, 1)) return error.invalid_range;
             uleb(&info, a, origin.file);
             uleb(&info, a, origin.line);
             uleb(&info, a, 3); // DW_INL_declared_inlined
@@ -343,7 +349,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         uleb(&info, a, code);
         cstr(&info, a, f.name);
         if (f.result_type) |idx| {
-            if (idx >= type_at.items.len) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            if (idx >= type_at.items.len) return error.invalid_type;
             u32le(&info, a, type_at.items[idx]);
         }
         uleb(&info, a, f.file);
@@ -351,29 +357,29 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         address(&info, a, fixups, .info, f.low);
         u64le(&info, a, f.size);
         if (!children) {
-            if (f.blocks.len != 0) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            origins.deinit();
+            if (f.blocks.len != 0) return error.invalid_range;
             continue;
         }
         uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
         b(&info, a, 0x9c);
         for label in f.labels {
-            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) return error.invalid_range;
             uleb(&info, a, 22);
             cstr(&info, a, label.name);
             address(&info, a, fixups, .info, f.low + label.offset);
         }
-        var scopes = Scopes.init(f.blocks, f.size) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        var scopes = try Scopes.init(f.blocks, f.size);
         const scope_files = mem.alloc(a, u32, f.blocks.len + 1);
+        defer mem.free(a, scope_files);
         scope_files[0] = f.file;
         for v in f.vars {
-            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            while (scopes.next(v.scope) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }) |event| {
+            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) return error.invalid_range;
+            while (try scopes.next(v.scope)) |event| {
                 switch (event) {
                     .enter => |block| {
                         scope_files[scopes.active] = scope_files[block.parent];
                         if (block.site) |site| {
-                            if (site.origin >= origins.items.len) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                            if (site.origin >= origins.items.len) return error.invalid_range;
                             uleb(&info, a, 21);
                             u32le(&info, a, origins.items[site.origin]);
                             uleb(&info, a, scope_files[block.parent]);
@@ -389,9 +395,10 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
             const first: u64 = if (v.live == null) 5 else 14;
             uleb(&info, a, if (v.is_param) first else first + 1);
             cstr(&info, a, v.name);
-            if (v.type_index >= type_at.items.len) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            if (v.type_index >= type_at.items.len) return error.invalid_type;
             u32le(&info, a, type_at.items[v.type_index]);
             var loc: RawList(u8) = .{}; // DW_OP_fbreg 偏移
+            defer loc.deinit(a);
             b(&loc, a, 0x91);
             sleb(&loc, a, v.frame_offset);
             if (v.indirect) |offset| {
@@ -400,10 +407,10 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
                 uleb(&loc, a, offset);
             }
             if (v.live) |span| {
-                if (span.begin >= span.end or span.end > f.size) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                if (span.begin >= span.end or span.end > f.size) return error.invalid_range;
                 if (v.scope != 0) {
                     const block = f.blocks[v.scope - 1];
-                    if (span.begin < block.begin or span.end > block.end) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                    if (span.begin < block.begin or span.end > block.end) return error.invalid_range;
                 }
                 if (lists.items.len == 0) {
                     u32le(&lists, a, 0);
@@ -424,12 +431,9 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
                 uleb(&info, a, loc.items.len);
                 info.append_slice(a, loc.items);
             }
-            loc.deinit(a);
         }
-        while (scopes.next(null) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }) |_| (b(&info, a, 0));
+        while (try scopes.next(null)) |_| (b(&info, a, 0));
         b(&info, a, 0); // 函数的子项结束
-        mem.free(a, scope_files);
-        origins.deinit();
     }
     b(&info, a, 0); // 编译单元的子项结束
     patch32(info.items, 0, (info.items.len - 4) as u32);
@@ -437,15 +441,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     var line: RawList(u8) = .{};
     line_program(&line, a, u, fixups);
     if (lists.items.len != 0) patch32(lists.items, 0, (lists.items.len - 4) as u32);
-    const ab = abbrev.to_owned_slice(a);
-    const di = info.to_owned_slice(a);
-    const dl = line.to_owned_slice(a);
-    const outcome: !Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) };
-    if (outcome) |_| {} else |_| { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); }
-    tb.deinit(a);
-    type_at.deinit();
-    if (outcome) |_| {} else |_| { info.deinit(a); abbrev.deinit(a); }
-    return outcome;
+    return .{ .abbrev = abbrev.to_owned_slice(a), .info = info.to_owned_slice(a), .line = line.to_owned_slice(a), .loclists = lists.to_owned_slice(a) };
 }
 
 fn type_ref(refs: []const u32, i: u32) !u32 {

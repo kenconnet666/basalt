@@ -155,20 +155,21 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var out = collections.List(DirEntry).init(a);
-    const rollback: Fn() void = || => {
+    errdefer {
         for e in out.items { mem.free(a, e.name); }
         out.deinit();
-    };
+    }
     var pat: [4096]u8 = undefined; // path\*
-    if (path.len + 2 > pat.len) { rollback(); return error.invalid_path; };
+    if (path.len + 2 > pat.len) return error.invalid_path;
     mem.copy(pat[0..path.len], path);
     pat[path.len] = '\\';
     pat[path.len + 1] = '*';
     var wide: WidePath = undefined;
-    const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
+    const w = try wide_path(pat[0 .. path.len + 2], &wide);
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd) ?? { return win_error(); };
-    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { return win_error(); };
+    const h = FindFirstFileW(w, &fd) ?? return win_error();
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
+    defer _ = FindClose(h);
     while (true) {
         var name: [1040]u8 = undefined;
         const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
@@ -181,10 +182,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
         }
         if (FindNextFileW(h, &fd) == 0) break;
     }
-    const outcome: ![]DirEntry = out.to_owned_slice();
-    _ = FindClose(h);
-    if (outcome) |_| {} else |_| { rollback(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 pub fn os_unlock_file(f: File) void {

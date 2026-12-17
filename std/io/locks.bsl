@@ -145,7 +145,10 @@ pub const RwLock = struct {
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | writer_waiting) == 0) {
-                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) { const exit_value: ReadGuard = .{ .l = self, .io }; lockhooks.post_lock(self, lockhooks.read); return exit_value; };
+                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) {
+                    lockhooks.post_lock(self, lockhooks.read);
+                    return .{ .l = self, .io };
+                }
                 continue;
             }
             io.futex_wait(&self.state, s);
@@ -157,7 +160,10 @@ pub const RwLock = struct {
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | readers) == 0) { // 没人在读、在写：拿到（顺手清掉“有写者在等”，还在等的会再标上）
-                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) { const exit_value: WriteGuard = .{ .l = self, .io }; lockhooks.post_lock(self, 0); return exit_value; };
+                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) {
+                    lockhooks.post_lock(self, 0);
+                    return .{ .l = self, .io };
+                }
                 continue;
             }
             if (s & writer_waiting == 0 and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null) continue;

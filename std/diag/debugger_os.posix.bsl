@@ -61,8 +61,10 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const z = mem.alloc(a, u8, path.len + 1);
     for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
+    defer mem.free(a, z);
     const fd = posix.open(z.ptr as [*:0]const u8, 0, 0);
-    if (fd < 0) { mem.free(a, z); return null; };
+    if (fd < 0) return null;
+    defer _ = close(fd);
     const size = posix.lseek(fd, 0, 2); // SEEK_END：普通文件一次分配、直接读进去；/proc 下问不出大小的按块追加
     if (size > 0 and size < (1 << 31)) {
         _ = posix.lseek(fd, 0, 0);
@@ -74,16 +76,13 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
             if (n <= 0) break;
             at += n as usize;
         }
-        if (at == total) { const exit_value = out; _ = close(fd); mem.free(a, z); return exit_value; };
+        if (at == total) return out;
         mem.free(a, out);
     }
     _ = posix.lseek(fd, 0, 0);
     const buf = mem.alloc(a, u8, 65536);
-    const outcome = read_to_end(a, fd, buf);
-    mem.free(a, buf);
-    _ = close(fd);
-    mem.free(a, z);
-    return outcome;
+    defer mem.free(a, buf);
+    return read_to_end(a, fd, buf);
 }
 
 fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
@@ -170,7 +169,7 @@ fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
     return z.ptr as [*:0]const u8;
 }
 
-fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) !void {
+fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) void {
     var tmp: [10]u8 = undefined;
     var n: usize = 0;
     var x = v;
@@ -193,7 +192,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
     var p: RawList(u8) = .{};
     defer p.deinit(a);
     p.append_slice(a, "/proc/");
-    push_num(&p, a, pid) catch return error.out_of_memory;
+    push_num(&p, a, pid);
     p.append_slice(a, "/maps");
     const maps = os_read_file(a, p.items) ?? return error.launch_failed;
     defer mem.free(a, maps);
@@ -571,7 +570,7 @@ pub fn os_refresh(d: *Debugger) void {
     var p: RawList(u8) = .{};
     defer p.deinit(a);
     p.append_slice(a, "/proc/");
-    push_num(&p, a, d.pid) catch return;
+    push_num(&p, a, d.pid);
     p.append_slice(a, "/maps");
     const maps = os_read_file(a, p.items) ?? return;
     for *mod in d.eh_mods.items { mod.live = false; }

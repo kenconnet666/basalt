@@ -704,20 +704,17 @@ pub const TempDir = struct {
 
     pub fn create(a: mem.Allocator, prefix: []const u8) !TempDir {
         const base = process.temp_dir(a) catch return error.out_of_memory;
+        defer mem.free(a, base);
         var bytes: [8]u8 = undefined;
         random_bytes(&bytes);
         var tag: u64 = 0;
         for b in bytes { tag = (tag << 8) | b; }
-        const made = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");
-        mem.free(a, base);
-        const path = made;
+        const path = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");
+        errdefer mem.free(a, path);
         for *ch in path {
             if (ch.* == '\\') ch.* = '/';
         }
-        make_dir_path(path) catch |err| {
-            mem.free(a, path);
-            return err;
-        };
+        try make_dir_path(path);
         return .{ .a, .path };
     }
 

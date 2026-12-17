@@ -753,29 +753,29 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     const a = testing.allocator();
     const f = fixtures[9];
     const whole = try decompress(a, f.data, .gzip);
+    defer mem.free(a, whole);
     for step in ([_]usize{ 1, 7 }) {
         var src = io.BytesReader.init(f.data);
         var d = Decompressor.init(a, src.reader(), .gzip);
+        defer d.deinit();
         var got = List(u8).init(a);
+        defer got.deinit();
         var buf: [7]u8 = undefined;
         while (true) {
-            const n = d.read(buf[0..step]) catch |err| { got.deinit(); d.deinit(); mem.free(a, whole); return err; };
+            const n = try d.read(buf[0..step]);
             if (n == 0) break;
             got.append_slice(buf[0..n]);
         }
-        #expect(got.items == whole) catch |err| { got.deinit(); d.deinit(); mem.free(a, whole); return err; };
-        got.deinit();
-        d.deinit();
+        try #expect(got.items == whole);
     }
     // raw 流后面接着别的：读完以后 rest 是后面那段
     const tail = "after the stream";
     var joined = List(u8).init(a);
+    defer joined.deinit();
     joined.append_slice(fixtures[6].data);
     joined.append_slice(tail);
     var src = io.BytesReader.init(joined.items);
     var d = Decompressor.init(a, src.reader(), .raw);
-    defer mem.free(a, whole);
-    defer joined.deinit();
     defer d.deinit();
     var sink: [8192]u8 = undefined;
     while ((try d.read(&sink)) != 0) {}

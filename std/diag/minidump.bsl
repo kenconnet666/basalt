@@ -390,9 +390,8 @@ test "minidump：别的线程一直在分配时反复收集本进程（Windows�
     for _ in [0..3) { busy.push(try thread.spawn(a, .{ .name = "churn" }, churn, .{&stop})); }
     for _ in [0..40) {
         var arena = mem.Arena.init(a);
-        const d = os_collect(arena.allocator(), 0, 0) catch |err| { arena.deinit(); return err; };
-        const n = d.threads.len;
-        arena.deinit();
-        try #expect(n >= 4);
+        defer arena.deinit();
+        const d = try os_collect(arena.allocator(), 0, 0);
+        try #expect(d.threads.len >= 4);
     }
 }

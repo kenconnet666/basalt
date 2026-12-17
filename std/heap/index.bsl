@@ -430,7 +430,6 @@ pub const GpaStats = struct {
 
 pub fn gpa_stats() GpaStats {
     lock();
-    const exit_value: GpaStats = .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
-    unlock();
-    return exit_value;
+    defer unlock();
+    return .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
 }

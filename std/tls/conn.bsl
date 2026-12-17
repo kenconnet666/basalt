@@ -306,21 +306,19 @@ pub const Conn = struct {
 
     pub fn connect(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) !Conn {
         const rec = mem.alloc(a, u8, 5 + max_cipher);
+        errdefer mem.free(a, rec);
         const plain = mem.alloc(a, u8, max_cipher);
+        errdefer mem.free(a, plain);
         var self = Conn{ .a, .r, .w, .rec, .plain };
         var hs = Handshake{ .c = &self, .opts };
+        defer hs.deinit();
         hs.run() catch |e| {
             if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
             if (opts.diagnostics) |d| d.* = .{ .cert_failure = self.cert_failure, .alert = self.alert };
-            hs.deinit();
-            mem.free(a, plain); mem.free(a, rec);
             return e;
         };
         self.alpn_len = hs.alpn_len;
-        const outcome: !Conn = self;
-        hs.deinit();
-        if (outcome) |_| {} else |_| { mem.free(a, plain); mem.free(a, rec); }
-        return outcome;
+        return self;
     }
 
     // 服务器一边的握手（见文件末尾的 ServerHandshake）
@@ -1249,21 +1247,19 @@ pub const ServerOptions = struct {
 
 fn accept_conn(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions) !Conn {
     const rec = mem.alloc(a, u8, 5 + max_cipher);
+    errdefer mem.free(a, rec);
     const plain = mem.alloc(a, u8, max_cipher);
+    errdefer mem.free(a, plain);
     var self = Conn{ .a, .r, .w, .rec, .plain, .is_server = true };
     var hs = ServerHandshake{ .c = &self, .opts };
+    defer hs.deinit();
     hs.run() catch |e| {
         if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
         if (opts.diagnostics) |dg| dg.* = .{ .alert = self.alert };
-        hs.deinit();
-        mem.free(a, plain); mem.free(a, rec);
         return e;
     };
     self.alpn_len = hs.alpn_len;
-    const outcome: !Conn = self;
-    hs.deinit();
-    if (outcome) |_| {} else |_| { mem.free(a, plain); mem.free(a, rec); }
-    return outcome;
+    return self;
 }
 
 const ServerHandshake = struct {

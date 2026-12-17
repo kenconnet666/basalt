@@ -164,20 +164,17 @@ pub const Evented = struct {
     // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
     pub fn run(self: *Evented, f: $F, args: $A) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        defer main.deinit();
         const outer = current_loop;
         current_loop = self;
+        defer current_loop = outer;
         _ = ev_arm(&self.os); // 别的线程叫醒循环用的先备好（Linux 的 eventfd 挂进环里：这时 self 的地址不再变）
         self.push_ready(.{ .fiber = main.fiber.! });
         self.loop(main.fiber.!);
         if (#return_type(F) == void) {
-            current_loop = outer;
-            main.deinit();
             return;
         } else {
-            const exit_value: #return_type(F) = main.result();
-            current_loop = outer;
-            main.deinit();
-            return exit_value;
+            return main.result();
         }
     }
 
@@ -322,10 +319,8 @@ pub const Evented = struct {
     }
 
     fn adopt(self: *Evented, s: Socket, v6: bool) !Socket {
-        ev_adopt_socket(&self.os, s, v6) catch |e| {
-            close_sock(s);
-            return e;
-        };
+        errdefer close_sock(s);
+        try ev_adopt_socket(&self.os, s, v6);
         return s;
     }
 

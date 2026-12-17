@@ -146,23 +146,19 @@ pub const SimIo = struct {
     // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now() 读虚拟的时钟
     pub fn run(self: *SimIo, f: $F, args: $A) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        defer main.deinit();
         const outer = running;
         running = self;
+        defer running = outer;
         const clock = time.virtual_clock;
         time.virtual_clock = &self.now_ns;
+        defer time.virtual_clock = clock;
         self.push_ready(.{ .fiber = main.fiber.! });
         self.loop(main.fiber.!);
         if (#return_type(F) == void) {
-            time.virtual_clock = clock;
-            running = outer;
-            main.deinit();
             return;
         } else {
-            const exit_value: #return_type(F) = main.result();
-            time.virtual_clock = clock;
-            running = outer;
-            main.deinit();
-            return exit_value;
+            return main.result();
         }
     }
 
@@ -455,10 +451,6 @@ pub const SimIo = struct {
             if (!n.is_dir) return error.not_dir;
         }
         var out = List(DirEntry).init(a);
-        const rollback: Fn() void = || => {
-            for d in out.items { mem.free(a, d.name); }
-            out.deinit();
-        };
         var it = self.nodes.iter();
         while (it.next()) |e| {
             if (parent(e.key) != key) continue;
@@ -467,9 +459,7 @@ pub const SimIo = struct {
             out.push(.{ .name = copy, .is_dir = e.value.is_dir });
         }
         out.items.sort_by(|x, y| => mem.less(x.name, y.name));
-        const outcome: ![]DirEntry = out.to_owned_slice();
-        if (outcome) |_| {} else |_| { rollback(); }
-        return outcome;
+        return out.to_owned_slice();
     }
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
