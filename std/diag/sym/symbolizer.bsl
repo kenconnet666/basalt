@@ -62,15 +62,15 @@ const ElfImage = struct {
     // 只接受和映像相符的独立文件，调试段借用的字节一直保留到 deinit。
     fn try_debug(self: *ElfImage, a: mem.Allocator, file: []const u8, checksum: ?u32, id: []const u8) bool {
         const bytes = os_read_file(a, file) ?? return false;
+        var kept = false; // 用上了：调试段借着它的字节，deinit 时放
+        defer if (!kept) mem.free(a, bytes);
         const orig = &self.image.!;
-        const debug = elf.parse(bytes) catch { mem.free(a, bytes); return false; };
+        const debug = elf.parse(bytes) catch return false;
         if (debug.machine != orig.machine or debug.is64 != orig.is64 or debug.order != orig.order or
-            (checksum != null and crc32(bytes) != checksum) or (id.len != 0 and debug.build_id() != id)) {
-                mem.free(a, bytes);
-                return false;
-            }
-        self.dw = self.read_dwarf(a, &debug) ?? { mem.free(a, bytes); return false; };
+            (checksum != null and crc32(bytes) != checksum) or (id.len != 0 and debug.build_id() != id)) return false;
+        self.dw = self.read_dwarf(a, &debug) ?? return false;
         self.separate = bytes;
+        kept = true;
         return true;
     }
 

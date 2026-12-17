@@ -218,20 +218,27 @@ const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const a = heap.gpa();
     var line: RawList(u16) = .{};
-    command_line(a, cmd.argv, &line) catch |err| { line.deinit(a); return err; };
+    defer line.deinit(a);
+    try command_line(a, cmd.argv, &line);
     var dir_w: RawList(u16) = .{};
-    if (cmd.cwd) |d| (append_wide(a, d, &dir_w, true) catch |err| { dir_w.deinit(a); line.deinit(a); return err; });
+    defer dir_w.deinit(a);
+    if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
     var app_w: RawList(u16) = .{};
-    if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| { app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; });
+    defer app_w.deinit(a);
+    if (cmd.program) |p| try append_wide(a, p, &app_w, true);
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
-    const release: Fn() void = || => { for i in [0..3) {
-        if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
-    } };;
-    const rollback: Fn() void = || => { for i in [0..3) {
-        if (ends[i].parent) |h| _ = CloseHandle(h);
-    } };;
+    defer {
+        for i in [0..3) {
+            if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
+        }
+    }
+    errdefer {
+        for i in [0..3) {
+            if (ends[i].parent) |h| _ = CloseHandle(h);
+        }
+    }
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-    for i in [0..3) { ends[i] = std_end(modes[i], i, overlapped) catch |err| { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; }; }
+    for i in [0..3) { ends[i] = try std_end(modes[i], i, overlapped); }
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
     var count: usize = 0;
@@ -242,22 +249,16 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
         }
     }
     // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
-    const job = if (detached) null else CreateJobObjectW(null, null) ?? { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
-    const rollback_next: Fn() void = || => { if (job != null) _ = CloseHandle(job); };
+    const job = if (detached) null else CreateJobObjectW(null, null) ?? return error.system_resources;
+    errdefer {
+        if (job != null) _ = CloseHandle(job);
+    }
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
     const attrs = mem.alloc(a, u8, attr_size);
-    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) { mem.free(a, attrs); rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
-    defer line.deinit(a);
-    defer dir_w.deinit(a);
-    defer app_w.deinit(a);
-    defer release();
-    errdefer {
-        rollback_next();
-        rollback();
-    }
     defer mem.free(a, attrs);
+    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) return error.system_resources;
     defer DeleteProcThreadAttributeList(attrs.ptr);
     if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
     const jobs = [1]?*anyopaque{job};

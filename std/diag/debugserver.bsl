@@ -127,27 +127,25 @@ pub const Session = struct {
         if (socketpair(1, posix.sock_stream, 0, &fds) != 0) return error.launch_failed;
         const local = io.LocalStream{ .sock = .{ .handle = fds[0] as i64 } };
         const peer = io.LocalStream{ .sock = .{ .handle = fds[1] as i64 } };
+        defer peer.close(io.blocking()); // 子进程继承了这一头
+        errdefer local.close(io.blocking());
         posix.set_cloexec(fds[0]);
         posix.after_socket(fds[0]);
         var argv = List([]const u8).init(a);
+        defer argv.deinit();
         const fd = fmt.alloc_print(a, $"{fds[1]}");
+        defer mem.free(a, fd);
         argv.push(server);
         if (!posix.darwin) (argv.push("gdbserver"));
         argv.append_slice(&.{ "--fd", fd, "--", exe });
         argv.append_slice(args);
-        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch { mem.free(a, fd); argv.deinit(); peer.close(io.blocking()); local.close(io.blocking()); return error.launch_failed; };
-        const rollback: Fn() void = || => {
+        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch return error.launch_failed;
+        errdefer {
             child.kill(io.blocking());
             _ = child.wait(io.blocking());
-        };
-        local.write_all(io.blocking(), "+") catch { rollback(); mem.free(a, fd); argv.deinit(); peer.close(io.blocking()); local.close(io.blocking()); return error.disconnected; }; // LLDB 连上时的第一个确认字节
-        const outcome: !Session = .{ .socket = local, .child };
-        if (outcome) |_| {} else |_| { rollback(); }
-        mem.free(a, fd);
-        argv.deinit();
-        peer.close(io.blocking());
-        if (outcome) |_| {} else |_| { local.close(io.blocking()); }
-        return outcome;
+        }
+        local.write_all(io.blocking(), "+") catch return error.disconnected; // LLDB 连上时的第一个确认字节
+        return .{ .socket = local, .child };
     }
 
     pub fn deinit(self: *Session) void {

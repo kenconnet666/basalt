@@ -91,23 +91,21 @@ pub const FileCache = struct {
         var name: [64]u8 = undefined;
         const cookie_name = fmt.buf_print(&name, $".basalt-watch-{time.Instant.now().ns}") catch return;
         const cookie = fmt.alloc_print(self.a, $"{dir}/{cookie_name}");
+        defer mem.free(self.a, cookie);
         var waited: u32 = 0;
         while (#atomic_load(&r.gen, .acquire) == 0) : (waited += 10) {
             if (waited >= 1000) {
                 #atomic_store(&r.alive, false, .release); // 等不到：不用它（线程留着空转）
-                mem.free(self.a, cookie);
                 return;
             }
             write_file(io, cookie, "") catch {
                 #atomic_store(&r.alive, false, .release); // 写不了（只读）：确认不了
-                mem.free(self.a, cookie);
                 return;
             };
             io.delete(cookie) catch {};
             thread.sleep(time.Duration.from_ms(10));
         }
         self.roots.push(self.a, r);
-        mem.free(self.a, cookie);
     }
 
     // 整个文件（归缓存：别放、别改）

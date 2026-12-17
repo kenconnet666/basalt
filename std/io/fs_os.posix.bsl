@@ -145,13 +145,14 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var out = collections.List(DirEntry).init(a);
-    const rollback: Fn() void = || => {
+    errdefer {
         for e in out.items { mem.free(a, e.name); }
         out.deinit();
-    };
+    }
     var z: ZPath = undefined;
-    const p = z_path(path, &z) catch |err| { rollback(); return err; };
-    const d = posix.dir_open(p) ?? { return posix_error(errno()); };
+    const p = try z_path(path, &z);
+    const d = posix.dir_open(p) ?? return posix_error(errno());
+    defer posix.dir_close(d);
     var dir_flag: i32 = 0;
     while (posix.dir_next(d, &dir_flag)) |name| {
         const s = span(name);
@@ -160,11 +161,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
         out.push(.{ .name = copy, .is_dir = dir_flag != 0 });
     }
     const e = errno();
-    if (e != 0) { const outcome: ![]DirEntry = posix_error(e); posix.dir_close(d); if (outcome) |_| {} else |_| { rollback(); } return outcome; };
-    const outcome: ![]DirEntry = out.to_owned_slice();
-    posix.dir_close(d);
-    if (outcome) |_| {} else |_| { rollback(); }
-    return outcome;
+    if (e != 0) return posix_error(e);
+    return out.to_owned_slice();
 }
 
 pub fn os_unlock_file(f: File) void {

@@ -481,9 +481,8 @@ pub const Enumerate(I: type) = struct {
 
     pub fn next(self: *Self) ?Indexed(Item(I)) {
         const x = self.src.next() ?? return null;
-        const exit_value: ?Indexed(Item(I)) = .{ .index = self.i, .value = x };
-        self.i += 1;
-        return exit_value;
+        defer self.i += 1;
+        return .{ .index = self.i, .value = x };
     }
 
     pub fn each(self: *Self, f: Fn(Indexed(Item(I))) bool) bool {

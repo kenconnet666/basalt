@@ -144,78 +144,75 @@ pub const WebSocket = struct {
     pub fn receive(self: *WebSocket) !?Message {
         if (self.got_close) return null;
         var data: RawList(u8) = .{};
+        defer data.deinit(self.a); // 成功时 to_owned_slice 拿走了
         var kind: ?Kind = null;
         while (true) {
             var head: [2]u8 = undefined;
-            self.read_full(&head) catch |err| { data.deinit(self.a); return err; };
+            try self.read_full(&head);
             const fin = head[0] & 0x80 != 0;
-            if (head[0] & 0x70 != 0) { data.deinit(self.a); return error.protocol_error; }; // 保留位（没谈扩展）
+            if (head[0] & 0x70 != 0) return error.protocol_error; // 保留位（没谈扩展）
             const opcode = head[0] & 0x0f;
             const masked = head[1] & 0x80 != 0;
-            if (masked == self.client) { data.deinit(self.a); return error.protocol_error; }; // 客户端发的要有掩码、服务器发的不能有
+            if (masked == self.client) return error.protocol_error; // 客户端发的要有掩码、服务器发的不能有
             var len: u64 = head[1] & 0x7f;
             if (len == 126) {
                 var b: [2]u8 = undefined;
-                self.read_full(&b) catch |err| { data.deinit(self.a); return err; };
+                try self.read_full(&b);
                 len = (b[0] as u64) << 8 | b[1];
-                if (len < 126) { data.deinit(self.a); return error.protocol_error; };
+                if (len < 126) return error.protocol_error;
             } else if (len == 127) {
                 var b: [8]u8 = undefined;
-                self.read_full(&b) catch |err| { data.deinit(self.a); return err; };
+                try self.read_full(&b);
                 len = 0;
                 for x in b { len = len << 8 | x; }
-                if (len <= 0xffff or len >> 63 != 0) { data.deinit(self.a); return error.protocol_error; };
+                if (len <= 0xffff or len >> 63 != 0) return error.protocol_error;
             }
             var mask: [4]u8 = .{ 0, 0, 0, 0 };
-            if (masked) (self.read_full(&mask) catch |err| { data.deinit(self.a); return err; });
+            if (masked) try self.read_full(&mask);
             if (opcode >= 8) {
                 // 控制帧：不分片、最多 125 个字节，可以夹在一个消息的分片中间
-                if (!fin or len > 125) { data.deinit(self.a); return error.protocol_error; };
+                if (!fin or len > 125) return error.protocol_error;
                 var body: [125]u8 = undefined;
                 const b = body[0 .. (len as usize)];
-                self.read_full(b) catch |err| { data.deinit(self.a); return err; };
+                try self.read_full(b);
                 for i in [0..b.len) { b[i] ^= mask[i & 3]; }
                 if (opcode == 9) {
-                    if (!self.sent_close) (self.send_frame(10, b) catch |err| { data.deinit(self.a); return err; });
+                    if (!self.sent_close) try self.send_frame(10, b);
                 } else if (opcode == 8) {
-                    if (b.len == 1) { data.deinit(self.a); return error.protocol_error; };
+                    if (b.len == 1) return error.protocol_error;
                     self.close_code = if (b.len >= 2) (b[0] as u16) << 8 | b[1] else 1005;
                     self.got_close = true;
                     if (!self.sent_close) {
                         const code = self.close_code ?? 1000;
                         self.close(if (code == 1005) 1000 else code, "") catch {};
                     }
-                    data.deinit(self.a);
                     return null;
                 } else if (opcode != 10) {
-                    data.deinit(self.a);
                     return error.protocol_error;
                 }
                 continue;
             }
             // 数据帧：第一片是文字 / 二进制，后面的是续片（0）
             if (opcode == 0) {
-                if (kind == null) { data.deinit(self.a); return error.protocol_error; };
+                if (kind == null) return error.protocol_error;
             } else if (opcode == 1 or opcode == 2) {
-                if (kind != null) { data.deinit(self.a); return error.protocol_error; };
+                if (kind != null) return error.protocol_error;
                 kind = if (opcode == 1) .text else .binary;
             } else {
-                data.deinit(self.a);
                 return error.protocol_error;
             }
-            if (len > self.max_message - data.items.len) { data.deinit(self.a); return error.message_too_large; };
+            if (len > self.max_message - data.items.len) return error.message_too_large;
             const start = data.items.len;
             data.ensure_capacity(self.a, start + (len as usize));
             data.items = data.items.ptr[0 .. start + (len as usize)];
-            self.read_full(data.items[start..]) catch |err| { data.deinit(self.a); return err; };
+            try self.read_full(data.items[start..]);
             if (masked) {
                 for i in [start..data.items.len) { data.items[i] ^= mask[(i - start) & 3]; }
             }
             if (fin) break;
         }
-        if (kind.! == .text and text.first_invalid(data.items) != null) { data.deinit(self.a); return error.bad_utf8; };
-        const bytes = data.to_owned_slice(self.a);
-        return .{ .kind = kind.!, .data = bytes };
+        if (kind.! == .text and text.first_invalid(data.items) != null) return error.bad_utf8;
+        return .{ .kind = kind.!, .data = data.to_owned_slice(self.a) };
     }
 };
 

@@ -467,12 +467,12 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
 // 一样时是空的；没有换行结尾的最后一行补上换行。结果从 a 分配
 pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context: usize) ![]u8 {
     var out: RawList(u8) = .{};
-    const hunks = lines(a, before, after, .histogram) catch |err| { out.deinit(a); return err; };
-    if (hunks.len == 0) { const exit_value: ![]u8 = out.to_owned_slice(a); mem.free(a, hunks); if (exit_value) |_| {} else |_| { out.deinit(a); } return exit_value; };
+    errdefer out.deinit(a);
+    const hunks = try lines(a, before, after, .histogram);
+    defer mem.free(a, hunks);
+    if (hunks.len == 0) return out.to_owned_slice(a);
     var lx = line_starts(a, before);
     var ly = line_starts(a, after);
-    errdefer out.deinit(a);
-    defer mem.free(a, hunks);
     defer lx.deinit(a);
     defer ly.deinit(a);
     const old_lines = lx.items.len - 1;

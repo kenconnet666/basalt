@@ -349,11 +349,7 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
         os_remove(d, bp);
         try set_rip(d, thread_handle(d), bp.addr, true);
         d.stepping_over = bp.addr;
-        for t, i in d.tids.items, [0..) {
-            if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| { release_peers(d); return err; });
-        }
-        const ev = (wait_for(d, status) catch |err| { release_peers(d); return err; });
-        release_peers(d);
+        const ev = try step_alone(d, status);
 
         status = dbg_continue;
         if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
@@ -367,6 +363,15 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
         return try wait_for(d, status);
     }
     return try wait_for(d, status);
+}
+
+// 只让停着的线程走：别的线程先停住（单步越过断点时它们不能跑过那个拿掉了 int3 的地址），等到事件再放开
+fn step_alone(d: *Debugger, status: u32) !Event {
+    defer release_peers(d);
+    for t, i in d.tids.items, [0..) {
+        if (t != d.tid) try park_thread(d, t, d.thandles.items[i]);
+    }
+    return wait_for(d, status);
 }
 
 // 继续进程、等下一个事件；返回要报告的，中途的无关事件（加载 DLL、起线程、系统的第一个断点）自己处理掉

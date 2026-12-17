@@ -43,10 +43,12 @@ pub const Watcher = struct {
 
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) !Watcher {
         const buf = mem.alloc(a, u64, 8192); // 64 KB
+        errdefer mem.free(a, buf);
         const root = mem.dupe(a, u8, dir);
+        errdefer mem.free(a, root);
         var w = Watcher{
             .a,
-            .handle = io.watch_open(dir) catch |err| { mem.free(a, root); mem.free(a, buf); return err; },
+            .handle = try io.watch_open(dir),
             .recursive = opts.recursive,
             .buf,
             .have = 0,
@@ -57,11 +59,8 @@ pub const Watcher = struct {
             .root,
             .dirs = .{},
         };
-        watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
-            w.release(io); // buf、root 由失败分支释放
-            mem.free(a, root); mem.free(a, buf);
-            return e;
-        };
+        errdefer w.release(io); // buf、root 由上面的 errdefer 放
+        try watch_start(&w); // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
         return w;
     }
 
@@ -71,7 +70,7 @@ pub const Watcher = struct {
         self.release(io);
     }
 
-    // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 由失败分支释放）
+    // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 由它们自己的 errdefer 放）
     fn release(self: *Watcher, io: Io) void {
         io.close(File{ .handle = self.handle });
         self.path.deinit(self.a);

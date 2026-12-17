@@ -135,11 +135,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     child.stderr = null;
     const code = child.wait(io);
     if (out_failed or err_failed) return error.out_of_memory;
-    const out = mem.dupe(a, u8, out_buf.items);
-    const err = mem.dupe(a, u8, err_buf.items);
-    const outcome: !Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
-    if (outcome) |_| {} else |_| { mem.free(a, out); }
-    return outcome;
+    return .{ .stdout = mem.dupe(a, u8, out_buf.items), .stderr = mem.dupe(a, u8, err_buf.items), .code, .timed_out };
 }
 
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
@@ -387,14 +383,12 @@ pub fn set_env(name: []const u8, value: ?[]const u8) !void {
 // 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
 pub fn environ(a: mem.Allocator) !Args {
     var bytes: RawList(u8) = .{};
+    errdefer bytes.deinit(a);
     var ends: RawList(usize) = .{};
-    os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
+    defer ends.deinit(a);
+    try os_environ(a, &bytes, &ends);
     const all = bytes.to_owned_slice(a);
     const list = mem.alloc(a, []const u8, ends.items.len / 2);
     for k in [0..list.len) { list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]]; }
-    const outcome: !Args = .{ .list, .bytes = all };
-    if (outcome) |_| {} else |_| { mem.free(a, all); }
-    ends.deinit(a);
-    if (outcome) |_| {} else |_| { bytes.deinit(a); }
-    return outcome;
+    return .{ .list, .bytes = all };
 }

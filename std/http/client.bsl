@@ -197,44 +197,34 @@ pub const Client = struct {
     fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) !*Response {
         if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
+        defer mem.free(self.a, addrs);
         var sock: ?io.TcpStream = null;
         for addr in addrs {
             sock = io.TcpStream.connect(self.io, addr) catch continue;
             break;
         }
-        const s = sock ?? { mem.free(self.a, addrs); return error.connect_failed; };
+        const s = sock ?? return error.connect_failed;
         const resp = mem.create(self.a, Response);
         const buf = mem.alloc(self.a, u8, opts.max_head);
         resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
         resp.input = .{ .r = resp.conn.reader(), .buf };
+        errdefer resp.deinit();
         mem.copy(resp.host_buf[0..url.host.len], url.host);
         resp.host_len = url.host.len;
         if (https) {
             // 系统的根证书只在握手时要：握完就放（给了 roots 就用给的）
             var store = tls.RootStore.init(self.a);
+            defer store.deinit();
             var sys_roots: tls.x509.Roots = undefined;
             if (opts.roots == null) {
-                store = tls.RootStore.system(self.a) catch {
-                    resp.deinit();
-                    store.deinit();
-                    mem.free(self.a, addrs);
-                    return error.tls_failed;
-                };
+                store = tls.RootStore.system(self.a) catch return error.tls_failed;
                 sys_roots = store.roots();
             }
             const roots = opts.roots ?? &sys_roots;
-            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
-                resp.deinit();
-                store.deinit();
-                mem.free(self.a, addrs);
-                return error.tls_failed;
-            };
+            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch return error.tls_failed;
             resp.input.r = resp.tls.!.reader();
-            store.deinit();
         }
-        const outcome: !*Response = resp;
-        mem.free(self.a, addrs);
-        return outcome;
+        return resp;
     }
 
     // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
@@ -495,24 +485,22 @@ fn route(a: mem.Allocator, req: *Request) !void {
     if (t == "/hello") return req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
     if (t == "/gzip") {
         const z = try compress.compress(a, "zipped body, zipped body, zipped body", .{ .container = .gzip });
-        const exit_value: !void = req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
-        mem.free(a, z);
-        return exit_value;
+        defer mem.free(a, z);
+        return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
     }
     if (t == "/zstd") return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "zstd" }}, &hello_zst);
     if (t == "/echo") {
         const b = try req.read_all(a, 1 << 20);
-        const exit_value: !void = req.respond(200, &.{}, b);
-        mem.free(a, b);
-        return exit_value;
+        defer mem.free(a, b);
+        return req.respond(200, &.{}, b);
     }
     if (t == "/ws") { // WebSocket 回显：文字回文字、二进制回二进制，对面关了就完
         var ws = try req.websocket(null);
-        while (ws.receive() catch |err| { ws.deinit(); return err; }) |m| {
-            if (m.kind == .text) (ws.send_text(m.data) catch |err| { m.deinit(a); ws.deinit(); return err; }) else ws.send_binary(m.data) catch |err| { m.deinit(a); ws.deinit(); return err; };
-            m.deinit(a);
+        defer ws.deinit();
+        while (try ws.receive()) |m| {
+            defer m.deinit(a);
+            if (m.kind == .text) try ws.send_text(m.data) else try ws.send_binary(m.data);
         }
-        ws.deinit();
         return;
     }
     if (t == "/old") return req.respond(302, &.{.{ .name = "Location", .value = "/hello" }}, "");

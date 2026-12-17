@@ -283,18 +283,12 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
 pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) !Socket {
     _ = canceled;
     const s = Socket{ .handle = e.aux as i64 };
-    if (e.os.status != 0) {
-        const err = if (e.os.status == 0xC0000120) error.canceled else overlapped_error(l, &e.os.ov); // STATUS_CANCELLED
-        close_sock(s);
-        return err;
-    }
+    errdefer close_sock(s);
+    if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(l, &e.os.ov); // STATUS_CANCELLED
     var lh: u64 = l.handle as u64;
     _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x700B, &lh, 8); // SOL_SOCKET、SO_UPDATE_ACCEPT_CONTEXT
     if (!local) set_nodelay(s);
-    ev_adopt_socket(b, s, e.os.v6) catch |err| {
-        close_sock(s);
-        return err;
-    };
+    try ev_adopt_socket(b, s, e.os.v6);
     return s;
 }
 
