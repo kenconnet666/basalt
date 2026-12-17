@@ -901,7 +901,8 @@ const Alternatives = struct {
 fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
     if (!parts.collect(x, n)) { const outcome: *Type = x.error_t(); parts.values.deinit(x.al()); return outcome; };
-    const outcome: *Type = x.tt().choice(parts.values.items, parts.nullable);
+    // 只有一种值加 null 的就是 ?T，不另造一个类型
+    const outcome: *Type = if (parts.nullable and parts.values.items.len == 1 and parts.values.items[0].error_base == null) x.tt().optional(parts.values.items[0]) else x.tt().choice(parts.values.items, parts.nullable);
     parts.values.deinit(x.al());
     return outcome;
 }

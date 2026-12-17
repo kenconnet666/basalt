@@ -177,16 +177,14 @@ fn rename(id: u32) u32 {
 }
 
 @inline(.never)
-fn release_list(source: List(u32) | null, a: mem.Allocator) usize {
+fn release_list(source: ?List(u32), a: mem.Allocator) usize {
     var owned = source;
-    switch (owned) {
-        List(u32) => |*list| {
-            const count = list.items.len;
-            list.deinit(a);
-            return count;
-        },
-        null => return 0,
+    if (owned) |*list| {
+        const count = list.items.len;
+        list.deinit(a);
+        return count;
     }
+    return 0;
 }
 
 pub fn main() !void {

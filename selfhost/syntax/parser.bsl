@@ -990,7 +990,7 @@ const Parser = struct {
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .await_expr = e });
             },
-            .star, .star_star, .question => return self.type_prefix(),
+            .star, .star_star, .question, .kw_orelse => return self.type_prefix(),
             .l_bracket => return self.postfix(self.type_prefix(), flags), // [3]u8{ … }
             else => return self.postfix(self.primary(flags), flags),
         }
@@ -1013,7 +1013,7 @@ const Parser = struct {
     fn type_expr(self: *Parser) *Node {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
         switch (self.cur()) {
-            .star, .star_star, .l_bracket, .question, .bang, .kw_fn => return self.type_prefix(),
+            .star, .star_star, .l_bracket, .question, .kw_orelse, .bang, .kw_fn => return self.type_prefix(),
             else => {
                 const start = self.pos;
                 const t = self.postfix(self.primary(no_init), no_init);
@@ -1114,8 +1114,15 @@ const Parser = struct {
             },
             .question => {
                 _ = self.advance();
+                if (self.cur() == .bang) self.error_at(self.since(start), "write '!?T' (it may fail; on success there may be no value), not '?!T'");
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .optional_type = elem });
+            },
+            .kw_orelse => { // ??T：词法把两个问号切成了一个记号，在类型里是两层可空
+                _ = self.advance();
+                const elem = self.type_expr();
+                const inner = self.make(self.since(start), .{ .optional_type = elem });
+                return self.make(self.since(start), .{ .optional_type = inner });
             },
             .bang => { // !E：错误枚举，类型检查时验证 E
                 _ = self.advance();
@@ -1469,12 +1476,19 @@ const Parser = struct {
         }
     }
 
-    // LINQ 的数据源和普通 for 使用同一种区间。
-    fn range_or_expr(self: *Parser) *Node {
+    // for 的区间：[lo..hi) 这种写明端点的，或者和切片一样的 lo..hi（不含 hi）、lo..=hi、lo..
+    fn loop_range(self: *Parser, flags: u32) *Node {
         if (self.interval_ahead()) return self.interval(false);
-        const value = self.expr(0);
-        self.check_interval_end();
-        return value;
+        const start = self.pos;
+        const lo = self.expr(flags);
+        if (self.cur() != .dot2 and self.cur() != .dot2_eq) return lo;
+        const inclusive = self.cur() == .dot2_eq;
+        _ = self.advance();
+        var hi: ?*Node = null;
+        if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) hi = self.expr(flags);
+        if (hi == null and inclusive) self.error_at(self.since(start), "'..=' needs an upper bound");
+        const range = ast.Range{ .lo = lo, .hi, .inclusive, .math = false };
+        return self.make(self.since(start), .{ .range = range });
     }
 
     // switch 的分支项包括常量、.名字、区间和元组模式。
@@ -1544,7 +1558,7 @@ const Parser = struct {
                 c.kind = if (join) .join else .from;
                 c.name = self.expect_ident(&c.name_span);
                 if (!self.is_ident("in")) _ = self.error_expected("'in'") else self.keyword();
-                c.expr = self.range_or_expr();
+                c.expr = self.loop_range(0); // 查询的数据源和 for 用同一种区间
                 if (join) {
                     if (!self.is_ident("on")) _ = self.error_expected("'on'") else self.keyword();
                     c.key_l = self.expr(0);
@@ -1641,8 +1655,7 @@ const Parser = struct {
                 _ = self.expect(.r_paren);
                 break;
             }
-            const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init);
-            self.check_interval_end();
+            const item = self.loop_range(no_init);
             operands.push(self.a, item).!;
             if (!self.accept(.comma)) break;
         }
