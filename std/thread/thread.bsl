@@ -134,6 +134,7 @@ pub const Thread(R: type) = struct {
 // 起一个线程跑 f(args…)；args 是元组，按值拷进去
 pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) !Thread(#return_type(F)) {
     const b = mem.create(a, Block(F, A, #return_type(F)));
+    errdefer mem.destroy(a, b);
     b.f = f;
     b.args = args;
     b.state = running;
@@ -145,7 +146,6 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) !Thread(#return_t
     const stack = if (opts.stack_size > 0) opts.stack_size else default_stack_size;
     const handle = os_spawn(Block(F, A, #return_type(F)), b, stack);
     if (handle == null) {
-        mem.destroy(a, b);
         return error.system_resources;
     }
     return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };

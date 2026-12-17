@@ -110,22 +110,20 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
     };
+    defer release();
     for f in before { _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}"), fmt.alloc_print(al, $"{in_dir}/{f}")); }
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
     const after = files_in(al, out);
     if (rc != 0 or after.len == 0) {
         const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})") else " (nothing came out)";
         note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n"));
-        const outcome: i32 = if (rc > 0) rc else 1;
-        release();
-        return outcome;
+        return if (rc > 0) rc else 1;
     }
     // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
     var blk = io.blocking();
     for f in before { blk.delete(fmt.alloc_print(al, $"{corpus}/{f}")) catch {}; }
     for f in after { _ = copy(al, fmt.alloc_print(al, $"{out}/{f}"), fmt.alloc_print(al, $"{corpus}/{f}")); }
     note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n"));
-    release();
     return 0;
 }
 

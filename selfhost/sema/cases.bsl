@@ -81,9 +81,9 @@ fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
 // basalt dump check <file>：查一个文件（同用例的比法），打出诊断（带附注）
 pub fn dump_check(a: mem.Allocator, path: []const u8) void {
     var p = load.Program.init(a);
+    defer p.deinit();
     if (!load_case(&p, a, path)) {
         io.println($"failed to load {path}");
-        p.deinit();
         return;
     }
     var arena = mem.Arena.init(a);
@@ -99,7 +99,6 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) void {
     }
     tt.deinit();
     arena.deinit();
-    p.deinit();
 }
 
 fn place(p: *const load.Program, s: Span) []const u8 {
@@ -111,8 +110,8 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
 pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     var p = load.Program.init(a);
+    defer p.deinit();
     if (!load_case(&p, a, path)) {
-        p.deinit();
         return .{ .loaded = false, .ok = false, .why = "failed to load" };
     }
     var arena = mem.Arena.init(a);
@@ -133,7 +132,6 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
     var why = List(u8).init(al);
-    defer p.deinit();
     defer arena.deinit();
     defer expects.deinit(al);
     defer tt.deinit();

@@ -36,65 +36,49 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     var out: *Type = tt.void_t;
     var cons = RawList([]const u8){};
+    defer cons.deinit(b.al());
     var ins = RawList(*hir.Expr){};
     var clobbers = RawList([]const u8){};
+    defer clobbers.deinit(b.al());
     var no_effects = false;
     if (args.len == 2) {
         if (args[1].data != .anon_init) {
             rep(b, "S010", args[1].span, $"{usage}");
-            const outcome: *hir.Expr = error_expr(b, s);
-            clobbers.deinit(b.al());
-            cons.deinit(b.al());
-            return outcome;
+            return error_expr(b, s);
         }
         for it in args[1].data.anon_init {
             const v = it.value;
             if (it.name == "out") { // .{ "=r", u32 }
-                const pair = asm_pair(b, v, usage) ?? { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                const pair = asm_pair(b, v, usage) ?? return error_expr(b, s);
                 if (!pair.c.starts_with("=")) {
                     rep(b, "S010", pair.c_span, $"an output's constraint starts with '=': '=r', '={{r0}}'");
-                    const outcome: *hir.Expr = error_expr(b, s);
-                    clobbers.deinit(b.al());
-                    cons.deinit(b.al());
-                    return outcome;
+                    return error_expr(b, s);
                 }
                 out = resolve_type(b.ctx(), pair.v);
-                if (is_err(out)) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                if (is_err(out)) return error_expr(b, s);
                 if (!asm_operand_ok(out)) {
                     rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, out)}");
-                    const outcome: *hir.Expr = error_expr(b, s);
-                    clobbers.deinit(b.al());
-                    cons.deinit(b.al());
-                    return outcome;
+                    return error_expr(b, s);
                 }
                 cons.insert(b.al(), 0, pair.c);
             } else if (it.name == "in") { // .{ .{ "r", x }, … }
                 if (v.data != .anon_init) {
                     rep(b, "S010", v.span, $"{usage}");
-                    const outcome: *hir.Expr = error_expr(b, s);
-                    clobbers.deinit(b.al());
-                    cons.deinit(b.al());
-                    return outcome;
+                    return error_expr(b, s);
                 }
                 for x in v.data.anon_init {
-                    const pair = asm_pair(b, x.value, usage) ?? { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                    const pair = asm_pair(b, x.value, usage) ?? return error_expr(b, s);
                     var a = check(b, pair.v, null);
-                    if (is_err(a.ty)) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                    if (is_err(a.ty)) return error_expr(b, s);
                     // 函数当输入（"X"：模板里 bl {0}）：按 C 的函数指针 *fn 给，同普通函数能直接给 *fn（@naked 的汇编调别的函数，LTO 看得见这个引用）
                     if (a.ty.data == .closure) a = expr(b, pair.v, tt.pointer(a.ty.data.closure, false, false, false));
                     if (a.ty.is_untyped()) {
                         rep(b, "S026", pair.v.span, $"an '#asm' input needs a typed value: write '3 as u32'");
-                        const outcome: *hir.Expr = error_expr(b, s);
-                        clobbers.deinit(b.al());
-                        cons.deinit(b.al());
-                        return outcome;
+                        return error_expr(b, s);
                     }
                     if (!asm_operand_ok(a.ty)) {
                         rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, a.ty)}");
-                        const outcome: *hir.Expr = error_expr(b, s);
-                        clobbers.deinit(b.al());
-                        cons.deinit(b.al());
-                        return outcome;
+                        return error_expr(b, s);
                     }
                     cons.push(b.al(), pair.c);
                     ins.push(b.al(), a);
@@ -102,19 +86,13 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
             } else if (it.name == "clobber") { // .{ "memory", "cc", "r0" }
                 if (v.data != .anon_init) {
                     rep(b, "S010", v.span, $"{usage}");
-                    const outcome: *hir.Expr = error_expr(b, s);
-                    clobbers.deinit(b.al());
-                    cons.deinit(b.al());
-                    return outcome;
+                    return error_expr(b, s);
                 }
                 for x in v.data.anon_init {
                     const c = ct_known(expr(b, x.value, tt.slice(tt.u8_t(), true)));
                     if (c.data != .str) {
                         if (!is_err(c.ty)) rep(b, "S019", x.value.span, $"a clobber is a string known at compile time: \"memory\", \"cc\", \"r0\"");
-                        const outcome: *hir.Expr = error_expr(b, s);
-                        clobbers.deinit(b.al());
-                        cons.deinit(b.al());
-                        return outcome;
+                        return error_expr(b, s);
                     }
                     clobbers.push(b.al(), fmt.alloc_print(b.al(), $"~{{{c.data.str}}}"));
                 }
@@ -122,35 +100,24 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                 const p = ct_known(expr(b, v, tt.bool_t));
                 if (p.data != .bool_) {
                     if (!is_err(p.ty)) rep(b, "S019", v.span, $"'.pure' is true or false known at compile time");
-                    const outcome: *hir.Expr = error_expr(b, s);
-                    clobbers.deinit(b.al());
-                    cons.deinit(b.al());
-                    return outcome;
+                    return error_expr(b, s);
                 }
                 no_effects = p.data.bool_;
             } else {
                 rep(b, "S010", v.span, $"{usage}");
-                const outcome: *hir.Expr = error_expr(b, s);
-                clobbers.deinit(b.al());
-                cons.deinit(b.al());
-                return outcome;
+                return error_expr(b, s);
             }
         }
     }
     if (no_effects and out.data == .void_) {
         rep(b, "S010", s, $"a pure '#asm' needs an output ('.out'): one without an output would be removed");
-        const outcome: *hir.Expr = error_expr(b, s);
-        clobbers.deinit(b.al());
-        cons.deinit(b.al());
-        return outcome;
+        return error_expr(b, s);
     }
     const operands = ins.items.len + (if (out.data == .void_) 0 else 1);
-    const template = asm_template(b, t.data.str, operands, args[0].span) ?? { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+    const template = asm_template(b, t.data.str, operands, args[0].span) ?? return error_expr(b, s);
     for c in clobbers.items { cons.push(b.al(), c); }
     const constraints = cons.items.join(b.al(), ",");
     const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
-    clobbers.deinit(b.al());
-    cons.deinit(b.al());
     return outcome;
 }
 
@@ -2575,15 +2542,14 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const u32_t = tt.int_t(32, false, false);
     var idx = List(*hir.Expr).init(b.al());
     var parts = List(*hir.Expr).init(b.al());
+    defer parts.deinit();
     if (mn.data == .anon_init) {
         for it in mn.data.anon_init { parts.push(check(b, it.value, u32_t)); }
     } else {
         const arr = ct_value(b, check(b, mn, null));
         if (arr.data != .array_init) {
             rep(b, "S002", mn.span, $"the mask of '#shuffle' is a constant list of indices: '.{{ 3, 2, 1, 0 }}'");
-            const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit();
-            return outcome;
+            return error_expr(b, s);
         }
         for e in arr.data.array_init { parts.push(e); }
     }
@@ -2592,28 +2558,21 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         const v = const_int(ct_value(b, e));
         if (v == null) {
             rep(b, "S007", at, $"the indices of '#shuffle' are constants");
-            const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit();
-            return outcome;
+            return error_expr(b, s);
         }
         if (v < 0 or v >= limit) {
             rep(b, "S007", at, $"shuffle index {v} is out of range (0..{limit - 1})");
-            const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit();
-            return outcome;
+            return error_expr(b, s);
         }
         idx.push(mk(b, u32_t, at, .{ .int = v }));
     }
     if (idx.items.len == 0 or idx.items.len > max_lanes) {
         rep(b, "S007", mn.span, $"'#shuffle' picks 1 to 256 elements");
-        const outcome: *hir.Expr = error_expr(b, s);
-        parts.deinit();
-        return outcome;
+        return error_expr(b, s);
     }
     const count = idx.items.len;
     xs.push(mk(b, tt.array(u32_t, count), mn.span, .{ .array_init = idx.to_owned_slice() }));
     const outcome: *hir.Expr = intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice());
-    parts.deinit();
     return outcome;
 }
 

@@ -479,6 +479,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const f = file(e, span.unit);
     const ln = e.line(span);
     var els = List(?*Md).init(e.a);
+    defer els.deinit();
     if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
         for fd, i in st.fields.items, [0..) {
             const n: u64 = switch (fd.ty.data) {
@@ -492,9 +493,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
             els.push(api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty)));
         }
         _ = bt;
-        const outcome: *Md = struct_md(e, st.named.name, span.unit, ln, t, els.items);
-        els.deinit();
-        return outcome;
+        return struct_md(e, st.named.name, span.unit, ln, t, els.items);
     }
     // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
     const name = st.named.name;
@@ -509,7 +508,6 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
     const outcome: *Md = md;
-    els.deinit();
     return outcome;
 }
 

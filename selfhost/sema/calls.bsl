@@ -717,6 +717,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         }
     }
     var vars: RawList([]const u8) = .{};
+    defer vars.deinit(a);
     for p in f.params { infer_vars(p.ty, &vars, a); }
     const tpl = Ctx{ .c = m, .owner, .env };
     for p, i in f.params, [0..) {
@@ -773,7 +774,6 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         if (!is_err(st)) {
             if (satisfies(b, st, it_t.data.interface_)) |why| {
                 rep(b, "S027", at, $"{why}");
-                vars.deinit(a);
                 return null;
             }
         }
@@ -808,6 +808,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         in_blocks.deinit(a);
     }
     var key_args = List(hir.Value).init(a);
+    defer key_args.deinit();
     for v in vars.items {
         const bound_v = env.get(v);
         if (bound_v == null) {
@@ -823,24 +824,22 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
                 mine.deinit(a);
             }
             rep(b, "S026", at, $"can't infer the type of '{who}': give the literal a type, e.g. '3 as i32'");
-            key_args.deinit();
-            vars.deinit(a);
             return null;
         }
         key_args.push(bound_v);
     }
     for p in f.params {
-        if (p.is_comptime or is_type_kw(p.ty)) key_args.push(env.get(p.name) ?? { key_args.deinit(); vars.deinit(a); return null; });
+        if (p.is_comptime or is_type_kw(p.ty)) key_args.push(env.get(p.name) ?? return null);
     }
     for k in key_args.items {
-        if (k == .ty and types.has_error(k.ty)) { key_args.deinit(); vars.deinit(a); return null; }; // 实参里带着报过错的类型：不造实例（错报过了）
+        if (k == .ty and types.has_error(k.ty)) return null; // 实参里带着报过错的类型：不造实例（错报过了）
     }
     const shown = args_text(a, key_args.items, false);
     const key_text = args_text(a, key_args.items, true);
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}");
-    if (m.fn_instances.get(key)) |fn_| { const outcome: ?*hir.Function = fn_; key_args.deinit(); vars.deinit(a); return outcome; };
+    if (m.fn_instances.get(key)) |fn_| return fn_;
     const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
     if (key_args.items.len != 0) {
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}");
@@ -857,8 +856,6 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         note_made_chain(m.w, first_diag, func);
     }
     const outcome: ?*hir.Function = func;
-    key_args.deinit();
-    vars.deinit(a);
     return outcome;
 }
 
@@ -986,6 +983,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     var frame = Frame{ .ctx = null, .ctx_type = null };
     var params = List(*hir.Local).init(b.al());
     var ps = List(*Type).init(b.al());
+    defer ps.deinit();
     if (!c_ptr) {
         const ctx_t = tt.new_struct();
         const nd = ctx_t.named().!;
@@ -1009,6 +1007,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame };
     inner.push_scope();
     var patterns = List(ParamPattern).init(b.al());
+    defer patterns.deinit();
     for lp, i in lam.params, [0..) {
         const t = want.params[i];
         if (lp.ty) |tn| {
@@ -1030,7 +1029,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     }
     func.ty = tt.function(ps.items, want.ret);
     func.params = params.to_owned_slice();
-    const body_node = lam.body ?? { const outcome: *hir.Expr = error_expr(b, n.span); patterns.deinit(); ps.deinit(); return outcome; };
+    const body_node = lam.body ?? return error_expr(b, n.span);
     const blk = new_block(&inner, body_node.span);
     for pp in patterns.items { destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false); }
     if (body_node.data == .block) {
@@ -1046,15 +1045,12 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     func.captured_by_value = frame.boxed;
     func.nullable_context = !c_ptr and frame.captured.items.len == 0;
     c.w.functions.push(c.w.a, func);
-    if (c_ptr) { const outcome: *hir.Expr = mk(b, expected, n.span, .{ .fn_ref = func }); patterns.deinit(); ps.deinit(); return outcome; };
+    if (c_ptr) return mk(b, expected, n.span, .{ .fn_ref = func });
     if (box_ctx != null) {
         box_ctx.* = frame.ctx_type.!;
-        const outcome: *hir.Expr = mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
-        patterns.deinit();
-        ps.deinit();
-        return outcome;
+        return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
     }
-    if (frame.captured.items.len == 0) { const outcome: *hir.Expr = mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } }); patterns.deinit(); ps.deinit(); return outcome; };
+    if (frame.captured.items.len == 0) return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
     const ctx_t = frame.ctx_type.!;
     var inits = List(*hir.Expr).init(b.al());
@@ -1067,8 +1063,6 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     pre.stmts.push(b.al(), var_stmt(b, n.span, cl, mk(b, ctx_t, n.span, .{ .struct_init = inits.to_owned_slice() })));
     const addr = mk(b, tt.pointer(ctx_t, true, false, false), n.span, .{ .addr_of = local_ref(b, cl, n.span) });
     const outcome: *hir.Expr = stmt_expr(b, expected, n.span, pre, mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = addr } }));
-    patterns.deinit();
-    ps.deinit();
     return outcome;
 }
 
@@ -1121,15 +1115,14 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
         return error_expr(b, s);
     }
     var keep = List(*hir.Local).init(b.al());
+    defer keep.deinit();
     // lambda 的帧拷了一份
     var vals = List(*hir.Expr).init(b.al());
     for k in bc.keep {
         const l = any_local(b, k.name);
         if (l == null) {
             rep(b, "S001", k.span, $"unknown local '{k.name}' in the list of #fn_box (it keeps values of local variables)");
-            const outcome: *hir.Expr = error_expr(b, s);
-            keep.deinit();
-            return outcome;
+            return error_expr(b, s);
         }
         l.used = true;
         keep.push(l);
@@ -1137,9 +1130,9 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     }
     var ctx_t: *Type = tt.error_t;
     const made = lambda_with(b, bc.args[1], bc.args[1].data.lambda, fn_t, keep.items, &ctx_t);
-    if (is_err(made.ty) or made.data != .make_closure) { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(); return outcome; };
+    if (is_err(made.ty) or made.data != .make_closure) return error_expr(b, s);
     const it = ai.data.interface_;
-    const alloc_slot = it.method_index("alloc") ?? { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(); return outcome; };
+    const alloc_slot = it.method_index("alloc") ?? return error_expr(b, s);
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
     const size = types.type_size(&tt.layout, ctx_t);
     const align = #max(types.type_align(&tt.layout, ctx_t), 16);
@@ -1169,7 +1162,6 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const closure = mk(b, fn_t, s, .{ .make_closure = .{ .func = made.data.make_closure.func, .ctx = cc } });
     const res = stmt_expr(b, fn_t, s, pre, closure);
     const outcome: *hir.Expr = if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
-    keep.deinit();
     return outcome;
 }
 
@@ -1380,8 +1372,11 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     // 运行时的参数和它们的实参：编译期的参数也写在实参里（simd.each(8, xs, ys)），按位置对上、跳过它们；
     // self 的实参在 self_arg 中。
     var rparams = List(*ast.Param).init(b.al());
+    defer rparams.deinit();
     var rargs = List(?*ast.Node).init(b.al());
+    defer rargs.deinit();
     var rdecl = List(usize).init(b.al()); // 运行时参数在声明里是第几个（取默认值用）
+    defer rdecl.deinit();
     for *p, k in f.params, [0..) {
         if (compile_time_param(p.*)) continue;
         rparams.push(p);
@@ -1393,11 +1388,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     for p in f.params[#min(total, f.params.len)..] { missing_ok = missing_ok and p.value != null; }
     if (!missing_ok) {
         rep(b, "S010", n.span, $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}");
-        const exit_value: *hir.Expr = error_expr(b, n.span);
-        rdecl.deinit();
-        rargs.deinit();
-        rparams.deinit();
-        return exit_value;
+        return error_expr(b, n.span);
     }
     const errors_at_start = b.x.c.w.mark();
     const exit = new_while(b);
@@ -1407,9 +1398,6 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     blk.inlined = func;
     blk.call_site = b.at(n.span);
     var binds = List(*hir.Local).init(b.al());
-    defer rparams.deinit();
-    defer rargs.deinit();
-    defer rdecl.deinit();
     defer binds.deinit();
     for pt, i in sig.params, [0..) {
         const arg = rargs.items[i];

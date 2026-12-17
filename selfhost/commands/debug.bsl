@@ -16,16 +16,15 @@ pub const Options = struct { lldb: bool = !supported, batch: bool = false, exist
 pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Options) u8 {
     if (opts.lldb) return lldb_run(a, exe, args);
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var d = debugger.launch_argv(arena.allocator(), exe, args) catch |e| {
         log.err($"can't debug {exe}: {#error_name(e)} (check debug symbols or use --lldb)");
-        arena.deinit();
         return 1;
     };
     var cli = Cli.init(a, &d);
     const exit_code = run_commands(&cli, exe, opts);
     cli.deinit();
     d.deinit();
-    arena.deinit();
     return exit_code;
 }
 
@@ -54,12 +53,12 @@ fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
 
 fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     const dir = toolchain.install_dir(al);
     const lldb = toolchain.lldb(al, dir, false);
     if (lldb == null) {
         log.err("can't find lldb in the toolchain");
-        arena.deinit();
         return 1;
     }
     var argv = List([]const u8).init(al);
@@ -71,7 +70,6 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
     argv.append_slice(args);
     const outcome = wait_lldb(lldb, argv.items);
     argv.deinit();
-    arena.deinit();
     return outcome;
 }
 

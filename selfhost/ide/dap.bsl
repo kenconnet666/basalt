@@ -494,29 +494,26 @@ const Control = struct {
 
     fn submit(self: *Control, session: *Session, req: Request, body: []const u8) bool {
         var g = self.gate.lock();
+        defer g.deinit();
         while (self.pending != null) self.ready.wait(&g);
         const stop = req.command == "disconnect" or req.command == "terminate";
         if (self.running) {
             const d = &session.target.!;
             if (req.command == "threads") {
                 session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
-                g.deinit();
                 return true;
             }
             const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
             if (!stop and !adjust and req.command != "pause") {
                 session.wire.fail(req, "program is running");
-                g.deinit();
                 return true;
             }
             d.interrupt() catch {
                 session.wire.fail(req, "cannot interrupt the program");
-                g.deinit();
                 return true;
             };
             if (req.command == "pause") {
                 session.wire.reply(req, .{});
-                g.deinit();
                 return true;
             }
             self.adjust = adjust;
@@ -525,7 +522,6 @@ const Control = struct {
         self.pending = mem.dupe(mem.c_allocator(), u8, body);
         self.ready.signal();
         const outcome: bool = !stop;
-        g.deinit();
         return outcome;
     }
 

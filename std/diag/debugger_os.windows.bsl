@@ -126,8 +126,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
             var size: usize = 0;
             _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
             const list = mem.alloc(a, u8, size);
+            errdefer mem.free(a, list);
             if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
-                mem.free(a, list);
                 return error.launch_failed;
             }
             attrs = list;
@@ -281,8 +281,8 @@ pub fn os_regs(d: *Debugger) !unwind.Regs {
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n);
+    errdefer mem.free(a, buf);
     if (!mem_read(d, addr, buf)) {
-        mem.free(a, buf);
         return error.system_error;
     }
     return buf;

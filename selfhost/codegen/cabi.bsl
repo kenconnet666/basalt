@@ -185,20 +185,18 @@ fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
         return false;
     }
     var fs: RawList(Field) = .{};
+    defer fs.deinit(e.a);
     if (fields(e, t, &fs)) {
         for f in fs.items {
             if (f.ty) |ft| {
-                if (has_data(e, ft, off + f.off, start, end)) { fs.deinit(e.a); return true; };
+                if (has_data(e, ft, off + f.off, start, end)) return true;
             } else if (off + f.off < end and off + f.off + f.bytes > start) {
-                fs.deinit(e.a);
                 return true;
             }
         }
-        fs.deinit(e.a);
         return false;
     }
     const outcome: bool = off + e.size_of(t) > start;
-    fs.deinit(e.a);
     return outcome; // 标量：整个都是数据
 }
 
@@ -318,6 +316,7 @@ fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) vo
     if (size > 64) return; // 超过八个八字节
     put(c, off, .none);
     var fs: RawList(Field) = .{};
+    defer fs.deinit(e.a);
     _ = fields(e, t, &fs);
     for f in fs.items {
         const at = off + f.off;
@@ -325,7 +324,6 @@ fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) vo
         if ((size > 16 and (size != field_size(e, f) or size > avx_bytes(e))) or at % field_align(e, f) != 0) {
             c.lo = .memory;
             post_merge(size, c);
-            fs.deinit(e.a);
             return;
         }
         const fc = if (f.ty) |ft| classify(e, ft, at, named) else leaf_int(at);
@@ -334,7 +332,6 @@ fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) vo
         if (c.lo == .memory or c.hi == .memory) break;
     }
     post_merge(size, c);
-    fs.deinit(e.a);
 }
 
 fn leaf_int(off: u64) Classes {

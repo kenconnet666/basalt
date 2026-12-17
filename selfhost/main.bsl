@@ -224,13 +224,12 @@ fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
         dir = x[10..];
     }
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     io.blocking().delete_tree(arena.allocator(), dir) catch {};
     if (io.exists(io.blocking(), dir)) {
         log.err($"can't remove {dir}");
-        arena.deinit();
         return 1;
     }
-    arena.deinit();
     return 0;
 }
 

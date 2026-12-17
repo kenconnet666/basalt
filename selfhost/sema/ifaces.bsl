@@ -801,23 +801,19 @@ pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     }
     const i = i0 as usize;
     var parts = interp_parts(b, ia);
+    defer parts.deinit(b.al());
     if (i >= parts.items.len) {
         rep(b, "S010", bc.args[1].span, $"the interpolated string has {parts.items.len} parts; there is no part {i}");
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        parts.deinit(b.al());
-        return outcome;
+        return error_expr(b, n.span);
     }
     const p = parts.items[i];
-    if (p.value) |v| { const outcome: *hir.Expr = v; parts.deinit(b.al()); return outcome; };
+    if (p.value) |v| return v;
     const hole = p.hole;
     if (hole == null) {
         rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        parts.deinit(b.al());
-        return outcome;
+        return error_expr(b, n.span);
     }
     const outcome: *hir.Expr = check(ia.at ?? b.paste.!.caller, hole, null);
-    parts.deinit(b.al());
     return outcome;
 }
 

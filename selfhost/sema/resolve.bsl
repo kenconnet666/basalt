@@ -276,18 +276,17 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         c.w.resolve_depth -= 1;
         if (c.w.resolve_depth == 0) settle_pending(c.w);
     };
+    defer release_value();
     const x = Ctx{ .c }; // 模块里的声明不带谁的泛型绑定
     if (s.state == .resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
-        if (s.kind == .type and s.ty != null) { release_value(); return; };
+        if (s.kind == .type and s.ty != null) return;
         // import 的别名绕回来：再找一次目标，有没有环由目标自己的状态管
         if (s.kind == .alias and s.unit != no_unit) {
             s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
-            release_value();
             return;
         }
         report(x, "S015", s.decl.!.span, $"this declaration depends on itself");
-        release_value();
         return;
     }
     s.state = .resolving;
@@ -351,7 +350,6 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     run_resolve_symbol();
     code_index.index_symbol(c, s);
     s.state = .done;
-    release_value();
 }
 
 // const Name = struct { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析

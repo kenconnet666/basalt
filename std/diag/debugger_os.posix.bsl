@@ -314,8 +314,8 @@ pub fn os_reg(d: *Debugger, r: Reg) !u64 {
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n);
+    errdefer mem.free(a, buf);
     if (!os_mem_read(d, addr, buf)) {
-        mem.free(a, buf);
         return error.system_error;
     }
     return buf;

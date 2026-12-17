@@ -599,7 +599,9 @@ pub const Emitter = struct {
         const s = self.api.struct_create_named(self.ctx, self.z(st.named.name));
         self.named.put(self.a, t, s);
         var fields = List(?*llvm.Type).init(self.a);
+        defer fields.deinit();
         var slots = List(u32).init(self.a);
+        defer slots.deinit();
         if (st.gpu != 0) { // @layout(.std430 / .std140 / .scalar)：在算好的偏移上放字段，前面补字节
             const lay = types.gpu_layout(st, null);
             // GPU 的模块里不撑对齐：偏移由 SPIR-V 的后端按字段出（Offset 修饰），[0 x …] 在 SPIR-V 里也写不出来
@@ -617,10 +619,7 @@ pub const Emitter = struct {
             if (lay.size > at) fields.push(self.gpu_pad(lay.size - at, gpu_target));
             self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items));
             self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, 0);
-            const outcome: *llvm.Type = s;
-            slots.deinit();
-            fields.deinit();
-            return outcome;
+            return s;
         }
         if (st.align > 1) fields.push(self.aligner(st.align));
         for f in st.fields.items {
@@ -632,8 +631,6 @@ pub const Emitter = struct {
         if (fields.items.len != st.fields.items.len) self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items));
         self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, if (st.byte_packed) 1 else 0); // @layout(.packed)：按字节紧排
         const outcome: *llvm.Type = s;
-        slots.deinit();
-        fields.deinit();
         return outcome;
     }
 
@@ -2114,6 +2111,7 @@ const TestJit = struct {
         const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
         defer api.orc_dispose_thread_safe_context(tsc);
         const m = api.module_create_with_name_in_context((c.dupe_z(al, name)).ptr, ctx);
+        errdefer api.dispose_module(m);
         const layout = api.orc_lljit_get_data_layout_str(self.jit);
         api.set_data_layout(m, layout);
         api.set_target(m, api.orc_lljit_get_triple_string(self.jit));
@@ -2135,11 +2133,9 @@ const TestJit = struct {
             api.dispose_message(ir);
         }
         if (bad or e.unsupported.items.len != 0) {
-            api.dispose_module(m);
             return error.not_found;
         }
         target.optimize(api, m, self.tm, .{ .release = false }) catch {
-            api.dispose_module(m);
             return error.not_found;
         };
         const symbol = if (cs.find(name)) |f| f.symbol else ""; // 没有这个函数：只交给 JIT、不取地址

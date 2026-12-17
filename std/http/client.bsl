@@ -145,12 +145,12 @@ pub const Client = struct {
         o.websocket_key = key;
         o.decompress = false;
         const resp = try self.send(url, .get, null, o);
+        errdefer resp.deinit();
         var acc: [28]u8 = undefined;
         const want = accept_key(&acc, key);
         const ok = resp.head.status == 101 and resp.head.has_token("upgrade", "websocket") and
             resp.head.has_token("connection", "upgrade") and (resp.head.get("sec-websocket-accept") ?? "") == want;
         if (!ok) {
-            resp.deinit();
             return error.websocket_handshake;
         }
         resp.body = BodyReader.init(&resp.input, .until_close, 0);
@@ -323,18 +323,16 @@ pub const Pool = struct {
 
     fn take(self: *Pool, https: bool, host: []const u8, port: u16) ?*Response {
         var g = self.mu.lock();
+        defer g.deinit();
         var i = self.idle.items.len;
         while (i > 0) {
             i -= 1;
             const r = self.idle.items[i];
             if (r.https == https and r.port == port and text.ascii.eql_ignore_case(r.host_buf[0..r.host_len], host)) {
                 _ = self.idle.remove(i);
-                const outcome: ?*Response = r;
-                g.deinit();
-                return outcome;
+                return r;
             }
         }
-        g.deinit();
         return null;
     }
 

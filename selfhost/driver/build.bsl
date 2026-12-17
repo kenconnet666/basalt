@@ -691,6 +691,7 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
 fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options, ext: ?*const emit.Ext) Result {
     if (objs.len == 0) return .{ .ok = true };
     var extra = List([]const u8).init(al);
+    defer extra.deinit();
     if (opts.target.is_windows()) {
         extra.append_slice(&.{ "-shared", fmt.alloc_print(al, $"{opts.base_exe}.a") }); // exe 的导入库（链 exe 时生成的）
     } else {
@@ -700,12 +701,9 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache");
     if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root, ext)) {
         io.eprintln("error: linking the patch failed");
-        const outcome: Result = .{ .ok = false };
-        extra.deinit();
-        return outcome;
+        return .{ .ok = false };
     }
     const outcome: Result = .{ .ok = true, .exe = mem.dupe(a, u8, opts.patch) };
-    extra.deinit();
     return outcome;
 }
 
@@ -1591,6 +1589,7 @@ fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, 
         if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
     }
     var text: RawList(u8) = .{};
+    defer text.deinit(al);
     for x in cmd[1..] {
         if (x == placeholder) {
             for o in objs { rsp_arg(al, &text, o); }
@@ -1601,11 +1600,9 @@ fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, 
     const rsp = fmt.alloc_print(al, $"{exe}.rsp");
     io.write_file(io.blocking(), rsp, text.items) catch {
         io.eprintln($"error: can't write {rsp}");
-        text.deinit(al);
         return false;
     };
     const outcome: bool = run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}") }, "linking");
-    text.deinit(al);
     return outcome;
 }
 
@@ -1992,17 +1989,17 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
 // dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装（同 C++ 版）
 pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var reader = c_reader(platform.host);
+    defer reader.deinit();
     var p = load.Program.init(a);
+    defer p.deinit();
     p.c_reader = &reader;
     const loaded = p.load(input);
     for d in p.diags.items { print_load_diag(al, d, false); }
     if (!loaded or p.diags.items.len != 0) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
-        p.deinit();
-        reader.deinit();
-        arena.deinit();
         return 1;
     }
     var any = false;
@@ -2013,9 +2010,6 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     }
     for w in p.c_wraps.items { io.println($"// ---- C wrappers of '{w.name}' (compiled with the program)\n{w.text}"); }
     if (!any) io.eprintln("note: the program imports no C module (package.jsonc \"c\".\"modules\")");
-    p.deinit();
-    reader.deinit();
-    arena.deinit();
     return 0;
 }
 

@@ -24,19 +24,17 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (x.starts_with("--out=")) out_dir = x[6..] else input = x;
     }
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     io.blocking().make_path(out_dir) catch {};
     var p = load.Program.init(al);
+    defer p.deinit();
     p.tests = true; // 按测试构建读：路径能是包的目录，根包的文件都读进来（不只是入口 import 到的）
     if (!p.load(input)) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
-        p.deinit();
-        arena.deinit();
         return 1;
     }
     var index: RawList(u8) = .{};
-    defer arena.deinit();
-    defer p.deinit();
     defer index.deinit(al);
     const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
     index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n"));

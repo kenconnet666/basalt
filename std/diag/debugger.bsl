@@ -298,10 +298,9 @@ pub const Debugger = struct {
 
     pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
         var frames: RawList(Frame) = .{};
+        defer frames.deinit(out);
         self.locations(out, addr, &frames);
-        const exit_value: ?Frame = if (frames.items.len == 0) null else frames.items[0];
-        frames.deinit(out);
-        return exit_value;
+        return if (frames.items.len == 0) null else frames.items[0];
     }
 
     // 显示、切帧和分页都在展开内联链后计数。符号文本与结果一起放在调用者的临时 arena。
@@ -409,19 +408,18 @@ pub const Debugger = struct {
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) !u32 {
         var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
         var all: RawList(u64) = .{};
-        const addr = self.find_line(arena.allocator(), file, line, &all) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
-        if (self.break_at(addr)) |id| { const exit_value = id; all.deinit(arena.allocator()); arena.deinit(); return exit_value; };
-        const id = self.add_break(addr) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
+        defer all.deinit(arena.allocator());
+        const addr = try self.find_line(arena.allocator(), file, line, &all);
+        if (self.break_at(addr)) |id| return id;
+        const id = try self.add_break(addr);
+        errdefer self.clear_break(id);
         for other in all.items {
             if (other == addr or self.break_at(other) != null) continue;
-            self.insert_break(other, id, true) catch |err| { self.clear_break(id); all.deinit(arena.allocator()); arena.deinit(); return err; };
+            try self.insert_break(other, id, true);
         }
-        const outcome: !u32 = id;
-        if (outcome) |_| {} else |_| { self.clear_break(id); }
-        all.deinit(arena.allocator());
-        arena.deinit();
-        return outcome;
+        return id;
     }
 
     pub fn break_at(self: *const Debugger, addr: u64) ?u32 {
@@ -545,11 +543,12 @@ pub const Debugger = struct {
     fn run_to(self: *Debugger, addr: u64) !Event {
         if (self.break_at(addr) != null) return self.resume();
         const id = try self.add_break(addr);
+        defer self.clear_break(id);
         const tid = self.event_tid;
         while (true) {
-            const ev = self.resume() catch |err| { self.clear_break(id); return err; };
-            if (ev != .breakpoint or ev.breakpoint != id) { const outcome: !Event = ev; self.clear_break(id); return outcome; };
-            if (self.event_tid == tid) { self.clear_break(id); return .stepped; };
+            const ev = try self.resume();
+            if (ev != .breakpoint or ev.breakpoint != id) return ev;
+            if (self.event_tid == tid) return .stepped;
         }
     }
 
@@ -637,11 +636,10 @@ pub const Debugger = struct {
     // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) ![]u64 {
         const frames = try self.stack(a, max);
+        defer mem.free(a, frames);
         const pcs = mem.alloc(a, u64, frames.len);
         for f, i in frames, [0..) { pcs[i] = f.pc; }
-        const outcome: ![]u64 = pcs;
-        mem.free(a, frames);
-        return outcome;
+        return pcs;
     }
 
     pub fn stack(self: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
@@ -910,9 +908,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                     }
                     if (count < array.count) text.append_slice(if (count == 0) "..." else ", ...");
                     text.push(']');
-                    const exit_value: []const u8 = text.to_owned_slice();
-                    text.deinit();
-                    return exit_value;
+                    return text.to_owned_slice();
                 }
             }
             // 切片 []T：{ ptr, len }。[]u8 当字符串读出来
@@ -931,6 +927,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                 const fs = os_fields(symbols, out, type_index) catch &.{};
                 if (fs.len != 0) {
                     var txt = List(u8).init(out);
+                    defer txt.deinit();
                     txt.append_slice("{ ");
                     for f, i in fs, [0..) {
                         const fti = os_type_info(symbols, out, f.type_index) catch continue;
@@ -943,12 +940,11 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                         txt.append_slice(shown);
                     }
                     txt.append_slice(" }");
-                    const exit_value: []const u8 = fmt.alloc_print(out, $"{txt.items}");
-                    txt.deinit();
-                    return exit_value;
+                    return fmt.alloc_print(out, $"{txt.items}");
                 }
             }
             var hex = List(u8).init(out);
+            defer hex.deinit();
             const shown = #min(b.len, 16);
             for x in b[0..shown] {
                 const digits = "0123456789abcdef";
@@ -956,9 +952,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                 hex.push(digits[x & 15]);
             }
             const dots = if (b.len > 16) "..." else "";
-            const exit_value: []const u8 = fmt.alloc_print(out, $"{b.len} bytes: {hex.items}{dots}");
-            hex.deinit();
-            return exit_value;
+            return fmt.alloc_print(out, $"{b.len} bytes: {hex.items}{dots}");
         },
     }
 }
@@ -1217,43 +1211,47 @@ fn std_trim(s: []const u8) []const u8 {
     return s[a..b];
 }
 
-test "调试器：条件断点和忽略次数（Windows、Linux）" {
+test "调试器：条件断点不成立时一路跑到退出（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    const me = (try io.process.exe_path(a)).!;
-    // 条件不成立：一路跑到退出
-    var miss = try launch(a, me, "debuggee target");
-    const miss_id = miss.break_function_body("debuggee_two") catch |err| { miss.deinit(); return err; };
-    miss.set_condition(miss_id, "x == 99") catch |err| { miss.deinit(); return err; };
-    const miss_event = miss.resume() catch |err| { miss.deinit(); return err; };
-    #expect(miss_event == .exited) catch |err| { miss.deinit(); return err; };
-    #expect(miss_event.exited == 0) catch |err| { miss.deinit(); return err; };
-    miss.deinit();
-    // 条件成立：停下，形参 x 就是 2
-    var hit = try launch(a, me, "debuggee target");
-    const hit_id = hit.break_function_body("debuggee_two") catch |err| { hit.deinit(); return err; };
-    hit.set_condition(hit_id, "x >= 2") catch |err| { hit.deinit(); return err; };
-    const hit_event = hit.resume() catch |err| { hit.deinit(); return err; };
-    #expect(hit_event == .breakpoint) catch |err| { hit.deinit(); return err; };
-    const vars = hit.locals(a) catch |err| { hit.deinit(); return err; };
+    var d = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer d.deinit();
+    try d.set_condition(try d.break_function_body("debuggee_two"), "x == 99");
+    const ev = try d.resume();
+    try #expect(ev == .exited);
+    try #expect(ev.exited == 0);
+}
+
+test "调试器：条件断点成立时停下，形参 x 就是 2（Windows、Linux）" {
+    if (posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer d.deinit();
+    try d.set_condition(try d.break_function_body("debuggee_two"), "x >= 2");
+    try #expect((try d.resume()) == .breakpoint);
     var got = false;
-    for v in vars {
+    for v in try d.locals(a) {
         if (v.name == "x") {
             got = true;
-            #expect(v.text == "2") catch |err| { hit.deinit(); return err; };
+            try #expect(v.text == "2");
         }
     }
-    #expect(got) catch |err| { hit.deinit(); return err; };
-    hit.deinit();
-    // 忽略第一次命中：这个函数只调一次，所以不会停
-    var ignored = try launch(a, me, "debuggee target");
-    const ignored_id = ignored.break_function_body("debuggee_two") catch |err| { ignored.deinit(); return err; };
-    ignored.set_ignore(ignored_id, 1);
-    const ignored_event = ignored.resume() catch |err| { ignored.deinit(); return err; };
-    #expect(ignored_event == .exited) catch |err| { ignored.deinit(); return err; };
-    ignored.deinit();
+    try #expect(got);
+}
+
+test "调试器：忽略第一次命中，只调一次的函数就不停（Windows、Linux）" {
+    if (posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer d.deinit();
+    d.set_ignore(try d.break_function_body("debuggee_two"), 1);
+    try #expect((try d.resume()) == .exited);
 }
 
 test "调试器：观察点（Windows、Linux）" {

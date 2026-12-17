@@ -753,11 +753,10 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
     };
     // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
     var diags = lexer.Diags{ .a };
+    defer diags.deinit();
     const toks = lexer.lex(a, new_name, &diags);
     if (toks.len != 2 or toks[0].kind != .identifier or toks[0].begin != 0 or toks[0].end != new_name.len or diags.list.items.len != 0) {
-        const exit_value: Renamed = .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
-        diags.deinit();
-        return exit_value;
+        return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
     }
     const old = an.span_text(found.decl);
     var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
@@ -772,7 +771,6 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
     }
     const exit_value: Renamed = .{ .edits = out.to_owned_slice() };
     shorthand.deinit(a);
-    diags.deinit();
     return exit_value;
 }
 

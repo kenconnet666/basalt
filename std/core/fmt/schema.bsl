@@ -198,8 +198,8 @@ pub const Object(F: type, T: type) = struct {
     // 结果里的字符串、切片从 a 分配，用完 json.free(T, a, v)
     pub fn parse(self: *const Self, a: mem.Allocator, text: []const u8, out: []Issue) !T {
         const v = try json.parse(T, a, text, .{});
+        errdefer json.free(T, a, v);
         if (self.check(&v, out) > 0) {
-            json.free(T, a, v);
             return error.invalid;
         }
         return v;
