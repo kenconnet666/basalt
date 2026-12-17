@@ -5,14 +5,14 @@
 
 ## 1. 当前语法
 
-[词法表](../selfhost/syntax/lexer.bsl)共 43 个固定关键字。下表按主要用途归类，每个只列一次。
+[词法表](../selfhost/syntax/lexer.bsl)共 41 个固定关键字。下表按主要用途归类，每个只列一次。
 
 | 用途 | 固定关键字 |
 |---|---|
-| 声明与模块 | `const var fn import pub export extern inline threadlocal volatile` |
+| 声明与模块 | `const var fn import pub export extern threadlocal volatile` |
 | 类型与值 | `struct union enum interface distinct opaque Self error true false null undefined` |
 | 控制流 | `if else switch for while break continue return unreachable` |
-| 条件、转换、失败处理和清理 | `and or as catch orelse` |
+| 条件、转换、失败处理和清理 | `and or as try catch defer errdefer` |
 | 编译期与异步 | `comptime async await yield` |
 
 还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。`not` 只在 `not in` 组合中有特殊含义，不占用全局名称。
@@ -25,14 +25,14 @@
 | 逻辑或 | `or` | — |
 | 逻辑与 | `and` | — |
 | 比较和成员 | `== != < <= > >= in`、`not in`、`≈ ∈ ∉` | `≡ ⊂ ⊆ ⊃ ⊇` |
-| 位运算、缺省、错误处理 | `& ^ \| orelse catch` | `<\|> ~>` |
+| 位运算、缺省、错误处理 | `& ^ \| ?? catch` | `<\|> ~>` |
 | 移位 | `<< >> <<\|` | — |
 | 加减和拼接 | `+ - +% -% +\| -\| ++ ⊕ ∪` | `<> <+>` |
 | 乘除余 | `* / % *% *\| ⊗ × ⋅ ∩` | `<*> ⊙` |
 | 幂 | `**`（也可为其他类型定义） | — |
 | 组合 | — | `∘` |
 
-- **前后缀**。`- -% ! ~ &`、`await comptime`；`as T` 转换；`x.*` 解引用，`x.?` 取可选载荷，`x.!` 在错误时停，`x?.field` 做可选链。`?T` 和 `E!T` 属于类型语法。`|| =>` 声明无参数 lambda，布尔短路写 `and` / `or`。
+- **前后缀**。`- -% ! ~ &`、`await comptime`；`as T` 转换；`x.*` 解引用，`x.!` 在没有值或出错时停，`x?.field` 做可选链。`?T` 和 `!T` 属于类型语法。`|| =>` 声明无参数 lambda，布尔短路写 `and` / `or`。
 - **下标与区间**。`a[i]`、`g[x,y]`、`a[lo..hi]`、`a[^1]`、`a[lo..^2]`。循环与成员判断使用 `[lo..hi)`、`(lo..hi)`、`[lo..hi]`、`(lo..hi]`。切片下标仍只取到 hi 之前。`p ± n` 只允许多元素指针按元素偏移。
 - **赋值语句**。`=`、`+= -= *= /= %=`、`+%= -%= *%=`、`+|= -|= *|=`、`&= |= ^= <<= >>= <<|=`。没有自增、自减或幂赋值。`++` 只拼编译期已知的字符串或数组。
 - **修饰语义**。算术后的 `%` 指回绕，`|` 指饱和；检查失败返回可选值的写法已有 `#checked_add`、`#checked_sub`、`#checked_mul`。`x &~ y` 今天就能解析成 `x & (~y)`，不需要专门的记号。
@@ -51,15 +51,15 @@
 ### 退出和清理
 
 ```zig
-const item = read_item() orelse return null;
-const count = read_count() orelse 0;
-const file = open_file() catch |err| return err;
-file.close();
+const item = read_item() ?? return null;
+const count = read_count() ?? 0;
+var file = try open_file();
+defer file.close();
 ```
 
-- `orelse return null` 写出退出点和返回值。需要退出无返回值的函数就写 `orelse return;`。需要后备值就写 `orelse value`，右侧只在空值时执行。
-- 旧错误联合 `E!?T` 可分两步处理，先写 `const maybe = lookup() catch |err| return err;`，再写 `const item = maybe orelse return null;`。新接口用 `T | !E | null` 和普通分支。`E` 是普通枚举，`return error.name` 按签名选择已标记的枚举成员。
-- `if (node == null) node = find();` 保留条件、调用和写入位置。复杂的可写位置需要只求值一次时，先显式绑定地址。维持现有 `.?` 和 `.!` 的失败行为，不把它们改为提前返回。
+- `?? return null` 写出退出点和返回值。需要退出无返回值的函数就写 `?? return;`。需要后备值就写 `?? value`，右侧只在空值时执行。`catch` 同一个规矩（`f() catch 0`）。
+- 又可能出错又可能没有值的 `!?T` 分两步：先 `try` 再 `??`，`const item = (try lookup()) ?? return null;`。
+- `if (node == null) node = find();` 保留条件、调用和写入位置。复杂的可写位置需要只求值一次时，先显式绑定地址。`.!` 在没有值或出错时停，不改成提前返回。
 
 ### 条件和分类
 
@@ -102,21 +102,20 @@ if ("name" in text) use(text);
 
 ### 与 Zig 0.17.1 的对照
 
-参考 [Zig 错误处理](https://ziglang.org/documentation/master/#Errors)。Zig 的 `try` 会在错误时退出当前函数。Basalt 只通过源码中的 `return` 交还错误。旧接口的 `catch` 可以就地处理或显式退出。
+参考 [Zig 错误处理](https://ziglang.org/documentation/master/#Errors)。错误照 Zig：`try` 出错就交给调用方，`catch` 就地处理、给后备值或显式退出。
 
 ```zig
-const maybe = find_user(id) catch |err| return err;
-const user = maybe orelse return error.user_not_found;
+const user = (try find_user(id)) ?? return error.user_not_found;
 ```
 
-这里把空值变成错误是调用者明确选择的策略，换成 `orelse return null` 就表示正常返回空值。Zig 的 `.?` 相当于 `orelse unreachable`。对错误联合可以写 `catch unreachable`，关闭安全检查时不能依赖它诊断失败。Basalt 保留可选链 `?.` 和各档都检查的 `.!`，不把强制解包和错误传播混为一谈。
+这里把空值变成错误是调用者明确选择的策略，换成 `?? return null` 就表示正常返回空值。Zig 的 `.?` 相当于 basalt 的 `.!`（各档都查）。对错误联合可以写 `catch unreachable`，关闭安全检查时不能依赖它诊断失败。Basalt 保留可选链 `?.` 和各档都检查的 `.!`，不把强制解包和错误传播混为一谈。
 
 ## 4. 新语法的取舍
 
 | 候选 | 本轮建议 | 理由 |
 |---|---|---|
 | `try ?T`、`or_return`、后缀 `?` 传播 | 排除 | 空值时的返回点和返回值应直接写出来 |
-| `orelse=`、`??=` | 排除 | 保留 `if`，把条件、延迟调用与写入放在一起 |
+| `??=` | 排除 | 保留 `if`，把条件、延迟调用与写入放在一起 |
 | `x in .{ ... }` | 暂缓 | `.{ ... }` 已有上下文推导，常量组、容器和匹配分支的边界需要额外规则。优先用 `switch` |
 | `is` 兼做匹配和捕获、链式比较 | 暂缓 | 现有分支已经能表达绑定范围和求值顺序 |
 | `+? -? *?`、任意名字作中缀 | 排除 | 保留具名的检查运算，避免 `*?T` 指针类型冲突和不明确的优先级 |

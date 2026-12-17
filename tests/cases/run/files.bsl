@@ -1,6 +1,6 @@
 // 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、touch、原子替换、列目录、改名、删除、
 // 连着建几层（make_path）、删整棵树（delete_tree）、递归列出文件（walk）、在不在（exists / is_dir / is_file）；
-// 错误映射到 FsError（不存在、已经有了）；路径是 UTF-8（中文文件名）
+// 错误映射到 anyerror（不存在、已经有了）；路径是 UTF-8（中文文件名）
 // #output: read hello world 11
 // #output: at world! 12
 // #output: append hello world! more 17

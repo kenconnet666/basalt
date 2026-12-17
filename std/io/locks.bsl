@@ -227,8 +227,6 @@ pub const Barrier = struct {
     }
 };
 
-pub const Closed = error{closed};
-
 // 有界的先进先出队列：满了 put 等、空了 get 等；close 以后 put 是 error.closed，get 把剩下的取完再给 null
 pub const Queue(T: type) = struct {
     items: []T,

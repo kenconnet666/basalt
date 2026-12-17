@@ -1042,62 +1042,13 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
 // 比较两边已由检查器保存。原路径和 BIR 将已求值的操作数交给同一个断言调用。
 fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
     const ok = value(e, ex.ok).a.!;
-    if (ex.marked) |m| return marked_assertion(e, x.span, ex.text, ok, m.result.ty, place(e, m.result), m.want);
     const lhs: Val = if (ex.lhs) |l| value(e, l) else .{};
     const rhs: Val = if (ex.rhs) |r| value(e, r) else .{};
     return emit_assertion(e, x.span, ex.text, ex.kind, ex.op, ok, lhs, rhs);
 }
 
-// 只在失败路径读取联合的当前分支。局部名字表借用已有的 bs_expect_error 接口，
-// 编号 0 表示未出错，1 和 2 分别指向实际与期望成员，枚举底数不参与编号。
-pub fn marked_assertion(e: *Emitter, span: Span, source: []const u8, ok: *llvm.Value, ty: *Type, result: *llvm.Value, want: []const u8) *llvm.Value {
-    const api = e.api;
-    const i16_t = e.int_t(16);
-    const zero = api.const_int(i16_t, 0, 0);
-    const check = api.get_insert_block(e.b).!;
-    const fail = e.new_block("expect.fail");
-    const report = e.new_block("expect.report");
-    const end = e.new_block("expect.end");
-    _ = e.cond_br(ok, end, fail);
-    e.at_end(fail);
-    const tag = union_tag(e, ty, result).a.!;
-    const variants = ty.data.union_.variants.items;
-    const sw = api.build_switch(e.b, tag, report, variants.len as u32);
-    var from: List(?*llvm.BasicBlock) = .{};
-    var names: List(?*llvm.Value) = .{};
-    from.push(e.a, fail).!;
-    names.push(e.a, e.null_ptr()).!;
-    for v, i in variants, [0..) {
-        if (v.payload.error_base == null) continue;
-        const branch = e.new_block("expect.error");
-        const label = ty.data.union_.tag.!.data.enum_.members.items[i].value;
-        api.add_case(sw, e.int_const(api.type_of(tag), label), branch);
-        e.at_end(branch);
-        const addr = variant_addr(e, ty, result, i as u32, false, span);
-        names.push(e.a, enum_name(e, v.payload, e.load(addr, v.payload).a.!).a).!;
-        from.push(e.a, api.get_insert_block(e.b)).!;
-        e.br(report);
-    }
-    e.at_end(report);
-    const got = e.phi(e.ptr_t(), names.items, from.items);
-    from.deinit(e.a);
-    names.deinit(e.a);
-    const present = api.build_i_cmp(e.b, .ne, got, e.null_ptr(), "");
-    const table = e.new_slot_of(api.array_type2(e.ptr_t(), 3), "expect.names");
-    var index = [_]?*llvm.Value{e.i32_const(1)};
-    _ = api.build_store(e.b, got, api.build_in_bounds_gep2(e.b, e.ptr_t(), table, &index, 1, ""));
-    index[0] = e.i32_const(2);
-    _ = api.build_store(e.b, e.string_global(want), api.build_in_bounds_gep2(e.b, e.ptr_t(), table, &index, 1, ""));
-    const actual = Val{ .a = api.build_z_ext(e.b, present, i16_t, "") };
-    const expected = Val{ .a = if (want.len == 0) zero else api.const_int(i16_t, 2, 0) };
-    const code = emit_assertion(e, span, source, .error_union, .eq, e.bool_const(false), actual, expected, table);
-    e.br(end);
-    e.at_end(end);
-    return e.phi(i16_t, &.{ zero, code }, &.{ check, report });
-}
-
-// 结果是 error{expect_failed}!void 的错误编号。布尔和 u16 按 C ABI 零扩展。
-pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.ExpectKind, comparison: hir.CmpOp, ok: *llvm.Value, lhs: Val, rhs: Val, names: ?*llvm.Value = null) *llvm.Value {
+// 结果是 !void 的错误编号（error.expect_failed）。布尔和 u16 按 C ABI 零扩展。
+pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.ExpectKind, comparison: hir.CmpOp, ok: *llvm.Value, lhs: Val, rhs: Val) *llvm.Value {
     const api = e.api;
     const p = e.ptr_t();
     const t1 = e.int_t(1);
@@ -1156,7 +1107,7 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
         .error_union => {
             name = "bs_expect_error";
             ps.append_slice(e.a, &.{ t16, t16, p }).!;
-            vs.append_slice(e.a, &.{ lhs.a, rhs.a, names ?? e.error_names() }).!;
+            vs.append_slice(e.a, &.{ lhs.a, rhs.a, e.error_names() }).!;
         },
     }
     ps.append_slice(e.a, &.{ p, t32 }).!;

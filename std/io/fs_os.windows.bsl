@@ -250,11 +250,11 @@ fn drop_dot_segments(p: []u16) usize {
     return w;
 }
 
-fn win_error() FsError {
+fn win_error() anyerror {
     return win_error_code(GetLastError());
 }
 
-fn win_error_code(e: u32) FsError {
+fn win_error_code(e: u32) anyerror {
     if (e == 2 or e == 3) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND
     if (e == 5 or e == 32) return error.access_denied; // ACCESS_DENIED / SHARING_VIOLATION
     if (e == 80 or e == 183) return error.already_exists; // FILE_EXISTS / ALREADY_EXISTS
@@ -265,7 +265,7 @@ fn win_error_code(e: u32) FsError {
     return error.read_failed;
 }
 
-fn win_write_error() FsError {
+fn win_write_error() anyerror {
     const e = GetLastError();
     if (e == 112) return error.no_space;
     return error.write_failed;

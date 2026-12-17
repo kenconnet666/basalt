@@ -35,7 +35,6 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
 
     pub const State = S;
     pub const Event = E;
-    pub const Error = enum { invalid_transition };
     // fire 的结果：从哪到哪（都是叶子）
     pub const Transition = struct { from: S, event: E, to: S };
 
@@ -95,7 +94,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
         return next_of(self.state, e) != null;
     }
 
-    pub fn fire(self: *Self, e: E) Transition | !Error {
+    pub fn fire(self: *Self, e: E) !Transition {
         const to = next_of(self.state, e) ?? return error.invalid_transition;
         const t = Transition{ .from = self.state, .event = e, .to };
         self.state = to;
@@ -103,7 +102,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     // 同 fire，按 UML 的顺序调 h 的 exit(s: S) / enter(s: S)（有哪个调哪个）：往上退到和目标共同的祖先（不含）、换状态、往下进到目标
-    pub fn fire_with(self: *Self, e: E, h: *$H) Transition | !Error {
+    pub fn fire_with(self: *Self, e: E, h: *$H) !Transition {
         const from = index(self.state);
         const k = plan.next[from][event_index(e)];
         if (k == 0) return error.invalid_transition;

@@ -7,8 +7,6 @@ URL 用的字母表（- _、不补 =）用 encode_url / decode_url。
     const n = try base64.decode(&buf, "aGVsbG8=");    // buf[0..n] 是 "hello"
 *//
 
-pub const Error = error{ invalid_base64, no_space };
-
 const std_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const url_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

@@ -15,8 +15,6 @@ Montgomery 运算。签名用私钥的 CRT（模 p、模 q 各算一半再拼）
 import .mont.{Modulus, max_limbs, less};
 import .kdf.{random_bytes};
 
-pub const RsaError = error{ bad_encoding, unsupported_key, signature_verification_failed };
-
 pub const RsaPublicKey = struct {
     n: [max_limbs]u64, // 模数，小端的字
     e: u64,

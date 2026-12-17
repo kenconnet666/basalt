@@ -19,16 +19,15 @@ import std.core.base64;
 import std.core.collections.{List};
 import std.crypto;
 
-pub const Error = error{
-    handshake_failed, // 对面不是 WebSocket、Sec-WebSocket-Accept 不对
-    protocol_error, // 帧写错了（保留位、控制帧太长 / 分片、掩码不对、操作码不认）
-    message_too_large,
-    bad_utf8, // 文字消息不是 UTF-8
-    closed, // 已经关了还发
-    read_failed,
-    write_failed,
-    out_of_memory,
-};
+// 会返回的错误：
+//   error.handshake_failed：对面不是 WebSocket、Sec-WebSocket-Accept 不对
+//   error.protocol_error：帧写错了（保留位、控制帧太长 / 分片、掩码不对、操作码不认）
+//   error.message_too_large
+//   error.bad_utf8：文字消息不是 UTF-8
+//   error.closed：已经关了还发
+//   error.read_failed
+//   error.write_failed
+//   error.out_of_memory
 
 pub const Kind = enum { text, binary };
 

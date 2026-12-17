@@ -13,8 +13,6 @@ import .mont.{Modulus, less};
 import .kdf.{random_bytes, Hmac};
 import .sha2.{Sha256, Sha384};
 
-pub const EccError = error{ bad_encoding, not_on_curve, identity_element, signature_verification_failed };
-
 const Fe = [6]u64;
 
 const P256Params = struct {

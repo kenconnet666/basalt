@@ -18,7 +18,7 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     const tt = w.types;
     var ps: List(*Type) = .{};
     for p in m.decl.params { ps.push(w.a, resolve_type(x, p.ty)).!; }
-    const ret = if (m.decl.ret) |r| return_type_of(x, r) else tt.void_t;
+    const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
     const exit_value: *Type = tt.function(ps.items, ret);
     ps.deinit(w.a);
     return exit_value;
@@ -88,8 +88,7 @@ fn mentions_self(n0: ?*ast.Node) bool {
         .ptr_type => |p| mentions_self(p.elem),
         .slice_type => |s| mentions_self(s.elem),
         .array_type => |a| mentions_self(a.elem),
-        .optional_type, .error_enum_type => |e| mentions_self(e),
-        .error_union_type => |u| mentions_self(u.payload),
+        .optional_type, .error_union_type => |e| mentions_self(e),
         .call => |c| {
             for a in c.args {
                 if (mentions_self(a)) return true;
@@ -663,12 +662,12 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     const fmt_fn = if (t.named() != null) method_of(b.x.c.w, t, "format") else null;
     const f = fmt_fn;
     if (f == null) {
-        rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) io.Error!void')");
+        rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void')");
         return;
     }
     const fsig = f.ty ?? return;
     if (fsig.data.function.params.len != 3) {
-        rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
+        rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) !void'");
         return;
     }
     const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") ?? return;

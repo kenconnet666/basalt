@@ -491,10 +491,6 @@ const Check = struct {
                 if (!ir.integer(v.ty) or v.ty.data.int.is_signed or v.ty.data.int.is_size or v.ty.data.int.bits != 16) return error.type;
                 if ((try self.use(src, at)).data != .error_set) return error.type;
             },
-            .enum_view => |id0| {
-                const from = try self.use(id0, at);
-                if (!ir.enumeration(v.ty) or !ir.enumeration(from) or (from.error_base != v.ty and v.ty.error_base != from)) return error.type;
-            },
             .enum_name => |id0| {
                 if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(try self.use(id0, at))) return error.type;
             },
@@ -517,17 +513,14 @@ const Check = struct {
                 if (!v.ty.data.slice.is_const or !ir.integer(elem) or elem.data.int.bits != 8 or elem.data.int.is_signed) return error.type;
             },
             .error_name => |name| if (v.ty.data != .error_set or name.len == 0) return error.type,
-            .widen_error => |src| {
-                var from = try self.use(src, at);
-                var to = v.ty;
+            .widen_error => |src| { // ![]u8 → ![]const u8：表示一样
+                const from = try self.use(src, at);
+                const to = v.ty;
                 if (from.data == .error_union and to.data == .error_union) {
                     const a = from.data.error_union;
                     const b = to.data.error_union;
                     if (a.payload != b.payload and !can_requalify(a.payload, b.payload)) return error.type;
-                    from = a.set;
-                    to = b.set;
-                }
-                if (from.data != .error_set or to.data != .error_set or !from.data.error_set.subset_of(to.data.error_set)) return error.type;
+                } else if (from.data != .error_set or to.data != .error_set) return error.type;
             },
             .success => |value| {
                 if (v.ty.data != .error_union) return error.type;
@@ -536,11 +529,11 @@ const Check = struct {
                     if ((try self.use(src, at)) != payload) return error.type;
                 } else if (payload.data != .void_) return error.type;
             },
-            .failure => |src| if (v.ty.data != .error_union or (try self.use(src, at)) != v.ty.data.error_union.set) return error.type,
+            .failure => |src| if (v.ty.data != .error_union or (try self.use(src, at)).data != .error_set) return error.type,
             .is_error => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .error_union) return error.type,
             .error_code => |src| {
                 const t = try self.use(src, at);
-                if (t.data != .error_union or t.data.error_union.set != v.ty) return error.type;
+                if (t.data != .error_union or v.ty.data != .error_set) return error.type;
             },
             .payload => |src| {
                 const t = try self.use(src, at);
@@ -603,15 +596,8 @@ const Check = struct {
             },
             .assertion => |ex| {
                 if (v.ty.data != .error_union or v.ty.data.error_union.payload.data != .void_) return error.type;
-                if (v.ty.data.error_union.set.data != .error_set) return error.type;
-                const errors = v.ty.data.error_union.set.data.error_set;
-                if (errors.any or errors.names.len != 1 or errors.names[0] != "expect_failed") return error.type;
                 if ((try self.use(ex.ok, at)).data != .bool_) return error.type;
-                if (ex.marked) |m| {
-                    const result = try self.use(m.result, at);
-                    if (ex.kind != .plain or result.data != .union_ or !result.has_error_branch()) return error.type;
-                    if (m.want.len != 0 and result.error_member(m.want) == .missing) return error.error_name;
-                } else if (ex.kind != .plain) {
+                if (ex.kind != .plain) {
                     const op = &self.f.values.items[ex.ok].op;
                     if (op.* != .cmp) return error.type;
                     const lhs = try self.use(op.cmp.lhs, at);
@@ -626,7 +612,7 @@ const Check = struct {
                 const other = try self.use(lengths.other, at);
                 if (v.ty.data != .void_ or !ir.is_usize(first) or first != other) return error.type;
             },
-            .trace => if (v.ty.data != .void_ or (self.f.ret.data != .error_union and !self.f.ret.has_error_branch())) return error.type,
+            .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or (try self.use(hint.cond, at)) != v.ty) return error.type,
             .unary => |u| {
                 const ty = try self.use(u.operand, at);
@@ -722,7 +708,7 @@ const Check = struct {
                 if (t.data == .error_set) {
                     if (cs.values.len != 0 or cs.ranges.len != 0) return error.type;
                     for name in cs.errors {
-                        if (name.len == 0 or !t.data.error_set.has(name)) return error.error_name;
+                        if (name.len == 0) return error.error_name;
                         if (names.put(a, name).!) return error.overlap;
                     }
                     continue;
@@ -732,7 +718,7 @@ const Check = struct {
                 ranges.append_slice(a, cs.ranges).!;
             }
             if (t.data == .error_set) {
-                if (exhaustive and (t.data.error_set.any or names.len() != t.data.error_set.names.len)) return error.incomplete;
+                if (exhaustive) return error.incomplete; // 任意错误：要有兜底的分支
                 return;
             }
             ranges.items.sort_by(less_range);
@@ -910,7 +896,7 @@ test "BIR：断言检查比较的类型、来源、失败结果和支配关系" 
 
 fn check_assertions(a: mem.Allocator, tt: *TypeTable) !void {
     const word = tt.int_t(32, true, false);
-    const failed = tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
+    const failed = tt.error_union(tt.void_t);
     var f = Function{ .a, .name = "assertions", .args = &.{word}, .ret = failed };
     const bb = f.block();
     const n = f.put(bb, word, .{}, .param);
@@ -935,10 +921,7 @@ fn check_assertions(a: mem.Allocator, tt: *TypeTable) !void {
     v.op.assertion.ok = n;
     try #expect_error(error.type, verify(&f));
     v.op.assertion.ok = flag;
-    v.op.assertion.marked = .{ .result = n, .want = "missing" };
-    try #expect_error(error.type, verify(&f));
-    v.op.assertion.marked = null;
-    v.ty = tt.error_union(tt.error_literal("other"), tt.void_t);
+    v.ty = tt.error_union(word);
     try #expect_error(error.type, verify(&f));
 }
 
@@ -1685,9 +1668,9 @@ fn check_payloads(a: mem.Allocator, tt: *TypeTable) !void {
     const bytes = tt.slice(tt.u8_t(), false);
     const text = tt.slice(tt.u8_t(), true);
     const opt = tt.optional(bytes);
-    const problem = tt.new_error_set(&.{"missing"}, "ReadError");
-    const local = tt.error_union(problem, bytes);
-    const broad = tt.error_union(tt.any_error(), text);
+    const problem = tt.any_error();
+    const local = tt.error_union(bytes);
+    const broad = tt.error_union(text);
     const base = tt.pointer_of(.{ .elem = opt, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
     const ref = tt.pointer_of(.{ .elem = bytes, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
     var f = Function{ .a, .name = "payloads", .args = &.{ base, opt, problem }, .ret = broad };
@@ -1727,9 +1710,7 @@ fn check_payloads(a: mem.Allocator, tt: *TypeTable) !void {
     vs[failed].op = .{ .success = data };
     try #expect_error(error.type, verify(&f));
     vs[failed].op = .{ .failure = code };
-    vs[result].ty = tt.error_union(tt.new_error_set(&.{"other"}, "Other"), text);
-    try #expect_error(error.type, verify(&f));
-    vs[result].ty = tt.error_union(tt.any_error(), tt.u8_t());
+    vs[result].ty = tt.error_union(tt.u8_t());
     try #expect_error(error.type, verify(&f));
 }
 
@@ -1741,7 +1722,7 @@ test "BIR：子切片不能恢复写权限，错误联合不能当可选值解�
         const t = tt.int_t(8, false, false);
         const list = tt.slice(t, true);
         const index = tt.usize_t();
-        const eu = tt.error_union(tt.any_error(), t);
+        const eu = tt.error_union(t);
         var f = Function{ .a = arena.allocator(), .name = "read", .args = &.{ list, index, eu }, .ret = t };
         const bb = f.block();
         const items = f.put(bb, list, .{}, .param);
@@ -1911,12 +1892,12 @@ test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
     return result;
 }
 
-test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝混用" {
+test "BIR：错误按名字判重、要有兜底的分支，枚举按实际标签穷尽，拒绝混用" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
     const run_checks: Fn() !void = || => {
-        const errors = tt.new_error_set(&.{ "one", "two" }, "Problems");
+        const errors = tt.any_error();
         const tag = tt.new_enum();
         tag.data.enum_.tag = tt.int_t(16, true, false);
         tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 }).!;
@@ -1931,12 +1912,10 @@ test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝�
         f.finish(entry, .{}, .{ .switch_ = .{ .subject = err, .cases = &cases, .otherwise = invalid } });
         f.finish(branch, .{}, .ret_void);
         f.finish(invalid, .{}, .missing_case);
-        _ = try verify(&f);
+        try #expect_error(error.incomplete, verify(&f)); // 任意错误不能当穷尽的
         cases[0].errors = &.{ "one", "one" };
         try #expect_error(error.overlap, verify(&f));
-        cases[0].errors = &.{"one"};
-        try #expect_error(error.incomplete, verify(&f));
-        cases[0].errors = &.{"absent"};
+        cases[0].errors = &.{""};
         try #expect_error(error.error_name, verify(&f));
         f.blocks.items[entry].end.switch_.subject = key;
         try #expect_error(error.type, verify(&f));

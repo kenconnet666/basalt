@@ -21,8 +21,6 @@ import .sym.eh_frame;
 import .debugserver;
 import .debugger_coro.{Suspension, suspended_locals};
 
-pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
-
 // 一个映像的地址范围和它的 .eh_frame
 pub const EhMod = struct { lo: u64, hi: u64, path: []u8, bytes: []u8, live: bool = true, section: ?eh_frame.Section = null };
 

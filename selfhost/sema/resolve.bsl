@@ -355,12 +355,11 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     release_value();
 }
 
-// const Name = struct { … } / error { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析
+// const Name = struct { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析
 // （方法、指针字段里写到它自己时拿到的是它）
 fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
     const val = v.value.!;
     switch (val.data) {
-        .error_set_type => |names| s.ty = error_set(x, names, v.name),
         .interface_type => |ie| s.ty = new_interface(x, val, ie, v.name),
         .distinct_type => |base_n| s.ty = distinct_type(x, base_n, v.name),
         else => {
@@ -386,7 +385,6 @@ pub fn settle_pending(w: *World) void {
 // 函数里的局部常量、局部类型它看不到（字段、方法按模块和绑定解析），要用的放到模块级
 pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span) *Type {
     switch (val.data) {
-        .error_set_type => |names| return error_set(x, names, display),
         .interface_type => |ie| return new_interface(x, val, ie, display),
         .distinct_type => |base_n| return distinct_type(x, base_n, display),
         else => {
@@ -402,7 +400,7 @@ pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u
 
 pub fn is_type_decl_node(n: *ast.Node) bool {
     return switch (n.data) {
-        .container_type, .distinct_type, .interface_type, .error_set_type => true,
+        .container_type, .distinct_type, .interface_type => true,
         else => false,
     };
 }
@@ -451,8 +449,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             if (first.data == .null_lit or alias_type(x, first) != null) return resolve_type(x, n);
             return null;
         },
-        // 类型里的 pub const Error = error{ … }; 也是（以前漏了：用它写返回类型报“unknown type”）
-        .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_union_type, .self_type, .error_set_type, .fn_type => return resolve_type(x, n),
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type, .fn_type => return resolve_type(x, n),
         .ident => |name| {
             if (bound(x, name)) |b| return switch (b.*) {
                 .ty => |t| t,
@@ -760,27 +757,14 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             report(x, "S005", n.span, $"'distinct' declares a type: write 'const Name = distinct T;'");
             return x.error_t();
         },
-        .error_set_type => |names| {
-            var display: List(u8) = .{};
-            display.append_slice(x.al(), "error{").!;
-            for nm, i in names, [0..) {
-                if (i != 0) display.append_slice(x.al(), ", ").!;
-                display.append_slice(x.al(), nm.name).!;
-            }
-            display.push(x.al(), '}').!;
-            const exit_value: *Type = error_set(x, names, display.items);
-            display.deinit(x.al());
-            return exit_value;
-        },
         .binary => |op| {
             if (op.op == .pipe) return choice_type(x, n);
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
-        .error_enum_type => |base| return bang_type(x, resolve_type(x, base), base, base.span),
-        .error_union_type => |u| return error_union_type(x, u.set, u.payload),
-        .unary => |u| { // !E 在表达式里也是逻辑非，只有类型位置才解释为错误枚举。
-            if (u.op == .bang) return bang_type(x, resolve_type(x, u.operand), u.operand, u.operand.span);
+        .error_union_type => |p| return error_union_of(x, resolve_type(x, p), p.span),
+        .unary => |u| { // !T 当值（类型实参 co.Task(!T)）解析成逻辑非：在类型位置是可能出错的 T
+            if (u.op == .bang) return error_union_of(x, resolve_type(x, u.operand), u.operand.span);
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
@@ -842,8 +826,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     return type_outside(x, n); // 函数体以外：照全局常量的初值查
 }
 
-// E!T；!T 是“任何错误”
-// 所有分支都按类型区分。先展开别名，再按稳定的类型键排序，最后放空值。
+// T | U | null：所有分支都按类型区分。先展开别名，再按稳定的类型键排序，最后放空值。
 const Alternatives = struct {
     values: List(*Type) = .{},
     nullable: bool = false,
@@ -889,7 +872,7 @@ const Alternatives = struct {
         const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
         if (ty != null and is_error(ty.!)) return false;
         if (ty != null and ty.!.data == .error_set) {
-            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.!)}'");
+            report(x, "S002", n.span, $"an error isn't a result alternative: write the return type as '!T'");
             return false;
         }
         if (self.add(x, ty, n.span)) return true;
@@ -902,70 +885,25 @@ fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
     if (!parts.collect(x, n)) { const outcome: *Type = x.error_t(); parts.values.deinit(x.al()); return outcome; };
     // 只有一种值加 null 的就是 ?T，不另造一个类型
-    const outcome: *Type = if (parts.nullable and parts.values.items.len == 1 and parts.values.items[0].error_base == null) x.tt().optional(parts.values.items[0]) else x.tt().choice(parts.values.items, parts.nullable);
+    const outcome: *Type = if (parts.nullable and parts.values.items.len == 1) x.tt().optional(parts.values.items[0]) else x.tt().choice(parts.values.items, parts.nullable);
     parts.values.deinit(x.al());
     return outcome;
 }
 
-// 前缀 !E 只标记普通枚举。布尔表达式中的 ! 仍为逻辑非。
-pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
-    if (is_error(base)) return base;
-    if (base.data == .enum_) named_ready(x.c.w, base);
-    if (base.data != .enum_ or base.error_base != null or base.data.enum_.flags) {
-        report(x, "S002", span, $"'!E' needs a non-flags enum, found {x.name(base)}; use 'anyerror!T' for the legacy error union");
-        return x.error_t();
-    }
-    return x.tt().error_enum(base);
-}
-
-// !T：T 是写明的普通枚举时是联合里的错误分支（`u32 | !E`、`switch` 的分支、接住的错误值）；别的类型、泛型参数是“可能出错的 T”
-pub fn bang_type(x: Ctx, base: *Type, node: *const ast.Node, span: ast.Span) *Type {
-    if (is_error(base)) return base;
-    const generic = node.data == .ident and bound(x, node.data.ident) != null;
-    if (base.data == .enum_) named_ready(x.c.w, base);
-    if (base.data == .enum_ and base.error_base == null and !base.data.enum_.flags and !generic) return error_enum_type(x, base, span);
-    return any_error_of(x, base, span);
-}
-
-fn any_error_of(x: Ctx, base: *Type, span: ast.Span) *Type {
+// !T：要么是 T，要么是一个错误
+pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
     if (is_error(base)) return base;
     if (base.data == .noreturn or base.data == .error_union or base.data == .error_set) {
-        report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
+        report(x, "S002", span, $"'!{x.name(base)}' isn't a type: an error union carries a value (or void)");
         return x.error_t();
     }
-    return x.tt().error_union(x.tt().builtin("anyerror").!, base);
-}
-
-// 返回类型位置的类型：直接写的 !T 一律是“可能出错的 T”（T 是枚举也一样）
-pub fn return_type_of(x: Ctx, n: *ast.Node) *Type {
-    const base: ?*ast.Node = switch (n.data) {
-        .error_enum_type => |b| b,
-        .unary => |u| if (u.op == .bang) u.operand else null,
-        else => null,
-    };
-    if (base == null) return resolve_type(x, n);
-    return any_error_of(x, resolve_type(x, base.!), base.!.span);
-}
-
-fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
-    const set = resolve_type(x, sn);
-    if (set.data != .error_set) {
-        if (!is_error(set)) report(x, "S002", sn.span, $"'E!T' needs an error set before '!', found {x.name(set)}");
-        return x.error_t();
-    }
-    const p = resolve_type(x, payload);
-    if (is_error(p)) return p;
-    if (p.data == .noreturn or p.data == .error_union or p.data == .error_set) {
-        report(x, "S002", payload.span, $"'!{x.name(p)}' isn't a type: an error union carries a value (or void)");
-        return x.error_t();
-    }
-    return x.tt().error_union(set, p);
+    return x.tt().error_union(base);
 }
 
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps: List(*Type) = .{};
     for p in ft.params { ps.push(x.al(), resolve_type(x, p)).!; }
-    const ret = if (ft.ret) |r| return_type_of(x, r) else x.tt().void_t;
+    const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
     const exit_value: *Type = x.tt().function(ps.items, ret);
     ps.deinit(x.al());
     return exit_value;
@@ -2281,28 +2219,6 @@ fn add_iface_method(x: Ctx, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     it.methods.push(x.al(), m).!;
 }
 
-// ---------------------------------------------------------------- 错误集
-
-// error { a, b }：查重、查命名约定（整个程序每个名字只查一次）
-fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
-    var seen: List([]const u8) = .{};
-    for e in names {
-        if (e.name.len == 0) continue;
-        if (seen.items.contains(e.name)) {
-            report(x, "S003", e.span, $"'{e.name}' is listed twice in the error set");
-            continue;
-        }
-        seen.push(x.al(), e.name).!;
-        x.c.w.note_error(e.name);
-        code_index.index_decl(x.c, x.c.at(e.span), e.name, .enum_member, false);
-        if (!x.c.w.error_decls.contains(e.name)) x.c.w.error_decls.put(x.c.w.a, e.name, x.c.at(e.span)).!;
-        if (!x.c.w.named_errors.put(x.al(), e.name).!) check_name(x.c, e.name, x.c.at(e.span), "error", false);
-    }
-    const exit_value: *Type = x.tt().new_error_set(seen.items, display);
-    seen.deinit(x.al());
-    return exit_value;
-}
-
 // ---------------------------------------------------------------- 函数和全局变量
 
 fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
@@ -2436,7 +2352,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             ret.named().!.outer = func.owner;
             resolve_named(x.c, ret);
         } else {
-            ret = return_type_of(x, r);
+            ret = resolve_type(x, r);
         }
     }
     func.ty = x.tt().function(params.items, ret);

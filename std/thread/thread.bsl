@@ -25,8 +25,6 @@ import std.core.time;
 import std.sys;
 import std.core.simd;
 
-pub const Error = error{ system_resources, out_of_memory };
-
 // 新线程默认的栈：8 MB（同 Linux 的默认；macOS 给新线程的只有 512 KB，编译器检查深的表达式时递归就溢出了，2026-12-14 的 CI）。
 // 只是保留的地址范围，碰到的页才占内存（Windows 上按保留传，不整块提交）
 pub const default_stack_size: usize = 8 << 20;

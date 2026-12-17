@@ -121,7 +121,6 @@ fn note(digit: u64) void {
     trace = trace * 10 + digit;
 }
 
-const Problem = error{bad};
 
 @inline(.never)
 fn checked(fail: bool) !u32 {

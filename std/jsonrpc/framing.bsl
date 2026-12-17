@@ -17,7 +17,6 @@ import std.core.collections.{List};
 pub const Framing = enum { content_length, newline };
 
 // bad_header：头写错了（没有 Content-Length、长度不是数）；too_big：一条超过上限；end_of_stream：一条读到一半流就完了
-pub const Error = error{ read_failed, bad_header, too_big, end_of_stream, out_of_memory };
 
 // 带缓冲的读：一次从底下读一块，按帧切开
 pub const Reader = struct {

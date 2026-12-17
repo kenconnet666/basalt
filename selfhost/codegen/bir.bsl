@@ -352,7 +352,7 @@ const Output = struct {
                 const count = self.values[o.count].a.!;
                 return .{ .a = exprs.binop(e, if (o.subtract) .sub else .add, v.ty, self.values[o.base].a.!, count, self.f.values.items[o.count].ty, v.span) };
             },
-            .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .error_number, .enum_view => |id| return self.values[id],
+            .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .error_number => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
                 const hi = if (s.hi) |id| self.values[id].a.! else base.b.!;
@@ -393,10 +393,6 @@ const Output = struct {
             },
             .assertion => |ex| {
                 const ok = self.values[ex.ok].a.!;
-                if (ex.marked) |m| {
-                    const ty = self.f.values.items[m.result].ty;
-                    return .{ .a = exprs.marked_assertion(e, v.span, ex.text, ok, ty, self.values[m.result].a.!, m.want) };
-                }
                 if (ex.kind == .plain) return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, .eq, ok, .{}, .{}) };
                 const cmp = self.f.values.items[ex.ok].op.cmp;
                 return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, cmp.op, ok, self.values[cmp.lhs], self.values[cmp.rhs]) };

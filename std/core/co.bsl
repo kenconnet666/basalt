@@ -23,7 +23,7 @@
 
 有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
 
-    fn patrol(e: *Enemy) co.Error!void {
+    fn patrol(e: *Enemy) !void {
         while (true) {
             e.walk_to(0);  co.wait_frames(60) catch |err| return err;       // 让出 60 次；被取消时返回 error.canceled
             e.walk_to(10); co.wait_frames(60) catch |err| return err;
@@ -156,7 +156,6 @@ extern fn bs_ctx_make(lo: [*]u8, size: usize, f: *fn (?*anyopaque) void, arg: ?*
 extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
 
 // 让出的函数都返回它：协程被取消时是 error.canceled，逐层返回错误
-pub const Error = error{canceled};
 
 pub const Options = struct {
     stack_size: usize = 56 * 1024, // 能用的栈（取整到页；另外有一页保护页）
@@ -316,7 +315,7 @@ const Block(F: type, A: type, R: type) = struct {
     }
 };
 
-// 有栈协程；R 是函数的返回值（让出的函数一般是 co.Error!void）
+// 有栈协程；R 是函数的返回值（让出的函数一般是 !void）
 pub const Coroutine(R: type) = struct {
     fiber: ?*Fiber, // deinit 以后是 null
     out: *R,

@@ -1,6 +1,5 @@
 // 错误联合包着可选值：返回 null 是成功。错误传播和空值转错误都要显式回滚。
 // #release
-const E = error{ failed, missing };
 
 fn read(mode: u8) !?u32 {
     if (mode == 0) return null;

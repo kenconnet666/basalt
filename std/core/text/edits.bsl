@@ -16,8 +16,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 
-// 改动重叠、位置越界，加上要不到内存（mem.Error 的那个）
-pub const EditsError = error{ overlap, out_of_range, out_of_memory };
+// 改动重叠、位置越界，加上要不到内存（error.out_of_memory）
 
 // 一处改动：原文 [start, end) 换成 text（插入是 start == end）
 pub const Edit = struct {

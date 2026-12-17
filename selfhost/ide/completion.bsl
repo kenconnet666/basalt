@@ -310,28 +310,6 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     arena.deinit();
 }
 
-test "LSP 的错误补全只列出标记枚举中的无歧义成员" {
-    const ga = testing.allocator();
-    var arena = mem.Arena.init(ga);
-    var tmp = io.TempDir.create(ga, "basalt-error-members") catch |err| { arena.deinit(); return err; };
-    var session = Session.init(ga);
-    const result = check_error_members(&session, arena.allocator(), &tmp);
-    session.deinit();
-    tmp.deinit();
-    arena.deinit();
-    return result;
-}
-
-fn check_error_members(s: *Session, a: mem.Allocator, tmp: *io.TempDir) !void {
-    const path = try tmp.file(a, "app.bsl");
-    const text = "const Kind = enum { normal };\nconst Disk = enum { missing, denied };\nconst Net = enum { timeout, denied };\nfn read() Kind | !Disk | !Net | null { return error.; }";
-    try io.write_file(io.blocking(), path, text);
-    const at = text.index_of("error.").! as u32 + 6;
-    const names = labels(a, try completion(s, a, path, text, at));
-    try #expect(names.index_of("missing ") != null and names.index_of("timeout ") != null);
-    try #expect(names.index_of("normal ") == null and names.index_of("denied ") == null);
-}
-
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {

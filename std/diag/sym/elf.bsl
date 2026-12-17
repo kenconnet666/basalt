@@ -4,8 +4,6 @@
 import std.core.mem;
 import .dwarf;
 
-pub const Error = error{ bad_elf, unsupported, out_of_memory };
-
 pub const Elf = struct {
     data: []const u8,
     is64: bool,

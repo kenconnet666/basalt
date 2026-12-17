@@ -2,8 +2,6 @@
 // 这里只计算 x64 的自然对齐布局，参数与返回值的 ABI 分类仍由调用方处理。
 import std.core.mem;
 
-pub const Error = error{ out_of_memory, invalid_object };
-
 pub const Type = union(enum) {
     i8, u8, i16, u16, i32, u32, i64, u64,
     composite: u32,

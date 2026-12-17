@@ -3,8 +3,6 @@
 
 import std.core.mem;
 
-pub const Error = error{ bad_pe, out_of_memory };
-
 pub const Section = struct {
     name: [8]u8,
     rva: u32, // 加载后相对基址的开头

@@ -515,8 +515,6 @@ pub async fn timed(io: Io, duration: time.Duration, task: $T) co.Task(Timed(co.T
     return result;
 }
 
-pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };
-
 const TimeoutState = struct { done: bool, timed_out: bool };
 
 // 跑 f(args…)，超过 d 还没做完就取消它（它等的操作返回 error.canceled）并返回 error.timed_out；做完了马上返回（计时器取消掉）

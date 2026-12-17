@@ -24,7 +24,7 @@ const WaitForm = struct { name: []const u8, module: []const u8, target: []const 
 pub const wait_forms = [_]WaitForm{
     .{ .name = "await_all", .module = "std.io.group", .target = "all", .signature = "await_all(io, tasks) -> results in input order" },
     .{ .name = "await_any", .module = "std.io.group", .target = "any", .signature = "await_any(io, tasks) -> First(T)" },
-    .{ .name = "await_sleep", .module = "std.io.fs", .target = "sleep_op", .signature = "await_sleep(io, duration) -> Canceled!void" },
+    .{ .name = "await_sleep", .module = "std.io.fs", .target = "sleep_op", .signature = "await_sleep(io, duration) -> !void" },
     .{ .name = "await_timeout", .module = "std.io.group", .target = "timed", .signature = "await_timeout(io, duration, task) -> Timed(T)", .arity = 3 },
 };
 
@@ -460,8 +460,7 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
         .ptr_type => |p| infer_vars(p.elem, out, a),
         .slice_type => |s| infer_vars(s.elem, out, a),
         .array_type => |x| infer_vars(x.elem, out, a),
-        .optional_type, .error_enum_type => |e| infer_vars(e, out, a),
-        .error_union_type => |u| infer_vars(u.payload, out, a),
+        .optional_type, .error_union_type => |e| infer_vars(e, out, a),
         .call => |c| {
             for x in c.args { infer_vars(x, out, a); }
         },
@@ -503,7 +502,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
         .array_type => |x| {
             if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars);
         },
-        .error_enum_type => |e| if (t.error_base) |base| infer(b, e, base, env, vars),
+        .error_union_type => |e| if (t.data == .error_union) infer(b, e, t.data.error_union.payload, env, vars),
         .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
         .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
             if (t.data != .closure) return;
@@ -1143,17 +1142,11 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
 
 // ---------------------------------------------------------------- #fn_box / #fn_free（syntax.md 第 13.3 节）
 
-// std.core.mem 的 Allocator（接口）和 Error（错误集）；没 import 时是空的
+// std.core.mem 的 Allocator（接口）；没 import 时是空的
 fn mem_allocator(w: *World) ?*Type {
     const s = std_decl(w, "std.core.mem", "Allocator") ?? return null;
     const t = s.ty ?? return null;
     return if (s.kind == .type and t.data == .interface_) t else null;
-}
-
-fn mem_error(w: *World) ?*Type {
-    const s = std_decl(w, "std.core.mem", "Error") ?? return null;
-    const t = s.ty ?? return null;
-    return if (s.kind == .type and t.data == .error_set) t else null;
 }
 
 // 外层（自己和写这一段的那些段）叫 name 的局部变量
@@ -1167,7 +1160,7 @@ fn any_local(b: *Body, name: []const u8) ?*hir.Local {
 }
 
 // #fn_box(a, [x, y] |e| => …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
-// 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 mem.Error!Fn(…)，
+// 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 !Fn(…)，
 // 要知道是哪种 Fn（变量的类型、try / catch 前面的赋值）
 pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     const s = n.span;
@@ -1183,10 +1176,10 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const w = b.x.c.w;
     const tt = b.tt();
     const ai = mem_allocator(w);
-    const err = mem_error(w);
+    const err = tt.any_error();
     const a = check(b, bc.args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or err == null or a.ty != ai.!) {
+    if (ai == null or a.ty != ai.!) {
         const hint = if (ai != null) "" else " (import std.core.mem)";
         rep(b, "S002", bc.args[0].span, $"#fn_box needs a mem.Allocator first, found {tname(b, a.ty)}{hint}");
         return error_expr(b, s);
@@ -1217,7 +1210,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const it = ai.!.data.interface_;
     const alloc_slot = it.method_index("alloc") ?? { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
-    const eut = tt.error_union(err.!, fn_t);
+    const eut = tt.error_union(fn_t);
     const size = types.type_size(&tt.layout, ctx_t);
     const align = #max(types.type_align(&tt.layout, ctx_t), 16);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
@@ -1234,7 +1227,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     // 要不到：error.out_of_memory
     w.note_error("out_of_memory");
     const none = new_block(b, s);
-    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err.!, s, .{ .error_const = "out_of_memory" }) });
+    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err, s, .{ .error_const = "out_of_memory" }) });
     none.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = oom } })).!;
     // 头：大小、对齐；上下文在头后面，放拷的值
     const got = new_block(b, s);

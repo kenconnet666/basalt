@@ -195,16 +195,16 @@ bench "解析一万个数" {
   看时间、依赖先后的逻辑在 `io.SimIo`（虚拟时钟，std.md 第 3.3 节）上测就快、每次一样，进 CI（`run/sim_io`）；上面这几个测的是真的阻塞版 / 事件版，照旧打 slow。
   看时间的以后改用 `testing.SimIo`（虚拟时钟，第十五批）重写，就能回到 CI。
 - **只在一个平台上的用例**（自己定的，2026-12-12）：行为本来就分平台的（`f128` 的数学函数要 C 库有，glibc 有、Windows 没有）在开头写 `// #only: windows` / `// #only: linux`，别的平台上算跳过。
-- 测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `anyerror!void` 的函数，表测试多一个 `usize` 参数（第几组）；
+- 测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `!void` 的函数，表测试多一个 `usize` 参数（第几组）；
   入口模块里生成测试表（名字、函数、位置、表测试的组数、语料、标签）和 C 的 `main`，`main` 调运行器的 `bs_test_main`。
 - `basalt test --format=json`（第十二批）：诊断是 JSON（第 4.5 节），测试的结果也是一行一个 JSON 事件（照 Rust 的 libtest `--format json`，给编辑器的测试视图读）：
   每个测试前 `{"type":"test","event":"started","name","file","line"}`、后 `{"event":"ok"|"failed","name","ms"}`（失败的带位置），最后
   `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是标签没选上的）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
   （读的一方把它们算在正在跑的测试上）。并行跑时一个测试的 started、输出、结果在它跑完后一起打出来，按测试的先后。用例 `run/test_events`。
 - 只给测试用的声明写 `test const` / `test var` / `test fn`（从存档的规格带过来，2026-12-10 自己定的）：只在测试构建里有（普通构建里没有它，也就不报"没用到"）；只在文件顶层，不能 `pub`（P001）。
-- `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `catch |err| return err` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
+- `#expect(条件)` 的值是 `!void`（配 `catch |err| return err` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
   断言失败由 `std.diag.expect` 写入当前测试的输出。浮点按 17 位有效数字显示，字符串从首处差异前最多 40 字节开始，最多展示 120 字节，控制字符按字节转义。长串另报两边长度和首处差异的字节下标。
-  `#expect_error(error.x, e)` 要求 `e` 返回指定的错误。`e` 只求值一次。对 `T | !ReadError` 等联合，失败时显示实际的错误成员，返回普通值或 `null` 时显示 `got no error`。错误集和标记的错误枚举都要在编译期能找到指定成员。
+  `#expect_error(error.x, e)` 要求 `e`（`!T`）返回指定的错误。`e` 只求值一次。失败时显示实际的错误，没出错时显示 `got no error`。
   `#expect_snapshot(v)`（第十五批，做法自己定的，同 Rust 的 insta、Jest）：`v` 写成文字（`{v}`）和存着的快照比，快照在测试文件旁边的
   `__snapshots__/<文件名>/<测试名>-<第几个>.txt`（一个快照一个文件，git 里看得清改了什么）。没有快照、不一样都算失败（打出值或者从第一个不一样的行起的差别），
   `basalt test --bless` 时写进去（新的快照也要 `--bless` 一次：CI 里不会悄悄接受）；运行器的 `expect_snapshot`，只在测试构建里有。

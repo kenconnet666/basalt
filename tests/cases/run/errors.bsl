@@ -1,4 +1,4 @@
-// 错误（syntax.md 第 10 节）：错误集、E!T、anyerror!void、catch（含 |e|）、if / else |e|、失败时显式回滚、error 比较；
+// 错误（syntax.md 第 10 节）：!T、!void、catch（含 |e|）、if / else |e|、失败时显式回滚、error 比较；
 // main 返回了错误：打出错误名和错误返回追踪（第 10.2 节），退出码 1
 // #exit: 1
 // #output: parse 42 = 42
@@ -7,12 +7,11 @@
 // #output: rollback
 // #output: ok path
 // #output: error.bad_digit
-// #output: errors.bsl:21  parse
-// #output: errors.bsl:28  total
-// #output: errors.bsl:59  main
+// #output: errors.bsl:20  parse
+// #output: errors.bsl:27  total
+// #output: errors.bsl:58  main
 import std.io;
 
-const ParseError = error{ empty, bad_digit };
 
 fn parse(s: []const u8) !u32 {
     if (s.len == 0) return error.empty;

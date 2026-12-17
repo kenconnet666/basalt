@@ -37,8 +37,6 @@ import std.core.atomic;
 import std.thread.sync;
 import std.core.collections;
 
-pub const Error = error{ out_of_memory, system_resources };
-
 pub const Priority = enum { high, normal, low };
 
 // 在哪个线程上跑：池子的哪个线程都行，或者钉在主线程（建池子的线程）上

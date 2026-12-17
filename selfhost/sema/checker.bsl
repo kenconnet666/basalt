@@ -224,18 +224,6 @@ pub fn check_world(w: *World) void {
     if (w.opts.target.is_gpu()) gpu_live(w);
 }
 
-// 入口的成功结果只允许 void，其他分支必须明确标记为错误。
-fn main_result(t: *types.Type) bool {
-    if (!t.has_error_branch()) return false;
-    var success = false;
-    for v in t.data.union_.variants.items {
-        if (v.payload.error_base != null) continue;
-        if (v.name != "void") return false;
-        success = true;
-    }
-    return success;
-}
-
 fn find_main(c: *Checker) void {
     if (c.w.opts.tests) return;
     const s = own_symbol(c, "main") ?? return;
@@ -245,11 +233,10 @@ fn find_main(c: *Checker) void {
     const ok_ret = switch (t.ret.data) {
         .void_, .noreturn, .error_ => true,
         .error_union => |u| u.payload.data == .void_,
-        .union_ => main_result(t.ret),
         else => false,
     };
     if (t.params.len != 0 or !ok_ret) {
-        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void', 'pub fn main() void | !E' or 'pub fn main() anyerror!void'");
+        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void' or 'pub fn main() !void'");
         return;
     }
     c.w.main = f;
@@ -419,7 +406,7 @@ pub const World = struct {
     mods: []Checker = &.{},
     functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
     globals: List(*hir.Global) = .{},
-    named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
+    named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 codegen/emit.bsl 排；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
     error_switches: List(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）

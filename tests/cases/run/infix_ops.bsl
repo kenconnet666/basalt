@@ -70,11 +70,11 @@ fn each(xs: []const i32, body: Fn(i32) void) void {
     for x in xs { body(x); }
 }
 
-fn parse(x: i32) error{bad}!i32 {
+fn parse(x: i32) !i32 {
     return if (x > 0) x else error.bad;
 }
 
-fn via_try(x: i32) error{bad}!i32 {
+fn via_try(x: i32) !i32 {
     const parsed = try parse(x);
     return parsed |> add(1);
 }

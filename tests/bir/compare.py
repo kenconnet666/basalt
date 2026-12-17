@@ -189,9 +189,7 @@ def check_calls(compiler, root, release):
 def check_aggregates(compiler, root, release):
     mode = "release" if release else "debug"
     for source, expected in ((SOURCE.with_name("aggregates.bsl"), "aggregates ok\n"),
-                             (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n"),
-                             (SOURCE.parents[1] / "cases/run/marked_catch.bsl", "catch 42 7 0 1 2 3 4 5\n"),
-                             (SOURCE.parents[1] / "cases/run/error_enum.bsl", "ready missing timeout none ok\n")):
+                             (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n")):
         lines = source.read_text(encoding="utf-8").splitlines()
         functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
         functions.add("main")
@@ -202,12 +200,8 @@ def check_aggregates(compiler, root, release):
             log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
             if bir:
                 found = set(re.findall(rf"^bir fn {source.stem}\.(\w+)(?:\(| )", log, re.M))
-                if source.stem == "error_enum":
-                    require(" = enum_view " in log and " = enum_name " in log, "enum error operations")
                 require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
-                tokens = [" = variant ", " = tag %", " = project %"]
-                if source.stem != "marked_catch":
-                    tokens.extend([" = record(", " = field %"])
+                tokens = [" = variant ", " = tag %", " = project %", " = record(", " = field %"]
                 for token in tokens:
                     require(token in log, token)
             result = run(exe)
@@ -264,7 +258,7 @@ def check_error_trace(compiler, root, release):
     check_chain(SOURCE.with_name("error_allocation.bsl"),
                 [(7, "setup"), (13, "serve"), (19, "main")], "out_of_memory",
                 (f"index.bsl:{line}  create(Arena)",))
-    print(f"BIR {mode}: marked errors, callbacks, allocation failure and forwarding agree")
+    print(f"BIR {mode}: error chains, callbacks, allocation failure and forwarding agree")
 
 
 def check_expansion(compiler, root, release):

@@ -315,6 +315,14 @@ const Parser = struct {
         return self.diags.list.items.len - 1;
     }
 
+    // E!T：错误集删了；报错以后当 !T 接着解析
+    fn no_error_set(self: *Parser, start: usize) *Node {
+        _ = self.advance();
+        const payload = self.type_expr();
+        self.error_at(self.since(start), "error sets are gone: write '!T' (which errors can come out is inferred)");
+        return self.make(self.since(start), .{ .error_union_type = payload });
+    }
+
     fn error_at(self: *Parser, s: Span, msg: []const u8) void {
         if (self.silenced) return;
         self.report(s, mem.dupe(self.diags.a, u8, msg).!);
@@ -882,11 +890,7 @@ const Parser = struct {
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
         var lhs = self.as_expr(flags);
-        if (self.cur() == .bang and !self.newline_before()) { // E!T 当值（类型实参 co.Task(E!T)）
-            _ = self.advance();
-            const payload = self.type_expr();
-            lhs = self.make(self.since(start), .{ .error_union_type = .{ .set = lhs, .payload } });
-        }
+        if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // E!T 当值
         while (true) {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
@@ -1012,11 +1016,7 @@ const Parser = struct {
             else => {
                 const start = self.pos;
                 const t = self.postfix(self.primary(no_init), no_init);
-                if (self.cur() == .bang and !self.newline_before()) { // E!T
-                    _ = self.advance();
-                    const payload = self.type_expr();
-                    return self.make(self.since(start), .{ .error_union_type = .{ .set = t, .payload } });
-                }
+                if (self.cur() == .bang and !self.newline_before()) return self.no_error_set(start); // E!T
                 return t;
             },
         }
@@ -1119,10 +1119,10 @@ const Parser = struct {
                 const inner = self.make(self.since(start), .{ .optional_type = elem });
                 return self.make(self.since(start), .{ .optional_type = inner });
             },
-            .bang => { // !E：错误枚举，类型检查时验证 E
+            .bang => { // !T：可能出错的 T
                 _ = self.advance();
                 const elem = self.type_expr();
-                return self.make(self.since(start), .{ .error_enum_type = elem });
+                return self.make(self.since(start), .{ .error_union_type = elem });
             },
             .kw_fn => return self.fn_type(false), // fn (A) R：只在 *fn 里
             .l_bracket => {
@@ -1825,17 +1825,8 @@ const Parser = struct {
                     const name = self.expect_ident(&ns);
                     return self.make(self.since(start), .{ .error_lit = name });
                 }
-                // error { a, b }
-                _ = self.expect(.l_brace);
-                var names: List(NameSpan) = .{};
-                while (self.cur() != .r_brace and self.cur() != .eof) {
-                    var ns: Span = .{};
-                    const name = self.expect_ident(&ns);
-                    names.push(self.a, .{ .name, .span = ns }).!;
-                    if (!self.accept(.comma)) break;
-                }
-                _ = self.expect(.r_brace);
-                return self.make(self.since(start), .{ .error_set_type = names.to_owned_slice(self.a).! });
+                // error { a, b }：错误集删了，错误随写随有
+                return self.unsupported(start, "error sets are gone: just 'return error.name;' and write the return type as '!T'");
             },
             .kw_distinct => {
                 _ = self.advance();

@@ -501,11 +501,10 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         .decimal => md = decimal_md(e, t),
         .fixed => |fx| md = fixed_md(e, t, name, fx.int),
         .pointer => |p| md = ptr_md(e, if (e.cat(p.elem) == .none) null else di_type(e, p.elem), name),
-        .error_set => |es| {
+        .error_set => {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els: List(?*Md) = .{};
             for en, code in e.error_list[1..], [1..) { // 按编号的顺序（哈希表的顺序每次跑不一样，目标文件按内容缓存要每次一样）
-                if (!es.any and !es.has(en)) continue;
                 const n = fmt.alloc_print(e.names.allocator(), $"error.{en}").!;
                 els.push(e.a, api.di_builder_create_enumerator(d.di, n.ptr, n.len, code as i64, 1)).!;
             }
@@ -516,7 +515,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             if (u.payload.data == .void_) {
                 md = basic(e, name, 16, dw_ate_unsigned);
             } else {
-                var els = [_]?*Md{ member(e, f0, "value", e.size_of(u.payload) * 8, e.align_of(u.payload) * 8, 0, di_type(e, u.payload)), member(e, f0, "err", 16, 16, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8, di_type(e, u.set)) };
+                var els = [_]?*Md{ member(e, f0, "value", e.size_of(u.payload) * 8, e.align_of(u.payload) * 8, 0, di_type(e, u.payload)), member(e, f0, "err", 16, 16, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8, di_type(e, e.w.types.any_error())) };
                 md = struct_md(e, name, 0, 0, t, &els);
             }
         },

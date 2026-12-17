@@ -11,7 +11,6 @@ pub import .bytes.{BytesReader, FixedWriter, ListWriter};
 
 // write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
 // out_of_memory：写进要分配的地方（ListWriter）要不到内存
-pub const Error = error{ write_failed, read_failed, end_of_stream, no_space, out_of_memory };
 
 // 能往里写字节的东西：有这个方法的类型都算（按结构满足），&x as Writer 转成接口值
 pub const Writer = interface {

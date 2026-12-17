@@ -189,7 +189,7 @@ fn z_path(path: []const u8, buf: *ZPath) ![*:0]const u8 {
     return buf[0..].ptr as [*:0]const u8;
 }
 
-fn posix_error(e: i32) FsError {
+fn posix_error(e: i32) anyerror {
     if (e == posix.enoent) return error.not_found;
     if (e == posix.eperm or e == posix.eacces) return error.access_denied;
     if (e == posix.enotempty) return error.not_empty;

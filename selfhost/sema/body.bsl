@@ -370,7 +370,7 @@ pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
     const func = mem.create(a, hir.Function).!;
     func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(a, $"{c.src().prefix}.{kind}.{index + 1}").!, .unit = c.unit, .test_decl = t };
     func.params = params.to_owned_slice(a).!;
-    func.ty = tt.function(ps.items, tt.error_union(tt.any_error_t, tt.void_t));
+    func.ty = tt.function(ps.items, tt.error_union(tt.void_t));
     c.w.functions.push(c.w.a, func).!;
     c.bodies.push(a, func).!;
     ps.deinit(a);
@@ -903,7 +903,7 @@ fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
 }
 
 fn can_fail(ret: *Type) bool {
-    return ret.data == .error_union or ret.has_error_branch() or is_err(ret);
+    return ret.data == .error_union or is_err(ret);
 }
 
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
@@ -1019,13 +1019,6 @@ fn trace_origin(v: *hir.Expr) ?bool {
         while (code.data == .cast) code = code.data.cast.value;
         return code.data == .error_const;
     }
-    var code = v;
-    if (v.data == .union_init and v.ty.data == .union_ and v.ty.data.union_.choice) {
-        code = v.data.union_init.payload ?? return null;
-    }
-    if (code.ty.error_base == null) return null;
-    if (code.data == .int) return true;
-    if (code.data == .local or code.data == .payload) return false;
     return null;
 }
 
@@ -1038,8 +1031,7 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
         return st(b, span, .{ .block = blk });
     }
     // 直接转交调用或已保存的结果时，先求值，再检查实际标签。成功和 null 都不记录。
-    const forwards = v.data != .err_wrap_ok and v.data != .union_init and v.data != .undef and
-        (v.ty.data == .error_union or v.ty.has_error_branch());
+    const forwards = v.data != .err_wrap_ok and v.data != .undef and v.ty.data == .error_union;
     if (forwards and (!b.x.c.w.opts.release or b.live_errdefers > 0)) {
         const blk = new_block(b, span);
         const saved = hidden_local(b, "__returned", v.ty, span);
@@ -1058,10 +1050,6 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
 }
 
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
-    if (e.ty.has_error_branch()) {
-        rep(b, "S002", span, $"the error result of {tname(b, e.ty)} is ignored; use 'switch', 'if ... is ...' or 'return'");
-        return st(b, span, .{ .expr = e });
-    }
     switch (e.ty.data) {
         .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"),
         .void_, .noreturn, .error_ => {},
@@ -1224,9 +1212,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
-        if (e.ty.has_error_branch()) {
-            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error branch or return the result");
-        } else if (e.ty.data == .error_union) {
+        if (e.ty.data == .error_union) {
             rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'");
         }
         if (resource_type(e.ty) and copied_from(e) == null) {
@@ -1718,11 +1704,11 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     var sty = subj.ty;
     const ut: ?*types.UnionInfo = if (sty.data == .union_) sty.data.union_ else null;
     const et: ?*types.EnumInfo = if (sty.data == .enum_) sty.data.enum_ else null;
-    const es: ?*types.ErrorSetInfo = if (sty.data == .error_set) sty.data.error_set else null;
+    const es = sty.data == .error_set; // 对接住的错误 switch
     const is_bool = sty.data == .bool_;
     const is_str = types.is_string(sty);
     const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple; // switch (.{ a, b })：元组上逐个元素匹配
-    var usable = ut != null or sty.is_int() or et != null or is_bool or es != null or is_str or tup;
+    var usable = ut != null or sty.is_int() or et != null or is_bool or es or is_str or tup;
     if (et != null and et.!.flags) { // 值是成员的组合，不是一个成员
         rep(b, "S002", sw.operand.span, $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{et.!.members.items[0].name}'");
         usable = false;
@@ -1802,17 +1788,13 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 match = any_of(b, match, m);
                 continue;
             }
-            if (es != null) { // error.name：按名字记，编号生成时查
+            if (es) { // error.name：按名字记，编号生成时查；会不会出现等推断完核对（errsets.bsl）
                 if (item.data != .error_lit) {
                     rep(b, "S002", item.span, $"a prong on an error names it: 'error.name'");
                     continue;
                 }
                 const name = item.data.error_lit;
                 b.x.c.w.note_error(name);
-                if (!es.has(name)) {
-                    rep(b, "S002", item.span, $"error.{name} is not in {tname(b, sty)}");
-                    continue;
-                }
                 if (!mark_name(b, &seen_names, name, item.span, fmt.alloc_print(b.al(), $"'error.{name}'").!, guarded)) continue;
                 errors.push(b.al(), name).!;
                 hit = hit or kc.named(name);
@@ -1914,27 +1896,15 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     if (result != null) {
         if (!typed) result.ty = tt.noreturn_t; // 每个分支都走不到后面
     }
-    // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；错误集的每个错误；字符串要有 else
+    // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；字符串要有 else；错误按推断的种类（下面记一笔）
     if (usable and !has_else) {
         if (tup) {
             if (!tuple_all) rep(b, "S021", n.span, $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
         } else if (is_str) {
             rep(b, "S021", n.span, $"a switch on strings needs an 'else' prong");
-        } else if (es != null) {
-            if (es.any) {
-                // 种类要等函数体都查完才推得出（下面记一笔）；认不出时在那时报“要 else”
-                if (b.func == null or ct != null) rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
-            } else {
-                var missing: List(u8) = .{};
-                for name in es.names {
-                    if (seen_names.items.contains(name)) continue;
-                    if (missing.items.len != 0) missing.append_slice(b.al(), ", ").!;
-                    missing.append_slice(b.al(), "error.").!;
-                    missing.append_slice(b.al(), name).!;
-                }
-                if (missing.items.len != 0) rep(b, "S021", n.span, $"switch doesn't handle {missing.items} (or add an 'else' prong)");
-                missing.deinit(b.al());
-            }
+        } else if (es) {
+            // 种类要等函数体都查完才推得出（下面记一笔）；认不出时在那时报“要 else”
+            if (b.func == null or ct != null) rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
         } else if (ut != null or et != null) {
             const members = if (ut != null) ut.tag.!.data.enum_.members.items else et.!.members.items;
             var missing: List(u8) = .{};
@@ -1953,7 +1923,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
         }
     }
-    if (usable and es != null and es.any and ct == null and b.func != null) {
+    if (usable and es and ct == null and b.func != null) {
         const handled = mem.dupe(b.al(), []const u8, seen_names.items).!;
         b.x.c.w.error_switches.push(b.x.c.w.a, .{ .func = b.func.!, .subject = subj, .handled, .has_else, .span = b.at(n.span) }).!;
         if (!has_else) { // 核对过就走不到；万一走到了停下报错，不当成不可达
@@ -3295,7 +3265,7 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
                 rep(b, "S002", c.span, $"{tname(b, o.ty)} carries no value to capture");
             }
         }
-        err.* = mk(b, eu.set, cond.span, .{ .err_code = local_ref(b, tmp, cond.span) });
+        err.* = mk(b, tt.any_error(), cond.span, .{ .err_code = local_ref(b, tmp, cond.span) });
         const is_e = mk(b, tt.bool_t, cond.span, .{ .err_is_err = local_ref(b, tmp, cond.span) });
         return mk(b, tt.bool_t, cond.span, .{ .unary = .{ .op = .not, .operand = is_e } });
     }

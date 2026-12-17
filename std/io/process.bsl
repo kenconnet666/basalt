@@ -38,7 +38,6 @@ pub const Command = struct {
 };
 
 // not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数里有 0 字节
-pub const ProcessError = error{ not_found, access_denied, invalid_argument, system_resources, out_of_memory };
 
 // 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
 pub const Child = struct {
@@ -366,7 +365,7 @@ pub fn exe_path(a: mem.Allocator) !?[]u8 {
 }
 
 // 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；不会返回调用方继续清理，同 Zig 的 process.exit）
-// main 只能是 void / anyerror!void：要别的退出码就收尾以后调它
+// main 只能是 void / !void：要别的退出码就收尾以后调它
 pub fn exit(code: u8) noreturn {
     c_exit(code as i32);
 }

@@ -8,7 +8,6 @@ extern var bs_hash_seed: u64;
 extern fn bs_test_init() void;
 
 const State = enum(i16) { negative = -1, ok = 7 };
-const Failure = error{missing};
 
 @derive(.eq, .hash)
 const Key = struct { name: []const u8, age: u32, live: bool };
@@ -31,7 +30,7 @@ fn state(value: State) u64 {
 }
 
 @inline(.never)
-fn failure(value: Failure) u64 {
+fn failure(value: anyerror) u64 {
     return #hash(value);
 }
 
@@ -95,7 +94,7 @@ fn verify(seed: u64) !void {
     const all = expected(65535, seed);
     if (number(-1) != all or state(.negative) != all) return error.signed;
     if (state(.ok) != expected(7, seed) or flag(true) != expected(1, seed)) return error.integer;
-    const code: Failure = error.missing;
+    const code: anyerror = error.missing;
     if (failure(code) != expected(#error_code(code), seed)) return error.code;
     const n: u32 = 42;
     if (address(&n) != expected(#int_from_ptr(&n), seed)) return error.pointer;

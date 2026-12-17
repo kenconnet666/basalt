@@ -3,7 +3,7 @@
 结构体 / 联合 / 数组的字面量、可选和错误、落地（coerce）和两边统一（unify）。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type, probe_errors, builtin_detail};
+import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -138,7 +138,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             if (stmt(b, n)) |x| blk.stmts.push(b.al(), x).!;
             return stmt_expr(b, tt.void_t, n.span, blk, mk(b, tt.void_t, n.span, .undef));
         },
-        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
+        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
             const f = b.func;
             if (f == null) {
@@ -946,7 +946,6 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const z = x;
         x = y;
         y = z;
-        if (x.ty.error_base == y.ty) y = coerce(b, y, x.ty) else if (y.ty.error_base == x.ty) x = coerce(b, x, y.ty);
     }
     if (x.ty.data == .vector or y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
@@ -1100,7 +1099,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     switch (u.op) {
         .bang => {
             const v = check(b, u.operand, if (expected != null and expected.!.data == .vector) expected else tt.bool_t);
-            if (v.data == .type_value) return type_value(b, bang_type(b.ctx(), v.data.type_value, u.operand, u.operand.span), n.span);
+            if (v.data == .type_value) return type_value(b, error_union_of(b.ctx(), v.data.type_value, u.operand.span), n.span);
             if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
             const e = coerce(b, v, tt.bool_t);
             if (e.data == .bool_) return mk(b, tt.bool_t, n.span, .{ .bool_ = !e.data.bool_ });
@@ -1286,11 +1285,10 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
     const numeric = to.is_numeric() or to.data == .vector;
     const branches = a.value.data == .if_expr or a.value.data == .switch_expr;
-    const e = check(b, a.value, if (to.error_base != null or numeric and (!branches or literal_like(a.value))) to else null);
+    const e = check(b, a.value, if (numeric and (!branches or literal_like(a.value))) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, n.span);
     if (from == to) return e;
-    if (from.error_base == to or to.error_base == from) return enum_view(b, e, to);
     if (to.data == .interface_) return make_iface(b, e, to, n.span, n_text(b, a.value.span)); // &x as Shape
     if (to.is_fixed() or from.is_fixed()) return fixed_cast(b, e, to, n.span);
     if (to.is_decimal() or from.is_decimal()) return decimal_cast(b, e, to, n.span);
@@ -2285,8 +2283,7 @@ pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
     return r;
 }
 
-// x.!：取 E!T 的值，出错就停（所有档都查，先打错误返回追踪）
-// x.!：E!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
+// x.!：!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
 fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
     if (a.ty.data == .optional) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 同 .?：可当左值，两档都查
@@ -2299,7 +2296,7 @@ fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const tmp = hidden_local(b, "__res", a.ty, base.span);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, base.span, tmp, a)).!;
-    const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, base.span) });
+    const code = mk(b, tt.any_error(), n.span, .{ .err_code = local_ref(b, tmp, base.span) });
     const name = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .error_name = code });
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), name).!;
@@ -2342,13 +2339,10 @@ pub fn tag_matches(b: *Body, value: *hir.Expr, i: usize) *hir.Expr {
     return mk_at(b, b.tt().bool_t, value.span, .{ .compare = .{ .op = .eq, .lhs, .rhs } });
 }
 
-// value 已经存入临时变量。只在选中的一侧读取载荷，范围由调用方的分支条件保证。
-fn select_result(b: *Body, value: *hir.Expr, to: *Type, errors: ?bool) ?*hir.Expr {
+// value 已经存入临时变量：逐个分支重建成 to 的同一分支
+fn select_result(b: *Body, value: *hir.Expr, to: *Type) ?*hir.Expr {
     var result: ?*hir.Expr = null;
     for v, i in value.ty.data.union_.variants.items, [0..) {
-        if (errors != null) {
-            if ((v.payload.error_base != null) != errors) continue;
-        }
         const payload = if (v.payload.data == .void_) mk_at(b, v.payload, value.span, .undef)
             else mk_at(b, v.payload, value.span, .{ .payload = .{ .base = value, .variant = i as u32, .checked = false } });
         if (to == v.payload and v.name != "null") return payload;
@@ -2366,7 +2360,7 @@ fn select_result(b: *Body, value: *hir.Expr, to: *Type, errors: ?bool) ?*hir.Exp
 fn widen_choice(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const at = ast.Span{ .begin = e.span.begin, .end = e.span.end };
     const tmp = hidden_local(b, "__forward", e.ty, at);
-    const result = select_result(b, local_ref(b, tmp, at), to, null) ?? return mismatch(b, e, to);
+    const result = select_result(b, local_ref(b, tmp, at), to) ?? return mismatch(b, e, to);
     const pre = new_block(b, at);
     pre.stmts.push(b.al(), var_stmt(b, at, tmp, e)).!;
     return stmt_expr(b, to, at, pre, result);
@@ -2374,62 +2368,19 @@ fn widen_choice(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
 
 const CatchParts = struct { failed: *hir.Expr, failure: *hir.Expr, success: *hir.Expr };
 
-// ref 必须是已求值的局部值。catch 和自动追踪按同一组错误标签判断。
+// ref（!T，已求值的局部值）出错了没有
 pub fn failure_test(b: *Body, ref: *hir.Expr) *hir.Expr {
-    const tt = b.tt();
-    if (ref.ty.data == .error_union) return mk_at(b, tt.bool_t, ref.span, .{ .err_is_err = ref });
-    if (ref.ty.error_base != null) return mk_at(b, tt.bool_t, ref.span, .{ .bool_ = true });
-    var failed: ?*hir.Expr = null;
-    for v, i in ref.ty.data.union_.variants.items, [0..) {
-        if (v.payload.error_base == null) continue;
-        const test = tag_matches(b, ref, i);
-        failed = if (failed) |prev| mk_at(b, tt.bool_t, ref.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = test } }) else test;
-    }
-    return failed.!;
+    return mk_at(b, b.tt().bool_t, ref.span, .{ .err_is_err = ref });
 }
 
 fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
-    const tt = b.tt();
-    if (ref.ty.data == .error_union) {
-        const eu = ref.ty.data.error_union;
-        return .{
-            .failed = failure_test(b, ref),
-            .failure = mk_at(b, eu.set, ref.span, .{ .err_code = ref }),
-            .success = mk_at(b, eu.payload, ref.span, if (eu.payload.data == .void_) .undef else .{ .err_value = ref }),
-        };
-    }
-    if (ref.ty.data != .union_ or !ref.ty.data.union_.choice) return null;
-    // 原联合已经按稳定类型键排序。两个子集各自保持原顺序，null 始终属于成功侧。
-    const variants = ref.ty.data.union_.variants.items;
-    const scratch = mem.alloc(b.al(), *Type, variants.len).!;
-    var ns: usize = 0;
-    var ne: usize = 0;
-    var nullable = false;
-    for v in variants {
-        if (v.payload.error_base != null) {
-            ne += 1;
-        } else if (v.name == "null") {
-            nullable = true;
-        } else {
-            scratch[ns] = v.payload;
-            ns += 1;
-        }
-    }
-    if (ne == 0 or (ns == 0 and !nullable)) {
-        mem.free(b.al(), scratch);
-        return null;
-    }
-    const success = if (ns == 1 and !nullable) scratch[0] else tt.choice(scratch[0..ns], nullable);
-    var i = ns;
-    for v in variants {
-        if (v.payload.error_base != null) {
-            scratch[i] = v.payload;
-            i += 1;
-        }
-    }
-    const failure = if (ne == 1) scratch[ns] else tt.choice(scratch[ns..i], false);
-    mem.free(b.al(), scratch);
-    return .{ .failed = failure_test(b, ref), .failure = select_result(b, ref, failure, true).!, .success = select_result(b, ref, success, false).! };
+    if (ref.ty.data != .error_union) return null;
+    const eu = ref.ty.data.error_union;
+    return .{
+        .failed = failure_test(b, ref),
+        .failure = mk_at(b, b.tt().any_error(), ref.span, .{ .err_code = ref }),
+        .success = mk_at(b, eu.payload, ref.span, if (eu.payload.data == .void_) .undef else .{ .err_value = ref }),
+    };
 }
 
 // e catch b / e catch |err| b
@@ -2443,7 +2394,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
     if (b.func != null and b.paste == null) { // 贴进来的函数体里，return 出的是那段体
         const f = b.func.!;
         const ret = fn_body_ret(f);
-        if (ret.data != .error_union and !ret.has_error_branch()) {
+        if (ret.data != .error_union) {
             rep(b, "S002", n.span, $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'");
             shadow_expr(b, value);
             return error_expr(b, n.span);
@@ -2551,29 +2502,16 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     return outcome;
 }
 
-// error.x 先按上下文匹配标记的枚举，保持枚举身份。只有旧错误集使用全局错误编号。
+// error.x：随写随有，全程序一张表里的编号；类型是 anyerror
 fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    if (expected != null) {
-        if (expected.has_error_branch()) {
-            if (probing(b.x.c, name)) probe_errors(b.x.c, expected);
-            const selected = expected.error_member(name);
-            if (selected == .ambiguous) {
-                rep(b, "S002", n.span, $"ambiguous error.{name} in {tname(b, expected)}; qualify the enum member or use 'as !Enum'");
-                return error_expr(b, n.span);
-            }
-            if (selected == .found) return enum_member(b, selected.found, name, n.span);
-            rep(b, "S012", n.span, $"no error alternative of {tname(b, expected)} declares '{name}'");
-            return error_expr(b, n.span);
-        }
-        if (expected.data == .enum_ or (expected.data == .union_ and expected.data.union_.choice)) {
-            rep(b, "S002", n.span, $"'error.{name}' requires an error enum in {tname(b, expected)}; mark the error alternative with '!' or write 'EnumName.{name}'");
-            return error_expr(b, n.span);
-        }
+    if (expected != null and (expected.!.data == .enum_ or (expected.!.data == .union_ and expected.!.data.union_.choice))) {
+        rep(b, "S002", n.span, $"'error.{name}' is an error, not a member of {tname(b, expected.!)}: return it from a '!T' function, or write '.{name}'");
+        return error_expr(b, n.span);
     }
     b.x.c.w.note_error(name);
     if (b.x.c.w.opts.index != null) index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - name.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $"error.{name}").!, .enum_member, b.x.c.w.error_decls.get(name) ?? .{});
     if (!b.x.c.w.named_errors.put(b.al(), name).!) check_name(b.x.c, name, b.at(n.span), "error", false);
-    return mk(b, b.tt().error_literal(name), n.span, .{ .error_const = name });
+    return mk(b, b.tt().any_error(), n.span, .{ .error_const = name });
 }
 
 // return / break / continue / unreachable 当表达式（x ?? return null、catch break）：值是 noreturn
@@ -2594,32 +2532,6 @@ fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
 }
 
 // ---------------------------------------------------------------- 落地和统一
-
-// 错误集 → 装得下它的错误集
-fn error_set_to(b: *Body, e: *hir.Expr, to: *Type, ts: *types.ErrorSetInfo) *hir.Expr {
-    const fs = e.ty.data.error_set;
-    // 过渡期：任意错误（!T 的错误）可以交给写了具体错误集的地方；旧错误集删掉时一起去掉
-    if (fs.any or fs.subset_of(ts)) return cast_to(b, e, to, .error_set);
-    var missing: List(u8) = .{};
-    var n: u32 = 0;
-    if (fs.any) {
-        missing.append_slice(b.al(), "any error").!;
-        n = 1;
-    } else {
-        for name in fs.names {
-            if (ts.has(name)) continue;
-            if (n != 0) missing.append_slice(b.al(), ", ").!;
-            missing.append_slice(b.al(), "error.").!;
-            missing.append_slice(b.al(), name).!;
-            n += 1;
-        }
-    }
-    const verb = if (n == 1) "is" else "are";
-    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"{missing.items} {verb} not in {tname(b, to)}").!);
-    const exit_value: *hir.Expr = mk_at(b, b.tt().error_t, e.span, .undef);
-    missing.deinit(b.al());
-    return exit_value;
-}
 
 // 不丢信息的整数加宽：同符号变宽；无符号到更宽的有符号
 pub fn int_widens(from: *Type, to: *Type) bool {
@@ -2677,23 +2589,15 @@ fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
     return false;
 }
 
-fn enum_view(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
-    if (e.data == .int) return mk_at(b, to, e.span, e.data);
-    return cast_to(b, e, to, .reinterpret);
-}
-
 pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 ?? return e;
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
-    if (to.error_base == from) return enum_view(b, e, to);
     if (to.data == .union_ and to.data.union_.choice) {
         if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
         var match: ?u32 = null;
-        var marked: ?u32 = null;
         for v, i in to.data.union_.variants.items, [0..) {
             if (v.name == "null" or v.payload.data == .void_) continue;
-            if (v.payload.error_base == from) marked = i as u32;
             if (v.payload != from and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
             if (match != null) {
                 b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type").!);
@@ -2701,7 +2605,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             }
             match = i as u32;
         }
-        const which = match ?? marked ?? return mismatch(b, e, to);
+        const which = match ?? return mismatch(b, e, to);
         const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
         if (is_err(payload.ty)) return payload;
         return mk_at(b, to, e.span, .{ .union_init = .{ .variant = which, .payload } });
@@ -2718,25 +2622,12 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (to_fixed(b, e, to)) |r| return r;
     }
     switch (to.data) {
-        .error_set => |ts| {
-            if (from.data == .error_set) return error_set_to(b, e, to, ts);
-        },
         .error_union => |tu| {
-            if (from.data == .error_union) {
-                // E1!T → E2!T：值一样（或只差一个 const）、错误装得下
-                const fu = from.data.error_union;
-                if (fu.payload == tu.payload or types.can_requalify(fu.payload, tu.payload)) {
-                    const c = coerce(b, mk_at(b, fu.set, e.span, .undef), tu.set); // 只为了照错误集的说法报
-                    if (is_err(c.ty)) return c;
-                    return cast_to(b, e, to, .error_set);
-                }
+            if (from.data == .error_union) { // ![]u8 → ![]const u8：表示一样
+                if (types.can_requalify(from.data.error_union.payload, tu.payload)) return cast_to(b, e, to, .error_set);
                 return mismatch(b, e, to);
             }
-            if (from.data == .error_set) { // return error.x
-                const c = coerce(b, e, tu.set);
-                if (is_err(c.ty)) return c;
-                return mk_at(b, to, e.span, .{ .err_wrap_err = c });
-            }
+            if (from.data == .error_set) return mk_at(b, to, e.span, .{ .err_wrap_err = e }); // return error.x
             const inner = coerce(b, e, tu.payload); // T → E!T
             if (is_err(inner.ty)) return inner;
             return mk_at(b, to, e.span, .{ .err_wrap_ok = inner });
@@ -2819,12 +2710,6 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     if ((ta.distinct_name != null or tb.distinct_name != null) and !ta.is_untyped() and !tb.is_untyped()) {
         rep(b, "S002", op_span, $"this mixes {tname(b, ta)} and {tname(b, tb)} (a distinct type doesn't mix with others; convert one with 'as')");
         return false;
-    }
-    if (ta.data == .error_set and tb.data == .error_set) { // e == error.x：小的落到大的上
-        const sa = ta.data.error_set;
-        const sb = tb.data.error_set;
-        if (sa.subset_of(sb) and !sb.subset_of(sa)) x.* = coerce(b, x.*, tb) else y.* = coerce(b, y.*, ta);
-        return !is_err(x.*.ty) and !is_err(y.*.ty);
     }
     if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变成（精确的）小数
         if (ta.data == .untyped_int) {

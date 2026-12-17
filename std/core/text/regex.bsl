@@ -23,8 +23,6 @@ import std.core.collections;
 import std.core.mem;
 import std.core.text;
 
-pub const Error = error{ syntax, too_big, out_of_memory };
-
 const none: usize = ~(0 as usize);
 const nil: u32 = 0xFFFFFFFF;
 const inf: u32 = 0xFFFFFFFF; // 重复次数不限
@@ -1272,8 +1270,6 @@ const Emitter = struct {
 };
 
 // ---------------------------------------------------------------- 懒 DFA
-
-const DfaError = error{ out_of_memory, gave_up };
 
 // 状态的标记
 const searching: u8 = 1; // 没锚定、还没碰到 match：每个位置都开一个新线程（优先级最低）

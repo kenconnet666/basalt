@@ -15,7 +15,7 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 联合（第十三批改的）：默认不带标签——写的时候只写载荷（没有载荷的变体写 null），读的时候按声明的先后挨个试、第一个读得成的就是
 （同 serde 的 untagged；对象当载荷的变体字段要能区分开，不然前面的先接住）。类型写了 pub fn json_tag() []const u8 { return "type"; } 时带标签
 （同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
-自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) json.Error!T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) io.Error!void
+自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
 （package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看一个向量寄存器（#lanes(u8) 个，至少 16；#Vector + #bitmask 找引号、反斜杠、
@@ -27,8 +27,6 @@ import std.core.text.ascii;
 import std.core.io;
 import std.core.fmt;
 import std.core.collections;
-
-pub const Error = error{ syntax, unexpected_end, invalid_number, invalid_string, wrong_type, missing_field, unknown_field, too_deep, overflow, out_of_memory };
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
 pub const Value = union(enum) {
@@ -255,7 +253,7 @@ pub const Parser = struct {
 
     // 所有出错的路都经过这里：标冷，调它的分支跟着当冷的（解析对了的路排在一起）
     @cold
-    pub fn fail(self: *Parser, e: Error) Error {
+    pub fn fail(self: *Parser, e: anyerror) anyerror {
         self.at = self.i;
         return e;
     }

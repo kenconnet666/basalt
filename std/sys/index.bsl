@@ -53,7 +53,6 @@ pub fn warn(s: fmt.Interp) void {
 
 // 运行时载进来的动态库（Windows 的 DLL、Linux 的 .so），按名字取导出的函数：取出来的是 *fn (…) R，照 C 的调用约定调。
 // 用完 deinit（卸掉以后取出来的函数指针不能再调）
-pub const LibraryError = error{ not_found, invalid_path };
 
 pub const Library = struct {
     handle: *anyopaque,

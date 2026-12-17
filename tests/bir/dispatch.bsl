@@ -4,7 +4,6 @@ import std.core.mem;
 
 const Signed = enum(i16) { below = -1, middle = 7, high = 20 };
 const Unsigned = enum(u16) { first = 7, last = 255 };
-const Failure = error{ absent, late, busy };
 
 @flags
 const Access = enum(u8) { read, write, admin };
@@ -49,7 +48,7 @@ fn select(k: Signed) []const u8 {
 }
 
 @inline(.never)
-fn status(e: Failure) u32 {
+fn status(e: anyerror) u32 {
     return switch (e) {
         error.absent, error.busy => 11,
         error.late => 12,

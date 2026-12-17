@@ -31,8 +31,6 @@ pub const invalid_params: i64 = -32602;
 pub const internal_error: i64 = -32603;
 pub const request_cancelled: i64 = -32800;
 
-pub const Error = error{ read_failed, bad_header, too_big, end_of_stream, write_failed, out_of_memory, system_resources, bad_result };
-
 // 处理收到的消息
 pub const Handler = interface {
     // 一个请求（在自己的任务里）：处理完调 req.reply(结果) 或 req.fail(码, 说明)

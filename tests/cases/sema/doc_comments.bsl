@@ -1,5 +1,5 @@
 // 文档注释的标签（syntax.md 第 1.2 节，S108）：@param 要是真有的参数、不重复；返回 void 的不写 @return；
-// 写明了的错误集里才有的 @error；只有函数（和类型构造器）收 @param；拼错了的标签；写对的不报；
+// @error 要是函数推得出的错误种类里有的；只有函数（和类型构造器）收 @param；拼错了的标签；写对的不报；
 // 别的 @词开头的行是正文；块和 // 连着的是同一段
 
 //*
@@ -27,24 +27,26 @@ fn twice_documented(w: u32) u32 {
 // @return 什么都不返回 // #error(S108): returns nothing
 fn nothing() void {}
 
-const LoadError = error{ missing, corrupt };
 
 //*
 读一个文件。
 @param path 路径
 @error missing 文件不在
 *//
-// @error timeout 不在错误集里 // #error(S108): 'error.timeout' isn't in the function's error set
-fn load(path: []const u8) LoadError!u32 {
+// @error timeout 推出来的种类里没有 // #error(S108): 'error.timeout' can't come out of this function
+fn load(path: []const u8) !u32 {
     if (path.len == 0) return error.missing;
     return error.corrupt;
 }
 
-// 推断的错误集：不查名字
+fn seven() !u32 {
+    return 7;
+}
+
+// 经函数指针调的推不出种类：不查名字
 // @error anything 随便写
-fn inferred(x: u32) anyerror!u32 {
-    if (x == 0) return error.zero;
-    return x;
+fn inferred(f: *fn () !u32) !u32 {
+    return f();
 }
 
 // 尺寸
@@ -76,7 +78,7 @@ pub fn main() void {
     _ = twice_documented(1);
     nothing();
     _ = load("x") catch 0;
-    _ = inferred(1) catch 0;
+    _ = inferred(seven) catch 0;
     _ = old_area(1);
     const s = Size{ .w = 1, .h = 2 };
     const p = Pair(u32){ .a = s.w, .b = s.h };

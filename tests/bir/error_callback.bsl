@@ -1,12 +1,12 @@
-const AllocError = enum { out_of_memory };
-const ServiceError = enum { unavailable };
-const Result = u32 | !AllocError;
+// 回调里出的错误经 lambda、run 交上去，
+// 在 serve 里换成 error.unavailable 接着往上交；
+// 追踪里每层都在。
 
-fn allocate() Result {
+fn allocate() !u32 {
     return error.out_of_memory;
 }
 
-fn run(action: Fn() Result) Result {
+fn run(action: Fn() !u32) !u32 {
     return action();
 }
 
@@ -16,12 +16,12 @@ fn recovered() u32 {
     return value;
 }
 
-fn serve() void | !ServiceError {
+fn serve() !void {
     if (recovered() != 42) unreachable;
     _ = run(|| => allocate()) catch return error.unavailable;
     return;
 }
 
-pub fn main() void | !ServiceError {
+pub fn main() !void {
     return serve();
 }

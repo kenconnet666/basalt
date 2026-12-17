@@ -8,19 +8,18 @@ pub const Container = enum {
 };
 
 // 解压出错的原因（Decompressor 当 io.Reader 用时读到坏数据只能报 read_failed，原因在它的 failure 里）
-pub const Error = error{
-    truncated, // 数据没完就没了
-    bad_header, // zlib / gzip 的头不对（压缩方法、校验位、保留位）
-    bad_block_type, // 块的类型是 3
-    bad_stored_length, // 不压缩的块的 LEN 和 NLEN 对不上
-    bad_code_lengths, // 动态块的码长不对：个数超了、重复没有前一个、码不完整或者超额、没有块结束的码
-    bad_symbol, // 解出了不该出现的符号（286、287、距离 30、31，没用到的码）
-    bad_distance, // 距离比已经解出来的还远
-    checksum_mismatch, // 校验和对不上
-    size_mismatch, // gzip 尾上记的长度对不上
-    read_failed, // 底下的 Reader 出错
-    out_of_memory,
-};
+// 会返回的错误：
+//   error.truncated：数据没完就没了
+//   error.bad_header：zlib / gzip 的头不对（压缩方法、校验位、保留位）
+//   error.bad_block_type：块的类型是 3
+//   error.bad_stored_length：不压缩的块的 LEN 和 NLEN 对不上
+//   error.bad_code_lengths：动态块的码长不对：个数超了、重复没有前一个、码不完整或者超额、没有块结束的码
+//   error.bad_symbol：解出了不该出现的符号（286、287、距离 30、31，没用到的码）
+//   error.bad_distance：距离比已经解出来的还远
+//   error.checksum_mismatch：校验和对不上
+//   error.size_mismatch：gzip 尾上记的长度对不上
+//   error.read_failed：底下的 Reader 出错
+//   error.out_of_memory
 
 pub const window_len: usize = 32768; // 最远往回 32 KiB
 pub const min_match: u32 = 3;

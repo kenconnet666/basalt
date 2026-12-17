@@ -27,7 +27,6 @@ fn area(s: Shape) i32 {
     };
 }
 
-const Bad = error{bad};
 
 const Rect = struct { pos: Vec2, w: i32, h: i32 };
 

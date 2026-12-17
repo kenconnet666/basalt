@@ -79,7 +79,6 @@ fn narrow(x: u32) u8 {
     return x as u8;
 }
 
-const Problem = error{missing};
 
 @inline(.never)
 fn lookup(items: []const u32, i: usize) !u32 {

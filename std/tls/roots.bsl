@@ -15,8 +15,6 @@ import std.core.base64;
 import std.core.collections.{List};
 import .x509;
 
-pub const Error = error{ out_of_memory, no_roots };
-
 pub const RootStore = struct {
     a: mem.Allocator,
     blobs: List([]u8) = .{},

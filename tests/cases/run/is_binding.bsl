@@ -1,4 +1,4 @@
-// x is T name：判断同时取名字（errors.md），可空值和联合都可以
+// x is T name：判断同时取名字（syntax.md 第 9 节），可空值和联合都可以
 // #output: opt 3
 // #output: none
 // #output: loop 2 1

@@ -95,7 +95,7 @@ fn glob_node(c: *Checker, imp: *ast.Import) ?*ast.Node {
 }
 
 // 文档注释的标签（S108，syntax.md 第 1.2 节）：@param 要是真有的参数、不重复；什么都不返回的不写 @return；
-// 错误集写明了的（error{ … } 或者本模块里这样的常量）@error 要在里面；只有函数收 @param / @return / @error
+// @error 要是函数推得出的错误种类里有的（推不出的不查）；只有函数收 @param / @return / @error
 // （类型构造器的类型参数也收 @param）；拼错了的标签报出来
 fn warn_docs(c: *Checker) void {
     var lines = LineIndex.init(c.al(), c.src().text).!;
@@ -104,18 +104,18 @@ fn warn_docs(c: *Checker) void {
 
 fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
     switch (n.data) {
-        .fn_decl => |f| check_doc(c, lines, n.span.begin, f.params, true, f.ret),
+        .fn_decl => |f| check_doc(c, lines, n.span.begin, f.params, f, f.ret),
         .var_decl => |v| {
-            check_doc(c, lines, n.span.begin, v.params, false, null);
+            check_doc(c, lines, n.span.begin, v.params, null, null);
             const val = v.value ?? return;
             switch (val.data) {
                 .container_type => |ct| {
-                    for fd in ct.fields { check_doc(c, lines, fd.span.begin, &.{}, false, null); }
+                    for fd in ct.fields { check_doc(c, lines, fd.span.begin, &.{}, null, null); }
                     for d in ct.decls { walk_docs(c, lines, d); }
                 },
                 .interface_type => |it| {
                     for m in it.methods { walk_docs(c, lines, m); }
-                    for fd in it.assoc { check_doc(c, lines, fd.span.begin, &.{}, false, null); }
+                    for fd in it.assoc { check_doc(c, lines, fd.span.begin, &.{}, null, null); }
                 },
                 else => {},
             }
@@ -124,8 +124,9 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
     }
 }
 
-fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, is_fn: bool, ret: ?*ast.Node) void {
+fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, decl: ?*ast.FnDecl, ret: ?*ast.Node) void {
     const d = doc.doc_before(c.al(), lines, begin) ?? return;
+    const is_fn = decl != null;
     var seen: List([]const u8) = .{};
     for t in d.tags {
         const at = c.at(t.span);
@@ -155,10 +156,8 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
         } else if (t.tag == "error") {
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@error'");
-            } else if (error_names(c, ret)) |names| {
-                var hit = false;
-                for x in names { hit = hit or x.name == t.name; }
-                if (!hit) c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' isn't in the function's error set").!);
+            } else if (t.name.len != 0 and !may_return(c, decl.!, t.name)) {
+                c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' can't come out of this function").!);
             }
         } else if (t.tag != "example" and t.tag != "see") { // 解析时只留下了像拼错了的
             c.warn("S108", at, fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?").!);
@@ -167,20 +166,16 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
     seen.deinit(c.al());
 }
 
-// 写明了的错误集的名字；拼起来的、别的模块的给 null（不查）
-fn error_names(c: *Checker, ret: ?*ast.Node) ?[]ast.NameSpan {
-    const r = ret ?? return null;
-    if (r.data != .error_union_type) return null;
-    var set = r.data.error_union_type.set;
-    if (set.data == .ident) {
-        const name = set.data.ident;
-        var found: ?*ast.Node = null;
-        for d in c.src().module.decls {
-            if (d.data == .var_decl and d.data.var_decl.name == name) found = d.data.var_decl.value;
-        }
-        set = found ?? return null;
+// 函数（泛型的每个实例）推得出的错误种类里有没有 name；推不出、没有实例的算有
+fn may_return(c: *Checker, decl: *ast.FnDecl, name: []const u8) bool {
+    var known = false;
+    for f in c.w.functions.items {
+        if (f.decl != decl) continue;
+        const kinds = kinds_of(c.w, f) ?? return true;
+        if (kinds.contains(name)) return true;
+        known = true;
     }
-    return if (set.data == .error_set_type) set.data.error_set_type else null;
+    return !known;
 }
 
 // 删掉的旧写法（syntax.md 第 24 节的弃用流程：报过一批 S114、全仓库改完以后删，S115）：普通文件里的 import x.*、comptime T: type

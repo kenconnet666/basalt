@@ -1,6 +1,6 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
 // where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for y in (查询) 的 break 跳出整个、continue 到最里层的下一个；
-// into list(a) 收进 List（mem.Error!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
+// into list(a) 收进 List（!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
 // join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))；into set(a) 收成 Set(T)；
 // 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
 // #output: adults: ada cy

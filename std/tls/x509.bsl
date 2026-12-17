@@ -10,16 +10,15 @@ import std.io;
 import std.core.mem;
 import std.crypto;
 
-pub const Error = error{
-    bad_certificate, // DER 写错了、缺字段
-    unsupported_certificate, // 不认的公钥 / 签名算法、关键的扩展不认
-    bad_signature,
-    certificate_expired, // 不在有效期里
-    unknown_issuer, // 找不到签它的、也不是信任的根签的
-    not_a_ca, // 中间证书没说自己是 CA、不能签证书
-    path_too_long,
-    hostname_mismatch,
-};
+// 会返回的错误：
+//   error.bad_certificate：DER 写错了、缺字段
+//   error.unsupported_certificate：不认的公钥 / 签名算法、关键的扩展不认
+//   error.bad_signature
+//   error.certificate_expired：不在有效期里
+//   error.unknown_issuer：找不到签它的、也不是信任的根签的
+//   error.not_a_ca：中间证书没说自己是 CA、不能签证书
+//   error.path_too_long
+//   error.hostname_mismatch
 
 // ---------------------------------------------------------------- DER
 

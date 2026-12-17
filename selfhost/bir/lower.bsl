@@ -303,7 +303,6 @@ const Builder = struct {
                 .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast),
                 .reinterpret => {
                     if (c.value.ty.data == .error_set and x.ty.is_int()) return self.emit_op(x, .{ .error_number = try self.expr(c.value) });
-                    if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) return self.emit_op(x, .{ .enum_view = try self.expr(c.value) });
                     return error.cast;
                 },
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = try self.expr(c.value) }),
@@ -397,10 +396,6 @@ const Builder = struct {
             },
             .expect => |ex| {
                 var ok = try self.expr(ex.ok);
-                if (ex.marked) |m| {
-                    const result = try self.expr(m.result);
-                    return self.emit_op(x, .{ .assertion = .{ .ok, .kind = .plain, .text = ex.text, .marked = .{ .result, .want = m.want } } });
-                }
                 if (ex.kind != .plain) {
                     // 测试构建会先保存比较结果，在失败分支打印子表达式，最后才报告整个断言。
                     const op = &self.f.values.items[ok].op;

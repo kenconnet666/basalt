@@ -45,7 +45,6 @@ fn scan(xs: []const i32, limit: i32, body: Fn(i32) void) i32 {
     return -1;
 }
 
-const TxError = error{full};
 
 const Tx = struct {
     fail: bool,

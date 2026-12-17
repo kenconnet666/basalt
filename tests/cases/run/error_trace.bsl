@@ -30,20 +30,16 @@ fn worker() void {
     _ = bs_report_error(42, null);
 }
 
-const ReadError = enum { missing };
-const ReadResult = u32 | bool | !ReadError | null;
-
 @inline(.never)
-fn read_item(mode: u32) ReadResult {
+fn read_item(mode: u32) !?bool {
     if (mode == 0) return null;
     if (mode == 1) return true;
     return error.missing;
 }
 
 @inline(.never)
-fn forward_item(mode: u32) ReadResult {
-    const result = read_item(mode);
-    if (result is !ReadError) return result;
+fn forward_item(mode: u32) !?bool {
+    const result = try read_item(mode);
     return result;
 }
 
@@ -85,8 +81,10 @@ pub fn main() !void {
     used = 0;
     io.redirect_output(sink, null);
     bs_err_trace(true, "previous.bsl", 1, "previous");
-    if (!(forward_item(2) is !ReadError)) #panic("missing error");
-    if (forward_item(0) != null or !(forward_item(1) is bool)) #panic("unexpected error");
+    if (forward_item(2)) |_| #panic("missing error") else |_| {}
+    const none = forward_item(0) catch #panic("unexpected error");
+    const one = forward_item(1) catch #panic("unexpected error");
+    if (none != null or one == null) #panic("unexpected value");
     _ = bs_report_error(1, &names);
     io.redirect_output(null, null);
     const log = buf[0..used];

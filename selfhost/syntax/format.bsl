@@ -18,9 +18,8 @@ import .parser;
 
 const Role = enum(u8) {
     none,
-    prefix, // 前缀运算符：-x、&x、!x、*T、?T、anyerror!T（任何错误）
-    tight, // 两边不留空格的二元运算符：E!T
-    init_brace, // T{ … }、error{ … } 的 {：前面不留空格
+    prefix, // 前缀运算符：-x、&x、!x、*T、?T、!T
+    init_brace, // T{ … } 的 {：前面不留空格
     call_paren, // 调用的 (：前面不留空格
     capture_open, // |x| 的第一个 |
     capture_close, // |x| 的第二个 |
@@ -383,21 +382,11 @@ const Formatter = struct {
                     self.role[self.matching(i)] = .type_close; // [*]T
                 }
             },
-            .optional_type, .error_enum_type => self.set(self.at(b), .prefix),
-            .error_union_type => |e| self.set(self.next_is(e.set.span.end, .bang), .tight),
+            .optional_type, .error_union_type => self.set(self.at(b), .prefix),
             .call => |c| self.set(self.after_parens(c.callee.span.end, .l_paren), .call_paren),
             .slice_type, .array_type => {
                 const i = self.at(b);
                 if (i != npos and self.kind(i) == .l_bracket) self.role[self.matching(i)] = .type_close;
-            },
-            .error_set_type => |names| {
-                const i = self.at(b);
-                if (i == npos or i + 1 >= self.t.len or self.kind(i + 1) != .l_brace) return;
-                self.role[i + 1] = .init_brace;
-                if (names.len == 1) {
-                    self.snug[i + 1] = true;
-                    self.snug[self.matching(i + 1)] = true;
-                }
             },
             else => {},
         }
@@ -435,7 +424,6 @@ const Formatter = struct {
         return switch (self.kind(i)) {
             .minus, .minus_percent, .bang, .tilde, .amp, .star, .star_star, .question, .caret => { // **：类型里的两层指针
                 if (self.role[i] == .prefix) return true;
-                if (self.role[i] == .tight) return false;
                 return i == 0 or !self.operand_end(i - 1); // 语法树没标到的（模式里的 *x）：前面不是操作数就是前缀
             },
             else => false,
@@ -452,7 +440,7 @@ const Formatter = struct {
         const k = self.kind(i);
         const pr = self.role[i - 1];
         const r = self.role[i];
-        if (self.is_prefix(i - 1) or pr == .tight or r == .tight or r == .name_part or r == .import_group) return 0;
+        if (self.is_prefix(i - 1) or r == .name_part or r == .import_group) return 0;
         if (r == .import_rel or pr == .membership) return 1;
         if (k == .comma or k == .semicolon) return 0;
         // continue :sw 值，标签后空一格，避免把 .done 当成字段。
@@ -703,8 +691,8 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
     const cases = [_][2][]const u8{
         .{ "fn f()void{use(|n|=>n.xx,||=>1,|_|=>{return;});mask|=2;}", "fn f() void { use(|n| => n.xx, || => 1, |_| => { return; }); mask |= 2; }\n" },
         .{ "const   x=1+2*-3;", "const x = 1 + 2 * -3;\n" },
-        .{ "fn f( a:u32,b : []const u8 )anyerror!void{return;}", "fn f(a: u32, b: []const u8) anyerror!void { return; }\n" },
-        .{ "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const e=error{A,B};const o=.{x};", "const p = Point{ .x = 1, .y = 2 }; const q = .{ 1, 2 }; const z = .{}; const e = error{ A, B }; const o = .{x};\n" },
+        .{ "fn f( a:u32,b : []const u8 )!void{return;}", "fn f(a: u32, b: []const u8) !void { return; }\n" },
+        .{ "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const o=.{x};", "const p = Point{ .x = 1, .y = 2 }; const q = .{ 1, 2 }; const z = .{}; const o = .{x};\n" },
         .{ "fn h()u32{outer:while(c){break :outer;}return switch(c){.red=>1,else=>0};}", "fn h() u32 { outer: while (c) { break :outer; } return switch (c) { .red => 1, else => 0 }; }\n" },
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },
         .{ "\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n", "// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n" },

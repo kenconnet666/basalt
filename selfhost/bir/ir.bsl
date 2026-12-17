@@ -69,7 +69,6 @@ pub const Address = struct {
 pub const Slice = struct { base: Id, lo: Id, hi: ?Id };
 pub const Checked = struct { value: Id, checked: bool };
 pub const Atomic = struct { op: hir.AtomicOp, args: []const Id };
-pub const MarkedExpectation = struct { result: Id, want: []const u8 };
 pub const Op = union(enum) {
     param,
     int: i512,
@@ -105,8 +104,7 @@ pub const Op = union(enum) {
     float_resize: Id,
     bit_cast: Id,
     bool_to_int: Id,
-    error_number: Id, // 旧错误集的全程序编号，固定为 u16。
-    enum_view: Id, // E 与 !E 的布局和数值相同，分支身份不同。
+    error_number: Id, // 错误的全程序编号，固定为 u16。
     enum_name: Id,
     some: Id,
     none,
@@ -137,7 +135,6 @@ pub const Op = union(enum) {
         ok: Id,
         kind: hir.ExpectKind,
         text: []const u8,
-        marked: ?MarkedExpectation = null,
     },
     trace: bool,
     same_len: struct { first: Id, other: Id },

@@ -9,8 +9,6 @@ Poly1305 照 poly1305-donna 的 64 位写法：130 位的数拆成 44 + 44 + 42 
 
 import .kdf.{timing_safe_eql};
 
-pub const AuthenticationError = error{authentication_failed};
-
 fn le32(b: []const u8) u32 {
     return (b[0] as u32) | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
 }

@@ -10,8 +10,6 @@ import std.core.collections.{List};
 import .frame;
 import .frame.{Frame};
 
-pub const Error = error{ bad_dwarf, unsupported, out_of_memory };
-
 pub const Sections = struct {
     order: mem.Endian = .little,
     info: []const u8 = "",

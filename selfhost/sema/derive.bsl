@@ -311,7 +311,7 @@ fn derive_deinit(b: *Body, t: *Type) void {
     owned.deinit(b.al());
 }
 
-// @derive(.format)：生成 format(self, w: io.Writer, spec: fmt.Spec) io.Error!void，写成 Name{ .x = 1, .s = "a", .c = .red }
+// @derive(.format)：生成 format(self, w: io.Writer, spec: fmt.Spec) !void，写成 Name{ .x = 1, .s = "a", .c = .red }
 // （字符串加引号、枚举写 .成员、字段里的结构体用它自己的 format）
 fn derive_format(b: *Body, t: *Type) void {
     const nd = t.named().!;
@@ -319,16 +319,14 @@ fn derive_format(b: *Body, t: *Type) void {
     const w = b.x.c.w;
     const ws = std_decl(w, "std.core.io", "Writer");
     const ss = std_decl(w, "std.core.fmt", "Spec");
-    const es = std_decl(w, "std.core.io", "Error");
     const wi = if (ws != null and ws.!.kind == .type) ws.!.ty else null;
     const spec = if (ss != null and ss.!.kind == .type) ss.!.ty else null;
-    const err = if (es != null and es.!.kind == .type) es.!.ty else null;
-    if (wi == null or spec == null or err == null or wi.!.data != .interface_ or err.!.data != .error_set) {
+    if (wi == null or spec == null or wi.!.data != .interface_) {
         rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
         return;
     }
     const tt = b.tt();
-    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(err.!, tt.void_t));
+    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(tt.void_t));
     nd.methods.put(b.al(), "format", f).!; // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
     var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;

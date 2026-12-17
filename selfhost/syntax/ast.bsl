@@ -131,7 +131,7 @@ pub const WhereItem = struct {
     span: Span = .{},
 };
 
-// 一个名字和它的位置（import 的 {a, b}、error { a, b }、#fn_box 的 [x, y]）
+// 一个名字和它的位置（import 的 {a, b}、#fn_box 的 [x, y]）
 pub const NameSpan = struct {
     name: []const u8,
     span: Span,
@@ -161,7 +161,6 @@ pub const Continue = struct { label: []const u8, value: ?*Node = null }; // cont
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
-pub const ErrorUnion = struct { set: *Node, payload: *Node };
 pub const Assign = struct { op: Tok, lhs: *Node, rhs: *Node };
 
 pub const ContainerKind = enum { struct_, enum_, union_ };
@@ -290,12 +289,10 @@ pub const Data = union(enum) {
     slice_type: SliceType,
     array_type: ArrayType,
     optional_type: *Node,
-    error_enum_type: *Node,
     container_type: Container,
     interface_type: Interface,
     infer_type: []const u8,
-    error_set_type: []NameSpan,
-    error_union_type: ErrorUnion,
+    error_union_type: *Node, // !T
     var_decl: *VarDecl,
     fn_decl: *FnDecl,
     use_decl: *Node,
@@ -340,7 +337,7 @@ pub const Module = struct {
 pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
-        .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .break_expr, .error_node => {},
+        .enum_lit, .error_lit, .infer_type, .import_decl, .unsupported, .break_expr, .error_node => {},
         .continue_expr => |x| (try add(a, out, x.value)),
         .istring => |parts| for p in parts { (try add(a, out, p.expr)); },
         .anon_init => |its| for it in its { (try add(a, out, it.value)); },
@@ -359,7 +356,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
             try out.push(a, x.lo);
             try add(a, out, x.hi);
         },
-        .deref, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .try_expr, .optional_type, .error_enum_type, .use_decl => |b| (try out.push(a, b)),
+        .deref, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .try_expr, .optional_type, .error_union_type, .use_decl => |b| (try out.push(a, b)),
         .defer_stmt => |x| (try out.push(a, x.body)),
         .catch_expr => |x| {
             try out.push(a, x.lhs);
@@ -447,10 +444,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
             try out.append_slice(a, x.methods);
             try out.append_slice(a, x.uses);
             try field_children(a, out, x.assoc);
-        },
-        .error_union_type => |x| {
-            try out.push(a, x.set);
-            try out.push(a, x.payload);
         },
         .var_decl => |v| {
             try attr_args(a, out, v.attrs);
@@ -960,7 +953,7 @@ const Dumper = struct {
                 try self.node(c, "len", x.len);
                 try self.node(c, "elem", x.elem);
             },
-            .optional_type, .error_enum_type => |e| {
+            .optional_type, .error_union_type => |e| {
                 try self.end();
                 try self.node(c, "elem", e);
             },
@@ -982,19 +975,6 @@ const Dumper = struct {
                 try self.nodes(c, "method", x.methods);
                 try self.nodes(c, "use", x.uses);
                 try self.fields(c, "assoc", x.assoc);
-            },
-            .error_set_type => |names| {
-                try self.end();
-                for ns in names {
-                    try self.begin(c, "name");
-                    try self.name_at(ns.name, ns.span);
-                    try self.end();
-                }
-            },
-            .error_union_type => |x| {
-                try self.end();
-                try self.node(c, "set", x.set);
-                try self.node(c, "payload", x.payload);
             },
             .var_decl => |x| {
                 try self.name_at(x.name, x.name_span);

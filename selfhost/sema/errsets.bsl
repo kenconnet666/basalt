@@ -1,4 +1,4 @@
-// 错误种类按函数推断（docs/errors.md 第 4 节），只用来核对“对错误的 switch”。
+// 错误种类按函数推断（syntax.md 第 10.3 节），只用来核对“对错误的 switch”和文档注释的 @error。
 // 默认是“任意”，认得出的来源才收窄：漏掉一个来源会让没有 else 的 switch 走到兜底的 panic。
 // 函数体全部查完以后跑：返回值带不带错误要看类型，不能在语法树上猜。
 import std.core.mem;
@@ -162,6 +162,15 @@ const Walk = struct {
         }
     }
 };
+
+// f 推得出的错误种类；推不出（有“任意”的来源）是 null
+pub fn kinds_of(w: *World, f: *hir.Function) ?[]const []const u8 {
+    var walk = Walk{ .a = w.a };
+    defer walk.deinit();
+    walk.function(f);
+    if (walk.any) return null;
+    return mem.dupe(w.a, []const u8, walk.names.items).!;
+}
 
 pub fn check_error_switches(w: *World) void {
     var reported: List(Span) = .{}; // 泛型的几个实例查到同一处时只报一次

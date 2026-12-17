@@ -13,17 +13,16 @@ import std.core.hash;
 import std.core.collections.{List};
 import .lz.{copy_match, copy_wild};
 
-pub const Error = error{
-    bad_magic,
-    bad_frame_header,
-    unsupported_dictionary,
-    window_too_large,
-    corrupt, // 块、字面量、序列、FSE / 霍夫曼的表写错了
-    checksum_mismatch,
-    truncated,
-    read_failed,
-    out_of_memory,
-};
+// 会返回的错误：
+//   error.bad_magic
+//   error.bad_frame_header
+//   error.unsupported_dictionary
+//   error.window_too_large
+//   error.corrupt：块、字面量、序列、FSE / 霍夫曼的表写错了
+//   error.checksum_mismatch
+//   error.truncated
+//   error.read_failed
+//   error.out_of_memory
 
 const magic: u32 = 0xfd2fb528;
 const max_window: u64 = 1 << 27;

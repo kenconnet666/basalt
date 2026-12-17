@@ -7,7 +7,6 @@ import std.diag.sym.frame.{Block, Scopes};
 
 import .schema;
 import .abi;
-pub const Error = schema.Error;
 pub const Type = schema.Type;
 
 pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result: Type, params: []const Type };

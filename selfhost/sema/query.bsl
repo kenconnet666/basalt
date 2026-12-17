@@ -469,12 +469,11 @@ fn zero_of(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
 fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, res: *hir.Local, all: *hir.While, s: ast.Span) void {
     const c = call ?? return;
     if (is_err(c.ty) or c.ty.data != .error_union) return;
-    const ceu = c.ty.data.error_union;
     const step_t = res.ty;
     const t = hidden_local(b, "__r", c.ty, s);
     into.stmts.push(b.al(), var_stmt(b, s, t, c)).!;
     const bad = new_block(b, s);
-    const code = coerce(b, mk(b, ceu.set, s, .{ .err_code = local_ref(b, t, s) }), step_t.data.error_union.set);
+    const code = mk(b, b.tt().any_error(), s, .{ .err_code = local_ref(b, t, s) });
     bad.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, res, s), .rhs = mk(b, step_t, s, .{ .err_wrap_err = code }) } })).!;
     bad.stmts.push(b.al(), st(b, s, .{ .break_ = .{ .target = all } })).!;
     into.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, b.tt().bool_t, s, .{ .err_is_err = local_ref(b, t, s) }), .then = st(b, s, .{ .block = bad }), .otherwise = null } })).!;
@@ -487,16 +486,14 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const tt = b.tt();
     const w = b.x.c.w;
     const as_s = std_decl(w, "std.core.mem", "Allocator");
-    const es_s = std_decl(w, "std.core.mem", "Error");
     const ai: ?*Type = if (as_s != null and as_s.!.kind == .type and as_s.!.ty != null and as_s.!.ty.!.data == .interface_) as_s.!.ty else null;
-    const err: ?*Type = if (es_s != null and es_s.!.kind == .type and es_s.!.ty != null and es_s.!.ty.!.data == .error_set) es_s.!.ty else null;
     const a = if (q.alloc) |x| check(b, x, null) else error_expr(b, s);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or err == null or a.ty != ai.!) {
+    if (ai == null or a.ty != ai.!) {
         rep(b, "S002", q.alloc.!.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
-    const step_t = tt.error_union(err.!, tt.void_t);
+    const step_t = tt.error_union(tt.void_t);
     const pre = new_block(b, s);
     const av = hoist(b, a, pre, "__alloc");
     const res = hidden_local(b, "__step", step_t, s); // 每次 push 的结果：出错就跳出整个
@@ -653,7 +650,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     const cl = coll;
     if (cl == null) return error_expr(b, s); // 查出值的地方报过错了
-    const out_t = tt.error_union(err.!, cl.ty);
+    const out_t = tt.error_union(cl.ty);
     const out = hidden_local(b, "__query", out_t, s);
     out.is_mut = true;
     pre.stmts.push(b.al(), var_stmt(b, s, out, null)).!;
@@ -686,7 +683,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
     }
     if (method_call(b, local_ref(b, cl, s), "deinit", &.{av}, s)) |d| fail.stmts.push(b.al(), st(b, s, .{ .expr = d })).!;
-    fail.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_err = mk(b, err.!, s, .{ .err_code = local_ref(b, res, s) }) }) } })).!;
+    fail.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_err = mk(b, tt.any_error(), s, .{ .err_code = local_ref(b, res, s) }) }) } })).!;
     const ok = new_block(b, s);
     ok.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_ok = local_ref(b, cl, s) }) } })).!;
     pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .err_is_err = local_ref(b, res, s) }), .then = st(b, s, .{ .block = fail }), .otherwise = st(b, s, .{ .block = ok }) } })).!;

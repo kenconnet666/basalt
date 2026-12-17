@@ -1075,7 +1075,7 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
     }
     var ret = fd.ret;
     if (ret) |r| {
-        if (r.data == .error_union_type) ret = r.data.error_union_type.payload;
+        if (r.data == .error_union_type) ret = r.data.error_union_type;
     }
     if (ret) |r| {
         const nothing = r.data == .ident and (r.data.ident == "void" or r.data.ident == "noreturn");
@@ -1675,7 +1675,7 @@ test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一�
 }
 
 test "LSP：缩小联合类型后保留原声明、引用和当前位置类型" {
-    const source = "const Fault = enum { bad };\nfn read(v: u32 | !Fault | null) u32 {\n    if (false and v == null) #compile_error_at(\"x\", ~(0 as usize), \"unreachable\");\n    if (v is !Fault) { return 0; }\n    if (v == null) { return 1; }\n    return v + 1;\n}";
+    const source = "const Fault = enum { bad };\nfn read(v: u32 | Fault | null) u32 {\n    if (false and v == null) #compile_error_at(\"x\", ~(0 as usize), \"unreachable\");\n    if (v is Fault) { return 0; }\n    if (v == null) { return 1; }\n    return v + 1;\n}";
     const files = [_][2][]const u8{.{ "app.bsl", source }};
     var f = try Fixture.init(testing.allocator(), "narrowed", files[0..], "app.bsl");
     const run_checks: Fn() !void = || => {

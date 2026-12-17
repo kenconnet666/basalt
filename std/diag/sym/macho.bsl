@@ -5,8 +5,6 @@
 import std.core.mem;
 import .dwarf;
 
-pub const Error = error{ bad_macho, unsupported, out_of_memory };
-
 pub const Section = struct {
     segment: [16]u8,
     name: [16]u8,

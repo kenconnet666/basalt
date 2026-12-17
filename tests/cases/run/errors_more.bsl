@@ -1,5 +1,5 @@
 // 错误的其余写法（syntax.md 第 10 节）：捕获错误，按结果选择清理顺序，
-// 放在内存里的 E!T（结构体、切片）和成对的 E!i64、catch return / unreachable、错误集的子集、在任何错误上 switch、if … else |e| 当值
+// 放在内存里的 !T（结构体、切片）和成对的 !i64、catch return / unreachable、在任何错误上 switch、if … else |e| 当值
 // #output: undo empty
 // #output: order: work d2 e1 d1
 // #output: pass-through undo too_long
@@ -12,8 +12,6 @@
 // #release
 import std.io;
 
-const ParseError = error{ empty, too_long };
-const IoError = error{closed};
 const Point = struct { x: i32, y: i32 };
 
 fn check_len(s: []const u8) !usize {

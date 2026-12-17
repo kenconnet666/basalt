@@ -90,7 +90,7 @@ pub fn main() void {
     io.println($"color {#tag_name(col)} {if (color_of("x") == null) "none" else "some"}");
     io.println($"parsed {parse_or_log("12")} {if (parse_or_log("zz") == 0) "fallback" else "?"}");
     io.println($"until bad {count_until_bad(&.{ "1", "22", "3", "x", "5" })}, digits {sum_digits(&.{ "12", "no", "7" })}");
-    // ?[]u8 ?? "字面量"、E![]u8 catch "字面量"：结果是 []const u8（同 Zig 的合成类型）
+    // ?[]u8 ?? "字面量"、![]u8 catch "字面量"：结果是 []const u8（同 Zig 的合成类型）
     var buf = [_]u8{ 'h', 'i' };
     const some_name: ?[]u8 = buf[0..];
     const no_name: ?[]u8 = null;
@@ -117,7 +117,7 @@ fn color_of(s: []const u8) ?Color {
     return null;
 }
 
-// x catch null：结果是 ?T（同 Zig）；值本来就是可选的（E!?T）时 null 直接落上去，还是 ?T
+// x catch null：结果是 ?T（同 Zig）；值本来就是可选的（!?T）时 null 直接落上去，还是 ?T
 fn digits_or_null(s: []const u8) ?u32 {
     return digits(s) catch null;
 }
@@ -127,12 +127,11 @@ fn maybe_digits(s: []const u8) !?u32 {
     return try digits(s);
 }
 
-// E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）
+// !Color 上 if 的两支直接写 .red / .green（落到 Color 再包）
 fn pick(warm: bool) !Color {
     return if (warm) .red else .green;
 }
 
-const ParseError = error{bad};
 
 fn digits(s: []const u8) !u32 {
     var n: u32 = 0;

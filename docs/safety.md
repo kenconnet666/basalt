@@ -12,7 +12,7 @@
 
 ```zig
 
-fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
+fn load(a: mem.Allocator, path: []const u8) !Model {
     var m = Model.init(a) catch |err| return err;
     m.read(path) catch |err| {
         m.deinit(a);

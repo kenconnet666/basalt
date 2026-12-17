@@ -1,9 +1,8 @@
 // 可选和错误的编译期检查（syntax.md 第 9、10 节）：能静态查出来的都是编译错误
-const E = error{ empty, too_long };
 
-fn parse(s: []const u8) E!u32 {
+fn parse(s: []const u8) !u32 {
     if (s.len == 0) return error.empty;
-    if (s.len > 8) return error.bad; // #error(S002): error.bad is not in E
+    if (s.len > 8) return error.bad;
     return 1;
 }
 

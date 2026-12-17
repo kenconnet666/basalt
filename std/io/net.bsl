@@ -21,8 +21,6 @@ import std.core.text.ascii;
 import std.core.co;
 import std.core.collections.{List};
 
-pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
-
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
 pub const Address = struct {
     v6: bool,
@@ -617,11 +615,11 @@ pub fn local_port(s: Socket) !u16 {
     return mem.read(u16, b[2..].ptr, .big);
 }
 
-// 系统的错误号 → NetError（Windows 是 WSA 的错误号，Linux 是 errno）
-pub fn net_error_code(e: i32) NetError {
+// 系统的错误号 → anyerror（Windows 是 WSA 的错误号，Linux 是 errno）
+pub fn net_error_code(e: i32) anyerror {
     return sock_error_code(e);
 }
 
-fn last_error() NetError {
+fn last_error() anyerror {
     return sock_error_code(sock_error());
 }

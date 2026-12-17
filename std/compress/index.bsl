@@ -10,7 +10,7 @@ Compressor 包在一个 io.Writer 外面、自己也是 io.Writer（flush 推出
 zstd（RFC 8878）只有解压：compress.zstd.decompress(a, bytes) 一次解完，compress.zstd.Decompressor 流式的（同样是 io.Reader）。
 *//
 
-pub import .format.{Container, Error};
+pub import .format.{Container};
 pub import .inflate.{Decompressor, decompress};
 pub import .deflate.{Compressor, Options, compress};
 pub import .zstd;

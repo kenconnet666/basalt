@@ -17,8 +17,6 @@ import .elf;
 import .dwarf.{Dwarf};
 import .macho;
 
-pub const Error = error{ no_image, no_debug_info, out_of_memory, failed };
-
 const WinImage = struct { base: u64, image: pe.Pe, pdb: Pdb };
 // 只缓存最后命中的一个共享映像。必须先从当前加载表找到地址；卸载或重载后即使复用原地址也重新读。
 pub const Mapping = struct {

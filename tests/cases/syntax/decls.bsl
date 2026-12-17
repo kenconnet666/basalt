@@ -34,7 +34,6 @@ pub const Ord = interface {
     }
 };
 
-const E = error { not_found, io };
 
 fn area(s: Shape) f32 {
     return switch (s) {

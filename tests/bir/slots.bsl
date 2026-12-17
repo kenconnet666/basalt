@@ -4,7 +4,6 @@ import std.core.mem;
 
 const Pair = struct { x: u32, y: u32 };
 const Frame = struct { first: Pair, second: Pair };
-const Failure = error{bad};
 
 @inline(.never)
 fn add(p: *u32, n: u32) void {

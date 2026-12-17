@@ -13,8 +13,6 @@ Linux 上不写转储：系统自己的 core（ulimit -c）和 gdb / lldb 的 gc
 import std.core.mem;
 import std.core.collections.{List};
 
-pub const Error = error{ out_of_memory, unsupported, system_error };
-
 // MINIDUMP_STREAM_TYPE
 const stream_thread_list: u32 = 3;
 const stream_module_list: u32 = 4;

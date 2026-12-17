@@ -20,7 +20,7 @@
 按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点不做（用得到的极少）。
 *//
 
-pub import .edits.{Edits, Edit, EditsError}; // 一批改动（照 magic-string）：text.Edits
+pub import .edits.{Edits, Edit}; // 一批改动（照 magic-string）：text.Edits
 pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.lines / unified
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)

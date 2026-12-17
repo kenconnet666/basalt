@@ -161,8 +161,6 @@ pub const DateTime = struct {
     }
 };
 
-pub const ParseError = error{syntax};
-
 // 本地时区在时刻 t 的偏移（秒，东边是正的）。POSIX 读 tm_gmtoff，Windows 用 UCRT 的 _localtime64_s / _mkgmtime64。
 pub fn local_offset(t: i64) i32 {
     return clock_local_offset(t); // 按系统：clock.windows.bsl、clock.bsl
@@ -183,8 +181,6 @@ pub fn local_offset(t: i64) i32 {
 - Linux 读 tzdata（TZDIR 或者 /usr/share/zoneinfo 下的 TZif，第 2 版起的 64 位那段）；最后一次转换以后照文件尾部的 POSIX TZ 规则算
 - Windows 没有 tzdata 文件：运行时载进系统带的 ICU（icu.dll，Windows 10 1903 起），把 1900～2200 年的转换问出来；2200 年以后按最后一段
 *//
-
-pub const ZoneError = error{ not_found, bad_data, out_of_memory };
 
 pub const Zone = struct {
     a: mem.Allocator,

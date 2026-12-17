@@ -22,28 +22,27 @@ pub const Header = struct {
 pub const Encoding = enum { identity, gzip, deflate, zstd, other };
 
 // 出错的原因（Server 回给对面的状态码按它挑）
-pub const Error = error{
-    bad_request_line, // 请求行 / 状态行写错了
-    bad_version, // 不是 HTTP/1.0 / 1.1
-    bad_header, // 头字段写错了
-    too_many_headers,
-    head_too_large, // 头比缓冲大
-    bad_content_length,
-    bad_transfer_encoding,
-    bad_chunk, // 分块的长度、结尾写错了
-    truncated, // 头或者正文没完连接就断了
-    body_too_large, // read_all 的上限
-    bad_encoding, // gzip / deflate / zstd 的正文解不开
-    bad_url,
-    unsupported_scheme, // 不是 http / https
-    websocket_handshake, // 对面不肯升级成 WebSocket、Sec-WebSocket-Accept 不对
-    tls_failed, // HTTPS 的握手失败（证书不对、对面不说 TLS 1.3……，细节在 FetchOptions.tls_diagnostics）
-    too_many_redirects,
-    connect_failed,
-    read_failed,
-    write_failed,
-    out_of_memory,
-};
+// 会返回的错误：
+//   error.bad_request_line：请求行 / 状态行写错了
+//   error.bad_version：不是 HTTP/1.0 / 1.1
+//   error.bad_header：头字段写错了
+//   error.too_many_headers
+//   error.head_too_large：头比缓冲大
+//   error.bad_content_length
+//   error.bad_transfer_encoding
+//   error.bad_chunk：分块的长度、结尾写错了
+//   error.truncated：头或者正文没完连接就断了
+//   error.body_too_large：read_all 的上限
+//   error.bad_encoding：gzip / deflate / zstd 的正文解不开
+//   error.bad_url
+//   error.unsupported_scheme：不是 http / https
+//   error.websocket_handshake：对面不肯升级成 WebSocket、Sec-WebSocket-Accept 不对
+//   error.tls_failed：HTTPS 的握手失败（证书不对、对面不说 TLS 1.3……，细节在 FetchOptions.tls_diagnostics）
+//   error.too_many_redirects
+//   error.connect_failed
+//   error.read_failed
+//   error.write_failed
+//   error.out_of_memory
 
 pub const max_headers: usize = 100;
 

@@ -10,8 +10,6 @@ import .frame;
 import .codeview;
 import .frame.{Frame};
 
-pub const Error = error{ bad_pdb, out_of_memory };
-
 const msf_magic = "Microsoft C/C++ MSF 7.00\r\n\x1a" ++ "DS\x00\x00\x00";
 
 fn u16_at(b: []const u8, off: usize) !u16 {

@@ -26,7 +26,6 @@ pub const Cmd = struct {
     p: [3]Vec2d = .{ Vec2d{}, Vec2d{}, Vec2d{} }, // move / line：p[0]；cubic：两个控制点和终点
 };
 
-pub const Error = error{ bad_path, odd_points, out_of_memory }; // 同 std 的规矩：自己的错误加上 out_of_memory 写在一起
 
 // 出错的地方：路径数据（或者 points 属性）里的字节位置
 pub const Problem = struct {

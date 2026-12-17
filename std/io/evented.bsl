@@ -32,8 +32,6 @@ import std.thread;
 import std.core.collections.{Deque, PriorityQueue, List, HashMap};
 import .sched;
 
-pub const InitError = error{ system_resources, out_of_memory };
-
 // 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和模拟共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(EvOp);
 const Waiter = sched.Waiter(EvOp);

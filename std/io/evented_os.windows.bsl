@@ -474,7 +474,7 @@ fn win_rw_failed(err: u32, is_write: bool) !usize {
 }
 
 // 套接字的 overlapped 操作带着错完成：经 WSAGetOverlappedResult 拿 WSA 的错误号
-fn overlapped_error(s: Socket, ov: *WinOverlapped) NetError {
+fn overlapped_error(s: Socket, ov: *WinOverlapped) anyerror {
     var bytes: u32 = 0;
     var flags: u32 = 0;
     if (WSAGetOverlappedResult(s.handle as u64, ov, &bytes, 0, &flags) != 0) return error.net_failed;

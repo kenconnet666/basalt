@@ -34,7 +34,7 @@ pub const Scopes = struct {
 
     pub const Event = union(enum) { enter: Block, leave: Block };
 
-    pub fn init(blocks: []const Block, extent: u64) error{invalid_range}!Scopes {
+    pub fn init(blocks: []const Block, extent: u64) !Scopes {
         var active: u32 = 0;
         for block, i in blocks, [0..) {
             if (block.site) |site| if (site.call_line == 0) return error.invalid_range;
@@ -68,7 +68,7 @@ pub const Scopes = struct {
     }
 
     // 每次只发一个事件。到达变量所属的块时返回 null，末尾传 null 收齐各层的结束记录。
-    pub fn next(self: *Scopes, target: ?u32) error{invalid_range}!?Event {
+    pub fn next(self: *Scopes, target: ?u32) !?Event {
         if (target != null) {
             if (target < self.seen or target > self.blocks.len) return error.invalid_range;
             if (target == self.seen) return null;

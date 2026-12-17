@@ -1,4 +1,4 @@
-// 对错误的 switch：种类认得出时分支齐了可以不写 else；认不出的一律要 else（docs/errors.md 第 4 节）
+// 对错误的 switch：种类认得出时分支齐了可以不写 else；认不出的一律要 else（syntax.md 第 10.3 节）
 fn parse(n: i32) !i32 {
     if (n < 0) return error.negative;
     if (n == 0) return error.empty;

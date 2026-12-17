@@ -13,8 +13,6 @@ pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
 pub import .leb128;
 
-pub const Error = error{out_of_memory};
-
 // 分配器：有这三个方法的类型都算（按结构满足），`&x as Allocator` 转成接口值。按字节、给回大小和对齐（调试分配器拿它查对不对）。
 // 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个。
 // 即使成功后立刻释放，分配失败和分配器可观察的副作用也必须保留。编译器只标成功时的大小与对齐。

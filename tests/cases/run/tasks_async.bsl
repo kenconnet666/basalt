@@ -24,14 +24,13 @@ async fn chain(n: u32) co.Task(u32) {
     return v + await leaf(1);
 }
 
-const Error = error{fail};
 
 async fn maybe(ok: bool) co.Task(!u32) {
     if (!ok) return error.fail;
     return 5;
 }
 
-// anyerror!u32：任何错误（类型实参里的 anyerror!T 解析成逻辑非，检查时当类型）
+// !u32：任何错误（类型实参里的 !T 解析成逻辑非，检查时当类型）
 async fn checked(ok: bool) co.Task(!u32) {
     const v = try await maybe(ok);
     return v;

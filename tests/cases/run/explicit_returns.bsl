@@ -3,7 +3,6 @@
 // #release
 import std.io;
 
-const Failure = error{stop};
 var trace: u32 = 0;
 
 fn step(n: u32, fail: bool) !u32 {

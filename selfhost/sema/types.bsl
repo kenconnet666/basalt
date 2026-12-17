@@ -131,34 +131,6 @@ pub const UnionInfo = struct {
     }
 };
 
-// 错误集：名字的集合（排好序、去了重）；any 是“任何错误”
-pub const ErrorSetInfo = struct {
-    names: [][]const u8 = &.{},
-    any: bool = false,
-    display: []const u8 = "",
-
-    pub fn has(self: *const ErrorSetInfo, n: []const u8) bool {
-        if (self.any) return true;
-        var lo: usize = 0;
-        var hi = self.names.len;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (mem.less(self.names[mid], n)) lo = mid + 1 else hi = mid;
-        }
-        return lo < self.names.len and self.names[lo] == n;
-    }
-
-    // 这个集合的错误都在 other 里
-    pub fn subset_of(self: *const ErrorSetInfo, other: *const ErrorSetInfo) bool {
-        if (other.any) return true;
-        if (self.any) return false;
-        for n in self.names {
-            if (!other.has(n)) return false;
-        }
-        return true;
-    }
-};
-
 pub const InterfaceMethod = struct {
     name: []const u8,
     decl: *ast.FnDecl,
@@ -449,7 +421,7 @@ pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 
 pub const GpuBufferInfo = struct { elem: *Type, writable: bool }; // gpu.Buffer(T) / gpu.RwBuffer(T)
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
-pub const ErrorUnionInfo = struct { set: *Type, payload: *Type };
+pub const ErrorUnionInfo = struct { payload: *Type }; // !T：错误都是 anyerror
 pub const FnInfo = struct { params: []*Type, ret: *Type };
 
 // 类型的种类和内容：标签的名字同 C++ 的 TK（关键字的后面加 _）
@@ -468,7 +440,7 @@ pub const Data = union(enum) {
     enum_: *EnumInfo,
     union_: *UnionInfo,
     optional: *Type,
-    error_set: *ErrorSetInfo,
+    error_set, // anyerror：一个错误值（全程序的错误编号）
     error_union: ErrorUnionInfo,
     function: FnInfo,
     interface_: *InterfaceInfo,
@@ -482,35 +454,9 @@ pub const Data = union(enum) {
     error_, // 出过错的地方：和什么都兼容
 };
 
-pub const ErrorMatch = union(enum) { missing, ambiguous, found: *Type };
-
 pub const Type = struct {
     data: Data,
     distinct_name: ?*const DistinctName = null,
-    error_base: ?*Type = null, // !E 独立参与类型匹配，复用枚举 E 的成员、布局和取值
-    // 返回能唯一解释 error.name 的枚举。补全和检查共用这条规则，不能按声明顺序取第一个。
-    pub fn error_member(self: *Type, name: []const u8) ErrorMatch {
-        if (self.error_base != null) return if (self.data.enum_.member_index(name) != null) .{ .found = self } else .missing;
-        if (self.data != .union_ or !self.data.union_.choice) return .missing;
-        var selected: ErrorMatch = .missing;
-        for v in self.data.union_.variants.items {
-            if (v.payload.error_base == null or v.payload.data.enum_.member_index(name) == null) continue;
-            if (selected == .found) return .ambiguous;
-            selected = .{ .found = v.payload };
-        }
-        return selected;
-    }
-
-    // 只看结果最外层。结构体内部的状态字段和未标记的枚举都不代表一次失败。
-    pub fn has_error_branch(self: *const Type) bool {
-        if (self.error_base != null) return true;
-        if (self.data != .union_ or !self.data.union_.choice) return false;
-        for v in self.data.union_.variants.items {
-            if (v.payload.error_base != null) return true;
-        }
-        return false;
-    }
-
     pub fn is_optional_pointer(self: *const Type) bool {
         return self.data == .optional and self.data.optional.data == .pointer;
     }
@@ -592,9 +538,7 @@ pub const TypeTable = struct {
     gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
-    error_enums: HashMap(*Type, *Type) = .{},
-    error_unions: HashMap(PairKey, *Type) = .{},
-    error_literals: HashMap([]const u8, *Type) = .{},
+    error_unions: HashMap(*Type, *Type) = .{},
     functions: HashMap([]const u8, *Type) = .{}, // 键：参数和返回类型的地址连起来
     closures: HashMap(*Type, *Type) = .{},
     tuples: HashMap([]const u8, *Type) = .{},
@@ -617,10 +561,7 @@ pub const TypeTable = struct {
     layout: platform.Layout = .{}, // 目标的数据布局（World.setup 按 opts.target 设）：usize 的宽度、type_size 这些
 
     pub fn init(a: mem.Allocator) TypeTable {
-        var arena = mem.Arena.init(a);
-        const al = arena.allocator();
-        const any = mem.create(al, ErrorSetInfo).!;
-        any.* = .{ .any = true, .display = "anyerror" };
+        const arena = mem.Arena.init(a);
         var t = TypeTable{
             .arena,
             .void_t = undefined,
@@ -647,7 +588,7 @@ pub const TypeTable = struct {
         for k, i in kinds, [0..) { t.floats[i] = t.make(.{ .float = k }); }
         const dkinds = [4]DecimalKind{ .d64, .d128, .d256, .d512 };
         for k, i in dkinds, [0..) { t.decimals[i] = t.make(.{ .decimal = k }); }
-        t.any_error_t = t.make(.{ .error_set = any });
+        t.any_error_t = t.make(.error_set);
         return t;
     }
 
@@ -781,48 +722,15 @@ pub const TypeTable = struct {
         return t;
     }
 
-    // 声明的错误集（按声明各是各的）：名字排好序、去重
-    pub fn new_error_set(self: *TypeTable, names: []const []const u8, display: []const u8) *Type {
-        const items = mem.alloc(self.al(), []const u8, names.len).!;
-        for nm, i in names, [0..) { items[i] = self.dup(nm); }
-        // 插入排序（错误集都不大）
-        var i: usize = 1;
-        while (i < items.len) : (i += 1) {
-            const x = items[i];
-            var j = i;
-            while (j > 0 and mem.less(x, items[j - 1])) : (j -= 1) items[j] = items[j - 1];
-            items[j] = x;
-        }
-        var n: usize = 0;
-        for x, k in items, [0..) {
-            if (k > 0 and x == items[n - 1]) continue;
-            items[n] = x;
-            n += 1;
-        }
-        const info = mem.create(self.al(), ErrorSetInfo).!;
-        info.* = .{ .names = items[0..n], .display = self.dup(display) };
-        return self.make(.{ .error_set = info });
-    }
-
-    // error.x 的类型：只有 x
-    pub fn error_literal(self: *TypeTable, name: []const u8) *Type {
-        if (self.error_literals.get(name)) |t| return t;
-        const display = fmt.alloc_print(self.al(), $"error.{name}").!;
-        const one = [1][]const u8{name};
-        const t = self.new_error_set(&one, display);
-        self.error_literals.put(self.al(), self.dup(name), t).!;
-        return t;
-    }
-
     pub fn any_error(self: *TypeTable) *Type {
         return self.any_error_t;
     }
 
-    pub fn error_union(self: *TypeTable, set: *Type, payload: *Type) *Type {
-        const k = PairKey{ .a = set, .b = payload };
-        if (self.error_unions.get(k)) |t| return t;
-        const t = self.make(.{ .error_union = .{ .set, .payload } });
-        self.error_unions.put(self.al(), k, t).!;
+    // !T
+    pub fn error_union(self: *TypeTable, payload: *Type) *Type {
+        if (self.error_unions.get(payload)) |t| return t;
+        const t = self.make(.{ .error_union = .{ .payload } });
+        self.error_unions.put(self.al(), payload, t).!;
         return t;
     }
 
@@ -857,14 +765,6 @@ pub const TypeTable = struct {
         const s = mem.create(self.al(), StructInfo).!;
         s.* = .{};
         return self.make(.{ .struct_ = s });
-    }
-
-    pub fn error_enum(self: *TypeTable, base: *Type) *Type {
-        if (self.error_enums.get(base)) |t| return t;
-        const t = self.make(base.data);
-        t.error_base = base;
-        self.error_enums.put(self.al(), base, t).!;
-        return t;
     }
 
     pub fn new_enum(self: *TypeTable) *Type {
@@ -1236,7 +1136,6 @@ fn put_num(a: mem.Allocator, out: *List(u8), v: u64) void {
 
 // key 是 type_key（符号用：结构体写符号名、函数和向量的逗号后面不空格），不然是 type_name
 fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void {
-    if (t.error_base != null) put(a, out, "!");
     if (t.distinct_name) |d| {
         put(a, out, if (key) d.name else d.display);
         return;
@@ -1312,9 +1211,8 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
             put(a, out, "?");
             write_name(a, out, e, key);
         },
-        .error_set => |e| put(a, out, e.display),
+        .error_set => put(a, out, "anyerror"),
         .error_union => |u| {
-            write_name(a, out, u.set, key);
             put(a, out, "!");
             write_name(a, out, u.payload, key);
         },
@@ -1653,11 +1551,8 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
         try #expect(t.pointer_of(.{ .elem = t.u8_t(), .is_const = false, .many = false, .zero_end = false, .is_volatile = true }) != t.pointer(t.u8_t(), false, false, false));
         try #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)); // 只有 [*]T 能带结束符
         try #expect(type_name(n, t.optional(t.usize_t())) == "?usize");
-        const e = t.new_error_set(&.{ "b", "a", "b" }, "MyError");
-        try #expect(e.data.error_set.names.len == 2 and e.data.error_set.names[0] == "a" and e.data.error_set.has("b"));
-        try #expect(type_name(n, t.error_union(e, t.void_t)) == "MyError!void");
-        try #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "anyerror!i32");
-        try #expect(t.error_literal("x") == t.error_literal("x") and type_name(n, t.error_literal("x")) == "error.x");
+        try #expect(type_name(n, t.error_union(i32_t)) == "!i32" and t.error_union(i32_t) == t.error_union(i32_t));
+        try #expect(type_name(n, t.any_error()) == "anyerror");
         const ib = [2]*Type{ i32_t, t.bool_t };
         const f = t.function(&ib, t.void_t);
         try #expect(f == t.function(&ib, t.void_t));
@@ -1694,7 +1589,7 @@ test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到
         try s.data.struct_.fields.append_slice(t.arena.allocator(), &fields);
         try #expect(type_size(lay, s) == 12 and type_align(lay, s) == 4 and field_offset(lay, s.data.struct_, 1) == 4 and field_offset(lay, s.data.struct_, 2) == 8);
         try #expect(type_size(lay, t.optional(u32_t)) == 8 and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8);
-        try #expect(type_size(lay, t.error_union(t.any_error(), t.void_t)) == 2 and type_size(lay, t.error_union(t.any_error(), u32_t)) == 8);
+        try #expect(type_size(lay, t.error_union(t.void_t)) == 2 and type_size(lay, t.error_union(u32_t)) == 8);
         try #expect(type_size(lay, t.vector(t.f32_t(), 3, 0)) == 16 and type_align(lay, t.vector(t.f32_t(), 3, 0)) == 16);
         try #expect(type_size(lay, t.vector(t.f32_t(), 16, 4)) == 64 and type_align(lay, t.vector(t.f32_t(), 16, 4)) == 4);
         try #expect(type_size(lay, t.slice(u8_t, true)) == 16 and type_size(lay, t.array(u32_t, 5)) == 20);

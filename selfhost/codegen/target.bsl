@@ -15,8 +15,6 @@ import std.core.collections.{List};
 import .llvm;
 import ..platform.{Target};
 
-pub const Error = error{ no_target, passes_failed, emit_failed, out_of_memory };
-
 // 登记 LLVM 的目标（编码、汇编、内联汇编的解析）：做了的几个架构都登记（platform.Arch），进程里只做一次
 // （LLVM 登记目标不是线程安全的：test-cases 同时跑几个构建）
 var init_lock = sync.Mutex{};

@@ -13,7 +13,6 @@ fn square(x: u32) u32 {
     return x * x;
 }
 
-const Boom = error{boom};
 
 fn fail(fs: io.Io) !u32 {
     fs.sleep(.from_ms(1)) catch {};

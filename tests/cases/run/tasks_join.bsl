@@ -20,7 +20,6 @@ async fn greet(fs: io.Io) co.Task([]const u8) {
     return "hi";
 }
 
-const Boom = error{boom};
 
 async fn fail_soon(fs: io.Io) co.Task(!u32) {
     await io.sleep_op(fs, .from_ms(1)) catch {};

@@ -93,7 +93,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
     const a = area(3, 4) catch |err| return err;
 @see Size                            相关的声明
 *//
-pub fn area(w: u32, h: u32) error{overflow}!u32 { … }
+pub fn area(w: u32, h: u32) !u32 { … }
 
 // 矩形的周长。                       一两行的用 // 一样
 // @param w 宽
@@ -107,8 +107,8 @@ pub fn perimeter(w: u32) u32 { … }
   （所以开头可以先有一段版权说明，空一行再写模块说明）。- 行首的 `@名字` 是块标签，后面的行接在它的说明后面；```` ``` ```` 围起来的代码块里的 `@` 不算。类型构造器（`const List(T: type) = …`）的类型参数也用 `@param`。
   参数上不单独写文档（自己定的：一个函数的说明写在一处，参数列表保持紧凑）。
 - 废弃不用标签，用属性 `@deprecated("改用 …")`（编译器在用到的地方警告 S105）；写了 `@deprecated` 标签会提示改。
-- 检查器核对标签（警告 S108）：`@param` 要是真有的参数、不重复；返回 `void` / `noreturn` 的不写 `@return`；错误集写明了的（`error{…}` 或者本模块里这样的常量）
-  `@error` 要在里面（未限定错误集的 `anyerror!T` 不查）；只有函数收 `@param` / `@return` / `@error`；像拼错了的标签（`@parm`、`@throws`、`@retrun`）报出来并给出想写的那个，别的 `@词` 开头的行是正文（不分普通注释和文档注释，注释里常这样说 `@derive` 之类的属性）。不要求每个参数都写。
+- 检查器核对标签（警告 S108）：`@param` 要是真有的参数、不重复；返回 `void` / `noreturn` 的不写 `@return`；
+  `@error` 要是函数推得出的错误种类里有的（第 10.3 节；推不出的不查）；只有函数收 `@param` / `@return` / `@error`；像拼错了的标签（`@parm`、`@throws`、`@retrun`）报出来并给出想写的那个，别的 `@词` 开头的行是正文（不分普通注释和文档注释，注释里常这样说 `@derive` 之类的属性）。不要求每个参数都写。
 - 用到的地方：LSP 的悬停（函数显示源码里的签名 + 整段文档，参数显示它的 `@param`）、补全项的说明、签名提示（当前参数的 `@param`）、
   MCP 的 `definition`、`basalt doc`（把包里 pub 的声明和它们的文档生成 Markdown）。
 
@@ -197,7 +197,7 @@ app_walk((app_Meters)3.5f);
 
 | 写法 | 什么时候 | 等价的 C |
 |---|---|---|
-| 隐式 | 只有不丢信息的：整数、浮点加宽（`i32` → `i64`、`f32` → `f64`）；`*T` → `?*T`、`*T` → `*const T`（包在 `?`、`E!` 里也行：`?[]u8` → `?[]const u8`）；数组的指针 → 切片、→ `[*]T`（首元素）；`&.{}` → 空切片，`&.{ 1, 2 }` / `&.{ a, b }` → 切片（元素都是常量、要的是 `[]const T` 时是只读的常量数据；有运行时的值、要可改的 `[]T` 时在函数的栈上放一个数组再切，同在这句前面写 `var t = [2]T{ a, b };` 再 `&t`，用户 2026-12-11 定；全局变量的初值里只收常量）（要的是 `?[]const T`、`E![]const T` 时照里面的切片做）；`&.{ .n = 1 }` 落在 `*T` / `*const T`（也包在 `?` 里）上时在函数的栈上放一个临时值再取地址，同先写 `var t: T = .{ .n = 1 };` 再 `&t`（活到所在的块结束；2026-12-13 自己定的）；类型写在字面量上的 `&T{ .n = 1 }` 一样（得到 `*T`）；字面量按期望的类型落地 | 直接赋值；数组转切片时生成切片，转 `[*]T` 是 `a.items`；空切片是 `(bs_slice_u32){ 0 }`；`&.{ 1, 2 }` 是私有的常量数组再切 |
+| 隐式 | 只有不丢信息的：整数、浮点加宽（`i32` → `i64`、`f32` → `f64`）；`*T` → `?*T`、`*T` → `*const T`（包在 `?`、`!` 里也行：`?[]u8` → `?[]const u8`）；数组的指针 → 切片、→ `[*]T`（首元素）；`&.{}` → 空切片，`&.{ 1, 2 }` / `&.{ a, b }` → 切片（元素都是常量、要的是 `[]const T` 时是只读的常量数据；有运行时的值、要可改的 `[]T` 时在函数的栈上放一个数组再切，同在这句前面写 `var t = [2]T{ a, b };` 再 `&t`，用户 2026-12-11 定；全局变量的初值里只收常量）（要的是 `?[]const T`、`![]const T` 时照里面的切片做）；`&.{ .n = 1 }` 落在 `*T` / `*const T`（也包在 `?` 里）上时在函数的栈上放一个临时值再取地址，同先写 `var t: T = .{ .n = 1 };` 再 `&t`（活到所在的块结束；2026-12-13 自己定的）；类型写在字面量上的 `&T{ .n = 1 }` 一样（得到 `*T`）；字面量按期望的类型落地 | 直接赋值；数组转切片时生成切片，转 `[*]T` 是 `a.items`；空切片是 `(bs_slice_u32){ 0 }`；`&.{ 1, 2 }` 是私有的常量数组再切 |
 | `x as T`：数值 | 整数之间、整数和浮点之间 | `(T)x`；debug 档装不下停：`BS_CHECK_FIT(x, T)` |
 | `x as T`：浮点 → 整数 | 越界时饱和到最大 / 最小值、NaN 变 0（C 里直接转是未定义行为） | `bs_f32_to_i32(x)`；IR 要点：就是 `llvm.fptosi.sat` / `fptoui.sat`，语义一样；debug 档越界就停 |
 | `x as T`：指针 | 指针之间、`?*anyopaque` 和别的指针之间 | `(T *)p` |
@@ -206,7 +206,7 @@ app_walk((app_Meters)3.5f);
 | `#trunc(T, x)` | 明确要截掉高位，不查 | `(T)x` |
 | `#bit_cast(T, x)` | 按位重新解释（大小必须一样，检查时按生成时的布局查；编译期只算标量之间的） | `__builtin_bit_cast(T, x)`（clang 在 C 里也有） |
 | `#int_from_ptr(p)` / `#ptr_from_int(T, n)` | 指针和整数互转 | `(uintptr_t)p` / `(T *)n` |
-| `x.?`、`orelse`、`catch` | 解开可选值和错误（第 9、10 节） | 判 `.has` / `.err` |
+| `x.!`、`??`、`try`、`catch` | 解开可选值和错误（第 9、10 节） | 判 `.has` / `.err` |
 
 - 没有用户定义的隐式转换（没有 `From` / `Into` 那一套）：要转换就写普通函数，`Meters.from_feet(f)`、`Color.from_hex(0xff8800)`，或者第 5.4 节的声明字面量 `.from_hex(0xff8800)`。
 - 指针和整数、不同大小之间的转换都要显式写；`as` 不能把 `*const T` 转成 `*T`（去掉 const 要写 `#const_cast(p)`，C 里是 `(T *)p`）。
@@ -337,7 +337,7 @@ uint32_t basalt_version(void) { return 1; }
 - **参数不能改**（用户 2026-12-09 按建议定）；要改调用方的东西传指针，要在函数里改一份就先 `var x = p;`。语义上还是按值传：
   IR 要点：basalt 之间调用时，大结构体传"调用方拷贝的地址"（`readonly noalias captures(none)`），LLVM 能证明原值在调用期间没变时去掉拷贝——
   拿到 Zig "编译器决定按值还是按引用"的好处，没有它直接传原值地址的别名坑。
-- **basalt 之间的调用不守 C 的调用约定**：切片拆成两个参数，`E!T` / `?T` 用两个寄存器返回，大返回值直接写进目标位置（`var x = make();` 不经临时）；
+- **basalt 之间的调用不守 C 的调用约定**：切片拆成两个参数，`!T` / `?T` 用两个寄存器返回，大返回值直接写进目标位置（`var x = make();` 不经临时）；
   `export` / `extern`、`*fn` 函数指针、给 C 的回调走 C 的调用约定（按 clang 算的，[daemon.md](daemon.md) 第 2.2 节）。语言没有异常：所有函数都是 `nounwind`。
 - `noalias` 参数：`fn axpy(noalias dst: []f32, src: []const f32, a: f32) void`，调用方保证不重叠（不查）；IR 里就是 `noalias`。语言不按类型假设不重叠（没有 TBAA）。
 - 多个返回值用结构体：`fn bounds(xs: []const f32) struct { lo: f32, hi: f32 }` → 返回一个生成的结构体 `geo_bounds_Result`，配第 3 节的解构用。
@@ -586,7 +586,7 @@ typedef struct app_load_mesh_Args { bs_Allocator a; bs_slice_const_u8 path; } ap
 - `t.0` 拿元素（能赋值）；元素的元素写 `(t.0).1`（`t.0.1` 词法上是浮点数 `0.1`）。按位置解构个数要对上，`_` 不要那一个；可以套（第 3 节）。
 - 元组能 `==` / `!=`（逐个元素，规则同 `@derive(.eq)`：`(a.f0 == b.f0 && bs_str_eq(a.f1, b.f1))`）、能 `#hash`（逐个元素混，同 `@derive(.hash)`），所以能当 `HashMap` 的键。
 - 没有期望的类型时，带名字的 `.{ .n = 5 as i64, .id = x }`（和空的 `.{}`）是编译器造的结构体，规则同元组（自己定的，交给 `args: $A` 这种参数用，第 16.1 节）：字段名和类型一样的是同一个类型，C 名字 `bs_struct_n_i64_id_u32`（`.{}` 是 `bs_struct`），用到的文件各写一份、带守卫；字段要自己有类型、不能重名，名字要么都写要么都不写。
-- 期望的类型是 `?T` / `E!T` 时 `.{ … }` 按 `T` 查再包上（`return .{ .x = 1 };` 在返回 `?Point` / `anyerror!Point` 的函数里，同 Zig）。
+- 期望的类型是 `?T` / `!T` 时 `.{ … }` 按 `T` 查再包上（`return .{ .x = 1 };` 在返回 `?Point` / `!Point` 的函数里，同 Zig）。
 
 ### 5.4 声明字面量
 
@@ -936,7 +936,7 @@ static float geo_area(geo_Shape s) {
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
-- 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `E!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
+- 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
 - 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
 
 ### 7.1 位标志
@@ -1184,12 +1184,12 @@ fn show(v: Result) u32 {
 
 ## 10. 错误
 
-照 Zig：错误是返回值，每个可能出错的调用在原地写明怎么办。没有异常展开，没有 `throw`。定稿和还没实现的部分见 [errors.md](errors.md)。
+照 Zig：错误是返回值，每个可能出错的调用在原地写明怎么办。没有异常展开，没有 `throw`，错误不带数据（用户 2026-12-16 定；取舍标准是语法优雅，不是字数少）。
 
 ```zig
 fn load(a: mem.Allocator, path: []const u8) !Model {
     var m = try Model.init(a);
-    errdefer m.deinit(a);                    // 出错离开才释放
+    errdefer m.deinit(a);                    // 出错离开才释放，成功则交给调用方
     if (path.len == 0) return error.not_found;
     try m.read(path);
     return m;
@@ -1211,23 +1211,18 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 /* BS_ERR_TRACE：把 .bsl 的文件和行记进线程局部的环形缓冲；release 档是空的 */
 ```
 
-- **错误** 写 `error.名字`，随写随有，不用声明；不带载荷，要细节写进调用方给的诊断结构体。全程序一张表里的编号（`uint16_t`，0 是没错）。
-- **`!T`**：要么是 `T`，要么是一个错误 → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。又可能出错又可能没有值写 `!?T`（先 `try`，再 `??`）；`?!T` 编译报错。一个“错误值”本身的类型写 `anyerror`。
+- **错误** 写 `error.名字`，随写随有，不用声明；不带载荷，要细节写进调用方给的诊断结构体。全程序一张表里的编号（`uint16_t`，0 是没错）。没有错误集：签名里不列会出哪几种（`E!T`、`error{…}`、`T | !E` 都删了，用户 2026-12-16 定）。
+- **`!T`**：要么是 `T`，要么是一个错误 → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。又可能出错又可能没有值写 `!?T`（先 `try`，再 `??`）；`?!T` 编译报错。一个“错误值”本身的类型写 `anyerror`（字段、参数；用户 2026-12-16 定保留）。
 - **`try f()`**：出错就把错误交给调用方。**`catch |e| …`**、`if (f()) |v| … else |e| …`：就地处理。
 - **结果必须处理**：`f();` 和 `_ = f();` 都报 S002。只丢成功值写 `_ = try f();`，明确忽略 `!void` 的错误写 `f() catch {};`。
-- **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩；`x catch null` 得到 `?T`。
-- **`switch` 错误**：种类按函数推断（errors.md 第 4 节）。推得出时分支齐了可以不写 `else`，写了不可能出现的名字报错；经函数指针、接口方法、`Fn` 值、C 函数、变量里存的错误来的推不出，必须写 `else`。
+- **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩、同 Zig（用户 2026-12-17 定）；`x catch null` 得到 `?T`。
+- **`switch` 错误**：种类按函数推断（第 10.3 节）。推得出时分支齐了可以不写 `else`，写了不可能出现的名字报错；推不出的必须写 `else`。
 - **`x.!`**：出错就停（用户 2026-12-11 定，同 Swift 的 `try!`）：所有档都查，先打错误返回追踪，再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它。和 `catch #unreachable` 不同：那是“不会出错”，release 档不查。
+- **`defer` / `errdefer`**（照 Zig；不要 `finally`，也不要 `try (… using …)`）：离开所在块时倒着做，`errdefer` 只在出错返回时做；里面不许 `return`、`break`。
 - `#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。
 - `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。
+- 跨边界（用户 2026-12-16 定）：导出给 C 的函数（`export fn`）不能返回错误，函数里自己 `catch`，转成返回码或出参；任务池不在任务边界拦 panic，整个进程结束，要能接住的失败返回错误。
 - 对外传输时由服务显式映射业务标识（例如邮箱冲突映射为 HTTP 409 和稳定标识 `account.email-taken`），不要把错误编号或名字当协议。
-
-### 10.0 还没删掉的旧写法
-
-下面这些仍能编过，标准库里还有用到，待删：
-
-- **标记的错误分支 `T | !E`**：`E` 是普通枚举，例如 `fn parse(s: []const u8) u32 | !ParseError`。`return error.empty;` 在期望类型里查唯一声明 `empty` 的枚举，也可以写 `ParseError.empty`；`switch` 里写 `!ParseError err => …`，`if (r is !ParseError)`。`!E` 和 `E` 成员、数值、布局相同，在联合里是不同分支。需要附带详情用 `std.core.Failure(!E, Details)`。见 [error_enum.bsl](../tests/cases/run/error_enum.bsl)、[marked_catch.bsl](../tests/cases/run/marked_catch.bsl)、[parse_result.bsl](../tests/cases/run/parse_result.bsl)。
-- **错误集 `error{…}` 和 `E!T`**：`E` 是错误集，编号同上面的全程序表。
 
 ### 10.1 用普通回调配对资源操作
 
@@ -1253,7 +1248,7 @@ counter.with_lock(|_| => { record_visit(); });
 需要手动管理时，把可能提前退出的逻辑放进普通函数。拿到结果后先清理再返回。多次申请时只释放已取得的资源，成功时交给调用者的资源不能在这里释放。
 
 ```zig
-fn process(mutex: *sync.Mutex) u32 | ReadError {
+fn process(mutex: *sync.Mutex) !u32 {
     mutex.lock_raw();
     const result = process_locked();
     mutex.unlock();
@@ -1265,7 +1260,7 @@ fn process(mutex: *sync.Mutex) u32 | ReadError {
 
 Debug 档在首次返回错误时记录起点。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
 
-入口可写 `pub fn main() void | !ServiceError`，也可列出多个错误枚举。成功须明确 `return;`，程序退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
+入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
 普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。Debug 输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/bir/error_callback.bsl)。
 
@@ -1301,6 +1296,29 @@ error.bad_digit
 ```
 
 - 宿主端的 `std/diag/runtime/trace.bsl` 每个线程保留最近 32 处，超过时报告省略数量。`return error.x` 从头记录，`catch |err| return err` 往上追加。`catch` 自身不修改记录。每个测试、每次模糊测试输入前重置。输出回调中嵌套的错误报告不会覆盖正在打印的路径。
+
+### 10.3 错误种类的推断（做法自己定的）
+
+推断只用来核对对接住的错误做的 `switch`（和文档注释里的 `@error`）：分支齐了可以不写 `else`，写了不可能出现的名字报错。运行时的表示不变，签名里也不写。
+
+**一个函数的种类集合**，取它所有出错返回的并集：
+
+- `return error.x`：`x`；
+- `try g()`、`return g()`，或接住 `g()` 的错误原样返回：`g` 的集合；
+- `catch` 里换成 `return error.y`：只算 `y`；
+- 别的来源一律是“任意”：函数指针、接口方法、`Fn` 值、C 函数、存进变量或字段再返回的错误、类型是 `anyerror` 的参数。
+
+互相递归的函数一起求不动点。泛型按实例分别算。集合里只要有“任意”，整个就是“任意”。
+
+**实现上**：函数体全部查完以后，在 HIR 上求不动点，再回头核对记下来的 `switch`；不能在语法树上猜，`return x` 带不带错误要看类型。漏掉一个来源会让没有 `else` 的 `switch` 在运行时走到不可达分支，所以默认是“任意”，认得出的才收窄；不可达分支在各档都停下来报错。
+
+**必须仍然要求 `else` 的反例**（[用例](../tests/cases/sema/error_switch.bsl)，实现在 [errsets.bsl](../selfhost/sema/errsets.bsl)）：
+
+- 经函数指针、接口方法调来的错误；
+- `var last = error.a; … return last;`；
+- `catch |err| return err;` 里的 `err` 来自“任意”的调用；
+- 递归链上有一个函数是“任意”；
+- `errdefer` 不改变返回的错误，不能因为它多算或少算。
 
 ## 11. 控制流
 
@@ -1424,8 +1442,8 @@ log.debug($"{#src().file}:{#src().line} 进了 {#src().func}");
 
 分支的提示（自己定的，2026-12-13 按用户“分支预测这些优化手段没有的话适当加上并适当使用”加的，写法照 Zig 的 `@branchHint`）：
 - 条件上的 `#likely(c)` / `#unlikely(c)` 是 `#expect(c, true / false)`；`#unpredictable(c)` 的值就是 `c`，当分支的条件时跳转标 `!unpredictable`（clang 的 `__builtin_unpredictable`）。
-- 块上的 `#branch_hint(.likely / .unlikely / .cold / .unpredictable)` 只能是 if / else、switch 的分支、`catch`、`orelse` 的块的**第一句**（别处 S002）；
-  if / else、`catch`、`orelse` 的检查时换算到条件上（likely / unlikely 是 `llvm.expect`，cold 是 `expect.with.probability`、走到的概率 1 / 2^20，同检查失败的分支；
+- 块上的 `#branch_hint(.likely / .unlikely / .cold / .unpredictable)` 只能是 if / else、switch 的分支、`catch`、`??` 的块的**第一句**（别处 S002）；
+  if / else、`catch`、`??` 的检查时换算到条件上（likely / unlikely 是 `llvm.expect`，cold 是 `expect.with.probability`、走到的概率 1 / 2^20，同检查失败的分支；
   两边说反了——都 likely、都 unlikely——S002），switch 的分支生成时给 switch 指令出 `!prof` 权重（照 clang：likely 2000、不标的 1、unlikely / cold 0）。
 - `catch |err| return err` 显式返回的那一路自动当 unlikely（同 Zig）；panic、`.?` / `.!` 失败、越界这些走 `unreachable` 和 `cold` 的运行时函数，LLVM 本来就当冷路径；函数整个冷热用 `@cold` / `@hot`。
 - 按实际跑出来的计数排冷热（PGO：`--pgo-gen` / `--pgo-use=`）见 [build.md](build.md) 第 4.6 节。
@@ -1487,10 +1505,10 @@ pub const List(T: type) = struct {
     items: []T,
     cap: usize,
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) anyerror!void { … }
+    pub fn push(self: *Self, a: mem.Allocator, x: T) !void { … }
 };
 
-fn demo(a: mem.Allocator) anyerror!void {
+fn demo(a: mem.Allocator) !void {
     const m = max(3 as i32, 7);
     var xs: List(u32) = .{ .items = &.{}, .cap = 0 };
     xs.push(a, 5) catch |err| return err;
@@ -1551,7 +1569,7 @@ static bs_err geo_demo(bs_Allocator a) {
 pub const Shape = interface {
     fn area(self: *const Self) f32;
     fn name(self: *const Self) []const u8;
-    fn describe(self: *const Self, w: io.Writer) anyerror!void {        // 写了函数体的是默认实现（类型能覆盖），用上面两个实现
+    fn describe(self: *const Self, w: io.Writer) !void {        // 写了函数体的是默认实现（类型能覆盖），用上面两个实现
         w.print($"{self.name()}：{self.area()}") catch |err| return err;
     }
 };
@@ -1738,30 +1756,27 @@ fn last_match(xs: []const i32) i32 {
 
 ### 多层回调怎样传回错误
 
-每层都可以返回同一个普通联合。中间层直接交给下一层，负责清理的层先保存结果、释放资源，再返回完整的联合。需要继续计算时，显式判断结果类型。
+每层都返回 `!T`。中间层直接交给下一层，负责清理的层先保存结果、释放资源，再原样返回。需要继续计算的一层才 `try`。
 
 ```zig
-const ReadError = enum { missing, bad_digit };
-const Result = u32 | !ReadError;
-
-fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
+fn with_lock(mutex: *sync.Mutex, body: Fn() !u32) !u32 {
     mutex.lock_raw();
     const result = body();
     mutex.unlock();
     return result;
 }
 
-fn read_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
+fn read_digit(mutex: *sync.Mutex, text: ?[]const u8) !u32 {
     return with_lock(mutex, || => with_text(text, parse_digit));
 }
 
-fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
-    const result = read_digit(mutex, text) catch |err| return err;
+fn next_digit(mutex: *sync.Mutex, text: ?[]const u8) !u32 {
+    const result = try read_digit(mutex, text);
     return result + 1;
 }
 ```
 
-这里的 `with_lock` 是示例中的函数。标准库的 `Mutex.with_lock` 接收 `Fn() void`，不传递返回值。[完整用例](../tests/cases/run/callback_results.bsl) 包含 `with_text`、`parse_digit` 和最外层的 `switch`，同时验证每条路径返回后都能重新加锁。
+这里的 `with_lock` 是示例中的函数。标准库的 `Mutex.with_lock` 接收 `Fn() void`，不传递返回值。[完整用例](../tests/cases/run/callback_results.bsl) 包含 `with_text`、`parse_digit` 和最外层的 `if … else |err|`，同时验证每条路径返回后都能重新加锁。
 
 编译器通过 `fmt.Interp` 识别插值参数。若泛型参数只出现在回调的参数类型中（例如 SIMD 的 `Fn($X, $Y) void`），每次调用按当时的实参类型检查 lambda。即使向量批次和尾部元素的宽度不同，每次调用都有独立返回边界。
 
@@ -1828,7 +1843,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 事件回调、任务队列这类要活得比当前函数长的，显式列出捕获（按值拷贝）、显式给分配器（V 的闭包也要显式写捕获列表）：
 
 ```zig
-fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) anyerror!void {
+fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) !void {
     button.on_click = #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}")) catch |err| return err;
 }
 // 不要了：#fn_free(a, button.on_click);
@@ -2020,9 +2035,9 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `fn`，`for p, i in #parts(s), [0..)` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
   `#hole(s, i)` 在写插值字符串的那一处算，每写一次算一次（同 `#write` 每展开一次算一次），要用几次先存进 `const`；交来的是算好的字符串时：常量是一段文字，运行时的是一个洞。
   错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
-- `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
-- 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`E!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `catch`、`orelse` 这类要的前置语句也跟着它放在那一句的前面。
-- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) anyerror!void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
+- 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `catch`、`??` 这类要的前置语句也跟着它放在那一句的前面。
+- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。
   `x` / `X` 也接字节：`[]const u8` 和 `[N]u8`（要是变量这样的位置）每个字节写两位十六进制（`{digest:x}`，自己定的，同 Zig 的 `{x}`）；`b` / `o` 只接整数。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `w.print($"…") catch |err| return err`。
@@ -2081,7 +2096,7 @@ static void geo_print_fields(geo_Point p) {
   需要编译期的计算结果时，调用带返回值的函数，例如 `const states = comptime all_states();`。
   - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。
     改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
-    声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `orelse`、lambda时改它是错（S028：跑几次、走不走运行时才知道）。
+    声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `??`、lambda 时改它是错（S028：跑几次、走不走运行时才知道）。
   - 函数里的 `comptime { … }`：块里的循环、分支也在编译期跑；看得见的 `comptime var` 在块里是普通的变量，跑完把新值记回去；读运行时的局部变量是错（S028）；
     `return`、跳到块外面的 `break` / `continue` 不行。不生成代码。
   - 顶层的 `comptime { … }`：模块的函数体都查完以后在编译期跑一次（断言布局、查编译期算的表用，`if (#size_of(T) != 16) #compile_error("…")`）。
@@ -2097,7 +2112,7 @@ static void geo_print_fields(geo_Point p) {
 （Zig 的 `std.core.fmt` 同样的做法）：
 
 ```zig
-pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) anyerror!void {
+pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) !void {
     const plan = comptime parse_sql(sql);        // 编译期拆成文本和 {名字} 占位符（写错的返回出错的位置）
     if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, plan.message);
     for p in comptime plan.params {
@@ -2346,7 +2361,7 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 - 带捕获的：`Fn` 的布局是 `{ call(void *ctx, …), ctx }`，**上下文在第一个参数**，和 C 里"回调 + `void *userdata`"的惯例对得上，`.call`、`.ctx` 分开传就行：
 
 ```zig
-fn count_rows(db: *sqlite.sqlite3) anyerror!u32 {
+fn count_rows(db: *sqlite.sqlite3) !u32 {
     var n: u32 = 0;
     const each: Fn(i32, ?[*]?[*:0]u8, ?[*]?[*:0]u8) i32 = |cols, vals, names| => { n += 1; return 0; };
     if (sqlite.exec(db, "select * from t", each.call, each.ctx, null) != sqlite.OK) return error.query_failed;
@@ -2380,12 +2395,12 @@ static bs_res_u32 app_count_rows(sqlite3 *db) {
 pub const Db = struct {
     raw: *sqlite.sqlite3,
 
-    pub fn open(path: [:0]const u8) anyerror!Db { … }
+    pub fn open(path: [:0]const u8) !Db { … }
     pub fn close(self: Db) void { _ = sqlite.close(self.raw); }
-    pub fn exec(self: Db, comptime sql: []const u8, args: $A) anyerror!void { … }   // 第 16.1 节：编译期拆 SQL、查参数
+    pub fn exec(self: Db, comptime sql: []const u8, args: $A) !void { … }   // 第 16.1 节：编译期拆 SQL、查参数
 };
 
-fn demo(x: i64) anyerror!void {
+fn demo(x: i64) !void {
     var db = Db.open("app.db") catch |err| return err;
     const result = db.exec("insert into t values ({x})", .{ .x = x });
     db.close();
@@ -2427,7 +2442,7 @@ extern "C" void phys_world_free(PhysWorld *w) { delete reinterpret_cast<physics:
 
 ```zig
 import phys;
-const w = phys.world_new(9.8) orelse return error.out_of_memory;
+const w = phys.world_new(9.8) ?? return error.out_of_memory;
 const code = phys.world_step(w, 1.0 / 60.0);
 phys.world_free(w);
 if (code != 0) return error.step_failed;
@@ -2468,18 +2483,18 @@ class BasaltJobSystem final : public JPH::JobSystemWithBarrier {   // Jolt 的�
 
 ```zig
 pub export fn geo_dist(a: Vec3, b: Vec3) f32 { … }          // C 名字就是 geo_dist，走 C 的调用约定
-@export("geo_list_push") pub fn push(l: *List, x: u32) anyerror!void { … }
+@export("geo_list_push") pub fn push(l: *List, x: u32) !void { … }
 ```
 
 ```c
 /* 生成的 geo.h（C；带 extern "C"，C++ 直接 include） */
 typedef struct geo_Vec3 { float x; float y; float z; } geo_Vec3;
 float geo_dist(geo_Vec3 a, geo_Vec3 b);
-bs_err geo_list_push(geo_List *l, uint32_t x);          /* anyerror!void → 错误码，0 是成功；错误的编号在生成的 bs_errors.h */
+bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码，0 是成功；错误的编号在生成的 bs_errors.h */
 ```
 
 - 导出的签名只能用对得上 C 的类型：整数（8 / 16 / 32 / 64 位）、浮点、`bool`、指针、结构体（布局本来就同 C）、带标签类型的枚举、位标志；
-  切片、`?T`、`E!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
+  切片、`?T`、`!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
 - 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、`async fn`、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
 - IR 要点：导出函数的调用约定也让 clang 算——先生成头文件，再照读 C 头文件的那套算出参数怎么传（和给 C 的回调是同一条路，[daemon.md](daemon.md) 第 2.2 节验证过）。
 - 做法（自己定的，第五批）：签名翻成 C 原型交给进程内的 clang 算传法（`cinterop/abi.cpp`）；export 的函数体按 basalt 之间的约定叫 `名字.impl`，
@@ -2495,7 +2510,7 @@ bs_err geo_list_push(geo_List *l, uint32_t x);          /* anyerror!void → 错
 |---|---|
 | `bs_slice_T` / `bs_slice_const_T` | `[]T` / `[]const T` |
 | `bs_opt_T` | `?T` |
-| `bs_res_T` / `bs_err` | `anyerror!T` / `anyerror!void`（错误集是 fork 里 `errors.bsl` 声明的） |
+| `bs_res_T` / `bs_err` | `!T` / `!void`（错误编号是全程序的，见生成的 `bs_errors.h`） |
 | `bs_Allocator`、`bs_Io` | `mem.Allocator`、`io.Io` |
 | `bs_fn_…` | `Fn(…)` |
 
@@ -2504,7 +2519,7 @@ bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8
 ```
 
 ```zig
-fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) anyerror!usize     // basalt 看到的（strip_prefix 去掉 ZSTD_bs_）
+fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize     // basalt 看到的（strip_prefix 去掉 ZSTD_bs_）
 ```
 
 - 没有垫片的库照第 17.1～17.4 节直接调、包一层薄的。
@@ -2605,7 +2620,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 var hits: #Atomic(u64) = 0;               // 平时用 std.core.atomic.Atomic(u64)，它包着这个
 _ = #atomic_rmw(&hits, .add, 1, .relaxed);
 
-fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) anyerror!void {
+fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
     return tasks.group(pool, |g| => {
         const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
         lv.mesh = mesh.wait() catch |err| return err;
@@ -2694,7 +2709,7 @@ pub fn main() void {
 
 ```zig
 co.with_generator(numbers(), |it| => {
-    const first = it.next() orelse return;
+    const first = it.next() ?? return;
     io.print($"第一个 {first}\n");
 });
 
@@ -2732,8 +2747,8 @@ async fn receive(fs: io.Io, listener: io.TcpListener) co.Task(void) {
   一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
-  整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
-  交给 `io.Group` / `io.future` / `Evented.run` 的任务在事件循环里跑（只占帧，等 IO 时挂起，[std.md](std.md) 第 3.3 节）；`run()` 就地跑完（里面 await 的操作在有栈协程里停协程、别处阻塞，不挂起帧）。`co.Task(anyerror!T)`（任何错误）也行：显式写出错误集。
+  整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `!T`（`co.Task(!u32)`）。
+  交给 `io.Group` / `io.future` / `Evented.run` 的任务在事件循环里跑（只占帧，等 IO 时挂起，[std.md](std.md) 第 3.3 节）；`run()` 就地跑完（里面 await 的操作在有栈协程里停协程、别处阻塞，不挂起帧）。
 - **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
   任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
   `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
@@ -2767,7 +2782,7 @@ async fn example(fs: io.Io) co.Task(void) {
 ```
 
 - 这些名字只在未找到同名声明的直接调用位置生效。它们分别复用 `await io.all`、`await io.any`、`await io.sleep_op` 和 `await io.timed` 的类型检查与挂起路径。普通函数、生成器、普通 lambda 和编译期代码不能用这些入口暂停。
-- `await_all` 与 `await_any` 接受非空的任务元组。普通联合里的枚举是正常结果，由调用者判断。只有原有的 `E!T` 错误分支会触发 `await_all` 请求取消其他任务。需要拿回每项结果管理资源时用 `await_all`，`await_any` 只交出胜出的一项。
+- `await_all` 与 `await_any` 接受非空的任务元组。普通联合里的枚举是正常结果，由调用者判断。只有 `!T` 出错会让 `await_all` 请求取消其他任务。需要拿回每项结果管理资源时用 `await_all`，`await_any` 只交出胜出的一项。
 - **任务句柄**只交给一个使用者。`await t` 或 `t.run()` 已消费它，不要再次释放。创建后不再需要的未启动任务显式调用 `t.deinit()`。取消 IO 后应先等操作结束，避免调度器再恢复已销毁的帧。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
 - 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
@@ -2935,7 +2950,7 @@ fn tick() void { … }
 用补丁链接器链成补丁、装进在跑的程序，把旧函数的入口改成跳到新的。
 
 ```zig
-pub fn main() anyerror!void { … }              // 照常写，不用改成每帧调的入口
+pub fn main() !void { … }              // 照常写，不用改成每帧调的入口
 pub fn on_reload() void { … }          // 可选：每次打完补丁调（重建缓存、重新登记回调）
 ```
 
@@ -3049,7 +3064,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 | 常量 | `const n = 4`（编译期常量，没有地址）、`const n: u32 = 4`（有类型、有地址） | 意思不同，都留 |
 | 切片字面量 | `&.{ … }`（常量的放只读数据，别的放栈上，第 2.1 节） | — |
 | 函数当值 | 括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |
-| 可选、错误 | `T \| null`、`T \| !E` | 用 `if`、`switch` 或 `catch`，明确写出提前返回。旧接口迁移见第 9、10 节。 |
+| 可选、错误 | `?T`（`T \| null`）、`!T` | 用 `??`、`try`、`catch` 或 `if`，明确写出提前返回（第 9、10 节） |
 
 **歧义表**：
 

@@ -10,14 +10,13 @@
 // #output: builtin: true true true
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
 // #output: layout: true true true 5 5 32
-// #output: src: 30 where_am_i true
+// #output: src: 29 where_am_i true
 // #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
 import std.io;
 import builtin;
 
 // #size_of 在 C 里是 sizeof；编译期（comptime、数组的长度）按 C 的布局算，两边要一样
 const P = struct { a: u8, b: u32, c: u64 };
-const E = error{bad};
 const Big = struct { p: ?P, e: !u16, s: []const u8, arr: [3]u16 };
 const U = union(enum) { i: i64, f: f32, none };
 @layout(.packed) const Packed = struct { a: u8, b: u32 };

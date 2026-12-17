@@ -12,8 +12,6 @@ import .abi;
 import .generator;
 import .x64;
 
-pub const Error = error{ unsupported, invalid_object, out_of_memory };
-
 const Source = struct { id: u32, lines: LineIndex };
 
 const Context = struct {

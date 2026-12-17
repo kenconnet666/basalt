@@ -184,7 +184,7 @@ fn find(id: u64) ?Mesh {
     return found;
 }
 
-fn remember(a: mem.Allocator, id: u64, mesh: Mesh) anyerror!void {
+fn remember(a: mem.Allocator, id: u64, mesh: Mesh) !void {
     var guard = cache.write();
     const result = guard.value.put(a, id, mesh);
     guard.deinit();
@@ -302,14 +302,14 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 ### 3.1 任务池 `std.thread.tasks`（自己写的工作窃取，参考 enkiTS）
 
 ```zig
-fn start(a: mem.Allocator) anyerror!void {
+fn start(a: mem.Allocator) !void {
 var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;   // 主线程也干活
 const result = render(&pool);
 pool.deinit();
 return result;
 }
 
-fn render(pool: *tasks.Pool) anyerror!void {
+fn render(pool: *tasks.Pool) !void {
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
 tasks.group(pool, |g| => {
@@ -335,7 +335,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
-- `group` 接收 `Fn(*Group) anyerror!void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
+- `group` 接收 `Fn(*Group) !void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
 - `parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
@@ -392,7 +392,7 @@ c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它�
 | 情况 | 怎么办 |
 |---|---|
 | 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。无栈协程的关闭回调见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。 |
-| 让出的函数 | 都返回 `error{canceled}!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
+| 让出的函数 | 都返回 `!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
 | 拿着线程锁让出 | debug 档 panic |
@@ -457,7 +457,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   命令行参数：`var args = io.process.args(a) catch |err| return err;`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
-  结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `anyerror!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
+  结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。
@@ -659,7 +659,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
-- **`std.core.fsm`**（`collections/fsm.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：状态、事件是两个枚举，转移表是类型构造器的编译期实参，在类型里的 `comptime` 块里查（同一个状态同一个事件两条、两个父状态、父状态成环是编译错误，报在造实例的地方），查好是一张 `[状态][事件]` 的表：`fire(e)` 和 `fire_with(e, &h)` 返回 `Transition | !Error`，`next_of(s, e)` 返回 `S | null`。`fire(e)` 查一次表（不合法是 `error.invalid_transition`、状态不变），`can(e)`、`next_of(s, e)`，`next(s, e)` 两个都是编译期的、不合法是编译错误。层次状态机：子状态没写的事件交给父状态（算表时就继承好，运行时不往上找），转到复合状态时落到它第一个写的子状态，当前状态总是叶子，`is_in(s)` 问在不在某个复合状态里；`fire_with(e, &h)` 按 UML 的顺序调 `h.exit(s)` / `h.enter(s)`（往上退到和目标共同的祖先、换状态、往下进到目标；自己转到自己是退出再进入；没写哪个方法就不调，`#has_method`）。
+- **`std.core.fsm`**（`collections/fsm.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：状态、事件是两个枚举，转移表是类型构造器的编译期实参，在类型里的 `comptime` 块里查（同一个状态同一个事件两条、两个父状态、父状态成环是编译错误，报在造实例的地方），查好是一张 `[状态][事件]` 的表：`fire(e)` 和 `fire_with(e, &h)` 返回 `!Transition`（不能发生的事件是 `error.invalid_transition`），`next_of(s, e)` 返回 `S | null`。`fire(e)` 查一次表（不合法是 `error.invalid_transition`、状态不变），`can(e)`、`next_of(s, e)`，`next(s, e)` 两个都是编译期的、不合法是编译错误。层次状态机：子状态没写的事件交给父状态（算表时就继承好，运行时不往上找），转到复合状态时落到它第一个写的子状态，当前状态总是叶子，`is_in(s)` 问在不在某个复合状态里；`fire_with(e, &h)` 按 UML 的顺序调 `h.exit(s)` / `h.enter(s)`（往上退到和目标共同的祖先、换状态、往下进到目标；自己转到自己是退出再进入；没写哪个方法就不调，`#has_method`）。
 - **`std.core.ecs`**（`collections/ecs.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：`ecs.World(.{ Position, Velocity, Health })`——组件的种类是类型构造器的编译期实参（一个类型的元组，写了两遍是编译错误），每种组件一个稀疏集合（密的组件数组 + 实体下标到位置的表，同 EnTT）；实体是下标加代数（`despawn` 以后下标重用、代数加一，旧的句柄 `alive()` 是 `false`）；`spawn(a, .{ 组件… })`、`add` / `remove` / `get` / `has` / `count`；查询是编译期展开的循环：`for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }`——一行是和查询一样样子的元组（`*C` 给指针、`C` 给拷贝、`ecs.Entity` 给句柄），开始时挑查的几种里最少的那列走、别的按表查有没有，`query_without(q, .{ Frozen })` 排除；用了不是这个 World 的组件是编译错误。遍历时别增删正在查的那几种组件（删一个会把最后一个挪过来）；只给一个线程用。
 - **`std.core.ui_state`**（`collections/ui_state.bsl`；第十六批，用户 2026-12-12 定做成库、不加语法，样子自己定的）：立即模式的界面每帧把画的代码重新跑一遍，控件的状态和算过的东西按“调用处 + 压着的 id”存在 `Store` 里：`state(a, T, init)` 给 `*T`（第一次是 `init`、之后是上一帧留下的，指针跨帧不变），`memo(a, deps, || => f(x))` 在 `deps` 的 `#hash` 变了（或者第一次）才调 `f`，结果按值存；键是 `#src()` 当默认参数拿到的调用处（文件、行、函数）和 id 栈顶混起来，循环里同一行调几次先 `push_id(a, i)`（或者 `id(a, i, || => { … })`），同 egui 的 `push_id`；`begin` / `end` 包一帧，这一帧没用到的在 `end` 时放掉；同一个键换了类型时放掉旧的重建。界面库本身照旧以后再做（用户定：先语言和标准库）；用户 2026-12-13 定：`ui_state`、`ecs`、`fsm` 只是基础的数据类型，完整的界面组合、ECS 框架以后在独立的仓库做。
 - **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.words(s)`（词边界，UAX #29；`is_word` 筛出词）、
@@ -825,8 +825,7 @@ bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8
 ```
 
 ```zig
-// 包里另放一个 errors.bsl，声明这个库会返回的错误（编译器统一编号、生成 bs_errors.h）
-pub const ZstdError = error { dst_too_small, corrupted, out_of_memory };
+// 垫层返回的错误（error.dst_too_small、error.corrupted……）不用声明：编译器统一编号、生成 bs_errors.h
 
 // 用的地方（package.jsonc 里 strip_prefix: ["ZSTD_bs_"]）
 const n = zstd.compress(a, buf, data, 3) catch |err| return err;

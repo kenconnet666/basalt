@@ -19,7 +19,6 @@ import std.io;
 import std.core.fmt;
 
 const Color = enum { red, green };
-const E = error{bad};
 
 const Point = struct {
     x: i32,

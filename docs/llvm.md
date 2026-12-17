@@ -12,7 +12,7 @@
   2. **不做按类型的别名规则（TBAA）**；加回显式的 `noalias` 参数修饰，编译器自己生成的拷贝自动标 `noalias`。
   3. **参数在语言上不可改**；basalt 之间调用时大结构体传"调用方拷贝的地址"（`readonly noalias captures(none)`），LLVM 能证明原值在调用期间没变时去掉拷贝
      （拿到 Zig"编译器决定按值还是按引用"的好处，没有它直接传原值地址的别名坑）；大返回值直接写进目标位置（`var x = make()` 不经临时）。
-     basalt 之间的调用不守 C ABI（切片拆成两个参数，`E!T` / `?T` 两个寄存器返回）；`export`、C 的函数指针、给 C 的回调走 C ABI（[daemon.md](daemon.md) 第 2.2 节验证过的那套）。
+     basalt 之间的调用不守 C ABI（切片拆成两个参数，`!T` / `?T` 两个寄存器返回）；`export`、C 的函数指针、给 C 的回调走 C ABI（[daemon.md](daemon.md) 第 2.2 节验证过的那套）。
   4. **泛型实例用 `linkonce_odr` + COMDAT**（C++ 模板的做法：能内联、链接时去重），取代"每个文件一份 `static` + `--icf=all`"。
   5. **符号名用 basalt 的写法**（`geo.dot`、`std.List(u32).push`），调试器、调用栈、性能分析里就是源码里的名字，也不再有撞 C 宏的问题；给 C 的照 `@export` 起名。
   6. **加回任意位宽整数**（`u3`、`i24`，LLVM 原生）**和按位精确的 `packed struct`**（Zig 同，两个平台布局一样），取代照 C 位域排的 `@bits`；C 头文件里的位域照 clang 的布局读写。
@@ -108,7 +108,7 @@
 - 异常（`invoke` / `landingpad`、Windows 的 funclet）：语言没有异常，panic 直接终止；测试里接住 panic 的做法照旧。
 - `mustprogress`（C++ 的前进保证）：不加，basalt 里不做事的死循环是合法的。
 - TBAA：第 0 节第 2 条。
-- `swifterror`（Swift 把错误放在专用的寄存器）：`E!T` 用两个寄存器返回已经够。
+- `swifterror`（Swift 把错误放在专用的寄存器）：`!T` 用两个寄存器返回已经够。
 - OpenMP 的 IRBuilder：并行走 `std.thread.tasks`。
 - UBSan：检查我们自己插（第 1 节）。
 - CFI、SafeStack、ShadowCallStack：安全加固，不追求。
@@ -169,7 +169,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 链接属性尽量私有（`internal` / `private` / `linkonce_odr`） | 不 `pub` 的 `internal`，泛型实例和函数表 `linkonce_odr`；开发档为了热补丁留外部名字（只在开发档） |
 | 别有前驱几十上百个的基本块（统一的返回块除外） | 显式返回错误的各个出错出口跳到统一的返回块（允许的例外） |
 | alloca 放入口块开头、在任何调用之前 | 序言里建所有局部变量的槽（块里的也提上来），配 `lifetime.start` / `end` |
-| 别造聚合类型的值（整个 load / store 结构体、`insertvalue` / `extractvalue`） | 切片、`?T`、`E!T` 的 LLVM 结构体类型只用来排布局和 GEP，值拆成单独的标量（切片就是两个 SSA 值）；例外照用：多个返回值放寄存器返回（`{ T, i16 }`）、`with.overflow` 的结果 |
+| 别造聚合类型的值（整个 load / store 结构体、`insertvalue` / `extractvalue`） | 切片、`?T`、`!T` 的 LLVM 结构体类型只用来排布局和 GEP，值拆成单独的标量（切片就是两个 SSA 值）；例外照用：多个返回值放寄存器返回（`{ T, i16 }`）、`with.overflow` 的结果 |
 | 别 load / store 不整字节的类型 | `bool` 在内存里是 `i8`；`u3` 这类任意位宽在内存里扩成整字节（同 clang 的 `_BitInt`）；`packed struct` 的字段在底下的整数上移位、掩码 |
 | 编辑原始内存用字节类型（保留指针来源） | LLVM 23 有了（`ByteType`）；以后 `mem.copy`、可能装指针的无标签联合用它，clang 用起来以后跟进 |
 | 能用 `zext` 就别用 `sext`；GEP 的下标自己扩到寄存器宽度 | 下标是 `usize`，本来就是寄存器宽；窄的无符号下标 `zext` |

@@ -112,7 +112,6 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 },
                 .enum_cast => |c| w.print($"enum_cast %{c.value} checked={c.checked}").!,
                 .error_number => |id0| w.print($"error_number %{id0}").!,
-                .enum_view => |id0| w.print($"enum_view %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
                 .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,
@@ -125,11 +124,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.write("success").!;
                     if (x) |n| w.print($" %{n}").!;
                 },
-                .assertion => |ex| {
-                    if (ex.marked) |m| {
-                        w.print($"assertion.marked_error %{ex.ok}, %{m.result}").!;
-                    } else w.print($"assertion.{#tag_name(ex.kind)} %{ex.ok}").!;
-                },
+                .assertion => |ex| w.print($"assertion.{#tag_name(ex.kind)} %{ex.ok}").!,
                 .same_len => |l| w.print($"same_len %{l.first}, %{l.other}").!,
                 .trace => |begin| w.print($"trace begin={begin}").!,
                 .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,

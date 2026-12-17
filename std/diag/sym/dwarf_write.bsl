@@ -9,8 +9,6 @@ import std.core.mem.leb128;
 import std.core.collections.{List};
 import .frame.{Block, Scopes};
 
-pub const Error = error{ out_of_memory, invalid_range, invalid_type };
-
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
 pub const Kind = enum { base, pointer, structure, array, enumeration, overlay };

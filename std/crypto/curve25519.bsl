@@ -209,8 +209,6 @@ const ed_d = Fe{ 929955233495203, 466365720129213, 1662059464998953, 20338490747
 const ed_d2 = Fe{ 1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903 };
 const sqrt_m1 = Fe{ 1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133 };
 
-pub const IdentityError = error{identity_element};
-
 pub const X25519 = struct {
     pub const key_len: usize = 32;
 
@@ -383,8 +381,6 @@ fn reduce64(h: *const [64]u8, rr: []u64) [4]u64 {
     m.add(&a, &a, &b);
     return a;
 }
-
-pub const SignatureError = error{ signature_verification_failed, bad_encoding };
 
 pub const Ed25519 = struct {
     pub const seed_len: usize = 32;

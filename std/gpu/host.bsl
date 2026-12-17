@@ -30,7 +30,6 @@ import std.core.c;
 import std.sys;
 import .vulkan as vk;
 
-pub const Error = error{ no_vulkan, no_gpu, vulkan, out_of_memory };
 
 // 一次下发最多绑几个缓冲（描述符池按它建）
 const max_bindings: u32 = 16;

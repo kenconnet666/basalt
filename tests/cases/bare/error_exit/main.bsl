@@ -2,7 +2,6 @@
 // #targets: thumbv7m-none
 // #exit: 1
 // #output: error.bad_input
-const E = error{bad_input};
 
 fn check(n: u32) !u32 {
     if (n > 10) return error.bad_input;

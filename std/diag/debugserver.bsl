@@ -11,8 +11,6 @@ import builtin;
 
 extern fn socketpair(domain: i32, kind: i32, protocol: i32, pair: *[2]i32) i32;
 
-pub const ProtocolError = error{ out_of_memory, launch_failed, disconnected, protocol, unsupported };
-
 pub fn field(data: []const u8, key: []const u8) ?[]const u8 {
     var rest = data;
     while (rest.len != 0) {

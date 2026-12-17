@@ -24,13 +24,9 @@ import std.core.collections;
 import std.sys.posix;
 import .process;
 
-pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled, unsupported }; // unsupported：这个系统上还没做（macOS 的文件监视）
-
 // 起不了新的并发单元（线程 / 协程）
-pub const SpawnError = error{ system_resources, out_of_memory };
 
 // 所在的并发单元被取消了（组被取消、超时）：正在等 / 以后要等的操作返回它，try 一路退出去
-pub const Canceled = error{canceled};
 
 pub const OpenOptions = struct {
     read: bool = true,
@@ -413,7 +409,7 @@ pub const Pending(R: type) = struct {
     }
 };
 
-// 能 await 的一个操作：await io.pending(fs, FsError!usize, .{ .read = … })；平常用各类型的 _op（File.read_op、io.sleep_op……）
+// 能 await 的一个操作：await io.pending(fs, !usize, .{ .read = … })；平常用各类型的 _op（File.read_op、io.sleep_op……）
 pub fn pending(io: Io, R: type, req: Req) Pending(R) {
     return .{ .io, .op = .{ .req } };
 }

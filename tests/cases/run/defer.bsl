@@ -1,4 +1,4 @@
-// defer / errdefer（errors.md）：离开块时倒着做；errdefer 只在出错返回时做
+// defer / errdefer（syntax.md 第 10 节）：离开块时倒着做；errdefer 只在出错返回时做
 // #output: block: body b a
 // #output: loop: 0 d0 1 d1 d2 done
 // #output: ok: body d
@@ -6,12 +6,8 @@
 // #output: forwarded: e
 // #output: forwarded ok:
 // #output: value before defer: 1
-// #output: union error: e
-// #output: union ok:
 // #output: comptime: 111
 import std.io;
-
-const Bad = enum { bad };
 
 var log_count: u32 = 0;
 
@@ -62,16 +58,6 @@ fn value() u32 {
     return x;
 }
 
-fn uinner(fail: bool) void | !Bad {
-    if (fail) return error.bad;
-    return;
-}
-
-fn uforward(fail: bool) void | !Bad {
-    errdefer io.print(" e");
-    return uinner(fail);
-}
-
 fn sum() u32 {
     var n: u32 = 0;
     for _ in [0..1) {
@@ -99,12 +85,6 @@ pub fn main() void {
     forward(false) catch {};
     io.println("");
     io.println($"value before defer: {value()}");
-    io.print("union error:");
-    uforward(true) catch {};
-    io.println("");
-    io.print("union ok:");
-    uforward(false) catch {};
-    io.println("");
     const c = comptime sum();
     io.println($"comptime: {c}");
 }

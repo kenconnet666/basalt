@@ -88,8 +88,8 @@ pub fn sock_interrupted() bool {
     return posix.errno() == 4;
 }
 
-// errno → NetError
-pub fn sock_error_code(e: i32) NetError {
+// errno → anyerror
+pub fn sock_error_code(e: i32) anyerror {
     if (e == posix.econnrefused) return error.connection_refused;
     if (e == posix.econnreset or e == posix.epipe or e == posix.econnaborted) return error.connection_reset;
     if (e == posix.eaddrinuse) return error.address_in_use;

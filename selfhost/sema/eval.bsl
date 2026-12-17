@@ -1752,7 +1752,7 @@ const Interp = struct {
                 },
                 .error_union => |eu| {
                     if (items[0] == .err and items[0].err != null) {
-                        return self.mk(t, s, .{ .err_wrap_err = self.mk(eu.set, s, .{ .error_const = items[0].err.! }) });
+                        return self.mk(t, s, .{ .err_wrap_err = self.mk(self.w.types.any_error(), s, .{ .error_const = items[0].err.! }) });
                     }
                     if (eu.payload.data == .void_) return self.mk(t, s, .{ .err_wrap_ok = null });
                     return self.mk(t, s, .{ .err_wrap_ok = self.to_hir(items[1], eu.payload, s) ?? return null });

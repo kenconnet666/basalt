@@ -60,4 +60,4 @@ pub fn barrier() void {
 }
 
 // 宿主那边（载 Vulkan、缓冲、下发）：host.bsl
-pub import .host.{Device, DeviceBuffer, Kernel, Error};
+pub import .host.{Device, DeviceBuffer, Kernel};

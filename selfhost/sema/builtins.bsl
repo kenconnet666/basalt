@@ -316,10 +316,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         if (is_err(a.ty)) return error_expr(b, s);
         if (name == "error_name") {
             if (a.ty.data == .error_set) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = a });
-            if (a.ty.error_base == null) {
-                rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, a.ty)}");
-                return error_expr(b, s);
-            }
+            rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, a.ty)}");
+            return error_expr(b, s);
         }
         if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.!, a.span, .{ .tag_of = a });
         if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {
@@ -1776,7 +1774,7 @@ fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
 fn expect_type(b: *Body) *Type {
     const tt = b.tt();
     b.x.c.w.note_error("expect_failed");
-    return tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
+    return tt.error_union(tt.void_t);
 }
 
 // #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值
@@ -1928,34 +1926,6 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const rt = expect_type(b);
     const e = check(b, args[1], null);
-    if (e.ty.data == .union_ and e.ty.has_error_branch()) {
-        const wanted = expr(b, args[0], e.ty);
-        if (is_err(wanted.ty)) return error_expr(b, s);
-        if (wanted.data != .union_init or wanted.data.union_init.payload == null or wanted.data.union_init.payload.!.ty.error_base == null) {
-            rep(b, "S002", args[0].span, $"#expect_error needs a marked error member");
-            return error_expr(b, s);
-        }
-        const init = wanted.data.union_init;
-        const member = init.payload.!;
-        const pre = new_block(b, s);
-        const saved = hidden_local(b, "__tested", e.ty, args[1].span);
-        pre.stmts.push(b.al(), var_stmt(b, args[1].span, saved, e)).!;
-        const ref = local_ref(b, saved, args[1].span);
-        const matches = tag_matches(b, ref, init.variant);
-        const payload = mk(b, member.ty, s, .{ .payload = .{ .base = ref, .variant = init.variant, .checked = false } });
-        const same = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = payload, .rhs = member } });
-        const ok = mk(b, tt.bool_t, s, .{ .logical = .{ .is_and = true, .lhs = matches, .rhs = same } });
-        const info = mem.create(b.al(), hir.Expect).!;
-        // 只取静态成员的名字。动态期望值已经参与短路比较，报告失败时不能再求值。
-        var name: []const u8 = "";
-        if (member.data == .int) {
-            for m in member.ty.data.enum_.members.items {
-                if (m.value == member.data.int) { name = m.name; break; }
-            }
-        }
-        info.* = .{ .ok, .text = n_text(b, args[0].span.to(args[1].span)), .marked = .{ .result = ref, .want = name } };
-        return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = info }));
-    }
     if (args[0].data != .error_lit) {
         rep(b, "S002", args[0].span, $"the first argument of #expect_error is the expected error: 'error.x'");
         return error_expr(b, s);
@@ -1965,18 +1935,12 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         if (!is_err(e.ty)) rep(b, "S002", args[1].span, $"#expect_error needs an error union, found {tname(b, e.ty)}");
         return error_expr(b, s);
     }
-    const eu = e.ty.data.error_union;
-    if (!eu.set.data.error_set.has(want)) {
-        rep(b, "S002", args[0].span, $"{tname(b, e.ty)} can't be error.{want}, so this always fails");
-        return error_expr(b, s);
-    }
     const pre = new_block(b, s);
     const tmp = hidden_local(b, "__res", e.ty, args[1].span);
     pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, e)).!;
-    const code = mk(b, eu.set, args[1].span, .{ .err_code = local_ref(b, tmp, args[1].span) });
-    const got = coerce(b, code, tt.any_error()); // 没出错是 0
+    const got = mk(b, tt.any_error(), args[1].span, .{ .err_code = local_ref(b, tmp, args[1].span) }); // 没出错是 0
     b.x.c.w.note_error(want);
-    const w = coerce(b, mk(b, tt.error_literal(want), args[0].span, .{ .error_const = want }), tt.any_error());
+    const w = mk(b, tt.any_error(), args[0].span, .{ .error_const = want });
     const x = mem.create(b.al(), hir.Expect).!;
     x.* = .{ .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }), .kind = .error_union, .lhs = got, .rhs = w, .text = n_text(b, args[0].span.to(args[1].span)) };
     return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));

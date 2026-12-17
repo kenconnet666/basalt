@@ -32,21 +32,20 @@ import std.core.base64;
 import std.crypto;
 import .x509;
 
-pub const Error = error{
-    protocol_version, // 对面不说 TLS 1.3，也不说 1.2（或者关了 1.2）
-    unexpected_message,
-    decode_error, // 消息写错了
-    handshake_failure, // 套件、组、签名算法对不上
-    illegal_parameter,
-    bad_certificate, // 证书链、主机名、签名不对（具体的原因在 cert_failure）
-    decrypt_error, // 记录解不开、Finished 对不上
-    record_overflow,
-    alert, // 对面发了警报（是哪个在 alert）
-    truncated, // 没有 close_notify 连接就断了
-    read_failed,
-    write_failed,
-    out_of_memory,
-};
+// 会返回的错误：
+//   error.protocol_version：对面不说 TLS 1.3，也不说 1.2（或者关了 1.2）
+//   error.unexpected_message
+//   error.decode_error：消息写错了
+//   error.handshake_failure：套件、组、签名算法对不上
+//   error.illegal_parameter
+//   error.bad_certificate：证书链、主机名、签名不对（具体的原因在 cert_failure）
+//   error.decrypt_error：记录解不开、Finished 对不上
+//   error.record_overflow
+//   error.alert：对面发了警报（是哪个在 alert）
+//   error.truncated：没有 close_notify 连接就断了
+//   error.read_failed
+//   error.write_failed
+//   error.out_of_memory
 
 pub const Options = struct {
     host: []const u8, // SNI 和对证书的主机名
@@ -59,7 +58,7 @@ pub const Options = struct {
 
 // 握手失败的细节（init 只能给出错误的种类）
 pub const Diagnostics = struct {
-    cert_failure: ?x509.Error = null, // bad_certificate 时：证书链、主机名、签名哪里不对
+    cert_failure: ?anyerror = null, // bad_certificate 时：证书链、主机名、签名哪里不对
     alert: ?u8 = null, // 对面发的警报
 };
 
@@ -286,7 +285,7 @@ pub const Conn = struct {
     w: io.Writer,
     failure: ?anyerror = null,
     alert: ?u8 = null, // 对面发的警报
-    cert_failure: ?x509.Error = null,
+    cert_failure: ?anyerror = null,
     alpn_buf: [255]u8 = undefined, // 服务器选的应用层协议（alpn() 给出来）
     alpn_len: usize = 0,
     // 记录层

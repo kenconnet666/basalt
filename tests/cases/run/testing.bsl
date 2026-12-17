@@ -4,9 +4,9 @@
 // #exit: 1
 // #output: ok   加法
 // #output: ok   私有的函数也能测
-// #output: testing.bsl:39: #expect(add(2, 2) == 5) failed: left 4, right 5 (==)
+// #output: testing.bsl:38: #expect(add(2, 2) == 5) failed: left 4, right 5 (==)
 // #output: FAIL 失败的比较
-// #output: testing.bsl:44: #expect(name == "basalt!") failed: left "basalt", right "basalt!" (==)
+// #output: testing.bsl:43: #expect(name == "basalt!") failed: left "basalt", right "basalt!" (==)
 // #output: ok   解析报错
 // #output: error.empty
 // #output: FAIL 没接住的错误
@@ -15,7 +15,6 @@
 // #output: ok   panic 之后的测试照跑
 // #output: FAIL 字符串的比较
 // #output: 4 passed, 4 failed
-const E = error{ empty, bad };
 
 fn add(a: i32, b: i32) i32 {
     return a + b;

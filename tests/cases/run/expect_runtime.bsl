@@ -15,7 +15,6 @@
 // #output: #expect_error(error.missing, read_item(2)) failed: got no error, want error.missing
 // #output: #expect_error(error.missing, read_item(3)) failed: got error.offline, want error.missing
 // #output: #expect_error(error.missing, read_item(4)) failed: got no error, want error.missing
-const E = error{ missing, busy };
 
 fn result(fail: bool) !u32 {
     if (fail) return error.busy;
@@ -30,8 +29,6 @@ fn failed(r: !void) void {
     }
 }
 
-const ReadError = enum(i16) { missing = -20, busy = 0 };
-const NetworkError = enum(u32) { offline = 90000 };
 var calls: u32 = 0;
 
 fn record(n: u32) u32 {
@@ -39,7 +36,7 @@ fn record(n: u32) u32 {
     return n;
 }
 
-fn read_item(n: u32) u32 | !ReadError | !NetworkError | null {
+fn read_item(n: u32) !?u32 {
     _ = record(n);
     if (n == 0) return error.missing;
     if (n == 1) return error.busy;
@@ -62,7 +59,7 @@ pub fn main() !void {
     failed(#expect(tiny == huge));
     const yes = true;
     failed(#expect(yes == false));
-    const missing: E = error.missing;
+    const missing: anyerror = error.missing;
     failed(#expect(missing == error.busy));
     failed(#expect_error(error.missing, result(false)));
     failed(#expect_error(error.missing, result(true)));

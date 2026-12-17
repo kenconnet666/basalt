@@ -172,10 +172,10 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     add_symbol(c, false, v.name, c.at(v.name_span), s);
 }
 
-// 造类型的写法：struct / enum / union、error { … }、interface、distinct
+// 造类型的写法：struct / enum / union、interface、distinct
 fn makes_type(n: *const ast.Node) bool {
     return switch (n.data) {
-        .container_type, .error_set_type, .interface_type, .distinct_type => true,
+        .container_type, .interface_type, .distinct_type => true,
         else => false,
     };
 }
@@ -188,8 +188,8 @@ fn is_pascal(name: []const u8) bool {
 pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
     const n = n0 ?? return false;
     switch (n.data) {
-        .container_type, .error_set_type, .interface_type, .distinct_type => return true,
-        .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_union_type, .fn_type => return true,
+        .container_type, .interface_type, .distinct_type => return true,
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return true,
         .call => |x| {
             return switch (x.callee.data) {
                 .ident => |name| is_pascal(name),
@@ -249,8 +249,7 @@ pub fn has_infer(n0: ?*ast.Node) bool {
         .ptr_type => |p| return has_infer(p.elem),
         .slice_type => |x| return has_infer(x.elem),
         .array_type => |x| return has_infer(x.elem),
-        .optional_type, .error_enum_type => |e| return has_infer(e),
-        .error_union_type => |eu| return has_infer(eu.payload),
+        .optional_type, .error_union_type => |e| return has_infer(e),
         .call => |x| {
             for a in x.args {
                 if (has_infer(a)) return true;
