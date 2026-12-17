@@ -1,6 +1,7 @@
 # 提交前的检查（docs/compiler.md 第 3 节）：两个平台的构建、单元测试、用例语料，还有文档检查。
 #   .\ci.ps1                      Windows + Linux（WSL），在这个目录里跑
 #   .\ci.ps1 -NoLinux             只跑 Windows
+#   .\ci.ps1 … -Slow              另外跑慢的自查（build.ps1 -Slow：test-cases --o2-again），平时不跑（用户 2026-12-17 定）
 #   .\ci.ps1 -Worktree [-Snapshot] [-Platform windows|linux]
 #       长测试不占主目录（用户 2026-12-10 定）：要测的状态做成一个提交（默认 HEAD；-Snapshot 把没提交的改动也做成一个
 #       不挪分支的快照提交），记成 refs/ci/snapshot；Windows 检出到工作树 ..\basalt-ci 里跑，Linux 在 WSL 自己的磁盘上的
@@ -8,7 +9,7 @@
 #       （用户 2026-12-11 定：各自的工作树、同一个快照；Linux 的输出先进日志，Windows 跑完再贴出来）；只测一个平台时用 -Platform
 # 每个平台的完整输出也写进 basalt-out/ci-windows.log / ci-linux.log（后台跑时只看摘要，偶发的失败去这里查是哪个用例）
 # 两个平台都是同时跑的（用户 2026-12-13 又提了一次：不跑完一个再跑另一个）；摘要里各写一行用时，看得出是同时跑的
-param([switch]$NoLinux, [switch]$Worktree, [switch]$Snapshot, [ValidateSet('all', 'windows', 'linux')][string]$Platform = 'all')
+param([switch]$NoLinux, [switch]$Worktree, [switch]$Snapshot, [switch]$Slow, [ValidateSet('all', 'windows', 'linux')][string]$Platform = 'all')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $Failed = @()
@@ -39,7 +40,7 @@ if ($Worktree) {
     if ($Platform -ne 'windows') {
         $src = (wsl -d Debian --exec wslpath -a ($PSScriptRoot -replace '\\', '/')).Trim()
         $linuxScript = "set -e; if [ ! -d ~/basalt-ci ]; then git clone -q '$src' ~/basalt-ci; fi; cd ~/basalt-ci; " +
-                       "git fetch -q origin refs/ci/snapshot; git checkout -q --detach --force FETCH_HEAD; bash build.sh debug --test"
+                       "git fetch -q origin refs/ci/snapshot; git checkout -q --detach --force FETCH_HEAD; bash build.sh debug --test$(if ($Slow) { ' --slow' })"
         if ($Platform -eq 'all') { # 和 Windows 同时跑：快照已经记好了，两边各取各的
             $linuxJob = Start-Job -ScriptBlock {
                 param($script, $log)
@@ -56,7 +57,7 @@ if ($Worktree) {
         python (Join-Path $wt 'tools/check_docs.py')
         if ($LASTEXITCODE) { $Failed += 'docs' }
         Write-Host '==== Windows（工作树）'
-        & (Join-Path $wt 'build.ps1') -Test 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-windows.log')
+        & (Join-Path $wt 'build.ps1') -Test -Slow:$Slow 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-windows.log')
         if ($LASTEXITCODE) { $Failed += 'windows' }
         $Timing += "windows 在第 $([int]((Get-Date) - $Started).TotalSeconds) 秒跑完"
     }
@@ -82,15 +83,15 @@ if ($Worktree) {
     $linuxJob = $null
     if (-not $NoLinux) {
         $linuxJob = Start-Job -ScriptBlock {
-            param($dir, $log)
+            param($dir, $log, $slow)
             Set-Location $dir
-            & .\build.ps1 -Linux -Test *> $log
+            & .\build.ps1 -Linux -Test -Slow:$slow *> $log
             $LASTEXITCODE
-        } -ArgumentList $PSScriptRoot, $linuxLog
+        } -ArgumentList $PSScriptRoot, $linuxLog, [bool]$Slow
     }
 
     Write-Host '==== Windows'
-    & .\build.ps1 -Test
+    & .\build.ps1 -Test -Slow:$Slow
     if ($LASTEXITCODE) { $Failed += 'windows' }
     $Timing += "windows 在第 $([int]((Get-Date) - $Started).TotalSeconds) 秒跑完"
 
