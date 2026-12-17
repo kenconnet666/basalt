@@ -139,14 +139,13 @@ fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const
         if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}");
     }
     var argv = List([]const u8).init(al);
+    defer argv.deinit();
     argv.append_slice(&.{ tool(al, "curl"), "-fsSL", "-o", file });
     if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
         if (t.len != 0 and url.index_of("github") != null) argv.append_slice(&.{ "-H", fmt.alloc_print(al, $"Authorization: Bearer {t}") });
     }
     argv.push(url);
-    const exit_value: bool = run_tool(al, argv.items, "downloading the package", why);
-    argv.deinit();
-    return exit_value;
+    return run_tool(al, argv.items, "downloading the package", why);
 }
 
 fn extract(al: mem.Allocator, archive: []const u8, dir: []const u8, why: *[]const u8) bool {

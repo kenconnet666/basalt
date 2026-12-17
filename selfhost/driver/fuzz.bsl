@@ -132,11 +132,10 @@ fn run_child(al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, 
     const blk = io.blocking();
     if (capture != null) {
         var res = process.run(blk, al, .{ .argv, .program, .cwd, .stdout = .pipe, .stderr = .pipe }) catch return -1;
+        defer res.deinit(al);
         capture.append_slice(al, res.stdout);
         capture.append_slice(al, res.stderr);
-        const exit_value: i32 = res.code as i32;
-        res.deinit(al);
-        return exit_value;
+        return res.code as i32;
     }
     var child = process.spawn(blk, .{ .argv, .program, .cwd }) catch return -1;
     return child.wait(blk) as i32;

@@ -93,11 +93,10 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
     const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
-    const exit_value: ?[]const u8 = io.read_file(io.blocking(), a, r.exe) catch null;
-    free_result(self.a, r);
-    return exit_value;
+    return io.read_file(io.blocking(), a, r.exe) catch null;
 }
 
 pub const CheckedHook = struct {
@@ -674,6 +673,7 @@ fn hot_info(a: mem.Allocator, r: *Result, p: *const load.Program, w: *const Worl
 // 程序用到的错误名：排好序、一行一个（错误码按它编号：变了的话跑着的程序里的错误码对不上）
 fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
     var names = List([]const u8).init(a);
+    defer names.deinit();
     var it = w.error_names.iter();
     while (it.next()) |n| names.push(n);
     names.items.sort();
@@ -682,9 +682,7 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
         out.append_slice(n);
         out.push('\n');
     }
-    const exit_value: []const u8 = out.to_owned_slice();
-    names.deinit();
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 // 热重载的补丁：这次改了的函数（钩子留下来的模块）链成 DLL / .so；没有改了的函数时不出补丁（exe 是空的）
@@ -703,8 +701,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
-    const outcome: Result = .{ .ok = true, .exe = mem.dupe(a, u8, opts.patch) };
-    return outcome;
+    return .{ .ok = true, .exe = mem.dupe(a, u8, opts.patch) };
 }
 
 // --coverage 的设置：哪些模块插计数、文件表（下标是模块的，绝对路径、斜杠统一成 /：写映射和出报告用同一个）、profraw 的路径
@@ -740,6 +737,7 @@ fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]cons
     var blk = io.blocking();
     const abs = cov_path(al, path);
     var inputs = List([*:0]const u8).init(al);
+    defer inputs.deinit();
     var out = abs;
     if (io.is_dir(blk, abs)) {
         const entries = blk.read_dir(al, abs) catch &.{};
@@ -748,9 +746,8 @@ fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]cons
         }
         out = fmt.alloc_print(al, $"{abs}/merged.profdata");
         if (inputs.items.len == 0) {
-            if (io.exists(blk, out)) { const exit_value: ?[*:0]const u8 = c.dupe_z(al, out).ptr; inputs.deinit(); return exit_value; };
+            if (io.exists(blk, out)) return c.dupe_z(al, out).ptr;
             io.eprintln($"error: --pgo-use: no .profraw in {abs} (run the program built with --pgo-gen first)");
-            inputs.deinit();
             return null;
         }
     } else if (abs.ends_with(".profraw")) {
@@ -759,49 +756,42 @@ fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]cons
     } else {
         if (!io.exists(blk, abs)) {
             io.eprintln($"error: --pgo-use: no {abs}");
-            inputs.deinit();
             return null;
         }
-        const exit_value: ?[*:0]const u8 = c.dupe_z(al, abs).ptr;
-        inputs.deinit();
-        return exit_value;
+        return c.dupe_z(al, abs).ptr;
     }
     var l = emit.Llvm.open(a) catch |err| {
         io.eprintln($"error: --pgo-use: can't load LLVM: {emit.failure_text(a, err)}");
-        inputs.deinit();
         return null;
     };
+    defer l.deinit();
     const out_z = c.dupe_z(al, out);
     var why: ?[*:0]u8 = null;
     if (l.ext.pgo_merge(inputs.items.ptr, inputs.items.len, out_z.ptr, &why) != 0) {
         io.eprintln($"error: --pgo-use: {if (why) |w| c.span(w) else "merging the counts failed"}");
         l.ext.free(why);
-        l.deinit();
-        inputs.deinit();
         return null;
     }
-    const outcome: ?[*:0]const u8 = out_z.ptr;
-    l.deinit();
-    inputs.deinit();
-    return outcome;
+    return out_z.ptr;
 }
 
 // 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层；同 C++ 的 coverage_report）；出错时报告里写一行
 pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     var l = emit.Llvm.open(a) catch return mem.dupe(a, u8, "coverage report failed: can't load the compiler's library\n");
+    defer l.deinit();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     const files = mem.alloc(al, [*:0]const u8, r.cov_files.len);
     for f, i in r.cov_files, [0..) { files[i] = c.dupe_z(al, f).ptr; }
     var why: ?[*:0]u8 = null;
     const text = l.ext.coverage_report(c.dupe_z(al, r.exe).ptr, c.dupe_z(al, r.profraw).ptr, files.ptr, files.len, &why);
-    if (text != null) { const outcome: []u8 = mem.dupe(a, u8, c.span(text)); l.ext.free(why); l.ext.free(text); arena.deinit(); l.deinit(); return outcome; };
-    const outcome: []u8 = fmt.alloc_print(a, $"coverage report failed: {if (why) |w| c.span(w) else "?"}\n");
-    l.ext.free(why);
-    l.ext.free(text);
-    arena.deinit();
-    l.deinit();
-    return outcome;
+    defer {
+        l.ext.free(why);
+        l.ext.free(text);
+    }
+    if (text != null) return mem.dupe(a, u8, c.span(text));
+    return fmt.alloc_print(a, $"coverage report failed: {if (why) |w| c.span(w) else "?"}\n");
 }
 
 // 目标文件按内容缓存（同 C++ 的 object_cache_key，build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
@@ -910,24 +900,24 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const w = work.w;
     const opts = work.opts;
     const ctx = api.context_create();
+    defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;
     const name_z = c.dupe_z(a, path);
+    defer c.free_z(a, name_z);
     const m = api.module_create_with_name_in_context(name_z.ptr, ctx);
+    defer api.dispose_module(m);
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
+    defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
     var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
     if (e.off_target.items.len != 0 or e.unsupported.items.len != 0) {
         for u in e.off_target.items { io.eprintln($"error[S033]: {path}: {u} (the target is {opts.target.name()})"); }
         for u in e.unsupported.items { io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}"); }
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
         return null;
     }
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
@@ -940,13 +930,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
     if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
-        const exit_value = cached;
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
-        return exit_value;
+        return cached;
     }
     // 校验 IR 放在查缓存后面：键按 IR 的内容算，命中的就是以前校验过、编过的那份（2026-12-13 量过：selfhost 热的构建里校验占 0.5 s）
     var why: ?[*:0]u8 = null;
@@ -957,93 +941,51 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     if (bad) {
         if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
         return null;
     }
     const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
     if (gpu) { // GPU：优化、出码在最后链成一个模块以后（gpu_link）；这里存没优化的 bitcode
         const bc = target.take_buffer(api, a, api.write_bitcode_to_memory_buffer(m)) catch {
             io.eprintln($"error: {path}: writing bitcode failed");
-            e.deinit();
-            api.dispose_target_data(td);
-            api.dispose_module(m);
-            c.free_z(a, name_z);
-            api.context_dispose(ctx);
             return null;
         };
+        defer mem.free(a, bc);
         io.write_atomic(io.blocking(), al, cached, bc) catch {
-            if (io.exists(io.blocking(), cached)) { const exit_value = cached; mem.free(a, bc); e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return exit_value; };
+            if (io.exists(io.blocking(), cached)) return cached;
             io.eprintln($"error: can't write {cached}");
-            mem.free(a, bc);
-            e.deinit();
-            api.dispose_target_data(td);
-            api.dispose_module(m);
-            c.free_z(a, name_z);
-            api.context_dispose(ctx);
             return null;
         };
-        const exit_value = cached;
-        mem.free(a, bc);
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
-        return exit_value;
+        return cached;
     }
     if (work.remarks) |r| work.l.ext.remarks(m, on_remark, r);
     const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument });
     if (work.remarks != null) work.l.ext.remarks(m, null, null); // 不再引用 r
     optimized catch {
         io.eprintln($"error: {path}: the optimizer failed");
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
         return null;
     };
-    if (work.remarks_only) { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; };
+    if (work.remarks_only) return "";
     if (opts.dump_ir) {
-        const text = api.print_module_to_string(m) ?? { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; };
+        const text = api.print_module_to_string(m) ?? return "";
         if (w.prog.units.items.len > 1) io.println($"; ---- module {w.prog.units.items[unit].prefix}");
         io.print(c.span(text));
         api.dispose_message(text);
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
         return "";
     }
     if (opts.o2_again and opts.release) {
         const shrunk = target.o2_again(api, al, m, tm);
         if (shrunk.len != 0) {
             io.eprintln($"error: o2-again: a second -O2 still shrinks {w.prog.units.items[unit].prefix}:\n{shrunk}");
-            e.deinit();
-            api.dispose_target_data(td);
-            api.dispose_module(m);
-            c.free_z(a, name_z);
-            api.context_dispose(ctx);
             return null;
         }
     }
     if (opts.hot) target.expose_hot(api, m);
     if (opts.on_module) |h| {
-        if (!h.f(h.ctx, unit, work.l, m)) { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; }; // 这个模块不出目标文件
+        if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
     }
     if (!work.thin and (opts.target.os == .linux or opts.target.os == .android)) {
         target.elf_init_arrays(api, m) catch {
             io.eprintln($"error: {path}: emitting ELF initialization arrays failed");
-            e.deinit();
-            api.dispose_target_data(td);
-            api.dispose_module(m);
-            c.free_z(a, name_z);
-            api.context_dispose(ctx);
             return null;
         };
     }
@@ -1053,18 +995,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         work.tr.end();
-        e.deinit();
-        api.dispose_target_data(td);
-        api.dispose_module(m);
-        c.free_z(a, name_z);
-        api.context_dispose(ctx);
         return null;
     };
-    defer api.context_dispose(ctx);
-    defer c.free_z(a, name_z);
-    defer api.dispose_module(m);
-    defer api.dispose_target_data(td);
-    defer e.deinit();
     defer work.tr.end();
     defer mem.free(a, bytes);
     io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
@@ -1298,6 +1230,7 @@ fn prune_cache(al: mem.Allocator, dir: []const u8) void {
 // 模块的键：没优化的 IR 的 bitcode 和 salt 的 BLAKE3，取前 16 个字节写成十六进制
 fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt: []const u8) []const u8 {
     const buf = api.write_bitcode_to_memory_buffer(m);
+    defer api.dispose_memory_buffer(buf);
     var h = hash.Blake3.init();
     if (api.get_buffer_start(buf)) |p| h.update(p[0..api.get_buffer_size(buf)]);
     h.update(salt);
@@ -1305,9 +1238,7 @@ fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt: []c
     h.final(&d);
     var out = List(u8).init(al);
     for byte in d { out.append_slice(fmt.alloc_print(al, $"{byte:02x}")); }
-    const exit_value: []const u8 = out.to_owned_slice();
-    api.dispose_memory_buffer(buf);
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 // 目标文件旁边写一份 IR（x.o → x.ll）
@@ -1408,15 +1339,14 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
         io.eprintln($"error: can't load LLVM to ask for this machine's CPU: {emit.failure_text(a, err)}");
         return null;
     };
+    defer l.deinit();
     const name = l.api.get_host_cpu_name().!;
+    defer l.api.dispose_message(name);
     const feats = l.api.get_host_cpu_features().!;
+    defer l.api.dispose_message(feats);
     const n = platform.host_cpu(opts.target, mem.dupe(heap.gpa(), u8, c.span(name)), mem.dupe(heap.gpa(), u8, c.span(feats)));
     native_cpu = n;
-    const exit_value = n;
-    l.api.dispose_message(feats);
-    l.api.dispose_message(name);
-    l.deinit();
-    return exit_value;
+    return n;
 }
 
 // 按 C++ 链：C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）；macOS 的 libc++ 是系统库，照常动态链（clang 在那里不认 -static-libgcc）
@@ -1549,14 +1479,13 @@ fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u
     }
     if (cmd.len == 0 or !cmd.contains(placeholder)) return null;
     var text = List(u8).init(al);
+    defer text.deinit();
     for x in cmd {
         text.append_slice(x);
         text.push('\n');
     }
     io.write_atomic(blk, al, saved, text.items) catch {};
-    const exit_value = cmd;
-    text.deinit();
-    return exit_value;
+    return cmd;
 }
 
 // clang -### 打的一行切成参数：空格隔开，引号里的是一个，引号里 \ 后面那个字符照原样
@@ -1602,8 +1531,7 @@ fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, 
         io.eprintln($"error: can't write {rsp}");
         return false;
     };
-    const outcome: bool = run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}") }, "linking");
-    return outcome;
+    return run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}") }, "linking");
 }
 
 // 进程内的 lld（薄层的 bs_lld_link）：这个进程已经载着 LLVM 时省掉起 lld 进程、再载一遍 LLVM（约 0.19 s）。
@@ -1862,12 +1790,11 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     var ok: bool = undefined;
     if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext) else {
         var whole = List([]const u8).init(al);
+        defer whole.deinit();
         for x in restore(al, argv.items, stand_in, real_stem) {
             if (x == placeholder) whole.append_slice(objs) else whole.push(x);
         }
-        const exit_value = run_tool(al, whole.items, "linking");
-        whole.deinit();
-        ok = exit_value;
+        ok = run_tool(al, whole.items, "linking");
     }
     if (!ok) return false;
     if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
@@ -2242,19 +2169,19 @@ import std.core.testing;
 test "自举：自己编自己，编出来的编译器再编一个用例、跑起来对" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al);
-    if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir) ?? { arena.deinit(); return error.not_found; };
+    if (dir == null) return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(al, dir) ?? return error.not_found;
     const root = io.path.parent(tc.runtime);
     const out_dir = io.path.join(al, root, "basalt-out/selfhost-stage2");
     const r = build(a, io.path.join(al, root, "selfhost/main.bsl"), .{ .out_dir });
-    #expect(r.ok) catch |cause| { arena.deinit(); return cause; };
+    defer mem.free(a, r.exe);
+    try #expect(r.ok);
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
     const case = io.path.join(al, root, "tests/cases/run/concat.bsl");
-    var res = process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe }) catch |cause| { mem.free(a, r.exe); arena.deinit(); return cause; };
-    defer arena.deinit();
-    defer mem.free(a, r.exe);
+    var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
     defer res.deinit(al);
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
     try #expect(res.code == 0);

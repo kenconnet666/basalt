@@ -83,8 +83,7 @@ const Changes = struct {
                 return self.poll();
             }
         }
-        const code = ev.run(Changes.listen, .{ self, ev.io() });
-        return code;
+        return ev.run(Changes.listen, .{ self, ev.io() });
     }
 
     fn poll(self: *Changes) ?u32 {
@@ -379,6 +378,7 @@ fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
     const ty = types.type_key(a, f.ty.!);
     if (!f.is_export and !f.naked and !f.variadic and !f.captured_by_value and f.captured.len == 0) return ty;
     var key = List(u8).init(a);
+    defer key.deinit();
     key.append_slice(ty);
     if (f.is_export) key.append_slice(" export");
     if (f.naked) key.append_slice(" naked");
@@ -390,9 +390,7 @@ fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
         key.append_slice(":");
         key.append_slice(types.type_key(a, p.ty));
     }
-    const result = key.to_owned_slice();
-    key.deinit();
-    return result;
+    return key.to_owned_slice();
 }
 
 // 同名函数在补丁里新增后，旧的函数指针也可以一直存活。新签名只在安装成功时记入会话。

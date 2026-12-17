@@ -117,8 +117,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const template = asm_template(b, t.data.str, operands, args[0].span) ?? return error_expr(b, s);
     for c in clobbers.items { cons.push(b.al(), c); }
     const constraints = cons.items.join(b.al(), ",");
-    const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
-    return outcome;
+    return mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
 }
 
 const AsmPair = struct { c: []const u8, c_span: ast.Span, v: *ast.Node };
@@ -1736,6 +1735,7 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     x.* = .{ .ok = c, .text = n_text(b, arg.span) };
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
     var parts: RawList(Part) = .{};
+    defer parts.deinit(b.al());
     const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
     if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
@@ -1763,9 +1763,7 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         const failed = mk(b, b.tt().bool_t, s, .{ .unary = .{ .op = .not, .operand = ok } });
         pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } }));
     }
-    const exit_value: *hir.Expr = stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
-    parts.deinit(b.al());
-    return exit_value;
+    return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
 }
 
 const Part = struct { text: []const u8, value: *hir.Expr };
@@ -2572,8 +2570,7 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const count = idx.items.len;
     xs.push(mk(b, tt.array(u32_t, count), mn.span, .{ .array_init = idx.to_owned_slice() }));
-    const outcome: *hir.Expr = intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice());
-    return outcome;
+    return intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice());
 }
 
 // #select(mask, a, b)：mask 为 true 的分量取 a 的，别的取 b 的（标量广播）

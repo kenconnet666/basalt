@@ -649,8 +649,7 @@ const Handshake = struct {
             self.c.hs_hash = .sha384;
             return self.rest(crypto.Sha384, info);
         }
-        const exit_value: !void = self.rest(crypto.Sha256, info);
-        return exit_value;
+        return self.rest(crypto.Sha256, info);
     }
 
     fn client_hello(self: *Handshake, out: *RawList(u8), groups: []const u32, cookie: []const u8) void {
@@ -1539,8 +1538,7 @@ const ServerHandshake = struct {
             self.c.hs_hash = .sha384;
             return self.rest(crypto.Sha384, suite, shared[0..shared_len]);
         }
-        const exit_value: !void = self.rest(crypto.Sha256, suite, shared[0..shared_len]);
-        return exit_value;
+        return self.rest(crypto.Sha256, suite, shared[0..shared_len]);
     }
 
     fn server_hello(self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) void {

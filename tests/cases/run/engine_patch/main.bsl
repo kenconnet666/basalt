@@ -91,6 +91,7 @@ fn sort_small(xs: []usize) void {
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
 fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) bool {
     var out = List(u8).init(a);
+    defer out.deinit();
     var pos: usize = 0;
     for e in p.edits.items {
         out.append_slice(old_text[pos..e.old_start]);
@@ -98,9 +99,7 @@ fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []
         pos = e.old_end;
     }
     out.append_slice(old_text[pos..]);
-    const same = out.items == new_text;
-    out.deinit();
-    return same;
+    return out.items == new_text;
 }
 
 test "随机组合和逐个应用的结果一致" {

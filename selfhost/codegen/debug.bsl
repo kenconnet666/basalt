@@ -507,8 +507,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
-    const outcome: *Md = md;
-    return outcome;
+    return md;
 }
 
 // { tag: 标签枚举, payload: 各个变体的 union }（CodeView 没有 DWARF 的 variant part，两个平台都用普通的 union）
@@ -524,6 +523,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     d.types.put(e.a, t, fwd);
     const lt = e.union_type(t);
     var vars = List(?*Md).init(e.a);
+    defer vars.deinit();
     var bits: u64 = 0;
     var align: u64 = 8;
     for v in ut.variants.items {
@@ -535,6 +535,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     }
     const tag = ut.tag.!;
     var els = List(?*Md).init(e.a);
+    defer els.deinit();
     els.push(api.di_builder_create_member_type(d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag)));
     if (vars.items.len != 0) {
         const pn = fmt.alloc_print(e.names.allocator(), $"{name}.payload");
@@ -543,8 +544,5 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
-    const exit_value = md;
-    els.deinit();
-    vars.deinit();
-    return exit_value;
+    return md;
 }

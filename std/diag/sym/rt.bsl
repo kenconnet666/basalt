@@ -31,7 +31,9 @@ fn lookup(a: mem.Allocator, pc: usize) RawList(Frame) {
 export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
     if (max == 0) return 0;
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     var found = lookup(arena.allocator(), pc);
+    defer found.deinit(arena.allocator());
     const frames = found.items;
     const n = #min(frames.len, max as usize);
     for f, i in frames[0..n], [0..) {
@@ -45,10 +47,7 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
         }
         dst.line = f.line as i32;
     }
-    const exit_value: u32 = n as u32;
-    found.deinit(arena.allocator());
-    arena.deinit();
-    return exit_value;
+    return n as u32;
 }
 
 // 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。

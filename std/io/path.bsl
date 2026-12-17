@@ -129,11 +129,10 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
 pub fn absolute(a: mem.Allocator, p: []const u8) ![]u8 {
     if (is_absolute(p)) return normalize(a, p);
     const here = try process.cwd(a);
+    defer mem.free(a, here);
     const whole = join(a, here, p);
-    const exit_value: ![]u8 = normalize(a, whole);
-    mem.free(a, whole);
-    mem.free(a, here);
-    return exit_value;
+    defer mem.free(a, whole);
+    return normalize(a, whole);
 }
 
 // key 在不在文件夹 dir 里（两个都是 absolute / normalize 规整过的）
@@ -206,33 +205,33 @@ test "io.path：拆、接、规整" {
     try #expect(file_name("a/b/c.bsl") == "c.bsl" and stem("a/b/c.bsl") == "c" and extension("a/b/c.bsl") == ".bsl");
     try #expect(stem(".bsl") == ".bsl" and extension(".bsl") == "");
     const j = join(a, "src", "main.bsl");
-    #expect(j == "src/main.bsl") catch |err| { mem.free(a, j); return err; };
+    defer mem.free(a, j);
+    try #expect(j == "src/main.bsl");
     const j2 = join(a, "src/", "/abs");
-    #expect(j2 == "/abs") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
-    const n = normalize(a, "a/./b/../c//d") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
-    #expect(n == "a/c/d") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    defer mem.free(a, j2);
+    try #expect(j2 == "/abs");
+    const n = try normalize(a, "a/./b/../c//d");
+    defer mem.free(a, n);
+    try #expect(n == "a/c/d");
     if (windows) { // 盘符统一成大写
-        const d = normalize(a, "c:\\x\\..\\y") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-        #expect(d == "C:/y") catch |err| { mem.free(a, d); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-        mem.free(a, d);
+        const d = try normalize(a, "c:\\x\\..\\y");
+        defer mem.free(a, d);
+        try #expect(d == "C:/y");
     }
-    const n2 = normalize(a, "../x/../../y") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    #expect(n2 == "../../y") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    const n3 = normalize(a, "/a/../../b") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    #expect(n3 == "/b") catch |err| { mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const n2 = try normalize(a, "../x/../../y");
+    defer mem.free(a, n2);
+    try #expect(n2 == "../../y");
+    const n3 = try normalize(a, "/a/../../b");
+    defer mem.free(a, n3);
+    try #expect(n3 == "/b");
     const s = sibling(a, "pkg/main.bsl", "util.bsl");
-    #expect(s == "pkg/util.bsl") catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    #expect(inside("/p/src/a.bsl", "/p/src") and !inside("/p/srcx", "/p/src")) catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    defer mem.free(a, s);
+    try #expect(s == "pkg/util.bsl");
+    try #expect(inside("/p/src/a.bsl", "/p/src") and !inside("/p/srcx", "/p/src"));
     const d = display(a, "./a\\b");
-    #expect(d == "a/b") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    const abs = absolute(a, "x/../y.bsl") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    #expect(is_absolute(abs) and abs.ends_with("/y.bsl")) catch |err| { mem.free(a, abs); mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    mem.free(a, abs);
-    mem.free(a, d);
-    mem.free(a, s);
-    mem.free(a, n3);
-    mem.free(a, n2);
-    mem.free(a, n);
-    mem.free(a, j2);
-    mem.free(a, j);
+    defer mem.free(a, d);
+    try #expect(d == "a/b");
+    const abs = try absolute(a, "x/../y.bsl");
+    defer mem.free(a, abs);
+    try #expect(is_absolute(abs) and abs.ends_with("/y.bsl"));
 }

@@ -342,6 +342,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var filters = List([]const u8).init(a);
     defer filters.deinit();
     var options = Options.init(a, argc, argv) catch return 1;
+    defer options.deinit(a);
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg == "--format=json") {
             as_json = true;
@@ -357,6 +358,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         }
     }
     var jobs: RawList(Job) = .{};
+    defer jobs.deinit(a);
     const release_value: Fn() void = || => {
         for j in jobs.items {
             c.free_z(a, j.name);
@@ -364,6 +366,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             mem.free(a, j.unreadable);
         }
     };
+    defer release_value();
     var skipped: u32 = 0;
     for i in [0..count) {
         const t = &tests[i];
@@ -387,6 +390,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     // 先后：并行的按测试表的先后，再是 @serial 的
     const order = mem.alloc(a, usize, jobs.items.len);
+    defer mem.free(a, order);
     var n: usize = 0;
     for j, i in jobs.items, [0..) {
         if (!j.serial) {
@@ -407,6 +411,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var dog: ?thread.Thread(void) = if (debugging) null else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
     if (threads == 0) threads = thread.cpu_count();
     var pool = List(thread.Thread(void)).init(a);
+    defer pool.deinit();
     const want = #min(threads, parallel);
     var spawned: usize = 1; // 主线程也跑
     while (spawned < want) : (spawned += 1) {
@@ -430,10 +435,5 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         w.print($"{r.passed} passed, {r.failed} failed\n") catch {};
     }
     bs_flush_stdout();
-    const exit_value: i32 = if (r.failed > 0) 1 else 0;
-    pool.deinit();
-    mem.free(a, order);
-    release_value(); jobs.deinit(a);
-    options.deinit(a);
-    return exit_value;
+    return if (r.failed > 0) 1 else 0;
 }

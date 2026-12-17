@@ -96,6 +96,7 @@ const Ledger = struct {
     // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时可能跳过清理，只回收。
     fn finish(self: *const Ledger, quiet: bool) bool {
         const items = self.items ?? return false;
+        defer free(items as [*]u8);
         const report = !quiet and self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {
@@ -119,9 +120,7 @@ const Ledger = struct {
             out.flush();
             streams.flush_stdout();
         }
-        const exit_value = report;
-        free(items as [*]u8);
-        return exit_value;
+        return report;
     }
 };
 

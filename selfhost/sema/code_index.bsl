@@ -754,6 +754,7 @@ pub fn instantiate_unused(m: *Checker) bool {
     if (m.src().lazy) return false; // 依赖包里的不管（只看打开的这个包）
     const a = m.al();
     var made: Set(u64) = .{}; // 已经有实例的泛型（声明的地址）
+    defer made.deinit(a);
     var ti = m.instances.iter();
     while (ti.next()) |e| {
         if (e.value.named()) |nd| {
@@ -764,6 +765,7 @@ pub fn instantiate_unused(m: *Checker) bool {
     while (fi.next()) |e| _ = made.put(a, #int_from_ptr(e.value.decl));
     var any = false;
     var seen: Set(u64) = .{};
+    defer seen.deinit(a);
     for n in m.src().module.decls {
         switch (n.data) {
             .var_decl => |v| {
@@ -808,6 +810,7 @@ pub fn instantiate_unused(m: *Checker) bool {
     }
     // 泛型的方法（pub fn map(self, f: Fn(T) $R)）：挂在一个实例（或者普通的类型）上造一份
     var owners = List(*Type).init(a);
+    defer owners.deinit();
     var oi = m.instances.iter();
     while (oi.next()) |e| owners.push(e.value);
     for *s in m.symbols.items {
@@ -841,11 +844,7 @@ pub fn instantiate_unused(m: *Checker) bool {
             any = true;
         }
     }
-    const exit_value = any;
-    owners.deinit();
-    seen.deinit(a);
-    made.deinit(a);
-    return exit_value;
+    return any;
 }
 
 // 接口的这个默认实现展开过没有（ifaces.bsl 的 iface_default 按“声明/类型”记在 defaults 里）

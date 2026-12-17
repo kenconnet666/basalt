@@ -510,8 +510,7 @@ pub const Tools = struct {
             out.fail($"error: can't load {self.shown(a, path)}");
             return null;
         }
-        const outcome: ?Opened = .{ .path, .text, .lines, .an, .unit };
-        return outcome;
+        return .{ .path, .text, .lines, .an, .unit };
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错（同 C++ 版的说法）、给 null
@@ -1265,8 +1264,7 @@ fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const
     var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a = al };
     var srv = mcp.Server.init(io.blocking(), al, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
+    defer srv.deinit();
     srv.run(tools as mcp.Handler) catch {};
-    const exit_value: []const u8 = out.to_owned_slice(al);
-    srv.deinit();
-    return exit_value;
+    return out.to_owned_slice(al);
 }

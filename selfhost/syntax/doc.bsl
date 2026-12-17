@@ -228,9 +228,11 @@ const DocLine = struct {
 fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var d = DocComment{ .span = .{ .begin = lines[0].span.begin, .end = lines[^1].span.end } };
     var paragraphs = List(RawList(u8)).init(a); // 只放外层的数组；里面每段的文字留给结果
+    defer paragraphs.deinit();
     paragraphs.push(.{});
     var tags = List(DocTag).init(a);
     var texts = List(RawList(u8)).init(a); // 每个标签的说明，最后再定（同上，只放外层）
+    defer texts.deinit();
     var fence = false; // ``` 围起来的代码块里
     for l in lines {
         const t = l.text;
@@ -292,10 +294,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         put(a, &body, paragraphs.items[i].items);
     }
     d.body = body.to_owned_slice(a);
-    const exit_value = d;
-    texts.deinit();
-    paragraphs.deinit();
-    return exit_value;
+    return d;
 }
 
 // 整行是一个 // 注释（不是块注释开头的 //* 那一行）时给出 // 后面的文字（去掉一个空格）

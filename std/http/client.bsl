@@ -161,9 +161,8 @@ pub const Client = struct {
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
     pub fn get(self: *const Client, url: []const u8, limit: usize) ![]u8 {
         const resp = try self.fetch(url, .{});
-        const exit_value: ![]u8 = resp.read_all(self.a, limit);
-        resp.deinit();
-        return exit_value;
+        defer resp.deinit();
+        return resp.read_all(self.a, limit);
     }
 
     fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) !*Response {
@@ -316,9 +315,8 @@ pub const Pool = struct {
     // 现在空着的连接数
     pub fn idle_count(self: *Pool) usize {
         var g = self.mu.lock();
-        const exit_value: usize = self.idle.items.len;
-        g.deinit();
-        return exit_value;
+        defer g.deinit();
+        return self.idle.items.len;
     }
 
     fn take(self: *Pool, https: bool, host: []const u8, port: u16) ?*Response {

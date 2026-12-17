@@ -32,11 +32,10 @@ fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *T
         return null;
     }
     var given: RawList(hir.Value) = .{};
+    defer given.deinit(b.al());
     for t in args { given.push(b.al(), .{ .ty = t }); }
     const t = type_instance(&w.mods[s.owner], s.decl.!.data.var_decl, &given, b.at(at));
-    const exit_value: ?*Type = if (is_err(t)) null else t;
-    given.deinit(b.al());
-    return exit_value;
+    return if (is_err(t)) null else t;
 }
 
 // 调 std 的泛型函数 module.name：fixed[k] 是第 k 个形参的编译期实参（类型这些），args[k] 是运行时的实参；

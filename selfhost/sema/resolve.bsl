@@ -898,11 +898,10 @@ pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
 
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps = List(*Type).init(x.al());
+    defer ps.deinit();
     for p in ft.params { ps.push(resolve_type(x, p)); }
     const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
-    const exit_value: *Type = x.tt().function(ps.items, ret);
-    ps.deinit();
-    return exit_value;
+    return x.tt().function(ps.items, ret);
 }
 
 const max_lanes = 256;

@@ -687,6 +687,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 return st(b, n.span, .{ .if_ = .{ .cond = always, .then = s ?? st(b, n.span, .{ .block = new_block(b, n.span) }), .otherwise = null } });
             }
             b.runtime_depth += 1; // 运行时才知道走哪支
+            defer b.runtime_depth -= 1;
             const saved = b.facts.items.len;
             b.assume_choice(cond, true);
             const then = branch(b, i.then);
@@ -697,9 +698,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 b.facts.items = b.facts.items[0..saved];
                 if (otherwise != null and diverges(otherwise)) b.assume_choice(cond, true);
             }
-            const exit_value: ?*hir.Stmt = st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
-            b.runtime_depth -= 1;
-            return exit_value;
+            return st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
         },
         .while_loop => |w| return while_loop(b, n, w),
         .return_expr => |value| return return_stmt(b, n, value),
@@ -774,6 +773,7 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
 fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     b.forget_assigned(n); // 下一轮回到开头时可能已经赋过
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const s = new_while(b);
     loop_attrs(b, s, w.attrs, n.span);
     if (w.capture) |cap| {
@@ -804,9 +804,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         body.stmts.push(b.al(), st(b, w.body.span, .{ .block = inner }));
         s.body = st(b, w.body.span, .{ .block = body });
         _ = b.loops.pop();
-        const outcome: ?*hir.Stmt = st(b, n.span, .{ .while_ = s });
-        b.runtime_depth -= 1;
-        return outcome;
+        return st(b, n.span, .{ .while_ = s });
     }
     var cond = expr(b, w.cond, b.tt().bool_t);
     if (cond.data == .bool_ and cond.data.bool_) {
@@ -827,9 +825,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     s.body = branch(b, w.body);
     b.pop_scope();
     _ = b.loops.pop();
-    const outcome: ?*hir.Stmt = st(b, n.span, .{ .while_ = s });
-    b.runtime_depth -= 1;
-    return outcome;
+    return st(b, n.span, .{ .while_ = s });
 }
 
 // return; 明确选择 void。null 即使同样没有载荷，也必须写 return null。
@@ -1670,8 +1666,10 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     const tt = b.tt();
     const w = b.x.c.w;
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const outer = new_block(b, n.span);
     b.push_scope();
+    defer b.pop_scope();
     var subj = check(b, sw.operand, null);
     if (subj.ty.data == .untyped_int) subj = coerce(b, subj, tt.int_t(64, true, false));
     var sty = subj.ty;
@@ -1696,6 +1694,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     const ct: ?CtKey = if (usable and sw.label.len == 0 and !guarded_any and !tup) ct_key(b, subj, ut) else null;
     const kc = ct ?? CtKey{};
     var ct_prongs = List(CtProng).init(b.al());
+    defer ct_prongs.deinit();
     // 带标签的 switch（sw: switch (x) { … continue :sw y; … }，syntax.md 第 7 节，同 Zig 0.14）：被 switch 的值放进隐藏的变量，
     // 整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环
     var dispatch_loop: ?*hir.While = null;
@@ -1731,7 +1730,9 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     var otherwise: ?*hir.Stmt = null;
     var otherwise_hint: hir.Hint = .none;
     var seen: RawList(SeenRange) = .{}; // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
+    defer seen.deinit(b.al());
     var seen_names: RawList([]const u8) = .{}; // 错误名字、字符串
+    defer seen_names.deinit(b.al());
     var has_else = false;
     var typed = !untyped;
     const prongs = expand_prongs(b, sw, ut);
@@ -1914,13 +1915,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
         const then = ct_then ?? st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
         outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }), .then, .otherwise = null } }));
-        const outcome: ?*hir.Stmt = st(b, n.span, .{ .block = outer });
-        seen_names.deinit(b.al());
-        seen.deinit(b.al());
-        ct_prongs.deinit();
-        b.pop_scope();
-        b.runtime_depth -= 1;
-        return outcome;
+        return st(b, n.span, .{ .block = outer });
     }
     var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = key, .cases = cases.to_owned_slice(), .otherwise, .otherwise_hint } });
     if (chain) {
@@ -1942,13 +1937,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         _ = b.loops.pop();
     }
     outer.stmts.push(b.al(), dispatch);
-    const outcome: ?*hir.Stmt = st(b, n.span, .{ .block = outer });
-    seen_names.deinit(b.al());
-    seen.deinit(b.al());
-    ct_prongs.deinit();
-    b.pop_scope();
-    b.runtime_depth -= 1;
-    return outcome;
+    return st(b, n.span, .{ .block = outer });
 }
 
 // 编译期的 switch 走到的分支：第一个对上的，都没对上是 else。只查它的体（不算运行时的分支：同编译期的 if，里面能改 comptime var），
@@ -2101,6 +2090,7 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
     }
     const info = tup.data.struct_;
     var ts = List(*Type).init(b.al());
+    defer ts.deinit();
     var vs = List(*hir.Expr).init(b.al());
     for f, i in info.fields.items, [0..) {
         var elem = mk(b, f.ty, c.span, .{ .field = .{ .base = subj, .index = i as u32 } });
@@ -2112,9 +2102,7 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
         ts.push(elem.ty);
         vs.push(elem);
     }
-    const exit_value: *hir.Expr = mk(b, b.tt().tuple(ts.items), c.span, .{ .struct_init = vs.to_owned_slice() });
-    ts.deinit();
-    return exit_value;
+    return mk(b, b.tt().tuple(ts.items), c.span, .{ .struct_init = vs.to_owned_slice() });
 }
 
 fn mark_seen(b: *Body, seen: *RawList(SeenRange), lo: i512, hi: i512, span: ast.Span, what: []const u8, guarded: bool) bool {
@@ -2814,6 +2802,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
     const w = b.x.c.w;
     const tt = b.tt();
     var vars = List(CtVal).init(b.al());
+    defer vars.deinit();
     var it = b.ct_vars.iter();
     while (it.next()) |e| {
         const v = b.ct_values.get(e.key) ?? continue;
@@ -2849,9 +2838,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
         if (r != null and r.data == .struct_init and i < r.data.struct_init.len) v = r.data.struct_init[i];
         b.ct_values.put(b.al(), x.local, v);
     }
-    const exit_value: *hir.Stmt = st(b, at, .{ .block = new_block(b, at) });
-    vars.deinit();
-    return exit_value;
+    return st(b, at, .{ .block = new_block(b, at) });
 }
 
 // 顶层的 comptime { … }：一个编译期跑一次的函数（不生成；断言布局、查编译期算的表对不对用），模块的函数体都查完以后跑

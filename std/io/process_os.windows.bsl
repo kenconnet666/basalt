@@ -66,10 +66,9 @@ pub fn os_args(a: mem.Allocator) !Args {
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
     const line = mem.alloc(a, u8, len as usize);
+    defer mem.free(a, line);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
-    const exit_value: !Args = split_command_line(a, line);
-    mem.free(a, line);
-    return exit_value;
+    return split_command_line(a, line);
 }
 
 pub fn os_cwd(a: mem.Allocator) ![]u8 {

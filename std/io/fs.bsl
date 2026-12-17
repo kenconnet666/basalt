@@ -534,12 +534,11 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
     const tmp = mem.alloc(a, u8, path.len + suffix.len + 16);
+    defer mem.free(a, tmp);
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
     for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
-    const result = replace_file(io, tmp, path, data);
-    mem.free(a, tmp);
-    return result;
+    return replace_file(io, tmp, path, data);
 }
 
 fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) !void {

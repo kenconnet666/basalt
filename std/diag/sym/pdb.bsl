@@ -49,31 +49,32 @@ pub const Msf = struct {
         const ndir = dir_bytes.div_ceil(bs);
         // 目录自己也散在几个块里，块号写在块表那一块里
         const dir = mem.alloc(a, u8, ndir * bs);
+        defer mem.free(a, dir);
         for i in [0..ndir) {
-            const blk = (u32_at(data, map_block * bs + i * 4) catch |err| { mem.free(a, dir); return err; }) as usize;
-            if ((blk + 1) * bs > data.len) { mem.free(a, dir); return error.bad_pdb; };
+            const blk = (try u32_at(data, map_block * bs + i * 4)) as usize;
+            if ((blk + 1) * bs > data.len) return error.bad_pdb;
             mem.copy(dir[i * bs .. (i + 1) * bs], data[blk * bs .. (blk + 1) * bs]);
         }
-        const n = (u32_at(dir, 0) catch |err| { mem.free(a, dir); return err; }) as usize;
-        if (4 + n * 4 > dir_bytes) { mem.free(a, dir); return error.bad_pdb; };
+        const n = (try u32_at(dir, 0)) as usize;
+        if (4 + n * 4 > dir_bytes) return error.bad_pdb;
         const sizes = mem.alloc(a, u32, n);
+        errdefer mem.free(a, sizes); // 成功时这三份交给 Msf
         const starts = mem.alloc(a, u32, n + 1);
+        errdefer mem.free(a, starts);
         var total: usize = 0;
         for i in [0..n) {
-            var sz = u32_at(dir, 4 + i * 4) catch |err| { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; };
+            var sz = try u32_at(dir, 4 + i * 4);
             if (sz == 0xffffffff) sz = 0; // 删掉的流
             sizes[i] = sz;
             starts[i] = total as u32;
             total += (sz as usize + bs - 1) / bs;
         }
         starts[n] = total as u32;
-        if (4 + n * 4 + total * 4 > dir_bytes) { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return error.bad_pdb; };
+        if (4 + n * 4 + total * 4 > dir_bytes) return error.bad_pdb;
         const blocks = mem.alloc(a, u32, total);
-        for i in [0..total) { blocks[i] = u32_at(dir, 4 + n * 4 + i * 4) catch |err| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; }; }
-        const outcome: !Msf = .{ .data, .block_size = bs, .sizes, .starts, .blocks };
-        if (outcome) |_| {} else |_| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); }
-        mem.free(a, dir);
-        return outcome;
+        errdefer mem.free(a, blocks);
+        for i in [0..total) { blocks[i] = try u32_at(dir, 4 + n * 4 + i * 4); }
+        return .{ .data, .block_size = bs, .sizes, .starts, .blocks };
     }
 
     pub fn deinit(self: *Msf, a: mem.Allocator) void {
@@ -141,29 +142,34 @@ pub const Pdb = struct {
     // data 是整个 .pdb 的字节（要活得比 Pdb 久）
     pub fn open(a: mem.Allocator, data: []const u8) !Pdb {
         var msf = try Msf.open(a, data);
-        const info = msf.stream(a, 1) catch |err| { msf.deinit(a); return err; };
+        errdefer msf.deinit(a); // 成功时 msf、names、模块表、节贡献交给 Pdb
+        const info = try msf.stream(a, 1);
+        defer mem.free(a, info);
         var guid: [16]u8 = undefined;
-        if (info.len < 28) { mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
+        if (info.len < 28) return error.bad_pdb;
         for i in [0..16) { guid[i] = info[12 + i]; }
-        const age = u32_at(info, 8) catch |err| { mem.free(a, info); msf.deinit(a); return err; };
-        const names_idx = named_stream(info, "/names") catch |err| { mem.free(a, info); msf.deinit(a); return err; };
-        const names = if (names_idx != null) (msf.stream(a, names_idx) catch |err| { mem.free(a, info); msf.deinit(a); return err; }) else mem.alloc(a, u8, 0);
+        const age = try u32_at(info, 8);
+        const names_idx = try named_stream(info, "/names");
+        const names = if (names_idx != null) (try msf.stream(a, names_idx)) else mem.alloc(a, u8, 0);
+        errdefer mem.free(a, names);
 
-        const dbi = msf.stream(a, 3) catch |err| { mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; };
-        if (dbi.len < 64) { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
-        const modi_size = (u32_at(dbi, 24) catch |err| { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; }) as usize;
-        const contr_size = (u32_at(dbi, 28) catch |err| { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; }) as usize;
-        if (64 + modi_size + contr_size > dbi.len) { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
+        const dbi = try msf.stream(a, 3);
+        defer mem.free(a, dbi);
+        if (dbi.len < 64) return error.bad_pdb;
+        const modi_size = (try u32_at(dbi, 24)) as usize;
+        const contr_size = (try u32_at(dbi, 28)) as usize;
+        if (64 + modi_size + contr_size > dbi.len) return error.bad_pdb;
 
         // 模块表：每项 64 字节的头、模块名、对象文件名（各以 0 结束），整体对齐到 4
         var mods = List(Module).init(a);
+        errdefer mods.deinit();
         var at: usize = 64;
         while (at + 64 <= 64 + modi_size) {
             mods.push(.{
-                .stream = u16_at(dbi, at + 34) catch |err| { mods.deinit(); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
-                .sym_bytes = u32_at(dbi, at + 36) catch |err| { mods.deinit(); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
-                .c11_bytes = u32_at(dbi, at + 40) catch |err| { mods.deinit(); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
-                .c13_bytes = u32_at(dbi, at + 44) catch |err| { mods.deinit(); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
+                .stream = try u16_at(dbi, at + 34),
+                .sym_bytes = try u32_at(dbi, at + 36),
+                .c11_bytes = try u32_at(dbi, at + 40),
+                .c13_bytes = try u32_at(dbi, at + 44),
             });
             var e = at + 64;
             e += cstr_at(dbi, e).len + 1;
@@ -173,14 +179,7 @@ pub const Pdb = struct {
 
         // 节贡献：版本号（Ver60 一项 28 字节，V2 一项 32 字节）+ 一串；按段号:偏移找到哪个模块的代码
         var cs = List(Contrib).init(a);
-        errdefer msf.deinit(a);
-        defer mem.free(a, info);
-        errdefer mem.free(a, names);
-        defer mem.free(a, dbi);
-        errdefer {
-            cs.deinit();
-            mods.deinit();
-        }
+        errdefer cs.deinit();
         const cb = 64 + modi_size;
         if (contr_size >= 4) {
             const ver = try u32_at(dbi, cb);

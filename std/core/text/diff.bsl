@@ -450,17 +450,16 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
 // 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
 pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) ![]Edit {
     const hunks = try lines(a, before, after, algorithm);
+    defer mem.free(a, hunks);
     var lx = line_starts(a, before); // 去掉的公共的头停在行首：两边的行号对得上整个文字的行
+    defer lx.deinit(a);
     var ly = line_starts(a, after);
+    defer ly.deinit(a);
     const out = mem.alloc(a, Edit, hunks.len);
     for h, i in hunks, [0..) {
         out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
     }
-    const outcome: ![]Edit = out;
-    ly.deinit(a);
-    lx.deinit(a);
-    mem.free(a, hunks);
-    return outcome;
+    return out;
 }
 
 // 按行比，写成统一格式（同 diff -u / git diff 的段，不带文件头）：每段先是 "@@ -旧的起始行,行数 +新的起始行,行数 @@"，

@@ -519,9 +519,13 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     const other = e.new_block("enum.name.other");
     const sw = e.api.build_switch(e.b, v, other, et.members.items.len as u32);
     var ptrs = List(?*llvm.Value).init(e.a);
+    defer ptrs.deinit();
     var lens = List(?*llvm.Value).init(e.a);
+    defer lens.deinit();
     var from = List(?*llvm.BasicBlock).init(e.a);
+    defer from.deinit();
     var seen = List(i128).init(e.a);
+    defer seen.deinit();
     for m in et.members.items {
         if (seen.items.contains(m.value)) continue;
         seen.push(m.value);
@@ -539,12 +543,7 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     from.push(other);
     e.br(end);
     e.at_end(end);
-    const exit_value: Val = .{ .a = e.phi(e.ptr_t(), ptrs.items, from.items), .b = e.phi(e.usize_t(), lens.items, from.items) };
-    seen.deinit();
-    from.deinit();
-    lens.deinit();
-    ptrs.deinit();
-    return exit_value;
+    return .{ .a = e.phi(e.ptr_t(), ptrs.items, from.items), .b = e.phi(e.usize_t(), lens.items, from.items) };
 }
 
 // 接口值：（指针, 函数表）。函数表 linkonce_odr：哪个模块转换就在哪个模块里放一份，链接时只留一份
@@ -1066,7 +1065,9 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
     });
     var name: []const u8 = "bs_expect";
     var ps = List(?*llvm.Type).init(e.a);
+    defer ps.deinit();
     var vs = List(?*llvm.Value).init(e.a);
+    defer vs.deinit();
     ps.append_slice(&.{ t1, t16, p });
     vs.append_slice(&.{ ok, code, text });
     switch (kind) {
@@ -1120,10 +1121,7 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
     }
     api.add_attribute_at_index(f.func, 0, e.enum_attr("zeroext"));
     api.add_call_site_attribute(ci, 0, e.enum_attr("zeroext"));
-    const exit_value = ci;
-    vs.deinit();
-    ps.deinit();
-    return exit_value;
+    return ci;
 }
 
 // ---------------------------------------------------------------- #hash

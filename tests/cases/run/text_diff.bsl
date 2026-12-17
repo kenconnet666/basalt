@@ -35,7 +35,9 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize 
 fn edit_distance(a: []const u32, b: []const u32) usize {
     const al = testing.allocator();
     var prev = mem.alloc(al, usize, b.len + 1);
+    defer mem.free(al, prev);
     var cur = mem.alloc(al, usize, b.len + 1);
+    defer mem.free(al, cur);
     for j in [0 .. b.len + 1) { prev[j] = j; }
     for i in [1 .. a.len + 1) {
         cur[0] = i;
@@ -44,10 +46,7 @@ fn edit_distance(a: []const u32, b: []const u32) usize {
         prev = cur;
         cur = t;
     }
-    const dist = prev[b.len];
-    mem.free(al, cur);
-    mem.free(al, prev);
-    return dist;
+    return prev[b.len];
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关

@@ -229,9 +229,8 @@ pub const Documents = struct {
 
     pub fn contains(self: *Documents, uri: []const u8) bool {
         var g = self.lock.lock(self.fs);
-        const exit_value: bool = self.map.contains(uri);
-        g.deinit();
-        return exit_value;
+        defer g.deinit();
+        return self.map.contains(uri);
     }
 
     // 开着的文档的 URI（各拷一份，从 a 分配）
@@ -250,9 +249,8 @@ pub const Documents = struct {
 
     pub fn len(self: *Documents) usize {
         var g = self.lock.lock(self.fs);
-        const exit_value: usize = self.map.len();
-        g.deinit();
-        return exit_value;
+        defer g.deinit();
+        return self.map.len();
     }
 };
 

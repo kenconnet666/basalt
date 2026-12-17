@@ -510,8 +510,7 @@ pub const Debugger = struct {
         const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
         var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
         const left = expr.sum(0) catch return true;
-        const stop = (expr.comparison(left) catch return true) ?? true;
-        return stop;
+        return (expr.comparison(left) catch return true) ?? true;
     }
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {

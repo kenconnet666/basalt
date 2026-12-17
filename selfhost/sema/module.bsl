@@ -44,6 +44,7 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     var out = List(u8).init(a);
     for _ in [0..lead) { out.push('_'); }
     var words: RawList([]const u8) = .{};
+    defer words.deinit(a);
     name_words(a, name[lead..], &words);
     for w in words.items {
         if (!pascal and out.items.len > lead) out.push('_');
@@ -52,9 +53,7 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
             out.push(x);
         }
     }
-    const exit_value: []const u8 = out.to_owned_slice();
-    words.deinit(a);
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 // ---------------------------------------------------------------- 收名字（三步的第一步，所有模块都收完再解析）

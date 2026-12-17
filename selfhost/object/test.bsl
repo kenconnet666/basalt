@@ -277,28 +277,27 @@ test "目标文件写出：跨页探测的起点、完整页和尾部" {
     for win in ([_]bool{ false, true }) {
         for n in ([_]u32{ 4080, 4096, 4112, 8192, 12272, 524272, 524288 }) {
             var arena = mem.Arena.init(testing.allocator());
+            defer arena.deinit();
             const locals = [_]x64.Local{.{ .name = "bottom", .slot = if (win) n - 32 else n }};
             const lines = [_]x64.Line{.{ .offset = 0, .line = 1 }};
             const f = x64.Function{ .name = "boundary", .source = "boundary.bsl", .line = 1, .body = "\x31\xc0", .lines = &lines, .locals = &locals };
-            const frame = f.layout(&arena, win) catch |err| { arena.deinit(); return err; };
-            #expect(frame.stack == n and frame.prologue == frame.body_at) catch |err| { arena.deinit(); return err; };
+            const frame = try f.layout(&arena, win);
+            try #expect(frame.stack == n and frame.prologue == frame.body_at);
             if (n < 4096) {
-                #expect(frame.alloc_end == 8 and frame.fp_end == 16) catch |err| { arena.deinit(); return err; };
-                arena.deinit();
+                try #expect(frame.alloc_end == 8 and frame.fp_end == 16);
                 continue;
             }
             // 两边循环的终点都是向下取整到完整页。尾数为零时不能额外访问下一页。
             const disp = mem.read(i32, frame.code[8..].ptr, .little);
-            #expect(disp == -((n - n % 4096) as i32)) catch |err| { arena.deinit(); return err; };
+            try #expect(disp == -((n - n % 4096) as i32));
             if (win) {
-                #expect(frame.fp_end == frame.prologue) catch |err| { arena.deinit(); return err; };
-                #expect(frame.alloc_end == (if (n % 4096 == 0) 34 else 41)) catch |err| { arena.deinit(); return err; };
-                #expect(mem.read(u32, frame.code[frame.alloc_end - 4 ..].ptr, .little) == n) catch |err| { arena.deinit(); return err; };
+                try #expect(frame.fp_end == frame.prologue);
+                try #expect(frame.alloc_end == (if (n % 4096 == 0) 34 else 41));
+                try #expect(mem.read(u32, frame.code[frame.alloc_end - 4 ..].ptr, .little) == n);
             } else {
-                #expect(frame.fp_end == 4 and frame.prologue == frame.alloc_end) catch |err| { arena.deinit(); return err; };
-                #expect(frame.prologue == (if (n % 4096 == 0) 27 else if (n % 4096 <= 127) 34 else 37)) catch |err| { arena.deinit(); return err; };
+                try #expect(frame.fp_end == 4 and frame.prologue == frame.alloc_end);
+                try #expect(frame.prologue == (if (n % 4096 == 0) 27 else if (n % 4096 <= 127) 34 else 37));
             }
-            arena.deinit();
         }
     }
 }
