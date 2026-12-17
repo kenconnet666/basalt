@@ -34,7 +34,7 @@ const Scoped = struct {
 };
 
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
-const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool };
+const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool, dead: bool = false }; // dead：之后又赋了可能为空的值
 const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32 };
 
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
@@ -100,15 +100,26 @@ pub const Body = struct {
     }
 
     pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
+        if (cond.data == .logical) { // a and b 成立、a or b 不成立时，两边都定了
+            const l = cond.data.logical;
+            if (l.is_and == yes) {
+                self.assume_choice(l.lhs, yes);
+                self.assume_choice(l.rhs, yes);
+            }
+            return;
+        }
         if (cond.data != .compare) return;
         const cmp = cond.data.compare;
         if (cmp.lhs.data == .opt_has and cmp.rhs.data == .bool_ and !cmp.rhs.data.bool_) { // x == null / x != null
             const o = cmp.lhs.data.opt_has;
             const has = yes == (cmp.op == .ne);
             var l: ?*hir.Local = self.captured_source(o);
+            var captured = l != null;
             if (o.data == .local) l = o.data.local;
             if (has and l != null) {
-                if (!l.!.is_mut) self.facts.push(self.al(), .{ .local = l.!, .variant = 1, .matches = true }).!;
+                // var 经闭包读的不收窄（外层随时能改）；自己的 var 要没人能绕过赋值去改它
+                const holds = if (captured) !l.!.is_mut else self.narrowable(l.!);
+                if (holds) self.facts.push(self.al(), .{ .local = l.!, .variant = 1, .matches = true }).!;
             }
             return;
         }
@@ -131,11 +142,52 @@ pub const Body = struct {
         var q: ?*Body = self;
         while (q != null) {
             for f in q.!.facts.items {
-                if (f.local == found and f.matches) return true;
+                if (f.local == found and f.matches and !f.dead and !f.local.is_mut) return true;
             }
             q = q.!.parent;
         }
         return false;
+    }
+
+    // var 能不能在判过空以后当载荷：函数里没有对它取地址，闭包里也没给它赋可能为空的值
+    fn narrowable(self: *Body, l: *hir.Local) bool {
+        if (!l.is_mut) return true;
+        if (self.func == null) return false;
+        const body = self.func.!.decl.body;
+        if (body == null) return false;
+        var all: List(*ast.Node) = .{};
+        defer all.deinit(self.al());
+        ast.walk(self.al(), body, &all).!;
+        var names: List([]const u8) = .{};
+        defer names.deinit(self.al());
+        for x in all.items {
+            if (x.data == .unary) {
+                const u = x.data.unary;
+                if (u.op == .amp and u.operand.data == .ident) names.push(self.al(), u.operand.data.ident).!;
+            }
+            if (x.data == .lambda) {
+                const inside = x.data.lambda.body;
+                if (inside != null) assigned_names(self.al(), inside, &names);
+            }
+        }
+        for name in names.items {
+            if (name == l.name) return false;
+        }
+        return true;
+    }
+
+    // n 里给这些名字赋了可能为空的值：之前判过的不再算数（赋值处、进循环前）
+    pub fn forget_assigned(self: *Body, n: *ast.Node) void {
+        if (self.facts.items.len == 0) return;
+        var names: List([]const u8) = .{};
+        defer names.deinit(self.al());
+        assigned_names(self.al(), n, &names);
+        for *f in self.facts.items {
+            if (f.local.ty.data != .optional) continue;
+            for name in names.items {
+                if (name == f.local.name) f.dead = true;
+            }
+        }
     }
 
     // o 是经闭包上下文读的外层变量时，它是哪一个
@@ -155,7 +207,7 @@ pub const Body = struct {
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
             if (self.keep_optional) return null;
             for f in self.facts.items {
-                if (f.local == l and f.matches) return mk(self, l.ty.data.optional, span, .{ .opt_value = .{ .opt = local_ref(self, l, span), .checked = false } });
+                if (f.local == l and f.matches and !f.dead) return mk(self, l.ty.data.optional, span, .{ .opt_value = .{ .opt = local_ref(self, l, span), .checked = false } });
             }
             return null;
         }
@@ -778,6 +830,7 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
 }
 
 fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
+    b.forget_assigned(n); // 下一轮回到开头时可能已经赋过
     b.runtime_depth += 1;
     const s = new_while(b);
     loop_attrs(b, s, w.attrs, n.span);
@@ -1166,6 +1219,34 @@ pub fn compound_op(k: Tok) ?hir.BinOp {
     };
 }
 
+// 一眼看得出不是 null 的值：赋给判过空的变量以后它还是非空
+fn surely_present(n: *const ast.Node) bool {
+    if (n.data == .int_lit or n.data == .float_lit or n.data == .string_lit or n.data == .istring) return true;
+    if (n.data != .binary) return false;
+    const op = n.data.binary.op;
+    return op != .kw_orelse and op != .kw_catch;
+}
+
+fn assigned_names(a: mem.Allocator, n: *ast.Node, out: *List([]const u8)) void {
+    var all: List(*ast.Node) = .{};
+    defer all.deinit(a);
+    ast.walk(a, n, &all).!;
+    for x in all.items {
+        if (x.data != .assign) continue;
+        const s = x.data.assign;
+        if (s.op != .eq or surely_present(s.rhs)) continue;
+        if (s.lhs.data == .ident) out.push(a, s.lhs.data.ident).!;
+        if (s.lhs.data == .anon_init) {
+            var parts: List(*ast.Node) = .{};
+            defer parts.deinit(a);
+            ast.walk(a, s.lhs, &parts).!;
+            for p in parts.items {
+                if (p.data == .ident) out.push(a, p.data.ident).!;
+            }
+        }
+    }
+}
+
 fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .anon_init and a.op == .eq) return destructure_assign(b, n, a);
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
@@ -1182,7 +1263,8 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         if (e.ty.is_untyped()) e = mk(b, b.tt().void_t, a.rhs.span, .undef); // 丢掉一个字面量：什么都不用算
         return st(b, n.span, .{ .expr = e });
     }
-    const lhs = check(b, a.lhs, null);
+    // 整个赋值要的是变量本身（判过空也不缩小）；复合赋值改的是载荷
+    const lhs = if (a.op == .eq) check_optional(b, a.lhs) else check(b, a.lhs, null);
     if (lhs.data == .local) lhs.data.local.reassigned = true;
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
@@ -1195,6 +1277,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
     if (a.op == .eq) {
         const rhs = expr(b, a.rhs, lhs.ty);
+        b.forget_assigned(n);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
         if (lhs.data == .local) lhs.data.local.points_to = escaping_local(rhs); // 最后一次赋值指着谁
         return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
@@ -2389,6 +2472,7 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for k in [lo..hi) → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
+    b.forget_assigned(n);
     if (!f.is_await) {
         if (f.comptime_source) return specialized_for(b, n, f);
         for src in f.operands {

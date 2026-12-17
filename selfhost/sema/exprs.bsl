@@ -763,7 +763,11 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
             shadow_expr(b, bin.rhs); // 语言服务器仍然索引短路右侧的引用，不生成运行时代码。
             return k0;
         }
+        // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
+        const saved = b.facts.items.len;
+        b.assume_choice(x, k == .kw_and);
         const y = expr(b, bin.rhs, tt.bool_t);
+        b.facts.items = b.facts.items[0..saved];
         return mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = k == .kw_and, .lhs = x, .rhs = y } });
     }
     if (cmp_op(k)) |c| return compare(b, n, bin, c);

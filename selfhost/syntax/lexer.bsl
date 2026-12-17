@@ -653,7 +653,7 @@ const Lexer = struct {
             ':' => Op.of(1, .colon),
             '~' => if (c1 == '>') Op.of(2, .tilde_gt) else Op.of(1, .tilde),
             '.' => if (c1 == '.' and c2 == '.') Op.of(3, .dot3) else if (c1 == '.' and c2 == '=') Op.of(3, .dot2_eq) else if (c1 == '.') Op.of(2, .dot2) else if (c1 == '*') Op.of(2, .dot_star) else if (c1 == '?') Op.of(2, .dot_question) else if (c1 == '!') Op.of(2, .dot_bang) else if (c1 == '{') Op.of(2, .dot_brace) else Op.of(1, .dot),
-            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else Op.of(1, .question),
+            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else if (c1 == '?') Op.of(2, .kw_orelse) else Op.of(1, .question), // ?? 就是“没有值时”（过渡期和 orelse 同一个记号）
             '=' => if (c1 == '=') Op.of(2, .eq_eq) else if (c1 == '>') Op.of(2, .fat_arrow) else Op.of(1, .eq),
             '!' => if (c1 == '=') Op.of(2, .bang_eq) else Op.of(1, .bang),
             '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else if (c1 == '|' and c2 == '>') Op.of(3, .lt_pipe_gt) else if (c1 == '|') Op.of(2, .lt_pipe) else if (c1 == '>') Op.of(2, .lt_gt) else if (c1 == '+' and c2 == '>') Op.of(3, .lt_plus_gt) else if (c1 == '*' and c2 == '>') Op.of(3, .lt_star_gt) else Op.of(1, .lt),
