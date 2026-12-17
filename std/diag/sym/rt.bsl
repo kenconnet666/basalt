@@ -1,10 +1,13 @@
-// 给 C 运行时（runtime/basalt_rt.c）调的符号化入口：panic 的调用栈、崩溃报告、分配器泄漏的位置。
-// 编译器在能符号化的目标上（Windows 的 PE + PDB、Linux / 安卓的 ELF + DWARF）总把这个模块读进来；
-// 运行时用 BS_SYM_BSL 选择自研查询；没有它或查不到时退回 DbgHelp / libbacktrace。
-// 调用方自己加锁（运行时的 bs_sym_lock）：这里的全局状态不是线程安全的。
+// 符号化的入口：panic 的调用栈、崩溃报告、分配器泄漏的位置（std.diag.runtime.frames 和运行时调 bs_symbolize_frames）。
+// 编译器在能符号化的目标上（Windows 的 PE + PDB、Linux / 安卓的 ELF + DWARF）总把这个模块读进来，
+// 不用 DbgHelp、libbacktrace；别的目标（macOS、s390x）运行时自己带 libbacktrace 的那份。
+// 全局的状态不是线程安全的：都经 bs_symbolize_frames 的锁。
 
+import builtin;
 import std.core.mem;
 import std.core.collections.{RawList};
+import std.thread.sync.{SpinLock};
+import std.io.process;
 import .frame.{Frame};
 import std.diag.runtime.frames.{FrameInfo};
 import .symbolizer.{Symbolizer};
@@ -48,6 +51,52 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
         dst.line = f.line as i32;
     }
     return n as u32;
+}
+
+// 整个进程一把锁：测试并行跑时一个测试 panic 打调用栈、别的测试报泄漏会同时进来
+var lock: SpinLock = .{};
+var cwd_buf: [512]u8 = undefined;
+var cwd_len: usize = 0;
+
+// 一个返回地址的全部内联层（最内层在前）；查不到的给一层 "?"。路径在当前目录下面的显示成相对的（同 panic 报的位置）
+export fn bs_symbolize_frames(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
+    if (max == 0) return 0;
+    var held = lock.lock();
+    defer held.deinit();
+    var n = bs_sym_lookup_frames(#int_from_ptr(pc), out, max);
+    if (n == 0) {
+        out[0] = #zero(FrameInfo);
+        put(&out[0].func, out[0].func.len, "?");
+        n = 1;
+    }
+    for i in [0..n) { trim_cwd(&out[i]); }
+    return n;
+}
+
+// 调试信息里的路径是绝对的（CodeView 拼上了目录）：去掉当前目录的前缀（Windows 上不分大小写）
+fn trim_cwd(f: *FrameInfo) void {
+    if (cwd_len == 0) {
+        const dir = process.cwd(mem.c_allocator()) catch return;
+        defer mem.free(mem.c_allocator(), dir);
+        if (dir.len >= cwd_buf.len) return;
+        for c, i in dir, [0..) { cwd_buf[i] = if (c == '\\') '/' else c; }
+        cwd_len = dir.len;
+    }
+    const cwd = cwd_buf[0..cwd_len];
+    const path = f.path();
+    if (path.len <= cwd.len or path[cwd.len] != '/') return;
+    for c, i in cwd, [0..) {
+        const p = path[i];
+        const same = if (builtin.os == .windows) lower(p) == lower(c) else p == c;
+        if (!same) return;
+    }
+    const rest = path.len - cwd.len - 1;
+    for i in [0..rest) { f.file[i] = f.file[cwd.len + 1 + i]; }
+    f.file[rest] = 0;
+}
+
+fn lower(c: u8) u8 {
+    return if (c >= 'A' and c <= 'Z') c + 32 else c;
 }
 
 // 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。

@@ -71,10 +71,14 @@ pub fn os_args(a: mem.Allocator) !Args {
     return split_command_line(a, line);
 }
 
+// 先问要多长再在堆上要（栈上放 32K 个 u16 在协程的小栈上会溢出：协程里 panic 打调用栈时就要它）
 pub fn os_cwd(a: mem.Allocator) ![]u8 {
-    var w: [32768]u16 = undefined;
-    const n = GetCurrentDirectoryW(w.len as u32, &w);
-    if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
+    const need = GetCurrentDirectoryW(0, null); // 带结尾的 0
+    if (need == 0) return mem.dupe(a, u8, ".");
+    const w = mem.alloc(a, u16, need);
+    defer mem.free(a, w);
+    const n = GetCurrentDirectoryW(need, w.ptr);
+    if (n == 0 or n >= need) return mem.dupe(a, u8, ".");
     var long: [1024]u16 = undefined;
     return utf8_of(a, long_form(w[0..n], &long));
 }
@@ -425,7 +429,7 @@ extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn GetCommandLineW() [*]const u16;
-extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
+extern fn GetCurrentDirectoryW(size: u32, buf: ?[*]u16) u32;
 extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
 extern fn GetLongPathNameW(short: [*]const u16, long: [*]u16, len: u32) u32;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;

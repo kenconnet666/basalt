@@ -219,7 +219,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |
-| 符号化 | `bs_symbolize_frames` | U/U | U/U | `diag.runtime.frames` → C 持锁调用 `diag.sym.rt`，按容量填入 `BsFrameInfo`，解锁后输出。ELF 主程序和共享库的 DWARF、独立调试文件与函数名由 Basalt 读取，压缩段和未命中地址仍由平台后备处理 |
+| 符号化 | `bs_symbolize_frames` | U/U | D/D | `diag.runtime.frames` → `diag.sym.rt`（自己的锁、去掉当前目录前缀，按容量填入 `BsFrameInfo`）。PE + PDB、ELF 主程序和共享库的 DWARF、独立调试文件与函数名都由 basalt 读，查不到的给 `?`；不再用 DbgHelp 的符号、Linux 不再编 libbacktrace。认不得映像格式的目标（macOS、s390x）运行时还带 libbacktrace 的那份 |
 | 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数。C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |

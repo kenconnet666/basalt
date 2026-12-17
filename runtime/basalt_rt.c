@@ -62,62 +62,33 @@ void bs_platform_init(void) {
 
 // panic：打出消息和位置（带 #line 时是 .bsl 的行），退出码 101
 // ---------------------------------------------------------------- 栈回溯（panic 时打出调用栈、分配器记分配处，std.md 第 7 节）
-// 帧的位置带 #line，就是 .bsl 的文件和行；运行时自己的帧（bs_ 开头）不打，到 C 的 main 为止。
-// 符号化优先走 Basalt 自研读取器，平台后备使用 DbgHelp 或 libbacktrace。
+// 运行时自己的帧（bs_ 开头）不打，到 C 的 main 为止。符号化（bs_symbolize_frames）在能认映像格式的目标上是 std.diag.sym.rt
+// （basalt 写的 PDB / DWARF 读取，BS_SYM_BSL）；认不得的（macOS、s390x）用这里的 libbacktrace。
 
 static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.frames");
 
-// 符号化整个进程一把锁：DbgHelp 的函数都只能一个线程用（微软的文档：调用方要自己同步），libbacktrace 的状态、
-// 当前目录也是第一次用时才建。测试并行跑时一个测试 panic 打调用栈、别的测试报泄漏会同时进来
+// DbgHelp 只剩 StackWalk64（Windows ARM64 走栈；x64 走 std.diag.sym.unwind）：它的函数都只能一个线程用，调用方拿着这把锁
 #ifdef _WIN32
+#include <dbghelp.h>
 static SRWLOCK bs_sym_lock = SRWLOCK_INIT;
 static void bs_sym_acquire(void) { AcquireSRWLockExclusive(&bs_sym_lock); }
 static void bs_sym_release(void) { ReleaseSRWLockExclusive(&bs_sym_lock); }
-#else
-#include <pthread.h>
-static pthread_mutex_t bs_sym_lock = PTHREAD_MUTEX_INITIALIZER;
-static void bs_sym_acquire(void) { pthread_mutex_lock(&bs_sym_lock); }
-static void bs_sym_release(void) { pthread_mutex_unlock(&bs_sym_lock); }
-#endif
-
-#ifdef _WIN32
-#include <dbghelp.h>
 
 static bool bs_symbols_ready(void) {
     static int state; // 0 没初始化、1 好了、2 不能用
     if (!state) {
-        SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
+        SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
         state = SymInitialize(GetCurrentProcess(), nullptr, TRUE) ? 1 : 2;
     }
     return state == 1;
 }
+#endif
 
-// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）
-static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
-    *out = (BsFrameInfo){ .func = "?" };
-    if (!bs_symbols_ready()) return;
-    HANDLE proc = GetCurrentProcess();
-    DWORD64 at = (DWORD64)(uintptr_t)pc - 1;
-    union {
-        SYMBOL_INFO info;
-        char bytes[sizeof(SYMBOL_INFO) + 256];
-    } sym;
-    memset(&sym, 0, sizeof sym);
-    sym.info.SizeOfStruct = sizeof(SYMBOL_INFO);
-    sym.info.MaxNameLen = 255;
-    DWORD64 disp = 0;
-    if (SymFromAddr(proc, at, &disp, &sym.info)) snprintf(out->func, sizeof out->func, "%s", sym.info.Name);
-    IMAGEHLP_LINE64 li = { .SizeOfStruct = sizeof li };
-    DWORD col = 0;
-    if (SymGetLineFromAddr64(proc, at, &col, &li)) {
-        snprintf(out->file, sizeof out->file, "%s", li.FileName);
-        for (char *c = out->file; *c; c++) // 斜杠统一成 /：两个平台打出来一样
-            if (*c == '\\') *c = '/';
-        out->line = (int)li.LineNumber;
-    }
-}
-#else
+#ifndef BS_SYM_BSL
+#include <pthread.h>
 #include "third_party/libbacktrace/backtrace.h"
+
+static pthread_mutex_t bs_bt_lock = PTHREAD_MUTEX_INITIALIZER; // libbacktrace 的状态第一次用时才建
 
 static void bs_bt_error(void *data, const char *msg, int errnum) {
     (void)data, (void)msg, (void)errnum;
@@ -143,55 +114,33 @@ static void bs_symname(void *data, uintptr_t pc, const char *name, uintptr_t val
     if (name && out->func[0] == '?') snprintf(out->func, sizeof out->func, "%s", name);
 }
 
-static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
-    *out = (BsFrameInfo){ .func = "?" };
-    struct backtrace_state *s = bs_bt_state();
-    if (!s) return;
-    uintptr_t at = (uintptr_t)pc - 1;
-    backtrace_pcinfo(s, at, bs_symbolize_one, bs_bt_error, out);
-    if (out->func[0] == '?') backtrace_syminfo(s, at, bs_symname, bs_bt_error, out); // 没有调试信息的：符号表里的名字
-}
-#endif
-
-// 调试信息里的路径是绝对的（CodeView 拼上了目录）：在当前目录下面的显示成相对的，同 panic 报的位置（编译时怎么写就怎么显示）
-
+// 调试信息里的路径是绝对的：在当前目录下面的显示成相对的，同 panic 报的位置
 static void bs_trim_cwd(BsFrameInfo *out) {
     static char cwd[512];
     static size_t cwd_len;
     if (!cwd_len) {
-#ifdef _WIN32
-        if (!_getcwd(cwd, sizeof cwd - 1)) return;
-#else
         if (!getcwd(cwd, sizeof cwd - 1)) return;
-#endif
-        for (char *c = cwd; *c; c++)
-            if (*c == '\\') *c = '/';
         cwd_len = strlen(cwd);
     }
-#ifdef _WIN32
-    bool same = _strnicmp(out->file, cwd, cwd_len) == 0;
-#else
-    bool same = strncmp(out->file, cwd, cwd_len) == 0;
-#endif
-    if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
+    if (strncmp(out->file, cwd, cwd_len) == 0 && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// 自研读取器一次填好所有内联层。平台后备只给第一层，调用方解锁后再写日志。
+// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）；只给最里面的一层
 uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
     if (!max) return 0;
-    bs_sym_acquire();
-    uint32_t n = 0;
-#ifdef BS_SYM_BSL
-    n = bs_sym_lookup_frames((uintptr_t)pc, out, max);
-#endif
-    if (!n) {
-        bs_symbolize_raw(pc, out);
-        n = 1;
+    pthread_mutex_lock(&bs_bt_lock);
+    *out = (BsFrameInfo){ .func = "?" };
+    struct backtrace_state *s = bs_bt_state();
+    if (s) {
+        uintptr_t at = (uintptr_t)pc - 1;
+        backtrace_pcinfo(s, at, bs_symbolize_one, bs_bt_error, out);
+        if (out->func[0] == '?') backtrace_syminfo(s, at, bs_symname, bs_bt_error, out); // 没有调试信息的：符号表里的名字
     }
-    for (uint32_t i = 0; i < n; i++) bs_trim_cwd(&out[i]);
-    bs_sym_release();
-    return n;
+    bs_trim_cwd(out);
+    pthread_mutex_unlock(&bs_bt_lock);
+    return 1;
 }
+#endif
 
 #ifdef _WIN32
 static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
