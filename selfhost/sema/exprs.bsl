@@ -2397,7 +2397,8 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
         shadow_expr(b, value);
         return error_expr(b, n.span);
     }
-    if (b.func) |f| {
+    if (b.func != null and b.paste == null) { // 贴进来的函数体里，return 出的是那段体
+        const f = b.func.?;
         const ret = fn_body_ret(f);
         if (ret.data != .error_union and !ret.has_error_branch()) {
             rep(b, "S002", n.span, $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'");
