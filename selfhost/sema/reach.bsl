@@ -203,12 +203,12 @@ fn mark_storage(p: *hir.Expr) void {
     if (place_local(p)) |l| l.needs_storage = true;
 }
 
-// 位置的根是这个函数的局部变量（经字段、数组的元素；经指针、切片的就不是了）：给出那个变量
+// 位置的根是这个函数的局部变量（经字段、数组的元素、向量的分量；经指针、切片的就不是了）：给出那个变量
 fn place_local(p: *hir.Expr) ?*hir.Local {
     return switch (p.data) {
         .local => |l| l,
         .field => |f| place_local(f.base),
-        .index => |i| if (i.base.ty.data == .array) place_local(i.base) else null,
+        .index => |i| if (i.base.ty.data == .array or i.base.ty.data == .vector) place_local(i.base) else null,
         .payload => |pl| place_local(pl.base),
         .opt_value => |o| place_local(o.opt),
         else => null,

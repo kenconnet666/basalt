@@ -189,6 +189,7 @@ pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.Basi
 
 pub const Options = struct {
     bir: ?*RawList(u8) = null, // 本模块的诊断，所有工作线程结束后按模块顺序打印
+    bir_dump: bool = true, // 走了 BIR 的函数也打（验证后的指令）；false 只打退回老路径的（llvm fn 名字 (原因)）
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
