@@ -58,11 +58,43 @@ def inputs_trig(rng, single):
     return xs
 
 
+def inputs_exp(rng, single):
+    lo, hi = (-103.9, 88.7) if single else (-745.1, 709.78)
+    xs = [0.0, -0.0, 1.0, -1.0, 0.5, 1e-20, -1e-20, hi, lo]
+    xs += [rng.uniform(lo, hi) for _ in range(150)]
+    xs += [10 ** rng.uniform(-12, 0) * rng.choice((1, -1)) for _ in range(60)]
+    xs += [k * math.log(2) * (1 + rng.uniform(-1e-9, 1e-9)) for k in range(-20, 21)]
+    return xs
+
+
+def inputs_exp2(rng, single):
+    lo, hi = (-149.9, 127.9) if single else (-1074.9, 1023.9)
+    xs = [0.0, 1.0, -1.0, 0.5, 10.0, -10.5, 1e-20, hi, lo]
+    xs += [rng.uniform(lo, hi) for _ in range(150)]
+    xs += [rng.uniform(-1, 1) for _ in range(60)]
+    xs += [rng.randint(-60, 60) + rng.choice((0.0, 1 / 256, 1 / 512, 1 / 3)) for _ in range(40)]
+    return xs
+
+
+def inputs_log(rng, single):
+    lo, hi = (-44, 38) if single else (-307, 308)
+    xs = [1.0, 2.0, 10.0, 0.5, 1e-310 if not single else 1e-40, 5e-324 if not single else 1e-45]
+    xs += [10 ** rng.uniform(lo, hi) for _ in range(150)]
+    xs += [1 + 10 ** rng.uniform(-15, -0.3) * rng.choice((1, -1)) for _ in range(80)]
+    xs += [rng.uniform(0.5, 2) for _ in range(40)]
+    return xs
+
+
 FUNCS = [
     # 名字、mpmath 的函数、输入
     ("sin", mpmath.sin, inputs_trig),
     ("cos", mpmath.cos, inputs_trig),
     ("tan", mpmath.tan, inputs_trig),
+    ("exp", mpmath.exp, inputs_exp),
+    ("exp2", lambda x: mpmath.power(2, x), inputs_exp2),
+    ("log", mpmath.log, inputs_log),
+    ("log2", lambda x: mpmath.log(x, 2), inputs_log),
+    ("log10", mpmath.log10, inputs_log),
 ]
 
 
