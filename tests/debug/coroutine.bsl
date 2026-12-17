@@ -26,10 +26,10 @@ async fn parent(start: u32) co.Task(u32) {
 pub fn main() !void {
     var a = pairs(41);
     var b = pairs(100);
-    const one = a.next(); if (one == null) { b.deinit(); a.deinit(); return error.empty; }
-    const two = b.next(); if (two == null) { b.deinit(); a.deinit(); return error.empty; }
-    const three = a.next(); if (three == null) { b.deinit(); a.deinit(); return error.empty; }
-    const four = b.next(); if (four == null) { b.deinit(); a.deinit(); return error.empty; }
+    const one = a.next().!;
+    const two = b.next().!;
+    const three = a.next().!;
+    const four = b.next().!;
     if (one != 42 or two != 101 or three != 52 or four != 111) { b.deinit(); a.deinit(); return error.bad; };
     var task = parent(18);
     if (task.run() != 41) { b.deinit(); a.deinit(); return error.bad; };

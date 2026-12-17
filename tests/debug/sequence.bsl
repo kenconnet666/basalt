@@ -13,9 +13,9 @@ async fn series(seed: u64) co.Gen(u64) {
 
 pub fn main() !void {
     var g = series(41);
-    const a = g.next(); if (a == null) { g.deinit(); return error.empty; }
-    const b = g.next(); if (b == null) { g.deinit(); return error.empty; }
-    const c = g.next(); if (c == null) { g.deinit(); return error.empty; }
+    const a = g.next().!;
+    const b = g.next().!;
+    const c = g.next().!;
     if (g.next() != null) { g.deinit(); return error.extra; };
     io.println($"series {a} {b} {c}");
     g.deinit();
