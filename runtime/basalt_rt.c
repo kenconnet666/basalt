@@ -125,8 +125,8 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     if (strncmp(out->file, cwd, cwd_len) == 0 && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）；只给最里面的一层
-uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）；只给最里面的一层。弱定义：程序里有 std.diag.sym.rt 的就用它的
+[[gnu::weak]] uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
     if (!max) return 0;
     pthread_mutex_lock(&bs_bt_lock);
     *out = (BsFrameInfo){ .func = "?" };

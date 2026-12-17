@@ -6,5 +6,6 @@
     "std.heap": { "path": "../heap" },
     "std.thread": { "path": "../thread" },
     "std.io": { "path": "../io" },
+    "std.compress": { "path": "../compress" }, // 压缩的调试段（sym/elf.bsl）
   },
 }

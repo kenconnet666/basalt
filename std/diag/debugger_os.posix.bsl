@@ -105,7 +105,7 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     d.files.push(d.a, bytes);
     const img = elf.parse(bytes) catch return error.launch_failed;
     d.elf_image = img;
-    const secs = img.dwarf_sections() catch return error.no_symbols;
+    const secs = img.dwarf_sections(d.a, &d.files) catch return error.no_symbols;
     d.dwarf = Dwarf.open(d.a, secs) catch return error.no_symbols;
     d.elf_dyn = bytes.len > 17 and bytes[16] == 3; // ET_DYN（PIE）：加载偏移要看进程的映射
 }
@@ -662,7 +662,13 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
     }
     d.eh_mods.push(d.a, m);
     if (bias == d.primary.base) return;
-    const secs = img.dwarf_sections() catch return;
+    var inflated: RawList([]u8) = .{}; // 解压出来的调试段：交给这个库的 Symbols（它放）
+    var kept = false;
+    defer if (!kept) {
+        for b in inflated.items { mem.free(a, b); }
+        inflated.deinit(a);
+    };
+    const secs = img.dwarf_sections(a, &inflated) catch return;
     if (secs.info.len == 0) return;
     const lib = mem.create(a, Symbols);
     lib.* = .{ .a, .lo, .hi, .base = bias, .elf_image = img };
@@ -670,6 +676,8 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
         mem.destroy(a, lib);
         return;
     };
+    lib.files = inflated;
+    kept = true;
     d.libraries.push(d.a, lib);
 }
 

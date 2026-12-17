@@ -22,6 +22,7 @@ import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
+import std.core.hash.{crc32_update};
 import std.io.process;
 import ..sema.hir;
 import ..sema.types;
@@ -1981,19 +1982,22 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const tmp = try process.temp_dir(al);
     const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
-    const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");
+    const inc = fmt.alloc_print(al, $"-I{rt_dir}");
+    // JIT 的程序不一定读进 std.diag.sym.rt：运行时带着 C 里的弱定义的符号化（libbacktrace 放空的，回溯就是空的；读进了的用 basalt 的）
+    const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
+    var argv = List([]const u8).init(al);
+    defer argv.deinit();
+    argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
+    if (builtin.os != .windows) (argv.push("-fPIC"));
+    if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(&.{ "-isysroot", sdk }));
+    // 缓存的目标文件名带上编译命令的哈希：选项变了（不只是源码）也重编
+    var key: u32 = 0;
+    for x in argv.items { key = crc32_update(key, x); }
+    const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.{key:x}.o");
     const src_t = (try blk.stat(src)).modified_ns;
     const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
     if (!fresh) {
-        const inc = fmt.alloc_print(al, $"-I{rt_dir}");
-        // Linux 上 panic 的栈回溯用 libbacktrace（读 exe 自己的 DWARF，JIT 出来的代码本来就不在里面）：放空的，回溯就是空的
-        const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
         try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
-        var argv = List([]const u8).init(al);
-        defer argv.deinit();
-        argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
-        if (builtin.os != .windows) (argv.push("-fPIC"));
-        if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(&.{ "-isysroot", sdk }));
         argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
@@ -2011,8 +2015,8 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const target_flag = fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}");
     const all = [_][]const []const u8{ &.{ tc.clang, target_flag, "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, target_flag, "-print-file-name=libmingwex.a" }, &.{ tc.clang, target_flag, "-print-file-name=libucrt.a" } };
     const libs = if (builtin.os == .windows) all[0..] else all[0..1];
-    for argv in libs {
-        var res = try process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe });
+    for lib_argv in libs {
+        var res = try process.run(blk, al, .{ .argv = lib_argv, .stdout = .pipe, .stderr = .pipe });
         const path = res.stdout.trim();
         var gen: ?*llvm.OrcDefinitionGenerator = null;
         if (api.orc_create_static_library_search_generator_for_path(&gen, api.orc_lljit_get_obj_linking_layer(jit), (c.dupe_z(al, path)).ptr)) |err| {
@@ -2079,6 +2083,15 @@ const TestJit = struct {
         self.l.deinit();
     }
 
+    // JIT 报的错打出来（缺哪个符号这些），算失败
+    fn jit_failed(api: *const llvm.Api, err: *llvm.Error) anyerror {
+        if (api.get_error_message(err)) |m| {
+            io.println($"jit: {c.span(m)}");
+            api.dispose_error_message(m);
+        }
+        return error.not_found;
+    }
+
     // 宿主进程里的函数交给 JIT：生成的代码里 extern 的 name 指到 addr
     fn define(self: *TestJit, name: [*:0]const u8, addr: usize) !void {
         const api = &self.l.api;
@@ -2099,7 +2112,8 @@ const TestJit = struct {
         const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
         defer api.orc_dispose_thread_safe_context(tsc);
         const m = api.module_create_with_name_in_context((c.dupe_z(al, name)).ptr, ctx);
-        errdefer api.dispose_module(m);
+        var owns = true; // 交给 JIT 以后由它放
+        errdefer if (owns) api.dispose_module(m);
         const layout = api.orc_lljit_get_data_layout_str(self.jit);
         api.set_data_layout(m, layout);
         api.set_target(m, api.orc_lljit_get_triple_string(self.jit));
@@ -2134,10 +2148,11 @@ const TestJit = struct {
             api.dispose_message(ir);
         }
         const tsm = api.orc_create_new_thread_safe_module(m, tsc);
-        if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm) != null) return error.not_found;
+        owns = false;
+        if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm)) |err| return jit_failed(api, err);
         if (symbol.len == 0) return 0;
         var addr: u64 = 0;
-        if (api.orc_lljit_lookup(self.jit, &addr, (c.dupe_z(al, symbol)).ptr) != null) return error.not_found;
+        if (api.orc_lljit_lookup(self.jit, &addr, (c.dupe_z(al, symbol)).ptr)) |err| return jit_failed(api, err);
         return addr;
     }
 };

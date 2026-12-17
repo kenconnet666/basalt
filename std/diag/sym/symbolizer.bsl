@@ -36,6 +36,7 @@ const ElfImage = struct {
     dw: ?Dwarf,
     image: ?elf.Elf = null, // macOS 的 dSYM 只用 DWARF
     separate: []u8 = &.{},
+    inflated: RawList([]u8) = .{}, // 解压出来的调试段（DWARF 借着它们的字节，deinit 时放）
     compressed: bool = false,
 
     fn open(a: mem.Allocator, bytes: []const u8, bias: u64, path: ?[]const u8) ?ElfImage {
@@ -48,7 +49,7 @@ const ElfImage = struct {
     }
 
     fn read_dwarf(self: *ElfImage, a: mem.Allocator, image: *const elf.Elf) ?Dwarf {
-        const sections = image.dwarf_sections() catch |err| {
+        const sections = image.dwarf_sections(a, &self.inflated) catch |err| {
             if (err == error.unsupported) self.compressed = true;
             return null;
         };
@@ -110,6 +111,8 @@ const ElfImage = struct {
     fn deinit(self: *ElfImage, a: mem.Allocator) void {
         if (self.dw) |*dw| dw.deinit();
         mem.free(a, self.separate);
+        for b in self.inflated.items { mem.free(a, b); }
+        self.inflated.deinit(a);
     }
 
     fn lookup(self: *const ElfImage, out: mem.Allocator, at: u64, frames: *RawList(Frame)) bool {
@@ -361,7 +364,9 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     const a = arena.allocator();
     const exe = os_read_exe(a).!;
     const img = try elf.parse(exe);
-    var dw = try Dwarf.open(a, try img.dwarf_sections());
+    var owned: RawList([]u8) = .{}; // 在 arena 上：一起放
+    defer owned.deinit(a);
+    var dw = try Dwarf.open(a, try img.dwarf_sections(a, &owned));
     defer dw.deinit();
     const fp: *fn () u64 = marker;
     const bias = os_main_base().!;

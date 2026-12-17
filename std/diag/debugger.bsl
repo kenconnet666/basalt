@@ -1136,12 +1136,11 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
     try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
-    // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
+    // 调用栈：第 0 帧是目标函数，往上是调用它的测试和运行器；测试跑在运行器给的栈上（std.diag.runner），栈到它的入口跳板为止
     const bt = try d.backtrace(a, 32);
-    try #expect(bt.len >= if (builtin.os == .windows) 4 else 5); // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
+    try #expect(bt.len >= 3);
     try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_marker"));
     try #expect(d.locate(a, bt[1] - 1).!.func.contains("debugger.test"));
-    if (builtin.os == .windows) (try #expect(d.locate(a, bt[^1]) == null)); // 最外层是 ntdll 的线程启动，不在主映像里
     // 单步到行变了，再变一次：行号往下走
     _ = try d.step_line(a);
     const l1 = d.location(a).!.line;
