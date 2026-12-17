@@ -513,8 +513,8 @@ void bs_ctx_start(void);
 
 #if defined(__aarch64__)
 // AArch64（AAPCS64）：被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR；Windows 另外存 TEB（x18 指着）里的
-// 栈范围和 FiberData（同 x64 那份）。切换的帧从低到高：x19～x30、d8～d15、FPCR（+ 一格空的）、[Windows：StackBase、StackLimit、
-// DeallocationStack、FiberData]。第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0：回溯到这里停）。
+// 栈范围、FiberData 和栈的保证量（同 x64 那份）。切换的帧从低到高：x19～x30、d8～d15、FPCR（+ 一格空的）、[Windows：StackBase、StackLimit、
+// DeallocationStack、FiberData、GuaranteedStackBytes，+ 一格空的]。第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0：回溯到这里停）。
 // 自己定的（2026-12-12，GitHub CI 的 arm64 机器上先只编，跑起来的验证等自举版的后端出 aarch64）
 #if defined(__APPLE__)
 #define BS_ASM_FN(n) ".globl _" n "\n.p2align 2\n_" n ":\n"
@@ -527,14 +527,16 @@ void bs_ctx_start(void);
 #define BS_ASM_END(n) ".size " n ", .-" n "\n"
 #endif
 #ifdef _WIN32
-#define BS_CTX_FRAME "208"
-#define BS_CTX_WORDS 26
+#define BS_CTX_FRAME "224"
+#define BS_CTX_WORDS 28
 #define BS_TEB_SAVE(base) \
     "  ldr x9, [x18, #0x08]\n  ldr x10, [x18, #0x10]\n  stp x9, x10, [" base ", #176]\n" \
-    "  ldr x9, [x18, #0x1478]\n  ldr x10, [x18, #0x20]\n  stp x9, x10, [" base ", #192]\n"
+    "  ldr x9, [x18, #0x1478]\n  ldr x10, [x18, #0x20]\n  stp x9, x10, [" base ", #192]\n" \
+    "  ldr x9, [x18, #0x1748]\n  str x9, [" base ", #208]\n"
 #define BS_TEB_LOAD(base) \
     "  ldp x9, x10, [" base ", #176]\n  str x9, [x18, #0x08]\n  str x10, [x18, #0x10]\n" \
-    "  ldp x9, x10, [" base ", #192]\n  str x9, [x18, #0x1478]\n  str x10, [x18, #0x20]\n"
+    "  ldp x9, x10, [" base ", #192]\n  str x9, [x18, #0x1478]\n  str x10, [x18, #0x20]\n" \
+    "  ldr x9, [" base ", #208]\n  str x9, [x18, #0x1748]\n"
 #else
 #define BS_CTX_FRAME "176"
 #define BS_CTX_WORDS 22
@@ -552,7 +554,7 @@ void bs_ctx_start(void);
     "  ldp x19, x20, [" base ", #0]\n  ldp x21, x22, [" base ", #16]\n  ldp x23, x24, [" base ", #32]\n" \
     "  ldp x25, x26, [" base ", #48]\n  ldp x27, x28, [" base ", #64]\n"
 // 切换的帧和 bs_jmp_save 的缓冲用同一个布局：0～79 x19～x28，80 x29、88 x30，96 sp（只有缓冲用），104～167 d8～d15，168 FPCR，
-// 176～207 TEB 的四格（Windows）
+// 176～215 TEB 的五格（Windows：StackBase、StackLimit、DeallocationStack、FiberData、GuaranteedStackBytes），再一格垫成 16 的倍数
 __asm__(".text\n"
         BS_ASM_FN("bs_ctx_switch") // x0 = void **from（存自己的栈顶），x1 = void *to
         "  sub sp, sp, #" BS_CTX_FRAME "\n"
@@ -594,8 +596,9 @@ __asm__(".text\n"
         "  ret\n"
         BS_ASM_END("bs_jmp_restore"));
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     uint64_t *s = (uint64_t *)top - BS_CTX_WORDS;
     memset(s, 0, BS_CTX_WORDS * sizeof *s);
     s[0] = (uint64_t)(uintptr_t)fn; // x19
@@ -603,10 +606,11 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[11] = (uint64_t)(uintptr_t)bs_ctx_start; // x30：第一次切进来 ret 到跳板；x29（s[10]）是 0
 #ifdef _WIN32
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
-    s[22] = (uint64_t)top; // StackBase
-    s[23] = (uint64_t)(uintptr_t)lo; // StackLimit
-    s[24] = (uint64_t)(uintptr_t)lo; // DeallocationStack：展开只拿它划范围，给能用的最低地址
+    s[22] = (uint64_t)((uintptr_t)st->lo + st->size); // StackBase
+    s[23] = (uint64_t)(uintptr_t)st->limit; // StackLimit：提交到哪（按需提交，内核往下挪保护页时改它）
+    s[24] = (uint64_t)(uintptr_t)st->base; // DeallocationStack：保留的起点
     s[25] = (uint64_t)(uintptr_t)tib->FiberData;
+    s[26] = (uint64_t)st->guarantee; // GuaranteedStackBytes
 #endif
     return s;
 }
@@ -658,8 +662,9 @@ __asm__(".text\n"
         "  ret\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     uint64_t *s = (uint64_t *)top - 26;
     memset(s, 0, 26 * sizeof *s);
     s[1] = (uint64_t)(uintptr_t)fn; // s1
@@ -715,8 +720,9 @@ __asm__(".text\n"
         "  jr $ra\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     uint64_t *s = (uint64_t *)top - 20;
     memset(s, 0, 20 * sizeof *s);
     s[1] = (uint64_t)(uintptr_t)fn; // s1
@@ -785,8 +791,9 @@ __asm__(".text\n"
         "  blr\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     // 切进去以后 r1 = top - 64：跳板的帧头（被调的往里存 LR）在它上面；回链是 0（回溯到这里停）
     uint64_t *s = (uint64_t *)(top - 64 - 544);
     memset(s, 0, 64 + 544);
@@ -843,8 +850,9 @@ __asm__(".text\n"
         "  br %r14\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     // 切进去以后 sp = top - 160：给跳板调的 fn 留的寄存器保存区（回链是 0：回溯到这里停）
     uint64_t *s = (uint64_t *)(top - 160 - 144);
     memset(s, 0, 160 + 144);
@@ -905,8 +913,9 @@ __asm__(".text\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n"
         ".set pop\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     uint64_t *s = (uint64_t *)(top - 160);
     memset(s, 0, 160);
     s[0] = (uint64_t)(uintptr_t)fn; // s0
@@ -980,8 +989,9 @@ __asm__(".text\n"
         "  jmp *%ecx\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     // 切进去以后：弹掉 24 字节、ret 弹掉返回地址，跳板压参数后 esp = top - 16（call 时 16 对齐）
     uint32_t *w = (uint32_t *)(top - 40);
     memset(w, 0, 40);
@@ -1035,8 +1045,9 @@ __asm__(".text\n"
         "  bx lr\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     // 切进去以后弹掉 d8～d15、垫子、r4～r11 和返回地址：sp = top（8 对齐，跳板照 AAPCS 调 fn）
     uint32_t *w = (uint32_t *)(top - 104);
     memset(w, 0, 104);
@@ -1048,6 +1059,18 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
 #elif defined(__i386__)
 #error "32-bit Windows isn't a target (docs/plan.md: user decision 2026-12-14)"
 #elif defined(_WIN32)
+// 协程最底下那层（跳板 bs_ctx_start）的 SEH 处理，同系统 CreateFiber 的 BaseFiberStart：协程里出的事（栈溢出、访问违例）沿着它的栈
+// 找不到处理的，到这里交给顶层的过滤器（崩溃处理）。协程的栈到跳板为止，线程入口 RtlUserThreadStart 那层（它调顶层过滤器）不在这条链上，
+// 没有它时协程里崩了不报什么就退出。展开（不是找处理）时不管
+[[gnu::used]] EXCEPTION_DISPOSITION bs_ctx_handler(EXCEPTION_RECORD *rec, void *frame, CONTEXT *ctx, void *dispatch) {
+    (void)frame;
+    (void)dispatch;
+    if (rec->ExceptionFlags & 0x6) return ExceptionContinueSearch; // EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND
+    EXCEPTION_POINTERS p = { rec, ctx };
+    UnhandledExceptionFilter(&p);
+    return ExceptionContinueSearch;
+}
+
 __asm__(".text\n"
         ".globl bs_ctx_switch\n"
         ".def bs_ctx_switch; .scl 2; .type 32; .endef\n"
@@ -1078,9 +1101,11 @@ __asm__(".text\n"
         "  pushq 0x10(%r10)\n" // StackLimit
         "  pushq 0x1478(%r10)\n" // DeallocationStack
         "  pushq 0x20(%r10)\n" // FiberData
+        "  pushq 0x1748(%r10)\n" // GuaranteedStackBytes（栈溢出时留给处理的，每个协程自己的）
         "  movq %rsp, (%rcx)\n"
         "  movq %rdx, %rsp\n"
         "  movq %gs:0x30, %r10\n"
+        "  popq 0x1748(%r10)\n"
         "  popq 0x20(%r10)\n"
         "  popq 0x1478(%r10)\n"
         "  popq 0x10(%r10)\n"
@@ -1110,6 +1135,7 @@ __asm__(".text\n"
         ".globl bs_ctx_start\n"
         ".def bs_ctx_start; .scl 2; .type 32; .endef\n"
         ".seh_proc bs_ctx_start\n"
+        ".seh_handler bs_ctx_handler, @except\n"
         "bs_ctx_start:\n" // 进来时 [rsp] = 0（展开到这里停），r12 = fn，r13 = arg
         "  subq $40, %rsp\n"
         "  .seh_stackalloc 40\n"
@@ -1118,11 +1144,11 @@ __asm__(".text\n"
         "  callq *%r12\n"
         "  ud2\n"
         ".seh_endproc\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、rsp、返回地址、xmm6..15、MXCSR 和 x87 控制字、TEB 里的栈范围，返回 0；
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、rsp、返回地址、xmm6..15、MXCSR 和 x87 控制字、TEB 里的栈范围和保证量，返回 0；
         // bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）。不做 SEH 展开：能从协程的栈跳回主栈
         ".globl bs_jmp_save\n"
         ".def bs_jmp_save; .scl 2; .type 32; .endef\n"
-        "bs_jmp_save:\n" // rcx = uint64_t buf[35]
+        "bs_jmp_save:\n" // rcx = uint64_t buf[BS_JMP_WORDS]
         "  movq %rbx, 0(%rcx)\n"
         "  movq %rbp, 8(%rcx)\n"
         "  movq %rdi, 16(%rcx)\n"
@@ -1156,6 +1182,8 @@ __asm__(".text\n"
         "  movq %rax, 264(%rcx)\n"
         "  movq 0x20(%r10), %rax\n" // FiberData
         "  movq %rax, 272(%rcx)\n"
+        "  movq 0x1748(%r10), %rax\n" // GuaranteedStackBytes
+        "  movq %rax, 280(%rcx)\n"
         "  xorl %eax, %eax\n"
         "  ret\n"
         ".globl bs_jmp_restore\n"
@@ -1170,6 +1198,8 @@ __asm__(".text\n"
         "  movq %rax, 0x1478(%r10)\n"
         "  movq 272(%rcx), %rax\n"
         "  movq %rax, 0x20(%r10)\n"
+        "  movq 280(%rcx), %rax\n"
+        "  movq %rax, 0x1748(%r10)\n"
         "  movups 80(%rcx), %xmm6\n"
         "  movups 96(%rcx), %xmm7\n"
         "  movups 112(%rcx), %xmm8\n"
@@ -1194,21 +1224,23 @@ __asm__(".text\n"
         "  movl $1, %eax\n"
         "  jmpq *72(%rcx)\n");
 
-// 从下往上：FiberData、DeallocationStack、StackLimit、StackBase、168 字节的 xmm / MXCSR / 控制字、r15 r14 r13 r12 rsi rdi rbx rbp、
-// ret 到 bs_ctx_start、它的返回地址 0（在 top - 8，进跳板时 rsp ≡ 8 mod 16，同普通的函数入口）
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
-    uint64_t *s = (uint64_t *)(top - 8) - 34;
-    memset(s, 0, 35 * sizeof *s);
+// 从下往上：GuaranteedStackBytes、FiberData、DeallocationStack、StackLimit、StackBase、168 字节的 xmm / MXCSR / 控制字、
+// r15 r14 r13 r12 rsi rdi rbx rbp、ret 到 bs_ctx_start、它的返回地址 0（在 top - 8，进跳板时 rsp ≡ 8 mod 16，同普通的函数入口）
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
+    uint64_t *s = (uint64_t *)(top - 8) - 35;
+    memset(s, 0, 36 * sizeof *s);
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
-    s[0] = (uint64_t)(uintptr_t)tib->FiberData;
-    s[1] = (uint64_t)(uintptr_t)lo; // DeallocationStack：展开只拿它划范围，给能用的最低地址
-    s[2] = (uint64_t)(uintptr_t)lo; // StackLimit
-    s[3] = (uint64_t)top; // StackBase
-    s[24] = 0x1F80 | ((uint64_t)0x027F << 32); // MXCSR、x87 控制字（Win64 的默认值）
-    s[27] = (uint64_t)(uintptr_t)arg; // r13
-    s[28] = (uint64_t)(uintptr_t)fn; // r12
-    s[33] = (uint64_t)(uintptr_t)bs_ctx_start;
+    s[0] = (uint64_t)st->guarantee; // GuaranteedStackBytes
+    s[1] = (uint64_t)(uintptr_t)tib->FiberData;
+    s[2] = (uint64_t)(uintptr_t)st->base; // DeallocationStack：保留的起点
+    s[3] = (uint64_t)(uintptr_t)st->limit; // StackLimit：提交到哪（按需提交，内核往下挪保护页时改它）
+    s[4] = (uint64_t)((uintptr_t)st->lo + st->size); // StackBase
+    s[25] = 0x1F80 | ((uint64_t)0x027F << 32); // MXCSR、x87 控制字（Win64 的默认值）
+    s[28] = (uint64_t)(uintptr_t)arg; // r13
+    s[29] = (uint64_t)(uintptr_t)fn; // r12
+    s[34] = (uint64_t)(uintptr_t)bs_ctx_start;
     return s;
 }
 #else
@@ -1285,8 +1317,9 @@ __asm__(".text\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
 // 从下往上：MXCSR 和 x87 控制字、r15 r14 r13 r12 rbx rbp、ret 到 bs_ctx_start、它的返回地址 0（在 top - 8）
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
-    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
+    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
+    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
     uint64_t *s = (uint64_t *)(top - 8) - 8;
     memset(s, 0, 9 * sizeof *s);
     s[0] = 0x1F80 | ((uint64_t)0x037F << 32); // MXCSR、x87 控制字（SysV 的默认值）
@@ -1297,13 +1330,24 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
 }
 #endif
 
+uint8_t *bs_ctx_stack_limit(void *sp) {
+#if defined(_WIN32) && defined(__aarch64__)
+    return (uint8_t *)(uintptr_t)((uint64_t *)sp)[23];
+#elif defined(_WIN32) && defined(__x86_64__)
+    return (uint8_t *)(uintptr_t)((uint64_t *)sp)[3];
+#else
+    (void)sp;
+    return nullptr;
+#endif
+}
+
 // panic 时跳回 bs_test_invoke：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
 // panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
 // __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
 #if defined(__powerpc64__)
 #define BS_JMP_WORDS 68 // 544 字节：带 v20～v31
 #else
-#define BS_JMP_WORDS 35
+#define BS_JMP_WORDS 36 // Windows x64 用到 288 字节
 #endif
 [[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[BS_JMP_WORDS]);
 [[noreturn]] void bs_jmp_restore(uint64_t buf[BS_JMP_WORDS]);

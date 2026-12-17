@@ -377,14 +377,20 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
   协程里可以再 resume 别的协程（它让出时回到 resume 它的地方）；`co.Coroutine(R)` 的 R 是函数的返回值。
-- 栈大小可配（`.stack_size`），手动 `co.spawn` 默认 56 KiB，`io.Evented` 和 `io.SimIo` 的子协程默认 256 KiB。栈按页向系统申请（`VirtualAlloc` / `mmap`），
-  函数、参数和结果放在栈的最上面，最低的一页不可访问。`std.sys.pages` 为 Windows 栈保留地址后只提交可用部分，POSIX 先映射再保护最低页。栈大小加交接块、向上取整或预留保护页时溢出，或者保护设置失败，都返回 `out_of_memory`。调试器里每个协程是一段独立的栈。
+- 栈大小可配（`.stack_size`），手动 `co.spawn` 默认 56 KiB，`io.Evented` 和 `io.SimIo` 的子协程默认 256 KiB。栈按页向系统申请（`VirtualAlloc` / `mmap`，`std.sys.pages`），
+  函数、参数和结果放在栈的最上面，下面是保护页。POSIX 整段映射再保护最低页（物理页用到才给）。Windows 按需提交（同系统的线程栈、`CreateFiberEx`，参考 corosensei，自己定的）：
+  保留整段，只提交最上面交接块和第一帧那几页，紧挨着下面是 `PAGE_GUARD` 的软保护区（两页加协程自己的保证量 16 KiB），用到时内核往下挪、改 TEB 的 `StackLimit`；
+  切换时 TEB 的栈范围和 `GuaranteedStackBytes` 跟着协程走（线程的保证量是 64 KiB，协程每个都要提交它，所以给小的）。最下面一页只保留不提交。
+  栈大小加交接块、向上取整或预留保护页时溢出，或者映射、提交失败，都返回 `out_of_memory`。调试器里每个协程是一段独立的栈。
 - 自己定的做法是只在未启用消毒器的 Release 中缓存栈。已登记的线程按实际页数复用同尺寸栈，避免反复映射、设置保护页和解除映射。只复用已经释放的栈，重新初始化上下文，挂起的协程仍独占原栈。未启动就取消或交出、释放句柄后不能取结果。
-- 每线程只缓存一种尺寸，单块可用区不超过 512 KiB，连保护页最多保留 12 MiB 且不超过 256 块。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
+- 每线程按大小分 4 格缓存（事件版的 256 KiB 和 `co.spawn` 默认的 56 KiB 各自复用，不再互相挤掉），单块可用区不超过 512 KiB，合计最多 12 MiB 且不超过 256 块；
+  Windows 上记着每块提交到哪（协程做完时从它最后切走的帧里取 `StackLimit`），再拿出来时 TEB 照它。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
 - [协程基准](../spikes/coroutines/bench.py)用 `python spikes/coroutines/bench.py <编译器> --csv <输出文件>` 运行，`--baseline-std <旧版标准库目录>` 可加入对照。计时不含构建和进程启动。内存按任务挂起、完成、事件循环关闭三个阶段相对主协程就绪时的读数统计，Windows 另报私有提交量，Linux 另报虚拟地址空间。
 - 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
-  Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）和 FiberData 一起换（C++ 异常、SEH 展开看它们）；
-  入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。
+  Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）、FiberData 和 GuaranteedStackBytes 一起换（C++ 异常、SEH 展开、内核长栈看它们）；
+  入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。
+  Windows x64 的跳板还带 SEH 处理（同系统的 `BaseFiberStart`）：协程里的异常沿它的栈找不到处理时交给顶层过滤器（崩溃处理）——线程入口那层不在协程的链上，
+  以前协程里栈溢出、访问违例一声不响地退出（用例 `run/co_stack_overflow`）。别的都是 basalt。
   带 ASan 编（`--sanitize=address`）时切栈前后告诉它换了栈（`__sanitizer_start_switch_fiber` / `__sanitizer_finish_switch_fiber`，第十二批）：
   否则 ASan 拿线程的栈范围看协程的栈，越界报错、栈上的 use-after-return 都对不上；协程跑完最后一次切出去时不存假栈（它不会再回来）。用例 `run/asan_co`。
 - 生成器（用户 2026-12-17 定只留有栈协程，生成器跟着改成有栈的）：`co.generator(T, opts, f, args)` 起一个协程跑 `f(y, args…)`，体里的 `Yielder` 放在它自己的栈上，
@@ -397,7 +403,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 |---|---|
 | 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。生成器同样（`deinit` 让停着的 `put` 返回 `error.canceled`，体经 `defer` 收尾）。 |
 | 让出的函数 | 都返回 `!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
-| 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
+| 协程栈溢出 | 栈下面是保护页（两个档都有），溢出就崩，崩溃处理报 stack overflow 和调用栈（Linux 在备用栈上；Windows 用协程自己的保证量，跳板的 SEH 处理交给顶层过滤器；用例 `run/co_stack_overflow`）；还没做：报是哪个协程；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（线程局部变量的地址会跨让出点缓存，换线程就读错；多核用多个循环或任务池） |
 | 拿着线程锁让出 | debug 档 panic |
 | 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.core.co` 的“当前协程”清掉；用例 `run/co_panic`） |
@@ -496,7 +502,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
   同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
+- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的。
 
 能做的：
 

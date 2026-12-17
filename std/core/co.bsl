@@ -17,8 +17,9 @@ C 回调里挂起；生成器）。没有无栈的 async / await（用户 2026-1
     }
     for x in co.generator(u32, .{}, count, .{10}) { sum += x; }   // for 结束、提前 break 时放掉它
 
-做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
-只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
+做法：栈按页向系统要（std.sys.pages：下面是保护页，溢出就崩；Windows 上按需提交，同系统的线程栈；同线程还回来的按大小缓存），
+函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），
+别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
 边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好逐层返回错误）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
 *//
@@ -29,10 +30,18 @@ import std.core.prof; // --profile 时切换报给 Tracy 的纤程
 
 // ---------------------------------------------------------------- 有栈协程
 
-extern fn bs_stack_alloc(size: *usize) ?[*]u8;
-extern fn bs_stack_free(lo: [*]u8, size: usize) void;
-extern fn bs_ctx_make(lo: [*]u8, size: usize, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
+// 一块栈（std.sys.pages 给、还；同 basalt_rt.h 的 BsStack）：能用的是 [lo, lo + size)；Windows 上 [limit, lo + size) 已经提交、
+// base 是保留的起点、guarantee 是栈溢出时留给处理的字节（别的系统 limit = lo、guarantee = 0）
+pub const Stack = struct { lo: [*]u8, size: usize, limit: [*]u8, base: [*]u8, guarantee: usize };
+
+extern fn bs_stack_alloc(out: *Stack, size: usize, top: usize) bool;
+extern fn bs_stack_free(s: *const Stack) void;
+extern fn bs_ctx_make(s: *const Stack, at: [*]u8, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
 extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
+extern fn bs_ctx_stack_limit(sp: ?*anyopaque) ?[*]u8;
+
+// 第一次切进去的帧最多多大（各架构的 bs_ctx_make；PowerPC 64 带向量寄存器的最大）：和交接的一块一起先提交
+const first_frame = 1024;
 
 // 让出的函数都返回它：协程被取消时是 error.canceled，逐层返回错误
 
@@ -48,8 +57,7 @@ pub const Fiber = struct {
     back: ?*anyopaque, // resume 它的那边的栈顶
     outer: ?*Fiber, // resume 它之前的当前协程（协程里再 resume 别的）
     prof_name: ?[*:0]const u8 = null, // --profile 时报给 Tracy 的纤程名字（第一次切进去时取）
-    lo: [*]u8, // 栈（bs_stack_alloc 给的）
-    size: usize,
+    stack: Stack, // bs_stack_alloc 给的
     state: State,
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
@@ -89,7 +97,8 @@ pub const Fiber = struct {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
         if (!self.is_done()) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
-        bs_stack_free(self.lo, self.size);
+        if (bs_ctx_stack_limit(self.sp)) |limit| self.stack.limit = limit; // Windows：用到哪提交到哪（缓存再拿出来时照它）
+        bs_stack_free(&self.stack);
     }
 };
 
@@ -114,18 +123,19 @@ fn switch_in(f: *Fiber) void {
         if (f.prof_name == null) f.prof_name = prof.fiber_name();
         prof.fiber_enter(f.prof_name.!);
     }
-    const release: Fn() void = || => { if (builtin.profile) {
-        if (outer != null) prof.fiber_enter(outer.prof_name.!) else prof.fiber_leave();
-    } };;
+    defer {
+        if (builtin.profile) {
+            if (outer != null) prof.fiber_enter(outer.prof_name.!) else prof.fiber_leave();
+        }
+    }
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;
-        __sanitizer_start_switch_fiber(&fake, f.lo, f.size);
+        __sanitizer_start_switch_fiber(&fake, f.stack.lo, f.stack.size);
         bs_ctx_switch(&f.back, f.sp);
         __sanitizer_finish_switch_fiber(fake, null, null);
     } else {
         bs_ctx_switch(&f.back, f.sp);
     }
-    release();
 }
 
 fn switch_out(f: *Fiber, to: State) void {
@@ -244,15 +254,16 @@ pub const Coroutine(R: type) = struct {
 pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64) ?? return error.out_of_memory;
-    var size = #checked_add(opts.stack_size, overhead) ?? return error.out_of_memory;
-    const lo = bs_stack_alloc(&size) ?? return error.out_of_memory;
+    const size = #checked_add(opts.stack_size, overhead) ?? return error.out_of_memory;
+    var stack: Stack = undefined;
+    if (!bs_stack_alloc(&stack, size, overhead + first_frame)) return error.out_of_memory;
     // 交接的一块放在最上面（按 64 对齐），下面是栈
-    const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
+    const at = (#int_from_ptr(stack.lo) + stack.size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
-    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo, .size, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
+    b.fiber = .{ .sp = null, .back = null, .outer = null, .stack, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
     b.f = f;
     b.args = args;
-    b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);
+    b.fiber.sp = bs_ctx_make(&b.fiber.stack, #ptr_from_int([*]u8, at), Block(F, A, #return_type(F)).entry, b);
     return .{ .fiber = &b.fiber, .out = &b.result };
 }
 
