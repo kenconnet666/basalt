@@ -307,7 +307,13 @@ const Builder = struct {
                 return self.emit_op(x, .{ .array_item = .{ .base, .index, .checked = ix.checked } });
             },
             .array_init => |items| return self.emit_op(x, .{ .array = try self.arguments(items, true) }),
-            .struct_init => |fields| return self.emit_op(x, .{ .record = try self.arguments(fields, true) }),
+            .struct_init => |fields| {
+                if (ir.packed_struct(x.ty)) { // packed 的字面量检查器拼成了整数，走不到这里
+                    self.unsupported(x.ty);
+                    return error.type;
+                }
+                return self.emit_op(x, .{ .record = try self.arguments(fields, true) });
+            },
             .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
                 if (stored(field.base)) return self.emit_op(x, .{ .load = try self.address(x) });

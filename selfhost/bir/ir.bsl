@@ -221,9 +221,18 @@ pub fn integer(t: *Type) bool {
 }
 
 // 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
+// packed struct 和它底下的整数（或者同宽的另一个 packed struct）值就是同一个 iN，宽度不必是整字节
 pub fn bit_castable(from: *Type, to: *Type) bool {
+    if (packed_struct(from) or packed_struct(to)) return value_bits(from) != 0 and value_bits(from) == value_bits(to);
     const width = bit_width(from);
     return width != 0 and width == bit_width(to);
+}
+
+// 整数样子的值有几位（整数、枚举、packed struct；别的是 0）
+fn value_bits(t: *Type) u32 {
+    if (packed_struct(t)) return t.data.struct_.backing.!.data.int.bits;
+    if (int_repr(t)) |r| return r.data.int.bits;
+    return 0;
 }
 
 fn bit_width(t: *Type) u32 {
@@ -285,15 +294,19 @@ pub fn same_shape(a: *Type, b: *Type) bool {
     return a.data.vector.len == b.data.vector.len and a.data.vector.rows == b.data.vector.rows;
 }
 
-// decimal（d64…）、fixed 的值是同宽的整数（运算在 std 里按位模式做）
+// decimal（d64…）、fixed、packed struct 的值是同宽的整数（运算在 std 里按位模式做；packed 的字段读写检查器拆成了位运算）
 pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed;
+    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed or packed_struct(t);
+}
+
+pub fn packed_struct(t: *Type) bool {
+    return t.data == .struct_ and t.data.struct_.backing != null;
 }
 
 pub fn passable(t: *Type) bool {
     return switch (t.data) {
         .array => true,
-        .struct_ => |s| s.backing == null,
+        .struct_ => true, // packed 的（有 backing）是标量
         .union_ => |u| u.tag != null and enumeration(u.tag.!) and u.variants.items.len == u.tag.!.data.enum_.members.items.len,
         .slice, .interface_, .closure => true,
         .optional => |inner| passable(inner),
