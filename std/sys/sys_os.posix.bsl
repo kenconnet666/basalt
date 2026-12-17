@@ -31,6 +31,10 @@ pub fn os_lib_open(path: []const u8) !*anyopaque {
     return dlopen(&z, 2) ?? return error.not_found;
 }
 
+pub fn os_lib_program() ?*anyopaque {
+    return dlopen(null, 2);
+}
+
 // 上一次载失败的原因：dlerror 的说明（缺哪个依赖的库、哪个符号）
 pub fn os_lib_error(buf: []u8) []const u8 {
     _ = buf;
@@ -48,7 +52,7 @@ pub fn os_lib_close(h: *anyopaque) void {
 
 extern fn sched_yield() i32;
 extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
-extern fn dlopen(name: [*]const u8, flags: i32) ?*anyopaque;
+extern fn dlopen(name: ?[*]const u8, flags: i32) ?*anyopaque;
 extern fn dlsym(h: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn dlclose(h: *anyopaque) i32;
 extern fn dlerror() ?[*:0]const u8;

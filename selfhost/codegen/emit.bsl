@@ -1746,7 +1746,7 @@ pub const Emitter = struct {
         const info = self.declare(f).*;
         self.func = info.func;
         self.cur = f;
-        if (self.opts.hot and !f.naked) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
+        if (self.opts.hot and !f.naked) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），std.diag.hot 的 jump 改
             self.str_attr(info.func, "patchable-function-prefix", "16");
             self.str_attr(info.func, "patchable-function-entry", "2");
             self.str_attr(info.func, "basalt-hot", ""); // 优化完留下来的改成外部可见（target.expose_hot）

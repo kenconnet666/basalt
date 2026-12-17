@@ -304,6 +304,7 @@ const Builder = struct {
         // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
+        p.hot = !opts.check_only and opts.hot;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f16 = opts.target.soft_f16() and !opts.check_only;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
@@ -323,7 +324,7 @@ const Builder = struct {
         self.tt_ok = true;
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
-        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .target = opts.target, .cpu = self.cpu } };
+        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
         if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
@@ -430,9 +431,9 @@ const Builder = struct {
         self.tc = link_toolchain(al, opts) ?? return false;
         if (opts.patch.len != 0) return true;
         // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
-        const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}"); // 共用的缓存下：几个构建共用一份
+        const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}"); // 共用的缓存下：几个构建共用一份
         io.blocking().make_path(rt_dir) catch {};
-        self.rt = RuntimeJob{ .arena = mem.Arena.init(self.a), .tc = self.tc, .t = opts.target, .cpu = self.cpu, .dir = rt_dir, .sanitize = opts.sanitize, .hot = opts.hot };
+        self.rt = RuntimeJob{ .arena = mem.Arena.init(self.a), .tc = self.tc, .t = opts.target, .cpu = self.cpu, .dir = rt_dir, .sanitize = opts.sanitize };
         self.rt_ok = true;
         if (!opts.target.is_bare()) self.rt_thread = thread.spawn(self.a, .{ .name = "runtime" }, RuntimeJob.run, .{&self.rt}) catch null;
         return true;
@@ -1369,7 +1370,7 @@ fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, c
     if (tc.musl) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }); // 只用 musl 的头文件
 }
 
-fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, hot: bool, out: *RawList([]const u8)) bool {
+fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, out: *RawList([]const u8)) bool {
     var sources = List([]const u8).init(al);
     sources.push("basalt_rt.c");
     if (!t.symbolizable()) { // std.diag.sym 认不得映像格式的（macOS、s390x）：panic 的栈回溯用 libbacktrace；可执行文件的格式各用各的那份
@@ -1405,7 +1406,6 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}"));
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace"));
         if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
-        if (hot) argv.push(al, "-DBS_HOT=1"); // 热重载的线程
         if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
         var h = headers;
         for x in argv.items {
@@ -1713,12 +1713,11 @@ const RuntimeJob = struct {
     cpu: platform.Cpu,
     dir: []const u8,
     sanitize: u8,
-    hot: bool,
     objs: RawList([]const u8) = .{},
 
     fn run(self: *RuntimeJob) bool {
         if (self.t.is_bare()) return true; // 裸机没有 C 的运行时：std 的嵌入式包代替（rt.bsl）
-        return runtime_objects(self.arena.allocator(), self.tc, self.t, self.cpu, self.dir, self.sanitize, self.hot, &self.objs);
+        return runtime_objects(self.arena.allocator(), self.tc, self.t, self.cpu, self.dir, self.sanitize, &self.objs);
     }
 };
 

@@ -65,6 +65,11 @@ pub const Library = struct {
         return .{ .handle = try os_lib_open(path) };
     }
 
+    // 程序自己：链接时导出的符号（Linux 上也找它载进来的库）。不用 deinit
+    pub fn program() !Library {
+        return .{ .handle = os_lib_program() ?? return error.not_found };
+    }
+
     // 上一次 open 为什么失败：dlerror 的说明（缺哪个依赖的库、哪个符号）；Windows 是 GetLastError 的编号（126 是缺依赖的 DLL）。
     // 写进 buf（Windows 的），只给报错用
     pub fn open_error(buf: []u8) []const u8 {

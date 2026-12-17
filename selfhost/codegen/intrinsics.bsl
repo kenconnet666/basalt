@@ -517,7 +517,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
     if (!e.opts.platform.is_x86() and e.opts.platform.arch != .aarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
-    if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
+    if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；std/sys/cpu.bsl 的 bs_cpu_has_arm）
         const id = arm_feature_index(feature) ?? return e.bool_const(false);
         const i32_t = e.int_t(32);
         const f = e.runtime("bs_cpu_has_arm", i32_t, &.{i32_t}, false);

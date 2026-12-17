@@ -37,12 +37,7 @@ typedef struct BsStack {
 // 要一块：size 是能用的字节，top 是最上面先要能写的字节（交接的一块、第一次切进去的帧）；要不到给 false，*s 不动
 bool bs_stack_alloc(BsStack *s, size_t size, size_t top);
 void bs_stack_free(const BsStack *s);
-// 在 at（栈里交接的一块的起点）下面排好第一次切进去的样子：从 fn(arg) 开始，fn 不返回。
-// 切换：寄存器压在当前栈上、栈顶存进 *from，换到 to（Windows 连 TEB 里的栈范围、保证量一起换）
-void *bs_ctx_make(const BsStack *s, uint8_t *at, void (*fn)(void *), void *arg);
-void bs_ctx_switch(void **from, void *to);
-// 挂起的（或做完的）协程现在提交到哪：sp 是它切走时的栈顶；Windows 上是它的帧里存的 TEB.StackLimit，别的系统是 null
-uint8_t *bs_ctx_stack_limit(void *sp);
+// 切换本身在 std.core.context（各架构的裸函数），不是 C 的入口
 
 // ---------------------------------------------------------------- panic、初始化、错误返回追踪
 
@@ -56,7 +51,7 @@ void bs_panic_stack(void); // panic 打调用栈（std.diag.runtime.crash：同�
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
 void bs_crash_install(void); // std.diag.runtime.crash：装崩溃处理（开了消毒器时只把标准输出改成不缓冲）
-void bs_platform_init(void); // C 运行时：basalt run --hot 编的起热重载的线程
+void bs_hot_start(void); // std.diag.hot：basalt run --hot 编的起等补丁的线程（builtin.hot 时 std.sys.startup 调）
 char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：
 // POSIX 上安装 / 释放备用栈；Windows 上预留栈溢出处理空间
@@ -106,7 +101,7 @@ bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8
 const char *bs_current_test(void); // 这个线程上正在跑的测试（运行器登记给 std.diag.runtime 的；不在测试里是 null）
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
-// aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）
+// aarch64：这台机器有没有第 id 个特性（std.sys.cpu；#cpu_supports，编号同 selfhost/sema/builtins.bsl 的 arm_features）
 int32_t bs_cpu_has_arm(int32_t id);
 bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主线程上跑
 // 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打
