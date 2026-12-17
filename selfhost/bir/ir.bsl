@@ -88,6 +88,8 @@ pub const Op = union(enum) {
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
     intrinsic: Intrinsic,
+    // --coverage 的一段代码的计数（区域 [from 的开头, to 的末尾)；key 认同一段：清理体每个出口抄一份用同一个计数）；没开覆盖率时不生成
+    count: struct { key: *const anyopaque, from: Span, to: Span },
     asm: struct { template: []const u8, constraints: []const u8, args: []const Id, side_effects: bool }, // #asm：模板、约束串已经是 LLVM 的写法
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
@@ -162,7 +164,8 @@ pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null
 pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
 // latch：回到循环开头的那条边带着循环（@unroll / @vectorize 的属性挂在它上面，同老路径的 llvm.loop）
 pub const Edge = struct { target: Id, args: []const Id = &.{}, latch: ?*hir.While = null };
-pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
+// cover：条件的那段源码（--coverage 时两条边各插计数、映射里记分支区域；#unpredictable 的跳转标 !unpredictable）
+pub const Branch = struct { cond: Id, yes: Edge, no: Edge, cover: ?*hir.Expr = null };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
 pub const Case = struct {
     target: Id,
@@ -321,6 +324,7 @@ pub fn passable(t: *Type) bool {
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,
         .vector => |v| scalar(v.elem), // 向量、矩阵：按值（SSA），分量是标量
+        .gpu_buffer => true, // GPU 的存储缓冲：句柄（target("spirv.VulkanBuffer")）
         .meta, .anyval => true, // type、anyval 的值：只在编译期有，运行时没有内容（展开的 for 里 #params 的项带着它）
         else => scalar(t),
     };
@@ -334,16 +338,22 @@ pub fn is_usize(t: *Type) bool {
     return integer(t) and t.data.int.is_size and !t.data.int.is_signed;
 }
 
+// 按下标取元素的：切片、指针、GPU 的存储缓冲
 pub fn element(t: *Type) ?*Type {
     return switch (t.data) {
         .slice => |s| s.elem,
         .pointer => |p| p.elem,
+        .gpu_buffer => |g| g.elem,
         else => null,
     };
 }
 
 pub fn read_only(t: *Type) bool {
-    return if (t.data == .slice) t.data.slice.is_const else t.data.pointer.is_const;
+    return switch (t.data) {
+        .slice => |s| s.is_const,
+        .gpu_buffer => |g| !g.writable,
+        else => t.data.pointer.is_const,
+    };
 }
 
 // 仅供验证过基址及支配关系的地址使用。数组元素继承整个存储的 volatile 属性。

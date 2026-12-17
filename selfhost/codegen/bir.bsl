@@ -17,6 +17,7 @@ import .debug;
 import .exprs;
 import .intrinsics;
 import .stmts;
+import .coverage;
 
 pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8, note: []const u8 = "") void {
     var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
@@ -211,8 +212,14 @@ const Output = struct {
                 ptr = base.a.!;
                 if (loc.index) |index| {
                     const i = self.values[index].a.!;
-                    if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.!, v.span);
-                    ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+                    if (t.data == .gpu_buffer) { // GPU 的缓冲：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32（同老路径）
+                        const i32_index = e.api.build_int_cast2(e.b, i, e.int_t(32), 0, "");
+                        const p11 = e.api.pointer_type_in_context(e.ctx, 11);
+                        ptr = e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(ptr), e.int_t(32) }, &.{ ptr, i32_index });
+                    } else {
+                        if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.!, v.span);
+                        ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+                    }
                 }
             },
         }
@@ -431,6 +438,10 @@ const Output = struct {
                 return e.load(exprs.optional_addr(e, t, opt.a.!, u.checked, false, v.span), v.ty);
             },
             .unit, .uninitialized => return .{},
+            .count => |c| {
+                coverage.count(e, c.key, c.from, c.to);
+                return .{};
+            },
             .poison => return if (e.cat(v.ty) == .aggregate) .{ .a = e.new_slot(v.ty, "undef") } else exprs.poison(e, v.ty), // 聚合：一块没写的栈
             .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.!),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
@@ -579,7 +590,17 @@ const Output = struct {
                     if (stmts.loop_md(e, w)) |md| stmts.set_loop(e, br, md);
                 }
             },
-            .branch => |c| _ = e.api.build_cond_br(e.b, self.values[c.cond].a, self.edge(c.yes), self.edge(c.no)),
+            .branch => |c| {
+                const cond = self.values[c.cond].a.!;
+                if (coverage.split(e, cond, c.cover)) |counted| { // --coverage：两条边各插计数
+                    e.at_end(counted[0]);
+                    e.br(self.edge(c.yes));
+                    e.at_end(counted[1]);
+                    e.br(self.edge(c.no));
+                } else {
+                    coverage.hint(e, e.api.build_cond_br(e.b, cond, self.edge(c.yes), self.edge(c.no)), c.cover);
+                }
+            },
         }
     }
 };

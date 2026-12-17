@@ -91,6 +91,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"numeric.{#tag_name(n.op)}(").!;
                     arguments(w, n.args);
                 },
+                .count => |c| w.print($"count {c.from.begin}..{c.to.end}").!,
                 .asm => |a| {
                     w.print($"asm \"{a.template}\" \"{a.constraints}\"(").!;
                     arguments(w, a.args);

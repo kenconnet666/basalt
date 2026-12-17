@@ -39,6 +39,12 @@ const Builder = struct {
     locals: RawList(Binding) = .{},
     loops: RawList(Loop) = .{},
     note: []const u8 = "", // 退回老路径时补充说明（哪个类型、哪个内建），--bir 打出来
+    exits: u32 = 0, // 跳出（return / break / continue / unreachable）的次数：块里一条语句前后变了，剩下的另算一段计数
+
+    // 覆盖率：这里开始一段代码（同老路径 coverage.count 的位置）
+    fn count(self: *Builder, key: *const anyopaque, from: Span, to: Span) void {
+        if (self.open()) _ = self.f.put(self.bb, self.types.void_t, from, .{ .count = .{ .key, .from, .to } });
+    }
 
     // 记下是哪个类型不收
     fn unsupported(self: *Builder, t: *Type) void {
@@ -78,13 +84,14 @@ const Builder = struct {
         const join = self.f.block();
         const left = if (yes != null) self.f.block() else join;
         const right = if (no != null) self.f.block() else join;
-        self.f.finish(origin, test.span, .{ .branch = .{ .cond, .yes = .{ .target = left }, .no = .{ .target = right } } });
+        self.f.finish(origin, test.span, .{ .branch = .{ .cond, .yes = .{ .target = left }, .no = .{ .target = right }, .cover = test } });
         var exits: [2]Exit = undefined;
         var count: usize = 0;
         for side, i in ([_]?*hir.Expr{ yes, no }), [0..) {
             if (side) |expr| {
                 self.restore(before);
                 self.bb = if (i == 0) left else right;
+                self.count(expr, expr.span, expr.span);
                 const result = (try self.evaluate(expr)) ?? continue;
                 exits[count] = .{ .block = self.bb, .values = self.snapshot(), .result };
             } else {
@@ -145,7 +152,7 @@ const Builder = struct {
                 return self.emit_address(x, p.span, .{ .base = .{ .variant = .{ .parent, .index = pl.variant } }, .checked = pl.checked, .fields });
             },
             .global => |g| {
-                if (g.shared or g.ty == null or g.ty.!.is_untyped()) return error.global;
+                if (g.ty == null or g.ty.!.is_untyped()) return error.global; // @shared（GPU 的工作组内存）也是：生成时放在 addrspace(3)
                 return self.emit_address(x, p.span, .{ .base = .{ .global = g }, .fields });
             },
             .deref => |base| return self.emit_address(x, p.span, .{ .base = .{ .value = try self.expr(base) }, .fields }),
@@ -497,6 +504,7 @@ const Builder = struct {
             self.f.scope = item.scope;
             var guard: hir.Stmt = undefined;
             var action = item.action;
+            self.count(action, action.span, action.span);
             if (item.on_error and errors == .when) {
                 guard = .{ .span = action.span, .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } } };
                 action = &guard;
@@ -521,6 +529,7 @@ const Builder = struct {
                 return;
             }
         }
+        self.exits += 1;
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
@@ -546,7 +555,10 @@ const Builder = struct {
     fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *RawList(Exit)) !void {
         self.restore(before);
         self.bb = entry;
-        if (s != null) (try self.scoped(s));
+        if (s) |body| {
+            self.count(body, body.span, body.span);
+            try self.scoped(body);
+        }
         if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() });
     }
 
@@ -595,7 +607,7 @@ const Builder = struct {
         const before = self.snapshot();
         const yes = self.f.block();
         const no = self.f.block();
-        self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
+        self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no }, .cover = x.cond } });
         var exits: RawList(Exit) = .{};
         defer exits.deinit(self.f.a);
         try self.path(yes, x.then, before, &exits);
@@ -627,6 +639,7 @@ const Builder = struct {
 
     // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
     fn jump(self: *Builder, target: *hir.While, is_break: bool) !void {
+        self.exits += 1;
         var i = self.loops.items.len;
         while (i != 0) {
             i -= 1;
@@ -680,10 +693,11 @@ const Builder = struct {
             const cond = try self.expr(test);
             const enter = self.f.block();
             const leave = self.f.block();
-            self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
+            self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave }, .cover = test } });
             self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() });
             self.bb = enter;
         }
+        self.count(body, body.span, body.span);
         try self.scoped(body);
         if (self.open()) (try self.jump(w, false));
         // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
@@ -699,6 +713,7 @@ const Builder = struct {
                     self.locals.append_slice(self.f.a, captures);
                     self.f.scope = self.loops.items[slot].capture_scope;
                 }
+                self.count(step, step.span, step.span);
                 try self.scoped(step);
                 self.locals.items = self.locals.items[0..count];
                 self.f.scope = scope;
@@ -716,9 +731,13 @@ const Builder = struct {
         if (blk.inlined) |callee| self.f.enter(blk.call_site, callee);
         const start = self.cleanups.items.len;
         defer self.cleanups.items = self.cleanups.items[0..start];
-        for s in blk.stmts.items {
+        const items = blk.stmts.items;
+        for s, i in items, [0..) {
             if (!self.open()) break;
+            const before = self.exits;
             try self.stmt(s);
+            // 这条语句里有跳出：后面剩下的语句另一段计数，区域从这条的末尾开始（同老路径）
+            if (self.exits != before and i + 1 < items.len) self.count(&items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
         }
         if (self.open()) (try self.cleanup(start, .no));
     }
@@ -759,7 +778,10 @@ const Builder = struct {
                 try self.jump(br.target, true);
             },
             .continue_ => |w| (try self.jump(w, false)),
-            .unreachable_ => self.f.finish(self.bb, s.span, .unreachable_),
+            .unreachable_ => {
+                self.exits += 1;
+                self.f.finish(self.bb, s.span, .unreachable_);
+            },
             .var_ => |v| {
                 const l = v.local;
                 if (!ir.passable(l.ty)) {
