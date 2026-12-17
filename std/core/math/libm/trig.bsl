@@ -644,7 +644,8 @@ pub fn scalbn(x: f64, n_in: i32) f64 {
 
 // ---------------------------------------------------------------- 测试
 
-fn near(got: f64, want: f64, ulps: u64) bool {
+// 测试用（这个文件夹的几个文件共用）：差不过 ulps 个 ulp（同号，或者都是 NaN）
+pub fn near(got: f64, want: f64, ulps: u64) bool {
     if (got == want) return true;
     if (got != got and want != want) return true; // 都是 NaN
     const a = #bit_cast(i64, got);
@@ -692,7 +693,7 @@ pub fn check32(f: *fn (f32) f32, cases: []const [2]u32) !void {
     }
 }
 
-fn near32(got: f32, want: f32) bool {
+pub fn near32(got: f32, want: f32) bool {
     if (got == want or (got != got and want != want)) return true;
     const a = #bit_cast(i32, got);
     const b = #bit_cast(i32, want);

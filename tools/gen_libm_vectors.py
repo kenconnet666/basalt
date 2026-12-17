@@ -85,6 +85,33 @@ def inputs_log(rng, single):
     return xs
 
 
+def inputs_atan(rng, single):
+    xs = [0.0, -0.0, 1.0, -1.0, 0.4375, 0.6875, 1.1875, 2.4375, 1e30, -1e30]
+    xs += [10 ** rng.uniform(-10, 20) * rng.choice((1, -1)) for _ in range(150)]
+    xs += [rng.uniform(-3, 3) for _ in range(80)]
+    return xs
+
+
+def inputs_asin(rng, single):
+    xs = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 0.975, 1e-20, -1e-10]
+    xs += [rng.uniform(-1, 1) for _ in range(150)]
+    xs += [(1 - 10 ** rng.uniform(-15 if not single else -7, -0.3)) * rng.choice((1, -1)) for _ in range(60)]
+    xs += [10 ** rng.uniform(-12, -0.31) * rng.choice((1, -1)) for _ in range(40)]
+    return xs
+
+
+def inputs_atan2(rng, single):
+    pairs = [(0.0, -1.0), (-0.0, 1.0), (1.0, 0.0), (-1.0, -0.0), (1.0, 1.0), (1e300, 1e-300) if not single else (1e30, 1e-30)]
+    for _ in range(250):
+        y = 10 ** rng.uniform(-20, 20) * rng.choice((1, -1))
+        x = 10 ** rng.uniform(-20, 20) * rng.choice((1, -1))
+        pairs.append((y, x))
+    for _ in range(60):
+        x = rng.uniform(-2, 2)
+        pairs.append((rng.uniform(-2, 2), x))
+    return pairs
+
+
 FUNCS = [
     # 名字、mpmath 的函数、输入
     ("sin", mpmath.sin, inputs_trig),
@@ -95,6 +122,10 @@ FUNCS = [
     ("log", mpmath.log, inputs_log),
     ("log2", lambda x: mpmath.log(x, 2), inputs_log),
     ("log10", mpmath.log10, inputs_log),
+    ("atan", mpmath.atan, inputs_atan),
+    ("asin", mpmath.asin, inputs_asin),
+    ("acos", mpmath.acos, inputs_asin),
+    ("atan2", mpmath.atan2, inputs_atan2),
 ]
 
 
@@ -108,17 +139,20 @@ def main():
         for single in (False, True):
             rows = []
             for x in gen(rng, single):
+                args = x if isinstance(x, tuple) else (x,)
                 if single:
-                    x = to32(x)
-                y = correctly_rounded(fn, (x,), single)
+                    args = tuple(to32(a) for a in args)
+                y = correctly_rounded(fn, args, single)
                 if math.isnan(y):
                     continue
-                rows.append((bits32(x), bits32(y)) if single else (bits64(x), bits64(y)))
+                conv = bits32 if single else bits64
+                rows.append(tuple(conv(a) for a in args) + (conv(y),))
             width = 32 if single else 64
             digits = width // 4
-            out.append(f"pub const {name}_f{width} = [_][2]u{width}{{")
-            for a, b in rows:
-                out.append(f"    .{{ 0x{a:0{digits}x}, 0x{b:0{digits}x} }},")
+            n = len(rows[0])
+            out.append(f"pub const {name}_f{width} = [_][{n}]u{width}{{")
+            for row in rows:
+                out.append("    .{ " + ", ".join(f"0x{v:0{digits}x}" for v in row) + " },")
             out.append("};")
             out.append("")
     OUT.write_text("\n".join(out), encoding="utf-8", newline="\n")
