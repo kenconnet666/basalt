@@ -1,18 +1,62 @@
 // 宿主目标的诊断入口。保留代码生成器与 C 钩子的 ABI。bs_panic 负责调用栈、调试器停止、
 // 测试中的非局部退出与进程终止；不在信号处理器或栈溢出处理器里构造这些消息。
+import builtin;
 import .output.{Buffer};
 import .streams;
 import .trace;
 
 extern fn bs_debugger_present() bool;
+extern fn bs_panic_stack() void; // C 运行时：按平台走当前的栈、打出来（同崩溃处理共用走栈的代码）
+extern fn __llvm_profile_write_file() i32; // 覆盖率的数据；没链 profile 运行时的程序用 C 运行时里的空的弱定义
+extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
+extern fn GetCurrentProcess() *anyopaque;
+extern fn _exit(code: i32) noreturn;
+extern fn abort() noreturn;
+
+// 运行器登记（std.diag.runner）：panic 时调 test_abort，这个线程在跑测试就切回运行器（不返回）、这个测试算失败；
+// 崩溃报告调 test_name 拿正在跑的测试。没登记的（普通程序、模糊测试）就是不在测试里
+pub var test_abort: ?*fn () void = null;
+pub var test_name: ?*fn () ?[*:0]const u8 = null;
+pub var fuzzing = false; // diag.fuzz 设：panic 交给 libFuzzer（abort，它存下触发的输入）
+
+// C 的崩溃处理打出正在跑的测试
+export fn bs_current_test() ?[*:0]const u8 {
+    const name = test_name ?? return null;
+    return name();
+}
+
+// panic：消息和位置、调用栈，调试器挂着就停；在跑测试切回运行器，不然把攒着的输出写出去，退出码 101
+export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
+    bs_panic_header(msg, file, line);
+    bs_panic_stack();
+    streams.flush_stderr();
+    bs_stop_in_debugger();
+    if (test_abort) |back| back();
+    streams.dump_capture();
+    if (fuzzing) abort();
+    exit_now(101);
+}
+
+// panic、崩溃以后退出：写出 C 的流、覆盖率的数据，再 _exit——不跑 atexit 和 C++ 的静态析构：别的线程这时还在跑，
+// 析构它们正用着的东西会卡住或者崩（2026-12-13：用例运行器里编运行时的线程 panic，exit 析构 LLVM 的线程池、join 它的工作线程，
+// 另一个线程正在进程内的 lld 里等这个池，整个进程卡了五个多小时）。同 Zig 的 panic（abort）、Rust 的 panic=abort 不跑析构；
+// 用 _exit 不用 _Exit：TSan 拦 _exit（报过竞争时退出码改成 66）。Windows 用 TerminateProcess（DLL 的卸载也不跑）
+export fn bs_exit_now(code: i32) noreturn {
+    exit_now(code);
+}
+
+fn exit_now(code: i32) noreturn {
+    streams.flush_all();
+    _ = __llvm_profile_write_file();
+    if (builtin.os == .windows) _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    _exit(code);
+}
 
 // 断点留在有名字的独立函数内，调用栈可以回到 panic 或断言失败的位置。
 @inline(.never)
 export fn bs_stop_in_debugger() void {
     if (bs_debugger_present()) #breakpoint();
 }
-
-extern fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn;
 
 // 头部在抓栈前输出，即使展开或符号化中途失败也保留原始位置。
 export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) void {
@@ -28,15 +72,15 @@ export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) vo
     out.flush();
 }
 
-export fn bs_crash_header(what: [*:0]const u8, test_name: ?[*:0]const u8) void {
+export fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void {
     streams.flush_stdout();
     var out: Buffer = .{};
     out.text("crash: ");
     out.string(what);
     out.byte('\n');
-    if (test_name != null) {
+    if (running != null) {
         out.text("    in test \"");
-        out.string(test_name);
+        out.string(running);
         out.text("\"\n");
     }
     out.flush();

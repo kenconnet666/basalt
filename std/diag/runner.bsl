@@ -118,7 +118,6 @@ extern fn bs_trace_reset() void;
 extern fn bs_co_after_panic() void;
 extern fn bs_stack_alloc(out: *Stack, size: usize, top: usize) bool;
 extern fn bs_stack_free(s: *const Stack) void;
-extern fn bs_set_test_hooks(abort: *fn () void, name: *fn () ?[*:0]const u8) void;
 
 // ---------------------------------------------------------------- 接住 panic：测试跑在自己的栈上
 // panic（bs_panic）时调 bs_test_abort 切回 bs_test_invoke 的栈：这个测试算失败、别的照跑。不用 setjmp / longjmp
@@ -183,7 +182,7 @@ export fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data
     return r.panicked;
 }
 
-// panic 时调（bs_set_test_hooks 登记给运行时）：这个线程正在跑测试就切回 bs_test_invoke（不返回），不然返回
+// panic 时调（登记成 runtime.test_abort）：这个线程正在跑测试就切回 bs_test_invoke（不返回），不然返回
 fn test_abort() void {
     const r = running ?? return;
     running = null;
@@ -410,7 +409,8 @@ fn add_corpus(a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []con
 // 生成的 main 调的：tests 是测试表，error_names 是按编号排的错误名
 export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {
     bs_test_init();
-    bs_set_test_hooks(test_abort, test_name); // panic 时切回运行器、崩溃报告打出测试名
+    runtime.test_abort = test_abort; // panic 时切回运行器
+    runtime.test_name = test_name; // 崩溃报告打出测试名
     const a = mem.c_allocator();
     var as_json = false;
     var by_tag = TagFilter{};

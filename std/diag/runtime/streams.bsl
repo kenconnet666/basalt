@@ -8,7 +8,7 @@ extern var __stdoutp: *anyopaque;
 extern var __stderrp: *anyopaque;
 extern fn __acrt_iob_func(index: u32) *anyopaque;
 extern fn fwrite(p: [*]const u8, size: usize, count: usize, file: *anyopaque) usize;
-extern fn fflush(file: *anyopaque) i32;
+extern fn fflush(file: ?*anyopaque) i32;
 extern fn realloc(p: ?[*]u8, size: usize) ?[*]u8;
 extern fn free(p: ?[*]u8) void;
 extern fn memcpy(dst: [*]u8, src: [*]const u8, size: usize) [*]u8;
@@ -133,4 +133,24 @@ export fn bs_flush_stdout() void {
 
 export fn bs_flush_stderr() void {
     if (!bs_output_redirected()) _ = fflush(stream(2));
+}
+
+// 退出前写出 C 所有的流（C 库写的也在里面）
+pub fn flush_all() void {
+    _ = fflush(null);
+}
+
+// 这个线程攒着的直接写出去、不再攒（要结束进程了：崩溃、测试外的 panic）。不走输出口的回调，不放缓冲（崩溃时不碰堆）
+export fn bs_capture_dump() void {
+    dump_capture();
+}
+
+pub fn dump_capture() void {
+    if (!capture.active) return;
+    var len: usize = 0;
+    const bytes = bs_capture_end(&len) ?? return;
+    const out = stream(1);
+    _ = fflush(out);
+    if (len != 0) _ = fwrite(bytes, 1, len, out);
+    _ = fflush(out);
 }
