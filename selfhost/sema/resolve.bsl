@@ -92,17 +92,16 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     }
     if (c.globs.items.len == 0) return null;
     var units = List(u32).init(c.al());
+    defer units.deinit();
     for g in c.globs.items { units.push(g.unit); }
-    const s = pick_exported(c, units.items, name, at, "export") ?? { units.deinit(); return null; };
+    const s = pick_exported(c, units.items, name, at, "export") ?? return null;
     for *g in c.globs.items {
         if (g.unit == no_unit) continue;
         if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
             if (e == s) g.used = true;
         }
     }
-    const outcome: ?*Symbol = s;
-    units.deinit();
-    return outcome;
+    return s;
 }
 
 // 几个模块里找导出的 name：都有、又不是同一个声明时报歧义（只报一次；index.bsl 转出兄弟文件的声明和那个声明算一个）
@@ -157,14 +156,14 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;
     var units = List(u32).init(m.al());
+    defer units.deinit();
     for g in m.globs.items {
         if (g.decl.is_pub) units.push(g.unit);
     }
-    if (units.items.len == 0) { units.deinit(); return null; };
+    if (units.items.len == 0) return null;
     m.exporting_globs = true;
     const exit_value: ?*Symbol = pick_exported(m, units.items, name, at, "export");
     m.exporting_globs = false;
-    units.deinit();
     return exit_value;
 }
 
@@ -883,11 +882,10 @@ const Alternatives = struct {
 
 fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
-    if (!parts.collect(x, n)) { const outcome: *Type = x.error_t(); parts.values.deinit(x.al()); return outcome; };
+    defer parts.values.deinit(x.al());
+    if (!parts.collect(x, n)) return x.error_t();
     // 只有一种值加 null 的就是 ?T，不另造一个类型
-    const outcome: *Type = if (parts.nullable and parts.values.items.len == 1) x.tt().optional(parts.values.items[0]) else x.tt().choice(parts.values.items, parts.nullable);
-    parts.values.deinit(x.al());
-    return outcome;
+    return if (parts.nullable and parts.values.items.len == 1) x.tt().optional(parts.values.items[0]) else x.tt().choice(parts.values.items, parts.nullable);
 }
 
 // !T：要么是 T，要么是一个错误
@@ -1111,6 +1109,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
         return x.error_t();
     }
     var given: RawList(hir.Value) = .{};
+    defer given.deinit(x.al());
     // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
     const env = mem.create(x.al(), hir.Env);
     env.* = .{};
@@ -1121,7 +1120,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
             x.c.w.shallow_args += 1;
             const t = resolve_type(x, arg);
             x.c.w.shallow_args -= 1;
-            if (is_error(t)) { const outcome: *Type = t; given.deinit(x.al()); return outcome; };
+            if (is_error(t)) return t;
             given.push(x.al(), .{ .ty = t });
             env.put(x.al(), p.name, .{ .ty = t });
         } else {
@@ -1133,16 +1132,14 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
                 const t = resolve_type(decl_ctx, p.ty);
                 if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
             }
-            const val = comptime_value(x, arg, want) ?? { const outcome: *Type = x.error_t(); given.deinit(x.al()); return outcome; };
+            const val = comptime_value(x, arg, want) ?? return x.error_t();
             given.push(x.al(), val);
             env.put(x.al(), p.name, val);
         }
     }
     const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
     if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
-    const outcome: *Type = inst;
-    given.deinit(x.al());
-    return outcome;
+    return inst;
 }
 
 // 类型构造器的编译期实参：整数、bool、字符串，或者由它们（和类型、枚举成员）组成的结构体、数组、元组（写字面量、常量的名字、

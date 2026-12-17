@@ -42,8 +42,8 @@ fn race(fs: io.Io, a: mem.Allocator) !void {
 test "select 和取消：先到的每次一样，时间是确定的" {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{});
-    sim.run(race, .{ sim.io(), a }) catch |cause| { sim.deinit(); return cause; };
-    sim.deinit();
+    defer sim.deinit();
+    try sim.run(race, .{ sim.io(), a });
 }
 
 fn step(fs: io.Io, out: *[4]u8, n: *usize, tag: u8) void {
@@ -96,9 +96,9 @@ fn faulty(fs: io.Io) !void {
 
 test "注入故障：第二次写满了" {
     var sim = io.SimIo.init(testing.allocator(), .{});
+    defer sim.deinit();
     sim.inject(.{ .op = .write, .path = "basalt-sim-io", .after = 1, .err = error.no_space });
-    sim.run(faulty, .{sim.io()}) catch |cause| { sim.deinit(); return cause; };
-    sim.deinit();
+    try sim.run(faulty, .{sim.io()});
 }
 
 fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
@@ -130,30 +130,29 @@ fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
 test "内存里的文件系统：读写、目录、改名、删除，不碰磁盘" {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
     sim.put_file("basalt-sim-data/config.json", "{}");
-    sim.run(files, .{ sim.io(), a, &sim }) catch |cause| { sim.deinit(); return cause; };
-    #expect_error(error.not_found, io.blocking().stat("basalt-sim-data")) catch |cause| { sim.deinit(); return cause; }; // 真的磁盘上没有
-    sim.deinit();
+    try sim.run(files, .{ sim.io(), a, &sim });
+    try #expect_error(error.not_found, io.blocking().stat("basalt-sim-data")); // 真的磁盘上没有
 }
 
 fn holder(fs: io.Io) !void {
     const f = try fs.open("lock.txt", .{});
-    f.lock(fs, .exclusive) catch |cause| { fs.close(f); return cause; };
-    fs.sleep(.from_ms(5)) catch |cause| { fs.close(f); return cause; };
+    defer fs.close(f);
+    try f.lock(fs, .exclusive);
+    try fs.sleep(.from_ms(5));
     f.unlock(fs);
-    fs.close(f);
 }
 
 fn waiter(fs: io.Io) !u64 {
     const t0 = time.Instant.now();
     try fs.sleep(.from_ms(1)); // 等 holder 先拿到
     const f = try fs.open("lock.txt", .{});
-    #expect(!f.try_lock(fs, .shared)) catch |cause| { fs.close(f); return cause; };
-    f.lock(fs, .exclusive) catch |cause| { fs.close(f); return cause; }; // 等到 holder 放掉
+    defer fs.close(f);
+    try #expect(!f.try_lock(fs, .shared));
+    try f.lock(fs, .exclusive); // 等到 holder 放掉
     f.unlock(fs);
-    const outcome: !u64 = time.Instant.now().since(t0).ns;
-    fs.close(f);
-    return outcome;
+    return time.Instant.now().since(t0).ns;
 }
 
 fn locks(fs: io.Io, a: mem.Allocator) !u64 {
@@ -166,7 +165,7 @@ fn locks(fs: io.Io, a: mem.Allocator) !u64 {
 test "文件锁：等的协程在拿着的放掉时醒（虚拟的 5 ms）" {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
     sim.put_file("lock.txt", "x");
-    #expect((sim.run(locks, .{ sim.io(), a }) catch |cause| { sim.deinit(); return cause; }) == 5_000_000) catch |cause| { sim.deinit(); return cause; };
-    sim.deinit();
+    try #expect((try sim.run(locks, .{ sim.io(), a })) == 5_000_000);
 }

@@ -142,7 +142,8 @@ pub fn end(e: *Emitter) void {
         st.regions.deinit(e.a);
         st.incs.deinit(e.a);
     };
-    if (st.regions.items.len == 0) { release(); return; };
+    defer release();
+    if (st.regions.items.len == 0) return;
     const items = st.regions.items;
     const digest = hash.xxh64((items.ptr as [*]const u8)[0 .. items.len * #size_of(Region)], 0) | 1; // Region 全是 u32，没有空隙
     for call in st.incs.items {
@@ -152,7 +153,6 @@ pub fn end(e: *Emitter) void {
     const a = e.names.allocator();
     const regions = mem.dupe(a, Region, st.regions.items);
     e.cov_fns.push(e.a, .{ .name = st.name.ptr, .name_len = st.name.len, .hash = digest, .file = st.file, .regions = regions.ptr, .region_count = regions.len });
-    release();
 }
 
 fn increment(e: *Emitter, st: *State, id: u32) void {

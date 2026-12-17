@@ -33,85 +33,85 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
     var out = try io.process.run(fs, a, .{ .argv = &argv });
-    #expect(trim(out.stdout) == "hello") catch |cause| { out.deinit(a); return cause; };
-    #expect(trim(out.stderr) == "oops") catch |cause| { out.deinit(a); return cause; };
-    #expect(out.code == 3) catch |cause| { out.deinit(a); return cause; };
+    defer out.deinit(a);
+    try #expect(trim(out.stdout) == "hello");
+    try #expect(trim(out.stderr) == "oops");
+    try #expect(out.code == 3);
 
     // 输出很多：两个管道一起读，不会卡住
     var big = shell("for /l %i in (1,1,3000) do @echo line %i& echo err %i 1>&2", "i=0; while [ $i -lt 3000 ]; do echo line $i; echo err $i 1>&2; i=$((i+1)); done");
-    var lots = io.process.run(fs, a, .{ .argv = &big }) catch |cause| { out.deinit(a); return cause; };
-    #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000) catch |cause| { lots.deinit(a); out.deinit(a); return cause; };
+    var lots = try io.process.run(fs, a, .{ .argv = &big });
+    defer lots.deinit(a);
+    try #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000);
 
     // 限时：睡很久的到时间连子进程一起结束、马上回来；快的不等到限时
     const t0 = time.Instant.now();
     var sleeper = shell("ping -n 30 127.0.0.1 >nul", "sleep 30");
-    var cut = io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) }) catch |cause| { lots.deinit(a); out.deinit(a); return cause; };
-    #expect(cut.timed_out and cut.code != 0) catch |cause| { cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var cut = try io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) });
+    defer cut.deinit(a);
+    try #expect(cut.timed_out and cut.code != 0);
     var quick = shell("echo hi", "echo hi");
-    var fast = io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) }) catch |cause| { cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    #expect(!fast.timed_out and fast.code == 0) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    #expect(t0.elapsed().ms() < 10000) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var fast = try io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) });
+    defer fast.deinit(a);
+    try #expect(!fast.timed_out and fast.code == 0);
+    try #expect(t0.elapsed().ms() < 10000);
 
     // stdin 接管道：写进去、关掉，子进程原样写回来
     const cat: []const []const u8 = if (builtin.os == .windows) &.{ "findstr", "^" } else &.{"cat"};
-    var child = io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe }) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    child.stdin.!.write_all(fs, "piped text\n") catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var child = try io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe });
+    try child.stdin.!.write_all(fs, "piped text\n");
     fs.close(child.stdin.!);
     child.stdin = null;
     var buf: [256]u8 = undefined;
     var got: usize = 0;
     while (true) {
-        const n = child.stdout.!.read(fs, buf[got..]) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+        const n = try child.stdout.!.read(fs, buf[got..]);
         if (n == 0) break;
         got += n;
     }
     fs.close(child.stdout.!);
-    #expect(child.wait(fs) == 0) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    #expect(trim(buf[0..got]) == "piped text") catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    try #expect(child.wait(fs) == 0);
+    try #expect(trim(buf[0..got]) == "piped text");
 
     // cwd：在指定的目录里跑
     const dir = if (builtin.os == .windows) "C:\\Windows" else "/tmp";
     var pwd = shell("cd", "pwd");
-    var here = io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir }) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    #expect(trim(here.stdout) == dir) catch |cause| { here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
+    defer here.deinit(a);
+    try #expect(trim(here.stdout) == dir);
 
     // program：起的是它，argv[0] 只是名字（Linux 的 sh -c 里 $0 就是它）
     const named: []const []const u8 = if (builtin.os == .windows) &.{ "not-a-program", "/c", "echo named" } else &.{ "named", "-c", "echo $0" };
-    var other = io.process.run(fs, a, .{ .argv = named, .program = if (builtin.os == .windows) "C:\\Windows\\System32\\cmd.exe" else "/bin/sh" }) catch |cause| { here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    #expect(trim(other.stdout) == "named") catch |cause| { other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var other = try io.process.run(fs, a, .{ .argv = named, .program = if (builtin.os == .windows) "C:\\Windows\\System32\\cmd.exe" else "/bin/sh" });
+    defer other.deinit(a);
+    try #expect(trim(other.stdout) == "named");
 
     // 两个管道同时灌满（读 stderr 的在另一个线程上），收的分配器是 Arena（不能几个线程同时用）：两边各是各的，不串。
     // 撞上要两个线程恰好同时要内存，这里不一定每次都撞得上（run_with 修之前用例的流水线偶尔撞上过）
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var flood = shell("for /L %i in (1,1,3000) do @(echo out%i& echo err%i 1>&2)", "i=0; while [ $i -lt 3000 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done");
-    var both = io.process.run(fs, arena.allocator(), .{ .argv = &flood }) catch |cause| { arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    var both = try io.process.run(fs, arena.allocator(), .{ .argv = &flood });
+    defer both.deinit(arena.allocator());
     var outs: usize = 0;
     var lines = both.stdout.lines();
     while (lines.next()) |ln| {
-        #expect(trim(ln).starts_with("out")) catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+        try #expect(trim(ln).starts_with("out"));
         outs += 1;
     }
     var errs: usize = 0;
     lines = both.stderr.lines();
     while (lines.next()) |ln| {
-        #expect(trim(ln).starts_with("err")) catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+        try #expect(trim(ln).starts_with("err"));
         errs += 1;
     }
-    #expect(outs == 3000 and errs == 3000) catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    try #expect(outs == 3000 and errs == 3000);
 
     // set_env：子进程继承；try_wait 不等（跑完以前是 null）
-    io.process.set_env("BASALT_PROCESS_CASE", "from parent") catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    try io.process.set_env("BASALT_PROCESS_CASE", "from parent");
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
-    var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| { io.process.set_env("BASALT_PROCESS_CASE", null) catch {}; both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    defer out.deinit(a);
-    defer lots.deinit(a);
-    defer cut.deinit(a);
-    defer fast.deinit(a);
-    defer here.deinit(a);
-    defer other.deinit(a);
-    defer arena.deinit();
-    defer both.deinit(arena.allocator());
     defer io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
+    var got_env = try io.process.run(fs, a, .{ .argv = &echo });
     defer got_env.deinit(a);
     try #expect(trim(got_env.stdout) == "from parent");
     var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
@@ -145,10 +145,10 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 test "事件版" {
     const a = testing.allocator();
     var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |cause| { ev.deinit(); return cause; };
-    ev.deinit();
+    try #expect(!failed);
 }
 
 test "找不到的程序" {
@@ -161,13 +161,13 @@ test "环境变量、程序自己的路径" {
     const a = testing.allocator();
     const path = (try io.process.env_var(a, "PATH"));
     if (path == null) return error.no_path;
-    #expect(path.len > 0) catch |cause| { mem.free(a, path); return cause; };
-    #expect((io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
-    #expect((io.process.env_var(a, "") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
-    // 这个程序自己的全路径（找放在旁边的库、配置用）
-    const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; });
-    if (self == null) { mem.free(a, path); return error.no_exe_path; }
     defer mem.free(a, path);
+    try #expect(path.len > 0);
+    try #expect((try io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42")) == null);
+    try #expect((try io.process.env_var(a, "")) == null);
+    // 这个程序自己的全路径（找放在旁边的库、配置用）
+    const self = (try io.process.exe_path(a));
+    if (self == null) return error.no_exe_path;
     defer mem.free(a, self);
     const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
     try #expect(self.len > 0 and sep);

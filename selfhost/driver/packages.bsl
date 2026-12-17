@@ -124,9 +124,9 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8, why: 
         why.* = fmt.alloc_print(al, $"{what}: can't run '{argv[0]}'");
         return false;
     };
-    if (res.code == 0) { res.deinit(al); return true; };
+    defer res.deinit(al);
+    if (res.code == 0) return true;
     why.* = fmt.alloc_print(al, $"{what} failed: {res.stderr.trim()}");
-    res.deinit(al);
     return false;
 }
 

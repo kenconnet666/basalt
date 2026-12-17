@@ -140,15 +140,16 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     if (f.params.len != args.len) return false;
     const a = b.al();
     var vars: RawList([]const u8) = .{};
+    defer vars.deinit(a);
     for p in f.params {
-        if (compile_time_param(p)) { vars.deinit(a); return false; }; // 编译期的参数没法从运算符的两边得到
+        if (compile_time_param(p)) return false; // 编译期的参数没法从运算符的两边得到
         infer_vars(p.ty, &vars, a);
     }
     const env = mem.create(a, hir.Env);
     env.* = .{};
     for p, i in f.params, [0..) { infer(b, p.ty, args[i].ty, env, vars.items); }
     for v in vars.items {
-        if (!env.contains(v)) { vars.deinit(a); return false; };
+        if (!env.contains(v)) return false;
     }
     const tpl = Ctx{ .c = &w.mods[s.owner], .env };
     const m = w.mark();
@@ -160,9 +161,7 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     }
     ok = ok and w.errors == m.errors;
     w.rewind(m);
-    const outcome: bool = ok;
-    vars.deinit(a);
-    return outcome;
+    return ok;
 }
 
 // 挑中的泛型候选按实参展开（同调泛型函数：签名、体里的错照常报，指到这里）

@@ -38,6 +38,7 @@ const TraceFile = struct {
     fn open(dir: []const u8) TraceFile {
         io.blocking().make_path(dir) catch {};
         var arena = mem.Arena.init(heap.gpa());
+        defer arena.deinit();
         const al = arena.allocator();
         if (io.fs.read_dir_path(al, dir)) |entries| {
             var old = List(io.Stat).init(al);
@@ -62,10 +63,8 @@ const TraceFile = struct {
             old.deinit();
         } else |_| {}
         const path = fmt.alloc_print(al, $"{dir}/{time.Instant.now().ns}.log");
-        const f = io.blocking().open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch { const outcome: TraceFile = .{}; arena.deinit(); return outcome; };
-        const outcome: TraceFile = .{ .file = f };
-        arena.deinit();
-        return outcome;
+        const f = io.blocking().open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch return .{};
+        return .{ .file = f };
     }
 
     pub fn write(self: *TraceFile, bytes: []const u8) !void {
@@ -441,11 +440,10 @@ pub const Server = struct {
     // 拿走排在最前的一个要收备注的（busy 设上）
     fn take_remark(self: *Server) ?[]u8 {
         var g = self.queue_lock.lock(self.fs);
-        if (self.remarks_due.items.len == 0) { g.deinit(); return null; };
+        defer g.deinit();
+        if (self.remarks_due.items.len == 0) return null;
         #atomic_store(&self.busy, 1, .release);
-        const outcome: ?[]u8 = self.remarks_due.remove(0);
-        g.deinit();
-        return outcome;
+        return self.remarks_due.remove(0);
     }
 
     // 等记下的改动、备注都做完（测试、关之前用）
@@ -495,12 +493,11 @@ pub const Server = struct {
     // 随便哪个开着的文档的分析（按名字找符号用；引用加一，用完 release）
     fn any_analysis(self: *Server) ?*Entry {
         var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
         var it = self.analyses.iter();
-        const e = (it.next() ?? { g.deinit(); return null; }).value;
+        const e = (it.next() ?? return null).value;
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
-        const outcome: ?*Entry = e;
-        g.deinit();
-        return outcome;
+        return e;
     }
 
     // 请求先等文档的分析赶上它现在的文字：刚打开、刚改过、后台还在排队或者在查的，等到这一版的分析装上（至多 10 秒；
@@ -527,11 +524,10 @@ pub const Server = struct {
     // 拿最近一次分析来查（引用加一；用完 release）
     fn acquire(self: *Server, path: []const u8) ?*Entry {
         var g = self.table_lock.lock(self.fs);
-        const e = self.analyses.get(path) ?? { g.deinit(); return null; };
+        defer g.deinit();
+        const e = self.analyses.get(path) ?? return null;
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
-        const outcome: ?*Entry = e;
-        g.deinit();
-        return outcome;
+        return e;
     }
 
     // path 没打开（没有自己的分析）时借一个把它当模块查过的：悬停里点开 std 的类型，插件按那个文件问悬停，这个文件多半没打开
@@ -659,10 +655,10 @@ const Diagnostics = struct {
     // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
     fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
+        defer g.deinit();
         for f in files {
-            if (f.path.len != 0) (self.set(srv, tmp, f.path, .found, json_text(tmp, f.items.items) catch |cause| { g.deinit(); return cause; }) catch |cause| { g.deinit(); return cause; });
+            if (f.path.len != 0) (try self.set(srv, tmp, f.path, .found, try json_text(tmp, f.items.items)));
         }
-        g.deinit();
     }
 
     // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
@@ -692,17 +688,17 @@ const Diagnostics = struct {
     // 关了文档：它收的备注清掉（涉及的别的文件重发），它自己的两样一起清、发一次空的
     fn closed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8) void {
         var g = self.lock.lock(self.fs);
+        defer g.deinit();
         if (self.remark_files.remove_entry(doc)) |old| {
             for f in old.value.files.items {
                 if (f != doc) self.set(srv, tmp, f, .remarks, "[]") catch {};
             }
             self.free_touched(old.value);
         }
-        const f = self.files.remove(doc) ?? { g.deinit(); return; };
+        const f = self.files.remove(doc) ?? return;
         self.free_file(f);
-        const uri = lsp.path_to_uri(tmp, doc) catch { g.deinit(); return; };
+        const uri = lsp.path_to_uri(tmp, doc) catch return;
         srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } }) catch {};
-        g.deinit();
     }
 
     // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
@@ -754,8 +750,9 @@ fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) []const u8 {
 
 fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) ![]const u8 {
     var out: RawList(u8) = .{};
+    errdefer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
-    json.write_with(w.writer(), v, lsp.json_options) catch { out.deinit(a); return error.out_of_memory; };
+    json.write_with(w.writer(), v, lsp.json_options) catch return error.out_of_memory;
     return out.to_owned_slice(a);
 }
 

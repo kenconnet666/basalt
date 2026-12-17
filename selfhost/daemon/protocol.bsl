@@ -111,9 +111,9 @@ pub const Remote = struct {
 
     pub fn write(self: *Remote, kind: u8, data: []const u8) void {
         var g = self.lock.lock();
-        if (self.gone) { g.deinit(); return; };
+        defer g.deinit();
+        if (self.gone) return;
         if (!send(self.s, kind, data)) self.gone = true;
-        g.deinit();
     }
 
     fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {

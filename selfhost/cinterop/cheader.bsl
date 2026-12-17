@@ -20,6 +20,7 @@ const Type = types.Type;
 pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: Fn(*const hir.Function) bool) []const u8 {
     var ct = CTypes{ .a };
     var protos = List(u8).init(a);
+    defer protos.deinit();
     for f in w.functions.items {
         if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
         const sig = f.ty.!.data.function;
@@ -34,7 +35,7 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
         if (why.len == 0) protos.append_slice(fmt.alloc_print(a, $"{line.items});\n")); // C 里没有的类型在算调用约定时报过了
         line.deinit();
     }
-    if (protos.items.len == 0) { const outcome: []const u8 = ""; protos.deinit(); return outcome; };
+    if (protos.items.len == 0) return "";
     var guard = mem.dupe(a, u8, name);
     for *ch in guard { ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_'; }
     var h = List(u8).init(a);
@@ -44,9 +45,7 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
     h.append_slice("typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n");
     for e, i in error_names(a, w), [1..) { h.append_slice(fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n")); }
     h.append_slice(fmt.alloc_print(a, $"\n{ct.defs.items}\n{protos.items}\n#ifdef __cplusplus\n}}\n#endif\n#endif\n"));
-    const outcome: []const u8 = h.to_owned_slice();
-    protos.deinit();
-    return outcome;
+    return h.to_owned_slice();
 }
 
 // 整个程序的错误名，按名字排（编号从 1 起，同生成时）
@@ -241,21 +240,20 @@ const CTypes = struct {
         const a = self.a;
         const sig = ft.data.function;
         var ps = List(u8).init(a);
+        defer ps.deinit();
         for p, i in sig.params, [0..) {
             const s = self.of(p, why);
-            if (s.len == 0) { const outcome: []const u8 = ""; ps.deinit(); return outcome; };
+            if (s.len == 0) return "";
             if (i != 0) ps.append_slice(", ");
             ps.append_slice(s);
         }
         const r = self.of(sig.ret, why);
-        if (r.len == 0) { const outcome: []const u8 = ""; ps.deinit(); return outcome; };
+        if (r.len == 0) return "";
         if (sig.params.len == 0) ps.append_slice("void");
         const text = fmt.alloc_print(a, $"{r}(*)({ps.items})");
         const name = fmt.alloc_print(a, $"bs_fn_{hash.xxh64(text, 0) & 0xffffffff:X}");
         self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {r} (*{name})({ps.items});\n")));
-        const outcome: []const u8 = name;
-        ps.deinit();
-        return outcome;
+        return name;
     }
 };
 

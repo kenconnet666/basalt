@@ -347,12 +347,14 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     const sg = it != null and it.data.int.is_signed;
     const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
     var big = List(BigRange).init(e.a);
+    defer big.deinit();
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
     var hinted = fallback_hint != .none;
     for cs in cases { hinted = hinted or cs.hint != .none; }
     var unpredictable = fallback_hint == .unpredictable;
     const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
     var weights = List(u32).init(e.a);
+    defer weights.deinit();
     weights.push(dflt_w);
     for cs, i in cases, [0..) {
         const bb = targets[i];
@@ -384,7 +386,7 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     }
     if (hinted) e.branch_weights(inst, weights.items);
     if (unpredictable) e.mark_unpredictable(inst);
-    if (big.items.len == 0) { weights.deinit(); big.deinit(); return; };
+    if (big.items.len == 0) return;
     const first = e.new_block("switch.range");
     e.api.set_successor(inst, 0, first);
     e.at_end(first);
@@ -396,8 +398,6 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
         if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
         if (next != dflt) e.at_end(next);
     }
-    weights.deinit();
-    big.deinit();
 }
 
 pub fn missing_case(e: *Emitter, span: Span) void {

@@ -186,6 +186,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var self = HoverSelf{}; // 悬停的这个名字的声明
     var of_type = Span{}; // 值的类型的声明
     var regions: RawList(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
+    defer regions.deinit(a);
     if (ref_at(an, unit, offset)) |r| {
         text = r.detail;
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
@@ -230,7 +231,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         for t, i in an.index.types.items, [0..) {
             if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best].span))) best = i;
         }
-        const i = best ?? { regions.deinit(a); return null; };
+        const i = best ?? return null;
         text = an.index.types.items[i].ty;
         at = an.index.types.items[i].span;
     }
@@ -239,9 +240,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}"));
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
     hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, self, enc);
-    const outcome: ?protocol.Hover = .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } }, .range = an.range(at, enc) };
-    regions.deinit(a);
-    return outcome;
+    return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } }, .range = an.range(at, enc) };
 }
 
 // 悬停的文字里写到的名字：Markdown 的链接引用定义（渲染时不显示，VS Code 照旧），[名字]: 去处 "种类 修饰…"。
@@ -686,14 +685,14 @@ fn top_level_pub(an: *const Analysis, decl: Span) bool {
 // decl 是不是接口里的方法
 fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
     var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
     for d in an.prog.units.items[decl.unit].module.decls { ast.walk(a, d, &nodes); }
     for n in nodes.items {
         if (n.data != .interface_type) continue;
         for m in n.data.interface_type.methods {
-            if (m.data.fn_decl.name_span.begin == decl.begin) { nodes.deinit(a); return true; };
+            if (m.data.fn_decl.name_span.begin == decl.begin) return true;
         }
     }
-    nodes.deinit(a);
     return false;
 }
 
@@ -1178,6 +1177,7 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
     var best_at: u32 = 0;
     var best_len: u32 = 0xFFFF_FFFF;
     var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
     for decl in an.prog.units.items[unit].module.decls { ast.walk(a, decl, &nodes); }
     for n in nodes.items {
         const attrs: []ast.Attr = switch (n.data) {
@@ -1198,13 +1198,12 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
             best_len = n.span.end - from;
         }
     }
-    if (best_len == 0xFFFF_FFFF) { nodes.deinit(a); return; };
+    if (best_len == 0xFFFF_FFFF) return;
     const attr = fmt.alloc_print(a, $"@allow(.{warning_kinds[k]})");
     var edit = RenameEdit{ .at = .{ .unit, .begin = best_at, .end = best_at }, .text = fmt.alloc_print(a, $"{attr} ") }; // 前面同一行还有别的：就写在它前面
     if (line_indent(an.text_of(unit).bytes, best_at)) |li| edit = .{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = fmt.alloc_print(a, $"{li.indent}{attr}\n") };
     const edits = [_]RenameEdit{edit};
     out.push(a, .{ .title = fmt.alloc_print(a, $"Allow this warning here: {attr}"), .kind = "quickfix", .diag = d, .edits = mem.dupe(a, RenameEdit, &edits) });
-    nodes.deinit(a);
 }
 
 // [begin, end) 上能做的快速修复和重构（字节偏移的改动）：加文档、抽成常量、诊断带的改法、允许这条警告、语法报的改法

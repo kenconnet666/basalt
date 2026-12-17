@@ -340,9 +340,9 @@ pub const Pool = struct {
 
     fn put(self: *Pool, r: *Response) bool {
         var g = self.mu.lock();
-        if (self.idle.items.len >= self.max_idle) { g.deinit(); return false; };
+        defer g.deinit();
+        if (self.idle.items.len >= self.max_idle) return false;
         self.idle.push(self.a, r);
-        g.deinit();
         return true;
     }
 };

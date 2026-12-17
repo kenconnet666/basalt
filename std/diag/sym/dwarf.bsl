@@ -266,6 +266,7 @@ pub const Dwarf = struct {
             for u in units.items { free_abbrevs(a, u.abbrevs); }
             units.deinit();
         };
+        errdefer rollback();
         var cur = Cursor{ .order = s.order, .b = s.info };
         while (!cur.eof()) {
             const off = cur.at;
@@ -275,9 +276,9 @@ pub const Dwarf = struct {
                 len = cur.u64_();
                 osz = 8;
             }
-            if (cur.bad) { rollback(); return error.bad_dwarf; };
+            if (cur.bad) return error.bad_dwarf;
             const body = cur.at;
-            if (len < 4 or len > s.info.len - body) { rollback(); return error.bad_dwarf; };
+            if (len < 4 or len > s.info.len - body) return error.bad_dwarf;
             const end = body + len as usize;
             const version = cur.u16_();
             var asz: u8 = 0;
@@ -292,8 +293,8 @@ pub const Dwarf = struct {
                 abbrev_off = cur.offset(osz);
                 asz = cur.u8_();
             }
-            if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len) { rollback(); return error.bad_dwarf; };
-            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = parse_abbrevs(a, s.abbrev, abbrev_off as usize) catch |err| { rollback(); return err; } };
+            if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len) return error.bad_dwarf;
+            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = try parse_abbrevs(a, s.abbrev, abbrev_off as usize) };
             read_root(&u, s);
             units.push(u);
             cur.at = end;
@@ -779,13 +780,14 @@ pub const Dwarf = struct {
             if (!self.unit_contains(u, addr)) continue;
             const Scope = struct { depth: u32, base: []const u8, site: usize };
             var scopes = List(Scope).init(out);
+            defer scopes.deinit();
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             var depth: u32 = 0;
             var skip_depth: ?u32 = null;
             var first = true;
             while (cur.at < u.end and !cur.bad) {
                 const d = self.read_die(u, &cur);
-                if (cur.bad) { scopes.deinit(); return error.bad_dwarf; };
+                if (cur.bad) return error.bad_dwarf;
                 if (d.tag == 0) {
                     if (depth == 0) break;
                     depth -= 1;
@@ -839,9 +841,7 @@ pub const Dwarf = struct {
                     depth += 1;
                 }
             }
-            const exit_value: ![]Var = vars.to_owned_slice();
-            scopes.deinit();
-            return exit_value;
+            return vars.to_owned_slice();
         }
         return vars.to_owned_slice();
     }
@@ -1004,6 +1004,7 @@ pub const Dwarf = struct {
         const addresses = hits.items[start..];
         if (addresses.len < 2) return;
         const owners = mem.alloc(a, usize, addresses.len);
+        defer mem.free(a, owners);
         for *owner in owners { owner.* = 0; }
         var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
         while (cur.at < u.end and !cur.bad) {
@@ -1012,7 +1013,7 @@ pub const Dwarf = struct {
             // 内层在外层之后出现，覆盖时保留更具体的调用点。
             for addr, i in addresses, [0..) { if (self.die_contains(u, &d, addr)) owners[i] = d.off; }
         }
-        if (cur.bad) { mem.free(a, owners); return error.bad_dwarf; };
+        if (cur.bad) return error.bad_dwarf;
         var kept: usize = 0;
         for addr, i in addresses, [0..) {
             const owner = owners[i];
@@ -1034,7 +1035,6 @@ pub const Dwarf = struct {
             }
         }
         hits.items = hits.items[0 .. start + kept];
-        mem.free(a, owners);
     }
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）

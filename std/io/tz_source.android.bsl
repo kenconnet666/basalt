@@ -14,10 +14,9 @@ const places = [_][]const u8{
 pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     for path in places {
         const data = fs.read_file(fs.blocking(), a, path) catch continue;
-        const tzif = time.android_tzdata_entry(data, name) ?? { mem.free(a, data); return error.not_found; };
-        const exit_value: !time.Zone = time.parse_tzif(a, tzif);
-        mem.free(a, data);
-        return exit_value;
+        defer mem.free(a, data);
+        const tzif = time.android_tzdata_entry(data, name) ?? return error.not_found;
+        return time.parse_tzif(a, tzif);
     }
     return error.not_found;
 }

@@ -111,15 +111,18 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     c.stderr = .pipe;
     var child = try spawn(io, c);
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
+    defer watch.deinit();
     var timed_out = false;
     // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
     // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
     const scratch = heap.gpa();
     var err_buf: RawList(u8) = .{};
+    defer err_buf.deinit(scratch);
     var err_failed = false;
     var g = Group.init(io, a);
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     var out_buf: RawList(u8) = .{};
+    defer out_buf.deinit(scratch);
     var out_failed = false;
     g.spawn(drain, .{ io, scratch, child.stderr.!, &err_buf, &err_failed }) catch {
         drain(io, scratch, child.stderr.!, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
@@ -131,14 +134,11 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
-    if (out_failed or err_failed) { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
+    if (out_failed or err_failed) return error.out_of_memory;
     const out = mem.dupe(a, u8, out_buf.items);
     const err = mem.dupe(a, u8, err_buf.items);
     const outcome: !Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
     if (outcome) |_| {} else |_| { mem.free(a, out); }
-    out_buf.deinit(scratch);
-    err_buf.deinit(scratch);
-    watch.deinit();
     return outcome;
 }
 
@@ -333,14 +333,14 @@ pub fn temp_dir(a: mem.Allocator) ![]u8 {
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     const all = (try env_var(a, "PATH")) ?? return null;
+    defer mem.free(a, all);
     var dirs = all.split(list_sep);
     while (dirs.next()) |d| {
         if (d.len == 0) continue;
         const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}");
-        if (exists(io, full)) { const outcome: !?[]u8 = full; mem.free(a, all); return outcome; };
+        if (exists(io, full)) return full;
         mem.free(a, full);
     }
-    mem.free(a, all);
     return null;
 }
 

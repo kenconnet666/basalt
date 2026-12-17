@@ -15,6 +15,7 @@ import std.core.collections.{List, RawList};
 import .sym.frame.{Frame, TypeInfo, offset_address};
 import .sym.pe;
 import .sym.elf;
+import .sym.macho;
 import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
 import .sym.unwind;
@@ -175,6 +176,7 @@ pub const Symbols = struct {
     pdb: ?Pdb = null,
     dwarf: ?Dwarf = null, // ELF 或 Mach-O 的调试信息
     elf_image: ?elf.Elf = null, // ELF 的符号表：没有 DWARF 的函数（运行时里汇编写的跳板）退回这里取名字；借用 files 里的字节
+    macho_image: ?macho.MachO = null, // 同上，macOS：dSYM 里的符号表
     macho_uuid: [16]u8 = undefined, // 只在已匹配 dSYM 的符号上读取
     elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
     files: RawList([]u8) = .{},
@@ -183,6 +185,7 @@ pub const Symbols = struct {
         if (self.pdb) |*p| p.deinit();
         if (self.dwarf) |*w| w.deinit();
         if (self.image) |*i| i.deinit(self.a);
+        if (self.macho_image) |*m| m.deinit(self.a);
         for f in self.files.items { mem.free(self.a, f); }
         self.files.deinit(self.a);
     }
@@ -505,11 +508,11 @@ pub const Debugger = struct {
         if (bp.hits <= bp.ignore) return false;
         if (bp.condition.len == 0) return true;
         var arena = mem.Arena.init(self.a);
-        const vars = self.locals(arena.allocator()) catch { arena.deinit(); return true; }; // 读不到变量：停下，让人看
+        defer arena.deinit();
+        const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
         var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
-        const left = expr.sum(0) catch { arena.deinit(); return true; };
-        const stop = (expr.comparison(left) catch { arena.deinit(); return true; }) ?? true;
-        arena.deinit();
+        const left = expr.sum(0) catch return true;
+        const stop = (expr.comparison(left) catch return true) ?? true;
         return stop;
     }
 
@@ -553,10 +556,9 @@ pub const Debugger = struct {
     pub fn step_out(self: *Debugger, out: mem.Allocator) !Event {
         if (self.tid != self.event_tid) return error.bad_state;
         const frames = try self.backtrace(out, 2);
-        if (frames.len < 2 or frames[1] == 0) { mem.free(out, frames); return error.not_found; };
-        const outcome: !Event = self.run_to(frames[1]);
-        mem.free(out, frames);
-        return outcome;
+        defer mem.free(out, frames);
+        if (frames.len < 2 or frames[1] == 0) return error.not_found;
+        return self.run_to(frames[1]);
     }
 
     pub fn step_line(self: *Debugger, out: mem.Allocator) !Event {
@@ -975,10 +977,9 @@ pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const 
 
 fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) !Debugger {
     var line: RawList(u8) = .{};
-    io.process.append_command_line(a, args, &line) catch { line.deinit(a); return error.launch_failed; };
-    const outcome: !Debugger = start_session(a, exe, line.items, capture);
-    line.deinit(a);
-    return outcome;
+    defer line.deinit(a);
+    io.process.append_command_line(a, args, &line) catch return error.launch_failed;
+    return start_session(a, exe, line.items, capture);
 }
 
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点

@@ -55,9 +55,10 @@ pub const Cli = struct {
         const cmd = next_word(line, &pos);
         const arg = rest(line, pos);
         var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
         const t = arena.allocator();
-        if (cmd.len == 0) { arena.deinit(); return .{ .text = "" }; }
-        if (cmd == "quit" or cmd == "q") { arena.deinit(); return .{ .text = "", .quit = true }; }
+        if (cmd.len == 0) return .{ .text = "" };
+        if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
@@ -126,7 +127,6 @@ pub const Cli = struct {
             self.put(cmd);
             self.putf("' (try help)");
         }
-        arena.deinit();
         return .{ .text = self.out.items };
     }
 

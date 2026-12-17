@@ -21,11 +21,12 @@ import ..codegen.toolchain;
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
     var found = List(*hir.Function).init(al);
+    defer found.deinit();
     for f in w.functions.items {
         const t = f.test_decl ?? continue;
         if (t.is_fuzz and t.name.index_of(part) != null) found.push(f);
     }
-    if (found.items.len == 1) { const exit_value: ?*hir.Function = found.items[0]; found.deinit(); return exit_value; };
+    if (found.items.len == 1) return found.items[0];
     const has = if (part.len == 0) "" else fmt.alloc_print(al, $" has '{part}' in its name");
     var msg = List(u8).init(al);
     msg.append_slice(fmt.alloc_print(al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}"));
@@ -33,7 +34,6 @@ pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?
     for f in found.items { msg.append_slice(fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.!.name}\"")); }
     io.eprintln(msg.items);
     msg.deinit();
-    found.deinit();
     return null;
 }
 
@@ -63,19 +63,18 @@ pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};
     var argv = List([]const u8).init(al);
+    defer argv.deinit();
     argv.append_slice(&.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/") });
     argv.append_slice(extra);
     const rc = run_child(al, null, argv.items, null, capture);
-    if (rc == -1) { const outcome: i32 = rc; argv.deinit(); return outcome; };
+    if (rc == -1) return rc;
     for e in (blk.read_dir(al, artifacts) catch &.{}) {
         if (e.is_dir) continue;
         const to = fmt.alloc_print(al, $"{corpus}/{e.name}");
         if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}"), to)) continue;
         note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n"));
     }
-    const outcome: i32 = rc;
-    argv.deinit();
-    return outcome;
+    return rc;
 }
 
 // 精简语料：libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString），路径里有空格就断——

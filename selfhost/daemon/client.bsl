@@ -45,11 +45,10 @@ fn run() u8 {
 // 旁边的 basalt-core（同一个文件夹，编译器本体）
 fn core_path(a: mem.Allocator) ?[]u8 {
     const self = (process.exe_path(a) catch null) ?? return null;
+    defer mem.free(a, self);
     const dir = io.path.parent(self);
-    if (dir.len == 0) { mem.free(a, self); return null; };
-    const outcome: ?[]u8 = fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}");
-    mem.free(a, self);
-    return outcome;
+    if (dir.len == 0) return null;
+    return fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}");
 }
 
 // 交给常驻进程的命令：一次性的、输出是文字的（交互的、要终端的、跑很久的直接起 basalt-core）
@@ -81,13 +80,13 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     var blk = io.blocking();
     if (io.LocalStream.connect(blk, path)) |s| return s else |_| {}
     const flag = fmt.alloc_print(a, $"--socket={path}");
-    process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch { mem.free(a, flag); return null; };
+    defer mem.free(a, flag);
+    process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return null;
     var waited: u32 = 0;
     while (waited < 10_000) : (waited += 10) {
         thread.sleep(time.Duration.from_ms(10));
-        if (io.LocalStream.connect(blk, path)) |s| { const outcome: ?io.LocalStream = s; mem.free(a, flag); return outcome; } else |_| {}
+        if (io.LocalStream.connect(blk, path)) |s| { return s; } else |_| {}
     }
-    mem.free(a, flag);
     return null;
 }
 

@@ -444,8 +444,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
         h.new_start += t.prefix_lines;
         h.new_end += t.prefix_lines;
     }
-    const outcome: ![]Hunk = hunks;
-    return outcome;
+    return hunks;
 }
 
 // 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free

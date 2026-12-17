@@ -260,8 +260,7 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
         const s = try json.parse(Seen, al, body, .{});
         got[s.id as usize] = s;
     }
-    const outcome: ![8]?Seen = got;
-    return outcome;
+    return got;
 }
 
 test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 didOpen / didChange、shutdown 以后的请求、exit 以后不再读、退出码 0" {

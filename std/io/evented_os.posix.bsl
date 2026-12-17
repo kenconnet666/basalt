@@ -517,12 +517,12 @@ fn add_one(x: u32) u32 {
 
 fn degraded_work(fs: Io, a: mem.Allocator, ok: *bool) void {
     const path = "basalt-out/evented_no_uring.tmp";
+    defer blocking().delete(path) catch {};
     write_file(fs, path, "降级照样能用") catch return;
-    const text = read_file(fs, a, path) catch { blocking().delete(path) catch {}; return; };
+    const text = read_file(fs, a, path) catch return;
     const n = run_blocking(fs, add_one, .{41 as u32}); // 交给常驻线程、做完经 eventfd 叫醒循环
     ok.* = text == "降级照样能用" and n == 42;
     mem.free(a, text);
-    blocking().delete(path) catch {};
 }
 
 // io_uring 起不来（老内核、禁了它的容器、qemu-user）时不用配置：自动退回常驻线程 + eventfd。本地和 GitHub 的机器都有 io_uring，
@@ -530,10 +530,10 @@ fn degraded_work(fs: Io, a: mem.Allocator, ok: *bool) void {
 test "事件版：没有 io_uring 时自动退回，照样能用" {
     const a = testing.allocator();
     var ev = try Evented.init(a, .{});
+    defer ev.deinit();
     ev.os.ring.deinit();
     ev.os.ring = Uring.none();
     var ok = false;
     ev.run(degraded_work, .{ ev.io(), a, &ok });
-    #expect(ok) catch |cause| { ev.deinit(); return cause; };
-    ev.deinit();
+    try #expect(ok);
 }

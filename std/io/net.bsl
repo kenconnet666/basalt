@@ -163,8 +163,9 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
     }
     name[host.len] = 0;
     var out: RawList(Address) = .{};
-    sock_lookup(a, &name, port, &out) catch |err| { out.deinit(a); return err; }; // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
-    if (out.items.len == 0) { out.deinit(a); return error.address_not_available; };
+    errdefer out.deinit(a);
+    try sock_lookup(a, &name, port, &out); // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
+    if (out.items.len == 0) return error.address_not_available;
     return out.to_owned_slice(a);
 }
 

@@ -11,10 +11,10 @@ fn before_call(add: *fn (i32) i32, value: i32) i32 {
 pub fn main() !void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
-    var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
-    const add = lib.symbol(*fn (i32) i32, "bridge_add"); if (add == null) { lib.deinit(); args.deinit(a); return error.no_symbol; }
+    defer args.deinit(a);
+    var lib = try sys.Library.open(args.list[1]);
+    defer lib.deinit();
+    const add = lib.symbol(*fn (i32) i32, "bridge_add"); if (add == null) return error.no_symbol;
     const n = before_call(add, 40);
     io.println($"result {n}");
-    lib.deinit();
-    args.deinit(a);
 }

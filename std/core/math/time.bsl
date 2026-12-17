@@ -298,6 +298,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
     var p = at + 44;
     const times = mem.alloc(a, i64, timecnt);
+    errdefer mem.free(a, times);
     for i in [0..timecnt) {
         if (size == 8) {
             times[i] = #bit_cast(i64, (be32(d, p) as u64) << 32 | (be32(d, p + 4) as u64)); // 带号的（很早的是负的）
@@ -310,17 +311,18 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     p += timecnt;
     const types = d[p .. p + typecnt * 6];
     const offsets = mem.alloc(a, i32, timecnt + 1);
+    errdefer mem.free(a, offsets);
     offsets[0] = #bit_cast(i32, be32(types, 0)); // 第一次转换以前的按第 0 种（RFC 8536 第 3.2 节）；西边的是负的
     for i in [0..timecnt) {
         const k = idx[i] as usize;
-        if (k >= typecnt) { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
+        if (k >= typecnt) return error.bad_data;
         offsets[i + 1] = #bit_cast(i32, be32(types, k * 6));
     }
     var rule: ?Rule = null;
     const end = at + 44 + body;
     if (size == 8 and end < d.len and d[end] == '\n') { // 尾部：\n 规则 \n
         const e = d.line_end(end + 1);
-        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) ?? { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
+        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) ?? return error.bad_data;
     }
     return .{ .a, .times, .offsets, .rule };
 }

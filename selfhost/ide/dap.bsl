@@ -94,16 +94,16 @@ const Wire = struct {
 
     fn send(self: *Wire, message: Message) void {
         var g = self.lock.lock();
+        defer g.deinit();
         self.seq += 1;
         var m = message;
         m.seq = self.seq;
         const a = mem.c_allocator();
         var data: RawList(u8) = .{};
+        defer data.deinit(a);
         var w = io.ListWriter{ .list = &data, .a };
-        json.write_with(w.writer(), m, .{ .omit_null = true }) catch { data.deinit(a); g.deinit(); return; };
+        json.write_with(w.writer(), m, .{ .omit_null = true }) catch return;
         framing.write(io.stdout(), .content_length, data.items) catch {};
-        data.deinit(a);
-        g.deinit();
     }
 
     fn reply(self: *Wire, req: Request, body: Body) void {
@@ -531,11 +531,11 @@ const Control = struct {
 
     fn shutdown(self: *Control, session: *Session) void {
         var g = self.gate.lock();
-        if (self.closing) { g.deinit(); return; };
+        defer g.deinit();
+        if (self.closing) return;
         self.closing = true;
         if (self.running) session.target.!.interrupt() catch {};
         self.ready.signal();
-        g.deinit();
     }
 
     fn serve(self: *Control, session: *Session) void {

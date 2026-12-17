@@ -48,16 +48,16 @@ pub const Session = struct {
     // path 的文字换成 text（null 是回到磁盘上的）
     pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) void {
         var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
         const key = io.path.absolute(arena.allocator(), path).!;
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
         }
-        const t = text ?? { arena.deinit(); return; };
+        const t = text ?? return;
         const k = mem.dupe(self.a, u8, key);
         const v = mem.dupe(self.a, u8, t);
         self.overlay.put(self.a, k, v);
-        arena.deinit();
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（destroy 放掉）
@@ -259,7 +259,8 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
     const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp") });
-    if (!r.ok) { const exit_value: []FileDiagnostics = &.{}; build.free_result(gpa, r); return exit_value; };
+    defer build.free_result(gpa, r);
+    if (!r.ok) return &.{};
     var files: RawList(FileDiagnostics) = .{};
     var texts = List(Text).init(a); // 和 files 一一对应
     for x in r.remarks {
@@ -287,7 +288,6 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     }
     const exit_value: []FileDiagnostics = files.to_owned_slice(a);
     texts.deinit();
-    build.free_result(gpa, r);
     return exit_value;
 }
 

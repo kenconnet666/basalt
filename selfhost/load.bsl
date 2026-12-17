@@ -230,22 +230,21 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
     if (!name.ends_with(".bsl")) return base;
     const prefix = name[0..^3]; // 名字.
     var tags = List([]const u8).init(a);
+    defer tags.deinit();
     const dir = io.path.parent(path);
     for e in read_dir(a, if (dir.len == 0) "." else dir) {
         if (e.is_dir or !e.name.starts_with(prefix)) continue;
         const tag = variant_tag(e.name) ?? continue;
         if (e.name.len == prefix.len + tag.len + 4) tags.push(tag); // 名字.标签.bsl（不是 名字.别的.标签.bsl）
     }
-    if (uses_untagged(tags.items, base)) { const outcome: platform.Target = base; tags.deinit(); return outcome; };
+    if (uses_untagged(tags.items, base)) return base;
     var names = platform.known.split(", ");
     while (names.next()) |n| {
         const t = platform.parse(n) ?? continue;
         if (t.os == .vulkan and base.os != .vulkan) continue;
-        if (uses_untagged(tags.items, t)) { const outcome: platform.Target = t; tags.deinit(); return outcome; };
+        if (uses_untagged(tags.items, t)) return t;
     }
-    const outcome: platform.Target = base;
-    tags.deinit();
-    return outcome;
+    return base;
 }
 
 // 目标 t 上不带标签的那份生效：哪个变体的标签都对不上它
@@ -364,15 +363,14 @@ pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
 // 没有包、没写、写的认不出（读包时报 B001）都是 null。目标在装模块以前就要定（C 头文件的读取器、运行时……），所以单独先读一遍
 pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     const dir = package_dir_of(al, entry);
-    if (dir.len == 0) { arena.deinit(); return null; };
-    const text = read_source(al, io.path.join(al, dir, "package.jsonc")) catch { arena.deinit(); return null; };
-    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch { arena.deinit(); return null; };
-    const t = j.get("target") ?? { arena.deinit(); return null; };
-    const outcome: ?platform.Target = if (t == .string) platform.parse(t.string) else null;
-    arena.deinit();
-    return outcome;
+    if (dir.len == 0) return null;
+    const text = read_source(al, io.path.join(al, dir, "package.jsonc")) catch return null;
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch return null;
+    const t = j.get("target") ?? return null;
+    return if (t == .string) platform.parse(t.string) else null;
 }
 
 // ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）

@@ -87,12 +87,13 @@ pub const Msf = struct {
         if (i >= self.sizes.len) return error.bad_pdb;
         const size = self.sizes[i] as usize;
         const out = mem.alloc(a, u8, size);
+        errdefer mem.free(a, out);
         const bs = self.block_size as usize;
         var done: usize = 0;
         var k = self.starts[i] as usize;
         while (done < size) : (k += 1) {
             const blk = self.blocks[k] as usize;
-            if ((blk + 1) * bs > self.data.len) { mem.free(a, out); return error.bad_pdb; };
+            if ((blk + 1) * bs > self.data.len) return error.bad_pdb;
             const n = #min(bs, size - done);
             mem.copy(out[done .. done + n], self.data[blk * bs .. blk * bs + n]);
             done += n;
@@ -224,10 +225,9 @@ pub const Pdb = struct {
     // 段号:偏移 → 源码帧。最内层在前，调用者的位置仍由自己的行表决定。
     pub fn lookup(self: *Pdb, out: mem.Allocator, isect: u16, off: u32) !?Frame {
         var frames: RawList(Frame) = .{};
-        if (!(self.lookup_frames(out, isect, off, &frames) catch |err| { frames.deinit(out); return err; })) { frames.deinit(out); return null; };
-        const outcome: !?Frame = frames.items[0];
-        frames.deinit(out);
-        return outcome;
+        defer frames.deinit(out);
+        if (!(try self.lookup_frames(out, isect, off, &frames))) return null;
+        return frames.items[0];
     }
 
     fn module_at(self: *const Pdb, isect: u16, off: u32) ?Module {
@@ -489,11 +489,12 @@ pub const Pdb = struct {
         const bytes = (try u32_at(s, 16)) as usize;
         if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
         const idx = mem.alloc(a, u32, (end - begin) as usize);
+        errdefer mem.free(a, idx);
         var at = header;
         for *slot in idx {
-            if (at + 4 > header + bytes) { mem.free(a, idx); return error.bad_pdb; };
-            const len = (u16_at(s, at) catch |err| { mem.free(a, idx); return err; }) as usize;
-            if (len < 2 or len + 2 > header + bytes - at) { mem.free(a, idx); return error.bad_pdb; };
+            if (at + 4 > header + bytes) return error.bad_pdb;
+            const len = (try u16_at(s, at)) as usize;
+            if (len < 2 or len + 2 > header + bytes - at) return error.bad_pdb;
             slot.* = at as u32;
             at += len + 2;
         }

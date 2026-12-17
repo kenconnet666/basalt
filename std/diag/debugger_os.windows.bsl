@@ -71,9 +71,9 @@ fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const w = wide(a, path) ?? return null;
-    const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
-    if (h == -1) { mem.free(a, w); return null; };
     defer mem.free(a, w);
+    const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
+    if (h == -1) return null;
     defer _ = CloseHandle(h);
     var size: i64 = 0;
     if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
@@ -96,6 +96,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     const a = d.a;
     var cmd = List(u8).init(a);
+    defer cmd.deinit();
     cmd.push('"');
     cmd.append_slice(exe);
     cmd.push('"');
@@ -103,7 +104,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         cmd.push(' ');
         cmd.append_slice(args);
     }
-    const wcmd = wide(a, cmd.items) ?? { cmd.deinit(); return error.launch_failed; };
+    const wcmd = wide(a, cmd.items) ?? return error.launch_failed;
     var si: [112]u8 = undefined; // STARTUPINFOEXW
     for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
@@ -164,7 +165,6 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     release();
     if (writer != 0) _ = CloseHandle(writer);
     mem.free(a, wcmd);
-    cmd.deinit();
     return result;
 }
 
@@ -276,8 +276,7 @@ pub fn os_regs(d: *Debugger) !unwind.Regs {
     r.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
     for i in [0..16) { r.r[i] = rd64(ctx, 0x78 + i * 8); }
-    const outcome: !unwind.Regs = r;
-    return outcome;
+    return r;
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
@@ -292,15 +291,15 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
 // 改线程的 RIP 和 EFlags 的单步位
 fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) !void {
     var arena = mem.Arena.init(d.a);
-    const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
-    get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, h, ctx);
     wr64(ctx, 0xf8, rip);
     if (trap != null) {
         const fl = rd32(ctx, 0x44);
         wr32(ctx, 0x44, if (trap) fl | 0x100 else fl & ~(0x100 as u32));
     }
-    if (SetThreadContext(h, ctx.ptr) == 0) { arena.deinit(); return error.system_error; };
-    arena.deinit();
+    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
 }
 
 fn bp_at(d: *Debugger, addr: u64) ?usize {
@@ -550,13 +549,12 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
-    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) ?? { spots.deinit(a); return null; };
+    defer spots.deinit(a);
+    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch return error.no_symbols) ?? return null;
     for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr);
     }
-    const outcome: !?u64 = addr_of(d, spot.isect, spot.off);
-    spots.deinit(a);
-    return outcome;
+    return addr_of(d, spot.isect, spot.off);
 }
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
@@ -671,8 +669,9 @@ pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) !void {
 
 fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) !void {
     var arena = mem.Arena.init(d.a);
-    const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
-    get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, h, ctx);
     const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
     var dr7 = rd64(ctx, 0x70);
     const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
@@ -691,17 +690,17 @@ fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) !void {
         dr7 |= (1 as u64) << #trunc(u6, 2 * w.slot as u32);
     }
     wr64(ctx, 0x70, dr7);
-    if (SetThreadContext(h, ctx.ptr) == 0) { arena.deinit(); return error.system_error; };
-    arena.deinit();
+    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
 }
 
 // 单步异常：看 DR6 的低 4 位是不是某个观察点触发的；是的话清掉返回它的编号
 fn watch_hit(d: *Debugger) ?u32 {
     if (d.watches.items.len == 0) return null;
     var arena = mem.Arena.init(d.a);
-    const ctx = ctx_buf(arena.allocator()) catch { arena.deinit(); return null; };
+    defer arena.deinit();
+    const ctx = ctx_buf(arena.allocator()) catch return null;
     const h = thread_handle(d);
-    get_ctx(d, h, ctx) catch { arena.deinit(); return null; };
+    get_ctx(d, h, ctx) catch return null;
     const dr6 = rd64(ctx, 0x68);
     var found: ?u32 = null;
     for w in d.watches.items {
@@ -711,7 +710,5 @@ fn watch_hit(d: *Debugger) ?u32 {
         wr64(ctx, 0x68, 0);
         _ = SetThreadContext(h, ctx.ptr);
     }
-    const outcome: ?u32 = found;
-    arena.deinit();
-    return outcome;
+    return found;
 }

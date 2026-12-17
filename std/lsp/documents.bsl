@@ -198,10 +198,10 @@ pub const Documents = struct {
     // didChange：按顺序套上每一处改动（后一处的位置是按套完前一处的文字算的）；没开着的不管
     pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) void {
         var g = self.lock.lock(self.fs);
-        const d = self.map.get_ptr(p.text_document.uri) ?? { g.deinit(); return; };
+        defer g.deinit();
+        const d = self.map.get_ptr(p.text_document.uri) ?? return;
         for c in p.content_changes { (d.apply(self.a, c, self.encoding)); }
         d.version = p.text_document.version;
-        g.deinit();
     }
 
     // didClose

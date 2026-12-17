@@ -11,13 +11,13 @@ extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
 fn check(a: mem.Allocator, size: usize, align: usize) !void {
     const p = a.alloc(size, align);
     if (p == null) return error.out_of_memory;
-    if (#int_from_ptr(p) % align != 0) { a.free(p, size, align); return error.bad_alignment; };
+    defer a.free(p, size, align);
+    if (#int_from_ptr(p) % align != 0) return error.bad_alignment;
     if (size != 0) {
         p[0] = 1;
         p[size - 1] = 2;
-        if (p[size - 1] != 2) { a.free(p, size, align); return error.write_failed; };
+        if (p[size - 1] != 2) return error.write_failed;
     }
-    a.free(p, size, align);
 }
 
 pub fn main() !void {

@@ -19,7 +19,11 @@ pub const MachO = struct {
     text_size: u64 = 0,
     uuid: [16]u8 = undefined,
     has_uuid: bool = false,
-    sections: []Section,
+    sections: []Section, // 按加载命令里的先后：nlist 的 n_sect 从 1 数就是它的下标加一
+    symoff: u32 = 0, // LC_SYMTAB：nlist_64 表和字符串表在文件里的位置
+    nsyms: u32 = 0,
+    stroff: u32 = 0,
+    strsize: u32 = 0,
 
     pub fn deinit(self: *MachO, a: mem.Allocator) void {
         mem.free(a, self.sections);
@@ -41,6 +45,35 @@ pub const MachO = struct {
         if (!self.has_uuid or !other.has_uuid) return false;
         for i in [0..16) { if (self.uuid[i] != other.uuid[i]) return false; }
         return true;
+    }
+
+    // 包着 addr（链接时的地址）的函数名：nlist_64 里定义在 __TEXT 段的节里、不晚于 addr 的最后一个符号（Mach-O 的符号不带大小，
+    // 到所在节的末尾为止）；去掉 C 名字前面的下划线。没有调试信息的函数（运行时里汇编写的跳板）靠它显示名字
+    pub fn function_at(self: *const MachO, addr: u64) ?[]const u8 {
+        const table = self.symoff as usize;
+        const strings = self.stroff as usize;
+        if (self.nsyms == 0 or table + (self.nsyms as usize) * 16 > self.data.len or strings + self.strsize as usize > self.data.len) return null;
+        var best: ?[]const u8 = null;
+        var start: u64 = 0;
+        for i in [0 .. self.nsyms as usize) {
+            const at = table + i * 16;
+            const kind = self.data[at + 4];
+            if (kind & 0xe0 != 0 or kind & 0x0e != 0x0e) continue; // 调试用的 stab；不是定义在节里的
+            const sect = self.data[at + 5] as usize;
+            if (sect == 0 or sect > self.sections.len) continue;
+            const s = &self.sections[sect - 1];
+            if (cstr(&s.segment) != "__TEXT") continue;
+            const value = u64_at(self.data, at + 8) catch return null;
+            if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start)) continue;
+            const name_at = (u32_at(self.data, at) catch return null) as usize;
+            if (name_at >= self.strsize) continue;
+            var name = cstr(self.data[strings + name_at .. strings + self.strsize as usize]);
+            if (name.len == 0) continue;
+            if (name[0] == '_') name = name[1..];
+            start = value;
+            best = name;
+        }
+        return best;
     }
 
     pub fn dwarf_sections(self: *const MachO) dwarf.Sections {
@@ -114,6 +147,11 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
                 secs.push(sec);
                 s += 80;
             }
+        } else if (cmd == 0x2 and size >= 24) { // LC_SYMTAB
+            out.symoff = try u32_at(data, at + 8);
+            out.nsyms = try u32_at(data, at + 12);
+            out.stroff = try u32_at(data, at + 16);
+            out.strsize = try u32_at(data, at + 20);
         } else if (cmd == 0x1b and size >= 24) { // LC_UUID
             for k in [0..16) { out.uuid[k] = data[at + 8 + k]; }
             out.has_uuid = true;
@@ -142,6 +180,16 @@ fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {
     for i in [0..16) { o.push(a, if (i < s.len) s[i] else 0); }
 }
 
+// nlist_64：名字在字符串表里的偏移、类型、所在的节（这里都是第一个节 __text）、n_desc、值
+fn put_sym(o: *RawList(u8), a: mem.Allocator, strx: u32, kind: u8, value: u64) void {
+    put32(o, a, strx);
+    o.push(a, kind);
+    o.push(a, 1);
+    o.push(a, 0);
+    o.push(a, 0);
+    put64(o, a, value);
+}
+
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -153,12 +201,12 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put32(&f, a, 0x0100000c);
     put32(&f, a, 0);
     put32(&f, a, 2);
-    put32(&f, a, 3); // __TEXT、__DWARF 两个段 + UUID
-    put32(&f, a, 72 + 80 + 72 + 80 + 24);
+    put32(&f, a, 4); // __TEXT、__DWARF 两个段 + UUID + 符号表
+    put32(&f, a, 72 + 80 + 72 + 80 + 24 + 24);
     put32(&f, a, 0);
     put32(&f, a, 0);
-    // 内容放在最后：偏移先算好（头 32 + 命令 328 = 360）
-    const body_at: u32 = 32 + 72 + 80 + 72 + 80 + 24;
+    // 内容放在最后：偏移先算好（头 32 + 命令 352 = 384）："ABCD"，然后 3 个 nlist_64，然后字符串表
+    const body_at: u32 = 32 + 72 + 80 + 72 + 80 + 24 + 24;
     // __TEXT 段：一个节 __text
     put32(&f, a, 0x19);
     put32(&f, a, 72 + 80);
@@ -205,7 +253,18 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put32(&f, a, 0x1b);
     put32(&f, a, 24);
     for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)); }
+    // 符号表：__text 里的 _start（0x400）、_tramp（0x408），一条调试用的 stab
+    put32(&f, a, 0x2);
+    put32(&f, a, 24);
+    put32(&f, a, body_at + 4);
+    put32(&f, a, 3);
+    put32(&f, a, body_at + 4 + 48);
+    put32(&f, a, 20);
     for c in "ABCD" { f.push(a, c); }
+    put_sym(&f, a, 1, 0x0f, 0x100000400);
+    put_sym(&f, a, 8, 0x0f, 0x100000408);
+    put_sym(&f, a, 15, 0x24, 0x10000040c);
+    for c in "\x00_start\x00_tramp\x00stab\x00\x00" { f.push(a, c); }
     var m = try parse(a, f.items);
     defer m.deinit(a);
     try #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000);
@@ -219,6 +278,9 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
     try #expect(m.section("__DWARF", "__debug_line").len == 0);
     try #expect(m.dwarf_sections().info == "ABCD");
+    try #expect((m.function_at(0x100000403) ?? "") == "start");
+    try #expect((m.function_at(0x10000040e) ?? "") == "tramp"); // stab 不算
+    try #expect(m.function_at(0x1000003ff) == null and m.function_at(0x100000410) == null); // 节外
     // 不是 Mach-O
     if (parse(a, "not a mach-o file, just text........")) |_| {
         try #expect(false);

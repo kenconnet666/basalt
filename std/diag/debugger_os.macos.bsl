@@ -34,12 +34,13 @@ fn server_path(a: mem.Allocator) ![]const u8 {
     }
     if (process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe })) |found| {
         var server = found;
+        defer server.deinit(a);
         const path = server.stdout.trim();
-        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) { const exit_value: ![]const u8 = mem.dupe(a, u8, path); server.deinit(a); return exit_value; };
-        server.deinit(a);
+        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) return mem.dupe(a, u8, path);
     } else |_| {}
     var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
-    if (sdk.code != 0) { sdk.deinit(a); return error.unsupported; };
+    defer sdk.deinit(a);
+    if (sdk.code != 0) return error.unsupported;
     for rel in ([_][]const u8{
         "../SharedFrameworks/LLDB.framework/Versions/A/Resources/debugserver",
         "../SharedFrameworks/LLDB.framework/Resources/debugserver",
@@ -47,10 +48,9 @@ fn server_path(a: mem.Allocator) ![]const u8 {
         "usr/libexec/debugserver",
     }) {
         const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}");
-        if (io.exists(fs, path)) { const outcome: ![]const u8 = path; sdk.deinit(a); return outcome; };
+        if (io.exists(fs, path)) return path;
     }
     io.eprintln("error: cannot find Xcode debugserver (set LLDB_DEBUGSERVER_PATH)");
-    sdk.deinit(a);
     return error.unsupported;
 }
 
@@ -122,9 +122,9 @@ pub fn os_refresh(d: *Debugger) void {
     if (d.done or d.eh_loaded) return;
     const s = d.remote ?? return;
     var arena = mem.Arena.init(mem.c_allocator());
-    const loaded = loaded_images(s, arena.allocator()) catch { arena.deinit(); return; };
+    defer arena.deinit();
+    const loaded = loaded_images(s, arena.allocator()) catch return;
     refresh_macho(d, loaded);
-    arena.deinit();
 }
 
 fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) !void {
@@ -149,39 +149,39 @@ pub fn os_interrupt(d: *Debugger) bool {
 
 pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     var i: usize = 0;
     while (i < buf.len) {
         const n = #min(1024, buf.len - i);
-        const at = #checked_add(addr, i as u64) ?? { arena.deinit(); return false; };
+        const at = #checked_add(addr, i as u64) ?? return false;
         const cmd = fmt.alloc_print(a, $"m{at:x},{n:x}");
-        const reply = d.remote.!.request(a, cmd) catch { arena.deinit(); return false; };
-        remote_protocol.decode(reply, buf[i .. i + n]) catch { arena.deinit(); return false; };
+        const reply = d.remote.!.request(a, cmd) catch return false;
+        remote_protocol.decode(reply, buf[i .. i + n]) catch return false;
         i += n;
     }
-    arena.deinit();
     return true;
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n);
-    if (!os_mem_read(d, addr, buf)) { mem.free(a, buf); return error.system_error; };
+    errdefer mem.free(a, buf);
+    if (!os_mem_read(d, addr, buf)) return error.system_error;
     return buf;
 }
 
 // debugserver 在 arm64 上按 x0..x28、fp、lr、sp、pc、cpsr 报通用寄存器。
 fn read_reg(d: *Debugger, index: u32) !u64 {
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     const s = d.remote.!;
-    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}")) catch { arena.deinit(); return error.system_error; };
-    const reply = s.request(a, fmt.alloc_print(a, $"p{index:x}")) catch { arena.deinit(); return error.system_error; };
-    if (reply.len != 16 and reply.len != 8) { arena.deinit(); return error.system_error; };
+    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}")) catch return error.system_error;
+    const reply = s.request(a, fmt.alloc_print(a, $"p{index:x}")) catch return error.system_error;
+    if (reply.len != 16 and reply.len != 8) return error.system_error;
     var b = #zero([8]u8);
-    remote_protocol.decode(reply, b[0 .. reply.len / 2]) catch { arena.deinit(); return error.system_error; };
-    const outcome: !u64 = mem.read(u64, &b, .little);
-    arena.deinit();
-    return outcome;
+    remote_protocol.decode(reply, b[0 .. reply.len / 2]) catch return error.system_error;
+    return mem.read(u64, &b, .little);
 }
 
 pub fn os_reg(d: *Debugger, r: Reg) !u64 {
@@ -207,8 +207,8 @@ fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) !void {
     const a = mem.c_allocator();
     const prefix = if (set) "Z" else "z";
     const cmd = fmt.alloc_print(a, $"{prefix}{kind},{addr:x},{size:x}");
-    d.remote.!.ok(a, cmd) catch { mem.free(a, cmd); return error.system_error; };
-    mem.free(a, cmd);
+    defer mem.free(a, cmd);
+    d.remote.!.ok(a, cmd) catch return error.system_error;
 }
 
 pub fn os_insert(d: *Debugger, bp: *Breakpoint) !void {
@@ -339,8 +339,19 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {
-    if (d.dwarf == null or addr < d.base) return false;
-    return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
+    if (addr < d.base) return false;
+    const relative = addr - d.base;
+    if (d.dwarf != null) {
+        if (d.dwarf.!.lookup(out, relative, frames) catch false) return true;
+        frames.clear();
+    }
+    // 没有 DWARF 的函数（运行时里汇编写的协程跳板 bs_ctx_start 等）退回 dSYM 的符号表：只有名字，没有行号
+    if (d.macho_image) |*img| {
+        const name = img.function_at(relative) ?? return false;
+        frames.push(out, .{ .func = mem.dupe(out, u8, name) });
+        return true;
+    }
+    return false;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
@@ -370,9 +381,8 @@ pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
-    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; });
-    if (at == null) { arena.deinit(); return null; }
-    const outcome: !?u64 = at + d.base;
-    arena.deinit();
-    return outcome;
+    defer arena.deinit();
+    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch return error.no_symbols);
+    if (at == null) return null;
+    return at + d.base;
 }

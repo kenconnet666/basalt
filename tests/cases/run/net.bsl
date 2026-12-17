@@ -32,16 +32,16 @@ fn echo(fs: io.Io, c: $Stream) void {
 
 fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
     const c = io.TcpStream.connect(fs, io.Address.localhost(port)) catch return;
-    c.write_all(fs, msg) catch { c.close(fs); return; };
+    defer c.close(fs);
+    c.write_all(fs, msg) catch return;
     var got: usize = 0;
     var buf: [64]u8 = undefined;
     while (got < msg.len) {
-        const n = c.read(fs, buf[got..]) catch { c.close(fs); return; };
+        const n = c.read(fs, buf[got..]) catch return;
         if (n == 0) break;
         got += n;
     }
     if (buf[0..got] == msg) total.* += got as u32;
-    c.close(fs);
 }
 
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
@@ -132,16 +132,16 @@ fn serve_local(fs: io.Io, l: io.LocalListener) void {
 
 fn local_client(fs: io.Io, path: []const u8, total: *u32) void {
     const c = io.LocalStream.connect(fs, path) catch return;
-    c.write_all(fs, "local!") catch { c.close(fs); return; };
+    defer c.close(fs);
+    c.write_all(fs, "local!") catch return;
     var buf: [64]u8 = undefined;
     var got: usize = 0;
     while (got < 6) {
-        const n = c.read(fs, buf[got..]) catch { c.close(fs); return; };
+        const n = c.read(fs, buf[got..]) catch return;
         if (n == 0) break;
         got += n;
     }
     if (buf[0..got] == "local!") total.* = got as u32;
-    c.close(fs);
 }
 
 fn slow_add(x: u32, y: u32) u32 {

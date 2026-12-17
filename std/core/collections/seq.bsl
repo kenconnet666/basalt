@@ -247,28 +247,26 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn min(self: Self) ?T {
         var s = self;
-        var out = s.next() ?? { s.deinit(); return null; };
+        defer s.deinit();
+        var out = s.next() ?? return null;
         _ = drive(&s.inner, |x| => {
             if (x < out) out = x;
             return true;
         });
-        const outcome: ?T = out;
-        s.deinit();
-        return outcome;
+        return out;
     }
 
     // 最大的（用 <；一样大的给第一个）
     @releases
     pub fn max(self: Self) ?T {
         var s = self;
-        var out = s.next() ?? { s.deinit(); return null; };
+        defer s.deinit();
+        var out = s.next() ?? return null;
         _ = drive(&s.inner, |x| => {
             if (out < x) out = x;
             return true;
         });
-        const outcome: ?T = out;
-        s.deinit();
-        return outcome;
+        return out;
     }
 };
 

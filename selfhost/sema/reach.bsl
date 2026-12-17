@@ -36,6 +36,7 @@ pub fn want(w: *World, g: *hir.Function) void {
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
 pub fn reach(w: *World, f: *hir.Function) void {
     var work = List(*hir.Function).init(w.a);
+    defer work.deinit();
     var walk = Walk{ .w, .visit = |g| => {
         if (g.body_pending) {
             want(w, g);
@@ -44,14 +45,13 @@ pub fn reach(w: *World, f: *hir.Function) void {
             work.push(g);
         }
     }, .globals = true };
-    if (f.body == null or w.reached.contains(f)) { work.deinit(); return; };
+    if (f.body == null or w.reached.contains(f)) return;
     _ = w.reached.put(w.a, f);
     work.push(f);
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
         walk_block(&walk, g.body.!);
     }
-    work.deinit();
 }
 
 // 所有全局变量的初值（生成时都写出来，初值里可能放着函数的地址）

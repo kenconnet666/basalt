@@ -380,6 +380,7 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
     const mark = c.w.mark();
+    defer c.w.rewind(mark);
     var found: ?*Symbol = null;
     var use = ast.Span{};
     switch (callee.data) {
@@ -397,13 +398,12 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
         },
         else => {},
     }
-    var s = found ?? { c.w.rewind(mark); return; };
-    if (s.kind == .alias) s = s.target ?? { c.w.rewind(mark); return; };
-    if (s.kind != .fn_) { c.w.rewind(mark); return; };
-    const d = s.decl ?? { c.w.rewind(mark); return; };
-    if (d.data != .fn_decl) { c.w.rewind(mark); return; };
+    var s = found ?? return;
+    if (s.kind == .alias) s = s.target ?? return;
+    if (s.kind != .fn_) return;
+    const d = s.decl ?? return;
+    if (d.data != .fn_decl) return;
     ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}"), .function, false, false);
-    c.w.rewind(mark);
 }
 
 // 接口的方法用到的地方（s.name()、Shape.name(&x)）→ 接口里的声明
@@ -714,6 +714,7 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
         if (placeholder_value(x, p)) |v| env.put(a, p.name, v);
     }
     var vars: RawList([]const u8) = .{};
+    defer vars.deinit(a);
     for p in f.params { calls.infer_vars(p.ty, &vars, a); }
     for v in vars.items {
         if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) });
@@ -721,12 +722,11 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>");
-    if (m.fn_instances.contains(key)) { vars.deinit(a); return; };
+    if (m.fn_instances.contains(key)) return;
     const func = resolve.new_function(x, f, owner, true);
     func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder>");
     m.fn_instances.put(a, key, func);
     resolve.resolve_signature(m.w, func);
-    vars.deinit(a);
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样

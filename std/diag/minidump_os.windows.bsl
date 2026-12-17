@@ -249,15 +249,15 @@ pub fn os_write_file(path: []const u8, bytes: []const u8) !void {
     if (n <= 0) return error.system_error;
     w[n as usize] = 0;
     const h = CreateFileW(&w, 0x40000000, 0, null, 2, 0x80, null); // GENERIC_WRITE、CREATE_ALWAYS
+    defer _ = CloseHandle(h);
     if (h == -1) return error.system_error;
     var at: usize = 0;
     while (at < bytes.len) {
         var wrote: u32 = 0;
         const chunk = #min(bytes.len - at, 1 << 20) as u32;
-        if (WriteFile(h, bytes[at..].ptr, chunk, &wrote, null) == 0 or wrote == 0) { _ = CloseHandle(h); return error.system_error; };
+        if (WriteFile(h, bytes[at..].ptr, chunk, &wrote, null) == 0 or wrote == 0) return error.system_error;
         at += wrote as usize;
     }
-    _ = CloseHandle(h);
 }
 
 // ---------------------------------------------------------------- 崩溃时写
@@ -272,14 +272,14 @@ fn write_in_thread(arg: ?*anyopaque) u32 {
     _ = arg;
     const a = install_alloc ?? return 1;
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const aa = arena.allocator();
-    const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch { arena.deinit(); return 1; };
-    const bytes = encode(aa, &d) catch { arena.deinit(); return 1; };
+    const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch return 1;
+    const bytes = encode(aa, &d) catch return 1;
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
     const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp");
-    os_write_file(name, bytes) catch { arena.deinit(); return 1; };
-    arena.deinit();
+    os_write_file(name, bytes) catch return 1;
     return 0;
 }
 

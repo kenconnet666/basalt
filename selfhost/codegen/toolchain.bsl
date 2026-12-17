@@ -164,12 +164,11 @@ pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
         }
     }
     var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
-    if (res.code != 0) { res.deinit(g); return null; };
+    defer res.deinit(g);
+    if (res.code != 0) return null;
     const p = mem.dupe(g, u8, res.stdout.trim());
     sdk_path = p;
-    const outcome: ?[]const u8 = p;
-    res.deinit(g);
-    return outcome;
+    return p;
 }
 
 import std.core.testing;

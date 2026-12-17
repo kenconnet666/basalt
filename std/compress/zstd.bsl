@@ -785,8 +785,7 @@ pub fn decompress(a: mem.Allocator, data: []const u8) ![]u8 {
     var d = Decompressor.init(a, src.reader());
     defer d.deinit();
     while (d.state != .done) (try d.step());
-    const outcome: ![]u8 = d.win.to_owned_slice(a);
-    return outcome;
+    return d.win.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试

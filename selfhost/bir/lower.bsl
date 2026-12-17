@@ -485,10 +485,11 @@ const Builder = struct {
         const join = result_block ?? self.f.block();
         const offset: usize = if (result_block == null) 0 else 1;
         var changed = List(usize).init(self.f.a);
+        defer changed.deinit();
         for *b, i in self.locals.items, [0..) {
             for other in exits[1..] {
                 if (b.id == other.values[i]) continue;
-                if (b.id == unbound or other.values[i] == unbound) { changed.deinit(); return error.undefined_local; };
+                if (b.id == unbound or other.values[i] == unbound) return error.undefined_local;
                 changed.push(i);
                 b.id = self.f.put(join, b.local.ty, span, .param);
                 break;
@@ -498,7 +499,7 @@ const Builder = struct {
             const args = mem.alloc(self.f.a, Id, changed.items.len + offset);
             if (exit.result) |id| args[0] = id;
             for i, j in changed.items, [0..) {
-                if (exit.values[i] == unbound) { changed.deinit(); return error.undefined_local; };
+                if (exit.values[i] == unbound) return error.undefined_local;
                 args[j + offset] = exit.values[i];
             }
             if (exit.short) |yes| {
@@ -507,7 +508,6 @@ const Builder = struct {
             } else self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
         }
         self.bb = join;
-        changed.deinit();
     }
 
     fn branch(self: *Builder, x: hir.If, span: Span) !void {
@@ -522,10 +522,10 @@ const Builder = struct {
         const no = self.f.block();
         self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
         var exits: RawList(Exit) = .{};
-        self.path(yes, x.then, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
-        self.path(no, x.otherwise, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
-        self.merge(exits.items, span) catch |cause| { exits.deinit(self.f.a); return cause; };
-        exits.deinit(self.f.a);
+        defer exits.deinit(self.f.a);
+        try self.path(yes, x.then, before, &exits);
+        try self.path(no, x.otherwise, before, &exits);
+        try self.merge(exits.items, span);
     }
 
     fn dispatch(self: *Builder, sw: hir.Switch, span: Span) !void {
@@ -539,15 +539,15 @@ const Builder = struct {
         const otherwise = self.f.block();
         self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
         var exits: RawList(Exit) = .{};
-        for cs, i in sw.cases, [0..) { (self.path(cases[i].target, cs.body, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; }); }
+        defer exits.deinit(self.f.a);
+        for cs, i in sw.cases, [0..) { (try self.path(cases[i].target, cs.body, before, &exits)); }
         if (sw.otherwise) |s| {
-            self.path(otherwise, s, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
+            try self.path(otherwise, s, before, &exits);
         } else {
             self.bb = otherwise;
             self.f.finish(otherwise, span, .missing_case);
         }
-        self.merge(exits.items, span) catch |cause| { exits.deinit(self.f.a); return cause; };
-        exits.deinit(self.f.a);
+        try self.merge(exits.items, span);
     }
 
     // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
@@ -638,12 +638,12 @@ const Builder = struct {
     fn block(self: *Builder, blk: *hir.Block) !void {
         if (blk.inlined) |callee| self.f.enter(blk.call_site, callee);
         const start = self.cleanups.items.len;
+        defer self.cleanups.items = self.cleanups.items[0..start];
         for s in blk.stmts.items {
             if (!self.open()) break;
-            self.stmt(s) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; };
+            try self.stmt(s);
         }
-        if (self.open()) (self.cleanup(start, .no) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; });
-        self.cleanups.items = self.cleanups.items[0..start];
+        if (self.open()) (try self.cleanup(start, .no));
     }
 
     fn stmt(self: *Builder, s: *hir.Stmt) !void {

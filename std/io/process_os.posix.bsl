@@ -113,8 +113,8 @@ pub fn os_cwd(a: mem.Allocator) ![]u8 {
 pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
     const z = dupe_z(a, path);
-    if (chdir(z.ptr) != 0) { free_z(a, z); return error.not_found; };
-    free_z(a, z);
+    defer free_z(a, z);
+    if (chdir(z.ptr) != 0) return error.not_found;
 }
 
 // TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
@@ -147,25 +147,24 @@ pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     var local: [256]u8 = undefined;
     const z = if (name.len < local.len) local[0 .. name.len + 1] else mem.alloc(a, u8, name.len + 1);
+    defer if (name.len >= local.len) mem.free(a, z);
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
-    const v = getenv(z.ptr) ?? { if (name.len >= local.len) mem.free(a, z); return null; };
-    const outcome: !?[]u8 = mem.dupe(a, u8, span(v));
-    if (name.len >= local.len) mem.free(a, z);
-    return outcome;
+    const v = getenv(z.ptr) ?? return null;
+    return mem.dupe(a, u8, span(v));
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
     const zname = dupe_z(a, name);
+    defer free_z(a, zname);
     if (value != null) {
         const zval = dupe_z(a, value);
-        if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: !void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
-        free_z(a, zval);
+        defer free_z(a, zval);
+        if (setenv(zname.ptr, zval.ptr, 1) != 0) return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
     } else {
-        if (unsetenv(zname.ptr) != 0) { free_z(a, zname); return error.invalid_argument; };
+        if (unsetenv(zname.ptr) != 0) return error.invalid_argument;
     }
-    free_z(a, zname);
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ

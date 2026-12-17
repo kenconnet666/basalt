@@ -160,8 +160,8 @@ fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
     for base in bases {
         const bp = base ?? continue;
         const path = io.path.sibling(a, bp, name);
-        if (sys.Library.open(path)) |lib| { const exit_value = lib; mem.free(a, path); return exit_value; } else |_| note_failure(path);
-        mem.free(a, path);
+        defer mem.free(a, path);
+        if (sys.Library.open(path)) |lib| { return lib; } else |_| note_failure(path);
     }
     return sys.Library.open(name) catch {
         note_failure(name);
@@ -1911,16 +1911,16 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
+    defer l.deinit();
     const api = &l.api;
     api.initialize_x86_target_info();
     api.initialize_x86_target();
     api.initialize_x86_target_mc();
     api.initialize_x86_asm_printer();
     var jit: ?*llvm.OrcLljit = null;
-    #expect(api.orc_create_lljit(&jit, null) == null) catch |cause| { l.deinit(); return cause; };
+    try #expect(api.orc_create_lljit(&jit, null) == null);
     const ctx = api.context_create();
     const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
-    defer l.deinit();
     defer _ = api.orc_dispose_lljit(jit);
     defer api.orc_dispose_thread_safe_context(tsc);
     const tsm = api.orc_create_new_thread_safe_module(answer_module(api, ctx), tsc);
@@ -2742,8 +2742,9 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
         // clang 的：编成 IR，取每个 declare
         const triple = fmt.alloc_print(al, $"--target={c.span(t.triple())}");
         var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, triple, t.march(), "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(a);
         if (res.code != 0) io.println(res.stderr);
-        #expect(res.code == 0) catch |cause| { res.deinit(a); return cause; };
+        try #expect(res.code == 0);
         var theirs: HashMap([]const u8, []const u8) = .{};
         var layout: []const u8 = "";
         var named = List([2][]const u8).init(al); // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
@@ -2803,7 +2804,6 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
         api.context_dispose(ctx);
         named.deinit();
         theirs.deinit(al);
-        res.deinit(a);
     }
     try #expect(bad == 0);
 }

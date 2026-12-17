@@ -246,8 +246,8 @@ pub const Session = struct {
 
     pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) !void {
         const reply = try self.request(a, body);
-        if (reply != "OK") { mem.free(a, reply); return error.unsupported; };
-        mem.free(a, reply);
+        defer mem.free(a, reply);
+        if (reply != "OK") return error.unsupported;
     }
 };
 

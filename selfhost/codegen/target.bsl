@@ -22,7 +22,8 @@ var inited = false;
 
 pub fn init(api: *const llvm.Api) void {
     var g = init_lock.lock();
-    if (inited) { g.deinit(); return; };
+    defer g.deinit();
+    if (inited) return;
     inited = true;
     api.initialize_x86_target_info();
     api.initialize_x86_target();
@@ -69,7 +70,6 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_spirv_target) |f| f();
     if (api.initialize_spirv_target_mc) |f| f();
     if (api.initialize_spirv_asm_printer) |f| f();
-    g.deinit();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
@@ -160,8 +160,9 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
 // 两遍以后的 IR 写成 名字.1.ll / 名字.2.ll。从 a 分配
 pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) []u8 {
     const twice = api.clone_module(m);
+    defer api.dispose_module(twice);
     var report = List(u8).init(a);
-    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch { const outcome: []u8 = report.to_owned_slice(); api.dispose_module(twice); return outcome; };
+    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch return report.to_owned_slice();
     const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) ?? "";
     var f = api.get_first_function(m);
     while (f) |fv| : (f = api.get_next_function(fv)) {
@@ -195,9 +196,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
             }
         }
     }
-    const outcome: []u8 = report.to_owned_slice();
-    api.dispose_module(twice);
-    return outcome;
+    return report.to_owned_slice();
 }
 
 // g（第二遍以后的）有参数带 range 属性、第一遍以后的 f 那个参数没有

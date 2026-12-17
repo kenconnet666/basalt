@@ -44,6 +44,7 @@ const Bench = *fn () !void;
 // 生成的 main 调的：benches 是基准表，error_names 是按编号排的错误名
 export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     const al = arena.allocator();
     var budget_s: f64 = 0.5;
     if (process.env_var(al, "BASALT_BENCH_TIME") catch null) |s| budget_s = fmt.parse_f64(s) catch budget_s;
@@ -52,8 +53,10 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     var against: []const u8 = "last";
     var json_out = false;
     var by_tag = TagFilter{};
+    defer by_tag.deinit(al);
     var filters = List([]const u8).init(al);
-    var options = Options.init(al, argc, argv) catch { filters.deinit(); by_tag.deinit(al); arena.deinit(); return 1; };
+    defer filters.deinit();
+    var options = Options.init(al, argc, argv) catch return 1;
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg.starts_with("--time=")) {
             budget_s = fmt.parse_f64(arg["--time=".len..]) catch budget_s;
@@ -98,9 +101,6 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     const exit_value: i32 = if (failed) 1 else 0;
     results.deinit();
     options.deinit(al);
-    filters.deinit();
-    by_tag.deinit(al);
-    arena.deinit();
     return exit_value;
 }
 
@@ -221,17 +221,17 @@ fn read_baseline(al: mem.Allocator, dir: []const u8, name: []const u8) []Result 
 // 这次的结果按名字合进 <目录>/<名字>.json（别的基准的照留）
 fn write_baseline(al: mem.Allocator, dir: []const u8, name: []const u8, now: []const Result) void {
     var all = List(Result).init(al);
+    defer all.deinit();
     for x in read_baseline(al, dir, name) {
         if (find(now, x.name) == null) all.push(x);
     }
     all.append_slice(now);
     var out: RawList(u8) = .{};
+    defer out.deinit(al);
     var lw = io.ListWriter{ .list = &out, .a = al };
-    json.write(lw.writer(), Baseline{ .benches = all.items }) catch { out.deinit(al); all.deinit(); return; };
+    json.write(lw.writer(), Baseline{ .benches = all.items }) catch return;
     const fsio = io.blocking();
     fsio.make_path(dir) catch {};
     const path = fmt.alloc_print(al, $"{dir}/{name}.json");
     io.write_atomic(fsio, al, path, out.items) catch |e| io.println($"can't write {path}: {e}");
-    out.deinit(al);
-    all.deinit();
 }

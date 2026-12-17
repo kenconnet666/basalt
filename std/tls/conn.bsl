@@ -1912,19 +1912,19 @@ fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: 
     const a = mem.c_allocator();
     const fs = io.blocking();
     const s = l.accept(fs) catch return;
+    defer s.close(fs);
     var conn = io.stream(s, fs);
-    const key = ServerKey.from_pem(key_pem) catch { s.close(fs); return; };
+    const key = ServerKey.from_pem(key_pem) catch return;
     const chain = [1][]const u8{cert};
-    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"}, .tls13 }) catch { s.close(fs); return; };
+    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"}, .tls13 }) catch return;
+    defer t.deinit();
     var buf: [256]u8 = undefined;
-    const n = t.read(&buf) catch { t.deinit(); s.close(fs); return; };
+    const n = t.read(&buf) catch return;
     var reply: [300]u8 = undefined;
     mem.copy(reply[0..6], "echo: ");
     mem.copy(reply[6 .. 6 + n], buf[0..n]);
-    t.write(reply[0 .. 6 + n]) catch { t.deinit(); s.close(fs); return; };
+    t.write(reply[0 .. 6 + n]) catch return;
     t.close();
-    t.deinit();
-    s.close(fs);
 }
 
 fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) !void {

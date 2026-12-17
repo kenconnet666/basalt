@@ -100,6 +100,7 @@ const Check = struct {
         const a = self.f.a;
         const Visit = struct { id: Id, leave: bool = false };
         var stack = List(Visit).init(a);
+        defer stack.deinit();
         stack.push(.{ .id = 0 });
         const rpo = mem.alloc(a, Id, self.nodes.len);
         var n = rpo.len;
@@ -130,7 +131,7 @@ const Check = struct {
                 else => {},
             }
         }
-        if (n != 0) { stack.deinit(); return error.unreachable_block; };
+        if (n != 0) return error.unreachable_block;
         self.nodes[0].parent = 0;
         var changed = true;
         while (changed) {
@@ -148,9 +149,7 @@ const Check = struct {
                 }
             }
         }
-        const outcome: ![]Id = rpo;
-        stack.deinit();
-        return outcome;
+        return rpo;
     }
 
     fn definition(self: *Check, id: Id, at: Site) !*const ir.Value {
@@ -736,10 +735,10 @@ const Check = struct {
         if (t.data == .enum_) {
             // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
             var tags: Set(u128) = .{};
+            defer tags.deinit(a);
             for m in t.data.enum_.members.items { _ = tags.put(a, #bit_cast(u128, m.value)); }
-            for range in ranges.items { if (!tags.contains(#trunc(u128, range.lo))) { tags.deinit(a); return error.range; }; }
-            if (exhaustive and ranges.items.len != tags.len()) { tags.deinit(a); return error.incomplete; };
-            tags.deinit(a);
+            for range in ranges.items { if (!tags.contains(#trunc(u128, range.lo))) return error.range; }
+            if (exhaustive and ranges.items.len != tags.len()) return error.incomplete;
             return;
         }
         if (!exhaustive) return;

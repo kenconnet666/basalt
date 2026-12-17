@@ -1137,14 +1137,14 @@ fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
 fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
     if (t.data == .struct_ and t.data.struct_.backing == null) {
         var fs = List(?*llvm.Type).init(e.a);
+        defer fs.deinit();
         var all = true;
         for f in t.data.struct_.fields.items {
             if (f.ty.data == .void_) continue;
             if (f.ty.data != .float) all = false;
             fs.push(e.value_type(f.ty));
         }
-        if (all and fs.items.len >= 1 and fs.items.len <= 2) { const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0); fs.deinit(); return exit_value; };
-        fs.deinit();
+        if (all and fs.items.len >= 1 and fs.items.len <= 2) return e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0);
     }
     var parts: RawList(?*llvm.Type) = .{};
     n64_ints(e, size, &parts);

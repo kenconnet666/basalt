@@ -28,11 +28,11 @@ pub fn main() !void {
     var page: usize = 1;
     const first = bs_stack_alloc(&page);
     if (first == null) return error.no_page;
-    #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| { bs_stack_free(first, page); return err; };
+    defer bs_stack_free(first, page);
+    try #expect(page > 1 and #int_from_ptr(first) % page == 0);
     var size = page + 1;
     const p = bs_stack_alloc(&size);
-    if (p == null) { bs_stack_free(first, page); return error.no_stack; }
-    defer bs_stack_free(first, page);
+    if (p == null) return error.no_stack;
     defer bs_stack_free(p, size);
     try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
     p[0] = 17;

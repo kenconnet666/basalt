@@ -94,11 +94,10 @@ pub const Request = struct {
     pub fn reply(self: *Request, result: $T) !void {
         self.replied = true;
         var body: RawList(u8) = .{};
+        defer body.deinit(self.ep.a);
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
-        write_reply(w.writer(), self.id, result, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
-        const exit_value: !void = self.ep.send(body.items);
-        body.deinit(self.ep.a);
-        return exit_value;
+        write_reply(w.writer(), self.id, result, self.ep.json) catch return error.out_of_memory;
+        return self.ep.send(body.items);
     }
 
     // 回错误
@@ -111,11 +110,10 @@ pub const Request = struct {
     pub fn fail_with(self: *Request, code: i64, message: []const u8, data: $D) !void {
         self.replied = true;
         var body: RawList(u8) = .{};
+        defer body.deinit(self.ep.a);
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
-        write_error_data(w.writer(), self.id, code, message, data, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
-        const exit_value: !void = self.ep.send(body.items);
-        body.deinit(self.ep.a);
-        return exit_value;
+        write_error_data(w.writer(), self.id, code, message, data, self.ep.json) catch return error.out_of_memory;
+        return self.ep.send(body.items);
     }
 };
 
@@ -196,11 +194,10 @@ pub const Endpoint = struct {
     // 发通知
     pub fn notify(self: *Endpoint, method: []const u8, params: $P) !void {
         var body: RawList(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_call(w.writer(), null, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: !void = self.send(body.items);
-        body.deinit(self.a);
-        return exit_value;
+        write_call(w.writer(), null, method, params, self.json) catch return error.out_of_memory;
+        return self.send(body.items);
     }
 
     // 发请求、等回复：结果按 R 解析，从 a 分配
@@ -211,11 +208,11 @@ pub const Endpoint = struct {
         self.pending.put(self.a, id, &wt);
         g.deinit();
         var body: RawList(u8) = .{};
-        var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
-        self.send(body.items) catch |cause| { body.deinit(self.a); return cause; };
-        wt.done.wait(self.fs);
         defer body.deinit(self.a);
+        var w = io.ListWriter{ .list = &body, .a = self.a };
+        write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
+        try self.send(body.items);
+        wt.done.wait(self.fs);
         defer mem.free(self.a, wt.result);
         defer mem.free(self.a, wt.message);
         if (wt.code) |code| {
@@ -231,11 +228,10 @@ pub const Endpoint = struct {
     pub fn call_detached(self: *Endpoint, method: []const u8, params: $P) !void {
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         var body: RawList(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: !void = self.send(body.items);
-        body.deinit(self.a);
-        return exit_value;
+        write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
+        return self.send(body.items);
     }
 
     // 一条消息：请求交给任务，通知就地处理，回复配上等它的 call
@@ -344,10 +340,10 @@ pub const Endpoint = struct {
         const p = msg.params(CancelParams) catch return;
         const target = p.id ?? p.request_id ?? return;
         var g = self.state_lock.lock(self.fs);
-        const req = self.running.get(target.text) ?? { g.deinit(); return; };
+        defer g.deinit();
+        const req = self.running.get(target.text) ?? return;
         req.canceled = true;
         if (req.ticket) |t| self.group.cancel_unit(t);
-        g.deinit();
     }
 
     fn forget(self: *Endpoint, req: *Request) void {
@@ -359,17 +355,16 @@ pub const Endpoint = struct {
     // 发一条（几个任务同时回的时候排队写）
     fn send(self: *Endpoint, body: []const u8) !void {
         var g = self.write_lock.lock(self.fs);
-        framing.write(self.w, self.kind, body) catch { g.deinit(); return error.write_failed; };
-        g.deinit();
+        defer g.deinit();
+        framing.write(self.w, self.kind, body) catch return error.write_failed;
     }
 
     fn send_error(self: *Endpoint, id: json.Raw, code: i64, message: []const u8) !void {
         var body: RawList(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_error(w.writer(), id, code, message) catch { body.deinit(self.a); return error.out_of_memory; };
-        const exit_value: !void = self.send(body.items);
-        body.deinit(self.a);
-        return exit_value;
+        write_error(w.writer(), id, code, message) catch return error.out_of_memory;
+        return self.send(body.items);
     }
 };
 

@@ -93,9 +93,9 @@ fn long_form(w: []u16, out: *[1024]u16) []const u16 {
 pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
     var w: RawList(u16) = .{};
-    append_wide(a, path, &w, true) catch |err| { w.deinit(a); return err; };
-    if (SetCurrentDirectoryW(w.items.ptr) == 0) { w.deinit(a); return error.not_found; };
-    w.deinit(a);
+    defer w.deinit(a);
+    try append_wide(a, path, &w, true);
+    if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
 }
 
 // GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），短名字换成长名字（long_form），去掉结尾的 \

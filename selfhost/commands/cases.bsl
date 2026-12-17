@@ -725,23 +725,23 @@ test "外部运行器按秒读进程上限，无效输入仍保留宿主的保�
 test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al);
-    if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir) ?? { arena.deinit(); return error.not_found; };
+    if (dir == null) return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(al, dir) ?? return error.not_found;
     const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;
-    if (here != io.path.normalize(al, repo).!) { arena.deinit(); return; }; // 不在仓库根目录：跳过
+    if (here != io.path.normalize(al, repo).!) return; // 不在仓库根目录：跳过
     var files: RawList([]const u8) = .{};
+    defer files.deinit(al);
     collect_cases(al, "tests/cases", &files);
     files.items.sort();
     var every = TagFilter{ .all = true }; // 连 slow 的一起
+    defer every.deinit(al);
     const cfg = Config{ .by_tag = &every };
     const t = run_all(a, "tests/cases", files.items, &cfg);
     io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
-    #expect(t.failed == 0) catch |cause| { every.deinit(al); files.deinit(al); arena.deinit(); return cause; };
-    every.deinit(al);
-    files.deinit(al);
-    arena.deinit();
+    try #expect(t.failed == 0);
 }

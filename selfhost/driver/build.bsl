@@ -153,14 +153,14 @@ fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const
     const p: []const u8 = c.span(pass);
     if (r.only.len != 0 and p != r.only) return;
     var g = r.lock.lock();
+    defer g.deinit();
     const f: []const u8 = c.span(file);
     if (r.keep.len() != 0) {
         var tmp = mem.Arena.init(r.a);
-        if (!r.keep.contains(io.path.absolute(tmp.allocator(), f).!)) { tmp.deinit(); g.deinit(); return; };
-        tmp.deinit();
+        defer tmp.deinit();
+        if (!r.keep.contains(io.path.absolute(tmp.allocator(), f).!)) return;
     }
     r.list.push(r.a, .{ .kind = kind as u8, .pass = mem.dupe(r.a, u8, p), .file = mem.dupe(r.a, u8, f), .line, .col, .message = mem.dupe(r.a, u8, c.span(message)) });
-    g.deinit();
 }
 
 fn remark_less(x: *const Remark, y: *const Remark) bool {
@@ -478,12 +478,12 @@ const Builder = struct {
         api.dispose_target_machine(probe);
         var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
         const release_value: Fn() void = || => { for *log in work.bir_logs { log.deinit(work.a); } };
+        defer release_value();
         ;
-        if (!compile_all(&work, &self.objs, al)) { release_value(); return false; };
+        if (!compile_all(&work, &self.objs, al)) return false;
         prune_cache(al, self.cache.dir);
-        if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) { release_value(); return false; };
+        if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return false;
         if (self.plain) save_objects(al, self.fp_path, self.fp, self.objs.items);
-        release_value();
         return true;
     }
 
@@ -856,6 +856,7 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     var threads = List(thread.Thread(void)).init(al);
+    defer threads.deinit();
     for _ in [1..count) {
         const t = thread.spawn(a, .{ .name = "codegen" }, work_loop, .{work}) catch break; // 起不了就少几个
         threads.push(t);
@@ -865,14 +866,13 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     const release_value: Fn() void = || => { for r in results {
         if (r) |x| mem.free(a, x);
     } };
+    defer release_value();
     ;
     for *log in work.bir_logs { io.print(log.items); }
-    if (#atomic_load(&work.failed, .acquire)) { release_value(); threads.deinit(); return false; };
+    if (#atomic_load(&work.failed, .acquire)) return false;
     for r in results {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
     }
-    release_value();
-    threads.deinit();
     return true;
 }
 
@@ -1193,11 +1193,13 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     vw.opts.emit_llvm = false;
     const api = &work.l.api;
     const tm = target.machine(api, work.opts.target, work.cpu.name.ptr, true) catch return false;
+    defer api.dispose_target_machine(tm);
     var done_units = List(u32).init(al);
+    defer done_units.deinit();
     for s in w.vectorize_required.items {
         if (done_units.items.contains(s.unit)) continue;
         done_units.push(s.unit);
-        if (compile_module(&vw, al, tm, s.unit, "") == null) { done_units.deinit(); api.dispose_target_machine(tm); return false; };
+        if (compile_module(&vw, al, tm, s.unit, "") == null) return false;
     }
     var bad = false;
     for s in w.vectorize_required.items {
@@ -1222,10 +1224,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
         reasons.deinit();
         why.deinit();
     }
-    const outcome: bool = !bad;
-    done_units.deinit();
-    api.dispose_target_machine(tm);
-    return outcome;
+    return !bad;
 }
 
 // --time-trace 的一段（ext 是空的时候什么都不做）
@@ -1274,6 +1273,7 @@ fn prune_cache(al: mem.Allocator, dir: []const u8) void {
     const week: i64 = 7 * 24 * 3600 * 1000000000;
     const entries = fs.read_dir(al, dir) catch return;
     var live = List(CacheFile).init(al);
+    defer live.deinit();
     var total: u64 = 0;
     for e in entries {
         if (e.is_dir or !e.name.ends_with(".o")) continue;
@@ -1286,7 +1286,7 @@ fn prune_cache(al: mem.Allocator, dir: []const u8) void {
         live.push(.{ .path, .modified = st.modified_ns, .size = st.size });
         total += st.size;
     }
-    if (live.items.len <= cache_max_files and total <= cache_max_bytes) { live.deinit(); return; };
+    if (live.items.len <= cache_max_files and total <= cache_max_bytes) return;
     live.items.sort_by(|x, y| => x.modified < y.modified); // 最旧的在前
     var count = live.items.len;
     for f in live.items {
@@ -1295,7 +1295,6 @@ fn prune_cache(al: mem.Allocator, dir: []const u8) void {
         count -= 1;
         total -= f.size;
     }
-    live.deinit();
 }
 
 // 模块的键：没优化的 IR 的 bitcode 和 salt 的 BLAKE3，取前 16 个字节写成十六进制
@@ -1338,11 +1337,11 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
     const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
     if (!fresh) {
         var argv: RawList([]const u8) = .{};
+        defer argv.deinit(al);
         argv.append_slice(al, &.{ tc.clang, "-std=gnu++20", "-O2", "-g", "-w", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" });
         target_args(al, tc, t, cpu, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy"));
-        if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) { argv.deinit(al); return false; };
-        argv.deinit(al);
+        if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) return false;
     }
     out.push(al, obj);
     // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
@@ -1523,21 +1522,24 @@ fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u
     var d: [16]u8 = undefined;
     h.final(&d);
     var key = List(u8).init(al);
+    defer key.deinit();
     for byte in d { key.append_slice(fmt.alloc_print(al, $"{byte:02x}")); }
     const saved = fmt.alloc_print(al, $"{cmd_dir}/{key.items}.args");
     if (io.read_file(blk, al, saved)) |text| {
         var out = List([]const u8).init(al);
         var it = text.lines();
         while (it.next()) |l| out.push(l);
-        if (out.items.len > 1) { const exit_value: ?[]const []const u8 = out.to_owned_slice(); key.deinit(); return exit_value; };
+        if (out.items.len > 1) return out.to_owned_slice();
     } else |_| {}
     blk.make_path(cmd_dir) catch {};
-    if (!io.exists(blk, placeholder)) io.write_file(blk, placeholder, "") catch { key.deinit(); return null; }; // -### 也查输入在不在
+    if (!io.exists(blk, placeholder)) io.write_file(blk, placeholder, "") catch return null; // -### 也查输入在不在
     var probe = List([]const u8).init(al);
+    defer probe.deinit();
     probe.append_slice(driver);
     probe.push("-###");
-    var res = process.run(blk, al, .{ .argv = probe.items, .stdout = .pipe, .stderr = .pipe }) catch { probe.deinit(); key.deinit(); return null; };
-    if (res.code != 0) { res.deinit(al); probe.deinit(); key.deinit(); return null; };
+    var res = process.run(blk, al, .{ .argv = probe.items, .stdout = .pipe, .stderr = .pipe }) catch return null;
+    defer res.deinit(al);
+    if (res.code != 0) return null;
     // 一行一条命令，参数都在引号里（" 和 \ 前面加 \）：要的是起 lld 的那一行
     var cmd: []const []const u8 = &.{};
     var lines = res.stderr.lines();
@@ -1547,7 +1549,7 @@ fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u
         const args = split_quoted(al, line);
         if (args.len > 1 and io.path.file_name(args[0]).contains("lld")) cmd = args;
     }
-    if (cmd.len == 0 or !cmd.contains(placeholder)) { res.deinit(al); probe.deinit(); key.deinit(); return null; };
+    if (cmd.len == 0 or !cmd.contains(placeholder)) return null;
     var text = List(u8).init(al);
     for x in cmd {
         text.append_slice(x);
@@ -1556,9 +1558,6 @@ fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u
     io.write_atomic(blk, al, saved, text.items) catch {};
     const exit_value = cmd;
     text.deinit();
-    res.deinit(al);
-    probe.deinit();
-    key.deinit();
     return exit_value;
 }
 
@@ -1694,10 +1693,10 @@ fn reuse_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: *
     // 不在这里一个个查在不在（Windows 上 stat 一次 0.3 ms，几十个就是一二十毫秒）：没变的程序多半不用重链，
     // 要重链时 build 再查（缓存清理时删掉了就照常生成一遍）
     var list = List([]const u8).init(al);
+    defer list.deinit();
     while (it.next()) |o| list.push(o);
-    if (list.items.len == 0) { list.deinit(); return false; };
+    if (list.items.len == 0) return false;
     objs.append_slice(al, list.items);
-    list.deinit();
     return true;
 }
 
@@ -1773,12 +1772,11 @@ fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, 
         return null;
     };
     var argv: RawList([]const u8) = .{};
+    defer argv.deinit(al);
     argv.append_slice(al, &.{ tc.clang, "-O0", "-w" });
     target_args(al, tc, t, cpu, &argv);
-    if (!compile_into(al, &argv, src, obj, "compiling the --preload reference")) { argv.deinit(al); return null; };
-    const outcome: ?[]const u8 = obj;
-    argv.deinit(al);
-    return outcome;
+    if (!compile_into(al, &argv, src, obj, "compiling the --preload reference")) return null;
+    return obj;
 }
 
 // 运行时的 C 源文件在另一个线程上编，和各模块同时（2026-12-13 量过：冷的构建、改了运行时以后，Windows 上 basalt_rt.c 一个就要 1.5 s，
@@ -1985,9 +1983,9 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
         io.eprintln($"error: {what}: can't run {argv[0]} ({err})");
         return false;
     };
-    if (res.code == 0) { res.deinit(al); return true; };
+    defer res.deinit(al);
+    if (res.code == 0) return true;
     io.eprintln($"error: {what} failed:\n{res.stdout}{res.stderr}");
-    res.deinit(al);
     return false;
 }
 
@@ -2284,10 +2282,10 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     for text in ([_][]const u8{ "one", "two" }) {
         try io.write_file(io.blocking(), msg, text);
         const r = build(a, main_path, opts);
-        #expect(r.ok) catch |cause| { free_result(a, r); return cause; };
-        var res = process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe }) catch |cause| { free_result(a, r); return cause; };
-        #expect(res.stdout == text) catch |cause| { res.deinit(al); free_result(a, r); return cause; };
-        res.deinit(al);
-        free_result(a, r);
+        defer free_result(a, r);
+        try #expect(r.ok);
+        var res = try process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(al);
+        try #expect(res.stdout == text);
     }
 }

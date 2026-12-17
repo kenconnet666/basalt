@@ -50,23 +50,21 @@ fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
 // 正在跑的这个程序的映像文件的全部字节
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
     const w = mem.alloc(a, u16, 32768);
+    defer mem.free(a, w);
     const n = GetModuleFileNameW(null, w.ptr, 32768);
-    if (n == 0 or n >= 32768) { mem.free(a, w); return null; };
+    if (n == 0 or n >= 32768) return null;
     w[n as usize] = 0;
-    const outcome: ?[]u8 = read_all(a, w.ptr);
-    mem.free(a, w);
-    return outcome;
+    return read_all(a, w.ptr);
 }
 
 // 一个文件（UTF-8 的路径）的全部字节
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const w = mem.alloc(a, u16, 32768);
+    defer mem.free(a, w);
     const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
-    if (n <= 0) { mem.free(a, w); return null; };
+    if (n <= 0) return null;
     w[n as usize] = 0;
-    const outcome: ?[]u8 = read_all(a, w.ptr);
-    mem.free(a, w);
-    return outcome;
+    return read_all(a, w.ptr);
 }
 
 // 可执行文件的路径（UTF-8）：只有 macOS 的符号化要它（找 .dSYM）；Windows 上用不到

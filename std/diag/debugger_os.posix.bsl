@@ -117,21 +117,21 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     const a = d.a;
     // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
     var scratch = mem.Arena.init(a);
+    defer scratch.deinit();
     const t = scratch.allocator();
     const line = fmt.alloc_print(t, $"_ {args}");
-    var parsed = io.process.split_command_line(t, line) catch { scratch.deinit(); return error.out_of_memory; };
-    const path_z = dup_z(t, exe) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
+    var parsed = io.process.split_command_line(t, line) catch return error.out_of_memory;
+    defer parsed.deinit(t);
+    const path_z = dup_z(t, exe) ?? return error.out_of_memory;
     const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1);
     argv[0] = path_z;
-    for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }; }
+    for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? return error.out_of_memory; }
     argv[parsed.list.len] = null;
     var fds: [2]i32 = .{ -1, -1 };
     if (d.capture) {
-        if (posix.pipe_cloexec(&fds) != 0) { parsed.deinit(t); scratch.deinit(); return error.launch_failed; };
+        if (posix.pipe_cloexec(&fds) != 0) return error.launch_failed;
         d.output = .{ .handle = fds[0] as i64 };
     }
-    defer scratch.deinit();
-    defer parsed.deinit(t);
     defer if (fds[1] >= 0) _ = close(fds[1]);
     const pid = fork();
     if (pid < 0) return error.launch_failed;
@@ -171,12 +171,11 @@ fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
 
 fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
     var buf: RawList(u8) = .{};
+    defer buf.deinit(a);
     buf.append_slice(a, "/proc/");
-    push_num(&buf, a, pid) catch { buf.deinit(a); return null; };
+    push_num(&buf, a, pid) catch return null;
     buf.append_slice(a, "/mem");
-    const outcome: ?[*:0]const u8 = dup_z(a, buf.items);
-    buf.deinit(a);
-    return outcome;
+    return dup_z(a, buf.items);
 }
 
 fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) !void {
@@ -200,10 +199,12 @@ fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) !void {
 // PIE 的加载地址：/proc/<pid>/maps 里这个可执行文件偏移 0 的那一行的起始地址（取最小的）
 fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
     var p: RawList(u8) = .{};
+    defer p.deinit(a);
     p.append_slice(a, "/proc/");
-    push_num(&p, a, pid) catch { p.deinit(a); return error.out_of_memory; };
+    push_num(&p, a, pid) catch return error.out_of_memory;
     p.append_slice(a, "/maps");
-    const maps = os_read_file(a, p.items) ?? { p.deinit(a); return error.launch_failed; };
+    const maps = os_read_file(a, p.items) ?? return error.launch_failed;
+    defer mem.free(a, maps);
     var best: ?u64 = null;
     var it: usize = 0;
     while (it < maps.len) {
@@ -218,10 +219,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
         for c in line[0..dash] { v = v * 16 + hex_val(c); }
         if (best == null or v < best) best = v;
     }
-    const outcome = best ?? { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
-    mem.free(a, maps);
-    p.deinit(a);
-    return outcome;
+    return best ?? return error.launch_failed;
 }
 
 fn exe_tail(exe: []const u8) []const u8 {
@@ -579,10 +577,11 @@ pub fn os_refresh(d: *Debugger) void {
     d.eh_loaded = true;
     const a = mem.c_allocator();
     var p: RawList(u8) = .{};
+    defer p.deinit(a);
     p.append_slice(a, "/proc/");
-    push_num(&p, a, d.pid) catch { p.deinit(a); return; };
+    push_num(&p, a, d.pid) catch return;
     p.append_slice(a, "/maps");
-    const maps = os_read_file(a, p.items) ?? { p.deinit(a); return; };
+    const maps = os_read_file(a, p.items) ?? return;
     for *mod in d.eh_mods.items { mod.live = false; }
     var seen = List([]const u8).init(a); // 已经处理过的路径（切片指回 maps）
     var it: usize = 0;
@@ -657,13 +656,13 @@ pub fn os_refresh(d: *Debugger) void {
     }
     seen.deinit();
     mem.free(a, maps);
-    p.deinit(a);
 }
 
 fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64) !void {
     const bytes = os_read_file(a, path) ?? return error.not_found;
-    const img = elf.parse(bytes) catch { mem.free(a, bytes); return error.no_symbols; };
-    const bias = img.load_bias(lo) catch { mem.free(a, bytes); return error.no_symbols; };
+    errdefer mem.free(a, bytes);
+    const img = elf.parse(bytes) catch return error.no_symbols;
+    const bias = img.load_bias(lo) catch return error.no_symbols;
     const name = mem.dupe(a, u8, path);
     var m = EhMod{ .lo, .hi, .path = name, .bytes };
     const data = img.section(".eh_frame") catch "";
@@ -815,11 +814,10 @@ pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
-    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; });
-    if (at == null) { arena.deinit(); return null; }
-    const outcome: !?u64 = at + d.base;
-    arena.deinit();
-    return outcome;
+    defer arena.deinit();
+    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch return error.no_symbols);
+    if (at == null) return null;
+    return at + d.base;
 }
 
 // 观察点：struct user 里 u_debugreg 在偏移 848，PTRACE_POKEUSER 写 DR0～3、DR7

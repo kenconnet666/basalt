@@ -332,6 +332,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     const a = mem.c_allocator();
     var as_json = false;
     var by_tag = TagFilter{};
+    defer by_tag.deinit(a);
     var threads: usize = 0;
     var timeout_s: u64 = 0;
     if (process.env_var(a, "BASALT_TEST_TIMEOUT") catch null) |v| {
@@ -339,7 +340,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         mem.free(a, v);
     }
     var filters = List([]const u8).init(a);
-    var options = Options.init(a, argc, argv) catch { filters.deinit(); by_tag.deinit(a); return 1; };
+    defer filters.deinit();
+    var options = Options.init(a, argc, argv) catch return 1;
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg == "--format=json") {
             as_json = true;
@@ -433,7 +435,5 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     mem.free(a, order);
     release_value(); jobs.deinit(a);
     options.deinit(a);
-    filters.deinit();
-    by_tag.deinit(a);
     return exit_value;
 }

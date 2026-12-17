@@ -229,11 +229,12 @@ pub const Symbolizer = struct {
         self.files.push(self.a, exe);
         if (builtin.os == .windows) {
             var image = pe.parse(self.a, exe) catch return error.no_image;
-            if (!image.has_pdb) { image.deinit(self.a); return error.no_debug_info; };
-            const bytes = os_read_file(self.a, image.pdb_path) ?? { image.deinit(self.a); return error.no_debug_info; };
+            errdefer image.deinit(self.a);
+            if (!image.has_pdb) return error.no_debug_info;
+            const bytes = os_read_file(self.a, image.pdb_path) ?? return error.no_debug_info;
             self.files.push(self.a, bytes);
-            const base = os_main_base() ?? { image.deinit(self.a); return error.no_image; };
-            const db = Pdb.open(self.a, bytes) catch { image.deinit(self.a); return error.no_debug_info; };
+            const base = os_main_base() ?? return error.no_image;
+            const db = Pdb.open(self.a, bytes) catch return error.no_debug_info;
             self.win = .{ .base, .image, .pdb = db };
         } else {
             const bias = os_main_base() ?? return error.no_image;

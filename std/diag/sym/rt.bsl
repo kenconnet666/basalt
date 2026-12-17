@@ -54,18 +54,17 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
 // 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。
 export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     var found = lookup(arena.allocator(), pc);
+    defer found.deinit(arena.allocator());
     const frames = found.items;
-    if (frames.len == 0) { found.deinit(arena.allocator()); arena.deinit(); return 0; };
+    if (frames.len == 0) return 0;
     const n = frames.len as u32;
     const f = frames[#min(idx, n - 1)];
     put(func, func_cap, f.func);
     put(file, file_cap, f.file);
     line.* = f.line as i32;
-    const outcome: u32 = n;
-    found.deinit(arena.allocator());
-    arena.deinit();
-    return outcome;
+    return n;
 }
 
 // Windows x64：从 CONTEXT 展开调用栈（pcs 里放每一帧的指令地址，返回帧数，0 是不能展开）；别的目标上返回 0，运行时用自己的

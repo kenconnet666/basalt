@@ -787,8 +787,7 @@ fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) !usize {
     const back = try decompress(a, packed, opts.container);
     defer mem.free(a, back);
     try #expect(back == data);
-    const outcome: !usize = packed.len;
-    return outcome;
+    return packed.len;
 }
 
 test "压缩：各级别、三种容器，空的、一个字节、文字、随机、长的重复、超过窗口的大输入，解回来一样" {

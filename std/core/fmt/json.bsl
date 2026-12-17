@@ -836,8 +836,9 @@ pub fn write_string(w: io.Writer, s: []const u8) !void {
 // 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
 pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: collections.RawList(u8) = .{};
+    errdefer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
-    write_string(w.writer(), s) catch { out.deinit(a); return error.out_of_memory; };
+    write_string(w.writer(), s) catch return error.out_of_memory;
     return out.to_owned_slice(a);
 }
 

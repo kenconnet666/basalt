@@ -14,7 +14,8 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
     const symbols = os_read_file(a, path) ?? return error.no_symbols;
     d.files.push(a, symbols);
     var dsym = macho.parse(a, symbols) catch return error.no_symbols;
-    defer dsym.deinit(a);
+    var keep = false; // 成功时交给 d.macho_image（符号表退回用）
+    defer if (!keep) dsym.deinit(a);
     const bytes = os_read_file(a, exe) ?? return error.launch_failed;
     defer mem.free(a, bytes);
     var img = macho.parse(a, bytes) catch return error.launch_failed;
@@ -25,6 +26,8 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
     d.hi = #checked_add(img.text_vmaddr, img.text_size) ?? return error.no_symbols;
     if (loaded != null) (try relocate_macho(d, loaded));
     d.dwarf = Dwarf.open(a, dsym.dwarf_sections()) catch return error.no_symbols;
+    d.macho_image = dsym;
+    keep = true;
 }
 
 // lo / hi 是进程里的半开区间，base 是把 DWARF 链接地址换成进程地址用的 slide。

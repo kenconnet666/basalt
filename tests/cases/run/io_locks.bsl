@@ -193,10 +193,10 @@ fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
 fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
     const fs = ev.io();
     var q = io.Queue(u32).init(a, 4);
-    var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch { q.deinit(a); return; };
+    defer q.deinit(a);
+    var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch return;
     while (q.get(fs)) |v| sum.* += v;
     t.join();
-    q.deinit(a);
 }
 
 test "别的线程叫醒循环里的协程" {

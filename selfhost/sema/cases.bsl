@@ -211,13 +211,13 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) CaseResult {
 // 用例写了 // #test（装模块之前要知道：测试构建才读进测试要的 std 模块）
 fn marked_test(a: mem.Allocator, path: []const u8) bool {
     const text = io.read_file(io.blocking(), a, path) catch return false;
+    defer mem.free(a, text);
     var it = text.lines();
     while (it.next()) |l| {
         if (directive(l)) |d| {
-            if (d == "test") { mem.free(a, text); return true; };
+            if (d == "test") return true;
         }
     }
-    mem.free(a, text);
     return false;
 }
 
@@ -249,7 +249,8 @@ const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped:
 fn run_cases(dir: []const u8, hints: bool) !Tally {
     const a = testing.allocator();
     var listing = mem.Arena.init(a);
-    const entries = io.blocking().read_dir(listing.allocator(), dir) catch |err| { listing.deinit(); return err; };
+    defer listing.deinit();
+    const entries = try io.blocking().read_dir(listing.allocator(), dir);
     // 目录项要用到整轮结束，源码、语法树和诊断只要活到当前用例打印完。
     var scratch = mem.Arena.init(a);
     const al = scratch.allocator();
@@ -273,7 +274,6 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
     }
     log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; {t.fns} functions checked");
     scratch.deinit();
-    listing.deinit();
     return t;
 }
 

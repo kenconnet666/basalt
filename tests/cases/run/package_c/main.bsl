@@ -60,11 +60,12 @@ pub fn main() void {
     io.println($"geo {v.x:.2} {v.y:.2} {geo.VERSION} {geo.SCALE:.1} {geo.NAME} {geo.GREEN} {geo.twice(21)}");
     const w = geo.world_new();
     if (w == null) return;
+    defer geo.world_free(w);
     geo.counter += 1;
     io.println($"world {geo.world_count(w)} {geo.counter} {geo.len("abcd")} {geo.sum(3, 1, 2, 3)} {geo.apply(triple, 5)}");
     const m = geo.map(double_it, .{ .x = 1, .y = 2 });
     const neg = geo.negator();
-    if (neg == null) { geo.world_free(w); return; } // C 给的函数指针：按 C 的约定调
+    if (neg == null) return; // C 给的函数指针：按 C 的约定调
     const n = neg(.{ .x = 1, .y = 2 });
     var k: f64 = 2;
     io.println($"fnptr {m.x:.1} {m.y:.1} {n.x:.1} {n.y:.1} box {geo.box_call(box_sum, &k):.1}");
@@ -85,5 +86,4 @@ pub fn main() void {
     const ones = #splat(#Vector(8, i32), 1);
     const iota = #Vector(8, i32){ 1, 2, 3, 4, 5, 6, 7, 8 };
     io.println($"vectors {mix.x:.1} {mix.w:.1} {shim_vdot8(ones, iota)} {shim_vcall():.1}");
-    geo.world_free(w);
 }

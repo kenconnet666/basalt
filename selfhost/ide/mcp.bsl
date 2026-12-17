@@ -434,10 +434,10 @@ pub const Tools = struct {
     fn write_edits(self: *Tools, a: mem.Allocator, path: []const u8, edits: []const queries.RenameEdit) bool {
         const src = io.read_file(self.fs, a, path) catch return false;
         var ed = Edits.init(src);
-        for e in edits { ed.replace(a, e.at.begin, e.at.end, e.text) catch { ed.deinit(a); return false; }; }
-        const out = ed.apply(a) catch { ed.deinit(a); return false; };
-        io.write_file(self.fs, path, out) catch { ed.deinit(a); return false; };
-        ed.deinit(a);
+        defer ed.deinit(a);
+        for e in edits { ed.replace(a, e.at.begin, e.at.end, e.text) catch return false; }
+        const out = ed.apply(a) catch return false;
+        io.write_file(self.fs, path, out) catch return false;
         return true;
     }
 

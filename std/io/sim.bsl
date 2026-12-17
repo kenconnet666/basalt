@@ -252,11 +252,10 @@ pub const SimIo = struct {
     // 一个文件现在的内容（没有、是目录是 null）：测试看写了什么
     pub fn file_data(self: *SimIo, path: []const u8) ?[]const u8 {
         const key = norm(self.a, path);
-        const n = self.nodes.get(key) ?? { mem.free(self.a, key); return null; };
-        if (n.is_dir) { mem.free(self.a, key); return null; };
-        const outcome: ?[]const u8 = n.data.items;
-        mem.free(self.a, key);
-        return outcome;
+        defer mem.free(self.a, key);
+        const n = self.nodes.get(key) ?? return null;
+        if (n.is_dir) return null;
+        return n.data.items;
     }
 
     fn add_node(self: *SimIo, key: []const u8, is_dir: bool) void {
@@ -376,19 +375,19 @@ pub const SimIo = struct {
     pub fn stat(self: *SimIo, path: []const u8) !Stat {
         if (self.fault(.stat, path)) |e| return e;
         const key = norm(self.a, path);
-        if (is_root(key)) { const outcome: !Stat = .{ .size = 0, .is_dir = true, .modified_ns = 0 }; mem.free(self.a, key); return outcome; };
-        const n = self.nodes.get(key) ?? { mem.free(self.a, key); return error.not_found; };
-        const outcome: !Stat = .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
-        mem.free(self.a, key);
-        return outcome;
+        defer mem.free(self.a, key);
+        if (is_root(key)) return .{ .size = 0, .is_dir = true, .modified_ns = 0 };
+        const n = self.nodes.get(key) ?? return error.not_found;
+        return .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
     }
 
     pub fn delete(self: *SimIo, path: []const u8) !void {
         if (self.fault(.delete, path)) |e| return e;
         const key = norm(self.a, path);
-        if (is_root(key)) { mem.free(self.a, key); return error.access_denied; };
-        const n = self.nodes.get(key) ?? { mem.free(self.a, key); return error.not_found; };
-        if (n.is_dir and self.has_children(key)) { mem.free(self.a, key); return error.not_empty; };
+        defer mem.free(self.a, key);
+        if (is_root(key)) return error.access_denied;
+        const n = self.nodes.get(key) ?? return error.not_found;
+        if (n.is_dir and self.has_children(key)) return error.not_empty;
         const e = self.nodes.remove_entry(key).!;
         mem.free(self.a, e.key);
         if (self.open_somewhere(e.value)) { // 还开着它的句柄照样读写（同 Linux 删掉打开着的文件），关最后一个时才放
@@ -396,14 +395,13 @@ pub const SimIo = struct {
         } else {
             self.free_node(e.value);
         }
-        mem.free(self.a, key);
     }
 
     pub fn touch(self: *SimIo, path: []const u8) !void {
         const key = norm(self.a, path);
-        const n = self.nodes.get(key) ?? { mem.free(self.a, key); return error.not_found; };
+        defer mem.free(self.a, key);
+        const n = self.nodes.get(key) ?? return error.not_found;
         n.modified_ns = self.stamp();
-        mem.free(self.a, key);
     }
 
     // 改名：目标已经有了就换掉（目标是不空的目录时 not_empty）；目录连下面的一起挪
@@ -411,14 +409,16 @@ pub const SimIo = struct {
         if (self.fault(.rename, from)) |e| return e;
         const a = self.a;
         const src = norm(a, from);
+        defer mem.free(a, src);
         const dst = norm(a, to);
-        const n = self.nodes.get(src) ?? { mem.free(a, dst); mem.free(a, src); return error.not_found; };
-        if (src == dst) { mem.free(a, dst); mem.free(a, src); return; };
-        self.parent_ok(dst) catch |cause| { mem.free(a, dst); mem.free(a, src); return cause; };
+        defer mem.free(a, dst);
+        const n = self.nodes.get(src) ?? return error.not_found;
+        if (src == dst) return;
+        try self.parent_ok(dst);
         if (self.nodes.get(dst)) |old| {
-            if (old.is_dir != n.is_dir) { const exit_value: !void = if (old.is_dir) error.is_dir else error.not_dir; mem.free(a, dst); mem.free(a, src); return exit_value; };
-            if (old.is_dir and self.has_children(dst)) { mem.free(a, dst); mem.free(a, src); return error.not_empty; };
-            self.delete(to) catch |cause| { mem.free(a, dst); mem.free(a, src); return cause; };
+            if (old.is_dir != n.is_dir) return if (old.is_dir) error.is_dir else error.not_dir;
+            if (old.is_dir and self.has_children(dst)) return error.not_empty;
+            try self.delete(to);
         }
         var moving = List([]const u8).init(a); // 它和它下面的（按旧的键）
         var it = self.nodes.iter();
@@ -434,26 +434,25 @@ pub const SimIo = struct {
             mem.free(a, e.key);
         }
         moving.deinit();
-        mem.free(a, dst);
-        mem.free(a, src);
     }
 
     pub fn make_dir(self: *SimIo, path: []const u8) !void {
         if (self.fault(.make_dir, path)) |e| return e;
         const key = norm(self.a, path);
-        if (is_root(key) or self.nodes.contains(key)) { mem.free(self.a, key); return error.already_exists; };
-        self.parent_ok(key) catch |cause| { mem.free(self.a, key); return cause; };
+        defer mem.free(self.a, key);
+        if (is_root(key) or self.nodes.contains(key)) return error.already_exists;
+        try self.parent_ok(key);
         self.add_node(key, true);
-        mem.free(self.a, key);
     }
 
     // 目录里的条目（按名字排，结果每次一样）；名字从 a 分配，用完 free_dir
     pub fn read_dir(self: *SimIo, a: mem.Allocator, path: []const u8) ![]DirEntry {
         if (self.fault(.read_dir, path)) |e| return e;
         const key = norm(self.a, path);
+        defer mem.free(self.a, key);
         if (!is_root(key)) {
-            const n = self.nodes.get(key) ?? { mem.free(self.a, key); return error.not_found; };
-            if (!n.is_dir) { mem.free(self.a, key); return error.not_dir; };
+            const n = self.nodes.get(key) ?? return error.not_found;
+            if (!n.is_dir) return error.not_dir;
         }
         var out = List(DirEntry).init(a);
         const rollback: Fn() void = || => {
@@ -470,7 +469,6 @@ pub const SimIo = struct {
         out.items.sort_by(|x, y| => mem.less(x.name, y.name));
         const outcome: ![]DirEntry = out.to_owned_slice();
         if (outcome) |_| {} else |_| { rollback(); }
-        mem.free(self.a, key);
         return outcome;
     }
 

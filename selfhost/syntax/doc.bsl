@@ -357,9 +357,11 @@ fn block_open(f: *const LineIndex, close: u32) ?u32 {
 // 第 line 行（不含）往上紧挨着的一段注释：整行的 // 和 //* … *// 的块，连着的都算；范围连着块的两行记号
 fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var parts = List(RawList(DocLine)).init(a); // 从下往上
+    defer parts.deinit();
     const release: Fn() void = || => {
         for *p in parts.items { p.deinit(a); }
     };
+    defer release();
     var top = line;
     var l: u32 = line - 1;
     while (l >= 1) {
@@ -381,18 +383,16 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
         }
     }
     var lines = List(DocLine).init(a);
+    defer lines.deinit();
     var i = parts.items.len;
     while (i > 0) {
         i -= 1;
         lines.append_slice(parts.items[i].items);
     }
-    if (lines.items.len == 0) { lines.deinit(); release(); parts.deinit(); return null; };
+    if (lines.items.len == 0) return null;
     var d = parse(a, lines.items);
     d.span = .{ .begin = f.starts[top - 1], .end = f.starts[line - 2] + (f.line_text(line - 1).len as u32) };
-    const outcome: ?DocComment = d;
-    lines.deinit();
-    release(); parts.deinit();
-    return outcome;
+    return d;
 }
 
 // 从 decl_begin 那一行往上紧挨着的一段注释（中间的属性行跳过）；没有是 null

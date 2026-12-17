@@ -475,7 +475,9 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     const self = batch.session;
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
+    defer l.ext.free(text);
     var keep = List(u8).init(self.a);
+    defer keep.deinit();
     var g = self.mu.lock();
     var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
@@ -505,11 +507,9 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         }
     }
     g.deinit();
-    if (keep.items.len == 0) { keep.deinit(); l.ext.free(text); return false; };
+    if (keep.items.len == 0) return false;
     keep.push(0);
     l.ext.hot_make_patch(m, keep.items.ptr as [*:0]const u8);
-    keep.deinit();
-    l.ext.free(text);
     return true;
 }
 

@@ -96,11 +96,11 @@ pub fn os_touch_path(path: []const u8) !void {
     const w = try wide_path(path, &wide);
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
     const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) ?? return win_error();
+    defer _ = CloseHandle(h);
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
     var now: u64 = 0;
     GetSystemTimeAsFileTime(&now);
-    if (SetFileTime(h, null, null, &now) == 0) { const exit_value: !void = win_error(); _ = CloseHandle(h); return exit_value; };
-    _ = CloseHandle(h);
+    if (SetFileTime(h, null, null, &now) == 0) return win_error();
 }
 
 pub fn os_delete_path(path: []const u8) !void {

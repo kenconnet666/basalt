@@ -1433,11 +1433,11 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
         else => {},
     }
     var kids: RawList(*ast.Node) = .{};
+    defer kids.deinit(b.al());
     ast.children(b.al(), n, &kids);
     for k in kids.items {
-        if (skips_release(b, k, name)) { kids.deinit(b.al()); return true; };
+        if (skips_release(b, k, name)) return true;
     }
-    kids.deinit(b.al());
     return false;
 }
 
@@ -1963,6 +1963,7 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
     }
     const chosen: ?*ast.Node = if (taken) |t| prongs[cps[t].pi].prong.body else null;
     var skipped = List(*ast.Node).init(b.al());
+    defer skipped.deinit();
     for cp in cps {
         const body = prongs[cp.pi].prong.body ?? continue;
         if ((chosen != null and chosen == body) or skipped.items.contains(body)) continue;
@@ -1970,15 +1971,13 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
         mark_used_in(b, body);
         shadow(b, body, true, prongs[cp.pi].prong.captures); // 捕获也登记上（LSP 的着色、跳转）
     }
-    const t = taken ?? { skipped.deinit(); return null; };
+    const t = taken ?? return null;
     const pr = &prongs[cps[t].pi].prong;
     _ = branch_hint(b, pr.body); // 认下体里的 #branch_hint（查体时不报放错了地方）
     b.runtime_depth -= 1;
     const pb = prong_body(b, pr, facts, cps[t].variants, &.{}, result, typed);
     b.runtime_depth += 1;
-    const outcome: ?*hir.Stmt = st(b, if (pr.body) |x| x.span else pr.span, .{ .block = pb.body });
-    skipped.deinit();
-    return outcome;
+    return st(b, if (pr.body) |x| x.span else pr.span, .{ .block = pb.body });
 }
 
 // 有捕获的联合分支按各自的载荷类型检查。显式分支沿用源码节点，else 只补尚未覆盖的变体。
@@ -2403,7 +2402,8 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         }
     }
     b.runtime_depth += 1;
-    if (f.operands.len == 1 and f.operands[0].data == .query) { const exit_value: ?*hir.Stmt = query_for(b, n, f, f.operands[0].data.query); b.runtime_depth -= 1; return exit_value; };
+    defer b.runtime_depth -= 1;
+    if (f.operands.len == 1 and f.operands[0].data == .query) return query_for(b, n, f, f.operands[0].data.query);
     const tt = b.tt();
     const outer = new_block(b, n.span);
     b.push_scope();
@@ -2418,7 +2418,6 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     }
     var srcs = List(ForSource).init(b.al());
     defer srcs.deinit();
-    defer b.runtime_depth -= 1;
     defer b.pop_scope();
     var broken = false;
     for op in f.operands {
@@ -2889,15 +2888,15 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
     const release_value: Fn() void = || => { if (site != null) {
         if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, site, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here"));
     } };;
+    defer release_value();
     var b = Body{ .x, .func, .ct_block_depth = 1 };
     b.push_scope();
     const body = new_block(&b, blk_n.span);
     push_stmts(&b, body, blk_n.data.block.stmts);
     func.body = body;
     finish_body(&b, func, blk_n.span, errors);
-    if (c.w.errors != errors) { release_value(); return; };
+    if (c.w.errors != errors) return;
     _ = ct_eval(&b, stmt_expr(&b, tt.void_t, n.span, body, mk(&b, tt.void_t, n.span, .undef)), c.at(n.span), false);
-    release_value();
 }
 
 // ---------------------------------------------------------------- 捕获

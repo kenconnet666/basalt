@@ -69,8 +69,9 @@ pub const RootStore = struct {
     // 系统的根证书；一个都没有是 no_roots
     pub fn system(a: mem.Allocator) !RootStore {
         var self = RootStore.init(a);
-        add_system(&self) catch |err| { self.deinit(); return err; }; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
-        if (self.certs.items.len == 0) { self.deinit(); return error.no_roots; };
+        errdefer self.deinit();
+        try add_system(&self); // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
+        if (self.certs.items.len == 0) return error.no_roots;
         return self;
     }
 };
