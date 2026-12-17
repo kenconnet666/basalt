@@ -33,8 +33,8 @@ const Context = struct {
         if (unit >= self.program.units.items.len) return error.unsupported;
         const u = &self.program.units.items[unit];
         const src = Source{ .id = self.files.len() as u32, .lines = try LineIndex.init(self.arena.allocator(), u.text) };
-        try self.files.push(u.key);
-        try self.sources.put(unit, src);
+        self.files.push(u.key);
+        self.sources.put(unit, src);
         return src;
     }
 
@@ -54,7 +54,7 @@ const Context = struct {
         switch (ty.data) {
             .struct_ => |st| {
                 if (st.backing != null or st.byte_packed or st.gpu != 0 or st.align != 0 or st.structural()) return error.unsupported;
-                const fields = try mem.alloc(self.arena.allocator(), schema.Member, st.fields.items.len);
+                const fields = mem.alloc(self.arena.allocator(), schema.Member, st.fields.items.len);
                 for field, i in st.fields.items, [0..) {
                     if (field.align != 0) return error.unsupported;
                     fields[i] = .{ .name = field.name, .ty = try self.describe(field.ty) };
@@ -68,16 +68,16 @@ const Context = struct {
             else => return error.unsupported,
         }
         const id = self.defs.len() as u32;
-        try self.defs.push(def);
-        try self.ids.put(ty, id);
+        self.defs.push(def);
+        self.ids.put(ty, id);
         return .{ .composite = id };
     }
 
     fn declare(self: *Context, instance: *Instance, local: *hir.Local) !void {
         if (local.align != 0 or local.hidden or local.ty.data == .array or instance.slots.contains(local)) return error.unsupported;
         const ty = try self.describe(local.ty);
-        try instance.slots.put(local, self.locals.len() as u32);
-        try self.locals.push(.{ .name = local.name, .param = local.is_param, .ty, .slot = 0, .scope = instance.scope });
+        instance.slots.put(local, self.locals.len() as u32);
+        self.locals.push(.{ .name = local.name, .param = local.is_param, .ty, .slot = 0, .scope = instance.scope });
     }
 
     // 用 rbp 向下的正距离标记各槽。先量完类型，再统一分配，避免按源文件重复计算布局。
@@ -94,12 +94,12 @@ const Context = struct {
     fn origin(self: *Context, f: *hir.Function) !u32 {
         if (self.origins.get(f)) |id| return id;
         const sig = (f.ty ?? return error.unsupported).data.function;
-        const params = try mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
+        const params = mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
         for ty, i in sig.params, [0..) { params[i] = try self.describe(ty); }
         const id = self.inlinees.len() as u32;
         const src = try self.source(f.unit);
-        try self.inlinees.push(.{ .name = f.symbol, .file = src.id, .line = src.lines.line_of(f.decl.name_span.begin), .params, .result = try self.describe(sig.ret) });
-        try self.origins.put(f, id);
+        self.inlinees.push(.{ .name = f.symbol, .file = src.id, .line = src.lines.line_of(f.decl.name_span.begin), .params, .result = try self.describe(sig.ret) });
+        self.origins.put(f, id);
         return id;
     }
 
@@ -115,10 +115,10 @@ const Context = struct {
         if (self.locals.len() + f.params.len + body.len > 65535) return error.unsupported;
         const a = self.arena.allocator();
         const src = try self.source(f.unit);
-        const instance = try mem.create(a, Instance);
+        const instance = mem.create(a, Instance);
         instance.* = .{
             .scope, .base = self.locals.len(), .params = f.params.len, .slots = self.arena.map(*hir.Local, u32),
-            .calls = try mem.alloc(a, CallSite, body.len), .result = 0, .return_line = src.lines.line_of(stmts[^1].span.begin),
+            .calls = mem.alloc(a, CallSite, body.len), .result = 0, .return_line = src.lines.line_of(stmts[^1].span.begin),
         };
         for v, i in f.params, [0..) {
             if (!v.is_param or v.ty != sig.params[i]) return error.unsupported;
@@ -134,7 +134,7 @@ const Context = struct {
             if (!callee.is_extern and !callee.inline_always) return error.unsupported;
             const signature = (callee.ty ?? return error.unsupported).data.function;
             if (signature.ret != init.ty or signature.params.len != call.args.len) return error.unsupported;
-            const args = try mem.alloc(a, u32, call.args.len);
+            const args = mem.alloc(a, u32, call.args.len);
             for arg, j in call.args, [0..) {
                 if (arg.ty != signature.params[j]) return error.unsupported;
                 args[j] = try instance.index(arg);
@@ -147,7 +147,7 @@ const Context = struct {
         for *call in instance.calls {
             if (call.callee.is_extern) continue;
             const id = try self.origin(call.callee);
-            try self.blocks.push(.{ .parent = scope, .begin = 0, .end = 0, .site = .{ .origin = id, .call_line = call.line } });
+            self.blocks.push(.{ .parent = scope, .begin = 0, .end = 0, .site = .{ .origin = id, .call_line = call.line } });
             call.child = try self.prepare(call.callee, self.blocks.len() as u32, depth + 1);
         }
         return instance;
@@ -189,7 +189,7 @@ const Generator = struct {
         if (self.rows.len() != 0 and self.rows.items()[^1].offset == offset) {
             const rows = self.rows.items();
             rows[^1].line = line;
-        } else try self.rows.push(.{ .offset, .line });
+        } else self.rows.push(.{ .offset, .line });
     }
 
     fn emit(self: *Generator, instance: *Instance) !void {
@@ -206,11 +206,11 @@ const Generator = struct {
                 block.end = self.code.pos();
             } else {
                 self.args.clear();
-                for arg in call.args { (try self.args.push(self.locals[arg])); }
+                for arg in call.args { (self.args.push(self.locals[arg])); }
                 var id: usize = 0;
                 while (id < self.imports.len() and self.imports.items()[id] != call.callee.symbol) id += 1;
-                if (id == self.imports.len()) (try self.imports.push(call.callee.symbol));
-                try self.calls.push(try abi.invoke(&self.code, self.windows, self.shapes, id as u32, self.args.items(), dst.*));
+                if (id == self.imports.len()) (self.imports.push(call.callee.symbol));
+                self.calls.push(try abi.invoke(&self.code, self.windows, self.shapes, id as u32, self.args.items(), dst.*));
             }
             dst.start = self.code.pos();
         }
@@ -290,7 +290,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             const bytes = if (win) (try coff.encode(al, &fun)) else try elf.encode(al, &fun);
             if (dir != null) {
                 const ext = if (win) "obj" else "o";
-                try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
+                try io.write_file(io.blocking(), fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
             }
         }
         const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5, .generator => 1, .reject_generators => 5 };

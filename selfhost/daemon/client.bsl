@@ -51,7 +51,7 @@ fn core_path(a: mem.Allocator) ?[]u8 {
     const self = (process.exe_path(a) catch null) ?? return null;
     const dir = io.path.parent(self);
     if (dir.len == 0) { mem.free(a, self); return null; };
-    const outcome: ?[]u8 = fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}") catch null;
+    const outcome: ?[]u8 = fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}");
     mem.free(a, self);
     return outcome;
 }
@@ -84,7 +84,7 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
 fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream {
     var blk = io.blocking();
     if (io.LocalStream.connect(blk, path)) |s| return s else |_| {}
-    const flag = fmt.alloc_print(a, $"--socket={path}") catch return null;
+    const flag = fmt.alloc_print(a, $"--socket={path}");
     process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch { mem.free(a, flag); return null; };
     var waited: u32 = 0;
     while (waited < 10_000) : (waited += 10) {
@@ -138,11 +138,11 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
 fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    var argv: List([]const u8) = .{};
+    var argv = List([]const u8).init(al);
     const run_run_here: Fn() u8 = || => {
         while (reader.next(al)) |f| {
             if (f.kind == protocol.go) break;
-            if (f.kind == protocol.arg) argv.push(al, f.data).!;
+            if (f.kind == protocol.arg) argv.push(f.data);
             if (f.kind == protocol.env) {
                 const eq = f.data.index_of("=") ?? continue;
                 process.set_env(f.data[0..eq], f.data[eq + 1 ..]) catch {};
@@ -157,22 +157,22 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
         return #trunc(u8, child.wait(io.blocking()));
     };
     const outcome = run_run_here();
-    argv.deinit(al);
+    argv.deinit();
     arena.deinit();
     return outcome;
 }
 
 // 不经常驻进程：起 basalt-core 跑这条命令（标准流跟着终端）
 fn local(a: mem.Allocator, core: []const u8, argv: []const []const u8) u8 {
-    var cmd: List([]const u8) = .{};
-    cmd.push(a, core).!;
-    cmd.append_slice(a, argv[1..]).!;
+    var cmd = List([]const u8).init(a);
+    cmd.push(core);
+    cmd.append_slice(argv[1..]);
     var child = process.spawn(io.blocking(), .{ .argv = cmd.items }) catch {
         io.eprintln($"basalt: can't run {core}");
-        cmd.deinit(a);
+        cmd.deinit();
         return 1;
     };
     const outcome: u8 = #trunc(u8, child.wait(io.blocking()));
-    cmd.deinit(a);
+    cmd.deinit();
     return outcome;
 }

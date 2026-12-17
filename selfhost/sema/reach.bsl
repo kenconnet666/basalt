@@ -30,28 +30,28 @@ fn use_fn(k: *const Walk, f: *hir.Function) void {
 pub fn want(w: *World, g: *hir.Function) void {
     if (!g.body_pending) return;
     g.body_pending = false;
-    w.mods[g.unit].bodies.push(w.a, g).!;
+    w.mods[g.unit].bodies.push(w.a, g);
 }
 
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
 pub fn reach(w: *World, f: *hir.Function) void {
-    var work: List(*hir.Function) = .{};
+    var work = List(*hir.Function).init(w.a);
     var walk = Walk{ .w, .visit = |g| => {
         if (g.body_pending) {
             want(w, g);
         } else if (g.body != null and !w.reached.contains(g)) {
-            _ = w.reached.put(w.a, g).!;
-            work.push(w.a, g).!;
+            _ = w.reached.put(w.a, g);
+            work.push(g);
         }
     }, .globals = true };
-    if (f.body == null or w.reached.contains(f)) { work.deinit(w.a); return; };
-    _ = w.reached.put(w.a, f).!;
-    work.push(w.a, f).!;
+    if (f.body == null or w.reached.contains(f)) { work.deinit(); return; };
+    _ = w.reached.put(w.a, f);
+    work.push(f);
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
         walk_block(&walk, g.body.!);
     }
-    work.deinit(w.a);
+    work.deinit();
 }
 
 // 所有全局变量的初值（生成时都写出来，初值里可能放着函数的地址）
@@ -60,7 +60,7 @@ pub fn reach_globals(w: *World) void {
     while (i < w.globals.items.len) : (i += 1) { // 走的时候可能造出新的：按下标
         const g = w.globals.items[i];
         if (w.reached_globals.contains(g)) continue;
-        _ = w.reached_globals.put(w.a, g).!;
+        _ = w.reached_globals.put(w.a, g);
         if (g.init) |e| {
             const walk = Walk{ .w, .visit = |f| => reach(w, f), .globals = true, .from = g.unit };
             walk_expr(&walk, e);
@@ -159,7 +159,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
                 if (g.unit != u) g.used_outside = true;
             }
             if (k.globals and !k.w.reached_globals.contains(g)) { // 常量里可能放着函数的地址
-                _ = k.w.reached_globals.put(k.w.a, g).!;
+                _ = k.w.reached_globals.put(k.w.a, g);
                 if (g.init) |x| {
                     var own = k.*; // 初值是那个全局变量所在的模块的代码
                     own.from = g.unit;
@@ -221,50 +221,50 @@ fn place_local(p: *hir.Expr) ?*hir.Local {
 // 赋值的目标在不在这个函数外面、在哪：全局（g:）或者经指针 / 切片参数到的调用方的内存（p:），加上字段路径；
 // 都不是（局部的、经局部指针的）给空
 fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
-    var parts: List([]const u8) = .{}; // 从外往里
+    var parts = List([]const u8).init(b.al()); // 从外往里
     var t = t0;
     while (true) {
         switch (t.data) {
             .field => |f| {
-                parts.push(b.al(), fmt.alloc_print(b.al(), $".{f.index}").!).!;
+                parts.push(fmt.alloc_print(b.al(), $".{f.index}"));
                 t = f.base;
             },
             .index => |i| {
-                parts.push(b.al(), "[]").!;
+                parts.push("[]");
                 t = i.base;
             },
             .deref => |d| {
-                parts.push(b.al(), "*").!;
+                parts.push("*");
                 t = d;
             },
             .payload => |pl| {
-                parts.push(b.al(), fmt.alloc_print(b.al(), $"|{pl.variant}").!).!;
+                parts.push(fmt.alloc_print(b.al(), $"|{pl.variant}"));
                 t = pl.base;
             },
             else => break,
         }
     }
-    var path: List(u8) = .{};
+    var path = List(u8).init(b.al());
     const run_escape_key: Fn() []const u8 = || => {
         var i = parts.items.len;
         while (i > 0) {
             i -= 1;
-            path.append_slice(b.al(), parts.items[i]).!;
+            path.append_slice(parts.items[i]);
         }
         const p = path.items;
         switch (t.data) {
-            .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
+            .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}"),
             .local => |l| {
                 const via = p.starts_with("*") or p.starts_with("[]");
-                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
+                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}");
                 return "";
             },
             else => return "",
         }
     };
     const outcome = run_escape_key();
-    path.deinit(b.al());
-    parts.deinit(b.al());
+    path.deinit();
+    parts.deinit();
     return outcome;
 }
 
@@ -292,10 +292,10 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
         return;
     }
     const kind = if (l.is_param) "parameter" else "local variable";
-    const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function").!;
+    const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
     const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)" else ", so it can't be returned (it's gone when the function returns)";
     const fix = if (l.hidden) "; keep the values with '#fn_box'" else "";
-    w.escapes.push(w.a, .{ .func, .key, .at = b.at(at), .decl = if (l.hidden) null else l.span, .message = fmt.alloc_print(w.a, $"{what}{why}{fix}").!, .name = l.name }).!;
+    w.escapes.push(w.a, .{ .func, .key, .at = b.at(at), .decl = if (l.hidden) null else l.span, .message = fmt.alloc_print(w.a, $"{what}{why}{fix}"), .name = l.name });
 }
 
 // 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
@@ -304,11 +304,11 @@ pub fn report_escapes(w: *World) void {
     w.escapes_reported = true;
     if (w.escapes.items.len == 0) return;
     var live: Set(*hir.Function) = .{};
-    var work: List(*hir.Function) = .{};
+    var work = List(*hir.Function).init(w.a);
     const walk = Walk{ .w, .visit = |f| => {
         if (!live.contains(f)) {
-            _ = live.put(w.a, f).!;
-            work.push(w.a, f).!;
+            _ = live.put(w.a, f);
+            work.push(f);
         }
     } };
     for f in w.functions.items {
@@ -320,21 +320,21 @@ pub fn report_escapes(w: *World) void {
     for e in w.escapes.items {
         if (e.func.ct_called and !live.contains(e.func)) continue;
         w.add(.error_, "S031", e.at, e.message);
-        if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here").!);
+        if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here"));
     }
     w.escapes.items = w.escapes.items[0..0];
-    work.deinit(w.a);
+    work.deinit();
     live.deinit(w.a);
 }
 
 // GPU 的模块（syntax.md 第 19.2 节）：生成只要从 @kernel 走得到的函数——std 里查过体的别的函数、全局变量不生成
 // （它们用的写法 Vulkan 的 SPIR-V 不收：字符串常量、threadlocal、调运行时）
 pub fn gpu_live(w: *World) void {
-    var work: List(*hir.Function) = .{};
+    var work = List(*hir.Function).init(w.a);
     const walk = Walk{ .w, .visit = |f| => {
         if (!w.gpu_live.contains(f)) {
-            _ = w.gpu_live.put(w.a, f).!;
-            work.push(w.a, f).!;
+            _ = w.gpu_live.put(w.a, f);
+            work.push(f);
         }
     } };
     for f in w.functions.items {
@@ -343,5 +343,5 @@ pub fn gpu_live(w: *World) void {
     while (work.pop()) |f| {
         if (f.body) |bd| walk_block(&walk, bd);
     }
-    work.deinit(w.a);
+    work.deinit();
 }

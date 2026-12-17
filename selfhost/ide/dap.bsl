@@ -4,7 +4,7 @@ import std.core.fmt;
 import std.core.json;
 import std.core.mem;
 import std.core.text;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import std.diag.debugger;
 import std.io;
 import std.io.process;
@@ -98,7 +98,7 @@ const Wire = struct {
         var m = message;
         m.seq = self.seq;
         const a = mem.c_allocator();
-        var data: List(u8) = .{};
+        var data: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &data, .a };
         json.write_with(w.writer(), m, .{ .omit_null = true }) catch { data.deinit(a); g.deinit(); return; };
         framing.write(io.stdout(), .content_length, data.items) catch {};
@@ -148,15 +148,15 @@ const Session = struct {
     wire: Wire = .{},
     target: ?debugger.Debugger = null,
     reader: ?thread.Thread(void) = null,
-    bindings: List(Binding) = .{},
+    bindings: RawList(Binding) = .{},
     entry: ?u32 = null,
     started: bool = false,
     control: *Control,
     stopped: bool = false,
     frame_base: u32 = 1,
     value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
-    values: List(debugger.ValueRef) = .{},
-    saved_frames: List(SavedFrame) = .{},
+    values: RawList(debugger.ValueRef) = .{},
+    saved_frames: RawList(SavedFrame) = .{},
 
     fn close(self: *Session) void {
         if (self.target) |*d| d.deinit();
@@ -208,8 +208,8 @@ const Session = struct {
             const old = self.bindings.swap_remove(i);
             if ((self.entry ?? 0) != old.id) d.clear_break(old.id);
         }
-        const result = mem.alloc(t, Break, args.breakpoints.len).!;
-        const key = mem.dupe(self.a, u8, file).!;
+        const result = mem.alloc(t, Break, args.breakpoints.len);
+        const key = mem.dupe(self.a, u8, file);
         for bp, j in args.breakpoints, [0..) {
             result[j] = .{ .message = "no executable code found" };
             if ((funcs and bp.name.len == 0) or (!funcs and bp.line == 0)) continue;
@@ -236,7 +236,7 @@ const Session = struct {
                 }
                 d.set_ignore(id, n - 1);
             }
-            self.bindings.push(self.a, .{ .file = key, .id }).!;
+            self.bindings.push(self.a, .{ .file = key, .id });
             result[j] = .{ .id, .verified = true };
             if (d.locate(t, d.break_addr(id).!)) |loc| {
                 if (loc.line > 0) result[j].line = loc.line;
@@ -251,7 +251,7 @@ const Session = struct {
             if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
         }
         const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
-        self.saved_frames.push(self.a, .{ .tid, .index, .state = frame.state, .physical = frame.physical, .site = frame.site() }).!;
+        self.saved_frames.push(self.a, .{ .tid, .index, .state = frame.state, .physical = frame.physical, .site = frame.site() });
         return id;
     }
 
@@ -264,10 +264,10 @@ const Session = struct {
             return; };
         const start = #min(args.start_frame, pcs.len);
         const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
-        const frames = mem.alloc(t, Frame, count).!;
+        const frames = mem.alloc(t, Frame, count);
         for *f, i in frames, [start..) {
             const pc = pcs[i].state.pc;
-            const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
+            const addr = fmt.alloc_print(t, $"0x{pc:x}");
             f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
             if (pcs[i].loc) |loc| {
                 if (loc.func.len > 0) f.name = loc.func;
@@ -346,7 +346,7 @@ const Session = struct {
         const tail = try d.elements(t, parent, start, count);
         if (head.len == 0) return tail;
         if (tail.len == 0) return head;
-        const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len).!;
+        const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len);
         for v, i in head, [0..) { result[i] = v; }
         for v, i in tail, [0..) { result[head.len + i] = v; }
         return result;
@@ -368,12 +368,12 @@ const Session = struct {
             if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
         }
         const id = self.value_base + #trunc(u32, self.values.items.len);
-        self.values.push(self.a, v.ref).!;
+        self.values.push(self.a, v.ref);
         return id;
     }
 
     fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
-        const vars = mem.alloc(t, Variable, locals.len).!;
+        const vars = mem.alloc(t, Variable, locals.len);
         for v, i in locals, [0..) {
             vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .named_variables = named_count(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
         }
@@ -396,7 +396,7 @@ const Session = struct {
         ctrl.running = false;
         if (ctrl.closing) return;
         const ev = result catch |e| {
-            w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n").! });
+            w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n") });
             self.close();
             w.event("terminated", .{});
             return;
@@ -428,7 +428,7 @@ const Session = struct {
             .paused => stop.reason = "pause",
             .exception => |ex| {
                 stop.reason = "exception";
-                stop.description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}").!;
+                stop.description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}");
             },
         }
         self.stopped = true;
@@ -457,8 +457,8 @@ const Session = struct {
         if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "threads") {
-            const threads = mem.alloc(t, Thread, d.tids.items.len).!;
-            for id, i in d.tids.items, [0..) { threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}").! }; }
+            const threads = mem.alloc(t, Thread, d.tids.items.len);
+            for id, i in d.tids.items, [0..) { threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}") }; }
             w.reply(req, .{ .threads });
             return;
         }
@@ -522,7 +522,7 @@ const Control = struct {
             self.adjust = adjust;
         }
         self.closing = stop;
-        self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
+        self.pending = mem.dupe(mem.c_allocator(), u8, body);
         self.ready.signal();
         const outcome: bool = !stop;
         g.deinit();

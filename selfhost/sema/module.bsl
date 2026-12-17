@@ -9,7 +9,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{LineIndex};
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..load;
 import ..syntax.ast;
 import ..syntax.lexer;
@@ -18,22 +18,22 @@ import .code_index;
 
 // 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
 // 数字跟着前面的词（Vec2、utf8）。词是 s 的切片
-fn name_words(a: mem.Allocator, s: []const u8, out: *List([]const u8)) void {
+fn name_words(a: mem.Allocator, s: []const u8, out: *RawList([]const u8)) void {
     var start: usize = 0;
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
         const c = s[i];
         if (c == '_') {
-            if (i > start) out.push(a, s[start..i]).!;
+            if (i > start) out.push(a, s[start..i]);
             start = i + 1;
             continue;
         }
         if (ascii.is_upper(c) and i > start and (!ascii.is_upper(s[i - 1]) or (i + 1 < s.len and ascii.is_lower(s[i + 1])))) {
-            out.push(a, s[start..i]).!;
+            out.push(a, s[start..i]);
             start = i;
         }
     }
-    if (s.len > start) out.push(a, s[start..]).!;
+    if (s.len > start) out.push(a, s[start..]);
 }
 
 // 按约定改好的名字（开头的下划线照留：_ctx 是故意不用的）；结果从 a 分配
@@ -41,18 +41,18 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     var lead: usize = 0;
     while (lead < name.len and name[lead] == '_') lead += 1;
     if (lead == name.len) return name;
-    var out: List(u8) = .{};
-    for _ in [0..lead) { out.push(a, '_').!; }
-    var words: List([]const u8) = .{};
+    var out = List(u8).init(a);
+    for _ in [0..lead) { out.push('_'); }
+    var words: RawList([]const u8) = .{};
     name_words(a, name[lead..], &words);
     for w in words.items {
-        if (!pascal and out.items.len > lead) out.push(a, '_').!;
+        if (!pascal and out.items.len > lead) out.push('_');
         for c, i in w, [0..) {
             const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c) else (if (ascii.is_upper(c)) c + 32 else c);
-            out.push(a, x).!;
+            out.push(x);
         }
     }
-    const exit_value: []const u8 = out.to_owned_slice(a).!;
+    const exit_value: []const u8 = out.to_owned_slice();
     words.deinit(a);
     return exit_value;
 }
@@ -69,7 +69,7 @@ pub fn collect_names(c: *Checker) void {
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
 fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
-    var nodes: List(*ast.Node) = .{};
+    var nodes: RawList(*ast.Node) = .{};
     for d in c.src().module.decls { ast.walk(c.al(), d, &nodes).!; }
     for n in nodes.items {
         switch (n.data) {
@@ -109,7 +109,7 @@ fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32
     for a in attrs { begin = #min(begin, a.span.begin); }
     if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text).!;
     if (doc.doc_before(c.al(), &lines.*.!, begin)) |d| begin = #min(begin, d.span.begin);
-    c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds }).!;
+    c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds });
 }
 
 fn collect(c: *Checker) void {
@@ -134,7 +134,7 @@ fn collect(c: *Checker) void {
                 }
             },
             .import_decl => |imp| import_one(c, n, imp),
-            .comptime_expr => c.ct_decls.push(c.al(), n).!,
+            .comptime_expr => c.ct_decls.push(c.al(), n),
             .test_decl => |t| {
                 for a in t.attrs { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）
                     if (a.name == "tag") {
@@ -142,8 +142,8 @@ fn collect(c: *Checker) void {
                         for x in a.args { names = names and x.data == .enum_lit; }
                         if (!names) c.err("S025", c.at(a.span), "'@tag' takes tag names: '@tag(.ci, .net)'");
                     } else if (a.name == "slow" or a.name == "serial") { // 用户 2026-12-12 定统一成 @tag
-                        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'").!);
-                        c.fix(fmt.alloc_print(c.al(), $"write @tag(.{a.name})").!, c.at(a.span), fmt.alloc_print(c.al(), $"@tag(.{a.name})").!);
+                        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'"));
+                        c.fix(fmt.alloc_print(c.al(), $"write @tag(.{a.name})"), c.at(a.span), fmt.alloc_print(c.al(), $"@tag(.{a.name})"));
                     } else {
                         other_attr(c, a, "a test");
                     }
@@ -151,7 +151,7 @@ fn collect(c: *Checker) void {
                 // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
                 const mine = opts.test_modules.len == 0 or (c.unit < opts.test_modules.len and opts.test_modules[c.unit]);
                 if (opts.tests and mine) {
-                    c.test_decls.push(c.al(), t).!;
+                    c.test_decls.push(c.al(), t);
                     new_test(c, t, c.test_decls.items.len - 1);
                 }
             },
@@ -222,7 +222,7 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
     const want = conventional_name(c.al(), name, want_pascal);
     if (want == name) return;
     const style = if (want_pascal) "PascalCase" else "snake_case";
-    c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'").!);
+    c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'"));
 }
 
 // 泛型函数：有 $T、comptime 参数或者类型参数（T: type）——同 C++ 的 is_generic_fn
@@ -304,15 +304,15 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     code_index.index_import_path(c, imp, target.unit, member.len == 0); // LSP：路径的每段指到模块
     if (imp.glob) {
         if (member.len != 0) {
-            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration").!);
+            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration"));
         } else {
-            c.globs.push(c.al(), .{ .unit = target.unit, .decl = imp }).!;
+            c.globs.push(c.al(), .{ .unit = target.unit, .decl = imp });
         }
         return;
     }
     if (imp.items.len != 0) {
         if (member.len != 0) {
-            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module").!);
+            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module"));
             return;
         }
         for item in imp.items {
@@ -347,9 +347,9 @@ fn add_op(c: *Checker, given: Symbol) void {
     var s = given;
     s.owner = c.unit;
     s.op = true;
-    if (c.ops.get_ptr(s.name) == null) c.ops.put(c.al(), s.name, .{}).!;
-    c.ops.get_ptr(s.name).!.push(c.al(), c.symbols.items.len as u32).!;
-    c.symbols.push(c.al(), s).!;
+    if (c.ops.get_ptr(s.name) == null) c.ops.put(c.al(), s.name, .{});
+    c.ops.get_ptr(s.name).!.push(c.al(), c.symbols.items.len as u32);
+    c.symbols.push(c.al(), s);
 }
 
 // 登记一个名字（in_auto：index.bsl 的 auto import 那一份）；重名报 S003，附注指到先登记的那个
@@ -362,12 +362,12 @@ fn add_symbol(c: *Checker, in_auto: bool, name: []const u8, span: Span, given: S
     s.is_auto = in_auto;
     const space = if (in_auto) &c.auto_syms else &c.syms;
     if (space.get(name)) |i| {
-        c.err("S003", span, fmt.alloc_print(c.al(), $"'{name}' is declared twice in this module").!);
+        c.err("S003", span, fmt.alloc_print(c.al(), $"'{name}' is declared twice in this module"));
         c.note(c.symbols.items[i].span, "the other declaration is here");
         return;
     }
-    space.put(c.al(), name, c.symbols.items.len as u32).!;
-    c.symbols.push(c.al(), s).!;
+    space.put(c.al(), name, c.symbols.items.len as u32);
+    c.symbols.push(c.al(), s);
 }
 
 // ---------------------------------------------------------------- 属性（C++ 的 attrs.cpp 里收名字用到的几个）
@@ -387,9 +387,9 @@ pub fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
     }
     const name = a.name;
     if (known_attr(name)) {
-        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{name}' doesn't apply to {site}").!);
+        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{name}' doesn't apply to {site}"));
     } else {
-        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"unknown attribute '@{name}'").!);
+        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"unknown attribute '@{name}'"));
     }
 }
 
@@ -403,13 +403,13 @@ fn allow_attr(c: *Checker, a: ast.Attr) void {
         }
     }
     if (ok) return;
-    var kinds: List(u8) = .{};
+    var kinds: RawList(u8) = .{};
     for k in warning_kinds {
-        kinds.append_slice(c.al(), if (kinds.items.len == 0) "." else ", .").!;
-        kinds.append_slice(c.al(), k).!;
+        kinds.append_slice(c.al(), if (kinds.items.len == 0) "." else ", .");
+        kinds.append_slice(c.al(), k);
     }
     const list = kinds.items;
-    c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})").!);
+    c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})"));
     kinds.deinit(c.al());
 }
 
@@ -428,38 +428,38 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) ![]u8 {
     var w = World{ .a = al, .prog = &p, .types = &tt };
     w.setup();
     for *m in w.mods { collect_names(m); }
-    var out: List(u8) = .{};
+    var out = List(u8).init(al);
     const run_names_dump: Fn() ![]u8 = || => {
         for *m, i in w.mods, [0..) {
             const prefix = p.units.items[i].prefix;
-            try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {prefix}\n"));
+            out.append_slice(fmt.alloc_print(al, $"unit {i} {prefix}\n"));
             for s in m.symbols.items {
                 const kind = kind_names[s.kind as usize];
-                try out.append_slice(al, try fmt.alloc_print(al, $"  {s.name} {kind}"));
-                if (s.is_pub) (try out.append_slice(al, " pub"));
-                if (s.is_auto) (try out.append_slice(al, " auto"));
-                if (s.is_import) (try out.append_slice(al, " import"));
-                if (s.generic) (try out.append_slice(al, " generic"));
-                if (s.state == .done) (try out.append_slice(al, " done"));
-                if (s.unit != no_unit) (try out.append_slice(al, try fmt.alloc_print(al, $" unit={s.unit}")));
-                if (s.member.len != 0) (try out.append_slice(al, try fmt.alloc_print(al, $" member={s.member}")));
-                try out.append_slice(al, try fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
+                out.append_slice(fmt.alloc_print(al, $"  {s.name} {kind}"));
+                if (s.is_pub) (out.append_slice(" pub"));
+                if (s.is_auto) (out.append_slice(" auto"));
+                if (s.is_import) (out.append_slice(" import"));
+                if (s.generic) (out.append_slice(" generic"));
+                if (s.state == .done) (out.append_slice(" done"));
+                if (s.unit != no_unit) (out.append_slice(fmt.alloc_print(al, $" unit={s.unit}")));
+                if (s.member.len != 0) (out.append_slice(fmt.alloc_print(al, $" member={s.member}")));
+                out.append_slice(fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
             }
             for g in m.globs.items {
-                const unit = if (g.unit == no_unit) "-" else try fmt.alloc_print(al, $"{g.unit}");
-                try out.append_slice(al, try fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
+                const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}");
+                out.append_slice(fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
             }
-            if (m.ct_decls.items.len != 0) (try out.append_slice(al, try fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n")));
+            if (m.ct_decls.items.len != 0) (out.append_slice(fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n")));
         }
         for d in w.diags.items {
             const sev = severity_names[d.severity as usize];
-            try out.append_slice(al, try fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
-            for n in d.notes.items { (try out.append_slice(al, try fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"))); }
+            out.append_slice(fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
+            for n in d.notes.items { (out.append_slice(fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"))); }
         }
         return mem.dupe(a, u8, out.items);
     };
     const outcome = run_names_dump();
-    out.deinit(al);
+    out.deinit();
     tt.deinit();
     arena.deinit();
     p.deinit();

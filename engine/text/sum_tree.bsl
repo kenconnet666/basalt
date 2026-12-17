@@ -96,7 +96,7 @@ pub const SumTree(T: type) = struct {
     pub fn from_fn(a: mem.Allocator, pool: ?*tasks.Pool, count: usize, make: Fn(usize, *T.Item) void) Self {
         if (count == 0) return .{};
         const leaves = (count + leaf_cap - 1) / leaf_cap;
-        var level = mem.alloc(a, *Node, leaves).!;
+        var level = mem.alloc(a, *Node, leaves);
         if (pool != null) {
             if (leaves >= 256) {
                 tasks.parallel_for(pool, leaves, .{ .min_range = 64 }, |r| => build_leaves(a, count, level, make, r.start, r.end));
@@ -109,7 +109,7 @@ pub const SumTree(T: type) = struct {
         while (level.len > 1) {
             const n = level.len;
             const parents = (n + fanout - 1) / fanout;
-            const up = mem.alloc(a, *Node, parents).!;
+            const up = mem.alloc(a, *Node, parents);
             for k in [0..parents) {
                 const first = split_point(n, parents, k);
                 const last = split_point(n, parents, k + 1);
@@ -437,13 +437,13 @@ pub const SumTree(T: type) = struct {
     }
 
     fn new_leaf(a: mem.Allocator) *Leaf {
-        const l = mem.create(a, Leaf).!;
+        const l = mem.create(a, Leaf);
         l.head = .{ .refs = 1, .height = 0, .count = 0 };
         return l;
     }
 
     fn new_inner(a: mem.Allocator, h: u8) *Inner {
-        const inr = mem.create(a, Inner).!;
+        const inr = mem.create(a, Inner);
         inr.head = .{ .refs = 1, .height = h, .count = 0 };
         return inr;
     }

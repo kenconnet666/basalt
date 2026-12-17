@@ -40,14 +40,13 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
         return 1;
     };
     // LLVM 载上留着：之后每个构建打开它只加引用计数（载 libLLVM、libclang-cpp 的那一下只付一次）
-    var llvm_lib = emit.Llvm.open(a) catch null;
-    const release_value: Fn() void = || => { if (llvm_lib) |*x| x.deinit(); };
+    const _llvm_lib = emit.Llvm.open(a) catch null; // 不放：和进程一样长
     // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
-    const files = mem.create(a, io.FileCache) catch { release_value(); return 1; };
+    const files = mem.create(a, io.FileCache);
     files.* = io.FileCache.init(a);
     load.file_cache = files;
     // 解析的结果按文件缓存：文字没变就用上次的语法树
-    const parsed = mem.create(a, load.ParseCache) catch { release_value(); return 1; };
+    const parsed = mem.create(a, load.ParseCache);
     parsed.* = load.ParseCache.init(a);
     load.parse_cache = parsed;
     var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
@@ -81,17 +80,17 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     const al = arena.allocator();
     var reader = protocol.Reader{ .s };
     var dir: []const u8 = ".";
-    var vars: List([]const u8) = .{};
-    var argv: List([]const u8) = .{};
+    var vars = List([]const u8).init(al);
+    var argv = List([]const u8).init(al);
     const run_handle: Fn() void = || => {
-        argv.push(al, "basalt").!;
+        argv.push("basalt");
         while (true) {
             const f = reader.next(al);
             if (f == null) return; // 客户端走了
             switch (f.kind) {
                 protocol.cwd => dir = f.data,
-                protocol.env => vars.push(al, f.data).!,
-                protocol.arg => argv.push(al, f.data).!,
+                protocol.env => vars.push(f.data),
+                protocol.arg => argv.push(f.data),
                 protocol.go => break,
                 else => return,
             }
@@ -102,7 +101,7 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
         process.set_env("BASALT_DAEMON", "0") catch {};
         var remote = protocol.Remote{ .s, .reader = &reader };
         process.set_cwd(dir) catch {
-            remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n").!);
+            remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n"));
             remote.write(protocol.exit, "1");
             return;
         };
@@ -111,11 +110,11 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
         const code = command(a, argv.items);
         protocol.remote = null;
         io.redirect_output(null, null);
-        remote.write(protocol.exit, fmt.alloc_print(al, $"{code}").!);
+        remote.write(protocol.exit, fmt.alloc_print(al, $"{code}"));
     };
     run_handle();
-    argv.deinit(al);
-    vars.deinit(al);
+    argv.deinit();
+    vars.deinit();
     arena.deinit();
 }
 

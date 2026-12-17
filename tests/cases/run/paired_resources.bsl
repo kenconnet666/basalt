@@ -1,4 +1,4 @@
-// 逐次阻止下一次分配。检查任务池初始化中途失败和正常退出都释放全部分配。
+// 配对的资源：任务池、临时缓冲、arena、打开的文件用完都放掉（分配失败直接停，不在这里测；用户 2026-12-17 定）。
 // #output: resources ok
 import std.io;
 import std.core.mem;
@@ -31,42 +31,22 @@ const Budget = struct {
 };
 
 fn allocations() !void {
-    var reached_success = false;
-    for n in [0..16) {
-        var budget = Budget{ .available = n as u32 };
-        if (tasks.Pool.init(&budget as mem.Allocator, .{ .threads = 2 })) |pool| {
-            pool.deinit();
-            reached_success = true;
-        } else |err| {
-            if (err != error.out_of_memory) {
-                return err;
-            }
-        }
-        if (budget.outstanding != 0) {
-            return error.leak;
-        }
-        if (reached_success) {
-            break;
-        }
+    var budget = Budget{ .available = 64 };
+    var pool = try tasks.Pool.init(&budget as mem.Allocator, .{ .threads = 2 });
+    pool.deinit();
+    if (budget.outstanding != 0) {
+        return error.leak;
     }
-    if (!reached_success) {
-        return error.init;
-    }
-    var state = Budget{ .available = 0 };
+    var state = Budget{ .available = 2 };
     const a = &state as mem.Allocator;
     var count: u32 = 0;
-    mem.with_buffer(a, u8, 8, |_| => { count += 1; }) catch {};
-    if (count != 0) {
-        return error.callback_on_failure;
-    }
-    state.available = 2;
-    try mem.with_buffer(a, u8, 8, |bytes| => {
+    mem.with_buffer(a, u8, 8, |bytes| => {
         bytes[0] = 5;
         count += bytes[0];
         return;
     });
     mem.with_arena(a, |tmp| => {
-        const items = mem.alloc(tmp, u32, 2) catch return;
+        const items = mem.alloc(tmp, u32, 2);
         items[0] = 3;
         count += items[0];
     });

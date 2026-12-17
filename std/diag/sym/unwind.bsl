@@ -66,7 +66,7 @@ pub fn load_module(a: mem.Allocator, m: Mem, base: u64) ?Module {
     const exc_size = m.u32_at(opt + 112 + 3 * 8 + 4) ?? return null;
     var pdata: []u8 = &.{};
     if (exc_rva != 0 and exc_size >= 12 and exc_size < 64 * 1024 * 1024) {
-        pdata = mem.alloc(a, u8, exc_size) catch return null;
+        pdata = mem.alloc(a, u8, exc_size);
         if (!m.read(m.ctx, base + exc_rva, pdata)) {
             mem.free(a, pdata);
             return null;

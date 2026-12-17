@@ -160,8 +160,8 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
 // 两遍以后的 IR 写成 名字.1.ll / 名字.2.ll。从 a 分配
 pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) []u8 {
     const twice = api.clone_module(m);
-    var report: List(u8) = .{};
-    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch { const outcome: []u8 = report.to_owned_slice(a).!; api.dispose_module(twice); return outcome; };
+    var report = List(u8).init(a);
+    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch { const outcome: []u8 = report.to_owned_slice(); api.dispose_module(twice); return outcome; };
     const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) ?? "";
     var f = api.get_first_function(m);
     while (f) |fv| : (f = api.get_next_function(fv)) {
@@ -172,9 +172,9 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
         // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
         if (name.ends_with(".resume") or name.ends_with(".destroy") or name.ends_with(".cleanup") or name.ends_with(".noalloc")) continue;
-        const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume").!).!;
+        const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume"));
         if (api.get_named_function(m, resume_z.ptr) != null) continue;
-        const name_z = c.dupe_z(a, name).!;
+        const name_z = c.dupe_z(a, name);
         const before = instructions(api, fv);
         const g = api.get_named_function(twice, name_z.ptr);
         const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g) else 0;
@@ -190,17 +190,17 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         if (after != 0 and new_param_range(api, fv, g.!)) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
         if (after < before and (before - after) as u64 * 10 > before) {
-            report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
+            report.append_slice(fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n"));
             if (dump.len != 0) {
                 for which, k in ([_]?*llvm.Value{ fv, g }), [1..) {
                     const text = api.print_value_to_string(which ?? continue) ?? continue;
-                    io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
+                    io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll"), c.span(text)) catch {};
                     api.dispose_message(text);
                 }
             }
         }
     }
-    const outcome: []u8 = report.to_owned_slice(a).!;
+    const outcome: []u8 = report.to_owned_slice();
     api.dispose_module(twice);
     return outcome;
 }
@@ -275,7 +275,7 @@ pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuf
     if (buf == null) return error.emit_failed;
     const n = api.get_buffer_size(buf);
     const p = api.get_buffer_start(buf).! as [*]const u8;
-    const outcome: ![]u8 = mem.dupe(a, u8, p[0..n]) catch { api.dispose_memory_buffer(buf); return error.out_of_memory; };
+    const outcome: ![]u8 = mem.dupe(a, u8, p[0..n]);
     api.dispose_memory_buffer(buf);
     return outcome;
 }

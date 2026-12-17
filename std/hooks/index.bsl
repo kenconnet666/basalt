@@ -174,7 +174,7 @@ fn call_c(f: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 // 起一个线程跑 f(ctx)（name 可以是 null）；给的句柄交给 bs_thread_join，起不来给 null
 export fn bs_thread_spawn(name: ?[*:0]const u8, f: *fn (?*anyopaque) void, ctx: ?*anyopaque) ?*anyopaque {
     const a = heap.gpa();
-    const t = mem.create(a, thread.Thread(void)) catch return null;
+    const t = mem.create(a, thread.Thread(void));
     const n: []const u8 = if (name != null) c.span(name) else "";
     if (thread.spawn(a, .{ .name = n }, call_c, .{ f, ctx })) |th| {
         t.* = th;
@@ -282,7 +282,7 @@ const CTask = struct { g: tasks.Group };
 
 // 把 f(ctx) 投进池子；给的句柄交给 bs_tasks_wait（每个句柄等一次）。分配不到时就地跑完、照样给句柄
 export fn bs_tasks_spawn(pool: *anyopaque, f: *fn (?*anyopaque) void, ctx: ?*anyopaque) ?*anyopaque {
-    if (mem.create(heap.gpa(), CTask)) |t| {
+    if (mem.try_create(heap.gpa(), CTask)) |t| {
         t.* = .{ .g = .{ .pool = pool as *tasks.Pool } };
         if (t.g.spawn(call_c, .{ f, ctx })) |_| {} else |_| f(ctx);
         return t;

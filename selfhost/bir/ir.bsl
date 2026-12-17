@@ -1,7 +1,7 @@
 // 函数级 BIR。编号只在本函数内有效，类型借用检查器已经驻留的类型。
 // 所有列表由调用方的函数级 arena 一次释放。图中没有 LLVM 对象，也不以打印结果传递语义。
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import ..sema.hir;
 import ..sema.types.{Type, int_repr, is_string, max_int_bits};
 import ..sema.checker.{Span};
@@ -166,8 +166,8 @@ pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, oth
 pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, panic: Id, panic_error: Id, trap };
 
 pub const Block = struct {
-    params: List(Id) = .{},
-    body: List(Id) = .{},
+    params: RawList(Id) = .{},
+    body: RawList(Id) = .{},
     end: Term = .open,
     scope: Id = 0,
     span: Span = .{},
@@ -178,28 +178,28 @@ pub const Function = struct {
     name: []const u8,
     args: []const *Type,
     ret: *Type,
-    blocks: List(Block) = .{},
-    values: List(Value) = .{},
-    scopes: List(Scope) = .{},
+    blocks: RawList(Block) = .{},
+    values: RawList(Value) = .{},
+    scopes: RawList(Scope) = .{},
     scope: Id = 0,
     fast: bool = false, // 构造时的浮点模式，按指令记下，生成时不依赖块顺序
 
     pub fn enter(self: *Function, span: Span, callee: ?*hir.Function = null) void {
-        self.scopes.push(self.a, .{ .parent = self.scope, .span, .callee }).!;
+        self.scopes.push(self.a, .{ .parent = self.scope, .span, .callee });
         self.scope = self.scopes.items.len;
     }
 
     pub fn block(self: *Function) Id {
         const id = self.blocks.items.len;
-        self.blocks.push(self.a, .{}).!;
+        self.blocks.push(self.a, .{});
         return id;
     }
 
     pub fn put(self: *Function, bb: Id, ty: *Type, span: Span, op: Op) Id {
         const id = self.values.items.len;
-        self.values.push(self.a, .{ .ty, .span, .op, .scope = self.scope, .fast = self.fast }).!;
+        self.values.push(self.a, .{ .ty, .span, .op, .scope = self.scope, .fast = self.fast });
         const b = &self.blocks.items[bb];
-        if (op == .param) b.params.push(self.a, id).! else b.body.push(self.a, id).!;
+        if (op == .param) b.params.push(self.a, id) else b.body.push(self.a, id);
         return id;
     }
 

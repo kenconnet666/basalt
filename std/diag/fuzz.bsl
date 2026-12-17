@@ -81,9 +81,9 @@ pub fn take(T: type, comptime rest: bool) T {
             const s = input[0..n];
             input = input[n..];
             if (T == []const u8) return s;
-            return mem.dupe(alloc(), u8, s).!;
+            return mem.dupe(alloc(), u8, s);
         }
-        const out = mem.alloc(alloc(), E, n).!;
+        const out = mem.alloc(alloc(), E, n);
         for *x in out { x.* = take(E, false); }
         return out;
     } else if (#type_kind(T) == .struct_) {

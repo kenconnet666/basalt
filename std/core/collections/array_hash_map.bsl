@@ -11,7 +11,7 @@ remove 保序（后面的往前挪，O(n)），swap_remove 不保序（最后一
 import std.core.mem;
 
 pub const ArrayHashMap(K: type, V: type) = struct {
-    entries: List(Entry(K, V)) = .{},
+    entries: RawList(Entry(K, V)) = .{},
     index: HashMap(K, usize) = .{},
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
@@ -50,13 +50,13 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 放进去（放在最后）；已经有这个键就换掉值、位置不变
-    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) !void {
+    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) void {
         if (self.index.get(k)) |i| {
             self.entries.items[i].value = v;
             return;
         }
-        try self.entries.push(a, .{ .key = k, .value = v });
-        self.index.put(a, k, self.entries.items.len - 1) catch |err| { _ = self.entries.pop(); return err; };
+        self.entries.push(a, .{ .key = k, .value = v });
+        self.index.put(a, k, self.entries.items.len - 1);
     }
 
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null

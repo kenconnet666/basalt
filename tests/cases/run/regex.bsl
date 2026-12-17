@@ -79,7 +79,7 @@ pub fn main() !void {
 
     // (a*)*b 对一长串 a：回溯的引擎指数级，Pike VM 线性
     var evil = regex.compile(a, "(a*)*b") catch |err| { neg.deinit(); opt.deinit(); alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return err; };
-    const many = mem.alloc(a, u8, 5000) catch |err| { evil.deinit(); neg.deinit(); opt.deinit(); alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return err; };
+    const many = mem.alloc(a, u8, 5000);
     mem.set(many, 'a');
     io.println($"linear {evil.find(many) == null}");
     mem.free(a, many);

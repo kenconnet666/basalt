@@ -53,10 +53,10 @@ pub fn main() !void {
 
     const a = mem.c_allocator();
     var dq = collections.Deque(u32){};
-    dq.push_back(a, 20) catch |err| { dq.deinit(a); return err; };
-    dq.push_back(a, 30) catch |err| { dq.deinit(a); return err; };
-    dq.push_front(a, 10) catch |err| { dq.deinit(a); return err; };
-    var bits = collections.BitSet.init(a, 16) catch |err| { dq.deinit(a); return err; };
+    dq.push_back(a, 20);
+    dq.push_back(a, 30);
+    dq.push_front(a, 10);
+    var bits = collections.BitSet.init(a, 16);
     bits.set(1);
     bits.set(9);
     bits.set(5);

@@ -9,7 +9,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..load;
 import ..platform;
 import ..syntax.lexer;
@@ -51,7 +51,7 @@ fn line_of(text: []const u8, offset: u32) u32 {
 }
 
 // 按行读取用例里的预期诊断。
-fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
+fn parse_expects(a: mem.Allocator, text: []const u8, out: *RawList(Expect)) void {
     var it = text.lines();
     var line: u32 = 0;
     while (it.next()) |l| {
@@ -66,7 +66,7 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
             rest = if (close < rest.len) rest[close + 1 ..] else "";
         }
         if (rest.starts_with(":")) rest = rest[1..];
-        out.push(a, .{ .line, .code, .text = rest.trim() }).!;
+        out.push(a, .{ .line, .code, .text = rest.trim() });
     }
 }
 
@@ -105,7 +105,7 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) !void {
 fn place(p: *const load.Program, s: Span) []const u8 {
     if (s.unit >= p.units.items.len) return "?";
     const u = p.units.items[s.unit];
-    return fmt.alloc_print(mem.c_allocator(), $"{u.path}:{line_of(u.text, s.begin)}").!;
+    return fmt.alloc_print(mem.c_allocator(), $"{u.path}:{line_of(u.text, s.begin)}");
 }
 
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
@@ -118,7 +118,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     const text = p.units.items[0].text;
-    var expects: List(Expect) = .{};
+    var expects: RawList(Expect) = .{};
     parse_expects(al, text, &expects);
     var tt = TypeTable.init(al);
     var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
@@ -132,16 +132,16 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
     }
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
-    var why: List(u8) = .{};
+    var why = List(u8).init(al);
     const run_check_case: Fn() !CaseResult = || => {
         for d in p.diags.items {
             if (!ported(d.code)) continue;
             if (d.file != p.units.items[0].path) {
-                try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
+                why.append_slice(fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
                 continue;
             }
             const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
         }
         for d in w.diags.items {
             if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
@@ -157,11 +157,11 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
                 }
                 if (line == 0) {
                     const other = p.units.items[d.span.unit].path;
-                    try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
+                    why.append_slice(fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
                     continue;
                 }
             }
-            if (!match(expects.items, line, d.code, d.message)) (try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
         }
         for e in expects.items {
             if (e.code.len != 0 and !ported(e.code)) {
@@ -169,14 +169,14 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
                 continue;
             }
             r.compared += 1;
-            if (!e.matched) (try why.append_slice(al, try fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
+            if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
         }
         r.ok = why.items.len == 0;
-        r.why = try mem.dupe(a, u8, why.items);
+        r.why = mem.dupe(a, u8, why.items);
         return r;
     };
     const outcome = run_check_case();
-    why.deinit(al);
+    why.deinit();
     tt.deinit();
     expects.deinit(al);
     arena.deinit();
@@ -189,7 +189,7 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) !CaseResult 
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     const text = io.read_file(io.blocking(), al, path) catch { const exit_value: !CaseResult = .{ .loaded = false, .ok = false, .why = "  can't read it\n" }; arena.deinit(); return exit_value; };
-    var expects: List(Expect) = .{};
+    var expects: RawList(Expect) = .{};
     parse_expects(al, text, &expects);
     var diags = Diags{ .a = al };
     if (parse) {
@@ -197,19 +197,19 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) !CaseResult 
     } else {
         if (lexer.lex(al, text, &diags)) |_| {} else |_| {} // 诊断进 diags
     }
-    var why: List(u8) = .{};
+    var why = List(u8).init(al);
     const run_syntax_case: Fn() !CaseResult = || => {
         for d in diags.list.items {
             const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
         }
         for e in expects.items {
-            if (!e.matched) (try why.append_slice(al, try fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
+            if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
         }
-        return .{ .ok = why.items.len == 0, .why = try mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
+        return .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
     };
     const outcome = run_syntax_case();
-    why.deinit(al);
+    why.deinit();
     diags.deinit();
     expects.deinit(al);
     arena.deinit();

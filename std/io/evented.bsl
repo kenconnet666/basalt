@@ -29,7 +29,7 @@ import std.core.time;
 import std.core.co;
 import std.thread.sync;
 import std.thread;
-import std.core.collections.{Deque, PriorityQueue, List, HashMap};
+import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
 
 // 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和模拟共用的调度骨架（sched.bsl）
@@ -95,7 +95,7 @@ pub const Evented = struct {
     wake_from_threads: bool,
     ready: Deque(Ready),
     timers: PriorityQueue(Timer),
-    waiters: List(Waiter),
+    waiters: RawList(Waiter),
     dead_timers: HashMap(u64, bool), // 被取消了的计时器（按序号；到期弹出来时丢掉）
     live: usize, // spawn / spawn_task 起的还没做完的
     in_flight: usize, // 等着系统或者常驻线程做完的操作
@@ -104,13 +104,13 @@ pub const Evented = struct {
     os: Backend, // 后端：系统给的异步 IO（evented_os.*.bsl）
     // 别的线程叫醒循环：常驻线程做完的、别的线程的 futex_wake 记进这两张表（带锁），再经后端叫醒（ev_notify）
     remote_lock: sync.Mutex,
-    remote: List(*EvOp),
-    remote_wakes: List(RemoteWake),
+    remote: RawList(*EvOp),
+    remote_wakes: RawList(RemoteWake),
     // 常驻线程：从 pool_jobs 里取活（第一次用时起，忙不过来时再加，最多 pool_max 个）
     pool_lock: sync.Mutex,
     pool_jobs: Deque(*EvOp),
     pool_sem: sync.Semaphore,
-    pool_threads: List(thread.Thread(void)),
+    pool_threads: RawList(thread.Thread(void)),
     pool_busy: u32,
     pool_stop: bool,
 
@@ -229,7 +229,7 @@ pub const Evented = struct {
     }
 
     fn push_ready(self: *Evented, r: Ready) void {
-        self.ready.push_back(self.a, r) catch #panic("io.Evented: out of memory");
+        self.ready.push_back(self.a, r);
     }
 
     fn on_loop(self: *Evented) bool {
@@ -297,7 +297,7 @@ pub const Evented = struct {
     // 撤掉正在等的：在睡的作废计时器、马上叫醒；在等系统的撤掉那个操作
     fn cancel_wait(self: *Evented, e: *EvOp) void {
         if (e.kind == .timer) {
-            self.dead_timers.put(self.a, e.seq, true) catch #panic("io.Evented: out of memory");
+            self.dead_timers.put(self.a, e.seq, true);
             e.op.res = .canceled;
             self.wake(e);
         } else if (e.kind == .os) {
@@ -313,7 +313,7 @@ pub const Evented = struct {
         }
         if (ev_armed(&self.os)) { // 叫不醒的（循环还没跑过）：没有在等的
             var g = self.remote_lock.lock();
-            self.remote_wakes.push(self.a, .{ .addr, .all }) catch #panic("io.Evented: out of memory");
+            self.remote_wakes.push(self.a, .{ .addr, .all });
             g.deinit();
             ev_notify(&self.os);
         }
@@ -428,7 +428,7 @@ pub const Evented = struct {
                 self.seq += 1;
                 e.seq = self.seq;
                 e.kind = .timer;
-                self.timers.push(self.a, .{ .deadline = time.Instant.now().ns + d.ns, .seq = e.seq, .op = e }) catch #panic("io.Evented: out of memory");
+                self.timers.push(self.a, .{ .deadline = time.Instant.now().ns + d.ns, .seq = e.seq, .op = e });
                 op.res = .done;
                 return true;
             },
@@ -436,7 +436,7 @@ pub const Evented = struct {
                 op.res = .done;
                 if (#atomic_load(w.addr, .acquire) != w.expect) return false;
                 e.kind = .futex;
-                self.waiters.push(self.a, .{ .addr = w.addr, .op = e }) catch #panic("io.Evented: out of memory");
+                self.waiters.push(self.a, .{ .addr = w.addr, .op = e });
                 return true;
             },
             else => {},
@@ -522,11 +522,11 @@ pub const Evented = struct {
         const n = self.pool_threads.items.len;
         if (n < pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
             if (thread.spawn(heap.gpa(), .{}, pool_worker, .{self})) |t| {
-                self.pool_threads.push(self.a, t) catch #panic("io.Evented: out of memory");
+                self.pool_threads.push(self.a, t);
             } else |_| {}
         }
         if (self.pool_threads.items.len > 0) {
-            self.pool_jobs.push_back(self.a, e) catch #panic("io.Evented: out of memory");
+            self.pool_jobs.push_back(self.a, e);
             queued = true;
         }
         g.deinit();
@@ -544,19 +544,19 @@ pub const Evented = struct {
     // 从别的线程叫醒循环里等着的（它已经计进 in_flight）：记进 remote、经后端叫醒循环。叫完就不能再碰 e（等它的可能已经接着跑了）
     fn wake_from_thread(self: *Evented, e: *EvOp) void {
         var g = self.remote_lock.lock();
-        self.remote.push(self.a, e) catch #panic("io.Evented: out of memory");
+        self.remote.push(self.a, e);
         g.deinit();
         ev_notify(&self.os);
     }
 
     // 别的线程叫醒了循环：常驻线程做完的叫醒、别的线程请叫的 futex 叫了
     fn drain_remote(self: *Evented) void {
-        var finished: List(*EvOp) = .{};
-        var wakes: List(RemoteWake) = .{};
+        var finished = List(*EvOp).init(self.a);
+        var wakes = List(RemoteWake).init(self.a);
         var g = self.remote_lock.lock();
-        finished.append_slice(self.a, self.remote.items) catch #panic("io.Evented: out of memory");
+        finished.append_slice(self.remote.items);
         self.remote.clear();
-        wakes.append_slice(self.a, self.remote_wakes.items) catch #panic("io.Evented: out of memory");
+        wakes.append_slice(self.remote_wakes.items);
         self.remote_wakes.clear();
         g.deinit();
         for e in finished.items { // 放了锁再叫
@@ -564,8 +564,8 @@ pub const Evented = struct {
             self.complete(e);
         }
         for w in wakes.items { self.futex_wake_local(w.addr, w.all); }
-        wakes.deinit(self.a);
-        finished.deinit(self.a);
+        wakes.deinit();
+        finished.deinit();
     }
 };
 

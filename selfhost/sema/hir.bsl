@@ -5,7 +5,7 @@ compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的�
 *//
 
 import std.core.atomic.{Order};
-import std.core.collections.{List, HashMap};
+import std.core.collections.{RawList, HashMap};
 import ..syntax.ast;
 import std.core.math;
 
@@ -70,7 +70,7 @@ pub const Function = struct {
     fast_math: ?bool = null,
     // @target(.{ "avx512f", "avx2,fma" })：每个版本要的 CPU 特性；版本是各自查体的函数（fn 本身成了分派，没有体）
     version_checks: [][]const []const u8 = &.{},
-    versions: List(*Function) = .{},
+    versions: RawList(*Function) = .{},
     version_of: ?*Function = null,
     params: []*Local = &.{}, // 运行时的参数（编译期的在实例的绑定里）
     defaults: []?*Expr = &.{}, // 参数的默认值（下标同 decl.params；没有、还没查的是 null）
@@ -499,7 +499,7 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
 // ---------------------------------------------------------------- 语句
 
 pub const Block = struct {
-    stmts: List(*Stmt) = .{},
+    stmts: RawList(*Stmt) = .{},
     span: Span,
     // 调试信息保留调用处展开的函数和调用点。
     inlined: ?*Function = null,

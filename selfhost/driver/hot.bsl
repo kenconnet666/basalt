@@ -20,7 +20,7 @@ import std.io;
 import std.io.process;
 import std.core.time;
 import std.thread.sync;
-import std.core.collections.{List, HashMap, Set};
+import std.core.collections.{List, HashMap, RawList, Set};
 import .build;
 import ..sema.hir;
 import ..sema.types;
@@ -98,7 +98,7 @@ const Changes = struct {
         var dirs: Set([]const u8) = .{};
         for file in self.files {
             const dir = io.path.parent(file.path);
-            if (dirs.put(self.a, dir).!) continue;
+            if (dirs.put(self.a, dir)) continue;
             group.spawn(Changes.watch_dir, .{ self, fs, dir }) catch { self.polling = true; };
         }
         const code = if (group.spawn(Changes.tick, .{ self, fs })) |_| self.until_change(fs, true) else |_| self.poll();
@@ -201,11 +201,11 @@ const Session = struct {
         opts.on_module = .{ .ctx = self, .before_emit = inspect_base, .f = record_base };
         const r = build.build(self.a, self.input, opts);
         if (!r.ok) return 1;
-        self.exe = mem.dupe(self.al, u8, r.exe).!;
-        self.base_errors = mem.dupe(self.al, u8, r.error_names).!;
+        self.exe = mem.dupe(self.al, u8, r.exe);
+        self.base_errors = mem.dupe(self.al, u8, r.error_names);
         self.take_sources(r);
         // 绝对路径（程序可能改了当前目录）；不叫 hot/：Linux 上程序可能就叫 hot
-        self.dir = io.path.absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!).!;
+        self.dir = io.path.absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot")).!;
         io.blocking().delete_tree(self.al, self.dir) catch {};
         io.blocking().make_path(self.dir) catch {};
         process.set_env("BASALT_HOT", self.dir) catch {
@@ -213,13 +213,13 @@ const Session = struct {
             build.free_result(self.a, r);
             return 1;
         };
-        var argv: List([]const u8) = .{};
-        argv.push(self.al, self.exe).!;
-        argv.append_slice(self.al, args).!;
+        var argv = List([]const u8).init(self.al);
+        argv.push(self.exe);
+        argv.append_slice(args);
         var blk = io.blocking();
         var child = process.spawn(blk, .{ .argv = argv.items }) catch {
             io.eprintln($"error: running {self.exe} failed");
-            argv.deinit(self.al);
+            argv.deinit();
             build.free_result(self.a, r);
             return 1;
         };
@@ -227,7 +227,7 @@ const Session = struct {
         while (true) {
             var changes = Changes{ .a = self.a, .files = self.files, .child = &child };
             if (changes.wait()) |rc| {
-                argv.deinit(self.al);
+                argv.deinit();
                 build.free_result(self.a, r);
                 return #trunc(u8, rc);
             }
@@ -240,15 +240,15 @@ const Session = struct {
     // 沿用已有文件编译前的状态，编译期间又存盘的下一轮会被发现。删掉不再导入的文件。
     fn take_sources(self: *Session, r: build.Result) void {
         var old: HashMap([]const u8, Stamp) = .{};
-        for file in self.files { old.put(self.a, file.path, file).!; }
+        for file in self.files { old.put(self.a, file.path, file); }
         var cs: Set([]const u8) = .{};
-        for path in r.c_sources { _ = cs.put(self.a, path).!; }
-        const files = mem.alloc(self.a, Stamp, r.watched.len).!;
+        for path in r.c_sources { _ = cs.put(self.a, path); }
+        const files = mem.alloc(self.a, Stamp, r.watched.len);
         for path, i in r.watched, [0..) {
             if (old.get(path)) |file| {
                 files[i] = file;
             } else {
-                files[i] = .{ .path = mem.dupe(self.al, u8, path).! };
+                files[i] = .{ .path = mem.dupe(self.al, u8, path) };
                 _ = files[i].refresh();
             }
             files[i].is_c = cs.contains(path);
@@ -261,7 +261,7 @@ const Session = struct {
 
     fn remember(self: *Session, fp: []const u8) void {
         mem.free(self.a, self.last_input);
-        self.last_input = mem.dupe(self.a, u8, fp).!;
+        self.last_input = mem.dupe(self.a, u8, fp);
     }
 
     fn clear_applied(self: *Session) void {
@@ -285,7 +285,7 @@ const Session = struct {
         const t0 = time.Instant.now();
         const no = self.patches + 1;
         var opts = self.opts;
-        opts.patch = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}").!;
+        opts.patch = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}");
         opts.base_exe = self.exe;
         opts.on_module = .{ .ctx = batch, .before_emit = inspect_patch, .f = patch_module };
         const r = build.build(self.a, self.input, opts);
@@ -299,22 +299,22 @@ const Session = struct {
             build.free_result(self.a, r);
             return;
         }
-        if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)").!;
+        if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)");
         if (batch.restart.items.len != 0) {
-            note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ").!})");
+            note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ")})");
             build.free_result(self.a, r);
             return;
         }
         // 还原也走启动版的入口。上轮已生效且本轮没变的入口不必再跳一次。
         var identical = batch.changed.count == self.applied.count;
-        var revert: List([]const u8) = .{};
+        var revert: RawList([]const u8) = .{};
         var previous = self.applied.iter();
         while (previous.next()) |f| {
             if (batch.changed.get(f.key)) |fingerprint| {
                 if (fingerprint != f.value) identical = false;
             } else {
                 identical = false;
-                if (self.base.contains(f.key)) revert.push(batch.al, f.key).!;
+                if (self.base.contains(f.key)) revert.push(batch.al, f.key);
             }
         }
         if (identical) {
@@ -326,14 +326,14 @@ const Session = struct {
         }
         batch.publish.items.sort();
         const changed = batch.publish.items;
-        var req: List(u8) = .{};
+        var req = List(u8).init(batch.al);
         const run_patch: Fn() void = || => {
-            if (r.exe.len != 0) req.append_slice(batch.al, fmt.alloc_print(batch.al, $"dll {r.exe}\n").!).!;
-            for n in changed { req.append_slice(batch.al, fmt.alloc_print(batch.al, $"fn {n}\n").!).!; }
-            for n in revert.items { req.append_slice(batch.al, fmt.alloc_print(batch.al, $"revert {n}\n").!).!; }
-            if (r.on_reload.len != 0) req.append_slice(batch.al, fmt.alloc_print(batch.al, $"reload {r.on_reload}\n").!).!;
-            const txt = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.txt").!;
-            const done = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.done").!;
+            if (r.exe.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"dll {r.exe}\n"));
+            for n in changed { req.append_slice(fmt.alloc_print(batch.al, $"fn {n}\n")); }
+            for n in revert.items { req.append_slice(fmt.alloc_print(batch.al, $"revert {n}\n")); }
+            if (r.on_reload.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"reload {r.on_reload}\n"));
+            const txt = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.txt");
+            const done = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.done");
             var blk = io.blocking();
             io.write_atomic(blk, batch.al, txt, req.items) catch {
                 note($"can't write {txt}");
@@ -355,21 +355,21 @@ const Session = struct {
             self.remember(batch.input);
             var added = batch.added.iter();
             while (added.next()) |e| {
-                self.signatures.put(self.al, mem.dupe(self.al, u8, e.key).!, mem.dupe(self.al, u8, e.value).!).!;
+                self.signatures.put(self.al, mem.dupe(self.al, u8, e.key), mem.dupe(self.al, u8, e.value));
             }
             self.clear_applied();
             var installed = batch.changed.iter();
             while (installed.next()) |entry| {
-                self.applied.put(self.a, mem.dupe(self.a, u8, entry.key).!, mem.dupe(self.a, u8, entry.value).!).!;
+                self.applied.put(self.a, mem.dupe(self.a, u8, entry.key), mem.dupe(self.a, u8, entry.value));
             }
             const shown = changed[0..#min(changed.len, 5)];
             const more = if (changed.len > 5) ", …" else "";
-            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})").!;
-            const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ").!}{more}").!;
+            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})");
+            const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ")}{more}");
             note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(batch.al, t0)}{names}");
         };
         run_patch();
-        req.deinit(batch.al);
+        req.deinit();
         revert.deinit(batch.al);
         build.free_result(self.a, r);
     }
@@ -379,21 +379,21 @@ const Session = struct {
 fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
     const ty = types.type_key(a, f.ty.!);
     if (!f.is_export and !f.naked and !f.variadic and f.promise == null and !f.captured_by_value and f.captured.len == 0) return ty;
-    var key: List(u8) = .{};
-    key.append_slice(a, ty).!;
-    if (f.is_export) key.append_slice(a, " export").!;
-    if (f.naked) key.append_slice(a, " naked").!;
-    if (f.variadic) key.append_slice(a, " variadic").!;
-    if (f.promise != null) key.append_slice(a, " async").!;
-    if (f.captured_by_value) key.append_slice(a, " boxed").!;
+    var key = List(u8).init(a);
+    key.append_slice(ty);
+    if (f.is_export) key.append_slice(" export");
+    if (f.naked) key.append_slice(" naked");
+    if (f.variadic) key.append_slice(" variadic");
+    if (f.promise != null) key.append_slice(" async");
+    if (f.captured_by_value) key.append_slice(" boxed");
     for p in f.captured {
-        key.append_slice(a, " ").!;
-        key.append_slice(a, p.name).!;
-        key.append_slice(a, ":").!;
-        key.append_slice(a, types.type_key(a, p.ty)).!;
+        key.append_slice(" ");
+        key.append_slice(p.name);
+        key.append_slice(":");
+        key.append_slice(types.type_key(a, p.ty));
     }
-    const result = key.to_owned_slice(a).!;
-    key.deinit(a);
+    const result = key.to_owned_slice();
+    key.deinit();
     return result;
 }
 
@@ -406,14 +406,14 @@ fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) boo
         if (session.signatures.get(f.symbol)) |old| {
             if (patch != null) {
                 if (key != old) {
-                    patch.restart.push(al, fmt.alloc_print(al, $"changed the signature of {f.symbol}").!).!;
+                    patch.restart.push(al, fmt.alloc_print(al, $"changed the signature of {f.symbol}"));
                     return false;
                 }
             }
         } else if (patch != null) {
-            patch.added.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
+            patch.added.put(al, mem.dupe(al, u8, f.symbol), key);
         } else {
-            session.signatures.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
+            session.signatures.put(al, mem.dupe(al, u8, f.symbol), key);
         }
     }
     return true;
@@ -428,7 +428,7 @@ fn inspect_base(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
 fn inspect_patch(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
     const batch = ctx as *Patch;
     const self = batch.session;
-    batch.input = mem.dupe(batch.al, u8, fp).!;
+    batch.input = mem.dupe(batch.al, u8, fp);
     if (fp.len != 0 and self.last_input == fp) {
         batch.reused = true;
         return false;
@@ -447,9 +447,9 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
     while (lines.next()) |line| {
         const row = Row.parse(line) ?? continue;
         if (row.kind == "fn") {
-            self.base.put(self.al, mem.dupe(self.al, u8, row.name).!, mem.dupe(self.al, u8, row.value).!).!;
+            self.base.put(self.al, mem.dupe(self.al, u8, row.name), mem.dupe(self.al, u8, row.value));
         } else {
-            self.base_shapes.put(self.al, fmt.alloc_print(self.al, $"{row.kind} {row.name}").!, mem.dupe(self.al, u8, row.value).!).!;
+            self.base_shapes.put(self.al, fmt.alloc_print(self.al, $"{row.kind} {row.name}"), mem.dupe(self.al, u8, row.value));
         }
     }
     g.deinit();
@@ -465,8 +465,8 @@ const Patch = struct {
     reused: bool = false,
     al: mem.Allocator, // 回调内由 session.mu 保护，线程私有的符号列表用 session.a
     changed: HashMap([]const u8, []const u8) = .{}, // 这次：和起的那版不一样的函数
-    publish: List([]const u8) = .{}, // 本次补丁需要提供的符号
-    restart: List([]const u8) = .{}, // 这次：打不了补丁的原因
+    publish: RawList([]const u8) = .{}, // 本次补丁需要提供的符号
+    restart: RawList([]const u8) = .{}, // 这次：打不了补丁的原因
 };
 
 // 存盘以后的一个模块：和起的那版比，不一样的函数留下来、模块改成补丁；没有的话这个模块不出目标文件
@@ -476,7 +476,7 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     const self = batch.session;
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
-    var keep: List(u8) = .{};
+    var keep = List(u8).init(self.a);
     var g = self.mu.lock();
     var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
@@ -484,8 +484,8 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         if (row.kind == "fn") {
             const was = self.base.get(row.name);
             if (was != null and was == row.value) continue;
-            const name = mem.dupe(batch.al, u8, row.name).!;
-            batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value).!).!;
+            const name = mem.dupe(batch.al, u8, row.name);
+            batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value));
             // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。
             // 新增符号在主程序没有入口，仍须随补丁提供，供同轮其他模块解析。
             if (was != null) {
@@ -493,23 +493,23 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
                     if (active == row.value) continue;
                 }
             }
-            batch.publish.push(batch.al, name).!;
-            keep.append_slice(self.a, name).!;
-            keep.push(self.a, '\n').!;
+            batch.publish.push(batch.al, name);
+            keep.append_slice(name);
+            keep.push('\n');
             continue;
         }
-        const key = fmt.alloc_print(batch.al, $"{row.kind} {row.name}").!;
+        const key = fmt.alloc_print(batch.al, $"{row.kind} {row.name}");
         if (self.base_shapes.get(key)) |was| {
-            if (was != row.value) batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}").!).!;
+            if (was != row.value) batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}"));
         } else if (row.kind == "var") {
-            batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"added {row.name}").!).!;
+            batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"added {row.name}"));
         }
     }
     g.deinit();
-    if (keep.items.len == 0) { keep.deinit(self.a); l.ext.free(text); return false; };
-    keep.push(self.a, 0).!;
+    if (keep.items.len == 0) { keep.deinit(); l.ext.free(text); return false; };
+    keep.push(0);
     l.ext.hot_make_patch(m, keep.items.ptr as [*:0]const u8);
-    keep.deinit(self.a);
+    keep.deinit();
     l.ext.free(text);
     return true;
 }
@@ -530,8 +530,8 @@ const Row = struct {
 
 fn since(al: mem.Allocator, t0: time.Instant) []const u8 {
     const ms = t0.elapsed().ms();
-    if (ms < 1000) return fmt.alloc_print(al, $"{ms} ms").!;
-    return fmt.alloc_print(al, $"{ms / 1000}.{ms % 1000 / 100} s").!;
+    if (ms < 1000) return fmt.alloc_print(al, $"{ms} ms");
+    return fmt.alloc_print(al, $"{ms / 1000}.{ms % 1000 / 100} s");
 }
 
 // 说明打在标准错误

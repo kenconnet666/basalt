@@ -55,17 +55,29 @@ fn empty(T: type) [*]T {
     return #ptr_from_int([*]T, #align_of(T));
 }
 
+// 分配失败：停下来（打出调用栈）。桌面程序从内存不够里恢复不了，也不该把它往上交（用户 2026-12-17 定）；
+// 真要处理的（嵌入式、固定大小的缓冲）用 try_ 开头的那几个，它们返回 error.out_of_memory
+@cold
+@inline(.never)
+pub fn out_of_memory() noreturn {
+    #panic("out of memory");
+}
+
 // n 个 T（没初始化）；用完 free
-pub fn alloc(a: Allocator, T: type, n: usize) ![]T {
+pub fn alloc(a: Allocator, T: type, n: usize) []T {
+    return try_alloc(a, T, n) catch out_of_memory();
+}
+
+pub fn try_alloc(a: Allocator, T: type, n: usize) ![]T {
     const size = #checked_mul(n, #size_of(T)) ?? return error.out_of_memory;
     if (size == 0) return empty(T)[0..n];
     const p = a.alloc(size, #align_of(T)) ?? return error.out_of_memory;
     return (p as [*]T)[0..n];
 }
 
-// 临时缓冲区只在同步回调期间有效。分配失败不调用回调，回调提前返回也释放整段。
-pub fn with_buffer(a: Allocator, T: type, n: usize, body: Fn([]T) void) !void {
-    const buf = try alloc(a, T, n);
+// 临时缓冲区只在同步回调期间有效。回调提前返回也释放整段。
+pub fn with_buffer(a: Allocator, T: type, n: usize, body: Fn([]T) void) void {
+    const buf = alloc(a, T, n);
     body(buf);
     free(a, buf);
 }
@@ -85,7 +97,11 @@ pub fn free(a: Allocator, s: []const $T) void {
 }
 
 // 一个 T（没初始化）；用完 destroy
-pub fn create(a: Allocator, T: type) !*T {
+pub fn create(a: Allocator, T: type) *T {
+    return try_create(a, T) catch out_of_memory();
+}
+
+pub fn try_create(a: Allocator, T: type) !*T {
     if (#size_of(T) == 0) return #ptr_from_int(*T, #align_of(T));
     const p = a.alloc(#size_of(T), #align_of(T)) ?? return error.out_of_memory;
     return p as *T;
@@ -98,22 +114,30 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 }
 
 // 拷一份到分配器里
-pub fn dupe(a: Allocator, T: type, s: []const T) ![]T {
-    const out = try alloc(a, T, s.len);
+pub fn dupe(a: Allocator, T: type, s: []const T) []T {
+    return try_dupe(a, T, s) catch out_of_memory();
+}
+
+pub fn try_dupe(a: Allocator, T: type, s: []const T) ![]T {
+    const out = try try_alloc(a, T, s.len);
     for x, i in s, [0..) { out[i] = x; }
     return out;
 }
 
 // 改成 n 个：原地改得了就原地改，不然新分配、拷过去、放掉旧的（新加的那些没初始化）
-pub fn realloc(a: Allocator, s: []$T, n: usize) ![]T {
-    if (s.len == 0) return alloc(a, T, n);
+pub fn realloc(a: Allocator, s: []$T, n: usize) []T {
+    return try_realloc(a, s, n) catch out_of_memory();
+}
+
+pub fn try_realloc(a: Allocator, s: []$T, n: usize) ![]T {
+    if (s.len == 0) return try_alloc(a, T, n);
     if (n == 0) {
         free(a, s);
         return empty(T)[0..0];
     }
     const size = #checked_mul(n, #size_of(T)) ?? return error.out_of_memory;
     if (a.resize(s.ptr as [*]u8, s.len * #size_of(T), size, #align_of(T))) return s.ptr[0..n];
-    const out = try alloc(a, T, n);
+    const out = try try_alloc(a, T, n);
     const keep = if (n < s.len) n else s.len;
     for i in [0..keep) { out[i] = s[i]; }
     free(a, s);

@@ -10,12 +10,12 @@ import std.core.mem;
 const run: usize = 16;
 
 // 按 less 排好（稳定）
-pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) !void {
+pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) void {
     if (items.len <= run) {
         insertion(items, less);
         return;
     }
-    const buf = try mem.alloc(a, T, items.len);
+    const buf = mem.alloc(a, T, items.len);
     var start: usize = 0;
     while (start < items.len) : (start += run) insertion(items[start..#min(start + run, items.len)], less);
     // 自底向上两两合并：在 items 和 buf 之间来回倒

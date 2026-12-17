@@ -2,7 +2,7 @@
 
 import std.core.mem;
 import .sym.frame.{Frame, TypeInfo, Field};
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .sym.unwind;
 import .sym.pe;
 import .sym.pdb.{Pdb, Spot};
@@ -62,7 +62,7 @@ fn wr64(b: []u8, at: usize, v: u64) void {
 }
 
 fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
-    const w = mem.alloc(a, u16, s.len + 1) catch return null;
+    const w = mem.alloc(a, u16, s.len + 1);
     const n = MultiByteToWideChar(65001, 0, s.ptr, s.len as i32, w.ptr, (s.len) as i32);
     if (n < 0) return null;
     w[n as usize] = 0;
@@ -77,7 +77,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
         var size: i64 = 0;
         if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
         const total = size as usize;
-        const out = mem.alloc(a, u8, total) catch return null;
+        const out = mem.alloc(a, u8, total);
         var at: usize = 0;
         while (at < total) {
             var got: u32 = 0;
@@ -99,15 +99,15 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
 // 命令行：带引号的程序路径 + 空格 + 参数
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     const a = d.a;
-    var cmd: List(u8) = .{};
-    cmd.push(a, '"') catch { cmd.deinit(a); return error.out_of_memory; };
-    cmd.append_slice(a, exe) catch { cmd.deinit(a); return error.out_of_memory; };
-    cmd.push(a, '"') catch { cmd.deinit(a); return error.out_of_memory; };
+    var cmd = List(u8).init(a);
+    cmd.push('"');
+    cmd.append_slice(exe);
+    cmd.push('"');
     if (args.len != 0) {
-        cmd.push(a, ' ') catch { cmd.deinit(a); return error.out_of_memory; };
-        cmd.append_slice(a, args) catch { cmd.deinit(a); return error.out_of_memory; };
+        cmd.push(' ');
+        cmd.append_slice(args);
     }
-    const wcmd = wide(a, cmd.items) ?? { cmd.deinit(a); return error.launch_failed; };
+    const wcmd = wide(a, cmd.items) ?? { cmd.deinit(); return error.launch_failed; };
     var si: [112]u8 = undefined; // STARTUPINFOEXW
     for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
@@ -128,7 +128,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
             if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
             var size: usize = 0;
             _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
-            const list = mem.alloc(a, u8, size) catch return error.out_of_memory;
+            const list = mem.alloc(a, u8, size);
             if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
                 mem.free(a, list);
                 return error.launch_failed;
@@ -148,8 +148,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         d.pid = rd32(&pi, 16);
         d.tid = rd32(&pi, 20);
         d.main_tid = d.tid;
-        d.tids.push(d.a, d.tid) catch return error.out_of_memory;
-        d.thandles.push(d.a, d.thread) catch return error.out_of_memory;
+        d.tids.push(d.a, d.tid);
+        d.thandles.push(d.a, d.thread);
         // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
         var ev: [176]u8 = undefined;
         while (true) {
@@ -158,7 +158,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
             if (code == ev_create_process) {
                 close_event_file(&ev);
                 d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
-                d.module_bases.push(a, d.primary.base) catch return error.out_of_memory;
+                d.module_bases.push(a, d.primary.base);
                 return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
             }
             _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
@@ -168,7 +168,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     release();
     if (writer != 0) _ = CloseHandle(writer);
     mem.free(a, wcmd);
-    cmd.deinit(a);
+    cmd.deinit();
     return result;
 }
 
@@ -226,7 +226,7 @@ pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
 }
 
 fn ctx_buf(a: mem.Allocator) ![]u8 {
-    const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
+    const raw = mem.alloc(a, u8, context_size + 16);
     const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
     return raw[off .. off + context_size];
 }
@@ -285,7 +285,7 @@ pub fn os_regs(d: *Debugger) !unwind.Regs {
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
-    const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
+    const buf = mem.alloc(a, u8, n);
     if (!mem_read(d, addr, buf)) {
         mem.free(a, buf);
         return error.system_error;
@@ -318,7 +318,7 @@ pub fn os_interrupt(d: *Debugger) bool {
 
 // ContinueDebugEvent 会放行进程里所有线程。越过 int3 时，其他线程必须等到恢复断点后才能继续。
 fn park_thread(d: *Debugger, id: u32, h: isize) !void {
-    d.parked.push(d.a, id) catch return error.out_of_memory;
+    d.parked.push(d.a, id);
     if (SuspendThread(h) == 0xffffffff) {
         const last = GetLastError();
         _ = d.parked.pop();
@@ -435,8 +435,8 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
             },
             2 => { // CREATE_THREAD_DEBUG_INFO：hThread 在 16
                 const tid = rd32(&ev, 8);
-                d.tids.push(d.a, tid) catch return error.out_of_memory;
-                d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
+                d.tids.push(d.a, tid);
+                d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16)));
                 if (d.stepping_over != null) (try park_thread(d, tid, d.thandles.items[^1]));
                 const was = d.tid;
                 d.tid = tid;
@@ -455,7 +455,7 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
             },
             6 => { // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
                 const base = rd64(&ev, 24);
-                d.module_bases.push(d.a, base) catch { close_event_file(&ev); return error.out_of_memory; };
+                d.module_bases.push(d.a, base);
                 load_dll(d, #bit_cast(isize, rd64(&ev, 16)), base);
                 close_event_file(&ev);
             },
@@ -479,13 +479,13 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
     const size = WideCharToMultiByte(65001, 0, &buf, n as i32, &path, 16384, null, null);
     if (size <= 0) return;
     const a = mem.c_allocator();
-    const lib = mem.create(a, Symbols) catch return;
+    const lib = mem.create(a, Symbols);
     lib.* = .{ .a, .base, .lo = base, .hi = base };
     var keep = false;
     ;
     os_load_symbols(lib, path[0 .. size as usize]) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
     for s in lib.image.!.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
-    d.libraries.push(d.a, lib) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
+    d.libraries.push(d.a, lib);
     keep = true;
     if (!keep) {
         lib.deinit();
@@ -519,18 +519,18 @@ fn unload_dll(d: *Debugger, base: u64) void {
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     const a = d.a;
     const bytes = os_read_file(a, exe) ?? return error.launch_failed;
-    d.files.push(a, bytes) catch return error.out_of_memory;
+    d.files.push(a, bytes);
     d.image = pe.parse(a, bytes) catch return error.launch_failed;
     if (!d.image.!.has_pdb) return error.no_symbols;
     const pdb_bytes = os_read_file(a, d.image.!.pdb_path) ?? return error.no_symbols;
-    d.files.push(a, pdb_bytes) catch return error.out_of_memory;
+    d.files.push(a, pdb_bytes);
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
     if (d.pdb.!.age != d.image.!.age) return error.no_symbols;
     for i in [0..16) { if (d.pdb.!.guid[i] != d.image.!.guid[i]) return error.no_symbols; }
 }
 
-pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {
     if (d.image == null or d.pdb == null) return false;
     const img = &d.image.!;
     const db = &d.pdb.!;
@@ -551,12 +551,12 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return addr_of(d, spot.isect, spot.off);
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (d.pdb == null) return error.no_symbols;
-    var spots: List(Spot) = .{};
+    var spots: RawList(Spot) = .{};
     const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) ?? { spots.deinit(a); return null; };
     for item in spots.items {
-        if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch { spots.deinit(a); return error.out_of_memory; };
+        if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr);
     }
     const outcome: !?u64 = addr_of(d, spot.isect, spot.off);
     spots.deinit(a);
@@ -574,18 +574,18 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         const base = d.module_bases.items[d.mods.items.len];
         const m = unwind.Mem{ .ctx = d, .read = mem_callback };
         const loaded = unwind.load_module(d.a, m, base) ?? unwind.Module{ .base, .size = 0, .pdata = &.{} };
-        d.mods.push(d.a, loaded) catch return error.out_of_memory;
+        d.mods.push(d.a, loaded);
     }
     var regs = try os_regs(d);
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(StackFrame) = .{};
+    var out = List(StackFrame).init(a);
     while (out.items.len < max) {
-        out.push(a, .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] }) catch { out.deinit(a); return error.out_of_memory; };
+        out.push(.{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] });
         if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
-    const outcome: ![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
-    if (outcome) |_| {} else |_| { out.deinit(a); }
+    const outcome: ![]StackFrame = out.to_owned_slice();
+    if (outcome) |_| {} else |_| { out.deinit(); }
     return outcome;
 }
 
@@ -605,7 +605,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) ?? return error.not_found;
     const db = &s.pdb.!;
     const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) ?? return error.not_found;
-    var vals: List(LocalValue) = .{};
+    var vals = List(LocalValue).init(out);
     var regs: ?unwind.Regs = null;
     for l in found.items {
         const info = db.type_info(out, l.type_index) catch return error.no_symbols;
@@ -620,7 +620,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             const bits = regs.!.r[ri];
             if (ref and bits == 0) continue;
             const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits) ?? continue;
-            vals.push(out, value) catch return error.out_of_memory;
+            vals.push(value);
             continue;
         }
         var base: u64 = 0;
@@ -646,9 +646,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         }
         const slot = local_address(d, base, l.offset, l.indirect) ?? continue;
         const addr = if (ref) local_address(d, slot, 0, 0) ?? continue else slot;
-        vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, index)) catch return error.out_of_memory;
+        vals.push(read_value(d, s, out, l.name, l.is_param, addr, ti, index));
     }
-    return vals.to_owned_slice(out) catch return error.out_of_memory;
+    return vals.to_owned_slice();
 }
 
 pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {

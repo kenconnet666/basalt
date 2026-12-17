@@ -1,7 +1,7 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
 // where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for y in (查询) 的 break 跳出整个、continue 到最里层的下一个；
-// into list(a) 收进 List（!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
-// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))；into set(a) 收成 Set(T)；
+// into list(a) 收进 List（!RawList(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
+// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, RawList(V))；into set(a) 收成 Set(T)；
 // 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
 // #output: adults: ada cy
 // #output: pairs: 20 40
@@ -33,7 +33,7 @@ const Countdown = struct {
     }
 };
 
-fn collect_big(a: mem.Allocator, xs: []const u32) !collections.List(u32) {
+fn collect_big(a: mem.Allocator, xs: []const u32) !collections.RawList(u32) {
     return from x in xs where x > 1 select x into list(a);
 }
 
@@ -62,7 +62,7 @@ pub fn main() !void {
     io.println("");
 
     var seen: collections.Set(u32) = .{};
-    for left in (from c in Countdown{ .n = 4 } where c > 0 select c) { _ = seen.put(a, left) catch |err| { seen.deinit(a); adults.deinit(a); return err; }; }
+    for left in (from c in Countdown{ .n = 4 } where c > 0 select c) { _ = seen.put(a, left); }
     var total: u32 = 0;
     for d in (from k in seen select k * 2) { total += d; }
     io.println($"set: {seen.len()} sum {total}");

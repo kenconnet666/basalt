@@ -18,7 +18,7 @@ filter 这样的不再是循环套循环，能向量化（Rust 的 try_fold 一�
 *//
 
 import std.core.mem;
-import std.core.collections.list.{List};
+import std.core.collections.list.{RawList};
 
 // 迭代器 I 的元素类型：I.next() 给 ?T，这里是 T
 pub fn Item(I: type) type {
@@ -137,14 +137,12 @@ pub const Seq(I: type) = struct {
 
     // 收进新的 List（调用方 deinit 它）
     @releases
-    pub fn collect(self: Self, a: mem.Allocator) !List(T) {
+    pub fn collect(self: Self, a: mem.Allocator) RawList(T) {
         var s = self;
-        var out: List(T) = .{};
-        while (s.next()) |x| (out.push(a, x) catch |err| { out.deinit(a); s.deinit(); return err; });
-        const outcome: !List(T) = out;
-        if (outcome) |_| {} else |_| { out.deinit(a); }
+        var out: RawList(T) = .{};
+        while (s.next()) |x| out.push(a, x);
         s.deinit();
-        return outcome;
+        return out;
     }
 
     // 有几个

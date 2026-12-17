@@ -15,15 +15,15 @@ pub fn main() !void {
     if (shrunk and builtin.sanitize == .none) #panic("system block became a page block");
     a.free(p, if (shrunk) limit else limit + 1, 1);
 
-    var data = try mem.alloc(a, u8, limit + 1);
+    var data = mem.alloc(a, u8, limit + 1);
     const run_main: Fn() !void = || => {
         data[0] = 11;
         data[limit - 1] = 22;
-        data = try mem.realloc(a, data, limit);
+        data = mem.realloc(a, data, limit);
         try #expect(data[0] == 11 and data[limit - 1] == 22);
-        data = try mem.realloc(a, data, limit + 1);
+        data = mem.realloc(a, data, limit + 1);
         try #expect(data[0] == 11 and data[limit - 1] == 22);
-        data = try mem.realloc(a, data, 1);
+        data = mem.realloc(a, data, 1);
         try #expect(data[0] == 11);
         io.println("resize ok");
     };

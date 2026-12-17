@@ -26,24 +26,24 @@ pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     if (status > 0) { close(cal); lib.deinit(); return error.not_found; };
     const first: f64 = -2208988800000.0; // 1900-01-01
     const last: f64 = 7258118400000.0; // 2200-01-01
-    var times: collections.List(i64) = .{};
-    var offs: collections.List(i32) = .{};
+    var times = collections.List(i64).init(a);
+    var offs = collections.List(i32).init(a);
     set_millis(cal, first, &status);
-    offs.push(a, (get(cal, 15, &status) + get(cal, 16, &status)) / 1000) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; }; // ZONE_OFFSET + DST_OFFSET（毫秒）
+    offs.push((get(cal, 15, &status) + get(cal, 16, &status)) / 1000); // ZONE_OFFSET + DST_OFFSET（毫秒）
     var when: f64 = 0;
     while (times.items.len < 20000) {
         if (next(cal, 0, &when, &status) == 0 or status > 0 or when >= last) break; // UCAL_TZ_TRANSITION_NEXT
         set_millis(cal, when, &status);
-        times.push(a, #floor(when / 1000.0) as i64) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
-        offs.push(a, (get(cal, 15, &status) + get(cal, 16, &status)) / 1000) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
+        times.push(#floor(when / 1000.0) as i64);
+        offs.push((get(cal, 15, &status) + get(cal, 16, &status)) / 1000);
     }
-    if (status > 0) { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.bad_data; };
-    const ts = times.to_owned_slice(a) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
-    const os = offs.to_owned_slice(a) catch { mem.free(a, ts); offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
+    if (status > 0) { offs.deinit(); times.deinit(); close(cal); lib.deinit(); return error.bad_data; };
+    const ts = times.to_owned_slice();
+    const os = offs.to_owned_slice();
     const outcome: !time.Zone = .{ .a, .times = ts, .offsets = os };
     if (outcome) |_| {} else |_| { mem.free(a, ts); }
-    offs.deinit(a);
-    times.deinit(a);
+    offs.deinit();
+    times.deinit();
     close(cal);
     lib.deinit();
     return outcome;

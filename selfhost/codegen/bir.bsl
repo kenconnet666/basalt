@@ -32,16 +32,16 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         return false;
     };
     const order = verify.verify(&f) catch |err| {
-        e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}").!);
+        e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}"));
         arena.deinit();
         return true;
     };
     var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
     print.dump(w.writer(), &f);
-    var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
+    var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len), .values = mem.alloc(a, Val, f.values.items.len) };
     const root = debug.save(e);
     if (root.scope != null) {
-        out.scopes = mem.alloc(a, debug.Saved, f.scopes.items.len + 1).!;
+        out.scopes = mem.alloc(a, debug.Saved, f.scopes.items.len + 1);
         out.scopes[0] = root;
         for scope, i in f.scopes.items, [0..) {
             var frame = out.scopes[scope.parent];
@@ -66,7 +66,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
             const ty = f.values.items[id].ty;
             if (e.cat(ty) == .aggregate) {
                 // 块入口先接收整组旧值，再更新各自的槽。循环中交换两个聚合值也不会相互覆盖。
-                out.incoming.put(a, id, e.new_slot(ty, "incoming")).!;
+                out.incoming.put(a, id, e.new_slot(ty, "incoming"));
                 out.values[id] = .{ .a = e.new_slot(ty, "arg") };
             } else if (e.cat(ty) == .pair) {
                 const parts = e.pair_parts(ty);
@@ -91,7 +91,7 @@ const Output = struct {
     scopes: []debug.Saved = &.{},
 
     fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
-        const args = mem.alloc(self.f.a, Val, c.args.len).!;
+        const args = mem.alloc(self.f.a, Val, c.args.len);
         for id, i in c.args, [0..) { args[i] = self.values[id]; }
         return .{ .values = args };
     }
@@ -99,7 +99,7 @@ const Output = struct {
     fn native_call(self: *Output, c: ir.Call, ty: *llvm.Type, callee: *llvm.Value, sret: bool, context: ?*llvm.Value) Val {
         const e = self.e;
         const ft = c.sig.data.function;
-        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2 + 2).!;
+        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2 + 2);
         var n: usize = 0;
         const dst: ?*llvm.Value = if (sret) e.new_slot(ft.ret, "ret") else null;
         if (sret) {
@@ -439,7 +439,7 @@ const Output = struct {
                     const slot = e.locals.get(d.local) ?? e.new_slot(v.ty, d.local.name);
                     e.store(slot, v.ty, value);
                     if (d.initial) {
-                        e.locals.put(e.a, d.local, slot).!;
+                        e.locals.put(e.a, d.local, slot);
                         debug.variable(e, d.local, slot, 0);
                     }
                 }
@@ -501,7 +501,7 @@ const Output = struct {
             },
             .missing_case => stmts.missing_case(e, b.span),
             .switch_ => |sw| {
-                const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len).!;
+                const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len);
                 for cs, i in sw.cases, [0..) { targets[i] = self.blocks[cs.target]; }
                 const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
                 stmts.switch_dispatch(e, self.values[sw.subject].a.!, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);

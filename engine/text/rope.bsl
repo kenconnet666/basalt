@@ -16,7 +16,7 @@ rope：持久化的文本（移植自 C++ 引擎的 src/text/buffer/rope.h / rop
 
 import std.core.mem;
 import std.thread.tasks;
-import std.core.{List};
+import std.core.{RawList};
 import engine.text.sum_tree.{SumTree, Bias};
 
 pub const chunk_capacity: usize = 128;
@@ -293,23 +293,23 @@ fn chunk_point_utf16(c: *const Chunk, offset: usize) PointUtf16 {
 const Scratch = struct {
     small: [512]u8 = undefined,
     len: usize = 0,
-    big: List(u8) = .{},
+    big: RawList(u8) = .{},
     a: mem.Allocator,
 
     fn append(self: *Scratch, s: []const u8) void {
         if (self.big.len() == 0 and self.len + s.len <= self.small.len) {
             for b, i in s, [0..) { self.small[self.len + i] = b; }
         } else {
-            if (self.big.len() == 0) self.big.append_slice(self.a, self.small[0..self.len]).!;
-            self.big.append_slice(self.a, s).!;
+            if (self.big.len() == 0) self.big.append_slice(self.a, self.small[0..self.len]);
+            self.big.append_slice(self.a, s);
         }
         self.len += s.len;
     }
 
     fn prepend(self: *Scratch, s: []const u8) void {
-        var joined: List(u8) = .{};
-        joined.append_slice(self.a, s).!;
-        joined.append_slice(self.a, self.view()).!;
+        var joined: RawList(u8) = .{};
+        joined.append_slice(self.a, s);
+        joined.append_slice(self.a, self.view());
         self.big.deinit(self.a);
         self.big = joined;
         self.len = joined.len();
@@ -482,10 +482,10 @@ pub const Rope = struct {
     // ------------------------------------------------------------ 取内容
 
     // [start, end) 接到 out 后面
-    pub fn append_to(self: *const Rope, a: mem.Allocator, out: *List(u8), start: usize, end_in: usize) void {
+    pub fn append_to(self: *const Rope, a: mem.Allocator, out: *RawList(u8), start: usize, end_in: usize) void {
         const end = #min(end_in, self.size());
         if (start >= end) return;
-        out.ensure_capacity(a, out.len() + (end - start)).!;
+        out.ensure_capacity(a, out.len() + (end - start));
         var before = TextSummary{};
         var c = self.tree.seek(|s| => s.bytes > start, &before);
         var pos = before.bytes;
@@ -493,16 +493,16 @@ pub const Rope = struct {
             const v = c.item().view();
             const lo = if (start > pos) start - pos else 0;
             const hi = #min(v.len, end - pos);
-            out.append_slice(a, v[lo..hi]).!;
+            out.append_slice(a, v[lo..hi]);
             pos += v.len;
         }
     }
 
     // [start, end) 的文字（调用方 mem.free）
     pub fn text(self: *const Rope, a: mem.Allocator, start: usize, end: usize) []u8 {
-        var out: List(u8) = .{};
+        var out: RawList(u8) = .{};
         self.append_to(a, &out, start, end);
-        return out.to_owned_slice(a).!;
+        return out.to_owned_slice(a);
     }
 
     pub fn to_string(self: *const Rope, a: mem.Allocator) []u8 {
@@ -781,7 +781,7 @@ pub const Lines = struct {
     end: usize,
     row: u32, // 下一行的行号
     done: bool,
-    buf: List(u8) = .{},
+    buf: RawList(u8) = .{},
 
     pub fn deinit(self: *Lines, a: mem.Allocator) void {
         self.chunks.deinit(a);
@@ -807,7 +807,7 @@ pub const Lines = struct {
                 const piece = c.text[local..p];
                 var out = piece;
                 if (spanning) {
-                    self.buf.append_slice(a, piece).!;
+                    self.buf.append_slice(a, piece);
                     out = self.buf.items;
                 }
                 self.offset = self.chunks.start + p + 1;
@@ -815,7 +815,7 @@ pub const Lines = struct {
                 self.row += 1;
                 return out;
             }
-            self.buf.append_slice(a, c.text[local..c.len]).!;
+            self.buf.append_slice(a, c.text[local..c.len]);
             spanning = true;
             self.offset = self.chunks.end();
             self.chunks.next();

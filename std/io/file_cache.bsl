@@ -25,16 +25,16 @@ import std.heap;
 import std.core.fmt;
 import std.core.time;
 import std.thread;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{RawList, HashMap};
 
 pub const FileCache = struct {
     a: mem.Allocator,
     texts: HashMap([]const u8, Text) = .{},
     probes: HashMap([]const u8, Probe) = .{},
     listings: HashMap([]const u8, Listing) = .{},
-    roots: List(*Root) = .{},
-    retired: List([]u8) = .{},
-    retired_dirs: List([]DirEntry) = .{},
+    roots: RawList(*Root) = .{},
+    retired: RawList([]u8) = .{},
+    retired_dirs: RawList([]DirEntry) = .{},
 
     // 一个监视的目录：dir 是比较用的写法（/ 分隔，Windows 上小写）；gen 每来一个变化加一；监视的线程停了 alive 是 false
     const Root = struct { dir: []u8, gen: u64 = 0, alive: bool = true };
@@ -76,12 +76,12 @@ pub const FileCache = struct {
     // 等不到（只读的目录、不报变化的）就当没监视（照常 stat）
     pub fn watch(self: *FileCache, io: Io, dir: []const u8) void {
         if (self.root_of(dir) != null) return;
-        const w = mem.create(self.a, Watcher) catch return;
+        const w = mem.create(self.a, Watcher);
         w.* = Watcher.init(io, self.a, dir, .{ .recursive = true }) catch {
             mem.destroy(self.a, w);
             return;
         };
-        const r = mem.create(self.a, Root) catch return;
+        const r = mem.create(self.a, Root);
         r.* = .{ .dir = comparable(self.a, dir) catch return };
         var t = thread.spawn(self.a, .{ .name = "file watch" }, watch_loop, .{ r, w }) catch {
             r.alive = false;
@@ -90,7 +90,7 @@ pub const FileCache = struct {
         t.detach();
         var name: [64]u8 = undefined;
         const cookie_name = fmt.buf_print(&name, $".basalt-watch-{time.Instant.now().ns}") catch return;
-        const cookie = fmt.alloc_print(self.a, $"{dir}/{cookie_name}") catch return;
+        const cookie = fmt.alloc_print(self.a, $"{dir}/{cookie_name}");
         var waited: u32 = 0;
         while (#atomic_load(&r.gen, .acquire) == 0) : (waited += 10) {
             if (waited >= 1000) {
@@ -106,7 +106,7 @@ pub const FileCache = struct {
             io.delete(cookie) catch {};
             thread.sleep(time.Duration.from_ms(10));
         }
-        self.roots.push(self.a, r) catch { mem.free(self.a, cookie); return; };
+        self.roots.push(self.a, r);
         mem.free(self.a, cookie);
     }
 
@@ -126,11 +126,11 @@ pub const FileCache = struct {
         }
         const text = try read_file(io, self.a, path);
         if (old != null) {
-            self.retired.push(self.a, old.text) catch return error.out_of_memory;
+            self.retired.push(self.a, old.text);
             old.* = .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen };
         } else {
-            const key = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
-            self.texts.put(self.a, key, .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen }) catch return error.out_of_memory;
+            const key = mem.dupe(self.a, u8, path);
+            self.texts.put(self.a, key, .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen });
         }
         return text;
     }
@@ -151,8 +151,8 @@ pub const FileCache = struct {
             if (self.probes.get_ptr(path)) |p| {
                 p.* = .{ .st = got, .seen };
             } else {
-                const key = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
-                self.probes.put(self.a, key, .{ .st = got, .seen }) catch return error.out_of_memory;
+                const key = mem.dupe(self.a, u8, path);
+                self.probes.put(self.a, key, .{ .st = got, .seen });
             }
         }
         return got ?? return error.not_found;
@@ -177,11 +177,11 @@ pub const FileCache = struct {
         const seen = self.now(dir);
         const entries = try io.read_dir(self.a, dir);
         if (old != null) {
-            self.retired_dirs.push(self.a, old.entries) catch return error.out_of_memory;
+            self.retired_dirs.push(self.a, old.entries);
             old.* = .{ .entries, .seen };
         } else {
-            const key = mem.dupe(self.a, u8, dir) catch return error.out_of_memory;
-            self.listings.put(self.a, key, .{ .entries, .seen }) catch return error.out_of_memory;
+            const key = mem.dupe(self.a, u8, dir);
+            self.listings.put(self.a, key, .{ .entries, .seen });
         }
         return entries;
     }
@@ -228,7 +228,7 @@ fn watch_loop(r: *FileCache.Root, w: *Watcher) void {
 
 // 比较用的写法：/ 分隔，Windows 上小写（路径不分大小写），去掉结尾的 /
 fn comparable(a: mem.Allocator, p: []const u8) ![]u8 {
-    const out = try mem.dupe(a, u8, p);
+    const out = mem.dupe(a, u8, p);
     for *c in out {
         if (c.* == '\\') c.* = '/';
         if (case_insensitive and c.* >= 'A' and c.* <= 'Z') c.* += 'a' - 'A';
@@ -254,10 +254,10 @@ test "文件缓存：没变给同一份；改了重读（监视着的目录等�
     const a = heap.gpa(); // 监视的线程跟着进程、拿着它的 Root：不用查泄漏的测试分配器
     const fs = blocking();
     const tmp = try temp_dir(a);
-    const dir = fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test") catch |err| { mem.free(a, tmp); return err; };
+    const dir = fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test");
     blocking().make_path(dir) catch {};
-    const f = fmt.alloc_print(a, $"{dir}/a.txt") catch |err| { mem.free(a, dir); mem.free(a, tmp); return err; };
-    const g = fmt.alloc_print(a, $"{dir}/b.txt") catch |err| { mem.free(a, f); mem.free(a, dir); mem.free(a, tmp); return err; };
+    const f = fmt.alloc_print(a, $"{dir}/a.txt");
+    const g = fmt.alloc_print(a, $"{dir}/b.txt");
     write_file(fs, f, "one") catch |err| { mem.free(a, g); mem.free(a, f); mem.free(a, dir); mem.free(a, tmp); return err; };
     blocking().delete(g) catch {};
     var c = FileCache.init(a);

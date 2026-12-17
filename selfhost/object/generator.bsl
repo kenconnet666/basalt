@@ -32,8 +32,8 @@ const Context = struct {
     fn declare(self: *Context, local: *hir.Local) !u32 {
         if (!word(local.ty) or local.hidden or local.align != 0 or self.offsets.contains(local)) return error.unsupported;
         const offset = promise + 8 + (self.fields.len() as u32) * 8;
-        try self.fields.push(.{ .name = local.name, .ty = .u64, .param = local.is_param, .offset, .start = 0 });
-        try self.offsets.put(local, offset);
+        self.fields.push(.{ .name = local.name, .ty = .u64, .param = local.is_param, .offset, .start = 0 });
+        self.offsets.put(local, offset);
         return offset;
     }
 
@@ -101,15 +101,15 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     };
     for param in f.params { _ = try ctx.declare(param); }
     const name_line = lines.line_of(f.decl.name_span.begin);
-    try ctx.lines.push(.{ .offset = 0, .line = name_line });
-    try ctx.states.push(0);
+    ctx.lines.push(.{ .offset = 0, .line = name_line });
+    ctx.states.push(0);
     const code = &ctx.code;
     try abi.load(code, frame, 5, -(ptr_slot as i32), 8, false);
     try abi.load(code, rax, 5, -(mode_slot as i32), 4, false);
     try code.add(&.{ 0x85, 0xc0 }); // test eax, eax
     const destroy = try ctx.branch(&.{ 0x0f, 0x85 });
     try abi.load(code, rax, frame, state as i32, 4, false);
-    const jumps = try mem.alloc(arena.allocator(), u32, yields + 1);
+    const jumps = mem.alloc(arena.allocator(), u32, yields + 1);
     for *target, i in jumps, [0..) {
         try code.byte(0x3d); // cmp eax, state
         try code.dword(i as u32);
@@ -120,7 +120,7 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     for stmt, index in body, [0..) {
         if (stmt.span.unit != f.unit or code.pos() >= 65535) return error.unsupported;
         const offset = code.pos();
-        try ctx.lines.push(.{ .offset, .line = lines.line_of(stmt.span.begin) });
+        ctx.lines.push(.{ .offset, .line = lines.line_of(stmt.span.begin) });
         switch (stmt.data) {
             .var_ => |v| {
                 try ctx.value(v.init ?? return error.unsupported);
@@ -138,13 +138,13 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
             },
             .yield_ => |x| {
                 const k = ctx.states.len();
-                try ctx.states.push(offset);
+                ctx.states.push(offset);
                 try ctx.value(x);
                 try ctx.save(promise);
                 try code.byte(0xb8);
                 try code.dword(k as u32);
                 try abi.store(code, rax, frame, state as i32, 4);
-                try ctx.exits.push(try ctx.branch(&.{0xe9}));
+                ctx.exits.push(try ctx.branch(&.{0xe9}));
                 ctx.patch(jumps[k]);
             },
             .return_ => |ret| if (index + 1 != body.len or ret.value != null) return error.unsupported,
@@ -160,7 +160,7 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     try code.add(&.{ 0x31, 0xc0 });
     try ctx.save(#offset_of(CoroHeader, "resume") as u32);
     for jump in ctx.exits.items() { ctx.patch(jump); }
-    const locals = try mem.alloc(arena.allocator(), x64.Local, 2);
+    const locals = mem.alloc(arena.allocator(), x64.Local, 2);
     locals[0] = .{ .name = "frame", .ty = .u64, .param = true, .slot = ptr_slot };
     locals[1] = .{ .name = "mode", .ty = .u32, .param = true, .slot = mode_slot };
     const bytes = mem.align_forward(promise + 8 + 8 * ctx.fields.len(), 16);

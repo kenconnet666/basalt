@@ -19,7 +19,7 @@ import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.text;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .head.{Head, Header, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
@@ -39,10 +39,10 @@ pub const Server = struct {
     req: Request = undefined,
     active: bool = false, // req 是一个还没收尾的请求
     closed: bool = false,
-    scratch: List(u8) = .{}, // 拼响应头
+    scratch: RawList(u8) = .{}, // 拼响应头
 
     pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) !Server {
-        const buf = try mem.alloc(a, u8, opts.max_head);
+        const buf = mem.alloc(a, u8, opts.max_head);
         return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
     }
 
@@ -228,23 +228,23 @@ import std.core.testing;
 
 // 输出里的 Date 头换成 "Date: -"（时间每次不一样）
 fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var rest = s;
     while (rest.index_of("Date: ")) |i| {
-        out.append_slice(a, rest[0 .. i + 6]) catch |err| { out.deinit(a); return err; };
-        out.append_slice(a, "-") catch |err| { out.deinit(a); return err; };
+        out.append_slice(rest[0 .. i + 6]);
+        out.append_slice("-");
         rest = rest[i + 6 + 29 ..];
     }
-    out.append_slice(a, rest) catch |err| { out.deinit(a); return err; };
-    const outcome: ![]u8 = out.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
+    out.append_slice(rest);
+    const outcome: ![]u8 = out.to_owned_slice();
+    if (outcome) |_| {} else |_| { out.deinit(); }
     return outcome;
 }
 
 // 请求流 input 交给服务器，每个请求：回 "方法 目标 正文"（HEAD 也这样回；/stream 分两块流着回；/ignore 不读正文）
 fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
     var src = io.BytesReader.init(input);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var srv = Server.init(a, src.reader(), w.writer(), .{}) catch |err| { out.deinit(a); return err; };
     const run_serve: Fn() ![]u8 = || => {
@@ -261,7 +261,7 @@ fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
                 continue;
             }
             const data = try req.read_all(a, 1 << 20);
-            var reply: List(u8) = .{};
+            var reply: RawList(u8) = .{};
             var rw = io.ListWriter{ .list = &reply, .a };
             rw.writer().print($"{req.head.method_text} {req.head.target} {data}") catch |err| { reply.deinit(a); mem.free(a, data); return err; };
             req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items) catch |err| { reply.deinit(a); mem.free(a, data); return err; };
@@ -291,20 +291,20 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch |err| { mem.free(a, bad); return err; };
     const v2 = serve(a, "GET / HTTP/2.0\r\n\r\n") catch |err| { mem.free(a, bad); return err; };
     #expect(v2.starts_with("HTTP/1.1 505 ")) catch |err| { mem.free(a, v2); mem.free(a, bad); return err; };
-    var big: List(u8) = .{};
-    big.append_slice(a, "GET / HTTP/1.1\r\nX: ") catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    for _ in [0..20000) { (big.push(a, 'a') catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; }); }
-    big.append_slice(a, "\r\n\r\n") catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    const huge = serve(a, big.items) catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(huge.starts_with("HTTP/1.1 431 ")) catch |err| { mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    const old = serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n") catch |err| { mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    const cont = serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok")) catch |err| { mem.free(a, cont); mem.free(a, old); mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
+    var big = List(u8).init(a);
+    big.append_slice("GET / HTTP/1.1\r\nX: ");
+    for _ in [0..20000) { (big.push('a')); }
+    big.append_slice("\r\n\r\n");
+    const huge = serve(a, big.items) catch |err| { big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
+    #expect(huge.starts_with("HTTP/1.1 431 ")) catch |err| { mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
+    const old = serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n") catch |err| { mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
+    #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
+    const cont = serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
+    #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok")) catch |err| { mem.free(a, cont); mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
     mem.free(a, cont);
     mem.free(a, old);
     mem.free(a, huge);
-    big.deinit(a);
+    big.deinit();
     mem.free(a, v2);
     mem.free(a, bad);
 }

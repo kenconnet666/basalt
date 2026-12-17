@@ -1,7 +1,7 @@
 // 套接字的系统调用（net.bsl 用）：Windows 的 Winsock（别的系统的在 sock.posix.bsl）
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 pub const sock_stream: i32 = 1;
 pub const sock_dgram: i32 = 2;
@@ -111,7 +111,7 @@ pub fn sock_listen_setup(s: Socket) void {
 }
 
 // getaddrinfo：一个地址只给一次（SOCK_STREAM）
-pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) !void {
+pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *RawList(Address)) !void {
     wsa_init();
     var hints = #zero(WinAddrInfo);
     hints.socktype = 1;
@@ -120,7 +120,7 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List
     if (r != 0) return if (r == 11001 or r == 11004) error.address_not_available else error.net_failed; // WSAHOST_NOT_FOUND / WSANO_DATA
     var p = res;
     while (p) |ai| {
-        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch { win_freeaddrinfo(res); return error.system_resources; };
+        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr);
         p = ai.next;
     }
     win_freeaddrinfo(res);

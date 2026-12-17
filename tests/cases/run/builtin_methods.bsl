@@ -38,7 +38,7 @@ pub fn main() void {
     const id: []const u8 = "id: 42";
     const m = id.find(&re).!;
     const parts = [_][]const u8{ "a", "b", "c" };
-    const joined = (&parts).join(a, ", ") catch { re.deinit(); return; };
+    const joined = (&parts).join(a, ", ");
     io.println($"regex {"123".matches(&re)} {id.matches(&re)} {id.has_match(&re)} at {m.start} | joined {joined}");
 
     const speed: i32 = 15;

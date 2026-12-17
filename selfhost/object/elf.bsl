@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.mem.leb128;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import std.diag.sym.dwarf_write as dw;
 import std.diag.sym.frame.{Scopes, coro_marker};
 import .x64.{Bytes, Function, Frame, Type};
@@ -91,7 +91,7 @@ const TypeTable = struct {
 
 fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) !dw.Sections {
     const a = arena.allocator();
-    var types = TypeTable{ .data = try mem.alloc(a, dw.Type, f.types.len + 8), .ids = try mem.alloc(a, u32, f.types.len) };
+    var types = TypeTable{ .data = mem.alloc(a, dw.Type, f.types.len + 8), .ids = mem.alloc(a, u32, f.types.len) };
     for def, i in f.types, [0..) {
         const shape = layout.types[i];
         var ty = dw.Type{ .size = shape.size.bytes };
@@ -101,7 +101,7 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
             ty.count = def.array.count;
         } else {
             const rec = if (def == .structure) def.structure else def.overlay;
-            const fields = try mem.alloc(a, dw.Member, rec.fields.len);
+            const fields = mem.alloc(a, dw.Member, rec.fields.len);
             for field, j in rec.fields, [0..) {
                 fields[j] = .{ .name = field.name, .type_index = types.intern(field.ty), .offset = shape.offsets[j] };
             }
@@ -118,39 +118,39 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
     if (f.coroutine) |co| {
         const base = -16 - (f.locals[0].slot as i64);
         for field in co.fields {
-            try vars.push(.{ .name = field.name, .type_index = types.intern(field.ty), .frame_offset = base,
+            vars.push(.{ .name = field.name, .type_index = types.intern(field.ty), .frame_offset = base,
                 .is_param = field.param, .indirect = field.offset,
                 .live = .{ .begin = layout.body_at + field.start, .end = layout.epilogue_at } });
         }
         for at, i in co.states, [0..) {
-            try labels.push(.{ .name = try fmt.alloc_print(a, $"{coro_marker}{i}"), .offset = layout.body_at + at });
+            labels.push(.{ .name = fmt.alloc_print(a, $"{coro_marker}{i}"), .offset = layout.body_at + at });
         }
     }
     for v, i in f.locals, [0..) {
         if (f.coroutine != null and i < 2) continue;
         const live = layout.ranges[i];
-        try vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
+        vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
     }
     var origins = arena.list(dw.Inlinee);
-    for origin in f.inlinees { (try origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) })); }
+    for origin in f.inlinees { (origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) })); }
     const funcs = [_]dw.Func{.{ .labels = labels.items(), .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = if (f.coroutine != null) null else types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
-    try rows.push(.{ .addr = 0, .line = f.line });
+    rows.push(.{ .addr = 0, .line = f.line });
     // 行号属于最内层的内联函数。离开它后，恢复外层的文件而不是继续沿用上一行。
-    const owners = try mem.alloc(a, u32, f.blocks.len + 1);
+    const owners = mem.alloc(a, u32, f.blocks.len + 1);
     owners[0] = 0;
     for block, id in f.blocks, [1..) { owners[id] = if (block.site) |site| f.inlinees[site.origin].file else owners[block.parent]; }
     var scopes = Scopes.init(f.blocks, f.body.len) catch return error.invalid_object;
     for row in f.lines {
         const active = scopes.at(row.offset);
-        try rows.push(.{ .addr = layout.body_at + row.offset, .file = owners[active], .line = row.line });
+        rows.push(.{ .addr = layout.body_at + row.offset, .file = owners[active], .line = row.line });
     }
-    try rows.push(.{ .addr = layout.size(), .line = 0, .end_sequence = true });
+    rows.push(.{ .addr = layout.size(), .line = 0, .end_sequence = true });
     var files = arena.list(dw.File);
-    try files.push(.{ .name = f.source });
-    for path in f.other_sources { (try files.push(.{ .name = path })); }
+    files.push(.{ .name = f.source });
+    for path in f.other_sources { (files.push(.{ .name = path })); }
     const unit = dw.Unit{ .name = f.source, .files = files.items(), .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
-    var refs: List(dw.Fixup) = .{};
+    var refs: RawList(dw.Fixup) = .{};
     const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {
         if (err == error.invalid_range or err == error.invalid_type) { refs.deinit(a); return error.invalid_object; };
         refs.deinit(a);
@@ -248,7 +248,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) ![]u8 {
         try out.pad(8);
         mem.write(u64, out.data()[40..48].ptr, out.pos(), .little);
         try out.add(headers.data());
-        return mem.dupe(a, u8, out.data()) catch return error.out_of_memory;
+        return mem.dupe(a, u8, out.data());
     };
     const outcome = run_encode();
     arena.deinit();

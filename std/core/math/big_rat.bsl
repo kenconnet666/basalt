@@ -298,7 +298,7 @@ pub const RatBig = struct {
             fives += 1;
         }
         if (d == 1) return fmt.write_numeric(w, sign_text, self.abs().decimal(#max(twos, fives) as u32), spec);
-        const text = fmt.alloc_print(a.allocator(), $"{self.num.abs()}/{self.den}").!;
+        const text = fmt.alloc_print(a.allocator(), $"{self.num.abs()}/{self.den}");
         return fmt.write_numeric(w, sign_text, text, spec);
     }
 
@@ -314,7 +314,7 @@ pub const RatBig = struct {
         if (places == 0) return ds;
         // 补到至少 places + 1 位，倒数第 places 位前加小数点
         const width = #max(ds.len, (places as usize) + 1);
-        const out = mem.alloc(a.allocator(), u8, width + 1).!;
+        const out = mem.alloc(a.allocator(), u8, width + 1);
         const pad_zeros = width - ds.len;
         for k in [0..pad_zeros) { out[k] = '0'; }
         for ch, k in ds, [0..) { out[pad_zeros + k] = ch; }
@@ -382,7 +382,7 @@ import std.core.testing;
 test "RatBig：解析小数、十六进制浮点、分数，写法" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
-        const s = fmt.alloc_print(arena.allocator(), $"{RatBig.parse(&arena, "1_000.25").!} {RatBig.parse(&arena, ".5").!} {RatBig.parse(&arena, "-2.5e+3").!} {RatBig.parse(&arena, "0x1.8p3").!} {RatBig.parse(&arena, "6/-4").!} {RatBig.parse(&arena, "1/3").!:.4} {RatBig.parse(&arena, "2.5").!:.0}").!;
+        const s = fmt.alloc_print(arena.allocator(), $"{RatBig.parse(&arena, "1_000.25").!} {RatBig.parse(&arena, ".5").!} {RatBig.parse(&arena, "-2.5e+3").!} {RatBig.parse(&arena, "0x1.8p3").!} {RatBig.parse(&arena, "6/-4").!} {RatBig.parse(&arena, "1/3").!:.4} {RatBig.parse(&arena, "2.5").!:.0}");
         try #expect(s == "1000.25 0.5 -2500 12 -1.5 0.3333 2"); // -3/2 是有限小数，写成小数
         try #expect(RatBig.parse(&arena, "1.2.3") == null and RatBig.parse(&arena, "0x1.8") == null and RatBig.parse(&arena, "1e") == null and RatBig.parse(&arena, "1/0") == null);
         try #expect(RatBig.parse(&arena, "1e100001") == null);

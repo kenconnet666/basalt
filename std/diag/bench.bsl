@@ -18,7 +18,7 @@ import std.io.process;
 import std.core.c;
 import std.core.fmt;
 import std.core.json;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.core.sort;
 import .test_case.{Test, selected, Options};
 import std.diag.test_tags.{TagFilter};
@@ -52,8 +52,8 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     var against: []const u8 = "last";
     var json_out = false;
     var by_tag = TagFilter{};
-    var filters: List([]const u8) = .{};
-    var options = Options.init(al, argc, argv) catch { filters.deinit(al); by_tag.deinit(al); arena.deinit(); return 1; };
+    var filters = List([]const u8).init(al);
+    var options = Options.init(al, argc, argv) catch { filters.deinit(); by_tag.deinit(al); arena.deinit(); return 1; };
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg.starts_with("--time=")) {
             budget_s = fmt.parse_f64(arg["--time=".len..]) catch budget_s;
@@ -67,14 +67,14 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
             json_out = true;
         } else if (by_tag.arg(al, arg)) { // --tags=…、--slow（同测试）
         } else if (!arg.starts_with("--")) {
-            filters.push(al, arg).!;
+            filters.push(arg);
         }
     }
     if (!(budget_s > 0)) budget_s = 0.5;
     const budget = (budget_s * 1e9) as u64;
     const old = read_baseline(al, dir, against);
     if (old.len == 0 and against != "last") io.println($"no baseline '{against}' in {dir} yet (save one with --save={against})");
-    var results: List(Result) = .{};
+    var results = List(Result).init(al);
     var failed = false;
     for i in [0..count) {
         const t = &benches[i];
@@ -88,7 +88,7 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
             continue;
         };
         const r = measure(al, name, f, budget);
-        results.push(al, r).!;
+        results.push(r);
         report(al, &r, find(old, name), against, json_out);
     }
     if (results.items.len > 0) {
@@ -96,9 +96,9 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
         if (save) |s| write_baseline(al, dir, s, results.items);
     }
     const exit_value: i32 = if (failed) 1 else 0;
-    results.deinit(al);
+    results.deinit();
     options.deinit(al);
-    filters.deinit(al);
+    filters.deinit();
     by_tag.deinit(al);
     arena.deinit();
     return exit_value;
@@ -116,16 +116,16 @@ fn measure(al: mem.Allocator, name: []const u8, f: Bench, budget: u64) Result {
     }
     const per = (spent as f64) / (runs as f64);
     const each = #max((((budget as f64) / 50.0) / #max(per, 1.0)) as u64, 1);
-    var xs: List(f64) = .{};
+    var xs = List(f64).init(al);
     var total: u64 = 0;
     while (xs.items.len < 100 and (total < budget or xs.items.len < 10)) {
         if (xs.items.len >= 3 and total >= 5 * budget) break; // 一次就很慢的：有 3 个就停
         const dt = time(f, each);
         total += dt;
-        xs.push(al, (dt as f64) / (each as f64)).!;
+        xs.push((dt as f64) / (each as f64));
     }
     const exit_value: Result = stats(al, name, xs.items, each);
-    xs.deinit(al);
+    xs.deinit();
     return exit_value;
 }
 
@@ -138,16 +138,16 @@ fn time(f: Bench, n: u64) u64 {
 }
 
 fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {
-    sort.sort_by(al, xs, less).!;
+    sort.sort_by(al, xs, less);
     const n = xs.len;
     const med = quantile(xs, 0.5);
-    const dev = mem.alloc(al, f64, n).!;
+    const dev = mem.alloc(al, f64, n);
     var sum: f64 = 0;
     for x, i in xs, [0..) {
         dev[i] = #abs(x - med);
         sum += x;
     }
-    sort.sort_by(al, dev, less).!;
+    sort.sort_by(al, dev, less);
     const q1 = quantile(xs, 0.25);
     const q3 = quantile(xs, 0.75);
     const fence = 1.5 * (q3 - q1);
@@ -155,7 +155,7 @@ fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {
     for x in xs {
         if (x < q1 - fence or x > q3 + fence) outliers += 1;
     }
-    return .{ .name = mem.dupe(al, u8, name).!, .median = med, .mad = quantile(dev, 0.5), .mean = sum / (n as f64), .min = xs[0], .samples = n as u32, .runs = each, .outliers };
+    return .{ .name = mem.dupe(al, u8, name), .median = med, .mad = quantile(dev, 0.5), .mean = sum / (n as f64), .min = xs[0], .samples = n as u32, .runs = each, .outliers };
 }
 
 fn less(x: *const f64, y: *const f64) bool {
@@ -180,7 +180,7 @@ fn report(al: mem.Allocator, r: *const Result, old: ?*const Result, against: []c
         w.write("}\n") catch {};
         return;
     }
-    const outl = if (r.outliers == 0) "" else fmt.alloc_print(al, $", {r.outliers} outlier{if (r.outliers == 1) "" else "s"}").!;
+    const outl = if (r.outliers == 0) "" else fmt.alloc_print(al, $", {r.outliers} outlier{if (r.outliers == 1) "" else "s"}");
     io.println($"{r.name}: {dur(al, r.median)} ±{pct(al, r.mad / r.median)} (mean {dur(al, r.mean)}, min {dur(al, r.min)}; {r.samples} samples × {r.runs} runs{outl})");
     const o = old ?? return;
     const change = (r.median - o.median) / o.median;
@@ -194,14 +194,14 @@ fn report(al: mem.Allocator, r: *const Result, old: ?*const Result, against: []c
 
 // 时间写成合适的单位
 fn dur(al: mem.Allocator, ns: f64) []const u8 {
-    if (ns < 1e3) return fmt.alloc_print(al, $"{ns:.1} ns").!;
-    if (ns < 1e6) return fmt.alloc_print(al, $"{ns / 1e3:.2} us").!;
-    if (ns < 1e9) return fmt.alloc_print(al, $"{ns / 1e6:.2} ms").!;
-    return fmt.alloc_print(al, $"{ns / 1e9:.3} s").!;
+    if (ns < 1e3) return fmt.alloc_print(al, $"{ns:.1} ns");
+    if (ns < 1e6) return fmt.alloc_print(al, $"{ns / 1e3:.2} us");
+    if (ns < 1e9) return fmt.alloc_print(al, $"{ns / 1e6:.2} ms");
+    return fmt.alloc_print(al, $"{ns / 1e9:.3} s");
 }
 
 fn pct(al: mem.Allocator, x: f64) []const u8 {
-    return fmt.alloc_print(al, $"{x * 100:.1}%").!;
+    return fmt.alloc_print(al, $"{x * 100:.1}%");
 }
 
 fn find(xs: []const Result, name: []const u8) ?*const Result {
@@ -213,25 +213,25 @@ fn find(xs: []const Result, name: []const u8) ?*const Result {
 
 // <目录>/<名字>.json 里的结果；没有、读不了是空的
 fn read_baseline(al: mem.Allocator, dir: []const u8, name: []const u8) []Result {
-    const text = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{dir}/{name}.json").!) catch return &.{};
+    const text = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{dir}/{name}.json")) catch return &.{};
     const b = json.parse(Baseline, al, text, .{}) catch return &.{};
     return b.benches;
 }
 
 // 这次的结果按名字合进 <目录>/<名字>.json（别的基准的照留）
 fn write_baseline(al: mem.Allocator, dir: []const u8, name: []const u8, now: []const Result) void {
-    var all: List(Result) = .{};
+    var all = List(Result).init(al);
     for x in read_baseline(al, dir, name) {
-        if (find(now, x.name) == null) all.push(al, x).!;
+        if (find(now, x.name) == null) all.push(x);
     }
-    all.append_slice(al, now).!;
-    var out: List(u8) = .{};
+    all.append_slice(now);
+    var out: RawList(u8) = .{};
     var lw = io.ListWriter{ .list = &out, .a = al };
-    json.write(lw.writer(), Baseline{ .benches = all.items }) catch { out.deinit(al); all.deinit(al); return; };
+    json.write(lw.writer(), Baseline{ .benches = all.items }) catch { out.deinit(al); all.deinit(); return; };
     const fsio = io.blocking();
     fsio.make_path(dir) catch {};
-    const path = fmt.alloc_print(al, $"{dir}/{name}.json").!;
+    const path = fmt.alloc_print(al, $"{dir}/{name}.json");
     io.write_atomic(fsio, al, path, out.items) catch |e| io.println($"can't write {path}: {e}");
     out.deinit(al);
-    all.deinit(al);
+    all.deinit();
 }

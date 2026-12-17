@@ -8,7 +8,7 @@ import std.io.process;
 import std.core.mem;
 import std.core.fmt;
 import std.diag.log;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.lsp;
 import std.mcp;
 import .ide.lsp as lsp_server;
@@ -187,8 +187,8 @@ fn env_cmd(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     const exe = (process.exe_path(al) catch null) ?? "";
-    var out: List(u8) = .{};
-    out.append_slice(al, "{\n").!;
+    var out: RawList(u8) = .{};
+    out.append_slice(al, "{\n");
     json_field(al, &out, "exe", exe, false);
     if (debugger.supported) json_field(al, &out, "dap", exe, false);
     const dir = toolchain.install_dir(al);
@@ -198,7 +198,7 @@ fn env_cmd(a: mem.Allocator) u8 {
     if (toolchain.lldb(al, dir, false)) |path| json_field(al, &out, "lldb", path, false);
     if (toolchain.lldb(al, dir, true)) |path| json_field(al, &out, "lldb_dap", path, false);
     json_field(al, &out, "target", c.span(platform.host.triple()), true);
-    out.append_slice(al, "}\n").!;
+    out.append_slice(al, "}\n");
     io.print(out.items);
     out.deinit(al);
     arena.deinit();
@@ -206,14 +206,14 @@ fn env_cmd(a: mem.Allocator) u8 {
 }
 
 // "名字": "路径"（本机的分隔符、按 JSON 转义）
-fn json_field(al: mem.Allocator, out: *List(u8), name: []const u8, value: []const u8, last: bool) void {
-    out.append_slice(al, fmt.alloc_print(al, $"  \"{name}\": \"").!).!;
+fn json_field(al: mem.Allocator, out: *RawList(u8), name: []const u8, value: []const u8, last: bool) void {
+    out.append_slice(al, fmt.alloc_print(al, $"  \"{name}\": \""));
     for ch0 in value {
         const ch = if (builtin.os == .windows and ch0 == '/') '\\' else ch0;
-        if (ch == '\\' or ch == '"') out.push(al, '\\').!;
-        out.push(al, ch).!;
+        if (ch == '\\' or ch == '"') out.push(al, '\\');
+        out.push(al, ch);
     }
-    out.append_slice(al, if (last) "\"\n" else "\",\n").!;
+    out.append_slice(al, if (last) "\"\n" else "\",\n");
 }
 
 // 删产物目录（默认同 build 的 out_dir）
@@ -268,7 +268,7 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
     var arena = mem.Arena.init(a);
     var diags = lexer.Diags{ .a };
     const m = parser.parse(arena.allocator(), text, &diags);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_syntax_tree: Fn() u8 = || => {
         ast.dump(a, &out, &m) catch return 1;
         io.stdout().write(out.items) catch return 1;
@@ -313,8 +313,8 @@ const Cursor = struct {
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // bench：按 O2 编（同 C++ 版），跑 bench 块
     var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null, .package_target = true };
-    var pass: List([]const u8) = .{};
-    var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
+    var pass: RawList([]const u8) = .{};
+    var fuzz_args = List([]const u8).init(a); // basalt fuzz 给 libFuzzer 的
     var debug_opts: debugger.Options = .{};
     var minimize = false;
     var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
@@ -322,13 +322,13 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     while (i < rest.len) : (i += 1) {
         const x = rest[i];
         if (x == "--") {
-            pass.append_slice(a, rest[i + 1 ..]).!;
+            pass.append_slice(a, rest[i + 1 ..]);
             break;
         }
         if (!x.starts_with("-")) {
             if (input != null) {
                 log.err($"more than one file: {input} and {x}");
-                fuzz_args.deinit(a);
+                fuzz_args.deinit();
                 pass.deinit(a);
                 return 2;
             }
@@ -354,7 +354,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.tests = true;
         } else if (x == "--format=json") { // 诊断一条一行 JSON；test / bench 的结果也是（交给测试程序）
             opts.json_diags = true;
-            if (what == "test" or what == "bench") pass.push(a, x).!;
+            if (what == "test" or what == "bench") pass.push(a, x);
         } else if (x == "--hints") {
             opts.hints = true;
         } else if (x == "--time-trace") { // 各阶段和每个 pass 的时间写成 <out_dir>/time-trace.json
@@ -362,11 +362,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         } else if (x == "--remarks" and what == "build") {
             opts.remarks = true;
         } else if ((x == "--slow" or x.starts_with("--tags=")) and (what == "test" or what == "bench")) { // 交给测试程序（运行器认）
-            pass.push(a, x).!;
+            pass.push(a, x);
         } else if (x == "--bless" and what == "test") {
-            pass.push(a, x).!;
+            pass.push(a, x);
         } else if ((x.starts_with("--time=") or x.starts_with("--save=") or x.starts_with("--baseline=")) and what == "bench") { // 交给基准的运行器
-            pass.push(a, x).!;
+            pass.push(a, x);
         } else if (x == "--bir" and what == "build") {
             opts.bir = true;
         } else if (x == "--emit-llvm") {
@@ -389,7 +389,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             const found_target = platform.parse(x["--target=".len..]);
             if (found_target == null) {
                 log.err($"unknown target '{x["--target=".len..]}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
-                fuzz_args.deinit(a);
+                fuzz_args.deinit();
                 pass.deinit(a);
                 return 2;
             }
@@ -400,14 +400,14 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         } else if (x.starts_with("--cache-dir=")) {
             opts.cache_dir = x[12..];
         } else if (x.starts_with("--time=") and what == "fuzz") {
-            fuzz_args.push(a, fmt.alloc_print(a, $"-max_total_time={x[7..]}").!).!;
+            fuzz_args.push(fmt.alloc_print(a, $"-max_total_time={x[7..]}"));
         } else if (x == "--minimize" and what == "fuzz") {
             minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         } else if (x == "--sanitize=address" or x == "--sanitize=thread") {
             opts.sanitize = if (x == "--sanitize=address") 1 else 2;
         } else {
             log.err($"unknown option {x}");
-            fuzz_args.deinit(a);
+            fuzz_args.deinit();
             pass.deinit(a);
             return 2;
         }
@@ -416,13 +416,13 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // 热重载、模糊测试、调试在编译器的进程里接着程序做：只对宿主（交叉编译的程序交给模拟器或者那台机器跑）
     if (!opts.target.eql(platform.host) and (opts.hot or what == "fuzz" or what == "debug" or what == "bench")) {
         log.err($"{if (opts.hot) "run --hot" else what} works only for this machine's target ({platform.host.name()}), not --target={opts.target.name()}");
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 2;
     }
     const file = input ?? if (what == "test" or what == "check") "." else {
         log.err($"{what}: which file?");
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 2;
     };
@@ -431,7 +431,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         if (workspace.members(a, file)) |ms| {
             const exit_value: u8 = workspace.run(a, what, file, ms, rest, opts);
             workspace.free(a, ms);
-            fuzz_args.deinit(a);
+            fuzz_args.deinit();
             pass.deinit(a);
             return exit_value;
         }
@@ -439,67 +439,67 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     if (what == "debug") {
         if (debug_opts.lldb and debug_opts.batch) {
             log.err("--batch requires the native debugger");
-            fuzz_args.deinit(a);
+            fuzz_args.deinit();
             pass.deinit(a);
             return 2;
         }
-        if (debug_opts.existing) { const exit_value: u8 = debugger.run(a, file, pass.items, debug_opts); fuzz_args.deinit(a); pass.deinit(a); return exit_value; };
+        if (debug_opts.existing) { const exit_value: u8 = debugger.run(a, file, pass.items, debug_opts); fuzz_args.deinit(); pass.deinit(a); return exit_value; };
     }
     if (what != "check" and what != "build") {
         var arena = mem.Arena.init(a);
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
         arena.deinit();
     }
-    if (opts.hot) { const exit_value: u8 = hot.run(a, file, opts, pass.items); fuzz_args.deinit(a); pass.deinit(a); return exit_value; }; // 按函数打补丁的热重载会话
+    if (opts.hot) { const exit_value: u8 = hot.run(a, file, opts, pass.items); fuzz_args.deinit(); pass.deinit(a); return exit_value; }; // 按函数打补丁的热重载会话
     if (opts.pgo_gen and (opts.coverage or opts.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种
         log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 1;
     }
     if (opts.remarks and !opts.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
         log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 1;
     }
     const r = build.build(a, file, opts);
-    if (!r.ok) { fuzz_args.deinit(a); pass.deinit(a); return 1; };
-    if (what == "check") { build.free_result(a, r); fuzz_args.deinit(a); pass.deinit(a); return 0; };
+    if (!r.ok) { fuzz_args.deinit(); pass.deinit(a); return 1; };
+    if (what == "check") { build.free_result(a, r); fuzz_args.deinit(); pass.deinit(a); return 0; };
     if (what == "build") {
         for x in r.remarks { io.eprintln($"{io.path.display(a, x.file).!}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
         if (opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
         io.println(r.exe);
         build.free_result(a, r);
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 0;
     }
-    if (what == "debug") { const exit_value: u8 = debugger.run(a, r.exe, pass.items, debug_opts); build.free_result(a, r); fuzz_args.deinit(a); pass.deinit(a); return exit_value; };
+    if (what == "debug") { const exit_value: u8 = debugger.run(a, r.exe, pass.items, debug_opts); build.free_result(a, r); fuzz_args.deinit(); pass.deinit(a); return exit_value; };
     if (what == "fuzz") {
         var arena = mem.Arena.init(a);
         const rc = if (minimize) fuzz.minimize(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, null) else fuzz.run(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, fuzz_args.items, null);
         const exit_value: u8 = if (rc < 0) 1 else #trunc(u8, rc as u32);
         arena.deinit();
         build.free_result(a, r);
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return exit_value;
     }
-    var argv: List([]const u8) = .{};
-    argv.push(a, r.exe).!;
-    argv.append_slice(a, pass.items).!;
-    const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench").!; // 基线放在输出目录里（std.core.diag.bench）
-    if (what == "bench") argv.push(a, bench_dir).!;
+    var argv = List([]const u8).init(a);
+    argv.push(r.exe);
+    argv.append_slice(pass.items);
+    const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench"); // 基线放在输出目录里（std.core.diag.bench）
+    if (what == "bench") argv.push(bench_dir);
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
     const code = protocol.run_program(a, argv.items);
     if (code == null) {
         log.err($"can't run {r.exe}");
         mem.free(a, bench_dir);
-        argv.deinit(a);
+        argv.deinit();
         build.free_result(a, r);
-        fuzz_args.deinit(a);
+        fuzz_args.deinit();
         pass.deinit(a);
         return 1;
     }
@@ -510,9 +510,9 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     }
     const outcome: u8 = code;
     mem.free(a, bench_dir);
-    argv.deinit(a);
+    argv.deinit();
     build.free_result(a, r);
-    fuzz_args.deinit(a);
+    fuzz_args.deinit();
     pass.deinit(a);
     return outcome;
 }

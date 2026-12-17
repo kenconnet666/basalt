@@ -3,7 +3,7 @@
 // 函数体全部查完以后跑：返回值带不带错误要看类型，不能在语法树上猜。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import .hir;
 
 // 一处对任意错误的 switch，等函数体都查完再核对
@@ -18,12 +18,12 @@ pub const PendingSwitch = struct {
 const Walk = struct {
     a: mem.Allocator,
     inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 不可变局部变量的初值
-    names: List([]const u8) = .{},
-    seen: List(*hir.Function) = .{},
+    names: RawList([]const u8) = .{},
+    seen: RawList(*hir.Function) = .{},
     // 有认不出的来源
     any: bool = false,
     // 正在扫的函数的返回值；函数里有认不出的出错出口时 hidden_exit
-    returned: List(*hir.Expr) = .{},
+    returned: RawList(*hir.Expr) = .{},
     hidden_exit: bool = false,
 
     fn deinit(self: *Walk) void {
@@ -42,7 +42,7 @@ const Walk = struct {
             .expr, .yield_ => |e| self.expr(e),
             .var_ => |v| {
                 if (v.init) |e| {
-                    if (!v.local.is_mut) self.inits.put(self.a, v.local, e).!;
+                    if (!v.local.is_mut) self.inits.put(self.a, v.local, e);
                     self.expr(e);
                 }
             },
@@ -67,7 +67,7 @@ const Walk = struct {
             },
             .return_ => |r| {
                 if (r.value) |v| {
-                    self.returned.push(self.a, v).!;
+                    self.returned.push(self.a, v);
                     self.expr(v);
                 }
             },
@@ -99,7 +99,7 @@ const Walk = struct {
         for g in self.seen.items {
             if (g == f) return; // 递归：它的来源已经在算了
         }
-        self.seen.push(self.a, f).!;
+        self.seen.push(self.a, f);
         if (f.is_extern or f.body == null or f.yields != null or f.promise != null) {
             self.any = true;
             return;
@@ -143,7 +143,7 @@ const Walk = struct {
         if (self.any) return;
         switch (e.data) {
             .error_const => |name| {
-                if (!self.names.items.contains(name)) self.names.push(self.a, name).!;
+                if (!self.names.items.contains(name)) self.names.push(self.a, name);
             },
             .cast => |c| self.code(c.value),
             .err_code => |u| self.result(u),
@@ -169,12 +169,12 @@ pub fn kinds_of(w: *World, f: *hir.Function) ?[]const []const u8 {
     defer walk.deinit();
     walk.function(f);
     if (walk.any) return null;
-    return mem.dupe(w.a, []const u8, walk.names.items).!;
+    return mem.dupe(w.a, []const u8, walk.names.items);
 }
 
 pub fn check_error_switches(w: *World) void {
-    var reported: List(Span) = .{}; // 泛型的几个实例查到同一处时只报一次
-    defer reported.deinit(w.a);
+    var reported = List(Span).init(w.a); // 泛型的几个实例查到同一处时只报一次
+    defer reported.deinit();
     for p in w.error_switches.items {
         var walk = Walk{ .a = w.a };
         defer walk.deinit();
@@ -192,7 +192,7 @@ pub fn check_error_switches(w: *World) void {
         var again = false;
         for s in reported.items { again = again or (s.begin == p.span.begin and s.unit == p.span.unit); }
         if (again) continue;
-        reported.push(w.a, p.span).!;
+        reported.push(p.span);
         w.add(.error_, "S021", p.span, message);
     }
 }
@@ -200,13 +200,13 @@ pub fn check_error_switches(w: *World) void {
 // 种类认得出时：漏了哪些、写了哪些不可能出现的
 fn mismatch(w: *World, p: PendingSwitch, possible: []const []const u8) []const u8 {
     for name in p.handled {
-        if (!possible.contains(name)) return fmt.alloc_print(w.a, $"'error.{name}' can't happen here").!;
+        if (!possible.contains(name)) return fmt.alloc_print(w.a, $"'error.{name}' can't happen here");
     }
     if (p.has_else) return "";
     var missing: []const u8 = "";
     for name in possible {
         if (p.handled.contains(name)) continue;
-        missing = if (missing.len == 0) fmt.alloc_print(w.a, $"error.{name}").! else fmt.alloc_print(w.a, $"{missing}, error.{name}").!;
+        missing = if (missing.len == 0) fmt.alloc_print(w.a, $"error.{name}") else fmt.alloc_print(w.a, $"{missing}, error.{name}");
     }
-    return if (missing.len == 0) "" else fmt.alloc_print(w.a, $"switch doesn't handle {missing} (or add an 'else' prong)").!;
+    return if (missing.len == 0) "" else fmt.alloc_print(w.a, $"switch doesn't handle {missing} (or add an 'else' prong)");
 }

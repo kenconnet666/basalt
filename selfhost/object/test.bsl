@@ -63,7 +63,7 @@ fn record_sample(a: mem.Allocator, windows: bool) !x64.Function {
         0xe8, 0, 0, 0, 0,
     };
     const cwd = try process.cwd(a);
-    return .{ .name = "object_record", .source = try fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .line = 42, .body = try mem.dupe(a, u8, &body), .locals = &RecordSample.locals, .types = &RecordSample.defs, .imports = &RecordSample.names, .calls = &RecordSample.calls, .lines = &RecordSample.lines };
+    return .{ .name = "object_record", .source = fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .line = 42, .body = mem.dupe(a, u8, &body), .locals = &RecordSample.locals, .types = &RecordSample.defs, .imports = &RecordSample.names, .calls = &RecordSample.calls, .lines = &RecordSample.lines };
 }
 
 test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
@@ -82,8 +82,8 @@ test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
         const bytes = try elf.encode(a, &f);
         const obj = try coff.encode(a, &win);
         if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
         }
         const dup = [_]schema.Member{ .{ .name = "a", .ty = .i32 }, .{ .name = "a", .ty = .u8 } };
         const ambiguous = [_]schema.Definition{.{ .structure = .{ .name = "Ambiguous", .fields = &dup } }};
@@ -125,7 +125,7 @@ fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
         const locals = [_]x64.Local{ .{ .name = "x", .slot = 4, .param = true }, .{ .name = "next", .slot = 8, .start = 6 } };
     };
     const cwd = try process.cwd(a);
-    return .{ .name = if (second) "object_second" else "object_branch", .line = first, .source = try fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .body = try mem.dupe(a, u8, &code), .lines = try mem.dupe(a, x64.Line, &rows), .imports = &Parts.names, .calls = &Parts.calls, .locals = &Parts.locals };
+    return .{ .name = if (second) "object_second" else "object_branch", .line = first, .source = fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .body = mem.dupe(a, u8, &code), .lines = mem.dupe(a, x64.Line, &rows), .imports = &Parts.names, .calls = &Parts.calls, .locals = &Parts.locals };
 }
 
 // 同一个函数同时经过窄整数、扩展寄存器和栈上传参。正文只使用帧槽，不假定入参寄存器仍然有效。
@@ -141,7 +141,7 @@ fn mixed(arena: *mem.Arena) !x64.Function {
         .{ .name = "wide", .ty = .u64, .slot = 32, .param = true },
     };
     var vars = arena.list(x64.Local);
-    try vars.append_slice(&params);
+    vars.append_slice(&params);
     var code = x64.Bytes.init(arena);
     try code.add(&.{ 0x45, 0x31, 0xd2 }); // xor r10d, r10d
     for v in params {
@@ -150,12 +150,12 @@ fn mixed(arena: *mem.Arena) !x64.Function {
     }
     try code.add(&.{ 0x4c, 0x89, 0x55, 0xd8 }); // [rbp-40] = r10
     const done = code.pos();
-    try vars.push(.{ .name = "total", .ty = .i64, .slot = 40, .start = done });
+    vars.push(.{ .name = "total", .ty = .i64, .slot = 40, .start = done });
     try code.add(&.{ 0x4c, 0x89, 0xd0, 0x48, 0x83, 0xf0, 85 });
     const rows = [_]x64.Line{ .{ .offset = 0, .line = 17 }, .{ .offset = done, .line = 18 } };
     const a = arena.allocator();
     const cwd = try process.cwd(a);
-    return .{ .name = "object_mix", .line = 16, .result = .u64, .source = try fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .body = code.data(), .lines = try mem.dupe(a, x64.Line, &rows), .locals = vars.items() };
+    return .{ .name = "object_mix", .line = 16, .result = .u64, .source = fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .body = code.data(), .lines = mem.dupe(a, x64.Line, &rows), .locals = vars.items() };
 }
 
 test "目标文件写出：八种整数、栈参数与变长栈帧" {
@@ -170,8 +170,8 @@ test "目标文件写出：八种整数、栈参数与变长栈帧" {
         const bytes = try elf.encode(a, &f);
         const obj = try coff.encode(a, &f);
         if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
         }
     };
     const result = run_checks();
@@ -211,7 +211,7 @@ fn scoped(a: mem.Allocator) !x64.Function {
         };
     };
     const cwd = try process.cwd(a);
-    return .{ .name = "object_scope", .source = try fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .line = 21, .body = &Data.body, .lines = &Data.rows, .blocks = &Data.blocks, .locals = &Data.locals };
+    return .{ .name = "object_scope", .source = fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .line = 21, .body = &Data.body, .lines = &Data.rows, .blocks = &Data.blocks, .locals = &Data.locals };
 }
 
 test "目标文件写出：词法块边界、存活范围与栈槽复用" {
@@ -222,10 +222,10 @@ test "目标文件写出：词法块边界、存活范围与栈槽复用" {
         const bytes = try elf.encode(a, &f);
         const obj = try coff.encode(a, &f);
         if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
         }
-        const vars = try mem.dupe(a, x64.Local, f.locals);
+        const vars = mem.dupe(a, x64.Local, f.locals);
         f.locals = vars;
         vars[3].ty = .i64; // 覆盖 first 的后四字节
         try #expect_error(error.invalid_object, f.layout(&arena, false));
@@ -233,7 +233,7 @@ test "目标文件写出：词法块边界、存活范围与栈槽复用" {
         vars[3].end = 22;
         try #expect_error(error.invalid_object, f.layout(&arena, false));
         vars[3].end = null;
-        const blocks = try mem.dupe(a, Block, f.blocks);
+        const blocks = mem.dupe(a, Block, f.blocks);
         f.blocks = blocks;
         blocks[2].begin = 20;
         try #expect_error(error.invalid_object, f.layout(&arena, false));
@@ -261,7 +261,7 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
         f.calls = &overlap;
         try #expect_error(error.invalid_object, f.layout(&arena, false));
         f.calls = overlap[0..1];
-        const body = try mem.dupe(a, u8, f.body);
+        const body = mem.dupe(a, u8, f.body);
         body[13] = 1;
         f.body = body;
         try #expect_error(error.invalid_object, f.layout(&arena, false));
@@ -343,8 +343,8 @@ test "目标文件写出：分支、调用、调试位置和展开表" {
             const frame = try win.layout(&arena, true);
             try #expect(obj[start .. start + frame.size()] == frame.code);
             if (dir) |d| {
-                try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{d}/{f.name}.o"), bytes);
-                try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{d}/{f.name}.obj"), obj);
+                try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.o"), bytes);
+                try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.obj"), obj);
             }
         }
     };

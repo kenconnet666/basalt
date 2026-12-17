@@ -102,10 +102,7 @@ pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
         _ = CloseHandle(h);
         return error.access_denied;
     }
-    b.files.put(b.a, f.handle, .{ .pos = 0, .append = opts.append }) catch {
-        _ = CloseHandle(h);
-        return error.out_of_memory;
-    };
+    b.files.put(b.a, f.handle, .{ .pos = 0, .append = opts.append });
     return f;
 }
 
@@ -119,7 +116,7 @@ pub fn ev_owns_file(b: *const Backend, h: i64) bool {
 
 pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null) return error.system_resources;
-    b.socks.put(b.a, s.handle, v6) catch return error.system_resources;
+    b.socks.put(b.a, s.handle, v6);
 }
 
 pub fn ev_forget_socket(b: *Backend, h: i64) void {
@@ -150,9 +147,7 @@ pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
         const f = end ?? continue;
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ok = CreateIoCompletionPort(h, b.port, 0, 0) != null;
-        if (ok) b.files.put(b.a, f.handle, .{ .pos = 0, .append = false }) catch {
-            ok = false;
-        };
+        if (ok) b.files.put(b.a, f.handle, .{ .pos = 0, .append = false });
         if (!ok) { // 接不上：收拾掉这个子进程
             for x in ends {
                 if (x) |y| {

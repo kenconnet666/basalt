@@ -6,13 +6,13 @@
 import std.io;
 import std.core.mem;
 import std.thread.tasks;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 pub fn main() !void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
 
-    const xs = mem.alloc(a, u64, 1000000) catch |err| { pool.deinit(); return err; };
+    const xs = mem.alloc(a, u64, 1000000);
     for *x, i in xs, [0..) { x.* = i as u64; }
     const total = tasks.parallel_reduce(pool, xs.len, .{ .min_range = 1000 }, 0 as u64, |r, acc| => {
         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x into sum;
@@ -23,12 +23,12 @@ pub fn main() !void {
     io.println($"sum {total} same {total == seq_total}");
 
     // 每块收进自己的 List，按块的先后接起来（保序）
-    var got = tasks.parallel_reduce(pool, 10000, .{ .min_range = 100 }, List(u32){}, |r, part| => {
+    var got = tasks.parallel_reduce(pool, 10000, .{ .min_range = 100 }, RawList(u32){}, |r, part| => {
         for i in [r.start..r.end) {
-            if (i % 3 == 0) part.push(a, i as u32) catch {};
+            if (i % 3 == 0) part.push(a, i as u32);
         }
     }, |acc, part| => {
-        acc.append_slice(a, part.items) catch {};
+        acc.append_slice(a, part.items);
         var p = part;
         p.deinit(a);
     });

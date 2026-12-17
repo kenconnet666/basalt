@@ -2,7 +2,7 @@
 
 import std.core.mem;
 import std.heap;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -59,7 +59,7 @@ pub fn os_args(a: mem.Allocator) !Args {
     var n: usize = 0;
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
-    const line = try mem.alloc(a, u8, len as usize);
+    const line = mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
     const exit_value: !Args = split_command_line(a, line);
     mem.free(a, line);
@@ -86,7 +86,7 @@ fn long_form(w: []u16, out: *[1024]u16) []const u16 {
 
 pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
-    var w: List(u16) = .{};
+    var w: RawList(u16) = .{};
     append_wide(a, path, &w, true) catch |err| { w.deinit(a); return err; };
     if (SetCurrentDirectoryW(w.items.ptr) == 0) { w.deinit(a); return error.not_found; };
     w.deinit(a);
@@ -115,7 +115,7 @@ pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
     var local: [256]u16 = undefined;
-    const wname = if (name.len < local.len) local[0..] else try mem.alloc(a, u16, name.len + 1);
+    const wname = if (name.len < local.len) local[0..] else mem.alloc(a, u16, name.len + 1);
     const run_os_env_var: Fn() !?[]u8 = || => {
         const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
         if (n <= 0) return null;
@@ -126,7 +126,7 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
         const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
         if (len == 0) {
             if (GetLastError() != 0) return null;
-            return try mem.alloc(a, u8, 0);
+            return mem.alloc(a, u8, 0);
         }
         if (len >= wval.len) return null;
         return try utf8_of(a, wval[0..len]);
@@ -138,9 +138,9 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
-    var wname: List(u16) = .{};
+    var wname: RawList(u16) = .{};
     append_wide(a, name, &wname, true) catch |err| { wname.deinit(a); return err; };
-    var wval: List(u16) = .{};
+    var wval: RawList(u16) = .{};
     const run_os_set_env: Fn() !void = || => {
         if (value != null) (try append_wide(a, value, &wval, true));
         if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
@@ -158,7 +158,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
-pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
+pub fn os_environ(a: mem.Allocator, bytes: *RawList(u8), ends: *RawList(usize)) !void {
     const block = GetEnvironmentStringsW() ?? return;
     var i: usize = 0;
     while (block[i] != 0) {
@@ -167,11 +167,11 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void 
         if (block[i] != '=') {
             const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
             const start = bytes.items.len;
-            bytes.ensure_capacity(a, start + len as usize) catch |err| { _ = FreeEnvironmentStringsW(block); return err; };
+            bytes.ensure_capacity(a, start + len as usize);
             _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
             bytes.items = bytes.items.ptr[0 .. start + len as usize];
-            ends.push(a, start) catch |err| { _ = FreeEnvironmentStringsW(block); return err; };
-            ends.push(a, bytes.items.len) catch |err| { _ = FreeEnvironmentStringsW(block); return err; };
+            ends.push(a, start);
+            ends.push(a, bytes.items.len);
         }
         i += n + 1;
     }
@@ -181,7 +181,7 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void 
 // UTF-16 → 新分配的 UTF-8
 fn utf8_of(a: mem.Allocator, w: []const u16) ![]u8 {
     const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
-    const out = try mem.alloc(a, u8, len as usize);
+    const out = mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
     return out;
 }
@@ -220,11 +220,11 @@ const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 
 fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const a = heap.gpa();
-    var line: List(u16) = .{};
+    var line: RawList(u16) = .{};
     command_line(a, cmd.argv, &line) catch |err| { line.deinit(a); return err; };
-    var dir_w: List(u16) = .{};
+    var dir_w: RawList(u16) = .{};
     if (cmd.cwd) |d| (append_wide(a, d, &dir_w, true) catch |err| { dir_w.deinit(a); line.deinit(a); return err; });
-    var app_w: List(u16) = .{};
+    var app_w: RawList(u16) = .{};
     if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| { app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; });
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
     const release: Fn() void = || => { for i in [0..3) {
@@ -250,7 +250,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
-    const attrs = mem.alloc(a, u8, attr_size) catch { rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.out_of_memory; };
+    const attrs = mem.alloc(a, u8, attr_size);
     if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) { mem.free(a, attrs); rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
     const run_spawn_windows: Fn() !Child = || => {
         if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
@@ -382,24 +382,24 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
     return n;
 }
 
-fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) !void {
-    var line: List(u8) = .{};
+fn command_line(a: mem.Allocator, argv: []const []const u8, out: *RawList(u16)) !void {
+    var line: RawList(u8) = .{};
     append_command_line(a, argv, &line) catch |err| { line.deinit(a); return err; };
     append_wide(a, line.items, out, true) catch |err| { line.deinit(a); return err; };
     line.deinit(a);
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
-fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) !void {
+fn append_wide(a: mem.Allocator, s: []const u8, out: *RawList(u16), zero: bool) !void {
     if (s.len > 0) {
         const n = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, null, 0);
         if (n <= 0) return error.invalid_argument;
-        const tmp = mem.alloc(a, u16, n as usize) catch return error.out_of_memory;
+        const tmp = mem.alloc(a, u16, n as usize);
         _ = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, tmp.ptr, n);
-        out.append_slice(a, tmp) catch { mem.free(a, tmp); return error.out_of_memory; };
+        out.append_slice(a, tmp);
         mem.free(a, tmp);
     }
-    if (zero) out.push(a, 0) catch return error.out_of_memory;
+    if (zero) out.push(a, 0);
 }
 
 extern fn CreateProcessW(app: ?[*]const u16, line: [*]u16, psa: ?*anyopaque, tsa: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, cwd: ?[*]const u16, si: *StartupInfo, pi: *ProcessInfo) i32;

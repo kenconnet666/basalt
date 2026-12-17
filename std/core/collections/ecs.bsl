@@ -17,7 +17,7 @@
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // 实体的句柄：下标 + 代数（下标重用时代数加一，旧的句柄就失效了）
 pub const Entity = struct {
@@ -27,9 +27,9 @@ pub const Entity = struct {
 
 // 一种组件的存储（稀疏集合）：entities、data 是密的、一一对应，sparse 是实体下标 → 在密的数组里的位置 + 1（0 是没有）
 pub const Store(C: type) = struct {
-    entities: List(u32) = .{},
-    data: List(C) = .{},
-    sparse: List(u32) = .{},
+    entities: RawList(u32) = .{},
+    data: RawList(C) = .{},
+    sparse: RawList(u32) = .{},
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
         self.entities.deinit(a);
@@ -49,14 +49,14 @@ pub const Store(C: type) = struct {
     }
 
     // 有了就换掉
-    pub fn put(self: *Self, a: mem.Allocator, e: u32, v: C) !void {
+    pub fn put(self: *Self, a: mem.Allocator, e: u32, v: C) void {
         if (self.pos(e)) |k| {
             self.data.items[k] = v;
             return;
         }
-        while (self.sparse.items.len <= e) (try self.sparse.push(a, 0));
-        try self.entities.push(a, e);
-        try self.data.push(a, v);
+        while (self.sparse.items.len <= e) (self.sparse.push(a, 0));
+        self.entities.push(a, e);
+        self.data.push(a, v);
         self.sparse.items[e] = self.data.items.len as u32;
     }
 
@@ -93,9 +93,9 @@ fn Base(A: type) type {
 // components：组件类型的元组（.{ Position, Velocity }）
 pub const World(comptime components: $T) = struct {
     stores: Stores(components) = .{},
-    gens: List(u32) = .{}, // 每个下标现在的代数
-    alive_at: List(bool) = .{},
-    free: List(u32) = .{}, // despawn 掉、可以重用的下标
+    gens: RawList(u32) = .{}, // 每个下标现在的代数
+    alive_at: RawList(bool) = .{},
+    free: RawList(u32) = .{}, // despawn 掉、可以重用的下标
     live: usize = 0,
 
     const n = #fields(T).len;
@@ -117,29 +117,29 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 新的实体，带着这些组件（组件的元组，可以是空的 .{}）
-    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) !Entity {
+    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) Entity {
         var e: Entity = undefined;
         if (self.free.pop()) |i| {
             e = .{ .index = i, .gen = self.gens.items[i] };
             self.alive_at.items[i] = true;
         } else {
             e = .{ .index = self.gens.items.len as u32, .gen = 0 };
-            try self.gens.push(a, 0);
-            try self.alive_at.push(a, true);
+            self.gens.push(a, 0);
+            self.alive_at.push(a, true);
         }
         self.live += 1;
-        for f in #fields(C) { (try self.add(a, e, #field(comps, f.name))); }
+        for f in #fields(C) { self.add(a, e, #field(comps, f.name)) catch unreachable; } // 刚造的实体不会失效
         return e;
     }
 
     // 删掉实体和它的组件；句柄已经失效的什么也不做
-    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) !void {
+    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) void {
         if (!self.alive(e)) return;
         for f in #fields(T) { _ = #field(self.stores, f.name).remove(e.index); }
         self.gens.items[e.index] += 1;
         self.alive_at.items[e.index] = false;
         self.live -= 1;
-        try self.free.push(a, e.index);
+        self.free.push(a, e.index);
     }
 
     pub fn alive(self: *const Self, e: Entity) bool {
@@ -154,7 +154,7 @@ pub const World(comptime components: $T) = struct {
     // 加上（有了就换掉）；实体失效了是 error.dead_entity
     pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) !void {
         if (!self.alive(e)) return error.dead_entity;
-        try self.store(V).put(a, e.index, v);
+        self.store(V).put(a, e.index, v);
     }
 
     // 去掉；没有这个组件（或者实体失效了）是 false
@@ -294,9 +294,9 @@ test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取�
     const a = testing.allocator();
     var w = Game{};
     const run_checks: Fn() !void = || => {
-        const e1 = try w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
-        const e2 = try w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
-        const e3 = try w.spawn(a, .{Position{ .x = 100 }});
+        const e1 = w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
+        const e2 = w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
+        const e3 = w.spawn(a, .{Position{ .x = 100 }});
         try w.add(a, e3, Health{ .hp = 3 });
         for _ in [0..3) {
             for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }
@@ -320,15 +320,15 @@ test "ecs：despawn 以后句柄失效，下标重用、代数加一；去掉组
     const a = testing.allocator();
     var w = Game{};
     const run_checks: Fn() !void = || => {
-        const e1 = try w.spawn(a, .{Health{ .hp = 1 }});
-        const e2 = try w.spawn(a, .{Health{ .hp = 2 }});
-        const e3 = try w.spawn(a, .{Health{ .hp = 3 }});
+        const e1 = w.spawn(a, .{Health{ .hp = 1 }});
+        const e2 = w.spawn(a, .{Health{ .hp = 2 }});
+        const e3 = w.spawn(a, .{Health{ .hp = 3 }});
         try #expect(w.remove(e1, Health)); // e3 挪到 e1 的位置上
         try #expect(w.get(e3, Health).!.hp == 3 and w.get(e2, Health).!.hp == 2 and w.get(e1, Health) == null);
-        try w.despawn(a, e2);
+        w.despawn(a, e2);
         try #expect(!w.alive(e2) and w.len() == 2 and w.get(e2, Health) == null);
         try #expect_error(error.dead_entity, w.add(a, e2, Health{ .hp = 9 }));
-        const e4 = try w.spawn(a, .{});
+        const e4 = w.spawn(a, .{});
         try #expect(e4.index == e2.index and e4.gen == e2.gen + 1 and w.alive(e4) and !w.alive(e2));
     };
     const result = run_checks();

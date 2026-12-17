@@ -75,7 +75,7 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
     if (size > 0 and size < (1 << 31)) {
         _ = posix.lseek(fd, 0, 0);
         const total = size as usize;
-        const out = mem.alloc(a, u8, total) catch return null;
+        const out = mem.alloc(a, u8, total);
         var at: usize = 0;
         while (at < total) {
             const n = read(fd, out[at..].ptr, total - at);
@@ -88,23 +88,19 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
     } else if (size == 0) {
         _ = posix.lseek(fd, 0, 0);
     }
-    var out: List(u8) = .{};
-    const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
+    var out = List(u8).init(a);
+    const buf = mem.alloc(a, u8, 65536); // 堆上：panic 可能发生在小栈的协程里
     while (true) {
         const n = read(fd, buf.ptr, 65536);
         if (n < 0) {
-            out.deinit(a);
+            out.deinit();
             mem.free(a, buf);
             return null;
         }
         if (n == 0) break;
-        out.append_slice(a, buf[0 .. n as usize]) catch {
-            out.deinit(a);
-            mem.free(a, buf);
-            return null;
-        };
+        out.append_slice(buf[0 .. n as usize]);
     }
-    const outcome: ?[]u8 = out.to_owned_slice(a) catch null;
+    const outcome: ?[]u8 = out.to_owned_slice();
     mem.free(a, buf);
     return outcome;
 }
@@ -124,7 +120,7 @@ pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
 }
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    const z = mem.alloc(a, u8, path.len + 1) catch return null;
+    const z = mem.alloc(a, u8, path.len + 1);
     for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
     const exit_value: ?[]u8 = read_z(a, z.ptr as [*:0]const u8);
@@ -136,24 +132,24 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
 pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
     if (posix.darwin) {
         var size: u32 = 4096;
-        const buf = mem.alloc(a, u8, 4096) catch return null;
+        const buf = mem.alloc(a, u8, 4096);
         if (_NSGetExecutablePath(buf.ptr, &size) != 0) {
             mem.free(a, buf);
             return null;
         }
         var n: usize = 0;
         while (n < buf.len and buf[n] != 0) n += 1;
-        const result = mem.dupe(a, u8, buf[0..n]) catch null;
+        const result = mem.dupe(a, u8, buf[0..n]);
         mem.free(a, buf);
         return result;
     }
-    const path = mem.alloc(a, u8, 4096) catch return null;
+    const path = mem.alloc(a, u8, 4096);
     const n = readlink("/proc/self/exe", path.ptr, 4095);
     if (n <= 0) {
         mem.free(a, path);
         return null;
     }
-    const copy = mem.dupe(a, u8, path[0 .. n as usize]) catch null;
+    const copy = mem.dupe(a, u8, path[0 .. n as usize]);
     mem.free(a, path);
     return copy;
 }

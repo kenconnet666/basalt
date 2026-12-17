@@ -2,13 +2,13 @@
 // 读进程自己的内存用 ReadProcessMemory（读不到返回失败、不会引发新的异常）；各模块的 .pdata 按需读进来缓存
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .unwind;
 
 extern fn GetModuleHandleExW(flags: u32, addr: usize, out: *?*anyopaque) i32;
 extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
 
-var modules: List(unwind.Module) = .{};
+var modules: RawList(unwind.Module) = .{};
 
 fn read_self(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     _ = ctx;
@@ -29,7 +29,7 @@ fn ensure_module(addr: u64, m: unwind.Mem) void {
         if (md.base == base) return;
     }
     const loaded = unwind.load_module(mem.c_allocator(), m, base) ?? unwind.Module{ .base, .size = 0, .pdata = &.{} };
-    modules.push(mem.c_allocator(), loaded) catch {};
+    modules.push(mem.c_allocator(), loaded);
 }
 
 // ctx 是 x64 的 CONTEXT；从它的寄存器展开，每一帧的指令地址写进 pcs，返回帧数（0 是不能展开）

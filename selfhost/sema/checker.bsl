@@ -10,7 +10,7 @@ C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹�
 import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
-import std.core.collections.{List, HashMap, Set};
+import std.core.collections.{RawList, HashMap, Set};
 import ..load;
 import ..platform;
 import .code_index;
@@ -56,8 +56,8 @@ pub const Diag = struct {
     code: []const u8,
     span: Span,
     message: []const u8,
-    notes: List(Note) = .{},
-    fixes: List(Fix) = .{},
+    notes: RawList(Note) = .{},
+    fixes: RawList(Fix) = .{},
 };
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类，同 C++ 的 kWarningKinds / kWarningCodes
@@ -175,7 +175,7 @@ fn run_type_blocks(w: *World) void {
         const nd = tb.ty.named().!;
         const x = Ctx.in_type(w, tb.ty);
         const site: ?Span = if (nd.ctor != null and nd.site.end > nd.site.begin) nd.site else null;
-        run_comptime_block(x, tb.node, fmt.alloc_print(x.c.al(), $"{nd.name}.comptime.{tb.index + 1}").!, site);
+        run_comptime_block(x, tb.node, fmt.alloc_print(x.c.al(), $"{nd.name}.comptime.{tb.index + 1}"), site);
         drain(w);
     }
 }
@@ -187,7 +187,7 @@ pub fn check_world(w: *World) void {
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
     for *m in w.mods { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
-        for n, i in m.ct_decls.items, [0..) { run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}").!, null); }
+        for n, i in m.ct_decls.items, [0..) { run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null); }
     }
     drain(w);
     run_type_blocks(w);
@@ -261,15 +261,15 @@ fn drain(w: *World) void {
 pub const Checker = struct {
     w: *World,
     unit: u32,
-    symbols: List(Symbol) = .{}, // 收的先后（同 C++ 的 order_）
+    symbols: RawList(Symbol) = .{}, // 收的先后（同 C++ 的 order_）
     syms: HashMap([]const u8, u32) = .{}, // 这个模块的声明和 import → symbols 的下标
     auto_syms: HashMap([]const u8, u32) = .{}, // index.bsl 的 auto import → symbols 的下标
-    globs: List(Glob) = .{},
-    ops: HashMap([]const u8, List(u32)) = .{}, // 模块里写的、import 进来的运算符（operator∪ → symbols 的下标；同一个运算符能有几份，几个模块的能一起 import）
-    ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
-    test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
+    globs: RawList(Glob) = .{},
+    ops: HashMap([]const u8, RawList(u32)) = .{}, // 模块里写的、import 进来的运算符（operator∪ → symbols 的下标；同一个运算符能有几份，几个模块的能一起 import）
+    ct_decls: RawList(*ast.Node) = .{}, // 顶层的 comptime { … }
+    test_decls: RawList(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,
-    bodies: List(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
+    bodies: RawList(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
     next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
     fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
@@ -400,16 +400,16 @@ pub const World = struct {
     prog: *load.Program,
     types: *types.TypeTable,
     opts: Options = .{},
-    diags: List(Diag) = .{},
+    diags: RawList(Diag) = .{},
     last: ?usize = null, // 刚报的那条（附注、改法加给它）；刚报的警告被 @allow 消掉了是 null
-    allows: []List(Allow) = &.{}, // 每个模块（文件）的
+    allows: []RawList(Allow) = &.{}, // 每个模块（文件）的
     mods: []Checker = &.{},
-    functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
-    globals: List(*hir.Global) = .{},
+    functions: RawList(*hir.Function) = .{}, // 要生成的函数（定了签名的）
+    globals: RawList(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 codegen/emit.bsl 排；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
-    error_switches: List(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
+    error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     frames_ok: bool = false, // 协程的帧函数（std.core.co 的 frame_alloc / frame_free）找到了
     frame_alloc: ?*hir.Function = null, // 生成时协程调它们（HIR 里没有这两个调用）
@@ -419,19 +419,19 @@ pub const World = struct {
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
-    attr_sets: List([]*hir.Expr) = .{},
+    attr_sets: RawList([]*hir.Expr) = .{},
     doc_lines: HashMap(u32, LineIndex) = .{}, // #doc / #decls / #params 读文档注释：模块的行表（用到才建）
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
-    escapes: List(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
+    escapes: RawList(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escapes_reported: bool = false,
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
-    vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
-    embedded: List([]const u8) = .{}, // #embed_file 读进来的：路径、内容、路径、内容……（整个程序没变的那条快路要连它们一起比，driver/build.bsl）
-    type_blocks: List(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
+    vectorize_required: RawList(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
+    embedded: RawList([]const u8) = .{}, // #embed_file 读进来的：路径、内容、路径、内容……（整个程序没变的那条快路要连它们一起比，driver/build.bsl）
+    type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
     // 泛型的类型实参只要类型对象（实例按名字分）：解析实参时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
-    pending_named: List(*Type) = .{},
+    pending_named: RawList(*Type) = .{},
     shallow_args: u32 = 0, // 正在解析泛型的类型实参（大于 0 时 type_decl 只建对象）
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
@@ -441,8 +441,8 @@ pub const World = struct {
         self.types.layout = self.opts.target.layout(); // usize 的宽度、#size_of 按目标
         self.consts = mem.Arena.init(self.a);
         const n = self.prog.units.items.len;
-        self.allows = mem.alloc(self.a, List(Allow), n).!;
-        self.mods = mem.alloc(self.a, Checker, n).!;
+        self.allows = mem.alloc(self.a, RawList(Allow), n);
+        self.mods = mem.alloc(self.a, Checker, n);
         for i in [0..n) {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
@@ -451,34 +451,34 @@ pub const World = struct {
 
     // 记下用到的错误名（error.x、错误集里列的、switch 的分支、#expect 的 expect_failed）
     pub fn note_error(self: *World, name: []const u8) void {
-        _ = self.error_names.put(self.a, name).!;
+        _ = self.error_names.put(self.a, name);
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
         if (severity == .error_) self.errors += 1;
         self.last = self.diags.items.len;
-        self.diags.push(self.a, .{ .severity, .code, .span, .message }).!;
+        self.diags.push(self.a, .{ .severity, .code, .span, .message });
     }
 
     // 给刚报的那条加一个改法（刚报的被 @allow 消掉了就不加）
     pub fn fix(self: *World, title: []const u8, edits: []const Edit) void {
         const i = self.last ?? return;
-        self.diags.items[i].fixes.push(self.a, .{ .title, .edits = mem.dupe(self.a, Edit, edits).! }).!;
+        self.diags.items[i].fixes.push(self.a, .{ .title, .edits = mem.dupe(self.a, Edit, edits) });
     }
 
     // first 以后报的每一条都加这条附注
     pub fn note_since(self: *World, first: usize, span: Span, message: []const u8) void {
-        for *d in self.diags.items[first..] { d.notes.push(self.a, .{ .span, .message }).!; }
+        for *d in self.diags.items[first..] { d.notes.push(self.a, .{ .span, .message }); }
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
         const i = self.last ?? return;
-        self.diags.items[i].notes.push(self.a, .{ .span, .message }).!;
+        self.diags.items[i].notes.push(self.a, .{ .span, .message });
     }
 
     // 查完：警告按它所在的包调（同 C++ 的驱动，build.md 第 4.5 节）——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn adjust_warnings(self: *World) void {
-        var kept: List(Diag) = .{};
+        var kept: RawList(Diag) = .{};
         for d in self.diags.items {
             var x = d;
             if (d.severity == .warning or d.severity == .hint) {
@@ -494,7 +494,7 @@ pub const World = struct {
                     }
                 }
             }
-            kept.push(self.a, x).!;
+            kept.push(self.a, x);
         }
         self.diags = kept;
     }

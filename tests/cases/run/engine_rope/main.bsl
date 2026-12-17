@@ -12,7 +12,7 @@
 import std.core.mem;
 import std.thread.tasks;
 import std.core.testing;
-import std.core.{List};
+import std.core.{List, RawList};
 import engine.rope;
 
 const Rope = rope.Rope;
@@ -66,10 +66,10 @@ const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", 
 
 // 随机文字：ASCII、换行、制表符、两三四字节的字
 fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) ![]u8 {
-    var s: List(u8) = .{};
-    for _ in [0..pieces) { (s.append_slice(a, alphabet[rng.below(alphabet.len)]) catch |err| { s.deinit(a); return err; }); }
-    const outcome: ![]u8 = s.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { s.deinit(a); }
+    var s = List(u8).init(a);
+    for _ in [0..pieces) { (s.append_slice(alphabet[rng.below(alphabet.len)])); }
+    const outcome: ![]u8 = s.to_owned_slice();
+    if (outcome) |_| {} else |_| { s.deinit(); }
     return outcome;
 }
 
@@ -83,12 +83,12 @@ fn random_boundary(rng: *Rng, s: []const u8) usize {
 fn check_all_positions(r: *const Rope, s: []const u8) !void {
     try #expect(r.size() == s.len);
     try #expect(r.summary().* == TextSummary.of(s));
-    var line_starts: List(usize) = .{};
     const a = testing.allocator();
+    var line_starts = List(usize).init(a);
     const run_check_all_positions: Fn() !void = || => {
-        try line_starts.push(a, 0);
+        line_starts.push(0);
         for c, i in s, [0..) {
-            if (c == '\n') (try line_starts.push(a, i + 1));
+            if (c == '\n') (line_starts.push(i + 1));
         }
         try #expect(r.line_count() as usize == line_starts.len());
         for st, row in line_starts.items, [0..) {
@@ -110,7 +110,7 @@ fn check_all_positions(r: *const Rope, s: []const u8) !void {
         }
     };
     const result = run_check_all_positions();
-    line_starts.deinit(a);
+    line_starts.deinit();
     return result;
 }
 
@@ -162,8 +162,8 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     const a = testing.allocator();
     var rng = Rng{ .s = 1234 };
     const start = try random_text(a, &rng, 3000);
-    var ref: List(u8) = .{};
-    ref.append_slice(a, start) catch |err| { ref.deinit(a); mem.free(a, start); return err; };
+    var ref: RawList(u8) = .{};
+    ref.append_slice(a, start);
     var r = Rope.from_text(a, null, ref.items);
     #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
     for round in [0..3000) {
@@ -181,10 +181,10 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
         const ins = random_text(a, &rng, if (rng.below(20) == 0) rng.below(400) else rng.below(4)) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
         const with = if (rng.below(10) == 0) ins[0..0] else ins;
         r.replace(a, lo, hi, with);
-        var next: List(u8) = .{};
-        next.append_slice(a, ref.items[0..lo]) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
-        next.append_slice(a, with) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
-        next.append_slice(a, ref.items[hi..]) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+        var next: RawList(u8) = .{};
+        next.append_slice(a, ref.items[0..lo]);
+        next.append_slice(a, with);
+        next.append_slice(a, ref.items[hi..]);
         ref.deinit(a);
         ref = next;
         #expect(r.size() == ref.len()) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
@@ -230,22 +230,22 @@ test "快照和原文互不影响" {
     #expect(snap.equals(text)) catch |err| { snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     #expect(snap.check()) catch |err| { snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     #expect(r.check()) catch |err| { snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    var expect: List(u8) = .{};
-    expect.append_slice(a, text[0..at]) catch |err| { expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    expect.append_slice(a, "插入") catch |err| { expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    expect.append_slice(a, text[at..]) catch |err| { expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    var cut: List(u8) = .{};
-    cut.append_slice(a, expect.items[0..lo]) catch |err| { cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    cut.append_slice(a, expect.items[hi..]) catch |err| { cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(r.equals(cut.items)) catch |err| { cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    var expect: RawList(u8) = .{};
+    expect.append_slice(a, text[0..at]);
+    expect.append_slice(a, "插入");
+    expect.append_slice(a, text[at..]);
+    var cut = List(u8).init(a);
+    cut.append_slice(expect.items[0..lo]);
+    cut.append_slice(expect.items[hi..]);
+    #expect(r.equals(cut.items)) catch |err| { cut.deinit(); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var b = snap.clone();
     b.append(a, &r);
-    var both: List(u8) = .{};
-    both.append_slice(a, text) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    both.append_slice(a, cut.items) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(b.equals(both.items)) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(b.check()) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(snap.equals(text)) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    var both = List(u8).init(a);
+    both.append_slice(text);
+    both.append_slice(cut.items);
+    #expect(b.equals(both.items)) catch |err| { both.deinit(); b.deinit(a); cut.deinit(); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    #expect(b.check()) catch |err| { both.deinit(); b.deinit(a); cut.deinit(); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    #expect(snap.equals(text)) catch |err| { both.deinit(); b.deinit(a); cut.deinit(); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var fresh = Rope.from_text(a, null, cut.items);
     const run_checks: Fn() !void = || => {
         try #expect(r.same_text(&fresh)); // 分块不同、内容相同
@@ -253,9 +253,9 @@ test "快照和原文互不影响" {
     };
     const result = run_checks();
     fresh.deinit(a);
-    both.deinit(a);
+    both.deinit();
     b.deinit(a);
-    cut.deinit(a);
+    cut.deinit();
     expect.deinit(a);
     snap.deinit(a);
     r.deinit(a);
@@ -310,22 +310,22 @@ test "slice、append、按行和按块遍历" {
     #expect(l3 == text[s3..r.line_end(3)]) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     #expect(from3.last_row() == 3) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     // 按块：正着拼回原文、倒着走回开头；read 给 tree-sitter 用
-    var forward: List(u8) = .{};
+    var forward = List(u8).init(a);
     var cs = r.chunks(0);
-    while (cs.valid()) : (cs.next()) (forward.append_slice(a, cs.text()) catch |err| { cs.deinit(a); forward.deinit(a); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; });
-    #expect(forward.items == text) catch |err| { cs.deinit(a); forward.deinit(a); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    while (cs.valid()) : (cs.next()) (forward.append_slice(cs.text()));
+    #expect(forward.items == text) catch |err| { cs.deinit(a); forward.deinit(); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var back = r.chunks(r.size());
     var pieces: usize = 0;
     while (back.valid()) : (back.prev()) pieces += 1;
-    #expect(pieces >= text.len / 128) catch |err| { back.deinit(a); cs.deinit(a); forward.deinit(a); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    #expect(pieces >= text.len / 128) catch |err| { back.deinit(a); cs.deinit(a); forward.deinit(); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var reader = r.chunks(0);
-    var read_all: List(u8) = .{};
+    var read_all = List(u8).init(a);
     const run_checks: Fn() !void = || => {
         var o: usize = 0;
         while (o < r.size()) {
             const v = reader.read(o);
             try #expect(v.len > 0);
-            try read_all.append_slice(a, v);
+            read_all.append_slice(v);
             o += v.len;
         }
         try #expect(read_all.items == text);
@@ -333,11 +333,11 @@ test "slice、append、按行和按块遍历" {
         try #expect(reader.read(37) == text[37..reader.end()]);
     };
     const result = run_checks();
-    read_all.deinit(a);
+    read_all.deinit();
     reader.deinit(a);
     back.deinit(a);
     cs.deinit(a);
-    forward.deinit(a);
+    forward.deinit();
     from3.deinit(a);
     lines.deinit(a);
     rest.deinit(a);

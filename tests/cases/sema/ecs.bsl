@@ -15,10 +15,7 @@ pub fn main() void {
     var t = Twice{};
     t.deinit(a);
     var w = Game{};
-    const e = w.spawn(a, .{Position{ .x = 1 }}) catch {
-        w.deinit(a);
-        return;
-    };
+    const e = w.spawn(a, .{Position{ .x = 1 }});
     w.add(a, e, Other{}) catch {}; // #error(S029): 'Other' isn't one of its components
     for .{ p, o } in (w.query(.{ *Position, Missing })) { // #error(S029): 'Missing' isn't one of its components
         _ = p;

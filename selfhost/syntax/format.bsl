@@ -9,7 +9,7 @@
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .lexer.{Tok, Token, Diags, block_mark, block_comment_end};
 import .ast.{Node, Capture, InitItem, Module};
 import .lexer;
@@ -57,7 +57,7 @@ fn trim_right(s: []const u8) []const u8 {
 }
 
 // 两个记号之间的空白和注释（注释不出记号）；after 是最后一个东西到下一个记号之间的换行数
-fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(Comment), after: *u32) !void {
+fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *RawList(Comment), after: *u32) !void {
     var newlines: u32 = 0;
     var spaces: u32 = 0;
     var i = from;
@@ -72,7 +72,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
             while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
             if (block_mark(text, bol) == .open) { // //* … *// 的块（能嵌套）：整块是一个，里面的换行不算
                 const e = if (block_comment_end(text, bol)) |x| #min(x, to) else to;
-                try out.push(a, .{ .begin = i, .end = e, .newlines, .spaces });
+                out.push(a, .{ .begin = i, .end = e, .newlines, .spaces });
                 newlines = 0;
                 spaces = 0;
                 i = e;
@@ -81,7 +81,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
             var end = i;
             while (end < to and text[end] != '\n') end += 1;
             const trimmed = trim_right(text[i..end]);
-            try out.push(a, .{ .begin = i, .end = i + (trimmed.len as u32), .newlines, .spaces });
+            out.push(a, .{ .begin = i, .end = i + (trimmed.len as u32), .newlines, .spaces });
             newlines = 0;
             spaces = 0;
             i = end;
@@ -94,7 +94,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
 }
 
 // 比较用的注释：各行去掉行尾空白，续行去掉缩进（多行的注释跟着代码重新缩进）
-fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) !void {
+fn comment_key(a: mem.Allocator, text: []const u8, out: *RawList(u8)) !void {
     var first = true;
     var start: usize = 0;
     var i: usize = 0;
@@ -102,12 +102,12 @@ fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) !void {
         if (i < text.len and text[i] != '\n') continue;
         var l = text[start..i];
         if (!first) {
-            try out.push(a, '\n');
+            out.push(a, '\n');
             var k: usize = 0;
             while (k < l.len and l[k] == ' ') k += 1;
             l = l[k..];
         }
-        try out.append_slice(a, trim_right(l));
+        out.append_slice(a, trim_right(l));
         first = false;
         start = i + 1;
     }
@@ -138,8 +138,8 @@ const Formatter = struct {
     t: []Token,
     role: []Role,
     snug: []bool,
-    out: List(u8) = .{},
-    stack: List(Open) = .{},
+    out: RawList(u8) = .{},
+    stack: RawList(Open) = .{},
     code_line: u32 = 0, // 已经开始的代码行数
     indent: u32 = 0, // 当前代码行的缩进
     orig_indent: u32 = 0, // 当前代码行在原文里的缩进
@@ -153,7 +153,7 @@ const Formatter = struct {
     }
 
     fn run(self: *Formatter, m: *const Module) ![]u8 {
-        var nodes: List(*Node) = .{};
+        var nodes: RawList(*Node) = .{};
         const run_run: Fn() ![]u8 = || => {
             for d in m.decls { (try ast.walk(self.a, d, &nodes)); }
             for n in nodes.items { self.mark(n); }
@@ -165,10 +165,10 @@ const Formatter = struct {
                 if (self.kind(i) == .eof) break;
                 if (!fresh and self.last != npos) (try self.spaces(self.space_before(i)));
                 const j = if (self.kind(i) == .istring_begin) self.istring_end(i) else i;
-                try self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]);
+                self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]);
                 const k = self.kind(i);
                 if (is_open(k)) {
-                    try self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line });
+                    self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line });
                 } else if (is_close(k) and self.stack.items.len > 0) {
                     self.stack.items = self.stack.items[0..^1];
                 }
@@ -177,7 +177,7 @@ const Formatter = struct {
                 from = self.t[j].end;
                 i = j;
             }
-            try self.out.push(self.a, '\n');
+            self.out.push(self.a, '\n');
             if (self.out.items.len == 1) self.out.clear(); // 空文件还是空的
             return self.out.to_owned_slice(self.a);
         };
@@ -513,7 +513,7 @@ const Formatter = struct {
     }
 
     fn spaces(self: *Formatter, n: u32) !void {
-        for _ in [0..n) { (try self.out.push(self.a, ' ')); }
+        for _ in [0..n) { (self.out.push(self.a, ' ')); }
     }
 
     // 一个注释（原文里的 [begin, end)）：//* … *// 的块，后面的行跟着 //* 那一行挪了多少列就挪多少（只动开头的空格，
@@ -521,7 +521,7 @@ const Formatter = struct {
     fn comment(self: *Formatter, begin: u32, end: u32) !void {
         const body = self.text[begin..end];
         if (body.index_of_byte('\n') == null) {
-            try self.out.append_slice(self.a, trim_right(body));
+            self.out.append_slice(self.a, trim_right(body));
             return;
         }
         var bol = begin;
@@ -536,7 +536,7 @@ const Formatter = struct {
             if (i < body.len and body[i] != '\n') continue;
             var l = trim_right(body[start..i]);
             if (!first) {
-                try self.out.push(self.a, '\n');
+                self.out.push(self.a, '\n');
                 var lead: usize = 0;
                 while (lead < l.len and l[lead] == ' ') lead += 1;
                 if (l.len > 0) {
@@ -544,7 +544,7 @@ const Formatter = struct {
                     l = l[lead..];
                 }
             }
-            try self.out.append_slice(self.a, l);
+            self.out.append_slice(self.a, l);
             first = false;
             start = i + 1;
         }
@@ -554,7 +554,7 @@ const Formatter = struct {
     fn new_line(self: *Formatter, newlines: u32, next: usize, comment_line: bool) !void {
         if (self.out.items.len > 0) { // 括号刚开的下一行、括号要关的上一行不留空行
             const blank = newlines >= 2 and !self.after_open and (comment_line or !is_close(self.kind(next)));
-            try self.out.append_slice(self.a, if (blank) "\n\n" else "\n");
+            self.out.append_slice(self.a, if (blank) "\n\n" else "\n");
         }
         if (comment_line) self.after_open = false;
         var cont = false;
@@ -573,7 +573,7 @@ const Formatter = struct {
     // 两个记号之间的注释和换行；返回下一个记号是不是另起一行
     fn emit_gap(self: *Formatter, from: u32, next: usize) !bool {
         var after: u32 = 0;
-        var cs: List(Comment) = .{};
+        var cs: RawList(Comment) = .{};
         const run_emit_gap: Fn() !bool = || => {
             try gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
             for c in cs.items {
@@ -614,10 +614,10 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) !boo
     var d = Diags{ .a };
     const ty = lexer.lex(a, yt, &d) catch |err| { d.deinit(); return err; };
     if (d.list.items.len > 0 or tx.len != ty.len) { mem.free(a, ty); d.deinit(); return false; };
-    var cx: List(Comment) = .{};
-    var cy: List(Comment) = .{};
-    var kx: List(u8) = .{};
-    var ky: List(u8) = .{};
+    var cx: RawList(Comment) = .{};
+    var cy: RawList(Comment) = .{};
+    var kx: RawList(u8) = .{};
+    var ky: RawList(u8) = .{};
     const run_same_code: Fn() !bool = || => {
         for i in [0..tx.len) {
             if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
@@ -659,9 +659,9 @@ pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
     const toks = lexer.lex(al, text, &diags) catch |err| { diags.deinit(); arena.deinit(); return err; };
     const m = parser.parse_tokens(al, text, toks, &diags);
     if (diags.list.items.len > 0) { diags.deinit(); arena.deinit(); return null; }; // 语法错的不格式化
-    const role = mem.alloc(al, Role, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
+    const role = mem.alloc(al, Role, toks.len + 1);
     for *r in role { r.* = .none; }
-    const snug = mem.alloc(al, bool, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
+    const snug = mem.alloc(al, bool, toks.len + 1);
     for *s in snug { s.* = false; }
     var f = Formatter{ .a, .text, .t = toks, .role, .snug };
     const run_format: Fn() !?[]u8 = || => {
@@ -684,7 +684,7 @@ pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
 import std.core.testing;
 
 fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
-    return (try format(a, text)) ?? (try mem.dupe(a, u8, "<format failed>"));
+    return (try format(a, text)) ?? (mem.dupe(a, u8, "<format failed>"));
 }
 
 test "自举的格式化：记号之间的空格、缩进、空行、注释、幂等（C++ 版的用例照搬）" {

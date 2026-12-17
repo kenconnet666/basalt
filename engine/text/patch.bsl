@@ -11,14 +11,14 @@
 
 import std.core.mem;
 import std.core.text.diff;
-import std.core.{List};
+import std.core.{RawList};
 import engine.text.sum_tree.{Bias};
 
 // 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（std 的差异给的也是它）
 pub const Edit = diff.Edit;
 
 pub const Patch = struct {
-    edits: List(Edit) = .{},
+    edits: RawList(Edit) = .{},
 
     // edits 要按旧坐标排好、互不重叠，新坐标和旧坐标一致（每段之间不变的部分一样长）；debug 档查
     pub fn init(a: mem.Allocator, edits: []const Edit) !Patch {
@@ -43,7 +43,7 @@ pub const Patch = struct {
         } else if (e.old_start != e.new_start) {
             #panic("patch: the first edit's unchanged prefix differs");
         }
-        try self.edits.push(a, e);
+        self.edits.push(a, e);
     }
 
     // 旧坐标 → 新坐标。落在被换掉的区间里（含起点、不含终点）或纯插入的位置上时：left 到换上的开头，right 到结尾
@@ -91,7 +91,7 @@ pub const Patch = struct {
                 .old_end = ((end as i64) - dx) as usize,
                 .new_start = ((start as i64) + start_dy) as usize,
                 .new_end = ((end as i64) + dy) as usize,
-            }) catch |err| { out.deinit(a); return err; };
+            });
         }
         const outcome: !Patch = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
@@ -101,8 +101,8 @@ pub const Patch = struct {
     // 新 → 旧
     pub fn invert(self: *const Patch, a: mem.Allocator) !Patch {
         var out = Patch{};
-        out.edits.ensure_capacity(a, self.edits.len()) catch |err| { out.deinit(a); return err; };
-        for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| { out.deinit(a); return err; }); }
+        out.edits.ensure_capacity(a, self.edits.len());
+        for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end })); }
         const outcome: !Patch = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         return outcome;

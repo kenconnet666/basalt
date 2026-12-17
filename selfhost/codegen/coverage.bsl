@@ -12,7 +12,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.hash;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{RawList, HashMap};
 import ..sema.hir;
 import ..sema.checker.{Span};
 import .llvm;
@@ -44,8 +44,8 @@ pub const State = struct {
     file: u32,
     name_var: *llvm.Value, // __profn_<名字>
     ids: HashMap(*const anyopaque, u32) = .{}, // 一段代码（HIR 节点）→ 计数：同一段生成几次的（清理操作每个出口抄一份）用同一个
-    regions: List(Region) = .{},
-    incs: List(*llvm.Value) = .{}, // 插的 llvm.instrprof.increment：哈希和计数的个数生成完才知道
+    regions: RawList(Region) = .{},
+    incs: RawList(*llvm.Value) = .{}, // 插的 llvm.instrprof.increment：哈希和计数的个数生成完才知道
     counters: u32 = 0,
     exits: u32 = 0, // 跳出的次数（块里看一条语句前后变没变）
 };
@@ -60,10 +60,10 @@ pub fn begin(e: *Emitter, f: *hir.Function) void {
     if (!on(e, f.unit) or body.span.unit != f.unit) return;
     const a = e.names.allocator();
     var len: usize = 0;
-    const name = mem.dupe(a, u8, e.api.get_value_name2(e.func, &len).![0..len]).!;
+    const name = mem.dupe(a, u8, e.api.get_value_name2(e.func, &len).![0..len]);
     // 函数名的全局变量（同 LLVM 的 createPGOFuncNameVar：内部的、不跨编译单元）
     const init = e.api.const_string_in_context2(e.ctx, name.ptr, name.len, 1);
-    const g = e.api.add_global(e.m, e.api.type_of(init), e.z(fmt.alloc_print(a, $"__profn_{name}").!));
+    const g = e.api.add_global(e.m, e.api.type_of(init), e.z(fmt.alloc_print(a, $"__profn_{name}")));
     e.api.set_initializer(g, init);
     e.api.set_global_constant(g, 1);
     e.api.set_linkage(g, .private);
@@ -78,10 +78,10 @@ pub fn count(e: *Emitter, key: *const anyopaque, from: Span, to: Span) void {
     if (st.ids.get(key)) |existing| id = existing else {
         const k = st.counters;
         st.counters += 1;
-        st.ids.put(e.a, key, k).!;
+        st.ids.put(e.a, key, k);
         const p1 = pos(e, from.unit, from.begin);
         const p2 = pos(e, to.unit, to.end);
-        st.regions.push(e.a, .{ .counter = k, .file = from.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
+        st.regions.push(e.a, .{ .counter = k, .file = from.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] });
         id = k;
     }
     if (e.terminated()) return;
@@ -105,7 +105,7 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     st.counters += 2;
     const p1 = pos(e, span.unit, span.begin);
     const p2 = pos(e, span.unit, span.end);
-    st.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
+    st.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] });
     const bt = e.new_block("cov.true");
     const bf = e.new_block("cov.false");
     hint(e, e.cond_br(c, bt, bf), cond);
@@ -150,15 +150,15 @@ pub fn end(e: *Emitter) void {
         e.api.set_operand(call, 2, e.i32_const(st.counters));
     }
     const a = e.names.allocator();
-    const regions = mem.dupe(a, Region, st.regions.items).!;
-    e.cov_fns.push(e.a, .{ .name = st.name.ptr, .name_len = st.name.len, .hash = digest, .file = st.file, .regions = regions.ptr, .region_count = regions.len }).!;
+    const regions = mem.dupe(a, Region, st.regions.items);
+    e.cov_fns.push(e.a, .{ .name = st.name.ptr, .name_len = st.name.len, .hash = digest, .file = st.file, .regions = regions.ptr, .region_count = regions.len });
     release();
 }
 
 fn increment(e: *Emitter, st: *State, id: u32) void {
     // 计数的个数、函数的哈希生成完才知道：先写 0，end 填
     const call = e.call_intrinsic("llvm.instrprof.increment", &.{}, &.{ st.name_var, e.api.const_int(e.int_t(64), 0, 0), e.i32_const(0), e.i32_const(id) });
-    st.incs.push(e.a, call).!;
+    st.incs.push(e.a, call);
 }
 
 // 偏移所在的行、列（从 1 数）

@@ -73,7 +73,7 @@ fn record_key(key: Key) u64 {
 @inline(.never)
 fn check_map(a: mem.Allocator, key: Key) !void {
     var map: HashMap(Key, u32) = .{};
-    map.put(a, key, 42) catch |err| { map.deinit(a); return err; };
+    map.put(a, key, 42);
     var buf = [_]u8{ 65, 0, 66 };
     const got = map.get(Key{ .name = &buf, .age = key.age, .live = key.live });
     map.deinit(a);

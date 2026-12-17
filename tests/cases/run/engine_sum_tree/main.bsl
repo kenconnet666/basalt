@@ -8,7 +8,7 @@
 import std.core.mem;
 import std.thread.tasks;
 import std.core.testing;
-import std.core.{List};
+import std.core.{List, RawList};
 import engine.sum_tree;
 
 // 项是整数，摘要是个数和总和
@@ -81,12 +81,12 @@ const Snapshot = struct { tree: IntTree, items: []u32 };
 test "随机切开、拼接、就地改叶子后和数组一致，结构合规，快照不受影响" {
     const a = testing.allocator();
     var rng = Rng{ .s = 7 };
-    var ref: List(u32) = .{};
-    for i in [0..300) { (ref.push(a, i as u32) catch |err| { ref.deinit(a); return err; }); }
+    var ref: RawList(u32) = .{};
+    for i in [0..300) { (ref.push(a, i as u32)); }
     var tree = IntTree.from_items(a, null, ref.items);
     #expect(valid(&tree)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
     #expect(equals(&tree, ref.items)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
-    var snaps: List(Snapshot) = .{};
+    var snaps = List(Snapshot).init(a);
     const release: Fn() void = || => {
         for *sn in snaps.items {
             sn.tree.deinit(a);
@@ -125,7 +125,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                 });
                 if (ok) replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
             } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
-                try snaps.push(a, .{ .tree = tree.clone(), .items = try mem.dupe(a, u32, ref.items) });
+                snaps.push(.{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) });
             }
             try #expect(valid(&tree));
             try #expect(tree.summary().count == ref.len() as u64);
@@ -156,18 +156,18 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
         }
     };
     const result = run_checks();
-    release(); snaps.deinit(a);
+    release(); snaps.deinit();
     tree.deinit(a);
     ref.deinit(a);
     return result;
 }
 
 // ref 里 [lo, hi) 换成 with
-fn replace(a: mem.Allocator, ref: *List(u32), lo: usize, hi: usize, with: []const u32) !void {
-    var out: List(u32) = .{};
-    try out.append_slice(a, ref.items[0..lo]);
-    try out.append_slice(a, with);
-    try out.append_slice(a, ref.items[hi..]);
+fn replace(a: mem.Allocator, ref: *RawList(u32), lo: usize, hi: usize, with: []const u32) !void {
+    var out: RawList(u32) = .{};
+    out.append_slice(a, ref.items[0..lo]);
+    out.append_slice(a, with);
+    out.append_slice(a, ref.items[hi..]);
     ref.deinit(a);
     ref.* = out;
 }
@@ -175,7 +175,7 @@ fn replace(a: mem.Allocator, ref: *List(u32), lo: usize, hi: usize, with: []cons
 test "大量项并行建树，高度是对数级" {
     const a = testing.allocator();
     const pool = try tasks.Pool.init(a, .{ .threads = 3 }); // 真开线程：叶子分块在几个线程上建
-    const ref = mem.alloc(a, u32, 100000) catch |err| { pool.deinit(); return err; };
+    const ref = mem.alloc(a, u32, 100000);
     for *x, i in ref, [0..) { x.* = (i * 3) as u32; }
     var t = IntTree.from_items(a, pool, ref);
     const run_checks: Fn() !void = || => {

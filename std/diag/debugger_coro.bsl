@@ -2,7 +2,7 @@
 // 保存的恢复地址和状态取自被调试进程，变量的作用域与偏移来自对应映像的调试记录。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .runtime.coro.{CoroHeader};
 import .sym.frame.{coro_marker};
 import .debugger.{Debugger, Symbols, ValueRef, LocalValue, read_value};
@@ -44,11 +44,11 @@ pub const Suspension = struct {
     pub fn view(self: Suspension, d: *Debugger, out: mem.Allocator, s: *Symbols) ?LocalValue {
         // 已完成时只能用销毁入口和初始标记确认身份，不能重新暴露已结束的局部变量。
         const state = if (self.done) 0 else self.state;
-        const marker = fmt.alloc_print(out, $"{coro_marker}{state}") catch return null;
+        const marker = fmt.alloc_print(out, $"{coro_marker}{state}");
         const pc = self.location(s, marker) ?? return null;
         const where = d.locate(out, if (state == 0) self.entry else pc) ?? return null;
-        const status = if (self.done) "completed" else if (state == 0) "initial" else fmt.alloc_print(out, $"state {state} at {where.file}:{where.line}") catch return null;
-        const text = fmt.alloc_print(out, $"{where.func} ({status})") catch return null;
+        const status = if (self.done) "completed" else if (state == 0) "initial" else fmt.alloc_print(out, $"state {state} at {where.file}:{where.line}");
+        const text = fmt.alloc_print(out, $"{where.func} ({status})");
         return .{
             .name = "frame", .type_name = "coroutine", .is_param = false, .address = self.handle, .text,
             .expandable = !self.done, .ref = .{ .symbols = s, .address = self.handle, .type_index = 0, .size = 0,
@@ -58,19 +58,19 @@ pub const Suspension = struct {
 };
 
 // 只取跨挂起点存放在帧里的值。恢复函数栈上的临时量和寄存器在这里都已失效。
-fn append(d: *Debugger, out: mem.Allocator, vars: *List(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) !void {
+fn append(d: *Debugger, out: mem.Allocator, vars: *RawList(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) !void {
     const delta = indirect ?? return;
     if ((parent.initial and !param) or delta < (#size_of(CoroHeader) as i64)) return;
     const address = #checked_add(parent.address, delta as u64) ?? return;
     const ti = os_type_info(parent.symbols, out, ty) catch return;
-    vars.push(out, read_value(d, parent.symbols, out, name, param, address, ti, ty)) catch return error.out_of_memory;
+    vars.push(out, read_value(d, parent.symbols, out, name, param, address, ti, ty));
 }
 
 pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) ![]LocalValue {
     const s = parent.symbols;
     if (parent.coro_pc < s.base) return error.no_symbols;
     const pc = parent.coro_pc - s.base;
-    var result: List(LocalValue) = .{};
+    var result: RawList(LocalValue) = .{};
     const run_suspended_locals: Fn() ![]LocalValue = || => {
         if (s.dwarf) |*dw| {
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
@@ -80,7 +80,7 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) ![]L
             const vars = (s.pdb.!.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) ?? return error.not_found;
             for v in vars.items { (try append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect)); }
         }
-        return result.to_owned_slice(out) catch return error.out_of_memory;
+        return result.to_owned_slice(out);
     };
     const outcome = run_suspended_locals();
     result.deinit(out);

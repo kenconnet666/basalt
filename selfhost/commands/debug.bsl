@@ -65,15 +65,15 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
         arena.deinit();
         return 1;
     }
-    var argv: List([]const u8) = .{};
-    argv.push(al, lldb).!;
+    var argv = List([]const u8).init(al);
+    argv.push(lldb);
     if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| {
-        argv.append_slice(al, &.{ "-o", fmt.alloc_print(al, $"command script import \"{rt}/basalt_lldb.py\"").! }).!;
+        argv.append_slice(&.{ "-o", fmt.alloc_print(al, $"command script import \"{rt}/basalt_lldb.py\"") });
     }
-    argv.append_slice(al, &.{ "--", exe }).!;
-    argv.append_slice(al, args).!;
+    argv.append_slice(&.{ "--", exe });
+    argv.append_slice(args);
     const outcome = wait_lldb(lldb, argv.items);
-    argv.deinit(al);
+    argv.deinit();
     arena.deinit();
     return outcome;
 }

@@ -1,10 +1,14 @@
 //*
-动态数组（docs/std.md 第 1、5 节）：items 是装着的那些（直接下标、for），cap 是分配了多少。
-全 0（.{}）就是空的；要分配的方法收分配器（不存在里面：同一个 List 一直用同一个分配器）。只给一个线程用。
+动态数组（docs/std.md 第 1、5 节），两种（用户 2026-12-17 定）：
+- List(T)：记住自己的分配器，平常用这个；
+- RawList(T)：不记分配器（少 16 字节），要分配的方法收分配器，给大量嵌在别的对象里的（语法树、HIR 的节点）。
 
-    var xs: List(u32) = .{};
-    // 用完后调用 xs.deinit(a)，提前返回也要释放。
-    try xs.push(a, 5);
+items 是装着的那些（直接下标、for），cap 是分配了多少。分配失败直接停（mem.out_of_memory）；
+真要接住的用 try_ 开头的那几个（返回 error.out_of_memory）。只给一个线程用。
+
+    var xs = List(u32).init(a);
+    defer xs.deinit();
+    xs.push(5);
     for x in xs.items { … }
 *//
 
@@ -13,11 +17,139 @@ import std.core.mem;
 pub const List(T: type) = struct {
     items: []T = &.{},
     cap: usize = 0,
+    a: mem.Allocator,
+
+    pub fn init(a: mem.Allocator) Self {
+        return .{ .a };
+    }
 
     // 先分配好 n 个的地方
-    pub fn init_capacity(a: mem.Allocator, n: usize) !Self {
+    pub fn init_capacity(a: mem.Allocator, n: usize) Self {
+        var self = Self.init(a);
+        self.ensure_capacity(n);
+        return self;
+    }
+
+    // 放掉分配的（之后又是空的，分配器还记着）
+    pub fn deinit(self: *Self) void {
+        mem.free(self.a, self.items.ptr[0..self.cap]);
+        self.items = &.{};
+        self.cap = 0;
+    }
+
+    pub fn len(self: *const Self) usize {
+        return self.items.len;
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.items.len == 0;
+    }
+
+    // 交出装着的那些（按长度重新分配，调用方用同一个分配器 mem.free）；之后 List 是空的
+    @releases
+    pub fn to_owned_slice(self: *Self) []T {
+        const out = mem.realloc(self.a, self.items.ptr[0..self.cap], self.items.len);
+        self.items = &.{};
+        self.cap = 0;
+        return out;
+    }
+
+    // 不拷贝的视图（同 items）
+    pub fn as_slice(self: *const Self) []T {
+        return self.items;
+    }
+
+    // 最后一个；空的是 null
+    pub fn last(self: *const Self) ?T {
+        if (self.items.len == 0) return null;
+        return self.items[^1];
+    }
+
+    // 至少能放 n 个（不够时按两倍长）
+    pub fn ensure_capacity(self: *Self, n: usize) void {
+        if (n > self.cap) grow(T, self.a, &self.items, &self.cap, n) catch mem.out_of_memory();
+    }
+
+    pub fn try_ensure_capacity(self: *Self, n: usize) !void {
+        if (n > self.cap) try grow(T, self.a, &self.items, &self.cap, n);
+    }
+
+    // 放到最后
+    pub fn push(self: *Self, x: T) void {
+        const n = self.items.len;
+        if (n == self.cap) grow(T, self.a, &self.items, &self.cap, n + 1) catch mem.out_of_memory();
+        self.items = self.items.ptr[0 .. n + 1];
+        self.items[n] = x;
+    }
+
+    pub fn try_push(self: *Self, x: T) !void {
+        const n = self.items.len;
+        if (n == self.cap) try grow(T, self.a, &self.items, &self.cap, n + 1);
+        self.items = self.items.ptr[0 .. n + 1];
+        self.items[n] = x;
+    }
+
+    // 一串都放到最后
+    pub fn append_slice(self: *Self, xs: []const T) void {
+        self.ensure_capacity(self.items.len + xs.len);
+        put_all(T, &self.items, xs);
+    }
+
+    pub fn try_append_slice(self: *Self, xs: []const T) !void {
+        try self.try_ensure_capacity(self.items.len + xs.len);
+        put_all(T, &self.items, xs);
+    }
+
+    // 拿掉最后一个；空的是 null
+    pub fn pop(self: *Self) ?T {
+        return pop_last(T, &self.items);
+    }
+
+    // 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
+    pub fn insert(self: *Self, i: usize, x: T) void {
+        _ = self.items.ptr[0..self.items.len][i..]; // i ≤ 长度（debug 档查）
+        self.ensure_capacity(self.items.len + 1);
+        insert_at(T, &self.items, i, x);
+    }
+
+    // 把 [start, start + n) 换成 xs（长度可以不同，后面的跟着挪；同 Zig 的 replaceRange）
+    pub fn replace_range(self: *Self, start: usize, n: usize, xs: []const T) void {
+        _ = self.items[start .. start + n]; // 范围在里面（debug 档查）
+        if (xs.len > n) self.ensure_capacity(self.items.len - n + xs.len);
+        replace(T, &self.items, start, n, xs);
+    }
+
+    // 拿掉第 i 个，后面的往前挪（保序，O(n)）
+    pub fn remove(self: *Self, i: usize) T {
+        return remove_at(T, &self.items, i);
+    }
+
+    // 拿掉第 i 个，最后一个填过来（不保序，O(1)）
+    pub fn swap_remove(self: *Self, i: usize) T {
+        return swap_remove_at(T, &self.items, i);
+    }
+
+    // 清空（留着分配的）
+    pub fn clear(self: *Self) void {
+        self.items = self.items[0..0];
+    }
+
+    // 拷一份（元素按值拷，用同一个分配器）
+    pub fn clone(self: *const Self) Self {
+        var out = Self.init_capacity(self.a, self.items.len);
+        put_all(T, &out.items, self.items);
+        return out;
+    }
+};
+
+pub const RawList(T: type) = struct {
+    items: []T = &.{},
+    cap: usize = 0,
+
+    // 先分配好 n 个的地方
+    pub fn init_capacity(a: mem.Allocator, n: usize) Self {
         var self: Self = .{};
-        try self.ensure_capacity(a, n);
+        self.ensure_capacity(a, n);
         return self;
     }
 
@@ -35,10 +167,10 @@ pub const List(T: type) = struct {
         return self.items.len == 0;
     }
 
-    // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后 List 是空的
+    // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后是空的
     @releases
-    pub fn to_owned_slice(self: *Self, a: mem.Allocator) ![]T {
-        const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
+    pub fn to_owned_slice(self: *Self, a: mem.Allocator) []T {
+        const out = mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.* = .{};
         return out;
     }
@@ -55,92 +187,67 @@ pub const List(T: type) = struct {
     }
 
     // 至少能放 n 个（不够时按两倍长）
-    pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) !void {
-        if (n <= self.cap) return;
-        return self.grow(a, n);
+    pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) void {
+        if (n > self.cap) grow(T, a, &self.items, &self.cap, n) catch mem.out_of_memory();
     }
 
-    // 扩容：少走的那条路（同 Rust 的 RawVec::grow_one 标 #[cold]）。调它的分支跟着当冷的，
-    // 不内联：push 这些热的内联进调用方时不把扩容的代码一起带进去
-    @cold
-    @inline(.never)
-    fn grow(self: *Self, a: mem.Allocator, n: usize) !void {
-        var cap = if (self.cap < 8) 8 else self.cap * 2;
-        if (cap < n) cap = n;
-        const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
-        self.items = grown[0..self.items.len];
-        self.cap = cap;
+    pub fn try_ensure_capacity(self: *Self, a: mem.Allocator, n: usize) !void {
+        if (n > self.cap) try grow(T, a, &self.items, &self.cap, n);
     }
 
     // 放到最后
-    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) void {
         const n = self.items.len;
-        if (n == self.cap) (try self.grow(a, n + 1));
+        if (n == self.cap) grow(T, a, &self.items, &self.cap, n + 1) catch mem.out_of_memory();
+        self.items = self.items.ptr[0 .. n + 1];
+        self.items[n] = x;
+    }
+
+    pub fn try_push(self: *Self, a: mem.Allocator, x: T) !void {
+        const n = self.items.len;
+        if (n == self.cap) try grow(T, a, &self.items, &self.cap, n + 1);
         self.items = self.items.ptr[0 .. n + 1];
         self.items[n] = x;
     }
 
     // 一串都放到最后
-    pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) !void {
-        const n = self.items.len;
-        try self.ensure_capacity(a, n + xs.len);
-        self.items = self.items.ptr[0 .. n + xs.len];
-        for x, i in xs, [0..) { self.items[n + i] = x; }
+    pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) void {
+        self.ensure_capacity(a, self.items.len + xs.len);
+        put_all(T, &self.items, xs);
+    }
+
+    pub fn try_append_slice(self: *Self, a: mem.Allocator, xs: []const T) !void {
+        try self.try_ensure_capacity(a, self.items.len + xs.len);
+        put_all(T, &self.items, xs);
     }
 
     // 拿掉最后一个；空的是 null
     pub fn pop(self: *Self) ?T {
-        const n = self.items.len;
-        if (n == 0) return null;
-        const x = self.items[n - 1];
-        self.items = self.items[0 .. n - 1];
-        return x;
+        return pop_last(T, &self.items);
     }
 
     // 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
-    pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) !void {
-        const n = self.items.len;
-        _ = self.items.ptr[0..n][i..]; // i ≤ 长度（debug 档查）
-        try self.ensure_capacity(a, n + 1);
-        self.items = self.items.ptr[0 .. n + 1];
-        var k = n;
-        while (k > i) : (k -= 1) self.items[k] = self.items[k - 1];
-        self.items[i] = x;
+    pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) void {
+        _ = self.items.ptr[0..self.items.len][i..]; // i ≤ 长度（debug 档查）
+        self.ensure_capacity(a, self.items.len + 1);
+        insert_at(T, &self.items, i, x);
     }
 
-    // 把 [start, start + n) 换成 xs（长度可以不同，后面的跟着挪；同 Zig 的 replaceRange）
-    pub fn replace_range(self: *Self, a: mem.Allocator, start: usize, n: usize, xs: []const T) !void {
-        const old = self.items.len;
-        const end = start + n;
-        _ = self.items[start..end]; // 范围在里面（debug 档查）
-        const len = old - n + xs.len;
-        if (xs.len > n) {
-            try self.ensure_capacity(a, len);
-            self.items = self.items.ptr[0..len];
-            mem.copy_backwards(self.items[start + xs.len .. len], self.items[end..old]);
-        } else if (xs.len < n) {
-            mem.copy_forwards(self.items[start + xs.len .. len], self.items[end..old]);
-            self.items = self.items[0..len];
-        }
-        mem.copy_forwards(self.items[start .. start + xs.len], xs);
+    // 把 [start, start + n) 换成 xs（长度可以不同，后面的跟着挪）
+    pub fn replace_range(self: *Self, a: mem.Allocator, start: usize, n: usize, xs: []const T) void {
+        _ = self.items[start .. start + n]; // 范围在里面（debug 档查）
+        if (xs.len > n) self.ensure_capacity(a, self.items.len - n + xs.len);
+        replace(T, &self.items, start, n, xs);
     }
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     pub fn remove(self: *Self, i: usize) T {
-        const x = self.items[i];
-        const n = self.items.len;
-        for k in [i .. n - 1) { self.items[k] = self.items[k + 1]; }
-        self.items = self.items[0 .. n - 1];
-        return x;
+        return remove_at(T, &self.items, i);
     }
 
     // 拿掉第 i 个，最后一个填过来（不保序，O(1)）
     pub fn swap_remove(self: *Self, i: usize) T {
-        const x = self.items[i];
-        const n = self.items.len;
-        self.items[i] = self.items[n - 1];
-        self.items = self.items[0 .. n - 1];
-        return x;
+        return swap_remove_at(T, &self.items, i);
     }
 
     // 清空（留着分配的）
@@ -149,31 +256,119 @@ pub const List(T: type) = struct {
     }
 
     // 拷一份（元素按值拷）
-    pub fn clone(self: *const Self, a: mem.Allocator) !Self {
-        var out = try Self.init_capacity(a, self.items.len);
-        out.items = out.items.ptr[0..self.items.len];
-        for x, i in self.items, [0..) { out.items[i] = x; }
+    pub fn clone(self: *const Self, a: mem.Allocator) Self {
+        var out = Self.init_capacity(a, self.items.len);
+        put_all(T, &out.items, self.items);
         return out;
     }
 };
 
+// ---- 两种共用的：只碰 items / cap，分配器由调用方给
+
+// 扩容：少走的那条路（同 Rust 的 RawVec::grow_one 标 #[cold]）。调它的分支跟着当冷的，
+// 不内联：push 这些热的内联进调用方时不把扩容的代码一起带进去
+@cold
+@inline(.never)
+fn grow(T: type, a: mem.Allocator, items: *[]T, cap: *usize, n: usize) !void {
+    var c = if (cap.* < 8) 8 else cap.* * 2;
+    if (c < n) c = n;
+    const grown = try mem.try_realloc(a, items.*.ptr[0..cap.*], c);
+    items.* = grown[0..items.*.len];
+    cap.* = c;
+}
+
+// 容量够了：接上 xs
+fn put_all(T: type, items: *[]T, xs: []const T) void {
+    const n = items.*.len;
+    items.* = items.*.ptr[0 .. n + xs.len];
+    for x, i in xs, [0..) { items.*[n + i] = x; }
+}
+
+fn pop_last(T: type, items: *[]T) ?T {
+    const n = items.*.len;
+    if (n == 0) return null;
+    const x = items.*[n - 1];
+    items.* = items.*[0 .. n - 1];
+    return x;
+}
+
+// 容量够了：插在 i 前面
+fn insert_at(T: type, items: *[]T, i: usize, x: T) void {
+    const n = items.*.len;
+    items.* = items.*.ptr[0 .. n + 1];
+    var k = n;
+    while (k > i) : (k -= 1) items.*[k] = items.*[k - 1];
+    items.*[i] = x;
+}
+
+// 容量够了（变长时调用方先扩好）：[start, start + n) 换成 xs
+fn replace(T: type, items: *[]T, start: usize, n: usize, xs: []const T) void {
+    const old = items.*.len;
+    const end = start + n;
+    const len = old - n + xs.len;
+    if (xs.len > n) {
+        items.* = items.*.ptr[0..len];
+        mem.copy_backwards(items.*[start + xs.len .. len], items.*[end..old]);
+    } else if (xs.len < n) {
+        mem.copy_forwards(items.*[start + xs.len .. len], items.*[end..old]);
+        items.* = items.*[0..len];
+    }
+    mem.copy_forwards(items.*[start .. start + xs.len], xs);
+}
+
+fn remove_at(T: type, items: *[]T, i: usize) T {
+    const x = items.*[i];
+    const n = items.*.len;
+    for k in [i .. n - 1) { items.*[k] = items.*[k + 1]; }
+    items.* = items.*[0 .. n - 1];
+    return x;
+}
+
+fn swap_remove_at(T: type, items: *[]T, i: usize) T {
+    const x = items.*[i];
+    const n = items.*.len;
+    items.*[i] = items.*[n - 1];
+    items.* = items.*[0 .. n - 1];
+    return x;
+}
+
 import std.core.testing;
 
 test "replace_range：变长、变短、一样长、在末尾" {
+    var xs = List(u8).init(testing.allocator());
+    defer xs.deinit();
+    xs.append_slice("hello world");
+    xs.replace_range(6, 5, "basalt!");
+    try #expect(xs.items == "hello basalt!");
+    xs.replace_range(0, 6, "");
+    try #expect(xs.items == "basalt!");
+    xs.replace_range(0, 3, "BAS");
+    try #expect(xs.items == "BASalt!");
+    xs.replace_range(xs.items.len, 0, "?");
+    try #expect(xs.items == "BASalt!?");
+}
+
+test "RawList 和 List 一样：插入、拿掉、拷一份、交出" {
     const a = testing.allocator();
-    var xs: List(u8) = .{};
-    const run_checks: Fn() !void = || => {
-        try xs.append_slice(a, "hello world");
-        try xs.replace_range(a, 6, 5, "basalt!");
-        try #expect(xs.items == "hello basalt!");
-        try xs.replace_range(a, 0, 6, "");
-        try #expect(xs.items == "basalt!");
-        try xs.replace_range(a, 0, 3, "BAS");
-        try #expect(xs.items == "BASalt!");
-        try xs.replace_range(a, xs.items.len, 0, "?");
-        try #expect(xs.items == "BASalt!?");
-    };
-    const result = run_checks();
-    xs.deinit(a);
-    return result;
+    var xs: RawList(u32) = .{};
+    defer xs.deinit(a);
+    for i in [0..20) { xs.push(a, i as u32); }
+    xs.insert(a, 0, 99);
+    try #expect(xs.items.len == 21 and xs.items[0] == 99 and xs.remove(0) == 99);
+    try #expect(xs.swap_remove(0) == 0 and xs.items[0] == 19);
+    var ys = xs.clone(a);
+    const owned = ys.to_owned_slice(a);
+    defer mem.free(a, owned);
+    try #expect(owned.len == 19 and owned[0] == 19 and ys.items.len == 0);
+}
+
+test "try_ 版：固定大小的缓冲用完了交出 error.out_of_memory" {
+    var bytes: [64]u8 = undefined;
+    var buffer = mem.FixedBuffer.init(&bytes);
+    var xs = List(u64).init(buffer.allocator());
+    defer xs.deinit();
+    try xs.try_push(1);
+    const big = #zero([32]u64);
+    try #expect_error(error.out_of_memory, xs.try_append_slice(&big));
+    try #expect(xs.items.len == 1);
 }

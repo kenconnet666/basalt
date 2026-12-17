@@ -154,10 +154,10 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
 }
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
-    var out: collections.List(DirEntry) = .{};
+    var out = collections.List(DirEntry).init(a);
     const rollback: Fn() void = || => {
         for e in out.items { mem.free(a, e.name); }
-        out.deinit(a);
+        out.deinit();
     };
     var pat: [4096]u8 = undefined; // path\*
     if (path.len + 2 > pat.len) { rollback(); return error.invalid_path; };
@@ -175,18 +175,13 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
         if (n > 1) {
             const s = name[0 .. (n - 1) as usize];
             if (s != "." and s != "..") {
-                const copy = mem.dupe(a, u8, s) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
-                out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
-                    mem.free(a, copy);
-                    _ = FindClose(h);
-                    rollback();
-                    return error.out_of_memory;
-                };
+                const copy = mem.dupe(a, u8, s);
+                out.push(.{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 });
             }
         }
         if (FindNextFileW(h, &fd) == 0) break;
     }
-    const outcome: ![]DirEntry = out.to_owned_slice(a) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
+    const outcome: ![]DirEntry = out.to_owned_slice();
     _ = FindClose(h);
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;

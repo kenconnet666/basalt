@@ -43,8 +43,8 @@ pub fn main() void {
     io.println($"big {two ** 100}");
 
     const a = heap.gpa();
-    var small = BitSet.init(a, 10) catch unreachable;
-    var big = BitSet.init(a, 100) catch unreachable;
+    var small = BitSet.init(a, 10);
+    var big = BitSet.init(a, 100);
     small.set(3);
     big.set(3);
     big.set(70);

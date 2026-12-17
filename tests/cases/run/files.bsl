@@ -64,7 +64,7 @@ pub fn main() !void {
 
     io.write_file(fs, "basalt-files-test/文件.txt", "中文") catch |err| { mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
     const entries = fs.read_dir(a, dir) catch |err| { mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
-    sort.sort_by(a, entries, less) catch |err| { io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
+    sort.sort_by(a, entries, less);
     io.println($"dir {entries.len} {entries[0].name} {entries[1].name} {entries[2].name}");
 
     const e1 = if (fs.open("basalt-files-test/none.txt", .{})) |_| "opened" else |e| #error_name(e);
@@ -87,7 +87,7 @@ pub fn main() !void {
         if (ch == '/' or ch == '\\') cut = i;
     }
     io.write_file(fs, "basalt-files-dots.txt", "dots") catch |err| { mem.free(a, cwd); io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
-    const odd = fmt.alloc_print(a, $"{cwd}/./../{cwd[cut + 1 ..]}//basalt-files-dots.txt") catch |err| { fs.delete("basalt-files-dots.txt") catch {}; mem.free(a, cwd); io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
+    const odd = fmt.alloc_print(a, $"{cwd}/./../{cwd[cut + 1 ..]}//basalt-files-dots.txt");
     const t4 = io.read_file(fs, a, odd) catch |err| { mem.free(a, odd); fs.delete("basalt-files-dots.txt") catch {}; mem.free(a, cwd); io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
     io.println($"dots {t4 == "dots"}");
 

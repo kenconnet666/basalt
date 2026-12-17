@@ -14,7 +14,7 @@ import std.core.mem;
 import std.heap;
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import std.core.text.{LineIndex, line_starts};
 import std.lsp;
 import std.lsp.{Encoding, Text};
@@ -54,9 +54,9 @@ pub const Session = struct {
             mem.free(self.a, old.value);
         }
         const t = text ?? { arena.deinit(); return; };
-        const k = mem.dupe(self.a, u8, key) catch |err| { arena.deinit(); return err; };
-        const v = mem.dupe(self.a, u8, t) catch |err| { mem.free(self.a, k); arena.deinit(); return err; };
-        self.overlay.put(self.a, k, v) catch |err| { mem.free(self.a, v); mem.free(self.a, k); arena.deinit(); return err; };
+        const k = mem.dupe(self.a, u8, key);
+        const v = mem.dupe(self.a, u8, t);
+        self.overlay.put(self.a, k, v);
         arena.deinit();
     }
 
@@ -72,8 +72,8 @@ pub const Session = struct {
         var ov: HashMap([]const u8, []u8) = .{}; // 借着 overlay 的文字，只换 path 的
         const run_probe: Fn() !*Analysis = || => {
             var it = self.overlay.iter();
-            while (it.next()) |e| (try ov.put(al, e.key, e.value));
-            try ov.put(al, io.path.absolute(al, path).!, try mem.dupe(al, u8, text));
+            while (it.next()) |e| (ov.put(al, e.key, e.value));
+            ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
             return Analysis.run(self.a, path, &ov, p);
         };
         const outcome = run_probe();
@@ -96,12 +96,12 @@ pub const Analysis = struct {
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
 
     fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) !*Analysis {
-        const self = try mem.create(gpa, Analysis);
+        const self = mem.create(gpa, Analysis);
         self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
         const al = self.arena.allocator();
         self.tt = types.TypeTable.init(al);
         self.index = .{ .a = al };
-        self.path = mem.dupe(al, u8, path).!;
+        self.path = mem.dupe(al, u8, path);
         // 包写了 "target" 按它（GPU 的计算核、固件）；打开的是某个平台的变体（evented.linux.bsl）时按它的标签，
         // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
         const base = load.package_target(al, path) ?? platform.host;
@@ -120,7 +120,7 @@ pub const Analysis = struct {
             check_world(&self.w);
             self.w.adjust_warnings();
         }
-        self.lines = mem.alloc(al, []u32, p.units.items.len).!;
+        self.lines = mem.alloc(al, []u32, p.units.items.len);
         for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text).!; }
         return self;
     }
@@ -193,17 +193,17 @@ pub const Analysis = struct {
 // 一个文件的诊断（分析里的每个文件都有，没诊断的 items 是空的）
 pub const FileDiagnostics = struct {
     path: []const u8,
-    items: List(protocol.Diagnostic) = .{},
+    items: RawList(protocol.Diagnostic) = .{},
 };
 
 // 按文件分好的诊断：装模块时的（语法错、import 找不到）和检查的；从 a 分配
 pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]FileDiagnostics {
-    var files: List(FileDiagnostics) = .{};
-    for u in [0..an.unit_count()) { (try files.push(a, .{ .path = an.path_of(u as u32) })); } // C 头文件翻出来的模块没有路径（是空的）：不发
+    var files = List(FileDiagnostics).init(a);
+    for u in [0..an.unit_count()) { (files.push(.{ .path = an.path_of(u as u32) })); } // C 头文件翻出来的模块没有路径（是空的）：不发
     for d in an.prog.diags.items {
         const unit = unit_by_display(an, d.file);
         if (unit != null) {
-            try files.items[unit].items.push(a, .{ .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
+            files.items[unit].items.push(a, .{ .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
         } else { // 不是模块的文件（package.jsonc）：从磁盘读来换算位置
             const text = io.read_file(io.blocking(), a, d.file) catch "";
             const t = try Text.init(a, text);
@@ -213,25 +213,25 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
             }
             var i: usize = undefined;
             if (at) |existing| i = existing else {
-                try files.push(a, .{ .path = d.file });
+                files.push(.{ .path = d.file });
                 i = files.items.len - 1;
             }
-            try files.items[i].items.push(a, .{ .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) }, .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
+            files.items[i].items.push(a, .{ .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) }, .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
         }
     }
     for *d in an.w.diags.items {
         if (d.severity == .note or !an.known(d.span)) continue;
-        try files.items[d.span.unit].items.push(a, try diagnostic(an, a, d, enc));
+        files.items[d.span.unit].items.push(a, try diagnostic(an, a, d, enc));
     }
-    return files.to_owned_slice(a);
+    return files.to_owned_slice();
 }
 
 // 检查的一条诊断 → LSP 的（附注成 relatedInformation）
 pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: Encoding) !protocol.Diagnostic {
-    var related: List(protocol.DiagnosticRelatedInformation) = .{};
+    var related = List(protocol.DiagnosticRelatedInformation).init(a);
     for n in d.notes.items {
         if (!an.known(n.span)) continue;
-        try related.push(a, .{ .location = try an.location(a, n.span, enc), .message = n.message });
+        related.push(.{ .location = try an.location(a, n.span, enc), .message = n.message });
     }
     return .{
         .range = an.range(d.span, enc),
@@ -244,7 +244,7 @@ pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: En
         .code = if (d.code.len == 0) null else .{ .string = d.code },
         .source = "basalt",
         .message = .{ .string = d.message },
-        .related_information = if (related.items.len == 0) null else try related.to_owned_slice(a),
+        .related_information = if (related.items.len == 0) null else related.to_owned_slice(),
     };
 }
 
@@ -264,8 +264,8 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
     const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp").! });
     if (!r.ok) { const exit_value: []FileDiagnostics = &.{}; build.free_result(gpa, r); return exit_value; };
-    var files: List(FileDiagnostics) = .{};
-    var texts: List(Text) = .{}; // 和 files 一一对应
+    var files: RawList(FileDiagnostics) = .{};
+    var texts = List(Text).init(a); // 和 files 一一对应
     for x in r.remarks {
         var at: ?usize = null;
         for f, i in files.items, [0..) {
@@ -274,8 +274,8 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         var i: usize = undefined;
         if (at) |existing| i = existing else {
             const text = io.read_file(io.blocking(), a, x.file) catch continue;
-            files.push(a, .{ .path = mem.dupe(a, u8, x.file).! }).!;
-            texts.push(a, Text.init(a, text).!).!;
+            files.push(a, .{ .path = mem.dupe(a, u8, x.file) });
+            texts.push(Text.init(a, text).!);
             i = files.items.len - 1;
         }
         const t = texts.items[i];
@@ -287,10 +287,10 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
             while (off < t.bytes.len and (t.bytes[off] & 0xC0) == 0x80) off += 1;
         }
         const pos = t.position_of(off, enc);
-        files.items[i].items.push(a, .{ .range = .{ .start = pos, .end = pos }, .severity = .hint, .source = "basalt optimizer", .code = .{ .string = mem.dupe(a, u8, x.pass).! }, .message = .{ .string = mem.dupe(a, u8, x.message).! } }).!;
+        files.items[i].items.push(a, .{ .range = .{ .start = pos, .end = pos }, .severity = .hint, .source = "basalt optimizer", .code = .{ .string = mem.dupe(a, u8, x.pass) }, .message = .{ .string = mem.dupe(a, u8, x.message) } });
     }
-    const exit_value: []FileDiagnostics = files.to_owned_slice(a).!;
-    texts.deinit(a);
+    const exit_value: []FileDiagnostics = files.to_owned_slice(a);
+    texts.deinit();
     build.free_result(gpa, r);
     return exit_value;
 }
@@ -316,7 +316,7 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         s.deinit();
         return 1;
     }
-    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
+    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
     for r in an.index.refs.items {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);

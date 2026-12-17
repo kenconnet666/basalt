@@ -8,7 +8,7 @@
 // #output: 4 passed, 0 failed
 import std.core.mem;
 import std.core.testing;
-import std.core.{List};
+import std.core.{RawList};
 import engine.math.{Vec2d, RVec3};
 import engine.svg_path.{Cmd, Problem};
 import engine.svg_path;
@@ -25,17 +25,17 @@ fn v2(x: f64, y: f64) Vec2d {
 
 test "SVG 路径：相对命令、省略命令字母、H / V、闭合、连写的数字" {
     const a = testing.allocator();
-    var c: List(Cmd) = .{};
+    var c: RawList(Cmd) = .{};
     svg_path.parse_path(a, "m21 21-4.34-4.34M3 6h18v2H3z", &c, null) catch |err| { c.deinit(a); return err; };
     #expect(c.items.len == 7) catch |err| { c.deinit(a); return err; };
     #expect(approx(c.items[1].p[0].x, 16.66) and approx(c.items[1].p[0].y, 16.66)) catch |err| { c.deinit(a); return err; };
     #expect(c.items[3] == Cmd{ .op = .line, .p = .{ v2(21, 6), Vec2d{}, Vec2d{} } }) catch |err| { c.deinit(a); return err; };
     #expect(c.items[4] == Cmd{ .op = .line, .p = .{ v2(21, 8), Vec2d{}, Vec2d{} } }) catch |err| { c.deinit(a); return err; };
     #expect(c.items[6].op == .close) catch |err| { c.deinit(a); return err; };
-    var dense: List(Cmd) = .{};
+    var dense: RawList(Cmd) = .{};
     svg_path.parse_path(a, "M.5.5l1e1-1", &dense, null) catch |err| { dense.deinit(a); c.deinit(a); return err; };
     #expect(approx(dense.items[1].p[0].x, 10.5) and approx(dense.items[1].p[0].y, -0.5)) catch |err| { dense.deinit(a); c.deinit(a); return err; };
-    var broken: List(Cmd) = .{};
+    var broken: RawList(Cmd) = .{};
     const run_checks: Fn() !void = || => {
         var where = Problem{};
         if (svg_path.parse_path(a, "M1 2 L3", &broken, &where)) |_| {
@@ -54,13 +54,13 @@ test "SVG 路径：相对命令、省略命令字母、H / V、闭合、连写�
 
 test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中点在圆上；连写的标志位" {
     const a = testing.allocator();
-    var c: List(Cmd) = .{};
+    var c: RawList(Cmd) = .{};
     // 从 (2, 12) 到 (22, 12)、半径 10 的上半圆（sweep = 1：y 向下时顺时针，经过 (12, 2)）
     svg_path.parse_path(a, "M2 12a10 10 0 0 1 20 0", &c, null) catch |err| { c.deinit(a); return err; };
     #expect(c.items.len == 3) catch |err| { c.deinit(a); return err; };
     #expect(c.items[2].p[2] == v2(22, 12)) catch |err| { c.deinit(a); return err; };
     #expect(approx(c.items[1].p[2].x, 12) and approx(c.items[1].p[2].y, 2)) catch |err| { c.deinit(a); return err; };
-    var packed: List(Cmd) = .{};
+    var packed: RawList(Cmd) = .{};
     const run_checks: Fn() !void = || => {
         try svg_path.parse_path(a, "M2 12a10 10 0 0120 0", &packed, null);
         try #expect(packed.items.len == c.items.len);
@@ -74,7 +74,7 @@ test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中�
 
 test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文档顺序" {
     const a = testing.allocator();
-    var c: List(Cmd) = .{};
+    var c: RawList(Cmd) = .{};
     const run_checks: Fn() !void = || => {
         try svg_path.parse_shapes(a,
             \\<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><rect width="18" height="11" x="3" y="11" rx="2" />

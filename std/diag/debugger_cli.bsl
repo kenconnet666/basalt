@@ -19,7 +19,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .debugger.{Debugger, Event, Reg, LocalValue, SourceFrame};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
@@ -29,7 +29,7 @@ pub const Cli = struct {
     d: *Debugger,
     exit_code: ?u32 = null,
     frame: usize = 0,
-    out: List(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
+    out: RawList(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
 
     pub fn init(a: mem.Allocator, d: *Debugger) Cli {
         return .{ .a, .d };
@@ -40,7 +40,7 @@ pub const Cli = struct {
     }
 
     fn put(self: *Cli, s: []const u8) void {
-        self.out.append_slice(self.a, s) catch {};
+        self.out.append_slice(self.a, s);
     }
 
     fn putf(self: *Cli, s: []const u8) void {
@@ -64,8 +64,8 @@ pub const Cli = struct {
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
-            for b in self.d.bps.items { if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch ""); }
-            for w in self.d.watches.items { self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch ""); }
+            for b in self.d.bps.items { if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}")); }
+            for w in self.d.watches.items { self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes")); }
             if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
         } else if (cmd == "break" or cmd == "b") {
             self.cmd_break(t, arg);
@@ -84,7 +84,7 @@ pub const Cli = struct {
         } else if (cmd == "continue" or cmd == "c") {
             self.report(t, self.d.resume());
         } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n" or cmd == "i" or cmd == "into" or cmd == "f" or cmd == "finish") and self.d.tid != self.d.event_tid) {
-            self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})") catch "error: wrong thread");
+            self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})"));
         } else if (cmd == "step" or cmd == "s") {
             self.report(t, self.d.step());
         } else if (cmd == "next" or cmd == "n") {
@@ -163,8 +163,8 @@ pub const Cli = struct {
             id = self.d.break_line(arg[0..ci], line);
         } else id = self.d.break_function_body(arg);
         if (id) |n| {
-            self.put(fmt.alloc_print(t, $"breakpoint {n} at 0x") catch "");
-            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).!:x}") catch "");
+            self.put(fmt.alloc_print(t, $"breakpoint {n} at 0x"));
+            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).!:x}"));
         } else |_| {
             self.putf("error: not found (is the program built with debug info?)");
         }
@@ -178,15 +178,15 @@ pub const Cli = struct {
         };
         self.frame = 0;
         switch (ev) {
-            .breakpoint => |id| self.put(fmt.alloc_print(t, $"breakpoint {id}, ") catch ""),
-            .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ") catch ""),
+            .breakpoint => |id| self.put(fmt.alloc_print(t, $"breakpoint {id}, ")),
+            .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ")),
             .stepped, .paused => {},
             .exception => |x| {
-                self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, ") catch "");
+                self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, "));
             },
             .exited => |code| {
                 self.exit_code = code;
-                self.putf(fmt.alloc_print(t, $"exited with code {code}") catch "exited");
+                self.putf(fmt.alloc_print(t, $"exited with code {code}"));
                 return;
             },
         }
@@ -196,11 +196,11 @@ pub const Cli = struct {
     fn put_location(self: *Cli, t: mem.Allocator) void {
         if (self.d.location(t)) |f| {
             self.put(f.func);
-            if (f.line != 0) self.put(fmt.alloc_print(t, $" {f.file}:{f.line}") catch "");
+            if (f.line != 0) self.put(fmt.alloc_print(t, $" {f.file}:{f.line}"));
             self.put("\n");
         } else {
             const pc = self.d.pc() catch 0;
-            self.putf(fmt.alloc_print(t, $"at 0x{pc:x} (no symbols)") catch "");
+            self.putf(fmt.alloc_print(t, $"at 0x{pc:x} (no symbols)"));
         }
     }
 
@@ -216,9 +216,9 @@ pub const Cli = struct {
         const pc = frame.state.source_pc(frame.physical);
         if (frame.loc) |fr| {
             const suffix = if (fr.inlined) " [inlined]" else "";
-            self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}") catch "");
+            self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}"));
         } else {
-            self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}") catch "");
+            self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}"));
         }
     }
 
@@ -251,7 +251,7 @@ pub const Cli = struct {
             if (line + 2 >= focus) {
                 const stop = if (end > start and bytes[end - 1] == '\r') end - 1 else end;
                 self.put(if (line == focus) "-> " else "   ");
-                self.put(fmt.alloc_print(t, $"{line}  ") catch "");
+                self.put(fmt.alloc_print(t, $"{line}  "));
                 self.putf(bytes[start..stop]);
             }
             start = end + 1;
@@ -270,12 +270,12 @@ pub const Cli = struct {
                 return;
             };
             const kind = if (v.local) |local| (if (local.is_param) "param" else "local") else "value";
-            self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}") catch "");
+            self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}"));
             return;
         }
         for v in vars {
             const kind = if (v.is_param) "param" else "local";
-            self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
+            self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}"));
         }
         if (self.out.items.len == 0) self.putf("no locals here");
     }
@@ -293,7 +293,7 @@ pub const Cli = struct {
         const cur = self.d.current_thread();
         for id in ids {
             const mark = if (id == cur) "*" else " ";
-            self.putf(fmt.alloc_print(t, $"{mark} {id}") catch "");
+            self.putf(fmt.alloc_print(t, $"{mark} {id}"));
         }
     }
 
@@ -309,7 +309,7 @@ pub const Cli = struct {
             self.putf("error: can't read the register");
             return;
         };
-        self.putf(fmt.alloc_print(t, $"{arg} = 0x{v:x} ({v})") catch "");
+        self.putf(fmt.alloc_print(t, $"{arg} = 0x{v:x} ({v})"));
     }
 
     // 硬件观察点的长度取调试信息中的真实大小，拒绝截断大结构体。
@@ -332,7 +332,7 @@ pub const Cli = struct {
             return;
         }
         if (self.d.watch(v.address, #trunc(u8, len), .write)) |id| {
-            self.putf(fmt.alloc_print(t, $"watchpoint {id} on {arg} ({len} bytes)") catch "");
+            self.putf(fmt.alloc_print(t, $"watchpoint {id} on {arg} ({len} bytes)"));
         } else |_| {
             self.putf("error: can't set the watchpoint (4 at most, aligned)");
         }

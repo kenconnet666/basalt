@@ -299,7 +299,7 @@ pub const IntBig = struct {
             k += 1;
         }
         const max_digits = (self.bit_len() + 20) as usize; // 至多一位二进制一位数字
-        const out = mem.alloc(self.arena.allocator(), u8, max_digits).!;
+        const out = mem.alloc(self.arena.allocator(), u8, max_digits);
         var at = out.len;
         var cur = Nat.copy(self.arena, self.mag);
         while (cur.len > 0) {
@@ -328,7 +328,7 @@ fn trimmed(m: []const u64) []const u64 {
 
 fn dup(arena: *mem.Arena, m: []const u64) []const u64 {
     if (m.len == 0) return &.{};
-    const out = mem.alloc(arena.allocator(), u64, m.len).!;
+    const out = mem.alloc(arena.allocator(), u64, m.len);
     for x, i in m, [0..) { out[i] = x; }
     return out;
 }
@@ -377,7 +377,7 @@ pub fn nat_cmp(a: []const u64, b: []const u64) i32 {
 fn nat_add(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
     const long = if (a.len >= b.len) a else b;
     const short = if (a.len >= b.len) b else a;
-    const out = mem.alloc(arena.allocator(), u64, long.len + 1).!;
+    const out = mem.alloc(arena.allocator(), u64, long.len + 1);
     var carry: u64 = 0;
     for x, i in long, [0..) {
         const s = (x as u128) + (if (i < short.len) short[i] else 0) + carry;
@@ -390,7 +390,7 @@ fn nat_add(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
 
 // a - b（a >= b）
 fn nat_sub(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
-    const out = mem.alloc(arena.allocator(), u64, a.len).!;
+    const out = mem.alloc(arena.allocator(), u64, a.len);
     var borrow: u64 = 0;
     for x, i in a, [0..) {
         const y = if (i < b.len) b[i] else 0;
@@ -403,7 +403,7 @@ fn nat_sub(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
 
 fn nat_mul(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
     if (a.len == 0 or b.len == 0) return &.{};
-    const out = mem.alloc(arena.allocator(), u64, a.len + b.len).!;
+    const out = mem.alloc(arena.allocator(), u64, a.len + b.len);
     for *x in out { x.* = 0; }
     for x, i in a, [0..) {
         if (x == 0) continue;
@@ -422,7 +422,7 @@ fn nat_shl(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
     if (a.len == 0) return &.{};
     const words = (s / 64) as usize;
     const bits: u6 = #trunc(u6, s % 64);
-    const out = mem.alloc(arena.allocator(), u64, a.len + words + 1).!;
+    const out = mem.alloc(arena.allocator(), u64, a.len + words + 1);
     for *x in out { x.* = 0; }
     for x, i in a, [0..) {
         out[i + words] |= x << bits;
@@ -435,7 +435,7 @@ fn nat_shr(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
     const words = (s / 64) as usize;
     if (words >= a.len) return &.{};
     const bits: u6 = #trunc(u6, s % 64);
-    const out = mem.alloc(arena.allocator(), u64, a.len - words).!;
+    const out = mem.alloc(arena.allocator(), u64, a.len - words);
     for *x, i in out, [0..) {
         var v = a[i + words] >> bits;
         if (bits != 0 and i + words + 1 < a.len) v |= a[i + words + 1] << ((64 - (bits as u32)) as u6);
@@ -459,12 +459,12 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
     const n = v.len;
     const m = u.len - n;
     const s: u6 = #trunc(u6, #clz(v[n - 1]));
-    const vn = mem.alloc(al, u64, n).!;
-    const un = mem.alloc(al, u64, u.len + 1).!;
+    const vn = mem.alloc(al, u64, n);
+    const un = mem.alloc(al, u64, u.len + 1);
     shift_into(vn, v, s);
     un[u.len] = if (s == 0) 0 else u[^1] >> ((64 - (s as u32)) as u6);
     shift_into(un[0..u.len], u, s);
-    const q = mem.alloc(al, u64, m + 1).!;
+    const q = mem.alloc(al, u64, m + 1);
     const vn1 = vn[n - 1];
     const vn2 = vn[n - 2];
     var j = m + 1;
@@ -510,7 +510,7 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
         q[j] = qhat;
     }
     // 余数：un 的低 n 段右移回去
-    const r = mem.alloc(al, u64, n).!;
+    const r = mem.alloc(al, u64, n);
     for i in [0..n) {
         var x = un[i] >> s;
         if (s != 0) x |= un[i + 1] << ((64 - (s as u32)) as u6);
@@ -565,7 +565,7 @@ const Nat = struct {
 
     fn reserve(self: *Nat, want: usize) void {
         if (want <= self.buf.len) return;
-        const nb = mem.alloc(self.arena.allocator(), u64, #max(want, self.buf.len * 2)).!;
+        const nb = mem.alloc(self.arena.allocator(), u64, #max(want, self.buf.len * 2));
         for i in [0..self.len) { nb[i] = self.buf[i]; }
         self.buf = nb;
     }
@@ -613,8 +613,8 @@ test "IntBig：四则、截断的除法、移位、比较、写法" {
     const run_checks: Fn() !void = || => {
         const a = IntBig.parse(&arena, "123456789012345678901234567890").!;
         const b = IntBig.parse(&arena, "-0xffff_ffff_ffff_ffff_ffff").!;
-        try #expect(fmt.alloc_print(arena.allocator(), $"{a * a}").! == "15241578753238836750495351562536198787501905199875019052100");
-        try #expect(fmt.alloc_print(arena.allocator(), $"{a / b} {a % b} {a.div_floor(b)} {b:x} {a >> 70} {b >> 70} {-a << 3}").! == "-102121 75387480132951065270715 -102122 -ffffffffffffffffffff 104571967 -1024 -987654312098765431209876543120");
+        try #expect(fmt.alloc_print(arena.allocator(), $"{a * a}") == "15241578753238836750495351562536198787501905199875019052100");
+        try #expect(fmt.alloc_print(arena.allocator(), $"{a / b} {a % b} {a.div_floor(b)} {b:x} {a >> 70} {b >> 70} {-a << 3}") == "-102121 75387480132951065270715 -102122 -ffffffffffffffffffff 104571967 -1024 -987654312098765431209876543120");
         try #expect(a > b and !(a == b) and a * 0 == 0 and (a - a).is_zero() and !(a - a).neg);
         try #expect(IntBig.parse(&arena, "12a") == null and IntBig.parse(&arena, "") == null and IntBig.parse(&arena, "0b102") == null);
     };
@@ -631,7 +631,7 @@ test "IntBig：和整数类型互转（i128 的最小值、u256、装不下的�
         try #expect(IntBig.init(&arena, m).to(i128).! == m and IntBig.init(&arena, w).to(u256).! == w);
         try #expect(IntBig.init(&arena, w).to(u64) == null and IntBig.init(&arena, -1 as i64).to(u8) == null and IntBig.init(&arena, 255 as i64).to(u8).! == 255);
         try #expect(IntBig.init(&arena, w).to_f64() == 0x1p256 and (IntBig.init(&arena, 3 as i64) ** 200).bit_len() == 317);
-        try #expect(fmt.alloc_print(arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|").! == "-0000042|   7|");
+        try #expect(fmt.alloc_print(arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|") == "-0000042|   7|");
     };
     const result = run_checks();
     arena.deinit();

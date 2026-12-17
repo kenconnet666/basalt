@@ -39,11 +39,11 @@ pub const PriorityQueue(T: type) = struct {
         return self.items[0];
     }
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) void {
         const n = self.items.len;
         if (n == self.cap) {
             const cap: usize = if (self.cap < 8) 8 else self.cap * 2;
-            const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
+            const grown = mem.realloc(a, self.items.ptr[0..self.cap], cap);
             self.items = grown[0..n];
             self.cap = cap;
         }

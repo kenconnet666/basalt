@@ -54,7 +54,7 @@ fn aligned(bytes: u32, alignment: u32) !u32 {
 
 pub fn resolve(arena: *mem.Arena, defs: []const Definition) ![]const Layout {
     const a = arena.allocator();
-    const types = try mem.alloc(a, Layout, defs.len);
+    const types = mem.alloc(a, Layout, defs.len);
     var names = arena.map([]const u8, bool);
     for def, i in defs, [0..) {
         if (def == .array) {
@@ -66,12 +66,12 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) ![]const Layout {
         }
         const record = if (def == .structure) def.structure else def.overlay;
         if (!valid_name(record.name) or record.fields.len == 0 or record.fields.len > 65535) return error.invalid_object;
-        const offsets = try mem.alloc(a, u32, record.fields.len);
+        const offsets = mem.alloc(a, u32, record.fields.len);
         var size = Size{ .bytes = 0, .alignment = 1 };
         names.clear();
         for field, j in record.fields, [0..) {
             if (!valid_name(field.name) or names.contains(field.name)) return error.invalid_object;
-            try names.put(field.name, true);
+            names.put(field.name, true);
             const part = try field.ty.layout(types[0..i]);
             const at = if (def == .overlay) 0 else try aligned(size.bytes, part.alignment);
             offsets[j] = at;

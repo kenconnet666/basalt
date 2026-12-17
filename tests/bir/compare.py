@@ -253,11 +253,11 @@ def check_error_trace(compiler, root, release):
     mem = SOURCE.parents[2] / "std/core/mem/index.bsl"
     allocation = "?? return error.out_of_memory;"
     mem_lines = mem.read_text(encoding="utf-8").splitlines()
-    start = next(i for i, text in enumerate(mem_lines) if text.startswith("pub fn create("))
+    start = next(i for i, text in enumerate(mem_lines) if text.startswith("pub fn try_create("))
     line = next(i for i, text in enumerate(mem_lines[start:], start + 1) if allocation in text)
     check_chain(SOURCE.with_name("error_allocation.bsl"),
                 [(7, "setup"), (13, "serve"), (19, "main")], "out_of_memory",
-                (f"index.bsl:{line}  create(Arena)",))
+                (f"index.bsl:{line}  try_create(Arena)",))
     print(f"BIR {mode}: error chains, callbacks, allocation failure and forwarding agree")
 
 

@@ -86,7 +86,7 @@ pub fn main() !void {
     io.println($"anchors {tail.find("a1 b22") != null} {cat.find("concatenate") != null} {cat.find("the cat!") != null}");
 
     var needle = regex.compile(a, "z[0-9]{3}z") catch |err| { cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
-    const hay = mem.alloc(a, u8, 100000) catch |err| { needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
+    const hay = mem.alloc(a, u8, 100000);
     mem.set(hay, 'y');
     hay[77777] = 'z';
     hay[77778] = '1';
@@ -99,7 +99,7 @@ pub fn main() !void {
 
     // 倒数第 16 个是 a：DFA 的状态有 2^16 个，50 万个字节里缓存清太多次（实测清到第 9 次），改用 Pike VM
     var blow = regex.compile(a, "[ab]*a[ab]{15}$") catch |err| { mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
-    const ab = mem.alloc(a, u8, 500000) catch |err| { blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
+    const ab = mem.alloc(a, u8, 500000);
     var x: u32 = 7;
     for *c in ab {
         x = x *% 1103515245 +% 12345;

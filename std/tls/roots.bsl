@@ -12,13 +12,13 @@ Windows 只读本机存储里现有的根：系统按需从 Windows Update 补�
 
 import std.core.mem;
 import std.core.base64;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .x509;
 
 pub const RootStore = struct {
     a: mem.Allocator,
-    blobs: List([]u8) = .{},
-    certs: List(x509.Certificate) = .{},
+    blobs: RawList([]u8) = .{},
+    certs: RawList(x509.Certificate) = .{},
 
     pub fn init(a: mem.Allocator) RootStore {
         return .{ .a };
@@ -36,13 +36,13 @@ pub const RootStore = struct {
 
     // 加一份 DER 的证书（拷一份）；解析不了的不加、返回假
     pub fn add_der(self: *RootStore, der: []const u8) !bool {
-        const copy = try mem.dupe(self.a, u8, der);
+        const copy = mem.dupe(self.a, u8, der);
         const cert = x509.Certificate.parse(copy) catch {
             mem.free(self.a, copy);
             return false;
         };
-        try self.blobs.push(self.a, copy);
-        try self.certs.push(self.a, cert);
+        self.blobs.push(self.a, copy);
+        self.certs.push(self.a, cert);
         return true;
     }
 
@@ -52,18 +52,18 @@ pub const RootStore = struct {
         const end = "-----END CERTIFICATE-----";
         var rest = pem;
         var added: usize = 0;
-        var buf: List(u8) = .{};
+        var buf = List(u8).init(self.a);
         while (rest.index_of(begin)) |b| {
             const body_start = b + begin.len;
             const e = rest[body_start..].index_of(end) ?? break;
             const body = rest[body_start .. body_start + e];
             rest = rest[body_start + e + end.len ..];
-            buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| { buf.deinit(self.a); return err; };
+            buf.ensure_capacity(base64.max_decoded_len(body.len));
             const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-            if (self.add_der(buf.items.ptr[0..n]) catch |err| { buf.deinit(self.a); return err; }) added += 1;
+            if (self.add_der(buf.items.ptr[0..n]) catch |err| { buf.deinit(); return err; }) added += 1;
         }
         const outcome: !usize = added;
-        buf.deinit(self.a);
+        buf.deinit();
         return outcome;
     }
 

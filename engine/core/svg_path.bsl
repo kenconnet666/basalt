@@ -4,7 +4,7 @@ SVG 的矢量图形 → 移动 / 直线 / 三次曲线 / 闭合的命令（移�
 再切成不超过 90° 的三次曲线。元素认 path / circle / ellipse / rect（带圆角）/ line / polyline / polygon（lucide 图标用到的全部）。
 只取几何，不管样式和变换。
 
-    var cmds: List(Cmd) = .{};
+    var cmds: RawList(Cmd) = .{};
     // 用完后调用 cmds.deinit(a)，提前返回也要释放。
     var where: Problem = .{};
     svg_path.parse_path(a, "M2 12a10 10 0 0 1 20 0", &cmds, &where) catch |e| …   // 出错的位置在 where.at
@@ -15,7 +15,7 @@ SVG 的矢量图形 → 移动 / 直线 / 三次曲线 / 闭合的命令（移�
 import std.core.mem;
 import std.core.math;
 import std.core.fmt;
-import std.core.{List};
+import std.core.{RawList};
 import engine.core.math.{Vec2d};
 
 pub const Op = enum(u8) { move, line, cubic, close };
@@ -138,7 +138,7 @@ const Tokens = struct {
 };
 
 // SVG 圆弧（端点参数）→ 三次曲线（SVG 1.1 附录 F.6.5 / F.6.6）
-fn arc(a: mem.Allocator, out: *List(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, p1: Vec2d) !void {
+fn arc(a: mem.Allocator, out: *RawList(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, p1: Vec2d) !void {
     var rx = #abs(rx_in);
     var ry = #abs(ry_in);
     if (rx == 0 or ry == 0 or p0 == p1) return out.push(a, line(p1));
@@ -177,7 +177,7 @@ fn arc(a: mem.Allocator, out: *List(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot
         const t1 = if (last) theta1 + dtheta else t0 + step;
         const a0 = e.point_at(t0);
         const a1 = if (last) p1 else e.point_at(t1);
-        try out.push(a, cubic(a0 + e.deriv_at(t0) * k, a1 - e.deriv_at(t1) * k, a1));
+        out.push(a, cubic(a0 + e.deriv_at(t0) * k, a1 - e.deriv_at(t1) * k, a1));
         t0 = t1;
     }
 }
@@ -209,15 +209,15 @@ const Ellipse = struct {
 };
 
 // 圆 / 椭圆：四段三次曲线，从最右边的点顺时针（y 向下）
-fn ellipse(a: mem.Allocator, out: *List(Cmd), cx: f64, cy: f64, rx: f64, ry: f64) !void {
+fn ellipse(a: mem.Allocator, out: *RawList(Cmd), cx: f64, cy: f64, rx: f64, ry: f64) !void {
     const kx = rx * kappa;
     const ky = ry * kappa;
-    try out.push(a, move(v2(cx + rx, cy)));
-    try out.push(a, cubic(v2(cx + rx, cy + ky), v2(cx + kx, cy + ry), v2(cx, cy + ry)));
-    try out.push(a, cubic(v2(cx - kx, cy + ry), v2(cx - rx, cy + ky), v2(cx - rx, cy)));
-    try out.push(a, cubic(v2(cx - rx, cy - ky), v2(cx - kx, cy - ry), v2(cx, cy - ry)));
-    try out.push(a, cubic(v2(cx + kx, cy - ry), v2(cx + rx, cy - ky), v2(cx + rx, cy)));
-    try out.push(a, close());
+    out.push(a, move(v2(cx + rx, cy)));
+    out.push(a, cubic(v2(cx + rx, cy + ky), v2(cx + kx, cy + ry), v2(cx, cy + ry)));
+    out.push(a, cubic(v2(cx - kx, cy + ry), v2(cx - rx, cy + ky), v2(cx - rx, cy)));
+    out.push(a, cubic(v2(cx - rx, cy - ky), v2(cx - kx, cy - ry), v2(cx, cy - ry)));
+    out.push(a, cubic(v2(cx + kx, cy - ry), v2(cx + rx, cy - ky), v2(cx + rx, cy)));
+    out.push(a, close());
 }
 
 // 元素里属性的值（前面是空白、后面紧跟 ="）
@@ -240,7 +240,7 @@ fn number_attr(el: []const u8, name: []const u8) ?f64 {
 }
 
 // 矩形（可带圆角 rx / ry；只写一个时另一个取同值，同 SVG）
-fn rect(a: mem.Allocator, out: *List(Cmd), el: []const u8) !void {
+fn rect(a: mem.Allocator, out: *RawList(Cmd), el: []const u8) !void {
     const x = number_attr(el, "x") ?? 0;
     const y = number_attr(el, "y") ?? 0;
     const w = number_attr(el, "width") ?? 0;
@@ -253,25 +253,25 @@ fn rect(a: mem.Allocator, out: *List(Cmd), el: []const u8) !void {
     ry = #min(ry, h / 2);
     if (rx == 0 or ry == 0) {
         const square = [_]Cmd{ move(v2(x, y)), line(v2(x + w, y)), line(v2(x + w, y + h)), line(v2(x, y + h)), close() };
-        try out.append_slice(a, square[0..]);
+        out.append_slice(a, square[0..]);
         return;
     }
     const kx = rx * kappa;
     const ky = ry * kappa;
-    try out.push(a, move(v2(x + rx, y)));
-    try out.push(a, line(v2(x + w - rx, y)));
-    try out.push(a, cubic(v2(x + w - rx + kx, y), v2(x + w, y + ry - ky), v2(x + w, y + ry)));
-    try out.push(a, line(v2(x + w, y + h - ry)));
-    try out.push(a, cubic(v2(x + w, y + h - ry + ky), v2(x + w - rx + kx, y + h), v2(x + w - rx, y + h)));
-    try out.push(a, line(v2(x + rx, y + h)));
-    try out.push(a, cubic(v2(x + rx - kx, y + h), v2(x, y + h - ry + ky), v2(x, y + h - ry)));
-    try out.push(a, line(v2(x, y + ry)));
-    try out.push(a, cubic(v2(x, y + ry - ky), v2(x + rx - kx, y), v2(x + rx, y)));
-    try out.push(a, close());
+    out.push(a, move(v2(x + rx, y)));
+    out.push(a, line(v2(x + w - rx, y)));
+    out.push(a, cubic(v2(x + w - rx + kx, y), v2(x + w, y + ry - ky), v2(x + w, y + ry)));
+    out.push(a, line(v2(x + w, y + h - ry)));
+    out.push(a, cubic(v2(x + w, y + h - ry + ky), v2(x + w - rx + kx, y + h), v2(x + w - rx, y + h)));
+    out.push(a, line(v2(x + rx, y + h)));
+    out.push(a, cubic(v2(x + rx - kx, y + h), v2(x, y + h - ry + ky), v2(x, y + h - ry)));
+    out.push(a, line(v2(x, y + ry)));
+    out.push(a, cubic(v2(x, y + ry - ky), v2(x + rx - kx, y), v2(x + rx, y)));
+    out.push(a, close());
 }
 
 // 路径数据（path 的 d 属性）追加到 out；写错时是 error.bad_path，出错的位置写进 problem
-pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*Problem) !void {
+pub fn parse_path(a: mem.Allocator, d: []const u8, out: *RawList(Cmd), problem: ?*Problem) !void {
     var t = Tokens{ .s = d };
     var cur = Vec2d{};
     var start = Vec2d{};
@@ -297,23 +297,23 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 const p = t.point(base) ?? return bad(problem, t.i);
                 cur = p;
                 start = p;
-                try out.push(a, move(cur));
+                out.push(a, move(cur));
             },
             'L' => {
                 cur = t.point(base) ?? return bad(problem, t.i);
-                try out.push(a, line(cur));
+                out.push(a, line(cur));
             },
             'H', 'V' => {
                 const v = t.number() ?? return bad(problem, t.i);
                 const axis = if (cmd & ~(0x20 as u8) == 'H') &cur.x else &cur.y;
                 axis.* = if (rel) axis.* + v else v;
-                try out.push(a, line(cur));
+                out.push(a, line(cur));
             },
             'C' => {
                 const c1 = t.point(base) ?? return bad(problem, t.i);
                 const c2 = t.point(base) ?? return bad(problem, t.i);
                 const p = t.point(base) ?? return bad(problem, t.i);
-                try out.push(a, cubic(c1, c2, p));
+                out.push(a, cubic(c1, c2, p));
                 ctrl = c2;
                 cur = p;
             },
@@ -321,7 +321,7 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 const c1 = if (last_ctrl) |lc| cur * 2.0 - lc else cur;
                 const c2 = t.point(base) ?? return bad(problem, t.i);
                 const p = t.point(base) ?? return bad(problem, t.i);
-                try out.push(a, cubic(c1, c2, p));
+                out.push(a, cubic(c1, c2, p));
                 ctrl = c2;
                 cur = p;
             },
@@ -329,7 +329,7 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 const q = if (cmd & ~(0x20 as u8) == 'Q') (t.point(base) ?? return bad(problem, t.i)) else if (last_quad) |lq| cur * 2.0 - lq else cur;
                 const p = t.point(base) ?? return bad(problem, t.i);
                 // 二次升三次：控制点各取 2/3
-                try out.push(a, cubic(cur + (q - cur) * (2.0 / 3.0), p + (q - p) * (2.0 / 3.0), p));
+                out.push(a, cubic(cur + (q - cur) * (2.0 / 3.0), p + (q - p) * (2.0 / 3.0), p));
                 quad = q;
                 cur = p;
             },
@@ -344,7 +344,7 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 cur = p;
             },
             'Z' => {
-                try out.push(a, close());
+                out.push(a, close());
                 cur = start;
             },
             else => return bad(problem, t.i),
@@ -360,7 +360,7 @@ fn bad(problem: ?*Problem, at: usize) !void {
 }
 
 // 一个 SVG 文档里全部图形元素的几何，按文档顺序追加到 out
-pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem: ?*Problem) !void {
+pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *RawList(Cmd), problem: ?*Problem) !void {
     var i: usize = 0;
     while (true) {
         const lt = i + (svg[i..].index_of_byte('<') ?? break);
@@ -378,8 +378,8 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem:
         } else if (tag == "ellipse") {
             try ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, number_attr(el, "rx") ?? 0, number_attr(el, "ry") ?? 0);
         } else if (tag == "line") {
-            try out.push(a, move(v2(number_attr(el, "x1") ?? 0, number_attr(el, "y1") ?? 0)));
-            try out.push(a, line(v2(number_attr(el, "x2") ?? 0, number_attr(el, "y2") ?? 0)));
+            out.push(a, move(v2(number_attr(el, "x1") ?? 0, number_attr(el, "y1") ?? 0)));
+            out.push(a, line(v2(number_attr(el, "x2") ?? 0, number_attr(el, "y2") ?? 0)));
         } else if (tag == "polyline" or tag == "polygon") {
             const points = attr(el, "points") ?? continue;
             var t = Tokens{ .s = points };
@@ -390,10 +390,10 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem:
                     if (problem != null) problem.at = t.i;
                     return error.odd_points;
                 }
-                try out.push(a, if (first) move(v2(x, y)) else line(v2(x, y)));
+                out.push(a, if (first) move(v2(x, y)) else line(v2(x, y)));
                 first = false;
             }
-            if (tag == "polygon") (try out.push(a, close()));
+            if (tag == "polygon") (out.push(a, close()));
         } else if (tag == "rect") {
             try rect(a, out, el);
         }

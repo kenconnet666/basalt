@@ -16,7 +16,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..syntax.ast;
 import .hir;
 import .types;
@@ -62,7 +62,7 @@ pub const Ctx = struct {
 
 // 报错：位置在 x 的模块里
 fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
-    x.c.err(code, x.c.at(span), fmt.alloc_print(x.al(), s).!);
+    x.c.err(code, x.c.at(span), fmt.alloc_print(x.al(), s));
 }
 
 fn is_error(t: *const Type) bool {
@@ -91,9 +91,9 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
         if (auto_symbol(&c.w.mods[idx], name)) |s| return s;
     }
     if (c.globs.items.len == 0) return null;
-    var units: List(u32) = .{};
-    for g in c.globs.items { units.push(c.al(), g.unit).!; }
-    const s = pick_exported(c, units.items, name, at, "export") ?? { units.deinit(c.al()); return null; };
+    var units = List(u32).init(c.al());
+    for g in c.globs.items { units.push(g.unit); }
+    const s = pick_exported(c, units.items, name, at, "export") ?? { units.deinit(); return null; };
     for *g in c.globs.items {
         if (g.unit == no_unit) continue;
         if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
@@ -101,7 +101,7 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
         }
     }
     const outcome: ?*Symbol = s;
-    units.deinit(c.al());
+    units.deinit();
     return outcome;
 }
 
@@ -114,11 +114,11 @@ fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, ve
         const s = export_symbol(&c.w.mods[u], name, at, true, "") ?? continue;
         if (hit) |h| {
             if (h == s) continue;
-            if (!c.ambiguous.put(c.al(), name).!) {
+            if (!c.ambiguous.put(c.al(), name)) {
                 const first = display_of(c.w, hit_unit);
                 const second = display_of(c.w, u);
                 const stem = io.path.stem(second);
-                c.err("S003", at, fmt.alloc_print(c.al(), $"'{name}' is ambiguous: both {first} and {second} {verb} it; import the one you mean (e.g. 'import .{stem}.{{{name}}};')").!);
+                c.err("S003", at, fmt.alloc_print(c.al(), $"'{name}' is ambiguous: both {first} and {second} {verb} it; import the one you mean (e.g. 'import .{stem}.{{{name}}};')"));
             }
             return h;
         }
@@ -139,12 +139,12 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     const s = own_symbol(m, name);
     if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
-        if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'").!);
+        if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"));
         return null;
     }
     if (!s.is_pub) {
         if (!quiet) {
-            m.err("S017", at, fmt.alloc_print(m.al(), $"'{name}' is not pub in module '{mod}'").!);
+            m.err("S017", at, fmt.alloc_print(m.al(), $"'{name}' is not pub in module '{mod}'"));
             m.note(s.span, "declared here");
         }
         return null;
@@ -156,15 +156,15 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
 // pub import .x.*：x 导出的全部也由 m 转出（自己的声明和具名的 import 优先）；两个模块互相转出对方的 .* 时不绕圈
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;
-    var units: List(u32) = .{};
+    var units = List(u32).init(m.al());
     for g in m.globs.items {
-        if (g.decl.is_pub) units.push(m.al(), g.unit).!;
+        if (g.decl.is_pub) units.push(g.unit);
     }
-    if (units.items.len == 0) { units.deinit(m.al()); return null; };
+    if (units.items.len == 0) { units.deinit(); return null; };
     m.exporting_globs = true;
     const exit_value: ?*Symbol = pick_exported(m, units.items, name, at, "export");
     m.exporting_globs = false;
-    units.deinit(m.al());
+    units.deinit();
     return exit_value;
 }
 
@@ -367,7 +367,7 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
             t.named().!.attrs = v.attrs;
             s.ty = t;
             if (x.c.w.shallow_args > 0) { // 当泛型的实参：只要类型对象，字段等外面的声明解析完（要字段的地方经 named_ready 当场补）
-                x.c.w.pending_named.push(x.c.w.a, t).!;
+                x.c.w.pending_named.push(x.c.w.a, t);
             } else {
                 resolve_named(x.c, t);
             }
@@ -422,10 +422,10 @@ fn distinct_type(x: Ctx, base_n: *ast.Node, name: []const u8) *Type {
 
 fn prefixed(c: *Checker, name: []const u8) []const u8 {
     const prefix = c.src().prefix;
-    return fmt.alloc_print(c.al(), $"{prefix}.{name}").!;
+    return fmt.alloc_print(c.al(), $"{prefix}.{name}");
 }
 
-// 泛型的实例起了别名（const IntList = List(i32);）：导出给 C 时叫这个名字
+// 泛型的实例起了别名（const IntList = RawList(i32);）：导出给 C 时叫这个名字
 fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
     const nd = t.named() ?? return;
     if (nd.alias.len != 0 or nd.name.index_of_byte('(') == null) return;
@@ -550,7 +550,7 @@ fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         else => null,
     };
     if (x.c.w.opts.index != null) { // LSP：跳到类型函数
-        if (name != null) code_index.index_builtin(x.c, x.c.at(name), fmt.alloc_print(x.al(), $"fn {f.name} (type function)").!, .function, s.span);
+        if (name != null) code_index.index_builtin(x.c, x.c.at(name), fmt.alloc_print(x.al(), $"fn {f.name} (type function)"), .function, s.span);
     }
     return s;
 }
@@ -625,7 +625,7 @@ pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
     if (func.sig_pending) {
         func.sig_pending = false;
         resolve_signature(w, func);
-        w.functions.push(w.a, func).!;
+        w.functions.push(w.a, func);
     }
     return func;
 }
@@ -687,7 +687,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             report(x, "S026", n.span, $"'${name}' only goes in a generic function's parameter types");
             return x.error_t();
         },
-        .call => |call| { // List(u32)：类型构造器的实例
+        .call => |call| { // RawList(u32)：类型构造器的实例
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // Partial(Style)：类型函数，编译期跑
             report(x, "S018", n.span, $"a type was expected here");
@@ -787,7 +787,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     if (is_builtin_module(x, f.base)) {
         code_index.index_builtin(x.c, x.c.at(f.base.span), "module builtin", .module, .{});
         if (builtin_type(x, name)) |t| {
-            if (x.c.w.opts.index != null) code_index.index_builtin(x.c, x.c.at(f.name_span), fmt.alloc_print(x.al(), $"type builtin.{name}").!, .type, .{});
+            if (x.c.w.opts.index != null) code_index.index_builtin(x.c, x.c.at(f.name_span), fmt.alloc_print(x.al(), $"type builtin.{name}"), .type, .{});
             return t;
         }
         report(x, "S018", n.span, $"builtin has no type '{name}' (it has Src, Os, Mode)");
@@ -828,7 +828,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
 
 // T | U | null：所有分支都按类型区分。先展开别名，再按稳定的类型键排序，最后放空值。
 const Alternatives = struct {
-    values: List(*Type) = .{},
+    values: RawList(*Type) = .{},
     nullable: bool = false,
 
     fn add(self: *Alternatives, x: Ctx, t: ?*Type, at: ast.Span) bool {
@@ -858,7 +858,7 @@ const Alternatives = struct {
                 break;
             }
         }
-        self.values.push(x.al(), ty).!;
+        self.values.push(x.al(), ty);
         var j = self.values.items.len - 1;
         while (j > i) : (j -= 1) self.values.items[j] = self.values.items[j - 1];
         self.values.items[i] = ty;
@@ -901,11 +901,11 @@ pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
 }
 
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
-    var ps: List(*Type) = .{};
-    for p in ft.params { ps.push(x.al(), resolve_type(x, p)).!; }
+    var ps = List(*Type).init(x.al());
+    for p in ft.params { ps.push(resolve_type(x, p)); }
     const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
     const exit_value: *Type = x.tt().function(ps.items, ret);
-    ps.deinit(x.al());
+    ps.deinit();
     return exit_value;
 }
 
@@ -1103,16 +1103,16 @@ fn parse_int(s: []const u8) ?i128 {
 
 // ---------------------------------------------------------------- 泛型类型的实例
 
-// List(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
+// RawList(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
 pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
     const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"'{v.name}' takes {v.params.len} parameters, got {args.len}");
         return x.error_t();
     }
-    var given: List(hir.Value) = .{};
+    var given: RawList(hir.Value) = .{};
     // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
-    const env = mem.create(x.al(), hir.Env).!;
+    const env = mem.create(x.al(), hir.Env);
     env.* = .{};
     const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
     for arg, i in args, [0..) {
@@ -1122,8 +1122,8 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
             const t = resolve_type(x, arg);
             x.c.w.shallow_args -= 1;
             if (is_error(t)) { const outcome: *Type = t; given.deinit(x.al()); return outcome; };
-            given.push(x.al(), .{ .ty = t }).!;
-            env.put(x.al(), p.name, .{ .ty = t }).!;
+            given.push(x.al(), .{ .ty = t });
+            env.put(x.al(), p.name, .{ .ty = t });
         } else {
             // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
             var want: ?*Type = null;
@@ -1134,8 +1134,8 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
                 if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
             }
             const val = comptime_value(x, arg, want) ?? { const outcome: *Type = x.error_t(); given.deinit(x.al()); return outcome; };
-            given.push(x.al(), val).!;
-            env.put(x.al(), p.name, val).!;
+            given.push(x.al(), val);
+            env.put(x.al(), p.name, val);
         }
     }
     const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
@@ -1180,14 +1180,14 @@ fn type_int(x: Ctx, n: *ast.Node, want: *Type) ConstInt {
 const max_instance_key = 16384;
 
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
-pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span) *Type {
+pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), at: Span) *Type {
     const tt = m.w.types;
     const decl = v.value ?? return tt.error_t;
     if (decl.data != .container_type) {
-        m.err("S005", m.at(v.name_span), "a type constructor makes a struct, a union or an enum: 'const List(T: type) = struct { … };' (type functions come with comptime)");
+        m.err("S005", m.at(v.name_span), "a type constructor makes a struct, a union or an enum: 'const RawList(T: type) = struct { … };' (type functions come with comptime)");
         return tt.error_t;
     }
-    const env = mem.create(m.al(), hir.Env).!;
+    const env = mem.create(m.al(), hir.Env);
     env.* = .{};
     const x = Ctx{ .c = m, .env };
     for p, i in v.params, [0..) {
@@ -1197,7 +1197,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
         } else {
             const dv = p.value;
             if (dv == null) {
-                m.err("S010", at, fmt.alloc_print(m.al(), $"'{v.name}' takes {v.params.len} parameters, got {given.items.len}").!);
+                m.err("S010", at, fmt.alloc_print(m.al(), $"'{v.name}' takes {v.params.len} parameters, got {given.items.len}"));
                 return tt.error_t;
             }
             if (is_type_kw(p.ty)) {
@@ -1207,12 +1207,12 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
                 if (found_b == null) return tt.error_t;
                 b = found_b;
             }
-            given.push(m.al(), b).!;
+            given.push(m.al(), b);
         }
         if (b == .int and !is_type_kw(p.ty) and !has_infer(p.ty)) b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
         // comptime table: $T：按常量的类型绑 T
-        if (b == .expr and p.ty != null and p.ty.!.data == .infer_type) env.put(m.al(), p.ty.!.data.infer_type, .{ .ty = b.expr.ty }).!;
-        env.put(m.al(), p.name, b).!;
+        if (b == .expr and p.ty != null and p.ty.!.data == .infer_type) env.put(m.al(), p.ty.!.data.infer_type, .{ .ty = b.expr.ty });
+        env.put(m.al(), p.name, b);
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
     for b in given.items {
@@ -1220,35 +1220,35 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
     }
     const key_args = args_text(m.al(), given.items, true);
     if (key_args.len > max_instance_key) {
-        m.err("S028", at, fmt.alloc_print(m.al(), $"the arguments of '{v.name}' keep growing ({key_args.len} characters): a generic that instantiates itself without end?").!);
+        m.err("S028", at, fmt.alloc_print(m.al(), $"the arguments of '{v.name}' keep growing ({key_args.len} characters): a generic that instantiates itself without end?"));
         return tt.error_t;
     }
     const addr: u64 = #int_from_ptr(v);
-    const key = fmt.alloc_print(m.al(), $"{addr}{key_args}").!;
+    const key = fmt.alloc_print(m.al(), $"{addr}{key_args}");
     if (m.instances.get(key)) |t| return t;
-    const display = fmt.alloc_print(m.al(), $"{v.name}{args_text(m.al(), given.items, false)}").!;
+    const display = fmt.alloc_print(m.al(), $"{v.name}{args_text(m.al(), given.items, false)}");
     const t = new_named(m, decl, display, v.name_span);
     const nd = t.named().!;
-    nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}").!;
+    nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}");
     nd.env = env;
     nd.site = at;
     nd.ctor = v;
     nd.attrs = v.attrs;
-    m.instances.put(m.al(), key, t).!;
+    m.instances.put(m.al(), key, t);
     resolve_named(m, t);
     return t;
 }
 
 // 实例的名字：key 时用 type_key（不会撞），显示用 basalt 的写法（太长的截短）
 pub fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u8 {
-    var out: List(u8) = .{};
-    out.push(a, '(').!;
+    var out = List(u8).init(a);
+    out.push('(');
     for b, i in args, [0..) {
-        if (i != 0) out.append_slice(a, ", ").!;
-        out.append_slice(a, value_text(a, b, key)).!;
+        if (i != 0) out.append_slice(", ");
+        out.append_slice(value_text(a, b, key));
     }
-    out.push(a, ')').!;
-    return out.to_owned_slice(a).!;
+    out.push(')');
+    return out.to_owned_slice();
 }
 
 fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
@@ -1256,13 +1256,13 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
         .ty => |t| return if (key) types.type_key(a, t) else types.type_name(a, t),
         .str => |sv| {
             const str = sv.text;
-            return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"").! else fmt.alloc_print(a, $"\"{str[0..21]}…\"").!;
+            return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"") else fmt.alloc_print(a, $"\"{str[0..21]}…\"");
         },
-        .int => |iv| fmt.alloc_print(a, $"{iv.v}").!,
+        .int => |iv| fmt.alloc_print(a, $"{iv.v}"),
         .bool_ => |v| if (v) "true" else "false",
         .expr => if (key) (const_key(a, b.expr) ?? "?") else short_const(a, b.expr),
     };
-    return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…").! else s;
+    return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…") else s;
 }
 
 // 实例名里复合的编译期实参写短（报错、悬停里看的）：数组、元组、结构体是 .{…}，切片是 &.{…}，别的照类型名
@@ -1270,42 +1270,42 @@ fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
     return switch (e.data) {
         .struct_init, .array_init => ".{…}",
         .const_slice => "&.{…}",
-        else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}").!,
+        else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}"),
     };
 }
 
 // 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空
 pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
     switch (e.data) {
-        .int => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}").!,
-        .float => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}").!,
-        .float_bits => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}").!,
-        .rat => |r| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}").!,
+        .int => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}"),
+        .float => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}"),
+        .float_bits => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}"),
+        .rat => |r| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}"),
         .bool_ => |v| return if (v) "true" else "false",
-        .str => |v| return fmt.alloc_print(a, $"\"{v}\"#{v.len}").!,
+        .str => |v| return fmt.alloc_print(a, $"\"{v}\"#{v.len}"),
         .undef => return "undefined",
-        .opt_none => return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null").!,
-        .type_value => |t| return fmt.alloc_print(a, $"type:{types.type_key(a, t)}").!,
-        .error_const => |n| return fmt.alloc_print(a, $"error.{n}").!,
-        .fn_ref => |f| return fmt.alloc_print(a, $"fn:{f.symbol}").!,
+        .opt_none => return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null"),
+        .type_value => |t| return fmt.alloc_print(a, $"type:{types.type_key(a, t)}"),
+        .error_const => |n| return fmt.alloc_print(a, $"error.{n}"),
+        .fn_ref => |f| return fmt.alloc_print(a, $"fn:{f.symbol}"),
         .opt_wrap, .const_slice => |x| {
             const k = const_key(a, x) ?? return null;
-            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})").!;
+            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})");
         },
         .struct_init, .array_init => |xs| {
-            var out: List(u8) = .{};
-            out.append_slice(a, types.type_key(a, e.ty)).!;
-            out.push(a, '{').!;
+            var out = List(u8).init(a);
+            out.append_slice(types.type_key(a, e.ty));
+            out.push('{');
             for x, i in xs, [0..) {
-                if (i != 0) out.push(a, ',').!;
-                out.append_slice(a, const_key(a, x) ?? return null).!;
+                if (i != 0) out.push(',');
+                out.append_slice(const_key(a, x) ?? return null);
             }
-            out.push(a, '}').!;
-            return out.to_owned_slice(a).!;
+            out.push('}');
+            return out.to_owned_slice();
         },
         .union_init => |u| {
             const p = if (u.payload) |x| (const_key(a, x) ?? return null) else "";
-            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})").!;
+            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})");
         },
         else => return null,
     }
@@ -1367,7 +1367,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
             var k: usize = 0;
             for n in d.data.container_type.decls {
                 if (n.data != .comptime_expr) continue;
-                c.w.type_blocks.push(c.w.a, .{ .ty = t, .node = n, .index = k }).!;
+                c.w.type_blocks.push(c.w.a, .{ .ty = t, .node = n, .index = k });
                 k += 1;
             }
         }
@@ -1378,7 +1378,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
 //（@flags 在排成员时、结构体的 @align 在排字段时就用了）
 fn apply_type_attrs(x: Ctx, t: *Type) void {
     const nd = t.named().!;
-    var udas: List(*hir.Expr) = .{};
+    var udas = List(*hir.Expr).init(x.al());
     for a in nd.attrs {
         if (a.name == "derive") {
             derive(x, t, a);
@@ -1391,10 +1391,10 @@ fn apply_type_attrs(x: Ctx, t: *Type) void {
         } else if (a.name == "align") {
             if (t.data != .struct_) report(x, "S025", a.span, $"'@align' on a type applies to structs");
         } else if (user_attr(x, a, "a type")) |v| {
-            udas.push(x.al(), v).!;
+            udas.push(v);
         }
     }
-    nd.udas = udas.to_owned_slice(x.al()).!;
+    nd.udas = udas.to_owned_slice();
 }
 
 // @layout(.std430 / .std140 / .scalar)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
@@ -1426,7 +1426,7 @@ fn gpu_why(x: Ctx, t: *Type, rule: u8, name: []const u8) ?[]const u8 {
             if (v.rows == 0) return if (v.len <= 4 and v.elem.data != .bool_) null else "a GPU vector has 2 to 4 number lanes";
             const g = types.gpu_slot(t, rule);
             const here = types.type_size(&x.c.w.types.layout, t);
-            if (g.size != here) return fmt.alloc_print(x.al(), $"the GPU pads each column of {x.name(t)} ({g.size} bytes there, {here} here): use 4 rows (#Matrix(4, …))").!;
+            if (g.size != here) return fmt.alloc_print(x.al(), $"the GPU pads each column of {x.name(t)} ({g.size} bytes there, {here} here): use 4 rows (#Matrix(4, …))");
             return null;
         },
         .array => |a| {
@@ -1435,12 +1435,12 @@ fn gpu_why(x: Ctx, t: *Type, rule: u8, name: []const u8) ?[]const u8 {
             const here = types.type_size(&x.c.w.types.layout, a.elem);
             if (stride != here) {
                 const hint = if (rule == 2) ": std140 pads array elements to 16 bytes, use an array of #Vector(4, …)" else "";
-                return fmt.alloc_print(x.al(), $"the GPU puts the elements of {x.name(t)} every {stride} bytes ({here} here){hint}").!;
+                return fmt.alloc_print(x.al(), $"the GPU puts the elements of {x.name(t)} every {stride} bytes ({here} here){hint}");
             }
             return null;
         },
-        .struct_ => |s| return if (s.gpu == rule) null else fmt.alloc_print(x.al(), $"a struct inside needs '@layout(.{name})' too").!,
-        else => return fmt.alloc_print(x.al(), $"{x.name(t)} can't go into a GPU buffer (numbers, vectors, matrices, arrays and structs of them)").!,
+        .struct_ => |s| return if (s.gpu == rule) null else fmt.alloc_print(x.al(), $"a struct inside needs '@layout(.{name})' too"),
+        else => return fmt.alloc_print(x.al(), $"{x.name(t)} can't go into a GPU buffer (numbers, vectors, matrices, arrays and structs of them)"),
     }
 }
 
@@ -1518,7 +1518,7 @@ fn register_member_vars(x: Ctx, t: *Type) void {
             report(x, "S003", v.name_span, $"'{v.name}' is declared twice in '{nd.display}'");
             continue;
         }
-        nd.members.push(x.al(), .{ .name = v.name, .kind = .global, .decl = d, .is_pub = v.is_pub, .owner = x.c.unit, .span = x.c.at(v.name_span) }).!;
+        nd.members.push(x.al(), .{ .name = v.name, .kind = .global, .decl = d, .is_pub = v.is_pub, .owner = x.c.unit, .span = x.c.at(v.name_span) });
     }
 }
 
@@ -1554,9 +1554,9 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
     if (v.is_const and v.ty == null and v.value != null and v.value.!.data == .container_type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定，名字跟着实例
         const nd = t.named().!;
-        const nt = new_named(x.c, v.value.!, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}").!, v.name_span);
+        const nt = new_named(x.c, v.value.!, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}"), v.name_span);
         const inner = nt.named().!;
-        inner.name = fmt.alloc_print(x.al(), $"{nd.name}.{v.name}").!;
+        inner.name = fmt.alloc_print(x.al(), $"{nd.name}.{v.name}");
         inner.env = x.env;
         inner.outer = t; // 它里面直接写的名字也查外面的类型（self: *Guard）
         s.kind = .type;
@@ -1594,7 +1594,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through field '{f.name}'; use a pointer");
             sf.ty = x.error_t();
         }
-        var udas: List(*hir.Expr) = .{};
+        var udas = List(*hir.Expr).init(x.al());
         for a in f.attrs {
             if (a.name == "deprecated") {
                 sf.deprecated = deprecation(x, a);
@@ -1603,11 +1603,11 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             } else if (a.name == "align") {
                 sf.align = attr_align(x, a);
             } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）
-                if (user_attr(x, a, "a field")) |v| udas.push(x.al(), v).!;
+                if (user_attr(x, a, "a field")) |v| udas.push(v);
             }
         }
-        sf.udas = udas.to_owned_slice(x.al()).!;
-        st.fields.push(x.al(), sf).!;
+        sf.udas = udas.to_owned_slice();
+        st.fields.push(x.al(), sf);
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
     for f, i in decl.fields, [0..) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
@@ -1641,7 +1641,7 @@ fn packed_layout(x: Ctx, t: *Type, st: *types.StructInfo) void {
             ok = false;
             continue;
         }
-        st.bit_offset.push(x.al(), off as u16).!;
+        st.bit_offset.push(x.al(), off as u16);
         off += n;
     }
     const bits = bt.data.int.bits;
@@ -1734,7 +1734,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
                 break;
             }
         }
-        et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = ma.dep, .udas = ma.udas }).!;
+        et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = ma.dep, .udas = ma.udas });
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
         next = v + 1;
     }
@@ -1808,15 +1808,15 @@ const MemberAttrs = struct { dep: ?[]const u8 = null, udas: []*hir.Expr = &.{} }
 
 fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) MemberAttrs {
     var out = MemberAttrs{};
-    var udas: List(*hir.Expr) = .{};
+    var udas = List(*hir.Expr).init(x.al());
     for a in attrs {
         if (a.name == "deprecated") {
             out.dep = deprecation(x, a);
         } else if (user_attr(x, a, site)) |v| {
-            udas.push(x.al(), v).!;
+            udas.push(v);
         }
     }
-    out.udas = udas.to_owned_slice(x.al()).!;
+    out.udas = udas.to_owned_slice();
     return out;
 }
 
@@ -1873,7 +1873,7 @@ fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
 }
 
 fn node_at(x: Ctx, span: ast.Span, data: ast.Data) *ast.Node {
-    const n = mem.create(x.al(), ast.Node).!;
+    const n = mem.create(x.al(), ast.Node);
     n.* = .{ .span, .data };
     return n;
 }
@@ -1898,7 +1898,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
     } else if (!decl.tag_enum) {
         x.c.unsupported(x.c.at(nd.span), "basalt's unions carry their tag: write 'union(enum) { … }' (or 'union(Tag)' with your own enum); C's untagged unions come in through C headers");
     }
-    var vars: List(types.UnionVariant) = .{};
+    var vars: RawList(types.UnionVariant) = .{};
     for f in decl.fields {
         check_name(x.c, f.name, x.c.at(f.span), "union variant", false);
         var dup = false;
@@ -1908,14 +1908,14 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             continue;
         }
         if (f.value) |fv| report(x, "S002", fv.span, $"a union variant has no value; write its payload type: '{f.name}: T'");
-        var vudas: List(*hir.Expr) = .{};
+        var vudas = List(*hir.Expr).init(x.al());
         for a in f.attrs {
-            if (user_attr(x, a, "a union variant")) |uv| vudas.push(x.al(), uv).!;
+            if (user_attr(x, a, "a union variant")) |uv| vudas.push(uv);
         }
         var pt = x.tt().void_t;
         if (f.ty) |ft| {
             if (ft.data == .container_type) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
-                pt = new_named(x.c, ft, fmt.alloc_print(x.al(), $"{nd.display}.{f.name}").!, f.span);
+                pt = new_named(x.c, ft, fmt.alloc_print(x.al(), $"{nd.display}.{f.name}"), f.span);
                 pt.named().!.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定（C++ 版没带）
                 pt.named().!.outer = t;
                 resolve_named(x.c, pt);
@@ -1927,23 +1927,23 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through variant '{f.name}'; use a pointer");
             pt = x.error_t();
         }
-        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice(x.al()).! }).!;
+        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice() });
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
     }
     if (tag) |tt| {
         // 按枚举成员的顺序排；对不上的报
         const et = tt.data.enum_;
-        var ordered: List(types.UnionVariant) = .{};
+        var ordered: RawList(types.UnionVariant) = .{};
         for m in et.members.items {
             var found: ?types.UnionVariant = null;
             for v in vars.items {
                 if (v.name == m.name) found = v;
             }
             if (found) |v| {
-                ordered.push(x.al(), v).!;
+                ordered.push(x.al(), v);
             } else {
                 report(x, "S021", nd.span, $"union({et.named.display}) doesn't have a variant for '{m.name}'");
-                ordered.push(x.al(), .{ .name = m.name, .payload = x.tt().void_t, .span = m.span }).!;
+                ordered.push(x.al(), .{ .name = m.name, .payload = x.tt().void_t, .span = m.span });
             }
         }
         for v in vars.items {
@@ -1954,14 +1954,14 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         // 编译器造的标签枚举：成员就是变体，值从 0 起
         const e = x.tt().new_enum();
         const et = e.data.enum_;
-        et.named.display = fmt.alloc_print(x.al(), $"{nd.display}.Tag").!;
-        et.named.name = fmt.alloc_print(x.al(), $"{nd.name}.Tag").!;
+        et.named.display = fmt.alloc_print(x.al(), $"{nd.display}.Tag");
+        et.named.name = fmt.alloc_print(x.al(), $"{nd.name}.Tag");
         et.named.span = nd.span;
         et.named.unit = nd.unit;
         et.named.state = .resolved;
         const n = vars.items.len;
         et.tag = x.tt().int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
-        for v, i in vars.items, [0..) { et.members.push(x.al(), .{ .name = v.name, .value = i as i128, .span = v.span }).!; }
+        for v, i in vars.items, [0..) { et.members.push(x.al(), .{ .name = v.name, .value = i as i128, .span = v.span }); }
         tag = e;
     }
     ut.tag = tag;
@@ -1987,13 +1987,13 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 var generic = false;
                 for p in f.params { generic = generic or compile_time_param(p) or has_infer(p.ty); }
                 if (generic) {
-                    nd.generic_fns.put(x.al(), f.name, f).!;
+                    nd.generic_fns.put(x.al(), f.name, f);
                     continue;
                 }
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去
                 const lazy = x.env != null;
                 const func = new_function(x, f, t, !lazy);
-                nd.methods.put(x.al(), f.name, func).!;
+                nd.methods.put(x.al(), f.name, func);
                 if (lazy) func.sig_pending = true else resolve_signature(x.c.w, func);
             },
             .var_decl, .comptime_expr => {}, // comptime { … } 在类型解析完时排上（resolve_named）
@@ -2023,7 +2023,7 @@ fn op_import(x: Ctx, s: *Symbol) void {
     const c = x.c;
     if (s.unit == no_unit) return; // 路径没找到，报过了
     s.target = op_target(c.w, &c.w.mods[s.unit], s.member, 0);
-    if (s.target == null) c.err("S012", s.span, fmt.alloc_print(c.al(), $"module '{c.w.prog.units.items[s.unit].prefix}' has no pub '{s.member}'").!);
+    if (s.target == null) c.err("S012", s.span, fmt.alloc_print(c.al(), $"module '{c.w.prog.units.items[s.unit].prefix}' has no pub '{s.member}'"));
 }
 
 fn op_target(w: *World, m: *Checker, name: []const u8, depth: u32) ?*Symbol {
@@ -2053,13 +2053,13 @@ fn name_module_ops(c: *Checker) void {
             const s = &c.symbols.items[i];
             if (s.kind != .fn_) continue;
             const func = s.func ?? continue;
-            var k: List(u8) = .{};
+            var k = List(u8).init(c.al());
             for p, j in func.ty.!.data.function.params, [0..) {
-                if (j != 0) k.push(c.al(), ',').!;
-                k.append_slice(c.al(), types.type_key(c.al(), p)).!;
+                if (j != 0) k.push(',');
+                k.append_slice(types.type_key(c.al(), p));
             }
-            func.symbol = fmt.alloc_print(c.al(), $"{func.symbol}({k.items})").!;
-            k.deinit(c.al());
+            func.symbol = fmt.alloc_print(c.al(), $"{func.symbol}({k.items})");
+            k.deinit();
         }
     }
 }
@@ -2131,12 +2131,12 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
     const want: usize = if (op == "~") 1 else if (op == "[..]") 3 else 2;
     const count_ok = if (op == "-") np == 1 or np == 2 else if (op == "[]") np >= 2 else np == want;
     if (!count_ok) {
-        const what: []const u8 = if (op == "[]") "self and at least one index" else if (op == "-") "one or two parameters" else if (want == 1) "1 parameter" else fmt.alloc_print(x.al(), $"{want} parameters").!;
+        const what: []const u8 = if (op == "[]") "self and at least one index" else if (op == "-") "one or two parameters" else if (want == 1) "1 parameter" else fmt.alloc_print(x.al(), $"{want} parameters");
         report(x, "S010", f.name_span, $"'{f.name}' takes {what}");
         return;
     }
     const func = new_function(x, f, t, true);
-    func.symbol = fmt.alloc_print(x.al(), $"{nd.name}.{f.name}").!; // 写的名字（Vec3.operator+）：和同名的方法分开
+    func.symbol = fmt.alloc_print(x.al(), $"{nd.name}.{f.name}"); // 写的名字（Vec3.operator+）：和同名的方法分开
     resolve_signature(x.c.w, func);
     const sig = func.ty.!.data.function;
     if (word.ends_with("_assign")) {
@@ -2146,7 +2146,7 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
             return;
         }
     }
-    if (nd.ops.get_ptr(f.name) == null) nd.ops.put(x.al(), f.name, .{}).!;
+    if (nd.ops.get_ptr(f.name) == null) nd.ops.put(x.al(), f.name, .{});
     const list = nd.ops.get_ptr(f.name).!;
     for g in list.items {
         if (same_types(g.ty.!.data.function.params, sig.params)) {
@@ -2155,7 +2155,7 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
             return;
         }
     }
-    list.push(x.al(), func).!;
+    list.push(x.al(), func);
 }
 
 fn same_types(l: []*Type, r: []*Type) bool {
@@ -2172,13 +2172,13 @@ fn name_overloads(x: Ctx, t: *Type) void {
     while (it.next()) |e| {
         if (e.value.items.len < 2) continue;
         for func in e.value.items {
-            var k: List(u8) = .{};
+            var k = List(u8).init(x.al());
             for p, i in func.ty.!.data.function.params, [0..) {
-                if (i != 0) k.push(x.al(), ',').!;
-                k.append_slice(x.al(), types.type_key(x.al(), p)).!;
+                if (i != 0) k.push(',');
+                k.append_slice(types.type_key(x.al(), p));
             }
-            func.symbol = fmt.alloc_print(x.al(), $"{func.symbol}({k.items})").!;
-            k.deinit(x.al());
+            func.symbol = fmt.alloc_print(x.al(), $"{func.symbol}({k.items})");
+            k.deinit();
         }
     }
 }
@@ -2199,14 +2199,14 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *
             continue;
         }
         for m in ut.data.interface_.methods.items { add_iface_method(x, it, m, u.span); }
-        for a in ut.data.interface_.assoc.items { it.assoc.push(x.al(), a).!; }
+        for a in ut.data.interface_.assoc.items { it.assoc.push(x.al(), a); }
     }
     for mn in ie.methods {
         const f = mn.data.fn_decl;
         add_iface_method(x, it, .{ .name = f.name, .decl = f, .owner_unit = x.c.unit }, f.name_span);
         code_index.index_sig_params(x.c, f); // 没有体的方法的参数也着色、悬停（有体的默认实现按具体的类型展开时另记）
     }
-    for a in ie.assoc { it.assoc.push(x.al(), a.name).!; }
+    for a in ie.assoc { it.assoc.push(x.al(), a.name); }
     return t;
 }
 
@@ -2215,13 +2215,13 @@ fn add_iface_method(x: Ctx, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
         report(x, "S003", at, $"'{m.name}' is declared twice in '{it.display}'");
         return;
     }
-    it.methods.push(x.al(), m).!;
+    it.methods.push(x.al(), m);
 }
 
 // ---------------------------------------------------------------- 函数和全局变量
 
 fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
-    if (owner != null) return fmt.alloc_print(c.al(), $"{owner.named().!.name}.{name}").!;
+    if (owner != null) return fmt.alloc_print(c.al(), $"{owner.named().!.name}.{name}");
     return prefixed(c, name);
 }
 
@@ -2277,11 +2277,11 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
 
 pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
     const c = x.c;
-    const func = mem.create(c.al(), hir.Function).!;
+    const func = mem.create(c.al(), hir.Function);
     func.* = .{
         .decl = f,
         .owner,
-        .display = if (owner != null) fmt.alloc_print(c.al(), $"{owner.named().!.display}.{f.name}").! else f.name,
+        .display = if (owner != null) fmt.alloc_print(c.al(), $"{owner.named().!.display}.{f.name}") else f.name,
         .symbol = if (f.is_extern or f.is_export) f.name else symbol_name(c, f.name, owner),
         .unit = c.unit,
         .env = x.env,
@@ -2300,7 +2300,7 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
             if (h != c.unit) func.home = h;
         }
     }
-    if (listed) c.w.functions.push(c.w.a, func).!;
+    if (listed) c.w.functions.push(c.w.a, func);
     return func;
 }
 
@@ -2308,9 +2308,9 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
 pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
     const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
-    var params: List(*Type) = .{};
-    var locals: List(*hir.Local) = .{};
-    const defaults = mem.alloc(x.al(), ?*hir.Expr, f.params.len).!;
+    var params = List(*Type).init(x.al());
+    var locals = List(*hir.Local).init(x.al());
+    const defaults = mem.alloc(x.al(), ?*hir.Expr, f.params.len);
     for *d in defaults { d.* = null; }
     var seen_default = false;
     for p, ci in f.params, [0..) {
@@ -2335,18 +2335,18 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
                 if (pt == x.tt().per_paste()) func.comptime_only = true;
             }
         }
-        const l = mem.create(x.al(), hir.Local).!;
+        const l = mem.create(x.al(), hir.Local);
         l.* = .{ .name = p.name, .ty = t, .span = x.c.at(p.span), .is_param = true, .param_index = params.items.len as u32 };
-        locals.push(x.al(), l).!;
-        params.push(x.al(), t).!;
+        locals.push(l);
+        params.push(t);
     }
-    func.params = locals.to_owned_slice(x.al()).!;
+    func.params = locals.to_owned_slice();
     func.defaults = compact_defaults(x, f, defaults);
     code_index.index_fn(x.c, f, func.owner != null);
     var ret = x.tt().void_t;
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
-            ret = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result").!, .{});
+            ret = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result"), .{});
             ret.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定（C++ 版没带）
             ret.named().!.outer = func.owner;
             resolve_named(x.c, ret);
@@ -2370,10 +2370,10 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         if (x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
         } else {
-            x.c.bodies.push(x.al(), func).!;
+            x.c.bodies.push(x.al(), func);
         }
     }
-    params.deinit(x.al());
+    params.deinit();
 }
 
 // @target(.{ "avx512f", "avx2" })：每组特性一个版本、再加一个默认的（这个模块的目标），各自查体——#lanes 按各自的宽度、
@@ -2384,34 +2384,34 @@ fn make_versions(x: Ctx, func: *hir.Function) void {
     if (func.inline_always or func.is_export or func.comptime_only or func.env != null or func.self_t != null) {
         report(x, "S025", f.name_span, $"'@target(.{{ … }})' makes versions of a plain function (not inline, exported, generic or a method of a generic type)");
         func.version_checks = &.{};
-        c.bodies.push(x.al(), func).!;
+        c.bodies.push(x.al(), func);
         return;
     }
     for checks in func.version_checks {
-        var features: List(u8) = .{};
-        var tag: List(u8) = .{};
+        var features = List(u8).init(x.al());
+        var tag = List(u8).init(x.al());
         for ft, i in checks, [0..) {
-            features.append_slice(x.al(), if (i == 0) "+" else ",+").!;
-            features.append_slice(x.al(), llvm_feature(c.w.opts.target.arch, ft)).!; // aarch64 有几个 LLVM 的叫法不一样（fp16 是 fullfp16……）
-            if (i != 0) tag.append_slice(x.al(), "_").!;
-            tag.append_slice(x.al(), ft).!;
+            features.append_slice(if (i == 0) "+" else ",+");
+            features.append_slice(llvm_feature(c.w.opts.target.arch, ft)); // aarch64 有几个 LLVM 的叫法不一样（fp16 是 fullfp16……）
+            if (i != 0) tag.append_slice("_");
+            tag.append_slice(ft);
         }
         if (func.target_features.len != 0) {
-            features.append_slice(x.al(), ",").!;
-            features.append_slice(x.al(), func.target_features).!;
+            features.append_slice(",");
+            features.append_slice(func.target_features);
         }
-        add_version(x, func, features.to_owned_slice(x.al()).!, tag.to_owned_slice(x.al()).!);
+        add_version(x, func, features.to_owned_slice(), tag.to_owned_slice());
     }
     add_version(x, func, func.target_features, "default");
 }
 
 fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u8) void {
     const c = x.c;
-    const v = mem.create(x.al(), hir.Function).!;
+    const v = mem.create(x.al(), hir.Function);
     v.* = func.*;
-    const ps = mem.alloc(x.al(), *hir.Local, func.params.len).!;
+    const ps = mem.alloc(x.al(), *hir.Local, func.params.len);
     for p, i in func.params, [0..) {
-        const l = mem.create(x.al(), hir.Local).!;
+        const l = mem.create(x.al(), hir.Local);
         l.* = p.*;
         ps[i] = l;
     }
@@ -2419,11 +2419,11 @@ fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u
     v.version_checks = &.{};
     v.versions = .{};
     v.target_features = features;
-    v.symbol = fmt.alloc_print(x.al(), $"{func.symbol}.{tag}").!;
+    v.symbol = fmt.alloc_print(x.al(), $"{func.symbol}.{tag}");
     v.version_of = func;
-    c.w.functions.push(c.w.a, v).!;
-    c.bodies.push(x.al(), v).!;
-    func.versions.push(x.al(), v).!;
+    c.w.functions.push(c.w.a, v);
+    c.bodies.push(x.al(), v);
+    func.versions.push(x.al(), v);
 }
 
 // 一个字符串参数：@section(".x")；不是的报 S025
@@ -2435,7 +2435,7 @@ fn attr_string(x: Ctx, a: ast.Attr) ?[]const u8 {
     }
     if (a.args[0].data == .string_lit) return a.args[0].data.string_lit;
     var b = Body{ .x };
-    return ct_string(&b, a.args[0], fmt.alloc_print(x.al(), $"the argument of '@{a.name}'").!);
+    return ct_string(&b, a.args[0], fmt.alloc_print(x.al(), $"the argument of '@{a.name}'"));
 }
 
 // @section 的名字：Mach-O 的要写成“段,节”（LLVM 遇到别的写法直接 fatal error，整个编译器就没了：先在这里报）
@@ -2450,7 +2450,7 @@ fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
 
 // 函数声明上的属性（同 C++ 的 fn_attrs）
 fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
-    var udas: List(*hir.Expr) = .{};
+    var udas = List(*hir.Expr).init(x.al());
     for a in f.attrs {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
@@ -2501,7 +2501,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
             const items = a.args[0].data.anon_init;
-            var versions: List([]const []const u8) = .{};
+            var versions: RawList([]const []const u8) = .{};
             for item in items {
                 if (item.name.len != 0) {
                     report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");
@@ -2510,7 +2510,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 const v = item.value;
                 var b = Body{ .x };
                 const text = ct_string(&b, v, "a version's CPU features") ?? continue;
-                var checks: List([]const u8) = .{};
+                var checks = List([]const u8).init(x.al());
                 var it = text.split(",");
                 while (it.next()) |part| {
                     const feat = part.trim();
@@ -2518,24 +2518,24 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                     if (!cpu_feature_known(x.c.w.opts.target.arch, feat)) {
                         report(x, "S002", v.span, $"'{feat}' isn't a CPU feature the version's check (#cpu_supports) knows on {x.c.w.opts.target.name()} (x86: avx2, fma, bmi2, avx512f …; aarch64: dotprod, sve2, i8mm …)");
                     } else {
-                        checks.push(x.al(), feat).!;
+                        checks.push(feat);
                     }
                 }
-                if (checks.items.len != 0) versions.push(x.al(), checks.to_owned_slice(x.al()).!).!;
+                if (checks.items.len != 0) versions.push(x.al(), checks.to_owned_slice());
             }
             if (items.len == 0) report(x, "S025", a.span, $"'@target(.{{ … }})' needs at least one version");
-            func.version_checks = versions.to_owned_slice(x.al()).!;
+            func.version_checks = versions.to_owned_slice(x.al());
         } else if (n == "target") { // @target("avx512f,bmi2") → "+avx512f,+bmi2"
             if (attr_string(x, a)) |s| {
-                var out: List(u8) = .{};
+                var out = List(u8).init(x.al());
                 var it = s.split(",");
                 while (it.next()) |part| {
                     const feat = part.trim();
                     if (feat.len == 0) continue;
-                    out.append_slice(x.al(), if (out.items.len == 0) "+" else ",+").!;
-                    out.append_slice(x.al(), feat).!;
+                    out.append_slice(if (out.items.len == 0) "+" else ",+");
+                    out.append_slice(feat);
                 }
-                func.target_features = out.to_owned_slice(x.al()).!;
+                func.target_features = out.to_owned_slice();
             }
         } else if (n == "float_mode") {
             if (el != null and (el == "fast" or el == "strict")) {
@@ -2550,10 +2550,10 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "kernel") {
             kernel_attr(x, func, f, a);
         } else if (user_attr(x, a, "a function")) |v| {
-            udas.push(x.al(), v).!;
+            udas.push(v);
         }
     }
-    func.udas = udas.to_owned_slice(x.al()).!;
+    func.udas = udas.to_owned_slice();
 }
 
 // @kernel(x)、@kernel(x, y)、@kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）——只在 GPU 的目标、pub；
@@ -2658,11 +2658,11 @@ pub fn is_src_call(n: *ast.Node) bool {
 
 // 参数的默认值按运行时的参数排（编译期的参数在实例的绑定里、不传）
 fn compact_defaults(x: Ctx, f: *ast.FnDecl, all: []?*hir.Expr) []?*hir.Expr {
-    var out: List(?*hir.Expr) = .{};
+    var out = List(?*hir.Expr).init(x.al());
     for p, i in f.params, [0..) {
-        if (!compile_time_param(p)) out.push(x.al(), all[i]).!;
+        if (!compile_time_param(p)) out.push(all[i]);
     }
-    return out.to_owned_slice(x.al()).!;
+    return out.to_owned_slice();
 }
 
 // std.core.fmt.Interp：插值字符串的类型
@@ -2675,7 +2675,7 @@ pub fn is_interp(t: *Type) bool {
 fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     const c = x.c;
     const v = s.decl.!.data.var_decl;
-    const g = mem.create(c.al(), hir.Global).!;
+    const g = mem.create(c.al(), hir.Global);
     g.* = .{
         .name = v.name,
         .symbol = if (v.is_extern) v.name else symbol_name(c, v.name, owner),
@@ -2686,7 +2686,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         .is_extern = v.is_extern,
     };
     s.global = g;
-    c.w.globals.push(c.w.a, g).!;
+    c.w.globals.push(c.w.a, g);
     code_index.index_decl(c, c.at(v.name_span), v.name, if (g.is_mut) .variable else .constant, g.is_mut);
     const t: ?*Type = if (v.ty) |tn| resolve_type(x, tn) else null;
     if (v.is_extern) { // extern var x: T;：C 里定义的，只声明

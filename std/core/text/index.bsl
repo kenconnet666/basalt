@@ -130,10 +130,10 @@ pub fn encode(cp_in: u32, buf: *[4]u8) usize {
     return 4;
 }
 
-fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) !void {
+fn push_utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) !void {
     var buf: [4]u8 = undefined;
     const n = encode(cp, &buf);
-    try out.append_slice(a, buf[0..n]);
+    out.append_slice(a, buf[0..n]);
 }
 
 // ---------------------------------------------------------------- 表（tools/gen_ucd.py 的格式）
@@ -789,27 +789,27 @@ fn ccc(cp: u32) u32 {
 }
 
 // 一个码点的规范（compat 时是兼容）分解（递归到底）追加到 out
-fn decompose_into(a: mem.Allocator, out: *collections.List(u32), cp: u32, compat: bool) !void {
+fn decompose_into(a: mem.Allocator, out: *collections.RawList(u32), cp: u32, compat: bool) !void {
     if (cp >= s_base and cp < s_base + s_count) {
         const i = cp - s_base;
-        try out.push(a, l_base + i / n_count);
-        try out.push(a, v_base + (i % n_count) / t_count);
-        if (i % t_count != 0) (try out.push(a, t_base + i % t_count));
+        out.push(a, l_base + i / n_count);
+        out.push(a, v_base + (i % n_count) / t_count);
+        if (i % t_count != 0) (out.push(a, t_base + i % t_count));
         return;
     }
     if (compat and cp >= 0xA0) { // 最小的是 U+00A0（不换行的空格 → 空格）
         if (map_lookup(kdecomp_table, cp)) |seq| {
-            for k in [0..seq.len) { (try out.push(a, seq.at(k))); }
+            for k in [0..seq.len) { (out.push(a, seq.at(k))); }
             return;
         }
     }
     if (cp >= 0xC0) {
         if (map_lookup(decomp_table, cp)) |seq| {
-            for k in [0..seq.len) { (try out.push(a, seq.at(k))); }
+            for k in [0..seq.len) { (out.push(a, seq.at(k))); }
             return;
         }
     }
-    try out.push(a, cp);
+    out.push(a, cp);
 }
 
 // 两个码点能合成的（主合成字）；不能是 null
@@ -835,7 +835,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
     var all_ascii = true;
     for b in s { if (b >= 0x80) all_ascii = false; }
     if (all_ascii) return mem.dupe(a, u8, s);
-    var cps: collections.List(u32) = .{};
+    var cps: collections.RawList(u32) = .{};
     var it = chars(s);
     while (it.next()) |cp| (decompose_into(a, &cps, cp, compat) catch |err| { cps.deinit(a); return err; });
     // 规范排序：连着的非起始字符按组合类稳定地排（插入排序，一段通常就一两个）
@@ -851,7 +851,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
             xs[j - 1] = t;
         }
     }
-    var out: collections.List(u8) = .{};
+    var out: collections.RawList(u8) = .{};
     const run_normalize: Fn() ![]u8 = || => {
         if (form == .nfd or form == .nfkd) {
             for cp in xs { (try push_utf8(a, &out, cp)); }
@@ -889,9 +889,9 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
 // ---------------------------------------------------------------- 大小写
 
 fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) ![]u8 {
-    var out: collections.List(u8) = .{};
+    var out: collections.RawList(u8) = .{};
     const run_map_case: Fn() ![]u8 = || => {
-        try out.ensure_capacity(a, s.len);
+        out.ensure_capacity(a, s.len);
         const lower = t.ptr == lower_table.ptr;
         var drop_dot = false; // 土耳其语的小写：I 和后面的 U+0307 并成了 i，那个 U+0307 不要
         var it = chars(s);
@@ -913,7 +913,7 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
                     continue;
                 }
                 if (lower and cp == 0x130) { // İ → i
-                    try out.push(a, 'i');
+                    out.push(a, 'i');
                     continue;
                 }
                 if (!lower and cp == 'i') { // i → İ
@@ -923,7 +923,7 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
             }
             if (cp < 0x80) {
                 const b = cp as u8;
-                try out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b);
+                out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b);
             } else if (map_lookup(t, cp)) |seq| {
                 for k in [0..seq.len) { (try push_utf8(a, &out, seq.at(k))); }
             } else {

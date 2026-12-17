@@ -9,7 +9,7 @@ import builtin;
 import std.sys.posix;
 import std.core.mem;
 import std.core.hash.{crc32};
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .frame.{Frame};
 import .pe;
 import .pdb.{Pdb};
@@ -83,20 +83,20 @@ const ElfImage = struct {
             var start = filename.len;
             while (start > 0 and filename[start - 1] != '/') start -= 1;
             const dir = filename[0..start];
-            var candidate: List(u8) = .{};
+            var candidate = List(u8).init(a);
             for prefix in ([_][]const u8{ "", ".debug/", "/usr/lib/debug" }) {
                 if (filename.len == 0) break;
                 candidate.clear();
                 if (prefix == "/usr/lib/debug") {
                     if (filename[0] != '/') continue;
-                    candidate.append_slice(a, prefix) catch break;
+                    candidate.append_slice(prefix);
                 }
-                candidate.append_slice(a, dir) catch break;
-                if (prefix == ".debug/") candidate.append_slice(a, prefix) catch break;
-                candidate.append_slice(a, link.name) catch break;
+                candidate.append_slice(dir);
+                if (prefix == ".debug/") candidate.append_slice(prefix);
+                candidate.append_slice(link.name);
                 if (self.try_debug(a, candidate.items, link.crc, "")) break;
             }
-            candidate.deinit(a);
+            candidate.deinit();
             if (owned != null) mem.free(a, owned);
             if (self.dw != null) return;
         }
@@ -112,7 +112,7 @@ const ElfImage = struct {
         mem.free(a, self.separate);
     }
 
-    fn lookup(self: *const ElfImage, out: mem.Allocator, at: u64, frames: *List(Frame)) bool {
+    fn lookup(self: *const ElfImage, out: mem.Allocator, at: u64, frames: *RawList(Frame)) bool {
         const relative = at -% self.bias;
         if (self.image) |*image| if (!image.contains_code(relative)) return false;
         const begin = frames.items.len;
@@ -120,7 +120,7 @@ const ElfImage = struct {
             if (dw.lookup(out, relative, frames) catch false) {
                 if (frames.items.len > begin and frames.items[begin].func.len == 0) {
                     if (self.image) |*image| {
-                        if (image.function_at(relative)) |name| frames.items[begin].func = mem.dupe(out, u8, name) catch return true;
+                        if (image.function_at(relative)) |name| frames.items[begin].func = mem.dupe(out, u8, name);
                     }
                 }
                 return true;
@@ -131,11 +131,8 @@ const ElfImage = struct {
         if (self.compressed) return false;
         const img = self.image ?? return false;
         const name = img.function_at(relative) ?? return false;
-        const owned = mem.dupe(out, u8, name) catch return false;
-        frames.push(out, .{ .func = owned }) catch {
-            mem.free(out, owned);
-            return false;
-        };
+        const owned = mem.dupe(out, u8, name);
+        frames.push(out, .{ .func = owned });
         return true;
     }
 };
@@ -159,7 +156,7 @@ pub const Symbolizer = struct {
     shared: ?Shared = null,
     loaded: bool = false,
     failed: bool = false,
-    files: List([]u8) = .{}, // 读进来的文件字节（Pdb / Dwarf 指着它们）
+    files: RawList([]u8) = .{}, // 读进来的文件字节（Pdb / Dwarf 指着它们）
 
     pub fn init(a: mem.Allocator) Symbolizer {
         return .{ .a };
@@ -177,7 +174,7 @@ pub const Symbolizer = struct {
     }
 
     // 地址 pc（返回地址）的帧追加进 frames（最里面的在前），字符串从 out 分配。查得到是 true
-    pub fn lookup(self: *Symbolizer, out: mem.Allocator, pc: usize, frames: *List(Frame)) bool {
+    pub fn lookup(self: *Symbolizer, out: mem.Allocator, pc: usize, frames: *RawList(Frame)) bool {
         if (!self.loaded and !self.failed) {
             self.load() catch {
                 self.failed = true;
@@ -200,10 +197,10 @@ pub const Symbolizer = struct {
         return self.lookup_shared(out, at, frames);
     }
 
-    fn lookup_shared(self: *Symbolizer, out: mem.Allocator, at: u64, frames: *List(Frame)) bool {
+    fn lookup_shared(self: *Symbolizer, out: mem.Allocator, at: u64, frames: *RawList(Frame)) bool {
         if (builtin.os == .windows or posix.darwin) return false;
         // 诊断可能运行在很小的协程栈上，路径缓冲放在堆上。
-        const buf = mem.alloc(self.a, u8, 4096) catch return false;
+        const buf = mem.alloc(self.a, u8, 4096);
         var mapped = os_shared_image(at, buf) ?? { mem.free(self.a, buf); return false; };
         if (self.shared) |*cached| {
             if (cached.mapping.same(mapped)) {
@@ -211,7 +208,7 @@ pub const Symbolizer = struct {
                 return cached.loaded.lookup(out, at, frames);
             }
         }
-        const path = mem.dupe(self.a, u8, mapped.path) catch { mem.free(self.a, buf); return false; };
+        const path = mem.dupe(self.a, u8, mapped.path);
         mem.free(self.a, buf);
         mapped.path = path;
         const bytes = os_read_file(self.a, path) ?? { mem.free(self.a, path); return false; };
@@ -229,12 +226,12 @@ pub const Symbolizer = struct {
     fn load(self: *Symbolizer) !void {
         if (posix.darwin) return self.load_macho(); // macOS：Mach-O，调试信息在 dsymutil 收进的 .dSYM 里
         const exe = os_read_exe(self.a) ?? return error.no_image;
-        self.files.push(self.a, exe) catch { mem.free(self.a, exe); return error.out_of_memory; };
+        self.files.push(self.a, exe);
         if (builtin.os == .windows) {
             var image = pe.parse(self.a, exe) catch return error.no_image;
             if (!image.has_pdb) { image.deinit(self.a); return error.no_debug_info; };
             const bytes = os_read_file(self.a, image.pdb_path) ?? { image.deinit(self.a); return error.no_debug_info; };
-            self.files.push(self.a, bytes) catch { mem.free(self.a, bytes); image.deinit(self.a); return error.out_of_memory; };
+            self.files.push(self.a, bytes);
             const base = os_main_base() ?? { image.deinit(self.a); return error.no_image; };
             const db = Pdb.open(self.a, bytes) catch { image.deinit(self.a); return error.no_debug_info; };
             self.win = .{ .base, .image, .pdb = db };
@@ -248,10 +245,10 @@ pub const Symbolizer = struct {
     fn load_macho(self: *Symbolizer) !void {
         if (!posix.darwin) return error.no_image;
         const path = os_exe_path(self.a) ?? return error.no_image;
-        self.files.push(self.a, path) catch { mem.free(self.a, path); return error.out_of_memory; };
+        self.files.push(self.a, path);
         var base: usize = path.len;
         while (base > 0 and path[base - 1] != '/') base -= 1;
-        const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base)) catch return error.out_of_memory;
+        const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base));
         var n: usize = 0;
         for c in path {
             dsym[n] = c;
@@ -266,7 +263,7 @@ pub const Symbolizer = struct {
             n += 1;
         }
         const bytes = os_read_file(self.a, dsym[0..n]) ?? { mem.free(self.a, dsym); return error.no_debug_info; };
-        self.files.push(self.a, bytes) catch { mem.free(self.a, bytes); mem.free(self.a, dsym); return error.out_of_memory; };
+        self.files.push(self.a, bytes);
         var img = macho.parse(self.a, bytes) catch { mem.free(self.a, dsym); return error.no_debug_info; };
         const run_load_macho: Fn() !void = || => {
             const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
@@ -292,7 +289,7 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     const run_checks: Fn() !void = || => {
         const fp: *fn () u64 = marker;
         // 给的是返回地址：函数开头 + 1 落在这个函数里
@@ -313,7 +310,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     var base = os_main_base().!;
     if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
         const fp: *fn () u64 = marker;
@@ -383,7 +380,7 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     #expect((dw.find_function("marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).! == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
     #expect((dw.find_function("no_such_function_here") catch |err| { dw.deinit(); arena.deinit(); return err; }) == null) catch |err| { dw.deinit(); arena.deinit(); return err; };
     // 地址 → 行 → 地址
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     const run_checks: Fn() !void = || => {
         try #expect(try dw.lookup(a, at + 1, &frames));
         const line = frames.items[0].line;

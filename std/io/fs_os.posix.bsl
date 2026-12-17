@@ -144,10 +144,10 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
 }
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
-    var out: collections.List(DirEntry) = .{};
+    var out = collections.List(DirEntry).init(a);
     const rollback: Fn() void = || => {
         for e in out.items { mem.free(a, e.name); }
-        out.deinit(a);
+        out.deinit();
     };
     var z: ZPath = undefined;
     const p = z_path(path, &z) catch |err| { rollback(); return err; };
@@ -156,17 +156,12 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     while (posix.dir_next(d, &dir_flag)) |name| {
         const s = span(name);
         if (s == "." or s == "..") continue;
-        const copy = mem.dupe(a, u8, s) catch { posix.dir_close(d); rollback(); return error.out_of_memory; };
-        out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
-            mem.free(a, copy);
-            posix.dir_close(d);
-            rollback();
-            return error.out_of_memory;
-        };
+        const copy = mem.dupe(a, u8, s);
+        out.push(.{ .name = copy, .is_dir = dir_flag != 0 });
     }
     const e = errno();
     if (e != 0) { const outcome: ![]DirEntry = posix_error(e); posix.dir_close(d); if (outcome) |_| {} else |_| { rollback(); } return outcome; };
-    const outcome: ![]DirEntry = out.to_owned_slice(a) catch { posix.dir_close(d); rollback(); return error.out_of_memory; };
+    const outcome: ![]DirEntry = out.to_owned_slice();
     posix.dir_close(d);
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;

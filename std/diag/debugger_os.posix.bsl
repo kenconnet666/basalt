@@ -5,7 +5,7 @@ import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.sys.posix;
 import .sym.frame.{Frame, TypeInfo, Field};
 import .sym.unwind;
@@ -58,7 +58,7 @@ const r_rsp = 19;
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     if (posix.darwin) return null;
-    const z = mem.alloc(a, u8, path.len + 1) catch return null;
+    const z = mem.alloc(a, u8, path.len + 1);
     for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
     const fd = posix.open(z.ptr as [*:0]const u8, 0, 0);
@@ -67,7 +67,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     if (size > 0 and size < (1 << 31)) {
         _ = posix.lseek(fd, 0, 0);
         const total = size as usize;
-        const out = mem.alloc(a, u8, total) catch { _ = close(fd); mem.free(a, z); return null; };
+        const out = mem.alloc(a, u8, total);
         var at: usize = 0;
         while (at < total) {
             const n = read(fd, out[at..].ptr, total - at);
@@ -78,7 +78,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
         mem.free(a, out);
     }
     _ = posix.lseek(fd, 0, 0);
-    const buf = mem.alloc(a, u8, 65536) catch { _ = close(fd); mem.free(a, z); return null; };
+    const buf = mem.alloc(a, u8, 65536);
     const outcome = read_to_end(a, fd, buf);
     mem.free(a, buf);
     _ = close(fd);
@@ -87,29 +87,23 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
 }
 
 fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     while (true) {
         const n = read(fd, buf.ptr, 65536);
         if (n < 0) {
-            out.deinit(a);
+            out.deinit();
             return null;
         }
         if (n == 0) break;
-        out.append_slice(a, buf[0 .. n as usize]) catch {
-            out.deinit(a);
-            return null;
-        };
+        out.append_slice(buf[0 .. n as usize]);
     }
-    return out.to_owned_slice(a) catch {
-        out.deinit(a);
-        return null;
-    };
+    return out.to_owned_slice();
 }
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     if (posix.darwin) return error.unsupported;
     const bytes = os_read_file(d.a, exe) ?? return error.launch_failed;
-    d.files.push(d.a, bytes) catch return error.out_of_memory;
+    d.files.push(d.a, bytes);
     const img = elf.parse(bytes) catch return error.launch_failed;
     const secs = img.dwarf_sections() catch return error.no_symbols;
     d.dwarf = Dwarf.open(d.a, secs) catch return error.no_symbols;
@@ -123,10 +117,10 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
     var scratch = mem.Arena.init(a);
     const t = scratch.allocator();
-    const line = fmt.alloc_print(t, $"_ {args}") catch { scratch.deinit(); return error.out_of_memory; };
+    const line = fmt.alloc_print(t, $"_ {args}");
     var parsed = io.process.split_command_line(t, line) catch { scratch.deinit(); return error.out_of_memory; };
     const path_z = dup_z(t, exe) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
-    const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1) catch { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
+    const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1);
     argv[0] = path_z;
     for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }; }
     argv[parsed.list.len] = null;
@@ -156,7 +150,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         var status: i32 = 0;
         if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
         _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
-        d.tids.push(a, d.pid) catch return error.out_of_memory;
+        d.tids.push(a, d.pid);
         // /proc/<pid>/mem 读内存
         const mp = mem_path(a, d.pid) ?? return error.out_of_memory;
         d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
@@ -172,23 +166,23 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
 }
 
 fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
-    const z = mem.alloc(a, u8, s.len + 1) catch return null;
+    const z = mem.alloc(a, u8, s.len + 1);
     for c, i in s, [0..) { z[i] = c; }
     z[s.len] = 0;
     return z.ptr as [*:0]const u8;
 }
 
 fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
-    var buf: List(u8) = .{};
-    buf.append_slice(a, "/proc/") catch { buf.deinit(a); return null; };
+    var buf: RawList(u8) = .{};
+    buf.append_slice(a, "/proc/");
     push_num(&buf, a, pid) catch { buf.deinit(a); return null; };
-    buf.append_slice(a, "/mem") catch { buf.deinit(a); return null; };
+    buf.append_slice(a, "/mem");
     const outcome: ?[*:0]const u8 = dup_z(a, buf.items);
     buf.deinit(a);
     return outcome;
 }
 
-fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) !void {
+fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) !void {
     var tmp: [10]u8 = undefined;
     var n: usize = 0;
     var x = v;
@@ -202,16 +196,16 @@ fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) !void {
     }
     while (n > 0) {
         n -= 1;
-        buf.push(a, tmp[n]) catch return error.out_of_memory;
+        buf.push(a, tmp[n]);
     }
 }
 
 // PIE 的加载地址：/proc/<pid>/maps 里这个可执行文件偏移 0 的那一行的起始地址（取最小的）
 fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
-    var p: List(u8) = .{};
-    p.append_slice(a, "/proc/") catch { p.deinit(a); return error.out_of_memory; };
+    var p: RawList(u8) = .{};
+    p.append_slice(a, "/proc/");
     push_num(&p, a, pid) catch { p.deinit(a); return error.out_of_memory; };
-    p.append_slice(a, "/maps") catch { p.deinit(a); return error.out_of_memory; };
+    p.append_slice(a, "/maps");
     const maps = os_read_file(a, p.items) ?? { p.deinit(a); return error.launch_failed; };
     var best: ?u64 = null;
     var it: usize = 0;
@@ -324,7 +318,7 @@ pub fn os_reg(d: *Debugger, r: Reg) !u64 {
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
-    const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
+    const buf = mem.alloc(a, u8, n);
     if (!os_mem_read(d, addr, buf)) {
         mem.free(a, buf);
         return error.system_error;
@@ -342,7 +336,7 @@ pub fn os_interrupt(d: *Debugger) bool {
     return kill(d.pid as i32, 19) == 0;
 }
 
-fn remove_tid(ids: *List(u32), tid: u32) bool {
+fn remove_tid(ids: *RawList(u32), tid: u32) bool {
     for id, i in ids.items, [0..) {
         if (id == tid) {
             _ = ids.swap_remove(i);
@@ -379,7 +373,7 @@ fn park_peers(d: *Debugger) !void {
         for t in d.stop_sent.items { sent = sent or t == id; }
         if (!fresh and !sent) {
             if (syscall(sys_tgkill, d.pid as isize, id as isize, 19 as isize) == 0) {
-                d.stop_sent.push(d.a, id) catch return error.out_of_memory;
+                d.stop_sent.push(d.a, id);
             } else if (posix.errno() != 3) return error.system_error;
         }
         var status: i32 = 0;
@@ -396,9 +390,9 @@ fn park_peers(d: *Debugger) !void {
             if (remove_tid(&d.fresh_tids, id)) {
                 for w in d.watches.items { (try set_watch_thread(id as i32, w, true)); }
             }
-            d.parked.push(d.a, id) catch return error.out_of_memory;
+            d.parked.push(d.a, id);
         } else {
-            d.delayed.push(d.a, .{ .tid = id, .status }) catch return error.out_of_memory;
+            d.delayed.push(d.a, .{ .tid = id, .status });
         }
         i += 1;
     }
@@ -445,8 +439,8 @@ fn wait_event(d: *Debugger, single: bool) !Event {
             var known = false;
             for t in d.tids.items { known = known or t == nt; }
             if (!known) {
-                d.tids.push(d.a, nt) catch return error.out_of_memory;
-                d.fresh_tids.push(d.a, nt) catch return error.out_of_memory; // 它的初始 SIGSTOP 还没到
+                d.tids.push(d.a, nt);
+                d.fresh_tids.push(d.a, nt); // 它的初始 SIGSTOP 还没到
                 for w in d.watches.items { set_watch_thread(nt as i32, w, true) catch {}; }
             }
             if (single) {
@@ -460,7 +454,7 @@ fn wait_event(d: *Debugger, single: bool) !Event {
         var is_new = true; // 新线程初始的 SIGSTOP（有可能比 clone 事件先到）
         for t in d.tids.items { is_new = is_new and t != tid as u32; }
         if (sig_here == 19 and is_new) { // SIGSTOP
-            d.tids.push(d.a, tid as u32) catch return error.out_of_memory;
+            d.tids.push(d.a, tid as u32);
             for w in d.watches.items { set_watch_thread(tid, w, true) catch {}; }
             _ = ptrace(pt_cont, tid, 0, 0);
             continue;
@@ -546,7 +540,7 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
 
 // ---------------------------------------------------------------- 符号（DWARF）和栈
 
-pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {
     if (posix.darwin) return false;
     if (d.dwarf == null or addr < d.base) return false;
     return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
@@ -559,7 +553,7 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
@@ -577,13 +571,13 @@ pub fn os_refresh(d: *Debugger) void {
     if (posix.darwin or d.eh_loaded or d.done) return;
     d.eh_loaded = true;
     const a = mem.c_allocator();
-    var p: List(u8) = .{};
-    p.append_slice(a, "/proc/") catch { p.deinit(a); return; };
+    var p: RawList(u8) = .{};
+    p.append_slice(a, "/proc/");
     push_num(&p, a, d.pid) catch { p.deinit(a); return; };
-    p.append_slice(a, "/maps") catch { p.deinit(a); return; };
+    p.append_slice(a, "/maps");
     const maps = os_read_file(a, p.items) ?? { p.deinit(a); return; };
     for *mod in d.eh_mods.items { mod.live = false; }
-    var seen: List([]const u8) = .{}; // 已经处理过的路径（切片指回 maps）
+    var seen = List([]const u8).init(a); // 已经处理过的路径（切片指回 maps）
     var it: usize = 0;
     while (it < maps.len) {
         var e = it;
@@ -600,7 +594,7 @@ pub fn os_refresh(d: *Debugger) void {
             if (sp == path) dup = true;
         }
         if (dup) continue;
-        seen.push(a, path) catch { seen.deinit(a); mem.free(a, maps); p.deinit(a); return; };
+        seen.push(path);
         // 这个路径的所有映射：最低的起始地址、最高的结束地址
         var executable = false;
         var lo: u64 = 0xffffffffffffffff;
@@ -654,7 +648,7 @@ pub fn os_refresh(d: *Debugger) void {
         mem.free(a, old.path);
         mem.free(a, old.bytes);
     }
-    seen.deinit(a);
+    seen.deinit();
     mem.free(a, maps);
     p.deinit(a);
 }
@@ -663,26 +657,23 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
     const bytes = os_read_file(a, path) ?? return error.not_found;
     const img = elf.parse(bytes) catch { mem.free(a, bytes); return error.no_symbols; };
     const bias = img.load_bias(lo) catch { mem.free(a, bytes); return error.no_symbols; };
-    const name = mem.dupe(a, u8, path) catch { mem.free(a, bytes); return error.out_of_memory; };
+    const name = mem.dupe(a, u8, path);
     var m = EhMod{ .lo, .hi, .path = name, .bytes };
     const data = img.section(".eh_frame") catch "";
     if (data.len != 0) {
         if (img.section_addr(".eh_frame") catch null) |addr| m.section = .{ .data, .addr, .bias };
     }
-    d.eh_mods.push(d.a, m) catch { mem.free(a, name); mem.free(a, bytes); return error.out_of_memory; };
+    d.eh_mods.push(d.a, m);
     if (bias == d.primary.base) return;
     const secs = img.dwarf_sections() catch return;
     if (secs.info.len == 0) return;
-    const lib = mem.create(a, Symbols) catch return;
+    const lib = mem.create(a, Symbols);
     lib.* = .{ .a, .lo, .hi, .base = bias };
     lib.dwarf = Dwarf.open(a, secs) catch {
         mem.destroy(a, lib);
         return;
     };
-    d.libraries.push(d.a, lib) catch {
-        lib.deinit();
-        mem.destroy(a, lib);
-    };
+    d.libraries.push(d.a, lib);
 }
 
 // 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
@@ -693,10 +684,10 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     try get_regs(d, &raw);
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(StackFrame) = .{};
+    var out = List(StackFrame).init(a);
     var first = true;
     while (out.items.len < max) {
-        out.push(a, .{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp }) catch { out.deinit(a); return error.out_of_memory; };
+        out.push(.{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp });
         if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
@@ -710,8 +701,8 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         first = false;
         if (!ok or regs.rip == 0) break;
     }
-    const outcome: ![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
-    if (outcome) |_| {} else |_| { out.deinit(a); }
+    const outcome: ![]StackFrame = out.to_owned_slice();
+    if (outcome) |_| {} else |_| { out.deinit(); }
     return outcome;
 }
 
@@ -768,7 +759,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
-    var vals: List(LocalValue) = .{};
+    var vals = List(LocalValue).init(out);
     var raw: [27]u64 = undefined;
     var loaded = false;
     var cfa: ?u64 = null;
@@ -793,14 +784,14 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             }
             if (v.reg != null) {
                 const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base) ?? continue;
-                vals.push(out, value) catch return error.out_of_memory;
+                vals.push(value);
                 continue;
             }
         }
         const addr = local_address(d, base, v.fbreg, v.indirect) ?? continue;
-        vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
+        vals.push(read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref));
     }
-    return vals.to_owned_slice(out) catch return error.out_of_memory;
+    return vals.to_owned_slice();
 }
 
 pub fn os_regs(d: *Debugger) !unwind.Regs {

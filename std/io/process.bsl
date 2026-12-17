@@ -21,7 +21,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.heap;
 import std.core.time;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };
@@ -124,11 +124,11 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
     // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
     const scratch = heap.gpa();
-    var err_buf: List(u8) = .{};
+    var err_buf: RawList(u8) = .{};
     var err_failed = false;
     var g = Group.init(io, a);
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
-    var out_buf: List(u8) = .{};
+    var out_buf: RawList(u8) = .{};
     var out_failed = false;
     g.spawn(drain, .{ io, scratch, child.stderr.!, &err_buf, &err_failed }) catch {
         drain(io, scratch, child.stderr.!, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
@@ -141,8 +141,8 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     child.stderr = null;
     const code = child.wait(io);
     if (out_failed or err_failed) { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
-    const out = mem.dupe(a, u8, out_buf.items) catch { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
-    const err = mem.dupe(a, u8, err_buf.items) catch { mem.free(a, out); out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
+    const out = mem.dupe(a, u8, out_buf.items);
+    const err = mem.dupe(a, u8, err_buf.items);
     const outcome: !Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
     if (outcome) |_| {} else |_| { mem.free(a, out); }
     out_buf.deinit(scratch);
@@ -162,14 +162,12 @@ fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out:
 const Watch = ExitWatch;
 
 // 读到管道的另一头关掉；要不到内存时 failed，接着读完扔掉（子进程不会因为管道满了卡住）
-fn drain(io: Io, a: mem.Allocator, f: File, into: *List(u8), failed: *bool) void {
+fn drain(io: Io, a: mem.Allocator, f: File, into: *RawList(u8), failed: *bool) void {
     var buf: [4096]u8 = undefined;
     while (true) {
         const n = f.read(io, &buf) catch return;
         if (n == 0) return;
-        if (!failed.*) into.append_slice(a, buf[0..n]) catch {
-            failed.* = true;
-        };
+        if (!failed.*) into.append_slice(a, buf[0..n]);
     }
 }
 
@@ -213,19 +211,19 @@ pub fn args(a: mem.Allocator) !Args {
 
 // argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
 // 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
-pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *List(u8)) !void {
+pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *RawList(u8)) !void {
     for arg, i in argv, [0..) {
         for ch in arg { if (ch == 0) return error.invalid_argument; }
-        if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
+        if (i > 0) arg8.push(a, ' ');
         var plain = arg.len > 0;
         for ch in arg {
             if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
         }
         if (plain) {
-            arg8.append_slice(a, arg) catch return error.out_of_memory;
+            arg8.append_slice(a, arg);
             continue;
         }
-        arg8.push(a, '"') catch return error.out_of_memory;
+        arg8.push(a, '"');
         var slashes: usize = 0;
         for ch in arg {
             if (ch == '\\') {
@@ -233,20 +231,20 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
                 continue;
             }
             const times = if (ch == '"') slashes * 2 + 1 else slashes;
-            for _ in [0..times) { arg8.push(a, '\\') catch return error.out_of_memory; }
+            for _ in [0..times) { arg8.push(a, '\\'); }
             slashes = 0;
-            arg8.push(a, ch) catch return error.out_of_memory;
+            arg8.push(a, ch);
         }
-        for _ in [0 .. slashes * 2) { arg8.push(a, '\\') catch return error.out_of_memory; }
-        arg8.push(a, '"') catch return error.out_of_memory;
+        for _ in [0 .. slashes * 2) { arg8.push(a, '\\'); }
+        arg8.push(a, '"');
     }
 }
 
 // 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
-    const bytes = try mem.alloc(a, u8, line.len); // 分出来只会变短
-    var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
+    const bytes = mem.alloc(a, u8, line.len); // 分出来只会变短
+    var ends = List(usize).init(a); // 每个参数在 bytes 里的 [开头, 末尾)
     const run_split_command_line: Fn() !Args = || => {
         var out: usize = 0;
         var i: usize = 0;
@@ -266,8 +264,8 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
                     out += 1;
                 }
             }
-            try ends.push(a, start);
-            try ends.push(a, out);
+            ends.push(start);
+            ends.push(out);
         }
         while (true) {
             while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
@@ -315,15 +313,15 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
                     i += 1;
                 }
             }
-            try ends.push(a, start);
-            try ends.push(a, out);
+            ends.push(start);
+            ends.push(out);
         }
-        const list = try mem.alloc(a, []const u8, ends.items.len / 2);
+        const list = mem.alloc(a, []const u8, ends.items.len / 2);
         for k in [0..list.len) { list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]]; }
         return .{ .list, .bytes };
     };
     const outcome = run_split_command_line();
-    ends.deinit(a);
+    ends.deinit();
     if (outcome) |_| {} else |_| { mem.free(a, bytes); }
     return outcome;
 }
@@ -351,7 +349,7 @@ pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     var dirs = all.split(list_sep);
     while (dirs.next()) |d| {
         if (d.len == 0) continue;
-        const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| { mem.free(a, all); return cause; };
+        const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}");
         if (exists(io, full)) { const outcome: !?[]u8 = full; mem.free(a, all); return outcome; };
         mem.free(a, full);
     }
@@ -395,11 +393,11 @@ pub fn set_env(name: []const u8, value: ?[]const u8) !void {
 
 // 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
 pub fn environ(a: mem.Allocator) !Args {
-    var bytes: List(u8) = .{};
-    var ends: List(usize) = .{};
+    var bytes: RawList(u8) = .{};
+    var ends: RawList(usize) = .{};
     os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
-    const all = bytes.to_owned_slice(a) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
-    const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| { mem.free(a, all); ends.deinit(a); bytes.deinit(a); return cause; };
+    const all = bytes.to_owned_slice(a);
+    const list = mem.alloc(a, []const u8, ends.items.len / 2);
     for k in [0..list.len) { list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]]; }
     const outcome: !Args = .{ .list, .bytes = all };
     if (outcome) |_| {} else |_| { mem.free(a, all); }

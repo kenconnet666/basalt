@@ -1,7 +1,7 @@
 // 独立于构造顺序检查 BIR。先建立定义位置和控制流，再按逆后序迭代直接支配块。
 // 边实参在前驱末尾使用，不能在目标块里查支配性（循环回边尤其如此）。
 import std.core.mem;
-import std.core.collections.{List, Set};
+import std.core.collections.{List, RawList, Set};
 import ..sema.hir;
 import ..sema.body.{is_constant};
 import ..sema.checker.{no_unit};
@@ -11,7 +11,7 @@ import .ir.{Id, Function};
 
 const Site = struct { block: Id, index: usize };
 const Node = struct {
-    pred: List(Id) = .{},
+    pred: RawList(Id) = .{},
     seen: bool = false,
     rank: usize = 0,
     parent: ?Id = null,
@@ -56,7 +56,7 @@ const Check = struct {
     fn edge(self: *Check, from: Id, e: ir.Edge) !void {
         if (e.target == 0 or e.target >= self.nodes.len) return error.target;
         if (e.args.len != self.f.blocks.items[e.target].params.items.len) return error.arity;
-        self.nodes[e.target].pred.push(self.f.a, from).!;
+        self.nodes[e.target].pred.push(self.f.a, from);
     }
 
     fn graph(self: *Check) !void {
@@ -99,9 +99,9 @@ const Check = struct {
     fn order(self: *Check) ![]Id {
         const a = self.f.a;
         const Visit = struct { id: Id, leave: bool = false };
-        var stack: List(Visit) = .{};
-        stack.push(a, .{ .id = 0 }).!;
-        const rpo = mem.alloc(a, Id, self.nodes.len).!;
+        var stack = List(Visit).init(a);
+        stack.push(.{ .id = 0 });
+        const rpo = mem.alloc(a, Id, self.nodes.len);
         var n = rpo.len;
         while (stack.pop()) |v| {
             const node = &self.nodes[v.id];
@@ -113,24 +113,24 @@ const Check = struct {
             }
             if (node.seen) continue;
             node.seen = true;
-            stack.push(a, .{ .id = v.id, .leave = true }).!;
+            stack.push(.{ .id = v.id, .leave = true });
             switch (self.f.blocks.items[v.id].end) {
-                .jump => |e| stack.push(a, .{ .id = e.target }).!,
+                .jump => |e| stack.push(.{ .id = e.target }),
                 .switch_ => |sw| {
-                    stack.push(a, .{ .id = sw.otherwise }).!;
-                    for cs in sw.cases { stack.push(a, .{ .id = cs.target }).!; }
+                    stack.push(.{ .id = sw.otherwise });
+                    for cs in sw.cases { stack.push(.{ .id = cs.target }); }
                 },
                 .branch => |c| {
                     // 逆后序优先把分支体排在出口之前。空跳转（如 continue）让有源码的另一侧紧跟条件。
                     const yes = &self.f.blocks.items[c.yes.target];
                     const jump_only = yes.body.items.len == 0 and yes.end == .jump;
-                    stack.push(a, .{ .id = if (jump_only) c.no.target else c.yes.target }).!;
-                    stack.push(a, .{ .id = if (jump_only) c.yes.target else c.no.target }).!;
+                    stack.push(.{ .id = if (jump_only) c.no.target else c.yes.target });
+                    stack.push(.{ .id = if (jump_only) c.yes.target else c.no.target });
                 },
                 else => {},
             }
         }
-        if (n != 0) { stack.deinit(a); return error.unreachable_block; };
+        if (n != 0) { stack.deinit(); return error.unreachable_block; };
         self.nodes[0].parent = 0;
         var changed = true;
         while (changed) {
@@ -149,7 +149,7 @@ const Check = struct {
             }
         }
         const outcome: ![]Id = rpo;
-        stack.deinit(a);
+        stack.deinit();
         return outcome;
     }
 
@@ -699,7 +699,7 @@ const Check = struct {
         if (!ir.switch_key(t)) return error.switch_key;
         const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
         const a = self.f.a;
-        var ranges: List(hir.Range) = .{};
+        var ranges = List(hir.Range).init(a);
         var names: Set([]const u8) = .{};
         const run_dispatch: Fn() !void = || => {
             for cs in sw.cases {
@@ -709,13 +709,13 @@ const Check = struct {
                     if (cs.values.len != 0 or cs.ranges.len != 0) return error.type;
                     for name in cs.errors {
                         if (name.len == 0) return error.error_name;
-                        if (names.put(a, name).!) return error.overlap;
+                        if (names.put(a, name)) return error.overlap;
                     }
                     continue;
                 }
                 if (cs.errors.len != 0 or (cs.ranges.len != 0 and t.data != .int)) return error.type;
-                for n in cs.values { ranges.push(a, .{ .lo = n, .hi = n }).!; }
-                ranges.append_slice(a, cs.ranges).!;
+                for n in cs.values { ranges.push(.{ .lo = n, .hi = n }); }
+                ranges.append_slice(cs.ranges);
             }
             if (t.data == .error_set) {
                 if (exhaustive) return error.incomplete; // 任意错误：要有兜底的分支
@@ -735,7 +735,7 @@ const Check = struct {
             if (t.data == .enum_) {
                 // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
                 var tags: Set(u128) = .{};
-                for m in t.data.enum_.members.items { _ = tags.put(a, #bit_cast(u128, m.value)).!; }
+                for m in t.data.enum_.members.items { _ = tags.put(a, #bit_cast(u128, m.value)); }
                 for range in ranges.items { if (!tags.contains(#trunc(u128, range.lo))) { tags.deinit(a); return error.range; }; }
                 if (exhaustive and ranges.items.len != tags.len()) { tags.deinit(a); return error.incomplete; };
                 tags.deinit(a);
@@ -756,7 +756,7 @@ const Check = struct {
         };
         const result = run_dispatch();
         names.deinit(a);
-        ranges.deinit(a);
+        ranges.deinit();
         return result;
     }
 
@@ -806,7 +806,7 @@ pub fn verify(f: *const Function) ![]Id {
             if (callee.ty == null or callee.ty.!.data != .function or callee.is_extern) return error.inline_callee;
         }
     }
-    var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
+    var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len), .nodes = mem.alloc(f.a, Node, f.blocks.items.len) };
     for *s in check.sites { s.* = null; }
     for *n in check.nodes { n.* = .{}; }
     try check.graph();
@@ -1460,7 +1460,7 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
         f.values.items[sum].op.binary.lhs = arg;
         f.values.items[arg].ty = tt.int_t(8, false, false);
         try #expect_error(error.signature, verify(&f));
-        f.blocks.items[entry].body.push(f.a, sum).!;
+        f.blocks.items[entry].body.push(f.a, sum);
         try #expect_error(error.definition, verify(&f));
     };
     const result = run_checks();
@@ -1518,7 +1518,7 @@ fn check_dynamic(a: mem.Allocator, tt: *TypeTable) !void {
     const iface = tt.new_interface();
     var decl = ast.FnDecl{ .name = "add", .name_span = .{} };
     var impl = hir.Function{ .decl = &decl, .display = "Adder.add", .symbol = "Adder.add", .unit = 0, .ty = tt.function(&.{ ctx, t }, t) };
-    iface.data.interface_.methods.push(a, .{ .name = "add", .decl = &decl, .slot_sig = sig }).!;
+    iface.data.interface_.methods.push(a, .{ .name = "add", .decl = &decl, .slot_sig = sig });
     var f = Function{ .a, .name = "dynamic", .args = &.{ ctx, t }, .ret = t };
     const entry = f.block();
     const ptr = f.put(entry, ctx, .{}, .param);
@@ -1900,8 +1900,8 @@ test "BIR：错误按名字判重、要有兜底的分支，枚举按实际标�
         const errors = tt.any_error();
         const tag = tt.new_enum();
         tag.data.enum_.tag = tt.int_t(16, true, false);
-        tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 }).!;
-        tag.data.enum_.members.push(arena.allocator(), .{ .name = "high", .value = 511 }).!;
+        tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 });
+        tag.data.enum_.members.push(arena.allocator(), .{ .name = "high", .value = 511 });
         var f = Function{ .a = arena.allocator(), .name = "tags", .args = &.{ errors, tag }, .ret = tt.void_t };
         const entry = f.block();
         const branch = f.block();

@@ -33,17 +33,17 @@ pub const exit: u8 = 'X';
 pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
     var blk = io.blocking();
     const st = blk.stat(core) catch return null;
-    const key = hash.rapidhash(fmt.alloc_print(a, $"{core}|{st.size}|{st.modified_ns}|{version}") catch return null, 0);
+    const key = hash.rapidhash(fmt.alloc_print(a, $"{core}|{st.size}|{st.modified_ns}|{version}"), 0);
     const dir = daemon_dir(a) ?? return null;
     blk.make_path(dir) catch return null;
-    const p = fmt.alloc_print(a, $"{dir}/{key:016x}.sock") catch return null;
+    const p = fmt.alloc_print(a, $"{dir}/{key:016x}.sock");
     if (p.len >= 100) return null;
     return p;
 }
 
 fn daemon_dir(a: mem.Allocator) ?[]u8 {
     const base = (io.path.app_dir(a, .runtime, "basalt") catch return null) ?? return null;
-    return fmt.alloc_print(a, $"{base}/daemon") catch null;
+    return fmt.alloc_print(a, $"{base}/daemon");
 }
 
 // 写一帧（几个线程同时写时由调用方加锁）；对方关了是 false
@@ -69,7 +69,7 @@ pub const Reader = struct {
         var head: [5]u8 = undefined;
         if (!self.fill(&head)) return null;
         const n = (head[1] as usize) | (head[2] as usize) << 8 | (head[3] as usize) << 16 | (head[4] as usize) << 24;
-        const data = mem.alloc(a, u8, n) catch return null;
+        const data = mem.alloc(a, u8, n);
         if (!self.fill(data)) return null;
         return .{ .kind = head[0], .data };
     }

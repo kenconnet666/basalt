@@ -7,7 +7,7 @@ BodyReader 按 Content-Length / 分块 / 读到连接关为止读正文（自己
 import std.io;
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // 连接上带缓冲的读：buf[start..end] 是读进来还没用的；buf[0..floor] 是当前的头（解析出来的切片指着它），
 // 读正文时只挪它后面的，到读下一个头才放开
@@ -206,9 +206,9 @@ pub const BodyReader = struct {
 
     // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large）
     pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize) ![]u8 {
-        var list: List(u8) = .{};
+        var list: RawList(u8) = .{};
         while (true) {
-            list.ensure_capacity(a, list.items.len + 16384) catch { list.deinit(a); return error.out_of_memory; };
+            list.ensure_capacity(a, list.items.len + 16384);
             const n = self.next(list.items.ptr[list.items.len..list.cap]) catch |e| {
                 self.failure = e;
                 list.deinit(a);
@@ -218,7 +218,7 @@ pub const BodyReader = struct {
             list.items = list.items.ptr[0 .. list.items.len + n];
             if (list.items.len > limit) { list.deinit(a); return error.body_too_large; };
         }
-        const outcome: ![]u8 = list.to_owned_slice(a) catch { list.deinit(a); return error.out_of_memory; };
+        const outcome: ![]u8 = list.to_owned_slice(a);
         if (outcome) |_| {} else |_| { list.deinit(a); }
         return outcome;
     }

@@ -40,18 +40,18 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         return self.heap.len == 0;
     }
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) !void {
+    pub fn push(self: *Self, a: mem.Allocator, x: T) void {
         if (self.heap.len == 0 and self.count < n) {
             self.inline_buf[self.count] = x;
             self.count += 1;
             return;
         }
         if (self.heap.len == 0) { // 搬到堆上
-            const heap = try mem.alloc(a, T, n * 2 + 1);
+            const heap = mem.alloc(a, T, n * 2 + 1);
             for i in [0..self.count) { heap[i] = self.inline_buf[i]; }
             self.heap = heap;
         } else if (self.count == self.heap.len) {
-            self.heap = try mem.realloc(a, self.heap, self.heap.len * 2);
+            self.heap = mem.realloc(a, self.heap, self.heap.len * 2);
         }
         self.heap[self.count] = x;
         self.count += 1;

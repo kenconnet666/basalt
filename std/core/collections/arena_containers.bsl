@@ -13,12 +13,12 @@ arena reset / deinit 时连同它们一起没了。arena.list(T)、arena.map(K, 
 *//
 
 import std.core.mem;
-import .list.{List};
+import .list.{RawList};
 import .hash_map.{HashMap, MapIter};
 
 pub const ArenaList(T: type) = struct {
     arena: *mem.Arena,
-    inner: List(T) = .{},
+    inner: RawList(T) = .{},
 
     pub fn len(self: *const Self) usize {
         return self.inner.len();
@@ -29,16 +29,16 @@ pub const ArenaList(T: type) = struct {
         return self.inner.as_slice();
     }
 
-    pub fn push(self: *Self, x: T) !void {
-        return self.inner.push(self.arena.allocator(), x);
+    pub fn push(self: *Self, x: T) void {
+        self.inner.push(self.arena.allocator(), x);
     }
 
-    pub fn append_slice(self: *Self, xs: []const T) !void {
-        return self.inner.append_slice(self.arena.allocator(), xs);
+    pub fn append_slice(self: *Self, xs: []const T) void {
+        self.inner.append_slice(self.arena.allocator(), xs);
     }
 
-    pub fn insert(self: *Self, i: usize, x: T) !void {
-        return self.inner.insert(self.arena.allocator(), i, x);
+    pub fn insert(self: *Self, i: usize, x: T) void {
+        self.inner.insert(self.arena.allocator(), i, x);
     }
 
     pub fn pop(self: *Self) ?T {
@@ -78,8 +78,8 @@ pub const ArenaMap(K: type, V: type) = struct {
         return self.inner.contains(k);
     }
 
-    pub fn put(self: *Self, k: K, v: V) !void {
-        return self.inner.put(self.arena.allocator(), k, v);
+    pub fn put(self: *Self, k: K, v: V) void {
+        self.inner.put(self.arena.allocator(), k, v);
     }
 
     pub fn remove(self: *Self, k: K) ?V {
@@ -103,14 +103,14 @@ test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
         var xs = arena.list(u32);
-        for i in [0..100) { (try xs.push(i as u32)); }
+        for i in [0..100) { (xs.push(i as u32)); }
         const more = [_]u32{ 7, 8 };
-        try xs.append_slice(&more);
+        xs.append_slice(&more);
         try #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().! == 8);
         var m = arena.map([]const u8, u32);
-        try m.put("a", 1);
-        try m.put("b", 2);
-        try m.put("a", 3);
+        m.put("a", 1);
+        m.put("b", 2);
+        m.put("a", 3);
         try #expect(m.len() == 2 and m.get("a").! == 3 and m.contains("b") and m.remove("b").! == 2);
         var total: u32 = 0;
         var it = m.iter();

@@ -37,7 +37,7 @@ pub const Call = struct {
         if (json.parse_diag(T, self.arena(), text, .{}, &d)) |v| {
             return v;
         } else |e| {
-            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}") catch "invalid arguments";
+            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}");
             self.fail(why);
             return null;
         }
@@ -235,6 +235,7 @@ pub const Server = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import std.core.collections.RawList;
 import std.core.collections.List;
 import std.jsonrpc.framing;
 
@@ -304,17 +305,17 @@ const Seen = struct {
 
 // 跑一遍：输入是一行一条的消息，给出按 id 排好的回复
 fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?Seen {
-    var input: List(u8) = .{};
+    var input = List(u8).init(a);
     for m in msgs {
-        input.append_slice(a, m) catch |err| { input.deinit(a); return err; };
-        input.push(a, '\n') catch |err| { input.deinit(a); return err; };
+        input.append_slice(m);
+        input.push('\n');
     }
     var src = io.BytesReader.init(input.items);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var tools = Tools{};
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
-    srv.run(&tools as Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(a); return err; };
+    srv.run(&tools as Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(); return err; };
     var got: [10]?Seen = undefined;
     for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out.items);
@@ -330,7 +331,7 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?
     r.deinit(a);
     srv.deinit();
     out.deinit(a);
-    input.deinit(a);
+    input.deinit();
     return outcome;
 }
 

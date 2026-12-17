@@ -3,6 +3,7 @@
 // #output: failed bad
 // #output: cleanup: e d
 // #output: void ok
+// #output: void call 1
 import std.io;
 
 fn leaf(x: u32) !u32 {
@@ -26,6 +27,15 @@ fn nothing(x: u32) !void {
     return;
 }
 
+fn record(n: *u32) void {
+    n.* += 1;
+}
+
+// !void 里 return 一个 void 的调用：调用要算（以前被丢掉）
+fn forward_void(n: *u32) !void {
+    return record(n);
+}
+
 fn check_only(x: u32) !void {
     if (x == 0) return error.bad;
 }
@@ -45,4 +55,7 @@ pub fn main() void {
     cleanup(0) catch {};
     nothing(1) catch return;
     io.println("void ok");
+    var hits: u32 = 0;
+    forward_void(&hits) catch {};
+    io.println($"void call {hits}");
 }

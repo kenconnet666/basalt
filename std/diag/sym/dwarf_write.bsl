@@ -6,7 +6,7 @@ encode 用已知地址写出，to_elf 可单独封装调试段。encode_relocata
 
 import std.core.mem;
 import std.core.mem.leb128;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .frame.{Block, Scopes};
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
@@ -82,43 +82,43 @@ const form_sec_offset: u8 = 0x17;
 const form_ref4: u8 = 0x13;
 const form_exprloc: u8 = 0x18;
 
-fn b(o: *List(u8), a: mem.Allocator, v: u8) !void {
-    o.push(a, v) catch return error.out_of_memory;
+fn b(o: *RawList(u8), a: mem.Allocator, v: u8) !void {
+    o.push(a, v);
 }
 
-fn u16le(o: *List(u8), a: mem.Allocator, v: u16) !void {
+fn u16le(o: *RawList(u8), a: mem.Allocator, v: u16) !void {
     try b(o, a, #trunc(u8, v));
     try b(o, a, #trunc(u8, v >> 8));
 }
 
-fn u32le(o: *List(u8), a: mem.Allocator, v: u32) !void {
+fn u32le(o: *RawList(u8), a: mem.Allocator, v: u32) !void {
     try u16le(o, a, #trunc(u16, v));
     try u16le(o, a, #trunc(u16, v >> 16));
 }
 
-fn u64le(o: *List(u8), a: mem.Allocator, v: u64) !void {
+fn u64le(o: *RawList(u8), a: mem.Allocator, v: u64) !void {
     try u32le(o, a, #trunc(u32, v));
     try u32le(o, a, #trunc(u32, v >> 32));
 }
 
-fn uleb(o: *List(u8), a: mem.Allocator, v: u64) !void {
+fn uleb(o: *RawList(u8), a: mem.Allocator, v: u64) !void {
     var buf: leb128.Buffer = undefined;
     const len = leb128.encode_unsigned(&buf, v);
-    o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
+    o.append_slice(a, buf[0..len]);
 }
 
-fn sleb(o: *List(u8), a: mem.Allocator, v: i64) !void {
+fn sleb(o: *RawList(u8), a: mem.Allocator, v: i64) !void {
     var buf: leb128.Buffer = undefined;
     const len = leb128.encode_signed(&buf, v);
-    o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
+    o.append_slice(a, buf[0..len]);
 }
 
-fn cstr(o: *List(u8), a: mem.Allocator, s: []const u8) !void {
-    o.append_slice(a, s) catch return error.out_of_memory;
+fn cstr(o: *RawList(u8), a: mem.Allocator, s: []const u8) !void {
+    o.append_slice(a, s);
     try b(o, a, 0);
 }
 
-fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) !void {
+fn attr(o: *RawList(u8), a: mem.Allocator, at: u8, form: u8) !void {
     try uleb(o, a, at);
     try uleb(o, a, form);
 }
@@ -135,7 +135,7 @@ pub const Fixup = struct {
 };
 
 // 无返回类型的函数保留原缩写 2 / 4。16 / 17 带结果类型，引用与变量共用的类型表。
-fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) !void {
+fn function_abbrev(abbrev: *RawList(u8), a: mem.Allocator, id: u8) !void {
     const children = id == 4 or id == 17;
     try uleb(abbrev, a, id);
     try uleb(abbrev, a, tag_subprogram);
@@ -155,9 +155,9 @@ pub fn encode(a: mem.Allocator, u: *const Unit) !Sections {
 }
 
 // fixups 非空时写入 RELA 所用的零占位，把实际节内偏移作为加数交给调用者。
-pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) !Sections {
+pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fixup)) !Sections {
     // 缩写表：1 编译单元（有子项）、2 函数
-    var abbrev: List(u8) = .{};
+    var abbrev: RawList(u8) = .{};
     uleb(&abbrev, a, 1) catch |err| { abbrev.deinit(a); return err; };
     uleb(&abbrev, a, tag_compile_unit) catch |err| { abbrev.deinit(a); return err; };
     b(&abbrev, a, 1) catch |err| { abbrev.deinit(a); return err; }; // DW_CHILDREN_yes
@@ -293,157 +293,157 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     }
     if (u.funcs.len == 0) lo = 0;
 
-    var info: List(u8) = .{};
+    var info: RawList(u8) = .{};
     u32le(&info, a, 0) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 单元长度（最后回填）
     u16le(&info, a, 5) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 版本
     b(&info, a, 1) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // DW_UT_compile
     b(&info, a, 8) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 地址宽度
-    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev });
     u32le(&info, a, 0) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 缩写表的偏移
     uleb(&info, a, 1) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     cstr(&info, a, u.producer) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     u16le(&info, a, 0x1d) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
     cstr(&info, a, u.name) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     cstr(&info, a, u.comp_dir) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
-    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .line }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .line });
     u32le(&info, a, 0) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 行号表在 .debug_line 的开头
     address(&info, a, fixups, .info, lo) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     u64le(&info, a, hi - lo) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
     const unit_head = info.items.len as u32;
-    var type_at: List(u32) = .{};
-    for _ in [0..u.types.len) { type_at.push(a, 0) catch { type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; }; }
-    var tb: List(u8) = .{};
+    var type_at = List(u32).init(a);
+    for _ in [0..u.types.len) { type_at.push(0); }
+    var tb: RawList(u8) = .{};
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         tb.clear();
         for ty, i in u.types, [0..) {
             type_at.items[i] = unit_head + (tb.items.len as u32);
-            write_type(&tb, a, ty, type_at.items) catch |err| { tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+            write_type(&tb, a, ty, type_at.items) catch |err| { tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         }
     }
-    var lists: List(u8) = .{};
-    info.append_slice(a, tb.items) catch { lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    var lists: RawList(u8) = .{};
+    info.append_slice(a, tb.items);
     for f in u.funcs {
-        var origins: List(u32) = .{};
+        var origins = List(u32).init(a);
         for origin in f.inlinees {
-            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
-            origins.push(a, info.items.len as u32) catch { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-            uleb(&info, a, 20) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            cstr(&info, a, origin.name) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            u32le(&info, a, type_at.items[origin.result_type]) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            if (origin.file >= #max(u.files.len, 1)) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            uleb(&info, a, origin.file) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            uleb(&info, a, origin.line) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            uleb(&info, a, 3) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_INL_declared_inlined
+            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            origins.push(info.items.len as u32);
+            uleb(&info, a, 20) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            cstr(&info, a, origin.name) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            u32le(&info, a, type_at.items[origin.result_type]) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            if (origin.file >= #max(u.files.len, 1)) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            uleb(&info, a, origin.file) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            uleb(&info, a, origin.line) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            uleb(&info, a, 3) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // DW_INL_declared_inlined
         }
         const children = f.vars.len != 0 or f.labels.len != 0;
         const code: u8 = if (f.result_type == null) (if (children) 4 else 2) else (if (children) 17 else 16);
-        uleb(&info, a, code) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        cstr(&info, a, f.name) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+        uleb(&info, a, code) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        cstr(&info, a, f.name) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         if (f.result_type) |idx| {
-            if (idx >= type_at.items.len) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
-            u32le(&info, a, type_at.items[idx]) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+            if (idx >= type_at.items.len) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            u32le(&info, a, type_at.items[idx]) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         }
-        uleb(&info, a, f.file) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        uleb(&info, a, f.line) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        address(&info, a, fixups, .info, f.low) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        u64le(&info, a, f.size) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+        uleb(&info, a, f.file) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        uleb(&info, a, f.line) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        address(&info, a, fixups, .info, f.low) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        u64le(&info, a, f.size) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         if (!children) {
-            if (f.blocks.len != 0) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            origins.deinit(a);
+            if (f.blocks.len != 0) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            origins.deinit();
             continue;
         }
-        uleb(&info, a, 1) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // 帧基址：DW_OP_call_frame_cfa
-        b(&info, a, 0x9c) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+        uleb(&info, a, 1) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // 帧基址：DW_OP_call_frame_cfa
+        b(&info, a, 0x9c) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         for label in f.labels {
-            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            uleb(&info, a, 22) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            cstr(&info, a, label.name) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            address(&info, a, fixups, .info, f.low + label.offset) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            uleb(&info, a, 22) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            cstr(&info, a, label.name) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            address(&info, a, fixups, .info, f.low + label.offset) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
         }
-        var scopes = Scopes.init(f.blocks, f.size) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        const scope_files = mem.alloc(a, u32, f.blocks.len + 1) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+        var scopes = Scopes.init(f.blocks, f.size) catch |err| { origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+        const scope_files = mem.alloc(a, u32, f.blocks.len + 1);
         scope_files[0] = f.file;
         for v in f.vars {
-            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-            while (scopes.next(v.scope) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }) |event| {
+            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+            while (scopes.next(v.scope) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }) |event| {
                 switch (event) {
                     .enter => |block| {
                         scope_files[scopes.active] = scope_files[block.parent];
                         if (block.site) |site| {
-                            if (site.origin >= origins.items.len) { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
-                            uleb(&info, a, 21) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                            u32le(&info, a, origins.items[site.origin]) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                            uleb(&info, a, scope_files[block.parent]) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                            uleb(&info, a, site.call_line) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+                            if (site.origin >= origins.items.len) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                            uleb(&info, a, 21) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                            u32le(&info, a, origins.items[site.origin]) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                            uleb(&info, a, scope_files[block.parent]) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                            uleb(&info, a, site.call_line) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
                             scope_files[scopes.active] = f.inlinees[site.origin].file;
-                        } else uleb(&info, a, 18) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                        address(&info, a, fixups, .info, f.low + block.begin) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                        u64le(&info, a, block.end - block.begin) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+                        } else uleb(&info, a, 18) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                        address(&info, a, fixups, .info, f.low + block.begin) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                        u64le(&info, a, block.end - block.begin) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
                     },
-                    .leave => b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; },
+                    .leave => b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; },
                 }
             }
             const first: u64 = if (v.live == null) 5 else 14;
-            uleb(&info, a, if (v.is_param) first else first + 1) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            cstr(&info, a, v.name) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            if (v.type_index >= type_at.items.len) { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
-            u32le(&info, a, type_at.items[v.type_index]) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            var loc: List(u8) = .{}; // DW_OP_fbreg 偏移
-            b(&loc, a, 0x91) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-            sleb(&loc, a, v.frame_offset) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+            uleb(&info, a, if (v.is_param) first else first + 1) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            cstr(&info, a, v.name) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            if (v.type_index >= type_at.items.len) { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
+            u32le(&info, a, type_at.items[v.type_index]) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            var loc: RawList(u8) = .{}; // DW_OP_fbreg 偏移
+            b(&loc, a, 0x91) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+            sleb(&loc, a, v.frame_offset) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
             if (v.indirect) |offset| {
-                b(&loc, a, 0x06) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_OP_deref
-                b(&loc, a, 0x23) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_OP_plus_uconst
-                uleb(&loc, a, offset) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+                b(&loc, a, 0x06) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // DW_OP_deref
+                b(&loc, a, 0x23) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // DW_OP_plus_uconst
+                uleb(&loc, a, offset) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
             }
             if (v.live) |span| {
-                if (span.begin >= span.end or span.end > f.size) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                if (span.begin >= span.end or span.end > f.size) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
                 if (v.scope != 0) {
                     const block = f.blocks[v.scope - 1];
-                    if (span.begin < block.begin or span.end > block.end) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
+                    if (span.begin < block.begin or span.end > block.end) { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
                 }
                 if (lists.items.len == 0) {
-                    u32le(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                    u16le(&lists, a, 5) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                    b(&lists, a, 8) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                    b(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                    u32le(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_FORM_sec_offset 直接指向列表，不另建索引
+                    u32le(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                    u16le(&lists, a, 5) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                    b(&lists, a, 8) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                    b(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                    u32le(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // DW_FORM_sec_offset 直接指向列表，不另建索引
                 }
-                if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len }) catch { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-                u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                b(&lists, a, 4) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_LLE_offset_pair 相对编译单元的 low_pc
-                uleb(&lists, a, f.low - lo + span.begin) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                uleb(&lists, a, f.low - lo + span.end) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                uleb(&lists, a, loc.items.len) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                lists.append_slice(a, loc.items) catch { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-                b(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+                if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len });
+                u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                b(&lists, a, 4) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // DW_LLE_offset_pair 相对编译单元的 low_pc
+                uleb(&lists, a, f.low - lo + span.begin) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                uleb(&lists, a, f.low - lo + span.end) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                uleb(&lists, a, loc.items.len) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                lists.append_slice(a, loc.items);
+                b(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
             } else {
-                uleb(&info, a, loc.items.len) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-                info.append_slice(a, loc.items) catch { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+                uleb(&info, a, loc.items.len) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
+                info.append_slice(a, loc.items);
             }
             loc.deinit(a);
         }
-        while (scopes.next(null) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }) |_| (b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; });
-        b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // 函数的子项结束
+        while (scopes.next(null) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }) |_| (b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; });
+        b(&info, a, 0) catch |err| { mem.free(a, scope_files); origins.deinit(); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // 函数的子项结束
         mem.free(a, scope_files);
-        origins.deinit(a);
+        origins.deinit();
     }
-    b(&info, a, 0) catch |err| { lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // 编译单元的子项结束
+    b(&info, a, 0) catch |err| { lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; }; // 编译单元的子项结束
     patch32(info.items, 0, (info.items.len - 4) as u32);
 
-    var line: List(u8) = .{};
-    line_program(&line, a, u, fixups) catch |err| { line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
+    var line: RawList(u8) = .{};
+    line_program(&line, a, u, fixups) catch |err| { line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(); info.deinit(a); abbrev.deinit(a); return err; };
     if (lists.items.len != 0) patch32(lists.items, 0, (lists.items.len - 4) as u32);
-    const ab = abbrev.to_owned_slice(a) catch { line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    const di = info.to_owned_slice(a) catch { mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    const dl = line.to_owned_slice(a) catch { mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    const outcome: !Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; } };
+    const ab = abbrev.to_owned_slice(a);
+    const di = info.to_owned_slice(a);
+    const dl = line.to_owned_slice(a);
+    const outcome: !Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) };
     if (outcome) |_| {} else |_| { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); }
     tb.deinit(a);
-    type_at.deinit(a);
+    type_at.deinit();
     if (outcome) |_| {} else |_| { info.deinit(a); abbrev.deinit(a); }
     return outcome;
 }
@@ -453,7 +453,7 @@ fn type_ref(refs: []const u32, i: u32) !u32 {
     return refs[i];
 }
 
-fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) !void {
+fn write_type(o: *RawList(u8), a: mem.Allocator, ty: Type, refs: []const u32) !void {
     switch (ty.kind) {
         .base => {
             try uleb(o, a, 3);
@@ -508,15 +508,15 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
     buf[at + 3] = #trunc(u8, v >> 24);
 }
 
-fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) !void {
+fn address(o: *RawList(u8), a: mem.Allocator, fixups: ?*RawList(Fixup), section: Fixup.Section, value: u64) !void {
     if (fixups != null) {
-        fixups.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
+        fixups.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value });
         try u64le(o, a, 0);
     } else try u64le(o, a, value);
 }
 
 // 行号程序（DWARF 5）：每个序列设一次地址，后续行和序列结束只记录增量。
-fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) !void {
+fn line_program(o: *RawList(u8), a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fixup)) !void {
     try u32le(o, a, 0); // 单元长度（回填）
     try u16le(o, a, 5);
     try b(o, a, 8); // 地址宽度
@@ -599,7 +599,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     const all = [_][]const u8{ s.abbrev, s.info, s.line, names, s.loclists };
     const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
     const name_at = [_]u32{ 1, 15, 27, 39, 49 };
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_to_elf: Fn() ![]u8 = || => {
         // ELF 头（64 字节）
         for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (try b(&out, a, x)); }
@@ -621,7 +621,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
         var offs: [5]u64 = undefined;
         for body, i in bodies, [0..) {
             offs[i] = out.items.len as u64;
-            out.append_slice(a, body) catch return error.out_of_memory;
+            out.append_slice(a, body);
         }
         while (out.items.len % 8 != 0) (try b(&out, a, 0));
         const sh = out.items.len;
@@ -640,7 +640,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
             try u64le(&out, a, 1);
             try u64le(&out, a, 0);
         }
-        return out.to_owned_slice(a) catch return error.out_of_memory;
+        return out.to_owned_slice(a);
     };
     const outcome = run_to_elf();
     if (outcome) |_| {} else |_| { out.deinit(a); }
@@ -692,7 +692,7 @@ fn sample() Unit {
 }
 
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     const run_expect_frame: Fn() !void = || => {
         try #expect(try d.lookup(a, addr, &frames));
         try #expect(frames.items.len == 1);
@@ -772,7 +772,7 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     const u = sample();
     const s = encode(a, &u) catch |err| { arena.deinit(); return err; };
     // 把 .text、缩写表、行表都放在偏移零，应用重定位后应该与直接编码逐字节一致。
-    var fixups: List(Fixup) = .{};
+    var fixups: RawList(Fixup) = .{};
     const obj = encode_relocatable(a, &u, &fixups) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
     #expect(fixups.items.len == 6) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
     for rel in fixups.items {
@@ -795,7 +795,7 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     const run_checks: Fn() !void = || => {
         try #expect(!(try d.lookup(a, 0x2000, &frames)));
     };

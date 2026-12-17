@@ -18,10 +18,10 @@ pub fn explain(a: mem.Allocator, code: []const u8) ?[]u8 {
     var up: [4]u8 = undefined;
     for ch, i in code, [0..) { up[i] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch; }
     const body = find(up[0..]) ?? return null;
-    const kind = checker.warning_kind(up[0..]) ?? return fmt.alloc_print(a, $"{body}\n").!;
+    const kind = checker.warning_kind(up[0..]) ?? return fmt.alloc_print(a, $"{body}\n");
     const k = checker.warning_kinds[kind];
     // 警告：都能就地消掉、按包改级别（build.md 第 4.5 节）
-    return fmt.alloc_print(a, $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n").!;
+    return fmt.alloc_print(a, $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n");
 }
 
 // explain.txt 里这个编号的那一段（不带末尾的空行）

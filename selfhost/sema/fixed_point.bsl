@@ -42,7 +42,7 @@ pub fn land_fixed(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     if (c > 0 or (c == 0 and q.is_odd())) q = if (r.num.neg) q.sub(math.IntBig.init(a, 1 as i64)) else q.add(math.IntBig.init(a, 1 as i64));
     const v = q.to(i512);
     if (v == null or !fits(v, f.int)) {
-        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}").!);
+        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}"));
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     return int_const(b, to, v, e.span);

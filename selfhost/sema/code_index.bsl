@@ -7,7 +7,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..syntax.ast;
 import .hir;
 import .types;
@@ -36,10 +36,10 @@ pub const Hint = struct { at: Span, label: []const u8 };
 
 pub const CodeIndex = struct {
     a: mem.Allocator, // 说明的字符串都从它分配（检查的 arena 放掉以后还在）
-    types: List(ExprType) = .{},
-    refs: List(Ref) = .{},
-    decls: List(Decl) = .{},
-    hints: List(Hint) = .{},
+    types: RawList(ExprType) = .{},
+    refs: RawList(Ref) = .{},
+    decls: RawList(Decl) = .{},
+    hints: RawList(Hint) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
         for t in self.types.items { mem.free(self.a, t.ty); }
@@ -52,7 +52,7 @@ pub const CodeIndex = struct {
     }
 
     fn ref(self: *CodeIndex, use: Span, at: Span, detail: []const u8, kind: SymbolKind, is_mut: bool, shorthand: bool) void {
-        self.refs.push(self.a, .{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail).!, .kind, .is_mut, .shorthand }).!;
+        self.refs.push(self.a, .{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail), .kind, .is_mut, .shorthand });
     }
 
     // 刚记的那条引用的值的类型（悬停时展开）
@@ -110,7 +110,7 @@ pub fn index_name_in(c: *const Checker, span: Span, name: []const u8) ?Span {
 pub fn index_decl(c: *Checker, span: Span, name: []const u8, kind: SymbolKind, is_mut: bool) void {
     const ix = c.w.opts.index ?? return;
     if (name.len == 0 or name == "_") return;
-    if (index_name_in(c, span, name)) |at| ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut }).!;
+    if (index_name_in(c, span, name)) |at| ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut });
 }
 
 pub fn index_decl_type(c: *Checker, t: *Type) void {
@@ -123,11 +123,11 @@ pub fn index_decl_type(c: *Checker, t: *Type) void {
 pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    if (e.ty.data != .error_) ix.types.push(ix.a, .{ .span = b.at(n.span), .ty = mem.dupe(ix.a, u8, tname(c, e.ty)).! }).!;
+    if (e.ty.data != .error_) ix.types.push(ix.a, .{ .span = b.at(n.span), .ty = mem.dupe(ix.a, u8, tname(c, e.ty)) });
     if (n.data == .binary and e.data == .call) { // 重载的运算符、符号运算符：运算符本身指到它调的 operator 函数（悬停、跳到定义、着色）
         const f = e.data.call.callee;
         const sig = if (f.ty) |t| tname(c, t) else "?";
-        ix.ref(b.at(n.data.binary.op_span), c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}: {sig}").!, .operator, false, false);
+        ix.ref(b.at(n.data.binary.op_span), c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}: {sig}"), .operator, false, false);
         return;
     }
     const callee = if (n.data == .call) n.data.call.callee else n;
@@ -152,20 +152,20 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     switch (x.data) {
         .local => |l| {
             if (l.hidden) return;
-            var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, visible)}").!;
-            if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with '{l.name}.deinit(…)', or hand it on").!;
+            var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, visible)}");
+            if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with '{l.name}.deinit(…)', or hand it on");
             ix.ref(at, l.span, detail, if (l.is_param) .param else .local, l.is_mut, false);
             ix.typed(c, visible);
         },
         .global => |g| {
-            ix.ref(at, c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"{if (g.is_mut) "var " else "const "}{g.name}: {if (g.ty) |t| tname(c, t) else "?"}").!, if (g.is_mut) .variable else .constant, g.is_mut, false);
+            ix.ref(at, c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"{if (g.is_mut) "var " else "const "}{g.name}: {if (g.ty) |t| tname(c, t) else "?"}"), if (g.is_mut) .variable else .constant, g.is_mut, false);
             ix.typed(c, g.ty);
         },
         .call => |cl| if (n.data == .call) fn_ref(c, ix, at, cl.callee),
         .fn_ref => |f| fn_ref(c, ix, at, f),
         .type_value => |t| {
             const nt = t.named() ?? return;
-            ix.ref(at, c.at_unit(nt.unit, if (nt.name_span.end > nt.name_span.begin) nt.name_span else nt.span), fmt.alloc_print(c.al(), $"type {tname(c, t)}").!, kind_of_type(t), false, false);
+            ix.ref(at, c.at_unit(nt.unit, if (nt.name_span.end > nt.name_span.begin) nt.name_span else nt.span), fmt.alloc_print(c.al(), $"type {tname(c, t)}"), kind_of_type(t), false, false);
         },
         else => {},
     }
@@ -174,7 +174,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
 fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
     const decl_at = c.at_unit(f.unit, f.decl.name_span);
     const sig = if (f.ty) |t| tname(c, t) else "?";
-    ix.ref(at, decl_at, fmt.alloc_print(c.al(), $"fn {f.display}: {sig}").!, if (f.owner != null) .method else .function, false, false);
+    ix.ref(at, decl_at, fmt.alloc_print(c.al(), $"fn {f.display}: {sig}"), if (f.owner != null) .method else .function, false, false);
 }
 
 // 成员用到的地方：字段、枚举的成员、联合的变体（同 C++ 的 index_member）
@@ -187,18 +187,18 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
         .struct_ => |info| {
             const i = info.field_index(name) ?? return;
             const f = info.fields.items[i];
-            ix.ref(use, where (f.span), fmt.alloc_print(c.al(), $"field {f.name}: {tname(c, f.ty)}").!, .field, false, shorthand);
+            ix.ref(use, where (f.span), fmt.alloc_print(c.al(), $"field {f.name}: {tname(c, f.ty)}"), .field, false, shorthand);
             ix.typed(c, f.ty);
         },
         .enum_ => |info| {
             const i = info.member_index(name) ?? return;
-            ix.ref(use, where (info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}").!, .enum_member, false, false);
+            ix.ref(use, where (info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}"), .enum_member, false, false);
         },
         .union_ => |info| {
             const i = info.variant_index(name) ?? return;
             const v = info.variants.items[i];
-            const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}").!;
-            ix.ref(use, where (v.span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}").!, .enum_member, false, false);
+            const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}");
+            ix.ref(use, where (v.span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}"), .enum_member, false, false);
         },
         else => {},
     }
@@ -208,7 +208,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
 pub fn index_hint(c: *Checker, name: Span, t: *Type) void {
     const ix = c.w.opts.index ?? return;
     if (t.data == .error_) return;
-    ix.hints.push(ix.a, .{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .label = mem.dupe(ix.a, u8, fmt.alloc_print(c.al(), $": {tname(c, t)}").!).! }).!;
+    ix.hints.push(ix.a, .{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .label = mem.dupe(ix.a, u8, fmt.alloc_print(c.al(), $": {tname(c, t)}")) });
 }
 
 // 类型是在哪个模块里声明的（字段、成员的位置在它的模块里）
@@ -236,7 +236,7 @@ pub fn index_symbol(c: *Checker, s: *Symbol) void {
         .var_decl => |v| switch (s.kind) {
             .type => if (s.ty) |t| index_decl(c, s.span, s.name, kind_of_type(t), false),
             .fn_, .alias => index_decl(c, s.span, s.name, .function, false),
-            .ctor => { // 类型构造器：名字和参数（List(T: type, comptime n: usize) 的 T、n）
+            .ctor => { // 类型构造器：名字和参数（RawList(T: type, comptime n: usize) 的 T、n）
                 index_decl(c, s.span, s.name, ctor_kind(v), false);
                 for p in v.params { param_self(c, c.at_unit(s.owner, p.span), p); }
             },
@@ -289,9 +289,9 @@ fn param_self(c: *Checker, span: Span, p: ast.Param) void {
     if (p.name.len == 0 or p.name == "_") return;
     const at = index_name_in(c, span, p.name) ?? return;
     const kind: SymbolKind = if (type_param(p)) .type_param else .param;
-    ix.decls.push(ix.a, .{ .name = at, .kind }).!;
+    ix.decls.push(ix.a, .{ .name = at, .kind });
     const ty = if (p.ty) |t| c.span_text(.{ .unit = span.unit, .begin = t.span.begin, .end = t.span.end }) else "";
-    ix.ref(at, at, fmt.alloc_print(c.al(), $"{if (p.is_comptime) "comptime " else ""}{p.name}: {ty}").!, kind, false, false);
+    ix.ref(at, at, fmt.alloc_print(c.al(), $"{if (p.is_comptime) "comptime " else ""}{p.name}: {ty}"), kind, false, false);
 }
 
 fn type_param(p: ast.Param) bool {
@@ -305,7 +305,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
     const ix = c.w.opts.index ?? return;
     const at = c.at(imp.path_span);
     const text = c.span_text(at);
-    var parts: List(Span) = .{};
+    var parts = List(Span).init(c.al());
     var i: usize = 0;
     while (i < text.len) {
         if (text[i] == '{') break; // .{ List, HashMap }：后面是导入的名字，不是路径（以前当成一段，各段的模块错开一位）
@@ -315,7 +315,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
         }
         var j = i;
         while (j < text.len and text[j] != '.' and text[j] != ' ' and text[j] != '\t' and text[j] != '\n' and text[j] != '\r') j += 1;
-        parts.push(c.al(), .{ .unit = at.unit, .begin = at.begin + i as u32, .end = at.begin + j as u32 }).!;
+        parts.push(.{ .unit = at.unit, .begin = at.begin + i as u32, .end = at.begin + j as u32 });
         i = j;
     }
     if (!last_is_module and parts.items.len != 0) _ = parts.pop();
@@ -335,14 +335,14 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
             }
         }
         const shown = if (name.len == 0) c.span_text(parts.items[k]) else name;
-        ix.ref(parts.items[k], if (found) to else .{}, fmt.alloc_print(c.al(), $"module {shown}").!, .module, false, false);
+        ix.ref(parts.items[k], if (found) to else .{}, fmt.alloc_print(c.al(), $"module {shown}"), .module, false, false);
         name = if (name.last_index_of(".")) |dot| name[0..dot] else "";
     }
-    if (last_is_module and imp.alias.len != 0) ix.decls.push(ix.a, .{ .name = c.at(imp.alias_span), .kind = .module }).!;
-    parts.deinit(c.al());
+    if (last_is_module and imp.alias.len != 0) ix.decls.push(ix.a, .{ .name = c.at(imp.alias_span), .kind = .module });
+    parts.deinit();
 }
 
-// 类型名用到的地方（类型的位置上写的 Vec2、geo.Vec2、List(u8) 的 List）→ 声明
+// 类型名用到的地方（类型的位置上写的 Vec2、geo.Vec2、RawList(u8) 的 List）→ 声明
 pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
     const ix = c.w.opts.index ?? return;
     if (s.span.end <= s.span.begin) return;
@@ -351,10 +351,10 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
             const t = s.ty ?? return;
             const shown = tname(c, t);
             // 别名（const Md = llvm.Metadata;、const Selector = []Filter;）：悬停写出它自己的名字和指到的类型
-            const detail = if (s.name.len != 0 and s.name != shown) fmt.alloc_print(c.al(), $"type {s.name} = {shown}").! else fmt.alloc_print(c.al(), $"type {shown}").!;
+            const detail = if (s.name.len != 0 and s.name != shown) fmt.alloc_print(c.al(), $"type {s.name} = {shown}") else fmt.alloc_print(c.al(), $"type {shown}");
             ix.ref(use, s.span, detail, kind_of_type(t), false, false);
         },
-        .ctor => ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {c.span_text(s.span)}(…)").!, .type, false, false),
+        .ctor => ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {c.span_text(s.span)}(…)"), .type, false, false),
         else => {},
     }
 }
@@ -372,7 +372,7 @@ pub const builtin_detail = "module builtin: the target and the build's settings,
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）
 pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     const ix = c.w.opts.index ?? return;
-    ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}").!, if (f.owner != null) .method else .function, false, false);
+    ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}"), if (f.owner != null) .method else .function, false, false);
 }
 
 // 出错的调用：被调的名字记进索引（模块里的函数、模块.函数；同 C++ 的 index_callee）。找名字时报的错丢掉
@@ -402,14 +402,14 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
     if (s.kind != .fn_) { c.w.rewind(mark); return; };
     const d = s.decl ?? { c.w.rewind(mark); return; };
     if (d.data != .fn_decl) { c.w.rewind(mark); return; };
-    ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
+    ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}"), .function, false, false);
     c.w.rewind(mark);
 }
 
 // 接口的方法用到的地方（s.name()、Shape.name(&x)）→ 接口里的声明
 pub fn index_iface_method(c: *Checker, use: Span, it: *types.InterfaceInfo, m: types.InterfaceMethod) void {
     const ix = c.w.opts.index ?? return;
-    ix.ref(use, c.at_unit(m.owner_unit, m.decl.name_span), fmt.alloc_print(c.al(), $"fn {it.display}.{m.name}").!, .method, false, false);
+    ix.ref(use, c.at_unit(m.owner_unit, m.decl.name_span), fmt.alloc_print(c.al(), $"fn {it.display}.{m.name}"), .method, false, false);
 }
 
 // 表达式里的模块名（geo.len2 的 geo）：跳到那个模块的文件（同 import 路径的段：IDE 里点模块名到模块，不到 import 那一行）
@@ -418,7 +418,7 @@ pub fn index_module_use(c: *Checker, use: Span, name: []const u8, s: *Symbol) vo
     const units = c.w.prog.units.items;
     const known = s.unit < units.len;
     const to = if (known) Span{ .unit = s.unit, .begin = 0, .end = 0 } else Span{};
-    ix.ref(use, to, fmt.alloc_print(c.al(), $"module {if (known) units[s.unit].prefix else name}").!, .module, false, false);
+    ix.ref(use, to, fmt.alloc_print(c.al(), $"module {if (known) units[s.unit].prefix else name}"), .module, false, false);
 }
 
 // 泛型里的 T、comptime n 用到的地方 → 它在模板的参数里的声明（按位置找：use 所在的泛型函数 / 类型构造器的参数）。
@@ -429,12 +429,12 @@ pub fn index_binding(c: *Checker, use: Span, name: []const u8, v: hir.Value) voi
     switch (v) {
         .ty => |t| {
             const shown = tname(c, t);
-            const detail = if (shown == name) fmt.alloc_print(c.al(), $"type parameter {name}").! else fmt.alloc_print(c.al(), $"type parameter {name} = {shown}").!;
+            const detail = if (shown == name) fmt.alloc_print(c.al(), $"type parameter {name}") else fmt.alloc_print(c.al(), $"type parameter {name} = {shown}");
             ix.ref(use, at, detail, .type_param, false, false);
         },
-        .int => |n| ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name} = {n.v}").!, .param, false, false),
-        .bool_ => |b| ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name} = {b}").!, .param, false, false),
-        else => ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name}").!, .param, false, false),
+        .int => |n| ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name} = {n.v}"), .param, false, false),
+        .bool_ => |b| ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name} = {b}"), .param, false, false),
+        else => ix.ref(use, at, fmt.alloc_print(c.al(), $"comptime {name}"), .param, false, false),
     }
 }
 
@@ -490,7 +490,7 @@ pub const Probe = struct {
     hit: bool = false,
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
-    items: List(ProbeItem) = .{}, // 里层的先；同名的只留第一个
+    items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
 
     pub fn deinit(self: *Probe) void {
         self.items.deinit(self.a);
@@ -509,7 +509,7 @@ fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u
     for it in p.items.items {
         if (it.label == label) return; // 里层的先加：同名的外层被遮住
     }
-    p.items.push(p.a, .{ .label = mem.dupe(p.a, u8, label).!, .kind, .detail = mem.dupe(p.a, u8, detail).!, .decl = at }).!;
+    p.items.push(p.a, .{ .label = mem.dupe(p.a, u8, label), .kind, .detail = mem.dupe(p.a, u8, detail), .decl = at });
 }
 
 // 模块里的一个名字（声明或者 import 绑的；import 的跟到真正的声明）
@@ -521,7 +521,7 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     }
     switch (s.kind) {
         .type => probe_add(c, name, if (s.ty) |t| kind_of_type(t) else .type, if (s.ty) |t| tname(c, t) else "", s.span),
-        .ctor => probe_add(c, name, .type, fmt.alloc_print(c.al(), $"{name}(…)").!, s.span),
+        .ctor => probe_add(c, name, .type, fmt.alloc_print(c.al(), $"{name}(…)"), s.span),
         .fn_ => probe_add(c, name, .function, if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span),
         .global => probe_add(c, name, if (s.global) |g| (if (g.is_mut) .variable else .constant) else .constant, if (s.global) |g| (if (g.ty) |t| tname(c, t) else "") else "", s.span),
         .module, .builtin_module => probe_add(c, name, .module, "module", .{}),
@@ -684,7 +684,7 @@ fn placeholder_type(c: *Checker, name: []const u8) *Type {
     const t = c.w.types.new_struct();
     const nd = t.named().!;
     c.placeholders += 1;
-    nd.name = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>").!;
+    nd.name = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>");
     nd.display = name;
     nd.unit = c.unit;
     nd.state = .resolved;
@@ -706,45 +706,45 @@ fn placeholder_value(x: resolve.Ctx, p: ast.Param) ?hir.Value {
 
 fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const a = m.al();
-    const env = mem.create(a, hir.Env).!;
+    const env = mem.create(a, hir.Env);
     env.* = .{};
     if (owner != null) {
         if (owner.named().!.env) |te| {
             var it = te.iter();
-            while (it.next()) |e| env.put(a, e.key, e.value).!;
+            while (it.next()) |e| env.put(a, e.key, e.value);
         }
     }
     const x = resolve.Ctx{ .c = m, .owner, .env };
     for p in f.params {
         if (!p.is_comptime and !module.is_type_kw(p.ty)) continue;
-        if (placeholder_value(x, p)) |v| env.put(a, p.name, v).!;
+        if (placeholder_value(x, p)) |v| env.put(a, p.name, v);
     }
-    var vars: List([]const u8) = .{};
+    var vars: RawList([]const u8) = .{};
     for p in f.params { calls.infer_vars(p.ty, &vars, a); }
     for v in vars.items {
-        if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) }).!;
+        if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) });
     }
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
-    const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>").!;
+    const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>");
     if (m.fn_instances.contains(key)) { vars.deinit(a); return; };
     const func = resolve.new_function(x, f, owner, true);
-    func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder>").!;
-    m.fn_instances.put(a, key, func).!;
+    func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder>");
+    m.fn_instances.put(a, key, func);
     resolve.resolve_signature(m.w, func);
     vars.deinit(a);
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
 fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
-    if (seen.put(w.a, #int_from_ptr(t)).!) return;
+    if (seen.put(w.a, #int_from_ptr(t))) return;
     const nd = t.named() ?? return;
-    var names: List([]const u8) = .{};
+    var names = List([]const u8).init(w.a);
     var it = nd.methods.iter();
-    while (it.next()) |e| names.push(w.a, e.key).!;
+    while (it.next()) |e| names.push(e.key);
     for n in names.items { _ = resolve.method_of(w, t, n); }
     names.clear();
-    for mb in nd.members.items { names.push(w.a, mb.name).!; }
+    for mb in nd.members.items { names.push(mb.name); }
     for n in names.items {
         const s = resolve.type_member(w, t, n) ?? continue;
         if (s.kind != .type) continue;
@@ -752,7 +752,7 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
         const ind = inner.named() ?? continue;
         if (ind.outer == t) force_members(w, inner, seen);
     }
-    names.deinit(w.a);
+    names.deinit();
 }
 
 // 这个模块里没人实例化的泛型造一份占位的实例；造了的是 true（要再查一轮体）
@@ -763,11 +763,11 @@ pub fn instantiate_unused(m: *Checker) bool {
     var ti = m.instances.iter();
     while (ti.next()) |e| {
         if (e.value.named()) |nd| {
-            if (nd.ctor) |v| _ = made.put(a, #int_from_ptr(v)).!;
+            if (nd.ctor) |v| _ = made.put(a, #int_from_ptr(v));
         }
     }
     var fi = m.fn_instances.iter();
-    while (fi.next()) |e| _ = made.put(a, #int_from_ptr(e.value.decl)).!;
+    while (fi.next()) |e| _ = made.put(a, #int_from_ptr(e.value.decl));
     var any = false;
     var seen: Set(u64) = .{};
     for n in m.src().module.decls {
@@ -775,7 +775,7 @@ pub fn instantiate_unused(m: *Checker) bool {
             .var_decl => |v| {
                 const val = v.value ?? continue;
                 if (v.params.len == 0 or v.is_test or val.data != .container_type) continue;
-                if (m.placeholder_done.put(a, #int_from_ptr(v)).!) continue;
+                if (m.placeholder_done.put(a, #int_from_ptr(v))) continue;
                 any = true;
                 if (made.contains(#int_from_ptr(v))) { // 有实例：方法都在一个实例上定下来（没人调的也查）
                     var it = m.instances.iter();
@@ -788,7 +788,7 @@ pub fn instantiate_unused(m: *Checker) bool {
                     }
                     continue;
                 }
-                var given: List(hir.Value) = .{};
+                var given: RawList(hir.Value) = .{};
                 var ok = true;
                 for p in v.params {
                     const b = placeholder_value(.{ .c = m }, p);
@@ -796,7 +796,7 @@ pub fn instantiate_unused(m: *Checker) bool {
                         ok = p.value != null; // 给不出的有默认值：它和后面的都用默认值
                         break;
                     }
-                    given.push(a, b).!;
+                    given.push(a, b);
                 }
                 if (!ok) { given.deinit(a); continue; };
                 const t = resolve.type_instance(m, v, &given, m.at(v.name_span));
@@ -805,7 +805,7 @@ pub fn instantiate_unused(m: *Checker) bool {
             },
             .fn_decl => |f| {
                 if (f.is_test or f.body == null or !module.is_generic_fn(f) or made.contains(#int_from_ptr(f))) continue;
-                if (m.placeholder_done.put(a, #int_from_ptr(f)).!) continue;
+                if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
                 placeholder_fn(m, f, null); // 类型函数（返回 type 的）也造：只查体记索引，不跑它
                 any = true;
             },
@@ -813,12 +813,12 @@ pub fn instantiate_unused(m: *Checker) bool {
         }
     }
     // 泛型的方法（pub fn map(self, f: Fn(T) $R)）：挂在一个实例（或者普通的类型）上造一份
-    var owners: List(*Type) = .{};
+    var owners = List(*Type).init(a);
     var oi = m.instances.iter();
-    while (oi.next()) |e| owners.push(a, e.value).!;
+    while (oi.next()) |e| owners.push(e.value);
     for *s in m.symbols.items {
         if (s.kind == .type and s.state == .done) {
-            if (s.ty) |t| owners.push(a, t).!;
+            if (s.ty) |t| owners.push(t);
         }
     }
     // 接口的默认实现：哪个类型都没用到的按 Self = 接口本身展开一份（同 inline 的默认实现经接口值调时的做法）
@@ -830,7 +830,7 @@ pub fn instantiate_unused(m: *Checker) bool {
         const it = t.data.interface_;
         for im, slot in it.methods.items, [0..) {
             if (im.owner_unit != m.unit or im.decl.body == null) continue;
-            if (m.placeholder_done.put(a, #int_from_ptr(im.decl)).!) continue;
+            if (m.placeholder_done.put(a, #int_from_ptr(im.decl))) continue;
             if (default_made(m, im.decl)) continue;
             _ = ifaces.iface_default(&b, it, slot, t);
             any = true;
@@ -842,13 +842,13 @@ pub fn instantiate_unused(m: *Checker) bool {
         while (gi.next()) |e| {
             const f = e.value;
             if (f.body == null or made.contains(#int_from_ptr(f))) continue;
-            if (m.placeholder_done.put(a, #int_from_ptr(f)).!) continue;
+            if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
             placeholder_fn(m, f, t);
             any = true;
         }
     }
     const exit_value = any;
-    owners.deinit(a);
+    owners.deinit();
     seen.deinit(a);
     made.deinit(a);
     return exit_value;
@@ -856,7 +856,7 @@ pub fn instantiate_unused(m: *Checker) bool {
 
 // 接口的这个默认实现展开过没有（ifaces.bsl 的 iface_default 按“声明/类型”记在 defaults 里）
 fn default_made(m: *Checker, decl: *ast.FnDecl) bool {
-    const prefix = fmt.alloc_print(m.al(), $"{#int_from_ptr(decl) as u64}/").!;
+    const prefix = fmt.alloc_print(m.al(), $"{#int_from_ptr(decl) as u64}/");
     var it = m.defaults.iter();
     while (it.next()) |e| {
         if (e.key.starts_with(prefix)) return true;

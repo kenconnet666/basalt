@@ -297,7 +297,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     const typecnt = be32(d, at + 36) as usize;
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
     var p = at + 44;
-    const times = mem.alloc(a, i64, timecnt) catch return error.out_of_memory;
+    const times = mem.alloc(a, i64, timecnt);
     for i in [0..timecnt) {
         if (size == 8) {
             times[i] = #bit_cast(i64, (be32(d, p) as u64) << 32 | (be32(d, p + 4) as u64)); // 带号的（很早的是负的）
@@ -309,7 +309,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     const idx = d[p .. p + timecnt];
     p += timecnt;
     const types = d[p .. p + typecnt * 6];
-    const offsets = mem.alloc(a, i32, timecnt + 1) catch { mem.free(a, times); return error.out_of_memory; };
+    const offsets = mem.alloc(a, i32, timecnt + 1);
     offsets[0] = #bit_cast(i32, be32(types, 0)); // 第一次转换以前的按第 0 种（RFC 8536 第 3.2 节）；西边的是负的
     for i in [0..timecnt) {
         const k = idx[i] as usize;

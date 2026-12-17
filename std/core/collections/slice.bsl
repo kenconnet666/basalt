@@ -160,10 +160,10 @@ pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
 
 // 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
-pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) ![]u8 {
+pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     var n: usize = 0;
     for p, i in parts, [0..) { n += p.len + (if (i > 0) sep.len else 0); }
-    const out = try mem.alloc(a, u8, n);
+    const out = mem.alloc(a, u8, n);
     var at: usize = 0;
     for p, i in parts, [0..) {
         if (i > 0) {
@@ -176,7 +176,7 @@ pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) ![]u8 
     return out;
 }
 
-pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bool) !void {
+pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);
 }
 
@@ -349,7 +349,7 @@ test "原地改：反过来、填、排好" {
 test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {
     const a = testing.allocator();
     const n: usize = 5000;
-    const xs = try mem.alloc(a, u64, n);
+    const xs = mem.alloc(a, u64, n);
     const run_checks: Fn() !void = || => {
         var seed: u64 = 12345;
         for *x in xs {

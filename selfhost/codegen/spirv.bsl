@@ -21,7 +21,7 @@ const op_variable: u32 = 59;
 pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
-    const words = try mem.alloc(a, u32, n);
+    const words = mem.alloc(a, u32, n);
     for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
     if (words[0] != magic) { const exit_value: ![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
 
@@ -40,30 +40,30 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
         const w = words[at .. at + count];
         if (op == op_function and count >= 3) {
             func = w[2];
-            uses.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; }) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
-            calls.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; }) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+            uses.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; });
+            calls.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; });
         } else if (op == op_function_end) {
             func = null;
         } else if (func) |f| {
-            if (op == op_function_call and count >= 4) _ = calls.get(f).!.put(al, w[3]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+            if (op == op_function_call and count >= 4) _ = calls.get(f).!.put(al, w[3]);
             for id in ids(op, w) {
-                if (globals.contains(id)) _ = uses.get(f).!.put(al, id) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+                if (globals.contains(id)) _ = uses.get(f).!.put(al, id);
             }
         } else if (op == op_variable and count >= 4) {
-            _ = globals.put(al, w[2]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+            _ = globals.put(al, w[2]);
         }
         at += count;
     }
     // 第二遍：改写入口的接口，别的照拷
-    var out: List(u32) = .{};
+    var out = List(u32).init(a);
     const run_trim_interfaces: Fn() ![]u8 = || => {
-        try out.append_slice(a, words[0..5]);
+        out.append_slice(words[0..5]);
         at = 5;
         while (at < n) {
             const count = (words[at] >> 16) as usize;
             const w = words[at .. at + count];
             if (words[at] & 0xFFFF != op_entry_point or count < 4) {
-                try out.append_slice(a, w);
+                out.append_slice(w);
                 at += count;
                 continue;
             }
@@ -72,27 +72,27 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
             while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
             name_end += 1; // 带 0 的那个字
             if (name_end > count) {
-                try out.append_slice(a, w);
+                out.append_slice(w);
                 at += count;
                 continue;
             }
             var reach = try reachable_uses(al, w[2], &uses, &calls);
             const start = out.items.len;
-            out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); return err; };
+            out.append_slice(w[0..name_end]);
             for id in w[name_end..] {
-                if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| { reach.deinit(al); return err; });
+                if (!globals.contains(id) or reach.contains(id)) (out.push(id));
             }
             const len = out.items.len - start;
             out.items[start] = ((len as u32) << 16) | op_entry_point;
             at += count;
             reach.deinit(al);
         }
-        const result = try mem.alloc(a, u8, out.items.len * 4);
+        const result = mem.alloc(a, u8, out.items.len * 4);
         for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
         return result;
     };
     const outcome = run_trim_interfaces();
-    out.deinit(a);
+    out.deinit();
     calls.deinit(al);
     uses.deinit(al);
     globals.deinit(al);
@@ -102,7 +102,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
 }
 
 fn new_set(al: mem.Allocator) !*Set(u32) {
-    const s = try mem.create(al, Set(u32));
+    const s = mem.create(al, Set(u32));
     s.* = .{};
     return s;
 }
@@ -111,21 +111,21 @@ fn new_set(al: mem.Allocator) !*Set(u32) {
 fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) !Set(u32) {
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
-    var todo: List(u32) = .{};
-    todo.push(al, entry) catch |err| { todo.deinit(al); seen.deinit(al); return err; };
+    var todo = List(u32).init(al);
+    todo.push(entry);
     while (todo.pop()) |f| {
-        if (seen.put(al, f) catch |err| { todo.deinit(al); seen.deinit(al); return err; }) continue;
+        if (seen.put(al, f)) continue;
         if (uses.get(f)) |u| {
             var it = u.iter();
-            while (it.next()) |id| _ = out.put(al, id) catch |err| { todo.deinit(al); seen.deinit(al); return err; };
+            while (it.next()) |id| _ = out.put(al, id);
         }
         if (calls.get(f)) |cs| {
             var it = cs.iter();
-            while (it.next()) |g| (todo.push(al, g) catch |err| { todo.deinit(al); seen.deinit(al); return err; });
+            while (it.next()) |g| (todo.push(g));
         }
     }
     const outcome: !Set(u32) = out;
-    todo.deinit(al);
+    todo.deinit();
     seen.deinit(al);
     return outcome;
 }

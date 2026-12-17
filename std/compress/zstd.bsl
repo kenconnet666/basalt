@@ -10,7 +10,7 @@ Decompressor 包在一个 io.Reader 外面、自己也是 io.Reader：一次解�
 import std.io;
 import std.core.mem;
 import std.core.hash;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .lz.{copy_match, copy_wild};
 
 // 会返回的错误：
@@ -366,9 +366,9 @@ pub const Decompressor = struct {
     failure: ?anyerror = null,
     state: State = .frame_header,
     // 输入：一块一块整个读进来
-    block: List(u8) = .{},
+    block: RawList(u8) = .{},
     // 输出：[rpos, win.len) 解了还没给出去，前面留 window 那么多的历史
-    win: List(u8) = .{},
+    win: RawList(u8) = .{},
     rpos: usize = 0,
     frame_start: usize = 0, // 这个帧的输出从 win 的这里开始（偏移不能指到它前面）
     window: usize = 0,
@@ -383,7 +383,7 @@ pub const Decompressor = struct {
     of: Fse = .{},
     ml: Fse = .{},
     tables_valid: bool = false,
-    literals: List(u8) = .{},
+    literals: RawList(u8) = .{},
     frames: usize = 0, // 解完了几个帧（一个都没有就没了是 truncated，同 libzstd）
     content_size: ?u64 = null, // 帧头里写了的内容长度：解完要对得上
     frame_out: u64 = 0, // 这个帧解出了多少
@@ -552,7 +552,7 @@ pub const Decompressor = struct {
             0 => { // 原样
                 if (size > limit) return error.corrupt;
                 const at = self.win.items.len;
-                self.win.ensure_capacity(self.a, at + size) catch return error.out_of_memory;
+                self.win.ensure_capacity(self.a, at + size);
                 self.win.items = self.win.items.ptr[0 .. at + size];
                 try self.read_full(self.win.items[at..]);
             },
@@ -561,13 +561,13 @@ pub const Decompressor = struct {
                 var b: [1]u8 = undefined;
                 try self.read_full(&b);
                 const at = self.win.items.len;
-                self.win.ensure_capacity(self.a, at + size) catch return error.out_of_memory;
+                self.win.ensure_capacity(self.a, at + size);
                 self.win.items = self.win.items.ptr[0 .. at + size];
                 for *x in self.win.items[at..] { x.* = b[0]; }
             },
             2 => {
                 if (size > limit) return error.corrupt;
-                self.block.ensure_capacity(self.a, size) catch return error.out_of_memory;
+                self.block.ensure_capacity(self.a, size);
                 self.block.items = self.block.items.ptr[0..size];
                 try self.read_full(self.block.items);
                 try self.compressed_block(self.block.items, limit);
@@ -621,7 +621,7 @@ pub const Decompressor = struct {
             streams = if (fmt == 0) 1 else 4;
         }
         if (regen > max_block) return error.corrupt;
-        self.literals.ensure_capacity(self.a, regen + 16) catch return error.out_of_memory;
+        self.literals.ensure_capacity(self.a, regen + 16);
         self.literals.items = self.literals.items.ptr[0..regen];
         const out = self.literals.items;
         switch (typ) {
@@ -709,7 +709,7 @@ pub const Decompressor = struct {
         // 整块的输出先留够（后面再留 32 字节给按 16 字节一拷的），按指针写、最后再定长度
         const start = self.win.items.len;
         const end = start + limit;
-        self.win.ensure_capacity(self.a, end + 32) catch return error.out_of_memory;
+        self.win.ensure_capacity(self.a, end + 32);
         const out = self.win.items.ptr;
         var op = start;
         if (n > 0) {
@@ -784,7 +784,7 @@ pub fn decompress(a: mem.Allocator, data: []const u8) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader());
     while (d.state != .done) (d.step() catch |err| { d.deinit(); return err; });
-    const outcome: ![]u8 = d.win.to_owned_slice(a) catch { d.deinit(); return error.out_of_memory; };
+    const outcome: ![]u8 = d.win.to_owned_slice(a);
     d.deinit();
     return outcome;
 }
@@ -831,15 +831,15 @@ test "zstd 解压：当 Reader 一次读一个字节、一次读 7 个，和一�
         for step in ([_]usize{ 1, 7 }) {
             var src = io.BytesReader.init(f.data);
             var d = Decompressor.init(a, src.reader());
-            var got: List(u8) = .{};
+            var got = List(u8).init(a);
             var buf: [7]u8 = undefined;
             while (true) {
-                const n = d.read(buf[0..step]) catch |err| { got.deinit(a); d.deinit(); return err; };
+                const n = d.read(buf[0..step]) catch |err| { got.deinit(); d.deinit(); return err; };
                 if (n == 0) break;
-                got.append_slice(a, buf[0..n]) catch |err| { got.deinit(a); d.deinit(); return err; };
+                got.append_slice(buf[0..n]);
             }
-            #expect(got.items == whole) catch |err| { got.deinit(a); d.deinit(); return err; };
-            got.deinit(a);
+            #expect(got.items == whole) catch |err| { got.deinit(); d.deinit(); return err; };
+            got.deinit();
             d.deinit();
         }
     };
@@ -864,36 +864,36 @@ test "zstd 解压：坏数据报对原因" {
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x00, 0x07 }) == "unsupported_dictionary");
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xf8 }) == "window_too_large");
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00 }) == "bad_frame_header");
-    var bad: List(u8) = .{};
+    var bad = List(u8).init(a);
     const run_checks: Fn() !void = || => {
-        try bad.append_slice(a, z);
+        bad.append_slice(z);
         bad.items[z.len / 2] ^= 1; // 原样的块里改一位：内容的校验对不上
         try #expect(fails(bad.items) == "checksum_mismatch");
         bad.items[z.len / 2] ^= 1;
-        try bad.append_slice(a, &.{ 1, 2, 3, 4 }); // 帧后面多的字节当下一个帧的魔数
+        bad.append_slice(&.{ 1, 2, 3, 4 }); // 帧后面多的字节当下一个帧的魔数
         try #expect(fails(bad.items) == "bad_magic");
     };
     const result = run_checks();
-    bad.deinit(a);
+    bad.deinit();
     return result;
 }
 
 test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出来的要和原来一样" {
     const a = testing.allocator();
     const f = fixtures[6];
-    var bad: List(u8) = .{};
-    bad.append_slice(a, f.data) catch |err| { bad.deinit(a); return err; };
+    var bad = List(u8).init(a);
+    bad.append_slice(f.data);
     // 只改第一个帧（带校验）：后面那个帧没有校验，改了字面量是查不出来的
     const first = f.data.index_of(&.{ 0x5e, 0x2a, 0x4d, 0x18 }) ?? unreachable;
     for i in [0..first) {
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
         const out = decompress(a, bad.items) catch { bad.items[i] ^= (1 as u8) << ((i % 8) as u3); continue; };
-        #expect(out.len == f.len and hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); bad.items[i] ^= (1 as u8) << ((i % 8) as u3); bad.deinit(a);
+        #expect(out.len == f.len and hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); bad.items[i] ^= (1 as u8) << ((i % 8) as u3); bad.deinit();
             return err; };
         mem.free(a, out);
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
     }
-    bad.deinit(a);
+    bad.deinit();
 }
 
 fuzz "zstd 解压：任意字节不崩" |data| {

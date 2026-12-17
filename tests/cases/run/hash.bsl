@@ -53,7 +53,7 @@ const long_1025 = "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8
 
 // 官方向量的输入：第 i 个字节是 i % 251
 fn input(a: mem.Allocator, n: usize) ![]u8 {
-    const buf = try mem.alloc(a, u8, n);
+    const buf = mem.alloc(a, u8, n);
     for i in [0..n) { buf[i] = #trunc(u8, i % 251); }
     return buf;
 }

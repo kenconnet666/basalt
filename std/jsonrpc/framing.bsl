@@ -12,7 +12,7 @@
 import std.io;
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 pub const Framing = enum { content_length, newline };
 
@@ -21,7 +21,7 @@ pub const Framing = enum { content_length, newline };
 // 带缓冲的读：一次从底下读一块，按帧切开
 pub const Reader = struct {
     r: io.Reader,
-    buf: List(u8) = .{},
+    buf: RawList(u8) = .{},
     start: usize = 0,     // buf 里还没交出去的从这里起
     max: usize = 64 << 20, // 一条消息的上限
 
@@ -98,7 +98,7 @@ pub const Reader = struct {
         var chunk: [4096]u8 = undefined;
         const n = self.r.read(chunk[0..]) catch return error.read_failed;
         if (n == 0) return false;
-        self.buf.append_slice(a, chunk[0..n]) catch return error.out_of_memory;
+        self.buf.append_slice(a, chunk[0..n]);
         return true;
     }
 
@@ -108,8 +108,8 @@ pub const Reader = struct {
             self.buf.clear();
             self.start = 0;
         } else if (self.start > 1 << 16) {
-            var fresh: List(u8) = .{};
-            try fresh.append_slice(a, self.buf.items[self.start..]);
+            var fresh: RawList(u8) = .{};
+            fresh.append_slice(a, self.buf.items[self.start..]);
             self.buf.deinit(a);
             self.buf = fresh;
             self.start = 0;
@@ -209,7 +209,7 @@ test "坏的头、太大、读到一半就完了" {
 
 test "写：两种分帧再读回来；一行一条时正文里的换行写成空格" {
     const a = testing.allocator();
-    var buf: List(u8) = .{};
+    var buf: RawList(u8) = .{};
     var out = io.ListWriter{ .list = &buf, .a };
     write(out.writer(), .content_length, "{\"id\":1}") catch |err| { buf.deinit(a); return err; };
     write(out.writer(), .content_length, "{\"id\":2}") catch |err| { buf.deinit(a); return err; };
@@ -219,7 +219,7 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) ?? "") == "{\"id\":2}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
 
     // 一行一条：正文里的换行写成空格，还是一条
-    var lines: List(u8) = .{};
+    var lines: RawList(u8) = .{};
     var lw = io.ListWriter{ .list = &lines, .a };
     write(lw.writer(), .newline, "{\"a\":\r\n 1,\n\"b\":2}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };
     write(lw.writer(), .newline, "{\"id\":3}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };

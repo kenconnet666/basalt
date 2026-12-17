@@ -388,7 +388,7 @@ fn add_target_feature(e: *Emitter, feat: []const u8) void {
         if (s != null) cur = s[0..n];
     }
     if (cur.index_of(feat) != null) return;
-    const all = if (cur.len == 0) feat else fmt.alloc_print(e.names.allocator(), $"{cur},{feat}").!;
+    const all = if (cur.len == 0) feat else fmt.alloc_print(e.names.allocator(), $"{cur},{feat}");
     e.api.add_attribute_at_index(e.func.!, fn_index, e.api.create_string_attribute(e.ctx, key.ptr, key.len as u32, all.ptr, all.len as u32));
 }
 
@@ -470,7 +470,7 @@ pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.
     if (e.opts.checks and e.align_of(t) < al) {
         const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), api.const_int(e.usize_t(), al - 1, 0), "");
         e.require(api.build_i_cmp(e.b, .eq, low, api.const_int(e.usize_t(), 0, 0), ""), || => {
-            e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))").!, span);
+            e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))"), span);
         });
     }
     const ir = types.int_repr(t);
@@ -578,7 +578,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
         .masked_load, .masked_store, .gather, .scatter => return masked(e, x, it, v),
         .shuffle => {
             const lanes = it.args[^1].data.array_init;
-            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, lanes.len).!;
+            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, lanes.len);
             for l, i in lanes, [0..) { ms[i] = e.i32_const(#trunc(u32, l.data.int)); }
             const a = v[0].a.!;
             const b = if (it.args.len == 3) v[1].a.! else api.get_poison(api.type_of(a));
@@ -589,7 +589,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
             const n = it.args[0].ty.data.vector.len;
             var m = v[0].a.!;
             if (e.opts.platform.big_endian()) {
-                const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
+                const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, n);
                 for k in [0..n) { ms[k] = e.i32_const((n - 1 - k) as u32); }
                 m = api.build_shuffle_vector(e.b, m, api.get_undef(api.type_of(m)), api.const_vector(ms.ptr, n as u32), "");
             }
@@ -599,7 +599,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
             // R × C → C × R：结果的第 r * C + c 个（按列主序是第 c 行第 r 列）取原来的第 c * R + r 个
             const mt = it.args[0].ty.data.vector;
             const cols = mt.len / mt.rows;
-            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, mt.len).!;
+            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, mt.len);
             for r in [0..mt.rows) {
                 for c in [0..cols) { ms[r * cols + c] = e.i32_const((c * mt.rows + r) as u32); }
             }
@@ -775,7 +775,7 @@ fn with_align(e: *Emitter, call: *llvm.Value, k: u32, al: u32) *llvm.Value {
 
 // <0, 1, …, n-1>（i64）
 fn iota(e: *Emitter, n: u32) *llvm.Value {
-    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
+    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, n);
     for *p, i in xs, [0..) { p.* = e.usize_const(i); }
     return e.api.const_vector(xs.ptr, n);
 }
@@ -804,7 +804,7 @@ fn mat_multiply(e: *Emitter, rt: *Type, a: *llvm.Value, b: *llvm.Value, r: u32, 
 
 // 按列主序的 m 的第 j 列（rows 个分量）
 fn column(e: *Emitter, m: *llvm.Value, rows: u32, j: u32) *llvm.Value {
-    const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, rows).!;
+    const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, rows);
     for *p, i in ms, [0..) { p.* = e.i32_const(j * rows + i as u32); }
     return e.api.build_shuffle_vector(e.b, m, e.api.get_poison(e.api.type_of(m)), e.api.const_vector(ms.ptr, rows), "");
 }

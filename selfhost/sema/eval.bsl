@@ -13,7 +13,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.co;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import ..syntax.ast;
 import .hir;
 import .types;
@@ -58,7 +58,7 @@ pub const Hooks = struct {
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     var arena = mem.Arena.init(w.a);
     var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
-    ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
+    ip.frames.push(ip.a, .{}); // 最外面：comptime 表达式自己的隐藏变量放这里
     const v = ip.eval(e);
     if (ip.failed) { arena.deinit(); return null; };
     if (ip.flow != .normal) {
@@ -78,7 +78,7 @@ const Frame = struct {
     func: ?*hir.Function = null,
     call: Span = .{},
     locals: HashMap(*hir.Local, *Val) = .{},
-    cleanups: List(hir.ScopeExit) = .{},
+    cleanups: RawList(hir.ScopeExit) = .{},
     failing: bool = false, // 正在出错返回（errdefer 做）
     ret: Val = .void_,
 };
@@ -196,7 +196,7 @@ const Interp = struct {
     target: ?*hir.While = null, // break / continue 去哪个循环
     steps: u64 = 0,
     limit: u64 = step_limit, // #eval_quota 能提高
-    frames: List(Frame) = .{},
+    frames: RawList(Frame) = .{},
     globals: HashMap(*hir.Global, *Val) = .{},
 
     // ------------------------------------------------------------ 出错、步数
@@ -207,7 +207,7 @@ const Interp = struct {
         if (self.quiet) return;
         // 出事的地方在求值的这段里（comptime rt + 1 的 rt、comptime { … } 里的一句）：直接报在那里
         const inside = where.unit == self.at.unit and where.begin >= self.at.begin and where.end <= self.at.end and where.end > where.begin;
-        self.w.add(.error_, "S028", if (inside) where else self.at, fmt.alloc_print(self.w.a, $"this can't be computed at compile time: {msg}").!);
+        self.w.add(.error_, "S028", if (inside) where else self.at, fmt.alloc_print(self.w.a, $"this can't be computed at compile time: {msg}"));
         if (!inside and (where.unit != self.at.unit or where.begin != self.at.begin)) self.w.note(where, "here");
         self.call_notes();
     }
@@ -218,7 +218,7 @@ const Interp = struct {
         while (i > 0) {
             i -= 1;
             const f = &self.frames.items[i];
-            if (f.func) |fun| self.w.note(f.call, fmt.alloc_print(self.w.a, $"in the call to '{fun.display}'").!);
+            if (f.func) |fun| self.w.note(f.call, fmt.alloc_print(self.w.a, $"in the call to '{fun.display}'"));
         }
     }
 
@@ -229,7 +229,7 @@ const Interp = struct {
     fn tick(self: *Interp, s: Span) bool {
         self.steps += 1;
         if (self.steps <= self.limit) return true;
-        self.failf(s, fmt.alloc_print(self.a, $"it takes more than {self.limit} steps (an endless loop? if it really needs more, raise the limit with #eval_quota(n))").!);
+        self.failf(s, fmt.alloc_print(self.a, $"it takes more than {self.limit} steps (an endless loop? if it really needs more, raise the limit with #eval_quota(n))"));
         return false;
     }
 
@@ -255,13 +255,13 @@ const Interp = struct {
     // ------------------------------------------------------------ 值
 
     fn cells(self: *Interp, n: u64) []Val {
-        const xs = mem.alloc(self.a, Val, if (n == 0) 1 else n as usize).!;
+        const xs = mem.alloc(self.a, Val, if (n == 0) 1 else n as usize);
         for *x in xs { x.* = .undef; }
         return xs[0 .. n as usize];
     }
 
     fn cell(self: *Interp, v: Val) *Val {
-        const c = mem.create(self.a, Val).!;
+        const c = mem.create(self.a, Val);
         c.* = v;
         return c;
     }
@@ -283,7 +283,7 @@ const Interp = struct {
     fn bytes_of(self: *Interp, v: Val) []const u8 {
         if (v != .slice) return "?";
         const r = v.slice;
-        const out = mem.alloc(self.a, u8, r.len as usize).!;
+        const out = mem.alloc(self.a, u8, r.len as usize);
         for i in [0 .. r.len as usize) {
             const c = r.at.![i];
             out[i] = if (c == .int) #trunc(u8, c.int) else '?';
@@ -353,24 +353,24 @@ const Interp = struct {
                         return if (self.stop()) null else self.cell(v);
                     }
                 }
-                self.failf(e.span, fmt.alloc_print(self.a, $"'{l.name}' is only known at run time").!);
+                self.failf(e.span, fmt.alloc_print(self.a, $"'{l.name}' is only known at run time"));
                 return null;
             },
             .global => |g| {
                 if (g.is_mut) {
-                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' is a 'var' (only known at run time)").!);
+                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' is a 'var' (only known at run time)"));
                     return null;
                 }
                 if (self.globals.get(g)) |c| return c;
                 const init = g.init;
                 if (init == null) {
-                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time").!);
+                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time"));
                     return null;
                 }
                 const v = self.copy(self.eval(init));
                 if (self.stop()) return null;
                 const c = self.cell(v);
-                self.globals.put(self.a, g, c).!;
+                self.globals.put(self.a, g, c);
                 return c;
             },
             .field => |f| {
@@ -409,7 +409,7 @@ const Interp = struct {
                 const i = self.eval(x.index);
                 if (self.stop() or !self.need(i == .int, i, e.span)) return null;
                 if (i.int < 0 or (bounded and i.int >= len as i512)) {
-                    self.failf(e.span, fmt.alloc_print(self.a, $"index {i.int} is out of bounds (length {len})").!);
+                    self.failf(e.span, fmt.alloc_print(self.a, $"index {i.int} is out of bounds (length {len})"));
                     return null;
                 }
                 const p = base;
@@ -437,7 +437,7 @@ const Interp = struct {
                     const tag = ut.tag.!;
                     const want = fit(tag.data.enum_.members.items[pr.variant].value as i512, tag);
                     if (b.agg[0].int != want) {
-                        self.failf(e.span, fmt.alloc_print(self.a, $"it reads the union variant '{ut.variants.items[pr.variant].name}', which isn't the active one").!);
+                        self.failf(e.span, fmt.alloc_print(self.a, $"it reads the union variant '{ut.variants.items[pr.variant].name}', which isn't the active one"));
                         return null;
                     }
                 }
@@ -697,29 +697,29 @@ const Interp = struct {
         const tt = self.w.types;
         const wa = self.w.a;
         const at = ast.Span{ .begin = span.begin, .end = span.end };
-        var seen: List([]const u8) = .{};
+        var seen: RawList([]const u8) = .{};
         const run_make_type: Fn() Val = || => {
             switch (m.make) {
                 .struct_ => {
-                    var fields: List(types.StructField) = .{};
+                    var fields: RawList(types.StructField) = .{};
                     var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
                     for f, i in items, [0..) {
                         if (!self.need(f == .agg, f, span)) return .undef;
                         const nm = self.made_name(f, "field", &seen, span) ?? return .undef;
                         if (f.agg[1] != .ty) {
-                            self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type").!);
+                            self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type"));
                             return .undef;
                         }
                         const ft = f.agg[1].ty;
                         const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
-                        positional = positional and nm == fmt.alloc_print(self.a, $"{i}").! and def == null;
-                        fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def }).!;
+                        positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null;
+                        fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def });
                     }
                     if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
-                        var elems: List(*Type) = .{};
-                        for f in fields.items { elems.push(self.a, f.ty).!; }
+                        var elems = List(*Type).init(self.a);
+                        for f in fields.items { elems.push(f.ty); }
                         const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
-                        elems.deinit(self.a);
+                        elems.deinit();
                         return exit_value;
                     }
                     const t = tt.new_struct();
@@ -740,11 +740,11 @@ const Interp = struct {
                         const v = f.agg[1].int as i128;
                         for x in et.members.items {
                             if (x.value == v) {
-                                self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})").!);
+                                self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})"));
                                 return .undef;
                             }
                         }
-                        et.members.push(wa, .{ .name = nm, .value = v, .span = at }).!;
+                        et.members.push(wa, .{ .name = nm, .value = v, .span = at });
                         lo = #min(lo, v);
                         hi = #max(hi, v);
                     }
@@ -761,8 +761,8 @@ const Interp = struct {
                     made_named(t, m, at, span.unit);
                     const tag = tt.new_enum();
                     const tn = tag.named().!;
-                    tn.name = fmt.alloc_print(wa, $"{m.name}.Tag").!;
-                    tn.display = fmt.alloc_print(wa, $"{m.display}.Tag").!;
+                    tn.name = fmt.alloc_print(wa, $"{m.name}.Tag");
+                    tn.display = fmt.alloc_print(wa, $"{m.display}.Tag");
                     tn.span = at;
                     tn.unit = span.unit;
                     tn.state = .resolved;
@@ -773,8 +773,8 @@ const Interp = struct {
                         if (!self.need(f == .agg, f, span)) return .undef;
                         const nm = self.made_name(f, "variant", &seen, span) ?? return .undef;
                         const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
-                        ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at }).!;
-                        tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at }).!;
+                        ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at });
+                        tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at });
                     }
                     ut.tag = tag;
                     return .{ .ty = t };
@@ -787,18 +787,18 @@ const Interp = struct {
     }
 
     // 造类型的一项的名字（#StructField / #EnumField 的第 0 个字段）：要有、不重复；复制到 World 里
-    fn made_name(self: *Interp, f: Val, what: []const u8, seen: *List([]const u8), span: Span) ?[]const u8 {
+    fn made_name(self: *Interp, f: Val, what: []const u8, seen: *RawList([]const u8), span: Span) ?[]const u8 {
         const nm = if (f.agg[0] == .slice) self.bytes_of(f.agg[0]) else "";
         if (nm.len == 0) {
-            self.fail(span, fmt.alloc_print(self.a, $"a {what} has no name").!);
+            self.fail(span, fmt.alloc_print(self.a, $"a {what} has no name"));
             return null;
         }
         if (seen.items.contains(nm)) {
-            self.fail(span, fmt.alloc_print(self.a, $"{what} name '{nm}' is used twice").!);
+            self.fail(span, fmt.alloc_print(self.a, $"{what} name '{nm}' is used twice"));
             return null;
         }
-        seen.push(self.a, nm).!;
-        return mem.dupe(self.w.a, u8, nm).!;
+        seen.push(self.a, nm);
+        return mem.dupe(self.w.a, u8, nm);
     }
 
     fn slice_of(self: *Interp, s: hir.SliceOf, span: Span) Val {
@@ -844,7 +844,7 @@ const Interp = struct {
         const hi = if (s.hi) |h| self.eval(h) else Val{ .int = len as i512 };
         if (self.stop() or !self.need(lo == .int, lo, span) or !self.need(hi == .int, hi, span)) return .undef;
         if (lo.int < 0 or lo.int > hi.int or hi.int > len as i512) {
-            self.failf(span, fmt.alloc_print(self.a, $"the slice [{lo.int}..{hi.int}] is out of bounds (length {len})").!);
+            self.failf(span, fmt.alloc_print(self.a, $"the slice [{lo.int}..{hi.int}] is out of bounds (length {len})"));
             return .undef;
         }
         // 长度按目标值保存，只有访问解释器的实际数组时才用宿主的指针宽度。
@@ -944,7 +944,7 @@ const Interp = struct {
                 return .{ .int = if ((z >> (n as u9)) == x and z >= lo and z <= hi) z else sat };
             }
             if (n < 0 or n >= bits as i512) {
-                self.failf(s, fmt.alloc_print(self.a, $"the shift amount {n} is too large for {self.tname(t)}").!);
+                self.failf(s, fmt.alloc_print(self.a, $"the shift amount {n} is too large for {self.tname(t)}"));
                 return .undef;
             }
             return .{ .int = if (op == .shl) wrap(x << (n as u9), bits, sg) else x >> (n as u9) };
@@ -1000,17 +1000,17 @@ const Interp = struct {
     }
 
     fn overflow(self: *Interp, t: *Type, s: Span) Val {
-        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
+        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}"));
         return .undef;
     }
 
     fn wide(self: *Interp, t: *Type, s: Span) Val {
-        self.failf(s, fmt.alloc_print(self.a, $"arithmetic on {self.tname(t)} (compile-time integers are at most 512 bits signed, 511 bits unsigned)").!);
+        self.failf(s, fmt.alloc_print(self.a, $"arithmetic on {self.tname(t)} (compile-time integers are at most 512 bits signed, 511 bits unsigned)"));
         return .undef;
     }
 
     fn wide_float(self: *Interp, t: *Type, s: Span) Val {
-        self.failf(s, fmt.alloc_print(self.a, $"this {self.tname(t)} value needs more precision than an f64 (compile-time floats are f64; it works at run time)").!);
+        self.failf(s, fmt.alloc_print(self.a, $"this {self.tname(t)} value needs more precision than an f64 (compile-time floats are f64; it works at run time)"));
         return .undef;
     }
 
@@ -1034,7 +1034,7 @@ const Interp = struct {
                 const x = wrap(v.int, bits, sg);
                 if (x == lo_of(bits, sg) and sg) {
                     if (op == .neg) {
-                        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
+                        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}"));
                         return .undef;
                     }
                     return .{ .int = x };
@@ -1112,7 +1112,7 @@ const Interp = struct {
                 const bits = width(to);
                 const sg = signed(to);
                 if (c.checked and (exact < lo_of(bits, sg) or exact > hi_of(bits, sg))) {
-                    self.failf(s, fmt.alloc_print(self.a, $"the value {exact} doesn't fit in {self.tname(to)}").!);
+                    self.failf(s, fmt.alloc_print(self.a, $"the value {exact} doesn't fit in {self.tname(to)}"));
                     return .undef;
                 }
                 const z = wrap(exact, bits, sg);
@@ -1120,7 +1120,7 @@ const Interp = struct {
                     var found = false;
                     for m in to.data.enum_.members.items { found = found or fit(m.value as i512, to) == z; }
                     if (!found) {
-                        self.failf(s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}").!);
+                        self.failf(s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}"));
                         return .undef;
                     }
                 }
@@ -1459,7 +1459,7 @@ const Interp = struct {
             },
             .panic, .panic_error => {
                 const what = if (op == .panic) "it panics: " else "'.!' got error.";
-                self.failf(s, fmt.alloc_print(self.a, $"{what}{self.bytes_of(v[0])}").!);
+                self.failf(s, fmt.alloc_print(self.a, $"{what}{self.bytes_of(v[0])}"));
                 return .undef;
             },
             .eval_quota => {
@@ -1468,7 +1468,7 @@ const Interp = struct {
             },
             .compile_error => { // comptime { … } 里跑到的 #compile_error：报在它那里（S029）
                 if (!self.failed and !self.quiet) {
-                    self.w.add(.error_, "S029", s, mem.dupe(self.w.a, u8, self.bytes_of(v[0])).!);
+                    self.w.add(.error_, "S029", s, mem.dupe(self.w.a, u8, self.bytes_of(v[0])));
                     self.call_notes();
                 }
                 self.failed = true;
@@ -1493,7 +1493,7 @@ const Interp = struct {
         const func = c.callee;
         func.ct_called = true;
         if (func.is_extern) {
-            self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'").!);
+            self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'"));
             return .undef;
         }
         const args = self.cells(c.args.len);
@@ -1502,7 +1502,7 @@ const Interp = struct {
             if (self.stop()) return .undef;
         }
         if (!self.hooks.ensure_body(func) or func.body == null) {
-            self.failf(s, fmt.alloc_print(self.a, $"'{func.display}' has no body that can run (it has errors, or it's external)").!);
+            self.failf(s, fmt.alloc_print(self.a, $"'{func.display}' has no body that can run (it has errors, or it's external)"));
             return .undef;
         }
         if (func.has_errors) { // 查函数体时报过错：不跑，也不连带再报
@@ -1510,12 +1510,12 @@ const Interp = struct {
             return .undef;
         }
         if (self.frames.items.len > depth_limit) {
-            self.failf(s, fmt.alloc_print(self.a, $"calls nest deeper than {depth_limit} levels (endless recursion?)").!);
+            self.failf(s, fmt.alloc_print(self.a, $"calls nest deeper than {depth_limit} levels (endless recursion?)"));
             return .undef;
         }
-        self.frames.push(self.a, .{ .func, .call = s }).!;
+        self.frames.push(self.a, .{ .func, .call = s });
         for p, i in func.params, [0..) {
-            if (i < args.len) self.frame().locals.put(self.a, p, &args[i]).!;
+            if (i < args.len) self.frame().locals.put(self.a, p, &args[i]);
         }
         if (self.frames.items.len % new_stack_every == 0) { // 同 C++ 版的 runOnNewStack：在一个新栈上的协程里跑完
             var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.! }) catch {
@@ -1546,7 +1546,7 @@ const Interp = struct {
             .var_ => |v| {
                 const init = if (v.init) |e| self.copy(self.eval(e)) else self.undef_of(v.local.ty);
                 if (self.stop()) return self.take_flow();
-                self.frame().locals.put(self.a, v.local, self.cell(init)).!;
+                self.frame().locals.put(self.a, v.local, self.cell(init));
                 return .normal;
             },
             .assign => |a| {
@@ -1594,7 +1594,7 @@ const Interp = struct {
                 return .ret;
             },
             .scope_exit => |d| {
-                self.frame().cleanups.push(self.a, d).!;
+                self.frame().cleanups.push(self.a, d);
                 return .normal;
             },
             .unreachable_ => {
@@ -1700,7 +1700,7 @@ const Interp = struct {
     // ------------------------------------------------------------ 结果做成常量（放进 World 的分配器）
 
     fn mk(self: *Interp, t: *Type, s: Span, d: hir.ExprData) *hir.Expr {
-        const e = mem.create(self.w.a, hir.Expr).!;
+        const e = mem.create(self.w.a, hir.Expr);
         e.* = .{ .ty = t, .span = s, .data = d };
         return e;
     }
@@ -1721,7 +1721,7 @@ const Interp = struct {
                 }
                 const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
                 if (types.is_string(t)) {
-                    const bytes = mem.alloc(self.w.a, u8, items.len).!;
+                    const bytes = mem.alloc(self.w.a, u8, items.len);
                     for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
                     return self.mk(t, s, .{ .str = bytes });
                 }
@@ -1737,7 +1737,7 @@ const Interp = struct {
             },
             .agg => |items| switch (t.data) {
                 .struct_ => |st| {
-                    const fs = mem.alloc(self.w.a, *hir.Expr, #min(st.fields.items.len, items.len)).!;
+                    const fs = mem.alloc(self.w.a, *hir.Expr, #min(st.fields.items.len, items.len));
                     for *f, i in fs, [0..) { f.* = self.to_hir(items[i], st.fields.items[i].ty, s) ?? return null; }
                     return self.mk(t, s, .{ .struct_init = fs });
                 },
@@ -1766,7 +1766,7 @@ const Interp = struct {
                     return null;
                 },
                 else => {
-                    self.failf(s, fmt.alloc_print(self.a, $"the result has a shape that can't be kept from compile time ({self.tname(t)})").!);
+                    self.failf(s, fmt.alloc_print(self.a, $"the result has a shape that can't be kept from compile time ({self.tname(t)})"));
                     return null;
                 },
             },
@@ -1774,7 +1774,7 @@ const Interp = struct {
     }
 
     fn array_of(self: *Interp, items: []Val, elem: *Type, t: *Type, s: Span) ?*hir.Expr {
-        const es = mem.alloc(self.w.a, *hir.Expr, items.len).!;
+        const es = mem.alloc(self.w.a, *hir.Expr, items.len);
         for x, i in items, [0..) { es[i] = self.to_hir(x, elem, s) ?? return null; }
         return self.mk(t, s, .{ .array_init = es });
     }

@@ -2,7 +2,7 @@
 // .bsl 的断点、行号、类型和变量仍由调试器自己从 Mach-O 与 dSYM 解出。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.io;
 import std.io.process;
 import std.sys.posix;
@@ -35,7 +35,7 @@ fn server_path(a: mem.Allocator) ![]const u8 {
     if (process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe })) |found| {
         var server = found;
         const path = server.stdout.trim();
-        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) { const exit_value: ![]const u8 = mem.dupe(a, u8, path) catch { server.deinit(a); return error.out_of_memory; }; server.deinit(a); return exit_value; };
+        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) { const exit_value: ![]const u8 = mem.dupe(a, u8, path); server.deinit(a); return exit_value; };
         server.deinit(a);
     } else |_| {}
     var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
@@ -46,7 +46,7 @@ fn server_path(a: mem.Allocator) ![]const u8 {
         "Library/PrivateFrameworks/LLDB.framework/Resources/debugserver",
         "usr/libexec/debugserver",
     }) {
-        const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}") catch { sdk.deinit(a); return error.out_of_memory; };
+        const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}");
         if (io.exists(fs, path)) { const outcome: ![]const u8 = path; sdk.deinit(a); return outcome; };
     }
     io.eprintln("error: cannot find Xcode debugserver (set LLDB_DEBUGSERVER_PATH)");
@@ -70,10 +70,10 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     var scratch = mem.Arena.init(mem.c_allocator());
     const a = scratch.allocator();
     const tool = server_path(a) catch |err| { scratch.deinit(); return err; };
-    const line = fmt.alloc_print(a, $"_ {args}") catch { scratch.deinit(); return error.out_of_memory; };
+    const line = fmt.alloc_print(a, $"_ {args}");
     var parsed = process.split_command_line(a, line) catch { scratch.deinit(); return error.out_of_memory; };
     const run_os_launch: Fn() !void = || => {
-        const s = mem.create(d.a, remote_protocol.Session) catch return error.out_of_memory;
+        const s = mem.create(d.a, remote_protocol.Session);
         s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
             io.eprintln($"error: starting {tool}: {#error_name(e)}");
             mem.destroy(d.a, s);
@@ -140,7 +140,7 @@ fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) !void {
     while (rest.len > 0) {
         const end = rest.index_of_byte(',') ?? rest.len;
         const id = fmt.parse_int(u32, rest[0..end], 16) catch return error.system_error;
-        d.tids.push(d.a, id) catch return error.out_of_memory;
+        d.tids.push(d.a, id);
         if (end == rest.len) break;
         rest = rest[end + 1 ..];
     }
@@ -158,7 +158,7 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     while (i < buf.len) {
         const n = #min(1024, buf.len - i);
         const at = #checked_add(addr, i as u64) ?? { arena.deinit(); return false; };
-        const cmd = fmt.alloc_print(a, $"m{at:x},{n:x}") catch { arena.deinit(); return false; };
+        const cmd = fmt.alloc_print(a, $"m{at:x},{n:x}");
         const reply = d.remote.!.request(a, cmd) catch { arena.deinit(); return false; };
         remote_protocol.decode(reply, buf[i .. i + n]) catch { arena.deinit(); return false; };
         i += n;
@@ -168,7 +168,7 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
-    const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
+    const buf = mem.alloc(a, u8, n);
     if (!os_mem_read(d, addr, buf)) { mem.free(a, buf); return error.system_error; };
     const outcome: ![]u8 = buf;
     if (outcome) |_| {} else |_| { mem.free(a, buf); }
@@ -180,8 +180,8 @@ fn read_reg(d: *Debugger, index: u32) !u64 {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     const s = d.remote.!;
-    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}").!) catch { arena.deinit(); return error.system_error; };
-    const reply = s.request(a, fmt.alloc_print(a, $"p{index:x}").!) catch { arena.deinit(); return error.system_error; };
+    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}")) catch { arena.deinit(); return error.system_error; };
+    const reply = s.request(a, fmt.alloc_print(a, $"p{index:x}")) catch { arena.deinit(); return error.system_error; };
     if (reply.len != 16 and reply.len != 8) { arena.deinit(); return error.system_error; };
     var b = #zero([8]u8);
     remote_protocol.decode(reply, b[0 .. reply.len / 2]) catch { arena.deinit(); return error.system_error; };
@@ -212,7 +212,7 @@ pub fn os_regs(d: *Debugger) !unwind.Regs {
 fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) !void {
     const a = mem.c_allocator();
     const prefix = if (set) "Z" else "z";
-    const cmd = fmt.alloc_print(a, $"{prefix}{kind},{addr:x},{size:x}") catch return error.out_of_memory;
+    const cmd = fmt.alloc_print(a, $"{prefix}{kind},{addr:x},{size:x}");
     d.remote.!.ok(a, cmd) catch { mem.free(a, cmd); return error.system_error; };
     mem.free(a, cmd);
 }
@@ -236,7 +236,7 @@ fn advance_remote(d: *Debugger, single: bool) !Event {
     var scratch = mem.Arena.init(mem.c_allocator());
     const run_advance_remote: Fn() !Event = || => {
         const t = scratch.allocator();
-        const cmd = if (single) fmt.alloc_print(t, $"vCont;s:{d.tid:x}").! else "c";
+        const cmd = if (single) fmt.alloc_print(t, $"vCont;s:{d.tid:x}") else "c";
         const reply = d.remote.!.request(t, cmd) catch return error.system_error;
         if (reply.len < 3) return error.system_error;
         const code = fmt.parse_int(u32, reply[1..3], 16) catch return error.system_error;
@@ -301,9 +301,9 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     const regs = try os_regs(d);
     var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] };
-    var stack: List(StackFrame) = .{};
+    var stack = List(StackFrame).init(a);
     while (stack.items.len < max) {
-        stack.push(a, cur) catch { stack.deinit(a); return error.out_of_memory; };
+        stack.push(cur);
         if (cur.rbp == 0 or cur.rbp % 16 != 0 or cur.rbp < cur.rsp) break;
         var buf: [16]u8 = undefined;
         if (!os_mem_read(d, cur.rbp, &buf)) break;
@@ -312,22 +312,22 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         if (caller == 0 or (fp != 0 and fp <= cur.rbp)) break;
         cur = .{ .pc = caller, .rsp = cur.rbp +% 16, .rbp = fp };
     }
-    const outcome: ![]StackFrame = stack.to_owned_slice(a) catch { stack.deinit(a); return error.out_of_memory; };
-    stack.deinit(a);
+    const outcome: ![]StackFrame = stack.to_owned_slice();
+    stack.deinit();
     return outcome;
 }
 
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
-    var vals: List(LocalValue) = .{};
+    var vals = List(LocalValue).init(out);
     for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         if (v.reg) |code| {
             if (!current) continue;
             const bits = read_reg(d, code) catch continue;
             const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) ?? continue;
-            vals.push(out, value) catch { vals.deinit(out); return error.out_of_memory; };
+            vals.push(value);
         } else {
             // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
             var base = rbp;
@@ -340,15 +340,15 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 }
             }
             const addr = local_address(d, base, v.fbreg, v.indirect) ?? continue;
-            vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch { vals.deinit(out); return error.out_of_memory; };
+            vals.push(read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref));
         }
     }
-    const outcome: ![]LocalValue = vals.to_owned_slice(out) catch { vals.deinit(out); return error.out_of_memory; };
-    vals.deinit(out);
+    const outcome: ![]LocalValue = vals.to_owned_slice();
+    vals.deinit();
     return outcome;
 }
 
-pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {
     if (d.dwarf == null or addr < d.base) return false;
     return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
 }
@@ -359,7 +359,7 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
     for *addr in all.items { addr.* += d.base; }

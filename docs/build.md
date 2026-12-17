@@ -150,18 +150,18 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 
 ```zig
 test "解析数字" {
-    #expect(parse("42") == 42) catch |err| return err;              // 失败时打印原文和两边的值
+    try #expect(parse("42") == 42);              // 失败时打印原文和两边的值
 }
 
 test "空字符串报错" {
-    #expect_error(error.empty, parse("")) catch |err| return err;
+    try #expect_error(error.empty, parse(""));
 }
 
 const parse_cases = [_]Case{ .{ .text = "1", .want = 1 }, .{ .text = "42", .want = 42 } };
 
 test "解析几组" for .{ .text, .want } in parse_cases {   // 表测试：每组单独跑、单独报（"解析几组[1]"）
-    const parsed = parse(text) catch |err| return err;
-    #expect(parsed == want) catch |err| return err;
+    const parsed = try parse(text);
+    try #expect(parsed == want);
 }
 
 bench "解析一万个数" {

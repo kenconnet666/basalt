@@ -227,7 +227,7 @@ pub const Function = struct {
             try abi.send_result(&result_code, self.locals[idx].slot, size.bytes, hidden);
         }
         const extent = (self.body.len as u32) + result_code.pos();
-        try self.validate(types, extent, try mem.alloc(arena.allocator(), u16, top));
+        try self.validate(types, extent, mem.alloc(arena.allocator(), u16, top));
         try out.byte(0x55); // push rbp
         const early_fp = !windows and n >= page;
         if (early_fp) (try out.add(&.{ 0x48, 0x89, 0xe5 })); // mov rbp, rsp
@@ -245,7 +245,7 @@ pub const Function = struct {
         }
         const prologue = out.pos() as u8;
         if (cursor.hidden) |reg| (try abi.save_hidden(&out, reg, hidden.!));
-        const ranges = try mem.alloc(arena.allocator(), Range, self.locals.len);
+        const ranges = mem.alloc(arena.allocator(), Range, self.locals.len);
         var params: u16 = 0;
         for v, i in self.locals, [0..) {
             if (!v.param or v.scope != 0) break;
@@ -260,7 +260,7 @@ pub const Function = struct {
             if (!v.param or v.scope != 0) ranges[i].begin = body_at + v.start;
             ranges[i].end = body_at + self.live_end(v, extent);
         }
-        const blocks = try mem.dupe(arena.allocator(), Block, self.blocks);
+        const blocks = mem.dupe(arena.allocator(), Block, self.blocks);
         for *block in blocks {
             block.begin += body_at;
             block.end += body_at;
@@ -329,12 +329,12 @@ pub const Bytes = struct {
 
     pub fn byte(self: *Bytes, v: u8) !void {
         if (self.buf.len() == 0xffffffff) return error.invalid_object;
-        try self.buf.push(v);
+        self.buf.push(v);
     }
 
     pub fn add(self: *Bytes, s: []const u8) !void {
         if (s.len > 0xffffffff - self.buf.len()) return error.invalid_object;
-        try self.buf.append_slice(s);
+        self.buf.append_slice(s);
     }
 
     pub fn z(self: *Bytes, s: []const u8) !void {

@@ -39,7 +39,7 @@ pub const Types = struct { data: []const u8, ids: []const u32, procedure_id: u32
 pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) !Types {
     var o = Bytes.init(arena);
     try o.dword(4);
-    const ids = try mem.alloc(arena.allocator(), u32, f.types.len);
+    const ids = mem.alloc(arena.allocator(), u32, f.types.len);
     var next: u32 = 0x1000; // 第一条用户类型记录，参数表和过程签名在末尾追加
     for def, i in f.types, [0..) {
         const shape = layout.types[i];
@@ -92,7 +92,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) !Types
     const procedure_id = next + 2;
     try function_id(&o, f.name, next + 1);
     next += 3;
-    const inline_ids = try mem.alloc(arena.allocator(), u32, f.inlinees.len);
+    const inline_ids = mem.alloc(arena.allocator(), u32, f.inlinees.len);
     for origin, i in f.inlinees, [0..) {
         const args = try record(&o, 0x1201); // LF_ARGLIST
         try o.dword(origin.params.len as u32);
@@ -164,8 +164,8 @@ fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) !void {
 // 行和块都按地址前进，每层只记录自己执行的行和直接调用点，普通词法块沿用所属函数。
 fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) ![]ArenaList(Line) {
     const blocks = layout.blocks;
-    const lists = try mem.alloc(arena.allocator(), ArenaList(Line), blocks.len + 1);
-    const owners = try mem.alloc(arena.allocator(), u32, lists.len);
+    const lists = mem.alloc(arena.allocator(), ArenaList(Line), blocks.len + 1);
+    const owners = mem.alloc(arena.allocator(), u32, lists.len);
     for *list in lists { list.* = arena.list(Line); }
     owners[0] = 0;
     var scopes = Scopes.init(blocks, layout.size()) catch return error.invalid_object;
@@ -176,11 +176,11 @@ fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) ![]A
         for block, seen in blocks[before..scopes.seen], [before + 1 ..) {
             const parent = owners[block.parent];
             if (block.site) |site| {
-                try lists[parent].push(.{ .offset, .line = site.call_line });
+                lists[parent].push(.{ .offset, .line = site.call_line });
                 owners[seen] = seen as u32;
             } else owners[seen] = parent;
         }
-        try lists[owners[active]].push(.{ .offset, .line = row.line });
+        lists[owners[active]].push(.{ .offset, .line = row.line });
     }
     return lists;
 }
@@ -269,7 +269,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
             const label = try record(&o, 0x1105); // S_LABEL32
             try location(&o, rel, sym, layout.body_at + at);
             try o.byte(0);
-            try o.z(try fmt.alloc_print(arena.allocator(), $"{coro_marker}{i}"));
+            try o.z(fmt.alloc_print(arena.allocator(), $"{coro_marker}{i}"));
             try end_record(&o, label);
         }
     }

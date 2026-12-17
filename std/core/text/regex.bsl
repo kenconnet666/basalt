@@ -275,14 +275,14 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
     const prog = b.prog.to_owned() catch |err| { b.deinit(); return err; };
     const rprog = b.rprog.to_owned() catch |err| { mem.free(a, prog); b.deinit(); return err; };
     const classes = b.classes.to_owned() catch |err| { mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
-    const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| { mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
+    const names = mem.alloc(a, GroupName, b.parser.names.len());
     var copied: usize = 0;
     const rollback: Fn() void = || => {
         for n in names[0..copied] { mem.free(a, n.name); }
         mem.free(a, names);
     };
     for n, i in b.parser.names.items, [0..) {
-        names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; }, .index = n.index };
+        names[i] = .{ .name = mem.dupe(a, u8, n.name), .index = n.index };
         copied += 1;
     }
     const outcome: !Regex = from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
@@ -349,8 +349,8 @@ fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, class
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
-    const ints = try mem.alloc(a, u32, 3 * n + 2 * n + 2);
-    const slots = mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns) catch |err| { mem.free(a, ints); return err; };
+    const ints = mem.alloc(a, u32, 3 * n + 2 * n + 2);
+    const slots = mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns);
     return Regex{
         .a,
         .prog,
@@ -423,7 +423,7 @@ const Vec(T: type) = struct {
         const a = self.a ?? return error.too_big;
         var cap = if (self.cap < 16) 16 else self.cap * 2;
         if (cap < need) cap = need;
-        const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
+        const grown = mem.realloc(a, self.items.ptr[0..self.cap], cap);
         self.items = grown[0..self.items.len];
         self.cap = cap;
     }
@@ -431,7 +431,7 @@ const Vec(T: type) = struct {
     // 交出装着的（按长度重新分配）；之后是空的
     fn to_owned(self: *Self) ![]T {
         const a = self.a ?? return error.too_big;
-        const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
+        const out = mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
         self.cap = 0;
         return out;
@@ -1289,16 +1289,16 @@ const Dfa = struct {
     leftmost_first: bool, // 碰到 match 丢掉优先级更低的线程（找最左、优先级最高的结尾）；不然全留着（整串匹配、倒着找最远的开头）
     byte_class: [256]u8, // 字节 → 等价类（同一类的字节在每条指令上表现一样）
     nclass: u32,
-    states: collections.List(State) = .{},
-    pcs: collections.List(u32) = .{}, // 各状态的指令接在一起
-    trans: collections.List(u32) = .{}, // 状态 × 等价类 → 状态（unknown 是还没算）
+    states: collections.RawList(State) = .{},
+    pcs: collections.RawList(u32) = .{}, // 各状态的指令接在一起
+    trans: collections.RawList(u32) = .{}, // 状态 × 等价类 → 状态（unknown 是还没算）
     table: []u32 = &.{}, // 开放寻址：状态的下标 + 1（0 是空）
     mark: []u32 = &.{}, // 走 ε 时去重：指令上次在第几轮见过
     round: u32 = 0,
-    work: collections.List(u32) = .{}, // 走 ε 的栈
-    cons: collections.List(u32) = .{}, // 走完 ε 以后要吃字节的指令（按优先级）
-    nxt: collections.List(u32) = .{},
-    saved: collections.List(u32) = .{},
+    work: collections.RawList(u32) = .{}, // 走 ε 的栈
+    cons: collections.RawList(u32) = .{}, // 走完 ε 以后要吃字节的指令（按优先级）
+    nxt: collections.RawList(u32) = .{},
+    saved: collections.RawList(u32) = .{},
     clears: u32 = 0, // 这一次匹配里清了几次缓存
 
     fn init(prog: []const Inst, classes: []const Class, leftmost_first: bool) Dfa {
@@ -1395,7 +1395,7 @@ const Dfa = struct {
     fn prepare(self: *Dfa, a: mem.Allocator) !void {
         self.clears = 0;
         if (self.mark.len == 0) {
-            self.mark = try mem.alloc(a, u32, self.prog.len);
+            self.mark = mem.alloc(a, u32, self.prog.len);
             for *m in self.mark { m.* = 0; }
         }
     }
@@ -1426,7 +1426,7 @@ const Dfa = struct {
         const m = try self.closure(a, si, c);
         self.nxt.clear();
         for pc in self.cons.items {
-            if (accepts(self.prog[pc as usize], self.classes, c as u8)) (try self.nxt.push(a, pc + 1));
+            if (accepts(self.prog[pc as usize], self.classes, c as u8)) (self.nxt.push(a, pc + 1));
         }
         var nf: u8 = 0;
         if (flags & searching != 0 and !(m and self.leftmost_first)) nf |= searching;
@@ -1451,34 +1451,34 @@ const Dfa = struct {
         while (k < total) : (k += 1) {
             const pc0 = if (k < st.len) self.pcs.items[(st.start + k) as usize] else 0;
             self.work.clear();
-            try self.work.push(a, pc0);
+            self.work.push(a, pc0);
             while (self.work.pop()) |pc| {
                 if (self.mark[pc as usize] == self.round) continue;
                 self.mark[pc as usize] = self.round;
                 const ins = self.prog[pc as usize];
                 switch (ins.op) {
-                    .jmp => try self.work.push(a, ins.a),
+                    .jmp => self.work.push(a, ins.a),
                     .split => {
-                        try self.work.push(a, ins.b);
-                        try self.work.push(a, ins.a);
+                        self.work.push(a, ins.b);
+                        self.work.push(a, ins.a);
                     },
-                    .save => try self.work.push(a, pc + 1),
+                    .save => self.work.push(a, pc + 1),
                     .bol => {
-                        if (st.flags & at_start != 0) (try self.work.push(a, pc + 1));
+                        if (st.flags & at_start != 0) (self.work.push(a, pc + 1));
                     },
                     .eol => {
-                        if (c == eof) (try self.work.push(a, pc + 1));
+                        if (c == eof) (self.work.push(a, pc + 1));
                     },
                     .word_b => {
                         const before = st.flags & prev_word != 0;
                         const after = c != eof and is_word(c as u8);
-                        if (before != after) (try self.work.push(a, pc + 1));
+                        if (before != after) (self.work.push(a, pc + 1));
                     },
                     .match => {
                         found = true;
                         if (self.leftmost_first) return true;
                     },
-                    else => try self.cons.push(a, pc),
+                    else => self.cons.push(a, pc),
                 }
             }
         }
@@ -1497,10 +1497,10 @@ const Dfa = struct {
             if (self.same(si, list, flags)) return si;
         }
         const si = self.states.len() as u32;
-        try self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags });
-        try self.pcs.append_slice(a, list);
-        try self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize);
-        for _ in [0 .. self.nclass as usize) { (try self.trans.push(a, unknown)); }
+        self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags });
+        self.pcs.append_slice(a, list);
+        self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize);
+        for _ in [0 .. self.nclass as usize) { (self.trans.push(a, unknown)); }
         self.table[i] = si + 1;
         return si;
     }
@@ -1514,7 +1514,7 @@ const Dfa = struct {
 
     fn grow(self: *Dfa, a: mem.Allocator) !void {
         const n = if (self.table.len == 0) 64 else self.table.len * 2;
-        const t = try mem.alloc(a, u32, n);
+        const t = mem.alloc(a, u32, n);
         for *x in t { x.* = 0; }
         if (self.table.len > 0) mem.free(a, self.table);
         self.table = t;
@@ -1537,7 +1537,7 @@ const Dfa = struct {
         if (self.clears > 8) return error.gave_up;
         const st = self.states.items[keep as usize];
         self.saved.clear();
-        try self.saved.append_slice(a, self.pcs.items[st.start as usize .. (st.start + st.len) as usize]);
+        self.saved.append_slice(a, self.pcs.items[st.start as usize .. (st.start + st.len) as usize]);
         self.states.clear();
         self.pcs.clear();
         self.trans.clear();

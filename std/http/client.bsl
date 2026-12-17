@@ -17,7 +17,7 @@ import std.io;
 import std.core.mem;
 import std.core.text;
 import std.thread.sync;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.compress;
 import std.tls;
 import std.crypto;
@@ -206,17 +206,8 @@ pub const Client = struct {
             break;
         }
         const s = sock ?? { mem.free(self.a, addrs); return error.connect_failed; };
-        const resp = mem.create(self.a, Response) catch {
-            s.close(self.io);
-            mem.free(self.a, addrs);
-            return error.out_of_memory;
-        };
-        const buf = mem.alloc(self.a, u8, opts.max_head) catch {
-            s.close(self.io);
-            mem.destroy(self.a, resp);
-            mem.free(self.a, addrs);
-            return error.out_of_memory;
-        };
+        const resp = mem.create(self.a, Response);
+        const buf = mem.alloc(self.a, u8, opts.max_head);
         resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
         resp.input = .{ .r = resp.conn.reader(), .buf };
         mem.copy(resp.host_buf[0..url.host.len], url.host);
@@ -308,7 +299,7 @@ pub const Client = struct {
 pub const Pool = struct {
     a: mem.Allocator,
     mu: sync.Mutex = .{},
-    idle: List(*Response) = .{},
+    idle: RawList(*Response) = .{},
     max_idle: usize = 16,
 
     pub fn init(a: mem.Allocator) Pool {
@@ -352,7 +343,7 @@ pub const Pool = struct {
     fn put(self: *Pool, r: *Response) bool {
         var g = self.mu.lock();
         if (self.idle.items.len >= self.max_idle) { g.deinit(); return false; };
-        self.idle.push(self.a, r) catch { g.deinit(); return false; };
+        self.idle.push(self.a, r);
         g.deinit();
         return true;
     }
@@ -432,10 +423,10 @@ pub const Response = struct {
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
         const d = self.decomp.!.reader();
-        var list: List(u8) = .{};
+        var list: RawList(u8) = .{};
         const run_read_all: Fn() ![]u8 = || => {
             while (true) {
-                list.ensure_capacity(a, list.items.len + 16384) catch return error.out_of_memory;
+                list.ensure_capacity(a, list.items.len + 16384);
                 const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
                     if (self.body.failure) |f| return f; // 连接上的错（断了、分块写错了）
                     return if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
@@ -444,7 +435,7 @@ pub const Response = struct {
                 list.items = list.items.ptr[0 .. list.items.len + n];
                 if (list.items.len > limit) return error.body_too_large;
             }
-            return list.to_owned_slice(a) catch return error.out_of_memory;
+            return list.to_owned_slice(a);
         };
         const outcome = run_read_all();
         if (outcome) |_| {} else |_| { list.deinit(a); }
@@ -611,19 +602,19 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     ws.send_text("hello websocket") catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; };
     const m1 = (ws.receive() catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; }).!;
     #expect(m1.kind == .text and m1.data == "hello websocket") catch |err| { m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    var big: List(u8) = .{};
-    for i in [0..100000) { (big.push(a, #trunc(u8, i * 13)) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }); }
-    ws.ping("are you there") catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    ws.send_binary(big.items) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const m2 = (ws.receive() catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).!; // 对面的 pong 跳过了
-    #expect(m2.kind == .binary and m2.data == big.items) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    ws.close(1000, "bye") catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect((ws.receive() catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }) == null and ws.close_code.! == 1000) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const plain = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws") catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect(plain.head.status == 400) catch |err| { plain.deinit(); m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    var big = List(u8).init(a);
+    for i in [0..100000) { (big.push(#trunc(u8, i * 13))); }
+    ws.ping("are you there") catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    ws.send_binary(big.items) catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    const m2 = (ws.receive() catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).!; // 对面的 pong 跳过了
+    #expect(m2.kind == .binary and m2.data == big.items) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    ws.close(1000, "bye") catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    #expect((ws.receive() catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }) == null and ws.close_code.! == 1000) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    const plain = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws") catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    #expect(plain.head.status == 400) catch |err| { plain.deinit(); m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     plain.deinit();
     m2.deinit(a);
-    big.deinit(a);
+    big.deinit();
     m1.deinit(a);
     ws.deinit();
     release(); t.join();

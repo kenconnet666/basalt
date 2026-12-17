@@ -8,13 +8,13 @@
 
 import std.core.mem;
 import std.thread.tasks;
-import std.core.{List, HashMap};
+import std.core.{RawList, HashMap};
 import engine.core.math.{RVec3, Aabbd};
 
 pub const TriMesh = struct {
-    positions: List(f64) = .{}, // x0 y0 z0 x1 y1 z1 …
-    indices: List(u32) = .{}, // 每 3 个一个三角形，从外面看逆时针
-    tags: List(u32) = .{}, // 可选：每个三角形一个标记（材质、导航区域、来源面）；空表示没有
+    positions: RawList(f64) = .{}, // x0 y0 z0 x1 y1 z1 …
+    indices: RawList(u32) = .{}, // 每 3 个一个三角形，从外面看逆时针
+    tags: RawList(u32) = .{}, // 可选：每个三角形一个标记（材质、导航区域、来源面）；空表示没有
 
     pub fn deinit(self: *TriMesh, a: mem.Allocator) void {
         self.positions.deinit(a);
@@ -37,16 +37,16 @@ pub const TriMesh = struct {
 
     pub fn add_vertex(self: *TriMesh, a: mem.Allocator, p: RVec3) !void {
         const xyz = [_]f64{ p.x, p.y, p.z };
-        try self.positions.append_slice(a, xyz[0..]);
+        self.positions.append_slice(a, xyz[0..]);
     }
 
     // 加一个三角形；tag 不是 0（或者已经有标记）时补齐前面的标记
     pub fn add_triangle(self: *TriMesh, a: mem.Allocator, x: u32, y: u32, z: u32, tag: u32) !void {
         const tri = [_]u32{ x, y, z };
-        try self.indices.append_slice(a, tri[0..]);
+        self.indices.append_slice(a, tri[0..]);
         if (self.tags.items.len > 0 or tag != 0) {
-            while (self.tags.items.len < self.triangle_count() - 1) (try self.tags.push(a, 0));
-            try self.tags.push(a, tag);
+            while (self.tags.items.len < self.triangle_count() - 1) (self.tags.push(a, 0));
+            self.tags.push(a, tag);
         }
     }
 
@@ -62,7 +62,7 @@ pub const TriMesh = struct {
 
     // 相对原点的 f32 坐标（x y z 扁平，调用方 mem.free）；给了任务池、顶点多时并行转换
     pub fn positions_local(self: *const TriMesh, a: mem.Allocator, pool: ?*tasks.Pool, origin: RVec3) ![]f32 {
-        const out = try mem.alloc(a, f32, self.positions.items.len);
+        const out = mem.alloc(a, f32, self.positions.items.len);
         const src = self.positions.items;
         const n = self.vertex_count();
         const each: Fn(tasks.Range) void = |r| => {
@@ -108,7 +108,7 @@ pub const TriMesh = struct {
         for t in [0..self.triangle_count()) {
             for k in [0..3) {
                 const e = edge_key(ix[3 * t + k], ix[3 * t + (k + 1) % 3]);
-                if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1) catch |err| { edges.deinit(a); return err; };
+                if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1);
             }
         }
         var it = edges.iter();

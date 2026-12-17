@@ -11,7 +11,7 @@
 *//
 
 import std.core.mem;
-import std.core.collections.list.{List};
+import std.core.collections.list.{RawList};
 
 // 句柄：下标和代数（槽每回收一次代数加一）；全 0 的句柄不指着任何东西
 pub const Handle = struct {
@@ -20,7 +20,7 @@ pub const Handle = struct {
 };
 
 pub const SlotMap(T: type) = struct {
-    slots: List(Slot(T)) = .{},
+    slots: RawList(Slot(T)) = .{},
     free_head: u32 = 0xffffffff, // 空着的槽串成一串（没有是 max）
     count: usize = 0,
 
@@ -38,7 +38,7 @@ pub const SlotMap(T: type) = struct {
     }
 
     // 放进去，给回句柄
-    pub fn insert(self: *Self, a: mem.Allocator, x: T) !Handle {
+    pub fn insert(self: *Self, a: mem.Allocator, x: T) Handle {
         if (self.free_head != 0xffffffff) {
             const i = self.free_head;
             const s = &self.slots.items[i];
@@ -49,7 +49,7 @@ pub const SlotMap(T: type) = struct {
             return .{ .index = i, .generation = s.generation };
         }
         // 代数从 1 起：全 0 的句柄永远无效
-        try self.slots.push(a, .{ .value = x, .generation = 1, .occupied = true });
+        self.slots.push(a, .{ .value = x, .generation = 1, .occupied = true });
         self.count += 1;
         return .{ .index = (self.slots.items.len - 1) as u32, .generation = 1 };
     }

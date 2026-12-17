@@ -54,7 +54,7 @@ const max_stack: usize = 1 << 20; // 每个线程的栈最多写 1 MB（从栈�
 
 // 读进程里 addr 起的 n 字节，读到多少给多少（读不到是空）
 fn read_mem(a: mem.Allocator, addr: u64, n: usize) ?[]u8 {
-    const buf = mem.alloc(a, u8, n) catch return null;
+    const buf = mem.alloc(a, u8, n);
     var got: usize = 0;
     _ = ReadProcessMemory(GetCurrentProcess(), #ptr_from_int(*const u8, addr as usize), buf.ptr, n, &got);
     if (got == 0) return null;
@@ -95,10 +95,10 @@ fn image_info(a: mem.Allocator, m: *Module) void {
 }
 
 fn collect_modules(a: mem.Allocator) ![]Module {
-    var mods: List(Module) = .{};
+    var mods = List(Module).init(a);
     const snap = CreateToolhelp32Snapshot(0x8 | 0x10, GetCurrentProcessId()); // TH32CS_SNAPMODULE | SNAPMODULE32
     if (snap == -1) return error.system_error;
-    const e = mem.alloc(a, u8, 0x438) catch { _ = CloseHandle(snap); return error.out_of_memory; }; // MODULEENTRY32W
+    const e = mem.alloc(a, u8, 0x438); // MODULEENTRY32W
     var ok = (rd_set32(e, 0x438) and Module32FirstW(snap, e.ptr) != 0);
     while (ok) : (ok = (rd_set32(e, 0x438) and Module32NextW(snap, e.ptr) != 0)) {
         var m = Module{ .base = rd64(e, 24), .size = rd32(e, 32), .name = &.{} };
@@ -106,13 +106,13 @@ fn collect_modules(a: mem.Allocator) ![]Module {
         const path = e[560..1080];
         var n: usize = 0;
         while (n + 1 < path.len and (path[n] != 0 or path[n + 1] != 0)) n += 2;
-        const name = mem.alloc(a, u16, n / 2) catch { _ = CloseHandle(snap); return error.out_of_memory; };
+        const name = mem.alloc(a, u16, n / 2);
         for k in [0 .. n / 2) { name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8); }
         m.name = name;
         image_info(a, &m);
-        mods.push(a, m) catch { _ = CloseHandle(snap); return error.out_of_memory; };
+        mods.push(m);
     }
-    const outcome: ![]Module = mods.to_owned_slice(a) catch { _ = CloseHandle(snap); return error.out_of_memory; };
+    const outcome: ![]Module = mods.to_owned_slice();
     _ = CloseHandle(snap);
     return outcome;
 }
@@ -142,7 +142,7 @@ fn add_thread(a: mem.Allocator, t: *Thread, ctx: []const u8) void {
 }
 
 fn aligned_context(a: mem.Allocator) ![]u8 {
-    const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
+    const raw = mem.alloc(a, u8, context_size + 16);
     const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
     return raw[off .. off + context_size];
 }
@@ -153,11 +153,11 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
     d.time = #trunc(u32, ft / 10000000 - 11644473600);
-    const si = mem.alloc(a, u8, 64) catch return error.out_of_memory;
+    const si = mem.alloc(a, u8, 64);
     GetSystemInfo(si.ptr);
     d.system.arch = #trunc(u16, rd32(si, 0)); // wProcessorArchitecture
     d.system.cpus = #trunc(u8, rd32(si, 32)); // dwNumberOfProcessors
-    const vi = mem.alloc(a, u8, 276) catch return error.out_of_memory;
+    const vi = mem.alloc(a, u8, 276);
     _ = rd_set32(vi, 276);
     const gv = ntdll_fn("RtlGetVersion");
     if (gv != null and (#bit_cast(GetVersion, gv))(vi.ptr) == 0) {
@@ -177,7 +177,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
         if (fault_thread != 0) fault_tid = fault_thread;
         fault_ctx = ctx;
         const np = #min(rd32(rec, 24), 15) as usize;
-        const params = mem.alloc(a, u64, np) catch return error.out_of_memory;
+        const params = mem.alloc(a, u64, np);
         for k in [0..np) { params[k] = rd64(rec, 32 + 8 * k); }
         d.exception = .{ .thread_id = fault_tid, .code = rd32(rec, 0), .flags = rd32(rec, 4), .record = rd64(rec, 8), .address = rd64(rec, 16), .params, .context = ctx };
     }
@@ -185,9 +185,9 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
     if (snap == -1) return error.system_error;
     const run_os_collect: Fn() !Dump = || => {
-        const e = mem.alloc(a, u8, 28) catch return error.out_of_memory; // THREADENTRY32
-        var threads: List(Thread) = .{};
-        var regions: List(Region) = .{};
+        const e = mem.alloc(a, u8, 28); // THREADENTRY32
+        var threads = List(Thread).init(a);
+        var regions = List(Region).init(a);
         const pid = GetCurrentProcessId();
         const me = GetCurrentThreadId();
         var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
@@ -216,13 +216,13 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
             }
             if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
             if (t.teb != 0) {
-                if (read_mem(a, t.teb, 0x2000)) |b| regions.push(a, .{ .base = t.teb, .data = b }) catch { _ = CloseHandle(h); return error.out_of_memory; };
+                if (read_mem(a, t.teb, 0x2000)) |b| regions.push(.{ .base = t.teb, .data = b });
             }
-            threads.push(a, t) catch { _ = CloseHandle(h); return error.out_of_memory; };
+            threads.push(t);
             _ = CloseHandle(h);
         }
-        d.threads = threads.to_owned_slice(a) catch return error.out_of_memory;
-        d.regions = regions.to_owned_slice(a) catch return error.out_of_memory;
+        d.threads = threads.to_owned_slice();
+        d.regions = regions.to_owned_slice();
         return d;
     };
     const outcome = run_os_collect();
@@ -264,7 +264,7 @@ fn write_in_thread(arg: ?*anyopaque) u32 {
     const bytes = encode(aa, &d) catch { arena.deinit(); return 1; };
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
-    const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp") catch { arena.deinit(); return 1; };
+    const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp");
     os_write_file(name, bytes) catch { arena.deinit(); return 1; };
     arena.deinit();
     return 0;
@@ -285,6 +285,6 @@ fn on_crash(ex: usize) i32 {
 
 pub fn os_install(a: mem.Allocator, dir: []const u8) !void {
     install_alloc = a;
-    install_dir = mem.dupe(a, u8, dir) catch return error.out_of_memory;
+    install_dir = mem.dupe(a, u8, dir);
     previous = SetUnhandledExceptionFilter(on_crash);
 }

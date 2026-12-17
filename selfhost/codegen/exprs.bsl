@@ -24,7 +24,7 @@ const Type = types.Type;
 // 两条生成路径共享标签的物理布局和检查。变体下标与用户指定的枚举值可以不同。
 pub fn union_tag(e: *Emitter, t: *Type, base: *llvm.Value) Val {
     const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), base, 0, "");
-    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low).!;
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low);
     return e.load(ptr, t.data.union_.tag.!);
 }
 
@@ -45,7 +45,7 @@ pub fn variant_addr(e: *Emitter, t: *Type, base: *llvm.Value, index: u32, checke
         });
     }
     const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), base, 1, "");
-    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low).!;
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low);
     return ptr;
 }
 
@@ -262,7 +262,7 @@ fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
 pub fn array_element(e: *Emitter, t: *Type, base: *llvm.Value, i: *llvm.Value, checked: bool, at: Span) *llvm.Value {
     if (checked and e.opts.checks) bounds(e, i, e.usize_const(t.data.array.len), at);
     const p = gep2_v(e, e.mem_type(t), base, i);
-    if (e.low_align.get(base)) |low| e.low_align.put(e.a, p, low).!;
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, p, low);
     return p;
 }
 
@@ -453,7 +453,7 @@ pub fn error_text(e: *Emitter, ty: *Type, code: *llvm.Value) Val {
 
 // .{ … } 当向量：全是常量就是一个常量向量（用值的类型，bool 是 i1），别的一个个 insertelement
 fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
-    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len).!;
+    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len);
     var all_const = true;
     for el, i in elems, [0..) {
         xs[i] = value(e, el).a;
@@ -521,32 +521,32 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     const end = e.new_block("enum.name.end");
     const other = e.new_block("enum.name.other");
     const sw = e.api.build_switch(e.b, v, other, et.members.items.len as u32);
-    var ptrs: List(?*llvm.Value) = .{};
-    var lens: List(?*llvm.Value) = .{};
-    var from: List(?*llvm.BasicBlock) = .{};
-    var seen: List(i128) = .{};
+    var ptrs = List(?*llvm.Value).init(e.a);
+    var lens = List(?*llvm.Value).init(e.a);
+    var from = List(?*llvm.BasicBlock).init(e.a);
+    var seen = List(i128).init(e.a);
     for m in et.members.items {
         if (seen.items.contains(m.value)) continue;
-        seen.push(e.a, m.value).!;
+        seen.push(m.value);
         const bb = e.new_block("enum.name");
         e.api.add_case(sw, e.int_const(vt, m.value), bb);
         e.at_end(bb);
-        ptrs.push(e.a, e.string_global(m.name)).!;
-        lens.push(e.a, e.usize_const(m.name.len)).!;
-        from.push(e.a, bb).!;
+        ptrs.push(e.string_global(m.name));
+        lens.push(e.usize_const(m.name.len));
+        from.push(bb);
         e.br(end);
     }
     e.at_end(other);
-    ptrs.push(e.a, e.string_global("?")).!;
-    lens.push(e.a, e.usize_const(1)).!;
-    from.push(e.a, other).!;
+    ptrs.push(e.string_global("?"));
+    lens.push(e.usize_const(1));
+    from.push(other);
     e.br(end);
     e.at_end(end);
     const exit_value: Val = .{ .a = e.phi(e.ptr_t(), ptrs.items, from.items), .b = e.phi(e.usize_t(), lens.items, from.items) };
-    seen.deinit(e.a);
-    from.deinit(e.a);
-    lens.deinit(e.a);
-    ptrs.deinit(e.a);
+    seen.deinit();
+    from.deinit();
+    lens.deinit();
+    ptrs.deinit();
     return exit_value;
 }
 
@@ -555,7 +555,7 @@ pub fn iface_value(e: *Emitter, p: ?*llvm.Value, symbol: []const u8, methods: []
     const name = e.z(symbol);
     var table = e.api.get_named_global(e.m, name);
     if (table == null) {
-        const slots = mem.alloc(e.names.allocator(), ?*llvm.Value, methods.len).!;
+        const slots = mem.alloc(e.names.allocator(), ?*llvm.Value, methods.len);
         for f, i in methods, [0..) { slots[i] = if (f) |fp| e.declare(fp).func else e.null_ptr(); } // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
         const init = e.api.const_array2(e.ptr_t(), slots.ptr, slots.len);
         const g = e.api.add_global(e.m, e.api.type_of(init), name);
@@ -651,32 +651,32 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
 
 // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
 fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret_type: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
-    var args: List(?*llvm.Value) = .{};
+    var args = List(?*llvm.Value).init(e.a);
     var sret: ?*llvm.Value = null;
     if (has_sret) {
         sret = dst ?? e.new_slot(ret_type, "ret");
-        args.push(e.a, sret).!;
+        args.push(sret);
     }
-    if (leading != null) args.push(e.a, leading).!;
+    if (leading != null) args.push(leading);
     for a in call_args {
         switch (e.cat(a.ty)) {
-            .scalar => args.push(e.a, value(e, a).a).!,
+            .scalar => args.push(value(e, a).a),
             .pair => {
                 const v = value(e, a);
-                args.push(e.a, v.a).!;
-                args.push(e.a, v.b).!;
+                args.push(v.a);
+                args.push(v.b);
             },
             .aggregate => { // 参数不能改：调用方拷一份传地址（LLVM 能证明原值没变时去掉拷贝）
                 const tmp = e.new_slot(a.ty, "arg");
                 emit_into(e, a, tmp);
-                args.push(e.a, tmp).!;
+                args.push(tmp);
             },
             .none => _ = emit(e, a),
         }
     }
     const exit_value: Val = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
     if (ret_type.data == .noreturn) e.dead_block();
-    args.deinit(e.a);
+    args.deinit();
     return exit_value;
 }
 
@@ -1068,10 +1068,10 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
         .ge => ">=",
     });
     var name: []const u8 = "bs_expect";
-    var ps: List(?*llvm.Type) = .{};
-    var vs: List(?*llvm.Value) = .{};
-    ps.append_slice(e.a, &.{ t1, t16, p }).!;
-    vs.append_slice(e.a, &.{ ok, code, text }).!;
+    var ps = List(?*llvm.Type).init(e.a);
+    var vs = List(?*llvm.Value).init(e.a);
+    ps.append_slice(&.{ t1, t16, p });
+    vs.append_slice(&.{ ok, code, text });
     switch (kind) {
         .plain => {},
         .i64_, .u64_ => {
@@ -1079,39 +1079,39 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
             const sg: i32 = if (kind == .i64_) 1 else 0;
             const l = api.build_int_cast2(e.b, lhs.a, t64, sg, "");
             const r = api.build_int_cast2(e.b, rhs.a, t64, sg, "");
-            ps.append_slice(e.a, &.{ t64, p, t64 }).!;
-            vs.append_slice(e.a, &.{ l, op, r }).!;
+            ps.append_slice(&.{ t64, p, t64 });
+            vs.append_slice(&.{ l, op, r });
         },
         .f64_ => {
             name = "bs_expect_f64";
             const dbl = api.double_type_in_context(e.ctx);
-            ps.append_slice(e.a, &.{ dbl, p, dbl }).!;
-            vs.append_slice(e.a, &.{ api.build_fp_cast(e.b, lhs.a, dbl, ""), op, api.build_fp_cast(e.b, rhs.a, dbl, "") }).!;
+            ps.append_slice(&.{ dbl, p, dbl });
+            vs.append_slice(&.{ api.build_fp_cast(e.b, lhs.a, dbl, ""), op, api.build_fp_cast(e.b, rhs.a, dbl, "") });
         },
         .bool_, .ptr => {
             name = if (kind == .bool_) "bs_expect_bool" else "bs_expect_ptr";
             const t = if (kind == .bool_) t1 else p;
-            ps.append_slice(e.a, &.{ t, p, t }).!;
-            vs.append_slice(e.a, &.{ lhs.a, op, rhs.a }).!;
+            ps.append_slice(&.{ t, p, t });
+            vs.append_slice(&.{ lhs.a, op, rhs.a });
         },
         .str => {
             name = "bs_expect_str";
-            ps.append_slice(e.a, &.{ p, e.usize_t(), p, p, e.usize_t() }).!; // size_t 的长度
-            vs.append_slice(e.a, &.{ lhs.a, lhs.b, op, rhs.a, rhs.b }).!;
+            ps.append_slice(&.{ p, e.usize_t(), p, p, e.usize_t() }); // size_t 的长度
+            vs.append_slice(&.{ lhs.a, lhs.b, op, rhs.a, rhs.b });
         },
         .error_ => {
             name = "bs_expect_error_cmp";
-            ps.append_slice(e.a, &.{ t16, p, t16, p }).!;
-            vs.append_slice(e.a, &.{ lhs.a, op, rhs.a, e.error_names() }).!;
+            ps.append_slice(&.{ t16, p, t16, p });
+            vs.append_slice(&.{ lhs.a, op, rhs.a, e.error_names() });
         },
         .error_union => {
             name = "bs_expect_error";
-            ps.append_slice(e.a, &.{ t16, t16, p }).!;
-            vs.append_slice(e.a, &.{ lhs.a, rhs.a, e.error_names() }).!;
+            ps.append_slice(&.{ t16, t16, p });
+            vs.append_slice(&.{ lhs.a, rhs.a, e.error_names() });
         },
     }
-    ps.append_slice(e.a, &.{ p, t32 }).!;
-    vs.append_slice(e.a, &.{ file, ln }).!;
+    ps.append_slice(&.{ p, t32 });
+    vs.append_slice(&.{ file, ln });
     debug.at(e, span);
     const f = e.runtime(name, t16, ps.items, false);
     const ci = e.call_rt(f, vs.items);
@@ -1124,8 +1124,8 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
     api.add_attribute_at_index(f.func, 0, e.enum_attr("zeroext"));
     api.add_call_site_attribute(ci, 0, e.enum_attr("zeroext"));
     const exit_value = ci;
-    vs.deinit(e.a);
-    ps.deinit(e.a);
+    vs.deinit();
+    ps.deinit();
     return exit_value;
 }
 
@@ -1217,8 +1217,8 @@ fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
 fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
     const api = e.api;
     const al = e.names.allocator();
-    const ps = mem.alloc(al, ?*llvm.Type, a.args.len).!;
-    const vs = mem.alloc(al, ?*llvm.Value, a.args.len).!;
+    const ps = mem.alloc(al, ?*llvm.Type, a.args.len);
+    const vs = mem.alloc(al, ?*llvm.Value, a.args.len);
     for arg, i in a.args, [0..) {
         vs[i] = value(e, arg).a.!;
         ps[i] = e.value_type(arg.ty);

@@ -24,7 +24,7 @@ memo 的结果按值存：自己占着内存的（分配来的切片）不替它
 
 import builtin;
 import std.core.mem;
-import std.core.collections.{HashMap, List};
+import std.core.collections.{List, HashMap, RawList};
 
 // 一份状态：p 指着 Cell(T)，free 按 T 放掉它
 const Slot = struct {
@@ -48,7 +48,7 @@ fn Cell(T: type) type {
 
 pub const Store = struct {
     slots: HashMap(u64, Slot) = .{},
-    ids: List(u64) = .{}, // id 栈：压的是和下面一层混好的哈希
+    ids: RawList(u64) = .{}, // id 栈：压的是和下面一层混好的哈希
     frame: u64 = 0,
 
     pub fn deinit(self: *Store, a: mem.Allocator) void {
@@ -67,16 +67,16 @@ pub const Store = struct {
 
     // 一帧结束：这一帧没用到的放掉
     pub fn end(self: *Store, a: mem.Allocator) void {
-        var stale: List(u64) = .{};
+        var stale = List(u64).init(a);
         var it = self.slots.iter();
         while (it.next()) |e| {
-            if (e.value.frame != self.frame) stale.push(a, e.key) catch { stale.deinit(a); return; }; // 内存不够就留到下一帧再放
+            if (e.value.frame != self.frame) stale.push(e.key); // 内存不够就留到下一帧再放
         }
         for k in stale.items {
             const s = self.slots.remove(k).!;
             s.free(s.p, a);
         }
-        stale.deinit(a);
+        stale.deinit();
     }
 
     // 有几份状态（测试、调试用）
@@ -85,7 +85,7 @@ pub const Store = struct {
     }
 
     pub fn push_id(self: *Store, a: mem.Allocator, key: $K) !void {
-        try self.ids.push(a, #hash(.{ self.top(), #hash(key) }));
+        self.ids.push(a, #hash(.{ self.top(), #hash(key) }));
     }
 
     pub fn pop_id(self: *Store) void {
@@ -132,9 +132,9 @@ pub const Store = struct {
             s.free(s.p, a); // 同一个键换了类型：放掉旧的
             _ = self.slots.remove(k);
         }
-        const c = try mem.create(a, Cell(T));
+        const c = mem.create(a, Cell(T));
         c.* = .{ .value = init };
-        self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame }) catch |err| { mem.destroy(a, c); return err; };
+        self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame });
         const outcome: !*Cell(T) = c;
         if (outcome) |_| {} else |_| { mem.destroy(a, c); }
         return outcome;

@@ -18,7 +18,7 @@ import std.io.process;
 import std.core.time;
 import std.thread;
 import std.thread.sync;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.diag.test_tags.{TagFilter};
 import std.diag.test_tags.has as has_tag;
 import ..platform;
@@ -32,32 +32,32 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const al = arena.allocator();
     var by_tag = TagFilter{};
     var cfg = Config{ .by_tag = &by_tag };
-    var filters: List([]const u8) = .{};
+    var filters = List([]const u8).init(al);
     for x in args {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
             cfg.o2 = true;
         } else if (x.starts_with("--runner=")) {
-            var parts: List([]const u8) = .{};
+            var parts = List([]const u8).init(al);
             var it = x["--runner=".len..].split(" ");
             while (it.next()) |p| {
-                if (p.len != 0) parts.push(al, p).!;
+                if (p.len != 0) parts.push(p);
             }
-            cfg.runner = parts.to_owned_slice(al).!; // 交给 cfg（arena 里，命令跑完一起放）
+            cfg.runner = parts.to_owned_slice(); // 交给 cfg（arena 里，命令跑完一起放）
         } else if (x == "--no-run") {
             cfg.no_run = true;
         } else if (x.starts_with("--target=")) {
             const found_target = platform.parse(x["--target=".len..]);
             if (found_target == null) {
                 io.eprintln($"test-cases: unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux)");
-                filters.deinit(al);
+                filters.deinit();
                 by_tag.deinit(al);
                 arena.deinit();
                 return 2;
             }
             cfg.target = found_target;
         } else {
-            filters.push(al, x).!;
+            filters.push(x);
         }
     }
     // 经外部模拟器运行时，不能在内层测试看门狗到期前就按宿主的默认时间杀掉进程。
@@ -66,21 +66,21 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     }
     const root = "tests/cases";
     build.add_toolchain_to_path(al); // 用例的程序找得到 llvm-symbolizer（消毒器的报告翻成 .bsl 的行）
-    var files: List([]const u8) = .{};
+    var files: RawList([]const u8) = .{};
     collect_cases(al, root, &files);
-    var picked: List([]const u8) = .{};
+    var picked = List([]const u8).init(al);
     for f in files.items {
         var hit = filters.items.len == 0;
         for x in filters.items { hit = hit or f.index_of(x) != null; }
-        if (hit) picked.push(al, f).!;
+        if (hit) picked.push(f);
     }
     picked.items.sort();
     const t = run_all(a, root, picked.items, &cfg);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     const exit_value: u8 = if (t.failed == 0) 0 else 1;
-    picked.deinit(al);
+    picked.deinit();
     files.deinit(al);
-    filters.deinit(al);
+    filters.deinit();
     by_tag.deinit(al);
     arena.deinit();
     return exit_value;
@@ -112,15 +112,15 @@ pub const Config = struct {
 fn cases_out(al: mem.Allocator, cfg: *const Config) []const u8 {
     const t = cfg.target;
     const name = if (!t.eql(platform.host)) t.name() else if (t.is_windows()) "windows" else "linux";
-    return fmt.alloc_print(al, $"basalt-out/selfhost-cases-{name}{if (cfg.o2) "-o2" else ""}").!;
+    return fmt.alloc_print(al, $"basalt-out/selfhost-cases-{name}{if (cfg.o2) "-o2" else ""}");
 }
 
 // root 下的用例：_ 开头的不算；有 package.jsonc 的目录只有 main.bsl 是用例
-fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) void {
+fn collect_cases(al: mem.Allocator, dir: []const u8, out: *RawList([]const u8)) void {
     var blk = io.blocking();
     if (blk.stat(io.path.join(al, dir, "package.jsonc").!)) |_| {
         const main = io.path.join(al, dir, "main.bsl").!;
-        if (blk.stat(main)) |_| out.push(al, main).! else |_| {}
+        if (blk.stat(main)) |_| out.push(al, main) else |_| {}
         return;
     } else |_| {}
     for e in (blk.read_dir(al, dir) catch return) {
@@ -129,7 +129,7 @@ fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) voi
         if (e.is_dir) {
             collect_cases(al, p, out);
         } else if (e.name.ends_with(".bsl")) {
-            out.push(al, p).!;
+            out.push(al, p);
         }
     }
 }
@@ -142,20 +142,20 @@ const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
 pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cfg: *const Config) Tally {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    var pooled: List(usize) = .{};
-    var serial: List(usize) = .{};
+    var pooled = List(usize).init(al);
+    var serial = List(usize).init(al);
     for f, i in files, [0..) {
         const text = io.read_file(io.blocking(), al, f) catch "";
         const alone = text.index_of("// #fuzz") != null or text.index_of("// #hot:") != null;
-        if (alone) serial.push(al, i).! else pooled.push(al, i).!;
+        if (alone) serial.push(i) else pooled.push(i);
     }
     var jobs = thread.cpu_count();
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
-    const results = mem.alloc(al, ?Outcome, files.len).!;
+    const results = mem.alloc(al, ?Outcome, files.len);
     for *r in results { r.* = null; }
     var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .results };
-    var threads: List(?thread.Thread(void)) = .{};
-    for _ in [1..#min(jobs, #max(pooled.items.len, 1))) { threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!; }
+    var threads = List(?thread.Thread(void)).init(al);
+    for _ in [1..#min(jobs, #max(pooled.items.len, 1))) { threads.push(thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null); }
     pool.work(); // 这个线程也干
     for *t in threads.items {
         if (t.*) |*x| x.join();
@@ -166,21 +166,21 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
     if (files.len > 20) {
-        var order: List(Took) = .{};
-        for r, i in results, [0..) { order.push(al, .{ .seconds = r.!.seconds, .i }).!; }
+        var order = List(Took).init(al);
+        for r, i in results, [0..) { order.push(.{ .seconds = r.!.seconds, .i }); }
         order.items.sort_by(|x, y| => x.seconds > y.seconds);
         for t in order.items[0..#min(10, order.items.len)] {
             if (t.seconds < 2) break;
             const tenths = (t.seconds * 10) as u64;
             io.println($"slow {tenths / 10}.{tenths % 10} s  {rel_of(root, files[t.i])}");
         }
-        order.deinit(al);
+        order.deinit();
     }
     for r in results { mem.free(heap.gpa(), r.!.text); }
     const exit_value: Tally = pool.tally;
-    threads.deinit(al);
-    serial.deinit(al);
-    pooled.deinit(al);
+    threads.deinit();
+    serial.deinit();
+    pooled.deinit();
     arena.deinit();
     return exit_value;
 }
@@ -224,7 +224,7 @@ const Pool = struct {
 
 // 一个用例自己的输出目录：用例路径里的 / 这些换成 _
 fn case_dir(al: mem.Allocator, out_dir: []const u8, file: []const u8) []const u8 {
-    return fmt.alloc_print(al, $"{out_dir}/{io.path.safe_name(al, file).!}").!;
+    return fmt.alloc_print(al, $"{out_dir}/{io.path.safe_name(al, file).!}");
 }
 
 fn rel_of(root: []const u8, file: []const u8) []const u8 {
@@ -238,53 +238,53 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     const al = arena.allocator();
     const t0 = time.Instant.now();
     const rel = rel_of(root, file);
-    const text = io.read_file(io.blocking(), al, file) catch { const exit_value: Outcome = .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n").! }; arena.deinit(); return exit_value; };
+    const text = io.read_file(io.blocking(), al, file) catch { const exit_value: Outcome = .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n") }; arena.deinit(); return exit_value; };
     const sp = parse_spec(al, text, cfg.target);
     if (!cfg.by_tag.selects(sp.tags.items)) { const exit_value: Outcome = .{ .kind = .skip, .text = &.{} }; arena.deinit(); return exit_value; }; // 标签没选上（slow 的默认不跑）
     if (sp.skip != null) { const exit_value: Outcome = .{ .kind = .skip, .text = &.{} }; arena.deinit(); return exit_value; }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
     // GPU 的用例（// #tags: gpu）要能用的 Vulkan 设备：建不起来的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；GitHub 的 Windows 机器
     // 有加载器、没有驱动；syntax.md 第 19.2 节）。交叉编译的也跳过：程序在 qemu 里载的是目标架构的 libvulkan，机器上没有
     if (has_tag(sp.tags.items, "gpu") and !cfg.no_run) {
-        if (!cfg.target.eql(platform.host)) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n").! }; arena.deinit(); return exit_value; };
-        if (!has_gpu()) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n").! }; arena.deinit(); return exit_value; };
+        if (!cfg.target.eql(platform.host)) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n") }; arena.deinit(); return exit_value; };
+        if (!has_gpu()) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n") }; arena.deinit(); return exit_value; };
     }
     const category = rel[0 .. rel.index_of("/") ?? rel.len];
-    var why: List(u8) = .{};
+    var why: RawList(u8) = .{};
     const run_one: Fn() Outcome = || => {
         var ok = true;
         const out_dir = cases_out(al, cfg);
         if (cfg.o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
             if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
-            if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n").! };
-            const r = build.build(g, file, .{ .release = true, .o2_again = true, .compile_only = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
+            if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n") };
+            const r = build.build(g, file, .{ .release = true, .o2_again = true, .compile_only = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache") });
             build.free_result(g, r);
             const seconds = (t0.elapsed().ns as f64) / 1e9;
-            if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
-            return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n").!, .seconds };
+            if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
+            return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n"), .seconds };
         }
         if (category == "lex" or category == "syntax") {
-            const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+            const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n") };
             ok = r.ok;
-            why.append_slice(al, r.why).!;
+            why.append_slice(al, r.why);
             mem.free(g, r.why);
         } else if (category == "sema") {
-            const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+            const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n") };
             ok = r.ok and r.skipped == 0;
-            why.append_slice(al, r.why).!;
-            if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n").!).!;
+            why.append_slice(al, r.why);
+            if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n"));
         } else if (category == "run") {
             ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
             if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
         } else if (category == "bare") {
-            if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n").! };
+            if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n") };
             ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
         } else {
             ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n"));
         }
         const seconds = (t0.elapsed().ns as f64) / 1e9;
-        if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
-        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}").!, .seconds };
+        if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
+        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}"), .seconds };
     };
     const outcome = run_one();
     why.deinit(al);
@@ -301,11 +301,11 @@ fn has_gpu() bool {
 
 // 一个用例的期望：// #output: …（可以几行）、// #exit: N、// #release（release 档也跑）、// #test（按测试构建编）、// #args: a b
 const Spec = struct {
-    outputs: List([]const u8) = .{},
+    outputs: RawList([]const u8) = .{},
     exit_code: u32 = 0,
     release: bool = false,
     tests: bool = false,
-    args: List([]const u8) = .{},
+    args: RawList([]const u8) = .{},
     sanitize: u8 = 0, // // #sanitize: address / thread
     profile: bool = false, // // #profile
     fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
@@ -313,11 +313,11 @@ const Spec = struct {
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
     pgo: bool = false, // // #pgo：release 档先插计数编、跑一遍，再按跑出来的计数编（build.md 第 4.6 节），跑这一遍查输出
     bench: bool = false, // // #bench：按 basalt bench 编（O2）跑两遍：--save=base 再 --baseline=base（每个 0.02 秒；时间不比，只比不变的几段）
-    hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
-    tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
+    hot_edits: RawList([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
+    tags: RawList(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
     cpu: []const u8 = "", // // #cpu: x86-64——按这个 CPU 档编（build 的 --cpu=）
-    targets: List([]const u8) = .{}, // // #targets: thumbv6m-none, thumbv7em-none——bare/ 的用例编给哪几个裸机目标（逗号分开）
+    targets: RawList([]const u8) = .{}, // // #targets: thumbv6m-none, thumbv7em-none——bare/ 的用例编给哪几个裸机目标（逗号分开）
     // // #only: windows / linux / x86_64 / aarch64 / aarch64-linux……：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有、x87 的 f80）
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
@@ -347,7 +347,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
         const at = ln.index_of("// #") ?? continue;
         const d = ln[at + 4 ..];
         if (d.starts_with("output:")) {
-            sp.outputs.push(al, d[7..].trim()).!;
+            sp.outputs.push(al, d[7..].trim());
         } else if (d.starts_with("exit:")) {
             sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
         } else if (d == "release") {
@@ -371,7 +371,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
         } else if (d.starts_with("targets:")) {
             var it = d["targets:".len..].split(",");
             while (it.next()) |x| {
-                if (x.trim().len != 0) sp.targets.push(al, x.trim()).!;
+                if (x.trim().len != 0) sp.targets.push(al, x.trim());
             }
         } else if (d.starts_with("only:")) {
             if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
@@ -382,7 +382,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
         } else if (d.starts_with("args:")) {
             var it = d[5..].trim().split(" ");
             while (it.next()) |x| {
-                if (x.len != 0) sp.args.push(al, x).!;
+                if (x.len != 0) sp.args.push(al, x);
             }
         } else if (d.starts_with("sanitize:")) {
             const which = d[9..].trim();
@@ -401,7 +401,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             sp.bench = true;
         } else if (d.starts_with("hot:")) {
             const e = d[4..];
-            if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
+            if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() });
         }
     }
     // 交叉编译（自己定的，先这样）：消毒器、覆盖率、模糊测试要目标版的 compiler-rt，剖析（Tracy）要目标版的 libstdc++，工具链里只有宿主的；
@@ -410,23 +410,23 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     return sp;
 }
 
-fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
-    if (tags.items.len > 0) tags.push(al, ',').!;
-    tags.append_slice(al, name).!;
+fn add_tag(al: mem.Allocator, tags: *RawList(u8), name: []const u8) void {
+    if (tags.items.len > 0) tags.push(al, ',');
+    tags.append_slice(al, name);
 }
 
 // // #pgo：插计数编、跑一遍（计数写进 <用例的输出目录>/pgo），返回给 --pgo-use 的文件夹；不行时记下原因、返回 null
-fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []const u8, why: *List(u8)) ?[]const u8 {
+fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []const u8, why: *RawList(u8)) ?[]const u8 {
     const dir = case_dir(al, out_dir, path);
-    const pgo = fmt.alloc_print(al, $"{dir}/pgo").!;
+    const pgo = fmt.alloc_print(al, $"{dir}/pgo");
     io.blocking().delete_tree(al, pgo) catch {}; // 上一次的计数
-    const g = build.build(a, path, .{ .release = true, .pgo_gen = true, .out_dir = dir, .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
+    const g = build.build(a, path, .{ .release = true, .pgo_gen = true, .out_dir = dir, .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache") });
     if (!g.ok) {
-        why.append_slice(al, "  build failed (release, --pgo-gen)\n").!;
+        why.append_slice(al, "  build failed (release, --pgo-gen)\n");
         return null;
     }
     var res = process.run_with(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-        why.append_slice(al, "  can't run the --pgo-gen build\n").!;
+        why.append_slice(al, "  can't run the --pgo-gen build\n");
         build.free_result(a, g);
         return null;
     };
@@ -437,15 +437,15 @@ fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []c
 }
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
-fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
+fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, cfg: *const Config, out_dir: []const u8, why: *RawList(u8)) bool {
     const target = cfg.target;
     const kind = if (release) "release" else "debug";
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
-        why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n"));
         return false;
     }
     if (cfg.no_run) { build.free_result(a, r); return true; }; // 只看编不编得过
@@ -453,58 +453,58 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     var code: i32 = 0;
     if (sp.fuzz) {
         // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
-        var out: List(u8) = .{};
-        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}").!;
+        var out: RawList(u8) = .{};
+        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}");
         io.blocking().delete_tree(al, corpus) catch {};
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
-        text = mem.dupe(al, u8, out.items).!;
+        text = mem.dupe(al, u8, out.items);
         out.deinit(al);
     } else if (sp.bench) {
-        const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench").!;
+        const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench");
         io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
-        const at = fmt.alloc_print(al, $"--bench-dir={dir}").!;
+        const at = fmt.alloc_print(al, $"--bench-dir={dir}");
         for which in ([_][]const u8{ "--save=base", "--baseline=base" }) {
             var res = process.run_with(io.blocking(), al, .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-                why.append_slice(al, "  can't run it\n").!;
+                why.append_slice(al, "  can't run it\n");
                 build.free_result(a, r);
                 return false;
             };
-            text = fmt.alloc_print(al, $"{text}{res.stdout}{res.stderr}").!;
+            text = fmt.alloc_print(al, $"{text}{res.stdout}{res.stderr}");
             code = #max(code, res.code as i32);
             res.deinit(al);
         }
     } else {
-        var argv: List([]const u8) = .{};
-        argv.append_slice(al, cfg.runner).!; // --runner：经它跑（adb 的包装这类）
-        argv.push(al, r.exe).!;
-        argv.append_slice(al, sp.args.items).!;
+        var argv = List([]const u8).init(al);
+        argv.append_slice(cfg.runner); // --runner：经它跑（adb 的包装这类）
+        argv.push(r.exe);
+        argv.append_slice(sp.args.items);
         if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
         var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(cfg.run_timeout_s) }) catch {
-            why.append_slice(al, "  can't run it\n").!;
-            argv.deinit(al);
+            why.append_slice(al, "  can't run it\n");
+            argv.deinit();
             build.free_result(a, r);
             return false;
         };
-        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}");
         if (res.timed_out) {
-            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: timed out after {cfg.run_timeout_s} s\n{text}").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: timed out after {cfg.run_timeout_s} s\n{text}"));
             res.deinit(al);
-            argv.deinit(al);
+            argv.deinit();
             build.free_result(a, r);
             return false;
         }
         code = res.code as i32;
         if (sp.coverage) {
             const report = build.coverage_report(a, r);
-            text = fmt.alloc_print(al, $"{text}{report}").!;
+            text = fmt.alloc_print(al, $"{text}{report}");
             mem.free(a, report);
         }
         res.deinit(al);
-        argv.deinit(al);
+        argv.deinit();
     }
-    if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
-        why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
+    if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata"))) {
+        why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n"));
         build.free_result(a, r);
         return false;
     }
@@ -514,61 +514,61 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
 }
 
 // 退出码、输出（标准输出 + 标准错误）里有每一段期望；kind 是报错里的档（debug、release、thumbv6m-none debug）
-fn expect_output(al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []const u8, code: i32, why: *List(u8)) bool {
+fn expect_output(al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []const u8, code: i32, why: *RawList(u8)) bool {
     var ok = true;
     if (code != sp.exit_code as i32) {
         ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n"));
     }
     for want in sp.outputs.items {
         if (text.index_of(want) == null) {
             ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n"));
         }
     }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n").!).!;
+    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n"));
     return ok;
 }
 
 // bare/ 的用例（syntax.md 第 19.3 节）：有 package.jsonc（写 "memory"）的目录，// #targets: 列的每个裸机目标各编一遍，
 // 在 qemu-system-arm 上那个目标的板子上跑：输出、退出码经 semihosting 出来，比法同 run/（#output、#exit、#release）
-fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
+fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, cfg: *const Config, out_dir: []const u8, why: *RawList(u8)) bool {
     if (sp.targets.items.len == 0) {
-        why.append_slice(al, "  a bare case lists its targets: // #targets: thumbv7em-none, thumbv6m-none\n").!;
+        why.append_slice(al, "  a bare case lists its targets: // #targets: thumbv7em-none, thumbv6m-none\n");
         return false;
     }
     var ok = true;
     for name in sp.targets.items {
         const t = platform.parse(name);
         if (t == null) {
-            why.append_slice(al, fmt.alloc_print(al, $"  unknown target '{name}'\n").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  unknown target '{name}'\n"));
             ok = false;
             continue;
         }
         const board = qemu_board(t);
         if (board == null) {
-            why.append_slice(al, fmt.alloc_print(al, $"  no qemu board for {name}\n").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  no qemu board for {name}\n"));
             ok = false;
             continue;
         }
         for release in ([_]bool{ false, true }) {
             if (release and !sp.release) continue;
-            const kind = fmt.alloc_print(al, $"{name} {if (release) "release" else "debug"}").!;
-            const r = build.build(a, path, .{ .release, .target = t, .out_dir = case_dir(al, fmt.alloc_print(al, $"{out_dir}/{t.name()}").!, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
+            const kind = fmt.alloc_print(al, $"{name} {if (release) "release" else "debug"}");
+            const r = build.build(a, path, .{ .release, .target = t, .out_dir = case_dir(al, fmt.alloc_print(al, $"{out_dir}/{t.name()}"), path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache") });
             if (!r.ok) {
-                why.append_slice(al, fmt.alloc_print(al, $"  build failed ({kind})\n").!).!;
+                why.append_slice(al, fmt.alloc_print(al, $"  build failed ({kind})\n"));
                 ok = false;
                 continue;
             }
             if (cfg.no_run) { build.free_result(a, r); continue; };
             const argv = [_][]const u8{ "qemu-system-arm", "-machine", board, "-nographic", "-semihosting-config", "enable=on,target=native", "-kernel", r.exe };
             var res = process.run_with(io.blocking(), al, .{ .argv = &argv, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(30) }) catch {
-                why.append_slice(al, fmt.alloc_print(al, $"  can't run qemu-system-arm ({kind})\n").!).!;
+                why.append_slice(al, fmt.alloc_print(al, $"  can't run qemu-system-arm ({kind})\n"));
                 ok = false;
                 build.free_result(a, r);
                 continue;
             };
-            if (!expect_output(al, sp, kind, fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!, res.code as i32, why)) ok = false;
+            if (!expect_output(al, sp, kind, fmt.alloc_print(al, $"{res.stdout}{res.stderr}"), res.code as i32, why)) ok = false;
             res.deinit(al);
             build.free_result(a, r);
         }
@@ -594,26 +594,26 @@ fn on_path(al: mem.Allocator, name: []const u8) bool {
 
 // // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
-fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
-    const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}").!).!;
+fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *RawList(u8)) bool {
+    const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}")).!;
     if (!io.exists(io.blocking(), self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;
     }
     var blk = io.blocking();
-    const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
+    const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases");
     io.blocking().make_path(dir) catch {};
-    const copy = fmt.alloc_print(al, $"{dir}/{io.path.file_name(path)}").!;
+    const copy = fmt.alloc_print(al, $"{dir}/{io.path.file_name(path)}");
     var text: []const u8 = (io.read_file(blk, al, path) catch {
-        why.append_slice(al, "  can't read the case\n").!;
+        why.append_slice(al, "  can't read the case\n");
         return false;
     });
     io.write_atomic(blk, al, copy, text) catch {
-        why.append_slice(al, fmt.alloc_print(al, $"  can't write {copy}\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  can't write {copy}\n"));
         return false;
     };
-    var child = process.spawn(blk, .{ .argv = &.{ self_exe, "run", "--hot", fmt.alloc_print(al, $"--out-dir={out_dir}").!, copy }, .stdout = .pipe, .stderr = .pipe }) catch {
-        why.append_slice(al, fmt.alloc_print(al, $"  can't start {self_exe}\n").!).!;
+    var child = process.spawn(blk, .{ .argv = &.{ self_exe, "run", "--hot", fmt.alloc_print(al, $"--out-dir={out_dir}"), copy }, .stdout = .pipe, .stderr = .pipe }) catch {
+        why.append_slice(al, fmt.alloc_print(al, $"  can't start {self_exe}\n"));
         return false;
     };
     // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
@@ -646,19 +646,19 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     if (t2) |*t| t.join();
     blk.close(child.stdout.!);
     blk.close(child.stderr.!);
-    const got = fmt.alloc_print(al, $"{out.text()}{err.text()}").!;
+    const got = fmt.alloc_print(al, $"{out.text()}{err.text()}");
     var ok = true;
     if (code != sp.exit_code as i32 or timed_out) {
         ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n"));
     }
     for want in sp.outputs.items {
         if (got.index_of(want) == null) {
             ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n").!).!;
+            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n"));
         }
     }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n").!).!;
+    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n"));
     const exit_value = ok;
     err.deinit();
     out.deinit();
@@ -672,7 +672,7 @@ fn apply_edit(al: mem.Allocator, text: []const u8, e: [2][]const u8) []const u8 
         const at = from + rel;
         var bol = at;
         while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
-        if (text[bol..at].index_of("// #hot") == null) return fmt.alloc_print(al, $"{text[0..at]}{e[1]}{text[at + e[0].len ..]}").!;
+        if (text[bol..at].index_of("// #hot") == null) return fmt.alloc_print(al, $"{text[0..at]}{e[1]}{text[at + e[0].len ..]}");
         from = at + 1;
     }
     return text;
@@ -682,7 +682,7 @@ fn apply_edit(al: mem.Allocator, text: []const u8, e: [2][]const u8) []const u8 
 const Capture = struct {
     a: mem.Allocator,
     mu: sync.Mutex = .{},
-    buf: List(u8) = .{},
+    buf: RawList(u8) = .{},
 
     fn drain(self: *Capture, f: io.File) void {
         var chunk: [4096]u8 = undefined;
@@ -690,7 +690,7 @@ const Capture = struct {
             const n = f.read(io.blocking(), &chunk) catch return;
             if (n == 0) return;
             var g = self.mu.lock();
-            self.buf.append_slice(self.a, chunk[0..n]).!;
+            self.buf.append_slice(self.a, chunk[0..n]);
             g.deinit();
         }
     }
@@ -737,7 +737,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;
     if (here != io.path.normalize(al, repo).!) { arena.deinit(); return; }; // 不在仓库根目录：跳过
-    var files: List([]const u8) = .{};
+    var files: RawList([]const u8) = .{};
     collect_cases(al, "tests/cases", &files);
     files.items.sort();
     var every = TagFilter{ .all = true }; // 连 slow 的一起

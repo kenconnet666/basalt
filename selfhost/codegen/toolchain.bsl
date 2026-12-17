@@ -39,12 +39,12 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     const dir = io.path.normalize(a, dir0).!;
     const name = if (builtin.os == .windows) llvm_mingw else if (builtin.os == .macos) llvm_macos else llvm_linux;
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
-    var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
-    if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
+    var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain"), process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
+    if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain");
     for b in bases {
         const base = b ?? continue;
         if (base.len == 0) continue;
-        const path = fmt.alloc_print(a, $"{base}/{name}/bin/{tool}{io.path.exe_suffix}").!;
+        const path = fmt.alloc_print(a, $"{base}/{name}/bin/{tool}{io.path.exe_suffix}");
         if (io.exists(io.blocking(), path)) return .{ .path, .root = base };
     }
     return null;
@@ -74,14 +74,14 @@ pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
 
 pub fn runtime_dir(a: mem.Allocator, start: []const u8, marker: []const u8) ?[]const u8 {
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
-        const d = fmt.alloc_print(a, $"{home}/runtime").!;
-        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}").!)) return d;
+        const d = fmt.alloc_print(a, $"{home}/runtime");
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}"))) return d;
     }
     var dir: []const u8 = io.path.normalize(a, start).!;
     var hops: u32 = 0;
     while (hops < 16) : (hops += 1) {
-        const d = fmt.alloc_print(a, $"{dir}/runtime").!;
-        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}").!)) return d;
+        const d = fmt.alloc_print(a, $"{dir}/runtime");
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}"))) return d;
         const up = io.path.parent(dir);
         if (up.len == 0 or up == dir) break;
         dir = up;
@@ -116,33 +116,33 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
     var blk = io.blocking();
     const arch = c.span(t.triple());
     const arch_name = arch[0 .. arch.index_of("-") ?? arch.len];
-    var inc = fmt.alloc_print(g, $"/usr/include/{arch_name}-linux-musl").!;
-    var lib = fmt.alloc_print(g, $"/usr/lib/{arch_name}-linux-musl").!;
+    var inc = fmt.alloc_print(g, $"/usr/include/{arch_name}-linux-musl");
+    var lib = fmt.alloc_print(g, $"/usr/lib/{arch_name}-linux-musl");
     var sysroot: ?[]const u8 = null;
     if (process.env_var(g, "BASALT_MUSL_SYSROOT") catch null) |r| {
         if (r.len != 0) {
             sysroot = r;
-            inc = fmt.alloc_print(g, $"{r}/usr/include").!;
-            lib = fmt.alloc_print(g, $"{r}/usr/lib").!;
+            inc = fmt.alloc_print(g, $"{r}/usr/include");
+            lib = fmt.alloc_print(g, $"{r}/usr/lib");
         }
     }
-    _ = blk.stat(fmt.alloc_print(g, $"{lib}/libc.a").!) catch return null;
+    _ = blk.stat(fmt.alloc_print(g, $"{lib}/libc.a")) catch return null;
     const bin = io.path.parent(clang); // clang 的资源目录：bin/../lib/clang/<主版本>
-    const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}").!;
-    var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
-    var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a").!;
+    const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}");
+    var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a");
+    var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a");
     if (blk.stat(unwind.!)) |_| {} else |_| unwind = null;
     if (blk.stat(builtins.!)) |_| {} else |_| {
         builtins = null;
         if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
-            const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc").!;
+            const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc");
             const triples = blk.read_dir(g, gcc) catch &.{};
             for td in triples {
-                const vers = blk.read_dir(g, fmt.alloc_print(g, $"{gcc}/{td.name}").!) catch continue;
+                const vers = blk.read_dir(g, fmt.alloc_print(g, $"{gcc}/{td.name}")) catch continue;
                 for vd in vers {
-                    const p = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc.a").!;
+                    const p = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc.a");
                     if (blk.stat(p)) |_| builtins = p else |_| {}
-                    const eh = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc_eh.a").!;
+                    const eh = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc_eh.a");
                     if (unwind == null) {
                         if (blk.stat(eh)) |_| unwind = eh else |_| {}
                     }
@@ -150,7 +150,7 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
             }
         }
     }
-    return .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins, .unwind };
+    return .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include"), .builtins, .unwind };
 }
 
 pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
@@ -165,7 +165,7 @@ pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
     }
     var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
     if (res.code != 0) { res.deinit(g); return null; };
-    const p = mem.dupe(g, u8, res.stdout.trim()).!;
+    const p = mem.dupe(g, u8, res.stdout.trim());
     sdk_path = p;
     const outcome: ?[]const u8 = p;
     res.deinit(g);

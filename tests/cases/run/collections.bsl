@@ -18,31 +18,31 @@ import std.core.mem;
 
 test "list" {
     const a = testing.allocator();
-    var xs: List(u32) = .{};
-    for i in [0..100) { (xs.push(a, i as u32) catch |err| { xs.deinit(a); return err; }); }
-    #expect(xs.len() == 100) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.items[42] == 42) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.pop().! == 99) catch |err| { xs.deinit(a); return err; };
-    xs.insert(a, 0, 1000) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.items[0] == 1000 and xs.items[1] == 0) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.remove(0) == 1000) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.swap_remove(0) == 0 and xs.items[0] == 98) catch |err| { xs.deinit(a); return err; };
-    xs.append_slice(a, &.{}) catch |err| { xs.deinit(a); return err; };
+    var xs = List(u32).init(a);
+    for i in [0..100) { (xs.push(i as u32)); }
+    #expect(xs.len() == 100) catch |err| { xs.deinit(); return err; };
+    #expect(xs.items[42] == 42) catch |err| { xs.deinit(); return err; };
+    #expect(xs.pop().! == 99) catch |err| { xs.deinit(); return err; };
+    xs.insert(0, 1000);
+    #expect(xs.items[0] == 1000 and xs.items[1] == 0) catch |err| { xs.deinit(); return err; };
+    #expect(xs.remove(0) == 1000) catch |err| { xs.deinit(); return err; };
+    #expect(xs.swap_remove(0) == 0 and xs.items[0] == 98) catch |err| { xs.deinit(); return err; };
+    xs.append_slice(&.{});
     const extra = [_]u32{ 7, 8 };
-    xs.append_slice(a, extra[0..]) catch |err| { xs.deinit(a); return err; };
-    #expect(xs.last().! == 8) catch |err| { xs.deinit(a); return err; };
-    var copy = xs.clone(a) catch |err| { xs.deinit(a); return err; };
-    #expect(copy.len() == xs.len()) catch |err| { copy.deinit(a); xs.deinit(a); return err; };
-    var taken = mem.replace(&copy, .{}); // 拿走：原处是空的，拿走的归这里放（测试分配器查漏放、放两次）
+    xs.append_slice(extra[0..]);
+    #expect(xs.last().! == 8) catch |err| { xs.deinit(); return err; };
+    var copy = xs.clone();
+    #expect(copy.len() == xs.len()) catch |err| { copy.deinit(); xs.deinit(); return err; };
+    var taken = mem.replace(&copy, List(u32).init(a)); // 拿走：原处是空的，拿走的归这里放（测试分配器查漏放、放两次）
     const run_checks: Fn() !void = || => {
         try #expect(copy.is_empty() and taken.len() == xs.len());
         xs.clear();
         try #expect(xs.is_empty() and xs.pop() == null);
     };
     const result = run_checks();
-    taken.deinit(a);
-    copy.deinit(a);
-    xs.deinit(a);
+    taken.deinit();
+    copy.deinit();
+    xs.deinit();
     return result;
 }
 
@@ -50,16 +50,16 @@ test "hash map" {
     const a = testing.allocator();
     var ages: HashMap([]const u8, u32) = .{};
     const run_checks: Fn() !void = || => {
-        try ages.put(a, "ada", 36);
-        try ages.put(a, "linus", 54);
-        try ages.put(a, "ada", 37); // 换掉值
+        ages.put(a, "ada", 36);
+        ages.put(a, "linus", 54);
+        ages.put(a, "ada", 37); // 换掉值
         try #expect(ages.len() == 2);
         try #expect(ages.get("ada").! == 37);
         try #expect(ages.get("grace") == null);
         ages.get_ptr("linus").!.* += 1;
         try #expect(ages.get("linus").! == 55);
         try #expect(ages.remove("ada").! == 37);
-        try ages.put(a, "ada", 38);
+        ages.put(a, "ada", 38);
         const gone = ages.remove_entry("ada").!;
         try #expect(gone.key == "ada" and gone.value == 38 and ages.remove_entry("ada") == null);
         try #expect(!ages.contains("ada") and ages.len() == 1);
@@ -77,7 +77,7 @@ test "很多键" {
     const a = testing.allocator();
     var m: HashMap(u64, u64) = .{};
     const run_checks: Fn() !void = || => {
-        for i in [0..10_000) { (try m.put(a, i * 7, i)); }
+        for i in [0..10_000) { (m.put(a, i * 7, i)); }
         try #expect(m.len() == 10_000);
         for i in [0..10_000) { (try #expect(m.get(i * 7).! == i)); }
         for i in [0..10_000) {
@@ -85,7 +85,7 @@ test "很多键" {
         }
         try #expect(m.len() == 6666);
         try #expect(m.get(3 * 7) == null and m.get(4 * 7).! == 4);
-        for i in [0..5000) { (try m.put(a, i * 7, i + 1)); } // 删过的格子再用
+        for i in [0..5000) { (m.put(a, i * 7, i + 1)); } // 删过的格子再用
         try #expect(m.len() == 8333);
         m.clear();
         try #expect(m.is_empty() and m.get(7) == null);
@@ -102,7 +102,7 @@ test "结构体当键" {
     const a = testing.allocator();
     var grid: HashMap(Cell, []const u8) = .{};
     const run_checks: Fn() !void = || => {
-        try grid.put(a, .{ .x = 1, .y = 2 }, "tree");
+        grid.put(a, .{ .x = 1, .y = 2 }, "tree");
         try #expect(grid.get(.{ .x = 1, .y = 2 }).! == "tree");
         try #expect(grid.get(.{ .x = 2, .y = 1 }) == null);
     };
@@ -115,13 +115,13 @@ test "set" {
     const a = testing.allocator();
     var seen: Set([]const u8) = .{};
     const run_checks: Fn() !void = || => {
-        try #expect(!(try seen.put(a, "a")));
-        try #expect(try seen.put(a, "a"));
-        _ = try seen.put(a, "b");
+        try #expect(!(seen.put(a, "a")));
+        try #expect(seen.put(a, "a"));
+        _ = seen.put(a, "b");
         try #expect(seen.len() == 2 and seen.contains("b"));
         try #expect(seen.remove("a") and !seen.contains("a"));
-        const owned = try mem.dupe(a, u8, "own"); // 自己的一份当键：take 还回来、放掉
-        _ = try seen.put(a, owned);
+        const owned = mem.dupe(a, u8, "own"); // 自己的一份当键：take 还回来、放掉
+        _ = seen.put(a, owned);
         const back = seen.take("own").!;
         try #expect(back.ptr == owned.ptr and seen.take("own") == null);
         mem.free(a, back);
@@ -139,14 +139,14 @@ test "保序的" {
     const a = testing.allocator();
     var m: ArrayHashMap([]const u8, u32) = .{};
     const run_checks: Fn() !void = || => {
-        try m.put(a, "c", 3);
-        try m.put(a, "a", 1);
-        try m.put(a, "b", 2);
-        try m.put(a, "a", 10);
+        m.put(a, "c", 3);
+        m.put(a, "a", 1);
+        m.put(a, "b", 2);
+        m.put(a, "a", 10);
         try #expect(m.items()[1].value == 10);
         try #expect(m.remove("c").! == 3);
         try #expect(m.items()[0].key == "a" and m.get("b").! == 2);
-        try m.put(a, "d", 4);
+        m.put(a, "d", 4);
         try #expect(m.swap_remove("a").! == 10);
         try #expect(m.items()[0].key == "d" and m.get("d").! == 4 and m.len() == 2);
     };
@@ -159,13 +159,13 @@ test "遍历时改了会 panic" {
     const a = testing.allocator();
     var m: HashMap(u32, u32) = .{};
     const run_checks: Fn() !void = || => {
-        try m.put(a, 1, 1);
+        m.put(a, 1, 1);
         var it = m.iter();
         while (it.next()) |e| e.value += 1;
         try #expect(m.get(1).! == 2);
         it = m.iter();
         _ = it.next();
-        try m.put(a, 2, 2);
+        m.put(a, 2, 2);
         _ = it.next();
     };
     const result = run_checks();

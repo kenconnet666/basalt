@@ -9,7 +9,7 @@
 import std.io;
 import std.core.mem;
 import std.core.json;
-import std.core.collections.List;
+import std.core.collections.RawList;
 
 const Any = union(enum) {
     number: i64,
@@ -59,7 +59,7 @@ pub fn main() !void {
     const t = json.parse(Any, a, "\"hi\"", .{}) catch |cause| { arena.deinit(); return cause; };
     const z = json.parse(Any, a, "null", .{}) catch |cause| { arena.deinit(); return cause; };
     const l = json.parse(Any, a, "[1.5, 2]", .{}) catch |cause| { arena.deinit(); return cause; };
-    var buf: List(u8) = .{};
+    var buf: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &buf, .a };
     json.write(w.writer(), l) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
     io.println($"untagged {n.number} | {t.text} | {show_any(z)} | {buf.items}");
@@ -70,7 +70,7 @@ pub fn main() !void {
     const e = json.parse(Shape, a, "{\"kind\": \"empty\"}", .{}) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_main: Fn() !void = || => {
         var ow = io.ListWriter{ .list = &out, .a };
         try json.write(ow.writer(), c);

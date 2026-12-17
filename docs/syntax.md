@@ -90,7 +90,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 @return 面积                         返回值（@returns 一样）
 @error overflow 结果装不下           会返回的错误（错误集里的名字）
 @example                             下面几行是例子的代码（到下一个标签）
-    const a = area(3, 4) catch |err| return err;
+    const a = try area(3, 4);
 @see Size                            相关的声明
 *//
 pub fn area(w: u32, h: u32) !u32 { … }
@@ -992,7 +992,7 @@ fn example() u32 {
 }
 ```
 
-例如 `io.ListWriter{ .list = &out, .a }`。字段 `list` 要求 `*List(u8)`，变量 `out` 是 `List(u8)`，取地址让写入器更新原列表的长度、容量和数据指针。如果已有 `p: *List(u8)`，直接写 `.list = p`。字段 `a` 要求 `mem.Allocator`，同名变量已经是这个接口值，`.a` 就是 `.a = a`。复制接口值仍使用同一个分配器。取地址不会分配内存，也不会延长变量的寿命。
+例如 `io.ListWriter{ .list = &out, .a }`。字段 `list` 要求 `*RawList(u8)`，变量 `out` 是 `RawList(u8)`，取地址让写入器更新原列表的长度、容量和数据指针。如果已有 `p: *RawList(u8)`，直接写 `.list = p`。字段 `a` 要求 `mem.Allocator`，同名变量已经是这个接口值，`.a` 就是 `.a = a`。复制接口值仍使用同一个分配器。取地址不会分配内存，也不会延长变量的寿命。
 
 | basalt | C |
 |---|---|
@@ -1502,16 +1502,19 @@ pub fn max(a: $T, b: T) T {
 }
 
 pub const List(T: type) = struct {
-    items: []T,
-    cap: usize,
+    items: []T = &.{},
+    cap: usize = 0,
+    a: mem.Allocator,
 
-    pub fn push(self: *Self, a: mem.Allocator, x: T) !void { … }
+    pub fn init(a: mem.Allocator) Self { return .{ .a }; }
+    pub fn push(self: *Self, x: T) void { … }        // 内存不够停下；要接住用 try_push
 };
 
-fn demo(a: mem.Allocator) !void {
+fn demo(a: mem.Allocator) void {
     const m = max(3 as i32, 7);
-    var xs: List(u32) = .{ .items = &.{}, .cap = 0 };
-    xs.push(a, 5) catch |err| return err;
+    var xs = List(u32).init(a);
+    defer xs.deinit();
+    xs.push(5);
 }
 ```
 
@@ -1570,7 +1573,7 @@ pub const Shape = interface {
     fn area(self: *const Self) f32;
     fn name(self: *const Self) []const u8;
     fn describe(self: *const Self, w: io.Writer) !void {        // 写了函数体的是默认实现（类型能覆盖），用上面两个实现
-        w.print($"{self.name()}：{self.area()}") catch |err| return err;
+        try w.print($"{self.name()}：{self.area()}");
     }
 };
 
@@ -1844,7 +1847,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 
 ```zig
 fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) !void {
-    button.on_click = #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}")) catch |err| return err;
+    button.on_click = try #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}"));
 }
 // 不要了：#fn_free(a, button.on_click);
 ```
@@ -1888,14 +1891,14 @@ for name in (from u in users where u.age >= 18 select u.name) {
 }
 
 // 2) 要结果：into list(a) 收进 List；orderby 先收再排
-const adults = from u in users
+const adults = try from u in users
     where u.age >= 18
     orderby u.name
     select u
-    into list(a) catch |err| return err;
+    into list(a);
 
 // 3) group by：按键分组（运行时的哈希表）
-const by_city = from u in users group u by u.city into map(a) catch |err| return err;
+const by_city = try from u in users group u by u.city into map(a);
 ```
 
 ```c
@@ -1937,13 +1940,13 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 /* 出错：每组的 List 和表都放掉，交出错误 */
 ```
 
-- 数据源：数组、切片、`lo..hi`、`List`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
+- 数据源：数组、切片、`lo..hi`、`List` / `RawList`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
 - `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
 - `for y in (查询)` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
-- `into list(a)` 的结果是 `mem.Error!List(T)`（`T` 是 `select` 的值的类型）：`push` 出错时跳出、放掉已经收的、交出错误。`List` 来自 `std.core.collections`（用了 std 就有）。
+- `into list(a)` 的结果是 `!RawList(T)`（`T` 是 `select` 的值的类型）：用 `try_push` 收，分配失败时跳出、放掉已经收的、交出 `error.out_of_memory`。`RawList` 来自 `std.core.collections`（用了 std 就有）。
 - `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
-- `group e by k into map(a)`：结果是 `mem.Error!HashMap(K, List(V))`——按键找组（没有就放一个空的 `List`），`push` 进去；出错时每组的 `List` 和表都放掉。`group` 只能在查询的最后（接着 `into map(a)`）。
+- `group e by k into map(a)`：结果是 `!HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`try_push` 进去；出错时每组的列表和表都放掉。`group` 只能在查询的最后（接着 `into map(a)`）。
 
 ### 14.1 查询当值、聚合、方法链、异步序列、翻成 SQL
 
@@ -1963,17 +1966,17 @@ const oldest = from u in users select u.age into max;           // ?T：没有�
 const any_admin = from u in users select u.is_admin into any;
 
 // 3) 方法链和查询均可使用。zip、take_while 等组合由库提供。
-const pairs = seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a) catch |err| return err;
+const pairs = try seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a);
 
 // 4) 异步序列
-for await msg in conn.messages() { handle(msg) catch |err| return err; }
+try for await msg in conn.messages() { handle(msg); }
 
 // 5) 数据源是数据库的表：编译期翻成 SQL（ORM 那批）
-const rows = from u in db.users
+const rows = try from u in db.users
     where u.age >= min_age and u.name.starts_with("张")
     orderby u.id
     select .{ u.id, u.name }
-    into list(a) catch |err| return err; // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
+    into list(a); // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
 ```
 
 - **查询当值**：编译器把展开出来的循环包成一个生成器（`co.Gen(T)`，`select` 的地方就是 `yield`）。调用方当场消费、内联得进来时，LLVM 把帧的分配消掉、和手写循环一样（llvm.md 第 2 节的验证）；
@@ -2118,7 +2121,7 @@ pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) !void {
     for p in comptime plan.params {
         if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"参数 {p.name} 没给");
     }
-    var stmt = tx.prepare(plan.text) catch |err| return err;         // "update acct set bal = bal - ? where id = ?"
+    var stmt = try tx.prepare(plan.text);         // "update acct set bal = bal - ? where id = ?"
     for p, i in comptime plan.params, [0..) {
         stmt.bind(i, #field(args, p.name)) catch |err| {
             stmt.finish();
@@ -2220,7 +2223,7 @@ pub const User = schema.Infer(user_schema);         // struct { name: []const u8
 
 var issues: [4]schema.Issue = undefined;
 const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
-const u2 = user_schema.parse(a, json_text, &issues) catch |err| return err; // 解析（std.core.json）+ 校验
+const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.core.json）+ 校验
 
 // 已经有结构体时反过来：从类型推 schema，要加限制的字段用 with 换掉
 const book_schema = comptime schema.of(Book).with(.{
@@ -2345,10 +2348,10 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 
 字符串：
 - 字面量直接能给 `[*:0]const u8`（字面量本来就以 0 结尾）：`sqlite.exec(db, "begin", …)` → `sqlite3_exec(db, "begin", …)`；
-- 切片给 C：`const z = c.dupe_z(a, s) catch |err| return err;`，用完调用 `c.free_z(a, z);`（`z` 是 `[:0]u8`，`z.ptr` 是 `[*:0]u8`）；
+- 切片给 C：`const z = c.dupe_z(a, s);`，用完调用 `c.free_z(a, z);`（`z` 是 `[:0]u8`，`z.ptr` 是 `[*:0]u8`）；
 - C 给回来的：`c.span(p)` 给 `[:0]const u8`（不拷贝，长度是 `strlen(p)`）。还没做：栈上缓冲的 `c.buf_z(&buf, s)`。
 
-运行时才载的库：`var lib = c.Library.open("x.dll") catch |err| return err;`，用完所有符号再调用 `lib.deinit();`，`lib.symbol(*fn (i32) i32, "abs")` 给 `?*fn (i32) i32`
+运行时才载的库：`var lib = try c.Library.open("x.dll");`，用完所有符号再调用 `lib.deinit();`，`lib.symbol(*fn (i32) i32, "abs")` 给 `?*fn (i32) i32`
 （`GetProcAddress` / `dlsym` 的结果写 `as` 转成函数指针，照 C 的调用约定调）。
 
 指针之间的转换也写 `as`：`ud as *u32` → `(uint32_t *)ud`。
@@ -2401,7 +2404,7 @@ pub const Db = struct {
 };
 
 fn demo(x: i64) !void {
-    var db = Db.open("app.db") catch |err| return err;
+    var db = try Db.open("app.db");
     const result = db.exec("insert into t values ({x})", .{ .x = x });
     db.close();
     return result;
@@ -2537,7 +2540,7 @@ fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize    
 
 ```zig
 test "geo：dot 垂直的是 0" {
-    #expect(dot(.{ .x = 1, .y = 0 }, .{ .x = 0, .y = 1 }) == 0) catch |err| return err;
+    try #expect(dot(.{ .x = 1, .y = 0 }, .{ .x = 0, .y = 1 }) == 0);
 }
 ```
 
@@ -2559,9 +2562,9 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   ```zig
   fuzz "json：解析任意字节不崩、解出来的再写回去一样" |data| {
       const v = json.parse(testing.allocator(), data) catch return;
-      const bytes = json.write(testing.allocator(), v) catch |err| return err;
-      const copy = json.parse(testing.allocator(), bytes) catch |err| return err;
-      #expect(json.equal(v, copy)) catch |err| return err;
+      const bytes = try json.write(testing.allocator(), v);
+      const copy = try json.parse(testing.allocator(), bytes);
+      try #expect(json.equal(v, copy));
   }
   ```
 
@@ -2622,15 +2625,15 @@ _ = #atomic_rmw(&hits, .add, 1, .relaxed);
 
 fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
     return tasks.group(pool, |g| => {
-        const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
-        lv.mesh = mesh.wait() catch |err| return err;
+        const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });
+        lv.mesh = try mesh.wait();
     });
 }
 
 fn patrol(e: *Enemy) co.Error!void {                              // 按帧推进的脚本（有栈协程，co.spawn 起）
     while (true) {
-        e.walk_to(.{ .x = 0 });  co.wait_frames(60) catch |err| return err;          // 被取消时返回 error.canceled
-        e.walk_to(.{ .x = 10 }); co.wait_frames(60) catch |err| return err;
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);          // 被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
 ```
@@ -2818,8 +2821,8 @@ pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void 
 }
 
 // 宿主（普通的 basalt 程序）
-var k = dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale") catch |err| return err;
-k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 }) catch |err| return err;   // 缓冲按先后绑定，2.0 进 push constant
+var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先后绑定，2.0 进 push constant
 ```
 
 | basalt | IR / SPIR-V |
@@ -2851,7 +2854,7 @@ k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 }) catch |err| return err;
   （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定在 `std/gpu/vulkan.bsl`，照 Khronos 的 `vulkan_core.h` 手写计算用到的四十几个函数）：
 
   ```basalt
-  var dev = gpu.Device.init(a) catch |err| return err;                       // 第一个有计算队列的 GPU
+  var dev = try gpu.Device.init(a);                       // 第一个有计算队列的 GPU
   var out = dev.buffer(f32, n) catch |err| {
       dev.deinit();
       return err;

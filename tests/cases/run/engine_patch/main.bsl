@@ -6,7 +6,7 @@
 // #output: 2 passed, 0 failed
 import std.core.mem;
 import std.core.testing;
-import std.core.{List};
+import std.core.{List, RawList};
 import engine.patch;
 
 const Patch = patch.Patch;
@@ -53,13 +53,13 @@ const Rng = struct {
 };
 
 // 在 s 上随机做几处不重叠的替换，返回补丁（新文字写回 s）
-fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
+fn random_edits(a: mem.Allocator, rng: *Rng, s: *RawList(u8)) !Patch {
     var cuts: [8]usize = undefined;
     const n = rng.below(5);
     for k in [0 .. 2 * n) { cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1); }
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     const run_random_edits: Fn() !Patch = || => {
         var pos: usize = 0;
         var k: usize = 0;
@@ -67,21 +67,21 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
             const lo = #max(cuts[k], pos);
             const hi = #max(cuts[k + 1], lo);
             if (k > 0 and lo == pos and !p.is_empty() and p.edits.last().!.old_end == lo) continue; // 不要首尾相接的两段（规范形式）
-            try out.append_slice(a, s.items[pos..lo]);
+            out.append_slice(s.items[pos..lo]);
             const ins = rng.below(4);
             const c = 'A' + (rng.below(26) as u8);
             const ns = out.len();
-            for _ in [0..ins) { (try out.push(a, c)); }
+            for _ in [0..ins) { (out.push(c)); }
             try p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() });
             pos = hi;
         }
-        try out.append_slice(a, s.items[pos..]);
+        out.append_slice(s.items[pos..]);
         s.clear();
-        try s.append_slice(a, out.items);
+        s.append_slice(a, out.items);
         return p;
     };
     const outcome = run_random_edits();
-    out.deinit(a);
+    out.deinit();
     if (outcome) |_| {} else |_| { p.deinit(a); }
     return outcome;
 }
@@ -98,16 +98,16 @@ fn sort_small(xs: []usize) void {
 
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
 fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) !bool {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var pos: usize = 0;
     for e in p.edits.items {
-        out.append_slice(a, old_text[pos..e.old_start]) catch |err| { out.deinit(a); return err; };
-        out.append_slice(a, new_text[e.new_start..e.new_end]) catch |err| { out.deinit(a); return err; };
+        out.append_slice(old_text[pos..e.old_start]);
+        out.append_slice(new_text[e.new_start..e.new_end]);
         pos = e.old_end;
     }
-    out.append_slice(a, old_text[pos..]) catch |err| { out.deinit(a); return err; };
+    out.append_slice(old_text[pos..]);
     const outcome: !bool = out.items == new_text;
-    out.deinit(a);
+    out.deinit();
     return outcome;
 }
 
@@ -115,12 +115,12 @@ test "随机组合和逐个应用的结果一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 11 };
     for _ in [0..500) {
-        var s0: List(u8) = .{};
-        for _ in [0..rng.below(40)) { (s0.push(a, 'a' + (rng.below(26) as u8)) catch |err| { s0.deinit(a); return err; }); }
-        var s1 = s0.clone(a) catch |err| { s0.deinit(a); return err; };
+        var s0: RawList(u8) = .{};
+        for _ in [0..rng.below(40)) { s0.push(a, 'a' + (rng.below(26) as u8)); }
+        var s1 = s0.clone(a);
         var p1 = random_edits(a, &rng, &s1) catch |err| { s1.deinit(a); s0.deinit(a); return err; };
         #expect(applies(a, &p1, s0.items, s1.items) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
-        var s2 = s1.clone(a) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
+        var s2 = s1.clone(a);
         var p2 = random_edits(a, &rng, &s2) catch |err| { s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         var c = p1.compose(a, &p2) catch |err| { p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         #expect(applies(a, &c, s0.items, s2.items) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };

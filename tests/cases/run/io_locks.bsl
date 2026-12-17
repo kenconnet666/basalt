@@ -156,7 +156,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try #expect(bd.last == 3);
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
-    var q = try io.Queue(u32).init(a, 4);
+    var q = io.Queue(u32).init(a, 4);
     const run_exercise: Fn() !void = || => {
         var sum: u64 = 0;
         var sm: io.Mutex = .{};
@@ -196,7 +196,7 @@ fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
 
 fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
     const fs = ev.io();
-    var q = io.Queue(u32).init(a, 4) catch return;
+    var q = io.Queue(u32).init(a, 4);
     var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch { q.deinit(a); return; };
     while (q.get(fs)) |v| sum.* += v;
     t.join();

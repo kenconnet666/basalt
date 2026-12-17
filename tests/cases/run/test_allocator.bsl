@@ -28,17 +28,17 @@ test "记录扩容、乱序释放和容量溢出" {
         try #expect(blocks[k][k] == 1);
         a.free(blocks[k], k + 1, 32);
     }
-    try #expect_error(error.out_of_memory, mem.alloc(a, u64, ~(0 as usize)));
+    try #expect_error(error.out_of_memory, mem.try_alloc(a, u64, ~(0 as usize)));
 }
 
 fn exchange(a: mem.Allocator, old: []u8) []u8 {
     mem.free(a, old);
-    return mem.dupe(a, u8, "worker").!;
+    return mem.dupe(a, u8, "worker");
 }
 
 test "线程之间交还同一批块" {
     const a = testing.allocator();
-    const old = try mem.dupe(a, u8, "origin");
+    const old = mem.dupe(a, u8, "origin");
     var t = try thread.spawn(mem.c_allocator(), .{}, exchange, .{ a, old });
     const back = t.join();
     #expect(back == "worker") catch |err| { mem.free(a, back); return err; };
@@ -46,7 +46,7 @@ test "线程之间交还同一批块" {
 }
 
 test "泄漏报告只列十项" {
-    for n in [1..13) { _ = try mem.alloc(testing.allocator(), u8, n); }
+    for n in [1..13) { _ = mem.alloc(testing.allocator(), u8, n); }
 }
 
 test "错误大小" {
@@ -66,6 +66,6 @@ test "重复释放" {
 
 test "异常后仍可正常分配" {
     const a = testing.allocator();
-    const p = try mem.alloc(a, u8, 42);
+    const p = mem.alloc(a, u8, 42);
     mem.free(a, p);
 }

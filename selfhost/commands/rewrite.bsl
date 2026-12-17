@@ -14,33 +14,34 @@ import std.core.mem;
 import std.core.text.{Edits};
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..syntax.format;
 import ..load;
 import ..driver.build;
+import ..platform;
 import ..driver.workspace;
 import ..sema.checker.{World};
 
 // fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check、C++ 版）
-fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
+fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
     if (paths.items.len > 1) return;
     const dir: []const u8 = if (paths.items.len == 0) "." else paths.items[0];
-    if (paths.items.len == 0) paths.push(al, dir).!;
+    if (paths.items.len == 0) paths.push(al, dir);
     const ms = workspace.members(al, dir) ?? return;
     paths.clear();
-    for m in ms { paths.push(al, io.path.join(al, dir, m).!).!; }
+    for m in ms { paths.push(al, io.path.join(al, dir, m).!); }
 }
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var check = false;
-    var paths: List([]const u8) = .{};
+    var paths: RawList([]const u8) = .{};
     for x in args {
-        if (x == "--check") check = true else paths.push(al, x).!;
+        if (x == "--check") check = true else paths.push(al, x);
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
-    var files: List([]const u8) = .{};
+    var files: RawList([]const u8) = .{};
     for p in paths.items { collect(al, p, &files); }
     files.items.sort();
     var changed: usize = 0;
@@ -81,23 +82,32 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var check = false;
-    var paths: List([]const u8) = .{};
-    var only: List([]const u8) = .{};
+    var target = platform.host; // --target=：只在那个平台上编的文件（*.posix.bsl、*.macos.bsl……）也能在这台机器上修
+    var paths: RawList([]const u8) = .{};
+    var only: RawList([]const u8) = .{};
     for x in args {
         if (x == "--check") {
             check = true;
+        } else if (x.strip_prefix("--target=")) |t| {
+            target = platform.parse(t) ?? {
+                io.eprintln($"error: unknown target '{t}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
+                paths.deinit(al);
+                only.deinit(al);
+                arena.deinit();
+                return 2;
+            };
         } else if (x.strip_prefix("--only=")) |codes| {
             for code in codes.split(",") {
-                if (code.len != 0) only.push(al, code).!;
+                if (code.len != 0) only.push(al, code);
             }
         } else {
-            paths.push(al, x).!;
+            paths.push(al, x);
         }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var got = Fixes{ .al, .only = only.items };
     for p in paths.items {
-        _ = build.build(a, p, .{ .check_only = true, .quiet = true, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
+        _ = build.build(a, p, .{ .check_only = true, .quiet = true, .target, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
     }
     var failed = false;
     var files: usize = 0;
@@ -106,16 +116,16 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     for *f in got.files.items {
         // 按位置排、同样的只留一处；和前一处重叠的不改
         f.edits.items.sort_by(|x, y| => x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
-        var keep: List(FileEdit) = .{};
+        var keep = List(FileEdit).init(al);
         for e in f.edits.items {
             if (keep.items.len != 0) {
                 const last = keep.items[^1];
                 if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
                 if (e.begin < last.end) continue; // 和前一处重叠
             }
-            keep.push(al, e).!;
+            keep.push(e);
         }
-        if (keep.items.len == 0) { keep.deinit(al); continue; };
+        if (keep.items.len == 0) { keep.deinit(); continue; };
         var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
         for e in keep.items { ed.replace(al, e.begin, e.end, e.text).!; }
         const text = ed.apply(al).!;
@@ -129,13 +139,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
                 io.eprintln($"error: can't write {shown}");
                 failed = true;
                 ed.deinit(al);
-                keep.deinit(al);
+                keep.deinit();
                 continue;
             };
             io.println($"fixed {keep.items.len} in {shown}");
         }
         ed.deinit(al);
-        keep.deinit(al);
+        keep.deinit();
     }
     if (check and applied != 0) io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
     const exit_value: u8 = if (failed or (check and applied != 0)) 1 else 0;
@@ -146,13 +156,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 }
 
 const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
-const FileFixes = struct { path: []const u8, text: []const u8, edits: List(FileEdit) = .{} };
+const FileFixes = struct { path: []const u8, text: []const u8, edits: RawList(FileEdit) = .{} };
 
 // 收到的改法：按文件（几个入口查到同一个文件时同样的改动后面去重）
 const Fixes = struct {
     al: mem.Allocator,
     only: []const []const u8 = &.{}, // 空的是都要
-    files: List(FileFixes) = .{},
+    files: RawList(FileFixes) = .{},
 
     fn wants(self: *const Fixes, code: []const u8) bool {
         return self.only.len == 0 or self.only.contains(code);
@@ -162,14 +172,14 @@ const Fixes = struct {
         for *f in self.files.items {
             if (f.path == path) return f;
         }
-        self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path).!, .text = mem.dupe(self.al, u8, text).! }).!;
+        self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path), .text = mem.dupe(self.al, u8, text) });
         const files = self.files.items; // 先放进局部变量：种子只认局部变量上的 [^1] 是能取地址的位置
         return &files[^1];
     }
 
     fn add(self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8) void {
         const f = self.file(path, text);
-        f.edits.push(self.al, .{ .begin, .end, .text = mem.dupe(self.al, u8, with).!, .title = mem.dupe(self.al, u8, title).! }).!;
+        f.edits.push(self.al, .{ .begin, .end, .text = mem.dupe(self.al, u8, with), .title = mem.dupe(self.al, u8, title) });
     }
 };
 
@@ -200,13 +210,13 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
 }
 
 // 路径是文件就是它；是文件夹就递归找 .bsl（跳过产物、依赖、. 开头的文件夹）
-fn collect(al: mem.Allocator, p: []const u8, out: *List([]const u8)) void {
+fn collect(al: mem.Allocator, p: []const u8, out: *RawList([]const u8)) void {
     const files = io.walk(io.blocking(), al, p, skip_in_tree) catch {
-        out.push(al, p).!; // 不是文件夹：当文件
+        out.push(al, p); // 不是文件夹：当文件
         return;
     };
     const base = if (p.starts_with("./")) p[2..] else p; // 显示时不带开头的 ./
-    for rel in files { out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!).!; }
+    for rel in files { out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!); }
 }
 
 fn skip_in_tree(e: io.WalkEntry) bool {
@@ -225,7 +235,7 @@ fn fix_test_dir(al: mem.Allocator, stamp: u64) ![]const u8 {
     try fs.make_path("basalt-out");
     var index: usize = 0;
     while (true) : (index += 1) {
-        const dir = try fmt.alloc_print(al, $"basalt-out/fix-test-{stamp}-{index}");
+        const dir = fmt.alloc_print(al, $"basalt-out/fix-test-{stamp}-{index}");
         fs.make_dir(dir) catch |err| {
             mem.free(al, dir);
             if (err != error.already_exists) return err;
@@ -332,7 +342,7 @@ fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool)
 }
 
 fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []const u8, clean: bool) ![]const u8 {
-    const file = try fmt.alloc_print(al, $"{dir}/app.bsl");
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
     try io.write_file(io.blocking(), file, before);
     try #expect(fix_cmd(a, &.{ "--check", file }) == 1);
     try #expect(fix_cmd(a, &.{file}) == 0);
@@ -347,7 +357,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
     var arena = mem.Arena.init(a);
     const before =
         \\import std.io;
-        \\import std.core.{List, mem};
+        \\import std.core.{RawList, mem};
         \\
         \\fn one() u32 {
         \\    return 1;
@@ -356,13 +366,13 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
         \\pub fn main() void {
         \\    const count: u32 = 2;
         \\    one();
-        \\    var xs: List(u32) = .{};
+        \\    var xs: RawList(u32) = .{};
         \\    _ = &xs;
         \\}
         \\
     ;
     const after =
-        \\import std.core.{List};
+        \\import std.core.{RawList};
         \\
         \\fn one() u32 {
         \\    return 1;
@@ -371,7 +381,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
         \\pub fn main() void {
         \\    const _count: u32 = 2;
         \\    _ = one();
-        \\    var xs: List(u32) = .{};
+        \\    var xs: RawList(u32) = .{};
         \\    _ = &xs;
         \\}
         \\

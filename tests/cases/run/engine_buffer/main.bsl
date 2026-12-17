@@ -199,16 +199,16 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 77 };
     var b = try Buffer.init(a, "seed text\n");
-    var past: List([]u8) = .{}; // 每一步的文字（自己的一份）
+    var past = List([]u8).init(a); // 每一步的文字（自己的一份）
     const release: Fn() void = || => {
         for s in past.items { mem.free(a, s); }
     };
-    var future: List([]u8) = .{};
+    var future = List([]u8).init(a);
     const release_next: Fn() void = || => {
         for s in future.items { mem.free(a, s); }
     };
     const run_checks: Fn() !void = || => {
-        try past.push(a, b.text().to_string(a));
+        past.push(b.text().to_string(a));
         for _ in [0..400) {
             const op = rng.below(10);
             if (op < 6) {
@@ -223,7 +223,7 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                     k = 1;
                 }
                 _ = try b.edit_one(at, end, ins[0..k], .{});
-                try past.push(a, b.text().to_string(a));
+                past.push(b.text().to_string(a));
                 for s in future.items { mem.free(a, s); }
                 future.clear();
             } else if (op < 8) {
@@ -232,7 +232,7 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                 if (got) |s| {
                     var sel = s;
                     sel.deinit(a);
-                    try future.push(a, past.pop().!);
+                    future.push(past.pop().!);
                 }
             } else {
                 const got = try b.redo();
@@ -240,15 +240,15 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                 if (got) |s| {
                     var sel = s;
                     sel.deinit(a);
-                    try past.push(a, future.pop().!);
+                    past.push(future.pop().!);
                 }
             }
             try #expect(b.text().equals(past.items[^1]));
         }
     };
     const result = run_checks();
-    release_next(); future.deinit(a);
-    release(); past.deinit(a);
+    release_next(); future.deinit();
+    release(); past.deinit();
     b.deinit();
     return result;
 }

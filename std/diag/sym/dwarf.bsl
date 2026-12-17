@@ -6,7 +6,7 @@
 
 import std.core.mem;
 import std.core.mem.leb128;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .frame;
 import .frame.{Frame};
 
@@ -261,10 +261,10 @@ pub const Dwarf = struct {
     units: []Unit,
 
     pub fn open(a: mem.Allocator, s: Sections) !Dwarf {
-        var units: List(Unit) = .{};
+        var units = List(Unit).init(a);
         const rollback: Fn() void = || => {
             for u in units.items { free_abbrevs(a, u.abbrevs); }
-            units.deinit(a);
+            units.deinit();
         };
         var cur = Cursor{ .order = s.order, .b = s.info };
         while (!cur.eof()) {
@@ -295,10 +295,10 @@ pub const Dwarf = struct {
             if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len) { rollback(); return error.bad_dwarf; };
             var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = parse_abbrevs(a, s.abbrev, abbrev_off as usize) catch |err| { rollback(); return err; } };
             read_root(&u, s);
-            units.push(a, u) catch { free_abbrevs(a, u.abbrevs); rollback(); return error.out_of_memory; };
+            units.push(u);
             cur.at = end;
         }
-        return .{ .a, .s, .units = units.to_owned_slice(a) catch { rollback(); return error.out_of_memory; } };
+        return .{ .a, .s, .units = units.to_owned_slice() };
     }
 
     pub fn deinit(self: *Dwarf) void {
@@ -307,7 +307,7 @@ pub const Dwarf = struct {
     }
 
     // 地址 → 帧（最里面的在前；内联的每层一帧）。没有这个地址的信息是 false。字符串拷进 out
-    pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) !bool {
+    pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) !bool {
         for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
             if (try self.lookup_unit(out, u, addr, frames)) return true;
@@ -467,17 +467,17 @@ pub const Dwarf = struct {
         return self.name_of(ou, od, depth + 1);
     }
 
-    fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *List(Frame)) !bool {
+    fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *RawList(Frame)) !bool {
         const Match = struct { die: Die, depth: u32 };
-        var stack: List(Match) = .{};
-        var best: List(Match) = .{}; // 走到过的最深的一串（走完整棵子树以后栈已经空了）
+        var stack = List(Match).init(out);
+        var best: RawList(Match) = .{}; // 走到过的最深的一串（走完整棵子树以后栈已经空了）
         var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
         var depth: u32 = 0;
         var skip_depth: ?u32 = null; // 在跳过的子树里：子树根的深度
         var first = true;
         while (cur.at < u.end and !cur.bad) {
             const d = self.read_die(u, &cur);
-            if (cur.bad) { best.deinit(out); stack.deinit(out); return error.bad_dwarf; };
+            if (cur.bad) { best.deinit(out); stack.deinit(); return error.bad_dwarf; };
             if (d.tag == 0) { // 子节点列表的结尾（或者读到编号 0）
                 if (depth == 0) break;
                 depth -= 1;
@@ -504,9 +504,9 @@ pub const Dwarf = struct {
                     }
                     continue;
                 }
-                stack.push(out, .{ .die = d, .depth }) catch { best.deinit(out); stack.deinit(out); return error.out_of_memory; };
+                stack.push(.{ .die = d, .depth });
                 best.clear();
-                best.append_slice(out, stack.items) catch { best.deinit(out); stack.deinit(out); return error.out_of_memory; };
+                best.append_slice(out, stack.items);
                 if (d.children) depth += 1 else _ = stack.pop();
             } else if (d.children) {
                 // 别的带子节点的 DIE（类型、命名空间…）：函数可能写在里面（C++ 的类、命名空间），进去找
@@ -514,10 +514,10 @@ pub const Dwarf = struct {
             }
         }
         // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
-        var funcs: List(Match) = .{};
+        var funcs = List(Match).init(out);
         const run_lookup_unit: Fn() !bool = || => {
             for m in best.items {
-                if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
+                if (m.die.tag != tag_lexical_block) funcs.push(m);
             }
             const lh = try self.line_header(out, u);
             var loc_file: []const u8 = "";
@@ -530,7 +530,7 @@ pub const Dwarf = struct {
             }
             if (funcs.items.len == 0) { // 没有函数的 DIE 盖着它（没带调试信息的函数名的代码）：行号表里有就给一个没有名字的帧，有行号总比没有好（对拍 llvm-symbolizer 时看到的）
                 if (loc_line == 0) return false;
-                frames.push(out, .{ .file = loc_file, .line = loc_line }) catch return error.out_of_memory;
+                frames.push(out, .{ .file = loc_file, .line = loc_line });
                 return true;
             }
             // 从里往外：最里面一帧的位置是行号表里的，往外一帧的位置是里面那个内联调用写的 call_file / call_line
@@ -539,12 +539,12 @@ pub const Dwarf = struct {
                 k -= 1;
                 const m = funcs.items[k];
                 frames.push(out, .{
-                    .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)) catch return error.out_of_memory,
+                    .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)),
                     .file = loc_file,
                     .line = loc_line,
                     .site = if (m.die.tag == tag_inlined_subroutine) m.die.off else 0,
                     .inlined = m.die.tag == tag_inlined_subroutine,
-                }) catch return error.out_of_memory;
+                });
                 if (m.die.tag == tag_inlined_subroutine) {
                     loc_file = if (lh != null) (try lh.path(out, u, m.die.call_file)) else "";
                     loc_line = m.die.call_line as u32;
@@ -553,9 +553,9 @@ pub const Dwarf = struct {
             return true;
         };
         const outcome = run_lookup_unit();
-        funcs.deinit(out);
+        funcs.deinit();
         best.deinit(out);
-        stack.deinit(out);
+        stack.deinit();
         return outcome;
     }
 
@@ -592,8 +592,8 @@ pub const Dwarf = struct {
         if (c.bad or h.opcode_base == 0 or h.line_range == 0) return error.bad_dwarf;
         h.std_lengths = sec[c.at..#min(c.at + h.opcode_base as usize - 1, sec.len)];
         c.skip(h.opcode_base as usize - 1);
-        var dirs: List([]const u8) = .{};
-        var files: List(LineFile) = .{};
+        var dirs: RawList([]const u8) = .{};
+        var files: RawList(LineFile) = .{};
         if (version >= 5) {
             try entries(out, &c, u, self.s, &dirs, null);
             try entries(out, &c, u, self.s, null, &files);
@@ -601,7 +601,7 @@ pub const Dwarf = struct {
             while (true) {
                 const d = c.cstr();
                 if (c.bad or d.len == 0) break;
-                dirs.push(out, d) catch return error.out_of_memory;
+                dirs.push(out, d);
             }
             while (true) {
                 const n = c.cstr();
@@ -609,12 +609,12 @@ pub const Dwarf = struct {
                 const dir = c.uleb();
                 _ = c.uleb(); // 修改时间
                 _ = c.uleb(); // 长度
-                files.push(out, .{ .name = n, .dir }) catch return error.out_of_memory;
+                files.push(out, .{ .name = n, .dir });
             }
         }
         if (c.bad) return error.bad_dwarf;
-        h.dirs = dirs.to_owned_slice(out) catch return error.out_of_memory;
-        h.files = files.to_owned_slice(out) catch return error.out_of_memory;
+        h.dirs = dirs.to_owned_slice(out);
+        h.files = files.to_owned_slice(out);
         return h;
     }
 
@@ -777,19 +777,19 @@ pub const Dwarf = struct {
 
     // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) ![]Var {
-        var vars: List(Var) = .{};
+        var vars = List(Var).init(out);
         const run_locals_at: Fn() ![]Var = || => {
             for *u in self.units {
                 if (!self.unit_contains(u, addr)) continue;
                 const Scope = struct { depth: u32, base: []const u8, site: usize };
-                var scopes: List(Scope) = .{};
+                var scopes = List(Scope).init(out);
                 var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
                 var depth: u32 = 0;
                 var skip_depth: ?u32 = null;
                 var first = true;
                 while (cur.at < u.end and !cur.bad) {
                     const d = self.read_die(u, &cur);
-                    if (cur.bad) { scopes.deinit(out); return error.bad_dwarf; };
+                    if (cur.bad) { scopes.deinit(); return error.bad_dwarf; };
                     if (d.tag == 0) {
                         if (depth == 0) break;
                         depth -= 1;
@@ -819,7 +819,7 @@ pub const Dwarf = struct {
                         const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
                         const owner = if (d.tag == tag_inlined_subroutine) d.off else if (d.tag == tag_subprogram or scopes.items.len == 0) 0 else scopes.items[^1].site;
                         if (d.children) {
-                            scopes.push(out, .{ .depth, .base, .site = owner }) catch { scopes.deinit(out); return error.out_of_memory; };
+                            scopes.push(.{ .depth, .base, .site = owner });
                             depth += 1;
                         }
                     } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth and scopes.items[^1].site == site) {
@@ -834,8 +834,8 @@ pub const Dwarf = struct {
                                 expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                             }
                             if (v.decode_in_frame(expr, scopes.items[^1].base)) {
-                                v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch { scopes.deinit(out); return error.out_of_memory; };
-                                vars.push(out, v) catch { scopes.deinit(out); return error.out_of_memory; };
+                                v.name = mem.dupe(out, u8, self.name_of(u, d, 0));
+                                vars.push(v);
                             }
                         }
                         if (d.children) depth += 1;
@@ -843,14 +843,14 @@ pub const Dwarf = struct {
                         depth += 1;
                     }
                 }
-                const exit_value: ![]Var = vars.to_owned_slice(out) catch { scopes.deinit(out); return error.out_of_memory; };
-                scopes.deinit(out);
+                const exit_value: ![]Var = vars.to_owned_slice();
+                scopes.deinit();
                 return exit_value;
             }
-            return vars.to_owned_slice(out) catch return error.out_of_memory;
+            return vars.to_owned_slice();
         };
         const outcome = run_locals_at();
-        if (outcome) |_| {} else |_| { vars.deinit(out); }
+        if (outcome) |_| {} else |_| { vars.deinit(); }
         return outcome;
     }
 
@@ -909,14 +909,14 @@ pub const Dwarf = struct {
                         7, 8 => .unsigned,
                         else => .other,
                     };
-                    return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind };
+                    return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind };
                 },
                 0x0f => { // pointer_type
                     const sz: u32 = if (d.byte_size != 0) #trunc(u32, d.byte_size) else 8;
                     return .{ .name = "*", .size = sz, .kind = .pointer, .target = if (d.type_ref) |t| t as u32 else 0 };
                 },
-                0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
-                0x04 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
+                0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
+                0x04 => return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
                 0x01 => return .{ .name = "array", .size = try self.array_bytes(at), .kind = .array, .target = if (d.type_ref) |t| #trunc(u32, t) else 0 },
                 else => break,
             }
@@ -926,7 +926,7 @@ pub const Dwarf = struct {
 
     // 结构体类型 DIE 的数据成员：名字、类型、偏移
     pub fn fields(self: *const Dwarf, out: mem.Allocator, off: u32) ![]frame.Field {
-        var list: List(frame.Field) = .{};
+        var list = List(frame.Field).init(out);
         const run_fields: Fn() ![]frame.Field = || => {
             var at = off as usize;
             var hops: u32 = 0;
@@ -951,16 +951,16 @@ pub const Dwarf = struct {
                         continue;
                     }
                     if (m.tag == 0x0d and depth == 1 and m.type_ref != null) { // DW_TAG_member
-                        list.push(out, .{ .name = mem.dupe(out, u8, m.name) catch return error.out_of_memory, .type_index = m.type_ref.! as u32, .offset = #trunc(u32, m.member_off) }) catch return error.out_of_memory;
+                        list.push(.{ .name = mem.dupe(out, u8, m.name), .type_index = m.type_ref.! as u32, .offset = #trunc(u32, m.member_off) });
                     }
                     if (m.children) depth += 1;
                 }
                 break;
             }
-            return list.to_owned_slice(out) catch return error.out_of_memory;
+            return list.to_owned_slice();
         };
         const outcome = run_fields();
-        if (outcome) |_| {} else |_| { list.deinit(out); }
+        if (outcome) |_| {} else |_| { list.deinit(); }
         return outcome;
     }
 
@@ -1038,10 +1038,10 @@ pub const Dwarf = struct {
 
     // 同一语句可能因越界检查、协程恢复分派等被拆到多个不连续的区间。
     // 每个实体函数或内联调用点只取首地址，防止一次执行连续停在同一行。
-    fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *List(u64), start: usize) !void {
+    fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *RawList(u64), start: usize) !void {
         const addresses = hits.items[start..];
         if (addresses.len < 2) return;
-        const owners = try mem.alloc(a, usize, addresses.len);
+        const owners = mem.alloc(a, usize, addresses.len);
         for *owner in owners { owner.* = 0; }
         var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
         while (cur.at < u.end and !cur.bad) {
@@ -1076,7 +1076,7 @@ pub const Dwarf = struct {
     }
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
-    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) !?u64 {
+    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*RawList(u64) = null) !?u64 {
         if (all != null) all.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
@@ -1084,15 +1084,15 @@ pub const Dwarf = struct {
             const h = (try self.line_header(out, u)) ?? continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
-            var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
+            var matches = List(?bool).init(out); // 文件号 → 路径结尾对不对（算过的缓存）
             var start = if (all != null) all.items.len else 0;
             while (next_row(h, &c, &st)) |e| {
                 if (e.end_seq or !e.is_stmt or e.line <= 0) continue;
                 const ln = e.line as u32;
                 if (ln < line or ln > best_line) continue;
-                while (matches.items.len <= e.file as usize) matches.push(out, null) catch { matches.deinit(out); return error.out_of_memory; };
+                while (matches.items.len <= e.file as usize) matches.push(null);
                 if (matches.items[e.file as usize] == null) {
-                    const path = h.path(out, u, e.file) catch |err| { matches.deinit(out); return err; };
+                    const path = h.path(out, u, e.file) catch |err| { matches.deinit(); return err; };
                     matches.items[e.file as usize] = path_ends_with(path, file_suffix);
                 }
                 if (!matches.items[e.file as usize].!) continue;
@@ -1101,15 +1101,15 @@ pub const Dwarf = struct {
                         all.clear();
                         start = 0;
                     }
-                    all.push(out, e.address) catch { matches.deinit(out); return error.out_of_memory; };
+                    all.push(out, e.address);
                 }
                 if (ln < best_line or (best != null and e.address < best)) {
                     best_line = ln;
                     best = e.address;
                 }
             }
-            if (all != null) (self.group_line(out, u, all, start) catch |err| { matches.deinit(out); return err; });
-            matches.deinit(out);
+            if (all != null) (self.group_line(out, u, all, start) catch |err| { matches.deinit(); return err; });
+            matches.deinit();
         }
         return best;
     }
@@ -1174,25 +1174,25 @@ const LineHeader = struct {
             name = f.name;
             if (f.dir != 0 and f.dir as usize - 1 < self.dirs.len) dir = self.dirs[f.dir as usize - 1];
         }
-        if (is_abs(name)) return mem.dupe(out, u8, name) catch return error.out_of_memory;
-        var b: List(u8) = .{};
+        if (is_abs(name)) return mem.dupe(out, u8, name);
+        var b = List(u8).init(out);
         if (dir.len != 0 and is_abs(dir)) {
-            b.append_slice(out, dir) catch return error.out_of_memory;
+            b.append_slice(dir);
         } else {
-            if (u.comp_dir.len != 0) b.append_slice(out, u.comp_dir) catch return error.out_of_memory;
+            if (u.comp_dir.len != 0) b.append_slice(u.comp_dir);
             if (dir.len != 0) {
-                if (b.items.len != 0) b.push(out, '/') catch return error.out_of_memory;
-                b.append_slice(out, dir) catch return error.out_of_memory;
+                if (b.items.len != 0) b.push('/');
+                b.append_slice(dir);
             }
         }
-        if (b.items.len != 0) b.push(out, '/') catch return error.out_of_memory;
-        b.append_slice(out, name) catch return error.out_of_memory;
-        return b.to_owned_slice(out) catch return error.out_of_memory;
+        if (b.items.len != 0) b.push('/');
+        b.append_slice(name);
+        return b.to_owned_slice();
     }
 };
 
 // 版本 5 的目录 / 文件表：先是格式（内容类型 + form 的几对），再是个数和各项
-fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*List([]const u8), files: ?*List(LineFile)) !void {
+fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*RawList([]const u8), files: ?*RawList(LineFile)) !void {
     const nfmt = c.u8_() as usize;
     var fmts: [8]AbbrevAttr = undefined;
     if (nfmt > 8) return error.unsupported;
@@ -1209,8 +1209,8 @@ fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*
             if (fmts[i].name == 1) name = v.str; // DW_LNCT_path
             if (fmts[i].name == 2) dir = v.num; // DW_LNCT_directory_index
         }
-        if (dirs != null) dirs.push(out, name) catch return error.out_of_memory;
-        if (files != null) files.push(out, .{ .name, .dir }) catch return error.out_of_memory;
+        if (dirs != null) dirs.push(out, name);
+        if (files != null) files.push(out, .{ .name, .dir });
     }
 }
 
@@ -1221,10 +1221,10 @@ fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
 
 // 缩写表：编号一般是 1、2、3… 连着的；不连着的不支持
 fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) ![]Abbrev {
-    var out: List(Abbrev) = .{};
+    var out = List(Abbrev).init(a);
     const rollback: Fn() void = || => {
         for ab in out.items { mem.free(a, ab.attrs); }
-        out.deinit(a);
+        out.deinit();
     };
     var cur = Cursor{ .b = sec, .at = off };
     while (true) {
@@ -1234,23 +1234,20 @@ fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) ![]Abbrev {
         if (code != out.items.len as u64 + 1) { rollback(); return error.unsupported; };
         const tag = cur.uleb();
         const children = cur.u8_() != 0;
-        var attrs: List(AbbrevAttr) = .{};
+        var attrs = List(AbbrevAttr).init(a);
         while (true) {
             const name = cur.uleb();
             const form = cur.uleb();
             var implicit: i64 = 0;
             if (form == 0x21) implicit = cur.sleb();
-            if (cur.bad) { attrs.deinit(a); rollback();
+            if (cur.bad) { attrs.deinit(); rollback();
                 return error.bad_dwarf; };
             if (name == 0 and form == 0) break;
-            attrs.push(a, .{ .name, .form, .implicit }) catch { attrs.deinit(a); rollback();
-                return error.out_of_memory; };
+            attrs.push(.{ .name, .form, .implicit });
         }
-        out.push(a, .{ .tag, .children, .attrs = attrs.to_owned_slice(a) catch { attrs.deinit(a); rollback();
-            return error.out_of_memory; } }) catch { attrs.deinit(a); rollback();
-                return error.out_of_memory; };
+        out.push(.{ .tag, .children, .attrs = attrs.to_owned_slice() });
     }
-    const outcome: ![]Abbrev = out.to_owned_slice(a) catch { rollback(); return error.out_of_memory; };
+    const outcome: ![]Abbrev = out.to_owned_slice();
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;
 }

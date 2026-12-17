@@ -20,7 +20,7 @@ import std.core.text.ascii;
 import std.core.text.{decode};
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // 记号的种类：名字同 C++ 版的 tok_id（转储、对照用 #tag_name）
 pub const Tok = enum(u8) {
@@ -70,7 +70,7 @@ pub const Fix = struct {
 // 诊断表：前端各步往里记，deinit 连说法一起放
 pub const Diags = struct {
     a: mem.Allocator,
-    list: List(Diag) = .{},
+    list: RawList(Diag) = .{},
 
     pub fn deinit(self: *Diags) void {
         for d in self.list.items { mem.free(self.a, d.message); }
@@ -79,7 +79,7 @@ pub const Diags = struct {
 
     // 记一条；message 是从 self.a 新分配的，交给它（记不下时也放掉）
     pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) !void {
-        self.list.push(self.a, .{ .code, .begin, .end, .message }) catch |err| { mem.free(self.a, message); return err; };
+        self.list.push(self.a, .{ .code, .begin, .end, .message });
     }
 };
 
@@ -287,19 +287,19 @@ const Lexer = struct {
     s: []const u8,
     diags: *Diags,
     pos: u32 = 0,
-    out: List(Token) = .{},
+    out: RawList(Token) = .{},
     newline_before: bool = false,
-    modes: List(ModeEntry) = .{},
+    modes: RawList(ModeEntry) = .{},
 
     fn run(self: *Lexer) !void {
-        try self.modes.push(self.a, .{ .mode = .code });
+        self.modes.push(self.a, .{ .mode = .code });
         const len = self.s.len as u32;
         // 整个文件先查一遍 UTF-8
         var i: u32 = 0;
         while (i < len) {
             const n = utf8_len(self.s[i..]);
             if (n == 0) {
-                try self.error_at("L001", i, i + 1, try fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
+                try self.error_at("L001", i, i + 1, fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
                 break;
             }
             i += n;
@@ -340,17 +340,17 @@ const Lexer = struct {
     }
 
     fn error_text(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []const u8) !void {
-        return self.diags.add(code, begin, end, try mem.dupe(self.diags.a, u8, message));
+        return self.diags.add(code, begin, end, mem.dupe(self.diags.a, u8, message));
     }
 
     fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) !void {
-        try self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
+        self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
         self.newline_before = false;
     }
 
     fn push_mode(self: *Lexer, m: Mode) !void {
         if (self.modes.items.len >= 64) return self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply");
-        try self.modes.push(self.a, .{ .mode = m });
+        self.modes.push(self.a, .{ .mode = m });
     }
 
     fn pop_mode(self: *Lexer) void {
@@ -406,7 +406,7 @@ const Lexer = struct {
             else => {
                 const shown: u8 = if (c != 0) c else ' ';
                 const one = [_]u8{shown};
-                try self.error_at("L005", start, start + 2, try fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'"));
+                try self.error_at("L005", start, start + 2, fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'"));
                 self.pos += if (c != 0) 2 else 1;
                 return false;
             },
@@ -585,7 +585,7 @@ const Lexer = struct {
         self.pos += 1;
         if (!is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
-            try self.error_at("L002", start, start + 1, try fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name"));
+            try self.error_at("L002", start, start + 1, fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name"));
             return self.emit(.invalid, start, self.pos);
         }
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
@@ -773,12 +773,12 @@ const Lexer = struct {
                 if (m == 0) break;
                 end += m;
             }
-            try self.error_at("L001", start, end, try fmt.alloc_print(self.diags.a, $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"));
+            try self.error_at("L001", start, end, fmt.alloc_print(self.diags.a, $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"));
             self.pos = end;
             return self.emit(.invalid, start, end);
         }
         const shown = [_]u8{if (c >= 0x20 and c < 0x7F) c else '?'};
-        try self.error_at("L001", start, start + 1, try fmt.alloc_print(self.diags.a, $"unexpected character '{shown[0..]}'"));
+        try self.error_at("L001", start, start + 1, fmt.alloc_print(self.diags.a, $"unexpected character '{shown[0..]}'"));
         self.pos += if (n != 0) n else 1;
         try self.emit(.invalid, start, self.pos);
     }
@@ -842,7 +842,7 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
 pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var diags = Diags{ .a };
     const toks = lex(a, text, &diags) catch |err| { diags.deinit(); return err; };
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_dump: Fn() ![]u8 = || => {
         var w = io.ListWriter{ .list = &out, .a };
         for t in toks {

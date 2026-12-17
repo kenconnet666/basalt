@@ -48,7 +48,7 @@ test "panic 的测试" {
 
 test "漏了内存" {
     const a = testing.allocator();
-    _ = try mem.alloc(a, u8, 16);
+    _ = mem.alloc(a, u8, 16);
 }
 
 test "别的测试照跑" for x in ([3]i32{ 1, 2, 3 }) {

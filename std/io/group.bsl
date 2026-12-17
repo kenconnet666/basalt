@@ -25,7 +25,7 @@ Future 表示可稍后等待的并发操作，取结果时释放。每个 Future
 import std.core.mem;
 import std.core.time;
 import std.core.co;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 const no_slot: usize = ~(0 as usize);
 
@@ -33,7 +33,7 @@ pub const Group = struct {
     io: Io,
     a: mem.Allocator,
     pending: u32,
-    units: List(?*anyopaque), // 事件版：还在跑的协程（做完的那一格清空）；阻塞版不记
+    units: RawList(?*anyopaque), // 事件版：还在跑的协程（做完的那一格清空）；阻塞版不记
     canceled: bool,
 
     pub fn init(io: Io, a: mem.Allocator) Group {
@@ -50,7 +50,7 @@ pub const Group = struct {
     pub fn spawn_unit(self: *Group, f: $F, args: $A) !?usize {
         if (comptime co.is_task(#return_type(F))) {
             if (co.TaskOutput(#return_type(F)) != void) #compile_error("io.Group.spawn: the task must return void (results and errors: Future)");
-            const tj = mem.create(self.a, TaskJob(#return_type(F))) catch return error.out_of_memory;
+            const tj = mem.create(self.a, TaskJob(#return_type(F)));
             tj.task = #call(f, args);
             tj.g = self;
             tj.slot = no_slot;
@@ -65,7 +65,7 @@ pub const Group = struct {
             }
         } else {
             if (#return_type(F) != void) #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
-            const job = mem.create(self.a, Job(F, A)) catch return error.out_of_memory;
+            const job = mem.create(self.a, Job(F, A));
             job.f = f;
             job.args = args;
             job.g = self;
@@ -85,9 +85,7 @@ pub const Group = struct {
     fn record(self: *Group, unit: ?*anyopaque, slot: *usize) ?usize {
         const u = unit ?? return null;
         var recorded = true;
-        self.units.push(self.a, u) catch {
-            recorded = false;
-        };
+        self.units.push(self.a, u);
         if (self.canceled) self.io.cancel(u);
         if (!recorded) return null;
         const at = self.units.items.len - 1;
@@ -274,7 +272,7 @@ pub const Future(F: type, A: type) = struct {
 
 // 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程；async fn 当无栈任务跑），返回它的 Future（从 a 分配，wait 时放）
 pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) !*Future(F, A) {
-    const fut = mem.create(a, Future(F, A)) catch return error.out_of_memory;
+    const fut = mem.create(a, Future(F, A));
     fut.f = f;
     fut.args = args;
     fut.done = 0;
@@ -331,7 +329,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) !usize {
     for it, i in items, [0..) {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
-    const w = try mem.create(a, SelectWord);
+    const w = mem.create(a, SelectWord);
     w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
     for it in items {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");

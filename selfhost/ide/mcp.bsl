@@ -19,7 +19,7 @@ import std.core.json;
 import std.core.fmt;
 import std.core.time;
 import std.core.text.{LineIndex, Edits};
-import std.core.collections.{List, Set};
+import std.core.collections.{List, RawList, Set};
 import std.mcp;
 import std.lsp.protocol;
 import ..sema.checker.{Span};
@@ -41,7 +41,7 @@ pub const Tools = struct {
         for *ch in dir {
             if (ch.* == '\\') ch.* = '/';
         }
-        const self_exe = (process.exe_path(a) catch null) ?? (mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, dir); return err; });
+        const self_exe = (process.exe_path(a) catch null) ?? (mem.dupe(a, u8, "basalt"));
         return .{ .a, .fs, .exe = self_exe, .cwd = dir };
     }
 
@@ -182,15 +182,15 @@ pub const Tools = struct {
             o.deinit();
             return;
         }
-        var hits: List(Hit) = .{};
+        var hits = List(Hit).init(a);
         var seen: Set(u64) = .{};
         for d in an.index.decls.items {
             if (d.kind == .local or d.kind == .param or d.kind == .type_param or d.kind == .module or d.kind == .operator) continue;
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
-            if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin).!) continue; // 同一个声明（泛型的实例）只列一次
+            if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin)) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
             const rank = match_rank(name, args.query) ?? continue;
-            hits.push(a, .{ .rank, .len = name.len, .d }).!;
+            hits.push(.{ .rank, .len = name.len, .d });
         }
         hits.items.sort_by(Hit.less);
         for h in hits.items[0..#min(hits.items.len, 100)] {
@@ -199,7 +199,7 @@ pub const Tools = struct {
         if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
         if (hits.items.len == 0) out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
         seen.deinit(a);
-        hits.deinit(a);
+        hits.deinit();
         o.deinit();
     }
 
@@ -211,15 +211,15 @@ pub const Tools = struct {
         const an = o.an;
         const me = &an.prog.units.items[o.unit];
         var seen: Set(u64) = .{};
-        var by_unit: List(List(Span)) = .{}; // 下标是模块
-        for _ in [0..an.prog.units.items.len) { by_unit.push(a, .{}).!; }
+        var by_unit = List(RawList(Span)).init(a); // 下标是模块
+        for _ in [0..an.prog.units.items.len) { by_unit.push(.{}); }
         for r in an.index.refs.items {
             if (r.use.unit != o.unit or r.decl.unit == o.unit or !an.known(r.decl)) continue;
             if (r.kind == .field or r.kind == .method or r.kind == .enum_member or r.kind == .local or r.kind == .param or r.kind == .module) continue; // 成员跟着类型
             const u = &an.prog.units.items[r.decl.unit];
             if (u.is_c or (!args.all and u.package != me.package)) continue;
-            if (seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin).!) continue;
-            by_unit.items[r.decl.unit].push(a, r.decl).!;
+            if (seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin)) continue;
+            by_unit.items[r.decl.unit].push(a, r.decl);
         }
         var groups: usize = 0;
         for decls, unit in by_unit.items, [0..) {
@@ -232,7 +232,7 @@ pub const Tools = struct {
         }
         for *l in by_unit.items { l.deinit(a); }
         if (groups == 0) out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
-        by_unit.deinit(a);
+        by_unit.deinit();
         seen.deinit(a);
         o.deinit();
     }
@@ -247,7 +247,7 @@ pub const Tools = struct {
         }
         var p = load.Program.init(a);
         if (!p.load(path) or p.units.items.len == 0) {
-            out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}").! else ""}");
+            out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
             p.deinit();
             return;
         }
@@ -267,19 +267,19 @@ pub const Tools = struct {
         if (m == "std" or m.starts_with("std.")) {
             const root = io.path.parent(load.std_dir(a)); // std.core 的上一级
             if (root.len == 0) return null;
-            const sub = mem.dupe(a, u8, m[#min(m.len, 4)..]).!; // std.io.fs → io/fs
+            const sub = mem.dupe(a, u8, m[#min(m.len, 4)..]); // std.io.fs → io/fs
             for *ch in sub {
                 if (ch.* == '.') ch.* = '/';
             }
-            const rel = fmt.alloc_print(a, $"{root}/{sub}").!;
-            const file = fmt.alloc_print(a, $"{rel}.bsl").!;
+            const rel = fmt.alloc_print(a, $"{root}/{sub}");
+            const file = fmt.alloc_print(a, $"{rel}.bsl");
             if (blk.stat(file)) |_| return file else |_| {}
-            const index = fmt.alloc_print(a, $"{rel}/index.bsl").!;
+            const index = fmt.alloc_print(a, $"{rel}/index.bsl");
             if (blk.stat(index)) |_| return index else |_| {}
             return null;
         }
         const dir = self.absolute(a, m) catch return null;
-        const index = fmt.alloc_print(a, $"{dir}/index.bsl").!;
+        const index = fmt.alloc_print(a, $"{dir}/index.bsl");
         if (blk.stat(index)) |_| return index else |_| {}
         return null;
     }
@@ -310,7 +310,7 @@ pub const Tools = struct {
                 if (h.at.unit != o.unit or line_of_off(h.at.begin) != n) continue;
                 var b = h.at.begin;
                 while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
-                names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}{h.label}") catch continue);
+                names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}{h.label}"));
             }
             for r in an.index.refs.items {
                 if (r.use.unit == o.unit and line_of_off(r.use.begin) == n) names.add(r.detail);
@@ -423,14 +423,14 @@ pub const Tools = struct {
     // 改动按文件分好、一个文件一次套上写回（文件按装进来的先后）；写不了的记下出错
     fn apply_edits(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, edits: []const queries.RenameEdit, out: *Lines) void {
         for u in [0..an.unit_count()) {
-            var mine: List(queries.RenameEdit) = .{};
+            var mine = List(queries.RenameEdit).init(a);
             for e in edits {
-                if (e.at.unit == u) mine.push(a, e) catch { mine.deinit(a); return; };
+                if (e.at.unit == u) mine.push(e);
             }
-            if (mine.items.len == 0) { mine.deinit(a); continue; };
+            if (mine.items.len == 0) { mine.deinit(); continue; };
             const path = an.path_of(u as u32);
             if (!self.write_edits(a, path, mine.items)) out.fail($"error: can't write {self.shown(a, path)}");
-            mine.deinit(a);
+            mine.deinit();
         }
     }
 
@@ -448,50 +448,50 @@ pub const Tools = struct {
     // ------------------------------------------------------------ 起 basalt 的
 
     fn delegate(self: *Tools, a: mem.Allocator, n: []const u8, args: RunArgs, out: *Lines) void {
-        var argv: List([]const u8) = .{};
-        argv.push(a, self.exe) catch { argv.deinit(a); return; };
+        var argv = List([]const u8).init(a);
+        argv.push(self.exe);
         if (n == "explain") {
-            argv.push(a, "explain") catch { argv.deinit(a); return; };
+            argv.push("explain");
             const code = args.code;
             if (code == null) {
                 out.fail($"error: give 'code'");
-                argv.deinit(a);
+                argv.deinit();
                 return;
             }
-            argv.push(a, code) catch { argv.deinit(a); return; };
+            argv.push(code);
         } else {
             const file = args.file;
             if (file == null) {
                 out.fail($"error: give 'file'");
-                argv.deinit(a);
+                argv.deinit();
                 return;
             }
-            argv.push(a, if (n == "format") "fmt" else n) catch { argv.deinit(a); return; };
-            if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push(a, "--check") catch { argv.deinit(a); return; };
-            argv.push(a, self.shown(a, file)) catch { argv.deinit(a); return; }; // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
-            if (args.release and n != "format" and n != "fix") argv.push(a, "--release") catch { argv.deinit(a); return; };
-            var extra: List([]const u8) = .{};
+            argv.push(if (n == "format") "fmt" else n);
+            if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push("--check");
+            argv.push(self.shown(a, file)); // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
+            if (args.release and n != "format" and n != "fix") argv.push("--release");
+            var extra = List([]const u8).init(a);
             if (n == "run") {
-                if (args.args) |xs| extra.append_slice(a, xs) catch { extra.deinit(a); argv.deinit(a); return; };
+                if (args.args) |xs| extra.append_slice(xs);
             } else if (n == "test") {
                 if (args.filter) |f| {
-                    if (f == .string) extra.push(a, f.string) catch { extra.deinit(a); argv.deinit(a); return; };
+                    if (f == .string) extra.push(f.string);
                     if (f == .array) {
                         for x in f.array {
-                            if (x == .string) extra.push(a, x.string) catch { extra.deinit(a); argv.deinit(a); return; };
+                            if (x == .string) extra.push(x.string);
                         }
                     }
                 }
             }
             if (extra.items.len > 0) {
-                argv.push(a, "--") catch { extra.deinit(a); argv.deinit(a); return; };
-                argv.append_slice(a, extra.items) catch { extra.deinit(a); argv.deinit(a); return; };
+                argv.push("--");
+                argv.append_slice(extra.items);
             }
-            extra.deinit(a);
+            extra.deinit();
         }
         var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) }) catch |e| {
             out.fail($"error: can't start {self.exe}: {#error_name(e)}");
-            argv.deinit(a);
+            argv.deinit();
             return;
         };
         out.raw(r.stdout);
@@ -505,7 +505,7 @@ pub const Tools = struct {
         // run 的退出码是程序自己的（结果的一部分）；别的不是 0 就是没做成
         out.failed = r.timed_out or (r.code != 0 and n != "run" and !(n == "format" and args.check));
         r.deinit(a);
-        argv.deinit(a);
+        argv.deinit();
     }
 
     // ------------------------------------------------------------ 路径和分析
@@ -554,7 +554,7 @@ pub const Tools = struct {
     // 相对当前目录的换成绝对的；分隔符都换成 /
     fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) ![]u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
-        const out = if (abs) (try mem.dupe(a, u8, file)) else try fmt.alloc_print(a, $"{self.cwd}/{file}");
+        const out = if (abs) (mem.dupe(a, u8, file)) else fmt.alloc_print(a, $"{self.cwd}/{file}");
         for *ch in out {
             if (ch.* == '\\') ch.* = '/';
         }
@@ -572,7 +572,7 @@ pub const Tools = struct {
     // 路径:行:列（行从 1 数、列按码点从 1 数）
     fn where(self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, sp: Span) []const u8 {
         const ix = an.lines_of(sp.unit);
-        return fmt.alloc_print(a, $"{self.shown(a, an.path_of(sp.unit))}:{ix.line_of(sp.begin)}:{ix.col_of(sp.begin)}") catch "";
+        return fmt.alloc_print(a, $"{self.shown(a, an.path_of(sp.unit))}:{ix.line_of(sp.begin)}:{ix.col_of(sp.begin)}");
     }
 
     // 装模块时报的：文件是显示的路径（是模块的按它的文字算行列，不是的从磁盘读）
@@ -582,7 +582,7 @@ pub const Tools = struct {
         }
         const text = io.read_file(self.fs, a, file) catch "";
         const ix = LineIndex.init(a, text) catch return file;
-        return fmt.alloc_print(a, $"{self.shown(a, file)}:{ix.line_of(begin)}:{ix.col_of(begin)}") catch file;
+        return fmt.alloc_print(a, $"{self.shown(a, file)}:{ix.line_of(begin)}:{ix.col_of(begin)}");
     }
 };
 
@@ -608,7 +608,7 @@ const Opened = struct {
 // 一行一行攒的输出（从调用的 arena 分配）；同 C++ 版：最多 200 行、24 KiB，多的只数着，最后说一声
 const Lines = struct {
     a: mem.Allocator,
-    buf: List(u8) = .{},
+    buf: RawList(u8) = .{},
     count: u32 = 0,
     dropped: u32 = 0,
     failed: bool = false, // 结果标成 isError
@@ -624,7 +624,7 @@ const Lines = struct {
             return;
         }
         #write(self as io.Writer, s) catch {};
-        self.buf.push(self.a, '\n') catch {};
+        self.buf.push(self.a, '\n');
         self.count += 1;
     }
 
@@ -635,7 +635,7 @@ const Lines = struct {
     }
 
     fn write(self: *Lines, bytes: []const u8) !void {
-        self.buf.append_slice(self.a, bytes) catch return error.out_of_memory;
+        self.buf.append_slice(self.a, bytes);
     }
 
     // 一段原样的输出（子进程的）：一行一行加（去掉末尾的 \r），整段末尾的空白不要
@@ -652,8 +652,8 @@ const Lines = struct {
 
     fn text(self: *Lines) []const u8 {
         if (self.dropped > 0) { // 不受上限管：一定加上
-            const note = fmt.alloc_print(self.a, $"… {self.dropped} more line(s) not shown: narrow the request (a smaller line range, one file)\n") catch "";
-            self.buf.append_slice(self.a, note) catch {};
+            const note = fmt.alloc_print(self.a, $"… {self.dropped} more line(s) not shown: narrow the request (a smaller line range, one file)\n");
+            self.buf.append_slice(self.a, note);
             self.dropped = 0;
         }
         var s = self.buf.items;
@@ -665,16 +665,16 @@ const Lines = struct {
 // 一行上的名字并成 "a; b"，同一个只一次（同 C++ 版：空的也算见过、不加分隔）
 const Joined = struct {
     a: mem.Allocator,
-    seen: List([]const u8) = .{},
-    text: List(u8) = .{},
+    seen: RawList([]const u8) = .{},
+    text: RawList(u8) = .{},
 
     fn add(self: *Joined, s: []const u8) void {
         for x in self.seen.items {
             if (x == s) return;
         }
-        self.seen.push(self.a, s) catch return;
-        if (self.text.items.len > 0) self.text.append_slice(self.a, "; ") catch return;
-        self.text.append_slice(self.a, s) catch return;
+        self.seen.push(self.a, s);
+        if (self.text.items.len > 0) self.text.append_slice(self.a, "; ");
+        self.text.append_slice(self.a, s);
     }
 };
 
@@ -957,23 +957,23 @@ fn line_end(ix: *const LineIndex, line: i64) ?u32 {
 // 一处改动的说法：insert "…" / delete "…" / replace "…" with "…"（换行写成 \n，长的截断）
 fn describe(an: *const analysis.Analysis, a: mem.Allocator, e: queries.RenameEdit) []const u8 {
     const old = an.text_of(e.at.unit).bytes[e.at.begin..e.at.end];
-    if (old.len == 0) return fmt.alloc_print(a, $"insert {short(a, e.text)}") catch "";
-    if (e.text.len == 0) return fmt.alloc_print(a, $"delete {short(a, old)}") catch "";
-    return fmt.alloc_print(a, $"replace {short(a, old)} with {short(a, e.text)}") catch "";
+    if (old.len == 0) return fmt.alloc_print(a, $"insert {short(a, e.text)}");
+    if (e.text.len == 0) return fmt.alloc_print(a, $"delete {short(a, old)}");
+    return fmt.alloc_print(a, $"replace {short(a, old)} with {short(a, e.text)}");
 }
 
 fn short(a: mem.Allocator, s: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    out.push(a, '"') catch return s;
+    var out = List(u8).init(a);
+    out.push('"');
     for c, i in s, [0..) {
         if (i >= 120) {
-            out.append_slice(a, "…") catch {};
+            out.append_slice("…");
             break;
         }
-        if (c == '\n') out.append_slice(a, "\\n") catch {} else if (c == '"') out.append_slice(a, "\\\"") catch {} else out.push(a, c) catch {};
+        if (c == '\n') out.append_slice("\\n") else if (c == '"') out.append_slice("\\\"") else out.push(c);
     }
-    out.push(a, '"') catch {};
-    return out.to_owned_slice(a) catch s;
+    out.push('"');
+    return out.to_owned_slice();
 }
 
 // ---------------------------------------------------------------- 命令行（给代理：同名的工具，输出一样，不限行数）
@@ -1043,7 +1043,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tools = Tools.init(io.blocking(), a) catch { arena.deinit(); return 1; };
-    var pos: List([]const u8) = .{};
+    var pos = List([]const u8).init(al);
     const run_cli: Fn() u8 = || => {
         var dry_run = false;
         var all = false;
@@ -1061,7 +1061,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
                 }
                 apply = found_apply;
             } else {
-                pos.push(al, x).!;
+                pos.push(x);
             }
         }
         const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
@@ -1105,7 +1105,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         return if (out.failed) 1 else 0;
     };
     const outcome = run_cli();
-    pos.deinit(al);
+    pos.deinit();
     tools.deinit();
     arena.deinit();
     return outcome;
@@ -1131,7 +1131,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     const release_value: Fn() void = || => { if (lib) |x| mem.free(a, x); };
     var can_explain = false;
     if (lib) |x| {
-        const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}") catch |err| { release_value(); tools.deinit(); return err; };
+        const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");
         const compiler = io.path.sibling(a, x, name) catch |err| { mem.free(a, name); release_value(); tools.deinit(); return err; };
         can_explain = compiler != tools.exe and x.len != 0;
         mem.free(a, tools.exe);
@@ -1143,33 +1143,33 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-mcp-test") catch |err| { arena.deinit(); release_value(); tools.deinit(); return err; };
     const dir = tmp.path; // 分隔符是 /：直接放进 JSON 的字符串里
-    const file = fmt.alloc_print(al, $"{dir}/main.bsl") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+    const file = fmt.alloc_print(al, $"{dir}/main.bsl");
     io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
-    const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; }; // 没有错的：types、rename 用
+    const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl"); // 没有错的：types、rename 用
     io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
         if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}" else "",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}"),
     };
-    var input: List(u8) = .{};
+    var input = List(u8).init(a);
     for m in msgs {
         if (m.len == 0) continue;
-        input.append_slice(a, m) catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
-        input.push(a, '\n') catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+        input.append_slice(m);
+        input.push('\n');
     }
     var src = io.BytesReader.init(input.items);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "basalt (selfhost)", .version = "test" });
-    srv.run(&tools as mcp.Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+    srv.run(&tools as mcp.Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
 
     var got: [12]?json.Value = undefined;
     for *g in &got { g.* = null; }
@@ -1205,7 +1205,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     r.deinit(a);
     srv.deinit();
     out.deinit(a);
-    input.deinit(a);
+    input.deinit();
     tmp.deinit();
     arena.deinit();
     release_value();
@@ -1287,7 +1287,7 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
         try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
         var std_api = Lines{ .a = al, .unlimited = true };
         tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
-        try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) !void"));
+        try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, x: T) void"));
         var missing = Lines{ .a = al };
         tools.api(al, .{ .module = "std.nope" }, &missing);
         try #expect(missing.failed);
@@ -1301,13 +1301,13 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息
 fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const u8 {
-    const msg = fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"c\",\"version\":\"1\"}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\"}}}}}}\n") catch return "";
+    const msg = fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"c\",\"version\":\"1\"}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\"}}}}}}\n");
     var src = io.BytesReader.init(msg);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a = al };
     var srv = mcp.Server.init(io.blocking(), al, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
     srv.run(tools as mcp.Handler) catch {};
-    const exit_value: []const u8 = out.to_owned_slice(al) catch "";
+    const exit_value: []const u8 = out.to_owned_slice(al);
     srv.deinit();
     return exit_value;
 }

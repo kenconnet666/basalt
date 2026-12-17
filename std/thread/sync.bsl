@@ -1193,7 +1193,7 @@ pub const Snapshot(T: type) = struct {
 
     // 换上新版本（v 拷进新分配的一份）；顺手放掉已经没人用的旧版本
     pub fn publish(self: *Self, a: mem.Allocator, v: T) !void {
-        const ver = try mem.create(a, Version);
+        const ver = mem.create(a, Version);
         ver.* = .{ .value = v, .a = a };
         self.lock.with_lock(|| => {
             const old = #atomic_rmw(&self.current, .xchg, #int_from_ptr(ver), .seq_cst);

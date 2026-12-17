@@ -18,7 +18,7 @@
 import std.io;
 import std.core.mem;
 import std.core.text;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import .protocol;
 
 // 位置的列按什么数（LSP 的 PositionEncodingKind）
@@ -127,7 +127,7 @@ const Doc = struct {
     uri: []u8,
     language_id: []u8,
     version: i32,
-    bytes: List(u8) = .{},
+    bytes: RawList(u8) = .{},
     lines: []u32 = &.{},
 
     fn deinit(self: *Doc, a: mem.Allocator) void {
@@ -152,11 +152,11 @@ const Doc = struct {
         switch (c) {
             .text_document_content_change_partial => |p| {
                 const s = self.view().span_of(p.range, enc);
-                try self.bytes.replace_range(a, s[0], s[1] - s[0], p.text);
+                self.bytes.replace_range(a, s[0], s[1] - s[0], p.text);
             },
             .text_document_content_change_whole_document => |w| {
                 self.bytes.clear();
-                try self.bytes.append_slice(a, w.text);
+                self.bytes.append_slice(a, w.text);
             },
         }
         try self.reindex(a);
@@ -182,16 +182,16 @@ pub const Documents = struct {
 
     // didOpen：已经开着的换成新的（规格说不会发生，照新的来）
     pub fn open(self: *Documents, item: protocol.TextDocumentItem) !void {
-        var d = Doc{ .uri = try mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
-        d.language_id = mem.dupe(self.a, u8, item.language_id) catch |err| { d.deinit(self.a); return err; };
-        d.bytes.append_slice(self.a, item.text) catch |err| { d.deinit(self.a); return err; };
+        var d = Doc{ .uri = mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
+        d.language_id = mem.dupe(self.a, u8, item.language_id);
+        d.bytes.append_slice(self.a, item.text);
         d.reindex(self.a) catch |err| { d.deinit(self.a); return err; };
         var g = self.lock.lock(self.fs);
         if (self.map.remove(item.uri)) |old| {
             var o = old;
             o.deinit(self.a);
         }
-        self.map.put(self.a, d.uri, d) catch |err| { g.deinit(); d.deinit(self.a); return err; };
+        self.map.put(self.a, d.uri, d);
         g.deinit();
     }
 
@@ -220,10 +220,10 @@ pub const Documents = struct {
         const run_get: Fn() !?Snapshot = || => {
             const d = self.map.get_ptr(uri) ?? return null;
             return Snapshot{
-                .uri = try mem.dupe(a, u8, d.uri),
-                .language_id = try mem.dupe(a, u8, d.language_id),
+                .uri = mem.dupe(a, u8, d.uri),
+                .language_id = mem.dupe(a, u8, d.language_id),
                 .version = d.version,
-                .text = .{ .bytes = try mem.dupe(a, u8, d.bytes.items), .lines = try mem.dupe(a, u32, d.lines) },
+                .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items), .lines = mem.dupe(a, u32, d.lines) },
             };
         };
         const outcome = run_get();
@@ -241,7 +241,7 @@ pub const Documents = struct {
     // 开着的文档的 URI（各拷一份，从 a 分配）
     pub fn uris(self: *Documents, a: mem.Allocator) ![][]u8 {
         var g = self.lock.lock(self.fs);
-        const out = mem.alloc(a, []u8, self.map.len()) catch |err| { g.deinit(); return err; };
+        const out = mem.alloc(a, []u8, self.map.len());
         var n: usize = 0;
         const rollback: Fn() void = || => {
             for u in out[0..n] { mem.free(a, u); }
@@ -249,7 +249,7 @@ pub const Documents = struct {
         };
         var it = self.map.iter();
         while (it.next()) |e| {
-            out[n] = mem.dupe(a, u8, e.key) catch |err| { rollback(); g.deinit(); return err; };
+            out[n] = mem.dupe(a, u8, e.key);
             n += 1;
         }
         const outcome: ![][]u8 = out;
@@ -274,49 +274,49 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) ![]u8 {
     if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
     if (io.path.drive_letters and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const c = rest[i];
         if (c == '%' and i + 2 < rest.len) {
             if (text.ascii.hex_value(rest[i + 1])) |hi| {
                 if (text.ascii.hex_value(rest[i + 2])) |lo| {
-                    out.push(a, hi * 16 + lo) catch |err| { out.deinit(a); return err; };
+                    out.push(hi * 16 + lo);
                     i += 2;
                     continue;
                 }
             }
         }
-        out.push(a, c) catch |err| { out.deinit(a); return err; };
+        out.push(c);
     }
     // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
     if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
-    const outcome: ![]u8 = out.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
+    const outcome: ![]u8 = out.to_owned_slice();
+    if (outcome) |_| {} else |_| { out.deinit(); }
     return outcome;
 }
 
 // 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
 pub fn path_to_uri(a: mem.Allocator, path: []const u8) ![]u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     const run_path_to_uri: Fn() ![]u8 = || => {
-        try out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///");
+        out.append_slice(if (path.len > 0 and path[0] == '/') "file://" else "file:///");
         const digits = "0123456789ABCDEF";
         for c0 in path {
             const c = if (c0 == '\\') '/' else c0;
             const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
             if (plain) {
-                try out.push(a, c);
+                out.push(c);
             } else {
-                try out.push(a, '%');
-                try out.push(a, digits[c >> 4]);
-                try out.push(a, digits[c & 15]);
+                out.push('%');
+                out.push(digits[c >> 4]);
+                out.push(digits[c & 15]);
             }
         }
-        return out.to_owned_slice(a);
+        return out.to_owned_slice();
     };
     const outcome = run_path_to_uri();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
+    if (outcome) |_| {} else |_| { out.deinit(); }
     return outcome;
 }
 

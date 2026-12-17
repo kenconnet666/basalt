@@ -30,7 +30,7 @@ fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
     var size: i64 = 0;
     if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) { _ = CloseHandle(h); return null; };
     const total = size as usize;
-    const out = mem.alloc(a, u8, total) catch { _ = CloseHandle(h); return null; };
+    const out = mem.alloc(a, u8, total);
     var at: usize = 0;
     while (at < total) {
         var got: u32 = 0;
@@ -49,7 +49,7 @@ fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
 
 // 正在跑的这个程序的映像文件的全部字节
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
-    const w = mem.alloc(a, u16, 32768) catch return null;
+    const w = mem.alloc(a, u16, 32768);
     const n = GetModuleFileNameW(null, w.ptr, 32768);
     if (n == 0 or n >= 32768) { mem.free(a, w); return null; };
     w[n as usize] = 0;
@@ -60,7 +60,7 @@ pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
 
 // 一个文件（UTF-8 的路径）的全部字节
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    const w = mem.alloc(a, u16, 32768) catch return null;
+    const w = mem.alloc(a, u16, 32768);
     const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
     if (n <= 0) { mem.free(a, w); return null; };
     w[n as usize] = 0;

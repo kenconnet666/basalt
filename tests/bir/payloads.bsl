@@ -1,7 +1,7 @@
 // 多分量载荷穿过参数、返回、分支和回边。可选值按引用捕获时必须修改原对象。
 import std.io;
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 const Item = struct { id: u32, name: []const u8, pair: [2]u32 };
 const Reason = enum { empty };
@@ -176,7 +176,7 @@ fn rename(id: u32) u32 {
 }
 
 @inline(.never)
-fn release_list(source: ?List(u32), a: mem.Allocator) usize {
+fn release_list(source: ?RawList(u32), a: mem.Allocator) usize {
     var owned = source;
     if (owned) |*list| {
         const count = list.items.len;
@@ -225,8 +225,8 @@ pub fn main() !void {
     if (found == null) { return error.lost; }
     if (found.len != 0 or lookup(false) != null) return error.lookup;
     if (rename(3) != 12 or rename(0) != 200 or rename(1) != 100) return error.branch;
-    var list: List(u32) = .{};
-    try list.push(a, 7);
+    var list: RawList(u32) = .{};
+    list.push(a, 7);
     if (release_list(list, a) != 1 or release_list(null, a) != 0) return error.list;
     io.println("payloads ok");
 }

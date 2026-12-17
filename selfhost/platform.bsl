@@ -561,17 +561,17 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
 
 // 这台机器的 CPU（--cpu=native）：LLVM 给的名字和特性串（+avx2,+bmi2,-avx512f,…）；特性的名字照 #cpu_supports 的叫法
 pub fn host_cpu(t: Target, llvm_name: []const u8, llvm_features: []const u8) Cpu {
-    var feats: List([]const u8) = .{};
+    var feats = List([]const u8).init(heap.gpa());
     const base = cpu_of(t, llvm_name).!;
-    feats.append_slice(heap.gpa(), base.features).!;
+    feats.append_slice(base.features);
     var it = llvm_features.split(",");
     while (it.next()) |f| {
         if (f.len < 2 or f[0] != '+') continue;
         const n = renamed(f[1..]);
-        if (!feats.items.contains(n)) feats.push(heap.gpa(), mem.dupe(heap.gpa(), u8, n).!).!;
+        if (!feats.items.contains(n)) feats.push(mem.dupe(heap.gpa(), u8, n));
     }
     const wide: u32 = if (t.arch == .x86_64 and feats.items.contains("avx512f")) 512 else if (t.arch == .x86_64 and feats.items.contains("avx2")) 256 else 128;
-    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(heap.gpa()).!, .vector_bits = wide };
+    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(), .vector_bits = wide };
 }
 
 // LLVM 的特性名和 #cpu_supports 的叫法不同的几个
@@ -583,11 +583,11 @@ fn renamed(f: []const u8) []const u8 {
 }
 
 fn flag_of(prefix: []const u8, name: []const u8) []const u8 {
-    return fmt.alloc_print(heap.gpa(), $"{prefix}{name}").!;
+    return fmt.alloc_print(heap.gpa(), $"{prefix}{name}");
 }
 
 fn dupe_z(s: []const u8) [:0]const u8 {
-    return c.dupe_z(heap.gpa(), s).!;
+    return c.dupe_z(heap.gpa(), s);
 }
 
 fn span_z(p: [*:0]const u8) []const u8 {

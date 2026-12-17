@@ -2,7 +2,7 @@
 
 import std.core.mem;
 import std.sys.posix;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 pub const sock_stream: i32 = posix.sock_stream; // MIPS 上不一样
 pub const sock_dgram: i32 = posix.sock_dgram;
@@ -111,7 +111,7 @@ pub fn sock_listen_setup(s: Socket) void {
 }
 
 // getaddrinfo：一个地址只给一次（SOCK_STREAM）；EAI_NONAME / EAI_NODATA 在 BSD 上是正数
-pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List(Address)) !void {
+pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *RawList(Address)) !void {
     var hints = #zero(PosixAddrInfo);
     hints.socktype = 1;
     var res: ?*PosixAddrInfo = null;
@@ -120,7 +120,7 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List
     if (r != 0) return if (not_found) error.address_not_available else error.net_failed;
     var p = res;
     while (p) |ai| {
-        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch { posix_freeaddrinfo(res); return error.system_resources; };
+        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr);
         p = ai.next;
     }
     posix_freeaddrinfo(res);

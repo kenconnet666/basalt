@@ -20,7 +20,7 @@ import std.core.time;
 import std.core.mem;
 import std.heap;
 import std.core.json;
-import std.core.collections.{HashMap, List};
+import std.core.collections.{List, HashMap, RawList};
 import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
@@ -40,13 +40,13 @@ const TraceFile = struct {
         var arena = mem.Arena.init(heap.gpa());
         const al = arena.allocator();
         if (io.fs.read_dir_path(al, dir)) |entries| {
-            var old: List(io.Stat) = .{};
-            var paths: List([]const u8) = .{};
+            var old = List(io.Stat).init(al);
+            var paths = List([]const u8).init(al);
             for e in entries {
                 const p = io.path.join(al, dir, e.name).!;
                 if (io.fs.stat_path(p)) |st| {
-                    old.push(al, st).!;
-                    paths.push(al, p).!;
+                    old.push(st);
+                    paths.push(p);
                 } else |_| {}
             }
             while (paths.items.len >= 8) { // 删最旧的
@@ -58,10 +58,10 @@ const TraceFile = struct {
                 _ = old.swap_remove(k);
                 _ = paths.swap_remove(k);
             }
-            paths.deinit(al);
-            old.deinit(al);
+            paths.deinit();
+            old.deinit();
         } else |_| {}
-        const path = fmt.alloc_print(al, $"{dir}/{time.Instant.now().ns}.log").!;
+        const path = fmt.alloc_print(al, $"{dir}/{time.Instant.now().ns}.log");
         const f = io.blocking().open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch { const outcome: TraceFile = .{}; arena.deinit(); return outcome; };
         const outcome: TraceFile = .{ .file = f };
         arena.deinit();
@@ -90,8 +90,8 @@ pub const Server = struct {
     remarks: bool = true, // 打开、存盘时收优化备注（测试里用不着的关掉：要按 release 档编整个程序）
     // 后台的线程：改了还没查的文档（URI，等安静了再查）、要收备注的文档（排在查之后）
     queue_lock: io.Mutex = .{},
-    dirty: List([]u8) = .{},
-    remarks_due: List([]u8) = .{},
+    dirty: RawList([]u8) = .{},
+    remarks_due: RawList([]u8) = .{},
     last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
     wake: sync.Event = .{ .auto_reset = true },
     stopping: bool = false,
@@ -291,7 +291,7 @@ pub const Server = struct {
                 req.reply(structure.folding_ranges(an, a, unit)) catch {};
             } else if (m == "textDocument/selectionRange") {
                 const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) ?? return;
-                const offs = mem.alloc(a, u32, p.positions.len).!;
+                const offs = mem.alloc(a, u32, p.positions.len);
                 for pos, i in p.positions, [0..) { offs[i] = an.offset(unit, pos, enc); }
                 req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
             } else if (m == "textDocument/documentLink") {
@@ -364,19 +364,15 @@ pub const Server = struct {
     }
 
     // 记进队列（同一个只记一次）；touch：算一次改动（等安静从现在算起）
-    fn enqueue(self: *Server, q: *List([]u8), uri: []const u8, touch: bool) void {
+    fn enqueue(self: *Server, q: *RawList([]u8), uri: []const u8, touch: bool) void {
         var g = self.queue_lock.lock(self.fs);
         var have = false;
         for u in q.items {
             if (u == uri) have = true;
         }
         if (!have) {
-            const copy = mem.dupe(self.a, u8, uri) catch { g.deinit(); return; };
-            q.push(self.a, copy) catch {
-                mem.free(self.a, copy);
-                g.deinit();
-                return;
-            };
+            const copy = mem.dupe(self.a, u8, uri);
+            q.push(self.a, copy);
         }
         if (touch) #atomic_store(&self.last_change, time.Instant.now().ns, .release);
         g.deinit();
@@ -424,7 +420,7 @@ pub const Server = struct {
     }
 
     // 有改了的：等到最后一次改动以后 debounce_ms 都没有新的，拿走（busy 设上）；没有、要停了是 null
-    fn wait_quiet(self: *Server) ?List([]u8) {
+    fn wait_quiet(self: *Server) ?RawList([]u8) {
         while (true) {
             var g = self.queue_lock.lock(self.fs);
             if (self.dirty.items.len == 0) { g.deinit(); return null; };
@@ -437,7 +433,7 @@ pub const Server = struct {
         }
         var g = self.queue_lock.lock(self.fs);
         #atomic_store(&self.busy, 1, .release);
-        const exit_value: ?List([]u8) = mem.replace(&self.dirty, .{});
+        const exit_value: ?RawList([]u8) = mem.replace(&self.dirty, .{});
         g.deinit();
         return exit_value;
     }
@@ -491,8 +487,8 @@ pub const Server = struct {
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
     fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) !void {
-        const e = mem.create(self.a, Entry) catch |cause| { an.destroy(); return cause; };
-        e.* = .{ .path = mem.dupe(self.a, u8, path) catch |cause| { mem.destroy(self.a, e); an.destroy(); return cause; }, .an, .version };
+        const e = mem.create(self.a, Entry);
+        e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version };
         self.replace(path, e) catch |cause| { mem.free(self.a, e.path); mem.destroy(self.a, e); an.destroy(); return cause; };
     }
 
@@ -562,7 +558,7 @@ pub const Server = struct {
     fn replace(self: *Server, path: []const u8, e: ?*Entry) !void {
         var g = self.table_lock.lock(self.fs);
         const old = self.analyses.remove(path);
-        if (e != null) (self.analyses.put(self.a, e.path, e) catch |cause| { g.deinit(); return cause; });
+        if (e != null) (self.analyses.put(self.a, e.path, e));
         if (old != null) {
             if (#atomic_rmw(&old.refs, .sub, 1, .acq_rel) == 1) self.free_entry(old);
         }
@@ -646,7 +642,7 @@ const Diagnostics = struct {
 
     const Touched = struct {
         doc: []u8,
-        files: List([]u8) = .{},
+        files: RawList([]u8) = .{},
     };
 
     const Kind = enum { found, remarks };
@@ -682,23 +678,14 @@ const Diagnostics = struct {
             }
             self.free_touched(old.value);
         }
-        const t = mem.create(self.a, Touched) catch |cause| { g.deinit(); return cause; };
-        t.* = .{ .doc = mem.dupe(self.a, u8, doc) catch |e| {
-            mem.destroy(self.a, t);
-            g.deinit();
-            return e;
-        } };
+        const t = mem.create(self.a, Touched);
+        t.* = .{ .doc = mem.dupe(self.a, u8, doc) };
         for m in files {
             self.set(srv, tmp, m.path, .remarks, json_text(tmp, m.items.items) catch |cause| { self.free_touched(t); g.deinit(); return cause; }) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
-            const copy = mem.dupe(self.a, u8, m.path) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
-            t.files.push(self.a, copy) catch |e| {
-                mem.free(self.a, copy);
-                self.free_touched(t);
-                g.deinit();
-                return e;
-            };
+            const copy = mem.dupe(self.a, u8, m.path);
+            t.files.push(self.a, copy);
         }
-        self.remark_files.put(self.a, t.doc, t) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
+        self.remark_files.put(self.a, t.doc, t);
         g.deinit();
     }
 
@@ -724,21 +711,15 @@ const Diagnostics = struct {
         var f: *File = undefined;
         if (self.files.get(path)) |existing| f = existing else {
             if (empty) return; // 没东西、以前也没发过
-            const n = try mem.create(self.a, File);
-            n.* = .{ .path = mem.dupe(self.a, u8, path) catch |e| {
-                mem.destroy(self.a, n);
-                return e;
-            } };
-            self.files.put(self.a, n.path, n) catch |e| {
-                self.free_file(n);
-                return e;
-            };
+            const n = mem.create(self.a, File);
+            n.* = .{ .path = mem.dupe(self.a, u8, path) };
+            self.files.put(self.a, n.path, n);
             f = n;
         }
         const slot = if (kind == .found) &f.found else &f.remarks;
         if (slot.*) |old| mem.free(self.a, old);
         slot.* = null;
-        if (!empty) slot.* = try mem.dupe(self.a, u8, items);
+        if (!empty) slot.* = mem.dupe(self.a, u8, items);
         const uri = try lsp.path_to_uri(tmp, path);
         if (f.found == null and f.remarks == null) {
             _ = self.files.remove(path);
@@ -772,7 +753,7 @@ fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) ![]const u8 {
 }
 
 fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) ![]const u8 {
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     json.write_with(w.writer(), v, lsp.json_options) catch { out.deinit(a); return error.out_of_memory; };
     const outcome: ![]const u8 = out.to_owned_slice(a);
@@ -809,35 +790,35 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     // 分析要入口在磁盘上（内容用编辑器给的那份）：临时目录里放一个旧的 main.bsl
     var tmp = io.TempDir.create(a, "basalt-lsp-test") catch |cause| { arena.deinit(); server.deinit(); return cause; };
     const dir = tmp.path;
-    const path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
+    const path = fmt.alloc_print(al, $"{dir}/main.bsl");
     io.write_file(io.blocking(), path, "pub fn main() void {}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const uri = lsp.path_to_uri(al, path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n\\nfn each(T: type, k: u32, v: T) void {\\n    for x in v { _ = add(k, 1); }\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
-    var input: List(u8) = .{};
+    var input: RawList(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
     for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = io.BytesReader.init(input.items);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     #expect((server.serve(&srv) catch |cause| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }) == 0) catch |cause| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
@@ -898,25 +879,25 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-lsp-test2") catch |cause| { arena.deinit(); server.deinit(); return cause; };
     const dir = tmp.path;
-    const path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
+    const path = fmt.alloc_print(al, $"{dir}/main.bsl");
     io.write_file(io.blocking(), path, "pub fn main() void {}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const uri = lsp.path_to_uri(al, path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
-    var in1: List(u8) = .{};
+    var in1: RawList(u8) = .{};
     var w1 = io.ListWriter{ .list = &in1, .a };
     for m in msgs[0..4] { (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
-    var in2: List(u8) = .{};
+    var in2: RawList(u8) = .{};
     var w2 = io.ListWriter{ .list = &in2, .a };
     for m in msgs[4..] { (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     #expect((server.serve(&srv) catch |cause| { srv.deinit(); out.deinit(a); in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }) == 0) catch |cause| { srv.deinit(); out.deinit(a); in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
@@ -961,8 +942,8 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-lsp-test3") catch |cause| { arena.deinit(); server.deinit(); return cause; };
     const dir = tmp.path;
-    const main_path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
-    const dep_path = fmt.alloc_print(al, $"{dir}/dep.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
+    const main_path = fmt.alloc_print(al, $"{dir}/main.bsl");
+    const dep_path = fmt.alloc_print(al, $"{dir}/dep.bsl");
     io.write_file(io.blocking(), main_path, "import .dep;\n\npub fn main() void {\n    _ = dep.f();\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     io.write_file(io.blocking(), dep_path, "pub fn f() u32 {\n    return nope;\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const main_uri = lsp.path_to_uri(al, main_path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
@@ -970,28 +951,28 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     const first = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}"),
     };
     const second = [_][]const u8{
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
-    var in1: List(u8) = .{};
+    var in1: RawList(u8) = .{};
     var w1 = io.ListWriter{ .list = &in1, .a };
     for m in first { (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
-    var in2: List(u8) = .{};
+    var in2: RawList(u8) = .{};
     var w2 = io.ListWriter{ .list = &in2, .a };
     for m in second { (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     // 第一段读完（都处理完了才会再读）时把 dep.bsl 改好，再给第二段
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .path = dep_path, .fixed = "pub fn f() u32 {\n    return 1;\n}\n" };
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     #expect((server.serve(&srv) catch |cause| { srv.deinit(); out.deinit(a); in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }) == 0) catch |cause| { srv.deinit(); out.deinit(a); in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
 
     var registered = false;
-    var dep_seen: List([]const u8) = .{};
+    var dep_seen = List([]const u8).init(al);
     var others: u32 = 0;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
@@ -1002,7 +983,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
             if (method == "client/registerCapability") {
                 registered = m.params.!.text.contains("workspace/didChangeWatchedFiles") and m.params.!.text.contains("**/*.bsl");
             } else if (method == "textDocument/publishDiagnostics") {
-                if (m.params.!.text.contains("dep.bsl")) (try dep_seen.push(al, m.params.!.text)) else others += 1;
+                if (m.params.!.text.contains("dep.bsl")) (dep_seen.push(m.params.!.text)) else others += 1;
             }
         }
         try #expect(registered);
@@ -1011,7 +992,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     };
     const result = run_checks();
     r.deinit(a);
-    dep_seen.deinit(al);
+    dep_seen.deinit();
     srv.deinit();
     out.deinit(a);
     in2.deinit(a);
@@ -1034,35 +1015,35 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-lsp-test4") catch |cause| { arena.deinit(); server.deinit(); return cause; };
     const dir = tmp.path;
-    const path = fmt.alloc_print(al, $"{dir}/vec.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
+    const path = fmt.alloc_print(al, $"{dir}/vec.bsl");
     // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
     io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for *x in xs { x.* *= k; }\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for *b in &buf { b.* = 1; }\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const uri = lsp.path_to_uri(al, path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for *x in xs {{ x.* *= k; }}\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for *b in &buf {{ b.* = 1; }}\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for *x in xs {{ x.* *= k; }}\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for *b in &buf {{ b.* = 1; }}\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
-    var input: List(u8) = .{};
+    var input: RawList(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
     for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = io.BytesReader.init(input.items);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     #expect((server.serve(&srv) catch |cause| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }) == 0) catch |cause| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
 
-    var seen: List([]const u8) = .{};
+    var seen = List([]const u8).init(al);
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const m = try json.parse(Seen, al, body, .{});
             if (m.method) |name| {
-                if (name == "textDocument/publishDiagnostics" and m.params.!.text.contains("vec.bsl")) (try seen.push(al, m.params.!.text));
+                if (name == "textDocument/publishDiagnostics" and m.params.!.text.contains("vec.bsl")) (seen.push(m.params.!.text));
             }
         }
         // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
@@ -1073,7 +1054,7 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     };
     const result = run_checks();
     r.deinit(a);
-    seen.deinit(al);
+    seen.deinit();
     srv.deinit();
     out.deinit(a);
     input.deinit(a);

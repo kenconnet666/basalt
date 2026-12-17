@@ -238,7 +238,7 @@ pub const Io = interface {
 
     fn delete_entries(self: *Self, a: mem.Allocator, path: []const u8, entries: []DirEntry) !void {
         for e in entries {
-            const child = join_rel(a, path, e.name) catch return error.out_of_memory;
+            const child = join_rel(a, path, e.name);
             const removed = if (e.is_dir) self.delete_tree(a, child) else self.delete(child);
             mem.free(a, child);
             try removed;
@@ -530,22 +530,19 @@ pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) 
 
 // 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
-    var out: collections.List(u8) = .{};
+    var out = collections.List(u8).init(a);
     with_open(io, path, .{}, |f| => {
         var buf: [65536]u8 = undefined;
         while (true) {
             const n = try io.read(f, &buf);
             if (n == 0) break;
-            out.append_slice(a, buf[0..n]) catch return error.out_of_memory;
+            out.append_slice(buf[0..n]);
         }
     }) catch |err| {
-        out.deinit(a);
+        out.deinit();
         return err;
     };
-    return out.to_owned_slice(a) catch {
-        out.deinit(a);
-        return error.out_of_memory;
-    };
+    return out.to_owned_slice();
 }
 
 // 写整个文件（没有就建、有就清空）
@@ -580,19 +577,16 @@ pub const WalkEntry = struct {
 // 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去）。root 读不了是错误，
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
 pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) ![][]u8 {
-    var out: collections.List([]u8) = .{};
+    var out: collections.RawList([]u8) = .{};
     walk_into(io, a, root, "", skip, &out) catch |err| {
         discard_walk(a, &out);
         return err;
     };
     out.items.sort();
-    return out.to_owned_slice(a) catch {
-        discard_walk(a, &out);
-        return error.out_of_memory;
-    };
+    return out.to_owned_slice(a);
 }
 
-fn discard_walk(a: mem.Allocator, out: *collections.List([]u8)) void {
+fn discard_walk(a: mem.Allocator, out: *collections.RawList([]u8)) void {
     for p in out.items { mem.free(a, p); }
     out.deinit(a);
 }
@@ -602,8 +596,8 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
     mem.free(a, paths);
 }
 
-fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) !void {
-    const dir = if (rel.len == 0) (try mem.dupe(a, u8, root)) else join_rel(a, root, rel) catch return error.out_of_memory;
+fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.RawList([]u8)) !void {
+    const dir = if (rel.len == 0) (mem.dupe(a, u8, root)) else join_rel(a, root, rel);
     const listing = io.read_dir(a, dir);
     mem.free(a, dir);
     const entries = listing catch |e| {
@@ -615,9 +609,9 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
     return result;
 }
 
-fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) !void {
+fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.RawList([]u8), entries: []DirEntry) !void {
     for e in entries {
-        const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
+        const path = if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name);
         if (skip != null) {
             if (skip(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
                 mem.free(a, path);
@@ -629,17 +623,14 @@ fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, ski
             mem.free(a, path);
             try nested;
         } else {
-            out.push(a, path) catch {
-                mem.free(a, path);
-                return error.out_of_memory;
-            };
+            out.push(a, path);
         }
     }
 }
 
-fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) ![]u8 {
+fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
     const sep = if (x.ends_with("/") or x.ends_with("\\")) "" else "/";
-    const out = try mem.alloc(a, u8, x.len + sep.len + y.len);
+    const out = mem.alloc(a, u8, x.len + sep.len + y.len);
     mem.copy(out, x);
     mem.copy(out[x.len..], sep);
     mem.copy(out[x.len + sep.len ..], y);
@@ -654,7 +645,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
-    const tmp = mem.alloc(a, u8, path.len + suffix.len + 16) catch return error.out_of_memory;
+    const tmp = mem.alloc(a, u8, path.len + suffix.len + 16);
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
     for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
@@ -847,7 +838,7 @@ pub const TempDir = struct {
         for b in bytes { tag = (tag << 8) | b; }
         const made = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");
         mem.free(a, base);
-        const path = made catch return error.out_of_memory;
+        const path = made;
         for *ch in path {
             if (ch.* == '\\') ch.* = '/';
         }

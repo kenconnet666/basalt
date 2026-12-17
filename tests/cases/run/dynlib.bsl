@@ -36,11 +36,11 @@ pub fn main() !void {
     const a = mem.c_allocator();
     var full: []u8 = undefined;
     if (builtin.os == .windows) {
-        const root = (process.env_var(a, "SystemRoot") catch |err| { lib.deinit(); return err; }) ?? (mem.dupe(a, u8, "C:\\Windows") catch |err| { lib.deinit(); return err; });
+        const root = (process.env_var(a, "SystemRoot") catch |err| { lib.deinit(); return err; }) ?? (mem.dupe(a, u8, "C:\\Windows"));
         for *ch in root {
             if (ch.* == '\\') ch.* = '/';
         }
-        const exit_value = (fmt.alloc_print(a, $"{root}/System32/kernel32.dll") catch |err| { mem.free(a, root); lib.deinit(); return err; });
+        const exit_value = (fmt.alloc_print(a, $"{root}/System32/kernel32.dll"));
         mem.free(a, root);
         full = exit_value;
     } else full = if (macos) (mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") catch |err| { lib.deinit(); return err; }) else if (android) (mem.dupe(a, u8, "/system/lib64/libc.so") catch |err| { lib.deinit(); return err; }) else fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386-linux-gnu" else if (builtin.arch == "armv7") "arm-linux-gnueabihf" else builtin.arch ++ "-linux-gnu"}/libc.so.6") catch |err| { lib.deinit(); return err; }; // Debian 的多架构布局（i686 的目录叫 i386、armhf 的叫 arm-linux-gnueabihf）

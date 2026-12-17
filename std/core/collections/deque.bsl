@@ -52,14 +52,14 @@ pub const Deque(T: type) = struct {
         return self.buf[(self.head + self.count - 1) & (self.buf.len - 1)];
     }
 
-    pub fn push_back(self: *Self, a: mem.Allocator, x: T) !void {
-        if (self.count == self.buf.len) (try self.grow(a));
+    pub fn push_back(self: *Self, a: mem.Allocator, x: T) void {
+        if (self.count == self.buf.len) self.grow(a);
         self.buf[(self.head + self.count) & (self.buf.len - 1)] = x;
         self.count += 1;
     }
 
-    pub fn push_front(self: *Self, a: mem.Allocator, x: T) !void {
-        if (self.count == self.buf.len) (try self.grow(a));
+    pub fn push_front(self: *Self, a: mem.Allocator, x: T) void {
+        if (self.count == self.buf.len) self.grow(a);
         self.head = (self.head + self.buf.len - 1) & (self.buf.len - 1);
         self.buf[self.head] = x;
         self.count += 1;
@@ -91,9 +91,9 @@ pub const Deque(T: type) = struct {
     }
 
     // 满了：容量翻倍，元素按顺序搬到新缓冲的开头
-    fn grow(self: *Self, a: mem.Allocator) !void {
+    fn grow(self: *Self, a: mem.Allocator) void {
         const cap: usize = if (self.buf.len == 0) 8 else self.buf.len * 2;
-        const buf = try mem.alloc(a, T, cap);
+        const buf = mem.alloc(a, T, cap);
         for i in [0..self.count) { buf[i] = self.buf[(self.head + i) & (self.buf.len - 1)]; }
         mem.free(a, self.buf);
         self.buf = buf;

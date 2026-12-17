@@ -15,8 +15,8 @@ test "deque" {
     const a = testing.allocator();
     var q: Deque(u32) = .{};
     const run_checks: Fn() !void = || => {
-        for i in [0..20) { (try q.push_back(a, i as u32)); }
-        try q.push_front(a, 100);
+        for i in [0..20) { (q.push_back(a, i as u32)); }
+        q.push_front(a, 100);
         try #expect(q.len() == 21 and q.front().! == 100 and q.back().! == 19);
         try #expect(q.pop_front().! == 100 and q.pop_back().! == 19);
         try #expect(q.get(0) == 0 and q.get(18) == 18);
@@ -41,7 +41,7 @@ test "priority queue" {
     var q = PriorityQueue(i32).init(smaller);
     const run_checks: Fn() !void = || => {
         const xs = [_]i32{ 5, -1, 9, 3, 3, 0, 12, -7 };
-        for x in xs { (try q.push(a, x)); }
+        for x in xs { (q.push(a, x)); }
         try #expect(q.peek().! == -7);
         var prev: i32 = -100;
         var n: u32 = 0;
@@ -59,7 +59,7 @@ test "priority queue" {
 
 test "bit set" {
     const a = testing.allocator();
-    var s = try BitSet.init(a, 130);
+    var s = BitSet.init(a, 130);
     const run_checks: Fn() !void = || => {
         s.set(0);
         s.set(64);
@@ -76,7 +76,7 @@ test "bit set" {
         }
         try #expect(k == 3 and seen[0] == 0 and seen[1] == 64 and seen[2] == 129);
         s.unset(64);
-        try s.resize(a, 65);
+        s.resize(a, 65);
         try #expect(s.count() == 1 and s.len() == 65);
         s.clear_all();
         try #expect(s.count() == 0);
@@ -90,11 +90,11 @@ test "small list" {
     const a = testing.allocator();
     var xs: SmallList(u32, 4) = .{};
     const run_checks: Fn() !void = || => {
-        for i in [0..4) { (try xs.push(a, i as u32)); }
+        for i in [0..4) { (xs.push(a, i as u32)); }
         try #expect(xs.is_inline() and xs.len() == 4);
-        try xs.push(a, 4);
+        xs.push(a, 4);
         try #expect(!xs.is_inline() and xs.items()[4] == 4 and xs.items()[0] == 0);
-        for i in [5..40) { (try xs.push(a, i as u32)); }
+        for i in [5..40) { (xs.push(a, i as u32)); }
         try #expect(xs.len() == 40 and xs.pop().! == 39);
     };
     const result = run_checks();
@@ -106,12 +106,12 @@ test "slot map" {
     const a = testing.allocator();
     var m: SlotMap([]const u8) = .{};
     const run_checks: Fn() !void = || => {
-        const h1 = try m.insert(a, "one");
-        const h2 = try m.insert(a, "two");
+        const h1 = m.insert(a, "one");
+        const h2 = m.insert(a, "two");
         try #expect(m.len() == 2 and m.get(h1).! == "one");
         try #expect(m.remove(h1).! == "one");
         try #expect(m.get(h1) == null and !m.contains(h1));
-        const h3 = try m.insert(a, "three"); // 用回 h1 的槽，代数不一样
+        const h3 = m.insert(a, "three"); // 用回 h1 的槽，代数不一样
         try #expect(h3.index == h1.index and h3.generation != h1.generation);
         try #expect(m.get(h1) == null and m.get(h3).! == "three");
         const none: Handle = .{};

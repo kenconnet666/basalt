@@ -25,12 +25,12 @@ fn compare(path: [:0]const u8) !void {
 pub fn main() !void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-stat");
-    const base = c.dupe_z(a, dir.path) catch |err| { dir.deinit(); return err; };
+    const base = c.dupe_z(a, dir.path);
     compare(base) catch |err| { c.free_z(a, base); dir.deinit(); return err; };
     const file = dir.file(a, "sample") catch |err| { c.free_z(a, base); dir.deinit(); return err; };
-    const path = c.dupe_z(a, file) catch |err| { mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const path = c.dupe_z(a, file);
     const link = dir.file(a, "link") catch |err| { c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
-    const alias = c.dupe_z(a, link) catch |err| { mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const alias = c.dupe_z(a, link);
     const fs = io.blocking();
     io.write_file(fs, file, "basalt") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     if (symlink("sample", alias.ptr) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.link_failed; };

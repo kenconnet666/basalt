@@ -90,8 +90,12 @@ pub const HashMap(K: type, V: type) = struct {
         return self.find(k, #hash(k)) != null;
     }
 
-    // 放进去；已经有这个键就换掉值
-    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) !void {
+    // 放进去；已经有这个键就换掉值（分配失败停下，要接住用 try_put）
+    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) void {
+        self.try_put(a, k, v) catch mem.out_of_memory();
+    }
+
+    pub fn try_put(self: *Self, a: mem.Allocator, k: K, v: V) !void {
         const h = #hash(k);
         if (self.find(k, h)) |i| {
             self.slots[i].value = v;
@@ -195,8 +199,8 @@ pub const HashMap(K: type, V: type) = struct {
         const cap = self.slots.len;
         var want: usize = 8;
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
-        const ctrl = try mem.alloc(a, u64, want >> 3);
-        const slots = mem.alloc(a, Entry(K, V), want) catch |err| { mem.free(a, ctrl); return err; };
+        const ctrl = mem.alloc(a, u64, want >> 3);
+        const slots = mem.alloc(a, Entry(K, V), want);
         for g in [0..ctrl.len) { ctrl[g] = msbs; }
         const old_ctrl = self.ctrl;
         const old_slots = self.slots;
@@ -251,10 +255,14 @@ pub const Set(K: type) = struct {
         return self.map.contains(k);
     }
 
-    // 放进去；返回原来有没有
-    pub fn put(self: *Self, a: mem.Allocator, k: K) !bool {
+    // 放进去；返回原来有没有（分配失败停下，要接住用 try_put）
+    pub fn put(self: *Self, a: mem.Allocator, k: K) bool {
+        return self.try_put(a, k) catch mem.out_of_memory();
+    }
+
+    pub fn try_put(self: *Self, a: mem.Allocator, k: K) !bool {
         if (self.map.contains(k)) return true;
-        try self.map.put(a, k, .{});
+        try self.map.try_put(a, k, .{});
         return false;
     }
 

@@ -16,7 +16,7 @@
 import std.io;
 import std.core.mem;
 import std.core.hash;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .format.{Container, window_len, min_match, max_match, end_of_block, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens};
 
 pub const Options = struct {
@@ -109,11 +109,11 @@ pub const Compressor = struct {
 
     pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) !Compressor {
         const level = #min(opts.level, 9);
-        const win = try mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
-        const head = mem.alloc(a, u16, hash_size) catch |err| { mem.free(a, win); return err; };
-        const prev = mem.alloc(a, u16, window_len) catch |err| { mem.free(a, head); mem.free(a, win); return err; };
-        const syms = mem.alloc(a, u32, max_syms + 1) catch |err| { mem.free(a, prev); mem.free(a, head); mem.free(a, win); return err; };
-        const pending = mem.alloc(a, u8, pending_cap) catch |err| { mem.free(a, syms); mem.free(a, prev); mem.free(a, head); mem.free(a, win); return err; };
+        const win = mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
+        const head = mem.alloc(a, u16, hash_size);
+        const prev = mem.alloc(a, u16, window_len);
+        const syms = mem.alloc(a, u32, max_syms + 1);
+        const pending = mem.alloc(a, u8, pending_cap);
         for *h in head { h.* = 0; }
         mem.set(win, 0);
         return .{
@@ -729,7 +729,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
 
 // 一次压完：结果从 a 分配
 pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var c = Compressor.init(a, w.writer(), opts) catch |err| { out.deinit(a); return err; };
     const run_compress: Fn() ![]u8 = || => {
@@ -751,11 +751,11 @@ import .inflate.{decompress, Decompressor};
 // 像文字的数据：小词表里按 LCG 挑词（重复多、远近都有），n 个字节
 fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
     const vocab = [_][]const u8{ "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ", "压缩 ", "stream ", "\n", ". ", "a ", "of " };
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var x = seed;
     while (out.items.len < n) {
         x = x *% 6364136223846793005 +% 1442695040888963407;
-        out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]) catch |err| { out.deinit(a); return err; };
+        out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]);
     }
     out.items = out.items[0..n];
     const outcome: ![]u8 = out.to_owned_slice(a);
@@ -764,7 +764,7 @@ fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
 }
 
 fn noise(a: mem.Allocator, n: usize) ![]u8 {
-    const out = try mem.alloc(a, u8, n);
+    const out = mem.alloc(a, u8, n);
     var x: u64 = 12345;
     for *b in out {
         x = x *% 6364136223846793005 +% 1442695040888963407;
@@ -829,7 +829,7 @@ test "压缩：流式写（零碎的长度、中间 flush 几次），解回来�
     const data = try words(a, 100000, 3);
     const run_checks: Fn() !void = || => {
         for level in ([_]u8{ 0, 1, 6, 9 }) {
-            var out: List(u8) = .{};
+            var out: RawList(u8) = .{};
             var w = io.ListWriter{ .list = &out, .a };
             var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib }) catch |err| { out.deinit(a); return err; };
             var pos: usize = 0;

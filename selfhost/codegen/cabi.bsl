@@ -11,7 +11,7 @@ GetSSETypeAtOffset 在 LLVM 的类型上找。生成：c_call 调 C 的函数、
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..sema.hir;
 import ..sema.types;
 import .llvm;
@@ -117,39 +117,39 @@ pub fn sig_ok(ft: types.FnInfo) bool {
 const Field = struct { ty: ?*Type, bytes: u32 = 0, off: u64 };
 
 // t 当 C 的记录时的字段（偏移照 LLVM 的布局）；不是记录的给空
-fn fields(e: *Emitter, t: *Type, out: *List(Field)) bool {
+fn fields(e: *Emitter, t: *Type, out: *RawList(Field)) bool {
     const a = e.a;
     switch (t.data) {
         .slice, .interface_, .closure => {
-            out.push(a, .{ .ty = null, .bytes = 8, .off = 0 }).!;
-            out.push(a, .{ .ty = null, .bytes = 8, .off = 8 }).!;
+            out.push(a, .{ .ty = null, .bytes = 8, .off = 0 });
+            out.push(a, .{ .ty = null, .bytes = 8, .off = 8 });
         },
         .optional => |o| {
             if (o.data == .pointer) return false;
-            out.push(a, .{ .ty = o, .off = 0 }).!;
-            out.push(a, .{ .ty = null, .bytes = 1, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) }).!;
+            out.push(a, .{ .ty = o, .off = 0 });
+            out.push(a, .{ .ty = null, .bytes = 1, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) });
         },
         .error_union => |u| {
             if (u.payload.data == .void_) return false;
-            out.push(a, .{ .ty = u.payload, .off = 0 }).!;
-            out.push(a, .{ .ty = null, .bytes = 2, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) }).!;
+            out.push(a, .{ .ty = u.payload, .off = 0 });
+            out.push(a, .{ .ty = null, .bytes = 2, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) });
         },
         .struct_ => |s| {
             if (s.backing != null) return false;
             const lt = e.struct_type(t);
             for f, i in s.fields.items, [0..) {
                 if (f.ty.data == .void_) continue; // void 的字段不占地方，C 里不写
-                out.push(a, .{ .ty = f.ty, .off = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i)) }).!;
+                out.push(a, .{ .ty = f.ty, .off = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i)) });
             }
         },
         .union_ => |u| {
             const lt = e.union_type(t);
-            out.push(a, .{ .ty = u.tag.!, .off = 0 }).!;
+            out.push(a, .{ .ty = u.tag.!, .off = 0 });
             if (e.api.count_struct_element_types(lt) < 2) return true;
             const at = e.api.offset_of_element(e.dl, lt, 1);
             for v in u.variants.items {
                 if (v.payload.data == .void_ or v.payload.data == .error_) continue;
-                out.push(a, .{ .ty = v.payload, .off = at }).!;
+                out.push(a, .{ .ty = v.payload, .off = at });
             }
         },
         else => return false,
@@ -184,7 +184,7 @@ fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
         }
         return false;
     }
-    var fs: List(Field) = .{};
+    var fs: RawList(Field) = .{};
     if (fields(e, t, &fs)) {
         for f in fs.items {
             if (f.ty) |ft| {
@@ -317,7 +317,7 @@ fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) vo
     const size = e.size_of(t);
     if (size > 64) return; // 超过八个八字节
     put(c, off, .none);
-    var fs: List(Field) = .{};
+    var fs: RawList(Field) = .{};
     _ = fields(e, t, &fs);
     for f in fs.items {
         const at = off + f.off;
@@ -629,11 +629,11 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
         const bt = e.value_type(base.!);
         if (is_ret) { // 返回照原样（clang 给结构体本身的 IR 类型；这里写成元素一样的字面结构体）
             const st = e.mem_type(t);
-            var parts: List(?*llvm.Type) = .{};
+            var parts = List(?*llvm.Type).init(e.a);
             const count = e.api.count_struct_element_types(st);
-            for k in [0..count) { parts.push(e.a, e.api.struct_get_type_at_index(st, k as u32)).!; }
+            for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
             const exit_value: Arg = .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
-            parts.deinit(e.a);
+            parts.deinit();
             return exit_value;
         }
         if (darwin) return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members) }; // Darwin 不定栈上的对齐（同 clang 的 DarwinPCS）
@@ -680,14 +680,14 @@ fn aapcs32(e: *Emitter, t: *Type, is_ret: bool, vfp: bool) Arg {
     var members: u32 = 0;
     if (vfp and hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
         const st = e.mem_type(t); // clang 给结构体本身的 IR 类型：这里写成元素一样的字面结构体
-        var parts: List(?*llvm.Type) = .{};
+        var parts = List(?*llvm.Type).init(e.a);
         const count = e.api.count_struct_element_types(st);
-        for k in [0..count) { parts.push(e.a, e.api.struct_get_type_at_index(st, k as u32)).!; }
+        for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
         const lit = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0);
         // 对齐比元素大（写了 @align）且到 8 的：栈上按 8 放（alignstack）
         const over = e.align_of(t) > e.align_of(base.!) and e.align_of(t) >= 8;
         const exit_value: Arg = .{ .kind = .direct, .coerce = lit, .stack_align = if (over and !is_ret) 8 else 0 };
-        parts.deinit(e.a);
+        parts.deinit();
         return exit_value;
     }
     const al = e.align_of(t);
@@ -1114,7 +1114,7 @@ fn n64_int(t: *Type) ?bool {
 
 // 聚合拆成的一串（同 clang 的 HandleAggregates）：结构体里 8 字节对齐的 double 字段按 double，其余按 i64、最后不满的按 iN
 fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
-    var parts: List(?*llvm.Type) = .{};
+    var parts: RawList(?*llvm.Type) = .{};
     var last: u64 = 0;
     if (t.data == .struct_ and t.data.struct_.backing == null) {
         const lt = e.struct_type(t);
@@ -1122,8 +1122,8 @@ fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
             if (f.ty.data != .float or f.ty.data.float != .f64) continue;
             const o = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i));
             if (o % 8 != 0) continue;
-            for _ in [0 .. (o - last) / 8) { parts.push(e.a, e.int_t(64)).!; }
-            parts.push(e.a, e.api.double_type_in_context(e.ctx)).!;
+            for _ in [0 .. (o - last) / 8) { parts.push(e.a, e.int_t(64)); }
+            parts.push(e.a, e.api.double_type_in_context(e.ctx));
             last = o + 8;
         }
     }
@@ -1136,17 +1136,17 @@ fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
 // 16 字节以内的聚合返回时的样子（同 clang 的 returnAggregateInRegs）：一两个字段都是浮点、第一个在开头的按那几个浮点，别的按 i64 串
 fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
     if (t.data == .struct_ and t.data.struct_.backing == null) {
-        var fs: List(?*llvm.Type) = .{};
+        var fs = List(?*llvm.Type).init(e.a);
         var all = true;
         for f in t.data.struct_.fields.items {
             if (f.ty.data == .void_) continue;
             if (f.ty.data != .float) all = false;
-            fs.push(e.a, e.value_type(f.ty)).!;
+            fs.push(e.value_type(f.ty));
         }
-        if (all and fs.items.len >= 1 and fs.items.len <= 2) { const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0); fs.deinit(e.a); return exit_value; };
-        fs.deinit(e.a);
+        if (all and fs.items.len >= 1 and fs.items.len <= 2) { const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0); fs.deinit(); return exit_value; };
+        fs.deinit();
     }
-    var parts: List(?*llvm.Type) = .{};
+    var parts: RawList(?*llvm.Type) = .{};
     n64_ints(e, size, &parts);
     const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
     parts.deinit(e.a);
@@ -1154,9 +1154,9 @@ fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
 }
 
 // n 个字节按 i64 一格（同 clang 的 CoerceToIntArgs），最后不满的按 iN
-fn n64_ints(e: *Emitter, n: u64, parts: *List(?*llvm.Type)) void {
-    for _ in [0 .. n / 8) { parts.push(e.a, e.int_t(64)).!; }
-    if (n % 8 != 0) parts.push(e.a, e.int_t(((n % 8) * 8) as u32)).!;
+fn n64_ints(e: *Emitter, n: u64, parts: *RawList(?*llvm.Type)) void {
+    for _ in [0 .. n / 8) { parts.push(e.a, e.int_t(64)); }
+    if (n % 8 != 0) parts.push(e.a, e.int_t(((n % 8) * 8) as u32));
 }
 
 // 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
@@ -1189,7 +1189,7 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
         },
         .struct_ => |st| {
             if (st.backing != null) return false; // 位域的结构体：不拆
-            var fs: List(Field) = .{};
+            var fs: RawList(Field) = .{};
             if (!fields(e, t, &fs)) { fs.deinit(e.a); return false; };
             for f in fs.items {
                 const ft = f.ty ?? { fs.deinit(e.a); return false; };
@@ -1204,14 +1204,14 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
 
 // 拆开放的结构体的传法：按字段的偏移排成一个结构体（第一个字段前、两个字段中间的空当填 [N x i8]），拆参数时跳过填充
 fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
-    var elts: List(?*llvm.Type) = .{};
+    var elts = List(?*llvm.Type).init(e.a);
     var padded = false;
     var packed = false;
     if (fp.off[0] != 0) {
-        elts.push(e.a, e.api.array_type2(e.int_t(8), fp.off[0])).!;
+        elts.push(e.api.array_type2(e.int_t(8), fp.off[0]));
         padded = true;
     }
-    elts.push(e.a, fp.ty[0]).!;
+    elts.push(fp.ty[0]);
     if (fp.n == 2) {
         const al2 = e.api.abi_alignment_of_type(e.dl, fp.ty[1]) as u64;
         const end1 = fp.off[0] + e.api.store_size_of_type(e.dl, fp.ty[0]);
@@ -1224,14 +1224,14 @@ fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
         }
         packed = fp.off[1] % al2 != 0;
         if (pad != 0) {
-            elts.push(e.a, e.api.array_type2(e.int_t(8), pad)).!;
+            elts.push(e.api.array_type2(e.int_t(8), pad));
             padded = true;
         }
-        elts.push(e.a, fp.ty[1]).!;
+        elts.push(fp.ty[1]);
     }
     const ct = e.api.struct_type_in_context(e.ctx, elts.items.ptr, elts.items.len as u32, if (packed or fp.off[0] != 0) 1 else 0);
     const exit_value: Arg = .{ .kind = .direct, .coerce = ct, .flatten = true, .padded };
-    elts.deinit(e.a);
+    elts.deinit();
     return exit_value;
 }
 
@@ -1249,7 +1249,7 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     const ft = sig.data.function;
     if (!sig_ok(ft)) return null;
     const a = e.names.allocator();
-    const args = mem.alloc(a, Arg, ft.params.len).!;
+    const args = mem.alloc(a, Arg, ft.params.len);
     var ret: Arg = undefined;
     const abi = abi_of(e.opts.platform);
     if (abi == .win64) {
@@ -1303,21 +1303,21 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
             }
         }
     }
-    const l = mem.create(a, Lower).!;
+    const l = mem.create(a, Lower);
     l.* = layout(e, ft, ret, args, variadic);
-    cache.put(e.a, sig, l).!;
+    cache.put(e.a, sig, l);
     return l;
 }
 
 fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) Lower {
     const a = e.names.allocator();
-    var params: List(?*llvm.Type) = .{};
+    var params = List(?*llvm.Type).init(e.a);
     const sret = ret.kind == .indirect;
-    if (sret) params.push(e.a, e.ptr_t()).!;
-    const first = mem.alloc(a, u32, args.len).!;
-    const count = mem.alloc(a, u32, args.len).!;
+    if (sret) params.push(e.ptr_t());
+    const first = mem.alloc(a, u32, args.len);
+    const count = mem.alloc(a, u32, args.len);
     for x, i in args, [0..) {
-        if (x.pad) |pt| params.push(e.a, pt).!; // 空参数（调用时传 undef、定义里不看）
+        if (x.pad) |pt| params.push(pt); // 空参数（调用时传 undef、定义里不看）
         first[i] = params.items.len as u32;
         switch (x.kind) {
             .direct, .extend => {
@@ -1325,13 +1325,13 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
                 if (x.flatten) {
                     for j in [0..e.api.count_struct_element_types(ct)) {
                         const et = e.api.struct_get_type_at_index(ct, j as u32);
-                        if (!is_padding(e, x.padded, et)) params.push(e.a, et).!;
+                        if (!is_padding(e, x.padded, et)) params.push(et);
                     }
                 } else {
-                    params.push(e.a, ct).!;
+                    params.push(ct);
                 }
             },
-            .indirect => params.push(e.a, e.ptr_t()).!,
+            .indirect => params.push(e.ptr_t()),
             .ignore => {},
         }
         count[i] = params.items.len as u32 - first[i];
@@ -1339,7 +1339,7 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
     const rt = if (ret.kind == .direct or ret.kind == .extend) ret.coerce.! else e.void_t();
     _ = ft;
     const exit_value: Lower = .{ .ret, .args, .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0), .sret, .first, .count };
-    params.deinit(e.a);
+    params.deinit();
     return exit_value;
 }
 
@@ -1376,7 +1376,7 @@ fn add(e: *Emitter, f: *llvm.Value, call: bool, k: u32, at: *llvm.Attribute) voi
 // ---------------------------------------------------------------- 生成
 
 // 内存里的值（addr，类型 t）按 coerce 的样子取出来（同 clang 的 CreateCoercedLoad）：coerce 比它大时经一块临时内存；拆开的一个一个取
-fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *List(?*llvm.Value)) void {
+fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *RawList(?*llvm.Value)) void {
     const api = e.api;
     var addr = addr0;
     const size = e.size_of(t);
@@ -1394,12 +1394,12 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm
             if (is_padding(e, padded, et)) continue;
             const l = api.build_load2(e.b, et, api.build_struct_gep2(e.b, ct, addr, j as u32, ""), "");
             api.set_alignment(l, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
-            out.push(e.a, l).!;
+            out.push(e.a, l);
         }
     } else {
         const l = api.build_load2(e.b, ct, addr, "");
         api.set_alignment(l, al);
-        out.push(e.a, l).!;
+        out.push(e.a, l);
     }
 }
 
@@ -1454,14 +1454,14 @@ pub const CallArgs = union(enum) { expressions: []*hir.Expr, values: []const Val
 pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: CallArgs, dst: ?*llvm.Value) Val {
     const api = e.api;
     const ret_type = ft.ret;
-    var args: List(?*llvm.Value) = .{};
-    for _ in [0..api.count_param_types(l.fty)) { args.push(e.a, null).!; }
+    var args = List(?*llvm.Value).init(e.a);
+    for _ in [0..api.count_param_types(l.fty)) { args.push(null); }
     var sret: ?*llvm.Value = null;
     if (l.sret) {
         sret = if (dst != null and e.cat(ret_type) == .aggregate) dst else e.new_slot(ret_type, "ret");
         args.items[0] = sret;
     }
-    var vals: List(?*llvm.Value) = .{};
+    var vals: RawList(?*llvm.Value) = .{};
     const run_c_call: Fn() Val = || => {
         const count = switch (input) {
             .expressions => |xs| xs.len,
@@ -1470,7 +1470,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         for i in [0..count) {
             const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
             if (i >= l.args.len) {
-                args.push(e.a, if (x != null) exprs.value(e, x).a else input.values[i].a).!;
+                args.push(if (x != null) exprs.value(e, x).a else input.values[i].a);
                 continue;
             }
             const ca = l.args[i];
@@ -1492,7 +1492,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
             }
         }
         if (args.items.len > 0) { // 空参数（pad）：传 undef
-            const pts = mem.alloc(e.names.allocator(), ?*llvm.Type, api.count_param_types(l.fty)).!;
+            const pts = mem.alloc(e.names.allocator(), ?*llvm.Type, api.count_param_types(l.fty));
             api.get_param_types(l.fty, &pts[0]);
             for pt, k in pts, [0..) {
                 if (args.items[k] == null) args.items[k] = api.get_undef(pt);
@@ -1524,7 +1524,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     };
     const outcome = run_c_call();
     vals.deinit(e.a);
-    args.deinit(e.a);
+    args.deinit();
     return outcome;
 }
 
@@ -1550,13 +1550,13 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     e.at_end(e.new_block("entry"));
     e.alloca_point = api.build_alloca(e.b, e.int_t(8), "alloca.point");
     const rt = ft.ret;
-    var args: List(?*llvm.Value) = .{};
+    var args = List(?*llvm.Value).init(e.a);
     var ret_slot: ?*llvm.Value = null;
     if (impl.sret) {
         ret_slot = if (l.sret) api.get_param(cf, 0) else e.new_slot(rt, "ret");
-        args.push(e.a, ret_slot).!;
+        args.push(ret_slot);
     }
-    var vals: List(?*llvm.Value) = .{};
+    var vals: RawList(?*llvm.Value) = .{};
     for pt, i in ft.params, [0..) {
         const ca = l.args[i];
         var slot: *llvm.Value = undefined;
@@ -1566,18 +1566,18 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
             slot = e.new_slot(pt, "cparam");
             if (ca.kind != .ignore) {
                 vals.clear();
-                for j in [0..l.count[i]) { vals.push(e.a, api.get_param(cf, l.first[i] + j as u32)).!; }
+                for j in [0..l.count[i]) { vals.push(e.a, api.get_param(cf, l.first[i] + j as u32)); }
                 c_store(e, ca.coerce.!, ca.flatten, ca.padded, vals.items, slot, pt);
             }
         }
         switch (e.cat(pt)) {
-            .scalar => args.push(e.a, e.load(slot, pt).a).!,
+            .scalar => args.push(e.load(slot, pt).a),
             .pair => {
                 const v = e.load(slot, pt);
-                args.push(e.a, v.a).!;
-                args.push(e.a, v.b).!;
+                args.push(v.a);
+                args.push(v.b);
             },
-            .aggregate => args.push(e.a, slot).!,
+            .aggregate => args.push(slot),
             .none => {},
         }
     }
@@ -1610,7 +1610,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     if (outer_block != null) e.at_end(outer_block);
     const exit_value = cf;
     vals.deinit(e.a);
-    args.deinit(e.a);
+    args.deinit();
     return exit_value;
 }
 
@@ -1623,8 +1623,8 @@ pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     const impl = e.declare(f);
     if (plain(l) and l.fty == impl.ty) return impl.func;
     if (e.thunks.get(f)) |t| return t;
-    const name = fmt.alloc_print(e.names.allocator(), $"{f.symbol}.cfn").!;
+    const name = fmt.alloc_print(e.names.allocator(), $"{f.symbol}.cfn");
     const t = c_thunk(e, f, l, name, true);
-    e.thunks.put(e.a, f, t).!;
+    e.thunks.put(e.a, f, t);
     return t;
 }

@@ -193,7 +193,7 @@ pub const Server = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.collections.List;
+import std.core.collections.RawList;
 import std.jsonrpc.framing;
 
 // 测试用的服务器：能悬停；test/text 回文档表里的文字
@@ -237,8 +237,8 @@ const Seen = struct {
 };
 
 // 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
-fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) !u8 {
-    var input: List(u8) = .{};
+fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *RawList(u8)) !u8 {
+    var input: RawList(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
     for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; }); }
     var src = io.BytesReader.init(input.items);
@@ -266,7 +266,7 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
 
 test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 didOpen / didChange、shutdown 以后的请求、exit 以后不再读、退出码 0" {
     const a = testing.allocator();
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var echo = Echo{};
     const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\",\"utf-8\"]}}}}",
@@ -303,7 +303,7 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
 
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
     const a = testing.allocator();
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var echo = Echo{};
     const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",

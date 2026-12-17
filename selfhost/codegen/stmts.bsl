@@ -38,7 +38,7 @@ pub fn block(e: *Emitter, blk: *hir.Block) void {
 }
 
 fn push_scope(e: *Emitter) void {
-    e.scopes.push(e.a, e.cleanups.items.len).!;
+    e.scopes.push(e.a, e.cleanups.items.len);
 }
 
 fn pop_scope(e: *Emitter) void {
@@ -86,7 +86,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const l = v.local;
             const slot = e.new_slot(l.ty, l.name);
             if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
-            e.locals.put(e.a, l, slot).!;
+            e.locals.put(e.a, l, slot);
             const before = if (e.dbg) |d| d.call_count else 0;
             if (v.init) |x| exprs.emit_into(e, x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
             debug.initialized(e, l, slot, before);
@@ -136,7 +136,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             coverage.exit(e);
             return_stmt(e, s, r);
         },
-        .scope_exit => |x| e.cleanups.push(e.a, x).!,
+        .scope_exit => |x| e.cleanups.push(e.a, x),
         .unreachable_ => {
             coverage.exit(e);
             if (e.opts.checks) e.panic("reached unreachable code", s.span);
@@ -193,7 +193,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
         e.br(body);
     }
     e.at_end(body);
-    e.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = e.scopes.items.len }).!;
+    e.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = e.scopes.items.len });
     if (w.body) |b| {
         coverage.count_at(e, b, b.span);
         stmt_scoped(e, b);
@@ -359,37 +359,37 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     const it = types.int_repr(ty);
     const sg = it != null and it.data.int.is_signed;
     const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
-    var big: List(BigRange) = .{};
+    var big = List(BigRange).init(e.a);
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
     var hinted = fallback_hint != .none;
     for cs in cases { hinted = hinted or cs.hint != .none; }
     var unpredictable = fallback_hint == .unpredictable;
     const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
-    var weights: List(u32) = .{};
-    weights.push(e.a, dflt_w).!;
+    var weights = List(u32).init(e.a);
+    weights.push(dflt_w);
     for cs, i in cases, [0..) {
         const bb = targets[i];
         const w = hint_weight(cs.hint);
         if (cs.hint == .unpredictable) unpredictable = true;
         for v in cs.values {
             e.api.add_case(inst, e.int_const(kt, v), bb);
-            weights.push(e.a, w).!;
+            weights.push(w);
         }
         for name in cs.errors {
             e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
-            weights.push(e.a, w).!;
+            weights.push(w);
         }
         for r in cs.ranges {
             // i512 的闭区间可能横跨整个有符号域，差值回绕为负时一定是大区间。
             const distance = r.hi -% r.lo;
             if (distance < 0 or distance >= 64) {
-                big.push(e.a, .{ .bb, .r, .hint = cs.hint }).!;
+                big.push(.{ .bb, .r, .hint = cs.hint });
                 continue;
             }
             var v = r.lo;
             while (true) {
                 e.api.add_case(inst, e.int_const(kt, v), bb);
-                weights.push(e.a, w).!;
+                weights.push(w);
                 if (v == r.hi) break;
                 v += 1;
             }
@@ -397,7 +397,7 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     }
     if (hinted) e.branch_weights(inst, weights.items);
     if (unpredictable) e.mark_unpredictable(inst);
-    if (big.items.len == 0) { weights.deinit(e.a); big.deinit(e.a); return; };
+    if (big.items.len == 0) { weights.deinit(); big.deinit(); return; };
     const first = e.new_block("switch.range");
     e.api.set_successor(inst, 0, first);
     e.at_end(first);
@@ -409,8 +409,8 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
         if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
         if (next != dflt) e.at_end(next);
     }
-    weights.deinit(e.a);
-    big.deinit(e.a);
+    weights.deinit();
+    big.deinit();
 }
 
 pub fn missing_case(e: *Emitter, span: Span) void {
@@ -422,7 +422,7 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
     const key = exprs.value(e, sw.subject).a.!;
     const dflt = e.new_block("switch.default");
     const end = e.new_block("switch.end");
-    const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len).!;
+    const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len);
     for *bb in targets { bb.* = e.new_block("switch.case"); }
     switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
     for cs, i in sw.cases, [0..) {

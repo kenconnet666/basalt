@@ -3,7 +3,7 @@
 只看写法、不等类型。检查声明的使用时另报 @deprecated（S105）。
 *//
 
-import std.core.collections.{List, Set, HashMap};
+import std.core.collections.{List, HashMap, RawList, Set};
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import ..syntax.ast;
@@ -33,12 +33,12 @@ fn warn_imports(c: *Checker) void {
         if (d.severity == .error_ and d.span.unit == c.unit) return;
     }
     var named: Set([]const u8) = .{};
-    var nodes: List(*ast.Node) = .{};
+    var nodes: RawList(*ast.Node) = .{};
     for d in c.src().module.decls {
         if (d.data != .import_decl) ast.walk(c.al(), d, &nodes).!;
     }
     for n in nodes.items {
-        if (n.data == .ident) _ = named.put(c.al(), n.data.ident).!;
+        if (n.data == .ident) _ = named.put(c.al(), n.data.ident);
     }
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
@@ -51,17 +51,17 @@ fn warn_imports(c: *Checker) void {
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
         const k = s.decl.!;
-        unused_items.put(c.al(), k, (unused_items.get(k) ?? 0) + 1).!;
+        unused_items.put(c.al(), k, (unused_items.get(k) ?? 0) + 1);
     }
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
-        c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used").!);
+        c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used"));
         remove_import(c, s.decl.!, s.span, unused_items.get(s.decl.!) ?? 1);
     }
     for g in c.globs.items {
         if (g.used or g.decl.is_pub) continue; // pub import .x.* 是转出给别人用的，不报
         const at = c.at(g.decl.path_span);
-        c.warn("S102", at, fmt.alloc_print(c.al(), $"nothing from '{text_of(c, at)}' is used").!);
+        c.warn("S102", at, fmt.alloc_print(c.al(), $"nothing from '{text_of(c, at)}' is used"));
         if (glob_node(c, g.decl)) |node| c.fix("remove the unused import", c.whole_lines(c.at(node.span)), "");
     }
     unused_items.deinit(c.al());
@@ -127,7 +127,7 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
 fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, decl: ?*ast.FnDecl, ret: ?*ast.Node) void {
     const d = doc.doc_before(c.al(), lines, begin) ?? return;
     const is_fn = decl != null;
-    var seen: List([]const u8) = .{};
+    var seen = List([]const u8).init(c.al());
     for t in d.tags {
         const at = c.at(t.span);
         if (t.tag == "deprecated") {
@@ -140,11 +140,11 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
             } else if (t.name.len == 0) {
                 c.warn("S108", at, "'@param' needs the parameter's name: '@param name what it is'");
             } else if (!known) {
-                c.warn("S108", at, fmt.alloc_print(c.al(), $"'@param {t.name}': there's no parameter '{t.name}'").!);
+                c.warn("S108", at, fmt.alloc_print(c.al(), $"'@param {t.name}': there's no parameter '{t.name}'"));
             } else if (seen.items.contains(t.name)) {
-                c.warn("S108", at, fmt.alloc_print(c.al(), $"parameter '{t.name}' is documented twice").!);
+                c.warn("S108", at, fmt.alloc_print(c.al(), $"parameter '{t.name}' is documented twice"));
             } else {
-                seen.push(c.al(), t.name).!;
+                seen.push(t.name);
             }
         } else if (t.tag == "return") {
             const nothing = ret != null and ret.data == .ident and (ret.data.ident == "void" or ret.data.ident == "noreturn");
@@ -157,13 +157,13 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@error'");
             } else if (t.name.len != 0 and !may_return(c, decl.!, t.name)) {
-                c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' can't come out of this function").!);
+                c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' can't come out of this function"));
             }
         } else if (t.tag != "example" and t.tag != "see") { // 解析时只留下了像拼错了的
-            c.warn("S108", at, fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?").!);
+            c.warn("S108", at, fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?"));
         }
     }
-    seen.deinit(c.al());
+    seen.deinit();
 }
 
 // 函数（泛型的每个实例）推得出的错误种类里有没有 name；推不出、没有实例的算有
@@ -188,7 +188,7 @@ fn removed_forms(c: *Checker) void {
             c.err("S115", c.at(imp.path_span), "'import x.*' was removed outside a folder's index.bsl (it hid where names come from): name them, 'import x.{a, b}'; index.bsl still re-exports with 'pub import x.*'");
         }
     }
-    var nodes: List(*ast.Node) = .{};
+    var nodes: RawList(*ast.Node) = .{};
     for d in u.module.decls { ast.walk(c.al(), d, &nodes).!; }
     for n in nodes.items {
         const params = switch (n.data) {
@@ -199,7 +199,7 @@ fn removed_forms(c: *Checker) void {
         for p in params {
             if (!p.is_comptime or !is_type_kw(p.ty)) continue;
             const kw = word_before(c, p.span, "comptime");
-            c.err("S115", c.at(kw ?? p.span), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'").!);
+            c.err("S115", c.at(kw ?? p.span), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'"));
             if (kw != null) c.fix("drop 'comptime'", c.at(.{ .begin = kw.begin, .end = p.span.begin }), "");
         }
     }
@@ -238,6 +238,6 @@ pub fn decl_deprecated(n: ?*ast.Node) ?[]const u8 {
 // 用到了 @deprecated 的声明：警告 S105
 pub fn deprecated_use(c: *Checker, why: ?[]const u8, name: []const u8, at: Span) void {
     const w = why ?? return;
-    const tail = if (w.len == 0) "" else fmt.alloc_print(c.al(), $": {w}").!;
-    c.warn("S105", at, fmt.alloc_print(c.al(), $"'{name}' is deprecated{tail}").!);
+    const tail = if (w.len == 0) "" else fmt.alloc_print(c.al(), $": {w}");
+    c.warn("S105", at, fmt.alloc_print(c.al(), $"'{name}' is deprecated{tail}"));
 }

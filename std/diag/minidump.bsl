@@ -11,7 +11,7 @@ Linux 上不写转储：系统自己的 core（ulimit -c）和 gdb / lldb 的 gc
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 
 // MINIDUMP_STREAM_TYPE
 const stream_thread_list: u32 = 3;
@@ -69,46 +69,46 @@ pub const Dump = struct {
     exception: ?Exception = null,
 };
 
-fn put16(o: *List(u8), a: mem.Allocator, v: u16) !void {
-    o.push(a, #trunc(u8, v)) catch return error.out_of_memory;
-    o.push(a, #trunc(u8, v >> 8)) catch return error.out_of_memory;
+fn put16(o: *RawList(u8), a: mem.Allocator, v: u16) !void {
+    o.push(a, #trunc(u8, v));
+    o.push(a, #trunc(u8, v >> 8));
 }
 
-fn put32(o: *List(u8), a: mem.Allocator, v: u32) !void {
+fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) !void {
     try put16(o, a, #trunc(u16, v));
     try put16(o, a, #trunc(u16, v >> 16));
 }
 
-fn put64(o: *List(u8), a: mem.Allocator, v: u64) !void {
+fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) !void {
     try put32(o, a, #trunc(u32, v));
     try put32(o, a, #trunc(u32, v >> 32));
 }
 
-fn zeros(o: *List(u8), a: mem.Allocator, n: usize) !void {
-    for _ in [0..n) { o.push(a, 0) catch return error.out_of_memory; }
+fn zeros(o: *RawList(u8), a: mem.Allocator, n: usize) !void {
+    for _ in [0..n) { o.push(a, 0); }
 }
 
 // 数据区：放定长的流放不下的东西（名字、记录、上下文、内存）；返回它在文件里的位置
 const Data = struct {
-    bytes: List(u8) = .{},
+    bytes: RawList(u8) = .{},
     start: u32, // 数据区从文件的这个位置开始
-    seen: List(Seen) = .{}, // 已经放过的块（线程的栈同时在线程表和内存表里：只放一份）
+    seen: RawList(Seen) = .{}, // 已经放过的块（线程的栈同时在线程表和内存表里：只放一份）
 
     const Seen = struct { ptr: usize, len: usize, at: u32 };
 
     fn add(self: *Data, a: mem.Allocator, b: []const u8) !u32 {
         const key = #int_from_ptr(b.ptr);
         for s in self.seen.items { if (s.ptr == key and s.len == b.len) return s.at; }
-        while (self.bytes.items.len % 8 != 0) self.bytes.push(a, 0) catch return error.out_of_memory;
+        while (self.bytes.items.len % 8 != 0) self.bytes.push(a, 0);
         const at = self.start + (self.bytes.items.len as u32);
-        self.bytes.append_slice(a, b) catch return error.out_of_memory;
-        self.seen.push(a, .{ .ptr = key, .len = b.len, .at }) catch return error.out_of_memory;
+        self.bytes.append_slice(a, b);
+        self.seen.push(a, .{ .ptr = key, .len = b.len, .at });
         return at;
     }
 
     // MINIDUMP_STRING：字节数（不含结尾）、UTF-16 字符、两个字节的 0
     fn add_string(self: *Data, a: mem.Allocator, s: []const u16) !u32 {
-        var t: List(u8) = .{};
+        var t: RawList(u8) = .{};
         put32(&t, a, (s.len * 2) as u32) catch |err| { t.deinit(a); return err; };
         for c in s { (put16(&t, a, c) catch |err| { t.deinit(a); return err; }); }
         put16(&t, a, 0) catch |err| { t.deinit(a); return err; };
@@ -123,9 +123,9 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     var streams: u32 = 4 + 1 + 1; // 系统、线程、模块、内存、杂项（进程号）+ 有异常时的异常
     if (d.exception == null) streams -= 1;
     // 内存表：每个线程的栈 + 额外的区域，按地址排
-    var mems: List(Region) = .{};
-    for t in d.threads { if (t.stack.len != 0) mems.push(a, .{ .base = t.stack_base, .data = t.stack }) catch { mems.deinit(a); return error.out_of_memory; }; }
-    for r in d.regions { mems.push(a, r) catch { mems.deinit(a); return error.out_of_memory; }; }
+    var mems = List(Region).init(a);
+    for t in d.threads { if (t.stack.len != 0) mems.push(.{ .base = t.stack_base, .data = t.stack }); }
+    for r in d.regions { mems.push(r); }
     var i: usize = 1;
     while (i < mems.items.len) : (i += 1) { // 插入排序（几十项）
         var j = i;
@@ -151,7 +151,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     const exc_len: u32 = 168;
     var data = Data{ .start = exc_at + (if (d.exception != null) exc_len else 0) };
 
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_encode: Fn() ![]u8 = || => {
         // 文件头
         try put32(&out, a, 0x504d444d); // "MDMP"
@@ -186,8 +186,8 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
         try put16(&out, a, d.system.arch);
         try put16(&out, a, 0); // 处理器的级别、型号
         try put16(&out, a, 0);
-        try out.push(a, d.system.cpus);
-        try out.push(a, 1); // 工作站
+        out.push(a, d.system.cpus);
+        out.push(a, 1); // 工作站
         try put32(&out, a, d.system.major);
         try put32(&out, a, d.system.minor);
         try put32(&out, a, d.system.build);
@@ -248,14 +248,14 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
             try put32(&out, a, e.context.len as u32);
             try put32(&out, a, if (e.context.len != 0) (try data.add(a, e.context)) else 0);
         }
-        out.append_slice(a, data.bytes.items) catch return error.out_of_memory;
-        return out.to_owned_slice(a) catch return error.out_of_memory;
+        out.append_slice(a, data.bytes.items);
+        return out.to_owned_slice(a);
     };
     const outcome = run_encode();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     data.seen.deinit(a);
     data.bytes.deinit(a);
-    mems.deinit(a);
+    mems.deinit();
     return outcome;
 }
 

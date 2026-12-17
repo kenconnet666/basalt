@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.json;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.io;
 import std.io.process;
 import std.sys.posix;
@@ -92,27 +92,27 @@ pub fn number(data: []const u8) !u64 {
 
 fn encode(a: mem.Allocator, body: []const u8) ![]u8 {
     const hex = "0123456789abcdef";
-    var buf: List(u8) = .{};
+    var buf = List(u8).init(a);
     const run_encode: Fn() ![]u8 = || => {
-        try buf.push(a, '$');
+        buf.push('$');
         var sum: u8 = 0;
         for ch in body {
             const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
             if (escape) {
-                try buf.push(a, '}');
+                buf.push('}');
                 sum +%= '}';
             }
             const b = if (escape) ch ^ 32 else ch;
-            try buf.push(a, b);
+            buf.push(b);
             sum +%= b;
         }
-        try buf.push(a, '#');
-        try buf.push(a, hex[sum >> 4]);
-        try buf.push(a, hex[sum & 15]);
-        return buf.to_owned_slice(a);
+        buf.push('#');
+        buf.push(hex[sum >> 4]);
+        buf.push(hex[sum & 15]);
+        return buf.to_owned_slice();
     };
     const outcome = run_encode();
-    buf.deinit(a);
+    buf.deinit();
     return outcome;
 }
 
@@ -133,22 +133,22 @@ pub const Session = struct {
         const peer = io.LocalStream{ .sock = .{ .handle = fds[1] as i64 } };
         posix.set_cloexec(fds[0]);
         posix.after_socket(fds[0]);
-        var argv: List([]const u8) = .{};
-        const fd = fmt.alloc_print(a, $"{fds[1]}") catch |err| { argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
-        argv.push(a, server) catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
-        if (!posix.darwin) (argv.push(a, "gdbserver") catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; });
-        argv.append_slice(a, &.{ "--fd", fd, "--", exe }) catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
-        argv.append_slice(a, args) catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
-        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return error.launch_failed; };
+        var argv = List([]const u8).init(a);
+        const fd = fmt.alloc_print(a, $"{fds[1]}");
+        argv.push(server);
+        if (!posix.darwin) (argv.push("gdbserver"));
+        argv.append_slice(&.{ "--fd", fd, "--", exe });
+        argv.append_slice(args);
+        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch { mem.free(a, fd); argv.deinit(); peer.close(io.blocking()); local.close(io.blocking()); return error.launch_failed; };
         const rollback: Fn() void = || => {
             child.kill(io.blocking());
             _ = child.wait(io.blocking());
         };
-        local.write_all(io.blocking(), "+") catch { rollback(); mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return error.disconnected; }; // LLDB 连上时的第一个确认字节
+        local.write_all(io.blocking(), "+") catch { rollback(); mem.free(a, fd); argv.deinit(); peer.close(io.blocking()); local.close(io.blocking()); return error.disconnected; }; // LLDB 连上时的第一个确认字节
         const outcome: !Session = .{ .socket = local, .child };
         if (outcome) |_| {} else |_| { rollback(); }
         mem.free(a, fd);
-        argv.deinit(a);
+        argv.deinit();
         peer.close(io.blocking());
         if (outcome) |_| {} else |_| { local.close(io.blocking()); }
         return outcome;
@@ -180,7 +180,7 @@ pub const Session = struct {
     }
 
     // 校验按传输的字节算，解转义和游程压缩之后再交给上层。
-    fn packet(self: *Session, a: mem.Allocator, buf: *List(u8)) !void {
+    fn packet(self: *Session, a: mem.Allocator, buf: *RawList(u8)) !void {
         buf.clear();
         var sum: u8 = 0;
         while (true) {
@@ -191,14 +191,14 @@ pub const Session = struct {
             if (ch == '}') {
                 const escaped = try self.get();
                 sum +%= escaped;
-                try buf.push(a, escaped ^ 32);
+                buf.push(a, escaped ^ 32);
             } else if (ch == '*') {
                 const n = try self.get();
                 sum +%= n;
                 if (n < 32 or n > 126 or buf.items.len == 0) return error.protocol;
                 const last = buf.items[^1];
-                for _ in [0 .. n - 29) { (try buf.push(a, last)); }
-            } else try buf.push(a, ch);
+                for _ in [0 .. n - 29) { (buf.push(a, last)); }
+            } else buf.push(a, ch);
         }
         const first = try self.get();
         const expected = try byte(first, try self.get());
@@ -209,7 +209,7 @@ pub const Session = struct {
     pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ![]u8 {
         const frame = try encode(a, body);
         self.socket.write_all(io.blocking(), frame) catch { mem.free(a, frame); return error.disconnected; };
-        var reply: List(u8) = .{};
+        var reply: RawList(u8) = .{};
         const run_request: Fn() ![]u8 = || => {
             var retries: usize = 0;
             while (true) {
@@ -247,7 +247,7 @@ pub const Session = struct {
     // x86_64 和 Apple ARM64 都用小端。寄存器编号按整数写，值按目标内存字节顺序写。
     pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) !void {
         const le = #byte_swap(pc);
-        const packet = try fmt.alloc_print(a, $"P{index:x}={le:016x}");
+        const packet = fmt.alloc_print(a, $"P{index:x}={le:016x}");
         self.ok(a, packet) catch |err| { mem.free(a, packet); return err; };
         mem.free(a, packet);
     }
@@ -299,17 +299,17 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
         // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
         if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
             const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
-            const descriptor = try s.request(a, try fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
+            const descriptor = try s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
             try #expect(field(descriptor, "generic").! == "pc");
             var buf: [8]u8 = undefined;
-            try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+            try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
             const pc = mem.read(u64, &buf, .little);
             try #expect(pc != 0);
             // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
             try s.write_pc(a, pc_index, pc);
-            try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+            try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
             try #expect(mem.read(u64, &buf, .little) == pc);
-            const memory = try s.request(a, try fmt.alloc_print(a, $"m{pc:x},4"));
+            const memory = try s.request(a, fmt.alloc_print(a, $"m{pc:x},4"));
             try decode(memory, buf[0..4]);
         }
         const end = try s.request(a, "c");

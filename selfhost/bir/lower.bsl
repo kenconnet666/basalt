@@ -1,7 +1,7 @@
 // 先在独立 arena 里完整转换一个函数，成功后才允许后端写指令。
 // 暂不支持的语言结构放弃整个函数；不在同一函数里拼接两套局部变量语义。
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..sema.hir;
 import ..sema.types.{Type, TypeTable, float_bits};
 import ..sema.checker.{Span};
@@ -21,10 +21,10 @@ const Loop = struct {
     cleanup_start: usize,
     target: *hir.While,
     count: usize,
-    breaks: List(Exit) = .{},
-    continues: List(Exit) = .{},
+    breaks: RawList(Exit) = .{},
+    continues: RawList(Exit) = .{},
     in_step: bool = false,
-    captures: List(Binding) = .{},
+    captures: RawList(Binding) = .{},
     capture_scope: Id = 0,
 };
 // 每次离开作用域时才降低清理体。记录声明位置的词法范围，变量值取退出时的 SSA 绑定。
@@ -35,9 +35,9 @@ const Builder = struct {
     bb: Id,
     types: *const TypeTable,
     checks: bool,
-    cleanups: List(Cleanup) = .{},
-    locals: List(Binding) = .{},
-    loops: List(Loop) = .{},
+    cleanups: RawList(Cleanup) = .{},
+    locals: RawList(Binding) = .{},
+    loops: RawList(Loop) = .{},
 
     fn find(self: *Builder, l: *hir.Local) !*Binding {
         for *b in self.locals.items { if (b.local == l) return b; }
@@ -45,7 +45,7 @@ const Builder = struct {
     }
 
     fn arguments(self: *Builder, args: []*hir.Expr, aggregate: bool = false) ![]Id {
-        const ids = mem.alloc(self.f.a, Id, args.len).!;
+        const ids = mem.alloc(self.f.a, Id, args.len);
         for x, i in args, [0..) {
             // 整块未初始化的字段不用先分配一个同样大的临时值。
             if (aggregate and x.data == .undef and x.ty.data != .void_) {
@@ -117,7 +117,7 @@ const Builder = struct {
             p = p.data.field.base;
             depth += 1;
         }
-        const fields = mem.alloc(self.f.a, u32, depth).!;
+        const fields = mem.alloc(self.f.a, u32, depth);
         var part = x;
         while (depth != 0) {
             depth -= 1;
@@ -419,7 +419,7 @@ const Builder = struct {
     }
 
     fn snapshot(self: *Builder) []Id {
-        const ids = mem.alloc(self.f.a, Id, self.locals.items.len).!;
+        const ids = mem.alloc(self.f.a, Id, self.locals.items.len);
         for b, i in self.locals.items, [0..) { ids[i] = b.id; }
         return ids;
     }
@@ -477,11 +477,11 @@ const Builder = struct {
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
-    fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *List(Exit)) !void {
+    fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *RawList(Exit)) !void {
         self.restore(before);
         self.bb = entry;
         if (s != null) (try self.scoped(s));
-        if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() }).!;
+        if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() });
     }
 
     fn merge(self: *Builder, exits: []const Exit, span: Span, result_block: ?Id = null) !void {
@@ -493,21 +493,21 @@ const Builder = struct {
         }
         const join = result_block ?? self.f.block();
         const offset: usize = if (result_block == null) 0 else 1;
-        var changed: List(usize) = .{};
+        var changed = List(usize).init(self.f.a);
         for *b, i in self.locals.items, [0..) {
             for other in exits[1..] {
                 if (b.id == other.values[i]) continue;
-                if (b.id == unbound or other.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
-                changed.push(self.f.a, i).!;
+                if (b.id == unbound or other.values[i] == unbound) { changed.deinit(); return error.undefined_local; };
+                changed.push(i);
                 b.id = self.f.put(join, b.local.ty, span, .param);
                 break;
             }
         }
         for exit in exits {
-            const args = mem.alloc(self.f.a, Id, changed.items.len + offset).!;
+            const args = mem.alloc(self.f.a, Id, changed.items.len + offset);
             if (exit.result) |id| args[0] = id;
             for i, j in changed.items, [0..) {
-                if (exit.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
+                if (exit.values[i] == unbound) { changed.deinit(); return error.undefined_local; };
                 args[j + offset] = exit.values[i];
             }
             if (exit.short) |yes| {
@@ -516,7 +516,7 @@ const Builder = struct {
             } else self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
         }
         self.bb = join;
-        changed.deinit(self.f.a);
+        changed.deinit();
     }
 
     fn branch(self: *Builder, x: hir.If, span: Span) !void {
@@ -530,7 +530,7 @@ const Builder = struct {
         const yes = self.f.block();
         const no = self.f.block();
         self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
-        var exits: List(Exit) = .{};
+        var exits: RawList(Exit) = .{};
         self.path(yes, x.then, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
         self.path(no, x.otherwise, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
         self.merge(exits.items, span) catch |cause| { exits.deinit(self.f.a); return cause; };
@@ -541,13 +541,13 @@ const Builder = struct {
         if (!ir.switch_key(sw.subject.ty)) return error.switch_key;
         const subject = try self.expr(sw.subject);
         const before = self.snapshot();
-        const cases = mem.alloc(self.f.a, ir.Case, sw.cases.len).!;
+        const cases = mem.alloc(self.f.a, ir.Case, sw.cases.len);
         for cs, i in sw.cases, [0..) {
             cases[i] = .{ .target = self.f.block(), .values = cs.values, .errors = cs.errors, .ranges = cs.ranges, .hint = cs.hint };
         }
         const otherwise = self.f.block();
         self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
-        var exits: List(Exit) = .{};
+        var exits: RawList(Exit) = .{};
         for cs, i in sw.cases, [0..) { (self.path(cases[i].target, cs.body, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; }); }
         if (sw.otherwise) |s| {
             self.path(otherwise, s, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
@@ -570,7 +570,7 @@ const Builder = struct {
             const active = &self.loops.items[i];
             if (!is_break and (active.in_step or target.once)) return error.continue_target;
             const exits = if (is_break) &active.breaks else &active.continues;
-            exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot()[0..active.count] }).!;
+            exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot()[0..active.count] });
             self.bb = unbound;
             return;
         }
@@ -581,7 +581,7 @@ const Builder = struct {
         if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
         const body = w.body ?? return error.loop;
         const slot = self.loops.items.len;
-        self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
+        self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len });
         // 字符串和带守卫的 switch 只有出口，没有回边。
         if (w.once) {
             if (w.cond != null or w.cont != null) { _ = self.loops.pop(); return error.loop; };
@@ -594,30 +594,30 @@ const Builder = struct {
         const outer_fast = self.f.fast;
         if (w.float_mode != 0) self.f.fast = w.float_mode == 1;
         const head = self.f.block();
-        var entry: List(Id) = .{};
-        var carried: List(usize) = .{};
+        var entry = List(Id).init(self.f.a);
+        var carried = List(usize).init(self.f.a);
         for *b, i in self.locals.items, [0..) {
             // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
             if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
-            entry.push(self.f.a, b.id).!;
-            carried.push(self.f.a, i).!;
+            entry.push(b.id);
+            carried.push(i);
             b.id = self.f.put(head, b.local.ty, span, .param);
         }
-        self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
+        self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice() } });
         self.bb = head;
         if (w.cond) |test| {
-            const cond = self.expr(test) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+            const cond = self.expr(test) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
             const enter = self.f.block();
             const leave = self.f.block();
             self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
-            self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
+            self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() });
             self.bb = enter;
         }
-        self.scoped(body) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
-        if (self.open()) (self.jump(w, false) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; });
+        self.scoped(body) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
+        if (self.open()) (self.jump(w, false) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; });
         // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
         if (self.loops.items[slot].continues.items.len != 0) {
-            self.merge(self.loops.items[slot].continues.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+            self.merge(self.loops.items[slot].continues.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
             self.loops.items[slot].in_step = true;
             if (w.cont) |step| {
                 // 每轮的捕获都在所有 continue 之前定义。只给步进恢复它们，不能把体内局部量带到下一轮。
@@ -625,22 +625,22 @@ const Builder = struct {
                 const scope = self.f.scope;
                 const captures = self.loops.items[slot].captures.items;
                 if (captures.len != 0) {
-                    self.locals.append_slice(self.f.a, captures).!;
+                    self.locals.append_slice(self.f.a, captures);
                     self.f.scope = self.loops.items[slot].capture_scope;
                 }
-                self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+                self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
                 self.locals.items = self.locals.items[0..count];
                 self.f.scope = scope;
             }
             if (self.open()) {
-                const back = mem.alloc(self.f.a, Id, carried.items.len).!;
+                const back = mem.alloc(self.f.a, Id, carried.items.len);
                 for index, k in carried.items, [0..) { back[k] = self.locals.items[index].id; }
                 self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
             }
         }
-        self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+        self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
         self.f.fast = outer_fast;
-        carried.deinit(self.f.a);
+        carried.deinit();
         _ = self.loops.pop();
     }
 
@@ -666,7 +666,7 @@ const Builder = struct {
                 _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .same_len = .{ .first, .other } });
             },
             .err_trace => |begin| _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .trace = begin }),
-            .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d.action, .on_error = d.on_error, .scope = self.f.scope }).!,
+            .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d.action, .on_error = d.on_error, .scope = self.f.scope }),
             .return_ => |r| (try self.return_stmt(s.span, r)),
             .block => |blk| {
                 const scope = self.f.scope;
@@ -695,11 +695,11 @@ const Builder = struct {
                 } else if (init != null) {
                     self.bind(&b, init, true, s.span);
                 } else if (!l.hidden) return error.undefined_local;
-                self.locals.push(self.f.a, b).!;
+                self.locals.push(self.f.a, b);
                 if (l.step_capture) {
                     if (self.loops.items.len == 0 or l.is_mut) return error.loop;
                     const loop = &self.loops.items[^1];
-                    loop.captures.push(self.f.a, b).!;
+                    loop.captures.push(self.f.a, b);
                     loop.capture_scope = self.f.scope;
                 }
             },
@@ -735,7 +735,7 @@ pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, chec
         if (!ir.passable(p.ty)) return error.parameter;
         const id = f.put(0, p.ty, p.span, .param);
         const binding = if (p.needs_storage) f.put(0, p.ty, p.span, .{ .slot = .{ .local = p, .init = id } }) else id;
-        builder.locals.push(a, .{ .local = p, .id = binding }).!;
+        builder.locals.push(a, .{ .local = p, .id = binding });
     }
     try builder.block(src.body.!);
     if (builder.open()) {

@@ -5,7 +5,7 @@ JetBrains 的 LSP 客户端和 VS Code 都按服务声明的能力接上，插�
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.lsp;
 import std.lsp.{Encoding};
 import std.lsp.protocol;
@@ -16,9 +16,9 @@ import .analysis.{Analysis};
 // 折叠：多行的块（函数体、类型的体、块、switch、多行的初始化）、连着的 // 注释和 //* … *// 文档块、连着的 import。
 // 块折到收尾的 } 的上一行（} 留着看得见，同 C / Rust 的插件）；只有两行的（开头和收尾）不折
 pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protocol.FoldingRange {
-    var out: List(protocol.FoldingRange) = .{};
+    var out: RawList(protocol.FoldingRange) = .{};
     const ix = an.lines_of(unit);
-    var nodes: List(*ast.Node) = .{};
+    var nodes: RawList(*ast.Node) = .{};
     const decls = an.prog.units.items[unit].module.decls;
     for d in decls { ast.walk(a, d, &nodes).!; }
     for n in nodes.items {
@@ -69,33 +69,33 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
             line += 1;
         }
     }
-    const exit_value: []protocol.FoldingRange = out.to_owned_slice(a).!;
+    const exit_value: []protocol.FoldingRange = out.to_owned_slice(a);
     nodes.deinit(a);
     return exit_value;
 }
 
 // 同样的行范围只要一个（函数体和它的块、类型和它的声明是同一段）
-fn add(a: mem.Allocator, out: *List(protocol.FoldingRange), first: u32, last: u32, kind: ?[]const u8) void {
+fn add(a: mem.Allocator, out: *RawList(protocol.FoldingRange), first: u32, last: u32, kind: ?[]const u8) void {
     for f in out.items {
         if (f.start_line == first and f.end_line == last) return;
     }
-    out.push(a, .{ .start_line = first, .end_line = last, .kind }).!;
+    out.push(a, .{ .start_line = first, .end_line = last, .kind });
 }
 
 // 选区扩大（JetBrains 的 Extend Selection、VS Code 的 Expand Selection）：光标处的名字 → 包着它的一层层语法节点 → 整个文件。
 // 每个位置给一串，从里往外经 parent 连着
 pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
-    var nodes: List(*ast.Node) = .{};
+    var nodes: RawList(*ast.Node) = .{};
     for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes).!; }
     const text = an.text_of(unit).bytes;
-    const out = mem.alloc(a, protocol.SelectionRange, offsets.len).!;
+    const out = mem.alloc(a, protocol.SelectionRange, offsets.len);
     for off, k in offsets, [0..) {
         // 从外往里：整个文件、包着它的节点（大的在前）、光标处的名字
-        var spans: List([2]u32) = .{};
-        spans.push(a, .{ 0, text.len as u32 }).!;
-        var inside: List(*ast.Node) = .{};
+        var spans: RawList([2]u32) = .{};
+        spans.push(a, .{ 0, text.len as u32 });
+        var inside = List(*ast.Node).init(a);
         for n in nodes.items {
-            if (n.span.begin <= off and off <= n.span.end and n.span.end > n.span.begin) inside.push(a, n).!;
+            if (n.span.begin <= off and off <= n.span.end and n.span.end > n.span.begin) inside.push(n);
         }
         inside.items.sort_by(|x, y| => (x.*.span.end - x.*.span.begin) > (y.*.span.end - y.*.span.begin));
         for n in inside.items { push_span(a, &spans, n.span.begin, n.span.end); }
@@ -110,12 +110,12 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
             if (i + 1 == spans.items.len) {
                 out[k] = r;
             } else {
-                const cell = mem.create(a, protocol.SelectionRange).!;
+                const cell = mem.create(a, protocol.SelectionRange);
                 cell.* = r;
                 parent = cell;
             }
         }
-        inside.deinit(a);
+        inside.deinit();
         spans.deinit(a);
     }
     const exit_value = out;
@@ -124,10 +124,10 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
 }
 
 // 和上一段（外面那段）一样的不要，比它大的（语法树里偶尔有）也不要
-fn push_span(a: mem.Allocator, spans: *List([2]u32), b: u32, e: u32) void {
+fn push_span(a: mem.Allocator, spans: *RawList([2]u32), b: u32, e: u32) void {
     const outer = spans.items[^1];
     if (b < outer[0] or e > outer[1] or (b == outer[0] and e == outer[1])) return;
-    spans.push(a, .{ b, e }).!;
+    spans.push(a, .{ b, e });
 }
 
 fn word_byte(c: u8) bool {
@@ -136,13 +136,13 @@ fn word_byte(c: u8) bool {
 
 // import 的路径点了去它指的模块文件（std.io 去 std/io/index.bsl，.geo 去旁边的 geo.bsl）；C 头文件翻成的模块不给
 pub fn document_links(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Encoding) []protocol.DocumentLink {
-    var out: List(protocol.DocumentLink) = .{};
+    var out = List(protocol.DocumentLink).init(a);
     for imp in an.prog.units.items[unit].imports.items {
         const target = imp.target.unit;
         if (target == no_unit or an.prog.units.items[target].is_c) continue;
         const ps = imp.decl.path_span;
         const path = an.path_of(target);
-        out.push(a, .{ .range = an.range(.{ .unit, .begin = ps.begin, .end = ps.end }, enc), .target = lsp.path_to_uri(a, path).!, .tooltip = path }).!;
+        out.push(.{ .range = an.range(.{ .unit, .begin = ps.begin, .end = ps.end }, enc), .target = lsp.path_to_uri(a, path).!, .tooltip = path });
     }
-    return out.to_owned_slice(a).!;
+    return out.to_owned_slice();
 }

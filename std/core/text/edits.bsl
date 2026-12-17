@@ -14,7 +14,7 @@
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // 改动重叠、位置越界，加上要不到内存（error.out_of_memory）
 
@@ -28,7 +28,7 @@ pub const Edit = struct {
 
 pub const Edits = struct {
     src: []const u8,
-    list: List(Edit) = .{},
+    list: RawList(Edit) = .{},
 
     pub fn init(src: []const u8) Edits {
         return .{ .src };
@@ -46,7 +46,7 @@ pub const Edits = struct {
     // 原文 [start, end) 换成 text
     pub fn replace(self: *Edits, a: mem.Allocator, start: usize, end: usize, text: []const u8) !void {
         if (start > end or end > self.src.len) return error.out_of_range;
-        try self.list.push(a, .{ .start, .end, .text, .seq = self.list.len() });
+        self.list.push(a, .{ .start, .end, .text, .seq = self.list.len() });
     }
 
     // 删掉原文 [start, end)
@@ -68,7 +68,7 @@ pub const Edits = struct {
             if (i > 0 and e.start < es[i - 1].end) return error.overlap;
             n = n - (e.end - e.start) + e.text.len;
         }
-        const out = try mem.alloc(a, u8, n);
+        const out = mem.alloc(a, u8, n);
         var from: usize = 0; // 原文拷到哪了
         var to: usize = 0;
         for e in es {

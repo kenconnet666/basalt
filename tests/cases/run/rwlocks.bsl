@@ -63,7 +63,7 @@ const Harness(L: type) = struct {
 };
 
 fn check(L: type, name: []const u8, a: mem.Allocator) !void {
-    const h = try mem.create(a, Harness(L));
+    const h = mem.create(a, Harness(L));
     h.* = .{};
     h.run(a) catch |err| { mem.destroy(a, h); return err; };
     if (L == sync.ShardedRwLock) {

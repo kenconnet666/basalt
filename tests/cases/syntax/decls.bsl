@@ -1,6 +1,6 @@
 // 声明的各种写法（规格 G 3、G 4）：全部应当 0 诊断
 pub const TodoId = distinct u32;
-pub const List(T: type) = struct {
+pub const RawList(T: type) = struct {
     items: []T = &.{},
     pub const empty: Self = .{};
 };

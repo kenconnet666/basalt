@@ -24,17 +24,17 @@ pub fn watch_take(w: *Watcher) !?ChangeKind {
     const dir = w.dirs.get(wd);
     if (dir == null) return null; // 已经撤掉的监视（IN_IGNORED 之类）
     w.path.clear();
-    w.path.append_slice(w.a, dir) catch return error.out_of_memory;
+    w.path.append_slice(w.a, dir);
     if (name_len > 0) {
-        if (dir.len > 0) w.path.push(w.a, '/') catch return error.out_of_memory;
-        w.path.append_slice(w.a, p[16 .. 16 + name_len]) catch return error.out_of_memory;
+        if (dir.len > 0) w.path.push(w.a, '/');
+        w.path.append_slice(w.a, p[16 .. 16 + name_len]);
     }
     const is_dir = mask & 0x40000000 != 0; // IN_ISDIR
     var kind: ChangeKind = .modified;
     if (mask & 0x100 != 0) { // IN_CREATE
         kind = .created;
         if (is_dir and w.recursive) {
-            const rel = mem.dupe(w.a, u8, w.path.items) catch return error.out_of_memory;
+            const rel = mem.dupe(w.a, u8, w.path.items);
             add_dir(w, rel) catch {}; // 新目录：补上监视（来不及的、没权限的不管）
             mem.free(w.a, rel);
         }
@@ -54,37 +54,33 @@ pub fn watch_take(w: *Watcher) !?ChangeKind {
 
 // Linux：给 root/rel 加监视（递归时连它下面的目录）
 fn add_dir(w: *Watcher, rel: []const u8) !void {
-    var full: List(u8) = .{};
-    full.append_slice(w.a, w.root) catch { full.deinit(w.a); return error.out_of_memory; };
+    var full = List(u8).init(w.a);
+    full.append_slice(w.root);
     if (rel.len > 0) {
-        full.push(w.a, '/') catch { full.deinit(w.a); return error.out_of_memory; };
-        full.append_slice(w.a, rel) catch { full.deinit(w.a); return error.out_of_memory; };
+        full.push('/');
+        full.append_slice(rel);
     }
-    const wd = watch_add_path(w.handle, full.items) catch |err| { full.deinit(w.a); return err; };
+    const wd = watch_add_path(w.handle, full.items) catch |err| { full.deinit(); return err; };
     if (w.dirs.get(wd) == null) {
-        const copy = mem.dupe(w.a, u8, rel) catch { full.deinit(w.a); return error.out_of_memory; };
-        w.dirs.put(w.a, wd, copy) catch {
-            mem.free(w.a, copy);
-            full.deinit(w.a);
-            return error.out_of_memory;
-        };
+        const copy = mem.dupe(w.a, u8, rel);
+        w.dirs.put(w.a, wd, copy);
     }
-    if (!w.recursive) { full.deinit(w.a); return; };
-    const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(w.a); return err; };
+    if (!w.recursive) { full.deinit(); return; };
+    const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(); return err; };
     const run_add_dir: Fn() !void = || => {
         for e in entries {
             if (!e.is_dir) continue;
-            var sub: List(u8) = .{};
-            sub.append_slice(w.a, rel) catch { sub.deinit(w.a); return error.out_of_memory; };
-            if (rel.len > 0) sub.push(w.a, '/') catch { sub.deinit(w.a); return error.out_of_memory; };
-            sub.append_slice(w.a, e.name) catch { sub.deinit(w.a); return error.out_of_memory; };
-            add_dir(w, sub.items) catch |err| { sub.deinit(w.a); return err; };
-            sub.deinit(w.a);
+            var sub = List(u8).init(w.a);
+            sub.append_slice(rel);
+            if (rel.len > 0) sub.push('/');
+            sub.append_slice(e.name);
+            add_dir(w, sub.items) catch |err| { sub.deinit(); return err; };
+            sub.deinit();
         }
     };
     const result = run_add_dir();
     free_dir(w.a, entries);
-    full.deinit(w.a);
+    full.deinit();
     return result;
 }
 

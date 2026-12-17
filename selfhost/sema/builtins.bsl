@@ -7,7 +7,7 @@ import std.core.atomic.{Order};
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..syntax.ast;
 import ..syntax.lexer.{tok_text};
 import ..syntax.doc;
@@ -35,9 +35,9 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         return error_expr(b, s);
     }
     var out: *Type = tt.void_t;
-    var cons = List([]const u8){};
-    var ins = List(*hir.Expr){};
-    var clobbers = List([]const u8){};
+    var cons = RawList([]const u8){};
+    var ins = RawList(*hir.Expr){};
+    var clobbers = RawList([]const u8){};
     var no_effects = false;
     if (args.len == 2) {
         if (args[1].data != .anon_init) {
@@ -67,7 +67,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                     cons.deinit(b.al());
                     return outcome;
                 }
-                cons.insert(b.al(), 0, pair.c).!;
+                cons.insert(b.al(), 0, pair.c);
             } else if (it.name == "in") { // .{ .{ "r", x }, … }
                 if (v.data != .anon_init) {
                     rep(b, "S010", v.span, $"{usage}");
@@ -96,8 +96,8 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                         cons.deinit(b.al());
                         return outcome;
                     }
-                    cons.push(b.al(), pair.c).!;
-                    ins.push(b.al(), a).!;
+                    cons.push(b.al(), pair.c);
+                    ins.push(b.al(), a);
                 }
             } else if (it.name == "clobber") { // .{ "memory", "cc", "r0" }
                 if (v.data != .anon_init) {
@@ -116,7 +116,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                         cons.deinit(b.al());
                         return outcome;
                     }
-                    clobbers.push(b.al(), fmt.alloc_print(b.al(), $"~{{{c.data.str}}}").!).!;
+                    clobbers.push(b.al(), fmt.alloc_print(b.al(), $"~{{{c.data.str}}}"));
                 }
             } else if (it.name == "pure") {
                 const p = ct_known(expr(b, v, tt.bool_t));
@@ -146,9 +146,9 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const operands = ins.items.len + (if (out.data == .void_) 0 else 1);
     const template = asm_template(b, t.data.str, operands, args[0].span) ?? { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
-    for c in clobbers.items { cons.push(b.al(), c).!; }
-    const constraints = cons.items.join(b.al(), ",").!;
-    const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()).!, .side_effects = !no_effects } });
+    for c in clobbers.items { cons.push(b.al(), c); }
+    const constraints = cons.items.join(b.al(), ",");
+    const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
     clobbers.deinit(b.al());
     cons.deinit(b.al());
     return outcome;
@@ -177,18 +177,18 @@ fn asm_operand_ok(t: *Type) bool {
 
 // {0}、{1:w} → $0、${1:w}；{{ }} → { }；$ → $$（LLVM 的内联汇编里 $ 起头的是操作数）
 fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]const u8 {
-    var out = List(u8){};
+    var out = RawList(u8){};
     var i: usize = 0;
     while (i < src.len) {
         const ch = src[i];
         if (ch == '$') {
-            out.append_slice(b.al(), "$$").!;
+            out.append_slice(b.al(), "$$");
             i += 1;
         } else if (ch == '{' and i + 1 < src.len and src[i + 1] == '{') {
-            out.push(b.al(), '{').!;
+            out.push(b.al(), '{');
             i += 2;
         } else if (ch == '}' and i + 1 < src.len and src[i + 1] == '}') {
-            out.push(b.al(), '}').!;
+            out.push(b.al(), '}');
             i += 2;
         } else if (ch == '{') {
             const rel = src[i..].index_of_byte('}');
@@ -209,27 +209,27 @@ fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]c
                 return null;
             }
             if (colon != null) {
-                out.append_slice(b.al(), "${").!;
-                out.append_slice(b.al(), inside).!;
-                out.push(b.al(), '}').!;
+                out.append_slice(b.al(), "${");
+                out.append_slice(b.al(), inside);
+                out.push(b.al(), '}');
             } else {
-                out.push(b.al(), '$').!;
-                out.append_slice(b.al(), num).!;
+                out.push(b.al(), '$');
+                out.append_slice(b.al(), num);
             }
             i = close + 1;
         } else if (ch == '}') {
             rep(b, "S010", span, $"'#asm': '}}' without '{{' in the template (write '}}}}' for a brace)");
             return null;
         } else {
-            out.push(b.al(), ch).!;
+            out.push(b.al(), ch);
             i += 1;
         }
     }
-    return out.to_owned_slice(b.al()).!;
+    return out.to_owned_slice(b.al());
 }
 
 pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
-    return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args).! } });
+    return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args) } });
 }
 
 // 截到整数类型的位宽（有符号的按有符号解释）
@@ -275,7 +275,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     if ((w.opts.index != null or w.opts.probe != null) and is_err(e.ty)) {
         for x in bc.args {
             if (x.data == .enum_lit) { // .xchg、.acquire：没有期望的类型时查不出是谁的成员，照内建的名字着色
-                if (w.opts.index != null) code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }, fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})").!, .enum_member, .{});
+                if (w.opts.index != null) code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }, fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})"), .enum_member, .{});
             } else {
                 shadow_expr(b, x);
             }
@@ -485,7 +485,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
             return error_expr(b, s);
         };
-        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text }).!;
+        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text });
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
     }
     if (name == "gpu_module") { // #gpu_module("k.bsl")：那个模块按 spirv-vulkan 编成的 .spv 的字节（syntax.md 第 19.2 节：构建时编、嵌进程序）
@@ -508,7 +508,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
             return error_expr(b, s);
         }
-        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }).!; // 计算核改了，宿主跟着重新生成（同 #embed_file）
+        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }); // 计算核改了，宿主跟着重新生成（同 #embed_file）
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = spv });
     }
     if (name == "trunc" and args.len == 2) { // #trunc(T, x)：截掉高位，不查
@@ -620,7 +620,7 @@ fn float_fn(name: []const u8) ?FloatFn {
 fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: hir.Intr, arity: u32) *hir.Expr {
     const s = n.span;
     if (!takes(b, n, name, args.len, arity)) return error_expr(b, s);
-    var xs: List(*hir.Expr) = .{};
+    var xs = List(*hir.Expr).init(b.al());
     var ft: ?*Type = null;
     for arg in args {
         var x = check(b, arg, ft);
@@ -647,9 +647,9 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
         }
         x = if (ft.!.data == .vector) broadcast(b, x, ft.!) else coerce(b, x, ft.!); // 向量：逐个分量，标量广播
         if (is_err(x.ty)) return error_expr(b, s);
-        xs.push(b.al(), x).!;
+        xs.push(x);
     }
-    return intrinsic(b, ft.!, s, op, xs.to_owned_slice(b.al()).!);
+    return intrinsic(b, ft.!, s, op, xs.to_owned_slice());
 }
 
 fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) bool {
@@ -694,7 +694,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
                 rep(b, "S002", s, $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
                 return error_expr(b, s);
             }
-            const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len).!;
+            const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len);
             for f, i in si.fields.items, [0..) {
                 fs[i] = zero_value(b, f.ty, s);
                 if (is_err(fs[i].ty)) return fs[i];
@@ -702,7 +702,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
             return mk(b, t, s, .{ .struct_init = fs });
         },
         .array => |at| {
-            const es = mem.alloc(b.al(), *hir.Expr, at.len as usize).!;
+            const es = mem.alloc(b.al(), *hir.Expr, at.len as usize);
             for *e in es {
                 e.* = zero_value(b, at.elem, s);
                 if (is_err(e.*.ty)) return e.*;
@@ -731,11 +731,11 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
         if (ch == '\n') line += 1;
     }
     const func: []const u8 = if (b.func) |f| f.display else "";
-    var fields: List(*hir.Expr) = .{};
-    fields.push(b.al(), mk(b, str, s, .{ .str = u.path })).!;
-    fields.push(b.al(), mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 })).!;
-    fields.push(b.al(), mk(b, str, s, .{ .str = func })).!;
-    return mk(b, tt.src_t(), s, .{ .struct_init = fields.to_owned_slice(b.al()).! });
+    var fields = List(*hir.Expr).init(b.al());
+    fields.push(mk(b, str, s, .{ .str = u.path }));
+    fields.push(mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 }));
+    fields.push(mk(b, str, s, .{ .str = func }));
+    return mk(b, tt.src_t(), s, .{ .struct_init = fields.to_owned_slice() });
 }
 
 // ---------------------------------------------------------------- 内建的第二组：原子、提示、类型自省、#compile_error
@@ -745,7 +745,7 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
 fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
     if (n.data == .enum_lit) {
         if (b.x.c.w.opts.index != null) { // .acquire、.xchg：没有期望的类型时查不出是谁的成员，照内建的名字着色
-            code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - n.data.enum_lit.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $".{n.data.enum_lit} (#{builtin_name})").!, .enum_member, .{});
+            code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - n.data.enum_lit.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $".{n.data.enum_lit} (#{builtin_name})"), .enum_member, .{});
         }
         return n.data.enum_lit;
     }
@@ -830,7 +830,7 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         }
         if (!hir.atomic_rmw_valid(k as hir.Rmw, t)) {
             const hint: []const u8 = if (k >= 3 and k <= 6) " (bit operations take integers and bool)" else "";
-            return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{opn} a {tname(b, t)}{hint}").!);
+            return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{opn} a {tname(b, t)}{hint}"));
         }
         const v = expr(b, args[2], t);
         if (is_err(v.ty)) return error_expr(b, s);
@@ -875,27 +875,27 @@ pub fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
 
 // 洞都是编译期就知道的插值字符串（$"no argument named '{p.name}'"）：拼成一个字符串常量；有不知道的洞时报 S019
 pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(b.al());
     for part in parts {
         const hole = part.expr;
         if (hole == null) {
-            out.append_slice(b.al(), part.text).!;
+            out.append_slice(part.text);
             continue;
         }
         const e = ct_value(b, check(b, hole, null));
         if (is_err(e.ty)) return null;
         switch (e.data) {
-            .str => |x| out.append_slice(b.al(), x).!,
-            .int => |x| out.append_slice(b.al(), fmt.alloc_print(b.al(), $"{x}").!).!,
-            .bool_ => |x| out.append_slice(b.al(), if (x) "true" else "false").!,
-            .type_value => |t| out.append_slice(b.al(), tname(b, t)).!,
+            .str => |x| out.append_slice(x),
+            .int => |x| out.append_slice(fmt.alloc_print(b.al(), $"{x}")),
+            .bool_ => |x| out.append_slice(if (x) "true" else "false"),
+            .type_value => |t| out.append_slice(tname(b, t)),
             else => {
                 rep(b, "S019", hole.span, $"{what} must be known at compile time, and this hole isn't");
                 return null;
             },
         }
     }
-    return out.to_owned_slice(b.al()).!;
+    return out.to_owned_slice();
 }
 
 // 类型自省（第五批）：都是检查时就知道的常量
@@ -1000,7 +1000,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
             rep(b, "S002", args[0].span, $"#{name} takes a slice of {tname(b, want)} (or a pointer to an array of them), found {tname(b, list.ty)}");
             return error_expr(b, s);
         }
-        const mt = mem.create(b.al(), hir.MakeType).!;
+        const mt = mem.create(b.al(), hir.MakeType);
         const f = b.func.!;
         mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display };
         return mk(b, tt.meta_t, s, .{ .make_type = mt });
@@ -1247,9 +1247,9 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         const want = resolve_type(b.ctx(), args[1]);
         if (is_err(want)) return error_expr(b, s);
         const list = udas_of(b, args[0]) ?? return error_expr(b, s);
-        var hits: List(*hir.Expr) = .{};
+        var hits = List(*hir.Expr).init(b.al());
         for v in list {
-            if (v.ty == want) hits.push(b.al(), v).!;
+            if (v.ty == want) hits.push(v);
         }
         if (name == "attr") {
             const ot = tt.optional(want);
@@ -1257,7 +1257,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return coerce(b, hits.items[0], ot);
         }
         const k = hits.items.len;
-        return mk(b, tt.array(want, k), s, .{ .array_init = hits.to_owned_slice(b.al()).! });
+        return mk(b, tt.array(want, k), s, .{ .array_init = hits.to_owned_slice() });
     }
     if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，反射循环 走它）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
@@ -1559,9 +1559,9 @@ fn attrs_value(b: *Body, udas: []*hir.Expr, s: ast.Span) *hir.Expr {
     const w = b.x.c.w;
     var id: usize = 0;
     if (udas.len > 0) {
-        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}).!; // 下标 0 留给“没有”
+        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
         id = w.attr_sets.items.len;
-        w.attr_sets.push(w.a, udas).!;
+        w.attr_sets.push(w.a, udas);
     }
     return mk(b, b.tt().int_t(32, false, false), s, .{ .int = id as i512 });
 }
@@ -1572,29 +1572,29 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     const tt = b.tt();
     if (is_err(t)) return error_expr(b, s);
     const str_t = tt.slice(tt.u8_t(), true);
-    var items: List(*hir.Expr) = .{};
+    var items = List(*hir.Expr).init(b.al());
     if (t.data == .enum_) {
         const ef = tt.enum_field_t();
         const unit = t.data.enum_.named.unit;
         for m in t.data.enum_.members.items {
-            const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
+            const xs = mem.alloc(b.al(), *hir.Expr, 4);
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
             xs[2] = attrs_value(b, m.udas, s);
             xs[3] = str_value(b, if (m.span.end > 0) doc_text(b, unit, m.span.begin) else "", s);
-            items.push(b.al(), mk(b, ef, s, .{ .struct_init = xs })).!;
+            items.push(mk(b, ef, s, .{ .struct_init = xs }));
         }
         const n = items.items.len;
-        return mk(b, tt.array(ef, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+        return mk(b, tt.array(ef, n), s, .{ .array_init = items.to_owned_slice() });
     }
     const sf = tt.struct_field_t();
     switch (t.data) {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
             const declared = !si.structural();
-            for fd in si.fields.items { items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)).!; }
+            for fd in si.fields.items { items.push(field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)); }
         },
         .union_ => |ut| {
-            for v in ut.variants.items { items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)).!; }
+            for v in ut.variants.items { items.push(field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)); }
         },
         else => {
             rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
@@ -1602,12 +1602,12 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
         },
     }
     const n = items.items.len;
-    return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+    return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice() });
 }
 
 fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
     const tt = b.tt();
-    const xs = mem.alloc(b.al(), *hir.Expr, 5).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, 5);
     xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
     xs[1] = type_value(b, ft, s);
     xs[2] = def ?? mk(b, tt.anyval_t, s, .undef);
@@ -1624,7 +1624,7 @@ fn str_value(b: *Body, text: []const u8, s: ast.Span) *hir.Expr {
 // 声明前面紧挨着的文档注释（第一段和正文，不带 @param 这些标签；没有是 ""）：unit 是声明所在的模块，begin 是声明里的一个位置
 fn doc_text(b: *Body, unit: u32, begin: u32) []const u8 {
     const d = doc_comment(b, unit, begin) ?? return "";
-    return if (d.body.len == 0) d.summary else fmt.alloc_print(b.al(), $"{d.summary}\n\n{d.body}").!;
+    return if (d.body.len == 0) d.summary else fmt.alloc_print(b.al(), $"{d.summary}\n\n{d.body}");
 }
 
 fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
@@ -1633,7 +1633,7 @@ fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
     var lines: LineIndex = undefined;
     if (w.doc_lines.get(unit)) |existing| lines = existing else {
         const l = LineIndex.init(w.a, w.prog.units.items[unit].text).!;
-        w.doc_lines.put(w.a, unit, l).!;
+        w.doc_lines.put(w.a, unit, l);
         lines = l;
     }
     return doc.doc_before(b.al(), &lines, begin);
@@ -1644,7 +1644,7 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
     const tt = b.tt();
     const w = b.x.c.w;
     const dt = tt.decl_t();
-    var items: List(*hir.Expr) = .{};
+    var items = List(*hir.Expr).init(b.al());
     if (module_named(b.ctx(), arg)) |ms| {
         if (ms.unit >= w.mods.len) return error_expr(b, s);
         const m = &w.mods[ms.unit];
@@ -1668,9 +1668,9 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
                     if (st.named()) |nd| udas = nd.udas;
                 }
             }
-            items.push(b.al(), decl_item(b, dt, sym.name, kind, sym.is_pub, udas, doc_text(b, ms.unit, node.span.begin), s)).!;
+            items.push(decl_item(b, dt, sym.name, kind, sym.is_pub, udas, doc_text(b, ms.unit, node.span.begin), s));
         }
-        return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+        return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice() });
     }
     const t = resolve_type(b.ctx(), arg);
     if (is_err(t)) return error_expr(b, s);
@@ -1687,7 +1687,7 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
             .fn_decl => |f| {
                 var udas: []*hir.Expr = &.{};
                 if (method_of(w, t, f.name)) |m| udas = m.udas;
-                items.push(b.al(), decl_item(b, dt, f.name, 0, f.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s)).!;
+                items.push(decl_item(b, dt, f.name, 0, f.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s));
             },
             .var_decl => |v| {
                 var kind: u8 = if (v.is_const) 1 else 2;
@@ -1700,17 +1700,17 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
                         }
                     }
                 }
-                items.push(b.al(), decl_item(b, dt, v.name, kind, v.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s)).!;
+                items.push(decl_item(b, dt, v.name, kind, v.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s));
             },
             else => {},
         }
     }
-    return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+    return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice() });
 }
 
 fn decl_item(b: *Body, dt: *Type, name: []const u8, kind: u8, is_pub: bool, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
     const tt = b.tt();
-    const xs = mem.alloc(b.al(), *hir.Expr, 5).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, 5);
     xs[0] = str_value(b, name, s);
     xs[1] = mk(b, tt.decl_kind_t(), s, .{ .int = kind as i512 });
     xs[2] = mk(b, tt.bool_t, s, .{ .bool_ = is_pub });
@@ -1736,17 +1736,17 @@ fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     const off = if (ps.len > f.decl.params.len) ps.len - f.decl.params.len else 0;
     const pt = tt.param_t();
     const dc = doc_comment(b, f.unit, f.decl.name_span.begin);
-    var items: List(*hir.Expr) = .{};
+    var items = List(*hir.Expr).init(b.al());
     for p, i in f.decl.params, [0..) {
         if (i + off >= ps.len) break;
-        const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
+        const xs = mem.alloc(b.al(), *hir.Expr, 4);
         xs[0] = str_value(b, p.name, s);
         xs[1] = type_value(b, ps[i + off], s);
         xs[2] = if (i < f.defaults.len and f.defaults[i] != null) f.defaults[i].! else mk(b, tt.anyval_t, s, .undef);
         xs[3] = str_value(b, if (dc != null) (if (dc.param(p.name)) |tag| tag.text else "") else "", s);
-        items.push(b.al(), mk(b, pt, s, .{ .struct_init = xs })).!;
+        items.push(mk(b, pt, s, .{ .struct_init = xs }));
     }
-    return mk(b, tt.array(pt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+    return mk(b, tt.array(pt, items.items.len), s, .{ .array_init = items.to_owned_slice() });
 }
 
 // #doc(x)：类型（声明上的）、函数的文档注释；#fields / #decls / #params 的项就是它的 .doc
@@ -1783,10 +1783,10 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     var c = expr(b, arg, b.tt().bool_t);
     if (is_err(c.ty)) return error_expr(b, s);
     const pre = new_block(b, s);
-    const x = mem.create(b.al(), hir.Expect).!;
+    const x = mem.create(b.al(), hir.Expect);
     x.* = .{ .ok = c, .text = n_text(b, arg.span) };
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
-    var parts: List(Part) = .{};
+    var parts: RawList(Part) = .{};
     const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
     if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
@@ -1809,10 +1809,10 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         const notes_blk = new_block(b, s);
         for pt in parts.items {
             const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
-            notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) })).!;
+            notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) }));
         }
         const failed = mk(b, b.tt().bool_t, s, .{ .unary = .{ .op = .not, .operand = ok } });
-        pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })).!;
+        pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } }));
     }
     const exit_value: *hir.Expr = stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
     parts.deinit(b.al());
@@ -1829,7 +1829,7 @@ fn printable(t: *Type) bool {
 // e 的子表达式（先下面的、从左往右，同算的先后）里能打出来的、不是常量的，存进隐藏变量、记进 parts；返回换好的 e。
 // 先后不能变：兄弟里前面的一个留在原处、又不是纯的（里面有调用）时，后面的都不提前（不然它们先算了）；
 // and / or 的右边不动（只在左边成立 / 不成立时才算，提前存会改掉短路）；e 本身不记（调用方处理）
-fn hoist_parts(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part)) *hir.Expr {
+fn hoist_parts(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *RawList(Part)) *hir.Expr {
     var blocked = false;
     switch (e.data) {
         .binary => |*x| {
@@ -1852,20 +1852,20 @@ fn hoist_parts(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part)) *hir
 }
 
 // 兄弟里的下一个：前面挡住了就照原样
-fn hoist_next(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part), blocked: *bool) *hir.Expr {
+fn hoist_next(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *RawList(Part), blocked: *bool) *hir.Expr {
     if (blocked.*) return e;
     const r = hoist_part(b, e, pre, parts);
     if (r.data != .local and !pure(r)) blocked.* = true;
     return r;
 }
 
-fn hoist_part(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part)) *hir.Expr {
+fn hoist_part(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *RawList(Part)) *hir.Expr {
     const inner = hoist_parts(b, e, pre, parts);
     if (!printable(inner.ty) or is_constant(inner) or parts.items.len >= 16) return inner;
     const at = n_span(b, inner);
     const text = n_text(b, at);
     const local = hoist_side(b, inner, pre);
-    parts.push(b.al(), .{ .text, .value = local }).!;
+    parts.push(b.al(), .{ .text, .value = local });
     return local;
 }
 
@@ -1886,7 +1886,7 @@ pub fn pure(e: *const hir.Expr) bool {
 fn hoist_side(b: *Body, side: *hir.Expr, pre: *hir.Block) *hir.Expr {
     const at = n_span(b, side);
     const l = hidden_local(b, "__expect", side.ty, at);
-    pre.stmts.push(b.al(), var_stmt(b, at, l, side)).!;
+    pre.stmts.push(b.al(), var_stmt(b, at, l, side));
     return local_ref(b, l, at);
 }
 
@@ -1936,11 +1936,11 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const pre = new_block(b, s);
     const tmp = hidden_local(b, "__res", e.ty, args[1].span);
-    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, e)).!;
+    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, e));
     const got = mk(b, tt.any_error(), args[1].span, .{ .err_code = local_ref(b, tmp, args[1].span) }); // 没出错是 0
     b.x.c.w.note_error(want);
     const w = mk(b, tt.any_error(), args[0].span, .{ .error_const = want });
-    const x = mem.create(b.al(), hir.Expect).!;
+    const x = mem.create(b.al(), hir.Expect);
     x.* = .{ .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }), .kind = .error_union, .lhs = got, .rhs = w, .text = n_text(b, args[0].span.to(args[1].span)) };
     return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
 }
@@ -1966,7 +1966,7 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
         const sig = hf.ty ?? return null;
         if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
         const self = self_value(b, x, sig.data.function.params[0], t, span, "hash") ?? return null;
-        const args = mem.alloc(b.al(), *hir.Expr, 1).!;
+        const args = mem.alloc(b.al(), *hir.Expr, 1);
         args[0] = self;
         return mk(b, u64_t, span, .{ .call = .{ .callee = hf, .args } });
     }
@@ -2017,14 +2017,14 @@ fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const pre = new_block(b, s); // 元组只算一次
     const tmp = hidden_local(b, "__args", t.ty, args[1].span);
-    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, t)).!;
-    const xs = mem.alloc(b.al(), *hir.Expr, params.len).!;
+    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, t));
+    const xs = mem.alloc(b.al(), *hir.Expr, params.len);
     for fld, i in t.ty.data.struct_.fields.items, [0..) {
         const field_e = mk(b, fld.ty, args[1].span, .{ .field = .{ .base = local_ref(b, tmp, args[1].span), .index = i as u32 } });
         xs[i] = coerce(b, field_e, params[i]);
         if (is_err(xs[i].ty)) return error_expr(b, s);
     }
-    const cv = mem.create(b.al(), hir.CallValue).!;
+    const cv = mem.create(b.al(), hir.CallValue);
     cv.* = .{ .callee = f, .lowered = if (closure) with_ctx(b, fs) else fs, .closure, .args = xs };
     return stmt_expr(b, fs.data.function.ret, s, pre, mk(b, fs.data.function.ret, s, .{ .call_value = cv }));
 }
@@ -2092,7 +2092,7 @@ fn cols_of(v: types.VectorInfo) u32 {
 fn splat_value(b: *Body, x: *hir.Expr, vt: *Type, s: ast.Span) *hir.Expr {
     const n = vt.data.vector.len;
     if (is_constant(x)) {
-        const xs = mem.alloc(b.al(), *hir.Expr, n).!;
+        const xs = mem.alloc(b.al(), *hir.Expr, n);
         for *e in xs { e.* = x; }
         return mk(b, vt, s, .{ .array_init = xs });
     }
@@ -2170,7 +2170,7 @@ fn mat_mul(b: *Body, x: *hir.Expr, y: *hir.Expr, s: ast.Span, op_span: ast.Span)
     const bk: u32 = if (vb.rows > 0) vb.rows else vb.len;
     const bc: u32 = if (vb.rows > 0) cols_of(vb) else 1;
     if (va.elem != vb.elem or ak != bk) {
-        const why = if (va.elem != vb.elem) "the element types differ" else fmt.alloc_print(b.al(), $"{ak} columns against {bk} rows").!;
+        const why = if (va.elem != vb.elem) "the element types differ" else fmt.alloc_print(b.al(), $"{ak} columns against {bk} rows");
         rep(b, "S002", op_span, $"can't multiply {tname(b, x.ty)} by {tname(b, y.ty)}: {why}");
         return error_expr(b, s);
     }
@@ -2215,7 +2215,7 @@ pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
             if (fe.data == .bool_ and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
         }
     }
-    const hint = if (to.data == .vector and from.data != .vector and from.data != .array) fmt.alloc_print(b.al(), $" (broadcast a scalar with '#splat({tname(b, to)}, x)')").! else "";
+    const hint = if (to.data == .vector and from.data != .vector and from.data != .array) fmt.alloc_print(b.al(), $" (broadcast a scalar with '#splat({tname(b, to)}, x)')") else "";
     rep(b, "S002", s, $"can't convert {tname(b, from)} to {tname(b, to)}{hint}");
     return error_expr(b, s);
 }
@@ -2235,7 +2235,7 @@ pub fn swizzle(b: *Body, base: *hir.Expr, vt: *Type, name: []const u8, name_span
     const v = vt.data.vector;
     const tt = b.tt();
     const u32_t = tt.int_t(32, false, false);
-    const idx = mem.alloc(b.al(), *hir.Expr, name.len).!;
+    const idx = mem.alloc(b.al(), *hir.Expr, name.len);
     for ch, k in name, [0..) {
         const i: u32 = if (ch == 'w') 3 else ch - 'x';
         if (i >= v.len) {
@@ -2317,15 +2317,15 @@ fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const pre = new_block(b, s);
     const cond = hidden_local(b, "__where", mt, s);
-    pre.stmts.push(b.al(), var_stmt(b, s, cond, m)).!;
+    pre.stmts.push(b.al(), var_stmt(b, s, cond, m));
     for blk, k in args[1..], [1..) {
         var mk_e = local_ref(b, cond, s);
         if (k == 2) mk_e = mk(b, mt, s, .{ .unary = .{ .op = .not, .operand = mk_e } });
         if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[^1].local, s) } });
         const l = hidden_local(b, if (k == 1) "__where_then" else "__where_else", mt, s);
-        pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e)).!;
-        b.masks.push(b.al(), .{ .local = l, .ty = mt }).!;
-        pre.stmts.push(b.al(), branch(b, blk)).!;
+        pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e));
+        b.masks.push(b.al(), .{ .local = l, .ty = mt });
+        pre.stmts.push(b.al(), branch(b, blk));
         _ = b.masks.pop();
     }
     return stmt_expr(b, b.tt().void_t, s, pre, mk(b, b.tt().void_t, s, .undef));
@@ -2383,11 +2383,11 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
         const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
         const src = memory(b, args[1], vt.data.vector.elem, false) ?? return error_expr(b, s);
-        var xs: List(*hir.Expr) = .{};
-        xs.push(b.al(), src).!;
-        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 })).!;
+        var xs: RawList(*hir.Expr) = .{};
+        xs.push(b.al(), src);
+        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 }));
         if (args.len == 3 and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
-        return intrinsic(b, vt, s, .vec_load, xs.to_owned_slice(b.al()).!);
+        return intrinsic(b, vt, s, .vec_load, xs.to_owned_slice(b.al()));
     }
     if (name == "store" or name == "store_aligned") { // #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
         if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
@@ -2405,12 +2405,12 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
             }
             if (o.data.anon_init[0].value.data.bool_lit) flags |= 2;
         }
-        var xs: List(*hir.Expr) = .{};
-        xs.push(b.al(), dst).!;
-        xs.push(b.al(), v).!;
-        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = flags })).!;
+        var xs: RawList(*hir.Expr) = .{};
+        xs.push(b.al(), dst);
+        xs.push(b.al(), v);
+        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = flags }));
         if (args.len == 3 and is_matrix(vt) and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
-        return intrinsic(b, tt.void_t, s, .vec_store, xs.to_owned_slice(b.al()).!);
+        return intrinsic(b, tt.void_t, s, .vec_store, xs.to_owned_slice(b.al()));
     }
     if (name == "masked_load" or name == "masked_store" or name == "gather" or name == "scatter") return masked_memory(b, n, name, args);
     if (name == "shuffle") return shuffle(b, n, args);
@@ -2442,7 +2442,7 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
             rep(b, "S002", args[0].span, $"'#identity' takes a square matrix, found {tname(b, mt)}");
             return error_expr(b, s);
         }
-        const es = mem.alloc(b.al(), *hir.Expr, mv.len).!;
+        const es = mem.alloc(b.al(), *hir.Expr, mv.len);
         for c in [0..cols_of(mv)) {
             for r in [0..mv.rows) {
                 const one = r == c;
@@ -2502,7 +2502,7 @@ fn memory(b: *Body, n: *ast.Node, elem: *Type, write: bool) ?*hir.Expr {
 }
 
 // 矩阵的 .{ .stride = n }：一列 R 个连着，列和列隔 n 个分量（n ≥ R）。编译期就知道的 n 现在查，不然 debug 档查
-fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *List(*hir.Expr)) bool {
+fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *RawList(*hir.Expr)) bool {
     const usage = "a matrix's '#load' / '#store' options are '.{ .stride = n }' (elements from one column to the next, at least the row count)";
     const ok = opt.data == .anon_init and opt.data.anon_init.len == 1 and opt.data.anon_init[0].name == "stride";
     if (!is_matrix(vt) or !ok) {
@@ -2520,7 +2520,7 @@ fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *List(*hir.Expr)) bool {
             return false;
         }
     }
-    out.push(b.al(), n).!;
+    out.push(b.al(), n);
     return true;
 }
 
@@ -2533,7 +2533,7 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     // masked_load(V, xs, mask[, 补]) / masked_store(ys, v, mask) / gather(V, xs, idx[, mask[, 补]]) / scatter(ys, idx, v[, mask])
     const hi: usize = if (name == "masked_load") 4 else if (name == "masked_store") 3 else if (name == "gather") 5 else 4;
     if (args.len < 3 or args.len > hi) {
-        const want = if (hi == 3) "3" else fmt.alloc_print(b.al(), $"3 or {hi}").!;
+        const want = if (hi == 3) "3" else fmt.alloc_print(b.al(), $"3 or {hi}");
         return wrong_count(b, n, name, args.len, want);
     }
     var vt: *Type = undefined;
@@ -2581,29 +2581,29 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     if (args.len < 2 or args.len > 3) return wrong_count(b, n, "shuffle", args.len, "2 or 3");
     const a = vec_arg(b, "shuffle", args[0], 0) ?? return error_expr(b, s);
     const vt = a.ty;
-    var xs: List(*hir.Expr) = .{};
-    xs.push(b.al(), a).!;
+    var xs = List(*hir.Expr).init(b.al());
+    xs.push(a);
     if (args.len == 3) {
         const c = expr(b, args[1], vt);
         if (is_err(c.ty)) return error_expr(b, s);
-        xs.push(b.al(), c).!;
+        xs.push(c);
     }
     const limit: i512 = (vt.data.vector.len as i512) * (if (args.len == 3) 2 else 1);
     const mn = args[^1];
     const u32_t = tt.int_t(32, false, false);
-    var idx: List(*hir.Expr) = .{};
-    var parts: List(*hir.Expr) = .{};
+    var idx = List(*hir.Expr).init(b.al());
+    var parts = List(*hir.Expr).init(b.al());
     if (mn.data == .anon_init) {
-        for it in mn.data.anon_init { parts.push(b.al(), check(b, it.value, u32_t)).!; }
+        for it in mn.data.anon_init { parts.push(check(b, it.value, u32_t)); }
     } else {
         const arr = ct_value(b, check(b, mn, null));
         if (arr.data != .array_init) {
             rep(b, "S002", mn.span, $"the mask of '#shuffle' is a constant list of indices: '.{{ 3, 2, 1, 0 }}'");
             const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit(b.al());
+            parts.deinit();
             return outcome;
         }
-        for e in arr.data.array_init { parts.push(b.al(), e).!; }
+        for e in arr.data.array_init { parts.push(e); }
     }
     for e in parts.items {
         const at = if (mn.data == .anon_init) n_span(b, e) else mn.span;
@@ -2611,27 +2611,27 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         if (v == null) {
             rep(b, "S007", at, $"the indices of '#shuffle' are constants");
             const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit(b.al());
+            parts.deinit();
             return outcome;
         }
         if (v < 0 or v >= limit) {
             rep(b, "S007", at, $"shuffle index {v} is out of range (0..{limit - 1})");
             const outcome: *hir.Expr = error_expr(b, s);
-            parts.deinit(b.al());
+            parts.deinit();
             return outcome;
         }
-        idx.push(b.al(), mk(b, u32_t, at, .{ .int = v })).!;
+        idx.push(mk(b, u32_t, at, .{ .int = v }));
     }
     if (idx.items.len == 0 or idx.items.len > max_lanes) {
         rep(b, "S007", mn.span, $"'#shuffle' picks 1 to 256 elements");
         const outcome: *hir.Expr = error_expr(b, s);
-        parts.deinit(b.al());
+        parts.deinit();
         return outcome;
     }
     const count = idx.items.len;
-    xs.push(b.al(), mk(b, tt.array(u32_t, count), mn.span, .{ .array_init = idx.to_owned_slice(b.al()).! })).!;
-    const outcome: *hir.Expr = intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice(b.al()).!);
-    parts.deinit(b.al());
+    xs.push(mk(b, tt.array(u32_t, count), mn.span, .{ .array_init = idx.to_owned_slice() }));
+    const outcome: *hir.Expr = intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice());
+    parts.deinit();
     return outcome;
 }
 

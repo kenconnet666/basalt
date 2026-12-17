@@ -9,7 +9,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.hash;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World};
@@ -19,43 +19,43 @@ const Type = types.Type;
 // pick：要哪些 export 的函数（std 的进 basalt_std.h，别的进包的头文件）；没有要导出的给空
 pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: Fn(*const hir.Function) bool) []const u8 {
     var ct = CTypes{ .a };
-    var protos: List(u8) = .{};
+    var protos = List(u8).init(a);
     for f in w.functions.items {
         if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
         const sig = f.ty.!.data.function;
         var why: []const u8 = "";
-        var line: List(u8) = .{};
-        line.append_slice(a, fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}(").!).!;
+        var line = List(u8).init(a);
+        line.append_slice(fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}("));
         for p, i in sig.params, [0..) {
-            const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name) else fmt.alloc_print(a, $"p{i}").!;
-            line.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{ct.of(p, &why)} {pn}").!).!;
+            const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name) else fmt.alloc_print(a, $"p{i}");
+            line.append_slice(fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{ct.of(p, &why)} {pn}"));
         }
-        if (sig.params.len == 0) line.append_slice(a, "void").!;
-        if (why.len == 0) protos.append_slice(a, fmt.alloc_print(a, $"{line.items});\n").!).!; // C 里没有的类型在算调用约定时报过了
-        line.deinit(a);
+        if (sig.params.len == 0) line.append_slice("void");
+        if (why.len == 0) protos.append_slice(fmt.alloc_print(a, $"{line.items});\n")); // C 里没有的类型在算调用约定时报过了
+        line.deinit();
     }
-    if (protos.items.len == 0) { const outcome: []const u8 = ""; protos.deinit(a); return outcome; };
-    var guard = mem.dupe(a, u8, name).!;
+    if (protos.items.len == 0) { const outcome: []const u8 = ""; protos.deinit(); return outcome; };
+    var guard = mem.dupe(a, u8, name);
     for *ch in guard { ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_'; }
-    var h: List(u8) = .{};
-    h.append_slice(a, fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n").!).!;
-    h.append_slice(a, fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n").!).!;
-    h.append_slice(a, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n").!;
-    h.append_slice(a, "typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n").!;
-    for e, i in error_names(a, w), [1..) { h.append_slice(a, fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n").!).!; }
-    h.append_slice(a, fmt.alloc_print(a, $"\n{ct.defs.items}\n{protos.items}\n#ifdef __cplusplus\n}}\n#endif\n#endif\n").!).!;
-    const outcome: []const u8 = h.to_owned_slice(a).!;
-    protos.deinit(a);
+    var h = List(u8).init(a);
+    h.append_slice(fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n"));
+    h.append_slice(fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n"));
+    h.append_slice("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+    h.append_slice("typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n");
+    for e, i in error_names(a, w), [1..) { h.append_slice(fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n")); }
+    h.append_slice(fmt.alloc_print(a, $"\n{ct.defs.items}\n{protos.items}\n#ifdef __cplusplus\n}}\n#endif\n#endif\n"));
+    const outcome: []const u8 = h.to_owned_slice();
+    protos.deinit();
     return outcome;
 }
 
 // 整个程序的错误名，按名字排（编号从 1 起，同生成时）
 fn error_names(a: mem.Allocator, w: *const World) [][]const u8 {
-    var out: List([]const u8) = .{};
+    var out = List([]const u8).init(a);
     var it = w.error_names.iter();
-    while (it.next()) |n| out.push(a, n).!;
+    while (it.next()) |n| out.push(n);
     out.items.sort();
-    return out.to_owned_slice(a).!;
+    return out.to_owned_slice();
 }
 
 // 参数名是 C / C++ 的关键字时后面加 _（basalt 里 new、class 这些是普通的名字）
@@ -68,7 +68,7 @@ fn c_param_name(a: mem.Allocator, n: []const u8) []const u8 {
         "virtual",   "volatile", "wchar_t",
     };
     for k in kw {
-        if (n == k) return fmt.alloc_print(a, $"{n}_").!;
+        if (n == k) return fmt.alloc_print(a, $"{n}_");
     }
     return n;
 }
@@ -76,7 +76,7 @@ fn c_param_name(a: mem.Allocator, n: []const u8) []const u8 {
 // basalt 的类型 → 给人看的 C 写法（同 basalt 的内存布局）；结构体这些第一次用到时在 defs 里定义
 const CTypes = struct {
     a: mem.Allocator,
-    defs: List(u8) = .{},
+    defs: RawList(u8) = .{},
     named: HashMap(*Type, []const u8) = .{},
     n: u32 = 0,
 
@@ -90,22 +90,22 @@ const CTypes = struct {
                 if (pt.zero_end and en == "u8") return if (pt.is_const) "const char *" else "char *"; // [*:0]const u8：C 的字符串
                 if (pt.elem.data == .function) {
                     const fp = self.fn_ptr(pt.elem, why);
-                    if (fp.len != 0) self.named.put(a, t, fp).!;
+                    if (fp.len != 0) self.named.put(a, t, fp);
                     return fp;
                 }
                 const no_elem = pt.elem.data == .array or en == "anyopaque";
                 var ignored: []const u8 = "";
                 const e = if (no_elem) "" else self.of(pt.elem, &ignored);
                 if (e.len == 0 or e == "void") return if (pt.is_const) "const void *" else "void *";
-                if (!pt.is_const) return fmt.alloc_print(a, $"{e} *").!;
+                if (!pt.is_const) return fmt.alloc_print(a, $"{e} *");
                 // 元素本身是指针（[*]const [*:0]const u8）：const 写在它的 * 后面（const char *const *），写在前面就成了 const const char * *
-                if (e.ends_with("*")) return fmt.alloc_print(a, $"{e}const *").!;
-                return fmt.alloc_print(a, $"const {e} *").!;
+                if (e.ends_with("*")) return fmt.alloc_print(a, $"{e}const *");
+                return fmt.alloc_print(a, $"const {e} *");
             },
             .optional => |o| {
                 if (is_ptr(o)) return self.of(o, why);
                 const v = self.field(o, "value", why);
-                return if (v.len == 0) "" else self.def(t, fmt.alloc_print(a, $"{v}; unsigned char has; ").!, false); // 内存里的 { T, i8 }
+                return if (v.len == 0) "" else self.def(t, fmt.alloc_print(a, $"{v}; unsigned char has; "), false); // 内存里的 { T, i8 }
             },
             .bool_ => return "bool",
             .error_set => return "bs_err",
@@ -127,9 +127,9 @@ const CTypes = struct {
                 }
                 const e = self.of(vt.elem, why);
                 if (e.len == 0) return "";
-                const name = fmt.alloc_print(a, $"bs_vec{vt.len}_{types.type_name(a, vt.elem)}").!;
-                self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {e} {name} __attribute__((ext_vector_type({vt.len})));\n").!)).!;
-                self.named.put(a, t, name).!;
+                const name = fmt.alloc_print(a, $"bs_vec{vt.len}_{types.type_name(a, vt.elem)}");
+                self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {e} {name} __attribute__((ext_vector_type({vt.len})));\n")));
+                self.named.put(a, t, name);
                 return name;
             },
             .float => |k| return switch (k) {
@@ -144,70 +144,70 @@ const CTypes = struct {
                 const tag = self.of(et.tag.!, why);
                 if (tag.len == 0) return "";
                 const name = c_type_name(a, if (et.named.alias.len != 0) et.named.alias else et.named.name);
-                self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {tag} {name};\n").!)).!;
-                self.named.put(a, t, name).!;
+                self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {tag} {name};\n")));
+                self.named.put(a, t, name);
                 return name;
             },
             .int => |it| {
                 const tn = types.type_name(a, t);
                 if (tn == "usize") return "size_t";
                 if (tn == "isize") return "ptrdiff_t";
-                if (it.bits >= 8 and it.bits <= 64 and (it.bits & (it.bits - 1)) == 0) return fmt.alloc_print(a, $"{if (it.is_signed) "int" else "uint"}{it.bits}_t").!;
+                if (it.bits >= 8 and it.bits <= 64 and (it.bits & (it.bits - 1)) == 0) return fmt.alloc_print(a, $"{if (it.is_signed) "int" else "uint"}{it.bits}_t");
                 if (it.bits == 128) return if (it.is_signed) "__int128" else "unsigned __int128";
-                why.* = fmt.alloc_print(a, $"a {it.bits}-bit integer has no C type (C has 8, 16, 32, 64 and 128)").!;
+                why.* = fmt.alloc_print(a, $"a {it.bits}-bit integer has no C type (C has 8, 16, 32, 64 and 128)");
                 return "";
             },
             .error_union => |eu| {
                 if (eu.payload.data == .void_) return "unsigned short";
                 const v = self.field(eu.payload, "value", why);
-                return if (v.len == 0) "" else self.def(t, fmt.alloc_print(a, $"{v}; unsigned short err; ").!, false); // { T, i16 }
+                return if (v.len == 0) "" else self.def(t, fmt.alloc_print(a, $"{v}; unsigned short err; "), false); // { T, i16 }
             },
             .struct_ => |st| {
                 if (st.backing) |b| return self.of(b, why); // packed struct：就是它底下的整数
-                var body: List(u8) = .{};
+                var body = List(u8).init(a);
                 for f, i in st.fields.items, [0..) {
                     if (f.ty.data == .void_) continue; // void 的字段不占地方
-                    const fname = if (st.shape == .tuple) fmt.alloc_print(a, $"f{i}").! else f.name;
+                    const fname = if (st.shape == .tuple) fmt.alloc_print(a, $"f{i}") else f.name;
                     const s = self.field(f.ty, fname, why);
-                    if (s.len == 0) { body.deinit(a); return ""; };
-                    body.append_slice(a, fmt.alloc_print(a, $"{s}; ").!).!;
+                    if (s.len == 0) { body.deinit(); return ""; };
+                    body.append_slice(fmt.alloc_print(a, $"{s}; "));
                 }
-                const exit_value: []const u8 = self.def(t, mem.dupe(a, u8, body.items).!, st.byte_packed);
-                body.deinit(a);
+                const exit_value: []const u8 = self.def(t, mem.dupe(a, u8, body.items), st.byte_packed);
+                body.deinit();
                 return exit_value;
             },
             .union_ => |ut| { // { 标签, 载荷 }：载荷是各变体的 union
                 const tag = self.of(ut.tag.!, why);
                 if (tag.len == 0) return "";
-                var vs: List(u8) = .{};
+                var vs = List(u8).init(a);
                 for v, i in ut.variants.items, [0..) {
                     if (v.payload.data == .void_) continue;
-                    const s = self.field(v.payload, fmt.alloc_print(a, $"v{i}").!, why);
-                    if (s.len == 0) { vs.deinit(a); return ""; };
-                    vs.append_slice(a, fmt.alloc_print(a, $"{s}; ").!).!;
+                    const s = self.field(v.payload, fmt.alloc_print(a, $"v{i}"), why);
+                    if (s.len == 0) { vs.deinit(); return ""; };
+                    vs.append_slice(fmt.alloc_print(a, $"{s}; "));
                 }
-                const pl = if (vs.items.len == 0) "" else fmt.alloc_print(a, $"union {{ {vs.items}}} payload;").!;
-                const exit_value: []const u8 = self.def(t, fmt.alloc_print(a, $"{tag} tag; {pl}").!, false);
-                vs.deinit(a);
+                const pl = if (vs.items.len == 0) "" else fmt.alloc_print(a, $"union {{ {vs.items}}} payload;");
+                const exit_value: []const u8 = self.def(t, fmt.alloc_print(a, $"{tag} tag; {pl}"), false);
+                vs.deinit();
                 return exit_value;
             },
             else => {},
         }
-        why.* = fmt.alloc_print(a, $"{types.type_name(a, t)} only exists in basalt").!;
+        why.* = fmt.alloc_print(a, $"{types.type_name(a, t)} only exists in basalt");
         return "";
     }
 
     // 结构体里的一个字段：数组写成 T name[N][M]
     fn field(self: *CTypes, t0: *Type, name: []const u8, why: *[]const u8) []const u8 {
         var t = t0;
-        var dims: List(u8) = .{};
+        var dims = List(u8).init(self.a);
         while (t.data == .array) {
-            dims.append_slice(self.a, fmt.alloc_print(self.a, $"[{t.data.array.len}]").!).!;
+            dims.append_slice(fmt.alloc_print(self.a, $"[{t.data.array.len}]"));
             t = t.data.array.elem;
         }
         const c = self.of(t, why);
-        const exit_value: []const u8 = if (c.len == 0) "" else fmt.alloc_print(self.a, $"{c} {name}{dims.items}").!;
-        dims.deinit(self.a);
+        const exit_value: []const u8 = if (c.len == 0) "" else fmt.alloc_print(self.a, $"{c} {name}{dims.items}");
+        dims.deinit();
         return exit_value;
     }
 
@@ -226,13 +226,13 @@ const CTypes = struct {
         var name: []const u8 = "";
         if (sym.len == 0) {
             self.n += 1;
-            name = fmt.alloc_print(a, $"bs_t{self.n}").!;
+            name = fmt.alloc_print(a, $"bs_t{self.n}");
         } else {
             name = c_type_name(a, sym);
         }
         const pk = if (packed) " __attribute__((packed))" else "";
-        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef struct{pk} {name} {{ {body}}} {name};\n").!)).!;
-        self.named.put(a, t, name).!;
+        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef struct{pk} {name} {{ {body}}} {name};\n")));
+        self.named.put(a, t, name);
         return name;
     }
 
@@ -240,21 +240,21 @@ const CTypes = struct {
     fn fn_ptr(self: *CTypes, ft: *Type, why: *[]const u8) []const u8 {
         const a = self.a;
         const sig = ft.data.function;
-        var ps: List(u8) = .{};
+        var ps = List(u8).init(a);
         for p, i in sig.params, [0..) {
             const s = self.of(p, why);
-            if (s.len == 0) { const outcome: []const u8 = ""; ps.deinit(a); return outcome; };
-            if (i != 0) ps.append_slice(a, ", ").!;
-            ps.append_slice(a, s).!;
+            if (s.len == 0) { const outcome: []const u8 = ""; ps.deinit(); return outcome; };
+            if (i != 0) ps.append_slice(", ");
+            ps.append_slice(s);
         }
         const r = self.of(sig.ret, why);
-        if (r.len == 0) { const outcome: []const u8 = ""; ps.deinit(a); return outcome; };
-        if (sig.params.len == 0) ps.append_slice(a, "void").!;
-        const text = fmt.alloc_print(a, $"{r}(*)({ps.items})").!;
-        const name = fmt.alloc_print(a, $"bs_fn_{hash.xxh64(text, 0) & 0xffffffff:X}").!;
-        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {r} (*{name})({ps.items});\n").!)).!;
+        if (r.len == 0) { const outcome: []const u8 = ""; ps.deinit(); return outcome; };
+        if (sig.params.len == 0) ps.append_slice("void");
+        const text = fmt.alloc_print(a, $"{r}(*)({ps.items})");
+        const name = fmt.alloc_print(a, $"bs_fn_{hash.xxh64(text, 0) & 0xffffffff:X}");
+        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {r} (*{name})({ps.items});\n")));
         const outcome: []const u8 = name;
-        ps.deinit(a);
+        ps.deinit();
         return outcome;
     }
 };
@@ -265,12 +265,12 @@ fn is_ptr(t: *const Type) bool {
 
 // 类型的定义包一层 #ifndef：同一个类型在几个生成的头文件里都有时一起 include 不重复定义
 fn guarded(a: mem.Allocator, name: []const u8, d: []const u8) []const u8 {
-    return fmt.alloc_print(a, $"#ifndef BS_DEF_{name}\n#define BS_DEF_{name}\n{d}#endif\n").!;
+    return fmt.alloc_print(a, $"#ifndef BS_DEF_{name}\n#define BS_DEF_{name}\n{d}#endif\n");
 }
 
 // basalt 的符号名 → C 的名字：不是字母数字的换成 _（cpkg.main.Vec2 → cpkg_main_Vec2）
 fn c_name(a: mem.Allocator, s: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, s).!;
+    const out = mem.dupe(a, u8, s);
     for *ch in out {
         if (!ascii.is_alnum(ch.*)) ch.* = '_';
     }
@@ -286,5 +286,5 @@ fn c_type_name(a: mem.Allocator, sym: []const u8) []const u8 {
     for ch, i in sym[0..open], [0..) {
         if (ch == '.') dot = i;
     }
-    return fmt.alloc_print(a, $"bs_{c_name(a, sym[dot + 1 ..])}").!;
+    return fmt.alloc_print(a, $"bs_{c_name(a, sym[dot + 1 ..])}");
 }

@@ -84,7 +84,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
     const ncmds = try u32_at(data, 16);
     const command_end = 32 + ((try u32_at(data, 20)) as usize);
     if (command_end > data.len) return error.bad_macho;
-    var secs: List(Section) = .{};
+    var secs = List(Section).init(a);
     const run_parse: Fn() !MachO = || => {
         var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
         var at: usize = 32;
@@ -111,7 +111,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
                     var sg: [16]u8 = undefined;
                     for k in [0..16) { sg[k] = data[s + 16 + k]; }
                     sec.segment = sg; // 节自己记着所在段的名字
-                    secs.push(a, sec) catch return error.out_of_memory;
+                    secs.push(sec);
                     s += 80;
                 }
             } else if (cmd == 0x1b and size >= 24) { // LC_UUID
@@ -120,36 +120,36 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
             }
             at += size;
         }
-        out.sections = secs.to_owned_slice(a) catch return error.out_of_memory;
+        out.sections = secs.to_owned_slice();
         return out;
     };
     const outcome = run_parse();
-    if (outcome) |_| {} else |_| { secs.deinit(a); }
+    if (outcome) |_| {} else |_| { secs.deinit(); }
     return outcome;
 }
 
 // ---------------------------------------------------------------- 测试：手搭一个最小的 Mach-O
 
 import std.core.testing;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 
-fn put32(o: *List(u8), a: mem.Allocator, v: u32) void {
-    for i in [0..4) { o.push(a, #trunc(u8, v >> #trunc(u5, i * 8))) catch {}; }
+fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) void {
+    for i in [0..4) { o.push(a, #trunc(u8, v >> #trunc(u5, i * 8))); }
 }
 
-fn put64(o: *List(u8), a: mem.Allocator, v: u64) void {
+fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) void {
     put32(o, a, #trunc(u32, v));
     put32(o, a, #trunc(u32, v >> 32));
 }
 
-fn put_name(o: *List(u8), a: mem.Allocator, s: []const u8) void {
-    for i in [0..16) { o.push(a, if (i < s.len) s[i] else 0) catch {}; }
+fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {
+    for i in [0..16) { o.push(a, if (i < s.len) s[i] else 0); }
 }
 
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    var f: List(u8) = .{};
+    var f: RawList(u8) = .{};
     // 头：魔数、cputype（arm64）、subtype、filetype、ncmds、sizeofcmds、flags、保留
     put32(&f, a, 0xfeedfacf);
     put32(&f, a, 0x0100000c);
@@ -206,8 +206,8 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     // UUID
     put32(&f, a, 0x1b);
     put32(&f, a, 24);
-    for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)) catch {}; }
-    for c in "ABCD" { f.push(a, c) catch {}; }
+    for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)); }
+    for c in "ABCD" { f.push(a, c); }
     var m = parse(a, f.items) catch |err| { f.deinit(a); arena.deinit(); return err; };
     #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };

@@ -4,23 +4,23 @@
 // #output: expr 7 true 3 | scope 1 | dupe 2 x y
 import std.io;
 import std.core.mem;
-import std.core.collections.{HashMap, List};
+import std.core.collections.{HashMap, RawList};
 
 const Env = HashMap([]const u8, Value);
 const Scope = struct {
     vars: Env = .{},
     parent: ?*Scope = null,
-    nodes: List(Node) = .{},
+    nodes: RawList(Node) = .{},
 };
 const Node = struct {
-    kids: List(*Node) = .{},
+    kids: RawList(*Node) = .{},
     scope: ?*Scope = null,
     v: Value,
 };
 const Value = union(enum) {
     int: i64,
     expr: *Expr,
-    list: List(Value),
+    list: RawList(Value),
 };
 const Expr = struct {
     env: ?*Env,
@@ -32,8 +32,8 @@ pub fn main() void {
     const a = mem.c_allocator();
     var root = Scope{};
     var e = Expr{ .env = &root.vars, .scope = &root, .n = 7 };
-    root.vars.put(a, "x", Value{ .int = 3 }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
-    root.nodes.push(a, Node{ .v = .{ .expr = &e } }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
+    root.vars.put(a, "x", Value{ .int = 3 });
+    root.nodes.push(a, Node{ .v = .{ .expr = &e } });
     const v = root.nodes.items[0].v;
     switch (v) {
         .expr => |x| {
@@ -44,7 +44,7 @@ pub fn main() void {
     }
     io.print($" | scope {root.nodes.items.len}");
     const name: []const u8 = "x";
-    const xs = mem.dupe(a, []const u8, &.{ name, "y" }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
+    const xs = mem.dupe(a, []const u8, &.{ name, "y" });
     io.println($" | dupe {xs.len} {xs[0]} {xs[1]}");
     mem.free(a, xs);
     root.nodes.deinit(a);

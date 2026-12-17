@@ -6,8 +6,8 @@ import std.heap;
 
 pub fn main() !void {
     const a = heap.gpa();
-    const p = try mem.alloc(a, u8, 40);
+    const p = mem.alloc(a, u8, 40);
     mem.free(a, p);
     p[20] = 7;
-    _ = try mem.alloc(a, u8, 40);
+    _ = mem.alloc(a, u8, 40);
 }

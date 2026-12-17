@@ -147,22 +147,12 @@ pub const Pool = struct {
     pub fn init(a: mem.Allocator, opts: Options) !*Pool {
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        const workers = try mem.alloc(a, Worker, opts.threads);
-        const threads = mem.alloc(a, thread.Thread(void), opts.threads) catch |err| {
-            mem.free(a, workers);
-            return err;
-        };
-        const self = mem.create(a, Pool) catch |err| {
-            mem.free(a, threads);
-            mem.free(a, workers);
-            return err;
-        };
+        const workers = mem.alloc(a, Worker, opts.threads);
+        const threads = mem.alloc(a, thread.Thread(void), opts.threads);
+        const self = mem.create(a, Pool);
         self.* = .{ .a, .workers, .threads, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
         for *w, i in workers, [0..) {
-            const buf = mem.alloc(a, ?*Task, cap) catch |err| {
-                self.shutdown(i, 0);
-                return err;
-            };
+            const buf = mem.alloc(a, ?*Task, cap);
             w.* = .{ .pool = self, .index = i, .deque = .{ .buf, .mask = (cap - 1) as i64 } };
         }
         for *t, i in threads, [0..) {
@@ -216,10 +206,7 @@ pub const Pool = struct {
         }
         o.kill(o.p);
         self.quarantine.with_lock(|queue| => {
-            queue.push_back(self.a, o) catch {
-                o.free(o.p, self.a);
-                return;
-            };
+            queue.push_back(self.a, o);
             if (queue.len() > quarantine_size) {
                 const old = queue.pop_front().!;
                 old.free(old.p, self.a);
@@ -238,7 +225,7 @@ pub const Pool = struct {
         }
         var queued = false;
         self.inject.with_lock(|queue| => {
-            queue.push_back(self.a, t) catch return;
+            queue.push_back(self.a, t);
             queued = true;
         });
         if (!queued) return false;
@@ -313,7 +300,7 @@ const PrioQueue = struct {
     fn push(self: *PrioQueue, a: mem.Allocator, t: *Task) bool {
         var queued = false;
         self.q.with_lock(|queue| => {
-            queue.push_back(a, t) catch return;
+            queue.push_back(a, t);
             _ = self.count.fetch_add(1, .release);
             queued = true;
         });
@@ -450,7 +437,7 @@ pub const Group = struct {
     parent: ?*Group = null, // 任务里起的组：那个任务所在的组（取消往里传）
     pending: sync.WaitGroup = .{},
     canceled: atomic.Atomic(bool) = .{},
-    owned: sync.Locked(collections.List(Owned)) = .{ .value = .{} },
+    owned: sync.Locked(collections.RawList(Owned)) = .{ .value = .{} },
     unobserved: bool = false, // wait 时查到：有任务返回了错误、没人 wait 它
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
@@ -461,18 +448,12 @@ pub const Group = struct {
     // 同 spawn，带选项（优先级）
     pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) !*Future(F, A) {
         const a = self.pool.a;
-        const fut = try mem.create(a, Future(F, A));
+        const fut = mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
         fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
-        var registered = false;
         self.owned.with_lock(|list| => {
-            list.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill }) catch return;
-            registered = true;
+            list.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill });
         });
-        if (!registered) {
-            mem.destroy(a, fut);
-            return error.out_of_memory;
-        }
         if (self.is_canceled()) {
             #atomic_store(&fut.done, 1, .release);
             return fut;
@@ -569,12 +550,10 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
         return;
     }
     const chunks = n.div_ceil(step);
-    const got = mem.alloc(pool.a, Chunk, chunks);
-    if (got) |_| {} else |_| {
+    const cs = mem.try_alloc(pool.a, Chunk, chunks) catch {
         body(.{ .start = 0, .end = n }); // 分配不到：就在这里整段跑
         return;
-    }
-    const cs = got catch unreachable;
+    };
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
     for *c, i in cs, [0..) {
@@ -605,7 +584,7 @@ pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: 
         return out;
     }
     const chunks = n.div_ceil(step);
-    const parts = mem.alloc(pool.a, R, chunks) catch { // 分配不到：就在这里整段跑
+    const parts = mem.try_alloc(pool.a, R, chunks) catch { // 分配不到：就在这里整段跑
         body(.{ .start = 0, .end = n }, &out);
         return out;
     };

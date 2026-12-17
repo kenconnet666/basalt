@@ -152,14 +152,13 @@ pub const Device = struct {
     pub fn kernel(self: *Device, spv: []const u8, entry: []const u8) !Kernel {
         if (spv.len == 0 or spv.len % 4 != 0) return error.vulkan;
         // Vulkan 要按 4 字节对齐的字：嵌进程序的字节不一定对齐，拷一份
-        const words = mem.alloc(self.a, u32, spv.len / 4) catch return error.out_of_memory;
+        const words = mem.alloc(self.a, u32, spv.len / 4);
+        defer mem.free(self.a, words);
         mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
-        var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch { mem.free(self.a, words); return error.out_of_memory; } };
-        check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module)) catch |err| { k.deinit(); mem.free(self.a, words); return err; };
-        const outcome: !Kernel = k;
-        if (outcome) |_| {} else |_| { k.deinit(); }
-        mem.free(self.a, words);
-        return outcome;
+        var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) };
+        errdefer k.deinit();
+        try check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module));
+        return k;
     }
 };
 

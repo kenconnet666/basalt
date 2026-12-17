@@ -11,7 +11,7 @@
 
 import std.core.mem;
 import std.core.sort;
-import std.core.{List};
+import std.core.{RawList};
 import engine.text.sum_tree.{Bias};
 import engine.text.patch.{Patch};
 
@@ -42,7 +42,7 @@ pub const Selection = struct {
 };
 
 pub const SelectionSet = struct {
-    list: List(Selection) = .{}, // 不为空
+    list: RawList(Selection) = .{}, // 不为空
     primary: usize = 0, // 主选区的下标（最后加的那个；合并时跟着合进去的那个走）
 
     // 一个在 0 的光标
@@ -52,7 +52,7 @@ pub const SelectionSet = struct {
 
     pub fn one(a: mem.Allocator, s: Selection) !SelectionSet {
         var set = SelectionSet{};
-        try set.list.push(a, s);
+        set.list.push(a, s);
         return set;
     }
 
@@ -60,7 +60,7 @@ pub const SelectionSet = struct {
     pub fn of(a: mem.Allocator, sels: []const Selection) !SelectionSet {
         if (sels.len == 0) return init(a);
         var set = SelectionSet{ .primary = sels.len - 1 };
-        set.list.append_slice(a, sels) catch |err| { set.deinit(a); return err; };
+        set.list.append_slice(a, sels);
         set.normalize(a) catch |err| { set.deinit(a); return err; };
         const outcome: !SelectionSet = set;
         if (outcome) |_| {} else |_| { set.deinit(a); }
@@ -68,7 +68,7 @@ pub const SelectionSet = struct {
     }
 
     pub fn clone(self: *const SelectionSet, a: mem.Allocator) !SelectionSet {
-        return .{ .list = try self.list.clone(a), .primary = self.primary };
+        return .{ .list = self.list.clone(a), .primary = self.primary };
     }
 
     pub fn deinit(self: *SelectionSet, a: mem.Allocator) void {
@@ -102,7 +102,7 @@ pub const SelectionSet = struct {
 
     // 加一个选区并设为主选区（和已有的重叠就合并）
     pub fn add(self: *SelectionSet, a: mem.Allocator, s: Selection) !void {
-        try self.list.push(a, s);
+        self.list.push(a, s);
         self.primary = self.list.items.len - 1;
         try self.normalize(a);
     }
@@ -143,7 +143,7 @@ pub const SelectionSet = struct {
     fn normalize(self: *SelectionSet, a: mem.Allocator) !void {
         self.primary = #min(self.primary, self.list.items.len - 1);
         const p = self.list.items[self.primary];
-        try sort.sort_by(a, self.list.items, by_range);
+        sort.sort_by(a, self.list.items, by_range);
         const xs = self.list.items;
         var n: usize = 0;
         for s in xs {

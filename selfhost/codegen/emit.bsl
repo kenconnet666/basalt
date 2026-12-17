@@ -21,7 +21,7 @@ import std.sys;
 import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, RawList};
 import std.io.process;
 import ..sema.hir;
 import ..sema.types;
@@ -41,7 +41,7 @@ const Type = types.Type;
 // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
 pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
     const dir = prog.packages.items[prog.units.items[unit].package].dir;
-    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name).!}").!;
+    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name).!}");
 }
 
 // ---------------------------------------------------------------- 载库
@@ -57,7 +57,7 @@ pub const Llvm = struct {
 
     // 缺函数是 missing_symbol
     pub fn open(a: mem.Allocator) !Llvm {
-        const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, platform.host.basalt_lib()) catch return error.out_of_memory;
+        const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") else mem.dupe(a, u8, platform.host.basalt_lib());
         var l = find_lib(a, name) catch |cause| { mem.free(a, name); return cause; };
         const api = llvm.Api.load(&l) catch {
             l.deinit();
@@ -147,7 +147,7 @@ pub var load_failure: []const u8 = "";
 var load_failure_buf: [1024]u8 = undefined;
 
 pub fn failure_text(a: mem.Allocator, err: anyerror) []const u8 {
-    if (err == error.missing_symbol) return fmt.alloc_print(a, $"the library has no '{llvm.missing_symbol}' (built against another LLVM version?)") catch "";
+    if (err == error.missing_symbol) return fmt.alloc_print(a, $"the library has no '{llvm.missing_symbol}' (built against another LLVM version?)");
     return if (load_failure.len != 0) load_failure else "not found";
 }
 
@@ -207,7 +207,7 @@ pub const FnInfo = struct {
 pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlock, depth: usize };
 
 pub const Options = struct {
-    bir: ?*List(u8) = null, // 本模块的诊断，所有工作线程结束后按模块顺序打印
+    bir: ?*RawList(u8) = null, // 本模块的诊断，所有工作线程结束后按模块顺序打印
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
@@ -240,8 +240,8 @@ pub const Emitter = struct {
     error_list: [][]const u8 = &.{}, // 按编号排的错误名（[0] 是空的）
     lines: HashMap(u32, LineIndex) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
-    unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
-    off_target: List([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
+    unsupported: RawList([]const u8) = .{}, // 碰到的还没移植的写法
+    off_target: RawList([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
@@ -249,7 +249,7 @@ pub const Emitter = struct {
     coro: ?coro.Coro = null, // 正在生成的是协程
     await_wrappers: HashMap(*Type, *llvm.Value) = .{}, // 对称转移的小函数（每种 promise 一个）
     final_wrappers: HashMap(*Type, *llvm.Value) = .{},
-    cov_fns: List(coverage.Function) = .{}, // 插了计数的函数（驱动交给中间层写覆盖映射）
+    cov_fns: RawList(coverage.Function) = .{}, // 插了计数的函数（驱动交给中间层写覆盖映射）
     // 正在生成的函数
     cov: ?coverage.State = null, // 插计数的函数生成时
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
@@ -258,9 +258,9 @@ pub const Emitter = struct {
     sret: ?*llvm.Value = null, // 放在内存里的返回值写到这里
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
     locals: HashMap(*hir.Local, *llvm.Value) = .{},
-    loops: List(Loop) = .{},
-    cleanups: List(hir.ScopeExit) = .{}, // 登记了的 清理操作（按作用域排；scopes 是每层作用域的第一个）
-    scopes: List(usize) = .{},
+    loops: RawList(Loop) = .{},
+    cleanups: RawList(hir.ScopeExit) = .{}, // 登记了的 清理操作（按作用域排；scopes 是每层作用域的第一个）
+    scopes: RawList(usize) = .{},
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
     materializing: ?*hir.Expr = null, // place() 正把哪个不是位置的值算进临时的（查互相递归）
@@ -333,7 +333,7 @@ pub const Emitter = struct {
             if (api.get_string_attribute_at_index(func, attribute_function_index, fkey.ptr, fkey.len as u32)) |old| {
                 var n: u32 = 0;
                 const extra = api.get_string_attribute_value(old, &n).![0..n];
-                self.str_attr(func, fkey, fmt.alloc_print(self.names.allocator(), $"{base},{extra}").!);
+                self.str_attr(func, fkey, fmt.alloc_print(self.names.allocator(), $"{base},{extra}"));
             } else {
                 self.str_attr(func, fkey, base);
             }
@@ -372,7 +372,7 @@ pub const Emitter = struct {
             }
             if (f.body == null or f.comptime_only or f.body_pending) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
             if (f.has_errors) { // 报过错（构建在检查完有错时就停了，这里兜底）：HIR 不完整，生成不了
-                self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has errors").!);
+                self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has errors"));
                 continue;
             }
             self.define(f);
@@ -394,20 +394,20 @@ pub const Emitter = struct {
         const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
         const k = f.kernel.!;
         self.str_attr(ef, "hlsl.shader", "compute");
-        self.str_attr(ef, "hlsl.numthreads", fmt.alloc_print(self.names.allocator(), $"{k[0]},{k[1]},{k[2]}").!);
+        self.str_attr(ef, "hlsl.numthreads", fmt.alloc_print(self.names.allocator(), $"{k[0]},{k[1]},{k[2]}"));
         self.func = ef;
         self.at_end(self.new_block("entry"));
-        var args: List(?*llvm.Value) = .{};
+        var args = List(?*llvm.Value).init(self.a);
         // 数参数：push constant 块的字段
-        var fields: List(?*llvm.Type) = .{};
+        var fields = List(?*llvm.Type).init(self.a);
         for p in sig.params {
-            if (p.data != .gpu_buffer) fields.push(self.a, self.mem_type(p)).!;
+            if (p.data != .gpu_buffer) fields.push(self.mem_type(p));
         }
         var block: ?*llvm.Value = null;
         var block_t: ?*llvm.Type = null;
         if (fields.items.len != 0) {
             block_t = api.struct_type_in_context(self.ctx, fields.items.ptr, fields.items.len as u32, 0);
-            const g = api.add_global_in_address_space(self.m, block_t, self.z(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.push").!), 13); // PushConstant
+            const g = api.add_global_in_address_space(self.m, block_t, self.z(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.push")), 13); // PushConstant
             api.set_linkage(g, .external);
             api.set_visibility(g, .hidden);
             api.set_externally_initialized(g, 1);
@@ -419,50 +419,50 @@ pub const Emitter = struct {
             const pname = if (i < f.params.len) f.params[i].name else "param";
             if (p.data != .gpu_buffer) {
                 const at = api.build_struct_gep2(self.b, block_t, block, numbers, "");
-                args.push(self.a, api.build_load2(self.b, self.mem_type(p), at, self.z(pname))).!;
+                args.push(api.build_load2(self.b, self.mem_type(p), at, self.z(pname)));
                 numbers += 1;
                 continue;
             }
             const ht = self.value_type(p);
             const name_ptr = api.build_global_string_ptr(self.b, self.z(pname), "");
             const h = self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{ self.i32_const(0), self.i32_const(buffers), self.i32_const(1), self.i32_const(0), name_ptr });
-            args.push(self.a, h).!;
+            args.push(h);
             buffers += 1;
         }
         const info = self.declare(f);
         _ = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
         _ = api.build_ret_void(self.b);
-        fields.deinit(self.a);
-        args.deinit(self.a);
+        fields.deinit();
+        args.deinit();
         self.func = saved;
     }
 
     // 还没移植的写法：记下来（生成照常往下走，产物不能用）
     pub fn todo(self: *Emitter, what: []const u8) void {
-        if (!self.unsupported.items.contains(what)) self.unsupported.push(self.a, what).!;
+        if (!self.unsupported.items.contains(what)) self.unsupported.push(self.a, what);
     }
 
     pub fn not_on_target(self: *Emitter, what: []const u8) void {
-        if (!self.off_target.items.contains(what)) self.off_target.push(self.a, what).!;
+        if (!self.off_target.items.contains(what)) self.off_target.push(self.a, what);
     }
 
     // 以 0 结尾的一份（交给 LLVM 的名字）
     pub fn z(self: *Emitter, s: []const u8) [*:0]const u8 {
-        return c.dupe_z(self.names.allocator(), s).!.ptr;
+        return c.dupe_z(self.names.allocator(), s).ptr;
     }
 
     // 错误的编号：整个程序用到的名字排好序从 1 起（同 C++ 的 Program::error_code；0 是没错）
     fn number_errors(self: *Emitter) void {
-        var names: List([]const u8) = .{};
+        var names = List([]const u8).init(self.a);
         var it = self.w.error_names.iter();
-        while (it.next()) |n| names.push(self.a, n).!;
+        while (it.next()) |n| names.push(n);
         names.items.sort_by(less_name);
-        for n, i in names.items, [0..) { self.error_codes.put(self.a, n, (i + 1) as u16).!; }
-        const list = mem.alloc(self.names.allocator(), []const u8, names.items.len + 1).!;
+        for n, i in names.items, [0..) { self.error_codes.put(self.a, n, (i + 1) as u16); }
+        const list = mem.alloc(self.names.allocator(), []const u8, names.items.len + 1);
         list[0] = "";
         for n, i in names.items, [0..) { list[i + 1] = n; }
         self.error_list = list;
-        names.deinit(self.a);
+        names.deinit();
     }
 
     pub fn error_code(self: *Emitter, name: []const u8) u16 {
@@ -607,43 +607,43 @@ pub const Emitter = struct {
         if (self.named.get(t)) |s| return s;
         const st = t.data.struct_;
         const s = self.api.struct_create_named(self.ctx, self.z(st.named.name));
-        self.named.put(self.a, t, s).!;
-        var fields: List(?*llvm.Type) = .{};
-        var slots: List(u32) = .{};
+        self.named.put(self.a, t, s);
+        var fields = List(?*llvm.Type).init(self.a);
+        var slots = List(u32).init(self.a);
         if (st.gpu != 0) { // @layout(.std430 / .std140 / .scalar)：在算好的偏移上放字段，前面补字节
             const lay = types.gpu_layout(st, null);
             // GPU 的模块里不撑对齐：偏移由 SPIR-V 的后端按字段出（Offset 修饰），[0 x …] 在 SPIR-V 里也写不出来
             const gpu_target = self.opts.platform.is_gpu();
-            if (lay.align > 1 and !gpu_target) fields.push(self.a, self.aligner(lay.align as u32)).!;
+            if (lay.align > 1 and !gpu_target) fields.push(self.aligner(lay.align as u32));
             var at: u64 = 0;
             for f, i in st.fields.items, [0..) {
                 const off = types.gpu_layout(st, i).offset;
-                if (off > at) fields.push(self.a, self.gpu_pad(off - at, gpu_target)).!;
-                slots.push(self.a, fields.items.len as u32).!;
+                if (off > at) fields.push(self.gpu_pad(off - at, gpu_target));
+                slots.push(fields.items.len as u32);
                 const storage = self.gpu_storage(f.ty, st.gpu);
-                fields.push(self.a, storage).!;
+                fields.push(storage);
                 at = off + self.alloc_size(storage);
             }
-            if (lay.size > at) fields.push(self.a, self.gpu_pad(lay.size - at, gpu_target)).!;
-            self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items).!).!;
+            if (lay.size > at) fields.push(self.gpu_pad(lay.size - at, gpu_target));
+            self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items));
             self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, 0);
             const outcome: *llvm.Type = s;
-            slots.deinit(self.a);
-            fields.deinit(self.a);
+            slots.deinit();
+            fields.deinit();
             return outcome;
         }
-        if (st.align > 1) fields.push(self.a, self.aligner(st.align)).!;
+        if (st.align > 1) fields.push(self.aligner(st.align));
         for f in st.fields.items {
-            if (f.align > 1) fields.push(self.a, self.aligner(f.align)).!;
-            slots.push(self.a, fields.items.len as u32).!;
+            if (f.align > 1) fields.push(self.aligner(f.align));
+            slots.push(fields.items.len as u32);
             // void 的字段不占地方（按编译档选成 void 的字段：std.core.sync 的锁 release 档里的持有者）
-            fields.push(self.a, if (f.ty.data == .void_) self.pair0() else self.mem_type(f.ty)).!;
+            fields.push(if (f.ty.data == .void_) self.pair0() else self.mem_type(f.ty));
         }
-        if (fields.items.len != st.fields.items.len) self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items).!).!;
+        if (fields.items.len != st.fields.items.len) self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items));
         self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, if (st.byte_packed) 1 else 0); // @layout(.packed)：按字节紧排
         const outcome: *llvm.Type = s;
-        slots.deinit(self.a);
-        fields.deinit(self.a);
+        slots.deinit();
+        fields.deinit();
         return outcome;
     }
 
@@ -674,7 +674,7 @@ pub const Emitter = struct {
         const api = self.api;
         var v = api.vector_type(self.int_t(8), n);
         if (api.abi_alignment_of_type(self.dl, v) != n and n >= 4) v = api.vector_type(self.int_t(8), n / 4 * 3);
-        if (api.abi_alignment_of_type(self.dl, v) != n) self.todo(fmt.alloc_print(self.names.allocator(), $"an alignment of {n} on {self.opts.platform.name()}").!);
+        if (api.abi_alignment_of_type(self.dl, v) != n) self.todo(fmt.alloc_print(self.names.allocator(), $"an alignment of {n} on {self.opts.platform.name()}"));
         return api.array_type2(v, 0);
     }
 
@@ -690,7 +690,7 @@ pub const Emitter = struct {
         if (self.named.get(t)) |s| return s;
         const ut = t.data.union_;
         const s = self.api.struct_create_named(self.ctx, self.z(ut.named.name));
-        self.named.put(self.a, t, s).!;
+        self.named.put(self.a, t, s);
         var best: ?*llvm.Type = null;
         var max_size: u64 = 0;
         for v in ut.variants.items {
@@ -706,16 +706,16 @@ pub const Emitter = struct {
                 best = pt;
             }
         }
-        var body: List(?*llvm.Type) = .{};
-        body.push(self.a, self.mem_type(ut.tag.!)).!;
+        var body = List(?*llvm.Type).init(self.a);
+        body.push(self.mem_type(ut.tag.!));
         if (best) |bt| {
-            body.push(self.a, bt).!;
+            body.push(bt);
             const extra = max_size - self.alloc_size(bt);
-            if (extra != 0) body.push(self.a, self.api.array_type2(self.int_t(8), extra)).!;
+            if (extra != 0) body.push(self.api.array_type2(self.int_t(8), extra));
         }
         self.api.struct_set_body(s, body.items.ptr, body.items.len as u32, 0);
         const exit_value = s;
-        body.deinit(self.a);
+        body.deinit();
         return exit_value;
     }
 
@@ -741,7 +741,7 @@ pub const Emitter = struct {
         if (bits < 64) return self.api.const_int(ty, #trunc(u64, v) & ((1 as u64) << (bits as u6)) - 1, 0);
         if (bits == 64) return self.api.const_int(ty, #trunc(u64, v), 0);
         const n = (bits + 63) / 64;
-        const words = mem.alloc(self.names.allocator(), u64, n).!;
+        const words = mem.alloc(self.names.allocator(), u64, n);
         for *w, k in words, [0..) { w.* = if (k < 8) #trunc(u64, v >> ((64 * k) as u9)) else if (v < 0) ~(0 as u64) else 0; }
         return self.api.const_int_of_arbitrary_precision(ty, n, words.ptr);
     }
@@ -773,7 +773,7 @@ pub const Emitter = struct {
         if (self.strings.get(s)) |g| return g;
         const init = self.api.const_string_in_context2(self.ctx, s.ptr, s.len, 0);
         const g = self.private_const(init, ".str", 1);
-        self.strings.put(self.a, s, g).!;
+        self.strings.put(self.a, s, g);
         return g;
     }
 
@@ -792,7 +792,7 @@ pub const Emitter = struct {
     pub fn const_array(self: *Emitter, cs: *hir.Expr) *llvm.Value {
         if (self.const_arrays.get(cs)) |g| return g;
         const g = self.private_const(self.laid_out(cs, cs.ty), "slice", self.align_of(cs.ty));
-        self.const_arrays.put(self.a, cs, g).!;
+        self.const_arrays.put(self.a, cs, g);
         return g;
     }
 
@@ -841,7 +841,7 @@ pub const Emitter = struct {
             .struct_init => |fields| {
                 const lt = self.struct_type(t);
                 const n = self.api.count_struct_element_types(lt);
-                const elems = mem.alloc(self.names.allocator(), ?*llvm.Value, n).!;
+                const elems = mem.alloc(self.names.allocator(), ?*llvm.Value, n);
                 for *x in elems { x.* = null; }
                 for x, i in fields, [0..) {
                     const slot = self.field_slot(t, i);
@@ -850,7 +850,7 @@ pub const Emitter = struct {
                     // GPU 布局里按 [3 x T] 放的向量：常量也拆成数组
                     if (self.api.get_type_kind(at) == .array and self.api.get_type_kind(self.api.type_of(c1)) == .vector) {
                         const lanes_n = self.api.get_array_length2(at);
-                        const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n as usize).!;
+                        const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n as usize);
                         for *l, k in lanes, [0..) { l.* = self.api.get_aggregate_element(c1, k as u32); }
                         c1 = self.api.const_array2(self.api.get_element_type(at).!, lanes.ptr, lanes_n);
                     }
@@ -866,7 +866,7 @@ pub const Emitter = struct {
                     .vector => |v| v.elem,
                     else => t.data.array.elem,
                 };
-                const elems = mem.alloc(self.names.allocator(), ?*llvm.Value, xs.len).!;
+                const elems = mem.alloc(self.names.allocator(), ?*llvm.Value, xs.len);
                 for x, i in xs, [0..) { elems[i] = self.constant(x, et); }
                 if (t.data == .vector and t.data.vector.rows == 0) return self.api.const_vector(elems.ptr, xs.len as u32);
                 return self.api.const_array2(self.mem_type(et), elems.ptr, xs.len);
@@ -879,7 +879,7 @@ pub const Emitter = struct {
     // 错误名的切片表：按编号排的 { 指针, 长度 }（[0] 空着），#error_name 按编号取；一个模块一份
     pub fn error_slices(self: *Emitter) *llvm.Value {
         if (self.api.get_named_global(self.m, "bs.error_slices")) |g| return g;
-        const rows = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len).!;
+        const rows = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len);
         for n, i in self.error_list, [0..) {
             var xs = [_]?*llvm.Value{ self.string_global(n), self.usize_const(n.len) };
             rows[i] = self.const_struct(&xs);
@@ -896,7 +896,7 @@ pub const Emitter = struct {
     // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名；一个模块一份
     pub fn error_names(self: *Emitter) *llvm.Value {
         if (self.api.get_named_global(self.m, "bs.error_names")) |g| return g;
-        const names = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len).!;
+        const names = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len);
         for n, i in self.error_list, [0..) { names[i] = self.string_global(n); }
         const init = self.api.const_array2(self.ptr_t(), names.ptr, names.len);
         const g = self.api.add_global(self.m, self.api.type_of(init), "bs.error_names");
@@ -957,7 +957,7 @@ pub const Emitter = struct {
         const names = self.w.prog.interrupts.items;
         if (names.len == 0) return;
         const fty = api.function_type(self.void_t(), null, 0, 0);
-        var slots = mem.alloc(self.a, ?*llvm.Value, names.len).!;
+        var slots = mem.alloc(self.a, ?*llvm.Value, names.len);
         for n, i in names, [0..) {
             const name = if (n.len == 0) "DefaultHandler" else n;
             slots[i] = api.get_named_function(self.m, self.z(name)) ?? api.add_function(self.m, self.z(name), fty);
@@ -972,9 +972,9 @@ pub const Emitter = struct {
     }
 
     // 一个标签接到逗号分开的表后面
-    fn add_tag(a: mem.Allocator, tags: *List(u8), name: []const u8) void {
-        if (tags.items.len > 0) tags.push(a, ',').!;
-        tags.append_slice(a, name).!;
+    fn add_tag(a: mem.Allocator, tags: *RawList(u8), name: []const u8) void {
+        if (tags.items.len > 0) tags.push(a, ',');
+        tags.append_slice(a, name);
     }
 
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、模糊测试块的函数、
@@ -986,14 +986,14 @@ pub const Emitter = struct {
         const i32_t = self.int_t(32);
         var fields = [_]?*llvm.Type{ p, p, p, i32_t, p, i32_t, p, p, p };
         const row_t = api.struct_type_in_context(self.ctx, &fields, 9, 0);
-        var rows: List(?*llvm.Value) = .{};
+        var rows = List(?*llvm.Value).init(self.a);
         const none = self.null_ptr();
         for f in self.w.functions.items {
             const t = f.test_decl ?? continue;
             if (t.is_bench != self.opts.benches) continue;
             const func = self.declare(f).func;
             const plain = t.table == null and !t.is_fuzz;
-            var tags: List(u8) = .{}; // @tag 的名字，逗号分开
+            var tags: RawList(u8) = .{}; // @tag 的名字，逗号分开
             for at in t.attrs {
                 if (at.name != "tag") continue;
                 for x in at.args {
@@ -1003,7 +1003,7 @@ pub const Emitter = struct {
             const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
             const corpus = if (t.is_fuzz) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
             var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.is_fuzz) func else none, corpus, self.string_global(tags.items) };
-            rows.push(self.a, api.const_struct_in_context(self.ctx, &vals, 9, 0)).!;
+            rows.push(api.const_struct_in_context(self.ctx, &vals, 9, 0));
             tags.deinit(self.a);
         }
         const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
@@ -1022,7 +1022,7 @@ pub const Emitter = struct {
         const run = self.runtime(if (self.opts.benches) "bs_bench_main" else "bs_test_main", i32_t, &.{ p, i32_t, i32_t, p, p }, false);
         _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.items.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
         self.func = null;
-        rows.deinit(self.a);
+        rows.deinit();
     }
 
     fn corpus_dir(self: *Emitter, unit: u32, name: []const u8) []const u8 {
@@ -1085,7 +1085,7 @@ pub const Emitter = struct {
             const sv = self.api.add_global_in_address_space(self.m, self.mem_type(t), self.z(g.symbol), 3);
             self.api.set_initializer(sv, self.api.get_poison(self.mem_type(t)));
             self.api.set_linkage(sv, .internal);
-            self.globals.put(self.a, g, sv).!;
+            self.globals.put(self.a, g, sv);
             return sv;
         }
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
@@ -1096,7 +1096,7 @@ pub const Emitter = struct {
         const natural = if (g.is_extern) self.align_of(t) else self.api.preferred_alignment_of_type(self.dl, self.mem_type(t));
         self.api.set_alignment(gv, #max(natural, g.align));
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
-        self.globals.put(self.a, g, gv).!;
+        self.globals.put(self.a, g, gv);
         if (defines) self.define_global(g, gv);
         return gv;
     }
@@ -1129,7 +1129,7 @@ pub const Emitter = struct {
         api.replace_all_uses_with(old, ng);
         api.delete_global(old);
         api.set_value_name2(ng, g.symbol.ptr, g.symbol.len);
-        self.globals.put(self.a, g, ng).!;
+        self.globals.put(self.a, g, ng);
         return ng;
     }
 
@@ -1138,7 +1138,7 @@ pub const Emitter = struct {
     pub fn laid_out(self: *Emitter, x: *hir.Expr, t: *Type) *llvm.Value {
         if (!contains_union(t) or x.data == .undef) return self.constant(x, t);
         const api = self.api;
-        var parts: List(?*llvm.Value) = .{};
+        var parts: RawList(?*llvm.Value) = .{};
         var at: u64 = 0;
         switch (t.data) {
             .union_ => |ut| {
@@ -1163,16 +1163,16 @@ pub const Emitter = struct {
             },
         }
         const size = self.size_of(t);
-        if (size > at) parts.push(self.a, api.const_null(api.array_type2(self.int_t(8), size - at))).!;
+        if (size > at) parts.push(self.a, api.const_null(api.array_type2(self.int_t(8), size - at)));
         const exit_value: *llvm.Value = api.const_struct_in_context(self.ctx, parts.items.ptr, parts.items.len as u32, 1);
         parts.deinit(self.a);
         return exit_value;
     }
 
     // 在 off 处放 c：前面空着的补 0 字节
-    fn put_part(self: *Emitter, parts: *List(?*llvm.Value), at: *u64, off: u64, part: *llvm.Value) void {
-        if (off > at.*) parts.push(self.a, self.api.const_null(self.api.array_type2(self.int_t(8), off - at.*))).!;
-        parts.push(self.a, part).!;
+    fn put_part(self: *Emitter, parts: *RawList(?*llvm.Value), at: *u64, off: u64, part: *llvm.Value) void {
+        if (off > at.*) parts.push(self.a, self.api.const_null(self.api.array_type2(self.int_t(8), off - at.*)));
+        parts.push(self.a, part);
         at.* = off + self.api.store_size_of_type(self.dl, self.api.type_of(part));
     }
 
@@ -1188,7 +1188,7 @@ pub const Emitter = struct {
         const api = self.api;
         const info = self.declare(f).*;
         const p = self.ptr_t();
-        const slot = api.add_global(self.m, p, self.z(fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").!));
+        const slot = api.add_global(self.m, p, self.z(fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl")));
         api.set_initializer(slot, self.null_ptr());
         api.set_linkage(slot, .internal);
         self.func = info.func;
@@ -1220,14 +1220,14 @@ pub const Emitter = struct {
         self.br(go);
         self.at_end(go);
         const pick_fn = self.phi(p, &.{ cur, chosen }, &.{ entry, pick });
-        var args: List(?*llvm.Value) = .{};
-        for k in [0..api.count_params(info.func)) { args.push(self.a, api.get_param(info.func, k as u32)).!; }
+        var args = List(?*llvm.Value).init(self.a);
+        for k in [0..api.count_params(info.func)) { args.push(api.get_param(info.func, k as u32)); }
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
         if (info.sret) self.mark_sret(call, f.ty.!.data.function.ret); // must_tail：sret 两边要一样
         api.set_tail_call_kind(call, if (self.opts.platform.indirect_musttail()) .must_tail else .tail); // ppc64le：普通的调用再返回
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
         self.func = null;
-        args.deinit(self.a);
+        args.deinit();
     }
 
     // ------------------------------------------------------------ 栈槽、读写
@@ -1272,7 +1272,7 @@ pub const Emitter = struct {
             if (fa < self.align_of(st.fields.items[i].ty)) low = fa;
         }
         if (self.low_align.get(base)) |bl| low = if (low) |x| #min(x, bl) else bl;
-        if (low) |x| self.low_align.put(self.a, p, x).!;
+        if (low) |x| self.low_align.put(self.a, p, x);
         return p;
     }
 
@@ -1293,7 +1293,7 @@ pub const Emitter = struct {
     // 成对值和内存里的可选、错误联合都按字段访问。紧排结构中的起始地址可能只有 1 字节对齐。
     pub fn part_addr(self: *Emitter, t: *Type, base: *llvm.Value, index: u32) *llvm.Value {
         const ptr = self.api.build_struct_gep2(self.b, self.mem_type(t), base, index, "");
-        if (self.low_align.get(base)) |low| self.low_align.put(self.a, ptr, low).!;
+        if (self.low_align.get(base)) |low| self.low_align.put(self.a, ptr, low);
         return ptr;
     }
 
@@ -1453,7 +1453,7 @@ pub const Emitter = struct {
     // n 个分量都是 x 的向量（常量的是常量向量）
     pub fn splat(self: *Emitter, x: *llvm.Value, n: u32) *llvm.Value {
         if (self.api.is_constant(x) != 0) {
-            const xs = mem.alloc(self.names.allocator(), ?*llvm.Value, n).!;
+            const xs = mem.alloc(self.names.allocator(), ?*llvm.Value, n);
             for *p in xs { p.* = x; }
             return self.api.const_vector(xs.ptr, n);
         }
@@ -1490,12 +1490,12 @@ pub const Emitter = struct {
 
     // !prof !{"branch_weights", …}：每个去处一个（switch 的是默认分支在前）
     pub fn branch_weights(self: *Emitter, inst: *llvm.Value, ws: []const u32) void {
-        var ops: List(?*llvm.Metadata) = .{};
+        var ops = List(?*llvm.Metadata).init(self.a);
         const tag = "branch_weights";
-        ops.push(self.a, self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len)).!;
-        for w in ws { ops.push(self.a, self.api.value_as_metadata(self.i32_const(w))).!; }
+        ops.push(self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len));
+        for w in ws { ops.push(self.api.value_as_metadata(self.i32_const(w))); }
         self.set_md(inst, "prof", self.api.md_node_in_context2(self.ctx, ops.items.ptr, ops.items.len));
-        ops.deinit(self.a);
+        ops.deinit();
     }
 
     // !unpredictable !{}：走哪边猜不准（#unpredictable、#branch_hint(.unpredictable)），后端少用跳转、SimplifyCFG 倾向换成 select
@@ -1674,7 +1674,7 @@ pub const Emitter = struct {
     pub fn line(self: *Emitter, s: Span) u32 {
         if (s.unit >= self.w.prog.units.items.len) return 0;
         if (self.lines.get_ptr(s.unit)) |ls| return ls.line_of(s.begin);
-        self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text).!).!;
+        self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text).!);
         return self.lines.get_ptr(s.unit).!.line_of(s.begin);
     }
 
@@ -1690,8 +1690,8 @@ pub const Emitter = struct {
     // ------------------------------------------------------------ 函数
 
     // basalt 之间的调用约定：标量直接传、成对的拆成两个、结构体等传地址、返回大的走 sret
-    pub fn lower_fn(self: *Emitter, ft: types.FnInfo, sret: *bool, first: ?*List(u32)) *llvm.Type {
-        var params: List(?*llvm.Type) = .{};
+    pub fn lower_fn(self: *Emitter, ft: types.FnInfo, sret: *bool, first: ?*RawList(u32)) *llvm.Type {
+        var params = List(?*llvm.Type).init(self.a);
         var ret = self.void_t();
         sret.* = false;
         switch (self.cat(ft.ret)) {
@@ -1699,25 +1699,25 @@ pub const Emitter = struct {
             .pair => ret = self.pair_val_t(ft.ret), // 两个值放寄存器返回（{ ptr, i64 }、{ T, i1 }）
             .aggregate => {
                 sret.* = true;
-                params.push(self.a, self.ptr_t()).!;
+                params.push(self.ptr_t());
             },
             .none => {},
         }
         for pt in ft.params {
-            if (first != null) first.push(self.names.allocator(), params.items.len as u32).!;
+            if (first != null) first.push(self.names.allocator(), params.items.len as u32);
             switch (self.cat(pt)) {
-                .scalar => params.push(self.a, self.value_type(pt)).!,
+                .scalar => params.push(self.value_type(pt)),
                 .pair => {
                     const ps = self.pair_parts(pt);
-                    params.push(self.a, ps[0].val).!;
-                    params.push(self.a, ps[1].val).!;
+                    params.push(ps[0].val);
+                    params.push(ps[1].val);
                 },
-                .aggregate => params.push(self.a, self.ptr_t()).!,
+                .aggregate => params.push(self.ptr_t()),
                 .none => {},
             }
         }
         const exit_value: *llvm.Type = self.api.function_type(ret, params.items.ptr, params.items.len as u32, 0);
-        params.deinit(self.a);
+        params.deinit();
         return exit_value;
     }
 
@@ -1743,23 +1743,23 @@ pub const Emitter = struct {
             if (cabi.lower(self, f.ty.!, f.variadic)) |l| {
                 // 几个模块各声明了同一个 C 函数（std 里的 CloseHandle 这些）：放进同一个 LLVM 模块时用同一个声明，不然后来的被改名
                 if (self.api.get_named_function(self.m, self.z(f.symbol))) |cf| {
-                    self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
+                    self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l });
                     return self.fns.get_ptr(f).!;
                 }
                 const cf = self.api.add_function(self.m, self.z(f.symbol), l.fty);
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
-                self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
+                self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l });
                 return self.fns.get_ptr(f).!;
             }
             self.todo("extern fn 的签名 C 里写不出来");
         }
         var sret = false;
-        var first: List(u32) = .{};
+        var first: RawList(u32) = .{};
         const fty = self.lower_fn(ft, &sret, &first);
         // export 的函数：体按 basalt 之间的约定叫 名字.impl，导出的名字给按 C 约定的转接函数（emit_unit 里造）
-        const name = if (f.is_export and !f.naked) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").! else f.symbol;
+        const name = if (f.is_export and !f.naked) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         const func = self.api.add_function(self.m, self.z(name), fty);
         self.common_attrs(func);
         if (!self.external(f)) self.api.set_linkage(func, .internal) else self.own_symbol(func);
@@ -1780,7 +1780,7 @@ pub const Emitter = struct {
             self.api.add_attribute_at_index(func, first.items[2] + 1, self.enum_attr("allocalign"));
         }
         self.param_attrs(func, false, f, sret, first.items);
-        self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
+        self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()) });
         return self.fns.get_ptr(f).!;
     }
 
@@ -1814,7 +1814,7 @@ pub const Emitter = struct {
                 .none => null,
             };
             if (slot != null) {
-                self.locals.put(self.a, p, slot).!;
+                self.locals.put(self.a, p, slot);
                 debug.variable(self, p, slot, (i + 1) as u32);
             }
         }
@@ -1967,11 +1967,11 @@ const Case = struct {
     w: World,
 
     fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) !*Case {
-        const self = try mem.create(a, Case);
+        const self = mem.create(a, Case);
         self.arena = mem.Arena.init(a);
         const al = self.arena.allocator();
         self.tmp = io.TempDir.create(a, "basalt-emit-test") catch |cause| { self.arena.deinit(); mem.destroy(a, self); return cause; };
-        const path = self.tmp.file(al, fmt.alloc_print(al, $"{name}.bsl") catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; }) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
+        const path = self.tmp.file(al, fmt.alloc_print(al, $"{name}.bsl")) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
         io.write_file(io.blocking(), path, src) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
         self.p = load.Program.init(a);
         self.p.tests = tests;
@@ -2019,47 +2019,47 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
         var blk = io.blocking();
         const tc = toolchain.find(al, toolchain.install_dir(al)) ?? return error.not_found;
         const rt_dir = tc.runtime;
-        const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
+        const src = fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
         const tmp = try process.temp_dir(al);
-        const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
+        const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
         blk.make_dir(dir) catch {};
-        const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");
+        const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");
         const src_t = (try blk.stat(src)).modified_ns;
         const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
         if (!fresh) {
-            const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
+            const inc = fmt.alloc_print(al, $"-I{rt_dir}");
             // Linux 上 panic 的栈回溯用 libbacktrace（读 exe 自己的 DWARF，JIT 出来的代码本来就不在里面）：放空的，回溯就是空的
-            const stub = try fmt.alloc_print(al, $"{dir}/jit_stubs.h");
+            const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
             try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
-            var argv: List([]const u8) = .{};
-            argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}") catch |cause| { argv.deinit(al); return cause; }, "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" }) catch |cause| { argv.deinit(al); return cause; };
-            if (builtin.os != .windows) (argv.push(al, "-fPIC") catch |cause| { argv.deinit(al); return cause; });
-            if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(al, &.{ "-isysroot", sdk }) catch |cause| { argv.deinit(al); return cause; });
-            argv.append_slice(al, &.{ inc, "-include", stub, "-c", src, "-o", obj }) catch |cause| { argv.deinit(al); return cause; };
-            var res = process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }) catch |cause| { argv.deinit(al); return cause; };
+            var argv = List([]const u8).init(al);
+            argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
+            if (builtin.os != .windows) (argv.push("-fPIC"));
+            if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(&.{ "-isysroot", sdk }));
+            argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
+            var res = process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }) catch |cause| { argv.deinit(); return cause; };
             if (res.code != 0) {
                 io.println(res.stderr);
                 res.deinit(al);
-                argv.deinit(al);
+                argv.deinit();
                 return error.not_found;
             }
             res.deinit(al);
-            argv.deinit(al);
+            argv.deinit();
         }
         var buf: ?*llvm.MemoryBuffer = null;
         var why: ?[*:0]u8 = null;
-        if (api.create_memory_buffer_with_contents_of_file((try c.dupe_z(al, obj)).ptr, &buf, &why) != 0) return error.not_found;
+        if (api.create_memory_buffer_with_contents_of_file((c.dupe_z(al, obj)).ptr, &buf, &why) != 0) return error.not_found;
         const jd = api.orc_lljit_get_main_jit_dylib(jit);
         if (api.orc_lljit_add_object_file(jit, jd, buf) != null) return error.not_found;
         // 静态库：问 clang 在哪（-print-libgcc-file-name 是编译器内建库，-print-file-name 按它的库目录找）
-        const target_flag = try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}");
+        const target_flag = fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}");
         const all = [_][]const []const u8{ &.{ tc.clang, target_flag, "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, target_flag, "-print-file-name=libmingwex.a" }, &.{ tc.clang, target_flag, "-print-file-name=libucrt.a" } };
         const libs = if (builtin.os == .windows) all[0..] else all[0..1];
         for argv in libs {
             var res = try process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe });
             const path = res.stdout.trim();
             var gen: ?*llvm.OrcDefinitionGenerator = null;
-            if (api.orc_create_static_library_search_generator_for_path(&gen, api.orc_lljit_get_obj_linking_layer(jit), (c.dupe_z(al, path) catch |cause| { res.deinit(al); return cause; }).ptr)) |err| {
+            if (api.orc_create_static_library_search_generator_for_path(&gen, api.orc_lljit_get_obj_linking_layer(jit), (c.dupe_z(al, path)).ptr)) |err| {
                 if (api.get_error_message(err)) |m| {
                     io.println($"{path}: {c.span(m)}");
                     api.dispose_error_message(m);
@@ -2148,7 +2148,7 @@ const TestJit = struct {
         const w = &cs.w;
         const ctx = api.context_create();
         const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
-        const m = api.module_create_with_name_in_context((c.dupe_z(al, name) catch |cause| { api.orc_dispose_thread_safe_context(tsc); cs.deinit(a); return cause; }).ptr, ctx);
+        const m = api.module_create_with_name_in_context((c.dupe_z(al, name)).ptr, ctx);
         const layout = api.orc_lljit_get_data_layout_str(self.jit);
         api.set_data_layout(m, layout);
         api.set_target(m, api.orc_lljit_get_triple_string(self.jit));
@@ -2180,14 +2180,14 @@ const TestJit = struct {
             if (self.keep_ir) {
                 const ir = api.print_module_to_string(m).!;
                 if (self.ir) |x| mem.free(a, x);
-                self.ir = mem.dupe(a, u8, c.span(ir)) catch |cause| { api.dispose_message(ir); return cause; };
+                self.ir = mem.dupe(a, u8, c.span(ir));
                 api.dispose_message(ir);
             }
             const tsm = api.orc_create_new_thread_safe_module(m, tsc);
             if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm) != null) return error.not_found;
             if (symbol.len == 0) return 0;
             var addr: u64 = 0;
-            if (api.orc_lljit_lookup(self.jit, &addr, (try c.dupe_z(al, symbol)).ptr) != null) return error.not_found;
+            if (api.orc_lljit_lookup(self.jit, &addr, (c.dupe_z(al, symbol)).ptr) != null) return error.not_found;
             return addr;
         };
         const outcome = run_compile();
@@ -2214,7 +2214,7 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
     ;
     for prefix in ([_][]const u8{ "", "import std.core.mem;\n" }) {
         var j = try TestJit.open(a);
-        const src = fmt.alloc_print(a, $"{prefix}extern fn bs_sys_alloc(n: usize, align: usize) ?[*]u8;\nextern fn bs_sys_free(p: ?[*]u8, n: usize, align: usize) void;\n{body}") catch |cause| { j.deinit(a); return cause; };
+        const src = fmt.alloc_print(a, $"{prefix}extern fn bs_sys_alloc(n: usize, align: usize) ?[*]u8;\nextern fn bs_sys_free(p: ?[*]u8, n: usize, align: usize) void;\n{body}");
         const run = #ptr_from_int(*fn (usize) usize, (j.compile(a, "alloc_check", src) catch |cause| { mem.free(a, src); j.deinit(a); return cause; }) as usize);
         #expect(run(33) == 42 and run(~(0 as usize)) == 0) catch |cause| { mem.free(a, src); j.deinit(a); return cause; };
         mem.free(a, src);
@@ -2653,21 +2653,21 @@ const abi_c =
 ;
 
 // cabi.bsl 排的传法写成一行，和 clang 打的 IR 比得上的部分（类型、signext / zeroext、sret、byval、变参）：zeroext i8 (i1 zeroext, ptr byval, ...)
-fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) void {
+fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *RawList(u8)) void {
     const al = e.names.allocator();
-    if (l.ret.sext) out.append_slice(al, "signext ").!;
-    if (l.ret.zext) out.append_slice(al, "zeroext ").!;
-    if (l.ret.inreg) out.append_slice(al, "inreg ").!;
+    if (l.ret.sext) out.append_slice(al, "signext ");
+    if (l.ret.zext) out.append_slice(al, "zeroext ");
+    if (l.ret.inreg) out.append_slice(al, "inreg ");
     type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) l.ret.coerce.! else e.void_t(), out);
-    out.append_slice(al, " (").!;
+    out.append_slice(al, " (");
     var n: usize = 0;
     if (l.sret) {
-        out.append_slice(al, "ptr sret").!;
+        out.append_slice(al, "ptr sret");
         n += 1;
     }
     for x in l.args {
         if (x.pad) |pt| { // 空参数
-            if (n > 0) out.append_slice(al, ", ").!;
+            if (n > 0) out.append_slice(al, ", ");
             n += 1;
             type_text(e, pt, out);
         }
@@ -2677,51 +2677,51 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
                 const parts = if (x.flatten) e.api.count_struct_element_types(ct) else 1;
                 for j in [0..parts) {
                     if (x.flatten and cabi.is_padding(e, x.padded, e.api.struct_get_type_at_index(ct, j as u32))) continue;
-                    if (n > 0) out.append_slice(al, ", ").!;
+                    if (n > 0) out.append_slice(al, ", ");
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);
-                    if (x.stack_align != 0) out.append_slice(al, fmt.alloc_print(al, $" alignstack({x.stack_align})").!).!;
-                    if (x.sext) out.append_slice(al, " signext").!;
-                    if (x.zext) out.append_slice(al, " zeroext").!;
-                    if (x.inreg) out.append_slice(al, " inreg").!;
+                    if (x.stack_align != 0) out.append_slice(al, fmt.alloc_print(al, $" alignstack({x.stack_align})"));
+                    if (x.sext) out.append_slice(al, " signext");
+                    if (x.zext) out.append_slice(al, " zeroext");
+                    if (x.inreg) out.append_slice(al, " inreg");
                 }
             },
             .indirect => {
-                if (n > 0) out.append_slice(al, ", ").!;
+                if (n > 0) out.append_slice(al, ", ");
                 n += 1;
-                out.append_slice(al, if (x.byval) "ptr byval" else "ptr").!;
+                out.append_slice(al, if (x.byval) "ptr byval" else "ptr");
             },
             .ignore => {},
         }
     }
-    if (variadic) out.append_slice(al, if (n > 0) ", ..." else "...").!;
-    out.append_slice(al, ")").!;
+    if (variadic) out.append_slice(al, if (n > 0) ", ..." else "...");
+    out.append_slice(al, ")");
 }
 
-fn type_text(e: *Emitter, t: *llvm.Type, out: *List(u8)) void {
+fn type_text(e: *Emitter, t: *llvm.Type, out: *RawList(u8)) void {
     const s = e.api.print_type_to_string(t).!;
-    out.append_slice(e.names.allocator(), c.span(s)).!;
+    out.append_slice(e.names.allocator(), c.span(s));
     e.api.dispose_message(s);
 }
 
 // s 里的 from 都换成 to（%struct.X 后面紧跟着名字里能有的字符时不算）
 fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) ![]const u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var i: usize = 0;
     while (i < s.len) {
         if (s[i..].starts_with(from)) {
             const j = i + from.len;
             const more = j < s.len and (s[j] == '.' or s[j] == '_' or (s[j] >= '0' and s[j] <= '9') or (s[j] >= 'a' and s[j] <= 'z') or (s[j] >= 'A' and s[j] <= 'Z'));
             if (!more) {
-                try out.append_slice(a, to);
+                out.append_slice(to);
                 i = j;
                 continue;
             }
         }
-        try out.push(a, s[i]);
+        out.push(s[i]);
         i += 1;
     }
-    return out.to_owned_slice(a);
+    return out.to_owned_slice();
 }
 
 // clang 打的一行 declare 写成 render 的样子；返回（名字, 那一行）
@@ -2729,16 +2729,16 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     const at = line.index_of("@") ?? return null;
     const open = line[at..].index_of("(") ?? return null;
     const name = line[at + 1 .. at + open];
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var words = line[0..at].split(" ");
     var first = true;
     while (words.next()) |w| {
         if (w.len == 0 or w == "declare" or w == "define" or w == "dso_local" or w == "noundef" or w == "dllimport") continue;
-        if (!first) out.push(a, ' ').!;
-        out.append_slice(a, w).!;
+        if (!first) out.push(' ');
+        out.append_slice(w);
         first = false;
     }
-    out.append_slice(a, " (").!;
+    out.append_slice(" (");
     // 参数：按顶层的逗号分开；每个取类型（<…>、{…} 整个）和 signext / zeroext / sret / byval
     const close = line.last_index_of(")") ?? return null;
     const ps = line[at + open + 1 .. close];
@@ -2755,21 +2755,21 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
         const p = ps[start..i].trim();
         start = i + 1;
         if (p.len == 0) continue;
-        if (n > 0) out.append_slice(a, ", ").!;
+        if (n > 0) out.append_slice(", ");
         n += 1;
         var tlen: usize = p.index_of(" ") ?? p.len;
         if (p[0] == '<' or p[0] == '{' or p[0] == '[') tlen = (p.index_of(if (p[0] == '<') ">" else if (p[0] == '[') "]" else "}") ?? p.len - 1) + 1;
-        out.append_slice(a, p[0..tlen]).!;
+        out.append_slice(p[0..tlen]);
         const rest = p[tlen..];
-        if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") ?? 0)]})").!).!;
-        if (rest.index_of(" signext") != null) out.append_slice(a, " signext").!;
-        if (rest.index_of(" zeroext") != null) out.append_slice(a, " zeroext").!;
-        if (rest.index_of(" inreg") != null) out.append_slice(a, " inreg").!;
-        if (rest.index_of(" sret(") != null) out.append_slice(a, " sret").!;
-        if (rest.index_of(" byval(") != null) out.append_slice(a, " byval").!;
+        if (rest.index_of(" alignstack(")) |k| out.append_slice(fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") ?? 0)]})"));
+        if (rest.index_of(" signext") != null) out.append_slice(" signext");
+        if (rest.index_of(" zeroext") != null) out.append_slice(" zeroext");
+        if (rest.index_of(" inreg") != null) out.append_slice(" inreg");
+        if (rest.index_of(" sret(") != null) out.append_slice(" sret");
+        if (rest.index_of(" byval(") != null) out.append_slice(" byval");
     }
-    out.append_slice(a, ")").!;
-    return .{ name, out.to_owned_slice(a).! };
+    out.append_slice(")");
+    return .{ name, out.to_owned_slice() };
 }
 
 @tag(.serial)
@@ -2780,7 +2780,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
     var cs = Case.open(a, "abi_cases", abi_bsl, false) catch |cause| { l.deinit(); return cause; };
     const run_checks: Fn() !void = || => {
         const al = cs.arena.allocator();
-        const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
+        const c_path = fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
         try io.write_file(io.blocking(), c_path, abi_c);
         const targets = [_]platform.Target{
             .{ .arch = .x86_64, .os = .windows },
@@ -2800,31 +2800,31 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
         var bad: usize = 0;
         for t in targets {
             // clang 的：编成 IR，取每个 declare
-            const triple = try fmt.alloc_print(al, $"--target={c.span(t.triple())}");
+            const triple = fmt.alloc_print(al, $"--target={c.span(t.triple())}");
             var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, triple, t.march(), "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
             if (res.code != 0) io.println(res.stderr);
             #expect(res.code == 0) catch |cause| { res.deinit(a); return cause; };
             var theirs: HashMap([]const u8, []const u8) = .{};
             var layout: []const u8 = "";
-            var named: List([2][]const u8) = .{}; // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
+            var named = List([2][]const u8).init(al); // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
             var lines = res.stdout.lines();
             while (lines.next()) |ln| {
                 if (ln.starts_with("target datalayout = \"")) layout = ln[21..^1];
                 if (ln.starts_with("%") and ln.index_of(" = type ") != null) {
                     const eq = ln.index_of(" = type ").!;
-                    named.push(al, .{ ln[0..eq], ln[eq + 8 ..] }) catch |cause| { named.deinit(al); theirs.deinit(al); res.deinit(a); return cause; };
+                    named.push(.{ ln[0..eq], ln[eq + 8 ..] });
                 }
                 if (!ln.starts_with("declare ")) continue;
                 if (clang_line(al, ln)) |x| {
                     var text = x[1];
-                    for nt in named.items { text = replace_all(al, text, nt[0], nt[1]) catch |cause| { named.deinit(al); theirs.deinit(al); res.deinit(a); return cause; }; }
-                    theirs.put(al, x[0], text) catch |cause| { named.deinit(al); theirs.deinit(al); res.deinit(a); return cause; };
+                    for nt in named.items { text = replace_all(al, text, nt[0], nt[1]) catch |cause| { named.deinit(); theirs.deinit(al); res.deinit(a); return cause; }; }
+                    theirs.put(al, x[0], text);
                 }
             }
             // 我们的：同一个 datalayout
             const ctx = api.context_create();
             const m = api.module_create_with_name_in_context("abi", ctx);
-            const lz = c.dupe_z(al, layout) catch |cause| { api.dispose_module(m); api.context_dispose(ctx); named.deinit(al); theirs.deinit(al); res.deinit(a); return cause; };
+            const lz = c.dupe_z(al, layout);
             api.set_data_layout(m, lz.ptr);
             const td = api.create_target_data(lz.ptr);
             var e = Emitter.init(api, a, &cs.w, m, td, .{ .platform = t });
@@ -2840,7 +2840,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                         bad += 1;
                     }
                 }
-                var mine: List(u8) = .{};
+                var mine: RawList(u8) = .{};
                 const low = cabi.lower(&e, f.ty.!, f.variadic);
                 if (low == null) {
                     io.println($"{t.name()} {f.symbol}: no C plan");
@@ -2861,7 +2861,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
             api.dispose_target_data(td);
             api.dispose_module(m);
             api.context_dispose(ctx);
-            named.deinit(al);
+            named.deinit();
             theirs.deinit(al);
             res.deinit(a);
         }
@@ -3117,7 +3117,7 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     j.keep_ir = true;
     // @target 的特性按宿主的架构写（另一个架构的检查器报 S002）
     const feats = if (builtin.arch == "aarch64") "@target(.{ \"sve2\", \"dotprod\" })" else "@target(.{ \"avx512f\", \"avx2\" })";
-    const src = fmt.alloc_print(a, $"{misc_head}{feats}\n{misc_tail}") catch |cause| { j.deinit(a); return cause; };
+    const src = fmt.alloc_print(a, $"{misc_head}{feats}\n{misc_tail}");
     const run_checks: Fn() !void = || => {
         const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc", src)) as usize);
         try #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000);

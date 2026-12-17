@@ -14,7 +14,7 @@
 import std.io;
 import std.core.mem;
 import std.core.hash;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .lz.{copy_match};
 import .format.{Container, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment};
 
@@ -189,9 +189,9 @@ pub const Decompressor = struct {
     tables: *Tables,
 
     pub fn init(a: mem.Allocator, src: io.Reader, container: Container) !Decompressor {
-        const in_buf = try mem.alloc(a, u8, in_len);
-        const win = mem.alloc(a, u8, win_len) catch |err| { mem.free(a, in_buf); return err; };
-        const tables = mem.create(a, Tables) catch |err| { mem.free(a, win); mem.free(a, in_buf); return err; };
+        const in_buf = mem.alloc(a, u8, in_len);
+        const win = mem.alloc(a, u8, win_len);
+        const tables = mem.create(a, Tables);
         return .{ .a, .src, .container, .in_buf, .win, .tables };
     }
 
@@ -700,10 +700,10 @@ pub const Decompressor = struct {
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = try Decompressor.init(a, src.reader(), container);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_decompress: Fn() ![]u8 = || => {
         while (true) {
-            try out.ensure_capacity(a, out.items.len + 64 * 1024);
+            out.ensure_capacity(a, out.items.len + 64 * 1024);
             const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure ?? error.out_of_memory;
             if (n == 0) break;
             out.items = out.items.ptr[0 .. out.items.len + n];
@@ -760,24 +760,24 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     for step in ([_]usize{ 1, 7 }) {
         var src = io.BytesReader.init(f.data);
         var d = Decompressor.init(a, src.reader(), .gzip) catch |err| { mem.free(a, whole); return err; };
-        var got: List(u8) = .{};
+        var got = List(u8).init(a);
         var buf: [7]u8 = undefined;
         while (true) {
-            const n = d.read(buf[0..step]) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
+            const n = d.read(buf[0..step]) catch |err| { got.deinit(); d.deinit(); mem.free(a, whole); return err; };
             if (n == 0) break;
-            got.append_slice(a, buf[0..n]) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
+            got.append_slice(buf[0..n]);
         }
-        #expect(got.items == whole) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
-        got.deinit(a);
+        #expect(got.items == whole) catch |err| { got.deinit(); d.deinit(); mem.free(a, whole); return err; };
+        got.deinit();
         d.deinit();
     }
     // raw 流后面接着别的：读完以后 rest 是后面那段
     const tail = "after the stream";
-    var joined: List(u8) = .{};
-    joined.append_slice(a, fixtures[6].data) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
-    joined.append_slice(a, tail) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
+    var joined = List(u8).init(a);
+    joined.append_slice(fixtures[6].data);
+    joined.append_slice(tail);
     var src = io.BytesReader.init(joined.items);
-    var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
+    var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(); mem.free(a, whole); return err; };
     const run_checks: Fn() !void = || => {
         var sink: [8192]u8 = undefined;
         while ((try d.read(&sink)) != 0) {}
@@ -785,7 +785,7 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     };
     const result = run_checks();
     d.deinit();
-    joined.deinit(a);
+    joined.deinit();
     mem.free(a, whole);
     return result;
 }

@@ -118,7 +118,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) ![]u8 {
         for name in f.imports { (try symbol(&out, &names, name, 0, false)); }
         names.set32(0, names.pos());
         try out.add(names.data());
-        return mem.dupe(a, u8, out.data()) catch return error.out_of_memory;
+        return mem.dupe(a, u8, out.data());
     };
     const outcome = run_encode();
     arena.deinit();

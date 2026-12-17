@@ -27,7 +27,7 @@ pub const Task(W: type) = struct {
 
     // 新的任务单元：在 parent 里起的挂在它下面（它已经取消了的话，起来的也是取消了的）
     pub fn create(a: mem.Allocator, root: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque, parent: ?*Self) !*Self {
-        const t = try mem.create(a, Self);
+        const t = mem.create(a, Self);
         t.* = .{ .root, .done, .ctx };
         if (parent != null) {
             t.parent = parent;

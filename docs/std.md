@@ -23,7 +23,8 @@
 
 ### 0.1 所有模块共同的边界规则
 
-- **错误都显式**：分配失败返回 `error.out_of_memory`（不偷偷终止）；被取消、超时返回 `error.canceled`、`error.timeout`；系统错误映射成有名字的错误，原始错误码留在诊断里。
+- **分配失败直接停**（用户 2026-12-17 定，取代“分配失败返回 `error.out_of_memory`”）：`mem.alloc` / `create` / `dupe` / `realloc`、`fmt.alloc_print`、容器的 `push` / `put` 这些内存不够就 panic（`mem.out_of_memory`，打出调用栈）——桌面程序从这里恢复不了，也不该层层往上交；真要接住的（嵌入式、固定大小的缓冲、按预算的分配器）用 `try_` 开头的那几个（`mem.try_alloc`、`list.try_push`、`map.try_put`……），它们返回 `error.out_of_memory`。
+- **别的错误都显式**：被取消、超时返回 `error.canceled`、`error.timeout`；系统错误映射成有名字的错误，原始错误码留在诊断里。
 - **全 0 就是能用的初始状态**：锁、原子、`Once`、空容器都能写 `= .{}`，不用 `init`；全局变量、热重载的状态块里直接放。要分配资源的才有 `init` / `deinit`。
 - **线程安全写在类型的文档里**：每个类型标"线程安全"或"只给一个线程用"；只给一个线程用的（`Arena`、`List`……）在 debug 档记下拥有它的线程，别的线程碰到就 panic。
 - **结构体的布局不随编译档变**（自己定的）：生成的头文件给 C / C++ 直接 include，开发档和 release 档、按包改了 `optimize` 的，同一个类型都得一样大；debug 档才有的检查不往结构体里加字段（要记的东西放在旁边的表里，或者所有档都留着那个字段）。
@@ -37,7 +38,7 @@
 
 | 动词 | 意思 | 例子 |
 |---|---|---|
-| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用完调用 `x.deinit(…)` | `List(T).init(a)`、`list.deinit(a)` |
+| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用完调用 `x.deinit(…)` | `List(T).init(a)`、`list.deinit()`（`List` 记住分配器；`RawList`、`HashMap` 不记，方法收 `a`：`raw.deinit(a)`） |
 | `create` / `destroy` | 在分配器里造一个、返回指针；`destroy` 连内存一起放 | `Node.create(a)`、`node.destroy(a)` |
 | `dupe` | 拷一份到分配器里 | `mem.dupe(a, u8, s)` |
 | `clone` | 连里面拥有的东西一起深拷 | `list.clone(a)` |
@@ -111,7 +112,7 @@
 ### 2.1 线程 `std.thread`
 
 ```zig
-var t = thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths }) catch |err| return err;
+var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
 t.deinit(); // 等线程做完。要返回值则改用 t.join()，不等则改用 t.detach()。
 
 thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）
@@ -198,7 +199,7 @@ cam.store(new_cam);
 var levels: sync.Snapshot(LevelTable) = .{};
 sync.register_reader();                   // 读者线程先登记（退出前 sync.unregister_reader()）
 const lv = levels.load().?;               // *const LevelTable，到这个线程下一次 sync.quiescent() 之前都有效
-levels.publish(a, new_table) catch |err| return err;         // 换新版本；旧的过了静止点再放
+try levels.publish(a, new_table);         // 换新版本；旧的过了静止点再放
 ```
 
 ```c
@@ -303,7 +304,7 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 
 ```zig
 fn start(a: mem.Allocator) !void {
-var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;   // 主线程也干活
+var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 主线程也干活
 const result = render(&pool);
 pool.deinit();
 return result;
@@ -313,10 +314,10 @@ fn render(pool: *tasks.Pool) !void {
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
 tasks.group(pool, |g| => {
-    const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;     // 函数 + 参数元组，参数拷进组里
-    const tex  = g.spawn(load_texture, .{ a, "level.png" }) catch |err| return err;
-    lv.mesh = mesh.wait() catch |err| return err;
-    lv.tex = tex.wait() catch |err| return err;
+    const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
+    const tex  = try g.spawn(load_texture, .{ a, "level.png" });
+    lv.mesh = try mesh.wait();
+    lv.tex = try tex.wait();
 }) catch |err| return err;
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
@@ -361,11 +362,11 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 // 按帧推进的脚本：每帧 resume 一次；让出写在多深的普通函数里都行
 fn patrol(e: *Enemy) co.Error!void {
     while (true) {
-        e.walk_to(.{ .x = 0 });  co.wait_frames(60) catch |err| return err;   // 让出 60 次；被取消时返回 error.canceled
-        e.walk_to(.{ .x = 10 }); co.wait_frames(60) catch |err| return err;
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);   // 让出 60 次；被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
-var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;   // 函数 + 参数元组（同 thread.spawn），先不跑
+var c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同 thread.spawn），先不跑
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
 c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它退出后释放栈。
 
@@ -454,7 +455,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
   `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
-  命令行参数：`var args = io.process.args(a) catch |err| return err;`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
+  命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
@@ -828,7 +829,7 @@ bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8
 // 垫层返回的错误（error.dst_too_small、error.corrupted……）不用声明：编译器统一编号、生成 bs_errors.h
 
 // 用的地方（package.jsonc 里 strip_prefix: ["ZSTD_bs_"]）
-const n = zstd.compress(a, buf, data, 3) catch |err| return err;
+const n = try zstd.compress(a, buf, data, 3);
 ```
 
 ```c

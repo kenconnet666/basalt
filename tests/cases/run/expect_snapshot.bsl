@@ -8,7 +8,7 @@ import std.core.fmt;
 
 test "表格" {
     const a = mem.c_allocator();
-    const s = fmt.alloc_print(a, $"name  qty\npen   {3}\nink   {12}").!;
+    const s = fmt.alloc_print(a, $"name  qty\npen   {3}\nink   {12}");
     #expect_snapshot(s) catch |err| { mem.free(a, s); return err; };
     #expect_snapshot(42 * 2) catch |err| { mem.free(a, s); return err; };
     mem.free(a, s);

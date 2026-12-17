@@ -91,7 +91,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
         rest = p[2..];
     }
     const abs = rest.len > 0 and is_sep(rest[0]);
-    var parts: List([]const u8) = .{};
+    var parts = List([]const u8).init(a);
     var start: usize = 0;
     for i in [0 .. rest.len + 1) {
         if (i < rest.len and !is_sep(rest[i])) continue;
@@ -105,27 +105,27 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
             }
             if (abs) continue; // 根上的 .. 就是根
         }
-        parts.push(a, seg) catch |err| { parts.deinit(a); return err; };
+        parts.push(seg);
     }
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     const run_normalize: Fn() ![]u8 = || => {
         // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
         // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
         if (root.len == 2) {
-            try out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
-            try out.push(a, ':');
+            out.push(if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
+            out.push(':');
         }
-        if (abs) (try out.push(a, '/'));
+        if (abs) (out.push('/'));
         for seg, i in parts.items, [0..) {
-            if (i != 0) (try out.push(a, '/'));
-            try out.append_slice(a, seg);
+            if (i != 0) (out.push('/'));
+            out.append_slice(seg);
         }
-        if (out.items.len == 0) (try out.push(a, '.'));
-        return out.to_owned_slice(a);
+        if (out.items.len == 0) (out.push('.'));
+        return out.to_owned_slice();
     };
     const outcome = run_normalize();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    parts.deinit(a);
+    if (outcome) |_| {} else |_| { out.deinit(); }
+    parts.deinit();
     return outcome;
 }
 
@@ -153,7 +153,7 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) ![]u8 {
     var n = name.len;
     while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
     if (n == 0) return mem.dupe(a, u8, "_");
-    const out = try mem.alloc(a, u8, n);
+    const out = mem.alloc(a, u8, n);
     for ch, i in name[0..n], [0..) {
         const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|';
         out[i] = if (bad) '_' else ch;
@@ -172,7 +172,7 @@ pub const AppDir = enum { data, cache, runtime };
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
-        const exit_value: !?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| { mem.free(a, local); return err; }) else fmt.alloc_print(a, $"{local}/{app}") catch |err| { mem.free(a, local); return err; };
+        const exit_value: !?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache")) else fmt.alloc_print(a, $"{local}/{app}");
         mem.free(a, local);
         return exit_value;
     }
@@ -182,20 +182,20 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
         .runtime => "XDG_RUNTIME_DIR",
     };
     if (process.env_var(a, xdg) catch null) |d| {
-        if (d.len != 0) { const exit_value: !?[]u8 = fmt.alloc_print(a, $"{d}/{app}") catch |err| { mem.free(a, d); return err; }; mem.free(a, d); return exit_value; };
+        if (d.len != 0) { const exit_value: !?[]u8 = fmt.alloc_print(a, $"{d}/{app}"); mem.free(a, d); return exit_value; };
         mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = (process.env_var(a, "HOME") catch null) ?? return null;
     const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
-    const outcome: !?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| { mem.free(a, home); return err; };
+    const outcome: !?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}");
     mem.free(a, home);
     return outcome;
 }
 
 // 显示用：分隔符统一成 /、去掉开头的 ./
 pub fn display(a: mem.Allocator, p: []const u8) ![]u8 {
-    const out = try mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
+    const out = mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
     for *c in out {
         if (c.* == '\\') c.* = '/';
     }

@@ -9,13 +9,9 @@ import .sym.dwarf.{Dwarf};
 pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.LoadedImage) !void {
     const a = d.a;
     // 先找 dSYM。系统共享缓存里的库通常没有独立的调试文件，不应逐个读入整个映像。
-    const path = fmt.alloc_print(a, $"{exe}.dSYM/Contents/Resources/DWARF/{io.path.file_name(exe)}") catch return error.out_of_memory;
+    const path = fmt.alloc_print(a, $"{exe}.dSYM/Contents/Resources/DWARF/{io.path.file_name(exe)}");
     const symbols = os_read_file(a, path) ?? { mem.free(a, path); return error.no_symbols; };
-    d.files.push(a, symbols) catch {
-        mem.free(a, symbols);
-        mem.free(a, path);
-        return error.out_of_memory;
-    };
+    d.files.push(a, symbols);
     var dsym = macho.parse(a, symbols) catch { mem.free(a, path); return error.no_symbols; };
     const bytes = os_read_file(a, exe) ?? { dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
     var img = macho.parse(a, bytes) catch { mem.free(a, bytes); dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
@@ -55,10 +51,10 @@ fn still_loaded(lib: *const Symbols, loaded: []const remote_protocol.LoadedImage
 fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) !void {
     for lib in d.libraries.items { if (lib.lo == image.load_address) return; }
     const a = mem.c_allocator();
-    const lib = mem.create(a, Symbols) catch return error.out_of_memory;
+    const lib = mem.create(a, Symbols);
     lib.* = .{ .a };
     load_macho(lib, image.pathname, image) catch |err| { lib.deinit(); mem.destroy(a, lib); return err; };
-    d.libraries.push(d.a, lib) catch { lib.deinit(); mem.destroy(a, lib); return error.out_of_memory; };
+    d.libraries.push(d.a, lib);
 }
 
 pub fn refresh_macho(d: *Debugger, loaded: []const remote_protocol.LoadedImage) void {
@@ -100,14 +96,14 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
     #expect(exe.load_address == 4096 and !exe.library()) catch |err| { arena.deinit(); return err; };
     var d = Debugger{ .a, .primary = .{ .a, .lo = 4096, .hi = 8192 }, .done = true };
     const run_checks: Fn() !void = || => {
-        const lib = try mem.create(a, Symbols);
+        const lib = mem.create(a, Symbols);
         lib.* = .{ .a, .lo = 0, .hi = 1024 };
-        try d.libraries.push(a, lib);
+        d.libraries.push(a, lib);
         for i in [0..16) { lib.macho_uuid[i] = i as u8; }
         try relocate_macho(lib, &loaded[0]);
         try #expect(lib.lo == 8192 and lib.hi == 9216 and lib.base == 8192);
-        try d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 });
-        try d.bps.push(a, .{ .id = 2, .addr = 9216, .inserted = false, .saved = 0 });
+        d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 });
+        d.bps.push(a, .{ .id = 2, .addr = 9216, .inserted = false, .saved = 0 });
         refresh_macho(&d, loaded);
         try #expect(d.libraries.items.len == 1 and d.bps.items.len == 2);
         refresh_macho(&d, &.{});

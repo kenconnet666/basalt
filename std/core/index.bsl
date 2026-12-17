@@ -9,7 +9,7 @@ pub import .collections.sort;
 pub import .collections.slice;
 pub import .mem;
 pub import .collections;
-pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap, SoA};
+pub import .collections.{List, RawList, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap, SoA};
 pub import .hash;
 pub import .testing;
 pub import .prof;

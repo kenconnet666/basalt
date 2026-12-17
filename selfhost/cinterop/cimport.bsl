@@ -19,7 +19,7 @@ import std.core.mem;
 import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.collections.{List, HashMap, Set};
+import std.core.collections.{List, HashMap, RawList, Set};
 import ..syntax.lexer;
 import .clang;
 
@@ -45,26 +45,26 @@ pub const Setup = struct {
 };
 
 pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
-    var includes: List(u8) = .{};
-    for h in s.headers { includes.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!; }
-    var args: List([*:0]const u8) = .{};
-    args.push(a, z(a, s.clang_exe)).!;
-    for x in ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}").!, "-x", "c", "-std=gnu23", "-fms-extensions" }) { args.push(a, z(a, x)).!; }
-    for f in s.flags { args.push(a, z(a, f)).!; }
+    var includes = List(u8).init(a);
+    for h in s.headers { includes.append_slice(fmt.alloc_print(a, $"#include \"{h}\"\n")); }
+    var args = List([*:0]const u8).init(a);
+    args.push(z(a, s.clang_exe));
+    for x in ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}"), "-x", "c", "-std=gnu23", "-fms-extensions" }) { args.push(z(a, x)); }
+    for f in s.flags { args.push(z(a, f)); }
     var out = Import{};
     var tr = Tr{ .a, .api, .s };
-    tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ").!}").!);
+    tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ")}"));
     const idx = api.create_index(0, 0);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
     const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure);
-    if (tu == null) { const exit_value = out; api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; } // 不跳过函数体：static inline 要看得到定义
-    if (out.failure != null) { const exit_value = out; api.dispose_translation_unit(tu); api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; };
+    if (tu == null) { const exit_value = out; api.dispose_index(idx); args.deinit(); includes.deinit(); return exit_value; } // 不跳过函数体：static inline 要看得到定义
+    if (out.failure != null) { const exit_value = out; api.dispose_translation_unit(tu); api.dispose_index(idx); args.deinit(); includes.deinit(); return exit_value; };
     var heads = Heads{ .a, .api };
     api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
-    out.headers_read = heads.list.to_owned_slice(a).!;
+    out.headers_read = heads.list.to_owned_slice(a);
     const top = children(a, api, api.get_translation_unit_cursor(tu));
     tr.scan_typedef_names(top);
-    var macros: List([]const u8) = .{};
+    var macros: RawList([]const u8) = .{};
     for d in top {
         if (d.kind == K.macro_definition) {
             if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
@@ -74,43 +74,43 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
                 tr.skip(n, "a function-like macro");
                 continue;
             }
-            macros.push(a, n).!;
+            macros.push(a, n);
         } else {
             tr.top(d);
         }
     }
-    tr.out.append_slice(a, tr.extern_fns.items).!; // 字段的 C 包装（不 pub，只给结构体的方法调）
+    tr.out.append_slice(a, tr.extern_fns.items); // 字段的 C 包装（不 pub，只给结构体的方法调）
     // 第二趟：每个宏一个 static const __auto_type __bs_m_X = (X);，算得出的（整数、浮点、字符串）成了常量；算不出的跳过
     if (macros.items.len != 0) {
-        var probes: List(u8) = .{};
-        probes.append_slice(a, includes.items).!;
-        for m in macros.items { probes.append_slice(a, fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n").!).!; }
-        args.push(a, "-w").!;
-        args.push(a, "-ferror-limit=0").!;
+        var probes = List(u8).init(a);
+        probes.append_slice(includes.items);
+        for m in macros.items { probes.append_slice(fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n")); }
+        args.push("-w");
+        args.push("-ferror-limit=0");
         var ignored: ?[]const u8 = null;
         if (parse(a, api, idx, args.items, "basalt-c-macros.c", probes.items, clang.tu_keep_going | clang.tu_skip_function_bodies, &ignored)) |mtu| {
             tr.macros(children(a, api, api.get_translation_unit_cursor(mtu)));
             api.dispose_translation_unit(mtu);
         }
-        probes.deinit(a);
+        probes.deinit();
     }
     if (tr.skipped.items.len != 0) {
         tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
-        for x in tr.skipped.items { tr.emit(fmt.alloc_print(a, $"//   {x}").!); }
+        for x in tr.skipped.items { tr.emit(fmt.alloc_print(a, $"//   {x}")); }
     }
-    out.source = tr.out.to_owned_slice(a).!;
-    out.wrappers = tr.wrappers.to_owned_slice(a).!;
+    out.source = tr.out.to_owned_slice(a);
+    out.wrappers = tr.wrappers.to_owned_slice(a);
     const exit_value = out;
     macros.deinit(a);
     api.dispose_translation_unit(tu);
     api.dispose_index(idx);
-    args.deinit(a);
-    includes.deinit(a);
+    args.deinit();
+    includes.deinit();
     return exit_value;
 }
 
 fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
-    return c.dupe_z(a, s).!.ptr;
+    return c.dupe_z(a, s).ptr;
 }
 
 // 一段内存里的源码交给 libclang；报了错（error / fatal）时 failure 是 clang 的诊断
@@ -120,36 +120,36 @@ fn parse(a: mem.Allocator, api: *const clang.Api, idx: ?*anyopaque, args: []cons
     var tu: ?*clang.TranslationUnit = null;
     const rc = api.parse_translation_unit2_full_argv(idx, fname, args.ptr, args.len as i32, &unsaved, 1, flags, &tu);
     if (rc != 0 or tu == null) {
-        failure.* = fmt.alloc_print(a, $"libclang couldn't parse the headers (error code {rc})").!;
+        failure.* = fmt.alloc_print(a, $"libclang couldn't parse the headers (error code {rc})");
         return null;
     }
-    var errs: List(u8) = .{};
+    var errs = List(u8).init(a);
     for i in [0..api.get_num_diagnostics(tu)) {
         const d = api.get_diagnostic(tu, i as u32);
         if (api.get_diagnostic_severity(d) < 3) { api.dispose_diagnostic(d); continue; }; // 3 error、4 fatal
-        if (errs.items.len != 0) errs.push(a, '\n').!;
-        errs.append_slice(a, api.take(a, api.format_diagnostic(d, 0x1 | 0x2))).!; // 带位置、列
+        if (errs.items.len != 0) errs.push('\n');
+        errs.append_slice(api.take(a, api.format_diagnostic(d, 0x1 | 0x2))); // 带位置、列
         api.dispose_diagnostic(d);
     }
-    if (errs.items.len != 0) failure.* = errs.to_owned_slice(a).!;
+    if (errs.items.len != 0) failure.* = errs.to_owned_slice();
     return tu;
 }
 
 const Kids = struct {
     a: mem.Allocator,
-    list: List(Cursor) = .{},
+    list: RawList(Cursor) = .{},
 };
 
 fn on_child(cur: Cursor, parent: Cursor, data: ?*anyopaque) i32 {
     _ = parent;
     const k = data.! as *Kids;
-    k.list.push(k.a, cur).!;
+    k.list.push(k.a, cur);
     return clang.child_continue;
 }
 
 fn on_field(cur: Cursor, data: ?*anyopaque) i32 {
     const k = data.! as *Kids;
-    k.list.push(k.a, cur).!;
+    k.list.push(k.a, cur);
     return clang.field_continue;
 }
 
@@ -163,7 +163,7 @@ fn children(a: mem.Allocator, api: *const clang.Api, parent: Cursor) []Cursor {
 const Heads = struct {
     a: mem.Allocator,
     api: *const clang.Api,
-    list: List([]const u8) = .{},
+    list: RawList([]const u8) = .{},
 };
 
 fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, data: ?*anyopaque) void {
@@ -171,7 +171,7 @@ fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, da
     _ = depth;
     const h = data.! as *Heads;
     const name = h.api.take(h.a, h.api.get_file_name(file));
-    if (name.len != 0 and !name.starts_with("basalt-c-")) h.list.push(h.a, slashes(h.a, name)).!;
+    if (name.len != 0 and !name.starts_with("basalt-c-")) h.list.push(h.a, slashes(h.a, name));
 }
 
 // basalt 的关键字和基本类型的名字：C 的名字撞上时后面加 _
@@ -205,29 +205,29 @@ fn known_typedef(n: []const u8) ?[]const u8 {
 
 // 字符串常量写成 basalt 的字面量；有不好写的字节时给空（不翻这个宏）
 fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
-    var out: List(u8) = .{};
-    out.push(a, '"').!;
+    var out = List(u8).init(a);
+    out.push('"');
     for ch in s {
         if (ch == '"' or ch == '\\') {
-            out.push(a, '\\').!;
-            out.push(a, ch).!;
+            out.push('\\');
+            out.push(ch);
         } else if (ch == '\n') {
-            out.append_slice(a, "\\n").!;
+            out.append_slice("\\n");
         } else if (ch == '\t') {
-            out.append_slice(a, "\\t").!;
+            out.append_slice("\\t");
         } else if (ch >= 0x20 and ch < 0x7f) {
-            out.push(a, ch).!;
+            out.push(ch);
         } else {
             return null;
         }
     }
-    out.push(a, '"').!;
-    return out.to_owned_slice(a).!;
+    out.push('"');
+    return out.to_owned_slice();
 }
 
 // C 的字符串字面量的源码（"a\n" "b"：相邻的拼起来）→ 内容；带 L / u / U 前缀的（宽字符）和解不了的转义给空
 fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     var i: usize = 0;
     while (i < src.len) {
         const ch = src[i];
@@ -240,7 +240,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
         i += 1;
         while (i < src.len and src[i] != '"') {
             if (src[i] != '\\') {
-                out.push(a, src[i]).!;
+                out.push(src[i]);
                 i += 1;
                 continue;
             }
@@ -249,9 +249,9 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
             const e = src[i];
             i += 1;
             switch (e) {
-                'n' => out.push(a, '\n').!,
-                't' => out.push(a, '\t').!,
-                'r' => out.push(a, '\r').!,
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
                 ['0'..'7'] => { // 八进制，最多三位
                     var v: u32 = e - '0';
                     var k: u32 = 1;
@@ -260,7 +260,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                         i += 1;
                     }
                     if (v > 255) return null;
-                    out.push(a, v as u8).!;
+                    out.push(v as u8);
                 },
                 'x' => {
                     var v: u32 = 0;
@@ -272,24 +272,24 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                         i += 1;
                     }
                     if (n == 0 or v > 255) return null;
-                    out.push(a, v as u8).!;
+                    out.push(v as u8);
                 },
-                '\\', '"', '\'', '?' => out.push(a, e).!,
-                'a' => out.push(a, 7).!,
-                'b' => out.push(a, 8).!,
-                'f' => out.push(a, 12).!,
-                'v' => out.push(a, 11).!,
+                '\\', '"', '\'', '?' => out.push(e),
+                'a' => out.push(7),
+                'b' => out.push(8),
+                'f' => out.push(12),
+                'v' => out.push(11),
                 else => return null,
             }
         }
         if (i >= src.len) return null;
         i += 1; // 收尾的 "
     }
-    return out.to_owned_slice(a).!;
+    return out.to_owned_slice();
 }
 
 fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, s).!;
+    const out = mem.dupe(a, u8, s);
     for *ch in out {
         if (ch.* == '\\') ch.* = '/';
     }
@@ -307,10 +307,10 @@ const Tr = struct {
     a: mem.Allocator,
     api: *const clang.Api,
     s: Setup,
-    out: List(u8) = .{},
-    wrappers: List(u8) = .{},
-    extern_fns: List(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
-    skipped: List([]const u8) = .{},
+    out: RawList(u8) = .{},
+    wrappers: RawList(u8) = .{},
+    extern_fns: RawList(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
+    skipped: RawList([]const u8) = .{},
     used: Set([]const u8) = .{},
     records: HashMap(usize, []const u8) = .{},
     typedefs: HashMap(usize, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
@@ -321,17 +321,17 @@ const Tr = struct {
     anon: u32 = 0,
 
     fn emit(self: *Tr, text: []const u8) void {
-        self.out.append_slice(self.a, text).!;
-        self.out.push(self.a, '\n').!;
+        self.out.append_slice(self.a, text);
+        self.out.push(self.a, '\n');
     }
 
     fn skip(self: *Tr, name: []const u8, why: []const u8) void {
-        self.skipped.push(self.a, fmt.alloc_print(self.a, $"{name}: {why}").!).!;
+        self.skipped.push(self.a, fmt.alloc_print(self.a, $"{name}: {why}"));
     }
 
     // 名字只能用一次：用过了给 false
     fn claim(self: *Tr, n: []const u8) bool {
-        return !self.used.put(self.a, n).!;
+        return !self.used.put(self.a, n);
     }
 
     fn spelling(self: *Tr, cur: Cursor) []const u8 {
@@ -366,7 +366,7 @@ const Tr = struct {
         const file = slashes(self.a, self.api.take(self.a, self.api.get_file_name(f)));
         for h0 in self.s.headers {
             const h = slashes(self.a, h0);
-            if (file == h or file.ends_with(fmt.alloc_print(self.a, $"/{h}").!)) return true;
+            if (file == h or file.ends_with(fmt.alloc_print(self.a, $"/{h}"))) return true;
         }
         return false;
     }
@@ -380,7 +380,7 @@ const Tr = struct {
                 break;
             }
         }
-        if (reserved(n)) return fmt.alloc_print(self.a, $"{n}_").!;
+        if (reserved(n)) return fmt.alloc_print(self.a, $"{n}_");
         return n;
     }
 
@@ -397,7 +397,7 @@ const Tr = struct {
             const decl = self.api.get_type_declaration(u);
             if (!self.unnamed(decl)) continue;
             const k = self.key(decl);
-            if (!self.anon_names.contains(k)) self.anon_names.put(self.a, k, self.spelling(d)).!;
+            if (!self.anon_names.contains(k)) self.anon_names.put(self.a, k, self.spelling(d));
         }
     }
 
@@ -435,19 +435,19 @@ const Tr = struct {
             T.float128 => return "f128",
             T.float16 => return "f16",
             T.bfloat16 => return "bf16",
-            T.ushort, T.uint, T.ulong, T.ulonglong, T.uint128, T.char16, T.char32 => return fmt.alloc_print(a, $"u{api.type_get_size_of(t) * 8}").!,
-            T.short, T.int, T.long, T.longlong, T.int128 => return fmt.alloc_print(a, $"i{api.type_get_size_of(t) * 8}").!,
-            T.wchar => return fmt.alloc_print(a, $"{if (self.s.triple.index_of("windows") != null) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
+            T.ushort, T.uint, T.ulong, T.ulonglong, T.uint128, T.char16, T.char32 => return fmt.alloc_print(a, $"u{api.type_get_size_of(t) * 8}"),
+            T.short, T.int, T.long, T.longlong, T.int128 => return fmt.alloc_print(a, $"i{api.type_get_size_of(t) * 8}"),
+            T.wchar => return fmt.alloc_print(a, $"{if (self.s.triple.index_of("windows") != null) "u" else "i"}{api.type_get_size_of(t) * 8}"),
             T.pointer => {
                 const pe = api.get_pointee_type(t);
                 const vq = api.is_volatile_qualified_type(pe) != 0; // volatile T * → *volatile T（syntax.md 第 19.3 节）
                 const cq = if (api.is_const_qualified_type(pe) != 0) (if (vq) "const volatile " else "const ") else if (vq) "volatile " else "";
                 const pc = api.get_canonical_type(pe);
-                if (pc.kind == T.void_) return fmt.alloc_print(a, $"?*{cq}anyopaque").!;
+                if (pc.kind == T.void_) return fmt.alloc_print(a, $"?*{cq}anyopaque");
                 if (pc.kind == T.char_s or pc.kind == T.char_u or pc.kind == T.schar or pc.kind == T.uchar) {
                     // const char * 是 C 的字符串（以 0 结尾）；不带 const 的和 signed / unsigned char 的多半是缓冲区
                     const plain = pc.kind == T.char_s or pc.kind == T.char_u;
-                    return fmt.alloc_print(a, $"{if (plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8").!;
+                    return fmt.alloc_print(a, $"{if (plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8");
                 }
                 if (pc.kind == T.function_proto) return self.fn_ptr(pc, why);
                 if (pc.kind == T.function_no_proto) {
@@ -455,15 +455,15 @@ const Tr = struct {
                     return null;
                 }
                 const e = self.ty(pe, why) ?? return null;
-                return fmt.alloc_print(a, $"?*{cq}{e}").!;
+                return fmt.alloc_print(a, $"?*{cq}{e}");
             },
             T.constant_array => {
                 const e = self.ty(api.get_array_element_type(t), why) ?? return null;
-                return fmt.alloc_print(a, $"[{api.get_array_size(t)}]{e}").!;
+                return fmt.alloc_print(a, $"[{api.get_array_size(t)}]{e}");
             },
             T.incomplete_array => {
                 const e = self.ty(api.get_array_element_type(t), why) ?? return null;
-                return fmt.alloc_print(a, $"?[*]{e}").!;
+                return fmt.alloc_print(a, $"?[*]{e}");
             },
             T.record => return self.record(api.get_type_declaration(t)),
             T.enum_ => {
@@ -481,7 +481,7 @@ const Tr = struct {
         const cn = api.get_canonical_type(t); // 括号、typeof 这类外壳
         if (cn.kind != t.kind) return self.ty(cn, why);
         if (t.kind == T.unexposed and self.type_spelling(t) == "__bf16") return "bf16"; // libclang 23 不给 __bf16 它自己的种类（CXType_BFloat16）
-        why.* = fmt.alloc_print(a, $"C type '{self.type_spelling(t)}' has no basalt type").!;
+        why.* = fmt.alloc_print(a, $"C type '{self.type_spelling(t)}' has no basalt type");
         return null;
     }
 
@@ -491,17 +491,17 @@ const Tr = struct {
             why.* = "a pointer to a variadic function";
             return null;
         }
-        var s: List(u8) = .{};
-        s.append_slice(self.a, "?*fn (").!;
+        var s = List(u8).init(self.a);
+        s.append_slice("?*fn (");
         const n = api.get_num_arg_types(fp);
         for i in [0..non_neg(n)) {
             const p = self.ty(api.get_arg_type(fp, i as u32), why) ?? return null;
-            if (i != 0) s.append_slice(self.a, ", ").!;
-            s.append_slice(self.a, p).!;
+            if (i != 0) s.append_slice(", ");
+            s.append_slice(p);
         }
         const r = self.ty(api.get_result_type(fp), why) ?? return null;
-        s.append_slice(self.a, fmt.alloc_print(self.a, $") {r}").!).!;
-        return s.to_owned_slice(self.a).!;
+        s.append_slice(fmt.alloc_print(self.a, $") {r}"));
+        return s.to_owned_slice();
     }
 
     // 结构体 / 联合：第一次用到时定义，给出它在 basalt 里的名字
@@ -520,17 +520,17 @@ const Tr = struct {
         var name: []const u8 = undefined;
         if (cname.len == 0) {
             self.anon += 1;
-            name = fmt.alloc_print(a, $"anon_{self.anon}").!;
+            name = fmt.alloc_print(a, $"anon_{self.anon}");
         } else {
             name = self.name_of(cname);
         }
         if (!self.claim(name)) { // C 里标签和普通的名字是两个名字空间（struct stat 和 stat()）
-            name = fmt.alloc_print(a, $"{if (is_union) "union_" else "struct_"}{name}").!;
-            while (!self.claim(name)) name = fmt.alloc_print(a, $"{name}_").!;
+            name = fmt.alloc_print(a, $"{if (is_union) "union_" else "struct_"}{name}");
+            while (!self.claim(name)) name = fmt.alloc_print(a, $"{name}_");
         }
-        self.records.put(a, k, name).!; // 先登记：字段里的指针指回它自己
+        self.records.put(a, k, name); // 先登记：字段里的指针指回它自己
         if (!has_def) {
-            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{}};").!); // 只有前置声明：只当指针用
+            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{}};")); // 只有前置声明：只当指针用
             return name;
         }
         const rt = api.get_cursor_type(rd);
@@ -538,16 +538,16 @@ const Tr = struct {
         const align = api.type_get_align_of(rt) as u64;
         var kids = Kids{ .a };
         _ = api.type_visit_fields(rt, on_field, &kids as ?*anyopaque);
-        var fields: List(RecField) = .{};
+        var fields: RawList(RecField) = .{};
         var why: []const u8 = "";
         var natural = !is_union;
         var at: u64 = 0;
         var max_align: u64 = 1;
         for f in kids.list.items {
             var fname = self.spelling(f);
-            if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_").!;
+            if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_");
             const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) ?? "");
-            fields.push(a, .{ .cur = f, .name = fname, .ty = ft }).!;
+            fields.push(a, .{ .cur = f, .name = fname, .ty = ft });
             if (!natural) continue;
             if (api.cursor_is_bit_field(f) != 0 or ft.len == 0) {
                 natural = false;
@@ -564,59 +564,59 @@ const Tr = struct {
         at = num.next_multiple_of(at, max_align);
         if (natural and (at != size or max_align != align)) natural = false;
         if (natural) {
-            var body: List(u8) = .{};
-            for f, i in fields.items, [0..) { body.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}").!).!; }
-            if (body.items.len != 0) body.push(a, ' ').!;
-            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};").!);
+            var body = List(u8).init(a);
+            for f, i in fields.items, [0..) { body.append_slice(fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}")); }
+            if (body.items.len != 0) body.push(' ');
+            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};"));
             const exit_value = name;
-            body.deinit(a);
+            body.deinit();
             fields.deinit(a);
             return exit_value;
         }
         // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
         // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
-        _ = self.blobs.put(a, k).!;
+        _ = self.blobs.put(a, k);
         const unit = if (align >= 16) "u128" else if (align >= 8) "u64" else if (align >= 4) "u32" else if (align >= 2) "u16" else "u8";
         const ua: u64 = if (align >= 16) 16 else if (align >= 8) 8 else if (align >= 4) 4 else if (align >= 2) 2 else 1;
-        var body: List(u8) = .{};
-        body.append_slice(a, fmt.alloc_print(a, $" _opaque: [{size / ua}]{unit},").!).!;
+        var body = List(u8).init(a);
+        body.append_slice(fmt.alloc_print(a, $" _opaque: [{size / ua}]{unit},"));
         // C 包装里的类型照 clang 的拼写（struct geo_tight、typedef 起名的就是名字）；没有名字的写不出来，字段读写不了
         const ts = self.type_spelling(rt);
         const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname else "";
-        var not_reachable: List(u8) = .{};
+        var not_reachable = List(u8).init(a);
         var methods: Set([]const u8) = .{};
         for f in fields.items {
             if (f.name.len == 0) continue; // 匿名的嵌套结构体 / 联合
             const fty = api.get_cursor_type(f.cur);
             const arr = api.get_canonical_type(fty).kind == T.constant_array or api.get_canonical_type(fty).kind == T.incomplete_array;
-            const taken = methods.put(a, f.name).! or methods.put(a, fmt.alloc_print(a, $"set_{f.name}").!).!;
+            const taken = methods.put(a, f.name) or methods.put(a, fmt.alloc_print(a, $"set_{f.name}"));
             const fts = self.type_spelling(fty); // 字段声明的类型（位域不能 typeof 成员本身）
             if (f.ty.len == 0 or ctype.len == 0 or arr or taken or fts.index_of("(unnamed") != null or fts.index_of("(anonymous") != null) {
-                if (not_reachable.items.len != 0) not_reachable.append_slice(a, ", ").!;
-                not_reachable.append_slice(a, f.name).!;
+                if (not_reachable.items.len != 0) not_reachable.append_slice(", ");
+                not_reachable.append_slice(f.name);
                 continue;
             }
             const cfield = self.spelling(f.cur);
             const stem = if (cname.len != 0) cname else name;
-            const get = fmt.alloc_print(a, $"__bs_get_{stem}_{cfield}").!;
-            const set = fmt.alloc_print(a, $"__bs_set_{stem}_{cfield}").!;
-            const ftc = fmt.alloc_print(a, $"__typeof__({fts})").!;
-            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {ftc} {get}(const {ctype} *p) {{ return p->{cfield}; }}\n").!).!;
-            body.append_slice(a, fmt.alloc_print(a, $"\n    pub fn {f.name}(self: *const {name}) {f.ty} {{ return {get}(self); }}").!).!;
-            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {get}(p: *const {name}) {f.ty};\n").!).!;
+            const get = fmt.alloc_print(a, $"__bs_get_{stem}_{cfield}");
+            const set = fmt.alloc_print(a, $"__bs_set_{stem}_{cfield}");
+            const ftc = fmt.alloc_print(a, $"__typeof__({fts})");
+            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {ftc} {get}(const {ctype} *p) {{ return p->{cfield}; }}\n"));
+            body.append_slice(fmt.alloc_print(a, $"\n    pub fn {f.name}(self: *const {name}) {f.ty} {{ return {get}(self); }}"));
+            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {get}(p: *const {name}) {f.ty};\n"));
             if (api.is_const_qualified_type(fty) != 0) continue;
-            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) void {set}({ctype} *p, {ftc} v) {{ p->{cfield} = v; }}\n").!).!;
-            body.append_slice(a, fmt.alloc_print(a, $"\n    pub fn set_{f.name}(self: *{name}, v: {f.ty}) void {{ {set}(self, v); }}").!).!;
-            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {set}(p: *{name}, v: {f.ty}) void;\n").!).!;
+            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) void {set}({ctype} *p, {ftc} v) {{ p->{cfield} = v; }}\n"));
+            body.append_slice(fmt.alloc_print(a, $"\n    pub fn set_{f.name}(self: *{name}, v: {f.ty}) void {{ {set}(self, v); }}"));
+            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {set}(p: *{name}, v: {f.ty}) void;\n"));
         }
         const what = if (is_union) "a union" else "its layout isn't the plain C one (packed, aligned or bit fields)";
-        const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}").!;
+        const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}");
         const close = if (body.items[^1] == ',') " };" else "\n};";
-        self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}").!);
+        self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}"));
         const exit_value = name;
         methods.deinit(a);
-        not_reachable.deinit(a);
-        body.deinit(a);
+        not_reachable.deinit();
+        body.deinit();
         fields.deinit(a);
         return exit_value;
     }
@@ -627,7 +627,7 @@ const Tr = struct {
         const a = self.a;
         const k = self.key(td);
         if (self.typedefs.get(k)) |n| return n;
-        self.typedefs.put(a, k, "").!; // 翻的过程中又用到自己：先当翻不了
+        self.typedefs.put(a, k, ""); // 翻的过程中又用到自己：先当翻不了
         const cn = self.spelling(td);
         const u = api.get_typedef_decl_underlying_type(td);
         const ut = api.get_canonical_type(u);
@@ -635,7 +635,7 @@ const Tr = struct {
         if (ut.kind == T.record) { // typedef struct { … } Foo; / typedef struct Foo Foo;
             const r = self.record(api.get_type_declaration(ut));
             if (r == name) {
-                self.typedefs.put(a, k, name).!;
+                self.typedefs.put(a, k, name);
                 return name;
             }
         }
@@ -644,7 +644,7 @@ const Tr = struct {
             if (self.unnamed(ed) and self.in_module(ed)) {
                 const e = self.enum_decl(ed, cn);
                 if (e.len != 0) {
-                    self.typedefs.put(a, k, e).!;
+                    self.typedefs.put(a, k, e);
                     return e;
                 }
             }
@@ -660,15 +660,15 @@ const Tr = struct {
             return "";
         }
         if (t == name) {
-            self.typedefs.put(a, k, name).!;
+            self.typedefs.put(a, k, name);
             return name;
         }
         if (!self.claim(name)) {
-            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken"));
             return "";
         }
-        self.emit(fmt.alloc_print(a, $"pub const {name} = {t};").!);
-        self.typedefs.put(a, k, name).!;
+        self.emit(fmt.alloc_print(a, $"pub const {name} = {t};"));
+        self.typedefs.put(a, k, name);
         return name;
     }
 
@@ -687,21 +687,21 @@ const Tr = struct {
         var name = it;
         if (cname.len != 0) {
             name = self.name_of(cname);
-            if (!self.claim(name)) name = fmt.alloc_print(a, $"enum_{name}").!;
+            if (!self.claim(name)) name = fmt.alloc_print(a, $"enum_{name}");
             _ = self.claim(name);
-            self.emit(fmt.alloc_print(a, $"pub const {name} = {it};").!);
+            self.emit(fmt.alloc_print(a, $"pub const {name} = {it};"));
         }
-        self.enums.put(a, k, name).!;
+        self.enums.put(a, k, name);
         for cc in children(a, api, ed) {
             if (cc.kind != K.enum_constant_decl) continue;
             const ccn = self.spelling(cc);
             const n = self.name_of(ccn);
             if (!self.claim(n)) {
-                self.skip(ccn, fmt.alloc_print(a, $"the name '{n}' is taken").!);
+                self.skip(ccn, fmt.alloc_print(a, $"the name '{n}' is taken"));
                 continue;
             }
-            const v = if (it.starts_with("u")) fmt.alloc_print(a, $"{api.get_enum_constant_decl_unsigned_value(cc)}").! else fmt.alloc_print(a, $"{api.get_enum_constant_decl_value(cc)}").!;
-            self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};").!);
+            const v = if (it.starts_with("u")) fmt.alloc_print(a, $"{api.get_enum_constant_decl_unsigned_value(cc)}") else fmt.alloc_print(a, $"{api.get_enum_constant_decl_value(cc)}");
+            self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};"));
         }
         return name;
     }
@@ -725,13 +725,13 @@ const Tr = struct {
 
     // C 包装里的类型：clang 给的拼写放进 __typeof__（函数指针、数组也成立）
     fn ctype(self: *Tr, t: CType) []const u8 {
-        return fmt.alloc_print(self.a, $"__typeof__({self.type_spelling(t)})").!;
+        return fmt.alloc_print(self.a, $"__typeof__({self.type_spelling(t)})");
     }
 
     fn function(self: *Tr, fd: Cursor) void {
         const api = self.api;
         const a = self.a;
-        if (self.seen.put(a, self.key(fd)).!) return;
+        if (self.seen.put(a, self.key(fd))) return;
         const cname = self.spelling(fd);
         const def = api.get_cursor_definition(fd);
         const inline_def = !self.is_null(def) and (api.cursor_is_function_inlined(def) != 0 or api.cursor_get_storage_class(def) == clang.sc_static); // static inline → C 包装
@@ -751,7 +751,7 @@ const Tr = struct {
             self.skip(cname, why);
             return;
         }
-        var ps: List(Param) = .{};
+        var ps = List(Param).init(a);
         var pnames: Set([]const u8) = .{};
         const np = api.get_num_arg_types(ft);
         for i in [0..non_neg(np)) {
@@ -760,14 +760,14 @@ const Tr = struct {
             if (t == null) {
                 self.skip(cname, why);
                 pnames.deinit(a);
-                ps.deinit(a);
+                ps.deinit();
                 return;
             }
             var pn = if (i < non_neg(api.cursor_get_num_arguments(fd))) self.spelling(api.cursor_get_argument(fd, i as u32)) else "";
-            if (pn.len == 0) pn = fmt.alloc_print(a, $"p{i}").!;
-            if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_").!;
-            while (pnames.put(a, pn).!) pn = fmt.alloc_print(a, $"{pn}_").!;
-            ps.push(a, .{ .name = pn, .ty = t, .by_ptr = self.by_value_unsafe(pt), .cty = pt }).!;
+            if (pn.len == 0) pn = fmt.alloc_print(a, $"p{i}");
+            if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_");
+            while (pnames.put(a, pn)) pn = fmt.alloc_print(a, $"{pn}_");
+            ps.push(.{ .name = pn, .ty = t, .by_ptr = self.by_value_unsafe(pt), .cty = pt });
         }
         const ret_by_ptr = self.by_value_unsafe(rt);
         var by_ptr = ret_by_ptr;
@@ -776,96 +776,96 @@ const Tr = struct {
         if ((inline_def or by_ptr) and variadic) {
             self.skip(cname, if (inline_def) "a variadic inline function" else "a variadic function passing a packed / aligned struct by value");
             pnames.deinit(a);
-            ps.deinit(a);
+            ps.deinit();
             return;
         }
         const name = self.name_of(cname);
         if (!self.claim(name)) {
-            self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken"));
             pnames.deinit(a);
-            ps.deinit(a);
+            ps.deinit();
             return;
         }
         if (!inline_def and !by_ptr) { // 直接调
-            var params: List(u8) = .{};
-            for p, i in ps.items, [0..) { params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!; }
-            if (variadic) params.append_slice(a, if (ps.items.len == 0) "..." else ", ...").!;
-            const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ").! else "";
-            self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items}) {ret};").!);
-            params.deinit(a);
+            var params = List(u8).init(a);
+            for p, i in ps.items, [0..) { params.append_slice(fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}")); }
+            if (variadic) params.append_slice(if (ps.items.len == 0) "..." else ", ...");
+            const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ") else "";
+            self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items}) {ret};"));
+            params.deinit();
             pnames.deinit(a);
-            ps.deinit(a);
+            ps.deinit();
             return;
         }
         // C 包装（weak：两个包读同一个头文件时各有一份，链接时留一份）：static inline 的给它一个外部的名字（__bs_w_）；
         // 按值传布局不自然的结构体的，包装按指针收、由 clang 照真的声明按值转交（__bs_v_），basalt 这边再包一层按值的签名
-        const sym = fmt.alloc_print(a, $"{if (by_ptr) "__bs_v_" else "__bs_w_"}{cname}").!;
-        var cparams: List(u8) = .{};
-        var cargs: List(u8) = .{};
-        var xparams: List(u8) = .{};
-        var xargs: List(u8) = .{};
-        var pre: List(u8) = .{};
+        const sym = fmt.alloc_print(a, $"{if (by_ptr) "__bs_v_" else "__bs_w_"}{cname}");
+        var cparams = List(u8).init(a);
+        var cargs = List(u8).init(a);
+        var xparams = List(u8).init(a);
+        var xargs = List(u8).init(a);
+        var pre = List(u8).init(a);
         if (ret_by_ptr) {
-            cparams.append_slice(a, fmt.alloc_print(a, $"{self.ctype(api.get_unqualified_type(rt))} *out").!).!;
-            xparams.append_slice(a, fmt.alloc_print(a, $"out: *{ret}").!).!;
-            xargs.append_slice(a, "&out").!;
+            cparams.append_slice(fmt.alloc_print(a, $"{self.ctype(api.get_unqualified_type(rt))} *out"));
+            xparams.append_slice(fmt.alloc_print(a, $"out: *{ret}"));
+            xargs.append_slice("&out");
         }
         for p, i in ps.items, [0..) {
             const sep = if (cparams.items.len == 0) "" else ", ";
             const xsep = if (xparams.items.len == 0) "" else ", ";
-            if (i != 0) cargs.append_slice(a, ", ").!;
+            if (i != 0) cargs.append_slice(", ");
             if (p.by_ptr) {
-                cparams.append_slice(a, fmt.alloc_print(a, $"{sep}const {self.ctype(api.get_unqualified_type(p.cty))} *a{i}").!).!;
-                cargs.append_slice(a, fmt.alloc_print(a, $"*a{i}").!).!;
-                xparams.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}: *const {p.ty}").!).!;
-                pre.append_slice(a, fmt.alloc_print(a, $" var v{i} = {p.name};").!).!;
-                xargs.append_slice(a, fmt.alloc_print(a, $"{xsep}&v{i}").!).!;
+                cparams.append_slice(fmt.alloc_print(a, $"{sep}const {self.ctype(api.get_unqualified_type(p.cty))} *a{i}"));
+                cargs.append_slice(fmt.alloc_print(a, $"*a{i}"));
+                xparams.append_slice(fmt.alloc_print(a, $"{xsep}{p.name}: *const {p.ty}"));
+                pre.append_slice(fmt.alloc_print(a, $" var v{i} = {p.name};"));
+                xargs.append_slice(fmt.alloc_print(a, $"{xsep}&v{i}"));
             } else {
-                cparams.append_slice(a, fmt.alloc_print(a, $"{sep}{self.ctype(p.cty)} a{i}").!).!;
-                cargs.append_slice(a, fmt.alloc_print(a, $"a{i}").!).!;
-                xparams.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}: {p.ty}").!).!;
-                xargs.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}").!).!;
+                cparams.append_slice(fmt.alloc_print(a, $"{sep}{self.ctype(p.cty)} a{i}"));
+                cargs.append_slice(fmt.alloc_print(a, $"a{i}"));
+                xparams.append_slice(fmt.alloc_print(a, $"{xsep}{p.name}: {p.ty}"));
+                xargs.append_slice(fmt.alloc_print(a, $"{xsep}{p.name}"));
             }
         }
         const void_ret = api.get_canonical_type(rt).kind == T.void_;
-        const call = fmt.alloc_print(a, $"{cname}({cargs.items})").!;
-        const cbody = if (ret_by_ptr) fmt.alloc_print(a, $"*out = {call};").! else fmt.alloc_print(a, $"{if (void_ret) "" else "return "}{call};").!;
+        const call = fmt.alloc_print(a, $"{cname}({cargs.items})");
+        const cbody = if (ret_by_ptr) fmt.alloc_print(a, $"*out = {call};") else fmt.alloc_print(a, $"{if (void_ret) "" else "return "}{call};");
         const cps = if (cparams.items.len == 0) "void" else cparams.items;
-        const crt = if (ret_by_ptr) fmt.alloc_print(a, $"void {sym}({cps})").! else fmt.alloc_print(a, $"{self.ctype(rt)} {sym}({cps})").!;
-        self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {crt} {{ {cbody} }}\n").!).!;
+        const crt = if (ret_by_ptr) fmt.alloc_print(a, $"void {sym}({cps})") else fmt.alloc_print(a, $"{self.ctype(rt)} {sym}({cps})");
+        self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {crt} {{ {cbody} }}\n"));
         if (!by_ptr) { // static inline：包装的签名和原来的一样
-            self.emit(fmt.alloc_print(a, $"@link_name(\"{sym}\") pub extern fn {name}({xparams.items}) {ret};").!);
-            pre.deinit(a);
-            xargs.deinit(a);
-            xparams.deinit(a);
-            cargs.deinit(a);
-            cparams.deinit(a);
+            self.emit(fmt.alloc_print(a, $"@link_name(\"{sym}\") pub extern fn {name}({xparams.items}) {ret};"));
+            pre.deinit();
+            xargs.deinit();
+            xparams.deinit();
+            cargs.deinit();
+            cparams.deinit();
             pnames.deinit(a);
-            ps.deinit(a);
+            ps.deinit();
             return;
         }
-        self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {sym}({xparams.items}) {if (ret_by_ptr) "void" else ret};\n").!).!;
-        var params: List(u8) = .{};
-        for p, i in ps.items, [0..) { params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!; }
+        self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {sym}({xparams.items}) {if (ret_by_ptr) "void" else ret};\n"));
+        var params = List(u8).init(a);
+        for p, i in ps.items, [0..) { params.append_slice(fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}")); }
         const body = if (ret_by_ptr)
-            fmt.alloc_print(a, $"{pre.items} var out: {ret} = undefined; {sym}({xargs.items}); return out;").!
+            fmt.alloc_print(a, $"{pre.items} var out: {ret} = undefined; {sym}({xargs.items}); return out;")
         else
-            fmt.alloc_print(a, $"{pre.items} {if (void_ret) "" else "return "}{sym}({xargs.items});").!;
-        self.emit(fmt.alloc_print(a, $"pub fn {name}({params.items}) {ret} {{{body} }}").!);
-        params.deinit(a);
-        pre.deinit(a);
-        xargs.deinit(a);
-        xparams.deinit(a);
-        cargs.deinit(a);
-        cparams.deinit(a);
+            fmt.alloc_print(a, $"{pre.items} {if (void_ret) "" else "return "}{sym}({xargs.items});");
+        self.emit(fmt.alloc_print(a, $"pub fn {name}({params.items}) {ret} {{{body} }}"));
+        params.deinit();
+        pre.deinit();
+        xargs.deinit();
+        xparams.deinit();
+        cargs.deinit();
+        cparams.deinit();
         pnames.deinit(a);
-        ps.deinit(a);
+        ps.deinit();
     }
 
     fn variable(self: *Tr, vd: Cursor) void {
         const api = self.api;
         const a = self.a;
-        if (self.seen.put(a, self.key(vd)).!) return;
+        if (self.seen.put(a, self.key(vd))) return;
         const cn = self.spelling(vd);
         if (api.get_cursor_tls_kind(vd) != clang.tls_none) {
             self.skip(cn, "a thread-local variable");
@@ -883,11 +883,11 @@ const Tr = struct {
         }
         const name = self.name_of(cn);
         if (!self.claim(name)) {
-            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken"));
             return;
         }
-        const attr = if (cn != name) fmt.alloc_print(a, $"@link_name(\"{cn}\") ").! else "";
-        self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};").!);
+        const attr = if (cn != name) fmt.alloc_print(a, $"@link_name(\"{cn}\") ") else "";
+        self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};"));
     }
 
     pub fn top(self: *Tr, d: Cursor) void {
@@ -938,20 +938,20 @@ const Tr = struct {
             var line: ?[]const u8 = null;
             const r = api.cursor_evaluate(vd);
             if (self.string_in(vd)) |str| { // 字符串：__auto_type 让它退化成了指针，整个变量求不出来，看初值里的字面量
-                if (string_lit(a, str)) |lit| line = fmt.alloc_print(a, $"pub const {name} = {lit};").!;
+                if (string_lit(a, str)) |lit| line = fmt.alloc_print(a, $"pub const {name} = {lit};");
             } else if (r != null) {
                 const kind = api.eval_result_get_kind(r);
                 var why: []const u8 = "";
                 const t = self.ty(api.get_cursor_type(vd), &why);
                 if (kind == clang.eval_int and t != null and t != "bool") {
-                    const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(a, $"{api.eval_result_get_as_unsigned(r)}").! else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}").!;
-                    line = fmt.alloc_print(a, $"pub const {name}: {t} = {v};").!;
+                    const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(a, $"{api.eval_result_get_as_unsigned(r)}") else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}");
+                    line = fmt.alloc_print(a, $"pub const {name}: {t} = {v};");
                 } else if (kind == clang.eval_float and t != null and (t == "f32" or t == "f64")) {
                     const f = api.eval_result_get_as_double(r);
                     if (f == f and f - f == 0) { // 不是 nan / inf
-                        var lit = fmt.alloc_print(a, $"{f}").!;
-                        if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0").!;
-                        line = fmt.alloc_print(a, $"pub const {name}: {t} = {lit};").!;
+                        var lit = fmt.alloc_print(a, $"{f}");
+                        if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0");
+                        line = fmt.alloc_print(a, $"pub const {name}: {t} = {lit};");
                     }
                 }
             }
@@ -987,8 +987,8 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     var cl = clang.Clang.open(a, tc.root) ?? { arena.deinit(); return error.not_found; };
     const run_checks: Fn() !void = || => {
         const root = load_root(tc.runtime);
-        const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
-        const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
+        const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c");
+        const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}"), "-DSHIM_FACTOR=2" };
         const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
         if (r.failure) |f| io.eprintln(f);
         try #expect(r.failure == null);

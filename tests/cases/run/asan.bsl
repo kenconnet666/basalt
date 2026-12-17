@@ -11,13 +11,13 @@ import std.io;
 
 pub fn main() void {
     const g = heap.gpa();
-    const ys = mem.alloc(g, u8, 16) catch return;
+    const ys = mem.alloc(g, u8, 16);
     for *y, i in ys, [0..) { y.* = i as u8; }
     io.print($"gpa ok {ys.len}\n");
     mem.free(g, ys);
 
     const a = heap.gpa();
-    const xs = mem.alloc(a, u8, 16) catch return;
+    const xs = mem.alloc(a, u8, 16);
     const p = xs.ptr;
     p[16] = 7; // 越界一个字节
     mem.free(a, xs);

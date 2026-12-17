@@ -17,7 +17,7 @@
 import std.io;
 import std.core.json;
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 const SymbolKind = enum(u8) {
     file = 1,
@@ -82,7 +82,7 @@ pub fn main() void {
 fn run() !void {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     const run_run: Fn() !void = || => {
         var w = io.ListWriter{ .list = &out, .a };
 

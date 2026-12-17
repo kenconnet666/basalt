@@ -53,10 +53,10 @@ pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
         h.update(text);
     }
     const digest = h.final();
-    var out: List(u8) = .{};
-    out.append_slice(al, hash_prefix).!;
-    for b in digest { out.append_slice(al, fmt.alloc_print(al, $"{b:02x}").!).!; }
-    return out.to_owned_slice(al).!;
+    var out = List(u8).init(al);
+    out.append_slice(hash_prefix);
+    for b in digest { out.append_slice(fmt.alloc_print(al, $"{b:02x}")); }
+    return out.to_owned_slice();
 }
 
 // 下载 url、解开、算哈希、放进仓库（want 非空时要对得上；已经在仓库里就不下载）；给解开后的内容哈希，出错时 why 是说明
@@ -65,12 +65,12 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     if (want.len != 0) {
         const dest = hash_dir(al, store, want);
         if (dest.len == 0) {
-            why.* = fmt.alloc_print(al, $"'{want}' is not a package hash (sha256- and 64 hex digits)").!;
+            why.* = fmt.alloc_print(al, $"'{want}' is not a package hash (sha256- and 64 hex digits)");
             return null;
         }
         if (io.is_dir(io.blocking(), dest)) return want;
     }
-    const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}").!).!;
+    const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}")).!;
     const unpacked = io.path.join(al, tmp, "x").!;
     io.blocking().make_path(unpacked) catch {};
     const base = url[0 .. url.index_of("?") ?? url.len];
@@ -93,7 +93,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     if (dirs == 1 and files == 0) root = only;
     const got = tree_hash(al, root);
     if (want.len != 0 and got != want) {
-        why.* = fmt.alloc_print(al, $"the content hash of {url} is {got}, but package.jsonc says {want} (the package changed: check it, then update the hash)").!;
+        why.* = fmt.alloc_print(al, $"the content hash of {url} is {got}, but package.jsonc says {want} (the package changed: check it, then update the hash)");
         io.blocking().delete_tree(al, tmp) catch {};
         return null;
     }
@@ -101,7 +101,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     const dest = hash_dir(al, store, got);
     blk.rename(root, dest) catch {};
     if (!io.is_dir(io.blocking(), dest)) {
-        why.* = fmt.alloc_print(al, $"can't move the package into {dest}").!;
+        why.* = fmt.alloc_print(al, $"can't move the package into {dest}");
         io.blocking().delete_tree(al, tmp) catch {};
         return null;
     }
@@ -113,7 +113,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
 // Windows：系统自带的 curl / tar（System32 里的：Git 带的 GNU tar 不认盘符、不解 zip）；Linux：PATH 里的
 fn tool(al: mem.Allocator, name: []const u8) []const u8 {
     if (builtin.os == .windows) {
-        if (process.env_var(al, "SystemRoot") catch null) |root| return fmt.alloc_print(al, $"{root}\\System32\\{name}.exe").!;
+        if (process.env_var(al, "SystemRoot") catch null) |root| return fmt.alloc_print(al, $"{root}\\System32\\{name}.exe");
     }
     return name;
 }
@@ -121,11 +121,11 @@ fn tool(al: mem.Allocator, name: []const u8) []const u8 {
 // 跑一个工具（只防卡死：大包慢慢下）；失败时 why 是它的标准错误
 fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8, why: *[]const u8) bool {
     var res = process.run_with(io.blocking(), al, .{ .argv, .stdout = .ignore }, .{ .timeout = time.Duration.from_secs(600) }) catch {
-        why.* = fmt.alloc_print(al, $"{what}: can't run '{argv[0]}'").!;
+        why.* = fmt.alloc_print(al, $"{what}: can't run '{argv[0]}'");
         return false;
     };
     if (res.code == 0) { res.deinit(al); return true; };
-    why.* = fmt.alloc_print(al, $"{what} failed: {res.stderr.trim()}").!;
+    why.* = fmt.alloc_print(al, $"{what} failed: {res.stderr.trim()}");
     res.deinit(al);
     return false;
 }
@@ -136,16 +136,16 @@ fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const
     if (process.env_var(al, "BASALT_PACKAGE_MIRROR") catch null) |m| {
         var mirror = m;
         while (mirror.len != 0 and mirror[^1] == '/') mirror = mirror[0..^1];
-        if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}").!;
+        if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}");
     }
-    var argv: List([]const u8) = .{};
-    argv.append_slice(al, &.{ tool(al, "curl"), "-fsSL", "-o", file }).!;
+    var argv = List([]const u8).init(al);
+    argv.append_slice(&.{ tool(al, "curl"), "-fsSL", "-o", file });
     if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
-        if (t.len != 0 and url.index_of("github") != null) argv.append_slice(al, &.{ "-H", fmt.alloc_print(al, $"Authorization: Bearer {t}").! }).!;
+        if (t.len != 0 and url.index_of("github") != null) argv.append_slice(&.{ "-H", fmt.alloc_print(al, $"Authorization: Bearer {t}") });
     }
-    argv.push(al, url).!;
+    argv.push(url);
     const exit_value: bool = run_tool(al, argv.items, "downloading the package", why);
-    argv.deinit(al);
+    argv.deinit();
     return exit_value;
 }
 
@@ -214,7 +214,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub).!;
         const pkg_file = io.path.join(al, pkg_dir, "package.jsonc").!;
         if (!io.is_file(io.blocking(), pkg_file)) {
-            io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'").!} has no package.jsonc");
+            io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc");
             return 1;
         }
         var dname = name;
@@ -237,13 +237,13 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
                 return 1;
             }
         }
-        const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}").!;
-        const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}").!;
+        const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
+        const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}");
         // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
         var updated: []const u8 = "";
         if (top_key_object(text, "deps")) |at| {
             const empty = deps == null or !(deps == .object) or deps.object.len == 0;
-            updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}").!;
+            updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}");
         } else {
             // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）
             const last = last_value_end(text);
@@ -251,7 +251,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             var eol = last;
             while (eol < text.len and text[eol] != '\n' and text[eol] != '\r') eol += 1;
             if (text[last..eol].index_of("}") != null) eol = last; // 同一行就是收尾的 }：接在值后面
-            updated = fmt.alloc_print(al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}").!;
+            updated = fmt.alloc_print(al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}");
         }
         io.write_atomic(io.blocking(), al, file, updated) catch {
             io.eprintln($"error: can't write {shown}");
@@ -356,7 +356,7 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     const al = arena.allocator();
     var blk = io.blocking();
     const cwd = process.cwd(al) catch |err| { arena.deinit(); return err; };
-    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}").!).!;
+    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}")).!;
     const run_checks: Fn() !void = || => {
         const src = io.path.join(al, tmp, "src").!;
         try blk.make_path(io.path.join(al, src, "geo-1.0").!);
@@ -367,14 +367,14 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
         try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
         const store = io.path.join(al, tmp, "store").!;
         try blk.make_path(store);
-        const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}").! else fmt.alloc_print(al, $"file:///{archive}").!;
+        const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
         const hash = fetch(al, store, url, "", &why) ?? return error.fetch_failed;
         try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
         const dir = hash_dir(al, store, hash);
         try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
         try #expect(tree_hash(al, dir) == hash);
         try #expect((fetch(al, store, "file:///nowhere", hash, &why) ?? "") == hash); // 已经在仓库里：不下载
-        const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;
+        const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0");
         try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
     };
     const result = run_checks();

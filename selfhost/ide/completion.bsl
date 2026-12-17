@@ -8,7 +8,7 @@ LSP 的补全（同 C++ 版 compiler/daemon/queries.cpp 的 completion）：按�
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.collections.{List, Set};
+import std.core.collections.{List, RawList, Set};
 import std.lsp.protocol;
 import std.lsp.{Text, Encoding};
 import ..syntax.ast;
@@ -91,7 +91,7 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
         if (d.data != .fn_decl or start < d.span.begin or start > d.span.end) continue;
         const fd = d.data.fn_decl;
         const body = fd.body ?? continue;
-        var nodes: List(*ast.Node) = .{};
+        var nodes: RawList(*ast.Node) = .{};
         ast.walk(a, body, &nodes).!;
         var i = nodes.items.len;
         while (i > 0) { // 近的先
@@ -132,7 +132,7 @@ fn add(out: *Probe, name: []const u8, kind: SymbolKind) void {
     for it in out.items.items {
         if (it.label == name) return;
     }
-    out.items.push(out.a, .{ .label = mem.dupe(out.a, u8, name).!, .kind }).!;
+    out.items.push(out.a, .{ .label = mem.dupe(out.a, u8, name), .kind });
 }
 
 fn item_kind(k: SymbolKind) protocol.CompletionItemKind {
@@ -174,18 +174,18 @@ pub fn symbols(a: mem.Allocator, doc: Text, offset0: u32, enc: Encoding) ?protoc
     if (place_of(a, text, start - 1) == .none) return null;
     const prefix = text[start..offset];
     const range = protocol.Range{ .start = doc.position_of(start - 1, enc), .end = doc.position_of(offset, enc) };
-    var items: List(protocol.CompletionItem) = .{};
+    var items = List(protocol.CompletionItem).init(a);
     for m in math_symbols {
         if (!m.name.starts_with(prefix)) continue;
-        items.push(a, .{
-            .label = fmt.alloc_print(a, $"\\{m.name}").!,
+        items.push(.{
+            .label = fmt.alloc_print(a, $"\\{m.name}"),
             .kind = .operator,
             .detail = m.sym,
-            .filter_text = fmt.alloc_print(a, $"\\{m.name}").!,
+            .filter_text = fmt.alloc_print(a, $"\\{m.name}"),
             .text_edit = .{ .text_edit = .{ .range, .new_text = m.sym } },
-        }).!;
+        });
     }
-    return .{ .is_incomplete = false, .items = items.to_owned_slice(a).! };
+    return .{ .is_incomplete = false, .items = items.to_owned_slice() };
 }
 
 fn is_type_kind(k: SymbolKind) bool {
@@ -200,18 +200,18 @@ const Items = struct {
     a: mem.Allocator,
     prefix: []const u8,
     seen: Set([]const u8) = .{},
-    list: List(protocol.CompletionItem) = .{},
+    list: RawList(protocol.CompletionItem) = .{},
 
     fn add(self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8, docs: []const u8) void {
         if (label.len < self.prefix.len or !ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix)) return;
-        if (self.seen.put(self.a, label).!) return; // 原来就有
+        if (self.seen.put(self.a, label)) return; // 原来就有
         self.list.push(self.a, .{
             .label,
             .kind,
             .sort_text = sort,
             .detail = if (detail.len == 0) null else detail,
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
-        }).!;
+        });
     }
 };
 
@@ -225,9 +225,9 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
     const place = place_of(a, text, start);
     switch (place) {
         .none => {},
-        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}").!, ""); },
-        .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}").!, ""); },
-        .builtin => for n in builtin_names { out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}").!, ""); },
+        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), ""); },
+        .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), ""); },
+        .builtin => for n in builtin_names { out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}"), ""); },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
@@ -239,7 +239,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
                 probe.member = false;
                 probe.types_only = false;
                 if (an) |x| x.destroy();
-                const probed = fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}") catch |err| { release(); probe.deinit(); return err; };
+                const probed = fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}");
                 an = s.probe(path, probed, &probe) catch |err| { release(); probe.deinit(); return err; };
                 if (probe.hit) break;
             }
@@ -247,16 +247,16 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
                 const docs = if (probe.hit and an != null and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label) else "";
-                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}") catch |err| { release(); probe.deinit(); return err; }, docs); // 里层的先（探针记的先后）
+                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
-                    for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}") catch |err| { release(); probe.deinit(); return err; }, ""); }
-                    for w in context_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
+                    for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}"), ""); }
+                    for w in context_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}"), ""); }
                 } else {
-                    for w in type_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
+                    for w in type_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}"), ""); }
                 }
-                for w in primitives { out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
+                for w in primitives { out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}"), ""); }
             }
             release();
             probe.deinit();
@@ -271,12 +271,12 @@ import std.io;
 import std.core.testing;
 
 fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
-    var out: List(u8) = .{};
+    var out = List(u8).init(a);
     for it in l.items {
-        out.append_slice(a, it.label).!;
-        out.push(a, ' ').!;
+        out.append_slice(it.label);
+        out.push(' ');
     }
-    return out.to_owned_slice(a).!;
+    return out.to_owned_slice();
 }
 
 test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的名字和关键字、属性、内建；字符串和注释里不补" {

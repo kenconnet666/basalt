@@ -287,7 +287,7 @@ const List8 = struct {
 
     fn push(self: *List8, a: *mem.Arena, c: u8) void {
         if (self.len == self.buf.len) {
-            const nb = mem.alloc(a.allocator(), u8, #max(16, self.buf.len * 2)).!;
+            const nb = mem.alloc(a.allocator(), u8, #max(16, self.buf.len * 2));
             for i in [0..self.len) { nb[i] = self.buf[i]; }
             self.buf = nb;
         }

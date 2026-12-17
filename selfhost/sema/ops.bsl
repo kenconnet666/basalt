@@ -6,7 +6,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import ..syntax.ast;
 import ..syntax.lexer.{Tok, tok_text};
 import .hir;
@@ -83,7 +83,7 @@ fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*
 
 fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const list = c.ops.get_ptr(name) ?? return null;
-    var cands: List(OpCand) = .{};
+    var cands: RawList(OpCand) = .{};
     for i in list.items { gather_ops(c.w, c, i, null, &cands, 0); }
     var best: ?OpCand = null;
     var best_score: usize = 0;
@@ -118,11 +118,11 @@ fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr
 const OpCand = struct { sym: *Symbol, via: ?*Symbol };
 
 // 自己模块的都算；import 进来的是那个模块 pub 的（再经它的 pub import 转出的也算）
-fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *List(OpCand), depth: u32) void {
+fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *RawList(OpCand), depth: u32) void {
     const s = &m.symbols.items[i];
     if (via != null and !s.is_pub) return;
     switch (s.kind) {
-        .fn_ => out.push(w.a, .{ .sym = s, .via }).!,
+        .fn_ => out.push(w.a, .{ .sym = s, .via }),
         .alias => {
             if (s.unit == no_unit or depth >= 8) return;
             const t = &w.mods[s.unit];
@@ -139,12 +139,12 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     const f = s.decl.!.data.fn_decl;
     if (f.params.len != args.len) return false;
     const a = b.al();
-    var vars: List([]const u8) = .{};
+    var vars: RawList([]const u8) = .{};
     for p in f.params {
         if (compile_time_param(p)) { vars.deinit(a); return false; }; // 编译期的参数没法从运算符的两边得到
         infer_vars(p.ty, &vars, a);
     }
-    const env = mem.create(a, hir.Env).!;
+    const env = mem.create(a, hir.Env);
     env.* = .{};
     for p, i in f.params, [0..) { infer(b, p.ty, args[i].ty, env, vars.items); }
     for v in vars.items {
@@ -171,9 +171,9 @@ fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hi
     const f = s.decl.!.data.fn_decl;
     const np = f.params.len;
     const al = b.al();
-    const fixed = mem.alloc(al, ?hir.Value, np).!;
-    const checked = mem.alloc(al, ?*hir.Expr, np).!;
-    const lams = mem.alloc(al, ?*ast.Node, np).!;
+    const fixed = mem.alloc(al, ?hir.Value, np);
+    const checked = mem.alloc(al, ?*hir.Expr, np);
+    const lams = mem.alloc(al, ?*ast.Node, np);
     for k in [0..np) {
         fixed[k] = null;
         checked[k] = args[k];
@@ -203,7 +203,7 @@ fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, 
 
 fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) *hir.Expr {
     const sig = f.ty.!.data.function;
-    const xs = mem.alloc(b.al(), *hir.Expr, args.len).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, args.len);
     for a, i in args, [0..) {
         const p = sig.params[i];
         var x: *hir.Expr = undefined;
@@ -280,7 +280,7 @@ pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: 
 // 两边换时先按从左到右存进临时变量（变量、常量本身不用存），求值顺序照旧
 pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const tt = b.tt();
-    const name = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
+    const name = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     const lt = op_type(x0.ty, &.{ name, "operator==", "operator<" });
     if (lt == null or lt.named().!.ops.contains(name)) return op_binary(b, name, x0, rhs, null, span, op_span);
     const t = lt;
@@ -319,7 +319,7 @@ fn hoist_op(b: *Body, e: *hir.Expr, pre: *hir.Block) *hir.Expr {
     if (e.data == .local or e.data == .global or e.ty.is_untyped() or e.data == .int or e.data == .float or e.data == .float_bits) return e;
     const at = n_span(b, e);
     const l = hidden_local(b, "__op", e.ty, at);
-    pre.stmts.push(b.al(), var_stmt(b, at, l, e)).!;
+    pre.stmts.push(b.al(), var_stmt(b, at, l, e));
     return local_ref(b, l, at);
 }
 
@@ -332,13 +332,13 @@ pub fn op_unary(b: *Body, name: []const u8, t: *Type, e: *hir.Expr, span: ast.Sp
 
 // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
 pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
-    var args: List(*hir.Expr) = .{};
-    args.push(b.al(), base).!;
+    var args = List(*hir.Expr).init(b.al());
+    args.push(base);
     const nargs = 2 + ix.more.len;
-    args.push(b.al(), op_operand(b, ix.index, t, "operator[]", nargs, 1)).!;
-    for m, i in ix.more, [0..) { args.push(b.al(), op_operand(b, m, t, "operator[]", nargs, i + 2)).!; }
+    args.push(op_operand(b, ix.index, t, "operator[]", nargs, 1));
+    for m, i in ix.more, [0..) { args.push(op_operand(b, m, t, "operator[]", nargs, i + 2)); }
     for x in args.items {
-        if (is_err(x.ty)) { const outcome: *hir.Expr = error_expr(b, n.span); args.deinit(b.al()); return outcome; };
+        if (is_err(x.ty)) { const outcome: *hir.Expr = error_expr(b, n.span); args.deinit(); return outcome; };
     }
     const f = pick_op(b, t, "operator[]", args.items);
     if (f == null) {
@@ -348,13 +348,13 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
             rep(b, "S002", n.span, $"can't index {t.named().!.display} (only arrays, slices, [*]T and types with 'operator[]')");
         }
         const outcome: *hir.Expr = error_expr(b, n.span);
-        args.deinit(b.al());
+        args.deinit();
         return outcome;
     }
     const r = call_op(b, f, args.items, n.span);
-    if (r.ty.data == .pointer and !r.ty.data.pointer.many) { const outcome: *hir.Expr = mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r }); args.deinit(b.al()); return outcome; };
+    if (r.ty.data == .pointer and !r.ty.data.pointer.many) { const outcome: *hir.Expr = mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r }); args.deinit(); return outcome; };
     const outcome: *hir.Expr = r;
-    args.deinit(b.al());
+    args.deinit();
     return outcome;
 }
 
@@ -373,12 +373,12 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
         if (is_place(base)) {
             const addr = addr_of(b, base, at);
             const l = hidden_local(b, "__base", addr.ty, at);
-            pre.stmts.push(b.al(), var_stmt(b, at, l, addr)).!;
+            pre.stmts.push(b.al(), var_stmt(b, at, l, addr));
             base = mk_at(b, t, base.span, .{ .deref = local_ref(b, l, at) });
         } else {
             const l = hidden_local(b, "__base", base.ty, at);
             l.is_mut = true;
-            pre.stmts.push(b.al(), var_stmt(b, at, l, base)).!;
+            pre.stmts.push(b.al(), var_stmt(b, at, l, base));
             base = local_ref(b, l, at);
         }
     }
@@ -394,7 +394,7 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
             return error_expr(b, n.span);
         }
         const self = self_value(b, base, sig.data.function.params[0], t, se.base.span, "len") ?? return error_expr(b, n.span);
-        const xs = mem.alloc(b.al(), *hir.Expr, 1).!;
+        const xs = mem.alloc(b.al(), *hir.Expr, 1);
         xs[0] = self;
         hi = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = lf, .args = xs } });
     }
@@ -415,8 +415,8 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
 // a op= b：写了 operator+= 就用它（原地改）；没写就是 a = a + b，a 的位置只算一次
 pub fn op_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, t: *Type) ?*hir.Stmt {
     const tok = tok_text(a.op);
-    const in_place = fmt.alloc_print(b.al(), $"operator{tok}").!;
-    const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. ^1]}").!;
+    const in_place = fmt.alloc_print(b.al(), $"operator{tok}");
+    const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. ^1]}");
     if (t.named().!.ops.contains(in_place)) {
         const y = op_operand(b, a.rhs, t, in_place, 2, 1);
         if (is_err(y.ty)) return null;
@@ -433,14 +433,14 @@ pub fn op_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, t: *Type
         const at = n_span(b, lhs);
         const addr = addr_of(b, lhs, at);
         const l = hidden_local(b, "__lhs", addr.ty, at);
-        blk.stmts.push(b.al(), var_stmt(b, at, l, addr)).!;
+        blk.stmts.push(b.al(), var_stmt(b, at, l, addr));
         place = mk_at(b, lhs.ty, lhs.span, .{ .deref = local_ref(b, l, at) });
     }
     const v = op_binary(b, bin_name, place, a.rhs, null, n.span, n.span);
     if (is_err(v.ty)) return null;
     const s = st(b, n.span, .{ .assign = .{ .lhs = place, .rhs = coerce(b, v, lhs.ty) } });
     if (blk.stmts.items.len == 0) return s;
-    blk.stmts.push(b.al(), s).!;
+    blk.stmts.push(b.al(), s);
     return st(b, n.span, .{ .block = blk });
 }
 
@@ -459,7 +459,7 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
     const found_r = fields_eq(b, t, x, y, span, &bad);
     if (found_r == null) {
         const i = bad.!;
-        const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}").! else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'").!;
+        const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}") else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'");
         rep(b, "S002", op_span, $"{which} ({tname(b, si.fields.items[i].ty)}) has no ==");
         return error_expr(b, span);
     }
@@ -602,7 +602,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     }
     const set = check(b, ie.set, null);
     if (is_err(set.ty)) return error_expr(b, n.span);
-    const args = mem.alloc(b.al(), *ast.Node, 1).!;
+    const args = mem.alloc(b.al(), *ast.Node, 1);
     args[0] = ie.value;
     const c = ast.Call{ .callee = ie.set, .args };
     const result = contains_call(b, n, ie, set, c);
@@ -616,7 +616,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
 fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hir.Expr {
     if (is_constant(x) or is_err(x.ty)) return x;
     const saved = hidden_local(b, "__in", x.ty, span);
-    pre.stmts.push(b.al(), var_stmt(b, span, saved, x)).!;
+    pre.stmts.push(b.al(), var_stmt(b, span, saved, x));
     return local_ref(b, saved, span);
 }
 

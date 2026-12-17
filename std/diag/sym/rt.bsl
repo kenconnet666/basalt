@@ -4,7 +4,7 @@
 // 调用方自己加锁（运行时的 bs_sym_lock）：这里的全局状态不是线程安全的。
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import .frame.{Frame};
 import std.diag.runtime.frames.{FrameInfo};
 import .symbolizer.{Symbolizer};
@@ -20,9 +20,9 @@ fn put(dst: [*]u8, cap: usize, s: []const u8) void {
 }
 
 // 调用方持有符号锁，帧表和字符串都只活到本次查询的 arena 释放。
-fn lookup(a: mem.Allocator, pc: usize) List(Frame) {
+fn lookup(a: mem.Allocator, pc: usize) RawList(Frame) {
     if (global == null) global = Symbolizer.init(mem.c_allocator());
-    var frames: List(Frame) = .{};
+    var frames: RawList(Frame) = .{};
     if (!global.!.lookup(a, pc, &frames)) frames.clear();
     return frames;
 }

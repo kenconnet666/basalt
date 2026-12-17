@@ -9,7 +9,7 @@
 import std.io;
 import std.diag.log;
 import std.core.mem;
-import std.core.collections.List;
+import std.core.collections.RawList;
 import std.thread;
 
 pub fn main() void {
@@ -18,7 +18,7 @@ pub fn main() void {
 
 fn run() !void {
     const a = mem.c_allocator();
-    var buf: List(u8) = .{};
+    var buf: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &buf, .a };
     log.output = w.writer();
 

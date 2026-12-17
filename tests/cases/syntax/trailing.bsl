@@ -1,7 +1,7 @@
 // 回调在括号里，类型构造器后的花括号仍是初始化。
 fn use_callback() void {
     const b = Box(u32){ .value = 1, .next = null };
-    const list = List(u32){};
+    const list = RawList(u32){};
     parallel_for(n, 64, |start, end| => {
         work(start, end);
     });

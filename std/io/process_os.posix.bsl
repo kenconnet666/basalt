@@ -4,7 +4,7 @@ import std.core.mem;
 import std.core.c.{span, dupe_z, free_z};
 import std.heap;
 import std.sys.posix;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -86,8 +86,8 @@ pub fn os_args(a: mem.Allocator) !Args {
     const argv = bs_rt_args(&argc) ?? return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
     for i in [0 .. argc as usize) { total += span(argv[i]).len; }
-    const bytes = try mem.alloc(a, u8, total);
-    const list = mem.alloc(a, []const u8, argc as usize) catch |err| { mem.free(a, bytes); return err; };
+    const bytes = mem.alloc(a, u8, total);
+    const list = mem.alloc(a, []const u8, argc as usize);
     var at: usize = 0;
     for i in [0 .. argc as usize) {
         const s = span(argv[i]);
@@ -107,7 +107,7 @@ pub fn os_cwd(a: mem.Allocator) ![]u8 {
 
 pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
-    const z = try dupe_z(a, path);
+    const z = dupe_z(a, path);
     if (chdir(z.ptr) != 0) { free_z(a, z); return error.not_found; };
     free_z(a, z);
 }
@@ -129,32 +129,32 @@ pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
         if (_NSGetExecutablePath(&raw, &size) != 0) return null;
         var real: [4096]u8 = undefined;
         const p: [*:0]const u8 = realpath(&raw, &real) ?? (&raw as [*:0]const u8); // 理不了（不大可能）就用 dyld 给的
-        return try mem.dupe(a, u8, span(p));
+        return mem.dupe(a, u8, span(p));
     }
     var buf: [4096]u8 = undefined;
     const n = readlink("/proc/self/exe", &buf, buf.len);
     if (n <= 0 or (n as usize) >= buf.len) return null;
-    return try mem.dupe(a, u8, buf[0 .. n as usize]);
+    return mem.dupe(a, u8, buf[0 .. n as usize]);
 }
 
 // ---------------------------------------------------------------- 接口：环境变量
 
 pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     var local: [256]u8 = undefined;
-    const z = if (name.len < local.len) local[0 .. name.len + 1] else try mem.alloc(a, u8, name.len + 1);
+    const z = if (name.len < local.len) local[0 .. name.len + 1] else mem.alloc(a, u8, name.len + 1);
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
     const v = getenv(z.ptr) ?? { if (name.len >= local.len) mem.free(a, z); return null; };
-    const outcome: !?[]u8 = mem.dupe(a, u8, span(v)) catch |err| { if (name.len >= local.len) mem.free(a, z); return err; };
+    const outcome: !?[]u8 = mem.dupe(a, u8, span(v));
     if (name.len >= local.len) mem.free(a, z);
     return outcome;
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
-    const zname = try dupe_z(a, name);
+    const zname = dupe_z(a, name);
     if (value != null) {
-        const zval = dupe_z(a, value) catch |err| { free_z(a, zname); return err; };
+        const zval = dupe_z(a, value);
         if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: !void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
         free_z(a, zval);
     } else {
@@ -164,13 +164,13 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ
-pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
+pub fn os_environ(a: mem.Allocator, bytes: *RawList(u8), ends: *RawList(usize)) !void {
     const env = posix.environment() ?? return;
     var k: usize = 0;
     while (env[k]) |s| : (k += 1) {
-        try ends.push(a, bytes.items.len);
-        try bytes.append_slice(a, span(s));
-        try ends.push(a, bytes.items.len);
+        ends.push(a, bytes.items.len);
+        bytes.append_slice(a, span(s));
+        ends.push(a, bytes.items.len);
     }
 }
 
@@ -179,34 +179,34 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void 
 fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     const a = heap.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
-    var strings: List(u8) = .{};
-    var offsets: List(usize) = .{};
+    var strings = List(u8).init(a);
+    var offsets = List(usize).init(a);
     for arg in cmd.argv {
-        for ch in arg { if (ch == 0) { offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
-        offsets.push(a, strings.items.len) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-        strings.append_slice(a, arg) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-        strings.push(a, 0) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        for ch in arg { if (ch == 0) { offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        offsets.push(strings.items.len);
+        strings.append_slice(arg);
+        strings.push(0);
     }
-    var argv: List(?[*:0]const u8) = .{};
-    for off in offsets.items { argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; }; }
-    argv.push(a, null) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-    var dir_z: List(u8) = .{};
+    var argv: RawList(?[*:0]const u8) = .{};
+    for off in offsets.items { argv.push(a, (strings.items.ptr + off) as [*:0]const u8); }
+    argv.push(a, null);
+    var dir_z = List(u8).init(a);
     if (cmd.cwd) |d| {
-        for ch in d { if (ch == 0) { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
-        dir_z.append_slice(a, d) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-        dir_z.push(a, 0) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        for ch in d { if (ch == 0) { dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        dir_z.append_slice(d);
+        dir_z.push(0);
     }
-    var prog_z: List(u8) = .{};
+    var prog_z = List(u8).init(a);
     if (cmd.program) |p| {
-        for ch in p { if (ch == 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
-        prog_z.append_slice(a, p) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-        prog_z.push(a, 0) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        for ch in p { if (ch == 0) { prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        prog_z.append_slice(p);
+        prog_z.push(0);
     }
 
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
     var attr: [42]u64 = undefined; // posix_spawnattr_t（336 字节）
-    if (posix_spawn_file_actions_init(&actions) != 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
-    if (posix_spawnattr_init(&attr) != 0) { _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+    if (posix_spawn_file_actions_init(&actions) != 0) { prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
+    if (posix_spawnattr_init(&attr) != 0) { _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
     if (detached) {
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80); // POSIX_SPAWN_SETSID：自己一个会话（不跟终端）
     } else {
@@ -230,23 +230,23 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         switch (modes[i]) {
             .inherit => {},
             .ignore => {
-                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; }; // O_RDONLY / O_WRONLY
+                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; }; // O_RDONLY / O_WRONLY
             },
             .pipe => {
-                if (posix.pipe_cloexec(&pipes[i]) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.system_resources; }; // CLOEXEC：父进程这头不会漏给子进程
+                if (posix.pipe_cloexec(&pipes[i]) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.system_resources; }; // CLOEXEC：父进程这头不会漏给子进程
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
-                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
             },
         }
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
-    var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
+    var sh_argv = List(?[*:0]const u8).init(a); // 安卓换目录时经 sh 起的那份
     const run_spawn_posix: Fn() !Child = || => {
         if (cmd.cwd != null) {
             if (posix.bionic) {
                 // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-                sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
-                sh_argv.append_slice(a, argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
+                sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
+                sh_argv.append_slice(argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
                 path = "/system/bin/sh";
             } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
                 return error.out_of_memory;
@@ -279,16 +279,16 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         return c;
     };
     const outcome = run_spawn_posix();
-    sh_argv.deinit(a);
+    sh_argv.deinit();
     if (outcome) |_| {} else |_| { rollback(); }
     release();
     _ = posix_spawnattr_destroy(&attr);
     _ = posix_spawn_file_actions_destroy(&actions);
-    prog_z.deinit(a);
-    dir_z.deinit(a);
+    prog_z.deinit();
+    dir_z.deinit();
     argv.deinit(a);
-    offsets.deinit(a);
-    strings.deinit(a);
+    offsets.deinit();
+    strings.deinit();
     return outcome;
 }
 

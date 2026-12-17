@@ -16,7 +16,7 @@ import std.io;
 import std.core.mem;
 import std.core.text;
 import std.core.base64;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.crypto;
 
 // 会返回的错误：
@@ -143,7 +143,7 @@ pub const WebSocket = struct {
     // 下一个消息（分片的拼起来）；对面关了是 null（已经回了关闭）。消息的字节从 self.a 分配，用完 deinit
     pub fn receive(self: *WebSocket) !?Message {
         if (self.got_close) return null;
-        var data: List(u8) = .{};
+        var data: RawList(u8) = .{};
         var kind: ?Kind = null;
         while (true) {
             var head: [2]u8 = undefined;
@@ -205,7 +205,7 @@ pub const WebSocket = struct {
             }
             if (len > self.max_message - data.items.len) { data.deinit(self.a); return error.message_too_large; };
             const start = data.items.len;
-            data.ensure_capacity(self.a, start + (len as usize)) catch { data.deinit(self.a); return error.out_of_memory; };
+            data.ensure_capacity(self.a, start + (len as usize));
             data.items = data.items.ptr[0 .. start + (len as usize)];
             self.read_full(data.items[start..]) catch |err| { data.deinit(self.a); return err; };
             if (masked) {
@@ -214,7 +214,7 @@ pub const WebSocket = struct {
             if (fin) break;
         }
         if (kind.! == .text and text.first_invalid(data.items) != null) { data.deinit(self.a); return error.bad_utf8; };
-        const bytes = data.to_owned_slice(self.a) catch { data.deinit(self.a); return error.out_of_memory; };
+        const bytes = data.to_owned_slice(self.a);
         return .{ .kind = kind.!, .data = bytes };
     }
 };
@@ -231,28 +231,28 @@ import std.core.testing;
 // 服务器一边收手写的帧：分片的文字消息中间夹一个 ping（要回 pong）、掩码、16 位长度的二进制消息、关闭（要回关闭）
 test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长度、关闭；回的 pong 和关闭对" {
     const a = testing.allocator();
-    var input: List(u8) = .{};
+    var input = List(u8).init(a);
     const mask = [4]u8{ 1, 2, 3, 4 };
     // 第一片 "Hel"（文字、没完）
-    input.append_slice(a, &.{ 0x01, 0x83, 1, 2, 3, 4 }) catch |err| { input.deinit(a); return err; };
-    for c, i in "Hel", [0..) { (input.push(a, c ^ mask[i & 3]) catch |err| { input.deinit(a); return err; }); }
+    input.append_slice(&.{ 0x01, 0x83, 1, 2, 3, 4 });
+    for c, i in "Hel", [0..) { (input.push(c ^ mask[i & 3])); }
     // ping "p"
-    input.append_slice(a, &.{ 0x89, 0x81, 1, 2, 3, 4, 'p' ^ 1 }) catch |err| { input.deinit(a); return err; };
+    input.append_slice(&.{ 0x89, 0x81, 1, 2, 3, 4, 'p' ^ 1 });
     // 最后一片 "lo"
-    input.append_slice(a, &.{ 0x80, 0x82, 1, 2, 3, 4 }) catch |err| { input.deinit(a); return err; };
-    for c, i in "lo", [0..) { (input.push(a, c ^ mask[i & 3]) catch |err| { input.deinit(a); return err; }); }
+    input.append_slice(&.{ 0x80, 0x82, 1, 2, 3, 4 });
+    for c, i in "lo", [0..) { (input.push(c ^ mask[i & 3])); }
     // 300 个字节的二进制（16 位长度）
-    input.append_slice(a, &.{ 0x82, 0x80 | 126, 0x01, 0x2c, 1, 2, 3, 4 }) catch |err| { input.deinit(a); return err; };
-    for i in [0..300) { (input.push(a, #trunc(u8, i) ^ mask[i & 3]) catch |err| { input.deinit(a); return err; }); }
+    input.append_slice(&.{ 0x82, 0x80 | 126, 0x01, 0x2c, 1, 2, 3, 4 });
+    for i in [0..300) { (input.push(#trunc(u8, i) ^ mask[i & 3])); }
     // 关闭 1000
-    input.append_slice(a, &.{ 0x88, 0x82, 1, 2, 3, 4, 0x03 ^ 1, 0xe8 ^ 2 }) catch |err| { input.deinit(a); return err; };
+    input.append_slice(&.{ 0x88, 0x82, 1, 2, 3, 4, 0x03 ^ 1, 0xe8 ^ 2 });
     var src = io.BytesReader.init(input.items);
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = false };
-    const m1 = (ws.receive() catch |err| { ws.deinit(); out.deinit(a); input.deinit(a); return err; }).!;
-    #expect(m1.kind == .text and m1.data == "Hello") catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; };
-    const m2 = (ws.receive() catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; }).!;
+    const m1 = (ws.receive() catch |err| { ws.deinit(); out.deinit(a); input.deinit(); return err; }).!;
+    #expect(m1.kind == .text and m1.data == "Hello") catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(); return err; };
+    const m2 = (ws.receive() catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(); return err; }).!;
     const run_checks: Fn() !void = || => {
         try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
         try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
@@ -264,26 +264,26 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     m1.deinit(a);
     ws.deinit();
     out.deinit(a);
-    input.deinit(a);
+    input.deinit();
     return result;
 }
 
 test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧报错" {
     const a = testing.allocator();
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var src = io.BytesReader.init("");
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = true };
-    var big: List(u8) = .{};
-    for i in [0..70000) { (big.push(a, #trunc(u8, i * 7)) catch |err| { big.deinit(a); ws.deinit(); out.deinit(a); return err; }); }
-    ws.send_binary(big.items) catch |err| { big.deinit(a); ws.deinit(); out.deinit(a); return err; };
-    #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000) catch |err| { big.deinit(a); ws.deinit(); out.deinit(a); return err; };
+    var big = List(u8).init(a);
+    for i in [0..70000) { (big.push(#trunc(u8, i * 7))); }
+    ws.send_binary(big.items) catch |err| { big.deinit(); ws.deinit(); out.deinit(a); return err; };
+    #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000) catch |err| { big.deinit(); ws.deinit(); out.deinit(a); return err; };
     // 服务器一边读回来一样
     var src2 = io.BytesReader.init(out.items);
-    var out2: List(u8) = .{};
+    var out2: RawList(u8) = .{};
     var w2 = io.ListWriter{ .list = &out2, .a };
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
-    const m = (server.receive() catch |err| { server.deinit(); out2.deinit(a); big.deinit(a); ws.deinit(); out.deinit(a); return err; }).!;
+    const m = (server.receive() catch |err| { server.deinit(); out2.deinit(a); big.deinit(); ws.deinit(); out.deinit(a); return err; }).!;
     const run_checks: Fn() !void = || => {
         try #expect(m.data == big.items);
         // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
@@ -301,7 +301,7 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     m.deinit(a);
     server.deinit();
     out2.deinit(a);
-    big.deinit(a);
+    big.deinit();
     ws.deinit();
     out.deinit(a);
     return result;

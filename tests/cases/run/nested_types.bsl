@@ -16,7 +16,7 @@ const Stack = struct {
     const Cell = struct { value: u32, below: ?*Cell };
 
     pub fn push(self: *Stack, a: mem.Allocator, v: u32) !void {
-        const c = try mem.create(a, Cell);
+        const c = mem.create(a, Cell);
         c.* = .{ .value = v, .below = self.top };
         self.top = c;
         self.size += 1;

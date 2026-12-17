@@ -133,7 +133,7 @@ pub const Thread(R: type) = struct {
 
 // 起一个线程跑 f(args…)；args 是元组，按值拷进去
 pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) !Thread(#return_type(F)) {
-    const b = try mem.create(a, Block(F, A, #return_type(F)));
+    const b = mem.create(a, Block(F, A, #return_type(F)));
     b.f = f;
     b.args = args;
     b.state = running;

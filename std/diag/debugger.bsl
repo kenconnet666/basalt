@@ -11,7 +11,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .sym.frame.{Frame, TypeInfo, offset_address};
 import .sym.pe;
 import .sym.pdb.{Pdb};
@@ -176,7 +176,7 @@ pub const Symbols = struct {
     dwarf: ?Dwarf = null, // ELF 或 Mach-O 的调试信息
     macho_uuid: [16]u8 = undefined, // 只在已匹配 dSYM 的符号上读取
     elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
-    files: List([]u8) = .{},
+    files: RawList([]u8) = .{},
 
     pub fn deinit(self: *Symbols) void {
         if (self.pdb) |*p| p.deinit();
@@ -199,30 +199,30 @@ pub const Debugger = struct {
     tid: u32 = 0, // 查看寄存器、变量和调用栈的线程
     event_tid: u32 = 0, // 继续时必须应答原来停下的线程，不能用后来选中的线程
     main_tid: u32 = 0,
-    tids: List(u32) = .{}, // 进程里现在的线程
-    fresh_tids: List(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
-    parked: List(u32) = .{}, // 其他暂停的线程（Linux 停下检查时、Windows 临时移除断点时）
-    delayed: List(ThreadStop) = .{}, // 收其他线程时遇到的真实断点、信号和线程事件
-    stop_sent: List(u32) = .{}, // 发出暂停后，先撞上真实事件的线程还会再收到一次 SIGSTOP
-    thandles: List(isize) = .{}, // Windows：和 tids 一一对应的线程句柄
+    tids: RawList(u32) = .{}, // 进程里现在的线程
+    fresh_tids: RawList(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
+    parked: RawList(u32) = .{}, // 其他暂停的线程（Linux 停下检查时、Windows 临时移除断点时）
+    delayed: RawList(ThreadStop) = .{}, // 收其他线程时遇到的真实断点、信号和线程事件
+    stop_sent: RawList(u32) = .{}, // 发出暂停后，先撞上真实事件的线程还会再收到一次 SIGSTOP
+    thandles: RawList(isize) = .{}, // Windows：和 tids 一一对应的线程句柄
     loader_pending: bool = true, // 系统在程序入口前给的第一个断点还没遇到
     primary: Symbols,
-    libraries: List(*Symbols) = .{},
+    libraries: RawList(*Symbols) = .{},
     mem_fd: i32 = -1, // Linux：/proc/<pid>/mem
-    eh_mods: List(EhMod) = .{}, // Linux：进程里各个映像的 .eh_frame（第一次展开栈时按 /proc/<pid>/maps 读）
+    eh_mods: RawList(EhMod) = .{}, // Linux：进程里各个映像的 .eh_frame（第一次展开栈时按 /proc/<pid>/maps 读）
     eh_loaded: bool = false,
     pending_sig: u32 = 0, // Linux：上次停在这个信号上，继续时交还
     // 状态
-    bps: List(Breakpoint) = .{},
-    watches: List(Watch) = .{},
+    bps: RawList(Breakpoint) = .{},
+    watches: RawList(Watch) = .{},
     next_id: u32 = 1,
     at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
     stepping_over: ?u64 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
-    module_bases: List(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
-    mods: List(unwind.Module) = .{}, // module_bases 里读过异常表的
+    module_bases: RawList(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
+    mods: RawList(unwind.Module) = .{}, // module_bases 里读过异常表的
 
     pub fn deinit(self: *Debugger) void {
         os_close(self);
@@ -271,7 +271,7 @@ pub const Debugger = struct {
         return error.not_found;
     }
 
-    fn find_line(self: *Debugger, a: mem.Allocator, file: []const u8, line: u32, all: *List(u64)) !u64 {
+    fn find_line(self: *Debugger, a: mem.Allocator, file: []const u8, line: u32, all: *RawList(u64)) !u64 {
         if (try os_find_line(&self.primary, file, line, a, all)) |addr| return addr;
         os_refresh(self);
         for lib in self.libraries.items {
@@ -282,7 +282,7 @@ pub const Debugger = struct {
     }
 
     // 地址（进程里的）→ 符号
-    fn locations(self: *Debugger, out: mem.Allocator, addr: u64, frames: *List(Frame)) void {
+    fn locations(self: *Debugger, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) void {
         frames.clear();
         if (os_locations(self.symbols(addr), out, addr, frames)) return;
         frames.clear();
@@ -293,7 +293,7 @@ pub const Debugger = struct {
     }
 
     pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
-        var frames: List(Frame) = .{};
+        var frames: RawList(Frame) = .{};
         self.locations(out, addr, &frames);
         const exit_value: ?Frame = if (frames.items.len == 0) null else frames.items[0];
         frames.deinit(out);
@@ -304,22 +304,22 @@ pub const Debugger = struct {
     pub fn source_stack(self: *Debugger, out: mem.Allocator, max: usize) ![]SourceFrame {
         if (max == 0) return &.{};
         const physical = try self.stack(out, max);
-        var chain: List(Frame) = .{};
-        var result: List(SourceFrame) = .{};
+        var chain: RawList(Frame) = .{};
+        var result = List(SourceFrame).init(out);
         const run_source_stack: Fn() ![]SourceFrame = || => {
             for state, i in physical, [0..) {
                 self.locations(out, state.source_pc(i), &chain);
-                if (chain.items.len == 0) result.push(out, .{ .state, .physical = i }) catch return error.out_of_memory;
+                if (chain.items.len == 0) result.push(.{ .state, .physical = i });
                 for loc in chain.items {
-                    result.push(out, .{ .state, .physical = i, .loc }) catch return error.out_of_memory;
+                    result.push(.{ .state, .physical = i, .loc });
                     if (result.items.len == max) break;
                 }
                 if (result.items.len == max) break;
             }
-            return result.to_owned_slice(out) catch return error.out_of_memory;
+            return result.to_owned_slice();
         };
         const outcome = run_source_stack();
-        if (outcome) |_| {} else |_| { result.deinit(out); }
+        if (outcome) |_| {} else |_| { result.deinit(); }
         chain.deinit(out);
         mem.free(out, physical);
         return outcome;
@@ -343,7 +343,7 @@ pub const Debugger = struct {
         if ((try expr.comparison(left)) == null) return error.bad_state;
         for *b in self.bps.items {
             if (b.id != id or b.secondary) continue;
-            const copy = mem.dupe(self.a, u8, text) catch return error.out_of_memory;
+            const copy = mem.dupe(self.a, u8, text);
             if (b.condition.len != 0) mem.free(self.a, b.condition);
             b.condition = copy;
             return;
@@ -366,7 +366,7 @@ pub const Debugger = struct {
         self.next_id += 1;
         const w = Watch{ .id, .slot, .addr, .len, .kind };
         try os_set_watch(self, w, true);
-        self.watches.push(self.a, w) catch return error.out_of_memory;
+        self.watches.push(self.a, w);
         return id;
     }
 
@@ -381,7 +381,7 @@ pub const Debugger = struct {
 
     // 进程里现在的线程（线程号）；停下的那个（最近一次事件的线程）是 current_thread
     pub fn threads(self: *Debugger, a: mem.Allocator) ![]u32 {
-        return mem.dupe(a, u32, self.tids.items) catch return error.out_of_memory;
+        return mem.dupe(a, u32, self.tids.items);
     }
 
     pub fn current_thread(self: *const Debugger) u32 {
@@ -409,7 +409,7 @@ pub const Debugger = struct {
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) !u32 {
         var arena = mem.Arena.init(self.a);
-        var all: List(u64) = .{};
+        var all: RawList(u64) = .{};
         const addr = self.find_line(arena.allocator(), file, line, &all) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
         if (self.break_at(addr)) |id| { const exit_value = id; all.deinit(arena.allocator()); arena.deinit(); return exit_value; };
         const id = self.add_break(addr) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
@@ -432,10 +432,7 @@ pub const Debugger = struct {
     fn insert_break(self: *Debugger, addr: u64, id: u32, secondary: bool) !void {
         var bp = Breakpoint{ .id, .addr, .saved = 0, .inserted = false, .secondary };
         try os_insert(self, &bp);
-        self.bps.push(self.a, bp) catch {
-            os_remove(self, &bp);
-            return error.out_of_memory;
-        };
+        self.bps.push(self.a, bp);
     }
 
     fn add_break(self: *Debugger, addr: u64) !u32 {
@@ -527,7 +524,7 @@ pub const Debugger = struct {
         const n = try expr.sum(0);
         if (try expr.comparison(n)) |yes| return .{ .text = if (yes) "true" else "false", .type_name = "bool" };
         if (std_trim(expr.rest).len != 0) return error.bad_state;
-        return .{ .text = fmt.alloc_print(out, $"{n}") catch return error.out_of_memory, .type_name = "i64" };
+        return .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" };
     }
 
     fn advance(self: *Debugger, single: bool) !Event {
@@ -645,7 +642,7 @@ pub const Debugger = struct {
     // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) ![]u64 {
         const frames = try self.stack(a, max);
-        const pcs = mem.alloc(a, u64, frames.len) catch { mem.free(a, frames); return error.out_of_memory; };
+        const pcs = mem.alloc(a, u64, frames.len);
         for f, i in frames, [0..) { pcs[i] = f.pc; }
         const outcome: ![]u64 = pcs;
         mem.free(a, frames);
@@ -695,7 +692,7 @@ pub const Debugger = struct {
         if (n == 0) return &.{};
         if (n > 4096) return error.bad_state;
         const view = try self.indexed(out, parent);
-        const values = mem.alloc(out, LocalValue, n) catch return error.out_of_memory;
+        const values = mem.alloc(out, LocalValue, n);
         for *v, i in values, [0..) { v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; }; }
         const outcome: ![]LocalValue = values;
         if (outcome) |_| {} else |_| { mem.free(out, values); }
@@ -707,7 +704,7 @@ pub const Debugger = struct {
         if (parent.coro_pc != 0) return suspended_locals(self, out, parent);
         if (parent.element != 0) return self.elements(out, parent, 0, 0);
         const fields = try os_fields(parent.symbols, out, parent.type_index);
-        var values: List(LocalValue) = .{};
+        var values = List(LocalValue).init(out);
         var has_frame = false;
         var has_handle = false;
         for field, i in fields, [0..) {
@@ -717,7 +714,7 @@ pub const Debugger = struct {
             const addr = parent.address +% field.offset;
             if (addr < parent.address) continue;
             if (i == 0 and field.offset == 0 and field.name == "handle" and ti.kind == .pointer and ti.size == 8) has_handle = true;
-            values.push(out, read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index)) catch { values.deinit(out); return error.out_of_memory; };
+            values.push(read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index));
         }
         // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
         if (has_handle and !has_frame) {
@@ -728,11 +725,11 @@ pub const Debugger = struct {
                     os_refresh(self);
                     view = info.view(self, out, self.symbols(info.entry));
                 }
-                if (view) |child| values.push(out, child) catch { values.deinit(out); return error.out_of_memory; };
+                if (view) |child| values.push(child);
             }
         }
-        const outcome: ![]LocalValue = values.to_owned_slice(out) catch { values.deinit(out); return error.out_of_memory; };
-        values.deinit(out);
+        const outcome: ![]LocalValue = values.to_owned_slice();
+        values.deinit();
         return outcome;
     }
 
@@ -836,7 +833,7 @@ const Indexed = struct {
     fn read(self: Indexed, d: *Debugger, out: mem.Allocator, symbols: *Symbols, index: usize) !LocalValue {
         const offset = #checked_mul(index as u64, self.ty.size as u64) ?? return error.bad_state;
         const addr = #checked_add(self.address, offset) ?? return error.bad_state;
-        const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
+        const name = fmt.alloc_print(out, $"[{index}]");
         return read_value(d, symbols, out, name, false, addr, self.ty, self.element);
     }
 };
@@ -888,7 +885,7 @@ pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []c
     if (array_info(symbols, out, ti)) |array| {
         ref.element = ti.target;
         ref.count = array.count;
-        type_name = fmt.alloc_print(out, $"[{array.count}]{array.element.name}") catch "array";
+        type_name = fmt.alloc_print(out, $"[{array.count}]{array.element.name}");
     } else if (slice_info(symbols, out, ti, index, bytes) != null) {
         ref.count = le_u64(bytes[8..]) as u32;
     }
@@ -913,33 +910,33 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
             const bits: u7 = #trunc(u7, b.len * 8);
             var v = le_u64(b);
             if (bits < 64 and bits > 0 and (v >> #trunc(u6, bits - 1)) & 1 == 1) v |= ~((1 as u64 << #trunc(u6, bits)) - 1);
-            return fmt.alloc_print(out, $"{#bit_cast(i64, v)}") catch empty;
+            return fmt.alloc_print(out, $"{#bit_cast(i64, v)}");
         },
-        .unsigned, .enumeration => return fmt.alloc_print(out, $"{le_u64(b)}") catch empty,
+        .unsigned, .enumeration => return fmt.alloc_print(out, $"{le_u64(b)}"),
         .boolean => return if (le_u64(b) != 0) "true" else "false",
         .float => {
-            if (b.len == 4) return fmt.alloc_print(out, $"{#bit_cast(f32, #trunc(u32, le_u64(b)))}") catch empty;
-            if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}") catch empty;
+            if (b.len == 4) return fmt.alloc_print(out, $"{#bit_cast(f32, #trunc(u32, le_u64(b)))}");
+            if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}");
             return empty;
         },
-        .pointer => return fmt.alloc_print(out, $"0x{le_u64(b):x}") catch empty,
+        .pointer => return fmt.alloc_print(out, $"0x{le_u64(b):x}"),
         .aggregate, .array, .other => {
             // 固定数组直接从父值的字节里预览，展开或取单个下标时再读取对应地址。
             if (depth <= 3) {
                 if (array_info(symbols, out, ti)) |array| {
                     const width = array.element.size as usize;
                     const count = #min(#min(array.count as usize, 8), b.len / width);
-                    var text: List(u8) = .{};
-                    text.push(out, '[') catch { const exit_value = empty; text.deinit(out); return exit_value; };
+                    var text = List(u8).init(out);
+                    text.push('[');
                     for i in [0..count) {
-                        if (i != 0) text.append_slice(out, ", ") catch { const exit_value = empty; text.deinit(out); return exit_value; };
+                        if (i != 0) text.append_slice(", ");
                         const item = format_value(d, symbols, out, array.element, ti.target, b[i * width .. (i + 1) * width], depth + 1);
-                        text.append_slice(out, item) catch { const exit_value = empty; text.deinit(out); return exit_value; };
+                        text.append_slice(item);
                     }
-                    if (count < array.count) text.append_slice(out, if (count == 0) "..." else ", ...") catch { const exit_value = empty; text.deinit(out); return exit_value; };
-                    text.push(out, ']') catch { const exit_value = empty; text.deinit(out); return exit_value; };
-                    const exit_value: []const u8 = text.to_owned_slice(out) catch empty;
-                    text.deinit(out);
+                    if (count < array.count) text.append_slice(if (count == 0) "..." else ", ...");
+                    text.push(']');
+                    const exit_value: []const u8 = text.to_owned_slice();
+                    text.deinit();
                     return exit_value;
                 }
             }
@@ -951,41 +948,41 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                     const want = #min(n, 64) as usize;
                     const more = if (n > 64) "..." else "";
                     const s = os_read(d, out, p, want) catch "";
-                    if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"\"{s}\"{more} len={n}") catch empty;
+                    if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"\"{s}\"{more} len={n}");
                 }
-                return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
+                return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}");
             }
             if (ti.kind == .aggregate and depth < 3) {
                 const fs = os_fields(symbols, out, type_index) catch &.{};
                 if (fs.len != 0) {
-                    var txt: List(u8) = .{};
-                    txt.append_slice(out, "{ ") catch { const exit_value = empty; txt.deinit(out); return exit_value; };
+                    var txt = List(u8).init(out);
+                    txt.append_slice("{ ");
                     for f, i in fs, [0..) {
                         const fti = os_type_info(symbols, out, f.type_index) catch continue;
                         const lo = f.offset as usize;
                         const hi = #min(lo + fti.size as usize, b.len);
                         const shown = if (lo <= hi) format_value(d, symbols, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
-                        if (i != 0) txt.append_slice(out, ", ") catch { const exit_value = empty; txt.deinit(out); return exit_value; };
-                        txt.append_slice(out, f.name) catch { const exit_value = empty; txt.deinit(out); return exit_value; };
-                        txt.append_slice(out, " = ") catch { const exit_value = empty; txt.deinit(out); return exit_value; };
-                        txt.append_slice(out, shown) catch { const exit_value = empty; txt.deinit(out); return exit_value; };
+                        if (i != 0) txt.append_slice(", ");
+                        txt.append_slice(f.name);
+                        txt.append_slice(" = ");
+                        txt.append_slice(shown);
                     }
-                    txt.append_slice(out, " }") catch { const exit_value = empty; txt.deinit(out); return exit_value; };
-                    const exit_value: []const u8 = fmt.alloc_print(out, $"{txt.items}") catch empty;
-                    txt.deinit(out);
+                    txt.append_slice(" }");
+                    const exit_value: []const u8 = fmt.alloc_print(out, $"{txt.items}");
+                    txt.deinit();
                     return exit_value;
                 }
             }
-            var hex: List(u8) = .{};
+            var hex = List(u8).init(out);
             const shown = #min(b.len, 16);
             for x in b[0..shown] {
                 const digits = "0123456789abcdef";
-                hex.push(out, digits[x >> 4]) catch { const exit_value = empty; hex.deinit(out); return exit_value; };
-                hex.push(out, digits[x & 15]) catch { const exit_value = empty; hex.deinit(out); return exit_value; };
+                hex.push(digits[x >> 4]);
+                hex.push(digits[x & 15]);
             }
             const dots = if (b.len > 16) "..." else "";
-            const exit_value: []const u8 = fmt.alloc_print(out, $"{b.len} bytes: {hex.items}{dots}") catch empty;
-            hex.deinit(out);
+            const exit_value: []const u8 = fmt.alloc_print(out, $"{b.len} bytes: {hex.items}{dots}");
+            hex.deinit();
             return exit_value;
         },
     }
@@ -1004,7 +1001,7 @@ pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const 
 }
 
 fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) !Debugger {
-    var line: List(u8) = .{};
+    var line: RawList(u8) = .{};
     io.process.append_command_line(a, args, &line) catch { line.deinit(a); return error.launch_failed; };
     const outcome: !Debugger = start_session(a, exe, line.items, capture);
     line.deinit(a);

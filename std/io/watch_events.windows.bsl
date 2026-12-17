@@ -60,7 +60,7 @@ fn set_path_wide(w: *Watcher, p: [*]const u8, units: usize) !void {
             enc[3] = (0x80 | (cp & 0x3F)) as u8;
             n = 4;
         }
-        w.path.append_slice(w.a, enc[0..n]) catch return error.out_of_memory;
+        w.path.append_slice(w.a, enc[0..n]);
     }
 }
 

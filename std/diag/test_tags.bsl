@@ -8,11 +8,11 @@
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 pub const TagFilter = struct {
-    include: List([]const u8) = .{},
-    exclude: List([]const u8) = .{},
+    include: RawList([]const u8) = .{},
+    exclude: RawList([]const u8) = .{},
     explicit: bool = false, // 写过 --tags=
     all: bool = false, // --slow：不默认去掉 slow
 
@@ -33,9 +33,9 @@ pub const TagFilter = struct {
         while (it.next()) |raw| {
             const t = raw.trim();
             if (t.starts_with("!")) {
-                if (t.len > 1) self.exclude.push(a, t[1..].trim()).!;
+                if (t.len > 1) self.exclude.push(a, t[1..].trim());
             } else if (t.len > 0) {
-                self.include.push(a, t).!;
+                self.include.push(a, t);
             }
         }
         return true;

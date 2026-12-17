@@ -23,7 +23,7 @@ pub fn main() !void {
     const lit: [:0]const u8 = "hello";
     io.println($"lit {strlen("hello")} {lit.len} {lit}");
     const a = mem.c_allocator();
-    const z = try c.dupe_z(a, "abc");
+    const z = c.dupe_z(a, "abc");
     io.println($"z {z.len} {strlen(z.ptr)} {z} {#TypeOf(z.ptr)} {#TypeOf(c.span(z.ptr))}");
     var raw: [4]u8 = .{ 'x', 'y', 'z', 0 };
     const p = &raw as [*]u8 as [*:0]u8; // 加上结束符：自己保证有 0

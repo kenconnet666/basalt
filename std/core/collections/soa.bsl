@@ -53,8 +53,8 @@ pub const SoA(T: type) = struct {
         for f in #fields(T) { #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name); }
     }
 
-    pub fn push(self: *Self, a: mem.Allocator, v: T) !void {
-        if (self.len == self.cap) (try self.grow(a, if (self.cap == 0) 8 else self.cap * 2));
+    pub fn push(self: *Self, a: mem.Allocator, v: T) void {
+        if (self.len == self.cap) self.grow(a, if (self.cap == 0) 8 else self.cap * 2);
         self.len += 1;
         self.set(self.len - 1, v);
     }
@@ -78,21 +78,10 @@ pub const SoA(T: type) = struct {
         self.len = 0;
     }
 
-    // 每一列换成 cap 长的：新的都要到了才换（中途要不到时原来的照旧能用）
-    fn grow(self: *Self, a: mem.Allocator, cap: usize) !void {
+    // 每一列换成 cap 长的（分配失败停下）
+    fn grow(self: *Self, a: mem.Allocator, cap: usize) void {
         var fresh: Columns(T) = .{};
-        var got: usize = 0;
-        const rollback: Fn() void = || => {
-            var k: usize = 0;
-            for f in #fields(T) {
-                if (k < got) mem.free(a, #field(fresh, f.name));
-                k += 1;
-            }
-        };
-        for f in #fields(T) {
-            #field(fresh, f.name) = mem.alloc(a, f.type, cap) catch |err| { rollback(); return err; };
-            got += 1;
-        }
+        for f in #fields(T) { #field(fresh, f.name) = mem.alloc(a, f.type, cap); }
         for f in #fields(T) {
             const old = #field(self.cols, f.name);
             for i in [0..self.len) { #field(fresh, f.name)[i] = old[i]; }
@@ -113,7 +102,7 @@ test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
     const run_checks: Fn() !void = || => {
-        for i in [0..20) { (try ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 })); }
+        for i in [0..20) { (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 })); }
         try #expect(ps.len == 20 and ps.cap >= 20);
         for *x, v in ps.items("x"), ps.items("vx") { x.* += v; } // 只碰 x、vx 两列
         const p = ps.get(3);

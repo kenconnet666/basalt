@@ -9,7 +9,7 @@
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{LineIndex};
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .lexer.{Diags, block_mark, block_comment_end};
 import .ast.{Span, Node, FnDecl, FieldDecl};
 import .ast;
@@ -44,7 +44,7 @@ pub const DocComment = struct {
 
     // 给悬停、basalt doc：正文，再 Parameters / Returns / Errors / Example / See also
     pub fn markdown(self: *const DocComment, a: mem.Allocator) []u8 {
-        var out: List(u8) = .{};
+        var out: RawList(u8) = .{};
         put(a, &out, self.summary);
         if (self.body.len > 0) {
             section(a, &out);
@@ -64,7 +64,7 @@ pub const DocComment = struct {
             put(a, &out, t.text);
             put(a, &out, "\n```");
         }
-        var see: List(u8) = .{};
+        var see: RawList(u8) = .{};
         for t in self.tags {
             if (!(t.tag == "see")) continue;
             if (see.items.len > 0) put(a, &see, ", ");
@@ -82,11 +82,11 @@ pub const DocComment = struct {
             put(a, &out, see.items);
         }
         see.deinit(a);
-        return out.to_owned_slice(a).!;
+        return out.to_owned_slice(a);
     }
 
-    fn list(self: *const DocComment, a: mem.Allocator, out: *List(u8), tag: []const u8, title: []const u8, prefix: []const u8) void {
-        var s: List(u8) = .{};
+    fn list(self: *const DocComment, a: mem.Allocator, out: *RawList(u8), tag: []const u8, title: []const u8, prefix: []const u8) void {
+        var s: RawList(u8) = .{};
         for t in self.tags {
             if (!(t.tag == tag)) continue;
             put(a, &s, "\n- `");
@@ -109,12 +109,12 @@ pub const DocComment = struct {
     }
 };
 
-fn put(a: mem.Allocator, out: *List(u8), s: []const u8) void {
-    out.append_slice(a, s).!;
+fn put(a: mem.Allocator, out: *RawList(u8), s: []const u8) void {
+    out.append_slice(a, s);
 }
 
 // 新的一节：前面有东西时先空一行
-fn section(a: mem.Allocator, out: *List(u8)) void {
+fn section(a: mem.Allocator, out: *RawList(u8)) void {
     if (out.items.len > 0) put(a, out, "\n\n");
 }
 
@@ -141,15 +141,15 @@ fn trim_trailing_blank_lines(s: []const u8) []const u8 {
 
 // 按 \n 切开（同 llvm::split：结尾的空段也算一段）
 fn split_lines(a: mem.Allocator, s: []const u8) [][]const u8 {
-    var out: List([]const u8) = .{};
+    var out = List([]const u8).init(a);
     var start: usize = 0;
     for c, i in s, [0..) {
         if (c != '\n') continue;
-        out.push(a, s[start..i]).!;
+        out.push(s[start..i]);
         start = i + 1;
     }
-    out.push(a, s[start..]).!;
-    return out.to_owned_slice(a).!;
+    out.push(s[start..]);
+    return out.to_owned_slice();
 }
 
 // 去掉各行共同的缩进（例子的代码常整体缩进几格写）
@@ -161,12 +161,12 @@ fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
         common = #min(common, l.len - ltrim_spaces(l).len);
     }
     if (common == 0 or common == ~(0 as usize)) return s;
-    var out: List(u8) = .{};
+    var out: RawList(u8) = .{};
     for l, i in lines, [0..) {
         if (i > 0) put(a, &out, "\n");
         put(a, &out, if (l.len >= common) l[common..] else ltrim_spaces(l));
     }
-    return out.to_owned_slice(a).!;
+    return out.to_owned_slice(a);
 }
 
 // 认识的标签（@returns 当 @return）；不认识的给空
@@ -227,10 +227,10 @@ const DocLine = struct {
 
 fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var d = DocComment{ .span = .{ .begin = lines[0].span.begin, .end = lines[^1].span.end } };
-    var paragraphs: List(List(u8)) = .{}; // 只放外层的数组；里面每段的文字留给结果
-    paragraphs.push(a, .{}).!;
-    var tags: List(DocTag) = .{};
-    var texts: List(List(u8)) = .{}; // 每个标签的说明，最后再定（同上，只放外层）
+    var paragraphs = List(RawList(u8)).init(a); // 只放外层的数组；里面每段的文字留给结果
+    paragraphs.push(.{});
+    var tags = List(DocTag).init(a);
+    var texts = List(RawList(u8)).init(a); // 每个标签的说明，最后再定（同上，只放外层）
     var fence = false; // ``` 围起来的代码块里
     for l in lines {
         const t = l.text;
@@ -256,10 +256,10 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
                     rest = rest[1..].trim_start();
                 }
             }
-            tags.push(a, dt).!;
-            var txt: List(u8) = .{};
+            tags.push(dt);
+            var txt: RawList(u8) = .{};
             put(a, &txt, rest);
-            texts.push(a, txt).!;
+            texts.push(txt);
             continue;
         }
         if (tags.items.len > 0) { // 标签后面的行接在它的说明后面（@example 照原样留缩进）
@@ -270,7 +270,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
             continue;
         }
         if (trimmed.len == 0 and !fence) {
-            if (paragraphs.items[^1].items.len > 0) paragraphs.push(a, .{}).!;
+            if (paragraphs.items[^1].items.len > 0) paragraphs.push(.{});
             continue;
         }
         const ps = paragraphs.items;
@@ -282,19 +282,19 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         t.text = trim_trailing_blank_lines(texts.items[i].items);
         if (t.tag == "example") t.text = dedent(a, t.text);
     }
-    d.tags = tags.to_owned_slice(a).!;
+    d.tags = tags.to_owned_slice();
     var np = paragraphs.items.len;
     if (paragraphs.items[np - 1].items.len == 0) np -= 1;
     if (np > 0) d.summary = paragraphs.items[0].items;
-    var body: List(u8) = .{};
+    var body: RawList(u8) = .{};
     for i in [1..np) {
         if (i > 1) put(a, &body, "\n\n");
         put(a, &body, paragraphs.items[i].items);
     }
-    d.body = body.to_owned_slice(a).!;
+    d.body = body.to_owned_slice(a);
     const exit_value = d;
-    texts.deinit(a);
-    paragraphs.deinit(a);
+    texts.deinit();
+    paragraphs.deinit();
     return exit_value;
 }
 
@@ -317,25 +317,25 @@ fn make_line(f: *const LineIndex, line: u32, text: []const u8) DocLine {
 }
 
 // 块注释（open、close 是 //* 和 *// 那两行的行号）的正文：去掉共同的缩进，开头结尾的空行不要
-fn block_lines(a: mem.Allocator, f: *const LineIndex, open: u32, close: u32, out: *List(DocLine)) void {
+fn block_lines(a: mem.Allocator, f: *const LineIndex, open: u32, close: u32, out: *RawList(DocLine)) void {
     var common: usize = ~(0 as usize);
     var l = open + 1;
     while (l < close) : (l += 1) {
         const t = rtrim_ws(f.line_text(l));
         if (t.trim().len > 0) common = #min(common, t.len - ltrim_spaces(t).len);
     }
-    var lines: List(DocLine) = .{};
+    var lines = List(DocLine).init(a);
     l = open + 1;
     while (l < close) : (l += 1) {
         const t = rtrim_ws(f.line_text(l));
-        lines.push(a, make_line(f, l, if (common != ~(0 as usize) and t.len >= common) t[common..] else ltrim_spaces(t))).!;
+        lines.push(make_line(f, l, if (common != ~(0 as usize) and t.len >= common) t[common..] else ltrim_spaces(t)));
     }
     var b: usize = 0;
     var e = lines.items.len;
     while (b < e and lines.items[b].text.trim().len == 0) b += 1;
     while (e > b and lines.items[e - 1].text.trim().len == 0) e -= 1;
-    out.append_slice(a, lines.items[b..e]).!;
-    lines.deinit(a);
+    out.append_slice(a, lines.items[b..e]);
+    lines.deinit();
 }
 
 // 以第 close 行（*//）结尾的块从哪一行开始（嵌套的配对）
@@ -356,7 +356,7 @@ fn block_open(f: *const LineIndex, close: u32) ?u32 {
 
 // 第 line 行（不含）往上紧挨着的一段注释：整行的 // 和 //* … *// 的块，连着的都算；范围连着块的两行记号
 fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
-    var parts: List(List(DocLine)) = .{}; // 从下往上
+    var parts = List(RawList(DocLine)).init(a); // 从下往上
     const release: Fn() void = || => {
         for *p in parts.items { p.deinit(a); }
     };
@@ -365,33 +365,33 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     while (l >= 1) {
         if (block_mark(f.text, f.starts[l - 1]) == .close) {
             const open = block_open(f, l) ?? break;
-            var p: List(DocLine) = .{};
+            var p: RawList(DocLine) = .{};
             block_lines(a, f, open, l, &p);
-            parts.push(a, p).!;
+            parts.push(p);
             top = open;
             l = open - 1;
         } else if (line_comment(f.line_text(l))) |t| {
-            var p: List(DocLine) = .{};
-            p.push(a, make_line(f, l, t)).!;
-            parts.push(a, p).!;
+            var p: RawList(DocLine) = .{};
+            p.push(a, make_line(f, l, t));
+            parts.push(p);
             top = l;
             l -= 1;
         } else {
             break;
         }
     }
-    var lines: List(DocLine) = .{};
+    var lines = List(DocLine).init(a);
     var i = parts.items.len;
     while (i > 0) {
         i -= 1;
-        lines.append_slice(a, parts.items[i].items).!;
+        lines.append_slice(parts.items[i].items);
     }
-    if (lines.items.len == 0) { lines.deinit(a); release(); parts.deinit(a); return null; };
+    if (lines.items.len == 0) { lines.deinit(); release(); parts.deinit(); return null; };
     var d = parse(a, lines.items);
     d.span = .{ .begin = f.starts[top - 1], .end = f.starts[line - 2] + (f.line_text(line - 1).len as u32) };
     const outcome: ?DocComment = d;
-    lines.deinit(a);
-    release(); parts.deinit(a);
+    lines.deinit();
+    release(); parts.deinit();
     return outcome;
 }
 
@@ -439,7 +439,7 @@ pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
 }
 
 // 一段源码，空白（含换行）合成一个空格
-pub fn collapsed(a: mem.Allocator, s: []const u8, out: *List(u8)) void {
+pub fn collapsed(a: mem.Allocator, s: []const u8, out: *RawList(u8)) void {
     const start = out.items.len;
     var space = false;
     for c in s {
@@ -447,15 +447,15 @@ pub fn collapsed(a: mem.Allocator, s: []const u8, out: *List(u8)) void {
             space = out.items.len > start;
             continue;
         }
-        if (space) out.push(a, ' ').!;
+        if (space) out.push(a, ' ');
         space = false;
-        out.push(a, c).!;
+        out.push(a, c);
     }
 }
 
 // 函数在源码里的签名（pub fn area(w: u32, h: u32) u32，空白合成一个）；params 不为空时记下每个参数在签名里的 [起, 止)
-pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, params: ?*List([2]u32)) []u8 {
-    var s: List(u8) = .{};
+pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, params: ?*RawList([2]u32)) []u8 {
+    var s: RawList(u8) = .{};
     if (fd.is_pub) put(a, &s, "pub ");
     if (fd.is_async) put(a, &s, "async ");
     put(a, &s, "fn ");
@@ -467,51 +467,51 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
         const last = p.value ?? p.ty;
         if (p.is_comptime) put(a, &s, "comptime ");
         collapsed(a, text[p.span.begin..(if (last != null) last.span.end else p.span.end)], &s);
-        if (params != null) params.push(a, .{ begin, s.items.len as u32 }).!;
+        if (params != null) params.push(a, .{ begin, s.items.len as u32 });
     }
     put(a, &s, ")");
     if (fd.ret) |r| {
         put(a, &s, " ");
         collapsed(a, text[r.span.begin..r.span.end], &s);
     }
-    return s.to_owned_slice(a).!;
+    return s.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 转储
 
-fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) !void {
+fn dump_doc(a: mem.Allocator, out: *RawList(u8), d: ?DocComment) !void {
     const doc = d;
     if (doc == null) {
-        try out.append_slice(a, "  none\n");
+        out.append_slice(a, "  none\n");
         return;
     }
-    try out.append_slice(a, "  span ");
+    out.append_slice(a, "  span ");
     try ast.put_span(a, out, doc.span);
-    try out.append_slice(a, "\n  summary ");
+    out.append_slice(a, "\n  summary ");
     try ast.quote(a, out, doc.summary);
-    try out.append_slice(a, "\n  body ");
+    out.append_slice(a, "\n  body ");
     try ast.quote(a, out, doc.body);
-    try out.append_slice(a, "\n");
+    out.append_slice(a, "\n");
     for t in doc.tags {
-        try out.append_slice(a, "  tag ");
+        out.append_slice(a, "  tag ");
         try ast.quote(a, out, t.tag);
-        try out.append_slice(a, " ");
+        out.append_slice(a, " ");
         try ast.quote(a, out, t.name);
-        try out.append_slice(a, " ");
+        out.append_slice(a, " ");
         try ast.quote(a, out, t.text);
-        try out.append_slice(a, " ");
+        out.append_slice(a, " ");
         try ast.put_span(a, out, t.span);
-        try out.append_slice(a, "\n");
+        out.append_slice(a, "\n");
     }
-    try out.append_slice(a, "  markdown ");
+    out.append_slice(a, "  markdown ");
     try ast.quote(a, out, doc.markdown(a));
-    try out.append_slice(a, "\n");
+    out.append_slice(a, "\n");
 }
 
 // “种类 名字 起”一行
-fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, begin: u32) !void {
-    try out.append_slice(a, what);
-    try out.append_slice(a, " ");
+fn head(a: mem.Allocator, out: *RawList(u8), what: []const u8, name: []const u8, begin: u32) !void {
+    out.append_slice(a, what);
+    out.append_slice(a, " ");
     try ast.quote(a, out, name);
     var buf: [16]u8 = undefined;
     var n: usize = 0;
@@ -522,12 +522,12 @@ fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, be
         x /= 10;
         if (x == 0) break;
     }
-    try out.append_slice(a, " ");
-    try out.append_slice(a, buf[16 - n ..]);
-    try out.append_slice(a, "\n");
+    out.append_slice(a, " ");
+    out.append_slice(a, buf[16 - n ..]);
+    out.append_slice(a, "\n");
 }
 
-fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) !void {
+fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *RawList(u8), fs: []FieldDecl) !void {
     for fd in fs {
         try head(a, out, "field", fd.name, fd.span.begin);
         try dump_doc(a, out, doc_before(a, f, fd.span.begin));
@@ -541,10 +541,10 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var diags = Diags{ .a };
     const m = parser.parse(al, text, &diags);
     const f = LineIndex.init(al, text).!;
-    var out: List(u8) = .{};
-    out.append_slice(al, "module\n") catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
+    var out: RawList(u8) = .{};
+    out.append_slice(al, "module\n");
     dump_doc(al, &out, module_doc(al, &f)) catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
-    var nodes: List(*Node) = .{};
+    var nodes: RawList(*Node) = .{};
     const run_dump: Fn() ![]u8 = || => {
         for d in m.decls { (try ast.walk(al, d, &nodes)); }
         for n in nodes.items {
@@ -552,15 +552,15 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
                 .fn_decl => |fd| {
                     try head(al, &out, "fn", fd.name, n.span.begin);
                     try dump_doc(al, &out, doc_before(al, &f, n.span.begin));
-                    var ps: List([2]u32) = .{};
+                    var ps: RawList([2]u32) = .{};
                     const sig = fn_signature(al, text, fd, &ps);
-                    out.append_slice(al, "  signature ") catch |err| { ps.deinit(al); return err; };
+                    out.append_slice(al, "  signature ");
                     ast.quote(al, &out, sig) catch |err| { ps.deinit(al); return err; };
                     for p in ps.items {
-                        out.append_slice(al, " ") catch |err| { ps.deinit(al); return err; };
+                        out.append_slice(al, " ");
                         ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] }) catch |err| { ps.deinit(al); return err; };
                     }
-                    out.append_slice(al, "\n") catch |err| { ps.deinit(al); return err; };
+                    out.append_slice(al, "\n");
                     ps.deinit(al);
                 },
                 .var_decl => |vd| {

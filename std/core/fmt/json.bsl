@@ -359,7 +359,7 @@ pub const Parser = struct {
     fn string(self: *Parser) ![]u8 {
         if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
         self.i += 1;
-        var out: collections.List(u8) = .{};
+        var out: collections.RawList(u8) = .{};
         const run_string: Fn() ![]u8 = || => {
             while (true) {
                 // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
@@ -381,7 +381,7 @@ pub const Parser = struct {
                 if (!found) {
                     while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
                 }
-                if (j > start) (try out.append_slice(self.a, self.s[start..j]));
+                if (j > start) (out.append_slice(self.a, self.s[start..j]));
                 self.i = j;
                 if (self.i >= self.s.len) return self.fail(error.unexpected_end);
                 const c = self.s[self.i];
@@ -392,14 +392,14 @@ pub const Parser = struct {
                 const e = self.s[self.i];
                 self.i += 1;
                 switch (e) {
-                    '"' => try out.push(self.a, '"'),
-                    '\\' => try out.push(self.a, '\\'),
-                    '/' => try out.push(self.a, '/'),
-                    'b' => try out.push(self.a, 8),
-                    'f' => try out.push(self.a, 12),
-                    'n' => try out.push(self.a, '\n'),
-                    'r' => try out.push(self.a, '\r'),
-                    't' => try out.push(self.a, '\t'),
+                    '"' => out.push(self.a, '"'),
+                    '\\' => out.push(self.a, '\\'),
+                    '/' => out.push(self.a, '/'),
+                    'b' => out.push(self.a, 8),
+                    'f' => out.push(self.a, 12),
+                    'n' => out.push(self.a, '\n'),
+                    'r' => out.push(self.a, '\r'),
+                    't' => out.push(self.a, '\t'),
                     'u' => {
                         var cp = try self.hex4();
                         if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
@@ -469,29 +469,29 @@ fn any(p: *Parser) !Value {
         p.i += 1;
         try p.enter();
         if (c == '[') {
-            var items: collections.List(Value) = .{};
+            var items = collections.List(Value).init(p.a);
             if (!p.eat(']')) {
                 while (true) {
-                    items.push(p.a, any(p) catch |err| { items.deinit(p.a); p.depth -= 1; return err; }) catch |err| { items.deinit(p.a); p.depth -= 1; return err; };
-                    if (p.next(']') catch |err| { items.deinit(p.a); p.depth -= 1; return err; }) continue;
+                    items.push(any(p) catch |err| { items.deinit(); p.depth -= 1; return err; });
+                    if (p.next(']') catch |err| { items.deinit(); p.depth -= 1; return err; }) continue;
                     break;
                 }
             }
-            const exit_value: !Value = .{ .array = items.to_owned_slice(p.a) catch |err| { items.deinit(p.a); p.depth -= 1; return err; } };
+            const exit_value: !Value = .{ .array = items.to_owned_slice() };
             p.depth -= 1;
             return exit_value;
         }
-        var members: collections.List(Member) = .{};
+        var members = collections.List(Member).init(p.a);
         if (!p.eat('}')) {
             while (true) {
-                const key = p.string() catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
-                p.expect(':') catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
-                members.push(p.a, .{ .key, .value = any(p) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } }) catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
-                if (p.next('}') catch |err| { members.deinit(p.a); p.depth -= 1; return err; }) continue;
+                const key = p.string() catch |err| { members.deinit(); p.depth -= 1; return err; };
+                p.expect(':') catch |err| { members.deinit(); p.depth -= 1; return err; };
+                members.push(.{ .key, .value = any(p) catch |err| { members.deinit(); p.depth -= 1; return err; } });
+                if (p.next('}') catch |err| { members.deinit(); p.depth -= 1; return err; }) continue;
                 break;
             }
         }
-        const exit_value: !Value = .{ .object = members.to_owned_slice(p.a) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } };
+        const exit_value: !Value = .{ .object = members.to_owned_slice() };
         p.depth -= 1;
         return exit_value;
     }
@@ -525,7 +525,7 @@ fn value(T: type, p: *Parser) !T {
         p.ws();
         const start = p.i;
         try p.skip();
-        return Raw{ .text = try mem.dupe(p.a, u8, p.s[start..p.i]) };
+        return Raw{ .text = mem.dupe(p.a, u8, p.s[start..p.i]) };
     } else if (#type_kind(T) == .bool) {
         if (p.word("true")) return true;
         if (p.word("false")) return false;
@@ -548,20 +548,18 @@ fn value(T: type, p: *Parser) !T {
         if (#elem(T) == u8) return try p.string();
         try p.expect('[');
         try p.enter();
-        var list: collections.List(#elem(T)) = .{};
+        var list = collections.List(#elem(T)).init(p.a);
         if (!p.eat(']')) {
             while (true) {
                 const at = p.push_index(list.items.len);
-                list.push(p.a, value(#elem(T), p) catch |err| { list.deinit(p.a); return err; }) catch |err| { list.deinit(p.a); return err; };
+                list.push(value(#elem(T), p) catch |err| { list.deinit(); return err; });
                 p.pop(at);
-                if (p.next(']') catch |err| { list.deinit(p.a); return err; }) continue;
+                if (p.next(']') catch |err| { list.deinit(); return err; }) continue;
                 break;
             }
         }
         p.depth -= 1;
-        const exit_value: !T = list.to_owned_slice(p.a);
-        if (exit_value) |_| {} else |_| { list.deinit(p.a); }
-        return exit_value;
+        return list.to_owned_slice();
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
         try p.expect('[');
@@ -844,7 +842,7 @@ pub fn write_string(w: io.Writer, s: []const u8) !void {
 
 // 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
 pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
-    var out: collections.List(u8) = .{};
+    var out: collections.RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     write_string(w.writer(), s) catch { out.deinit(a); return error.out_of_memory; };
     const outcome: ![]u8 = out.to_owned_slice(a);
@@ -905,19 +903,19 @@ fn ascii_upper(c: u8) u8 {
 }
 
 // 码点编成 UTF-8
-fn utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) !void {
+fn utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) !void {
     if (cp < 0x80) return out.push(a, cp as u8);
     if (cp < 0x800) {
-        try out.push(a, (0xC0 | (cp >> 6)) as u8);
+        out.push(a, (0xC0 | (cp >> 6)) as u8);
         return out.push(a, (0x80 | (cp & 0x3F)) as u8);
     }
     if (cp < 0x10000) {
-        try out.push(a, (0xE0 | (cp >> 12)) as u8);
-        try out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
+        out.push(a, (0xE0 | (cp >> 12)) as u8);
+        out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
         return out.push(a, (0x80 | (cp & 0x3F)) as u8);
     }
-    try out.push(a, (0xF0 | (cp >> 18)) as u8);
-    try out.push(a, (0x80 | ((cp >> 12) & 0x3F)) as u8);
-    try out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
+    out.push(a, (0xF0 | (cp >> 18)) as u8);
+    out.push(a, (0x80 | ((cp >> 12) & 0x3F)) as u8);
+    out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
     return out.push(a, (0x80 | (cp & 0x3F)) as u8);
 }

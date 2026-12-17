@@ -1,6 +1,6 @@
 // 常量数组由模块保存。空切片可以作为可写列表的初值，非空可写切片仍要有独立存储。
 import std.io;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 import std.core.mem;
 
 const Pair = struct { label: []const u8, values: [2]u32 };
@@ -31,7 +31,7 @@ fn items() []const Item {
 }
 
 @inline(.never)
-fn empty_list() List(u32) {
+fn empty_list() RawList(u32) {
     return .{};
 }
 
@@ -93,7 +93,7 @@ pub fn main() void {
     const alloc = mem.c_allocator();
     var list = empty_list();
     if (list.items.len != 0 or list.cap != 0) #panic("initial list");
-    list.push(alloc, 42) catch #panic("allocation");
+    list.push(alloc, 42);
     const result = list.items[0];
     list.deinit(alloc);
     if (result != 42) #panic("list");

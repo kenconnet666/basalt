@@ -19,7 +19,7 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.co;
-import std.core.collections.{List};
+import std.core.collections.{RawList};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
 pub const Address = struct {
@@ -163,10 +163,10 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
         name[i] = c;
     }
     name[host.len] = 0;
-    var out: List(Address) = .{};
+    var out: RawList(Address) = .{};
     sock_lookup(a, &name, port, &out) catch |err| { out.deinit(a); return err; }; // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
     if (out.items.len == 0) { out.deinit(a); return error.address_not_available; };
-    const outcome: ![]Address = out.to_owned_slice(a) catch { out.deinit(a); return error.system_resources; };
+    const outcome: ![]Address = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }

@@ -1,10 +1,10 @@
 // 一个字节不够容纳 Arena。即使拿到指针只会立即释放，失败也必须可见。
 import std.core.mem;
 
-// 分配失败一层层交上去：追踪从 mem.create 里起
+// 分配失败一层层交上去（要接住用 try_create）：追踪从 mem.try_create 里起
 
 fn setup(a: mem.Allocator) !void {
-    const arena = mem.create(a, mem.Arena) catch return error.out_of_memory;
+    const arena = try mem.try_create(a, mem.Arena);
     mem.destroy(a, arena);
     return;
 }

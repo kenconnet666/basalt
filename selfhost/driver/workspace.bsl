@@ -13,7 +13,7 @@ import std.io;
 import std.io.process;
 import std.thread;
 import std.core.json;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import .build;
 
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
@@ -39,22 +39,22 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
             bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
             return &.{};
         }
-        var out: List([]const u8) = .{};
+        var out = List([]const u8).init(a);
         for m in ms.array {
             if (!(m == .string)) {
                 bad("members are folders (strings)");
-                free(a, out.to_owned_slice(a).!);
+                free(a, out.to_owned_slice());
                 return &.{};
             }
             const pj = io.path.join(al, io.path.join(al, dir, m.string).!, "package.jsonc").!;
             if (!(io.blocking().stat(pj) catch null != null)) {
-                bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc").!);
-                free(a, out.to_owned_slice(a).!);
+                bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc"));
+                free(a, out.to_owned_slice());
                 return &.{};
             }
-            out.push(a, mem.dupe(a, u8, m.string).!).!;
+            out.push(mem.dupe(a, u8, m.string));
         }
-        return out.to_owned_slice(a).!;
+        return out.to_owned_slice();
     };
     const outcome = run_members();
     arena.deinit();
@@ -97,22 +97,22 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         return 1;
     }
     const per = #max(1, thread.cpu_count() / ms.len);
-    var jobs: List(Member) = .{};
+    var jobs: RawList(Member) = .{};
     for m in ms {
-        var argv: List([]const u8) = .{};
-        argv.append_slice(al, &.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}").! }).!;
+        var argv = List([]const u8).init(al);
+        argv.append_slice(&.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}") });
         // 各用各的输出目录、共用缓存
         const sub = io.path.safe_name(al, m).!;
-        argv.push(al, fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}").!).!;
-        argv.push(al, fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache").!).!;
+        argv.push(fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}"));
+        argv.push(fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache"));
         for x in args {
             if (x == dir or x.starts_with("--jobs=") or x.starts_with("--out-dir=") or x.starts_with("--cache-dir=")) continue;
-            argv.push(al, x).!;
+            argv.push(x);
         }
-        jobs.push(al, .{ .argv = argv.to_owned_slice(al).! }).!;
+        jobs.push(al, .{ .argv = argv.to_owned_slice() });
     }
-    var threads: List(?thread.Thread(void)) = .{};
-    for *j in jobs.items { threads.push(al, thread.spawn(a, .{ .name = "member" }, Member.go, .{j}) catch null).!; }
+    var threads = List(?thread.Thread(void)).init(al);
+    for *j in jobs.items { threads.push(thread.spawn(a, .{ .name = "member" }, Member.go, .{j}) catch null); }
     for *t, k in threads.items, [0..) {
         if (t.*) |*x| x.join() else jobs.items[k].go(); // 起不了线程：在这里跑
     }
@@ -131,7 +131,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         j.err.deinit(heap.gpa());
     }
     const exit_value = rc;
-    threads.deinit(al);
+    threads.deinit();
     jobs.deinit(al);
     arena.deinit();
     return exit_value;
@@ -140,19 +140,19 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
 // 一个成员的子进程：输出攒在这里（在工作线程上跑：用线程安全的 gpa）
 const Member = struct {
     argv: []const []const u8,
-    out: List(u8) = .{},
-    err: List(u8) = .{},
+    out: RawList(u8) = .{},
+    err: RawList(u8) = .{},
     code: u32 = 0,
 
     fn go(self: *Member) void {
         const g = heap.gpa();
         var res = process.run(io.blocking(), g, .{ .argv = self.argv }) catch {
-            self.err.append_slice(g, "error: running the member failed\n").!;
+            self.err.append_slice(g, "error: running the member failed\n");
             self.code = 1;
             return;
         };
-        self.out.append_slice(g, res.stdout).!;
-        self.err.append_slice(g, res.stderr).!;
+        self.out.append_slice(g, res.stdout);
+        self.err.append_slice(g, res.stderr);
         self.code = res.code;
         res.deinit(g);
     }

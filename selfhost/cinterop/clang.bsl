@@ -259,7 +259,7 @@ pub const Api = struct {
     // CXString → 从 a 分配的一份（libclang 的那份放掉）
     pub fn take(self: *const Api, a: mem.Allocator, s: String) []const u8 {
         const p = self.get_c_string(s) ?? { const outcome: []const u8 = ""; self.dispose_string(s); return outcome; };
-        const outcome: []const u8 = mem.dupe(a, u8, c.span(p)).!;
+        const outcome: []const u8 = mem.dupe(a, u8, c.span(p));
         self.dispose_string(s);
         return outcome;
     }
@@ -274,11 +274,11 @@ pub const Clang = struct {
     pub fn open(a: mem.Allocator, toolchain_root: []const u8) ?Clang {
         // 包的目录名跟 codegen/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
         const path = if (builtin.os == .windows)
-            fmt.alloc_print(a, $"{toolchain_root}/llvm-sdk-{version}/bin/libclang.dll").!
+            fmt.alloc_print(a, $"{toolchain_root}/llvm-sdk-{version}/bin/libclang.dll")
         else if (builtin.os == .macos)
-            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib").!
+            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib")
         else
-            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so").!;
+            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so");
         var lib = sys.Library.open(path) catch { mem.free(a, path); return null; };
         const api = Api.load(&lib) catch {
             lib.deinit();

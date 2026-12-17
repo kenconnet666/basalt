@@ -20,7 +20,7 @@ import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.json;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{RawList, HashMap};
 import .framing;
 
 // 标准的错误码（JSON-RPC 2.0；request_cancelled 是 LSP 加的）
@@ -84,7 +84,7 @@ pub const Request = struct {
         if (json.parse_diag(T, self.msg.a, text, self.msg.opts, &d)) |v| {
             return v;
         } else |e| {
-            const why = fmt.alloc_print(self.msg.a, $"invalid params: {#error_name(e)} at {d.path()}") catch "invalid params";
+            const why = fmt.alloc_print(self.msg.a, $"invalid params: {#error_name(e)} at {d.path()}");
             self.fail(invalid_params, why) catch {};
             return null;
         }
@@ -93,7 +93,7 @@ pub const Request = struct {
     // 回结果（json.write 写得出的任何值）
     pub fn reply(self: *Request, result: $T) !void {
         self.replied = true;
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
         write_reply(w.writer(), self.id, result, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
         const exit_value: !void = self.ep.send(body.items);
@@ -110,7 +110,7 @@ pub const Request = struct {
     // 回错误，带 data（json.write 写得出的任何值，按 ep.json 写）
     pub fn fail_with(self: *Request, code: i64, message: []const u8, data: $D) !void {
         self.replied = true;
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
         write_error_data(w.writer(), self.id, code, message, data, self.ep.json) catch { body.deinit(self.ep.a); return error.out_of_memory; };
         const exit_value: !void = self.ep.send(body.items);
@@ -195,7 +195,7 @@ pub const Endpoint = struct {
 
     // 发通知
     pub fn notify(self: *Endpoint, method: []const u8, params: $P) !void {
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), null, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         const exit_value: !void = self.send(body.items);
@@ -208,16 +208,16 @@ pub const Endpoint = struct {
         var wt = Waiter{};
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         var g = self.state_lock.lock(self.fs);
-        self.pending.put(self.a, id, &wt) catch { g.deinit(); return error.out_of_memory; };
+        self.pending.put(self.a, id, &wt);
         g.deinit();
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         self.send(body.items) catch |cause| { body.deinit(self.a); return cause; };
         wt.done.wait(self.fs);
         const run_call: Fn() !Reply(R) = || => {
             if (wt.code) |code| {
-                const msg = mem.dupe(a, u8, wt.message) catch return error.out_of_memory;
+                const msg = mem.dupe(a, u8, wt.message);
                 return .{ .err = .{ .code, .message = msg } };
             }
             const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
@@ -234,7 +234,7 @@ pub const Endpoint = struct {
     // 不关心结果的请求（LSP 的 client/registerCapability 这类）用这个
     pub fn call_detached(self: *Endpoint, method: []const u8, params: $P) !void {
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         const exit_value: !void = self.send(body.items);
@@ -244,7 +244,7 @@ pub const Endpoint = struct {
 
     // 一条消息：请求交给任务，通知就地处理，回复配上等它的 call
     fn dispatch(self: *Endpoint, h: Handler, body: []const u8) !void {
-        const arena = mem.create(self.a, mem.Arena) catch return error.out_of_memory;
+        const arena = mem.create(self.a, mem.Arena);
         arena.* = mem.Arena.init(self.a);
         var handed = false; // 交给请求的任务了：任务做完再放
 
@@ -264,10 +264,7 @@ pub const Endpoint = struct {
         if (env.method) |method| {
             const msg = Message{ .method, .params_raw = env.params, .a = al, .opts = self.json };
             if (env.id) |id| {
-                const req = mem.create(self.a, Request) catch { if (!handed) {
-                    arena.deinit();
-                    mem.destroy(self.a, arena);
-                } return error.out_of_memory; };
+                const req = mem.create(self.a, Request);
                 req.* = .{ .msg, .id, .ep = self, .arena };
                 if (h.in_order(method)) { // 就地按顺序处理（serve 放掉这条消息的东西）
                     req.in_order = true;
@@ -281,15 +278,7 @@ pub const Endpoint = struct {
                 }
                 // 拿着 state_lock 起任务、记票：阻塞版的线程马上就跑，它做完以前要先拿这把锁（forget），req 不会在记票之前被放掉
                 var g = self.state_lock.lock(self.fs);
-                self.running.put(self.a, id.text, req) catch {
-                    mem.destroy(self.a, req);
-                    g.deinit();
-                    if (!handed) {
-                        arena.deinit();
-                        mem.destroy(self.a, arena);
-                    }
-                    return error.out_of_memory;
-                };
+                self.running.put(self.a, id.text, req);
                 if (self.group.spawn_unit(serve, .{ self, h, req })) |t| {
                     req.ticket = t;
                     handed = true;
@@ -342,10 +331,10 @@ pub const Endpoint = struct {
         } return; }
         if (env.error_) |eo| {
             wt.code = eo.code;
-            wt.message = mem.dupe(self.a, u8, eo.message) catch &.{};
+            wt.message = mem.dupe(self.a, u8, eo.message);
         } else {
             const text = if (env.result) |r| r.text else "null";
-            wt.result = mem.dupe(self.a, u8, text) catch &.{};
+            wt.result = mem.dupe(self.a, u8, text);
         }
         wt.done.set(self.fs);
         if (!handed) {
@@ -379,7 +368,7 @@ pub const Endpoint = struct {
     }
 
     fn send_error(self: *Endpoint, id: json.Raw, code: i64, message: []const u8) !void {
-        var body: List(u8) = .{};
+        var body: RawList(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_error(w.writer(), id, code, message) catch { body.deinit(self.a); return error.out_of_memory; };
         const exit_value: !void = self.send(body.items);
@@ -493,7 +482,7 @@ const Seen = struct {
 test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON、形状不对；通知按顺序处理" {
     const a = testing.allocator();
     const fs = io.blocking();
-    var input: List(u8) = .{};
+    var input: RawList(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
     framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}") catch |cause| { input.deinit(a); return cause; };
     framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}") catch |cause| { input.deinit(a); return cause; };
@@ -502,7 +491,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     framing.write(iw.writer(), .content_length, "{not json") catch |cause| { input.deinit(a); return cause; };
     framing.write(iw.writer(), .content_length, "[1,2]") catch |cause| { input.deinit(a); return cause; };
     var src = io.BytesReader.init(input.items);
-    var output: List(u8) = .{};
+    var output: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &output, .a };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
@@ -550,10 +539,10 @@ const Echo = struct {
     fs: io.Io,
     a: mem.Allocator,
     back: *io.Queue([]u8),
-    pending: List(u8) = .{},
+    pending: RawList(u8) = .{},
 
     pub fn write(self: *Echo, bytes: []const u8) !void {
-        self.pending.append_slice(self.a, bytes) catch return error.out_of_memory;
+        self.pending.append_slice(self.a, bytes);
         var src = io.BytesReader.init(self.pending.items);
         var r = framing.Reader{ .r = src.reader() };
         const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; });
@@ -561,15 +550,15 @@ const Echo = struct {
         var arena = mem.Arena.init(self.a);
         const run_write: Fn() !void = || => {
             const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
-            var out: List(u8) = .{};
+            var out: RawList(u8) = .{};
             var ow = io.ListWriter{ .list = &out, .a = self.a };
             if (req.method == "double") {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}") catch return error.out_of_memory) catch {};
+                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}")) catch {};
             } else {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}") catch return error.out_of_memory) catch {};
+                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}")) catch {};
             }
             self.pending.clear();
-            const chunk = out.to_owned_slice(self.a) catch return error.out_of_memory;
+            const chunk = out.to_owned_slice(self.a);
             self.back.put(self.fs, chunk) catch {};
         };
         const result_value = run_write();
@@ -614,7 +603,7 @@ fn run_ep(ep: *Endpoint, h: Handler) void {
 test "call：发请求等回复（结果和对面的错误）；call_detached 不等，回复丢掉" {
     const a = testing.allocator();
     const fs = io.blocking();
-    var q = try io.Queue([]u8).init(a, 16);
+    var q = io.Queue([]u8).init(a, 16);
     var echo = Echo{ .fs, .a, .back = &q };
     var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};

@@ -17,7 +17,7 @@ Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Li
 *//
 
 import std.core.mem;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{RawList, HashMap};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
 
@@ -35,15 +35,15 @@ pub const Watcher = struct {
     buf: []u64, // 系统写进来的原始事件（按 8 字节对齐）
     have: usize, // buf 里有几个字节
     at: usize, // 下一个事件的偏移
-    path: List(u8), // 刚报的那个变化的路径
+    path: RawList(u8), // 刚报的那个变化的路径
     last_kind: ChangeKind,
-    last_path: List(u8), // 这一批里上一个报过的（去重）
+    last_path: RawList(u8), // 这一批里上一个报过的（去重）
     root: []u8, // Linux：监视的目录（递归时补监视用）
     dirs: HashMap(i32, []u8), // Linux：监视号 → 相对的目录（根是空的）
 
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) !Watcher {
-        const buf = mem.alloc(a, u64, 8192) catch return error.out_of_memory; // 64 KB
-        const root = mem.dupe(a, u8, dir) catch { mem.free(a, buf); return error.out_of_memory; };
+        const buf = mem.alloc(a, u64, 8192); // 64 KB
+        const root = mem.dupe(a, u8, dir);
         var w = Watcher{
             .a,
             .handle = io.watch_open(dir) catch |err| { mem.free(a, root); mem.free(a, buf); return err; },
@@ -109,7 +109,7 @@ pub const Watcher = struct {
         if (kind == self.last_kind and self.path.items == self.last_path.items) return null;
         self.last_kind = kind;
         self.last_path.clear();
-        self.last_path.append_slice(self.a, self.path.items) catch return error.out_of_memory;
+        self.last_path.append_slice(self.a, self.path.items);
         return Change{ .kind, .path = self.path.items };
     }
 };

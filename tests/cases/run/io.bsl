@@ -58,7 +58,7 @@ test "buf_print and alloc_print" {
     var tiny: [3]u8 = undefined;
     try #expect_error(error.no_space, fmt.buf_print(&tiny, $"{12345}"));
     const a = testing.allocator();
-    const name = try fmt.alloc_print(a, $"frame_{7:03}.png");
+    const name = fmt.alloc_print(a, $"frame_{7:03}.png");
     #expect(name == "frame_007.png") catch |err| { mem.free(a, name); return err; };
     mem.free(a, name);
 }
