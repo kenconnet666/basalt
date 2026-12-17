@@ -6,12 +6,13 @@ const Data = struct { value: u32 };
 @flags
 const Bits = enum(u8) { read, write };
 
-fn bad_number(v: !u32) void { // #error(S002): needs a non-flags enum
-    _ = v;
+// !T（T 不是枚举）是“可能出错的 T”（errors.md），不能用 _ = 丢掉
+fn inferred_number(v: !u32) void {
+    _ = v; // #error(S002): cannot discard
 }
 
-fn bad_record(v: !Data) void { // #error(S002): needs a non-flags enum
-    _ = v;
+fn inferred_record(v: !Data) void {
+    _ = v; // #error(S002): cannot discard
 }
 
 fn bad_flags(v: !Bits) void { // #error(S002): needs a non-flags enum
