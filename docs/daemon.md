@@ -97,7 +97,7 @@
   （`selfhost/ide/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；
   program 给 .bsl 时先编调试档；断点写 `main.bsl:12`、函数名，后面可以跟 ` if x >= 2`；每次停下给停的地方、调用栈、源码、局部变量和程序的新输出。
   调试器要求起进程和等事件是同一个线程，MCP 的调用是并发的：会话放在专用线程里，调用把命令投过去、等它做完（排队，一次一份）；
-  程序的输出经管道由另一个线程读进缓冲（只留前 64 KiB）。项目级的登记在仓库根的 `.mcp.json`（`build/win-debug/basalt.exe mcp`，
+  程序的输出经管道由另一个线程读进缓冲（只留前 64 KiB）。项目级的登记在仓库根的 `.mcp.json`（`build\win-debug\basalt.exe mcp`：Windows 起程序时带正斜杠的相对路径不按工作目录找，写反斜杠；
   用这份仓库编出来的编译器和 std；重编时正在跑的 exe 先改名挪开，不挡构建）。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
   `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、
