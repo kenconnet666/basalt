@@ -1,4 +1,4 @@
-// 旧关键字现在可以作标识符。嵌套调用按源码顺序各算一次，明确退出时执行清理。
+// inline 可以作标识符。嵌套调用按源码顺序各算一次，明确退出时执行清理。
 // #output: paths 123 1243
 // #release
 import std.io;
@@ -20,8 +20,8 @@ fn add(a: u32, b: u32) u32 {
 
 fn nested(fail: bool) Failure!u32 {
     const run_nested: Fn() Failure!u32 = || => {
-        const try = step(1, false) catch |err| return err;
-        const inline = add(try, step(2, fail) catch |err| return err);
+        const tried = step(1, false) catch |err| return err;
+        const inline = add(tried, step(2, fail) catch |err| return err);
         return inline;
     };
     const outcome = run_nested();

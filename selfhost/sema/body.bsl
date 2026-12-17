@@ -59,6 +59,7 @@ pub const Body = struct {
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
     live_errdefers: u32 = 0,
+    keep_optional: bool = false, // 过渡期：.? / orelse / ?. / == null / 捕获的左边不缩小（删旧写法时去掉）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
@@ -101,14 +102,29 @@ pub const Body = struct {
     pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
         if (cond.data != .compare) return;
         const cmp = cond.data.compare;
+        if (cmp.lhs.data == .opt_has and cmp.rhs.data == .bool_ and !cmp.rhs.data.bool_) { // x == null / x != null
+            const o = cmp.lhs.data.opt_has;
+            const has = yes == (cmp.op == .ne);
+            if (has and o.data == .local and !o.data.local.is_mut) self.facts.push(self.al(), .{ .local = o.data.local, .variant = 1, .matches = true }).!;
+            return;
+        }
         if ((cmp.op != .eq and cmp.op != .ne) or cmp.lhs.data != .tag_of or cmp.rhs.data != .int) return;
         const base = cmp.lhs.data.tag_of;
         if (base.data != .local or base.data.local.is_mut or base.ty.data != .union_ or !base.ty.data.union_.choice) return;
+        // （可空值 ?T 的判空在下面的 assume_optional）
         self.facts.push(self.al(), .{ .local = base.data.local, .variant = cmp.rhs.data.int as u32, .matches = yes == (cmp.op == .eq) }).!;
     }
 
     pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
-        if (self.facts.items.len == 0 or l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
+        if (self.facts.items.len == 0) return null;
+        if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
+            if (self.keep_optional) return null;
+            for f in self.facts.items {
+                if (f.local == l and f.matches) return mk(self, l.ty.data.optional, span, .{ .opt_value = .{ .opt = local_ref(self, l, span), .checked = false } });
+            }
+            return null;
+        }
+        if (l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
         var remaining: ?u32 = null;
         const variants = l.ty.data.union_.variants.items;
         for _, i in variants, [0..) {
@@ -3075,7 +3091,7 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
     payload.* = null;
     err.* = null;
     const tt = b.tt();
-    const o = check(b, cond, null);
+    const o = check_optional(b, cond);
     if (o.ty.data == .error_union) {
         const eu = o.ty.data.error_union;
         if (else_c == null) rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");

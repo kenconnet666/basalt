@@ -861,7 +861,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const false_ = mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
         const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
-        const o = check(b, other, null);
+        const o = check_optional(b, other);
         if (o.ty.data == .union_ and o.ty.data.union_.choice) return choice_test(b, n, o, if (bin.lhs.data == .null_lit) bin.lhs else bin.rhs, c);
         if (o.ty.data != .optional) {
             if (!is_err(o.ty)) rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
@@ -1535,7 +1535,7 @@ fn pending_opt_link(b: *Body, n0: *ast.Node) ?*ast.Node {
 fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
     const tt = b.tt();
     const lf = link.data.field;
-    const o = check(b, lf.base, null);
+    const o = check_optional(b, lf.base);
     if (o.ty.data != .optional) {
         if (!is_err(o.ty)) {
             rep(b, "S002", lf.name_span, $"'?.' needs an optional on the left, found {tname(b, o.ty)} (write '.')");
@@ -2223,8 +2223,18 @@ pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.
 }
 
 // x.?：取可选的值，没有值就停（debug 档查）
+// 要的是可空值本身：这个名字即使判过空也不缩小
+pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
+    if (n.data != .ident) return check(b, n, null);
+    const outer = b.keep_optional;
+    b.keep_optional = true;
+    const r = check(b, n, null);
+    b.keep_optional = outer;
+    return r;
+}
+
 fn unwrap(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
-    const o = check(b, base, null);
+    const o = check_optional(b, base);
     if (o.ty.data != .optional) {
         if (!is_err(o.ty)) rep(b, "S002", n.span, $"'.?' needs an optional, found {tname(b, o.ty)}");
         return error_expr(b, n.span);
@@ -2462,7 +2472,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
 fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     b.runtime_depth += 1;
     const tt = b.tt();
-    const a = check(b, bin.lhs, null);
+    const a = check_optional(b, bin.lhs);
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) {
             const hint = if (a.ty.data == .error_union) ": handle the error first with 'catch'" else "";
