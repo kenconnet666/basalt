@@ -118,8 +118,29 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     return .{ bt, bf };
 }
 
+// BIR 的条件跳转：开了覆盖率时同 cond_br 跳到两个插了计数的块、返回它们（调用方在里面跳到各自的去处，块参数按它们记来处）；
+// 没开的什么都不生成、返回 null（调用方自己跳，hint 标 #unpredictable）
+pub fn split(e: *Emitter, c: *llvm.Value, cond: ?*hir.Expr) ?[2]*llvm.BasicBlock {
+    const st = if (e.cov) |*s| s else null;
+    const span = if (cond != null) cond.span else Span{};
+    if (st == null or !on(e, span.unit)) return null;
+    const tc = st.counters;
+    st.counters += 2;
+    const p1 = pos(e, span.unit, span.begin);
+    const p2 = pos(e, span.unit, span.end);
+    st.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] });
+    const bt = e.new_block("cov.true");
+    const bf = e.new_block("cov.false");
+    hint(e, e.cond_br(c, bt, bf), cond);
+    e.at_end(bt);
+    increment(e, st, tc);
+    e.at_end(bf);
+    increment(e, st, tc + 1);
+    return .{ bt, bf };
+}
+
 // 条件是 #unpredictable(c)（或者分支体里 #branch_hint(.unpredictable) 换算来的）：跳转标 !unpredictable
-fn hint(e: *Emitter, br: *llvm.Value, cond: ?*hir.Expr) void {
+pub fn hint(e: *Emitter, br: *llvm.Value, cond: ?*hir.Expr) void {
     const x = cond ?? return;
     if (x.data == .intrinsic and x.data.intrinsic.op == .unpredictable) e.mark_unpredictable(br);
 }

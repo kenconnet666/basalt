@@ -438,7 +438,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null, .bir = cfg.bir and !sp.coverage, .bir_dump = false });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null, .bir = cfg.bir, .bir_dump = false });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n"));
         return false;

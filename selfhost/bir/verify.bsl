@@ -424,6 +424,7 @@ const Check = struct {
                 }
             },
             .atomic => |a| (try self.atomic(a, at, v.ty)),
+            .count => if (v.ty.data != .void_) return error.type,
             .asm => |a| { // 操作数的类型检查器查过（整数、浮点、指针、向量）
                 for id0 in a.args { _ = try self.use(id0, at); }
                 if (!ir.result(v.ty)) return error.type;
@@ -1435,7 +1436,7 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     try #expect_error(error.unreachable_block, verify(&f));
 }
 
-test "BIR：128 位整数按完整位宽验常量，宽原子和超宽枚举仍回退" {
+test "BIR：128 位整数按完整位宽验常量，宽原子同检查器，超宽枚举仍回退" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -1450,8 +1451,8 @@ test "BIR：128 位整数按完整位宽验常量，宽原子和超宽枚举仍�
         const t = tt.int_t(128, signed, false);
         const tag = tt.new_enum();
         tag.data.enum_.tag = t;
-        try #expect(ir.passable(t) and !ir.atomic_type(t));
-        try #expect(ir.passable(tag) and !ir.atomic_type(tag));
+        try #expect(ir.passable(t) and ir.atomic_type(t) == hir.atomic_type(t));
+        try #expect(ir.passable(tag) and ir.atomic_type(tag) == hir.atomic_type(tag));
         const shift: u9 = if (signed) 127 else 128;
         const limit = (1 as i512) << shift;
         const min = if (signed) -limit else 0;

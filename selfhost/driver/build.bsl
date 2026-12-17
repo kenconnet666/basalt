@@ -190,10 +190,6 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.package_target) {
         if (load.package_target(a, input)) |t| opts.target = t;
     }
-    if (opts.bir and opts.coverage) {
-        io.eprintln("error: --bir doesn't take coverage yet");
-        return .{ .ok = false };
-    }
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };
     defer b.deinit();
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };

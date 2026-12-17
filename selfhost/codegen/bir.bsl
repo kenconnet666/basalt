@@ -17,6 +17,7 @@ import .debug;
 import .exprs;
 import .intrinsics;
 import .stmts;
+import .coverage;
 
 pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8, note: []const u8 = "") void {
     var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
@@ -437,6 +438,10 @@ const Output = struct {
                 return e.load(exprs.optional_addr(e, t, opt.a.!, u.checked, false, v.span), v.ty);
             },
             .unit, .uninitialized => return .{},
+            .count => |c| {
+                coverage.count(e, c.key, c.from, c.to);
+                return .{};
+            },
             .poison => return if (e.cat(v.ty) == .aggregate) .{ .a = e.new_slot(v.ty, "undef") } else exprs.poison(e, v.ty), // 聚合：一块没写的栈
             .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.!),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
@@ -585,7 +590,17 @@ const Output = struct {
                     if (stmts.loop_md(e, w)) |md| stmts.set_loop(e, br, md);
                 }
             },
-            .branch => |c| _ = e.api.build_cond_br(e.b, self.values[c.cond].a, self.edge(c.yes), self.edge(c.no)),
+            .branch => |c| {
+                const cond = self.values[c.cond].a.!;
+                if (coverage.split(e, cond, c.cover)) |counted| { // --coverage：两条边各插计数
+                    e.at_end(counted[0]);
+                    e.br(self.edge(c.yes));
+                    e.at_end(counted[1]);
+                    e.br(self.edge(c.no));
+                } else {
+                    coverage.hint(e, e.api.build_cond_br(e.b, cond, self.edge(c.yes), self.edge(c.no)), c.cover);
+                }
+            },
         }
     }
 };

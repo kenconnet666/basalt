@@ -88,6 +88,8 @@ pub const Op = union(enum) {
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
     intrinsic: Intrinsic,
+    // --coverage 的一段代码的计数（区域 [from 的开头, to 的末尾)；key 认同一段：清理体每个出口抄一份用同一个计数）；没开覆盖率时不生成
+    count: struct { key: *const anyopaque, from: Span, to: Span },
     asm: struct { template: []const u8, constraints: []const u8, args: []const Id, side_effects: bool }, // #asm：模板、约束串已经是 LLVM 的写法
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
@@ -162,7 +164,8 @@ pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null
 pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
 // latch：回到循环开头的那条边带着循环（@unroll / @vectorize 的属性挂在它上面，同老路径的 llvm.loop）
 pub const Edge = struct { target: Id, args: []const Id = &.{}, latch: ?*hir.While = null };
-pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
+// cover：条件的那段源码（--coverage 时两条边各插计数、映射里记分支区域；#unpredictable 的跳转标 !unpredictable）
+pub const Branch = struct { cond: Id, yes: Edge, no: Edge, cover: ?*hir.Expr = null };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
 pub const Case = struct {
     target: Id,
