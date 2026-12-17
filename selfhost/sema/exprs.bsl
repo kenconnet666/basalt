@@ -2405,7 +2405,8 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
         const ret = fn_body_ret(f);
         if (ret.data != .error_union) {
             const v = check(b, value, expected);
-            if (!is_err(v.ty) and v.ty.data != .error_union) { // 不会出错的值：try 多余（给改法），值照常用
+            const choice = v.ty.data == .union_ and v.ty.data.union_.choice; // 普通的联合：不是错误，也不能隐式传出去
+            if (!is_err(v.ty) and v.ty.data != .error_union and !choice) { // 不会出错的值：try 多余（给改法），值照常用
                 rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, v.ty)}");
                 fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = value.span.begin }, "");
                 return v;

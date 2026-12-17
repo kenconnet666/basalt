@@ -20,7 +20,12 @@ fn make() Res {
     return .{};
 }
 
-fn step() !void {}
+var steps: u32 = 0;
+
+fn step() !void {
+    steps += 1;
+    if (steps > 3) return error.too_many;
+}
 
 async fn managed() co.Gen(u32) {
     var r = make();
@@ -92,7 +97,7 @@ fn adjacent() void {
 }
 
 // 分支里先放了再 return：不漏
-fn branch_release(c: bool) !void {
+fn branch_release(c: bool) void {
     var r = make();
     if (c) {
         r.deinit();
@@ -138,7 +143,7 @@ pub fn main() void {
     drops();
     if (build()) |b| param(b) else |_| {}
     adjacent();
-    branch_release(false) catch {};
+    branch_release(false);
     handed(make());
     _ = look(&h);
     drop_copy(&h);
