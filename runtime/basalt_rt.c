@@ -1008,91 +1008,8 @@ void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg)
 #elif defined(__i386__)
 #error "32-bit Windows isn't a target (docs/plan.md: user decision 2026-12-14)"
 #elif defined(_WIN32)
-// 协程最底下那层（跳板 bs_ctx_start）的 SEH 处理，同系统 CreateFiber 的 BaseFiberStart：协程里出的事（栈溢出、访问违例）沿着它的栈
-// 找不到处理的，到这里交给顶层的过滤器（崩溃处理）。协程的栈到跳板为止，线程入口 RtlUserThreadStart 那层（它调顶层过滤器）不在这条链上，
-// 没有它时协程里崩了不报什么就退出。展开（不是找处理）时不管
-[[gnu::used]] EXCEPTION_DISPOSITION bs_ctx_handler(EXCEPTION_RECORD *rec, void *frame, CONTEXT *ctx, void *dispatch) {
-    (void)frame;
-    (void)dispatch;
-    if (rec->ExceptionFlags & 0x6) return ExceptionContinueSearch; // EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND
-    EXCEPTION_POINTERS p = { rec, ctx };
-    UnhandledExceptionFilter(&p);
-    return ExceptionContinueSearch;
-}
-
+// 有栈协程的切换在 std/core/context.windows-x86_64.bsl（basalt 的裸函数）；这里只剩测试框架跳回用的 bs_jmp_save / restore
 __asm__(".text\n"
-        ".globl bs_ctx_switch\n"
-        ".def bs_ctx_switch; .scl 2; .type 32; .endef\n"
-        "bs_ctx_switch:\n" // rcx = void **from（存自己的栈顶），rdx = void *to
-        "  pushq %rbp\n"
-        "  pushq %rbx\n"
-        "  pushq %rdi\n"
-        "  pushq %rsi\n"
-        "  pushq %r12\n"
-        "  pushq %r13\n"
-        "  pushq %r14\n"
-        "  pushq %r15\n"
-        "  subq $168, %rsp\n" // xmm6..15（160）+ MXCSR、x87 控制字
-        "  movups %xmm6, 0(%rsp)\n"
-        "  movups %xmm7, 16(%rsp)\n"
-        "  movups %xmm8, 32(%rsp)\n"
-        "  movups %xmm9, 48(%rsp)\n"
-        "  movups %xmm10, 64(%rsp)\n"
-        "  movups %xmm11, 80(%rsp)\n"
-        "  movups %xmm12, 96(%rsp)\n"
-        "  movups %xmm13, 112(%rsp)\n"
-        "  movups %xmm14, 128(%rsp)\n"
-        "  movups %xmm15, 144(%rsp)\n"
-        "  stmxcsr 160(%rsp)\n"
-        "  fnstcw 164(%rsp)\n"
-        "  movq %gs:0x30, %r10\n" // TEB
-        "  pushq 0x08(%r10)\n" // StackBase
-        "  pushq 0x10(%r10)\n" // StackLimit
-        "  pushq 0x1478(%r10)\n" // DeallocationStack
-        "  pushq 0x20(%r10)\n" // FiberData
-        "  pushq 0x1748(%r10)\n" // GuaranteedStackBytes（栈溢出时留给处理的，每个协程自己的）
-        "  movq %rsp, (%rcx)\n"
-        "  movq %rdx, %rsp\n"
-        "  movq %gs:0x30, %r10\n"
-        "  popq 0x1748(%r10)\n"
-        "  popq 0x20(%r10)\n"
-        "  popq 0x1478(%r10)\n"
-        "  popq 0x10(%r10)\n"
-        "  popq 0x08(%r10)\n"
-        "  movups 0(%rsp), %xmm6\n"
-        "  movups 16(%rsp), %xmm7\n"
-        "  movups 32(%rsp), %xmm8\n"
-        "  movups 48(%rsp), %xmm9\n"
-        "  movups 64(%rsp), %xmm10\n"
-        "  movups 80(%rsp), %xmm11\n"
-        "  movups 96(%rsp), %xmm12\n"
-        "  movups 112(%rsp), %xmm13\n"
-        "  movups 128(%rsp), %xmm14\n"
-        "  movups 144(%rsp), %xmm15\n"
-        "  ldmxcsr 160(%rsp)\n"
-        "  fldcw 164(%rsp)\n"
-        "  addq $168, %rsp\n"
-        "  popq %r15\n"
-        "  popq %r14\n"
-        "  popq %r13\n"
-        "  popq %r12\n"
-        "  popq %rsi\n"
-        "  popq %rdi\n"
-        "  popq %rbx\n"
-        "  popq %rbp\n"
-        "  ret\n"
-        ".globl bs_ctx_start\n"
-        ".def bs_ctx_start; .scl 2; .type 32; .endef\n"
-        ".seh_proc bs_ctx_start\n"
-        ".seh_handler bs_ctx_handler, @except\n"
-        "bs_ctx_start:\n" // 进来时 [rsp] = 0（展开到这里停），r12 = fn，r13 = arg
-        "  subq $40, %rsp\n"
-        "  .seh_stackalloc 40\n"
-        "  .seh_endprologue\n"
-        "  movq %r13, %rcx\n"
-        "  callq *%r12\n"
-        "  ud2\n"
-        ".seh_endproc\n"
         // bs_jmp_save(buf)：存被调用方保存的寄存器、rsp、返回地址、xmm6..15、MXCSR 和 x87 控制字、TEB 里的栈范围和保证量，返回 0；
         // bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）。不做 SEH 展开：能从协程的栈跳回主栈
         ".globl bs_jmp_save\n"
@@ -1173,63 +1090,9 @@ __asm__(".text\n"
         "  movl $1, %eax\n"
         "  jmpq *72(%rcx)\n");
 
-// 从下往上：GuaranteedStackBytes、FiberData、DeallocationStack、StackLimit、StackBase、168 字节的 xmm / MXCSR / 控制字、
-// r15 r14 r13 r12 rsi rdi rbx rbp、ret 到 bs_ctx_start、它的返回地址 0（在 top - 8，进跳板时 rsp ≡ 8 mod 16，同普通的函数入口）
-void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
-    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
-    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
-    uint64_t *s = (uint64_t *)(top - 8) - 35;
-    memset(s, 0, 36 * sizeof *s);
-    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
-    s[0] = (uint64_t)st->guarantee; // GuaranteedStackBytes
-    s[1] = (uint64_t)(uintptr_t)tib->FiberData;
-    s[2] = (uint64_t)(uintptr_t)st->base; // DeallocationStack：保留的起点
-    s[3] = (uint64_t)(uintptr_t)st->limit; // StackLimit：提交到哪（按需提交，内核往下挪保护页时改它）
-    s[4] = (uint64_t)((uintptr_t)st->lo + st->size); // StackBase
-    s[25] = 0x1F80 | ((uint64_t)0x027F << 32); // MXCSR、x87 控制字（Win64 的默认值）
-    s[28] = (uint64_t)(uintptr_t)arg; // r13
-    s[29] = (uint64_t)(uintptr_t)fn; // r12
-    s[34] = (uint64_t)(uintptr_t)bs_ctx_start;
-    return s;
-}
 #else
+// 有栈协程的切换在 std/core/context.x86_64.bsl（basalt 的裸函数）；这里只剩测试框架跳回用的 bs_jmp_save / restore
 __asm__(".text\n"
-        ".globl bs_ctx_switch\n"
-        ".type bs_ctx_switch, @function\n"
-        "bs_ctx_switch:\n" // rdi = void **from，rsi = void *to
-        "  pushq %rbp\n"
-        "  pushq %rbx\n"
-        "  pushq %r12\n"
-        "  pushq %r13\n"
-        "  pushq %r14\n"
-        "  pushq %r15\n"
-        "  subq $8, %rsp\n"
-        "  stmxcsr (%rsp)\n"
-        "  fnstcw 4(%rsp)\n"
-        "  movq %rsp, (%rdi)\n"
-        "  movq %rsi, %rsp\n"
-        "  ldmxcsr (%rsp)\n"
-        "  fldcw 4(%rsp)\n"
-        "  addq $8, %rsp\n"
-        "  popq %r15\n"
-        "  popq %r14\n"
-        "  popq %r13\n"
-        "  popq %r12\n"
-        "  popq %rbx\n"
-        "  popq %rbp\n"
-        "  ret\n"
-        ".size bs_ctx_switch, .-bs_ctx_switch\n"
-        ".globl bs_ctx_start\n"
-        ".type bs_ctx_start, @function\n"
-        "bs_ctx_start:\n" // r12 = fn，r13 = arg
-        "  .cfi_startproc\n"
-        "  .cfi_undefined rip\n"
-        "  movq %r13, %rdi\n"
-        "  subq $8, %rsp\n"
-        "  callq *%r12\n"
-        "  ud2\n"
-        "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
         // bs_jmp_save / bs_jmp_restore：同 Windows 那份（SysV 没有要保存的 xmm、没有 TEB）；布局一样，用到的格子少
         ".globl bs_jmp_save\n"
         ".type bs_jmp_save, @function\n"
@@ -1264,31 +1127,18 @@ __asm__(".text\n"
         "  movl $1, %eax\n"
         "  jmpq *72(%rdi)\n"
         ".size bs_jmp_restore, .-bs_jmp_restore\n");
-
-// 从下往上：MXCSR 和 x87 控制字、r15 r14 r13 r12 rbx rbp、ret 到 bs_ctx_start、它的返回地址 0（在 top - 8）
-void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
-    uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
-    (void)st; // 只有 Windows 的两份用（TEB 里的栈范围）
-    uint64_t *s = (uint64_t *)(top - 8) - 8;
-    memset(s, 0, 9 * sizeof *s);
-    s[0] = 0x1F80 | ((uint64_t)0x037F << 32); // MXCSR、x87 控制字（SysV 的默认值）
-    s[3] = (uint64_t)(uintptr_t)arg; // r13
-    s[4] = (uint64_t)(uintptr_t)fn; // r12
-    s[7] = (uint64_t)(uintptr_t)bs_ctx_start;
-    return s;
-}
 #endif
 
+#if !defined(__x86_64__) // x86_64 的在 std/core/context*.bsl
 uint8_t *bs_ctx_stack_limit(void *sp) {
 #if defined(_WIN32) && defined(__aarch64__)
     return (uint8_t *)(uintptr_t)((uint64_t *)sp)[23];
-#elif defined(_WIN32) && defined(__x86_64__)
-    return (uint8_t *)(uintptr_t)((uint64_t *)sp)[3];
 #else
     (void)sp;
     return nullptr;
 #endif
 }
+#endif
 
 // panic 时跳回 bs_test_invoke：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
 // panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），

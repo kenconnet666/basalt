@@ -386,7 +386,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 - 每线程按大小分 4 格缓存（事件版的 256 KiB 和 `co.spawn` 默认的 56 KiB 各自复用，不再互相挤掉），单块可用区不超过 512 KiB，合计最多 12 MiB 且不超过 256 块；
   Windows 上记着每块提交到哪（协程做完时从它最后切走的帧里取 `StackLimit`），再拿出来时 TEB 照它。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
 - [协程基准](../spikes/coroutines/bench.py)用 `python spikes/coroutines/bench.py <编译器> --csv <输出文件>` 运行，`--baseline-std <旧版标准库目录>` 可加入对照。计时不含构建和进程启动。内存按任务挂起、完成、事件循环关闭三个阶段相对主协程就绪时的读数统计，Windows 另报私有提交量，Linux 另报虚拟地址空间。
-- 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
+- 切栈是 basalt 的裸函数（`@naked`，`std/core/context.*.bsl` 的 `context_switch`：x86_64 的 Win64 和 SysV 各一份；别的架构暂时还调运行时 C 里的 `bs_ctx_*`，一个一个搬）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
   Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）、FiberData 和 GuaranteedStackBytes 一起换（C++ 异常、SEH 展开、内核长栈看它们）；
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。
   Windows x64 的跳板还带 SEH 处理（同系统的 `BaseFiberStart`）：协程里的异常沿它的栈找不到处理时交给顶层过滤器（崩溃处理）——线程入口那层不在协程的链上，

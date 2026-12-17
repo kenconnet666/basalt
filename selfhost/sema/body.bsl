@@ -504,6 +504,7 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     for p, i in sig.params, [0..) {
         const ok = switch (p.data) {
             .int, .float, .bool_, .pointer => true,
+            .optional => |o| o.data == .pointer, // 可空的指针也是一个指针
             else => false,
         };
         if (!ok) rep(b, "S025", func.decl.params[i].span, $"a '@naked' function's parameters are integers, floats, bools or pointers: one register each under the C calling convention, found {tname(b, p)}");

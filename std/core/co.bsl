@@ -18,7 +18,7 @@ C 回调里挂起；生成器）。没有无栈的 async / await（用户 2026-1
     for x in co.generator(u32, .{}, count, .{10}) { sum += x; }   // for 结束、提前 break 时放掉它
 
 做法：栈按页向系统要（std.sys.pages：下面是保护页，溢出就崩；Windows 上按需提交，同系统的线程栈；同线程还回来的按大小缓存），
-函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），
+函数、参数、结果放在栈的最上面；切换在 context.bsl（按架构的汇编，只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），
 别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
 边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好逐层返回错误）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
@@ -36,11 +36,8 @@ pub const Stack = struct { lo: [*]u8, size: usize, limit: [*]u8, base: [*]u8, gu
 
 extern fn bs_stack_alloc(out: *Stack, size: usize, top: usize) bool;
 extern fn bs_stack_free(s: *const Stack) void;
-extern fn bs_ctx_make(s: *const Stack, at: [*]u8, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
-extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
-extern fn bs_ctx_stack_limit(sp: ?*anyopaque) ?[*]u8;
 
-// 第一次切进去的帧最多多大（各架构的 bs_ctx_make；PowerPC 64 带向量寄存器的最大）：和交接的一块一起先提交
+// 第一次切进去的帧最多多大（各架构的 context_make；PowerPC 64 带向量寄存器的最大）：和交接的一块一起先提交
 const first_frame = 1024;
 
 // 让出的函数都返回它：协程被取消时是 error.canceled，逐层返回错误
@@ -97,7 +94,7 @@ pub const Fiber = struct {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
         if (!self.is_done()) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
-        if (bs_ctx_stack_limit(self.sp)) |limit| self.stack.limit = limit; // Windows：用到哪提交到哪（缓存再拿出来时照它）
+        if (context_limit(self.sp)) |limit| self.stack.limit = limit; // Windows：用到哪提交到哪（缓存再拿出来时照它）
         bs_stack_free(&self.stack);
     }
 };
@@ -131,10 +128,10 @@ fn switch_in(f: *Fiber) void {
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;
         __sanitizer_start_switch_fiber(&fake, f.stack.lo, f.stack.size);
-        bs_ctx_switch(&f.back, f.sp);
+        context_switch(&f.back, f.sp.!);
         __sanitizer_finish_switch_fiber(fake, null, null);
     } else {
-        bs_ctx_switch(&f.back, f.sp);
+        context_switch(&f.back, f.sp.!);
     }
 }
 
@@ -145,10 +142,10 @@ fn switch_out(f: *Fiber, to: State) void {
         // 做完了不再回来：不存假栈（ASan 放掉它）
         const save: ?*?*anyopaque = if (to == .done) null else &f.asan_fake;
         __sanitizer_start_switch_fiber(save, f.back_lo, f.back_size);
-        bs_ctx_switch(&f.sp, f.back);
+        context_switch(&f.sp, f.back.!);
         __sanitizer_finish_switch_fiber(f.asan_fake, &f.back_lo, &f.back_size); // 又被 resume：记下这回是从哪个栈切过来的
     } else {
-        bs_ctx_switch(&f.sp, f.back);
+        context_switch(&f.sp, f.back.!);
     }
 }
 
@@ -263,7 +260,7 @@ pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     b.fiber = .{ .sp = null, .back = null, .outer = null, .stack, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
     b.f = f;
     b.args = args;
-    b.fiber.sp = bs_ctx_make(&b.fiber.stack, #ptr_from_int([*]u8, at), Block(F, A, #return_type(F)).entry, b);
+    b.fiber.sp = context_make(&b.fiber.stack, #ptr_from_int([*]u8, at), Block(F, A, #return_type(F)).entry, b);
     return .{ .fiber = &b.fiber, .out = &b.result };
 }
 
