@@ -309,7 +309,9 @@ const Builder = struct {
         p.hot = !opts.check_only and opts.hot;
         // Windows x86_64 不链 C 运行时（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数都是 std 的。消毒器、覆盖率、PGO、
         // --profile、热重载照旧链 C 运行时；包里有 C / C++ 的，load 读完包以后再关掉
-        p.nocrt = p.hosted_runtime and opts.target.os == .windows and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
+        // Linux 的那个小 C 库（std/sys/nocrt/crt.linux.bsl）还没做完：暂时要 BASALT_NOCRT=1 才走（临时，plan.md 的“剩下的顺序”一行记着）
+        const linux_nocrt = opts.target.os == .linux and (process.env_var(al, "BASALT_NOCRT") catch null) != null;
+        p.nocrt = p.hosted_runtime and (opts.target.os == .windows or linux_nocrt) and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
             !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f16 = (opts.target.soft_f16() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的半精度转换
@@ -330,7 +332,7 @@ const Builder = struct {
         self.tt_ok = true;
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
-        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .counters = opts.coverage or opts.pgo_gen, .target = opts.target, .cpu = self.cpu } };
+        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .counters = opts.coverage or opts.pgo_gen, .nocrt = p.nocrt, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
         if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
@@ -576,8 +578,10 @@ const Builder = struct {
             // 明说留着（TLS 目录在 bs_tls_directory 的汇编里）
             // 程序自己调的 C 库函数（extern fn strcmp 这些、f80 的数学函数）最后按需从 UCRT 的导入库、mingw 的 libmingwex 找：
             // 不调的程序不导入它们（std 不调）
-            if (self.p.nocrt) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
-            linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext());
+            if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
+        // Linux：静态链接，入口是 std/sys/nocrt/crt.linux.bsl 的 _start，C 库的那几样也是它给的
+        if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
+            linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);
         }
@@ -695,7 +699,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     }
     io.blocking().make_path(io.path.parent(opts.patch)) catch {};
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache");
-    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root, ext)) {
+    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root, ext, false)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
@@ -1672,7 +1676,8 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // 算的时候 exe 也用替身（缓存目录里的 program）、命令缓存在用户的缓存目录（io.path.app_dir 的 .cache）：不同的项目、输出目录、
 // test-cases 的每个用例共用一份（以前键里有 exe 的路径，换一个输出就要再跑一遍 clang -###；2026-12-14 量的：Windows 上 0.19 s、Linux 上 0.3 s），
 // 起 lld 以前替身换回真的路径
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext) bool {
+// nocrt：不链 C 库（Linux 上不加 libm、libatomic）
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool) bool {
     const shared = io.path.app_dir(al, .cache, "basalt");
     const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link") else fmt.alloc_print(al, $"{cache_root}/link");
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o");
@@ -1704,10 +1709,11 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         if (m.builtins) |b| argv.push(b);
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
     } else {
-        argv.append_slice(&.{ "-fuse-ld=lld", "-lm" });
+        argv.push("-fuse-ld=lld");
+        if (!nocrt) argv.push("-lm");
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
         // 16 字节的原子在 libatomic 里（platform.Target.needs_libatomic：riscv64、loongarch64，同 gcc 在这两个架构上自己带的 --as-needed -latomic）
-        if (t.needs_libatomic()) argv.push("-Wl,--push-state,--as-needed,-latomic,--pop-state");
+        if (t.needs_libatomic() and !nocrt) argv.push("-Wl,--push-state,--as-needed,-latomic,--pop-state");
         // mips64el：glibc 的 crt 文件把栈标成可执行的（MIPS 以前做浮点模拟要它），lld 要明说才链（GNU ld 默默给出可执行的栈，结果一样）；
         // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：链成非 PIE 的（-z notext 加文本重定位也不行：MIPS 的 glibc 加载器
         // 处理它时崩）；lld 里的 ThinLTO 默认跟着按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时 $t9 / $gp 对不上，明说照旧按 PIC 出

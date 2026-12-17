@@ -1,0 +1,405 @@
+//! 信号、子进程（posix_spawn 照 musl 的 posix_spawn.c：clone(CLONE_VM | CLONE_VFORK) 在单独的栈上做文件动作、execve，
+//! 出错的 errno 写回共用的内存）、fork / exec、ptrace、环境变量、随机数、本地时间（读 TZif）、dl_*（静态的程序只有自己）。
+
+import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
+import .thread.{clone};
+import .mem.{malloc, free};
+
+// ---------------------------------------------------------------- 信号
+// glibc 的 struct sigaction（x86_64）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
+// 内核的：handler、flags、restorer、8 字节的掩码。处理函数返回到 restore_rt（调 rt_sigreturn）
+
+const LibcAction = struct { handler: usize, mask: [16]u64, flags: i32, pad: i32, restorer: usize };
+const KernelAction = struct { handler: usize, flags: u64, restorer: usize, mask: u64 };
+const sa_restorer: u64 = 0x04000000;
+
+pub fn restorer_addr() usize {
+    const f: *fn () void = restore_rt;
+    return #int_from_ptr(f);
+}
+
+@naked
+pub fn restore_rt() void {
+    #asm(
+        \\movq $15, %rax
+        \\syscall
+        \\ud2
+    );
+}
+
+export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
+    var k: KernelAction = undefined;
+    var ko: KernelAction = undefined;
+    if (act) |a| {
+        k = .{ .handler = a.handler, .flags = #bit_cast(u32, a.flags) as u64 | sa_restorer, .restorer = restorer_addr(), .mask = a.mask[0] };
+    }
+    const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, 8, 0, 0);
+    if (r < 0) return -1;
+    if (old) |o| {
+        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #trunc(i32, ko.flags), .pad = 0, .restorer = ko.restorer };
+        for i in [0..16) { o.mask[i] = 0; }
+        o.mask[0] = ko.mask;
+    }
+    return 0;
+}
+
+// stack_t 两边一样
+export fn sigaltstack(next: ?*const anyopaque, previous: ?*anyopaque) i32 {
+    return int(call(.sigaltstack, p(next), p(previous), 0));
+}
+
+export fn kill(pid: i32, sig: i32) i32 {
+    return int(call(.kill, s(pid), s(sig), 0));
+}
+
+export fn raise(sig: i32) i32 {
+    return int(call(.tgkill, s(raw(.getpid, 0, 0, 0)), s(raw(.gettid, 0, 0, 0)), s(sig)));
+}
+
+// ---------------------------------------------------------------- 环境变量
+
+extern var environ: ?[*]?[*:0]u8;
+
+fn env_matches(entry: [*:0]const u8, name: [*:0]const u8) bool {
+    var i: usize = 0;
+    while (name[i] != 0) : (i += 1) {
+        if (entry[i] != name[i]) return false;
+    }
+    return entry[i] == '=';
+}
+
+pub export fn getenv(name: [*:0]const u8) ?[*:0]u8 {
+    const env = environ ?? return null;
+    var i: usize = 0;
+    while (env[i]) |e| : (i += 1) {
+        if (env_matches(e, name)) {
+            var n: usize = 0;
+            while (name[n] != 0) n += 1;
+            return #ptr_from_int([*:0]u8, #int_from_ptr(e) + n + 1);
+        }
+    }
+    return null;
+}
+
+// 从数组里拿掉（后面的往前挪）；数组是入口时内核给的那份
+export fn unsetenv(name: [*:0]const u8) i32 {
+    const env = environ ?? return 0;
+    var i: usize = 0;
+    while (env[i]) |e| {
+        if (env_matches(e, name)) {
+            var j = i;
+            while (env[j] != null) : (j += 1) env[j] = env[j + 1];
+        } else {
+            i += 1;
+        }
+    }
+    return 0;
+}
+
+export fn getrandom(buf: [*]u8, len: usize, flags: u32) isize {
+    return call(.getrandom, #int_from_ptr(buf), len, flags);
+}
+
+// ---------------------------------------------------------------- fork / exec / ptrace
+
+export fn fork() i32 {
+    return int(call6(.clone, 17, 0, 0, 0, 0, 0)); // SIGCHLD：同 fork(2)
+}
+
+fn environ_addr() usize {
+    return if (environ) |e| #int_from_ptr(e) else 0;
+}
+
+export fn execve(path: [*:0]const u8, argv: *const anyopaque, envp: ?*const anyopaque) i32 {
+    return int(call(.execve, #int_from_ptr(path), #int_from_ptr(argv), p(envp)));
+}
+
+export fn execv(path: [*:0]const u8, argv: *const anyopaque) i32 {
+    return int(call(.execve, #int_from_ptr(path), #int_from_ptr(argv), environ_addr()));
+}
+
+// ptrace(req, pid, addr, data)：PEEKTEXT / PEEKDATA / PEEKUSER 照 glibc 把读到的字作为返回值（内核写进 data 指着的地方）
+export fn ptrace(req: i32, pid: i32, addr: usize, data: usize) i64 {
+    if (req >= 1 and req <= 3) {
+        var word: i64 = 0;
+        if (call6(.ptrace, s(req), s(pid), addr, #int_from_ptr(&word), 0, 0) < 0) return -1;
+        set_errno(0);
+        return word;
+    }
+    return call6(.ptrace, s(req), s(pid), addr, data, 0, 0);
+}
+
+export fn personality(persona: u64) i32 {
+    return int(call(.personality, persona, 0, 0));
+}
+
+export fn waitpid(pid: i32, status: ?*anyopaque, options: i32) i32 {
+    return int(call6(.wait4, s(pid), p(status), s(options), 0, 0, 0));
+}
+
+// ---------------------------------------------------------------- posix_spawn
+// posix_spawnattr_t（std 当 [42]u64）：[0] 标志、[1] 进程组。posix_spawn_file_actions_t（[10]u64）：[0] 动作数组、[1] 个数、[2] 容量
+
+const Action = struct { kind: u32, fd: i32, newfd: i32, flags: i32, mode: u32, path: ?[*:0]u8 };
+const act_dup2: u32 = 1;
+const act_open: u32 = 2;
+const act_chdir: u32 = 3;
+const setpgroup: u64 = 2; // POSIX_SPAWN_SETPGROUP
+
+export fn posix_spawnattr_init(attr: *[42]u64) i32 {
+    for i in [0..42) { attr[i] = 0; }
+    return 0;
+}
+
+export fn posix_spawnattr_destroy(attr: *[42]u64) i32 {
+    _ = attr;
+    return 0;
+}
+
+export fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32 {
+    attr[0] = #bit_cast(u16, flags) as u64;
+    return 0;
+}
+
+export fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32 {
+    attr[1] = #bit_cast(u32, pgroup) as u64;
+    return 0;
+}
+
+export fn posix_spawn_file_actions_init(fa: *[10]u64) i32 {
+    for i in [0..10) { fa[i] = 0; }
+    return 0;
+}
+
+fn actions(fa: *[10]u64) [*]Action {
+    return #ptr_from_int([*]Action, fa[0]);
+}
+
+export fn posix_spawn_file_actions_destroy(fa: *[10]u64) i32 {
+    if (fa[0] != 0) {
+        const list = actions(fa);
+        for i in [0..fa[1]) {
+            if (list[i].path) |q| free(#ptr_from_int([*]u8, #int_from_ptr(q)));
+        }
+        free(#ptr_from_int([*]u8, fa[0]));
+    }
+    fa[0] = 0;
+    fa[1] = 0;
+    fa[2] = 0;
+    return 0;
+}
+
+fn add(fa: *[10]u64, a: Action) i32 {
+    if (fa[1] == fa[2]) {
+        const cap = if (fa[2] == 0) 4 else fa[2] * 2;
+        const fresh = malloc(cap * #size_of(Action)) ?? return 12; // ENOMEM
+        if (fa[0] != 0) {
+            const old: [*]const u8 = #ptr_from_int([*]const u8, fa[0]);
+            for i in [0..(fa[1] * #size_of(Action))) { fresh[i] = old[i]; }
+            free(#ptr_from_int([*]u8, fa[0]));
+        }
+        fa[0] = #int_from_ptr(fresh);
+        fa[2] = cap;
+    }
+    actions(fa)[fa[1]] = a;
+    fa[1] += 1;
+    return 0;
+}
+
+fn dup_string(text: [*:0]const u8) ?[*:0]u8 {
+    var n: usize = 0;
+    while (text[n] != 0) n += 1;
+    const out = malloc(n + 1) ?? return null;
+    for i in [0..(n + 1)) { out[i] = text[i]; }
+    return #ptr_from_int([*:0]u8, #int_from_ptr(out));
+}
+
+export fn posix_spawn_file_actions_adddup2(fa: *[10]u64, fd: i32, newfd: i32) i32 {
+    return add(fa, .{ .kind = act_dup2, .fd = fd, .newfd = newfd, .flags = 0, .mode = 0, .path = null });
+}
+
+export fn posix_spawn_file_actions_addopen(fa: *[10]u64, fd: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
+    const copy = dup_string(path) ?? return 12;
+    return add(fa, .{ .kind = act_open, .fd = fd, .newfd = 0, .flags, .mode, .path = copy });
+}
+
+export fn posix_spawn_file_actions_addchdir_np(fa: *[10]u64, path: [*:0]const u8) i32 {
+    const copy = dup_string(path) ?? return 12;
+    return add(fa, .{ .kind = act_chdir, .fd = 0, .newfd = 0, .flags = 0, .mode = 0, .path = copy });
+}
+
+// 子进程那边要的：和父进程共用内存（CLONE_VM），父进程停着等它 exec 或退出（CLONE_VFORK）
+const Spawn = struct {
+    file: [*:0]const u8,
+    search: bool, // 名字里没有 /：按 PATH 找
+    actions: ?*[10]u64,
+    attr: ?*[42]u64,
+    argv: [*]?[*:0]const u8,
+    envp: usize, // 环境变量数组的地址（没给是 environ）
+    old_mask: u64,
+    err: i32 = 0, // 子进程走不到 exec 时写的 errno
+};
+
+fn spawn(pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+    const stack_len: usize = 64 * 1024; // 子进程只做几个系统调用、拼 PATH 里的路径
+    const stack = map(stack_len) ?? return 11;
+    defer unmap(stack, stack_len);
+    var all: u64 = ~(0 as u64);
+    var job = Spawn{ .file, .search, .actions = fa, .attr, .argv, .envp = if (envp) |e| #int_from_ptr(e) else environ_addr(), .old_mask = 0 };
+    // 子进程跑起来以前挡住全部信号（父进程的处理函数不能在共用内存的子进程里跑），两边各自恢复
+    _ = raw6(Sys.rt_sigprocmask as usize, 0, #int_from_ptr(&all), #int_from_ptr(&job.old_mask), 8, 0, 0); // SIG_BLOCK
+    const r = clone(0x100 | 0x4000 | 17, stack + stack_len, 0, 0, 0, #int_from_ptr(&job), child_entry()); // CLONE_VM | CLONE_VFORK | SIGCHLD
+    _ = raw6(Sys.rt_sigprocmask as usize, 2, #int_from_ptr(&job.old_mask), 0, 8, 0, 0); // SIG_SETMASK
+    if (r < 0) return #trunc(i32, -r);
+    if (job.err != 0) {
+        var status: i32 = 0;
+        _ = raw6(Sys.wait4 as usize, #bit_cast(usize, r), #int_from_ptr(&status), 0, 0, 0, 0);
+        return job.err;
+    }
+    pid.* = #trunc(i32, r);
+    return 0;
+}
+
+fn child_entry() usize {
+    const f: *fn (*Spawn) void = spawn_child;
+    return #int_from_ptr(f);
+}
+
+fn spawn_child(job: *Spawn) void {
+    job.err = child_steps(job);
+    while (true) _ = raw(.exit, 127, 0, 0);
+}
+
+// 子进程：做文件动作、设进程组、恢复信号掩码、exec；返回的是 errno（exec 成功就不回来）
+fn child_steps(job: *Spawn) i32 {
+    if (job.attr) |a| {
+        if (a[0] & setpgroup != 0) {
+            const r = raw(.setpgid, 0, a[1], 0);
+            if (r < 0) return #trunc(i32, -r);
+        }
+    }
+    if (job.actions) |fa| {
+        const list = actions(fa);
+        for i in [0..fa[1]) {
+            const a = list[i];
+            switch (a.kind) {
+                act_dup2 => {
+                    const r = if (a.fd == a.newfd) raw(.fcntl, s(a.fd), 2, 0) else raw(.dup2, s(a.fd), s(a.newfd), 0); // 同一个：去掉 FD_CLOEXEC
+                    if (r < 0) return #trunc(i32, -r);
+                },
+                act_open => {
+                    const fd = raw6(Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags), a.mode, 0, 0);
+                    if (fd < 0) return #trunc(i32, -fd);
+                    if (fd != a.fd) {
+                        const d = raw(.dup2, #bit_cast(usize, fd), s(a.fd), 0);
+                        _ = raw(.close, #bit_cast(usize, fd), 0, 0);
+                        if (d < 0) return #trunc(i32, -d);
+                    }
+                },
+                act_chdir => {
+                    const r = raw(.chdir, #int_from_ptr(a.path.!), 0, 0);
+                    if (r < 0) return #trunc(i32, -r);
+                },
+                else => {},
+            }
+        }
+    }
+    _ = raw6(Sys.rt_sigprocmask as usize, 2, #int_from_ptr(&job.old_mask), 0, 8, 0, 0);
+    if (!job.search) return exec_raw(job.file, job);
+    // 按 PATH 找（没设时同 glibc 的默认）：ENOENT、ENOTDIR 接着找，EACCES 记下来，最后没找到时报它
+    const path = find_env(job.envp, "PATH") ?? "/usr/local/bin:/bin:/usr/bin";
+    var buf: [4096]u8 = undefined;
+    var flen: usize = 0;
+    while (job.file[flen] != 0) flen += 1;
+    var seen_eacces = false;
+    var at: usize = 0;
+    while (true) {
+        var end = at;
+        while (path[end] != 0 and path[end] != ':') end += 1;
+        const dir_len = end - at;
+        if (dir_len + flen + 2 <= buf.len) {
+            var n: usize = 0;
+            for i in [at..end) {
+                buf[n] = path[i];
+                n += 1;
+            }
+            if (n == 0) {
+                buf[0] = '.';
+                n = 1;
+            }
+            buf[n] = '/';
+            n += 1;
+            for i in [0..flen) { buf[n + i] = job.file[i]; }
+            buf[n + flen] = 0;
+            const e = exec_raw(#ptr_from_int([*:0]const u8, #int_from_ptr(&buf)), job);
+            if (e == 13) seen_eacces = true else if (e != 2 and e != 20) return e;
+        }
+        if (path[end] == 0) break;
+        at = end + 1;
+    }
+    return if (seen_eacces) 13 else 2;
+}
+
+fn exec_raw(file: [*:0]const u8, job: *Spawn) i32 {
+    return #trunc(i32, -raw(.execve, #int_from_ptr(file), #int_from_ptr(job.argv), job.envp));
+}
+
+fn find_env(env: usize, name: [*:0]const u8) ?[*:0]const u8 {
+    if (env == 0) return null;
+    const e: [*]?[*:0]const u8 = #ptr_from_int([*]?[*:0]const u8, env);
+    var i: usize = 0;
+    while (e[i]) |entry| : (i += 1) {
+        if (env_matches(entry, name)) {
+            var n: usize = 0;
+            while (name[n] != 0) n += 1;
+            return #ptr_from_int([*:0]const u8, #int_from_ptr(entry) + n + 1);
+        }
+    }
+    return null;
+}
+
+fn has_slash(file: [*:0]const u8) bool {
+    var i: usize = 0;
+    while (file[i] != 0) : (i += 1) {
+        if (file[i] == '/') return true;
+    }
+    return false;
+}
+
+export fn posix_spawn(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+    return spawn(pid, file, false, fa, attr, argv, envp);
+}
+
+export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+    return spawn(pid, file, !has_slash(file), fa, attr, argv, envp);
+}
+
+// ---------------------------------------------------------------- dl_*（静态的程序：只有自己，加载不了别的）
+
+const DlInfo = struct { addr: usize, name: [*:0]const u8, phdr: usize, count: u16, adds: u64, subs: u64 };
+
+export fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, ?*anyopaque) i32, data: ?*anyopaque) i32 {
+    var info = DlInfo{ .addr = load_bias, .name = "", .phdr = phdrs, .count = #trunc(u16, phdr_count), .adds = 1, .subs = 0 };
+    return cb(&info, #size_of(DlInfo), data);
+}
+
+export fn dlopen(name: ?[*:0]const u8, flags: i32) ?*anyopaque {
+    _ = name;
+    _ = flags;
+    return null;
+}
+
+export fn dlsym(h: ?*anyopaque, name: [*:0]const u8) ?*anyopaque {
+    _ = h;
+    _ = name;
+    return null;
+}
+
+export fn dlclose(h: ?*anyopaque) i32 {
+    _ = h;
+    return 0;
+}
+
+export fn dlerror() ?[*:0]const u8 {
+    return "dynamic loading is not supported (static program without a C library)";
+}

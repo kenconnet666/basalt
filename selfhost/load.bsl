@@ -482,7 +482,7 @@ pub const Program = struct {
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
-    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std/sys/nocrt/（入口、TLS、memcpy）和 std/core/math/libm/（数学函数）
+    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std.crt（入口、TLS、memcpy、Linux 的小 C 库）和 std/core/math/libm/（数学函数）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -1051,7 +1051,9 @@ pub const Program = struct {
             if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks) self.nocrt = false;
         }
         if (self.nocrt) {
-            if (!self.native_leaf("sys", "nocrt/crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
+            if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
+            if (!self.native_leaf("crt", "libc.bsl")) return false;
+            if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
             for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
                 if (!self.native_leaf("core", fmt.alloc_print(a, $"math/libm/{f}"))) return false;
             }
@@ -1527,6 +1529,18 @@ pub const Program = struct {
     }
 
     // 不链 C 运行时的模块（入口、TLS、memcpy、数学函数）：同 runtime_leaf，另外不进 ThinLTO
+    // 不链 C 库时按系统读的那个小 C 库：std/crt/<name>/ 下的全部文件（basalt 写的 read、mmap、pthread_create……）
+    fn nocrt_folder(self: *Program, name: []const u8) bool {
+        const a = self.al();
+        const id = self.std_package_of("crt", .{});
+        if (id == no_unit) return false;
+        const dir = io.path.join(a, self.packages.items[id].source, name);
+        for f in self.list_dir(dir).bsl.items {
+            if (!self.native_leaf("crt", fmt.alloc_print(a, $"{name}/{f}"))) return false;
+        }
+        return true;
+    }
+
     fn native_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
         if (!self.runtime_leaf(pkg, file)) return false;
         self.units.items[self.std_module(pkg, file)].native = true; // 已经读进来的，std_module 给原来的那个

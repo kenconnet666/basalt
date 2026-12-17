@@ -150,6 +150,7 @@ pub const Options = struct {
     profile: bool = false, // builtin.profile：带剖析
     hot: bool = false, // builtin.hot：basalt run --hot 的开发档（运行时起热重载的线程）
     counters: bool = false, // builtin.counters：编进了 LLVM 的计数（--coverage、--pgo-gen；运行时结束前写出计数）
+    nocrt: bool = false, // 不链 C 库（load.Program.nocrt）：builtin.libc 是 "none"
     target: platform.Target = platform.host, // 目标平台：builtin.os / builtin.arch、#lanes、f128 的数学函数
     cpu: ?platform.Cpu = null, // --cpu= 的档（空的是目标的默认档）：#lanes 的宽度、#cpu_supports 在检查时就知道的那些
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
