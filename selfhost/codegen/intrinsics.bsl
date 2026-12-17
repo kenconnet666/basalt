@@ -14,7 +14,6 @@ import ..sema.builtins.{cpu_feature_bit, arm_feature_index};
 import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
-import .coro;
 
 const Type = types.Type;
 
@@ -135,17 +134,6 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (e.opts.checks) exprs.bounds(e, a0.!, v[1].a.!, x.span);
             return v[0];
         },
-        // 协程的句柄：按帧的头（coro.bsl：恢复函数、销毁函数、状态号，promise 在 next_multiple_of(24, T 的对齐)）
-        .coro_resume => {
-            coro.resume_handle(e, a0.!);
-            return .{};
-        },
-        .coro_destroy => {
-            coro.destroy_handle(e, a0.!);
-            return .{};
-        },
-        .coro_done => return .{ .a = coro.done_handle(e, a0.!) },
-        .coro_promise => return .{ .a = coro.promise_of(e, a0.!, x.ty.data.pointer.elem) },
         .prefetch => { // 第四个参数 1：数据缓存
             const rw = it.args[1].data.int;
             const loc = it.args[2].data.int;

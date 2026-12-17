@@ -42,7 +42,7 @@ const Walk = struct {
 
     fn stmt(self: *Walk, s: *hir.Stmt) void {
         switch (s.data) {
-            .expr, .yield_ => |e| self.expr(e),
+            .expr => |e| self.expr(e),
             .var_ => |v| {
                 if (v.init) |e| {
                     if (!v.local.is_mut) self.inits.put(self.a, v.local, e);
@@ -115,7 +115,7 @@ const Walk = struct {
             if (g == f) return; // 递归：它的来源已经在算了
         }
         self.seen.push(self.a, f);
-        if (f.is_extern or f.body == null or f.yields != null or f.promise != null) {
+        if (f.is_extern or f.body == null) {
             self.any = true;
             return;
         }
@@ -230,7 +230,7 @@ fn mismatch(w: *World, p: PendingSwitch, possible: []const []const u8) []const u
 }
 
 // S117：返回 !T，推断下来一种错误都不会出（只因分配失败才写 ! 的，用户 2026-12-17 定分配失败直接停以后就是这样）。
-// 不报的：测试块、main、extern / export、async；当值用过的（函数指针、Fn、接口表）、和接口方法同名的方法（签名要对得上）；
+// 不报的：测试块、main、extern / export；当值用过的（函数指针、Fn、接口表）、和接口方法同名的方法（签名要对得上）；
 // 体里有 errdefer 的；泛型按声明看所有实例，都推不出错误才报
 pub fn check_infallible(w: *World) void {
     var refs: Set(*hir.Function) = .{};
@@ -303,7 +303,7 @@ pub fn check_infallible(w: *World) void {
 fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_methods: *Set([]const u8)) bool {
     const ret = f.decl.ret ?? return false;
     if (ret.data != .error_union_type) return false;
-    if (f.test_decl != null or f.is_extern or f.is_export or f.yields != null or f.promise != null or f.comptime_only) return false;
+    if (f.test_decl != null or f.is_extern or f.is_export or f.comptime_only) return false;
     if (f.self_t != null or f.iface != null or f.version_of != null or f.versions.items.len != 0) return false;
     if (f.owner == null and f.decl.name == "main") return false;
     if (w.prog.units.items[f.unit].has_variants) return false; // 按平台各写一份的（x.bsl、x.windows.bsl）：签名要一样

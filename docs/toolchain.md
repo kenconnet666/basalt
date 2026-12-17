@@ -76,21 +76,11 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 同一个源文件行在同一映像里可能有多个机器码位置。按行下断点时先找到不早于目标的最近可执行行，再对每个实体函数和每个内联调用点分别布点。同一实例被检查、清理或恢复代码拆成多段时，只取这一行的首地址。它们共享一个编号、命中计数、忽略次数和条件。继续执行时只越过当前地址，删除时清除整组。多个映像都匹配时沿用主程序优先的查找顺序。
 
-### 协程变量与调试器
+### 协程与调试器
 
-[拆帧](../selfhost/codegen/coro.bsl) 决定哪些变量跨过挂起点。生成变量时先保存源码位置、所属块和声明，等帧偏移确定后再绑定位置。仍在栈上的变量保持原位置。调试档在恢复函数入口保存一个帧指针，帧内变量共用这个指针，地址为 `*(基址寄存器 + 槽偏移) + 字段偏移`。优化档直接以恢复函数的参数为基址，不额外分配调试栈槽。对称转移的声明放在尾调用之前，不插入 `musttail` 和返回之间。清理函数的调用带第 0 行调试位置，Windows 的当前协程 TLS 存储由宿主运行时定义。
-
-DWARF 接受帧相对或寄存器相对位置后的一次 `DW_OP_deref` 和可选的 `DW_OP_plus_uconst`。CodeView 读取 `S_DEFRANGE_REGISTER_REL` 和 `S_DEFRANGE_REGISTER_REL_INDIR`，按有效范围排除空洞。偏移计算禁止回绕，无法取得寄存器或读到帧指针时跳过该变量。在调用者停下时，还可以从仍然有效的协程句柄检查保存的变量。
-
-[协程样例](../tests/debug/coroutine.bsl) 停在第 34 行时，`p a.frame` 显示最后一次让出的源码位置，`p a.frame.current` 和 `p b.frame.current` 分别读取两个实例的局部量。DAP 在 `handle` 旁提供同名的只读虚拟字段 `frame`，真实字段优先。初始化状态只显示参数，完成后不再提供变量。状态号记录最近一次写入的位置，不能用来判断其他线程此刻是否正在执行这个协程。视图要求调试档符号和仍存活的句柄，不追踪已释放或被复用的内存，也不全局枚举任务。
-
-帧头和恢复协议保持不变。为每个调试档恢复函数写入带版本和状态号的标记，DWARF 使用 `DW_TAG_label`。LLVM 的 CodeView 后端不保留该标签的名字，LLVM 的 Windows 路径用状态字段的调试别名及其有效地址范围，常规变量列表隐藏这些记录。自研 CodeView 路径直接写出命名的 `S_LABEL32`。只有标记属于该句柄的恢复函数时才创建视图，离栈后只读帧内字段，不沿用栈槽或寄存器。
-
-### 自研生成器对象的验证边界
-
-[自研恢复函数](../selfhost/object/generator.bsl) 从 HIR 读取直线的 `co.Gen(u64)` 函数，支持局部量、整数常量、回绕加减、异或、赋值和多次 `yield`。分派依据 `CoroHeader` 的状态号，恢复函数按两个平台各自的 ABI 接收帧指针和模式。源变量位置写成帧指针间接寻址，起点由初始化指令决定。帧大小、字段边界、状态顺序和行号对应关系在写出前检查。未支持的任务、控制流、清理语句和表达式必须拒绝生成。
-
-自己定的测试方式是由 [Basalt 宿主](../tests/debug/sequence_host.bsl) 按协议准备对齐的存储和种子，链接器把生成的单个对象做成动态库，标准库的 `co.Gen.next()` 和 `deinit()` 使用帧头的两个函数地址。正常结束清空恢复入口，销毁时清空两个入口，存储由宿主收回。这让恢复、销毁、节重定位和调试信息可以独立验证。正式构建仍由 LLVM 路径分配与回收帧。所有自研 COFF 过程使用 `LF_FUNC_ID` 与 `S_GPROC32_ID`，确保单独链接时也有 LLDB 需要的 PDB 标识流。
+协程只有有栈的（用户 2026-12-17 定，syntax.md 第 19.1 节）：编译器不拆帧，协程里的变量就是那段栈上的普通变量，调试信息、调用栈和别的函数一样；
+调试器把每个协程看成一段独立的栈，展开到运行时的入口跳板（`bs_ctx_start`）为止（[协程样例](../tests/debug/coroutine.bsl)：两个生成器交错着停、读形参和跨让出的局部变量）。
+以前给无栈协程做的帧变量重定位、`.frame` 虚拟字段、自研对象路径的恢复函数随之去掉。所有自研 COFF 过程使用 `LF_FUNC_ID` 与 `S_GPROC32_ID`，确保单独链接时也有 LLDB 需要的 PDB 标识流。
 
 ### 第三阶段　BIR 和增量编译
 
@@ -208,7 +198,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` 准备 Windows 标准流，C 安装崩溃处理、按构建开关设置缓冲和启动热重载 |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
-| 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |
+| 诊断 | `bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程和重新进入的输出回调 |
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |

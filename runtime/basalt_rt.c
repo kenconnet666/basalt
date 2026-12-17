@@ -200,9 +200,6 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 // 打调用栈的时候（符号化本身出了 panic）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 static _Thread_local bool bs_in_stack_trace;
 
-// 当前线程正在跑的协程的帧（编译器生成的恢复函数进来时记、回到调用方时清，codegen/coro.bsl 的 set_current）
-_Thread_local void *bs_coro_current;
-
 [[gnu::noinline]] static void bs_print_stack(void) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
@@ -219,7 +216,6 @@ _Thread_local void *bs_coro_current;
     uint32_t n = bs_capture_stack(pcs, 64, 1);
 #endif
     bs_print_frames(pcs, n, true);
-    bs_print_async_stack(bs_coro_current);
     bs_in_stack_trace = false;
 }
 
@@ -228,11 +224,10 @@ _Thread_local void *bs_coro_current;
 
 static _Thread_local const char *bs_current_test; // 这个线程上正在跑的测试的名字（bs_test_call 设）
 
-static void bs_crash_frames(void **pcs, uint32_t n, void *coro) {
+static void bs_crash_frames(void **pcs, uint32_t n) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
     bs_print_frames(pcs, n, false);
-    bs_print_async_stack(coro);
     bs_in_stack_trace = false;
 }
 
@@ -241,7 +236,6 @@ typedef struct BsCrash {
     EXCEPTION_POINTERS *info;
     HANDLE thread;
     const char *test; // 出事的线程上正在跑的测试（测试名是按线程的）
-    void *coro; // 出事的线程上正在跑的协程（线程局部的，报告在别的线程里写，要先取出来）
 } BsCrash;
 
 // 在另一个线程里报（栈溢出时出事的线程没有栈可用了）：按出事时的寄存器走栈
@@ -265,7 +259,7 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     bs_sym_release();
     // 异常位置指向出错的指令，符号化入口按返回地址减一。
     if (n) pcs[0] = (void *)((uintptr_t)pcs[0] + 1);
-    bs_crash_frames(pcs, n, c->coro);
+    bs_crash_frames(pcs, n);
     return 0;
 }
 
@@ -301,7 +295,7 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
     bs_out_dump(); // 这个测试到出事为止的输出
-    BsCrash c = { info, nullptr, bs_current_test, bs_coro_current };
+    BsCrash c = { info, nullptr, bs_current_test };
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
     if (t) WaitForSingleObject(t, 10000);
@@ -444,7 +438,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
             if (m != 0) n = m;
         }
     }
-    bs_crash_frames(pcs, n, bs_coro_current);
+    bs_crash_frames(pcs, n);
     _exit(102);
 }
 

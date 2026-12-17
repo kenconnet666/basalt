@@ -1,25 +1,22 @@
 //*
-事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环，跑有栈协程（std.core.co.Fiber）
-和无栈任务（async fn 的帧）。
+事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环，跑有栈协程（std.core.co.Fiber）。
 
     var ev = try io.Evented.init(a, .{});
     // 用完后调用 ev.deinit()，提前返回也要释放。
-    ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程、任务等 IO 时让出给循环
+    ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程等 IO 时让出给循环
 
 做法：要等的操作都经 submit（fs.bsl 的 Op）。start 开始它（交给系统、挂上计时器、记进 futex 的等待表、交给常驻线程），
-等的时候让出——有栈协程停在 co.park 上，无栈任务的帧挂起（await 的 await_suspend 返回 true）；完成时在循环的线程上由 finish
-把系统给的结果翻成 op.res，再把等它的放回就绪队列。同一个时刻只有一个在跑，不用锁。事件版私用的那块（EvOp：后端的 OVERLAPPED、
-叫醒谁、地址的缓冲）在 Op.sys 里，Op 在协程的栈上或者任务的帧里，等完才离开。
+等的时候协程停在 co.park 上；完成时在循环的线程上由 finish
+把系统给的结果翻成 op.res，再把等它的协程放回就绪队列。同一个时刻只有一个在跑，不用锁。事件版私用的那块（EvOp：后端的 OVERLAPPED、
+叫醒谁、地址的缓冲）在 Op.sys 里，Op 在协程的栈上，等完才离开。
 后端（系统给的异步 IO）按目标挑实现（build.md 第 1 节），这里经 ev_ 开头的那组函数用：evented_os.windows.bsl 是 IOCP，
 evented_os.posix.bsl 在 Linux 上是 io_uring、别的 POSIX 系统和起不来时都交给常驻线程。后端开始一个操作时说接下来怎么办
 （Start：交给系统了、马上有结果、就地做、交给常驻线程），核心照它办；系统做完的经 ev_next 一个个交回来。
 没有异步接口的（stat 这些和 run_blocking 经 call、Windows 上本地套接字的连接、不支持 AcceptEx 时的本地 accept）交给几个常驻线程
 （第一次用时起、都忙着时再加，最多 4 个），做完记进 remote、经后端叫醒循环（Windows 投完成包、Linux 写 eventfd）。
-无栈任务（spawn_task：io.Group / io.future 收 async fn 时用）：一个任务单元记着根帧、取消的标记、正在等的操作；循环恢复它停着的
-那个帧，根帧做完时调交来的 done。任务里用同步的写法等（io.read 这些）会卡住整个循环：panic，要 await 能 await 的写法。
-边界：run 在 f 返回时返回，还挂着的协程、任务不管（用 Group 等它们做完）；还有没做完的时 deinit 是错（panic）；
+边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有没做完的时 deinit 是错（panic）；
 所有的都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环里调要等的操作时退回阻塞的做法；
-循环打开的文件（Windows 上）只能在它的协程、任务里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
+循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
 还没做：Windows 的计时器是毫秒级的；Windows 的栈按需提交；macOS 的 kqueue 后端（现在都交给常驻线程）。
 *//
 
@@ -32,11 +29,10 @@ import std.thread;
 import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
 
-// 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和模拟共用的调度骨架（sched.bsl）
+// 计时器、等 futex 的、就绪队列的一项：和模拟共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(EvOp);
 const Waiter = sched.Waiter(EvOp);
-const Ready = sched.Ready(EvOp);
-const TaskUnit = sched.Task(EvOp);
+const Ready = sched.Ready;
 
 // 在等的时候怎么撤（取消时照它）：futex、uncancelable（等子进程、等另一个线程）不响应取消
 const WaitKind = enum(u8) { timer, futex, os, uncancelable };
@@ -48,9 +44,7 @@ const WaitKind = enum(u8) { timer, futex, os, uncancelable };
 pub const EvOp = struct {
     os: OsOp,
     op: *Op, // 它所在的 Op
-    fiber: ?*co.Fiber, // 谁在等：有栈协程，或者无栈任务停着的帧和它的任务单元
-    frame: ?*anyopaque,
-    task: ?*TaskUnit,
+    fiber: ?*co.Fiber, // 谁在等（不在循环的协程里等的是空）
     kind: WaitKind,
     pooled: bool, // 交给了常驻线程：做完时结果已经在 op.res 里
     seq: u64, // 计时器的序号
@@ -79,10 +73,10 @@ pub const Completion = union(enum) {
     notified,
 };
 
-// 正在跑的循环（run 里设）：它的方法只在它自己的协程、任务里让出
+// 正在跑的循环（run 里设）：它的方法只在它自己的协程里让出
 threadlocal var current_loop: ?*Evented = null;
 
-// 当前线程上的 Io：在一个事件版循环的 run 里（它的协程、任务里）是那个循环，别处是阻塞版（给 C 的钩子 bs_io_current）
+// 当前线程上的 Io：在一个事件版循环的 run 里（它的协程里）是那个循环，别处是阻塞版（给 C 的钩子 bs_io_current）
 pub fn current() Io {
     if (current_loop) |ev| return ev.io();
     if (running_sim()) |s| return s.io(); // io.SimIo 的 run 里
@@ -97,10 +91,9 @@ pub const Evented = struct {
     timers: PriorityQueue(Timer),
     waiters: RawList(Waiter),
     dead_timers: HashMap(u64, bool), // 被取消了的计时器（按序号；到期弹出来时丢掉）
-    live: usize, // spawn / spawn_task 起的还没做完的
+    live: usize, // spawn 起的还没做完的
     in_flight: usize, // 等着系统或者常驻线程做完的操作
     seq: u64,
-    cur_task: ?*TaskUnit, // 正在跑的任务（循环恢复它的帧时设）
     os: Backend, // 后端：系统给的异步 IO（evented_os.*.bsl）
     // 别的线程叫醒循环：常驻线程做完的、别的线程的 futex_wake 记进这两张表（带锁），再经后端叫醒（ev_notify）
     remote_lock: sync.Mutex,
@@ -132,7 +125,6 @@ pub const Evented = struct {
             .live = 0,
             .in_flight = 0,
             .seq = 0,
-            .cur_task = null,
             .os = try ev_init(a),
             .remote_lock = .{},
             .remote = .{},
@@ -147,7 +139,7 @@ pub const Evented = struct {
     }
 
     pub fn deinit(self: *Evented) void {
-        if (self.live != 0) #panic("io.Evented.deinit: coroutines or tasks are still running (wait for their group first)");
+        if (self.live != 0) #panic("io.Evented.deinit: coroutines are still running (wait for their group first)");
         self.ready.deinit(self.a);
         self.timers.deinit(self.a);
         self.waiters.deinit(self.a);
@@ -169,32 +161,23 @@ pub const Evented = struct {
         return self as Io;
     }
 
-    // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程、任务等 IO 时让出给循环；返回 f 的返回值。
-    // f 是 async fn 时当任务跑（主协程起它、等它），返回任务的结果
-    pub fn run(self: *Evented, f: $F, args: $A) ResultOf(F) {
-        if (comptime co.is_task(#return_type(F))) {
-            if (ResultOf(F) == void) {
-                self.run(TaskMain(F, A).main, .{ self.io(), self.a, f, args });
-            } else {
-                return self.run(TaskMain(F, A).main, .{ self.io(), self.a, f, args });
-            }
+    // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
+    pub fn run(self: *Evented, f: $F, args: $A) #return_type(F) {
+        var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        const outer = current_loop;
+        current_loop = self;
+        _ = ev_arm(&self.os); // 别的线程叫醒循环用的先备好（Linux 的 eventfd 挂进环里：这时 self 的地址不再变）
+        self.push_ready(.{ .fiber = main.fiber.! });
+        self.loop(main.fiber.!);
+        if (#return_type(F) == void) {
+            current_loop = outer;
+            main.deinit();
+            return;
         } else {
-            var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch #panic("io.Evented.run: out of memory for the main coroutine");
-            const outer = current_loop;
-            current_loop = self;
-            _ = ev_arm(&self.os); // 别的线程叫醒循环用的先备好（Linux 的 eventfd 挂进环里：这时 self 的地址不再变）
-            self.push_ready(.{ .fiber = main.fiber.!, .frame = null, .task = null });
-            self.loop(main.fiber.!);
-            if (#return_type(F) == void) {
-                current_loop = outer;
-                main.deinit();
-                return;
-            } else {
-                const exit_value: ResultOf(F) = main.result();
-                current_loop = outer;
-                main.deinit();
-                return exit_value;
-            }
+            const exit_value: #return_type(F) = main.result();
+            current_loop = outer;
+            main.deinit();
+            return exit_value;
         }
     }
 
@@ -223,9 +206,9 @@ pub const Evented = struct {
         }
     }
 
-    // 跑就绪队列里的一项：有栈协程恢复它（做完了收掉）；任务恢复它停着的帧，根帧做完了收掉任务单元、调它的 done
+    // 跑就绪队列里的一项：恢复它（做完了收掉）
     fn run_ready(self: *Evented, r: Ready, main: *co.Fiber) void {
-        sched.run(EvOp, self.a, r, main, &self.cur_task, &self.live);
+        sched.run(r, main, &self.live);
     }
 
     fn push_ready(self: *Evented, r: Ready) void {
@@ -272,21 +255,12 @@ pub const Evented = struct {
     pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
-        self.push_ready(.{ .fiber = f, .frame = null, .task = null });
+        self.push_ready(.{ .fiber = f });
         return f;
     }
 
-    // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）。在这个循环跑的任务里起的挂在那个任务下面
-    // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
-    pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
-        const t = TaskUnit.create(self.a, frame, done, ctx, if (self.on_loop()) self.cur_task else null);
-        self.live += 1;
-        self.push_ready(.{ .frame, .task = t });
-        return t.handle();
-    }
-
     //*
-    取消一个协程 / 任务：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
+    取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
     Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
     等 futex（Group.wait）、等另一个线程、等子进程的不算
     *//
@@ -377,28 +351,19 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 等的操作
 
-    // 见 fs.bsl 的 Op：在这个循环跑的任务里 await 时挂起帧（返回 true）；别处在调用的地方等完
-    pub fn submit(self: *Evented, op: *Op) bool {
+    // 见 fs.bsl 的 Op：在调用的地方等完——在这个循环的协程里让出；别处阻塞地做
+    pub fn submit(self: *Evented, op: *Op) void {
         const e = ev_op(op);
         e.op = op;
         e.fiber = null;
-        e.frame = null;
-        e.task = null;
         e.pooled = false;
-        return sched.submit(EvOp, e, if (self.on_loop()) self.cur_task else null, |x| => self.start(x), |x| => self.wait_here(x));
-    }
-
-    // 在调用的地方等完：在这个循环的有栈协程里让出；在循环跑的任务里是错（会卡住整个循环）；别处阻塞地做
-    fn wait_here(self: *Evented, e: *EvOp) void {
         if (sched.park(EvOp, e, self.me(), |x| => self.start(x))) return;
-        const op = e.op;
-        if (self.on_loop() and self.cur_task != null) #panic("io.Evented: a task running on the event loop waited with a blocking call (it would stall the loop); await the _op version");
         const h: i64 = switch (op.req) {
             .read => |r| r.f.handle,
             .write => |w| w.f.handle,
             else => -1,
         };
-        if (h != -1 and ev_owns_file(&self.os, h)) #panic("io.Evented: a file the loop opened was read or written outside its coroutines and tasks");
+        if (h != -1 and ev_owns_file(&self.os, h)) #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
         op.res = do_blocking(op.req);
     }
 
@@ -416,7 +381,6 @@ pub const Evented = struct {
     fn unit_canceled(self: *Evented, e: *const EvOp) bool {
         _ = self;
         if (e.fiber) |f| return f.canceled;
-        if (e.task) |t| return t.canceled;
         return false;
     }
 
@@ -569,18 +533,6 @@ pub const Evented = struct {
     }
 };
 
-// Evented.run 收 async fn：主协程把它当任务起起来、等它做完
-const TaskMain(F: type, A: type) = struct {
-    fn main(io: Io, a: mem.Allocator, f: F, args: A) ResultOf(F) {
-        const fut = future(io, a, f, args) catch #panic("io.Evented.run: out of memory for the task");
-        if (ResultOf(F) == void) {
-            fut.wait();
-        } else {
-            return fut.wait();
-        }
-    }
-};
-
 const pool_max: usize = 4;
 
 // 别的线程请循环的线程叫的 futex
@@ -600,6 +552,6 @@ fn pool_worker(ev: *Evented) void {
         var done_guard = ev.pool_lock.lock();
         ev.pool_busy -= 1;
         done_guard.deinit();
-        ev.wake_from_thread(job); // 之后不再碰 job（在协程的栈上 / 任务的帧里，等它的可能已经接着跑了）
+        ev.wake_from_thread(job); // 之后不再碰 job（在协程的栈上，等它的可能已经接着跑了）
     }
 }

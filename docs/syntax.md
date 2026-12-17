@@ -1932,13 +1932,13 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
 - `group e by k into map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `into map(a)`）。
 
-### 14.1 查询当值、聚合、方法链、异步序列、翻成 SQL
+### 14.1 查询当值、聚合、方法链、翻成 SQL
 
 用户 2026-12-09 按建议定（直接出 IR 以后加的）：
 
 ```zig
-// 1) 查询当值：没有 into、不在 for 里的查询是一个惰性的序列（生成器，第 19.1 节），能返回、能先存着
-fn adults(users: []const User) co.Gen([]const u8) {
+// 1) 查询当值：没有 into、不在 for 里的查询是一个惰性的序列（有栈的生成器，第 19.1 节），能返回、能先存着
+fn adults(users: []const User) co.Generator([]const u8) {
     return from u in users where u.age >= 18 select u.name;
 }
 for name in adults(users) { io.println($"{name}"); }
@@ -1952,10 +1952,7 @@ const any_admin = from u in users select u.is_admin into any;
 // 3) 方法链和查询均可使用。zip、take_while 等组合由库提供。
 const pairs = try seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a);
 
-// 4) 异步序列
-try for await msg in conn.messages() { handle(msg); }
-
-// 5) 数据源是数据库的表：编译期翻成 SQL（ORM 那批）
+// 4) 数据源是数据库的表：编译期翻成 SQL（ORM 那批）
 const rows = try from u in db.users
     where u.age >= min_age and u.name.starts_with("张")
     orderby u.id
@@ -1963,21 +1960,19 @@ const rows = try from u in db.users
     into list(a); // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
 ```
 
-- **查询当值**：编译器把展开出来的循环包成一个生成器（`co.Gen(T)`，`select` 的地方就是 `yield`）。调用方当场消费、内联得进来时，LLVM 把帧的分配消掉、和手写循环一样（llvm.md 第 2 节的验证）；
-  直接接 `for` 的查询照旧展开成循环（O0 单步更直观、编译更快）。捕获的外层变量按值拷进生成器的帧（它可能活得比这一帧久）。
-  第七批做了：生成器是编译器造的 `所在函数.q序号`，用到的外层变量放进一个按值传的上下文结构体（调用时拷，造好以后外层改了不影响它）；
+- **查询当值**：编译器把展开出来的循环写成一个生成器的体（`所在函数.q序号`，`fn (y: *co.Yielder(T), ctx) !void`，`select` 的地方 `try y.put(值)`），
+  结果是 `co.generator(T, .{}, 体, .{ctx})` 给的 `co.Generator(T)`（有栈，第 19.1 节）：用到的外层变量放进一个按值传的上下文结构体（造好以后外层改了不影响它，它可能活得比这一帧久）。
+  用完 `deinit`（接 `for` 的由循环放）。每个是一段协程的栈（按页提交，创建、放掉都比手写循环贵）：热的地方直接接 `for`（照旧展开成循环、不起协程）或者用 `into`。
   `group … by` 和 `orderby` 只在 `into` 的查询里。
 - **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
   做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `Set(T)`。
   自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
-- **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（生成器、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
+- **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（`co.Generator`、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
   接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。
-  每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——生成器套生成器只有最外层的帧能消掉；lambda 要留到 `next()` 里调）；
+  每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——每一节一段协程的栈太贵；lambda 要留到 `next()` 里调）；
   跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
   release 档生成得一样（都向量化，88 条指令）；只用 `next()`（不走 `each`）时是 30 条、不向量化。跨模块（用户的代码 → std）内联要等 release 档的 ThinLTO。
   边界：`Seq` 拿走它包的迭代器（生成器归链管，跑完、`for` 结束或 `break`、`deinit` 时放掉）；带捕获的 lambda 的上下文在写它的函数的栈上，链要在这个函数里用完。
-- **异步序列（第七批做了，第 19.1 节）**：`for await x in s`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在任务 / 流里；
-  不在 async fn 里用 `s.next()` / `for`。还没做：查询写法的数据源是流。
 - **翻成 SQL**：数据源的类型提供一个编译期的翻译函数 `pub fn translate(comptime q: #QueryExpr) #QueryPlan`（名字和形状做时再定）时，查询不展开成循环，
   而是把整个查询的表达式树在编译期交给它（像 C# 的 IQueryable，但在编译期）：库用 `comptime` 翻成 SQL 和绑定参数，`select` 推出结果的类型，写错列名是编译错误。放到 ORM 那批做。
 
@@ -2482,7 +2477,7 @@ bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码�
 
 - 导出的签名只能用对得上 C 的类型：整数（8 / 16 / 32 / 64 位）、浮点、`bool`、指针、结构体（布局本来就同 C）、带标签类型的枚举、位标志；
   切片、`?T`、`!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
-- 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、`async fn`、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
+- 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
 - IR 要点：导出函数的调用约定也让 clang 算——先生成头文件，再照读 C 头文件的那套算出参数怎么传（和给 C 的回调是同一条路，[daemon.md](daemon.md) 第 2.2 节验证过）。
 - 做法（自己定的，第五批）：签名翻成 C 原型交给进程内的 clang 算传法（`cinterop/abi.cpp`）；export 的函数体按 basalt 之间的约定叫 `名字.impl`，
   导出的名字是一个按 C 约定的转接函数（内联后就没了）；头文件生成在 `basalt-out/include/包名.h`，结构体的 C 名字是 basalt 的符号名（`.` 换 `_`，如 `cpkg_main_Vec2`），
@@ -2580,7 +2575,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   ```
 
   做法（自己定的）：一段代码一个真的计数——函数入口、每个分支（if / switch / 条件表达式 / and or 的右边）、循环体、
-  跳出（return / break / continue / yield）以后块里剩下的语句——不用映射里的计数表达式（clang 用表达式省计数；我们多几次加法，换来跟着生成走）。
+  跳出（return / break / continue）以后块里剩下的语句——不用映射里的计数表达式（clang 用表达式省计数；我们多几次加法，换来跟着生成走）。
   一行跑了几次按这行上各区域的最大值算（同 llvm-cov），空行、注释、只有括号的行不算。贴进来的 fn 的代码记在它自己的文件里，
   同一段代码在几个函数里（贴了几次、泛型的几个实例）的次数加起来。没实例化过的泛型函数不在报告里。
   按分支（第十二批）：`if`（语句和表达式）、`while` 的条件、`and` / `or` 的左边，真、假两条边各放一个小块插计数，映射里写分支区域（branch region，
@@ -2647,140 +2642,41 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
   改了做法（自己定的）：不做 `#Atomic(T)` 类型——生成 C 时它对着 `_Atomic`，直接出 IR 以后原子是读写指令上的、不是类型上的，
   少一种类型；`std.core.atomic.Atomic(T)` 包一层（方法收 `comptime order: Order`）。`threadlocal` 的每次访问经 `llvm.threadlocal.address`（第六批补上）。
 - `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
-- 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
+- 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 有栈协程）和阻塞版上；不分同步、异步两种函数（没有 `async` / `await`，第 19.1 节）。
 
-### 19.1 无栈协程：`async` / `await` / `yield`
+### 19.1 协程和生成器：只有有栈的
 
-调用 `async fn` 先创建协程帧。第一次驱动它才开始执行函数体，不会自动创建线程。下面的程序逐个输出 2、4、6，最后输出合计 12。
+用户 2026-12-17 定（取代 2026-12-09 加回的 `async` / `await` / `yield`）：语言里没有无栈协程，`async`、`await`、`yield` 不是关键字；协程都是 `std.core.co` 的有栈协程（自己写，切栈在运行时，[std.md](std.md) 第 3.2 节）。
+理由：函数不分同步、异步两种（等 IO 的函数在事件版里就是让出协程，同 Zig 0.17 的 `std.Io` 和它的 fiber 后端），资源照常用 `defer` / `errdefer`、取消就是让出点返回 `error.canceled`，
+调试器里协程的调用栈是完整的（一段独立的栈），编译器和以后自己的后端不用做协程的拆帧。
 
 ```zig
-import std.io;
 import std.core.co;
 
-async fn double(x: u32) co.Task(u32) {
-    return x * 2;
+fn count(y: *co.Yielder(u32), n: u32) !void {        // 生成器的体：第一个参数是 Yielder
+    for i in [0..n) { try y.put(i as u32); }           // 交出一个值、停下；被放掉时 put 返回 error.canceled
 }
 
-async fn numbers() co.Gen(u32) {
-    yield 1;
-    yield 2;
-    yield 3;
-}
-
-async fn doubled() co.Stream(u32) {
-    for n in numbers() {
-        const value = await double(n);
-        yield value;
+fn patrol(e: *Enemy) !void {                           // 按帧推进的脚本
+    while (true) {
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
 
-async fn sum() co.Task(u32) {
-    var total: u32 = 0;
-    for await n in doubled() {
-        io.print($"收到 {n}\n");
-        total += n;
-    }
-    return total;
-}
-
-pub fn main() void {
-    var task = sum();
-    const result = task.run();
-    io.print($"合计 {result}\n");
+pub fn main() !void {
+    var sum: u32 = 0;
+    for x in co.generator(u32, .{}, count, .{10 as u32}) { sum += x; }   // for 结束、提前 break 时放掉
+    var c = try co.spawn(.{}, patrol, .{&enemy});
+    defer c.deinit();                                  // 还挂着就取消，等它退出后再释放栈
+    c.resume();                                        // 每帧一次
 }
 ```
 
-- `await` 等待一个结果，结果就绪就继续，否则可以暂停。上面的乘法会立刻完成。真正等 IO 时可写 `const n = await conn.read_op(fs, &buf) catch return;`。
-- `yield` 交出一个值并暂停，下次取值时从这条语句后面继续。生成器和流用 `return;` 或走到末尾结束。任务用 `return value;` 给出最终结果。
-- 外层资源优先让调用方管理。临时生成器直接交给 `for`，流交给 `for await`，循环正常结束、提前退出都释放帧。手动取值时可以让标准库负责配对。
-
-```zig
-co.with_generator(numbers(), |it| => {
-    const first = it.next() ?? return;
-    io.print($"第一个 {first}\n");
-});
-
-var it = numbers();
-const first = it.next();
-it.deinit();
-// 此处只可使用不依赖帧内存的结果
-```
-
-- 协程内部的资源需要跨挂起点存活时，使用 `#coro_on_close`。例如连接在第一次读取期间就可能被取消，不能只在函数末尾关闭。
-
-```zig
-async fn receive(fs: io.Io, listener: io.TcpListener) co.Task(void) {
-    const conn = await listener.accept_op(fs) catch return;
-    #coro_on_close(|| => { conn.close(fs); });
-    var buf: [64]u8 = undefined;
-    _ = await conn.read_op(fs, &buf) catch return;
-}
-```
-
-自己定的限制是把登记语句直接写在协程函数体最外层。普通函数、条件块和循环中不能登记，避免把每轮清理误当作整个帧的清理。参数是同步的 `Fn() void`。执行到该行才登记。正常结束或挂起时被提前销毁，都按逆序执行已登记的回调，每个只执行一次。未启动就销毁不会进入函数体。回调读到的是关闭时捕获变量的值，不能在回调里 `await` 或 `yield`。见 [关闭用例](../tests/cases/run/coro_close.bsl) 和 [任务 IO](../tests/cases/run/tasks_io.bsl)。
-
-
-- **三种**：返回类型决定——`co.Gen(T)` 生成器（`yield`）、`co.Task(T)` 任务（`await`）、`co.Stream(T)` 异步序列（两样都有，`for await` 消费，第 14.1 节）。都写 `async fn`，看得出哪里会挂起。
-- **流（第七批做了）**：编译器认的约定是 `pub const Item = T` 加和任务一样的 `Promise`（字段 0 放最近 yield 的值、字段 1 是等它的协程）；
-  体里 `yield x` 写进 promise 再对称转移回等它的（没人等就回到 resume 它的），`await` 同任务，`return;` 走唯一的 final。
-  `for await x in s { body }` 在检查时展开：流存进隐藏变量 里放帧；每圈“只恢复的 await”（把自己记进流的 promise、转去跑它，不取结果、不放帧），
-  做完了就跳出，不然从 promise 取值。`break` / `return` 提前离开时流的帧放掉、它登记的关闭回调 照跑。
-- **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
-  提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的关闭回调。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
-  返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
-  `yield` 不在 `comptime`、lambda 的体里；`async` 不和 `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
-  帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `heap.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
-  还的时候带着帧的大小（常量，同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
-  一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
-- **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
-  编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
-  整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `!T`（`co.Task(!u32)`）。
-  交给 `io.Group` / `io.future` / `Evented.run` 的任务在事件循环里跑（只占帧，等 IO 时挂起，[std.md](std.md) 第 3.3 节）；`run()` 就地跑完（里面 await 的操作在有栈协程里停协程、别处阻塞，不挂起帧）。
-- **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
-  任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
-  `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
-  false 不挂起、接着跑。`await` 的值是 `x.await_resume()`。标准库的 IO 操作、计时器和 futex 使用这一约定。生成时先保存状态号，再调用 `await_suspend`。
-- **等待入口**。在返回任务或流的 `async fn` 中可以写 `await task` 或 `await(task)`。调用下列入口时已经包含一次等待，无需再写 `await`。导入 `std.io`，显式传入调度这些操作的 `fs: io.Io`。
-
-| 写法 | 行为 | 返回值 |
-|---|---|---|
-| `await_all(fs, .{ a(), b() })` | 同时启动，等待全部退出 | 按输入顺序排列的结果元组，元素类型可以不同 |
-| `await_any(fs, .{ a(), b() })` | 同时启动，选最先完成的一项，取消其余任务并等待它们退出 | `io.First(T)`，含从 0 开始的 `index` 和 `value`，各项的结果类型必须相同 |
-| `await_sleep(fs, .from_ms(20))` | 等 20 毫秒，取消时交给调用者处理 | 沿用 `io.sleep_op` 的 `io.Canceled!void` |
-| `await_timeout(fs, .from_secs(2), work())` | 任务与计时器竞争，超时请求取消，等待清理 | `io.Timed(T)`，含 `status` 和任务实际交回的 `value` |
-
-```zig
-async fn read_later(fs: io.Io) co.Task(u32) {
-    await_sleep(fs, .from_ms(5)) catch return 0;
-    return 42;
-}
-
-async fn example(fs: io.Io) co.Task(void) {
-    const .{ a, b } = await_all(fs, .{ read_later(fs), read_later(fs) });
-    const first = await_any(fs, .{ read_later(fs), read_later(fs) });
-    const result = await_timeout(fs, .from_secs(2), read_later(fs));
-    io.println($"总和 {a + b}，先完成 {first.index}");
-    switch (result.status) {
-        .completed => io.println($"结果 {result.value}"),
-        .timed_out => io.println("超时"),
-        .canceled => io.println("等待被取消"),
-    }
-}
-```
-
-- 这些名字只在未找到同名声明的直接调用位置生效。它们分别复用 `await io.all`、`await io.any`、`await io.sleep_op` 和 `await io.timed` 的类型检查与挂起路径。普通函数、生成器、普通 lambda 和编译期代码不能用这些入口暂停。
-- `await_all` 与 `await_any` 接受非空的任务元组。普通联合里的枚举是正常结果，由调用者判断。只有 `!T` 出错会让 `await_all` 请求取消其他任务。需要拿回每项结果管理资源时用 `await_all`，`await_any` 只交出胜出的一项。
-- **任务句柄**只交给一个使用者。`await t` 或 `t.run()` 已消费它，不要再次释放。创建后不再需要的未启动任务显式调用 `t.deinit()`。取消 IO 后应先等操作结束，避免调度器再恢复已销毁的帧。
-- **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
-- 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
-
-IR 要点（[llvm.md](llvm.md) 第 2 节；用户 2026-12-13 定前端自己降级，取代 LLVM 的协程 pass）：
-- 一个协程生成两个函数：恢复函数 `f.resume(帧, 模式)`（体照常生成，生成完拆：跨块的值和 phi 降成栈槽、栈槽挪进帧、让出点换成“记下状态号、返回”、
-  入口按 状态号 × 2 + 模式 分派）和入口 `f(参数)`（按常量大小要帧、填头和参数、句柄写进返回值，不跑体）。`-O0` / `-O2` 拆的样子一样。
-- 帧的头：恢复函数（做完了是 null）、销毁函数、状态号，promise 在 `align_up(24, 对齐)`，后面是参数和局部变量；帧的大小编译时就定了（入口按常量分配）。
-- `await` 用对称转移：挂起以后 `musttail` 调子任务的恢复函数，子任务做完同样转回来，一个接一个恢复时栈不会越来越深（powerpc64le 上是蹦床：恢复函数返回下一个、`#coro_resume` 循环着跑，llvm.md 第 2 节）。
-- 调试器里协程体照常按 `.bsl` 的行断点，局部变量的调试信息跟着挪进帧（`#dbg_declare` 指着帧上的地址）。
-- 跨让出访问 `threadlocal` 经 `llvm.threadlocal.address`（第 3 节）。
+- `co.generator(T, opts, f, args)`：`f(y, args…)` 跑在自己的栈上，`next()` 跑到下一个 `y.put(x)`、给出 `x`，体做完是 `null`；体返回别的错误时 `next()` 给 `null`、`err()` 拿到它；栈要不到时停下（同 `mem.alloc`）。
+  提前放掉还挂着的（`deinit`、`for` 里 `break`）：停着的 `put` 返回 `error.canceled`，体经 `defer` / `errdefer` 收尾退出。查询当值就是它（第 14.1 节）。
+- 热的循环里要零开销的序列，写带 `next()` 的迭代器结构体（`std.core.seq` 的做法），不用生成器。
+- 并发等 IO：`io.Group`、`io.future`、`io.select`、`io.with_timeout`，事件版里每个是一个有栈协程（[std.md](std.md) 第 3.3 节）；协程绑在创建它的线程上，多核用多个循环或任务池。
 
 ### 19.2 GPU 的计算核（SPIR-V，用户 2026-12-14 定）
 
@@ -3017,14 +2913,14 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 11. **import 的规则**（用户 2026-12-09）：同一个文件夹里别的文件 `pub` 的声明直接用；`index.bsl` 里导出（`pub`）和这个文件夹的自动导入（`auto import`）分开写，父目录的自动导入对子文件夹也生效；别的都写 import。规则和冲突怎么办在 [build.md](build.md) 第 1 节。
 12. **标准库要的语言特性按 [std.md](std.md) 定**（用户 2026-12-09）：`interface` + `where`（第 12.1 节）、类型函数里的 `#Struct` / `#Union` / `#Enum`（第 16.2 节）、位置元组（第 5.3 节）、`threadlocal`（第 3 节）、`#Atomic`（第 19 节）、SIMD 的内建（第 6.2 节）、声明字面量（第 5.4 节）、参数的默认值（第 4 节）、错误返回追踪（第 10.2 节）、编译器认的属性和位域（第 4.1 节）、`unreachable` / `noreturn` / `#likely` / `#src`（第 4、11 节）、`switch` 捕获解构（第 7 节）、文档注释（第 1 节）；类型转换的规则在第 2.1 节。
 13. **报错和警告、整数运算、命名按推荐定**（用户 2026-12-09）：报错带编号、一次报完、带改法、`--format=json`，警告不挡本地运行、CI 当错误（[build.md](build.md) 第 4.5 节）；整数运算的规则（第 2.2 节：窄整数截断、混符号比较报错、移位取模、除以 0 所有档都查）；命名约定（第 1.1 节）和标准库的动词（[std.md](std.md) 第 0.2 节）。
-14. **无栈协程用关键字**（用户 2026-12-09）：`async` / `yield` 加回来（`await` 跟着加是自己定的），和有栈协程同一批（第七批，plan.md）做；同一天又定**用 LLVM 的协程 pass**，不在前端自己做状态机（第 19.1 节）。
+14. **协程只留有栈的**（用户 2026-12-17，取代 2026-12-09 的“`async` / `yield` 加回来、用 LLVM 的协程 pass”和 12-16 的“两种都留”）：去掉 `async` / `await` / `yield` 和无栈协程，生成器、并发等 IO 都是 `std.core.co` 的有栈协程（第 19.1 节）。
 15. **审计划时改的几处**（用户 2026-12-09）：查询写法的 14 个词和 `where` 是上下文关键字（第 14 节）；位标志写成 `@flags` 加枚举（第 7.1 节）；
     泛型实例当时定的"每个文件一份 `static` + `--icf=all`"直接出 IR 以后改成 `linkonce_odr`（第 16 条）。
 16. **直接出 IR 以后按建议定的**（用户 2026-12-09，原话"其他大概按照建议""按照建议改"，[llvm.md](llvm.md) 第 0 节）：溢出是非法行为、`+%` 回绕（第 2.2 节）；
     不做 TBAA、显式 `noalias`、参数不能改、basalt 之间不守 C 的调用约定（第 4 节）；泛型实例 `linkonce_odr`（第 12 节）；符号名用 basalt 的写法（第 1 节）；
     任意位宽整数 + `packed struct`（第 2、5 节）；热重载按函数打补丁（第 20 节）；`#Matrix`（第 6.3 节）和新的内建（第 11 节）；`@float_mode`（第 4.1 节）；
-    `@derive(.deinit)`（第 5.2 节）；查询当值、`into` 聚合、方法链、`for await`、翻成 SQL（第 14.1 节）；
-    协程的写法（`co.Gen` / `Task` / `Stream`、`io.all` / `any`、结构化并发、取消，第 19.1 节）；接口的关联类型、默认类型参数（第 12 节）；
+    `@derive(.deinit)`（第 5.2 节）；查询当值、`into` 聚合、方法链、翻成 SQL（第 14.1 节）；
+    结构化并发、取消（第 19.1 节；当时的 `co.Gen` / `Task` / `Stream` 写法 2026-12-17 随无栈协程去掉）；接口的关联类型、默认类型参数（第 12 节）；
     std 的类型函数、从值推类型（第 16.2、16.3 节）；lambda 的结果类型推导（第 13.2 节）；`switch` 的守卫、嵌套模式、元组（第 7 节）；闭区间 `..=`（第 11 节）；
     `comptime` 块（第 16 节）；模糊测试块、覆盖率、消毒器（第 18 节）。仍不加：UFCS、管道运算符、具名参数、契约、函数重载、隐式转换、高阶类型。
 17. **运算符重载和语法糖**（用户 2026-12-09 让"适当考虑"，自己提的这几条用户同意："都按你加的"）：左边是标量（`2 * v`）、复合赋值单独重载、多个下标 `g[x, y]`、切片 `operator[..]`、成员判断 `in`（第 6 节）；

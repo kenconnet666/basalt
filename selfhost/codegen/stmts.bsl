@@ -13,7 +13,6 @@ import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
 import .debug;
-import .coro;
 import .coverage;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
@@ -134,7 +133,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
         .continue_ => |w| jump(e, w, false),
         .return_ => |r| {
             coverage.exit(e);
-            return_stmt(e, s, r);
+            return_stmt(e, r);
         },
         .scope_exit => |x| e.cleanups.push(e.a, x),
         .unreachable_ => {
@@ -150,10 +149,6 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             same_len(e, a, b, s.span);
         },
         .err_trace => |begin| err_trace(e, begin, s.span),
-        .yield_ => |y| {
-            coverage.exit(e); // 后面的只在被恢复时跑
-            coro.yield_value(e, s, y);
-        },
     }
 }
 
@@ -277,7 +272,7 @@ fn jump(e: *Emitter, target: *hir.While, is_break: bool) void {
     }
 }
 
-fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
+fn return_stmt(e: *Emitter, r: hir.Return) void {
     const f = e.cur.!;
     if (r.value) |x| {
         const tail = switch (x.data) {
@@ -290,24 +285,16 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
             return;
         }
     }
-    // 返回值先算好，再跑 清理操作。任务的结果写进 promise 的第 0 个字段
-    const task = e.coro != null and e.coro.!.task != null;
-    const out = coro.result_slot(e);
+    // 返回值先算好，再跑 清理操作。放在内存里的结果直接写进调用方给的地方（sret）
     var v: Val = .{};
     if (r.value) |x| {
-        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, out.!) else v = exprs.emit(e, x);
-        if (task and e.cat(x.ty) != .aggregate) e.store(out.!, x.ty, v);
+        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, e.sret.!) else v = exprs.emit(e, x);
     }
     const rt = f.ty.!.data.function.ret;
     run_cleanups(e, 0, r.errors);
     if (e.terminated()) return;
     // 返回的表达式走不到后面（noreturn 的调用、break）：生成在没有前驱的块里，值用 poison 占位
     if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = exprs.poison(e, rt);
-    if (e.coro != null) { // 协程的 return：最后一次挂起（任务转去跑等它的）
-        debug.at(e, s.span);
-        coro.final(e);
-        return;
-    }
     return_value(e, rt, v);
 }
 

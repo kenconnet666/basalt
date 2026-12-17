@@ -9,7 +9,7 @@ runtime/third_party/tracy，basalt build / run / test --profile 才编进去、�
     prof.plot("fps", fps);                   // 数值曲线
 
 std 自己报过去的：线程名（thread.spawn 的 .name）、mem.Gpa 的分配和释放、std.core.sync 的锁（谁在等、拿着多久，名字是锁的类型）、
-有栈协程的切换（Tracy 的纤程：协程里的区段跨过让出也不和 resume 它的那边混在一起）。无栈的 async fn 不报：区段别跨 await
+有栈协程的切换（Tracy 的纤程：协程里的区段跨过让出也不和 resume 它的那边混在一起）。
 *//
 import builtin;
 

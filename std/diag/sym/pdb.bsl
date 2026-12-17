@@ -240,43 +240,6 @@ pub const Pdb = struct {
         return null;
     }
 
-    // 自研写出器用 S_LABEL32，LLVM 用状态字段的 S_LOCAL 别名。两种标记
-    // 都只在给定的恢复函数中匹配，地址必须落在函数范围内。
-    pub fn coro_site(self: *const Pdb, isect: u16, entry: u32, label: []const u8) !?Spot {
-        const m = self.module_at(isect, entry) ?? return null;
-        const ms = try self.cached_stream(m.stream);
-        if (m.sym_bytes > ms.len) return error.bad_pdb;
-        var at: usize = 4;
-        var end = m.sym_bytes as usize;
-        var size: u32 = 0;
-        var matched = false;
-        while (at + 4 <= end) {
-            const len = (try u16_at(ms, at)) as usize;
-            const kind = try u16_at(ms, at + 2);
-            if (len < 2 or len + 2 > end - at) return error.bad_pdb;
-            const rec = ms[at + 4 .. at + 2 + len];
-            at += 2 + len;
-            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                if (size != 0) break;
-                if (rec.len < 35 or (try u16_at(rec, 32)) != isect or (try u32_at(rec, 28)) != entry) continue;
-                size = try u32_at(rec, 12);
-                end = (try u32_at(rec, 4)) as usize;
-                if (end < at or end > m.sym_bytes) return error.bad_pdb;
-            } else if (size != 0) {
-                if (kind == 0x1105 and rec.len >= 8 and cstr_at(rec, 7) == label) {
-                    const addr = try u32_at(rec, 0);
-                    if ((try u16_at(rec, 4)) == isect and addr >= entry and addr - entry < size) return .{ .isect, .off = addr };
-                }
-                if (matched and kind == 0x1177 and rec.len >= 20 and (try u16_at(rec, 2)) == 0) {
-                    const addr = try u32_at(rec, 12);
-                    if ((try u16_at(rec, 16)) == isect and addr >= entry and addr - entry < size and (try u16_at(rec, 18)) != 0) return .{ .isect, .off = addr };
-                }
-                matched = kind == 0x113e and rec.len > 6 and cstr_at(rec, 6) == label;
-            }
-        }
-        return null;
-    }
-
     pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *RawList(Frame)) !bool {
         var f = Frame{};
         if (self.module_at(isect, off)) |m| (try self.in_module(out, m, isect, off, &f, frames));
@@ -451,11 +414,6 @@ pub const Pdb = struct {
                         local_base = #trunc(u8, (flags >> 14) & 3);
                         param_base = #trunc(u8, (flags >> 16) & 3);
                     } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
-                        if (cstr_at(d, 6).starts_with(frame.coro_marker)) {
-                            cur = null;
-                            at += 2 + len;
-                            continue;
-                        }
                         const flags = try u16_at(d, 4);
                         items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
                         cur = items.items.len - 1;

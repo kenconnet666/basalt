@@ -435,7 +435,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 ### 5.1 第三方 C / C++ 库：中小的和重要的自己写，大的直接调（用户 2026-12-10 定）
 
 取代 12-09 的“尽量 fork、接进我们的系统”：那时产物是 C，C 库顺手一起编、改几处接上就行；直接出 IR 以后，用 C 库要过一道接缝
-（C 的类型和切片、错误、`Allocator`、`Io` 对不上，回调、自带线程池、全局状态和我们的任务池、无栈协程、结构化取消接不顺，用不上 comptime，热重载要放进 `deps`）。所以：
+（C 的类型和切片、错误、`Allocator`、`Io` 对不上，回调、自带线程池、全局状态和我们的任务池、协程、结构化取消接不顺，用不上 comptime，热重载要放进 `deps`）。所以：
 
 - **自己用 basalt 写**（参考原库，不照抄）：std 底下的、和语言特性（comptime、显式的分配器和 `Io`、错误值、协程）结合紧的、几千到一两万行写得完的。
 - **直接调 C**（[syntax.md](syntax.md) 第 17 节）：几万行以上的、安全相关要跟上游修漏洞的（TLS、SQLite）、格式复杂的（字体、图片、音频）、协议跟着别人的工具走的（Tracy）；
@@ -443,8 +443,8 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 
 | 原来要 fork 的 | 现在 | 理由 |
 |---|---|---|
-| minicoro | 自己写 `std.core.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；主力是无栈协程（LLVM 的协程 pass），有栈的只是在 C 回调、阻塞的 C 库里挂起的兜底 |
-| enkiTS | 自己写 `std.thread.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
+| minicoro | 自己写 `std.core.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；协程只有有栈的（用户 2026-12-17 定），事件版 `Io`、生成器都用它 |
+| enkiTS | 自己写 `std.thread.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和 `Io` 配合、取消、锁检查都要贴着我们的设计 |
 | libuv | 自己写事件版 `Io` 的后端：Windows IOCP、Linux io_uring（老内核退回 epoll）；Windows 的管道、子进程、控制台、文件监视照 libuv 的代码来 | 它的回调模型、自带线程池和“等 IO 就让出协程 + 结构化取消”不合；只要两个平台；Zig 的 `std.Io` 也是自己做的 |
 | yyjson | 自己写 `std.core.json`（编译期反射直接解析成结构体；速度参考 yyjson、simdjson，SIMD 第六批） | 不经 DOM；显式分配器、错误带路径、接 `schema.parse` |
 | PCRE2 | 自己写 RE2 那样的 `std.core.regex`（自动机、线性时间，编译期编成状态表；不做反向引用和环视）；要 PCRE 特性的另做直接调的官方包 | PCRE2 太大；编译期编正则是我们的长处 |

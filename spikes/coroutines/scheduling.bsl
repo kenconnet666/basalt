@@ -6,8 +6,8 @@ import std.core.co;
 import std.thread;
 
 @inline(.never)
-async fn numbers(n: u32) co.Gen(u32) {
-    for i in [0..n) { yield i as u32; }
+fn numbers(y: *co.Yielder(u32), n: u32) !void {
+    for i in [0..n) { try y.put(i as u32); }
 }
 
 fn emit(n: u32, out: *u32) void {
@@ -28,7 +28,7 @@ fn switches(stack: bool, n: u32) u64 {
         if (!job.is_done()) unreachable;
         job.deinit();
     } else {
-        var g = numbers(n);
+        var g = co.generator(u32, .{}, numbers, .{n});
         while (g.next()) |x| sum += x;
         g.deinit();
     }
@@ -38,8 +38,8 @@ fn switches(stack: bool, n: u32) u64 {
 }
 
 @inline(.never)
-async fn trivial(v: u32) co.Task(u32) {
-    return v + 1;
+fn one(y: *co.Yielder(u32), v: u32) !void {
+    try y.put(v + 1);
 }
 
 @inline(.never)
@@ -54,8 +54,9 @@ fn life(mode: u32, n: u32) u64 {
     for i in [0..n) {
         const v = i as u32;
         if (mode == 0) {
-            var t = trivial(v);
-            sum += t.run();
+            var g = co.generator(u32, .{}, one, .{v});
+            sum += g.next().!;
+            g.deinit();
         } else if (mode == 1) {
             var t = co.spawn(.{}, work, .{v}) catch unreachable;
             t.resume();
@@ -73,13 +74,6 @@ fn life(mode: u32, n: u32) u64 {
 
 const Job = struct { fs: io.Io, ms: u64, cycles: u32, count: u32 = 0 };
 
-async fn task(j: *Job) co.Task(void) {
-    for _ in [0..j.cycles) {
-        await io.sleep_op(j.fs, .from_ms(j.ms)) catch unreachable;
-        _ = #atomic_rmw(&j.count, .add, 1, .relaxed);
-    }
-}
-
 fn fiber(j: *Job) void {
     for _ in [0..j.cycles) {
         j.fs.sleep(.from_ms(j.ms)) catch unreachable;
@@ -87,15 +81,11 @@ fn fiber(j: *Job) void {
     }
 }
 
-fn batch(fs: io.Io, stack: bool, n: u32, ms: u64, cycles: u32) u64 {
+fn batch(fs: io.Io, n: u32, ms: u64, cycles: u32) u64 {
     var j = Job{ .fs, .ms, .cycles };
     var g = io.Group.init(fs, mem.c_allocator());
     const start = time.Instant.now();
-    if (stack) {
-        for _ in [0..n) { g.spawn(fiber, .{&j}) catch unreachable; }
-    } else {
-        for _ in [0..n) { g.spawn(task, .{&j}) catch unreachable; }
-    }
+    for _ in [0..n) { g.spawn(fiber, .{&j}) catch unreachable; }
     g.wait();
     const elapsed = start.elapsed().ns;
     if (j.count != n * cycles) unreachable;
@@ -111,22 +101,17 @@ fn pause_for_sample(msg: []const u8) void {
 
 const Gate = struct { fs: io.Io, ready: u32 = 0, open: u32 = 0 };
 
-async fn sleep_task(g: *Gate) co.Task(void) {
-    g.ready += 1;
-    await io.futex_wait_op(g.fs, &g.open, 0);
-}
-
 fn sleep_fiber(g: *Gate) void {
     g.ready += 1;
     g.fs.futex_wait(&g.open, 0);
 }
 
-fn memory(fs: io.Io, stack: bool) void {
+fn memory(fs: io.Io) void {
     var gate = Gate{ .fs };
     var group = io.Group.init(fs, mem.c_allocator());
     pause_for_sample("baseline");
     for _ in [0..1024) {
-        if (stack) group.spawn(sleep_fiber, .{&gate}) catch unreachable else group.spawn(sleep_task, .{&gate}) catch unreachable;
+        group.spawn(sleep_fiber, .{&gate}) catch unreachable;
     }
     while (gate.ready != 1024) fs.sleep(.from_ms(1)) catch unreachable;
     pause_for_sample("held");
@@ -136,12 +121,12 @@ fn memory(fs: io.Io, stack: bool) void {
     pause_for_sample("drained");
 }
 
-fn run(fs: io.Io, stack: bool, mem_only: bool) void {
-    if (mem_only) { memory(fs, stack); return; }
+fn run(fs: io.Io, mem_only: bool) void {
+    if (mem_only) { memory(fs); return; }
     for i in [0..10) {
-        const fast = batch(fs, stack, 256, 0, 8);
-        const few = batch(fs, stack, 32, 5, 1);
-        const many = batch(fs, stack, 1024, 5, 1);
+        const fast = batch(fs, 256, 0, 8);
+        const few = batch(fs, 32, 5, 1);
+        const many = batch(fs, 1024, 5, 1);
         io.println($"timers {i} {fast} {few} {many}");
     }
 }
@@ -151,7 +136,7 @@ pub fn main() void {
     var args = io.process.args(a) catch unreachable;
     if (args.list.len < 2) #panic("expected a benchmark mode");
     const mode = args.list[1];
-    if (mode != "switch" and mode != "task" and mode != "fiber" and mode != "small") #panic("unknown benchmark mode");
+    if (mode != "switch" and mode != "fiber" and mode != "small") #panic("unknown benchmark mode");
     if (mode == "switch") {
         for i in [0..10) {
             const first = i % 2 == 0;
@@ -160,12 +145,12 @@ pub fn main() void {
             const a0 = life(0, 10000);
             const a1 = life(1, 10000);
             const a2 = life(2, 128);
-            const few = batch(io.blocking(), true, 32, 5, 1);
+            const few = batch(io.blocking(), 32, 5, 1);
             io.println($"switch {i} {if (first) y else x} {if (first) x else y} {a0} {a1} {a2} {few}");
         }
     } else {
         var ev = io.Evented.init(a, .{ .stack_size = if (mode == "small") 32 * 1024 else 256 * 1024 }) catch unreachable;
-        ev.run(run, .{ ev.io(), mode != "task", args.list.len > 2 });
+        ev.run(run, .{ ev.io(), args.list.len > 2 });
         ev.deinit();
         if (args.list.len > 2) pause_for_sample("closed");
     }

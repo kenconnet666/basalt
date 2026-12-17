@@ -250,7 +250,7 @@ def selection_ok(sr, line, col):
     return s0 <= (line, col) <= s1
 
 
-DECL_WORDS = {'pub', 'fn', 'const', 'var', 'inline', 'export', 'extern', 'threadlocal', 'async'}
+DECL_WORDS = {'pub', 'fn', 'const', 'var', 'inline', 'export', 'extern', 'threadlocal'}
 
 
 def doc_above(path, line, col):

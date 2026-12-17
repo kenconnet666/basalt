@@ -56,15 +56,6 @@ pub const Child = struct {
         return io.process_wait(self);
     }
 
-    // 能 await 的 wait（任务里用；先关掉 stdin 的管道）
-    pub fn wait_op(self: *Child, io: Io) Pending(u32) {
-        if (self.stdin) |f| {
-            io.close(f);
-            self.stdin = null;
-        }
-        return pending(io, u32, .{ .process_wait = self });
-    }
-
     // 不等：结束了给退出码（句柄收掉了，之后不再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
     pub fn try_wait(self: *Child) ?u32 {
         return os_try_wait(self);

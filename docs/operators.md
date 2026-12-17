@@ -13,7 +13,7 @@
 | 类型与值 | `struct union enum interface distinct opaque Self error true false null undefined` |
 | 控制流 | `if else switch for while break continue return unreachable` |
 | 条件、转换、失败处理和清理 | `and or as try catch defer errdefer` |
-| 编译期与异步 | `comptime async await yield` |
+| 编译期 | `comptime` |
 
 还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。`not` 只在 `not in` 组合中有特殊含义，不占用全局名称。
 
@@ -32,7 +32,7 @@
 | 幂 | `**`（也可为其他类型定义） | — |
 | 组合 | — | `∘` |
 
-- **前后缀**。`- -% ! ~ &`、`await comptime`；`as T` 转换；`x.*` 解引用，`x.!` 在没有值或出错时停，`x?.field` 做可选链。`?T` 和 `!T` 属于类型语法。`|| =>` 声明无参数 lambda，布尔短路写 `and` / `or`。
+- **前后缀**。`- -% ! ~ &`、`comptime`；`as T` 转换；`x.*` 解引用，`x.!` 在没有值或出错时停，`x?.field` 做可选链。`?T` 和 `!T` 属于类型语法。`|| =>` 声明无参数 lambda，布尔短路写 `and` / `or`。
 - **下标与区间**。`a[i]`、`g[x,y]`、`a[lo..hi]`、`a[^1]`、`a[lo..^2]`。循环与成员判断使用 `[lo..hi)`、`(lo..hi)`、`[lo..hi]`、`(lo..hi]`。切片下标仍只取到 hi 之前。`p ± n` 只允许多元素指针按元素偏移。
 - **赋值语句**。`=`、`+= -= *= /= %=`、`+%= -%= *%=`、`+|= -|= *|=`、`&= |= ^= <<= >>= <<|=`。没有自增、自减或幂赋值。`++` 只拼编译期已知的字符串或数组。
 - **修饰语义**。算术后的 `%` 指回绕，`|` 指饱和；检查失败返回可选值的写法已有 `#checked_add`、`#checked_sub`、`#checked_mul`。`x &~ y` 今天就能解析成 `x & (~y)`，不需要专门的记号。

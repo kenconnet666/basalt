@@ -19,7 +19,6 @@ import .sym.dwarf.{Dwarf};
 import .sym.unwind;
 import .sym.eh_frame;
 import .debugserver;
-import .debugger_coro.{Suspension, suspended_locals};
 
 // 一个映像的地址范围和它的 .eh_frame
 pub const EhMod = struct { lo: u64, hi: u64, path: []u8, bytes: []u8, live: bool = true, section: ?eh_frame.Section = null };
@@ -699,36 +698,17 @@ pub const Debugger = struct {
 
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
     pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) ![]LocalValue {
-        if (parent.coro_pc != 0) return suspended_locals(self, out, parent);
         if (parent.element != 0) return self.elements(out, parent, 0, 0);
         const fields = try os_fields(parent.symbols, out, parent.type_index);
         var values = List(LocalValue).init(out);
-        var has_frame = false;
-        var has_handle = false;
-        for field, i in fields, [0..) {
-            if (field.name == "frame") has_frame = true;
+        for field in fields {
             const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
             if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
             const addr = parent.address +% field.offset;
             if (addr < parent.address) continue;
-            if (i == 0 and field.offset == 0 and field.name == "handle" and ti.kind == .pointer and ti.size == 8) has_handle = true;
             values.push(read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index));
         }
-        // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
-        if (has_handle and !has_frame) {
-            if (Suspension.read(self, parent.address)) |info| {
-                var view = info.view(self, out, self.symbols(info.entry));
-                if (view == null and !self.eh_loaded) {
-                    // 刚加载的共享库可能尚未参与回溯或断点查找。
-                    os_refresh(self);
-                    view = info.view(self, out, self.symbols(info.entry));
-                }
-                if (view) |child| values.push(child);
-            }
-        }
-        const outcome: ![]LocalValue = values.to_owned_slice();
-        values.deinit();
-        return outcome;
+        return values.to_owned_slice();
     }
 
     // 命令行、条件断点和 DAP 共用只读求值。数组和切片只接受非负十进制常量下标。
@@ -766,7 +746,7 @@ pub const Debugger = struct {
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
 // element 非零表示固定数组；切片保留 ptr 和 len 两个具名字段，count 为可按下标读取的长度。
-pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0, coro_pc: u64 = 0, initial: bool = false };
+pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0 };
 
 const ValuePath = struct {
     rest: []const u8,

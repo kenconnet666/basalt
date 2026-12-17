@@ -1,6 +1,6 @@
 // 序列适配器（std.core.seq，syntax.md 第 14 节的方法链）：切片 / 生成器 / 容器的迭代器包成 Seq，
 // filter / map / take / skip / take_while / skip_while / enumerate / zip / chain 接起来，for 或者 collect / count / fold …… 跑完；
-// 生成器归链管（跑完、提前 break 都放掉它的帧，挂起着的跑它的 关闭回调）；lambda 抓外层的变量
+// 生成器归链管（跑完、提前 break 都放掉它，挂起着的照常走它的 defer）；lambda 抓外层的变量
 // #output: adults ann cid
 // #output: squares 0 1 4 9 16 | sum 14 | count 3
 // #output: gen 6 12 18 | dropped 1
@@ -25,10 +25,14 @@ const User = struct {
 
 var dropped: u32 = 0;
 
-async fn multiples(step: u32) co.Gen(u32) {
-    #coro_on_close(|| => { dropped += 1; });
+fn multiples(y: *co.Yielder(u32), step: u32) !void {
+    defer dropped += 1;
     var x: u32 = 0;
-    while (true) : (x += step) yield x;
+    while (true) : (x += step) { try y.put(x); }
+}
+
+fn gen_multiples(step: u32) co.Generator(u32) {
+    return co.generator(u32, .{}, multiples, .{step});
 }
 
 // 查询和普通方法链都可以使用。
@@ -50,14 +54,14 @@ pub fn main() !void {
     io.print($" | sum {seq.items(xs[0..]).map(|x| => x * x).take(4).sum()}");
     io.print($" | count {seq.items(xs[0..]).filter(|x| => x % 2 == 0).count()}\n");
 
-    // 生成器：无穷的序列 take 几个；跑完放掉帧（关闭回调 跑了）
+    // 生成器：无穷的序列 take 几个；跑完放掉它（它的 defer 跑了）
     io.print("gen");
-    for x in seq.of(multiples(3)).skip(1).filter(|x| => x % 2 == 0).take(3) { io.print($" {x}"); }
+    for x in seq.of(gen_multiples(3)).skip(1).filter(|x| => x % 2 == 0).take(3) { io.print($" {x}"); }
     io.print($" | dropped {dropped}\n");
 
     // 提前 break：链也放掉
     io.print("break");
-    for x in seq.of(multiples(1)) {
+    for x in seq.of(gen_multiples(1)) {
         if (x == 3) break;
         io.print($" {x}");
     }
@@ -118,7 +122,7 @@ pub fn main() !void {
         const e4 = seq.items(letters[0..]).enumerate().filter(|e| => e.index > 0).count() + seq.range(0, 3).take(0).count() + seq.range(0, 5).take(1).count();
         const e5 = seq.items(ys[0..]).skip_while(|y| => y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
         io.print($"each {e1} {e2} {e3} {e4} {e5}");
-        io.print($" | gen {seq.of(multiples(5)).take(4).sum()} | dropped {dropped}\n");
+        io.print($" | gen {seq.of(gen_multiples(5)).take(4).sum()} | dropped {dropped}\n");
     };
     const result = run_main();
     m.deinit(a);

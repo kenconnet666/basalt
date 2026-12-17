@@ -16,7 +16,6 @@ import .stmts;
 import .intrinsics;
 import .cabi;
 import .debug;
-import .coro;
 import .coverage;
 
 const Type = types.Type;
@@ -202,7 +201,6 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
     switch (x.data) {
         .local => |l| return e.locals.get(l).!,
         .intrinsic => |it| return intrinsic(e, x, it).a.!, // 放在内存里的结果：临时的地址
-        .await_ => |aw| return coro.await_task(e, x, aw).a.!, // 同上（放掉帧之前拷出来的临时）
         .global => |g| return global_address(e, g),
         .deref => |p| return value(e, p).a.!,
         .field => |f| {
@@ -439,7 +437,6 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .expect => |ex| return .{ .a = expect(e, x, ex) },
         .hash => |h| return .{ .a = hash(e, x, h) },
         .error_name => |code| return error_text(e, x.ty, value(e, code).a.!),
-        .await_ => |aw| return coro.await_task(e, x, aw),
         .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
     }
 }

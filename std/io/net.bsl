@@ -18,7 +18,6 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.co;
 import std.core.collections.{RawList};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
@@ -208,11 +207,6 @@ pub const TcpListener = struct {
         return .{ .sock = try io.tcp_accept(self.sock) };
     }
 
-    // 能 await 的 accept（任务里用）
-    pub fn accept_op(self: TcpListener, io: Io) Pending(!TcpStream) {
-        return pending(io, !TcpStream, .{ .accept = self.sock });
-    }
-
     // 实际监听的端口
     pub fn port(self: TcpListener) !u16 {
         return local_port(self.sock);
@@ -245,10 +239,6 @@ pub const LocalListener = struct {
         return .{ .sock = try io.local_accept(self.sock) };
     }
 
-    pub fn accept_op(self: LocalListener, io: Io) Pending(!LocalStream) {
-        return pending(io, !LocalStream, .{ .local_accept = self.sock });
-    }
-
     // 关掉、删掉套接字文件
     pub fn close(self: LocalListener, io: Io) void {
         io.close_socket(self.sock);
@@ -275,24 +265,6 @@ pub const LocalStream = struct {
     pub fn write_all(self: LocalStream, io: Io, data: []const u8) !void {
         var done: usize = 0;
         while (done < data.len) done += (try io.sock_send(self.sock, data[done..]));
-    }
-
-    // 能 await 的写法（任务里用）
-    pub fn connect_op(io: Io, path: []const u8) Pending(!LocalStream) {
-        return pending(io, !LocalStream, .{ .local_connect = path });
-    }
-
-    pub fn read_op(self: LocalStream, io: Io, buf: []u8) Pending(!usize) {
-        return pending(io, !usize, .{ .recv = .{ .s = self.sock, .buf } });
-    }
-
-    pub fn write_op(self: LocalStream, io: Io, data: []const u8) Pending(!usize) {
-        return pending(io, !usize, .{ .send = .{ .s = self.sock, .data } });
-    }
-
-    pub async fn write_all_op(self: LocalStream, io: Io, data: []const u8) co.Task(!void) {
-        var done: usize = 0;
-        while (done < data.len) done += (try await self.write_op(io, data[done..]));
     }
 
     pub fn close(self: LocalStream, io: Io) void {
@@ -366,15 +338,6 @@ pub const UdpSocket = struct {
         return io.udp_recv_from(self.sock, buf);
     }
 
-    // 能 await 的写法（任务里用）
-    pub fn send_to_op(self: UdpSocket, io: Io, data: []const u8, to: Address) Pending(!usize) {
-        return pending(io, !usize, .{ .send_to = .{ .s = self.sock, .data, .to } });
-    }
-
-    pub fn recv_from_op(self: UdpSocket, io: Io, buf: []u8) Pending(!Datagram) {
-        return pending(io, !Datagram, .{ .recv_from = .{ .s = self.sock, .buf } });
-    }
-
     // 实际绑的端口
     pub fn port(self: UdpSocket) !u16 {
         return local_port(self.sock);
@@ -405,24 +368,6 @@ pub const TcpStream = struct {
     pub fn write_all(self: TcpStream, io: Io, data: []const u8) !void {
         var done: usize = 0;
         while (done < data.len) done += (try io.sock_send(self.sock, data[done..]));
-    }
-
-    // 能 await 的写法（任务里用：const n = try await s.read_op(io, &buf)）
-    pub fn connect_op(io: Io, addr: Address) Pending(!TcpStream) {
-        return pending(io, !TcpStream, .{ .connect = addr });
-    }
-
-    pub fn read_op(self: TcpStream, io: Io, buf: []u8) Pending(!usize) {
-        return pending(io, !usize, .{ .recv = .{ .s = self.sock, .buf } });
-    }
-
-    pub fn write_op(self: TcpStream, io: Io, data: []const u8) Pending(!usize) {
-        return pending(io, !usize, .{ .send = .{ .s = self.sock, .data } });
-    }
-
-    pub async fn write_all_op(self: TcpStream, io: Io, data: []const u8) co.Task(!void) {
-        var done: usize = 0;
-        while (done < data.len) done += (try await self.write_op(io, data[done..]));
     }
 
     pub fn close(self: TcpStream, io: Io) void {

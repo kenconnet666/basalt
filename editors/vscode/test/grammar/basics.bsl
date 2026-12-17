@@ -158,10 +158,6 @@ fuzz "parse" |data| {}
 pub const Shape = interface { fn area(self: Self) u32; };
 //                ^^^^^^^^^ storage.type.basalt
 
-const f = async work(); _ = await f;
-//        ^^^^^ keyword.control.flow.basalt
-//                          ^^^^^ keyword.control.flow.basalt
-
 const n = from u in users where u.age >= 18 select u into count;
 //        ^^^^ keyword.other.query.basalt
 //               ^^ keyword.other.query.basalt

@@ -169,11 +169,6 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         var len: usize = 0;
         const raw = api.get_value_name2(fv, &len) ?? continue;
         const name = raw[0..len];
-        // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
-        // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
-        if (name.ends_with(".resume") or name.ends_with(".destroy") or name.ends_with(".cleanup") or name.ends_with(".noalloc")) continue;
-        const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume"));
-        if (api.get_named_function(m, resume_z.ptr) != null) continue;
         const name_z = c.dupe_z(a, name);
         const before = instructions(api, fv);
         const g = api.get_named_function(twice, name_z.ptr);

@@ -3,7 +3,6 @@
 import .output.{Buffer};
 import .streams;
 import .trace;
-import .coro;
 
 extern fn bs_debugger_present() bool;
 
@@ -50,11 +49,6 @@ pub fn report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
 
 export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
     return report_error(e, names);
-}
-
-// 崩溃处理只在帧还活着时传入指针，热重载和没有挂起任务的线程传 null。
-export fn bs_print_async_stack(cur: ?[*]const u8) void {
-    if (cur != null) coro.print(cur);
 }
 
 export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {

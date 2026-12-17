@@ -457,7 +457,6 @@ pub fn collapsed(a: mem.Allocator, s: []const u8, out: *RawList(u8)) void {
 pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, params: ?*RawList([2]u32)) []u8 {
     var s: RawList(u8) = .{};
     if (fd.is_pub) put(a, &s, "pub ");
-    if (fd.is_async) put(a, &s, "async ");
     put(a, &s, "fn ");
     put(a, &s, fd.name);
     put(a, &s, "(");

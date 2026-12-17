@@ -1,152 +1,31 @@
 //*
-协程（std.md 第 3.2 节）：无栈的（async fn，syntax.md 第 19.1 节，LLVM 的协程 pass）和有栈的（Coroutine，文件后半）。
-
-无栈的：async fn 的返回类型决定是哪种。
-
-    async fn count(n: u32) co.Gen(u32) {          // 生成器：yield 出值
-        for i in [0..n) { yield i as u32; }
-    }
-    for x in count(10) { sum += x; }                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
-
-    async fn fetch(id: u32) co.Task(u32) { … }    // 任务：return 结果
-    async fn both() co.Task(u32) {
-        return await fetch(1) + await fetch(2); // await：对称转移去跑它、做完转回来
-    }
-    var t = both(); const n = t.run();           // 不在 async fn 里：run() 跑完、拿结果
-
-调用 async fn 不跑它的体：先挂起，第一次 next() / await / run() 才开始。帧在 std.heap 的 Gpa 的线程堆上（heap.frame_alloc，按大小分档、
-同一个线程不加锁；LLVM 能证明不逃出调用方时把分配消掉；紧跟着调用就 await 的子任务，帧放进等它的任务的帧）。
-边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
-销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 #coro_on_close 回调，按登记的逆序执行。
-任务里等 IO：await 能 await 的写法（f.read_op(io, buf)、io.sleep_op(io, d)……，std.core.io）。交给 io.Group / io.future / Evented.run
-跑的任务在事件版 Io 的循环里只占帧（等的时候挂起）；run() 就地跑完（在有栈协程里停协程、别处阻塞）。
-
-有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
+协程（std.md 第 3.2 节）：有栈的，普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；
+C 回调里挂起；生成器）。没有无栈的 async / await（用户 2026-12-17 定：只留有栈协程）。
 
     fn patrol(e: *Enemy) !void {
         while (true) {
-            e.walk_to(0);  co.wait_frames(60) catch |err| return err;       // 让出 60 次；被取消时返回 error.canceled
-            e.walk_to(10); co.wait_frames(60) catch |err| return err;
+            e.walk_to(0);  try co.wait_frames(60);       // 让出 60 次；被取消时返回 error.canceled
+            e.walk_to(10); try co.wait_frames(60);
         }
     }
     var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;
     c.resume();                                        // 每帧一次；跑到下一次让出或者做完
     c.deinit();                                        // 还挂着就取消，等它退出后再释放栈
 
+    fn count(y: *co.Yielder(u32), n: u32) !void {      // 生成器：体里 try y.put(x) 交出一个值
+        for i in [0..n) { try y.put(i as u32); }
+    }
+    for x in co.generator(u32, .{}, count, .{10}) { sum += x; }   // for 结束、提前 break 时放掉它
+
 做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
 边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好逐层返回错误）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
-    async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
-    for await l in lines("a.txt") { n += 1; }          // 只在任务 / 流里；不在 async fn 里用 next() / for
-还没做：co.all / any、结构化并发和取消（第十批）。
 *//
 
 import builtin;
+import std.core.mem;
 import std.core.prof; // --profile 时切换报给 Tracy 的纤程
-
-// 生成器：async fn 返回它、体里 yield 出 T。编译器认的约定（不认名字）：第一个字段是协程的句柄、有 pub const Yield = T
-pub const Gen(T: type) = struct {
-    handle: *anyopaque,
-
-    pub const Yield = T;
-
-    // 跑到下一个 yield、给出那个值；体跑完了是 null
-    pub fn next(self: *Self) ?T {
-        if (#coro_done(self.handle)) return null;
-        #coro_resume(self.handle);
-        if (#coro_done(self.handle)) return null;
-        return #coro_promise(self.handle, T).*;
-    }
-
-    // 放掉帧（挂起着的先跑它登记的关闭回调）
-    pub fn deinit(self: *Self) void {
-        #coro_destroy(self.handle);
-    }
-};
-
-// 接管生成器，回调返回后释放帧。回调只借用迭代器，不要带走或自行释放。
-pub fn with_generator(source: $G, body: Fn(*G) void) void {
-    var it = source;
-    body(&it);
-    it.deinit();
-}
-
-// T 是不是任务（co.Task(X)：有句柄字段、有 run）。io.Group / io.future / Evented.run 收 async fn 时靠它分开写：
-// 条件里写 comptime co.is_task(T)（编译期算，另一支不查）
-pub fn is_task(T: type) bool {
-    if (#type_kind(T) == .struct_) {
-        return #has_field(T, "handle") and #has_method(T, "run");
-    } else {
-        return false;
-    }
-}
-
-// 任务的结果类型（co.Task(X) 的 X）
-pub fn TaskOutput(T: type) type {
-    return T.Output;
-}
-
-// 任务的 promise（编译器认的布局：字段 0 是结果、字段 1 是等它的协程）
-pub const TaskPromise(T: type) = struct {
-    result: T,
-    waiter: ?*anyopaque,
-};
-
-// 任务：async fn 返回它、体里 return T、里面可以 await 别的任务。编译器认的约定：第一个字段是句柄、
-// 有 pub const Output = T 和 pub const Promise（上面那个布局）
-pub const Task(T: type) = struct {
-    handle: *anyopaque,
-
-    pub const Output = T;
-    pub const Promise = TaskPromise(T);
-
-    // 不在 async fn 里时：就地跑完它、拿结果、放掉帧（async fn 里写 await t）。里面 await 的 IO 操作在有栈协程里停协程、
-    // 别处阻塞地做，都不挂起帧；要并发地跑交给 io.Group / io.future
-    @releases
-    pub fn run(self: *Self) T {
-        #coro_resume(self.handle);
-        if (!#coro_done(self.handle)) #panic("co.Task.run: the task suspended on something only an event loop can resume (spawn it with io.Group / io.future instead)");
-        if (T == void) {
-            #coro_destroy(self.handle);
-            return;
-        } else {
-            const exit_value: T = #coro_promise(self.handle, TaskPromise(T)).result;
-            #coro_destroy(self.handle);
-            return exit_value;
-        }
-    }
-
-    // 不要它的结果了：放掉帧（没开始的就不跑了）
-    pub fn deinit(self: *Self) void {
-        #coro_destroy(self.handle);
-    }
-};
-
-//*
-异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await x in s 接
-（yield 时对称转移回等它的），不在 async fn 里用 next() / for 一个个拿。编译器认的约定：第一个字段是句柄、
-有 pub const Item = T 和 pub const Promise（字段 0 放最近 yield 的值、字段 1 是等它的协程）
-*//
-pub const Stream(T: type) = struct {
-    handle: *anyopaque,
-
-    pub const Item = T;
-    pub const Promise = TaskPromise(T);
-
-    // 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（同 Task.run：里面的 await 就地做完）
-    pub fn next(self: *Self) ?T {
-        if (#coro_done(self.handle)) return null;
-        #coro_resume(self.handle);
-        if (#coro_done(self.handle)) return null;
-        return #coro_promise(self.handle, TaskPromise(T)).result;
-    }
-
-    // 放掉帧（挂起着的先跑它登记的关闭回调）
-    pub fn deinit(self: *Self) void {
-        #coro_destroy(self.handle);
-    }
-};
 
 // ---------------------------------------------------------------- 有栈协程
 
@@ -174,6 +53,7 @@ pub const Fiber = struct {
     state: State,
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
+    yielder: ?*anyopaque = null, // 生成器：体里的 Yielder（交出的值放在那），体开始跑时填
     owner: usize, // 创建它的线程（那个线程的 thread_mark 的地址）：协程绑在这个线程上
     // --sanitize=address：它自己的假栈（ASan 的 detect_stack_use_after_return）、resume 它的那边的栈（切回去时告诉 ASan）
     asan_fake: ?*anyopaque = null,
@@ -384,4 +264,85 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !*Fiber {
     var c = try spawn(opts, call_raw, .{ start, ctx });
     return c.into_fiber();
+}
+
+// ---------------------------------------------------------------- 生成器
+
+//*
+生成器：体 f(y, args…) 跑在自己的栈上（同 spawn），try y.put(x) 交出一个值、停下；next() 跑到下一个 put、给出那个值，体做完是 null。
+
+    var g = co.generator(u32, .{}, count, .{3});
+    defer g.deinit();
+    while (g.next()) |x| { … }
+
+args 是元组，按值拷进去；先不跑，第一次 next() 才开始。提前放掉还挂着的（deinit、for 里 break）：它停着的 put
+返回 error.canceled，体经 defer / errdefer 收尾退出（吞了 error.canceled 接着跑是错，同有栈协程）。体返回别的错误时 next() 给 null，
+err() 拿到它。栈要不到时停下（同 mem.alloc，std.md 第 0.1 节）。绑在创建它的线程上；一个生成器只有一个主人（不要复制以后两边都用）。
+*//
+pub const Yielder(T: type) = struct {
+    value: T = undefined,
+
+    // 交出 x、停下，下次 next() 从这里接着跑；生成器被放掉时返回 error.canceled（体要把它交出去）
+    pub fn put(self: *Self, x: T) !void {
+        self.value = x;
+        try yield_now();
+    }
+};
+
+pub const Generator(T: type) = struct {
+    c: Coroutine(?anyerror),
+
+    pub const Item = T;
+
+    // 跑到下一个 put、给出那个值；体做完了是 null（之后再 next 还是 null）
+    pub fn next(self: *Self) ?T {
+        if (self.c.is_done()) return null;
+        self.c.resume();
+        if (self.c.is_done()) return null;
+        const f = self.c.fiber.!;
+        return (f.yielder.! as *Yielder(T)).value;
+    }
+
+    // 体返回的错误：做完以后才有；没做完、正常做完、被放掉的是 null
+    pub fn err(self: *const Self) ?anyerror {
+        const f = self.c.fiber ?? return null;
+        if (f.state != .done) return null;
+        return self.c.result();
+    }
+
+    // 放掉栈：还挂着就先取消（它停着的 put 返回 error.canceled）
+    pub fn deinit(self: *Self) void {
+        self.c.deinit();
+    }
+};
+
+// 体的实参：y 在最前面，后面是 args 的各项（#call 按字段的先后当实参，名字不要紧）
+fn WithYielder(T: type, A: type) type {
+    comptime var fs: [#fields(A).len + 1]#StructField = undefined;
+    fs[0] = .{ .name = "y", .type = *Yielder(T) };
+    for f, i in #fields(A), [0..) { fs[i + 1] = .{ .name = f.name, .type = f.type }; }
+    return #Struct(&fs);
+}
+
+// 生成器的入口：体的 Yielder 放在它自己的栈上，地址记进协程（next 从那取值）
+const GenBody(T: type, F: type, A: type) = struct {
+    fn run(f: F, args: A) ?anyerror {
+        var y = Yielder(T){};
+        current_fiber.!.yielder = &y;
+        var all: WithYielder(T, A) = undefined;
+        all.y = &y;
+        for x in #fields(A) { #field(all, x.name) = #field(args, x.name); }
+        if (#type_kind(#return_type(F)) == .error_union) {
+            #call(f, all) catch |e| return e;
+        } else {
+            #call(f, all);
+        }
+        return null;
+    }
+};
+
+// 起一个生成器跑 f(y, args…)：f 是 fn (y: *Yielder(T), …) !void
+pub fn generator(T: type, opts: Options, f: $F, args: $A) Generator(T) {
+    const c = spawn(opts, GenBody(T, F, A).run, .{ f, args }) catch mem.out_of_memory();
+    return .{ .c };
 }

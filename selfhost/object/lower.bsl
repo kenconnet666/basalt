@@ -9,7 +9,6 @@ import ..sema.types;
 import ..platform;
 import .schema;
 import .abi;
-import .generator;
 import .x64;
 
 const Source = struct { id: u32, lines: LineIndex };
@@ -104,7 +103,7 @@ const Context = struct {
     }
 
     fn prepare(self: *Context, f: *hir.Function, scope: u32, depth: usize) !*Instance {
-        if (depth > 64 or f.is_extern or f.has_errors or f.variadic or f.naked or f.promise != null or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
+        if (depth > 64 or f.is_extern or f.has_errors or f.variadic or f.naked or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
         if (f.kernel != null or f.comptime_only or f.version_of != null or f.versions.items.len != 0) return error.unsupported;
         const sig = (f.ty ?? return error.unsupported).data.function;
         const stmts = (f.body ?? return error.unsupported).stmts.items;
@@ -256,7 +255,7 @@ import ..sema.checker;
 import .coff;
 import .elf;
 
-const Sample = enum { calls, reject_calls, generator, reject_generators };
+const Sample = enum { calls, reject_calls };
 
 fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) !void {
     var arena = mem.Arena.init(a);
@@ -271,17 +270,13 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
         world.setup();
         checker.check_world(&world);
         try #expect(world.errors == 0);
-        const lines = LineIndex.init(al, p.units.items[0].text);
         var count: usize = 0;
         for f in world.functions.items {
             if (f.unit != 0) continue;
-            const is_generator = sample == .generator or sample == .reject_generators;
-            if (is_generator) {
-                if (f.yields == null and f.promise == null) continue;
-            } else if (!f.is_export) continue;
+            if (!f.is_export) continue;
             count += 1;
-            const lowered = if (is_generator) generator.lower(&arena, f, path, &lines) else lower(&arena, target, f, &p);
-            if (sample == .reject_calls or sample == .reject_generators) {
+            const lowered = lower(&arena, target, f, &p);
+            if (sample == .reject_calls) {
                 try #expect_error(error.unsupported, lowered);
                 continue;
             }
@@ -293,7 +288,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
                 try io.write_file(io.blocking(), fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
             }
         }
-        const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5, .generator => 1, .reject_generators => 5 };
+        const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5 };
         try #expect(count == expected);
     };
     const result = run_exercise();
@@ -316,25 +311,6 @@ test "目标文件写出：从检查后的聚合函数生成双平台对象" {
         // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
         const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl"));
         try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls);
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
-}
-
-test "目标文件写出：从检查后的生成器写出恢复函数和状态标记" {
-    const a = testing.allocator();
-    var arena = mem.Arena.init(a);
-    const run_checks: Fn() !void = || => {
-        const al = arena.allocator();
-        const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/sequence.bsl"));
-        const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
-        try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .generator);
-        try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .generator);
-        // 任务、非 u64 形参和需要调用普通函数的生成器都不在这个后端的支持范围内。
-        const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/coroutine.bsl"));
-        try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_generators);
     };
     const result = run_checks();
     arena.deinit();

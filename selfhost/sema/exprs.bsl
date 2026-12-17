@@ -130,14 +130,8 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return error_expr(b, n.span);
         },
         .error_node => return error_expr(b, n.span),
-        .await_expr => |v| return await_expr(b, n, v),
         .in_expr => |ie| return in_expr(b, n, ie),
         .query => |q| return query_value(b, n, q),
-        .yield_expr => { // 当表达式用：跑这条语句（恢复以后接着往下），值是 void
-            const blk = new_block(b, n.span);
-            if (stmt(b, n)) |x| blk.stmts.push(b.al(), x);
-            return stmt_expr(b, tt.void_t, n.span, blk, mk(b, tt.void_t, n.span, .undef));
-        },
         .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
             const f = b.func;
@@ -2317,7 +2311,7 @@ fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
 }
 
 fn body_ret(b: *Body) *Type {
-    return fn_body_ret(b.func.!);
+    return b.func.!.ty.!.data.function.ret;
 }
 
 fn is_fn_box(n: *const ast.Node) bool {
@@ -2402,7 +2396,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
     }
     if (b.func != null and b.paste == null) { // 贴进来的函数体里，return 出的是那段体
         const f = b.func.!;
-        const ret = fn_body_ret(f);
+        const ret = f.ty.!.data.function.ret;
         if (ret.data != .error_union) {
             const v = check(b, value, expected);
             const choice = v.ty.data == .union_ and v.ty.data.union_.choice; // 普通的联合：不是错误，也不能隐式传出去

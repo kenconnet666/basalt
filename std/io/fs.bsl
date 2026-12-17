@@ -19,7 +19,6 @@ import std.heap;
 import std.core.time;
 import std.thread.sync;
 import std.thread;
-import std.core.co;
 import std.core.collections;
 import std.sys.posix;
 import .process;
@@ -57,23 +56,6 @@ pub const File = struct {
         while (done < data.len) done += (try io.write(self, data[done..]));
     }
 
-    // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
-    pub fn read_op(self: File, io: Io, buf: []u8) Pending(!usize) {
-        return pending(io, !usize, .{ .read = .{ .f = self, .buf, .offset = no_offset } });
-    }
-
-    pub fn write_op(self: File, io: Io, data: []const u8) Pending(!usize) {
-        return pending(io, !usize, .{ .write = .{ .f = self, .data, .offset = no_offset } });
-    }
-
-    pub fn read_at_op(self: File, io: Io, buf: []u8, offset: u64) Pending(!usize) {
-        return pending(io, !usize, .{ .read = .{ .f = self, .buf, .offset } });
-    }
-
-    pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(!usize) {
-        return pending(io, !usize, .{ .write = .{ .f = self, .data, .offset } });
-    }
-
     // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
     //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
     pub fn lock(self: File, io: Io, kind: LockKind) !void {
@@ -87,11 +69,6 @@ pub const File = struct {
 
     pub fn unlock(self: File, io: Io) void {
         io.unlock_file(self);
-    }
-
-    pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(!void) {
-        var done: usize = 0;
-        while (done < data.len) done += (try await self.write_op(io, data[done..]));
     }
 
     pub fn close(self: File, io: Io) void {
@@ -111,21 +88,18 @@ pub const DirEntry = struct {
 };
 
 //*
-IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环，跑有栈协程和无栈任务）。
-要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些同步的写法和能 await 的写法（pending、各类型的 _op）都经它。
+IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环，跑有栈协程）。
+要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些写法都经它。
 *//
 pub const Io = interface {
     fn open(self: *Self, path: []const u8, opts: OpenOptions) !File;
     fn close(self: *Self, f: File) void;
-    // 交给它一个要等的操作：还在做（做完时叫醒 op.frame）返回 true；做完了（结果已经在 op.res 里）返回 false
-    fn submit(self: *Self, op: *Op) bool;
+    // 交给它一个要等的操作、等它做完（结果在 op.res 里）：事件版在协程里让出、别处阻塞地做
+    fn submit(self: *Self, op: *Op) void;
     // 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个有栈协程）；ctx 归调用方管，start 跑完以前别放。
     // 返回取消它用的句柄（事件版有，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
     fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque;
-    // 跑一个无栈任务（frame 是还没开始的任务的帧）：事件版交给循环（一个任务单元，只占帧），阻塞版一个线程跑完；
-    // 根任务做完时调 done(ctx)（帧由它放）。返回取消用的句柄（同 spawn）
-    fn spawn_task(self: *Self, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque;
-    // 取消 spawn / spawn_task 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
+    // 取消 spawn 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
     fn cancel(self: *Self, unit: *anyopaque) void;
     // 叫醒等 addr 的（1 个或者全部）
     fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
@@ -141,12 +115,12 @@ pub const Io = interface {
     // 结束子进程和它起的进程
     fn process_kill(self: *Self, c: *Child) void;
 
-    // ---- 要等的操作的同步写法（经 submit：事件版在协程里让出、阻塞版阻塞）
+    // ---- 要等的操作（经 submit：事件版在协程里让出、阻塞版阻塞）
 
     // 交一个操作、等它做完，给出结果
     pub fn perform(self: *Self, req: Req) Res {
         var op = Op{ .req };
-        _ = self.submit(&op);
+        self.submit(&op);
         return op.res;
     }
 
@@ -308,16 +282,12 @@ pub const Io = interface {
 // ---------------------------------------------------------------- 操作
 
 //*
-一个要等的 IO 操作：要做什么、做完的结果、谁 await 它、实现私用的一块。Io.submit 收它：
-- frame 是空（同步的写法 io.read 这些）：在调用的地方等完——事件版在协程里让出、不在协程里阻塞地做；阻塞版直接做；
-- frame 是无栈协程的帧（await 一个 Pending 时它的 await_suspend 填）：事件版在它的循环跑的任务里时交给系统、返回 true，
-  做完时把这个帧放回就绪队列；别处（有栈协程里、循环外、阻塞版）照同步的做、返回 false（不挂起）。
-所以能 await 的写法在哪都能用：循环里的任务挂起帧、有栈协程里停协程、别处阻塞。Op 等完以前不能挪（OVERLAPPED 这些在 sys 里）
+一个要等的 IO 操作：要做什么、做完的结果、实现私用的一块。Io.submit 收它、在调用的地方等完——事件版在循环的协程里让出、
+不在协程里阻塞地做；阻塞版直接做。Op 等完以前不能挪（OVERLAPPED 这些在 sys 里）
 *//
 pub const Op = struct {
     req: Req,
     res: Res = .done,
-    frame: ?*anyopaque = null,
     sys: OpSys = undefined,
 };
 
@@ -370,80 +340,6 @@ pub const Res = union(enum) {
 
 // 实现私用的一块（事件版的 EvOp 放在这：OVERLAPPED、叫醒谁、地址的缓冲）
 pub const OpSys = struct { words: [56]u64 };
-
-// await 一个操作：await_suspend 填上自己的帧交给 Io，await_resume 按 R 取结果（R 是同步写法的返回类型）
-pub const Pending(R: type) = struct {
-    io: Io,
-    op: Op,
-
-    pub fn await_suspend(self: *Self, h: *anyopaque) bool {
-        self.op.frame = h;
-        return self.io.submit(&self.op);
-    }
-
-    pub fn await_resume(self: *Self) R {
-        const r = self.op.res;
-        if (R == !void) {
-            if (r.is_canceled()) return error.canceled;
-            return;
-        } else if (R == !usize) { // 文件读写放在 .n，套接字收发放在 .sent
-            return switch (r) {
-                .sent => |sent| sent,
-                else => r.n,
-            };
-        } else if (R == !Socket) {
-            return r.sock;
-        } else if (R == !TcpStream) {
-            return TcpStream{ .sock = try r.sock };
-        } else if (R == !LocalStream) {
-            return LocalStream{ .sock = try r.sock };
-        } else if (R == !Datagram) {
-            return r.dgram;
-        } else if (R == u32) {
-            return r.exit;
-        } else if (R == void) {
-            return;
-        } else {
-            #compile_error("io.Pending: no operation gives this type");
-        }
-    }
-};
-
-// 能 await 的一个操作：await io.pending(fs, !usize, .{ .read = … })；平常用各类型的 _op（File.read_op、io.sleep_op……）
-pub fn pending(io: Io, R: type, req: Req) Pending(R) {
-    return .{ .io, .op = .{ .req } };
-}
-
-// 能 await 的 sleep
-pub fn sleep_op(io: Io, d: time.Duration) Pending(!void) {
-    return pending(io, !void, .{ .sleep = d });
-}
-
-// 能 await 的 futex_wait（io.Mutex 这些的 _op 版搭在它上面）
-pub fn futex_wait_op(io: Io, addr: *const u32, expect: u32) Pending(void) {
-    return pending(io, void, .{ .futex_wait = .{ .addr, .expect } });
-}
-
-// 能 await 的 run_blocking：f(args…) 交给另一个线程跑，任务挂起等它（事件版；别处就地跑）
-pub fn run_blocking_op(io: Io, f: $F, args: $A) BlockingPending(F, A) {
-    return .{ .io = io, .job = .{ .f = f, .args = args, .result = undefined }, .op = undefined };
-}
-
-pub const BlockingPending(F: type, A: type) = struct {
-    io: Io,
-    job: Blocked(F, A),
-    op: Op,
-
-    // job 的地址要是放进帧以后的这一份：交出去时再填 call
-    pub fn await_suspend(self: *Self, h: *anyopaque) bool {
-        self.op = .{ .req = .{ .call = .{ .start = Blocked(F, A).entry, .ctx = &self.job } }, .frame = h };
-        return self.io.submit(&self.op);
-    }
-
-    pub fn await_resume(self: *Self) #return_type(F) {
-        return self.job.result;
-    }
-};
 
 // 阻塞地做一个操作：阻塞版的 submit；事件版在循环外、交给常驻线程时也用
 pub fn do_blocking(req: Req) Res {
@@ -681,25 +577,16 @@ pub const Blocking = struct {
         close_file(f);
     }
 
-    // 就地做完（不会挂起）
-    pub fn submit(self: *Blocking, op: *Op) bool {
+    // 就地做完
+    pub fn submit(self: *Blocking, op: *Op) void {
         _ = self;
         op.res = do_blocking(op.req);
-        return false;
     }
 
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
     pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         _ = self;
         var t = try thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx });
-        t.detach();
-        return null;
-    }
-
-    // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
-    pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
-        _ = self;
-        var t = try thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx });
         t.detach();
         return null;
     }
@@ -750,12 +637,6 @@ pub const Blocking = struct {
         kill_child(c);
     }
 };
-
-fn run_task(frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
-    #coro_resume(frame);
-    if (!#coro_done(frame)) #panic("io.Blocking: a task suspended on something that isn't an io operation");
-    done(ctx);
-}
 
 fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
     start(ctx);

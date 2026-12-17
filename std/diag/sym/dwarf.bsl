@@ -993,32 +993,6 @@ pub const Dwarf = struct {
         return null;
     }
 
-    // 标签名按状态号生成，只有对应恢复函数内的标签可以用来定位帧。
-    pub fn coro_site(self: *const Dwarf, entry: u64, label: []const u8) !?u64 {
-        for *u in self.units {
-            if (!self.unit_contains(u, entry)) continue;
-            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
-            var owner: ?Die = null;
-            var depth: usize = 0;
-            while (cur.at < u.end and !cur.bad) {
-                const d = self.read_die(u, &cur);
-                if (cur.bad) return error.bad_dwarf;
-                if (owner) |proc| {
-                    if (d.tag == 0) {
-                        depth -= 1;
-                        if (depth == 0) return null;
-                    } else if (d.tag == tag_label and d.has_low and d.name == label) {
-                        return if (self.die_contains(u, &proc, d.low_pc)) d.low_pc else null;
-                    } else if (d.children) depth += 1;
-                } else if (d.tag == tag_subprogram and d.has_low and d.low_pc == entry and d.children) {
-                    owner = d;
-                    depth = 1;
-                }
-            }
-        }
-        return null;
-    }
-
     // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) !?u64 {
         var best: ?u64 = null;

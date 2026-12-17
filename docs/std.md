@@ -12,7 +12,7 @@
 - **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、显式释放、
   按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
   大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
-- **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。别的 `std.` 包也用语言特性（`await`、协程……），对编译器的要求经 `std.core` 说：`deps` 里写要 `std.core` 的最低版本，它的版本号就是工具链的，等于说要哪个版本以上的编译器（同 Rust 的 `rust-version`、Go 的 `go 1.21`；自己定的写法）。只有编译器认得的东西（`await` 的协议、协程的帧、`builtin`、panic、钩子、运行时）在 `std.core` 里、必须和编译器一起改，所以只锁它；包都用手上的工具链从源码编、不发二进制，编译器改协程的降级不碰别的包，只有语言不兼容的改动才要它们发新的大版本、提高最低的 `std.core`。同步 / 异步不分包：`Io` 是接口值，一份代码阻塞版、事件版都能跑。
+- **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。别的 `std.` 包也用语言特性（查询、`#fn_box`……），对编译器的要求经 `std.core` 说：`deps` 里写要 `std.core` 的最低版本，它的版本号就是工具链的，等于说要哪个版本以上的编译器（同 Rust 的 `rust-version`、Go 的 `go 1.21`；自己定的写法）。只有编译器认得的东西（`await` 的协议、协程的帧、`builtin`、panic、钩子、运行时）在 `std.core` 里、必须和编译器一起改，所以只锁它；包都用手上的工具链从源码编、不发二进制，编译器改协程的降级不碰别的包，只有语言不兼容的改动才要它们发新的大版本、提高最低的 `std.core`。同步 / 异步不分包：`Io` 是接口值，一份代码阻塞版、事件版都能跑。
 - **选直接调的 C 库的标准**：C 接口（C++ 实现的有 C 接口也行，比如 Tracy、VMA）；许可宽松（MIT / BSD / zlib / 公有领域 / Apache-2.0）；Windows 和 Linux 都支持；
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
@@ -59,7 +59,7 @@
 
 | 包 | 内容 | 依赖 |
 |---|---|---|
-| `std.core` | 内建类型的方法（切片、字符串）、`mem`（`Allocator` 接口、arena、对象池、固定缓冲）、`collections`、`text`、`fmt`（格式化到 `Writer`、json、schema）、`hash`、`math`（数、SIMD、定点、十进制、大数、复数、时间的类型）、`atomic`、无栈协程的 `co`、`io`（只剩 `Writer` / `Reader` / `Error` 接口和读写内存的流）、`testing`（测试分配器由运行时给）、`prof`（不开 `--profile` 时编译期去掉）、`c`（C 的基本类型、C 字符串互转） | 无 |
+| `std.core` | 内建类型的方法（切片、字符串）、`mem`（`Allocator` 接口、arena、对象池、固定缓冲）、`collections`、`text`、`fmt`（格式化到 `Writer`、json、schema）、`hash`、`math`（数、SIMD、定点、十进制、大数、复数、时间的类型）、`atomic`、有栈协程和生成器的 `co`、`io`（只剩 `Writer` / `Reader` / `Error` 接口和读写内存的流）、`testing`（测试分配器由运行时给）、`prof`（不开 `--profile` 时编译期去掉）、`c`（C 的基本类型、C 字符串互转） | 无 |
 | `std.sys` | `posix` / Windows 的绑定、运行时载动态库（`Library`） | core |
 | `std.heap` | 系统的通用分配器（`heap.gpa()`，以前的 `mem.gpa()`） | core、sys |
 | `std.thread` | 线程（`thread.spawn`……）、`sync`（锁）、`tasks`（任务池）、`lockfree`、`lockhooks` | core、sys、heap |
@@ -70,7 +70,7 @@
 
 - 名字的对照：`std.core.thread` → `std.thread`，`std.core.sync` / `tasks` → `std.thread.sync` / `tasks`，`std.core.log` → `std.diag.log`，`std.core.posix` → `std.sys.posix`，
   `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。
-- 编译器认的模块跟着挪（自己定的）：测试的运行器、模糊测试在 `std.diag`，钩子在 `std.hooks`，无栈协程的 `std.core.co`（以前在 `concurrent/` 下）；
+- 编译器认的模块跟着挪（自己定的）：测试的运行器、模糊测试在 `std.diag`，钩子在 `std.hooks`，协程的 `std.core.co`（以前在 `concurrent/` 下）；
   `std.core.io` 的 `Writer`、`std.core.fmt` 的 `Spec`、`std.core.mem` 的 `Allocator` 不动（种子编 selfhost 要它们）。
 - `core` 里少数接口需要运行时支持。宿主时钟通过 `core.time` 调平台接口，进程哈希种子由 `sys.startup` 提供。裸机目标使用自己的运行时，不隐式装入宿主启动模块。
 
@@ -84,7 +84,7 @@
 | `std.thread.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
 | `std.core.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
 | `std.thread.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
-| `std.core.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
+| `std.core.co` | 有栈协程、生成器（`co.generator`）、按帧推进的脚本（第 3.2 节；用户 2026-12-17 定只留有栈协程） | 自己写（切栈在运行时，参考 minicoro） | — |
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.decimal` | 内建十进制 `d64` … `d512` 的运算、转换、写法（检查器把运算符换成调它；第 4 节） | 自己写（规矩照 C# 的 decimal） | — |
@@ -348,10 +348,10 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 | 组里套组 | 可以；里面的组继承外面的取消：外面取消了，里面的也取消（第十三批做了：任务里起的组以那个任务所在的组为父，`is_canceled` 看祖先） |
 | 组已经取消了还 `spawn` | 任务不跑，它的结果没有定义（不要 `wait`；起之前看 `g.is_canceled()`） |
 | `Future` 没人 `wait` | 组照样等它做完；它返回了错误时 `group` 交出 `error.task_failed`（第十三批做了；自己定的：各个任务的错误集不一样，组的错误集装不下任意一个任务的错误，要具体的错误就 `wait` 它） |
-| `await` 两次 | 返回同一个结果（同 Zig） |
+| `wait` 两次 | 返回同一个结果（同 Zig） |
 | 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档组结束时把它标成死的、在池子的隔离区里留一阵（最近 64 个），再 `wait` / `is_done` 就 panic（第十三批做了；自己定的：不靠代数号——放掉的内存可能被别人改写或者原样留着，标成死的再留一阵才查得准） |
 | 任务里 panic | 程序里结束进程（打出任务的函数名、线程）；测试里也结束（不在测试线程上，`longjmp` 跨不了线程），打出是哪个测试 |
-| 任务里阻塞地等 IO | 会占着池子的线程：等 IO 用 `Io`（`io.await_task` 能在协程里等任务）；debug 档一个任务跑了很久不让出时打警告（第十三批做了：`Options.slow_task_ms`，默认 1 秒、0 是不查，一个池子只警告一次；用例 `run/tasks_slow`） |
+| 任务里阻塞地等 IO | 会占着池子的线程：等 IO 用 `Io`；debug 档一个任务跑了很久不让出时打警告（第十三批做了：`Options.slow_task_ms`，默认 1 秒、0 是不查，一个池子只警告一次；用例 `run/tasks_slow`） |
 | 池子 `deinit` 时还有任务 | 正在跑的等它们做完，排队的取消；debug 档打警告 |
 | 要可重复的顺序（测试、查问题） | `Pool.init(.{ .threads = 0 })`：所有任务按 `spawn` 的顺序在调用的线程上跑 |
 | 数据竞争 | 不查（不追求安全）；`--tsan` 打开 clang 的 ThreadSanitizer（只在 Linux） |
@@ -370,7 +370,9 @@ var c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
 c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它退出后释放栈。
 
-// 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for i in [0..n) { yield i as u32; } }
+// 生成器：体是 fn (y: *co.Yielder(T), …) !void，try y.put(x) 交出一个值；for 结束、提前 break 时放掉
+fn count_to(y: *co.Yielder(u32), n: u32) !void { for i in [0..n) { try y.put(i as u32); } }
+for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 ```
 
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
@@ -385,17 +387,18 @@ c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它�
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。
   带 ASan 编（`--sanitize=address`）时切栈前后告诉它换了栈（`__sanitizer_start_switch_fiber` / `__sanitizer_finish_switch_fiber`，第十二批）：
   否则 ASan 拿线程的栈范围看协程的栈，越界报错、栈上的 use-after-return 都对不上；协程跑完最后一次切出去时不存假栈（它不会再回来）。用例 `run/asan_co`。
-- 无栈的也在这里（用户 2026-12-09 定加回 `async` / `yield`，和有栈的同一批做）：`async fn` 的帧由编译器生成（syntax.md 第 19.1 节），`co.Gen(T)` 的 `next()`、
-  `co.Task(T)` 交给 `Io` 的事件循环推；一个协程只占一个帧，适合几十万个轻量任务。
+- 生成器（用户 2026-12-17 定只留有栈协程，生成器跟着改成有栈的）：`co.generator(T, opts, f, args)` 起一个协程跑 `f(y, args…)`，体里的 `Yielder` 放在它自己的栈上，
+  `next()` 恢复它、从 `Yielder` 取值；`deinit` 取消挂着的（停着的 `put` 返回 `error.canceled`）再释放栈；体返回的别的错误 `err()` 拿到。查询当值就是它（syntax.md 第 14.1 节）。
+  每个是一段栈：要零开销的序列写带 `next()` 的迭代器结构体（`std.core.seq`）。
 
 边界情况：
 
 | 情况 | 怎么办 |
 |---|---|
-| 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。无栈协程的关闭回调见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。 |
+| 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。生成器同样（`deinit` 让停着的 `put` 返回 `error.canceled`，体经 `defer` 收尾）。 |
 | 让出的函数 | 都返回 `!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
-| 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
+| 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（线程局部变量的地址会跨让出点缓存，换线程就读错；多核用多个循环或任务池） |
 | 拿着线程锁让出 | debug 档 panic |
 | 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.core.co` 的“当前协程”清掉；用例 `run/co_panic`） |
 | 生成器做完了还 `next` | 返回 `null`；有栈协程做完了还 `resume` panic（先看 `is_done()`） |
@@ -487,20 +490,13 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   （不然“所有协程都在等”当成死锁）。
 - 阻塞版的取消不做了（2026-12-10 自己定的）：阻塞版给命令行工具和测试用（结果确定），要打断正在等的线程得在每个系统调用上配 CancelSynchronousIo / 信号，
   代价大、还打不断调进 C 库的；要取消、超时的代码用事件版（`with_timeout` 在阻塞版上照样等函数做完、报 timed_out）。
-- **任务等 IO**（用户 2026-12-10 定：IO 操作也能 await，任务等的时候只占帧；做法是自己定的）：要等的操作是一个值 `io.Op`（要做什么 `Req`、
-  结果 `Res`、谁在等、实现私用的一块），`Io` 只有 `submit(op)` 一个等的入口；`io.read`、`sleep` 这些同步的写法成了接口上的普通方法（调用的地方不变），
-  经它等。能 await 的写法是 `Pending(R)`（awaiter，syntax.md 第 19.1 节）：`f.read_op(io, buf)` / `write_op` / `write_all_op`、套接字的 `read_op` /
-  `write_op` / `write_all_op`、`l.accept_op(io)`、`TcpStream.connect_op`、UDP 的 `send_to_op` / `recv_from_op`、`child.wait_op(io)`、`io.sleep_op`、
-  `io.futex_wait_op`、`io.run_blocking_op`、`g.wait_op()`、`fut.wait_op()`。同一个 `_op` 在哪都能 await：事件版循环跑的任务里挂起帧（完成时帧放回就绪队列），
-  有栈协程里停协程，别处（阻塞版、循环外）就地做完、不挂起。
-  事件版每种操作拆成 start（交给系统、挂计时器、记进 futex 的等待表、交给常驻线程）和 finish（在循环的线程上把系统的结果翻成 `op.res`），有栈协程和任务共用；
-  就绪队列里放的是“叫醒谁”（协程，或者任务停着的帧和它的任务单元）。`io.Group.spawn` / `io.future` / `Evented.run` 收 async fn 时起一个任务单元
-  （只占帧；取消、计数记在单元上），阻塞版一个任务一个线程跑完。任务里用同步的写法等会卡住整个循环：panic，要 await `_op`。
-  任务和流中可直接用 `await_sleep`、`await_all`、`await_any`、`await_timeout`，见[语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。任务组和 Future 则用 `await g.wait_op()`、`await future.wait_op()`。子任务挂在父任务下，父任务取消时一起取消。
-  [等待用例](../tests/cases/run/await_forms.bsl)覆盖虚拟时钟、实际事件循环、阻塞线程、返回普通错误枚举、流和父任务取消。[组合任务](../tests/cases/run/tasks_join.bsl)覆盖旧错误联合的失败传播。
+- **等的入口只有一个**：要等的操作是一个值 `io.Op`（要做什么 `Req`、结果 `Res`、实现私用的一块），`Io` 只有 `submit(op)` 一个等的入口（在调用的地方等完：
+  事件版在循环的协程里让出、别处阻塞地做）；`io.read`、`sleep` 这些是接口上的普通方法，经它等。事件版每种操作拆成 start（交给系统、挂计时器、记进 futex 的等待表、
+  交给常驻线程）和 finish（在循环的线程上把系统的结果翻成 `op.res`），就绪队列里放的是要叫醒的协程。
+  用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
+  同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部；任务里的 `select`、
-  `with_timeout`、文件监视的 `_op`。
+- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：
 
@@ -509,24 +505,25 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - **网络**：`TcpListener` / `TcpStream`、`UdpSocket`、DNS 解析、本地管道（Windows 命名管道、Unix 域套接字）；
 - **进程**：起子进程（带管道）、等待、结束整棵进程树；
 - **时间**：`sleep`、计时器、截止时间；**终端**：标准输入输出、原始模式；**信号**：Ctrl-C；
-- **并发**：任务组、`Future.await` / `cancel`、超时、`select`；协程之间用的 `Queue(T)`（有界、能关）、`Mutex`、`RwLock`、`Semaphore`（限制同时几个，比如最多 8 个下载）、
+- **并发**：任务组、`Future.wait` / `cancel`、超时、`select`；协程之间用的 `Queue(T)`（有界、能关）、`Mutex`、`RwLock`、`Semaphore`（限制同时几个，比如最多 8 个下载）、
   `Condition`、`Event`、`Barrier`——和 `std.thread.sync` 同名同用法，只是等待时让出协程而不是让线程睡；
-- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.thread.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.thread.tasks` 的任务。
+- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.thread.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）。
 
 ```zig
-async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
-    const conn = await listener.accept_op(fs) catch return;
-    #coro_on_close(|| => { conn.close(fs); });
+fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
+    const conn = try listener.accept(fs);
+    defer conn.close(fs);
     var buf: [4096]u8 = undefined;
-    const n = await conn.read_op(fs, &buf) catch return;
-    await conn.write_all_op(fs, buf[0..n]) catch return;
+    const n = try conn.read(fs, &buf);
+    try conn.write_all(fs, buf[0..n]);
 }
+// g.spawn(serve_once, .{ fs, listener })：事件版里一个有栈协程，等 IO 时让出；阻塞版一个线程
 ```
 
-监听器由外层管理，连接只归该任务。接收失败时没有要关闭的连接。成功取得连接后，关闭动作跨越读取和写入两个挂起点。阻塞版和事件版的完整例子见 [任务 IO](../tests/cases/run/tasks_io.bsl)。
+监听器由外层管理，连接只归这一次。被取消时正在等的读写返回 `error.canceled`，`defer` 照常关连接。
 
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
-- **超时**。无栈任务用 `await_timeout(fs, duration, task)`。事件版和模拟版先完成的一方会请求取消另一方，等待双方收尾后回收帧。任务先完成时 `status` 为 `.completed`，计时器先到期时为 `.timed_out`，计时器因外部取消先结束时为 `.canceled`。阻塞版不能打断线程，等任务退出后按实际耗时判断是否超时，不额外启动计时线程。超时不能保证在截止时刻立即返回。非 void 任务的 `value` 始终保留实际结果，即使超时后才拿到资源也要处理它。同步的 void 函数仍可用 `io.with_timeout(fs, a, duration, f, args)`。
+- **超时**：`io.with_timeout(fs, a, duration, f, args)`：超过时取消 `f`（它等的操作返回 `error.canceled`）、等它退出，返回 `error.timed_out`；先做完时取消计时器马上返回。阻塞版打不断线程，等函数做完、超过了照样报 `timed_out`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
   整块缓冲，flush 调 `fflush`）：交互的协议每条消息写完要 flush（`jsonrpc.framing.write` 自己做了），不然对面一直等。
@@ -557,7 +554,7 @@ async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 | 时间 | `sleep(.ms(1))` 在 Windows 上睡 15 ms | 用高精度的可等待计时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`） |
 | | 改了系统时间 | 超时、计时器都按单调时钟，不受影响 |
 | 取消 | 操作正在进行 | 尽量撤掉（`CancelIoEx` / `uv_cancel`）；撤不掉、已经做完的，照常返回结果（不硬说"被取消"） |
-| `select` | 几个同时就绪 | 轮换起点挑，不会总挑第一个；没被选中的操作撤掉；`Queue` 关了时 `recv_op` 给 `null` |
+| `select` | 几个同时就绪 | 轮换起点挑，不会总挑第一个；没被选中的操作撤掉；`Queue` 关了时 `get` 给 `null` |
 | Ctrl-C | 默认行为 | 第一次取消最外层的组（优雅退出），第二次直接结束；`io.on_interrupt()` 能自己接 |
 | 事件循环 | 有回调跑太久、把循环卡住 | debug 档一次回调超过 50 ms 打警告和调用栈 |
 
@@ -694,8 +691,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   `--profile` 时报给 Tracy 的 lockable（等、拿到、试、放，读写锁登记成共享的、读锁走共享的那几个；名字是锁的类型 `#type_name`）。
   改了做法（自己定的）：锁按地址认、第一次用到时登记，地址的表固定 4096 个槽、不加锁（开放寻址，比较交换占位），不往锁里加字段——
   锁的大小和 C 头文件里的布局开不开 `--profile` 都一样，`BitLock` 这种把锁放在别人的字里的也报得了；代价是表满了的不报、放掉的锁的地址上的新锁算同一把（同 TSan）。
-  有栈协程切进切出报 Tracy 的纤程（`prof.fiber_enter` / `fiber_leave`，客户端开 `TRACY_FIBERS`）：协程里的区段跨过让出也不和 resume 它的那边混在一起；
-  无栈的 async fn 不报（挂起在生成的代码里），它的区段别跨 `await`。
+  有栈协程切进切出报 Tracy 的纤程（`prof.fiber_enter` / `fiber_leave`，客户端开 `TRACY_FIBERS`）：协程里的区段跨过让出也不和 resume 它的那边混在一起。
   还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.diag.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
 
 ## 6. std.core 以外的官方包（`std.` 开头，按需引用）

@@ -11,11 +11,11 @@ import std.sys;
 
 pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
 pub import .fs.{Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, with_open, read_file, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
-pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
+pub import .fs.{Op, Req, Res, no_offset};
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};
 pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, Stream, stream};
-pub import .group.{Group, with_timeout, Future, future, select, Selectable, all, any, Outputs, First, timed, Timed, TimedStatus};
+pub import .group.{Group, with_timeout, Future, future, select, Selectable};
 pub import .fs;
 pub import .process;
 pub import .path;

@@ -1,8 +1,7 @@
 // CodeView C13。过程签名、形参、栈槽和变量有效区间与代码共用同一份布局。
 import std.core.mem;
-import std.core.fmt;
 import std.core.collections.{ArenaList};
-import std.diag.sym.frame.{Scopes, coro_marker};
+import std.diag.sym.frame.{Scopes};
 import std.diag.sym.codeview.{Annotation};
 import .x64.{Bytes, Function, Frame, Type, Line};
 
@@ -80,10 +79,10 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) !Types
     try o.word(6 + 4 * layout.params);
     try o.word(0x1201); // LF_ARGLIST
     try o.dword(layout.params);
-    for v, i in f.locals[0..layout.params], [0..) { (try o.dword(if (f.coroutine != null and i == 0) 0x603 else index_of(v.ty, ids))); } // T_64PVOID
+    for v in f.locals[0..layout.params] { (try o.dword(index_of(v.ty, ids))); }
     try o.word(14);
     try o.word(0x1008); // LF_PROCEDURE
-    try o.dword(if (f.coroutine != null) 3 else index_of(f.result, ids)); // 恢复函数返回 void
+    try o.dword(index_of(f.result, ids));
     try o.word(0); // C 调用约定，无附加标志
     try o.word(layout.params);
     try o.dword(next);
@@ -200,24 +199,6 @@ fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) !void {
     try out.add(last.bytes[0..last.len]);
 }
 
-// 帧指针保存在 [rbp - slot]，解引用后再加字段偏移。与 LLVM 路径共用同一个读取器。
-fn saved_variable(o: *Bytes, rel: *Bytes, sym: u32, slot: u32, name: []const u8, param: bool, ty: u32, offset: u32, start: u32, end: u32) !void {
-    if (offset > 0x7fffffff or start >= end or end - start > 65535) return error.invalid_object;
-    const local = try record(o, 0x113e);
-    try o.dword(ty);
-    try o.word(if (param) 1 else 0);
-    try o.z(name);
-    try end_record(o, local);
-    const range = try record(o, 0x1177); // S_DEFRANGE_REGISTER_REL_INDIR
-    try o.word(334); // CV_AMD64_RBP
-    try o.word(0);
-    try o.dword(#bit_cast(u32, -(slot as i32)));
-    try o.dword(offset);
-    try location(o, rel, sym, start);
-    try o.word((end - start) as u16);
-    try end_record(o, range);
-}
-
 pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) ![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
@@ -258,24 +239,8 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     try o.zeros(18);
     try o.dword(0x28000); // 局部变量和形参都用 RBP
     try end_record(&o, frame);
-    if (f.coroutine) |co| {
-        const slot = f.locals[0].slot;
-        for field in co.fields {
-            try saved_variable(&o, rel, sym, slot, field.name, field.param, index_of(field.ty, table.ids),
-                field.offset, layout.body_at + field.start, layout.epilogue_at);
-        }
-        for at, i in co.states, [0..) {
-            // 直接写有名标签，不必像 LLVM 的 CodeView 路径那样借用调试变量。
-            const label = try record(&o, 0x1105); // S_LABEL32
-            try location(&o, rel, sym, layout.body_at + at);
-            try o.byte(0);
-            try o.z(fmt.alloc_print(arena.allocator(), $"{coro_marker}{i}"));
-            try end_record(&o, label);
-        }
-    }
     var scopes = Scopes.init(layout.blocks, layout.size()) catch return error.invalid_object;
     for v, i in f.locals, [0..) {
-        if (f.coroutine != null and i < 2) continue;
         while (scopes.next(v.scope) catch return error.invalid_object) |event| {
             switch (event) {
                 .enter => |block| {

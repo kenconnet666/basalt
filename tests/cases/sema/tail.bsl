@@ -3,19 +3,15 @@
 import std.io;
 import std.core.co;
 
-async fn single() co.Gen(u32) {
-    yield 1;
+fn single(y: *co.Yielder(u32)) !void {
+    try y.put(1);
 }
 
 fn in_loop(n: u32) u32 {
-    for v in single() {
+    for v in co.generator(u32, .{}, single, .{}) {
         if (n >= v) return #tail in_loop(n - v); // #error(S011): can't bypass iterator cleanup
     }
     return n;
-}
-
-async fn in_task(n: u32) co.Task(u32) {
-    return #tail in_task(n); // #error(S011): can't bypass coroutine completion
 }
 
 const P = struct { x: i32, y: i32 };

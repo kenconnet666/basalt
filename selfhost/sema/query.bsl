@@ -3,7 +3,7 @@
 let / select … into y 是局部变量；for y in (查询) 的体放在最里层（break 跳出整个、continue 到最里层的下一个）；
 into list(a) 收进 List（出错时放掉收了的、交出错误）；orderby 先把当时的范围变量收成记录、用 std.core.sort.sort_by 排好（稳定）
 再接着查；group … by … into map(a) 收成 HashMap(K, RawList(V))；聚合（into count / sum / min …）展开成循环里的累加；
-不收的查询当值是一个惰性的序列（生成器）。
+不收的查询当值是一个惰性的序列（std.core.co 的有栈生成器）。
 *//
 
 import std.core.mem;
@@ -37,6 +37,35 @@ fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *T
     const exit_value: ?*Type = if (is_err(t)) null else t;
     given.deinit(b.al());
     return exit_value;
+}
+
+// 调 std 的泛型函数 module.name：fixed[k] 是第 k 个形参的编译期实参（类型这些），args[k] 是运行时的实参；
+// 找不到报 S004（need 是让人 import 的模块），给 null
+fn std_call(b: *Body, module: []const u8, name: []const u8, need: []const u8, fixed: []const ?hir.Value, args: []const ?*hir.Expr, s: ast.Span) ?*hir.Expr {
+    const w = b.x.c.w;
+    const ss = std_decl(w, module, name);
+    if (ss == null or ss.kind != .fn_) {
+        rep(b, "S004", s, $"this needs {module}.{name} (import {need})");
+        return null;
+    }
+    const sf = ss.decl.!.data.fn_decl;
+    const np = sf.params.len;
+    const fx = mem.alloc(b.al(), ?hir.Value, np);
+    const checked = mem.alloc(b.al(), ?*hir.Expr, np);
+    const lams = mem.alloc(b.al(), ?*ast.Node, np);
+    for k in [0..np) {
+        fx[k] = if (k < fixed.len) fixed[k] else null;
+        checked[k] = if (k < args.len) args[k] else null;
+        lams[k] = null;
+    }
+    const inst = fn_instance(b, &w.mods[ss.owner], sf, null, fx, checked, lams, s) ?? return null;
+    var call_args = List(*hir.Expr).init(b.al());
+    const ips = inst.ty.!.data.function.params;
+    for x in args {
+        const e = x ?? continue; // 编译期的那几个不在运行时的形参里
+        if (call_args.items.len < ips.len) call_args.push(coerce(b, e, ips[call_args.items.len]));
+    }
+    return mk(b, inst.ty.!.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice() } });
 }
 
 // 选出来的值（最里层的作用域里查）：字面量要有类型
@@ -286,9 +315,9 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     return outcome;
 }
 
-// 没有 into、不在 for 里的查询：一个惰性的序列——展开的循环包成一个生成器（所在函数.q序号，select 的地方 yield），
-// 用到的外层变量按值拷进它的上下文（一个按值传的结构体参数，生成器把它拷进帧）：它可能活得比这一帧久（能返回、能先存着）。
-// 结果是 co.Gen(T)，T 是 select 的值的类型
+// 没有 into、不在 for 里的查询：一个惰性的序列——展开的循环包成生成器的体（所在函数.q序号，fn (y: *co.Yielder(T), ctx) !void，
+// select 的地方 try y.put(值)），用到的外层变量按值拷进它的上下文 ctx：它可能活得比这一帧久（能返回、能先存着）。
+// 结果是 co.generator(T, .{}, 体, .{ctx}) 给的 co.Generator(T)（有栈，T 是 select 的值的类型）
 fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
     if (q.group_key != null) {
@@ -322,33 +351,55 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const all = new_while(&inner);
     all.once = true;
     const top = new_block(&inner, s);
-    var yt: ?*Type = null;
+    var yt: ?*Type = null; // select 的值的类型：第一次查到时定，y 的类型跟着定
+    var y: ?*hir.Local = null;
     var r = QueryRun{ .q, .all, .tail = |body, _| => {
         const v = query_select(&inner, q);
         if (is_err(v.ty)) return;
-        if (yt == null) yt = v.ty;
-        body.stmts.push(inner.al(), st(&inner, q.select.!.span, .{ .yield_ = coerce(&inner, v, yt.!) }));
+        if (yt == null) {
+            const yd = std_instance(b, "std.core.co", "Yielder", &.{v.ty}, s) ?? return;
+            yt = v.ty;
+            const yl = hidden_local(&inner, "__y", tt.pointer(yd, false, false, false), s);
+            yl.is_param = true;
+            y = yl;
+        }
+        const sp = q.select.!.span;
+        const put = method_call(&inner, local_ref(&inner, y.!, sp), "put", &.{coerce(&inner, v, yt.!)}, sp) ?? return;
+        const res = hidden_local(&inner, "__put", put.ty, sp); // 生成器被放掉时 put 给 error.canceled：交出去，体退出
+        body.stmts.push(inner.al(), var_stmt(&inner, sp, res, put));
+        const failed = mk(&inner, tt.bool_t, sp, .{ .err_is_err = local_ref(&inner, res, sp) });
+        const leave = st(&inner, sp, .{ .return_ = .{ .value = local_ref(&inner, res, sp) } });
+        body.stmts.push(inner.al(), st(&inner, sp, .{ .if_ = .{ .cond = failed, .then = leave, .otherwise = null } }));
     } };
     query_clauses(&inner, &r, 0, q.clauses.len, top);
     all.body = st(&inner, s, .{ .block = top });
     const body = new_block(&inner, s);
     body.stmts.push(b.al(), st(&inner, s, .{ .while_ = all }));
+    const ret_t = tt.error_union(tt.void_t);
+    body.stmts.push(b.al(), st(&inner, s, .{ .return_ = .{ .value = mk(&inner, ret_t, s, .{ .err_wrap_ok = null }) } })); // 跑完了：没出错
     inner.pop_scope();
     const item = yt ?? return error_expr(b, s);
-    const gen = std_instance(b, "std.core.co", "Gen", &.{item}, s) ?? return error_expr(b, s);
-    need_frames(b, s);
-    func.yields = item;
-    func.ty = tt.function(&.{ctx_t}, gen);
-    const params = mem.alloc(b.al(), *hir.Local, 1);
-    params[0] = ctx;
+    const yl = y.!;
+    func.ty = tt.function(&.{ yl.ty, ctx_t }, ret_t);
+    const params = mem.alloc(b.al(), *hir.Local, 2);
+    params[0] = yl;
+    params[1] = ctx;
     func.params = params;
     func.body = body;
     c.w.functions.push(c.w.a, func);
-    var inits = List(*hir.Expr).init(b.al()); // 外层这一帧里去拿（外层也是 lambda / 生成器时经它的上下文）
+    var inits = List(*hir.Expr).init(b.al()); // 外层这一帧里去拿（外层也是 lambda 时经它的上下文）
     for l in frame.captured.items { inits.push(place_in(b, l, s)); }
-    const args = mem.alloc(b.al(), *hir.Expr, 1);
-    args[0] = mk(b, ctx_t, s, .{ .struct_init = inits.to_owned_slice() });
-    return mk(b, gen, s, .{ .call = .{ .callee = func, .args } });
+    const ctx_v = mk(b, ctx_t, s, .{ .struct_init = inits.to_owned_slice() });
+    const tup_t = tt.tuple(&.{ctx_t});
+    const tup = mk(b, tup_t, s, .{ .struct_init = mem.dupe(b.al(), *hir.Expr, &.{ctx_v}) });
+    const opts_s = std_decl(c.w, "std.core.co", "Options");
+    if (opts_s == null or opts_s.kind != .type or opts_s.ty == null) {
+        rep(b, "S004", s, $"a query as a lazy sequence is a std.core.co generator (import std.core.co)");
+        return error_expr(b, s);
+    }
+    const opts = empty_init(b, opts_s.ty.!, s);
+    const fp = mk(b, tt.pointer(func.ty.!, false, false, false), s, .{ .fn_ref = func });
+    return std_call(b, "std.core.co", "generator", "std.core.co", &.{hir.Value{ .ty = item }}, &.{ null, opts, fp, tup }, s) ?? error_expr(b, s);
 }
 
 // 聚合（into count / sum / min / max / first / last / any / all / avg，syntax.md 第 14.1 节）：不分配，展开成循环里的累加；
@@ -576,32 +627,10 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         if (recs) |rl| {
             const items_t = recs_t.!.data.struct_;
             const ii = items_t.field_index("items").!;
-            const less = order_fn(b, oc, rec_t.!, names.items, spans.items);
-            const ss = std_decl(w, "std.core.collections.sort", "sort_by");
-            if (less != null and ss != null and ss.kind == .fn_) {
-                const sf = ss.decl.!.data.fn_decl;
+            if (order_fn(b, oc, rec_t.!, names.items, spans.items)) |less| {
                 const items = mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } });
                 const fp = mk(b, tt.pointer(less.ty.!, false, false, false), s, .{ .fn_ref = less });
-                const args = [_]*hir.Expr{ av, items, fp };
-                const np = sf.params.len;
-                const fixed = mem.alloc(b.al(), ?hir.Value, np);
-                const checked = mem.alloc(b.al(), ?*hir.Expr, np);
-                const lams = mem.alloc(b.al(), ?*ast.Node, np);
-                for k in [0..np) {
-                    fixed[k] = null;
-                    checked[k] = if (k < args.len) args[k] else null;
-                    lams[k] = null;
-                }
-                if (fn_instance(b, &w.mods[ss.owner], sf, null, fixed, checked, lams, s)) |inst| {
-                    var call_args = List(*hir.Expr).init(b.al());
-                    const ips = inst.ty.!.data.function.params;
-                    for x, k in args, [0..) {
-                        if (k < ips.len) call_args.push(coerce(b, x, ips[k]));
-                    }
-                    query_step(b, top, mk(b, inst.ty.!.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice() } }), s);
-                }
-            } else if (ss == null) {
-                rep(b, "S004", oc.span, $"'orderby' needs std.core.sort (import std.core.sort)");
+                query_step(b, top, std_call(b, "std.core.collections.sort", "sort_by", "std.core.collections", &.{}, &.{ av, items, fp }, oc.span), s);
             }
             // 一个个记录：范围变量重新绑成记录的字段，接着查后面的子句
             const loop = new_while(b);

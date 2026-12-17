@@ -652,10 +652,6 @@ const Interp = struct {
                 return self.str("?");
             },
             .make_type => |m| return self.make_type(m, e.span),
-            .await_ => {
-                self.fail(e.span, "tasks only run at run time");
-                return .undef;
-            },
             .asm => {
                 self.fail(e.span, "'#asm' only runs at run time");
                 return .undef;
@@ -1599,10 +1595,6 @@ const Interp = struct {
             },
             .unreachable_ => {
                 self.fail(s.span, "it reaches 'unreachable'");
-                return .normal;
-            },
-            .yield_ => {
-                self.fail(s.span, "generators only run at run time");
                 return .normal;
             },
             .same_len => |x| {

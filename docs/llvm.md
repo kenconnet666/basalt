@@ -1,11 +1,11 @@
 # 直接出 LLVM IR：语言怎么贴着 LLVM 做（2026-12-09）
 
-直接出 IR 以后，语法里当初为了 C 定的要重定；LLVM 已经做好的语言设施（协程、检查、插桩、全程序优化……）直接拿来用，不自己再做一遍。
+直接出 IR 以后，语法里当初为了 C 定的要重定；LLVM 已经做好的语言设施（检查、插桩、全程序优化……）直接拿来用，不自己再做一遍。
 这一篇记用户定的和逐项核实的结论（对照 LLVM 23.1.7 的头文件、两个工具链实际带的运行时库）；写法本身定稿后进 [syntax.md](syntax.md)，在那之前以这里为准。
 
 ## 0. 用户定的（2026-12-09）
 
-- **无栈协程前端自己降级**（用户 2026-12-13 定，取代 12-09 定的 LLVM 协程 pass）：拆成状态机、帧按偏移排，第 2 节。
+- **协程只留有栈的**（用户 2026-12-17 定，取代 12-13 的“无栈协程前端自己降级”和 12-09 的“用 LLVM 的协程 pass”）：没有 `async` / `await` / `yield`，第 2 节。
 - 其余"大概按建议"（原话"其他大概按照建议"），建议是下面这些，细节改 syntax.md 时再过一遍：
   1. **整数溢出是非法行为**：debug 档查（`llvm.sadd.with.overflow` 这类，溢出停在 `.bsl` 那一行），release 档标 `nsw` / `nuw`；要回绕写 `+%`，饱和 `+|`、检查 `#checked_add` 留着。
      取代 syntax.md 第 2.2 节的"回绕（`-fwrapv`）"：回绕时 LLVM 不能假设下标不溢出，拓宽下标、算循环次数、向量化这些都受影响。
@@ -61,25 +61,14 @@
 | `#Matrix(R, C, T)`（加，用户定） | 按列主序放（内存里是数组、值是向量，同 clang 的 `matrix_type`）；`*` 和转置在生成时拆成 `shufflevector` + `fmuladd`（同 LowerMatrixIntrinsics 的拆法；不出 `llvm.matrix.*`，因为那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，第六批自己定的）；带步长的读写以后做 | 引擎的 4×4 运算直接出 SIMD |
 | 接口的函数表 | release 档挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用 | 同 C++ 的 `-fwhole-program-vtables` |
 | 泛型实例 | `linkonce_odr` + COMDAT | 第 0 节第 4 条 |
-| `async` / `await` / `yield` | 前端拆成状态机（帧 + 恢复函数的 `switch`，2026-12-13 起不用 `llvm.coro.*`） | 第 2 节 |
 
-## 2. 无栈协程：前端自己降级（用户 2026-12-13 定）
+## 2. 协程：只有有栈的（用户 2026-12-17 定）
 
-用户 2026-12-09 定用 LLVM 的协程 pass，2026-12-13 改成自己做（原话“无栈协程改为自举实现”）：编译器把协程拆成状态机，不用 `llvm.coro.*`
-（`selfhost/codegen/coro.bsl`，写法在 syntax.md 第 19.1 节）。做法（自己定的）：
-- 体照常生成在恢复函数 `f.resume(帧, 模式)` 里，让出点先是一个占位的 `switch`（0 → 接着跑，1 → 被销毁），IR 照样是对的；生成完再拆：
-  跨块的值和 phi 降成栈槽（同 LLVM 的 reg2mem）→ 栈槽全挪进帧（按偏移排，大小定下来）→ 占位的 `switch` 换成“记下状态号、返回”
-  （对称转移的先 `musttail` 调下一个协程的恢复函数）→ 入口按 状态号 × 2 + 模式 分派。在 IR 上拆：哪种表达式、语句里有让出点都一样，不用改写检查器的 HIR。
-- 入口 `f(参数)` 最后生成：帧的大小这时是常量，按它要一块（`std.core.co.frame_alloc`）、填头和参数，不跑体（第一次恢复才跑）。
-- 帧的头同 LLVM 的 switch 降级（0：恢复函数，做完了是 null；8：销毁函数；16：状态号；promise 在 `align_up(24, 对齐)`），
-  `#coro_resume` / `#coro_done` / `#coro_promise` / `#coro_destroy` 只认它，`std.core.co`、`io` 的代码没改。
-- 对称转移照旧：恢复函数的签名都是 `void (ptr, i32)`，`musttail` 一个接一个，await 链多深栈都不变深。
-  经指针的 `musttail` 做不了的目标（`Target.indirect_musttail`：ppc64le 的 ELFv2 在 POWER8 上调完要恢复 TOC）改成蹦床（自己定的，2026-12-14）：
-  恢复函数是 `ptr (ptr, i32)`、返回接下来要跑的帧（没有是 null），`#coro_resume` 循环着跑到 null——同样不长栈（clang 在这样的目标上只是不加 musttail，会长栈）。
-- 先做简单的：所有栈槽都进帧（不做活跃变量分析），帧比 CoroSplit 排的大一些；比 16 大的对齐按 16 排（`frame_alloc` 给的）。
-- 丢了的两个优化（以后补，plan.md 记着）：生成器当场消费时 CoroElide 把帧的分配消掉、整个内联进循环；紧跟着调用就 `await` 的子任务，
-  帧放进父任务的帧（`coro_elide_safe`，以前每次 0 个分配）。现在每个协程从 `frame_alloc` 要一块（线程自己的堆，按大小分档）。
-- 跨让出点的 `threadlocal` 照旧每次经 `llvm.threadlocal.address`（第 3 节）。
+编译器不生成协程：没有 `llvm.coro.*`、没有前端拆帧，协程都是 `std.core.co` 的有栈协程（切栈在运行时的 `bs_ctx_switch`，std.md 第 3.2 节），对 LLVM 来说只是普通函数和一次外部调用。
+经过：12-09 定用 LLVM 的协程 pass，12-12 量过 retcon（任务 / 流每次恢复的代价随 await 链变深线性涨，深 16 时 69 ns，switch 降级一直 3.2 ns），
+12-13 改成前端自己降级（`selfhost/codegen/coro.bsl`，状态机 + 对称转移，ppc64le 用蹦床），12-17 连同 `async` / `await` / `yield` 一起去掉——
+用的地方只有 std 自己和测试，函数分两种、资源要另一套规则（关闭回调）、调试栈不完整、自己的后端还得再做一遍拆帧，换来的只是每个任务省一段栈。
+查询当值改成有栈的生成器（syntax.md 第 14.1 节）。跨让出点的 `threadlocal` 照旧每次经 `llvm.threadlocal.address`（第 3 节）：有栈协程不换线程，但让出点就是普通调用，地址照样不能跨它缓存。
 
 ## 3. 工具链现成的能力：pass、库、运行时
 

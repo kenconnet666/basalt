@@ -404,7 +404,6 @@ const Builder = struct {
                 }
                 return self.emit_op(x, .{ .assertion = .{ .ok, .kind = ex.kind, .text = ex.text } });
             },
-            .await_ => return error.await_expression,
             .asm => return error.assembly,
             .rat, .type_value, .make_type => return error.compile_time,
         }
@@ -728,7 +727,7 @@ const Builder = struct {
 
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) !ir.Function {
     const sig = src.ty.!.data.function;
-    if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
+    if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math ?? false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
     for p in src.params {

@@ -49,10 +49,6 @@ pub const Function = struct {
     iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
     bounds: []const Bound = &.{}, // 泛型实例：where 约束的接口（T 自己没有的方法用接口的默认实现）
     udas: []*Expr = &.{}, // 库定义的属性的值（#attr / #attrs 读）
-    // async fn（syntax.md 第 19.1 节）：生成器 / 流 yield 出的类型；任务 / 流的 Promise 和体里 return 的类型（返回类型里只放句柄）
-    yields: ?*Type = null,
-    promise: ?*Type = null,
-    output: ?*Type = null,
     is_extern: bool = false,
     is_export: bool = false,
     variadic: bool = false,
@@ -258,7 +254,6 @@ pub const Intr = enum {
     panic, panic_error, compile_error, eval_quota,
     bounds,
     prefetch,
-    coro_resume, coro_done, coro_destroy, coro_promise,
     splat,
     vec_load, vec_store,
     masked_load, masked_store,
@@ -349,9 +344,6 @@ pub fn checked_op(op: Intr) ?BinOp {
 // #asm（syntax.md 第 19.3 节）：模板、约束串已经是 LLVM 的写法（$0、${1:w}；"=r,r,~{memory}"）；args 是输入，输出（有的话）是这个表达式的值
 pub const Asm = struct { template: []const u8, constraints: []const u8, args: []*Expr, side_effects: bool };
 
-// await：见 C++ 的 hir::Await
-pub const Await = struct { task: *Expr, promise: ?*Type, resume_only: bool = false, suspend: ?*Function = null };
-
 pub const CallValue = struct { callee: *Expr, lowered: *Type, closure: bool, tail: bool = false, args: []*Expr };
 
 pub const HashKind = enum { u64_, f64_, bytes, mix };
@@ -404,7 +396,6 @@ pub const ExprData = union(enum) {
     make_type: *MakeType,
     intrinsic: Intrinsic,
     asm: Asm,
-    await_: *Await,
     const_slice: *Expr,
     enum_name: *Expr,
     error_name: *Expr,
@@ -481,7 +472,6 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         .asm => |x| {
             for a in x.args { f(a); }
         },
-        .await_ => |x| f(x.task),
         .call_value => |x| {
             f(x.callee);
             for a in x.args { f(a); }
@@ -559,7 +549,6 @@ pub const StmtData = union(enum) {
     same_len: SameLen,
     switch_: Switch,
     err_trace: bool, // 错误返回追踪：begin（return error.x 从头记）或接着记（try 往上交）
-    yield_: *Expr,
 };
 
 // 离开作用域时做的事；on_error 的（errdefer）只在出错返回时做

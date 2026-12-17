@@ -8,7 +8,6 @@
 *//
 
 import std.core.mem;
-import std.diag.sym.frame.{coro_marker};
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import std.io.process;
@@ -28,10 +27,6 @@ pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u3
 @derive(.eq, .hash)
 const FileScope = struct { scope: *Md, unit: u32 };
 
-// 协程中的槽要等活跃分析决定放在恢复函数栈上还是协程帧里。先固定源码作用域和行列。
-const StateLabel = struct { store: ?*llvm.Value, variable: *Md, loc: *Md };
-const Pending = struct { slot: *llvm.Value, variable: *Md, loc: *Md, block: *llvm.BasicBlock };
-
 pub const Debug = struct {
     di: *llvm.DiBuilder,
     cu: *Md,
@@ -45,8 +40,6 @@ pub const Debug = struct {
     unit: u32 = 0, // 这一层（函数或者贴进来的 fn）写在哪个文件
     parents: RawList(Saved) = .{},
     caller: usize = 0,
-    pending: RawList(Pending) = .{},
-    states: RawList(StateLabel) = .{},
     call_count: usize = 0, // 一次初始化前后比对，识别期间发生的调用
 };
 
@@ -83,8 +76,6 @@ pub fn finish(e: *Emitter) void {
     d.inline_sps.deinit(e.a);
     d.file_scopes.deinit(e.a);
     d.parents.deinit(e.a);
-    d.pending.deinit(e.a);
-    d.states.deinit(e.a);
     e.dbg = null;
 }
 
@@ -206,8 +197,7 @@ pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize)
     const called = before != d.call_count;
     const sc = d.scope ?? return;
     if (l.hidden or l.name == "_" or e.terminated()) return;
-    // 协程的挂起点按词法范围筛选帧变量，哪怕初始化没有调用也要排除后面才声明的量。
-    if (called or (e.coro != null and e.opts.checks)) d.scope = lexical(e, sc, l.span);
+    if (called) d.scope = lexical(e, sc, l.span);
     variable(e, l, slot, 0);
 }
 
@@ -221,106 +211,13 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     const ln = e.line(l.span);
     const ty = di_type(e, l.ty);
     // Windows（CodeView）上：放在栈槽里、大小不是 1 / 2 / 4 / 8 字节的参数记成普通的局部变量（照 MSVC 的约定调试器会多解一层引用）
-    // 协程形参是帧里的字段，不经过恢复函数的 C 参数传递。
-    const by_ref = e.coro == null and e.opts.platform.is_windows() and arg != 0 and api.get_value_kind(slot) == .instruction and !small(e.size_of(l.ty));
+    const by_ref = e.opts.platform.is_windows() and arg != 0 and api.get_value_kind(slot) == .instruction and !small(e.size_of(l.ty));
     const v = if (arg != 0 and !by_ref)
         api.di_builder_create_parameter_variable(d.di, sc, l.name.ptr, l.name.len, arg, f, ln, ty, 1, 0)
     else
         api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, ln, ty, 1, 0, 0);
     const loc = api.di_builder_create_debug_location(e.ctx, ln, col(e, l.span), sc, d.inlined_at);
-    if (e.coro != null) {
-        d.pending.push(e.a, .{ .slot, .variable = v, .loc, .block = api.get_insert_block(e.b).! });
-    } else {
-        _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
-    }
-}
-
-// DWARF 用命名标签。LLVM 的 CodeView 后端不保留 DILabel 的名字，
-// 用帧头状态字段的调试别名标记挂起语句，依靠词法块限定地址范围。
-pub fn coro_state(e: *Emitter, state: u32, store: ?*llvm.Value) void {
-    const d = e.dbg ?? return;
-    if (!e.opts.checks) return;
-    const f = e.cur ?? return;
-    const scope = d.scope ?? return;
-    const api = e.api;
-    const loc = api.get_current_debug_location2(e.b) ?? api.di_builder_create_debug_location(e.ctx, e.line(fn_span(e, f)), 0, scope, d.inlined_at);
-    const name = fmt.alloc_print(e.names.allocator(), $"{coro_marker}{state}");
-    const origin = api.di_location_get_scope(loc);
-    const src = file(e, d.unit);
-    const line = api.di_location_get_line(loc);
-    if (e.opts.platform.is_windows()) {
-        var block = origin;
-        var at_loc = loc;
-        if (store != null) {
-            const column = api.di_location_get_column(loc);
-            block = api.di_builder_create_lexical_block(d.di, origin, src, line, column);
-            at_loc = api.di_builder_create_debug_location(e.ctx, line, column, block, d.inlined_at);
-            // 同一条 yield 的取值、状态写入和返回要共用位置，避免 LLDB 产生额外断点。
-            var scan: ?*llvm.Value = store;
-            while (scan) |instruction| : (scan = api.get_previous_instruction(instruction)) {
-                if (api.instruction_get_debug_loc(instruction) != loc) break;
-                api.instruction_set_debug_loc(instruction, at_loc);
-            }
-            api.set_current_debug_location2(e.b, at_loc);
-        }
-        const v = api.di_builder_create_auto_variable(d.di, block, name.ptr, name.len, src, line, basic(e, "u32", 32, dw_ate_unsigned), 1, 1 << 6, 0);
-        d.states.push(e.a, .{ .store, .variable = v, .loc = at_loc });
-    } else {
-        const label = api.di_builder_create_label(d.di, origin, name.ptr, name.len, src, line, 1);
-        if (store != null) {
-            _ = api.di_builder_insert_label_before(d.di, label, loc, store);
-        } else {
-            _ = api.di_builder_insert_label_at_end(d.di, label, loc, api.get_insert_block(e.b));
-        }
-    }
-}
-
-fn save_frame(e: *Emitter, frame: *llvm.Value) *llvm.Value {
-    no_location(e);
-    const base = e.api.build_alloca(e.b, e.ptr_t(), "coro.base");
-    _ = e.api.build_store(e.b, frame, base);
-    return base;
-}
-
-// 被挪走的 alloca 只作为偏移表的键，不能再交给 LLVM。调试档每次进入恢复函数只保存
-// 一份帧指针，所有跨挂起点的变量共用它。优化档直接描述参数地址，不为调试增加栈槽。
-pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value, u64), dispatch: *llvm.Value, state_offset: u64) void {
-    const d = e.dbg ?? return;
-    const api = e.api;
-    var saved: ?*llvm.Value = null;
-    if (d.states.items.len != 0) {
-        saved = save_frame(e, frame);
-        var ops = [_]u64{ 0x06, 0x23, state_offset };
-        const expr = api.di_builder_create_expression(d.di, &ops, ops.len);
-        for s in d.states.items {
-            _ = api.di_builder_insert_declare_record_before(d.di, saved.!, s.variable, expr, s.loc, s.store ?? dispatch);
-        }
-    }
-    for item in d.pending.items {
-        var slot = item.slot;
-        var ops = [_]u64{ 0x06, 0x23, 0 }; // DW_OP_deref、DW_OP_plus_uconst、字段偏移
-        var expr = ops[0..0];
-        if (offsets.get(slot)) |off| {
-            ops[2] = off;
-            if (e.opts.checks) {
-                if (saved == null) saved = save_frame(e, frame);
-                slot = saved.!;
-                expr = ops[0..];
-            } else {
-                slot = frame;
-                expr = ops[1..];
-            }
-        }
-        const loc = api.di_builder_create_expression(d.di, expr.ptr, expr.len);
-        // 对称转移的 musttail 与 ret 之间不放调试记录，ARM64 会把跳转后的记录丢掉。
-        var before = api.get_basic_block_terminator(item.block).!;
-        if (api.get_previous_instruction(before)) |prev| {
-            if (api.get_instruction_opcode(prev) == .call and api.get_tail_call_kind(prev) == .must_tail) before = prev;
-        }
-        _ = api.di_builder_insert_declare_record_before(d.di, slot, item.variable, loc, item.loc, before);
-    }
-    d.states.clear();
-    d.pending.clear();
+    _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
 }
 
 // lambda 抓到的外层变量在调试器里按原名看（同 C++ 版的 captured_vars）：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，

@@ -62,10 +62,10 @@ object BasaltTokens {
 
     /** 保留关键字（和编译器的词法器 selfhost/syntax/lexer.bsl 的 keywords 表一致，测试对过） */
     val KEYWORDS: Set<String> = setOf(
-        "and", "as", "async", "await", "break", "catch", "comptime", "const", "continue", "distinct", "else", "enum",
+        "and", "as", "break", "catch", "comptime", "const", "continue", "distinct", "else", "enum",
         "error", "export", "extern", "false", "fn", "for", "if", "import", "interface", "null", "opaque",
         "or", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "undefined", "union",
-        "unreachable", "var", "volatile", "while", "yield",
+        "unreachable", "var", "volatile", "while",
     )
 
     /** 只在修饰的位置出现的上下文关键字（noalias 参数、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */

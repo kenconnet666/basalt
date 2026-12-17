@@ -1,4 +1,4 @@
-"""比较有栈、无栈和线程。先构建再计时，不设跨机器的速度门槛。"""
+"""比较有栈协程、有栈的生成器和线程。先构建再计时，不设跨机器的速度门槛。"""
 import argparse
 from collections import defaultdict
 import csv
@@ -88,12 +88,12 @@ def sample(exes, record):
     if len(switch) != 10:
         raise RuntimeError("missing coroutine measurements")
     for row in switch[1:]:
-        for i, mode in enumerate(("task", "fiber")):
+        for i, mode in enumerate(("generator", "fiber")):
             record("roundtrip", mode, "ns", row[i] / 1_000_000)
             record("create_run_free", mode, "ns", row[i+2] / 10_000)
         record("create_run_free", "thread", "ns", row[4] / 128)
         record("32x1_5ms", "thread", "ms", row[5] / 1_000_000)
-    for mode in ("task", "fiber", "small"):
+    for mode in ("fiber", "small"):
         timers = measure(scheduling, mode)
         if len(timers) != 10:
             raise RuntimeError("missing timer measurements")
@@ -110,8 +110,7 @@ def sample(exes, record):
     if len(tcp) != 12:
         raise RuntimeError("missing TCP measurements")
     for row in tcp[2:]:
-        record("tcp_4096", "task", "ms", row[0] / 1_000_000)
-        record("tcp_4096", "fiber", "ms", row[1] / 1_000_000)
+        record("tcp_4096", "fiber", "ms", row[0] / 1_000_000)
 
 
 def main():
@@ -135,7 +134,7 @@ def main():
         for label in [*versions, *reversed(versions)]:
             print(f"measuring {label}", flush=True)
             sample(versions[label], lambda metric, mode, unit, v: data[label, metric, mode, unit].append(v))
-    print("task = stackless, fiber = stackful (evented 256 KiB), small = evented 32 KiB")
+    print("generator = co.generator, fiber = co.spawn / evented 256 KiB stacks, small = evented 32 KiB stacks")
     for key, values in sorted(data.items()):
         print(*key, f"median={statistics.median(values):.4f}", f"n={len(values)}")
     if args.csv:

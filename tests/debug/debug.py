@@ -289,56 +289,6 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
               r'frame #1: [^\n]*abi_deep.*frame #2: [^\n]*main.*\bk = 7\b')
 
 
-def generator_object(basalt, clang, tool, dest, suffix, inspect):
-    """自研恢复函数单独链接成库，宿主通过标准库 Gen 调用，与 LLVM 编译的生成器对照。"""
-    windows = suffix == '.obj'
-    obj = os.path.join(dest, 'sequence.series' + suffix)
-    lib = os.path.join(dest, 'series.dll' if windows else 'series.so')
-    flags = ['-shared', '-fuse-ld=lld']
-    if windows:
-        cv = inspect('llvm-readobj', '--codeview', obj)
-        assert cv.count('Kind: S_LABEL32 ') == 4 and cv.count('Kind: S_DEFRANGE_REGISTER_REL_INDIR ') == 3, cv
-        pdb = os.path.join(dest, 'series.pdb')
-        flags += ['-gcodeview', '-Wl,--strip-debug', '-Wl,--export-all-symbols', '-Wl,--pdb=' + pdb]
-    else:
-        inspect('llvm-dwarfdump', '--verify', obj)
-        dw = inspect('llvm-dwarfdump', '--debug-info', obj)
-        assert dw.count('DW_TAG_label') == 4 and dw.count('DW_OP_deref') == 3, dw
-    subprocess.run([clang, *flags, obj, '-o', lib], cwd=ROOT, check=True, timeout=60)
-    if windows:
-        check('独立 DLL 的函数标识流', inspect('llvm-pdbutil', 'dump', '-summary', pdb), r'Has IDs: true')
-    else:
-        inspect('llvm-dwarfdump', '--verify', lib)
-    host = build(basalt, 'tests/debug/sequence_host.bsl')
-    baseline = build(basalt, 'tests/debug/sequence.bsl')
-    result = subprocess.check_output([host, lib], cwd=ROOT, timeout=15)
-    assert result == subprocess.check_output([baseline], cwd=ROOT, timeout=15)
-    check('自研生成器三次让出、回绕、正常结束和提前销毁', result.decode('ascii'), r'^series 42 52 104\s*$')
-    # 在查询任何库内断点之前就展开帧，防止错误依赖上一次库枚举。
-    cmds = [f'b sequence_host.bsl:{line}' for line in range(31, 36)]
-    cmds += ['c', 'p g.frame', 'p g.frame.seed', 'b sequence.bsl:9', 'c', 'p g.frame', 'p g.frame.current',
-             'c', 'bt', 'locals', 'delete 6', 'c', 'p g.frame', 'p g.frame.current',
-             'c', 'p g.frame', 'p g.frame.twice', 'c', 'p g.frame', 'c']
-    out = subprocess.check_output([basalt, 'debug', '--batch', '--exe', host, '--', lib], cwd=ROOT,
-                                  input='\n'.join(cmds) + '\n', text=True, encoding='utf-8', errors='replace', timeout=60)
-    check('从库内恢复函数回到宿主，再查看离栈的帧', out,
-          r'sequence\.series \(initial\).*g\.frame\.seed: u64 = 41.*state 1 at [^\n]*sequence\.bsl:7\).*'
-          r'g\.frame\.current: u64 = 42.*#0 sequence\.series [^\n]*:9.*#1 std\.core\.co\.Gen.*'
-          r'param seed: u64 = 41.*local current: u64 = 52.*state 2 at [^\n]*sequence\.bsl:9\).*'
-          r'g\.frame\.current: u64 = 52.*state 3 at [^\n]*sequence\.bsl:11\).*g\.frame\.twice: u64 = 104.*'
-          r'sequence\.series \(completed\).*exited with code 0')
-    assert 'local twice:' not in out, out
-    dap(basalt, host, resume_library=lib)
-    if not old_lldb:
-        path = lib.replace('\\', '/')
-        trace = lldb(tool, host, 'generator_object',
-                     ['b sequence_host.bsl:31', f'run "{path}"', 'b sequence.bsl:9', 'continue',
-                      'bt', 'frame variable seed current', 'breakpoint disable', 'continue'])
-        check('LLDB 跨动态库核对自研恢复函数的变量位置', trace,
-              r'frame #0: [^\n]*sequence\.series[^\n]*sequence\.bsl:9.*frame #1: [^\n]*Gen.*'
-              r'seed = 41\b.*current = 52\b.*exited with status = 0')
-
-
 def object_files(basalt, clang, tool):
     """独立写出的对象和 clang 编译的调用者链接；多份对象可检出调试段合并时遗漏的重定位。"""
     windows = sys.platform == 'win32'
@@ -361,7 +311,6 @@ def object_files(basalt, clang, tool):
         env = dict(os.environ, BASALT_OBJECT_TEST_DIR=dest, BASALT_DAEMON='0')
         subprocess.run([basalt, 'test', 'selfhost', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)
         aggregate_objects(basalt, tool, dest, suffix, link, inspect)
-        generator_object(basalt, clang, tool, dest, suffix, inspect)
         objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second', 'object_mix', 'object_scope', 'object_record')]
         missing_objects = [os.path.basename(obj) for obj in objects if not os.path.isfile(obj)]
         if missing_objects:
@@ -444,55 +393,25 @@ def object_files(basalt, clang, tool):
 
 
 def coroutine_debug(basalt, tool):
-    """交错恢复两个生成器，在调用者帧和 await 返回后回读跨挂起点的变量。"""
+    """有栈的生成器：交错恢复两个，在体里回读跨让出的形参和局部变量，调用栈到协程的入口为止。"""
     source = 'tests/debug/coroutine.bsl'
     exe = build(basalt, source)
     # 经过完整 ThinLTO 链接，捕获清理调用缺失调试位置和 COFF 弱 TLS 重复定义。
     release = os.path.join(OUT, 'coroutine-release' + ('.exe' if sys.platform == 'win32' else ''))
     subprocess.run([basalt, 'build', source, '--release', '-o', release], cwd=ROOT, check=True, timeout=180)
-    subprocess.run([release], cwd=ROOT, check=True, timeout=20)
-    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 31, 61, 63)]
-    cmds += ['c', 'locals', 'c', 'locals', 'c', 'locals', 'c', 'bt', 'frame 1', 'locals', 'c', 'locals',
-             'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals',
-             'c', 'p base.values[1]', 'p current.values[1]', 'c', 'p base.values[1]', 'p current.values[1]', 'c']
+    check('release 档的生成器', subprocess.check_output([release], cwd=ROOT, timeout=20).decode('utf-8'), r'sum 306')
+    cmds = ['b coroutine.bsl:8', 'b coroutine.bsl:10', 'c', 'locals', 'bt', 'c', 'locals', 'c', 'locals', 'c', 'locals', 'c']
     out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
                                   input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
-    assert re.findall(r'param seed: u32 = (\d+)', out) == ['41', '100', '41', '41', '100', '100'], out
-    assert re.findall(r'local current: u32 = (\d+)', out) == ['42', '101', '42', '52', '101', '111'], out
-    check('调用者中的协程帧和交错恢复后的等待结果', out,
-          r'local one: u32 = 42.*local two: u32 = 101.*#0 coroutine\.bump .*#1 coroutine\.pairs [^\n]*:12.*'
-          r'coroutine\.parent [^\n]*:23.*param start: u32 = 18.*local before: u32 = 20.*'
-          r'local received: u32 = 21.*exited with code 0')
-    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['61', '63'], out
-    assert re.findall(r'base\.values\[1\]: u64 = (\d+)', out) == ['20', '20'], out
-    assert re.findall(r'current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
-    assert '__basalt_coro_v1' not in out, out
-    cmds = [f'b coroutine.bsl:{n}' for n in (29, 31, 32, 33, 37, 38, 39, 41, 44, 46)]
-    cmds += ['c', 'p a.frame', 'p a.frame.seed', 'p b.frame.seed']
-    for _ in range(3):
-        cmds += ['c', 'p a.frame', 'p b.frame', 'p a.frame.current', 'p b.frame.current']
-    cmds += ['c', 'p g.frame.base.values[1]', 'c', 'p g.frame.current.values[1]',
-             'c', 'p g.frame.current.values[1]', 'c', 'p a.frame', 'p g.frame',
-             'c', 'p pending.frame', 'p pending.frame.before', 'c', 'p pending.frame', 'c']
-    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
-                                  input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
-    check('从句柄查看初始参数、挂起位置和完成状态', out,
-          r'coroutine\.pairs \(initial\).*a\.frame\.seed: u32 = 41.*b\.frame\.seed: u32 = 100.*'
-          r'coroutine\.pairs \(state 1 at [^\n]*coroutine\.bsl:11\).*'
-          r'coroutine\.pairs \(state 2 at [^\n]*coroutine\.bsl:13\).*'
-          r'coroutine\.pairs \(completed\).*coroutine\.records \(completed\).*'
-          r'coroutine\.blocked \(state 1 at [^\n]*coroutine\.bsl:82\).*pending\.frame\.before: u32 = 12.*'
-          r'coroutine\.blocked \(completed\).*exited with code 0')
-    assert re.findall(r'a\.frame\.current: u32 = (\d+)', out) == ['42', '52', '52'], out
-    assert re.findall(r'b\.frame\.current: u32 = (\d+)', out) == ['101', '101', '111'], out
-    assert 'g.frame.base.values[1]: u64 = 20' in out, out
-    assert re.findall(r'g\.frame\.current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
+    assert re.findall(r'param seed: u32 = (\d+)', out) == ['41', '100', '41', '100'], out
+    assert re.findall(r'local current: u32 = (\d+)', out) == ['42', '101', '52', '111'], out
+    check('协程里的调用栈和交错恢复后的局部变量', out,
+          r'#0 coroutine\.pairs [^\n]*:8.*std\.core\.co\.GenBody.*bs_ctx_start.*sum 306.*exited with code 0')
     dap(basalt, exe, coroutine=True)
-    dap(basalt, exe, suspended=True)
     if not old_lldb:
-        trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:13', 'run', 'frame variable seed current',
+        trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:10', 'run', 'frame variable seed current',
                                              'continue', 'frame variable seed current', 'continue'])
-        check('LLDB 从各自的协程帧读取形参和局部量', trace,
+        check('LLDB 从各自的协程栈读取形参和局部量', trace,
               r'seed = 41\b.*current = 52\b.*seed = 100\b.*current = 111\b.*exited with status = 0')
 
 
@@ -638,7 +557,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=False, suspended=False, resume_library=None):
+def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -698,80 +617,29 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
             assert p.wait(timeout=5) == 0
             print('ok   自研 DAP 在程序运行中改断点、暂停、继续和终止')
             return
-        request('launch', program=hello, cwd=ROOT, args=[resume_library] if resume_library else [])
+        request('launch', program=hello, cwd=ROOT, args=[])
         event('initialized')
-        if suspended or resume_library:
-            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
-            cases = [(29, 'a', {'seed': '41'}), (31, 'a', {'seed': '41', 'current': '42'}),
-                     (32, 'b', {'seed': '100', 'current': '101'}), (33, 'b', {'seed': '100', 'current': '111'}),
-                     (41, 'a', {}), (44, 'pending', {'seed': '7', 'before': '12'}), (46, 'pending', {})]
-            if resume_library:
-                src = {'path': os.path.join(ROOT, 'tests', 'debug', 'sequence_host.bsl')}
-                cases = [(31, 'g', {'seed': '41'}), (32, 'g', {'seed': '41', 'current': '42'}),
-                         (33, 'g', {'seed': '41', 'current': '52'}),
-                         (34, 'g', {'seed': '41', 'current': '52', 'twice': '104'}), (35, 'g', {})]
-            bps = request('setBreakpoints', source=src, breakpoints=[{'line': row[0]} for row in cases])['breakpoints']
-            assert all(b['verified'] for b in bps), bps
-            request('configurationDone')
-            old_ref = 0
-            for line, var, expected in cases:
-                tid = event('stopped')['threadId']
-                top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
-                assert top['line'] == line, top
-                if old_ref:
-                    request('variables', ok=False, variablesReference=old_ref)
-                value = request('evaluate', frameId=top['id'], expression=var)
-                fields = request('variables', variablesReference=value['variablesReference'])['variables']
-                assert [v['name'] for v in fields] == ['handle', 'frame'], fields
-                frame = fields[1]
-                ref = frame['variablesReference']
-                assert request('evaluate', frameId=top['id'], expression=var + '.frame')['variablesReference'] == ref
-                if expected:
-                    assert ref > 0, frame
-                    items = request('variables', variablesReference=ref)['variables']
-                    assert {v['name']: v['value'] for v in items} == expected, items
-                    for key, val in expected.items():
-                        assert request('evaluate', frameId=top['id'], expression=var + '.frame.' + key)['result'] == val
-                    old_ref = ref
-                else:
-                    assert ref == 0 and '(completed)' in frame['value'], frame
-                if suspended and line in (29, 41, 44, 46):
-                    key = 'current' if var == 'a' else 'received'
-                    request('evaluate', ok=False, frameId=top['id'], expression=var + '.frame.' + key)
-                request('continue', threadId=tid)
-            assert event('exited')['exitCode'] == 0
-            event('terminated')
-            request('disconnect')
-            assert p.wait(timeout=5) == 0
-            print('ok   DAP 从动态库读取自研生成器状态' if resume_library else 'ok   DAP 展开挂起句柄、检查初始化范围、完成状态和旧引用失效')
-            return
         if coroutine:
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
-            lines = (11, 6, 13, 23)
+            lines = (8, 10)
             bps = request('setBreakpoints', source=src, breakpoints=[{'line': n} for n in lines])['breakpoints']
             assert [b['line'] for b in bps if b['verified']] == list(lines), bps
             request('configurationDone')
-            for line, seed, current in [(11, 41, 42), (11, 100, 101), (6, 41, 42),
-                                        (13, 41, 52), (6, 100, 101), (13, 100, 111), (23, 18, 21)]:
+            for line, seed, current in [(8, 41, 42), (8, 100, 101), (10, 41, 52), (10, 100, 111)]:
                 tid = event('stopped')['threadId']
                 frames = request('stackTrace', threadId=tid, levels=2)['stackFrames']
-                assert frames[0]['line'] == line, frames
-                selected = frames[1] if line == 6 else frames[0]
-                assert selected['name'] == ('coroutine.parent' if line == 23 else 'coroutine.pairs'), frames
-                expected = {'start': seed, 'before': 20, 'received': current} if line == 23 else {'seed': seed, 'current': current}
-                ref = request('scopes', frameId=selected['id'])['scopes'][0]['variablesReference']
+                assert frames[0]['line'] == line and frames[0]['name'] == 'coroutine.pairs', frames
+                ref = request('scopes', frameId=frames[0]['id'])['scopes'][0]['variablesReference']
                 values = request('variables', variablesReference=ref)['variables']
-                for name, value in expected.items():
+                for name, value in {'seed': seed, 'current': current}.items():
                     assert [v['value'] for v in values if v['name'] == name] == [str(value)], values
-                    assert request('evaluate', frameId=selected['id'], expression=name)['result'] == str(value)
-                if line == 23:
-                    request('setBreakpoints', source=src, breakpoints=[])
+                    assert request('evaluate', frameId=frames[0]['id'], expression=name)['result'] == str(value)
                 request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0
             event('terminated')
             request('disconnect')
             assert p.wait(timeout=5) == 0
-            print('ok   DAP 交错恢复、回调切帧和 await 后的局部变量')
+            print('ok   DAP 在有栈的生成器里交错停下、读形参和跨让出的局部变量')
             return
         if inlined == 'cross':
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'aggregate_inner.bsl')}

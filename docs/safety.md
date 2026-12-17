@@ -22,7 +22,7 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 }
 ```
 
-- 自己管理资源时，逐个检查正常和失败出口。协程句柄能交给 `for`、`for await` 或 `co.with_generator` 时优先交给它们。协程内部跨挂起点的清理见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。
+- 自己管理资源时，逐个检查正常和失败出口。生成器能交给 `for` 时优先交给它（循环结束、提前 `break` 都放掉）；协程里的资源照常用 `defer` / `errdefer`，被取消时让出点返回 `error.canceled`、照常收尾（[语法第 19.1 节](syntax.md#191-协程和生成器只有有栈的)）。
 - 交出去就是按值给出去（返回、当实参、放进容器、`var b = a;`），之后由拿到的那边放；编译器不跟踪（没有 move 检查），只在第 3 节那几种明显的写法上提醒。
 - 写法、等价的 C 在 syntax.md 第 10.1 节。
 
@@ -84,5 +84,5 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 ## 5. 落地（第十四批）
 
 1. 地址逃逸检查 S031；用例 `sema/escape`（第 2.1 节每一行一个，第 2.2 节的不报也有）。做了。
-2. 普通回调和显式释放覆盖多出口，协程关闭另有 `run/coro_close`。
+2. 普通回调和显式释放覆盖多出口；生成器被提前放掉时体里的 `defer` 照常做（`run/generators`）。
 3. 第 3 节的检查（含弱警告这一级：`Severity::hint`、LSP 的 Hint、命令行的 `--hints`）、`basalt explain` 的条目、std 的 `get` 和 `lock_raw`；用例 `sema/resource`。做了。

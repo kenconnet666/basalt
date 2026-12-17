@@ -1,6 +1,6 @@
 //*
 用到的函数（同 C++ 的 check/reach.cpp）：根包的函数照旧都查，依赖包（std 和别的包）里声明的只定签名、体等用到了才查
-（hir.Function.body_pending）。每查完一个体，走一遍它的 HIR：调的、取地址 / 当 Fn 的、接口的函数表、awaiter 的挂起点用到的函数，
+（hir.Function.body_pending）。每查完一个体，走一遍它的 HIR：调的、取地址 / 当 Fn 的、接口的函数表用到的函数，
 还没查体的排进它模块的队列（check_world 反复跑到没有新的）；读到的全局变量走它的初值。
 同一个走法也用来算运行时走得到的函数：局部的地址交出函数（S031，safety.md 第 2 节：只认明显的）只报这些里的。
 *//
@@ -74,7 +74,7 @@ fn walk_block(k: *const Walk, b: *hir.Block) void {
 
 fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     switch (s.data) {
-        .expr, .yield_ => |e| walk_expr(k, e),
+        .expr => |e| walk_expr(k, e),
         .var_ => |v| {
             if (v.local.align != 0 or (v.init == null and !v.local.hidden)) v.local.needs_storage = true;
             if (v.init) |e| walk_expr(k, e);
@@ -150,9 +150,6 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
             for f in m.slots {
                 if (f) |x| use_fn(k, x);
             }
-        },
-        .await_ => |a| {
-            if (a.suspend) |f| use_fn(k, f);
         },
         .global => |g| {
             if (k.from) |u| {

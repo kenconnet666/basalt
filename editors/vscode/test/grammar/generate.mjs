@@ -127,7 +127,6 @@ const CASES = [
   ['test "name" for c in cases {}', [['test', 'keyword.other.test.basalt'], ['for', 'keyword.control.repeat.basalt']]],
   ['fuzz "parse" |data| {}', [['fuzz', 'keyword.other.test.basalt']]],
   ['pub const Shape = interface { fn area(self: Self) u32; };', [['interface', 'storage.type.basalt']]],
-  ['const f = async work(); _ = await f;', [['async', 'keyword.control.flow.basalt'], ['await', 'keyword.control.flow.basalt']]],
   // 查询的 14 个词只在 from 名字 in 开头的表达式里是关键字（syntax.md 第 14 节）
   ['const n = from u in users where u.age >= 18 select u into count;', [
     ['from', 'keyword.other.query.basalt'],

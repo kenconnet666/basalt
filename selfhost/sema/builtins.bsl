@@ -261,7 +261,7 @@ pub const builtin_names = [_][]const u8{
     // 原子
     "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",
     // 闭包和协程
-    "fn_box", "fn_free", "coro_on_close", "coro_resume", "coro_destroy", "coro_done", "coro_promise",
+    "fn_box", "fn_free",
     // 向量和矩阵
     "Vector", "Matrix", "Int", "Fixed", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
     "reduce_mul", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor", "masked_load", "masked_store", "gather",
@@ -290,10 +290,6 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     const name = bc.name;
     const args = bc.args;
     const s = n.span;
-    if (name == "coro_on_close") {
-        rep(b, "S013", s, $"#coro_on_close must be a direct statement in an async function body");
-        return error_expr(b, s);
-    }
     if (name == "write") return write_interp(b, n, bc); // #write(w, s)：插值字符串展开成一串写入
     if (name == "parts") return parts_interp(b, n, bc); // #parts(s)：插值字符串编译期的段（富文本）
     if (name == "hole") return hole_interp(b, n, bc); // #hole(s, i)：第 i 段（一个洞）的值
@@ -1004,20 +1000,6 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         const f = b.func.!;
         mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display };
         return mk(b, tt.meta_t, s, .{ .make_type = mt });
-    }
-    // #coro_resume(h)、#coro_done(h)、#coro_destroy(h)、#coro_promise(h, T)（*T：生成器 yield 出的值放的地方）；h 是 async fn 给的句柄
-    if (name == "coro_resume" or name == "coro_done" or name == "coro_destroy" or name == "coro_promise") {
-        const promise = name == "coro_promise";
-        if (!takes(b, n, name, args.len, if (promise) 2 else 1)) return error_expr(b, s);
-        const h = expr(b, args[0], tt.pointer(tt.anyopaque(), false, false, false));
-        if (is_err(h.ty)) return error_expr(b, s);
-        if (promise) {
-            const pt = resolve_type(b.ctx(), args[1]);
-            if (is_err(pt)) return error_expr(b, s);
-            return intrinsic(b, tt.pointer(pt, false, false, false), s, .coro_promise, &.{h});
-        }
-        const op: hir.Intr = if (name == "coro_resume") .coro_resume else if (name == "coro_done") .coro_done else .coro_destroy;
-        return intrinsic(b, if (op == .coro_done) tt.bool_t else tt.void_t, s, op, &.{h});
     }
     // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（只是提示）；locality 0～3
     if (name == "prefetch") {

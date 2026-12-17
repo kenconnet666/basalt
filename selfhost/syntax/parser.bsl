@@ -456,7 +456,7 @@ const Parser = struct {
         }
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
-        if (self.is_ident("inline") and (self.peek(1) == .kw_fn or self.peek(1) == .kw_async)) {
+        if (self.is_ident("inline") and self.peek(1) == .kw_fn) {
             self.error_at(self.cur_span(), "'inline fn' was removed; declare 'fn' and pass callbacks inside parentheses");
             _ = self.advance();
         }
@@ -478,7 +478,7 @@ const Parser = struct {
                     n = self.fn_decl(start, is_pub, at);
                 }
             },
-            .kw_fn, .kw_export, .kw_async => n = self.fn_decl(start, is_pub, at),
+            .kw_fn, .kw_export => n = self.fn_decl(start, is_pub, at),
             .kw_comptime => { // comptime { … }：编译期跑一次的块
                 _ = self.advance();
                 if (self.cur() != .l_brace) {
@@ -686,16 +686,12 @@ const Parser = struct {
     fn fn_decl(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         var is_export = false;
         var is_extern = false;
-        var is_async = false;
         while (true) {
             if (self.accept(.kw_export)) {
                 is_export = true;
             } else if (self.accept(.kw_extern)) {
                 is_extern = true;
                 _ = self.accept(.string_lit); // extern "user32"
-            } else if (self.accept(.kw_async)) {
-                is_async = true;
-                self.needs.frames = true;
             } else {
                 break;
             }
@@ -723,7 +719,7 @@ const Parser = struct {
         }
         if (is_extern and (name == "bs_expect" or name.starts_with("bs_expect_"))) self.note_assertion();
         const f = mem.create(self.a, FnDecl);
-        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_async, .attrs = at };
+        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .attrs = at };
         var variadic = false;
         f.params = self.params(&variadic);
         if (variadic and is_extern) {
@@ -974,20 +970,10 @@ const Parser = struct {
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .comptime_expr = e });
             },
-            .kw_yield => { // yield x
-                _ = self.advance();
-                const v = self.expr(flags);
-                return self.make(self.since(start), .{ .yield_expr = v });
-            },
             .kw_try => { // try x
                 _ = self.advance();
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .try_expr = e });
-            },
-            .kw_await => { // await t
-                _ = self.advance();
-                const e = self.prefix(flags);
-                return self.make(self.since(start), .{ .await_expr = e });
             },
             .star, .star_star, .question, .kw_orelse => return self.type_prefix(),
             .l_bracket => return self.postfix(self.type_prefix(), flags), // [3]u8{ … }
@@ -1624,7 +1610,6 @@ const Parser = struct {
 
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // for
-        const is_await = self.accept(.kw_await);
         if (self.cur() == .l_paren) {
             return self.reject_block(start, "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'");
         }
@@ -1659,7 +1644,7 @@ const Parser = struct {
             return self.unsupported(start, "'for … else' isn't part of basalt: use a function and return the result after the loop");
         }
         const f = mem.create(self.a, For);
-        f.* = .{ .operands = operands.to_owned_slice(), .captures = caps.to_owned_slice(), .body, .label, .comptime_source, .is_await };
+        f.* = .{ .operands = operands.to_owned_slice(), .captures = caps.to_owned_slice(), .body, .label, .comptime_source };
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
@@ -1715,8 +1700,8 @@ const Parser = struct {
                 }
                 if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
                     const result = self.query(start);
-                    // 只有作为值且没有 into 的查询会生成 co.Gen。for 直接遍历，不分配帧。
-                    if (result.data.query.into == .none) self.needs.frames = true;
+                    // 只有作为值且没有 into 的查询是 std.core.co 的生成器。for 直接遍历，不起协程。
+                    if (result.data.query.into == .none) self.needs.generators = true;
                     return result;
                 }
                 var name = self.cur_text();
@@ -1950,7 +1935,7 @@ const Parser = struct {
             }
             const is_pub = self.accept(.kw_pub);
             const k = self.cur();
-            if (k == .kw_fn or k == .kw_export or k == .kw_extern or k == .kw_async) {
+            if (k == .kw_fn or k == .kw_export or k == .kw_extern) {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(f);
             } else if (k == .kw_const or k == .kw_var) {
                 if (self.var_decl(s, is_pub, at, true)) |d| decls.push(d);

@@ -6,7 +6,7 @@
     sim.inject(.{ .op = .write, .path = "log", .after = 2, .err = error.no_space });
     try sim.run(serve, .{ sim.io(), a });
 
-和 io.Evented 一样在一个线程上跑有栈协程和无栈任务（同样的代码两边都能跑），不同的是：
+和 io.Evented 一样在一个线程上跑有栈协程（同样的代码两边都能跑），不同的是：
 - 时间是虚拟的：sleep 挂一个计时器，所有的都在等时时钟直接跳到最早到期的那个（睡一小时也是一下）；run 里 time.Instant.now() 读虚拟的时钟，
   所以看时间的测试（谁先到、等超时、用了多久）在这里跑得快、结果每次一样，能进 CI；
 - 就绪的先后：.seed 是 0 时先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）；
@@ -15,7 +15,7 @@
 - 能注入故障（inject）：匹配的文件操作前 after 次照常，之后 times 次（0 是一直）返回给的错误。
 run_blocking 交来的就地跑；子进程照阻塞版（它的管道是真的句柄，读写照阻塞版做）。
 还没有：网络（连接、收发返回 net_failed）、文件监视（access_denied）；别的线程 futex_wake 叫不醒这里等着的。
-边界同事件版：run 在 f 返回时返回，还挂着的协程、任务不管；还有没做完的时 deinit 是错；所有的都在等、又没有计时器时是死锁（panic）。
+边界同事件版：run 在 f 返回时返回，还挂着的协程不管；还有没做完的时 deinit 是错；所有的都在等、又没有计时器时是死锁（panic）。
 *//
 
 import std.core.mem;
@@ -32,18 +32,15 @@ pub fn running_sim() ?*SimIo {
     return running;
 }
 
-// 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和事件版共用的调度骨架（sched.bsl）
+// 计时器、等 futex 的、就绪队列的一项：和事件版共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(SimOp);
 const Waiter = sched.Waiter(SimOp);
-const SimReady = sched.Ready(SimOp);
-const SimTask = sched.Task(SimOp);
+const SimReady = sched.Ready;
 
 // 放在 Op.sys 里的一块：谁在等、在等什么（取消时照它撤）
 const SimOp = struct {
     op: *Op,
     fiber: ?*co.Fiber,
-    frame: ?*anyopaque,
-    task: ?*SimTask,
     timer: bool, // 在睡：取消时作废计时器、马上叫醒
     seq: u64,
 };
@@ -80,10 +77,9 @@ pub const SimIo = struct {
     handles: HashMap(i64, Handle), // 打开着的内存文件
     orphans: RawList(*Node), // 删掉了、还有句柄开着的（最后一个句柄关掉时放）
     next_handle: i64,
-    live: usize, // spawn / spawn_task 起的还没做完的
+    live: usize, // spawn 起的还没做完的
     seq: u64,
-    cur_task: ?*SimTask,
-    steps: u64, // 跑了几步（恢复了几次协程、任务）
+    steps: u64, // 跑了几步（恢复了几次协程）
 
     pub const Options = struct {
         seed: u64 = 0, // 0：就绪的先来先跑；别的：按种子随机挑
@@ -109,13 +105,12 @@ pub const SimIo = struct {
             .next_handle = sim_handles,
             .live = 0,
             .seq = 0,
-            .cur_task = null,
             .steps = 0,
         };
     }
 
     pub fn deinit(self: *SimIo) void {
-        if (self.live != 0) #panic("io.SimIo.deinit: coroutines or tasks are still running (wait for their group first)");
+        if (self.live != 0) #panic("io.SimIo.deinit: coroutines are still running (wait for their group first)");
         self.ready.deinit(self.a);
         self.timers.deinit(self.a);
         self.waiters.deinit(self.a);
@@ -148,34 +143,26 @@ pub const SimIo = struct {
         self.faults.push(self.a, f);
     }
 
-    // 在一个协程里跑 f(args…) 到它返回（同 Evented.run；async fn 当任务跑）；期间 time.Instant.now() 读虚拟的时钟
-    pub fn run(self: *SimIo, f: $F, args: $A) ResultOf(F) {
-        if (comptime co.is_task(#return_type(F))) {
-            if (ResultOf(F) == void) {
-                self.run(SimTaskMain(F, A).main, .{ self.io(), self.a, f, args });
-            } else {
-                return self.run(SimTaskMain(F, A).main, .{ self.io(), self.a, f, args });
-            }
+    // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now() 读虚拟的时钟
+    pub fn run(self: *SimIo, f: $F, args: $A) #return_type(F) {
+        var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        const outer = running;
+        running = self;
+        const clock = time.virtual_clock;
+        time.virtual_clock = &self.now_ns;
+        self.push_ready(.{ .fiber = main.fiber.! });
+        self.loop(main.fiber.!);
+        if (#return_type(F) == void) {
+            time.virtual_clock = clock;
+            running = outer;
+            main.deinit();
+            return;
         } else {
-            var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch #panic("io.SimIo.run: out of memory for the main coroutine");
-            const outer = running;
-            running = self;
-            const clock = time.virtual_clock;
-            time.virtual_clock = &self.now_ns;
-            self.push_ready(.{ .fiber = main.fiber.!, .frame = null, .task = null });
-            self.loop(main.fiber.!);
-            if (#return_type(F) == void) {
-                time.virtual_clock = clock;
-                running = outer;
-                main.deinit();
-                return;
-            } else {
-                const exit_value: ResultOf(F) = main.result();
-                time.virtual_clock = clock;
-                running = outer;
-                main.deinit();
-                return exit_value;
-            }
+            const exit_value: #return_type(F) = main.result();
+            time.virtual_clock = clock;
+            running = outer;
+            main.deinit();
+            return exit_value;
         }
     }
 
@@ -211,7 +198,7 @@ pub const SimIo = struct {
 
     fn run_ready(self: *SimIo, r: SimReady, main: *co.Fiber) void {
         self.steps += 1;
-        sched.run(SimOp, self.a, r, main, &self.cur_task, &self.live);
+        sched.run(r, main, &self.live);
     }
 
     fn push_ready(self: *SimIo, r: SimReady) void {
@@ -537,16 +524,8 @@ pub const SimIo = struct {
     pub fn spawn(self: *SimIo, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
-        self.push_ready(.{ .fiber = f, .frame = null, .task = null });
+        self.push_ready(.{ .fiber = f });
         return f;
-    }
-
-    // 句柄是任务单元的地址加 1（同事件版）；在模拟跑的任务里起的挂在那个任务下面
-    pub fn spawn_task(self: *SimIo, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
-        const t = SimTask.create(self.a, frame, done, ctx, if (self.on_sim()) self.cur_task else null);
-        self.live += 1;
-        self.push_ready(.{ .frame, .task = t });
-        return t.handle();
     }
 
     pub fn cancel(self: *SimIo, unit: *anyopaque) void {
@@ -616,17 +595,11 @@ pub const SimIo = struct {
 
     // ---------------------------------------------------------------- 等的操作
 
-    pub fn submit(self: *SimIo, op: *Op) bool {
+    // 在模拟的协程里让出；别的线程上（不在模拟里）照阻塞版做
+    pub fn submit(self: *SimIo, op: *Op) void {
         const e = sim_op(op);
-        e.* = .{ .op, .fiber = null, .frame = null, .task = null, .timer = false, .seq = 0 };
-        return sched.submit(SimOp, e, if (self.on_sim()) self.cur_task else null, |x| => self.start(x), |x| => self.wait_here(x));
-    }
-
-    // 在模拟的有栈协程里让出；别的线程上（不在模拟里）照阻塞版做
-    fn wait_here(self: *SimIo, e: *SimOp) void {
+        e.* = .{ .op, .fiber = null, .timer = false, .seq = 0 };
         if (sched.park(SimOp, e, self.me(), |x| => self.start(x))) return;
-        const op = e.op;
-        if (self.on_sim() and self.cur_task != null) #panic("io.SimIo: a task waited with a blocking call; await the _op version");
         op.res = do_blocking(op.req);
     }
 
@@ -745,15 +718,3 @@ fn parent(key: []const u8) []const u8 {
 fn is_root(key: []const u8) bool {
     return key.len == 0 or key == "/" or (key.len == 2 and key[1] == ':');
 }
-
-// run 收 async fn：主协程把它当任务起起来、等它做完
-const SimTaskMain(F: type, A: type) = struct {
-    fn main(io: Io, a: mem.Allocator, f: F, args: A) ResultOf(F) {
-        const fut = future(io, a, f, args) catch #panic("io.SimIo.run: out of memory for the task");
-        if (ResultOf(F) == void) {
-            fut.wait();
-        } else {
-            return fut.wait();
-        }
-    }
-};

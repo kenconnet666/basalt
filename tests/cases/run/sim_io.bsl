@@ -1,12 +1,11 @@
 // 确定性模拟的 Io（std.md 第 3.3 节，io.SimIo）：虚拟时钟（睡一小时也是一下，run 里 Instant.now() 读虚拟的）、
 // select 先到的那个每次一样、取消正在睡的、按种子打乱的先后同一个种子每次一样、注入故障、内存里的文件系统（不碰磁盘）
 // #test
-// #output: 7 passed, 0 failed
+// #output: 6 passed, 0 failed
 import std.io;
 import std.core.mem;
 import std.core.testing;
 import std.core.time;
-import std.core.co;
 
 fn hour(fs: io.Io) !u64 {
     const t0 = time.Instant.now();
@@ -103,19 +102,6 @@ test "注入故障：第二次写满了" {
     var sim = io.SimIo.init(testing.allocator(), .{});
     sim.inject(.{ .op = .write, .path = "basalt-sim-io", .after = 1, .err = error.no_space });
     sim.run(faulty, .{sim.io()}) catch |cause| { sim.deinit(); return cause; };
-    sim.deinit();
-}
-
-async fn later(fs: io.Io) co.Task(u32) {
-    await io.sleep_op(fs, .from_secs(10)) catch return 0;
-    return 7;
-}
-
-test "无栈任务：await 的睡也用虚拟的时钟" {
-    var sim = io.SimIo.init(testing.allocator(), .{});
-    const real = time.Instant.now();
-    #expect(sim.run(later, .{sim.io()}) == 7) catch |cause| { sim.deinit(); return cause; };
-    #expect(real.elapsed().secs() < 5.0) catch |cause| { sim.deinit(); return cause; };
     sim.deinit();
 }
 

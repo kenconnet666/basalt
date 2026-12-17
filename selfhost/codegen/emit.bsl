@@ -30,7 +30,6 @@ import .llvm;
 import .stmts;
 import .cabi;
 import .debug;
-import .coro;
 import .bir;
 import .intrinsics;
 import .coverage;
@@ -246,8 +245,6 @@ pub const Emitter = struct {
     c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
     dbg: ?*debug.Debug = null, // 开着调试信息时
-    coro: ?coro.Coro = null, // 正在生成的是协程
-    await_wrappers: HashMap(*Type, *llvm.Value) = .{}, // 对称转移的小函数（每种 promise 一个）
     final_wrappers: HashMap(*Type, *llvm.Value) = .{},
     cov_fns: RawList(coverage.Function) = .{}, // 插了计数的函数（驱动交给中间层写覆盖映射）
     // 正在生成的函数
@@ -289,7 +286,6 @@ pub const Emitter = struct {
         self.c_sigs.deinit(self.a);
         self.c_vsigs.deinit(self.a);
         self.thunks.deinit(self.a);
-        self.await_wrappers.deinit(self.a);
         self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
         self.loops.deinit(self.a);
@@ -1785,11 +1781,6 @@ pub const Emitter = struct {
     }
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
-        if (f.yields != null or f.promise != null) { // 协程：恢复函数 + 入口（coro.bsl）
-            if (self.opts.bir != null) bir.fallback(self, f, "coroutine");
-            coro.define(self, f);
-            return;
-        }
         const info = self.declare(f).*;
         self.func = info.func;
         self.cur = f;
@@ -2925,50 +2916,6 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     const result = run_checks();
     j.deinit(a);
     return result;
-}
-
-@tag(.serial)
-test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理操作、任务和 await）" {
-    const a = testing.allocator();
-    var j = try TestJit.open(a);
-    const f = #ptr_from_int(*fn (u32) u64, (j.compile(a, "gen_sum",
-        \\import std.core.co;
-        \\
-        \\var cleanups: u64 = 0;
-        \\
-        \\async fn count(n: u32) co.Gen(u32) {
-        \\    for i in [0..n) { yield i as u32; }
-        \\}
-        \\
-        \\async fn down(from: u32) co.Gen(u32) {
-        \\    #coro_on_close(|| => { cleanups += 1; });
-        \\    var i = from;
-        \\    while (i > 0) : (i -= 1) yield i;
-        \\}
-        \\
-        \\async fn square(x: u64) co.Task(u64) {
-        \\    return x * x;
-        \\}
-        \\
-        \\async fn total(n: u32) co.Task(u64) {
-        \\    var t: u64 = 0;
-        \\    for v in count(n) { t += await square(v); }
-        \\    return t;
-        \\}
-        \\
-        \\pub fn gen_sum(n: u32) u64 {
-        \\    var s: u64 = 0;
-        \\    for v in count(n) { s += v; }
-        \\    var g = down(3);
-        \\    s += (g.next() ?? 0) * 100; // 拿一个就放掉：挂起着的跑 清理操作
-        \\    g.deinit();
-        \\    var t = total(n);
-        \\    return s + cleanups * 1000 + t.run() * 10000;
-        \\}
-        \\
-    ) catch |cause| { j.deinit(a); return cause; }) as usize);
-    #expect(f(5) == 10 + 300 + 1000 + 30 * 10000) catch |cause| { j.deinit(a); return cause; }; // 0+1+2+3+4；down 的第一个是 3；放掉跑了 清理操作；0+1+4+9+16
-    j.deinit(a);
 }
 
 @tag(.serial)

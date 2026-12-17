@@ -153,7 +153,7 @@ pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
-pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
+pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, attrs: []Attr = &.{} };
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
 pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false, math: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
@@ -206,7 +206,6 @@ pub const FnDecl = struct {
     is_pub: bool = false,
     is_export: bool = false,
     is_extern: bool = false,
-    is_async: bool = false,
     is_test: bool = false,
     is_variadic: bool = false,
     attrs: []Attr = &.{},
@@ -283,8 +282,6 @@ pub const Data = union(enum) {
     return_expr: ?*Node,
     break_expr: []const u8, // 可选的循环或 switch 标签
     continue_expr: Continue,
-    yield_expr: *Node,
-    await_expr: *Node,
     ptr_type: PtrType,
     slice_type: SliceType,
     array_type: ArrayType,
@@ -316,7 +313,7 @@ pub const ModuleNeeds = struct {
     math_ops: bool = false,
     contains: bool = false,
     hash: bool = false, // #hash 或 @derive(.hash)
-    frames: bool = false, // async fn 和作为值的惰性查询
+    generators: bool = false, // 作为值的惰性查询（std.core.co 的生成器）
     fuzz_input: bool = false, // fuzz 块
     test_assertions: bool = false, // test、bench、fuzz 块或 test fn 里的断言
     test_snapshots: bool = false, // 检查快照调用要解析 std.diag.runner.expect_snapshot
@@ -356,7 +353,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
             out.push(a, x.lo);
             add(a, out, x.hi);
         },
-        .deref, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .try_expr, .optional_type, .error_union_type, .use_decl => |b| (out.push(a, b)),
+        .deref, .unwrap_error, .distinct_type, .comptime_expr, .try_expr, .optional_type, .error_union_type, .use_decl => |b| (out.push(a, b)),
         .defer_stmt => |x| (out.push(a, x.body)),
         .catch_expr => |x| {
             out.push(a, x.lhs);
@@ -755,7 +752,7 @@ const Dumper = struct {
                 self.end();
                 self.node(c, "base", b);
             },
-            .comptime_expr, .yield_expr, .await_expr, .try_expr => |v| {
+            .comptime_expr, .try_expr => |v| {
                 self.end();
                 self.node(c, "value", v);
             },
@@ -884,7 +881,6 @@ const Dumper = struct {
                 self.put(" ");
                 self.q(x.label);
                 self.flag(x.comptime_source, "comptime");
-                self.flag(x.is_await, "await");
                 self.end();
                 self.attrs(c, x.attrs);
                 self.nodes(c, "operand", x.operands);
@@ -997,7 +993,6 @@ const Dumper = struct {
                 self.flag(x.is_pub, "pub");
                 self.flag(x.is_export, "export");
                 self.flag(x.is_extern, "extern");
-                self.flag(x.is_async, "async");
                 self.flag(x.is_test, "test");
                 self.flag(x.is_variadic, "variadic");
                 self.end();

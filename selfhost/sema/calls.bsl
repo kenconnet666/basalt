@@ -19,70 +19,6 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
     return error_expr(b, n.span);
 }
 
-// 这些名字只在没有同名声明的直接调用位置生效。交给标准库做实际调度，再复用 await 的类型检查和挂起路径。
-const WaitForm = struct { name: []const u8, module: []const u8, target: []const u8, signature: []const u8, arity: usize = 2 };
-pub const wait_forms = [_]WaitForm{
-    .{ .name = "await_all", .module = "std.io.group", .target = "all", .signature = "await_all(io, tasks) -> results in input order" },
-    .{ .name = "await_any", .module = "std.io.group", .target = "any", .signature = "await_any(io, tasks) -> First(T)" },
-    .{ .name = "await_sleep", .module = "std.io.fs", .target = "sleep_op", .signature = "await_sleep(io, duration) -> !void" },
-    .{ .name = "await_timeout", .module = "std.io.group", .target = "timed", .signature = "await_timeout(io, duration, task) -> Timed(T)", .arity = 3 },
-};
-
-fn named_wait(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8) ?*hir.Expr {
-    for form in wait_forms {
-        if (name != form.name) continue;
-        if (!can_await(b, n, name)) return call_failed(b, n, c);
-        if (c.args.len != form.arity) {
-            rep(b, "S010", n.span, $"'{name}' takes {form.arity} arguments, got {c.args.len}");
-            return call_failed(b, n, c);
-        }
-        const s = std_decl(b.x.c.w, form.module, form.target);
-        if (s == null) {
-            rep(b, "S004", c.callee.span, $"'{name}' needs 'import std.io;'");
-            return call_failed(b, n, c);
-        }
-        if (s.kind != .fn_ or s.decl == null or s.decl.!.data != .fn_decl) return call_failed(b, n, c);
-        code_index.index_builtin(b.x.c, b.at(c.callee.span), form.signature, .function, s.span);
-        const op = if (s.generic) generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null, name)
-            else call_direct(b, n, s.func ?? return call_failed(b, n, c), null, c);
-        return await_value(b, n, n, op);
-    }
-    return null;
-}
-// 在标准库泛型实例化前报到调用处。使用已经检查过的实参，不重复检查任务构造表达式。
-fn wait_args(b: *Body, name: []const u8, last: ?*hir.Expr, at: ast.Span) bool {
-    const task = last;
-    if (task == null) {
-        rep(b, "S002", at, $"'{name}' needs a task or a tuple of tasks");
-        return false;
-    }
-    const t = task.ty;
-    if (is_err(t)) return false;
-    if (name == "await_timeout") {
-        if (joined_output(b.x.c.w, t) != null) return true;
-        rep(b, "S002", at, $"'await_timeout' needs a task 'co.Task(T)', found {tname(b, t)}");
-        return false;
-    }
-    if (t.data != .struct_ or t.data.struct_.shape != .tuple or t.data.struct_.fields.items.len == 0) {
-        rep(b, "S002", at, $"'{name}' needs a nonempty tuple of tasks");
-        return false;
-    }
-    var first: ?*Type = null;
-    for f, i in t.data.struct_.fields.items, [0..) {
-        const output = joined_output(b.x.c.w, f.ty);
-        if (output == null) {
-            rep(b, "S002", at, $"'{name}' item {i} needs a task 'co.Task(T)', found {tname(b, f.ty)}");
-            return false;
-        }
-        if (name == "await_any" and first != null and output != first) {
-            rep(b, "S002", at, $"'await_any' needs the same result type for every task, found {tname(b, first)} and {tname(b, output)}");
-            return false;
-        }
-        first = output;
-    }
-    return true;
-}
-
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 写在值的位置上的 RawList(u8)、schema.Object(F, T)：类型构造器造出的类型当值；RawList(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
@@ -109,9 +45,6 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const s = lookup(b.x.c, name, b.at(c.callee.span));
             if (s == null) {
                 if (type_fn_call(b, n, c, name, true)) |e| return e; // 类型里带 self 的方法：在它的方法里直接写名字（参数全写）
-                if (name.starts_with("await_")) {
-                    if (named_wait(b, n, c, name)) |e| return e;
-                }
                 if (b.tt().builtin(name) != null) { // u32(x)：内建的类型不能调，转换写 as
                     rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
                     return call_failed(b, n, c);
@@ -544,7 +477,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
 
 // 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 和 lambda 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
 // owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
-fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr, wait_name: []const u8 = "") *hir.Expr {
+fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr) *hir.Expr {
     const w = b.x.c.w;
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {
@@ -619,7 +552,6 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             if (e.data == .make_closure and (a.data == .ident or a.data == .field) and p.ty.!.data != .infer_type) recheck[i] = true;
         }
     }
-    if (wait_name.len != 0 and !wait_args(b, wait_name, checked[^1], c.args[^1].span)) return error_expr(b, n.span);
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return error_expr(b, n.span);
     const sig = inst.ty ?? return error_expr(b, n.span);
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);

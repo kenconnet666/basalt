@@ -235,7 +235,7 @@
       "patterns": [
         { "name": "keyword.control.conditional.basalt", "match": "\\b(?:if|else|switch)\\b" },
         { "name": "keyword.control.repeat.basalt", "match": "\\b(?:for|while)\\b" },
-        { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|yield|async|await|unreachable)\\b" },
+        { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|unreachable)\\b" },
         { "name": "keyword.control.import.basalt", "match": "\\bimport\\b" },
         { "name": "keyword.control.exception.basalt", "match": "\\bcatch\\b" },
         { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|as)\\b|\\?\\?" },

@@ -4,7 +4,7 @@ import std.core.mem;
 const P = struct { x: u32 };
 
 fn uses(a: mem.Allocator, xs: []const u32) void {
-    var v = from x in xs select x; // 查询当值：惰性的序列 co.Gen(u32)
+    var v = from x in xs select x; // 查询当值：惰性的序列 co.Generator(u32)
     v.deinit();
     for y in (from x in xs select x into list(a)) { // #error(S002): a loop takes the query itself
         _ = y;

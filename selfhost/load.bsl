@@ -467,7 +467,7 @@ pub const Program = struct {
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
-    frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
+    generators: bool = false, // 读过 std.core.co 了（源码里有作为值的惰性查询时读进来：它是 co.generator 给的生成器，sema/query.bsl）
     wide_div: u32 = no_unit, // 先读辅助入口的签名，检查过的函数体用到宽除法时才生成
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
@@ -1138,10 +1138,10 @@ pub const Program = struct {
                 self.fuzz_input = true;
                 _ = self.std_module("diag", "fuzz.bsl");
             }
-            // async fn 和作为值的惰性查询：把 std.heap 读进来（协程的帧从它要）
-            if (!self.frames and needs.frames) {
-                self.frames = true;
-                _ = self.std_module("heap", "index.bsl");
+            // 作为值的惰性查询：把 std.core.co 读进来（它是有栈的生成器）
+            if (!self.generators and needs.generators) {
+                self.generators = true;
+                _ = self.std_module("core", "co.bsl");
             }
         }
         self.check_variants();
@@ -1784,7 +1784,7 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         p.tests = true;
         p.hosted_runtime = true;
         try #expect(p.load(main) and p.diags.items.len == 0);
-        try #expect(!p.frames and !p.fuzz_input);
+        try #expect(!p.generators and !p.fuzz_input);
         var allocators: usize = 0;
         var startups: usize = 0;
         var mapping: usize = 0;
@@ -1948,7 +1948,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
     return result;
 }
 
-test "只有作为值的惰性查询才隐式引入协程帧" {
+test "只有作为值的惰性查询才隐式引入 std.core.co" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-query-frames");
     const main = tmp.file(a, "main.bsl");
@@ -1962,7 +1962,7 @@ test "只有作为值的惰性查询才隐式引入协程帧" {
             try io.write_file(io.blocking(), main, src);
             var p = Program.init(a);
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            #expect(p.frames == (i == 2)) catch |cause| { p.deinit(); return cause; };
+            #expect(p.generators == (i == 2)) catch |cause| { p.deinit(); return cause; };
             p.deinit();
         }
     };

@@ -2,7 +2,6 @@
 // 由编译器在测试 / 基准 / 模糊测试的构建里读进来
 
 pub import .log;
-pub import .runtime.coro.{CoroHeader};
 pub import .test_tags;
 pub import .sym;
 pub import .minidump;

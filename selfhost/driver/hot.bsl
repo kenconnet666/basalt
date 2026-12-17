@@ -378,13 +378,12 @@ const Session = struct {
 // 旧调用者可能仍在执行，闭包也可能仍持有旧环境。LLVM 的指针类型已经看不出这些差异。
 fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
     const ty = types.type_key(a, f.ty.!);
-    if (!f.is_export and !f.naked and !f.variadic and f.promise == null and !f.captured_by_value and f.captured.len == 0) return ty;
+    if (!f.is_export and !f.naked and !f.variadic and !f.captured_by_value and f.captured.len == 0) return ty;
     var key = List(u8).init(a);
     key.append_slice(ty);
     if (f.is_export) key.append_slice(" export");
     if (f.naked) key.append_slice(" naked");
     if (f.variadic) key.append_slice(" variadic");
-    if (f.promise != null) key.append_slice(" async");
     if (f.captured_by_value) key.append_slice(" boxed");
     for p in f.captured {
         key.append_slice(" ");

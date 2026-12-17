@@ -15,7 +15,7 @@
     pool.deinit();
 
 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
-公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
+公共队列。没活的线程在信号量上睡。等的时候这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
 threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
 优先级：g.spawn_with(.{ .priority = .high }, f, args)。.high、.low 各一个全局的先进先出队列，.normal 照旧（每个线程的双端队列 + 公共队列）；
 找活时先 .high、再 .normal、最后 .low（只是先后，不抢正在跑的；.low 在一直有活的时候可能一直轮不到）。
@@ -48,7 +48,7 @@ pub const SpawnOptions = struct {
 };
 
 pub const Options = struct {
-    threads: usize = 0, // 池子自己的线程数（调用 await / 等组的线程另外也干活）
+    threads: usize = 0, // 池子自己的线程数（调用 wait / 等组的线程另外也干活）
     queue_size: usize = 1024, // 每个线程的队列能放几个（满了就在 spawn 的线程上直接跑）
     slow_task_ms: u64 = 1000, // debug 档：一个任务跑这么久不让出就警告一次（多半是在任务里阻塞地等 IO）；0 是不查
 };
@@ -340,7 +340,7 @@ fn worker_main(w: *Worker) void {
 
 // ---------------------------------------------------------------- 任务组和 Future
 
-// 一个任务的结果；wait 拿结果（等的时候这个线程去干别的任务），wait 几次都是同一个结果（await 是关键字，留给第七批的协程）
+// 一个任务的结果；wait 拿结果（等的时候这个线程去干别的任务），wait 几次都是同一个结果
 pub const Future(F: type, A: type) = struct {
     task: Task,
     f: F,
@@ -440,7 +440,7 @@ pub const Group = struct {
     owned: sync.Locked(collections.RawList(Owned)) = .{ .value = .{} },
     unobserved: bool = false, // wait 时查到：有任务返回了错误、没人 wait 它
 
-    // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
+    // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 wait）
     pub fn spawn(self: *Group, f: $F, args: $A) !*Future(F, A) {
         return self.spawn_with(.{}, f, args);
     }
