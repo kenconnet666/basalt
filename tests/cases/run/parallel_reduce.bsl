@@ -12,7 +12,9 @@ pub fn main() !void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
 
+    defer pool.deinit();
     const xs = mem.alloc(a, u64, 1000000);
+    defer mem.free(a, xs);
     for *x, i in xs, [0..) { x.* = i as u64; }
     const total = tasks.parallel_reduce(pool, xs.len, .{ .min_range = 1000 }, 0 as u64, |r, acc| => {
         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x into sum;
@@ -32,11 +34,12 @@ pub fn main() !void {
         var p = part;
         p.deinit(a);
     });
+    defer got.deinit(a);
     var ordered = true;
     for v, i in got.items, [0..) { ordered = ordered and v == (i * 3) as u32; }
     io.println($"collect {got.items.len} first {got.items[0]} last {got.items[^1]} ordered {ordered}");
 
-    var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { got.deinit(a); mem.free(a, xs); pool.deinit(); return err; };
+    var solo = try tasks.Pool.init(a, .{ .threads = 0 });
     const s = tasks.parallel_reduce(solo, 100, .{}, 0 as u32, |r, acc| => {
         for i in [r.start..r.end) { acc.* += i as u32; }
     }, |acc, part| => {
@@ -44,7 +47,4 @@ pub fn main() !void {
     });
     io.println($"solo {s}");
     solo.deinit();
-    got.deinit(a);
-    mem.free(a, xs);
-    pool.deinit();
 }

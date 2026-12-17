@@ -109,7 +109,7 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 }
 
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
-pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
+pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     var p = load.Program.init(a);
     if (!load_case(&p, a, path)) {
         p.deinit();
@@ -133,87 +133,79 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) !CaseResult {
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
     var why = List(u8).init(al);
-    const run_check_case: Fn() !CaseResult = || => {
-        for d in p.diags.items {
-            if (!ported(d.code)) continue;
-            if (d.file != p.units.items[0].path) {
-                why.append_slice(fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
-                continue;
-            }
-            const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+    defer p.deinit();
+    defer arena.deinit();
+    defer expects.deinit(al);
+    defer tt.deinit();
+    defer why.deinit();
+    for d in p.diags.items {
+        if (!ported(d.code)) continue;
+        if (d.file != p.units.items[0].path) {
+            why.append_slice(fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
+            continue;
         }
-        for d in w.diags.items {
-            if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
-            var line: u32 = 0;
-            if (d.span.unit == 0) {
-                line = line_of(text, d.span.begin);
-            } else {
-                for n in d.notes.items { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
-                    if (n.span.unit == 0) {
-                        line = line_of(text, n.span.begin);
-                        break;
-                    }
-                }
-                if (line == 0) {
-                    const other = p.units.items[d.span.unit].path;
-                    why.append_slice(fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
-                    continue;
+        const line = line_of(text, d.begin);
+        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+    }
+    for d in w.diags.items {
+        if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
+        var line: u32 = 0;
+        if (d.span.unit == 0) {
+            line = line_of(text, d.span.begin);
+        } else {
+            for n in d.notes.items { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
+                if (n.span.unit == 0) {
+                    line = line_of(text, n.span.begin);
+                    break;
                 }
             }
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
-        }
-        for e in expects.items {
-            if (e.code.len != 0 and !ported(e.code)) {
-                r.skipped += 1;
+            if (line == 0) {
+                const other = p.units.items[d.span.unit].path;
+                why.append_slice(fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
                 continue;
             }
-            r.compared += 1;
-            if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
         }
-        r.ok = why.items.len == 0;
-        r.why = mem.dupe(a, u8, why.items);
-        return r;
-    };
-    const outcome = run_check_case();
-    why.deinit();
-    tt.deinit();
-    expects.deinit(al);
-    arena.deinit();
-    p.deinit();
-    return outcome;
+        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+    }
+    for e in expects.items {
+        if (e.code.len != 0 and !ported(e.code)) {
+            r.skipped += 1;
+            continue;
+        }
+        r.compared += 1;
+        if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
+    }
+    r.ok = why.items.len == 0;
+    r.why = mem.dupe(a, u8, why.items);
+    return r;
 }
 
 // lex/、syntax/ 的用例：只切词（parse 是 false）或者切词加语法分析，诊断和期望一条条对上（同 C++ 的 match_diags）
-pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) !CaseResult {
+pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) CaseResult {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
-    const text = io.read_file(io.blocking(), al, path) catch { const exit_value: !CaseResult = .{ .loaded = false, .ok = false, .why = "  can't read it\n" }; arena.deinit(); return exit_value; };
+    const text = io.read_file(io.blocking(), al, path) catch return .{ .loaded = false, .ok = false, .why = "  can't read it\n" };
     var expects: RawList(Expect) = .{};
+    defer expects.deinit(al);
     parse_expects(al, text, &expects);
     var diags = Diags{ .a = al };
+    defer diags.deinit();
     if (parse) {
         _ = parser.parse(al, text, &diags);
     } else {
         _ = lexer.lex(al, text, &diags); // 诊断进 diags
     }
     var why = List(u8).init(al);
-    const run_syntax_case: Fn() !CaseResult = || => {
-        for d in diags.list.items {
-            const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
-        }
-        for e in expects.items {
-            if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
-        }
-        return .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
-    };
-    const outcome = run_syntax_case();
-    why.deinit();
-    diags.deinit();
-    expects.deinit(al);
-    arena.deinit();
-    return outcome;
+    defer why.deinit();
+    for d in diags.list.items {
+        const line = line_of(text, d.begin);
+        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+    }
+    for e in expects.items {
+        if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
+    }
+    return .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
 }
 
 // 用例写了 // #test（装模块之前要知道：测试构建才读进测试要的 std 模块）
@@ -268,11 +260,7 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
         const full = io.path.join(al, dir, e.name);
         const path = if (e.is_dir) io.path.join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
         if (load.other_platform(al, path)) continue; // // #only: 别的平台
-        const r = check_case(al, path, hints) catch |cause| {
-            scratch.deinit();
-            listing.deinit();
-            return cause;
-        };
+        const r = check_case(al, path, hints);
         if (!r.loaded) continue;
         t.cases += 1;
         t.compared += r.compared;
@@ -291,42 +279,34 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
 
 test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const al = arena.allocator();
-        const root = io.path.join(al, io.path.parent(#src().file), "../..");
-        const t = try run_cases(io.path.join(al, root, "tests/cases/sema"), true);
-        try #expect(t.bad == 0);
-        try #expect(t.cases > 30);
-        try #expect(t.skipped == 0); // 期望全比
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = io.path.join(al, io.path.parent(#src().file), "../..");
+    const t = try run_cases(io.path.join(al, root, "tests/cases/sema"), true);
+    try #expect(t.bad == 0);
+    try #expect(t.cases > 30);
+    try #expect(t.skipped == 0); // 期望全比
 }
 
 test "自举的检查器：按测试模式加载快照和断言，检查回显服务的清理路径" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     const root = io.path.join(a, io.path.parent(#src().file), "../../tests/cases/run");
     for file in ([_][]const u8{ "expect_snapshot.bsl", "power_assert.bsl", "net.bsl" }) {
-        const result = check_case(a, io.path.join(a, root, file), false) catch |err| { arena.deinit(); return err; };
+        const result = check_case(a, io.path.join(a, root, file), false);
         if (!result.ok) log.err($"{file}: {result.why}");
-        #expect(result.loaded and result.ok and result.skipped == 0) catch |err| { arena.deinit(); return err; };
+        try #expect(result.loaded and result.ok and result.skipped == 0);
     }
-    arena.deinit();
 }
 
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
 test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const al = arena.allocator();
-        const root = io.path.join(al, io.path.parent(#src().file), "../..");
-        const t = try run_cases(io.path.join(al, root, "tests/cases/run"), false);
-        try #expect(t.bad == 0);
-        try #expect(t.skipped == 0);
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = io.path.join(al, io.path.parent(#src().file), "../..");
+    const t = try run_cases(io.path.join(al, root, "tests/cases/run"), false);
+    try #expect(t.bad == 0);
+    try #expect(t.skipped == 0);
 }

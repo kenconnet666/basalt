@@ -305,25 +305,21 @@ pub const Debugger = struct {
     pub fn source_stack(self: *Debugger, out: mem.Allocator, max: usize) ![]SourceFrame {
         if (max == 0) return &.{};
         const physical = try self.stack(out, max);
+        defer mem.free(out, physical);
         var chain: RawList(Frame) = .{};
+        defer chain.deinit(out);
         var result = List(SourceFrame).init(out);
-        const run_source_stack: Fn() ![]SourceFrame = || => {
-            for state, i in physical, [0..) {
-                self.locations(out, state.source_pc(i), &chain);
-                if (chain.items.len == 0) result.push(.{ .state, .physical = i });
-                for loc in chain.items {
-                    result.push(.{ .state, .physical = i, .loc });
-                    if (result.items.len == max) break;
-                }
+        errdefer result.deinit();
+        for state, i in physical, [0..) {
+            self.locations(out, state.source_pc(i), &chain);
+            if (chain.items.len == 0) result.push(.{ .state, .physical = i });
+            for loc in chain.items {
+                result.push(.{ .state, .physical = i, .loc });
                 if (result.items.len == max) break;
             }
-            return result.to_owned_slice();
-        };
-        const outcome = run_source_stack();
-        if (outcome) |_| {} else |_| { result.deinit(); }
-        chain.deinit(out);
-        mem.free(out, physical);
-        return outcome;
+            if (result.items.len == max) break;
+        }
+        return result.to_owned_slice();
     }
 
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
@@ -593,39 +589,35 @@ pub const Debugger = struct {
     fn source_step(self: *Debugger, out: mem.Allocator, over: bool) !Event {
         const start = self.locate(out, try self.pc());
         var scratch = mem.Arena.init(mem.c_allocator());
-        const run_source_step: Fn() !Event = || => {
-            const t = scratch.allocator();
-            for _ in [0..1000000) {
-                scratch.reset();
-                const before = try self.pc();
-                const sp = try self.reg(.rsp);
-                const ev = try self.step();
-                if (ev != .stepped) return ev;
-                const pc_after = try self.pc();
-                if (self.call_return(before, sp, pc_after)) |ret| {
-                    // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
-                    if (!over) {
-                        if (self.locate(t, pc_after)) |entry| {
-                            if (entry.file.len != 0) {
-                                const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return ev;
-                                const loc = self.locate(t, body) ?? return ev;
-                                if (body <= pc_after or loc.func != entry.func) return ev;
-                                return self.run_to(body);
-                            }
+        defer scratch.deinit();
+        const t = scratch.allocator();
+        for _ in [0..1000000) {
+            scratch.reset();
+            const before = try self.pc();
+            const sp = try self.reg(.rsp);
+            const ev = try self.step();
+            if (ev != .stepped) return ev;
+            const pc_after = try self.pc();
+            if (self.call_return(before, sp, pc_after)) |ret| {
+                // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
+                if (!over) {
+                    if (self.locate(t, pc_after)) |entry| {
+                        if (entry.file.len != 0) {
+                            const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return ev;
+                            const loc = self.locate(t, body) ?? return ev;
+                            if (body <= pc_after or loc.func != entry.func) return ev;
+                            return self.run_to(body);
                         }
                     }
-                    const back = try self.run_to(ret);
-                    if (back != .stepped) return back;
                 }
-                const now = self.locate(t, try self.pc()) ?? continue;
-                if (now.line == 0) continue;
-                if (start == null or now.line != start.!.line or now.func != start.!.func or now.file != start.!.file) return ev;
+                const back = try self.run_to(ret);
+                if (back != .stepped) return back;
             }
-            return error.bad_state;
-        };
-        const outcome = run_source_step();
-        scratch.deinit();
-        return outcome;
+            const now = self.locate(t, try self.pc()) ?? continue;
+            if (now.line == 0) continue;
+            if (start == null or now.line != start.line or now.func != start.func or now.file != start.file) return ev;
+        }
+        return error.bad_state;
     }
 
     pub fn pc(self: *Debugger) !u64 {
@@ -694,7 +686,8 @@ pub const Debugger = struct {
         if (n > 4096) return error.bad_state;
         const view = try self.indexed(out, parent);
         const values = mem.alloc(out, LocalValue, n);
-        for *v, i in values, [0..) { v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; }; }
+        errdefer mem.free(out, values);
+        for *v, i in values, [0..) { v.* = try view.read(self, out, parent.symbols, start + i); }
         return values;
     }
 
@@ -995,8 +988,9 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) !Debugger {
 
 fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) !Debugger {
     var d = Debugger{ .a, .primary = .{ .a }, .capture };
-    os_load_symbols(&d.primary, exe) catch |err| { d.deinit(); return err; };
-    os_launch(&d, exe, args) catch |err| { d.deinit(); return err; };
+    errdefer d.deinit();
+    try os_load_symbols(&d.primary, exe);
+    try os_launch(&d, exe, args);
     d.event_tid = d.tid;
     return d;
 }
@@ -1089,45 +1083,37 @@ fn repeat_marker(seed: u32) u32 {
 
 test "并发断点目标 parallel marker fixture" {
     var first = try thread.spawn(testing.allocator(), .{}, repeat_marker, .{1 as u32});
-    var second = thread.spawn(testing.allocator(), .{}, repeat_marker, .{11 as u32}) catch |err| { first.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect(first.join() == 69);
-        try #expect(second.join() == 249);
-    };
-    const result = run_checks();
-    second.deinit();
-    first.deinit();
-    return result;
+    defer first.deinit();
+    var second = try thread.spawn(testing.allocator(), .{}, repeat_marker, .{11 as u32});
+    defer second.deinit();
+    try #expect(first.join() == 69);
+    try #expect(second.join() == 249);
 }
 
 test "调试器：两个线程重复经过同一断点不漏报" {
     if (posix.darwin) return;
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
-    var d = launch(a, me, "parallel marker fixture") catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        const id = try d.break_function_body("debuggee_thread");
-        var seen: u32 = 0;
-        for _ in [0..12) {
-            const ev = try d.resume();
-            try #expect(ev == .breakpoint and ev.breakpoint == id);
-            for v in (try d.locals(a)) {
-                if (v.name == "x") {
-                    const x = fmt.parse_int(u32, v.text, 10) catch return error.invalid_number;
-                    try #expect(x <= 16);
-                    seen |= (1 as u32) << #trunc(u5, x);
-                }
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch(a, me, "parallel marker fixture");
+    defer d.deinit();
+    const id = try d.break_function_body("debuggee_thread");
+    var seen: u32 = 0;
+    for _ in [0..12) {
+        const ev = try d.resume();
+        try #expect(ev == .breakpoint and ev.breakpoint == id);
+        for v in (try d.locals(a)) {
+            if (v.name == "x") {
+                const x = fmt.parse_int(u32, v.text, 10) catch return error.invalid_number;
+                try #expect(x <= 16);
+                seen |= (1 as u32) << #trunc(u5, x);
             }
         }
-        try #expect(seen == 0x1f87e);
-        const end = try d.resume();
-        try #expect(end == .exited and end.exited == 0);
-    };
-    const result = run_checks();
-    d.deinit();
-    arena.deinit();
-    return result;
+    }
+    try #expect(seen == 0x1f87e);
+    const end = try d.resume();
+    try #expect(end == .exited and end.exited == 0);
 }
 
 test "debuggee target functions" {
@@ -1140,90 +1126,86 @@ test "debuggee target functions" {
 test "调试器：函数断点、行断点、单步、退出码（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
-    var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        const id = try d.break_function("debuggee_marker");
-        // 运行到函数开头
-        const ev = try d.resume();
-        try #expect(ev == .breakpoint);
-        try #expect(ev.breakpoint == id);
-        const here = d.location(a).!;
-        try #expect(here.func.contains("debuggee_marker"));
-        try #expect(here.file.ends_with("debugger.bsl"));
-        const l0 = here.line;
-        // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
-        try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
-        // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
-        const bt = try d.backtrace(a, 32);
-        try #expect(bt.len >= if (builtin.os == .windows) 4 else 5); // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
-        try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_marker"));
-        try #expect(d.locate(a, bt[1] - 1).!.func.contains("debugger.test"));
-        if (builtin.os == .windows) (try #expect(d.locate(a, bt[^1]) == null)); // 最外层是 ntdll 的线程启动，不在主映像里
-        // 单步到行变了，再变一次：行号往下走
-        _ = try d.step_line(a);
-        const l1 = d.location(a).!.line;
-        try #expect(l1 != l0);
-        // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
-        for _ in [0..10) {
-            _ = try d.next_line(a);
-            const at = d.location(a) ?? return error.no_symbols;
-            try #expect(at.func.contains("debuggee_marker"));
-            var ready = false;
-            for v in (try d.locals(a)) {
-                if (v.name == "y" and v.text == "2") ready = true;
-            }
-            if (ready) break;
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch(a, me, "debuggee target");
+    defer d.deinit();
+    const id = try d.break_function("debuggee_marker");
+    // 运行到函数开头
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint);
+    try #expect(ev.breakpoint == id);
+    const here = d.location(a).!;
+    try #expect(here.func.contains("debuggee_marker"));
+    try #expect(here.file.ends_with("debugger.bsl"));
+    const l0 = here.line;
+    // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
+    try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
+    // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
+    const bt = try d.backtrace(a, 32);
+    try #expect(bt.len >= if (builtin.os == .windows) 4 else 5); // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
+    try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_marker"));
+    try #expect(d.locate(a, bt[1] - 1).!.func.contains("debugger.test"));
+    if (builtin.os == .windows) (try #expect(d.locate(a, bt[^1]) == null)); // 最外层是 ntdll 的线程启动，不在主映像里
+    // 单步到行变了，再变一次：行号往下走
+    _ = try d.step_line(a);
+    const l1 = d.location(a).!.line;
+    try #expect(l1 != l0);
+    // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
+    for _ in [0..10) {
+        _ = try d.next_line(a);
+        const at = d.location(a) ?? return error.no_symbols;
+        try #expect(at.func.contains("debuggee_marker"));
+        var ready = false;
+        for v in (try d.locals(a)) {
+            if (v.name == "y" and v.text == "2") ready = true;
         }
-        const l2 = d.location(a).!.line;
-        try #expect(l2 > l1);
-        const vars = try d.locals(a);
-        var found_x = false;
-        var found_y = false;
-        for v in vars {
-            if (v.name == "x") {
-                found_x = true;
-                try #expect(v.is_param);
-                try #expect(v.text == "1");
-                try #expect(v.type_name == "u32");
-            }
-            if (v.name == "y") {
-                found_y = true;
-                try #expect(v.text == "2");
-            }
+        if (ready) break;
+    }
+    const l2 = d.location(a).!.line;
+    try #expect(l2 > l1);
+    const vars = try d.locals(a);
+    var found_x = false;
+    var found_y = false;
+    for v in vars {
+        if (v.name == "x") {
+            found_x = true;
+            try #expect(v.is_param);
+            try #expect(v.text == "1");
+            try #expect(v.type_name == "u32");
         }
-        try #expect(found_x and found_y);
-        for v in vars {
-            if (v.name == "tag") (try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7")));
-            if (v.name == "half") (try #expect(v.text == "2.5"));
-            if (v.name == "pair") {
-                try #expect(v.text == "{ a = 7, b = true }");
-                try #expect((try d.evaluate(a, vars, "pair.a")).text == "7");
-                try #expect((try d.evaluate(a, vars, "pair.b")).text == "true");
-            }
+        if (v.name == "y") {
+            found_y = true;
+            try #expect(v.text == "2");
         }
-        // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
-        const rid = try d.break_line("debugger.bsl", l2);
-        try #expect(d.locate(a, d.break_addr(rid).!).!.line == l2);
-        d.clear_break(rid);
-        // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
-        d.clear_break(id);
-        const id2 = try d.break_function("debuggee_two");
-        const ev2 = try d.resume();
-        try #expect(ev2 == .breakpoint);
-        try #expect(ev2.breakpoint == id2);
-        try #expect(d.location(a).!.func.contains("debuggee_two"));
-        d.clear_break(id2);
-        // 跑到结束：退出码 0（测试通过）
-        const ev3 = try d.resume();
-        try #expect(ev3 == .exited);
-        try #expect(ev3.exited == 0);
-    };
-    const result = run_checks();
-    d.deinit();
-    arena.deinit();
-    return result;
+    }
+    try #expect(found_x and found_y);
+    for v in vars {
+        if (v.name == "tag") (try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7")));
+        if (v.name == "half") (try #expect(v.text == "2.5"));
+        if (v.name == "pair") {
+            try #expect(v.text == "{ a = 7, b = true }");
+            try #expect((try d.evaluate(a, vars, "pair.a")).text == "7");
+            try #expect((try d.evaluate(a, vars, "pair.b")).text == "true");
+        }
+    }
+    // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
+    const rid = try d.break_line("debugger.bsl", l2);
+    try #expect(d.locate(a, d.break_addr(rid).!).!.line == l2);
+    d.clear_break(rid);
+    // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
+    d.clear_break(id);
+    const id2 = try d.break_function("debuggee_two");
+    const ev2 = try d.resume();
+    try #expect(ev2 == .breakpoint);
+    try #expect(ev2.breakpoint == id2);
+    try #expect(d.location(a).!.func.contains("debuggee_two"));
+    d.clear_break(id2);
+    // 跑到结束：退出码 0（测试通过）
+    const ev3 = try d.resume();
+    try #expect(ev3 == .exited);
+    try #expect(ev3.exited == 0);
 }
 
 fn std_trim(s: []const u8) []const u8 {
@@ -1237,128 +1219,116 @@ fn std_trim(s: []const u8) []const u8 {
 test "调试器：条件断点和忽略次数（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const me = (try io.process.exe_path(a)).!;
-        // 条件不成立：一路跑到退出
-        var miss = try launch(a, me, "debuggee target");
-        const miss_id = miss.break_function_body("debuggee_two") catch |err| { miss.deinit(); return err; };
-        miss.set_condition(miss_id, "x == 99") catch |err| { miss.deinit(); return err; };
-        const miss_event = miss.resume() catch |err| { miss.deinit(); return err; };
-        #expect(miss_event == .exited) catch |err| { miss.deinit(); return err; };
-        #expect(miss_event.exited == 0) catch |err| { miss.deinit(); return err; };
-        miss.deinit();
-        // 条件成立：停下，形参 x 就是 2
-        var hit = try launch(a, me, "debuggee target");
-        const hit_id = hit.break_function_body("debuggee_two") catch |err| { hit.deinit(); return err; };
-        hit.set_condition(hit_id, "x >= 2") catch |err| { hit.deinit(); return err; };
-        const hit_event = hit.resume() catch |err| { hit.deinit(); return err; };
-        #expect(hit_event == .breakpoint) catch |err| { hit.deinit(); return err; };
-        const vars = hit.locals(a) catch |err| { hit.deinit(); return err; };
-        var got = false;
-        for v in vars {
-            if (v.name == "x") {
-                got = true;
-                #expect(v.text == "2") catch |err| { hit.deinit(); return err; };
-            }
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    // 条件不成立：一路跑到退出
+    var miss = try launch(a, me, "debuggee target");
+    const miss_id = miss.break_function_body("debuggee_two") catch |err| { miss.deinit(); return err; };
+    miss.set_condition(miss_id, "x == 99") catch |err| { miss.deinit(); return err; };
+    const miss_event = miss.resume() catch |err| { miss.deinit(); return err; };
+    #expect(miss_event == .exited) catch |err| { miss.deinit(); return err; };
+    #expect(miss_event.exited == 0) catch |err| { miss.deinit(); return err; };
+    miss.deinit();
+    // 条件成立：停下，形参 x 就是 2
+    var hit = try launch(a, me, "debuggee target");
+    const hit_id = hit.break_function_body("debuggee_two") catch |err| { hit.deinit(); return err; };
+    hit.set_condition(hit_id, "x >= 2") catch |err| { hit.deinit(); return err; };
+    const hit_event = hit.resume() catch |err| { hit.deinit(); return err; };
+    #expect(hit_event == .breakpoint) catch |err| { hit.deinit(); return err; };
+    const vars = hit.locals(a) catch |err| { hit.deinit(); return err; };
+    var got = false;
+    for v in vars {
+        if (v.name == "x") {
+            got = true;
+            #expect(v.text == "2") catch |err| { hit.deinit(); return err; };
         }
-        #expect(got) catch |err| { hit.deinit(); return err; };
-        hit.deinit();
-        // 忽略第一次命中：这个函数只调一次，所以不会停
-        var ignored = try launch(a, me, "debuggee target");
-        const ignored_id = ignored.break_function_body("debuggee_two") catch |err| { ignored.deinit(); return err; };
-        ignored.set_ignore(ignored_id, 1);
-        const ignored_event = ignored.resume() catch |err| { ignored.deinit(); return err; };
-        #expect(ignored_event == .exited) catch |err| { ignored.deinit(); return err; };
-        ignored.deinit();
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    }
+    #expect(got) catch |err| { hit.deinit(); return err; };
+    hit.deinit();
+    // 忽略第一次命中：这个函数只调一次，所以不会停
+    var ignored = try launch(a, me, "debuggee target");
+    const ignored_id = ignored.break_function_body("debuggee_two") catch |err| { ignored.deinit(); return err; };
+    ignored.set_ignore(ignored_id, 1);
+    const ignored_event = ignored.resume() catch |err| { ignored.deinit(); return err; };
+    #expect(ignored_event == .exited) catch |err| { ignored.deinit(); return err; };
+    ignored.deinit();
 }
 
 test "调试器：观察点（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
-    var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        _ = try d.break_function_body("debuggee_three");
-        const ev = try d.resume();
-        try #expect(ev == .breakpoint);
-        // 先越过初始化，acc 进入词法作用域后才查地址。
-        _ = try d.next_line(a);
-        var addr: u64 = 0;
-        for v in (try d.locals(a)) {
-            if (v.name == "acc") addr = v.address;
-        }
-        try #expect(addr != 0);
-        const wid = try d.watch(addr, 4, .write);
-        // 初值为 x，观察随后三次写入，依次为 0、x + 10 和前一次的值加一。
-        for want in ([_]u8{ 0, 15, 16 }) {
-            const evw = try d.resume();
-            try #expect(evw == .watchpoint);
-            try #expect(evw.watchpoint == wid);
-            const cur = try d.read(a, addr, 4);
-            try #expect(cur[0] == want);
-        }
-        d.clear_watch(wid);
-        const ev4 = try d.resume();
-        try #expect(ev4 == .exited);
-        try #expect(ev4.exited == 0);
-    };
-    const result = run_checks();
-    d.deinit();
-    arena.deinit();
-    return result;
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch(a, me, "debuggee target");
+    defer d.deinit();
+    _ = try d.break_function_body("debuggee_three");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint);
+    // 先越过初始化，acc 进入词法作用域后才查地址。
+    _ = try d.next_line(a);
+    var addr: u64 = 0;
+    for v in (try d.locals(a)) {
+        if (v.name == "acc") addr = v.address;
+    }
+    try #expect(addr != 0);
+    const wid = try d.watch(addr, 4, .write);
+    // 初值为 x，观察随后三次写入，依次为 0、x + 10 和前一次的值加一。
+    for want in ([_]u8{ 0, 15, 16 }) {
+        const evw = try d.resume();
+        try #expect(evw == .watchpoint);
+        try #expect(evw.watchpoint == wid);
+        const cur = try d.read(a, addr, 4);
+        try #expect(cur[0] == want);
+    }
+    d.clear_watch(wid);
+    const ev4 = try d.resume();
+    try #expect(ev4 == .exited);
+    try #expect(ev4.exited == 0);
 }
 
 test "调试器：别的线程里命中断点、切线程、局部变量和调用栈（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
-    var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        const id = try d.break_function_body("debuggee_thread");
-        const ev = try d.resume();
-        try #expect(ev == .breakpoint);
-        try #expect(ev.breakpoint == id);
-        // 停下的是新起的那个线程，不是主线程
-        try #expect(d.current_thread() != d.main_tid);
-        const here = d.location(a).!;
-        try #expect(here.func.contains("debuggee_thread"));
-        var found = false;
-        for v in (try d.locals(a)) {
-            if (v.name == "x") {
-                found = true;
-                try #expect(v.text == "4");
-            }
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch(a, me, "debuggee target");
+    defer d.deinit();
+    const id = try d.break_function_body("debuggee_thread");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint);
+    try #expect(ev.breakpoint == id);
+    // 停下的是新起的那个线程，不是主线程
+    try #expect(d.current_thread() != d.main_tid);
+    const here = d.location(a).!;
+    try #expect(here.func.contains("debuggee_thread"));
+    var found = false;
+    for v in (try d.locals(a)) {
+        if (v.name == "x") {
+            found = true;
+            try #expect(v.text == "4");
         }
-        try #expect(found);
-        const bt = try d.backtrace(a, 16);
-        try #expect(bt.len >= 2);
-        try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_thread"));
-        // 线程列表里有主线程和这个线程；切回主线程，再切回来
-        const tids = d.threads(a);
-        try #expect(tids.len >= 2);
-        const worker = d.current_thread();
-        try d.select_thread(d.main_tid);
-        try #expect(d.current_thread() == d.main_tid);
-        // 主线程在等工作线程。即使在 Linux 上也必须能读它，而非只有线程号。
-        try #expect((try d.pc()) != 0);
-        try #expect((try d.backtrace(a, 8)).len != 0);
-        try d.select_thread(worker);
-        try #expect(d.current_thread() == worker);
-        d.clear_break(id);
-        try d.select_thread(d.main_tid); // 不切回去也能继续原来的事件
-        const ev2 = try d.resume();
-        try #expect(ev2 == .exited);
-        try #expect(ev2.exited == 0);
-    };
-    const result = run_checks();
-    d.deinit();
-    arena.deinit();
-    return result;
+    }
+    try #expect(found);
+    const bt = try d.backtrace(a, 16);
+    try #expect(bt.len >= 2);
+    try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_thread"));
+    // 线程列表里有主线程和这个线程；切回主线程，再切回来
+    const tids = d.threads(a);
+    try #expect(tids.len >= 2);
+    const worker = d.current_thread();
+    try d.select_thread(d.main_tid);
+    try #expect(d.current_thread() == d.main_tid);
+    // 主线程在等工作线程。即使在 Linux 上也必须能读它，而非只有线程号。
+    try #expect((try d.pc()) != 0);
+    try #expect((try d.backtrace(a, 8)).len != 0);
+    try d.select_thread(worker);
+    try #expect(d.current_thread() == worker);
+    d.clear_break(id);
+    try d.select_thread(d.main_tid); // 不切回去也能继续原来的事件
+    const ev2 = try d.resume();
+    try #expect(ev2 == .exited);
+    try #expect(ev2.exited == 0);
 }

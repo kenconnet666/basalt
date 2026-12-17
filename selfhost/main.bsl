@@ -265,27 +265,23 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
         log.err($"can't read {path}: {#error_name(e)}");
         return 1;
     };
+    defer mem.free(a, text);
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var diags = lexer.Diags{ .a };
+    defer diags.deinit();
     const m = parser.parse(arena.allocator(), text, &diags);
     var out: RawList(u8) = .{};
-    const run_syntax_tree: Fn() u8 = || => {
-        ast.dump(a, &out, &m);
-        io.stdout().write(out.items) catch return 1;
-        var where = Cursor{ .text };
-        for d in diags.list.items {
-            where = Cursor{ .text };
-            where.seek(d.begin);
-            io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
-        }
-        return if (diags.list.items.len > 0) 1 else 0;
-    };
-    const outcome = run_syntax_tree();
-    out.deinit(a);
-    diags.deinit();
-    arena.deinit();
-    mem.free(a, text);
-    return outcome;
+    defer out.deinit(a);
+    ast.dump(a, &out, &m);
+    io.stdout().write(out.items) catch return 1;
+    var where = Cursor{ .text };
+    for d in diags.list.items {
+        where = Cursor{ .text };
+        where.seek(d.begin);
+        io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
+    }
+    return if (diags.list.items.len > 0) 1 else 0;
 }
 
 // 字节位置 → 行、列（都从 1 数，列只数每个码点的第一个字节）；只往后走

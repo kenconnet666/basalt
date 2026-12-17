@@ -196,55 +196,51 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     }
     // 线程
     const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
+    defer _ = CloseHandle(snap);
     if (snap == -1) return error.system_error;
-    const run_os_collect: Fn() !Dump = || => {
-        const e = mem.alloc(a, u8, 28); // THREADENTRY32
-        var threads = List(Thread).init(a);
-        var regions = List(Region).init(a);
-        const scratch = mem.alloc(a, u8, max_stack); // 读栈用：挂起别的线程以前就分配好（见 read_stack）
-        const pid = GetCurrentProcessId();
-        const me = GetCurrentThreadId();
-        var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
-        while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
-            if (rd32(e, 12) != pid) continue;
-            const tid = rd32(e, 8);
-            if (tid == skip_tid) continue;
-            var t = Thread{ .id = tid };
-            const h = OpenThread(0x1fffff, 0, tid);
-            if (h == 0) continue;
-            t.teb = thread_teb(h);
-            const top = stack_top(t.teb);
-            if (tid == fault_tid and fault_ctx.len != 0) {
-                add_thread(a, &t, fault_ctx, scratch, read_stack(fault_ctx, top, scratch));
-            } else if (tid == me) {
-                const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
-                RtlCaptureContext(ctx.ptr);
-                add_thread(a, &t, ctx, scratch, read_stack(ctx, top, scratch));
-            } else {
-                const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
-                // 挂起到恢复之间只调系统函数、不分配（见 read_stack）
-                if (SuspendThread(h) != 0xffffffff) {
-                    _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
-                    const have = GetThreadContext(h, ctx.ptr) != 0;
-                    const got = if (have) read_stack(ctx, top, scratch) else 0;
-                    _ = ResumeThread(h);
-                    if (have) add_thread(a, &t, ctx, scratch, got);
-                }
+    const e = mem.alloc(a, u8, 28); // THREADENTRY32
+    var threads = List(Thread).init(a);
+    var regions = List(Region).init(a);
+    const scratch = mem.alloc(a, u8, max_stack); // 读栈用：挂起别的线程以前就分配好（见 read_stack）
+    const pid = GetCurrentProcessId();
+    const me = GetCurrentThreadId();
+    var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
+    while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
+        if (rd32(e, 12) != pid) continue;
+        const tid = rd32(e, 8);
+        if (tid == skip_tid) continue;
+        var t = Thread{ .id = tid };
+        const h = OpenThread(0x1fffff, 0, tid);
+        if (h == 0) continue;
+        t.teb = thread_teb(h);
+        const top = stack_top(t.teb);
+        if (tid == fault_tid and fault_ctx.len != 0) {
+            add_thread(a, &t, fault_ctx, scratch, read_stack(fault_ctx, top, scratch));
+        } else if (tid == me) {
+            const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
+            RtlCaptureContext(ctx.ptr);
+            add_thread(a, &t, ctx, scratch, read_stack(ctx, top, scratch));
+        } else {
+            const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
+            // 挂起到恢复之间只调系统函数、不分配（见 read_stack）
+            if (SuspendThread(h) != 0xffffffff) {
+                _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
+                const have = GetThreadContext(h, ctx.ptr) != 0;
+                const got = if (have) read_stack(ctx, top, scratch) else 0;
+                _ = ResumeThread(h);
+                if (have) add_thread(a, &t, ctx, scratch, got);
             }
-            if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
-            if (t.teb != 0) {
-                if (read_mem(a, t.teb, 0x2000)) |b| regions.push(.{ .base = t.teb, .data = b });
-            }
-            threads.push(t);
-            _ = CloseHandle(h);
         }
-        d.threads = threads.to_owned_slice();
-        d.regions = regions.to_owned_slice();
-        return d;
-    };
-    const outcome = run_os_collect();
-    _ = CloseHandle(snap);
-    return outcome;
+        if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
+        if (t.teb != 0) {
+            if (read_mem(a, t.teb, 0x2000)) |b| regions.push(.{ .base = t.teb, .data = b });
+        }
+        threads.push(t);
+        _ = CloseHandle(h);
+    }
+    d.threads = threads.to_owned_slice();
+    d.regions = regions.to_owned_slice();
+    return d;
 }
 
 pub fn os_write_file(path: []const u8, bytes: []const u8) !void {

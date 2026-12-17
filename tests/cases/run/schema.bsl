@@ -41,6 +41,7 @@ pub fn main() !void {
     // parse：JSON 按描述的类型解析、再校验
     const a = mem.c_allocator();
     const p = try user_schema.parse(a, "{\"name\": \"bob\", \"age\": 41}", &issues);
+    defer json.free(User, a, p);
     const email: []const u8 = if (p.email) |_| "set" else "null";
     io.print($"parse: {p.name} {p.age} {email} / ");
     if (user_schema.parse(a, "{\"name\": \"x\", \"age\": 200}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field} {issues[0].reason}");
@@ -49,10 +50,9 @@ pub fn main() !void {
     const b2 = Book{ .title = "a very long title", .pages = 0, .author = .{ .name = "fh", .born = null } };
     const nb = book_schema.check(&b2, &issues);
     io.println($"of: {book_schema.check(&b1, &issues)} {nb} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason}");
-    const b3 = book_schema.parse(a, "{\"title\": \"dune\", \"pages\": 412, \"author\": {\"name\": \"frank\", \"born\": null}, \"tags\": [\"sf\", \"classic\"]}", &issues) catch |err| { json.free(User, a, p); return err; };
+    const b3 = try book_schema.parse(a, "{\"title\": \"dune\", \"pages\": 412, \"author\": {\"name\": \"frank\", \"born\": null}, \"tags\": [\"sf\", \"classic\"]}", &issues);
     const ntags = if (b3.tags) |t| t.len else 0;
     io.print($"of parse: {b3.title} {b3.pages} tags={ntags} / ");
     if (book_schema.parse(a, "{\"title\": \"x\", \"pages\": 1, \"author\": {\"name\": \"f\", \"born\": 1}}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field}.name {issues[0].reason}");
     json.free(Book, a, b3);
-    json.free(User, a, p);
 }

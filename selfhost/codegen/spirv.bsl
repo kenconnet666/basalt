@@ -18,25 +18,30 @@ const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
 
 // 修整过的字节（从 a 分配，调用的人放）；不像 SPIR-V 的原样拷一份
-pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
+pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) []u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
     const words = mem.alloc(a, u32, n);
+    defer mem.free(a, words);
     for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
-    if (words[0] != magic) { const exit_value: ![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
+    if (words[0] != magic) return mem.dupe(a, u8, bytes);
 
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     // 第一遍：模块级的变量、每个函数直接用到的变量和调到的函数
     var globals: Set(u32) = .{};
+    defer globals.deinit(al);
     var uses: HashMap(u32, *Set(u32)) = .{}; // 函数 → 用到的变量（集合在区域里，跟着它放）
+    defer uses.deinit(al);
     var calls: HashMap(u32, *Set(u32)) = .{}; // 函数 → 调到的函数
+    defer calls.deinit(al);
     var func: ?u32 = null;
     var at: usize = 5;
     while (at < n) {
         const count = (words[at] >> 16) as usize;
         const op = words[at] & 0xFFFF;
-        if (count == 0 or at + count > n) { const exit_value: ![]u8 = mem.dupe(a, u8, bytes); calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return exit_value; };
+        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
         const w = words[at .. at + count];
         if (op == op_function and count >= 3) {
             func = w[2];
@@ -56,49 +61,40 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
     }
     // 第二遍：改写入口的接口，别的照拷
     var out = List(u32).init(a);
-    const run_trim_interfaces: Fn() ![]u8 = || => {
-        out.append_slice(words[0..5]);
-        at = 5;
-        while (at < n) {
-            const count = (words[at] >> 16) as usize;
-            const w = words[at .. at + count];
-            if (words[at] & 0xFFFF != op_entry_point or count < 4) {
-                out.append_slice(w);
-                at += count;
-                continue;
-            }
-            // OpEntryPoint 执行模型 入口 名字（以 0 结尾、补到整字）接口……
-            var name_end: usize = 3;
-            while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
-            name_end += 1; // 带 0 的那个字
-            if (name_end > count) {
-                out.append_slice(w);
-                at += count;
-                continue;
-            }
-            var reach = reachable_uses(al, w[2], &uses, &calls);
-            const start = out.items.len;
-            out.append_slice(w[0..name_end]);
-            for id in w[name_end..] {
-                if (!globals.contains(id) or reach.contains(id)) (out.push(id));
-            }
-            const len = out.items.len - start;
-            out.items[start] = ((len as u32) << 16) | op_entry_point;
+    defer out.deinit();
+    out.append_slice(words[0..5]);
+    at = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const w = words[at .. at + count];
+        if (words[at] & 0xFFFF != op_entry_point or count < 4) {
+            out.append_slice(w);
             at += count;
-            reach.deinit(al);
+            continue;
         }
-        const result = mem.alloc(a, u8, out.items.len * 4);
-        for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
-        return result;
-    };
-    const outcome = run_trim_interfaces();
-    out.deinit();
-    calls.deinit(al);
-    uses.deinit(al);
-    globals.deinit(al);
-    arena.deinit();
-    mem.free(a, words);
-    return outcome;
+        // OpEntryPoint 执行模型 入口 名字（以 0 结尾、补到整字）接口……
+        var name_end: usize = 3;
+        while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
+        name_end += 1; // 带 0 的那个字
+        if (name_end > count) {
+            out.append_slice(w);
+            at += count;
+            continue;
+        }
+        var reach = reachable_uses(al, w[2], &uses, &calls);
+        const start = out.items.len;
+        out.append_slice(w[0..name_end]);
+        for id in w[name_end..] {
+            if (!globals.contains(id) or reach.contains(id)) (out.push(id));
+        }
+        const len = out.items.len - start;
+        out.items[start] = ((len as u32) << 16) | op_entry_point;
+        at += count;
+        reach.deinit(al);
+    }
+    const result = mem.alloc(a, u8, out.items.len * 4);
+    for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
+    return result;
 }
 
 fn new_set(al: mem.Allocator) *Set(u32) {
@@ -178,16 +174,16 @@ test "SPIR-V：入口的接口只留调用树里用到的变量" {
     };
     var bytes: [words.len * 4]u8 = undefined;
     for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
-    const out = try trim_interfaces(a, &bytes);
+    const out = trim_interfaces(a, &bytes);
+    defer mem.free(a, out);
     var got: [words.len]u32 = undefined;
     for i in [0 .. out.len / 4) { got[i] = mem.read(u32, out[4 * i ..].ptr, .little); }
     // 入口 1：%10（经函数 3；它读的 %12 本来就没列，不加）；入口 2：%11（Aligned 10 不算）
-    #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10) catch |err| { mem.free(a, out); return err; };
-    #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11) catch |err| { mem.free(a, out); return err; };
-    #expect(out.len == bytes.len - 3 * 4) catch |err| { mem.free(a, out); return err; };
+    try #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10);
+    try #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11);
+    try #expect(out.len == bytes.len - 3 * 4);
     // 不是 SPIR-V 的原样
-    const junk = trim_interfaces(a, "not spir-v at all") catch |err| { mem.free(a, out); return err; };
-    #expect(junk == "not spir-v at all") catch |err| { mem.free(a, junk); mem.free(a, out); return err; };
-    mem.free(a, junk);
-    mem.free(a, out);
+    const junk = trim_interfaces(a, "not spir-v at all");
+    defer mem.free(a, junk);
+    try #expect(junk == "not spir-v at all");
 }

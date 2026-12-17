@@ -185,12 +185,12 @@ pub const Client = struct {
             }
         }
         const resp = try self.connect(url, https, opts);
-        const rollback: Fn() void = || => {
+        errdefer {
             resp.pool = null; // 没成：正文还没准备好，不能放回池里
             resp.deinit();
-        };
+        }
         if (!upgrade) resp.pool = self.pool;
-        self.exchange(resp, url, https, method, body, opts) catch |err| { rollback(); return err; };
+        try self.exchange(resp, url, https, method, body, opts);
         return resp;
     }
 
@@ -422,22 +422,18 @@ pub const Response = struct {
         if (self.decomp == null) return self.body.read_all(a, limit);
         const d = self.decomp.!.reader();
         var list: RawList(u8) = .{};
-        const run_read_all: Fn() ![]u8 = || => {
-            while (true) {
-                list.ensure_capacity(a, list.items.len + 16384);
-                const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
-                    if (self.body.failure) |f| return f; // 连接上的错（断了、分块写错了）
-                    return if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
-                };
-                if (n == 0) break;
-                list.items = list.items.ptr[0 .. list.items.len + n];
-                if (list.items.len > limit) return error.body_too_large;
-            }
-            return list.to_owned_slice(a);
-        };
-        const outcome = run_read_all();
-        if (outcome) |_| {} else |_| { list.deinit(a); }
-        return outcome;
+        errdefer list.deinit(a);
+        while (true) {
+            list.ensure_capacity(a, list.items.len + 16384);
+            const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
+                if (self.body.failure) |f| return f; // 连接上的错（断了、分块写错了）
+                return if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
+            };
+            if (n == 0) break;
+            list.items = list.items.ptr[0 .. list.items.len + n];
+            if (list.items.len > limit) return error.body_too_large;
+        }
+        return list.to_owned_slice(a);
     }
 
     // 用完了：能复用的放回池里（对面说了 keep-alive、正文读完了或者剩得不多），别的关掉
@@ -538,124 +534,120 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const port = l.port() catch |err| { l.close(fs); return err; };
-    var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
-    var c = Client{ .io = fs, .a };
+    defer l.close(fs);
+    const port = try l.port();
     var quit_url: [64]u8 = undefined;
-    const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || => {
+    const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
+    var t = try thread.spawn(a, .{}, test_server, .{l});
+    var c = Client{ .io = fs, .a };
+    defer { // 让服务器线程收到 /quit 退出，再等它
         if (c.fetch(quit, .{})) |r| r.deinit() else |_| {}
-    };
+        t.join();
+    }
     var ub: [64]u8 = undefined;
-    const hello = c.get(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/hello") catch |err| { release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { release(); t.join(); l.close(fs); return err; };
-    #expect(hello == "hello") catch |err| { mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const unzipped = c.get(fmt.buf_print(&ub, $"http://localhost:{port}/gzip") catch |err| { mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(unzipped == "zipped body, zipped body, zipped body") catch |err| { mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const unzstd = c.get(fmt.buf_print(&ub, $"http://localhost:{port}/zstd") catch |err| { mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(unzstd == "zstd body, zstd body, zstd body") catch |err| { mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const echo = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/echo") catch |err| { mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, .{ .method = .post, .body = "posted data" }) catch |err| { mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(echo.head.status == 200) catch |err| { echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const back = echo.read_all(a, 1024) catch |err| { echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(back == "posted data") catch |err| { mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const moved = c.get(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/old") catch |err| { mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(moved == "hello") catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const chunks = c.get(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/chunks") catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    #expect(chunks == "abc") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const missing = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/nope") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect(missing.head.status == 404);
-        if (c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop"), .{ .max_redirects = 2 })) |r| {
-            r.deinit();
-            return error.test_failed;
-        } else |e| try #expect(e == error.too_many_redirects);
-    };
-    const result = run_checks();
-    missing.deinit();
-    mem.free(a, chunks);
-    mem.free(a, moved);
-    mem.free(a, back);
-    echo.deinit();
-    mem.free(a, unzstd);
-    mem.free(a, unzipped);
-    mem.free(a, hello);
-    release(); t.join();
-    l.close(fs);
-    return result;
+    const hello = try c.get(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/hello"), 1024);
+    defer mem.free(a, hello);
+    try #expect(hello == "hello");
+    const unzipped = try c.get(try fmt.buf_print(&ub, $"http://localhost:{port}/gzip"), 1024);
+    defer mem.free(a, unzipped);
+    try #expect(unzipped == "zipped body, zipped body, zipped body");
+    const unzstd = try c.get(try fmt.buf_print(&ub, $"http://localhost:{port}/zstd"), 1024);
+    defer mem.free(a, unzstd);
+    try #expect(unzstd == "zstd body, zstd body, zstd body");
+    const echo = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/echo"), .{ .method = .post, .body = "posted data" });
+    defer echo.deinit();
+    try #expect(echo.head.status == 200);
+    const back = try echo.read_all(a, 1024);
+    defer mem.free(a, back);
+    try #expect(back == "posted data");
+    const moved = try c.get(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/old"), 1024);
+    defer mem.free(a, moved);
+    try #expect(moved == "hello");
+    const chunks = try c.get(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/chunks"), 1024);
+    defer mem.free(a, chunks);
+    try #expect(chunks == "abc");
+    const missing = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/nope"), .{});
+    defer missing.deinit();
+    try #expect(missing.head.status == 404);
+    if (c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop"), .{ .max_redirects = 2 })) |r| {
+        r.deinit();
+        return error.test_failed;
+    } else |e| try #expect(e == error.too_many_redirects);
 }
 
 test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB 的二进制（64 位的长度）、ping、关闭握手；不是升级的请求回 400" {
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const port = l.port() catch |err| { l.close(fs); return err; };
-    var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
-    var c = Client{ .io = fs, .a };
+    defer l.close(fs);
+    const port = try l.port();
     var quit_url: [64]u8 = undefined;
-    const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || => {
+    const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
+    var t = try thread.spawn(a, .{}, test_server, .{l});
+    var c = Client{ .io = fs, .a };
+    defer {
         if (c.fetch(quit, .{})) |r| r.deinit() else |_| {}
-    };
+        t.join();
+    }
     var ub: [64]u8 = undefined;
-    var ws = c.websocket(fmt.buf_print(&ub, $"ws://127.0.0.1:{port}/ws") catch |err| { release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { release(); t.join(); l.close(fs); return err; };
-    ws.send_text("hello websocket") catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const m1 = (ws.receive() catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; }).!;
-    #expect(m1.kind == .text and m1.data == "hello websocket") catch |err| { m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    var ws = try c.websocket(try fmt.buf_print(&ub, $"ws://127.0.0.1:{port}/ws"), .{});
+    defer ws.deinit();
+    try ws.send_text("hello websocket");
+    const m1 = (try ws.receive()).!;
+    defer m1.deinit(a);
+    try #expect(m1.kind == .text and m1.data == "hello websocket");
     var big = List(u8).init(a);
+    defer big.deinit();
     for i in [0..100000) { (big.push(#trunc(u8, i * 13))); }
-    ws.ping("are you there") catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    ws.send_binary(big.items) catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const m2 = (ws.receive() catch |err| { big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).!; // 对面的 pong 跳过了
-    #expect(m2.kind == .binary and m2.data == big.items) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    ws.close(1000, "bye") catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect((ws.receive() catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }) == null and ws.close_code.! == 1000) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const plain = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws") catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect(plain.head.status == 400) catch |err| { plain.deinit(); m2.deinit(a); big.deinit(); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    plain.deinit();
-    m2.deinit(a);
-    big.deinit();
-    m1.deinit(a);
-    ws.deinit();
-    release(); t.join();
-    l.close(fs);
+    try ws.ping("are you there");
+    try ws.send_binary(big.items);
+    const m2 = (try ws.receive()).!; // 对面的 pong 跳过了
+    defer m2.deinit(a);
+    try #expect(m2.kind == .binary and m2.data == big.items);
+    try ws.close(1000, "bye");
+    try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
+    const plain = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws"), .{});
+    defer plain.deinit();
+    try #expect(plain.head.status == 400);
 }
 
 test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文读掉再放回去；不给池是一个请求一个连接" {
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const port = l.port() catch |err| { l.close(fs); return err; };
-    var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
-    var plain = Client{ .io = fs, .a };
+    defer l.close(fs);
+    const port = try l.port();
     var quit_url: [64]u8 = undefined;
-    const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || => {
+    const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
+    var t = try thread.spawn(a, .{}, test_server, .{l});
+    var plain = Client{ .io = fs, .a };
+    defer {
         if (plain.fetch(quit, .{})) |r| r.deinit() else |_| {}
-    };
+        t.join();
+    }
     // 测试的服务器一次只服务一个连接：池里空着的连接要先关掉，退出的请求才连得上
     var pool = Pool.init(a);
+    defer pool.deinit();
     var c = Client{ .io = fs, .a, .pool = &pool };
     var ub: [64]u8 = undefined;
-    const id_url = fmt.buf_print(&ub, $"http://127.0.0.1:{port}/id") catch |err| { pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    const id1 = c.get(id_url, 64) catch |err| { pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect(pool.idle_count() == 1) catch |err| { mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    const id2 = c.get(id_url, 64) catch |err| { mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect(id1 == id2) catch |err| { mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; }; // 同一个连接
+    const id_url = try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/id");
+    const id1 = try c.get(id_url, 64);
+    defer mem.free(a, id1);
+    try #expect(pool.idle_count() == 1);
+    const id2 = try c.get(id_url, 64);
+    defer mem.free(a, id2);
+    try #expect(id1 == id2); // 同一个连接
     var hb: [64]u8 = undefined;
-    const r = c.fetch(fmt.buf_print(&hb, $"http://127.0.0.1:{port}/hello") catch |err| { mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
+    const r = try c.fetch(try fmt.buf_print(&hb, $"http://127.0.0.1:{port}/hello"), .{});
     r.deinit(); // 正文没读：替它读掉、放回去
-    const id3 = c.get(id_url, 64) catch |err| { mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect(id3 == id1) catch |err| { mem.free(a, id3); mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
+    const id3 = try c.get(id_url, 64);
+    defer mem.free(a, id3);
+    try #expect(id3 == id1);
     pool.deinit();
     pool = Pool.init(a);
-    const id4 = plain.get(id_url, 64) catch |err| { mem.free(a, id3); mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; }; // 不给池：新连一个、用完关掉
-    #expect(!(id4 == id1)) catch |err| { mem.free(a, id4); mem.free(a, id3); mem.free(a, id2); mem.free(a, id1); pool.deinit(); release(); t.join(); l.close(fs); return err; };
-    mem.free(a, id4);
-    mem.free(a, id3);
-    mem.free(a, id2);
-    mem.free(a, id1);
-    pool.deinit();
-    release(); t.join();
-    l.close(fs);
+    const id4 = try plain.get(id_url, 64); // 不给池：新连一个、用完关掉
+    defer mem.free(a, id4);
+    try #expect(!(id4 == id1));
 }
 
 // HTTPS 的服务器：TCP 上先 TLS（std.tls 的测试证书），再在它上面跑 http.Server；连接一个个接，收到 /quit 停
@@ -687,47 +679,46 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const port = l.port() catch |err| { l.close(fs); return err; };
-    var t = thread.spawn(a, .{}, tls_server, .{l}) catch |err| { l.close(fs); return err; };
-    const root = tls.x509.Certificate.parse(#embed_file("../tls/testdata/server_p256.der")) catch |err| { l.close(fs); return err; };
+    defer l.close(fs);
+    const port = try l.port();
+    var t = try thread.spawn(a, .{}, tls_server, .{l});
+    const root = try tls.x509.Certificate.parse(#embed_file("../tls/testdata/server_p256.der"));
     const list = [1]tls.x509.Certificate{root};
     const roots = tls.x509.Roots{ .certs = &list };
     var plain = Client{ .io = fs, .a };
     var qb: [64]u8 = undefined;
-    const quit = fmt.buf_print(&qb, $"https://localhost:{port}/quit") catch |err| { l.close(fs); return err; };
+    const quit = try fmt.buf_print(&qb, $"https://localhost:{port}/quit");
     const release: Fn() void = || => {
         if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
     };
+    defer {
+        release();
+        t.join();
+    }
     var pool = Pool.init(a);
-    const run_checks: Fn() !void = || => {
-        var c = Client{ .io = fs, .a, .pool = &pool };
-        var ub: [64]u8 = undefined;
-        const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");
-        for _ in [0..2) {
-            const r = try c.fetch(url, .{ .roots = &roots });
-            #expect(r.head.status == 200) catch |err| { r.deinit(); return err; };
-            const body = r.read_all(a, 1024) catch |err| { r.deinit(); return err; };
-            #expect(body == "secure hello") catch |err| { mem.free(a, body); r.deinit(); return err; };
-            mem.free(a, body);
-            r.deinit();
-        }
-        try #expect(pool.idle_count() == 1);
-        // 测试的服务器一次只服务一个连接：先把池里空着的关掉
-        pool.deinit();
-        pool = Pool.init(a);
-        // 不信任的根：握不了手
-        const no_roots = tls.x509.Roots{ .certs = &.{} };
-        var other = Client{ .io = fs, .a };
-        if (other.fetch(url, .{ .roots = &no_roots })) |r| {
-            r.deinit();
-            return error.test_failed;
-        } else |e| try #expect(e == error.tls_failed);
-    };
-    const result = run_checks();
+    defer pool.deinit();
+    var c = Client{ .io = fs, .a, .pool = &pool };
+    var ub: [64]u8 = undefined;
+    const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");
+    for _ in [0..2) {
+        const r = try c.fetch(url, .{ .roots = &roots });
+        defer r.deinit();
+        try #expect(r.head.status == 200);
+        const body = try r.read_all(a, 1024);
+        defer mem.free(a, body);
+        try #expect(body == "secure hello");
+    }
+    try #expect(pool.idle_count() == 1);
+    // 测试的服务器一次只服务一个连接：先把池里空着的关掉
     pool.deinit();
-    release(); t.join();
-    l.close(fs);
-    return result;
+    pool = Pool.init(a);
+    // 不信任的根：握不了手
+    const no_roots = tls.x509.Roots{ .certs = &.{} };
+    var other = Client{ .io = fs, .a };
+    if (other.fetch(url, .{ .roots = &no_roots })) |r| {
+        r.deinit();
+        return error.test_failed;
+    } else |e| try #expect(e == error.tls_failed);
 }
 
 test "http 客户端：URL 的各种写法" {

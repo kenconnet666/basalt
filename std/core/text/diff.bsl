@@ -340,28 +340,24 @@ fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) []Hunk {
 }
 
 // 记号是整数（相同的内容同一个数）；结果用完 mem.free
-pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorithm: Algorithm) ![]Hunk {
+pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorithm: Algorithm) []Hunk {
     const removed = mem.alloc(a, u8, before.len);
+    defer mem.free(a, removed);
     const added = mem.alloc(a, u8, after.len);
-    const run_tokens: Fn() ![]Hunk = || => {
-        mem.set(removed, 0);
-        mem.set(added, 0);
-        if (algorithm == .myers) {
-            myers(a, before, after, removed, added);
-        } else {
-            var n: u32 = 0;
-            for t in before { n = #max(n, t + 1); }
-            for t in after { n = #max(n, t + 1); }
-            var h = Histogram.init(a, n as usize);
-            h.run(before, after, removed, added);
-            h.deinit();
-        }
-        return to_hunks(a, removed, added);
-    };
-    const outcome = run_tokens();
-    mem.free(a, added);
-    mem.free(a, removed);
-    return outcome;
+    defer mem.free(a, added);
+    mem.set(removed, 0);
+    mem.set(added, 0);
+    if (algorithm == .myers) {
+        myers(a, before, after, removed, added);
+    } else {
+        var n: u32 = 0;
+        for t in before { n = #max(n, t + 1); }
+        for t in after { n = #max(n, t + 1); }
+        var h = Histogram.init(a, n as usize);
+        h.run(before, after, removed, added);
+        h.deinit();
+    }
+    return to_hunks(a, removed, added);
 }
 
 // ---------------------------------------------------------------- 按行
@@ -380,20 +376,15 @@ const Interned = struct { a: RawList(u32), b: RawList(u32) };
 // 两边的行换成记号（同样的行同一个数）
 fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly: []const usize) !Interned {
     var ids: HashMap([]const u8, u32) = .{};
+    defer ids.deinit(a);
     var out = Interned{ .a = .{}, .b = .{} };
-    const rollback: Fn() void = || => {
+    errdefer {
         out.a.deinit(a);
         out.b.deinit(a);
-    };
-    const run_intern: Fn() !Interned = || => {
-        add_lines(a, &ids, x, lx, &out.a);
-        add_lines(a, &ids, y, ly, &out.b);
-        return out;
-    };
-    const outcome = run_intern();
-    if (outcome) |_| {} else |_| { rollback(); }
-    ids.deinit(a);
-    return outcome;
+    }
+    add_lines(a, &ids, x, lx, &out.a);
+    add_lines(a, &ids, y, ly, &out.b);
+    return out;
 }
 
 fn add_lines(a: mem.Allocator, ids: *HashMap([]const u8, u32), s: []const u8, starts: []const usize, dst: *RawList(u32)) void {
@@ -440,9 +431,13 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     const x = before[t.prefix .. before.len - t.suffix];
     const y = after[t.prefix .. after.len - t.suffix];
     var lx = line_starts(a, x);
+    defer lx.deinit(a);
     var ly = line_starts(a, y);
-    var ids = intern(a, x, y, lx.items, ly.items) catch |err| { ly.deinit(a); lx.deinit(a); return err; };
-    const hunks = tokens(a, ids.a.items, ids.b.items, algorithm) catch |err| { ids.b.deinit(a); ids.a.deinit(a); ly.deinit(a); lx.deinit(a); return err; };
+    defer ly.deinit(a);
+    var ids = try intern(a, x, y, lx.items, ly.items);
+    defer ids.a.deinit(a);
+    defer ids.b.deinit(a);
+    const hunks = tokens(a, ids.a.items, ids.b.items, algorithm);
     for *h in hunks {
         h.old_start += t.prefix_lines;
         h.old_end += t.prefix_lines;
@@ -450,10 +445,6 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
         h.new_end += t.prefix_lines;
     }
     const outcome: ![]Hunk = hunks;
-    ids.b.deinit(a);
-    ids.a.deinit(a);
-    ly.deinit(a);
-    lx.deinit(a);
     return outcome;
 }
 
@@ -482,38 +473,34 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
     if (hunks.len == 0) { const exit_value: ![]u8 = out.to_owned_slice(a); mem.free(a, hunks); if (exit_value) |_| {} else |_| { out.deinit(a); } return exit_value; };
     var lx = line_starts(a, before);
     var ly = line_starts(a, after);
-    const run_unified: Fn() ![]u8 = || => {
-        const old_lines = lx.items.len - 1;
-        var i: usize = 0;
-        while (i < hunks.len) {
-            var j = i;
-            while (j + 1 < hunks.len and (hunks[j + 1].old_start - hunks[j].old_end) as usize <= 2 * context) j += 1;
-            const lead = #min(hunks[i].old_start as usize, context);
-            const old_lo = hunks[i].old_start as usize - lead;
-            const new_lo = hunks[i].new_start as usize - lead;
-            const old_hi = #min(hunks[j].old_end as usize + context, old_lines);
-            const new_hi = hunks[j].new_end as usize + (old_hi - hunks[j].old_end as usize);
-            const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi);
-            out.append_slice(a, head);
-            var at = old_lo;
-            for h in hunks[i .. j + 1] {
-                put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize);
-                put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize);
-                put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize);
-                at = h.old_end as usize;
-            }
-            put_lines(a, &out, ' ', before, lx.items, at, old_hi);
-            i = j + 1;
-            mem.free(a, head);
+    errdefer out.deinit(a);
+    defer mem.free(a, hunks);
+    defer lx.deinit(a);
+    defer ly.deinit(a);
+    const old_lines = lx.items.len - 1;
+    var i: usize = 0;
+    while (i < hunks.len) {
+        var j = i;
+        while (j + 1 < hunks.len and (hunks[j + 1].old_start - hunks[j].old_end) as usize <= 2 * context) j += 1;
+        const lead = #min(hunks[i].old_start as usize, context);
+        const old_lo = hunks[i].old_start as usize - lead;
+        const new_lo = hunks[i].new_start as usize - lead;
+        const old_hi = #min(hunks[j].old_end as usize + context, old_lines);
+        const new_hi = hunks[j].new_end as usize + (old_hi - hunks[j].old_end as usize);
+        const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi);
+        out.append_slice(a, head);
+        var at = old_lo;
+        for h in hunks[i .. j + 1] {
+            put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize);
+            put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize);
+            put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize);
+            at = h.old_end as usize;
         }
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_unified();
-    ly.deinit(a);
-    lx.deinit(a);
-    mem.free(a, hunks);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+        put_lines(a, &out, ' ', before, lx.items, at, old_hi);
+        i = j + 1;
+        mem.free(a, head);
+    }
+    return out.to_owned_slice(a);
 }
 
 fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_hi: usize) []u8 {
@@ -535,12 +522,12 @@ test "统一格式：隔得近的并成一段，前后带上下文" {
     const before = "a\nb\nc\nd\ne\nf\ng\nh\n";
     const after = "a\nB\nc\nd\ne\nf\ng\nH\nz";
     const d = try unified(a, before, after, 1);
-    #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n") catch |err| { mem.free(a, d); return err; };
-    const same = unified(a, before, before, 3) catch |err| { mem.free(a, d); return err; };
-    #expect(same.len == 0) catch |err| { mem.free(a, same); mem.free(a, d); return err; };
-    const one = unified(a, before, after, 3) catch |err| { mem.free(a, same); mem.free(a, d); return err; }; // 中间没改的 4 行不超过 2·3：并成一段
-    #expect(one.starts_with("@@ -1,8 +1,9 @@\n a\n-b\n+B\n")) catch |err| { mem.free(a, one); mem.free(a, same); mem.free(a, d); return err; };
-    mem.free(a, one);
-    mem.free(a, same);
-    mem.free(a, d);
+    defer mem.free(a, d);
+    try #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n");
+    const same = try unified(a, before, before, 3);
+    defer mem.free(a, same);
+    try #expect(same.len == 0);
+    const one = try unified(a, before, after, 3); // 中间没改的 4 行不超过 2·3：并成一段
+    defer mem.free(a, one);
+    try #expect(one.starts_with("@@ -1,8 +1,9 @@\n a\n-b\n+B\n"));
 }

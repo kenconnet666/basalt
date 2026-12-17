@@ -116,34 +116,26 @@ test "改动：替换、插入、删除一次应用，位置都按原文" {
     const a = testing.allocator();
     const src = "var x = 1;\nvar y = 2;\n";
     var e = Edits.init(src);
-    e.replace(a, 0, 3, "const") catch |err| { e.deinit(a); return err; };
-    e.replace(a, 11, 14, "const") catch |err| { e.deinit(a); return err; };
-    e.insert(a, 0, "// 生成的\n") catch |err| { e.deinit(a); return err; };
-    e.insert(a, 0, "// 第二行\n") catch |err| { e.deinit(a); return err; }; // 同一处：按插的先后
-    e.remove(a, 9, 10) catch |err| { e.deinit(a); return err; }; // 第一行的分号
-    const out = e.apply(a) catch |err| { e.deinit(a); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n");
-        // 原文的 y（第 15 个字节）：前面插了两行、两个 var 变成 const（各 +2）、删了一个分号（-1）
-        try #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1);
-        try #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len); // 被替换的范围里：算到替换后的后面
-    };
-    const result = run_checks();
-    mem.free(a, out);
-    e.deinit(a);
-    return result;
+    defer e.deinit(a);
+    try e.replace(a, 0, 3, "const");
+    try e.replace(a, 11, 14, "const");
+    try e.insert(a, 0, "// 生成的\n");
+    try e.insert(a, 0, "// 第二行\n"); // 同一处：按插的先后
+    try e.remove(a, 9, 10); // 第一行的分号
+    const out = try e.apply(a);
+    defer mem.free(a, out);
+    try #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n");
+    // 原文的 y（第 15 个字节）：前面插了两行、两个 var 变成 const（各 +2）、删了一个分号（-1）
+    try #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1);
+    try #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len); // 被替换的范围里：算到替换后的后面
 }
 
 test "改动：重叠的报错，越界的报错" {
     const a = testing.allocator();
     var e = Edits.init("abcdef");
-    const run_checks: Fn() !void = || => {
-        try e.replace(a, 1, 4, "x");
-        try e.insert(a, 2, "y"); // 落在 [1, 4) 中间
-        try #expect_error(error.overlap, e.apply(a));
-        try #expect_error(error.out_of_range, e.replace(a, 5, 9, ""));
-    };
-    const result = run_checks();
-    e.deinit(a);
-    return result;
+    defer e.deinit(a);
+    try e.replace(a, 1, 4, "x");
+    try e.insert(a, 2, "y"); // 落在 [1, 4) 中间
+    try #expect_error(error.overlap, e.apply(a));
+    try #expect_error(error.out_of_range, e.replace(a, 5, 9, ""));
 }

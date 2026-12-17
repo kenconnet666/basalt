@@ -45,7 +45,6 @@ fn scan(xs: []const i32, limit: i32, body: Fn(i32) void) i32 {
     return -1;
 }
 
-
 const Tx = struct {
     fail: bool,
 
@@ -62,9 +61,10 @@ const Tx = struct {
 
 fn transaction(fail: bool, body: Fn(*Tx) void) !void {
     var tx = Tx{ .fail };
+    errdefer tx.rollback();
     io.print("begin ");
     body(&tx);
-    tx.commit() catch |err| { tx.rollback(); return err; };
+    try tx.commit();
 }
 
 fn transfer(fail: bool) !void {

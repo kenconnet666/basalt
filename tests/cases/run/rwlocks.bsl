@@ -64,14 +64,14 @@ const Harness(L: type) = struct {
 
 fn check(L: type, name: []const u8, a: mem.Allocator) !void {
     const h = mem.create(a, Harness(L));
+    defer mem.destroy(a, h);
     h.* = .{};
-    h.run(a) catch |err| { mem.destroy(a, h); return err; };
+    try h.run(a);
     if (L == sync.ShardedRwLock) {
         io.println($"{name} writes {h.writes} torn {h.torn} size {#size_of(L)}");
     } else {
         io.println($"{name} writes {h.writes} torn {h.torn}");
     }
-    mem.destroy(a, h);
 }
 
 // SeqLock：写者一直写 (x, -x)，读者读到的两个加起来应该总是 0

@@ -16,18 +16,14 @@ pub fn main() !void {
     a.free(p, if (shrunk) limit else limit + 1, 1);
 
     var data = mem.alloc(a, u8, limit + 1);
-    const run_main: Fn() !void = || => {
-        data[0] = 11;
-        data[limit - 1] = 22;
-        data = mem.realloc(a, data, limit);
-        try #expect(data[0] == 11 and data[limit - 1] == 22);
-        data = mem.realloc(a, data, limit + 1);
-        try #expect(data[0] == 11 and data[limit - 1] == 22);
-        data = mem.realloc(a, data, 1);
-        try #expect(data[0] == 11);
-        io.println("resize ok");
-    };
-    const result = run_main();
-    mem.free(a, data);
-    return result;
+    defer mem.free(a, data);
+    data[0] = 11;
+    data[limit - 1] = 22;
+    data = mem.realloc(a, data, limit);
+    try #expect(data[0] == 11 and data[limit - 1] == 22);
+    data = mem.realloc(a, data, limit + 1);
+    try #expect(data[0] == 11 and data[limit - 1] == 22);
+    data = mem.realloc(a, data, 1);
+    try #expect(data[0] == 11);
+    io.println("resize ok");
 }

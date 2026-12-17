@@ -534,51 +534,47 @@ fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *RawList(u8), fs: []Fi
 }
 
 // 同 C 接口的 bs_docs：模块的说明，每个函数、变量、字段、接口的关联类型的文档，函数另带签名；结果从 a 分配
-pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
+pub fn dump(a: mem.Allocator, text: []const u8) []u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator(); // 树、文档、转储都在这里，最后拷一份给 a
     var diags = Diags{ .a };
+    defer diags.deinit();
     const m = parser.parse(al, text, &diags);
     const f = LineIndex.init(al, text);
     var out: RawList(u8) = .{};
+    defer out.deinit(al);
     out.append_slice(al, "module\n");
     dump_doc(al, &out, module_doc(al, &f));
     var nodes: RawList(*Node) = .{};
-    const run_dump: Fn() ![]u8 = || => {
-        for d in m.decls { (try ast.walk(al, d, &nodes)); }
-        for n in nodes.items {
-            switch (n.data) {
-                .fn_decl => |fd| {
-                    head(al, &out, "fn", fd.name, n.span.begin);
-                    dump_doc(al, &out, doc_before(al, &f, n.span.begin));
-                    var ps: RawList([2]u32) = .{};
-                    const sig = fn_signature(al, text, fd, &ps);
-                    out.append_slice(al, "  signature ");
-                    ast.quote(al, &out, sig);
-                    for p in ps.items {
-                        out.append_slice(al, " ");
-                        ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] });
-                    }
-                    out.append_slice(al, "\n");
-                    ps.deinit(al);
-                },
-                .var_decl => |vd| {
-                    head(al, &out, "var", vd.name, n.span.begin);
-                    dump_doc(al, &out, doc_before(al, &f, n.span.begin));
-                },
-                .container_type => |c| (field_docs(al, &f, &out, c.fields)),
-                .interface_type => |i| (field_docs(al, &f, &out, i.assoc)),
-                else => {},
-            }
+    defer nodes.deinit(al);
+    for d in m.decls { (ast.walk(al, d, &nodes)); }
+    for n in nodes.items {
+        switch (n.data) {
+            .fn_decl => |fd| {
+                head(al, &out, "fn", fd.name, n.span.begin);
+                dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+                var ps: RawList([2]u32) = .{};
+                const sig = fn_signature(al, text, fd, &ps);
+                out.append_slice(al, "  signature ");
+                ast.quote(al, &out, sig);
+                for p in ps.items {
+                    out.append_slice(al, " ");
+                    ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] });
+                }
+                out.append_slice(al, "\n");
+                ps.deinit(al);
+            },
+            .var_decl => |vd| {
+                head(al, &out, "var", vd.name, n.span.begin);
+                dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+            },
+            .container_type => |c| (field_docs(al, &f, &out, c.fields)),
+            .interface_type => |i| (field_docs(al, &f, &out, i.assoc)),
+            else => {},
         }
-        return mem.dupe(a, u8, out.items);
-    };
-    const outcome = run_dump();
-    nodes.deinit(al);
-    out.deinit(al);
-    diags.deinit();
-    arena.deinit();
-    return outcome;
+    }
+    return mem.dupe(a, u8, out.items);
 }
 
 // ---------------------------------------------------------------- 测试
@@ -591,54 +587,46 @@ fn find(text: []const u8, what: []const u8) u32 {
 
 test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) !u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
-        const f = LineIndex.init(a, text);
-        const d = doc_before(a, &f, find(text, "pub fn")) ?? unreachable;
-        try #expect(d.summary == "算面积。");
-        try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
-        try #expect(d.tags.len == 6);
-        try #expect(d.param("w").!.text == "宽度（像素）");
-        try #expect(d.param("h").!.text == "高度\n接着上一行");
-        try #expect(d.first("return").!.text == "面积");
-        try #expect(d.first("error").!.name == "overflow" and d.first("example").!.text == "const a = area(3, 4);");
-        try #expect(d.first("see").!.name == "Rect.area");
-        try #expect(f.line_of(d.param("w").!.span.begin) == 17);
-        const md = d.markdown(a);
-        try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
-        const p = doc_before(a, &f, find(text, "fn perimeter")) ?? unreachable;
-        try #expect(p.summary == "算周长。" and p.param("w").!.text.starts_with("宽"));
-        try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
-        try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
-        const m = module_doc(a, &f) ?? unreachable;
-        try #expect(m.summary == "几何。\n第二行");
-        const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
-        const g = LineIndex.init(a, g_text);
-        try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) !u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
+    const f = LineIndex.init(a, text);
+    const d = doc_before(a, &f, find(text, "pub fn")) ?? unreachable;
+    try #expect(d.summary == "算面积。");
+    try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
+    try #expect(d.tags.len == 6);
+    try #expect(d.param("w").!.text == "宽度（像素）");
+    try #expect(d.param("h").!.text == "高度\n接着上一行");
+    try #expect(d.first("return").!.text == "面积");
+    try #expect(d.first("error").!.name == "overflow" and d.first("example").!.text == "const a = area(3, 4);");
+    try #expect(d.first("see").!.name == "Rect.area");
+    try #expect(f.line_of(d.param("w").!.span.begin) == 17);
+    const md = d.markdown(a);
+    try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
+    const p = doc_before(a, &f, find(text, "fn perimeter")) ?? unreachable;
+    try #expect(p.summary == "算周长。" and p.param("w").!.text.starts_with("宽"));
+    try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
+    try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
+    const m = module_doc(a, &f) ?? unreachable;
+    try #expect(m.summary == "几何。\n第二行");
+    const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
+    const g = LineIndex.init(a, g_text);
+    try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
 }
 
 test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
-        const f = LineIndex.init(a, text);
-        const d = doc_before(a, &f, find(text, "fn load")) ?? unreachable;
-        try #expect(d.summary == "读文件。" and d.param("path") != null);
-        try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");
-        try #expect(d.param("path").!.text.index_of("@derive") != null);
-        try #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件"));
-        try #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return");
-        try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
-        const m = module_doc(a, &f) ?? unreachable;
-        try #expect(m.summary == "版权\n模块说明");
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
+    const f = LineIndex.init(a, text);
+    const d = doc_before(a, &f, find(text, "fn load")) ?? unreachable;
+    try #expect(d.summary == "读文件。" and d.param("path") != null);
+    try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");
+    try #expect(d.param("path").!.text.index_of("@derive") != null);
+    try #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件"));
+    try #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return");
+    try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
+    const m = module_doc(a, &f) ?? unreachable;
+    try #expect(m.summary == "版权\n模块说明");
 }

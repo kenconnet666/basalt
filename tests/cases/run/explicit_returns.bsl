@@ -18,15 +18,11 @@ fn add(a: u32, b: u32) u32 {
 }
 
 fn nested(fail: bool) !u32 {
-    const run_nested: Fn() !u32 = || => {
-        const tried = try step(1, false);
-        const inline = add(tried, try step(2, fail));
-        return inline;
-    };
-    const outcome = run_nested();
-    if (outcome) |_| {} else |_| { trace = trace * 10 + 4; }
-    trace = trace * 10 + 3;
-    return outcome;
+    defer trace = trace * 10 + 3;
+    errdefer trace = trace * 10 + 4;
+    const tried = try step(1, false);
+    const inline = add(tried, try step(2, fail));
+    return inline;
 }
 
 pub fn main() !void {

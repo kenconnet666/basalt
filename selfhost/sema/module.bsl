@@ -70,7 +70,7 @@ pub fn collect_names(c: *Checker) void {
 fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
     var nodes: RawList(*ast.Node) = .{};
-    for d in c.src().module.decls { ast.walk(c.al(), d, &nodes).!; }
+    for d in c.src().module.decls { ast.walk(c.al(), d, &nodes); }
     for n in nodes.items {
         switch (n.data) {
             .fn_decl => |f| add_allow(c, &lines, f.attrs, n.span.begin, n.span.end),
@@ -419,51 +419,47 @@ const kind_names = [_][]const u8{ "type", "fn", "global", "builtin_module", "mod
 const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
 
 // 装 path 的程序、每个模块收名字，转储成 bs_names 的写法；结果从 a 分配
-pub fn names_dump(a: mem.Allocator, path: []const u8) ![]u8 {
+pub fn names_dump(a: mem.Allocator, path: []const u8) []u8 {
     var p = load.Program.init(a);
-    if (!p.load(path)) { const exit_value: ![]u8 = mem.dupe(a, u8, "failed\n"); p.deinit(); return exit_value; };
+    defer p.deinit();
+    if (!p.load(path)) return mem.dupe(a, u8, "failed\n");
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var tt = TypeTable.init(al);
+    defer tt.deinit();
     var w = World{ .a = al, .prog = &p, .types = &tt };
     w.setup();
     for *m in w.mods { collect_names(m); }
     var out = List(u8).init(al);
-    const run_names_dump: Fn() ![]u8 = || => {
-        for *m, i in w.mods, [0..) {
-            const prefix = p.units.items[i].prefix;
-            out.append_slice(fmt.alloc_print(al, $"unit {i} {prefix}\n"));
-            for s in m.symbols.items {
-                const kind = kind_names[s.kind as usize];
-                out.append_slice(fmt.alloc_print(al, $"  {s.name} {kind}"));
-                if (s.is_pub) (out.append_slice(" pub"));
-                if (s.is_auto) (out.append_slice(" auto"));
-                if (s.is_import) (out.append_slice(" import"));
-                if (s.generic) (out.append_slice(" generic"));
-                if (s.state == .done) (out.append_slice(" done"));
-                if (s.unit != no_unit) (out.append_slice(fmt.alloc_print(al, $" unit={s.unit}")));
-                if (s.member.len != 0) (out.append_slice(fmt.alloc_print(al, $" member={s.member}")));
-                out.append_slice(fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
-            }
-            for g in m.globs.items {
-                const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}");
-                out.append_slice(fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
-            }
-            if (m.ct_decls.items.len != 0) (out.append_slice(fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n")));
+    defer out.deinit();
+    for *m, i in w.mods, [0..) {
+        const prefix = p.units.items[i].prefix;
+        out.append_slice(fmt.alloc_print(al, $"unit {i} {prefix}\n"));
+        for s in m.symbols.items {
+            const kind = kind_names[s.kind as usize];
+            out.append_slice(fmt.alloc_print(al, $"  {s.name} {kind}"));
+            if (s.is_pub) (out.append_slice(" pub"));
+            if (s.is_auto) (out.append_slice(" auto"));
+            if (s.is_import) (out.append_slice(" import"));
+            if (s.generic) (out.append_slice(" generic"));
+            if (s.state == .done) (out.append_slice(" done"));
+            if (s.unit != no_unit) (out.append_slice(fmt.alloc_print(al, $" unit={s.unit}")));
+            if (s.member.len != 0) (out.append_slice(fmt.alloc_print(al, $" member={s.member}")));
+            out.append_slice(fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
         }
-        for d in w.diags.items {
-            const sev = severity_names[d.severity as usize];
-            out.append_slice(fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
-            for n in d.notes.items { (out.append_slice(fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"))); }
+        for g in m.globs.items {
+            const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}");
+            out.append_slice(fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
         }
-        return mem.dupe(a, u8, out.items);
-    };
-    const outcome = run_names_dump();
-    out.deinit();
-    tt.deinit();
-    arena.deinit();
-    p.deinit();
-    return outcome;
+        if (m.ct_decls.items.len != 0) (out.append_slice(fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n")));
+    }
+    for d in w.diags.items {
+        const sev = severity_names[d.severity as usize];
+        out.append_slice(fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
+        for n in d.notes.items { (out.append_slice(fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"))); }
+    }
+    return mem.dupe(a, u8, out.items);
 }
 
 // ---------------------------------------------------------------- 测试
@@ -472,20 +468,16 @@ import std.core.testing;
 
 test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        try #expect(conventional_name(a, "bad_type", true) == "BadType");
-        try #expect(conventional_name(a, "HTTPServer", true) == "HttpServer");
-        try #expect(conventional_name(a, "Vec2", true) == "Vec2");
-        try #expect(conventional_name(a, "T", true) == "T");
-        try #expect(conventional_name(a, "maxDepth", false) == "max_depth");
-        try #expect(conventional_name(a, "parseURL", false) == "parse_url");
-        try #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode");
-        try #expect(conventional_name(a, "value_2", false) == "value_2");
-        try #expect(conventional_name(a, "_ctx", false) == "_ctx");
-        try #expect(conventional_name(a, "__initValue", false) == "__init_value");
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    try #expect(conventional_name(a, "bad_type", true) == "BadType");
+    try #expect(conventional_name(a, "HTTPServer", true) == "HttpServer");
+    try #expect(conventional_name(a, "Vec2", true) == "Vec2");
+    try #expect(conventional_name(a, "T", true) == "T");
+    try #expect(conventional_name(a, "maxDepth", false) == "max_depth");
+    try #expect(conventional_name(a, "parseURL", false) == "parse_url");
+    try #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode");
+    try #expect(conventional_name(a, "value_2", false) == "value_2");
+    try #expect(conventional_name(a, "_ctx", false) == "_ctx");
+    try #expect(conventional_name(a, "__initValue", false) == "__init_value");
 }

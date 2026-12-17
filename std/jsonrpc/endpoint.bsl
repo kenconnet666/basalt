@@ -215,19 +215,15 @@ pub const Endpoint = struct {
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         self.send(body.items) catch |cause| { body.deinit(self.a); return cause; };
         wt.done.wait(self.fs);
-        const run_call: Fn() !Reply(R) = || => {
-            if (wt.code) |code| {
-                const msg = mem.dupe(a, u8, wt.message);
-                return .{ .err = .{ .code, .message = msg } };
-            }
-            const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
-            return .{ .ok = value };
-        };
-        const outcome = run_call();
-        mem.free(self.a, wt.message);
-        mem.free(self.a, wt.result);
-        body.deinit(self.a);
-        return outcome;
+        defer body.deinit(self.a);
+        defer mem.free(self.a, wt.result);
+        defer mem.free(self.a, wt.message);
+        if (wt.code) |code| {
+            const msg = mem.dupe(a, u8, wt.message);
+            return .{ .err = .{ .code, .message = msg } };
+        }
+        const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
+        return .{ .ok = value };
     }
 
     // 发请求、不等回复（回复到了丢掉）：通知在读的循环里处理，在那里调 call 等不到回复（回复也要这个循环来读），
@@ -483,55 +479,51 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     const a = testing.allocator();
     const fs = io.blocking();
     var input: RawList(u8) = .{};
+    defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}") catch |cause| { input.deinit(a); return cause; };
-    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}") catch |cause| { input.deinit(a); return cause; };
-    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}") catch |cause| { input.deinit(a); return cause; };
-    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}") catch |cause| { input.deinit(a); return cause; };
-    framing.write(iw.writer(), .content_length, "{not json") catch |cause| { input.deinit(a); return cause; };
-    framing.write(iw.writer(), .content_length, "[1,2]") catch |cause| { input.deinit(a); return cause; };
+    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}");
+    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}");
+    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}");
+    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}");
+    try framing.write(iw.writer(), .content_length, "{not json");
+    try framing.write(iw.writer(), .content_length, "[1,2]");
     var src = io.BytesReader.init(input.items);
     var output: RawList(u8) = .{};
+    defer output.deinit(a);
     var ow = io.ListWriter{ .list = &output, .a };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
-    ep.run(&calc as Handler) catch |cause| { ep.deinit(); output.deinit(a); input.deinit(a); return cause; };
-    #expect(calc.logged[0..calc.logged_len] == "hi") catch |cause| { ep.deinit(); output.deinit(a); input.deinit(a); return cause; };
+    defer ep.deinit();
+    try ep.run(&calc as Handler);
+    try #expect(calc.logged[0..calc.logged_len] == "hi");
 
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var back = io.BytesReader.init(output.items);
     var r = framing.Reader{ .r = back.reader() };
-    const run_checks: Fn() !void = || => {
-        var sum: i64 = 0;
-        var codes: [8]i64 = undefined;
-        var ncodes: usize = 0;
-        while (try r.next(a, .content_length)) |body| {
-            const s = try json.parse(Seen, al, body, .{});
-            if (s.result) |res| sum += res.integer;
-            if (s.error_) |e| {
-                codes[ncodes] = e.code;
-                ncodes += 1;
-            }
+    defer r.deinit(a);
+    var sum: i64 = 0;
+    var codes: [8]i64 = undefined;
+    var ncodes: usize = 0;
+    while (try r.next(a, .content_length)) |body| {
+        const s = try json.parse(Seen, al, body, .{});
+        if (s.result) |res| sum += res.integer;
+        if (s.error_) |e| {
+            codes[ncodes] = e.code;
+            ncodes += 1;
         }
-        try #expect(sum == 5);
-        try #expect(ncodes == 4);
-        var want = [_]bool{ false, false, false, false };
-        for c in codes[0..ncodes] {
-            if (c == method_not_found) want[0] = true;
-            if (c == invalid_params) want[1] = true;
-            if (c == parse_error) want[2] = true;
-            if (c == invalid_request) want[3] = true;
-        }
-        try #expect(want[0] and want[1] and want[2] and want[3]);
-    };
-    const result_value = run_checks();
-    r.deinit(a);
-    arena.deinit();
-    ep.deinit();
-    output.deinit(a);
-    input.deinit(a);
-    return result_value;
+    }
+    try #expect(sum == 5);
+    try #expect(ncodes == 4);
+    var want = [_]bool{ false, false, false, false };
+    for c in codes[0..ncodes] {
+        if (c == method_not_found) want[0] = true;
+        if (c == invalid_params) want[1] = true;
+        if (c == parse_error) want[2] = true;
+        if (c == invalid_request) want[3] = true;
+    }
+    try #expect(want[0] and want[1] and want[2] and want[3]);
 }
 
 // 测 call 用的对面：收到 double 的请求就把参数翻倍回过来（写进 back，ep 从 back 读）
@@ -545,26 +537,22 @@ const Echo = struct {
         self.pending.append_slice(self.a, bytes);
         var src = io.BytesReader.init(self.pending.items);
         var r = framing.Reader{ .r = src.reader() };
-        const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; });
-        if (body == null) { r.deinit(self.a); return; } // 一条还没写完
+        defer r.deinit(self.a);
+        const body = (r.next(self.a, .content_length) catch return);
+        if (body == null) return; // 一条还没写完
         var arena = mem.Arena.init(self.a);
-        const run_write: Fn() !void = || => {
-            const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
-            var out: RawList(u8) = .{};
-            var ow = io.ListWriter{ .list = &out, .a = self.a };
-            if (req.method == "double") {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}")) catch {};
-            } else {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}")) catch {};
-            }
-            self.pending.clear();
-            const chunk = out.to_owned_slice(self.a);
-            self.back.put(self.fs, chunk) catch {};
-        };
-        const result_value = run_write();
-        arena.deinit();
-        r.deinit(self.a);
-        return result_value;
+        defer arena.deinit();
+        const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
+        var out: RawList(u8) = .{};
+        var ow = io.ListWriter{ .list = &out, .a = self.a };
+        if (req.method == "double") {
+            framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}")) catch {};
+        } else {
+            framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}")) catch {};
+        }
+        self.pending.clear();
+        const chunk = out.to_owned_slice(self.a);
+        self.back.put(self.fs, chunk) catch {};
     }
 };
 
@@ -604,27 +592,23 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     const a = testing.allocator();
     const fs = io.blocking();
     var q = io.Queue([]u8).init(a, 16);
+    defer q.deinit(a);
     var echo = Echo{ .fs, .a, .back = &q };
+    defer echo.pending.deinit(a);
     var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
-    const run_checks: Fn() !void = || => {
-        var g = io.Group.init(fs, a);
-        try g.spawn(run_ep, .{ &ep, &calc as Handler });
-        const r1 = try ep.call(a, "double", 21 as i64, i64);
-        try #expect(r1 == .ok and r1.ok == 42);
-        const r2 = try ep.call(a, "triple", 1 as i64, i64);
-        try #expect(r2 == .err and r2.err.code == method_not_found);
-        if (r2 == .err) mem.free(a, r2.err.message);
-        try ep.call_detached("double", 5 as i64); // 回复到了丢掉，不打乱后面的
-        const r3 = try ep.call(a, "double", 7 as i64, i64);
-        try #expect(r3 == .ok and r3.ok == 14);
-        q.close(fs);
-        g.wait();
-    };
-    const result = run_checks();
-    ep.deinit();
-    echo.pending.deinit(a);
-    q.deinit(a);
-    return result;
+    defer ep.deinit();
+    var g = io.Group.init(fs, a);
+    try g.spawn(run_ep, .{ &ep, &calc as Handler });
+    const r1 = try ep.call(a, "double", 21 as i64, i64);
+    try #expect(r1 == .ok and r1.ok == 42);
+    const r2 = try ep.call(a, "triple", 1 as i64, i64);
+    try #expect(r2 == .err and r2.err.code == method_not_found);
+    if (r2 == .err) mem.free(a, r2.err.message);
+    try ep.call_detached("double", 5 as i64); // 回复到了丢掉，不打乱后面的
+    const r3 = try ep.call(a, "double", 7 as i64, i64);
+    try #expect(r3 == .ok and r3.ok == 14);
+    q.close(fs);
+    g.wait();
 }

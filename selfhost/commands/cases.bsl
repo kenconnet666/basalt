@@ -235,61 +235,57 @@ fn rel_of(root: []const u8, file: []const u8) []const u8 {
 fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     const g = heap.gpa();
     var arena = mem.Arena.init(g);
+    defer arena.deinit();
     const al = arena.allocator();
     const t0 = time.Instant.now();
     const rel = rel_of(root, file);
-    const text = io.read_file(io.blocking(), al, file) catch { const exit_value: Outcome = .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n") }; arena.deinit(); return exit_value; };
+    const text = io.read_file(io.blocking(), al, file) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n") };
     const sp = parse_spec(al, text, cfg.target);
-    if (!cfg.by_tag.selects(sp.tags.items)) { const exit_value: Outcome = .{ .kind = .skip, .text = &.{} }; arena.deinit(); return exit_value; }; // 标签没选上（slow 的默认不跑）
-    if (sp.skip != null) { const exit_value: Outcome = .{ .kind = .skip, .text = &.{} }; arena.deinit(); return exit_value; }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
+    if (!cfg.by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
+    if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
     // GPU 的用例（// #tags: gpu）要能用的 Vulkan 设备：建不起来的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；GitHub 的 Windows 机器
     // 有加载器、没有驱动；syntax.md 第 19.2 节）。交叉编译的也跳过：程序在 qemu 里载的是目标架构的 libvulkan，机器上没有
     if (has_tag(sp.tags.items, "gpu") and !cfg.no_run) {
-        if (!cfg.target.eql(platform.host)) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n") }; arena.deinit(); return exit_value; };
-        if (!has_gpu()) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n") }; arena.deinit(); return exit_value; };
+        if (!cfg.target.eql(platform.host)) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n") };
+        if (!has_gpu()) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n") };
     }
     const category = rel[0 .. rel.index_of("/") ?? rel.len];
     var why: RawList(u8) = .{};
-    const run_one: Fn() Outcome = || => {
-        var ok = true;
-        const out_dir = cases_out(al, cfg);
-        if (cfg.o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
-            if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
-            if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n") };
-            const r = build.build(g, file, .{ .release = true, .o2_again = true, .compile_only = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache") });
-            build.free_result(g, r);
-            const seconds = (t0.elapsed().ns as f64) / 1e9;
-            if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
-            return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n"), .seconds };
-        }
-        if (category == "lex" or category == "syntax") {
-            const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n") };
-            ok = r.ok;
-            why.append_slice(al, r.why);
-            mem.free(g, r.why);
-        } else if (category == "sema") {
-            const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n") };
-            ok = r.ok and r.skipped == 0;
-            why.append_slice(al, r.why);
-            if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n"));
-        } else if (category == "run") {
-            ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
-            if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
-        } else if (category == "bare") {
-            if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n") };
-            ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
-        } else {
-            ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n"));
-        }
+    defer why.deinit(al);
+    var ok = true;
+    const out_dir = cases_out(al, cfg);
+    if (cfg.o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
+        if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
+        if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n") };
+        const r = build.build(g, file, .{ .release = true, .o2_again = true, .compile_only = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache") });
+        build.free_result(g, r);
         const seconds = (t0.elapsed().ns as f64) / 1e9;
-        if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
-        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}"), .seconds };
-    };
-    const outcome = run_one();
-    why.deinit(al);
-    arena.deinit();
-    return outcome;
+        if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
+        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n"), .seconds };
+    }
+    if (category == "lex" or category == "syntax") {
+        const r = cases.syntax_case(g, file, category == "syntax");
+        ok = r.ok;
+        why.append_slice(al, r.why);
+        mem.free(g, r.why);
+    } else if (category == "sema") {
+        const r = cases.check_case(g, file, true);
+        ok = r.ok and r.skipped == 0;
+        why.append_slice(al, r.why);
+        if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n"));
+    } else if (category == "run") {
+        ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
+        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
+    } else if (category == "bare") {
+        if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n") };
+        ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
+    } else {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n"));
+    }
+    const seconds = (t0.elapsed().ns as f64) / 1e9;
+    if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n"), .seconds };
+    return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}"), .seconds };
 }
 
 // 这台机器跑得了 GPU 的用例吗：照用例那样建一次设备（载得到加载器、有带计算队列的设备）

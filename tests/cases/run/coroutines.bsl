@@ -34,16 +34,16 @@ fn inner(k: u32) !void {
 // 协程里 resume 别的协程：别的让出时回到这里，不是回到最外面
 fn outer() !u32 {
     var c = co.spawn(.{}, inner, .{1 as u32}) catch unreachable;
+    defer c.deinit();
     io.print(" outer");
     c.resume();
-    co.yield_now() catch |err| { c.deinit(); return err; };
+    try co.yield_now();
     io.print(" outer");
     var d = co.spawn(.{}, inner, .{2 as u32}) catch unreachable;
     d.resume();
     d.resume();
     io.print(" outer<");
     d.deinit();
-    c.deinit();
     return 3;
 }
 
@@ -83,68 +83,64 @@ fn counter(n: *u32) !void {
 pub fn main() !void {
     // 按帧推进的脚本：每 resume 一次跑到下一个让出
     var a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
+    defer a.deinit();
     io.print("script:");
     a.resume();
     a.resume();
     a.resume();
     io.print($" done={a.is_done()} |");
-    var b = co.spawn(.{}, script, .{ "b", 1 as u32 }) catch |err| { a.deinit(); return err; };
+    var b = try co.spawn(.{}, script, .{ "b", 1 as u32 });
+    defer b.deinit();
     b.resume();
     b.resume();
     io.print($" done={b.is_done()}\n");
 
     io.print("nested:");
-    var o = co.spawn(.{}, outer, .{}) catch |err| { b.deinit(); a.deinit(); return err; };
+    var o = try co.spawn(.{}, outer, .{});
+    defer o.deinit();
     o.resume();
     o.resume();
-    io.print($" | {o.result() catch |err| { o.deinit(); b.deinit(); a.deinit(); return err; }}\n");
+    io.print($" | {try o.result()}\n");
 
     // 取消：正在等的让出返回 error.canceled，显式清理
     io.print("cancel:");
-    var t = co.spawn(.{}, ticker, .{}) catch |err| { o.deinit(); b.deinit(); a.deinit(); return err; };
+    var t = try co.spawn(.{}, ticker, .{});
     t.resume();
     t.resume();
     t.deinit();
     io.print("\n");
 
-    var r = co.spawn(.{}, script, .{ "", 0 as u32 }) catch |err| { o.deinit(); b.deinit(); a.deinit(); return err; };
+    var r = try co.spawn(.{}, script, .{ "", 0 as u32 });
+    defer r.deinit();
     r.resume();
-    var big = co.spawn(.{ .stack_size = 256 * 1024 }, deep, .{}) catch |err| { r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
+    var big = try co.spawn(.{ .stack_size = 256 * 1024 }, deep, .{});
+    defer big.deinit();
     big.resume();
-    io.print($"result: {(r.result() catch |err| { big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; }) + 42} | deep: {big.result()}\n");
+    io.print($"result: {(try r.result()) + 42} | deep: {big.result()}\n");
 
     // 没开始就放掉：函数不跑
     var hits: u32 = 0;
-    var u = co.spawn(.{}, counter, .{&hits}) catch |err| { big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
+    var u = try co.spawn(.{}, counter, .{&hits});
     u.deinit();
     // 两个协程交替跑浮点：各自的值不串
-    var f1 = co.spawn(.{}, float_worker, .{0.5 as f64}) catch |err| { big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
-    var f2 = co.spawn(.{}, float_worker, .{1.5 as f64}) catch |err| { f1.deinit(); big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
-    const run_main: Fn() !void = || => {
-        f1.resume();
-        f2.resume();
-        f1.resume();
-        f2.resume();
-        const first_float = try f1.result();
-        const second_float = try f2.result();
-        io.print($"unstarted: {hits != 0} | floats: {first_float} {second_float}\n");
+    var f1 = try co.spawn(.{}, float_worker, .{0.5 as f64});
+    defer f1.deinit();
+    var f2 = try co.spawn(.{}, float_worker, .{1.5 as f64});
+    defer f2.deinit();
+    f1.resume();
+    f2.resume();
+    f1.resume();
+    f2.resume();
+    const first_float = try f1.result();
+    const second_float = try f2.result();
+    io.print($"unstarted: {hits != 0} | floats: {first_float} {second_float}\n");
 
-        // 很多个（栈按页要、用完就还）
-        var total: u32 = 0;
-        for _ in [0..100000) {
-            var c = try co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total});
-            c.resume();
-            c.deinit();
-        }
-        io.print($"many: {total}\n");
-    };
-    const result_value = run_main();
-    f2.deinit();
-    f1.deinit();
-    big.deinit();
-    r.deinit();
-    o.deinit();
-    b.deinit();
-    a.deinit();
-    return result_value;
+    // 很多个（栈按页要、用完就还）
+    var total: u32 = 0;
+    for _ in [0..100000) {
+        var c = try co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total});
+        c.resume();
+        c.deinit();
+    }
+    io.print($"many: {total}\n");
 }

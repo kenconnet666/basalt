@@ -85,47 +85,43 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
     const command_end = 32 + ((try u32_at(data, 20)) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs = List(Section).init(a);
-    const run_parse: Fn() !MachO = || => {
-        var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
-        var at: usize = 32;
-        var i: u32 = 0;
-        while (i < ncmds) : (i += 1) {
-            const cmd = try u32_at(data, at);
-            const size = (try u32_at(data, at + 4)) as usize;
-            if (size < 8 or at + size > command_end) return error.bad_macho;
-            if (cmd == 0x19) { // LC_SEGMENT_64
-                if (size < 72) return error.bad_macho;
-                var seg: [16]u8 = undefined;
-                for k in [0..16) { seg[k] = data[at + 8 + k]; }
-                const vmaddr = try u64_at(data, at + 24);
-                const nsects = (try u32_at(data, at + 64)) as usize;
-                if (cstr(&seg) == "__TEXT") {
-                    out.text_vmaddr = vmaddr;
-                    out.text_size = try u64_at(data, at + 32);
-                }
-                var s = at + 72;
-                for _ in [0..nsects) {
-                    if (s + 80 > at + size) return error.bad_macho;
-                    var sec = Section{ .segment = seg, .name = undefined, .addr = try u64_at(data, s + 32), .size = try u64_at(data, s + 40), .offset = try u32_at(data, s + 48) };
-                    for k in [0..16) { sec.name[k] = data[s + k]; }
-                    var sg: [16]u8 = undefined;
-                    for k in [0..16) { sg[k] = data[s + 16 + k]; }
-                    sec.segment = sg; // 节自己记着所在段的名字
-                    secs.push(sec);
-                    s += 80;
-                }
-            } else if (cmd == 0x1b and size >= 24) { // LC_UUID
-                for k in [0..16) { out.uuid[k] = data[at + 8 + k]; }
-                out.has_uuid = true;
+    errdefer secs.deinit();
+    var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
+    var at: usize = 32;
+    var i: u32 = 0;
+    while (i < ncmds) : (i += 1) {
+        const cmd = try u32_at(data, at);
+        const size = (try u32_at(data, at + 4)) as usize;
+        if (size < 8 or at + size > command_end) return error.bad_macho;
+        if (cmd == 0x19) { // LC_SEGMENT_64
+            if (size < 72) return error.bad_macho;
+            var seg: [16]u8 = undefined;
+            for k in [0..16) { seg[k] = data[at + 8 + k]; }
+            const vmaddr = try u64_at(data, at + 24);
+            const nsects = (try u32_at(data, at + 64)) as usize;
+            if (cstr(&seg) == "__TEXT") {
+                out.text_vmaddr = vmaddr;
+                out.text_size = try u64_at(data, at + 32);
             }
-            at += size;
+            var s = at + 72;
+            for _ in [0..nsects) {
+                if (s + 80 > at + size) return error.bad_macho;
+                var sec = Section{ .segment = seg, .name = undefined, .addr = try u64_at(data, s + 32), .size = try u64_at(data, s + 40), .offset = try u32_at(data, s + 48) };
+                for k in [0..16) { sec.name[k] = data[s + k]; }
+                var sg: [16]u8 = undefined;
+                for k in [0..16) { sg[k] = data[s + 16 + k]; }
+                sec.segment = sg; // 节自己记着所在段的名字
+                secs.push(sec);
+                s += 80;
+            }
+        } else if (cmd == 0x1b and size >= 24) { // LC_UUID
+            for k in [0..16) { out.uuid[k] = data[at + 8 + k]; }
+            out.has_uuid = true;
         }
-        out.sections = secs.to_owned_slice();
-        return out;
-    };
-    const outcome = run_parse();
-    if (outcome) |_| {} else |_| { secs.deinit(); }
-    return outcome;
+        at += size;
+    }
+    out.sections = secs.to_owned_slice();
+    return out;
 }
 
 // ---------------------------------------------------------------- 测试：手搭一个最小的 Mach-O
@@ -148,8 +144,10 @@ fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {
 
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     var f: RawList(u8) = .{};
+    defer f.deinit(a);
     // 头：魔数、cputype（arm64）、subtype、filetype、ncmds、sizeofcmds、flags、保留
     put32(&f, a, 0xfeedfacf);
     put32(&f, a, 0x0100000c);
@@ -208,29 +206,23 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put32(&f, a, 24);
     for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)); }
     for c in "ABCD" { f.push(a, c); }
-    var m = parse(a, f.items) catch |err| { f.deinit(a); arena.deinit(); return err; };
-    #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
-    #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
-    #expect(m.sections.len == 2) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
-    var other = parse(a, f.items) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect(m.matches(&other));
-        other.uuid[4] ^= 1;
-        try #expect(!m.matches(&other));
-        try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
-        try #expect(m.section("__DWARF", "__debug_line").len == 0);
-        try #expect(m.dwarf_sections().info == "ABCD");
-        // 不是 Mach-O
-        if (parse(a, "not a mach-o file, just text........")) |_| {
-            try #expect(false);
-        } else |e| {
-            try #expect(e == error.bad_macho);
-        }
-    };
-    const result = run_checks();
-    other.deinit(a);
-    m.deinit(a);
-    f.deinit(a);
-    arena.deinit();
-    return result;
+    var m = try parse(a, f.items);
+    defer m.deinit(a);
+    try #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000);
+    try #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf);
+    try #expect(m.sections.len == 2);
+    var other = try parse(a, f.items);
+    defer other.deinit(a);
+    try #expect(m.matches(&other));
+    other.uuid[4] ^= 1;
+    try #expect(!m.matches(&other));
+    try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
+    try #expect(m.section("__DWARF", "__debug_line").len == 0);
+    try #expect(m.dwarf_sections().info == "ABCD");
+    // 不是 Mach-O
+    if (parse(a, "not a mach-o file, just text........")) |_| {
+        try #expect(false);
+    } else |e| {
+        try #expect(e == error.bad_macho);
+    }
 }

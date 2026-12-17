@@ -454,7 +454,8 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) !Socket {
 // 建 UDP 套接字、绑地址
 pub fn udp_bind_sync(addr: Address) !Socket {
     const s = try new_socket_af(ip_family(addr.v6), sock_dgram, 17); // IPPROTO_UDP
-    bind_sock(s, addr) catch |err| { close_sock(s); return err; };
+    errdefer close_sock(s);
+    try bind_sock(s, addr);
     sock_udp_setup(s); // Windows：关掉 SIO_UDP_CONNRESET
     return s;
 }

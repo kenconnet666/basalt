@@ -293,45 +293,37 @@ const Game = World(.{ Position, Velocity, Health, Frozen });
 test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取实体的句柄" {
     const a = testing.allocator();
     var w = Game{};
-    const run_checks: Fn() !void = || => {
-        const e1 = w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
-        const e2 = w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
-        const e3 = w.spawn(a, .{Position{ .x = 100 }});
-        try w.add(a, e3, Health{ .hp = 3 });
-        for _ in [0..3) {
-            for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }
-        }
-        try #expect(w.get(e1, Position).!.x == 3 and w.get(e2, Position).!.x == 16 and w.get(e3, Position).!.x == 100);
-        var moved: usize = 0;
-        for .{ p } in (w.query_without(.{*Position}, .{Frozen})) {
-            p.x = 0;
-            moved += 1;
-        }
-        try #expect(moved == 2 and w.get(e2, Position).!.x == 16);
-        for .{ id, h } in (w.query(.{ Entity, Health })) { (try #expect(id.index == e3.index and h.hp == 3)); }
-        try #expect(w.count(Position) == 3 and w.has(e3, Health) and !w.has(e1, Health));
-    };
-    const result = run_checks();
-    w.deinit(a);
-    return result;
+    defer w.deinit(a);
+    const e1 = w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
+    const e2 = w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
+    const e3 = w.spawn(a, .{Position{ .x = 100 }});
+    try w.add(a, e3, Health{ .hp = 3 });
+    for _ in [0..3) {
+        for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }
+    }
+    try #expect(w.get(e1, Position).!.x == 3 and w.get(e2, Position).!.x == 16 and w.get(e3, Position).!.x == 100);
+    var moved: usize = 0;
+    for .{ p } in (w.query_without(.{*Position}, .{Frozen})) {
+        p.x = 0;
+        moved += 1;
+    }
+    try #expect(moved == 2 and w.get(e2, Position).!.x == 16);
+    for .{ id, h } in (w.query(.{ Entity, Health })) { (try #expect(id.index == e3.index and h.hp == 3)); }
+    try #expect(w.count(Position) == 3 and w.has(e3, Health) and !w.has(e1, Health));
 }
 
 test "ecs：despawn 以后句柄失效，下标重用、代数加一；去掉组件时挪动的那个还找得到" {
     const a = testing.allocator();
     var w = Game{};
-    const run_checks: Fn() !void = || => {
-        const e1 = w.spawn(a, .{Health{ .hp = 1 }});
-        const e2 = w.spawn(a, .{Health{ .hp = 2 }});
-        const e3 = w.spawn(a, .{Health{ .hp = 3 }});
-        try #expect(w.remove(e1, Health)); // e3 挪到 e1 的位置上
-        try #expect(w.get(e3, Health).!.hp == 3 and w.get(e2, Health).!.hp == 2 and w.get(e1, Health) == null);
-        w.despawn(a, e2);
-        try #expect(!w.alive(e2) and w.len() == 2 and w.get(e2, Health) == null);
-        try #expect_error(error.dead_entity, w.add(a, e2, Health{ .hp = 9 }));
-        const e4 = w.spawn(a, .{});
-        try #expect(e4.index == e2.index and e4.gen == e2.gen + 1 and w.alive(e4) and !w.alive(e2));
-    };
-    const result = run_checks();
-    w.deinit(a);
-    return result;
+    defer w.deinit(a);
+    const e1 = w.spawn(a, .{Health{ .hp = 1 }});
+    const e2 = w.spawn(a, .{Health{ .hp = 2 }});
+    const e3 = w.spawn(a, .{Health{ .hp = 3 }});
+    try #expect(w.remove(e1, Health)); // e3 挪到 e1 的位置上
+    try #expect(w.get(e3, Health).!.hp == 3 and w.get(e2, Health).!.hp == 2 and w.get(e1, Health) == null);
+    w.despawn(a, e2);
+    try #expect(!w.alive(e2) and w.len() == 2 and w.get(e2, Health) == null);
+    try #expect_error(error.dead_entity, w.add(a, e2, Health{ .hp = 9 }));
+    const e4 = w.spawn(a, .{});
+    try #expect(e4.index == e2.index and e4.gen == e2.gen + 1 and w.alive(e4) and !w.alive(e2));
 }

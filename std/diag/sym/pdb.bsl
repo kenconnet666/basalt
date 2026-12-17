@@ -172,30 +172,29 @@ pub const Pdb = struct {
 
         // 节贡献：版本号（Ver60 一项 28 字节，V2 一项 32 字节）+ 一串；按段号:偏移找到哪个模块的代码
         var cs = List(Contrib).init(a);
-        const run_open: Fn() !Pdb = || => {
-            const cb = 64 + modi_size;
-            if (contr_size >= 4) {
-                const ver = try u32_at(dbi, cb);
-                const stride: usize = if (ver == 0xf13151e4) 32 else 28;
-                var c = cb + 4;
-                while (c + stride <= cb + contr_size) : (c += stride) {
-                    cs.push(.{
-                        .isect = try u16_at(dbi, c),
-                        .off = try u32_at(dbi, c + 4),
-                        .size = try u32_at(dbi, c + 8),
-                        .imod = try u16_at(dbi, c + 16),
-                    });
-                }
+        errdefer msf.deinit(a);
+        defer mem.free(a, info);
+        errdefer mem.free(a, names);
+        defer mem.free(a, dbi);
+        errdefer {
+            cs.deinit();
+            mods.deinit();
+        }
+        const cb = 64 + modi_size;
+        if (contr_size >= 4) {
+            const ver = try u32_at(dbi, cb);
+            const stride: usize = if (ver == 0xf13151e4) 32 else 28;
+            var c = cb + 4;
+            while (c + stride <= cb + contr_size) : (c += stride) {
+                cs.push(.{
+                    .isect = try u16_at(dbi, c),
+                    .off = try u32_at(dbi, c + 4),
+                    .size = try u32_at(dbi, c + 8),
+                    .imod = try u16_at(dbi, c + 16),
+                });
             }
-            return .{ .a, .msf, .modules = mods.to_owned_slice(), .contribs = cs.to_owned_slice(), .names, .guid, .age, .sym_stream = try u16_at(dbi, 20) };
-        };
-        const outcome = run_open();
-        if (outcome) |_| {} else |_| { cs.deinit(); mods.deinit(); }
-        mem.free(a, dbi);
-        if (outcome) |_| {} else |_| { mem.free(a, names); }
-        mem.free(a, info);
-        if (outcome) |_| {} else |_| { msf.deinit(a); }
-        return outcome;
+        }
+        return .{ .a, .msf, .modules = mods.to_owned_slice(), .contribs = cs.to_owned_slice(), .names, .guid, .age, .sym_stream = try u16_at(dbi, 20) };
     }
 
     pub fn deinit(self: *Pdb) void {
@@ -361,107 +360,103 @@ pub const Pdb = struct {
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: RawList(Local) = .{};
+        defer items.deinit(out);
         var sites = List(usize).init(out);
-        const run_locals_at: Fn() !?Locals = || => {
-            var in_proc = false;
-            var depth: usize = 0;
-            var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
-            var local_base: u8 = 0;
-            var param_base: u8 = 0;
-            var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
-            var cur_ok = false;
-            var at: usize = 4;
-            const sym_end = m.sym_bytes as usize;
-            while (at + 4 <= sym_end) {
-                const len = (try u16_at(ms, at)) as usize;
-                const kind = try u16_at(ms, at + 2);
-                if (len < 2 or at + 2 + len > sym_end) break;
-                const d = ms[at + 4 .. at + 2 + len];
-                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                    if (in_proc) break; // 下一个函数了
-                    if (d.len >= 35) {
-                        const code_size = try u32_at(d, 12);
-                        const code_off = try u32_at(d, 28);
-                        const seg = try u16_at(d, 32);
-                        in_proc = seg == isect and off >= code_off and off - code_off < code_size;
+        defer sites.deinit();
+        var in_proc = false;
+        var depth: usize = 0;
+        var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
+        var local_base: u8 = 0;
+        var param_base: u8 = 0;
+        var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
+        var cur_ok = false;
+        var at: usize = 4;
+        const sym_end = m.sym_bytes as usize;
+        while (at + 4 <= sym_end) {
+            const len = (try u16_at(ms, at)) as usize;
+            const kind = try u16_at(ms, at + 2);
+            if (len < 2 or at + 2 + len > sym_end) break;
+            const d = ms[at + 4 .. at + 2 + len];
+            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                if (in_proc) break; // 下一个函数了
+                if (d.len >= 35) {
+                    const code_size = try u32_at(d, 12);
+                    const code_off = try u32_at(d, 28);
+                    const seg = try u16_at(d, 32);
+                    in_proc = seg == isect and off >= code_off and off - code_off < code_size;
+                }
+            } else if (in_proc) {
+                if (kind == 0x114d or kind == 0x115d) {
+                    sites.push(at);
+                    cur = null;
+                } else if (kind == 0x114e) {
+                    _ = sites.pop() ?? return error.bad_pdb;
+                    cur = null;
+                } else if (kind == 0x1103) { // S_BLOCK32
+                    if (d.len < 18) return error.bad_pdb;
+                    depth += 1;
+                    cur = null;
+                    const start = try u32_at(d, 12);
+                    const len_code = try u32_at(d, 8);
+                    const seg = try u16_at(d, 16);
+                    if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
+                } else if (kind == 6) { // 块和函数都用 S_END
+                    if (depth == 0) break;
+                    if (hidden == depth) hidden = 0;
+                    depth -= 1;
+                    cur = null;
+                } else if (hidden != 0) {
+                    // 同级块的变量可能复用相同的帧槽，跳过当前不可见的记录。
+                    at += 2 + len;
+                    continue;
+                } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
+                    const flags = try u32_at(d, 22);
+                    local_base = #trunc(u8, (flags >> 14) & 3);
+                    param_base = #trunc(u8, (flags >> 16) & 3);
+                } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                    const flags = try u16_at(d, 4);
+                    items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
+                    cur = items.items.len - 1;
+                    cur_ok = false;
+                } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
+                    // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
+                    // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
+                    const relative = kind == 0x1145 or kind == 0x1177;
+                    const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
+                    if (d.len < header + 8) return error.bad_pdb;
+                    const lo = try u32_at(d, header);
+                    const rseg = try u16_at(d, header + 4);
+                    const rlen = (try u16_at(d, header + 6)) as u32;
+                    var valid = rseg == isect and off >= lo and off - lo < rlen;
+                    if (relative and ((try u16_at(d, 2)) & 1) != 0) valid = false;
+                    var gap = header + 8;
+                    while (valid and gap + 4 <= d.len) : (gap += 4) {
+                        const start = (try u16_at(d, gap)) as u32;
+                        const size = (try u16_at(d, gap + 2)) as u32;
+                        if (off - lo >= start and off - lo < start + size) valid = false;
                     }
-                } else if (in_proc) {
-                    if (kind == 0x114d or kind == 0x115d) {
-                        sites.push(at);
-                        cur = null;
-                    } else if (kind == 0x114e) {
-                        _ = sites.pop() ?? return error.bad_pdb;
-                        cur = null;
-                    } else if (kind == 0x1103) { // S_BLOCK32
-                        if (d.len < 18) return error.bad_pdb;
-                        depth += 1;
-                        cur = null;
-                        const start = try u32_at(d, 12);
-                        const len_code = try u32_at(d, 8);
-                        const seg = try u16_at(d, 16);
-                        if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
-                    } else if (kind == 6) { // 块和函数都用 S_END
-                        if (depth == 0) break;
-                        if (hidden == depth) hidden = 0;
-                        depth -= 1;
-                        cur = null;
-                    } else if (hidden != 0) {
-                        // 同级块的变量可能复用相同的帧槽，跳过当前不可见的记录。
-                        at += 2 + len;
-                        continue;
-                    } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
-                        const flags = try u32_at(d, 22);
-                        local_base = #trunc(u8, (flags >> 14) & 3);
-                        param_base = #trunc(u8, (flags >> 16) & 3);
-                    } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
-                        const flags = try u16_at(d, 4);
-                        items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
-                        cur = items.items.len - 1;
-                        cur_ok = false;
-                    } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
-                        // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
-                        // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
-                        const relative = kind == 0x1145 or kind == 0x1177;
-                        const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
-                        if (d.len < header + 8) return error.bad_pdb;
-                        const lo = try u32_at(d, header);
-                        const rseg = try u16_at(d, header + 4);
-                        const rlen = (try u16_at(d, header + 6)) as u32;
-                        var valid = rseg == isect and off >= lo and off - lo < rlen;
-                        if (relative and ((try u16_at(d, 2)) & 1) != 0) valid = false;
-                        var gap = header + 8;
-                        while (valid and gap + 4 <= d.len) : (gap += 4) {
-                            const start = (try u16_at(d, gap)) as u32;
-                            const size = (try u16_at(d, gap + 2)) as u32;
-                            if (off - lo >= start and off - lo < start + size) valid = false;
-                        }
-                        if (valid) {
-                            const l = &items.items[cur];
-                            if (relative) {
-                                l.base_reg = try u16_at(d, 0);
-                                l.offset = #bit_cast(i32, try u32_at(d, 4));
-                                if (kind == 0x1177) l.indirect = #bit_cast(i32, try u32_at(d, 8)) as i64;
-                            } else if (kind == 0x1141) l.reg = (try u16_at(d, 0)) else l.offset = #bit_cast(i32, try u32_at(d, 0));
-                            l.lo = lo;
-                            l.hi = lo +% rlen;
-                            cur_ok = true;
-                        }
+                    if (valid) {
+                        const l = &items.items[cur];
+                        if (relative) {
+                            l.base_reg = try u16_at(d, 0);
+                            l.offset = #bit_cast(i32, try u32_at(d, 4));
+                            if (kind == 0x1177) l.indirect = #bit_cast(i32, try u32_at(d, 8)) as i64;
+                        } else if (kind == 0x1141) l.reg = (try u16_at(d, 0)) else l.offset = #bit_cast(i32, try u32_at(d, 0));
+                        l.lo = lo;
+                        l.hi = lo +% rlen;
+                        cur_ok = true;
                     }
                 }
-                at += 2 + len;
             }
-            if (!in_proc) return null;
-            // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
-            var keep = List(Local).init(out);
-            for l in items.items {
-                if (l.hi != 0) keep.push(l);
-            }
-            return .{ .items = keep.to_owned_slice(), .local_base, .param_base };
-        };
-        const outcome = run_locals_at();
-        sites.deinit();
-        items.deinit(out);
-        return outcome;
+            at += 2 + len;
+        }
+        if (!in_proc) return null;
+        // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
+        var keep = List(Local).init(out);
+        for l in items.items {
+            if (l.hi != 0) keep.push(l);
+        }
+        return .{ .items = keep.to_owned_slice(), .local_base, .param_base };
     }
 
     // ---- 类型流（TPI）：类型的名字和大小
@@ -521,12 +516,15 @@ pub const Pdb = struct {
     fn load_tpi(self: *Pdb) !void {
         if (self.tpi != null) return;
         const s = try self.msf.stream(self.a, 2);
-        const begin = u32_at(s, 8) catch |err| { mem.free(self.a, s); return err; };
-        const idx = record_index(self.a, s) catch |err| { mem.free(self.a, s); return err; };
+        errdefer mem.free(self.a, s);
+        const begin = try u32_at(s, 8);
+        const idx = try record_index(self.a, s);
+        errdefer mem.free(self.a, idx);
         var definitions: HashMap(TypeName, u32) = .{};
+        defer definitions.deinit(self.a);
         for offset in idx {
             const at = offset as usize;
-            if (aggregate_name(s, at, false) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) |key| {
+            if (try aggregate_name(s, at, false)) |key| {
                 if (definitions.get_ptr(key)) |value| {
                     value.* = 0; // 多个完整定义同名时不猜选哪一份
                 } else {
@@ -537,14 +535,13 @@ pub const Pdb = struct {
         // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
         // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
         for *slot in idx {
-            const key = (aggregate_name(s, slot.*, true) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) ?? continue;
+            const key = (try aggregate_name(s, slot.*, true)) ?? continue;
             const full = definitions.get(key) ?? continue;
             if (full != 0) slot.* = full;
         }
         self.tpi = s;
         self.tpi_index = idx;
         self.tpi_begin = begin;
-        definitions.deinit(self.a);
     }
 
     // 数值叶子（LF_NUMERIC）：小于 0x8000 的就是值本身，否则是 0x8000+ 的类型码后跟值；返回（值，占的字节）
@@ -615,48 +612,44 @@ pub const Pdb = struct {
         const s = self.tpi.!;
         const idx = self.tpi_index.!;
         var list = List(Field).init(out);
-        const run_fields: Fn() ![]Field = || => {
-            if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0);
-            var at = idx[(ti - self.tpi_begin) as usize] as usize;
-            const kind = try u16_at(s, at + 2);
-            if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return mem.alloc(out, Field, 0);
-            var fl = try u32_at(s, at + 4 + 4); // 字段表的类型号
-            var rounds: u32 = 0;
-            while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
-                at = idx[(fl - self.tpi_begin) as usize] as usize;
-                const len = (try u16_at(s, at)) as usize;
-                if ((try u16_at(s, at + 2)) != 0x1203) break;
-                const end = at + 2 + len;
-                var p = at + 4;
-                var next: u32 = 0;
-                while (p + 2 <= end) {
-                    const lk = try u16_at(s, p);
-                    if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
-                        const typ = try u32_at(s, p + 4);
-                        const nv = try numeric(s, p + 8);
-                        const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
-                        list.push(.{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) });
-                        p += 8 + nv[1] as usize + nm.len + 1;
-                    } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
-                        next = try u32_at(s, p + 4);
-                        p += 8;
-                    } else {
-                        break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
-                    }
-                    while (p < end and s[p] >= 0xf0) {
-                        const padding = (s[p] & 0xf) as usize;
-                        if (padding == 0 or padding > end - p) return error.bad_pdb;
-                        p += padding;
-                    } // 填充字节（LF_PAD0..15）
+        defer list.deinit();
+        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0);
+        var at = idx[(ti - self.tpi_begin) as usize] as usize;
+        const kind = try u16_at(s, at + 2);
+        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return mem.alloc(out, Field, 0);
+        var fl = try u32_at(s, at + 4 + 4); // 字段表的类型号
+        var rounds: u32 = 0;
+        while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
+            at = idx[(fl - self.tpi_begin) as usize] as usize;
+            const len = (try u16_at(s, at)) as usize;
+            if ((try u16_at(s, at + 2)) != 0x1203) break;
+            const end = at + 2 + len;
+            var p = at + 4;
+            var next: u32 = 0;
+            while (p + 2 <= end) {
+                const lk = try u16_at(s, p);
+                if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
+                    const typ = try u32_at(s, p + 4);
+                    const nv = try numeric(s, p + 8);
+                    const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
+                    list.push(.{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) });
+                    p += 8 + nv[1] as usize + nm.len + 1;
+                } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
+                    next = try u32_at(s, p + 4);
+                    p += 8;
+                } else {
+                    break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
                 }
-                if (next == 0) break;
-                fl = next;
+                while (p < end and s[p] >= 0xf0) {
+                    const padding = (s[p] & 0xf) as usize;
+                    if (padding == 0 or padding > end - p) return error.bad_pdb;
+                    p += padding;
+                } // 填充字节（LF_PAD0..15）
             }
-            return list.to_owned_slice();
-        };
-        const outcome = run_fields();
-        list.deinit();
-        return outcome;
+            if (next == 0) break;
+            fl = next;
+        }
+        return list.to_owned_slice();
     }
 
     // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null

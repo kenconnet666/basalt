@@ -1407,99 +1407,95 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     blk.inlined = func;
     blk.call_site = b.at(n.span);
     var binds = List(*hir.Local).init(b.al());
-    const run_paste_call: Fn() *hir.Expr = || => {
-        for pt, i in sig.params, [0..) {
-            const arg = rargs.items[i];
-            const p = rparams.items[i];
-            if (is_interp(pt) and arg != null) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
-                const a = arg;
-                if (a.data == .istring) {
-                    pf.interps.push(b.al(), .{ .name = p.name, .parts = a.data.istring });
-                    continue;
-                }
-                if (a.data == .ident and b.paste != null) { // 外层 fn 的 Interp 原样转交下去：洞还在最初的调用处算
-                    if (find_interp(b.paste.!, a.data.ident)) |outer| {
-                        pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at ?? b.paste.!.caller });
-                        continue;
-                    }
-                }
-                const v0 = check(b, a, null);
-                var v = v0;
-                if (v.ty.data == .pointer and !v.ty.data.pointer.many and v.ty.data.pointer.elem.data == .array) v = coerce(b, v, tt.slice(v.ty.data.pointer.elem.data.array.elem, true)); // &buf
-                if (is_err(v.ty)) return error_expr(b, n.span);
-                if (is_interp(v.ty)) { // fn 自己的体按普通函数查的那一遍：它的 fmt.Interp 参数交下去，只查不展开
-                    pf.interps.push(b.al(), .{ .name = p.name });
-                    continue;
-                }
-                if (!types.is_string(v.ty)) {
-                    rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
-                    return error_expr(b, n.span);
-                }
-                pf.interps.push(b.al(), .{ .name = p.name, .value = coerce(b, v, tt.slice(tt.u8_t(), true)) });
+    defer rparams.deinit();
+    defer rargs.deinit();
+    defer rdecl.deinit();
+    defer binds.deinit();
+    for pt, i in sig.params, [0..) {
+        const arg = rargs.items[i];
+        const p = rparams.items[i];
+        if (is_interp(pt) and arg != null) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
+            const a = arg;
+            if (a.data == .istring) {
+                pf.interps.push(b.al(), .{ .name = p.name, .parts = a.data.istring });
                 continue;
             }
-            if (generic_callback(b, pt)) {
-                if (arg == null or arg.data != .lambda) {
-                    rep(b, "S026", n.span, $"'{p.name}' needs a lambda whose parameter types can be inferred at each call");
-                    return error_expr(b, n.span);
+            if (a.data == .ident and b.paste != null) { // 外层 fn 的 Interp 原样转交下去：洞还在最初的调用处算
+                if (find_interp(b.paste.!, a.data.ident)) |outer| {
+                    pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at ?? b.paste.!.caller });
+                    continue;
                 }
-                pf.bodies.push(b.al(), .{ .name = p.name, .node = arg, .sig = pt.data.closure });
+            }
+            const v0 = check(b, a, null);
+            var v = v0;
+            if (v.ty.data == .pointer and !v.ty.data.pointer.many and v.ty.data.pointer.elem.data == .array) v = coerce(b, v, tt.slice(v.ty.data.pointer.elem.data.array.elem, true)); // &buf
+            if (is_err(v.ty)) return error_expr(b, n.span);
+            if (is_interp(v.ty)) { // fn 自己的体按普通函数查的那一遍：它的 fmt.Interp 参数交下去，只查不展开
+                pf.interps.push(b.al(), .{ .name = p.name });
                 continue;
             }
-            const given = if (i < pre.len) pre[i] else null;
-            var v: *hir.Expr = undefined;
-            if (i < self_n) {
-                v = coerce(b, self_arg.!, pt);
-            } else if (given != null) {
-                v = coerce(b, given, pt);
-            } else if (arg != null) {
-                v = expr(b, arg, pt);
-            } else { // 没给：默认值（#src() 是调用处）
-                const d = call_default(b, func, i, rdecl.items[i], n.span);
-                if (d == null) return error_expr(b, n.span); // 默认值报过错
-                v = coerce(b, d, pt);
+            if (!types.is_string(v.ty)) {
+                rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
+                return error_expr(b, n.span);
             }
-            const l = mem.create(b.al(), hir.Local);
-            // 参数的声明属于被展开的函数。实参表达式 v 保留调用方自己的源码位置。
-            l.* = .{ .name = p.name, .ty = v.ty, .span = b.x.c.at_unit(func.unit, p.span) };
-            const binding = var_stmt(b, p.span, l, v);
-            binding.span = l.span;
-            blk.stmts.push(b.al(), binding);
-            binds.push(l);
+            pf.interps.push(b.al(), .{ .name = p.name, .value = coerce(b, v, tt.slice(tt.u8_t(), true)) });
+            continue;
         }
-        const ret = sig.ret;
-        if (ret.data != .void_ and ret.data != .noreturn and !is_err(ret)) {
-            const r = hidden_local(b, "__inline", ret, n.span);
-            r.is_mut = true;
-            pf.result = r;
-            blk.stmts.push(b.al(), var_stmt(b, n.span, r, null));
+        if (generic_callback(b, pt)) {
+            if (arg == null or arg.data != .lambda) {
+                rep(b, "S026", n.span, $"'{p.name}' needs a lambda whose parameter types can be inferred at each call");
+                return error_expr(b, n.span);
+            }
+            pf.bodies.push(b.al(), .{ .name = p.name, .node = arg, .sig = pt.data.closure });
+            continue;
         }
-        // fn 的体：在它所在的模块里、带着它的绑定查；作用域只有参数，没有循环
-        var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
-        ib.push_scope();
-        for l in binds.items { ib.names.push(b.al(), .{ .name = l.name, .local = l }); }
-        // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
-        const fbody = f.body.!;
-        const inner = new_block(&ib, fbody.span);
-        push_stmts(&ib, inner, fbody.data.block.stmts);
-        // !void 走到末尾：结果是没错
-        const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
-        if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
-            inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.!, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } }));
+        const given = if (i < pre.len) pre[i] else null;
+        var v: *hir.Expr = undefined;
+        if (i < self_n) {
+            v = coerce(b, self_arg.!, pt);
+        } else if (given != null) {
+            v = coerce(b, given, pt);
+        } else if (arg != null) {
+            v = expr(b, arg, pt);
+        } else { // 没给：默认值（#src() 是调用处）
+            const d = call_default(b, func, i, rdecl.items[i], n.span);
+            if (d == null) return error_expr(b, n.span); // 默认值报过错
+            v = coerce(b, d, pt);
         }
-        exit.body = st(&ib, fbody.span, .{ .block = inner });
-        blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit }));
-        // fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
-        retarget(b, errors_at_start.diags, func, n.span);
-        const value = if (pf.result) |r| local_ref(b, r, n.span) else mk(b, if (is_err(ret)) tt.error_t else ret, n.span, .undef);
-        return stmt_expr(b, value.ty, n.span, blk, value);
-    };
-    const outcome = run_paste_call();
-    binds.deinit();
-    rdecl.deinit();
-    rargs.deinit();
-    rparams.deinit();
-    return outcome;
+        const l = mem.create(b.al(), hir.Local);
+        // 参数的声明属于被展开的函数。实参表达式 v 保留调用方自己的源码位置。
+        l.* = .{ .name = p.name, .ty = v.ty, .span = b.x.c.at_unit(func.unit, p.span) };
+        const binding = var_stmt(b, p.span, l, v);
+        binding.span = l.span;
+        blk.stmts.push(b.al(), binding);
+        binds.push(l);
+    }
+    const ret = sig.ret;
+    if (ret.data != .void_ and ret.data != .noreturn and !is_err(ret)) {
+        const r = hidden_local(b, "__inline", ret, n.span);
+        r.is_mut = true;
+        pf.result = r;
+        blk.stmts.push(b.al(), var_stmt(b, n.span, r, null));
+    }
+    // fn 的体：在它所在的模块里、带着它的绑定查；作用域只有参数，没有循环
+    var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
+    ib.push_scope();
+    for l in binds.items { ib.names.push(b.al(), .{ .name = l.name, .local = l }); }
+    // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
+    const fbody = f.body.!;
+    const inner = new_block(&ib, fbody.span);
+    push_stmts(&ib, inner, fbody.data.block.stmts);
+    // !void 走到末尾：结果是没错
+    const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
+    if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
+        inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.!, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } }));
+    }
+    exit.body = st(&ib, fbody.span, .{ .block = inner });
+    blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit }));
+    // fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
+    retarget(b, errors_at_start.diags, func, n.span);
+    const value = if (pf.result) |r| local_ref(b, r, n.span) else mk(b, if (is_err(ret)) tt.error_t else ret, n.span, .undef);
+    return stmt_expr(b, value.ty, n.span, blk, value);
 }
 
 // first 以后报在 fn 的声明里的改报在调用处，说法前面说明是贴的时候出的

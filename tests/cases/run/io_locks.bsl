@@ -157,24 +157,20 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
     var q = io.Queue(u32).init(a, 4);
-    const run_exercise: Fn() !void = || => {
-        var sum: u64 = 0;
-        var sm: io.Mutex = .{};
-        var consumers = io.Group.init(fs, a);
-        for _ in [0..2) { (try consumers.spawn(consumer, .{ fs, &q, &sum, &sm })); }
-        var producers = io.Group.init(fs, a);
-        for k in [0..3) { (try producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 })); }
-        producers.wait();
-        q.close(fs);
-        consumers.wait();
-        // 0..99 + 1000..1099 + 2000..2099
-        try #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000);
-        try #expect_error(error.closed, q.put(fs, 1));
-        try #expect(q.get(fs) == null and !q.try_put(fs, 1));
-    };
-    const result = run_exercise();
-    q.deinit(a);
-    return result;
+    defer q.deinit(a);
+    var sum: u64 = 0;
+    var sm: io.Mutex = .{};
+    var consumers = io.Group.init(fs, a);
+    for _ in [0..2) { (try consumers.spawn(consumer, .{ fs, &q, &sum, &sm })); }
+    var producers = io.Group.init(fs, a);
+    for k in [0..3) { (try producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 })); }
+    producers.wait();
+    q.close(fs);
+    consumers.wait();
+    // 0..99 + 1000..1099 + 2000..2099
+    try #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000);
+    try #expect_error(error.closed, q.put(fs, 1));
+    try #expect(q.get(fs) == null and !q.try_put(fs, 1));
 }
 
 test "阻塞版" {
@@ -206,17 +202,17 @@ fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
 test "别的线程叫醒循环里的协程" {
     const a = testing.allocator();
     var ev = try io.Evented.init(a, .{ .wake_from_threads = true });
+    defer ev.deinit();
     var sum: u32 = 0;
     ev.run(from_thread_main, .{ &ev, a, &sum });
-    #expect(sum == 1225) catch |err| { ev.deinit(); return err; };
-    ev.deinit();
+    try #expect(sum == 1225);
 }
 
 test "事件版" {
     const a = testing.allocator();
     var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |err| { ev.deinit(); return err; };
-    ev.deinit();
+    try #expect(!failed);
 }

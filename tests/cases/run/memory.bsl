@@ -4,7 +4,7 @@
 // #exit: 1
 // #output: ok   放了就没事
 // #output: leak: 1 block (5 bytes) not freed
-// #output: tests/cases/run/memory.bsl:45 (memory.test.2)
+// #output: tests/cases/run/memory.bsl:41 (memory.test.2)
 // #output: FAIL 忘了放
 // #output: ok   按字节的
 // #output: ok   arena
@@ -20,24 +20,20 @@ const Point = struct { x: i32, y: i32 };
 test "放了就没事" {
     const a = testing.allocator();
     const buf = mem.alloc(a, u8, 16);
+    defer mem.free(a, buf);
     mem.set(buf, 7);
-    #expect(buf[3] == 7) catch |err| { mem.free(a, buf); return err; };
+    try #expect(buf[3] == 7);
     const copy = mem.dupe(a, u8, "basalt");
-    #expect(copy == "basalt") catch |err| { mem.free(a, copy); mem.free(a, buf); return err; };
+    defer mem.free(a, copy);
+    try #expect(copy == "basalt");
     const p = mem.create(a, Point);
+    defer mem.destroy(a, p);
     p.* = .{ .x = 1, .y = 2 };
     var xs = mem.alloc(a, u32, 2);
+    defer mem.free(a, xs);
     xs = mem.realloc(a, xs, 100);
-    const run_checks: Fn() !void = || => {
-        try #expect(xs.len == 100);
-        try #expect((mem.alloc(a, u64, 0)).len == 0);
-    };
-    const result = run_checks();
-    mem.free(a, xs);
-    mem.destroy(a, p);
-    mem.free(a, copy);
-    mem.free(a, buf);
-    return result;
+    try #expect(xs.len == 100);
+    try #expect((mem.alloc(a, u64, 0)).len == 0);
 }
 
 test "忘了放" {
@@ -53,24 +49,20 @@ test "按字节的" {
 
 test "arena" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        var total: usize = 0;
-        for i in [0..1000) {
-            const xs = mem.alloc(a, u64, i % 7 + 1);
-            xs[0] = i;
-            total += xs.len;
-        }
-        try #expect(total == 3997);
-        const big = mem.alloc(a, u8, 100_000); // 比块大：单独一块
-        big[99_999] = 1;
-        arena.reset();
-        const again = mem.alloc(a, u32, 4);
-        again[3] = 9;
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    var total: usize = 0;
+    for i in [0..1000) {
+        const xs = mem.alloc(a, u64, i % 7 + 1);
+        xs[0] = i;
+        total += xs.len;
+    }
+    try #expect(total == 3997);
+    const big = mem.alloc(a, u8, 100_000); // 比块大：单独一块
+    big[99_999] = 1;
+    arena.reset();
+    const again = mem.alloc(a, u32, 4);
+    again[3] = 9;
 }
 
 test "固定缓冲" {
@@ -90,19 +82,15 @@ test "固定缓冲" {
 
 test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        var last: *Point = try pool.create();
-        for i in [0..200) {
-            last = try pool.create();
-            last.* = .{ .x = i as i32, .y = 0 };
-        }
-        pool.destroy(last);
-        const again = try pool.create();
-        try #expect(again == last); // 放回去的先用
-    };
-    const result = run_checks();
-    pool.deinit();
-    return result;
+    defer pool.deinit();
+    var last: *Point = try pool.create();
+    for i in [0..200) {
+        last = try pool.create();
+        last.* = .{ .x = i as i32, .y = 0 };
+    }
+    pool.destroy(last);
+    const again = try pool.create();
+    try #expect(again == last); // 放回去的先用
 }
 
 // 数一数分配了几次，其余交给后备分配器

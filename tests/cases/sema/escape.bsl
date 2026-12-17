@@ -93,6 +93,21 @@ fn cleared() void {
     global_ptr = null;
 }
 
+fn restored_by_defer() void {
+    const saved = global_ptr;
+    defer global_ptr = saved; // 离开时恢复
+    const x: u32 = 1;
+    global_ptr = &x; // 暂存：不报
+}
+
+fn defer_already_done(c: bool) void {
+    const x: u32 = 1;
+    if (c) {
+        defer global_ptr = null;
+    }
+    global_ptr = &x; // #error(S031): so it can't be stored outside this function's frame
+}
+
 // 只在编译期跑（comptime 调）：局部数组的切片在编译期求值时是常量，不报
 fn letters(n: usize) []const u8 {
     var buf: [8]u8 = undefined;
@@ -122,6 +137,8 @@ pub fn main() void {
     _ = fine(&h, &k);
     _ = reassigned(&k);
     cleared();
+    restored_by_defer();
+    defer_already_done(true);
     const abc = comptime letters(3);
     _ = abc;
 }

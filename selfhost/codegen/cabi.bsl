@@ -1455,6 +1455,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     const api = e.api;
     const ret_type = ft.ret;
     var args = List(?*llvm.Value).init(e.a);
+    defer args.deinit();
     for _ in [0..api.count_param_types(l.fty)) { args.push(null); }
     var sret: ?*llvm.Value = null;
     if (l.sret) {
@@ -1462,70 +1463,65 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         args.items[0] = sret;
     }
     var vals: RawList(?*llvm.Value) = .{};
-    const run_c_call: Fn() Val = || => {
-        const count = switch (input) {
-            .expressions => |xs| xs.len,
-            .values => |xs| xs.len,
-        };
-        for i in [0..count) {
-            const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
-            if (i >= l.args.len) {
-                args.push(if (x != null) exprs.value(e, x).a else input.values[i].a);
-                continue;
-            }
-            const ca = l.args[i];
-            const ty = if (x != null) x.ty else ft.params[i];
-            if (e.cat(ty) == .none) {
-                if (x != null) _ = exprs.emit(e, x);
-                continue;
-            }
-            const tmp = e.new_slot(ty, "carg");
-            if (x != null) exprs.emit_into(e, x, tmp) else e.store(tmp, ty, input.values[i]);
-            switch (ca.kind) {
-                .direct, .extend => {
-                    vals.clear();
-                    c_load(e, ca.coerce.!, ca.flatten, ca.padded, tmp, ty, &vals);
-                    for v, j in vals.items, [0..) { args.items[l.first[i] + j] = v; }
-                },
-                .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
-                .ignore => {},
-            }
-        }
-        if (args.items.len > 0) { // 空参数（pad）：传 undef
-            const pts = mem.alloc(e.names.allocator(), ?*llvm.Type, api.count_param_types(l.fty));
-            api.get_param_types(l.fty, &pts[0]);
-            for pt, k in pts, [0..) {
-                if (args.items[k] == null) args.items[k] = api.get_undef(pt);
-            }
-        }
-        const ci = api.build_call2(e.b, l.fty, callee, args.items.ptr, args.items.len as u32, "");
-        apply_attrs(e, l, ft, ci, true);
-        e.last_call = ci;
-        if (ret_type.data == .noreturn) {
-            _ = api.build_unreachable(e.b);
-            // BIR 直接终止基本块，按表达式递归生成时才需要继续插入死代码。
-            if (input == .expressions) e.dead_block();
-            return .{};
-        }
-        if (e.cat(ret_type) == .none) return .{};
-        var res = sret;
-        if (l.ret.kind == .direct or l.ret.kind == .extend) {
-            res = if (dst != null and e.cat(ret_type) == .aggregate) dst.! else e.new_slot(ret_type, "cret");
-            c_store(e, l.ret.coerce.!, false, false, &.{ci}, res.!, ret_type);
-        }
-        const r = res ?? return .{};
-        if (e.cat(ret_type) == .aggregate) {
-            if (dst != null) {
-                if (dst != r) e.store(dst, ret_type, .{ .a = r });
-            }
-            return .{ .a = r };
-        }
-        return e.load(r, ret_type);
+    defer vals.deinit(e.a);
+    const count = switch (input) {
+        .expressions => |xs| xs.len,
+        .values => |xs| xs.len,
     };
-    const outcome = run_c_call();
-    vals.deinit(e.a);
-    args.deinit();
-    return outcome;
+    for i in [0..count) {
+        const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
+        if (i >= l.args.len) {
+            args.push(if (x != null) exprs.value(e, x).a else input.values[i].a);
+            continue;
+        }
+        const ca = l.args[i];
+        const ty = if (x != null) x.ty else ft.params[i];
+        if (e.cat(ty) == .none) {
+            if (x != null) _ = exprs.emit(e, x);
+            continue;
+        }
+        const tmp = e.new_slot(ty, "carg");
+        if (x != null) exprs.emit_into(e, x, tmp) else e.store(tmp, ty, input.values[i]);
+        switch (ca.kind) {
+            .direct, .extend => {
+                vals.clear();
+                c_load(e, ca.coerce.!, ca.flatten, ca.padded, tmp, ty, &vals);
+                for v, j in vals.items, [0..) { args.items[l.first[i] + j] = v; }
+            },
+            .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
+            .ignore => {},
+        }
+    }
+    if (args.items.len > 0) { // 空参数（pad）：传 undef
+        const pts = mem.alloc(e.names.allocator(), ?*llvm.Type, api.count_param_types(l.fty));
+        api.get_param_types(l.fty, &pts[0]);
+        for pt, k in pts, [0..) {
+            if (args.items[k] == null) args.items[k] = api.get_undef(pt);
+        }
+    }
+    const ci = api.build_call2(e.b, l.fty, callee, args.items.ptr, args.items.len as u32, "");
+    apply_attrs(e, l, ft, ci, true);
+    e.last_call = ci;
+    if (ret_type.data == .noreturn) {
+        _ = api.build_unreachable(e.b);
+        // BIR 直接终止基本块，按表达式递归生成时才需要继续插入死代码。
+        if (input == .expressions) e.dead_block();
+        return .{};
+    }
+    if (e.cat(ret_type) == .none) return .{};
+    var res = sret;
+    if (l.ret.kind == .direct or l.ret.kind == .extend) {
+        res = if (dst != null and e.cat(ret_type) == .aggregate) dst else e.new_slot(ret_type, "cret");
+        c_store(e, l.ret.coerce.!, false, false, &.{ci}, res.!, ret_type);
+    }
+    const r = res ?? return .{};
+    if (e.cat(ret_type) == .aggregate) {
+        if (dst != null) {
+            if (dst != r) e.store(dst, ret_type, .{ .a = r });
+        }
+        return .{ .a = r };
+    }
+    return e.load(r, ret_type);
 }
 
 // 按 C 的约定收参数，转成 basalt 之间的约定调 f（只是转接，内联以后就没了）：export 的函数给 C 调的入口、*fn 拿到的地址。

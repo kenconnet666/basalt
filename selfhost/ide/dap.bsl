@@ -567,20 +567,16 @@ pub fn run(a: mem.Allocator) u8 {
     var session = Session{ .a = arena.allocator(), .control = &control };
     var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch { arena.deinit(); return 1; };
     var input = framing.Reader{ .r = io.stdin() };
-    const run_run: Fn() u8 = || => {
-        while (true) {
-            var scratch = mem.Arena.init(a);
-            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) ?? { scratch.deinit(); break; };
-            const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
-            if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
-            scratch.deinit();
-        }
-        return 0;
-    };
-    const outcome = run_run();
-    input.deinit(a);
-    control.shutdown(&session);
-    owner.join();
-    arena.deinit();
-    return outcome;
+    defer arena.deinit();
+    defer owner.join();
+    defer control.shutdown(&session);
+    defer input.deinit(a);
+    while (true) {
+        var scratch = mem.Arena.init(a);
+        const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) ?? { scratch.deinit(); break; };
+        const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
+        if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
+        scratch.deinit();
+    }
+    return 0;
 }

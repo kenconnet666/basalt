@@ -164,18 +164,14 @@ const Builder = struct {
     fn sequence(self: *Builder, x: *hir.Expr) !?Id {
         const se = x.data.stmt_expr;
         const scope = self.f.scope;
+        defer self.f.scope = scope;
         const count = self.locals.items.len;
-        const run_sequence: Fn() !?Id = || => {
-            try self.block(se.body);
-            if (!self.open()) return null;
-            if (se.value) |value| return self.evaluate(value);
-            if (x.ty.data == .void_) return self.f.put(self.bb, x.ty, x.span, .unit);
-            return error.empty_expression;
-        };
-        const outcome = run_sequence();
-        self.locals.items = self.locals.items[0..count];
-        self.f.scope = scope;
-        return outcome;
+        defer self.locals.items = self.locals.items[0..count];
+        try self.block(se.body);
+        if (!self.open()) return null;
+        if (se.value) |value| return self.evaluate(value);
+        if (x.ty.data == .void_) return self.f.put(self.bb, x.ty, x.span, .unit);
+        return error.empty_expression;
     }
 
     fn emit_op(self: *Builder, x: *hir.Expr, op: ir.Op) Id {
@@ -462,17 +458,13 @@ const Builder = struct {
 
     fn scoped(self: *Builder, s: *hir.Stmt) !void {
         const count = self.locals.items.len;
+        defer self.locals.items = self.locals.items[0..count];
         const scope = self.f.scope;
+        defer self.f.scope = scope;
         const start = self.cleanups.items.len;
-        const run_scoped: Fn() !void = || => {
-            try self.stmt(s);
-            if (self.open()) (try self.cleanup(start, .no));
-        };
-        const result = run_scoped();
-        self.cleanups.items = self.cleanups.items[0..start];
-        self.locals.items = self.locals.items[0..count];
-        self.f.scope = scope;
-        return result;
+        defer self.cleanups.items = self.cleanups.items[0..start];
+        try self.stmt(s);
+        if (self.open()) (try self.cleanup(start, .no));
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。

@@ -124,6 +124,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     if (d.exception == null) streams -= 1;
     // 内存表：每个线程的栈 + 额外的区域，按地址排
     var mems = List(Region).init(a);
+    defer mems.deinit();
     for t in d.threads { if (t.stack.len != 0) mems.push(.{ .base = t.stack_base, .data = t.stack }); }
     for r in d.regions { mems.push(r); }
     var i: usize = 1;
@@ -151,122 +152,117 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     const exc_len: u32 = 168;
     var data = Data{ .start = exc_at + (if (d.exception != null) exc_len else 0) };
 
+    defer data.bytes.deinit(a);
+    defer data.seen.deinit(a);
     var out: RawList(u8) = .{};
-    const run_encode: Fn() ![]u8 = || => {
-        // 文件头
-        put32(&out, a, 0x504d444d); // "MDMP"
-        put32(&out, a, 0xa793); // 版本
-        put32(&out, a, streams);
-        put32(&out, a, dir_at);
-        put32(&out, a, 0); // 校验和
-        put32(&out, a, d.time);
-        put64(&out, a, 0); // 标志（MiniDumpNormal）
-        // 流目录
-        put32(&out, a, stream_system_info);
-        put32(&out, a, sys_len);
-        put32(&out, a, sys_at);
-        put32(&out, a, stream_thread_list);
-        put32(&out, a, thr_len);
-        put32(&out, a, thr_at);
-        put32(&out, a, stream_module_list);
-        put32(&out, a, mod_len);
-        put32(&out, a, mod_at);
-        put32(&out, a, stream_memory_list);
-        put32(&out, a, mem_len);
-        put32(&out, a, mem_at);
-        put32(&out, a, stream_misc_info);
-        put32(&out, a, misc_len);
-        put32(&out, a, misc_at);
-        if (d.exception != null) {
-            put32(&out, a, stream_exception);
-            put32(&out, a, exc_len);
-            put32(&out, a, exc_at);
-        }
-        // 系统信息
-        put16(&out, a, d.system.arch);
-        put16(&out, a, 0); // 处理器的级别、型号
-        put16(&out, a, 0);
-        out.push(a, d.system.cpus);
-        out.push(a, 1); // 工作站
-        put32(&out, a, d.system.major);
-        put32(&out, a, d.system.minor);
-        put32(&out, a, d.system.build);
-        put32(&out, a, d.system.platform);
-        put32(&out, a, 0); // 服务包的名字
-        put32(&out, a, 0); // 套件和保留
-        zeros(&out, a, 24); // CPU 信息
-        // 线程表
-        put32(&out, a, d.threads.len as u32);
-        for t in d.threads {
-            put32(&out, a, t.id);
-            put32(&out, a, 0); // 挂起计数、优先级类和优先级
-            put32(&out, a, 0);
-            put32(&out, a, 0);
-            put64(&out, a, t.teb);
-            put64(&out, a, t.stack_base);
-            put32(&out, a, t.stack.len as u32);
-            put32(&out, a, if (t.stack.len != 0) (data.add(a, t.stack)) else 0);
-            put32(&out, a, t.context.len as u32);
-            put32(&out, a, if (t.context.len != 0) (data.add(a, t.context)) else 0);
-        }
-        // 模块表
-        put32(&out, a, d.modules.len as u32);
-        for m in d.modules {
-            put64(&out, a, m.base);
-            put32(&out, a, m.size);
-            put32(&out, a, m.checksum);
-            put32(&out, a, m.timestamp);
-            put32(&out, a, data.add_string(a, m.name));
-            zeros(&out, a, 52); // VS_FIXEDFILEINFO（没有版本信息）
-            put32(&out, a, m.cv.len as u32);
-            put32(&out, a, if (m.cv.len != 0) (data.add(a, m.cv)) else 0);
-            zeros(&out, a, 8 + 16); // 杂项记录、保留
-        }
-        // 内存表（栈已经加进数据区过一份：同一块内存只写一次，所以栈那块按地址和长度认出来）
-        put32(&out, a, mems.items.len as u32);
-        for r in mems.items {
-            put64(&out, a, r.base);
-            put32(&out, a, r.data.len as u32);
-            put32(&out, a, data.add(a, r.data));
-        }
-        // 杂项：只写进程号（MINIDUMP_MISC1_PROCESS_ID）
-        put32(&out, a, misc_len);
-        put32(&out, a, 1);
-        put32(&out, a, d.pid);
-        zeros(&out, a, 12);
-        // 异常
-        if (d.exception) |e| {
-            put32(&out, a, e.thread_id);
-            put32(&out, a, 0);
-            put32(&out, a, e.code);
-            put32(&out, a, e.flags);
-            put64(&out, a, e.record);
-            put64(&out, a, e.address);
-            put32(&out, a, #min(e.params.len, 15) as u32);
-            put32(&out, a, 0);
-            for k in [0..15) { (put64(&out, a, if (k < e.params.len) e.params[k] else 0)); }
-            put32(&out, a, e.context.len as u32);
-            put32(&out, a, if (e.context.len != 0) (data.add(a, e.context)) else 0);
-        }
-        out.append_slice(a, data.bytes.items);
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_encode();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    data.seen.deinit(a);
-    data.bytes.deinit(a);
-    mems.deinit();
-    return outcome;
+    errdefer out.deinit(a);
+    // 文件头
+    put32(&out, a, 0x504d444d); // "MDMP"
+    put32(&out, a, 0xa793); // 版本
+    put32(&out, a, streams);
+    put32(&out, a, dir_at);
+    put32(&out, a, 0); // 校验和
+    put32(&out, a, d.time);
+    put64(&out, a, 0); // 标志（MiniDumpNormal）
+    // 流目录
+    put32(&out, a, stream_system_info);
+    put32(&out, a, sys_len);
+    put32(&out, a, sys_at);
+    put32(&out, a, stream_thread_list);
+    put32(&out, a, thr_len);
+    put32(&out, a, thr_at);
+    put32(&out, a, stream_module_list);
+    put32(&out, a, mod_len);
+    put32(&out, a, mod_at);
+    put32(&out, a, stream_memory_list);
+    put32(&out, a, mem_len);
+    put32(&out, a, mem_at);
+    put32(&out, a, stream_misc_info);
+    put32(&out, a, misc_len);
+    put32(&out, a, misc_at);
+    if (d.exception != null) {
+        put32(&out, a, stream_exception);
+        put32(&out, a, exc_len);
+        put32(&out, a, exc_at);
+    }
+    // 系统信息
+    put16(&out, a, d.system.arch);
+    put16(&out, a, 0); // 处理器的级别、型号
+    put16(&out, a, 0);
+    out.push(a, d.system.cpus);
+    out.push(a, 1); // 工作站
+    put32(&out, a, d.system.major);
+    put32(&out, a, d.system.minor);
+    put32(&out, a, d.system.build);
+    put32(&out, a, d.system.platform);
+    put32(&out, a, 0); // 服务包的名字
+    put32(&out, a, 0); // 套件和保留
+    zeros(&out, a, 24); // CPU 信息
+    // 线程表
+    put32(&out, a, d.threads.len as u32);
+    for t in d.threads {
+        put32(&out, a, t.id);
+        put32(&out, a, 0); // 挂起计数、优先级类和优先级
+        put32(&out, a, 0);
+        put32(&out, a, 0);
+        put64(&out, a, t.teb);
+        put64(&out, a, t.stack_base);
+        put32(&out, a, t.stack.len as u32);
+        put32(&out, a, if (t.stack.len != 0) (data.add(a, t.stack)) else 0);
+        put32(&out, a, t.context.len as u32);
+        put32(&out, a, if (t.context.len != 0) (data.add(a, t.context)) else 0);
+    }
+    // 模块表
+    put32(&out, a, d.modules.len as u32);
+    for m in d.modules {
+        put64(&out, a, m.base);
+        put32(&out, a, m.size);
+        put32(&out, a, m.checksum);
+        put32(&out, a, m.timestamp);
+        put32(&out, a, data.add_string(a, m.name));
+        zeros(&out, a, 52); // VS_FIXEDFILEINFO（没有版本信息）
+        put32(&out, a, m.cv.len as u32);
+        put32(&out, a, if (m.cv.len != 0) (data.add(a, m.cv)) else 0);
+        zeros(&out, a, 8 + 16); // 杂项记录、保留
+    }
+    // 内存表（栈已经加进数据区过一份：同一块内存只写一次，所以栈那块按地址和长度认出来）
+    put32(&out, a, mems.items.len as u32);
+    for r in mems.items {
+        put64(&out, a, r.base);
+        put32(&out, a, r.data.len as u32);
+        put32(&out, a, data.add(a, r.data));
+    }
+    // 杂项：只写进程号（MINIDUMP_MISC1_PROCESS_ID）
+    put32(&out, a, misc_len);
+    put32(&out, a, 1);
+    put32(&out, a, d.pid);
+    zeros(&out, a, 12);
+    // 异常
+    if (d.exception) |e| {
+        put32(&out, a, e.thread_id);
+        put32(&out, a, 0);
+        put32(&out, a, e.code);
+        put32(&out, a, e.flags);
+        put64(&out, a, e.record);
+        put64(&out, a, e.address);
+        put32(&out, a, #min(e.params.len, 15) as u32);
+        put32(&out, a, 0);
+        for k in [0..15) { (put64(&out, a, if (k < e.params.len) e.params[k] else 0)); }
+        put32(&out, a, e.context.len as u32);
+        put32(&out, a, if (e.context.len != 0) (data.add(a, e.context)) else 0);
+    }
+    out.append_slice(a, data.bytes.items);
+    return out.to_owned_slice(a);
 }
 
 // 现在写一份当前进程的转储到 path。ex：未处理的异常的 EXCEPTION_POINTERS 的地址（没有异常是 0）
 pub fn write(a: mem.Allocator, path: []const u8, ex: usize) !void {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const aa = arena.allocator();
-    const d = os_collect(aa, ex, 0) catch |err| { arena.deinit(); return err; };
-    const bytes = encode(aa, &d) catch |err| { arena.deinit(); return err; };
-    os_write_file(path, bytes) catch |err| { arena.deinit(); return err; };
-    arena.deinit();
+    const d = try os_collect(aa, ex, 0);
+    const bytes = try encode(aa, &d);
+    try os_write_file(path, bytes);
 }
 
 // 以后进程里有未处理的异常（访问违例、栈溢出……）时，在 dir 里写 basalt-<进程号>-<时间>.dmp，再交给原来的处理（运行时的崩溃报告、退出码 102）。
@@ -313,34 +309,30 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
     const params = [_]u64{ 1, 0xdead };
     const d = Dump{ .time = 5, .pid = 4242, .threads = &threads, .modules = &modules, .exception = .{ .thread_id = 77, .code = 0xc0000005, .address = 0x1234, .params = &params, .context = &ctx } };
     const b = try encode(a, &d);
-    const run_checks: Fn() !void = || => {
-        try #expect(u32_at(b, 0) == 0x504d444d);
-        try #expect(u32_at(b, 8) == 6); // 系统、线程、模块、内存、杂项、异常
-        try #expect(u32_at(b, 20) == 5);
-        const th = find_stream(b, 3).!;
-        try #expect(u32_at(b, th[0] as usize) == 1);
-        const t0 = th[0] as usize + 4;
-        try #expect(u32_at(b, t0) == 77);
-        try #expect(u64_at(b, t0 + 16) == 0x1000);
-        try #expect(u64_at(b, t0 + 24) == 0x7000);
-        const stack_rva = u32_at(b, t0 + 36) as usize;
-        for x, i in stack, [0..) { (try #expect(b[stack_rva + i] == x)); }
-        const mm = find_stream(b, 5).!; // 内存表里的栈和线程表指向同一份数据
-        try #expect(u32_at(b, mm[0] as usize + 4 + 12) as usize == stack_rva);
-        const md = find_stream(b, 4).!;
-        const m0 = md[0] as usize + 4;
-        try #expect(u64_at(b, m0) == 0x140000000);
-        const name_rva = u32_at(b, m0 + 20) as usize;
-        try #expect(u32_at(b, name_rva) == 10);
-        try #expect(u32_at(b, find_stream(b, 15).![0] as usize + 8) == 4242);
-        const ex = find_stream(b, 6).!;
-        try #expect(u32_at(b, ex[0] as usize + 8) == 0xc0000005);
-        try #expect(u64_at(b, ex[0] as usize + 24) == 0x1234);
-        try #expect(u64_at(b, ex[0] as usize + 48) == 0xdead);
-    };
-    const result = run_checks();
-    mem.free(a, b);
-    return result;
+    defer mem.free(a, b);
+    try #expect(u32_at(b, 0) == 0x504d444d);
+    try #expect(u32_at(b, 8) == 6); // 系统、线程、模块、内存、杂项、异常
+    try #expect(u32_at(b, 20) == 5);
+    const th = find_stream(b, 3).!;
+    try #expect(u32_at(b, th[0] as usize) == 1);
+    const t0 = th[0] as usize + 4;
+    try #expect(u32_at(b, t0) == 77);
+    try #expect(u64_at(b, t0 + 16) == 0x1000);
+    try #expect(u64_at(b, t0 + 24) == 0x7000);
+    const stack_rva = u32_at(b, t0 + 36) as usize;
+    for x, i in stack, [0..) { (try #expect(b[stack_rva + i] == x)); }
+    const mm = find_stream(b, 5).!; // 内存表里的栈和线程表指向同一份数据
+    try #expect(u32_at(b, mm[0] as usize + 4 + 12) as usize == stack_rva);
+    const md = find_stream(b, 4).!;
+    const m0 = md[0] as usize + 4;
+    try #expect(u64_at(b, m0) == 0x140000000);
+    const name_rva = u32_at(b, m0 + 20) as usize;
+    try #expect(u32_at(b, name_rva) == 10);
+    try #expect(u32_at(b, find_stream(b, 15).![0] as usize + 8) == 4242);
+    const ex = find_stream(b, 6).!;
+    try #expect(u32_at(b, ex[0] as usize + 8) == 0xc0000005);
+    try #expect(u64_at(b, ex[0] as usize + 24) == 0x1234);
+    try #expect(u64_at(b, ex[0] as usize + 48) == 0xdead);
 }
 
 extern fn GetCurrentProcessId() u32;
@@ -350,28 +342,24 @@ test "minidump：写自己这个进程的转储（Windows），线程、模块�
     const a = testing.allocator();
     var name: [64]u8 = undefined;
     const path = try fmt.buf_print(&name, $"minidump_test_{GetCurrentProcessId()}.dmp"); // 几个测试进程同时跑时不抢同一个文件
+    defer fs.delete_path(path) catch {};
     try write(a, path, 0);
     const bytes = try io.read_file(io.blocking(), a, path);
-    const run_checks: Fn() !void = || => {
-        try #expect(u32_at(bytes, 0) == 0x504d444d);
-        const th = find_stream(bytes, 3).!;
-        const nthreads = u32_at(bytes, th[0] as usize);
-        try #expect(nthreads >= 1);
-        const md = find_stream(bytes, 4).!;
-        try #expect(u32_at(bytes, md[0] as usize) >= 2); // 主程序、ntdll、kernel32……
-        // 每个线程的栈都不空、上下文是 1232 字节
-        var with_stack: u32 = 0;
-        for i in [0 .. nthreads as usize) {
-            const e = th[0] as usize + 4 + i * 48;
-            if (u32_at(bytes, e + 32) != 0) with_stack += 1;
-            try #expect(u32_at(bytes, e + 40) == 1232);
-        }
-        try #expect(with_stack >= 1);
-    };
-    const result = run_checks();
-    fs.delete_path(path) catch {};
-    mem.free(a, bytes);
-    return result;
+    defer mem.free(a, bytes);
+    try #expect(u32_at(bytes, 0) == 0x504d444d);
+    const th = find_stream(bytes, 3).!;
+    const nthreads = u32_at(bytes, th[0] as usize);
+    try #expect(nthreads >= 1);
+    const md = find_stream(bytes, 4).!;
+    try #expect(u32_at(bytes, md[0] as usize) >= 2); // 主程序、ntdll、kernel32……
+    // 每个线程的栈都不空、上下文是 1232 字节
+    var with_stack: u32 = 0;
+    for i in [0 .. nthreads as usize) {
+        const e = th[0] as usize + 4 + i * 48;
+        if (u32_at(bytes, e + 32) != 0) with_stack += 1;
+        try #expect(u32_at(bytes, e + 40) == 1232);
+    }
+    try #expect(with_stack >= 1);
 }
 
 // 一直分配、放掉：大块的走 VirtualAlloc / VirtualFree，在堆锁里待得久（卡住那次被挂起的线程就停在这里）
@@ -392,22 +380,20 @@ test "minidump：别的线程一直在分配时反复收集本进程（Windows�
     const a = testing.allocator();
     var stop: u32 = 0;
     var busy = List(thread.Thread(void)).init(a);
-    const run_checks: Fn() !void = || => {
-        for _ in [0..3) { busy.push(try thread.spawn(a, .{ .name = "churn" }, churn, .{&stop})); }
-        for _ in [0..40) {
-            var arena = mem.Arena.init(a);
-            const d = os_collect(arena.allocator(), 0, 0) catch |err| { arena.deinit(); return err; };
-            const n = d.threads.len;
-            arena.deinit();
-            try #expect(n >= 4);
+    defer {
+        #atomic_store(&stop, 1, .release);
+        for *t in busy.items {
+            t.join();
+            t.deinit();
         }
-    };
-    const result = run_checks();
-    #atomic_store(&stop, 1, .release);
-    for *t in busy.items {
-        t.join();
-        t.deinit();
+        busy.deinit();
     }
-    busy.deinit();
-    return result;
+    for _ in [0..3) { busy.push(try thread.spawn(a, .{ .name = "churn" }, churn, .{&stop})); }
+    for _ in [0..40) {
+        var arena = mem.Arena.init(a);
+        const d = os_collect(arena.allocator(), 0, 0) catch |err| { arena.deinit(); return err; };
+        const n = d.threads.len;
+        arena.deinit();
+        try #expect(n >= 4);
+    }
 }

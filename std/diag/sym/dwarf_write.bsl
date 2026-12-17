@@ -600,51 +600,47 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
     const name_at = [_]u32{ 1, 15, 27, 39, 49 };
     var out: RawList(u8) = .{};
-    const run_to_elf: Fn() ![]u8 = || => {
-        // ELF 头（64 字节）
-        for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (b(&out, a, x)); }
+    errdefer out.deinit(a);
+    // ELF 头（64 字节）
+    for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (b(&out, a, x)); }
+    u64le(&out, a, 0);
+    u16le(&out, a, 1); // ET_REL
+    u16le(&out, a, 62); // EM_X86_64
+    u32le(&out, a, 1);
+    u64le(&out, a, 0); // 入口
+    u64le(&out, a, 0); // 程序头表
+    const shoff_at = out.items.len;
+    u64le(&out, a, 0); // 节表的偏移（回填）
+    u32le(&out, a, 0);
+    u16le(&out, a, 64);
+    u16le(&out, a, 0);
+    u16le(&out, a, 0);
+    u16le(&out, a, 64);
+    u16le(&out, a, (bodies.len + 1) as u16);
+    u16le(&out, a, 4); // 节名表是第 4 节
+    var offs: [5]u64 = undefined;
+    for body, i in bodies, [0..) {
+        offs[i] = out.items.len as u64;
+        out.append_slice(a, body);
+    }
+    while (out.items.len % 8 != 0) (b(&out, a, 0));
+    const sh = out.items.len;
+    out.items[shoff_at] = 0; // 回填节表偏移（文件不大：低 4 字节够）
+    patch32(out.items, shoff_at, sh as u32);
+    for _ in [0..64) { (b(&out, a, 0)); } // 第 0 节：空
+    for body, i in bodies, [0..) {
+        u32le(&out, a, name_at[i]);
+        u32le(&out, a, if (i == 3) 3 else 1); // SHT_STRTAB / SHT_PROGBITS
+        u64le(&out, a, 0); // 标志（调试段不加载）
         u64le(&out, a, 0);
-        u16le(&out, a, 1); // ET_REL
-        u16le(&out, a, 62); // EM_X86_64
-        u32le(&out, a, 1);
-        u64le(&out, a, 0); // 入口
-        u64le(&out, a, 0); // 程序头表
-        const shoff_at = out.items.len;
-        u64le(&out, a, 0); // 节表的偏移（回填）
+        u64le(&out, a, offs[i]);
+        u64le(&out, a, body.len as u64);
         u32le(&out, a, 0);
-        u16le(&out, a, 64);
-        u16le(&out, a, 0);
-        u16le(&out, a, 0);
-        u16le(&out, a, 64);
-        u16le(&out, a, (bodies.len + 1) as u16);
-        u16le(&out, a, 4); // 节名表是第 4 节
-        var offs: [5]u64 = undefined;
-        for body, i in bodies, [0..) {
-            offs[i] = out.items.len as u64;
-            out.append_slice(a, body);
-        }
-        while (out.items.len % 8 != 0) (b(&out, a, 0));
-        const sh = out.items.len;
-        out.items[shoff_at] = 0; // 回填节表偏移（文件不大：低 4 字节够）
-        patch32(out.items, shoff_at, sh as u32);
-        for _ in [0..64) { (b(&out, a, 0)); } // 第 0 节：空
-        for body, i in bodies, [0..) {
-            u32le(&out, a, name_at[i]);
-            u32le(&out, a, if (i == 3) 3 else 1); // SHT_STRTAB / SHT_PROGBITS
-            u64le(&out, a, 0); // 标志（调试段不加载）
-            u64le(&out, a, 0);
-            u64le(&out, a, offs[i]);
-            u64le(&out, a, body.len as u64);
-            u32le(&out, a, 0);
-            u32le(&out, a, 0);
-            u64le(&out, a, 1);
-            u64le(&out, a, 0);
-        }
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_to_elf();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+        u32le(&out, a, 0);
+        u64le(&out, a, 1);
+        u64le(&out, a, 0);
+    }
+    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试
@@ -693,20 +689,17 @@ fn sample() Unit {
 
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {
     var frames: RawList(Frame) = .{};
-    const run_expect_frame: Fn() !void = || => {
-        try #expect(try d.lookup(a, addr, &frames));
-        try #expect(frames.items.len == 1);
-        try #expect(frames.items[0].func == func);
-        try #expect(frames.items[0].file == file);
-        try #expect(frames.items[0].line == line);
-    };
-    const result = run_expect_frame();
-    frames.deinit(a);
-    return result;
+    defer frames.deinit(a);
+    try #expect(try d.lookup(a, addr, &frames));
+    try #expect(frames.items.len == 1);
+    try #expect(frames.items[0].func == func);
+    try #expect(frames.items[0].file == file);
+    try #expect(frames.items[0].line == line);
 }
 
 test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     var members = [_]Member{.{ .name = "value", .type_index = 0, .offset = 1 }};
     const types = [_]Type{
@@ -714,34 +707,30 @@ test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
         .{ .kind = .overlay, .name = "Payload", .size = 4, .members = &members },
     };
     const u = Unit{ .name = "types.bsl", .types = &types };
-    #expect_error(error.invalid_type, encode(a, &u)) catch |err| { arena.deinit(); return err; };
+    try #expect_error(error.invalid_type, encode(a, &u));
     members[0].offset = 0;
     members[0].type_index = 2;
-    #expect_error(error.invalid_type, encode(a, &u)) catch |err| { arena.deinit(); return err; };
-    arena.deinit();
+    try #expect_error(error.invalid_type, encode(a, &u));
 }
 
 test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     var funcs = [_]Func{.{ .name = "answer", .low = 0x1000, .size = 16, .result_type = 0 }};
     const types = [_]Type{.{ .name = "i32", .size = 4, .encoding = enc_signed }};
     const unit = Unit{ .name = "answer.bsl", .funcs = &funcs, .types = &types };
-    const sections = encode(a, &unit) catch |err| { arena.deinit(); return err; };
-    var reader = Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line }) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect((try reader.find_function("answer")).! == 0x1000);
-        funcs[0].result_type = 1;
-        try #expect_error(error.invalid_type, encode(a, &unit));
-    };
-    const result = run_checks();
-    reader.deinit();
-    arena.deinit();
-    return result;
+    const sections = try encode(a, &unit);
+    var reader = try Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line });
+    defer reader.deinit();
+    try #expect((try reader.find_function("answer")).! == 0x1000);
+    funcs[0].result_type = 1;
+    try #expect_error(error.invalid_type, encode(a, &unit));
 }
 
 test "DWARF 写出：第二个函数的变量只在存活区间可见" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     var vars = [_]Var{.{ .name = "v", .frame_offset = -24, .live = .{ .begin = 9, .end = 20 } }};
     const funcs = [_]Func{
@@ -749,60 +738,51 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
         .{ .name = "second", .low = 0x1100, .size = 32, .vars = &vars },
     };
     const unit = Unit{ .name = "vars.bsl", .funcs = &funcs, .types = &sample_types };
-    const s = encode(a, &unit) catch |err| { arena.deinit(); return err; };
-    var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists }) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        for off in ([_]u64{ 8, 9, 19, 20 }) {
-            const found = try d.locals_at(a, 0x1100 + off);
-            try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
-            if (found.len != 0) (try #expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v"));
-        }
-        vars[0].live = .{ .begin = 10, .end = 33 };
-        try #expect_error(error.invalid_range, encode(a, &unit));
-    };
-    const result = run_checks();
-    d.deinit();
-    arena.deinit();
-    return result;
+    const s = try encode(a, &unit);
+    var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists });
+    defer d.deinit();
+    for off in ([_]u64{ 8, 9, 19, 20 }) {
+        const found = try d.locals_at(a, 0x1100 + off);
+        try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
+        if (found.len != 0) (try #expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v"));
+    }
+    vars[0].live = .{ .begin = 10, .end = 33 };
+    try #expect_error(error.invalid_range, encode(a, &unit));
 }
 
 test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、文件、行都对" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     const u = sample();
-    const s = encode(a, &u) catch |err| { arena.deinit(); return err; };
+    const s = try encode(a, &u);
     // 把 .text、缩写表、行表都放在偏移零，应用重定位后应该与直接编码逐字节一致。
     var fixups: RawList(Fixup) = .{};
-    const obj = encode_relocatable(a, &u, &fixups) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
-    #expect(fixups.items.len == 6) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
+    defer fixups.deinit(a);
+    const obj = try encode_relocatable(a, &u, &fixups);
+    try #expect(fixups.items.len == 6);
     for rel in fixups.items {
         const dest = if (rel.section == .line) obj.line else obj.info;
         if (rel.target == .text) {
-            #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
+            try #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0);
             mem.write(u64, dest[rel.offset..].ptr, rel.addend, .little);
         }
     }
-    #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
-    var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line }) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
-    const vars = d.locals_at(a, 0x1000) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    #expect(vars.len == sample_vars.len) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    const grid = d.type_info(a, vars[3].type_ref) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    #expect(grid.kind == .array and grid.size == 16) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    const item = d.type_info(a, grid.target) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    #expect(item.kind == .signed and item.size == 4 and item.name == "i32") catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
-    expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
+    try #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev);
+    var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line });
+    defer d.deinit();
+    const vars = try d.locals_at(a, 0x1000);
+    try #expect(vars.len == sample_vars.len);
+    const grid = try d.type_info(a, vars[3].type_ref);
+    try #expect(grid.kind == .array and grid.size == 16);
+    const item = try d.type_info(a, grid.target);
+    try #expect(item.kind == .signed and item.size == 4 and item.name == "i32");
+    try expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10);
+    try expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11);
+    try expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9);
+    try expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3);
+    try expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300);
     var frames: RawList(Frame) = .{};
-    const run_checks: Fn() !void = || => {
-        try #expect(!(try d.lookup(a, 0x2000, &frames)));
-    };
-    const result = run_checks();
-    frames.deinit(a);
-    d.deinit();
-    fixups.deinit(a);
-    arena.deinit();
-    return result;
+    defer frames.deinit(a);
+    try #expect(!(try d.lookup(a, 0x2000, &frames)));
 }

@@ -32,15 +32,11 @@ pub fn main() !void {
     var size = page + 1;
     const p = bs_stack_alloc(&size);
     if (p == null) { bs_stack_free(first, page); return error.no_stack; }
-    const run_main: Fn() !void = || => {
-        try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
-        p[0] = 17;
-        p[size - 1] = 29;
-        try #expect(p[0] == 17 and p[size - 1] == 29);
-        io.println("stack pages ok");
-    };
-    const result = run_main();
-    bs_stack_free(p, size);
-    bs_stack_free(first, page);
-    return result;
+    defer bs_stack_free(first, page);
+    defer bs_stack_free(p, size);
+    try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
+    p[0] = 17;
+    p[size - 1] = 29;
+    try #expect(p[0] == 17 and p[size - 1] == 29);
+    io.println("stack pages ok");
 }

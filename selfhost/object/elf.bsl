@@ -160,83 +160,79 @@ fn reloc_section(name: []const u8, rel: *const Bytes, target: u32) Section {
 
 pub fn encode(a: mem.Allocator, f: *const Function) ![]u8 {
     var arena = mem.Arena.init(a);
-    const run_encode: Fn() ![]u8 = || => {
-        const layout = try f.layout(&arena, false);
-        var symbols = Bytes.init(&arena);
-        var strings = Bytes.init(&arena);
-        try strings.byte(0);
-        try symbols.zeros(24);
-        for idx in ([_]u16{ 1, 3, 5, 12 }) { (try symbol(&symbols, 0, 3, idx, 0)); }
-        try symbol(&symbols, strings.pos(), 0x12, 1, layout.size());
-        try strings.z(f.name);
-        for name in f.imports {
-            try symbol(&symbols, strings.pos(), 0x10, 0, 0);
-            try strings.z(name);
-        }
-        var calls = Bytes.init(&arena);
-        // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
-        for call in f.calls { (try rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4)); }
-        var eh_rel = Bytes.init(&arena);
-        const eh = try unwind(&arena, &layout, &eh_rel);
-        var info_rel = Bytes.init(&arena);
-        var line_rel = Bytes.init(&arena);
-        const dbg = try debug_info(&arena, f, &layout, &info_rel, &line_rel);
-        const sections = [_]Section{
-            .{ .name = ".text", .body = layout.code, .flags = 6, .alignment = 16 },
-            .{ .name = ".eh_frame", .body = eh, .flags = 2, .alignment = 8 },
-            .{ .name = ".debug_abbrev", .body = dbg.abbrev },
-            .{ .name = ".debug_info", .body = dbg.info },
-            .{ .name = ".debug_line", .body = dbg.line },
-            reloc_section(".rela.text", &calls, 1),
-            reloc_section(".rela.eh_frame", &eh_rel, 2),
-            reloc_section(".rela.debug_info", &info_rel, 4),
-            reloc_section(".rela.debug_line", &line_rel, 5),
-            .{ .name = ".symtab", .body = symbols.data(), .kind = 2, .alignment = 8, .link = 11, .info = 5, .entry = 24 },
-            .{ .name = ".strtab", .body = strings.data(), .kind = 3 },
-            .{ .name = ".debug_loclists", .body = dbg.loclists },
-            .{ .name = ".note.GNU-stack", .body = "" },
-            .{ .name = ".shstrtab", .body = "", .kind = 3 },
-        };
-        var names = Bytes.init(&arena);
-        try names.byte(0);
-        for s in sections { (try names.z(s.name)); }
-        var out = Bytes.init(&arena);
-        try out.add(&.{ 0x7f, 'E', 'L', 'F', 2, 1, 1 });
-        try out.zeros(9);
-        try out.word(1);
-        try out.word(62);
-        try out.dword(1);
-        try out.zeros(28);
-        try out.word(64);
-        try out.zeros(4);
-        try out.word(64);
-        try out.word((sections.len + 1) as u16);
-        try out.word(sections.len as u16);
-        var headers = Bytes.init(&arena);
-        try headers.zeros(64);
-        var key: u32 = 1;
-        for s, i in sections, [0..) {
-            const body = if (i + 1 == sections.len) names.data() else s.body;
-            try out.pad(s.alignment as u32);
-            try headers.dword(key);
-            try headers.dword(s.kind);
-            try headers.quad(s.flags);
-            try headers.quad(0);
-            try headers.quad(out.pos());
-            try headers.quad(body.len);
-            try headers.dword(s.link);
-            try headers.dword(s.info);
-            try headers.quad(s.alignment);
-            try headers.quad(s.entry);
-            key += (s.name.len as u32) + 1;
-            try out.add(body);
-        }
-        try out.pad(8);
-        mem.write(u64, out.data()[40..48].ptr, out.pos(), .little);
-        try out.add(headers.data());
-        return mem.dupe(a, u8, out.data());
+    defer arena.deinit();
+    const layout = try f.layout(&arena, false);
+    var symbols = Bytes.init(&arena);
+    var strings = Bytes.init(&arena);
+    try strings.byte(0);
+    try symbols.zeros(24);
+    for idx in ([_]u16{ 1, 3, 5, 12 }) { (try symbol(&symbols, 0, 3, idx, 0)); }
+    try symbol(&symbols, strings.pos(), 0x12, 1, layout.size());
+    try strings.z(f.name);
+    for name in f.imports {
+        try symbol(&symbols, strings.pos(), 0x10, 0, 0);
+        try strings.z(name);
+    }
+    var calls = Bytes.init(&arena);
+    // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
+    for call in f.calls { (try rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4)); }
+    var eh_rel = Bytes.init(&arena);
+    const eh = try unwind(&arena, &layout, &eh_rel);
+    var info_rel = Bytes.init(&arena);
+    var line_rel = Bytes.init(&arena);
+    const dbg = try debug_info(&arena, f, &layout, &info_rel, &line_rel);
+    const sections = [_]Section{
+        .{ .name = ".text", .body = layout.code, .flags = 6, .alignment = 16 },
+        .{ .name = ".eh_frame", .body = eh, .flags = 2, .alignment = 8 },
+        .{ .name = ".debug_abbrev", .body = dbg.abbrev },
+        .{ .name = ".debug_info", .body = dbg.info },
+        .{ .name = ".debug_line", .body = dbg.line },
+        reloc_section(".rela.text", &calls, 1),
+        reloc_section(".rela.eh_frame", &eh_rel, 2),
+        reloc_section(".rela.debug_info", &info_rel, 4),
+        reloc_section(".rela.debug_line", &line_rel, 5),
+        .{ .name = ".symtab", .body = symbols.data(), .kind = 2, .alignment = 8, .link = 11, .info = 5, .entry = 24 },
+        .{ .name = ".strtab", .body = strings.data(), .kind = 3 },
+        .{ .name = ".debug_loclists", .body = dbg.loclists },
+        .{ .name = ".note.GNU-stack", .body = "" },
+        .{ .name = ".shstrtab", .body = "", .kind = 3 },
     };
-    const outcome = run_encode();
-    arena.deinit();
-    return outcome;
+    var names = Bytes.init(&arena);
+    try names.byte(0);
+    for s in sections { (try names.z(s.name)); }
+    var out = Bytes.init(&arena);
+    try out.add(&.{ 0x7f, 'E', 'L', 'F', 2, 1, 1 });
+    try out.zeros(9);
+    try out.word(1);
+    try out.word(62);
+    try out.dword(1);
+    try out.zeros(28);
+    try out.word(64);
+    try out.zeros(4);
+    try out.word(64);
+    try out.word((sections.len + 1) as u16);
+    try out.word(sections.len as u16);
+    var headers = Bytes.init(&arena);
+    try headers.zeros(64);
+    var key: u32 = 1;
+    for s, i in sections, [0..) {
+        const body = if (i + 1 == sections.len) names.data() else s.body;
+        try out.pad(s.alignment as u32);
+        try headers.dword(key);
+        try headers.dword(s.kind);
+        try headers.quad(s.flags);
+        try headers.quad(0);
+        try headers.quad(out.pos());
+        try headers.quad(body.len);
+        try headers.dword(s.link);
+        try headers.dword(s.info);
+        try headers.quad(s.alignment);
+        try headers.quad(s.entry);
+        key += (s.name.len as u32) + 1;
+        try out.add(body);
+    }
+    try out.pad(8);
+    mem.write(u64, out.data()[40..48].ptr, out.pos(), .little);
+    try out.add(headers.data());
+    return mem.dupe(a, u8, out.data());
 }

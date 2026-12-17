@@ -92,6 +92,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
     }
     const abs = rest.len > 0 and is_sep(rest[0]);
     var parts = List([]const u8).init(a);
+    defer parts.deinit();
     var start: usize = 0;
     for i in [0 .. rest.len + 1) {
         if (i < rest.len and !is_sep(rest[i])) continue;
@@ -108,25 +109,20 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
         parts.push(seg);
     }
     var out = List(u8).init(a);
-    const run_normalize: Fn() ![]u8 = || => {
-        // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
-        // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
-        if (root.len == 2) {
-            out.push(if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
-            out.push(':');
-        }
-        if (abs) (out.push('/'));
-        for seg, i in parts.items, [0..) {
-            if (i != 0) (out.push('/'));
-            out.append_slice(seg);
-        }
-        if (out.items.len == 0) (out.push('.'));
-        return out.to_owned_slice();
-    };
-    const outcome = run_normalize();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    parts.deinit();
-    return outcome;
+    errdefer out.deinit();
+    // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
+    // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
+    if (root.len == 2) {
+        out.push(if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
+        out.push(':');
+    }
+    if (abs) (out.push('/'));
+    for seg, i in parts.items, [0..) {
+        if (i != 0) (out.push('/'));
+        out.append_slice(seg);
+    }
+    if (out.items.len == 0) (out.push('.'));
+    return out.to_owned_slice();
 }
 
 // 绝对路径：相对的拼上当前目录，再 normalize（编译器拿它当文件的键：同一个文件不管怎么写都一样）

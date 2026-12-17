@@ -700,20 +700,16 @@ pub const Decompressor = struct {
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader(), container);
+    defer d.deinit();
     var out: RawList(u8) = .{};
-    const run_decompress: Fn() ![]u8 = || => {
-        while (true) {
-            out.ensure_capacity(a, out.items.len + 64 * 1024);
-            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure ?? error.out_of_memory;
-            if (n == 0) break;
-            out.items = out.items.ptr[0 .. out.items.len + n];
-        }
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_decompress();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    d.deinit();
-    return outcome;
+    errdefer out.deinit(a);
+    while (true) {
+        out.ensure_capacity(a, out.items.len + 64 * 1024);
+        const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure ?? error.out_of_memory;
+        if (n == 0) break;
+        out.items = out.items.ptr[0 .. out.items.len + n];
+    }
+    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试
@@ -747,9 +743,9 @@ test "解压：zlib 压的固定码、动态码、不压缩、只有霍夫曼的
     const a = testing.allocator();
     for f in fixtures {
         const out = try decompress(a, f.data, f.container);
-        #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
-        #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
-        mem.free(a, out);
+        defer mem.free(a, out);
+        try #expect(out.len == f.len);
+        try #expect(hash.crc32(out) == f.crc);
     }
 }
 
@@ -778,16 +774,12 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     joined.append_slice(tail);
     var src = io.BytesReader.init(joined.items);
     var d = Decompressor.init(a, src.reader(), .raw);
-    const run_checks: Fn() !void = || => {
-        var sink: [8192]u8 = undefined;
-        while ((try d.read(&sink)) != 0) {}
-        try #expect(d.rest() == tail);
-    };
-    const result = run_checks();
-    d.deinit();
-    joined.deinit();
-    mem.free(a, whole);
-    return result;
+    defer mem.free(a, whole);
+    defer joined.deinit();
+    defer d.deinit();
+    var sink: [8192]u8 = undefined;
+    while ((try d.read(&sink)) != 0) {}
+    try #expect(d.rest() == tail);
 }
 
 // 解压出错的名字；没出错是 "ok"

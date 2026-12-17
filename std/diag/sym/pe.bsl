@@ -84,8 +84,9 @@ pub fn parse(a: mem.Allocator, data: []const u8) !Pe {
     if (sec_at + nsec * 40 > data.len) return error.bad_pe;
     const secs = mem.alloc(a, Section, nsec);
     var out = Pe{ .machine, .image_base = base, .sections = secs };
-    read_sections(data, sec_at, secs) catch |err| { out.deinit(a); return err; };
-    read_codeview(data, dirs, &out) catch |err| { out.deinit(a); return err; };
+    errdefer out.deinit(a);
+    try read_sections(data, sec_at, secs);
+    try read_codeview(data, dirs, &out);
     return out;
 }
 

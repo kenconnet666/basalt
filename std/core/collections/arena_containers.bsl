@@ -101,23 +101,19 @@ import std.core.testing;
 
 test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放掉时一起没了（测试分配器查泄漏）" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        var xs = arena.list(u32);
-        for i in [0..100) { (xs.push(i as u32)); }
-        const more = [_]u32{ 7, 8 };
-        xs.append_slice(&more);
-        try #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().! == 8);
-        var m = arena.map([]const u8, u32);
-        m.put("a", 1);
-        m.put("b", 2);
-        m.put("a", 3);
-        try #expect(m.len() == 2 and m.get("a").! == 3 and m.contains("b") and m.remove("b").! == 2);
-        var total: u32 = 0;
-        var it = m.iter();
-        while (it.next()) |e| total += e.value;
-        try #expect(total == 3);
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    var xs = arena.list(u32);
+    for i in [0..100) { (xs.push(i as u32)); }
+    const more = [_]u32{ 7, 8 };
+    xs.append_slice(&more);
+    try #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().! == 8);
+    var m = arena.map([]const u8, u32);
+    m.put("a", 1);
+    m.put("b", 2);
+    m.put("a", 3);
+    try #expect(m.len() == 2 and m.get("a").! == 3 and m.contains("b") and m.remove("b").! == 2);
+    var total: u32 = 0;
+    var it = m.iter();
+    while (it.next()) |e| total += e.value;
+    try #expect(total == 3);
 }

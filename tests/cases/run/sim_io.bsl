@@ -15,14 +15,10 @@ fn hour(fs: io.Io) !u64 {
 
 test "虚拟时钟：睡一小时马上回来，Instant.now() 读虚拟的" {
     var sim = io.SimIo.init(testing.allocator(), .{});
-    const run_checks: Fn() !void = || => {
-        const real = time.Instant.now();
-        try #expect((try sim.run(hour, .{sim.io()})) == 3600 * 1_000_000_000);
-        try #expect(real.elapsed().secs() < 5.0); // 真的时间没过多久
-    };
-    const result = run_checks();
-    sim.deinit();
-    return result;
+    defer sim.deinit();
+    const real = time.Instant.now();
+    try #expect((try sim.run(hour, .{sim.io()})) == 3600 * 1_000_000_000);
+    try #expect(real.elapsed().secs() < 5.0); // 真的时间没过多久
 }
 
 fn nap(fs: io.Io, ms: u64, tag: u32) !u32 {
@@ -111,28 +107,24 @@ fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
     try io.write_file(fs, "basalt-sim-data/logs/a.txt", "hello");
     try io.write_file(fs, "basalt-sim-data\\logs\\..\\b.txt", "world"); // \ 和 .. 规范化
     const t = try io.read_file(fs, a, "basalt-sim-data/b.txt");
-    #expect(t == "world") catch |cause| { mem.free(a, t); return cause; };
-    const st = fs.stat("basalt-sim-data/logs/a.txt") catch |cause| { mem.free(a, t); return cause; };
-    #expect(st.size == 5 and !st.is_dir) catch |cause| { mem.free(a, t); return cause; };
-    const es = fs.read_dir(a, "basalt-sim-data") catch |cause| { mem.free(a, t); return cause; }; // 按名字排
-    const run_files: Fn() !void = || => {
-        try #expect(es.len == 3 and es[0].name == "b.txt" and es[1].name == "config.json" and es[2].name == "logs" and es[2].is_dir);
-        try fs.rename("basalt-sim-data/logs", "basalt-sim-data/old"); // 目录连下面的一起挪
-        try #expect(sim.file_data("basalt-sim-data/old/a.txt").! == "hello");
-        try #expect_error(error.not_found, fs.stat("basalt-sim-data/logs/a.txt"));
-        try #expect_error(error.not_empty, fs.delete("basalt-sim-data/old"));
-        try fs.delete_tree(a, "basalt-sim-data/old");
-        try #expect_error(error.not_found, fs.stat("basalt-sim-data/old"));
-        const f = try fs.open("basalt-sim-data/b.txt", .{ .write = true, .append = true });
-        try f.write_all(fs, "!");
-        fs.close(f);
-        try #expect(sim.file_data("basalt-sim-data/b.txt").! == "world!");
-        try #expect_error(error.not_found, fs.open("basalt-sim-data/none/x.txt", .{ .write = true, .create = true }));
-    };
-    const result = run_files();
-    io.free_dir(a, es);
-    mem.free(a, t);
-    return result;
+    defer mem.free(a, t);
+    try #expect(t == "world");
+    const st = try fs.stat("basalt-sim-data/logs/a.txt");
+    try #expect(st.size == 5 and !st.is_dir);
+    const es = try fs.read_dir(a, "basalt-sim-data"); // 按名字排
+    defer io.free_dir(a, es);
+    try #expect(es.len == 3 and es[0].name == "b.txt" and es[1].name == "config.json" and es[2].name == "logs" and es[2].is_dir);
+    try fs.rename("basalt-sim-data/logs", "basalt-sim-data/old"); // 目录连下面的一起挪
+    try #expect(sim.file_data("basalt-sim-data/old/a.txt").! == "hello");
+    try #expect_error(error.not_found, fs.stat("basalt-sim-data/logs/a.txt"));
+    try #expect_error(error.not_empty, fs.delete("basalt-sim-data/old"));
+    try fs.delete_tree(a, "basalt-sim-data/old");
+    try #expect_error(error.not_found, fs.stat("basalt-sim-data/old"));
+    const f = try fs.open("basalt-sim-data/b.txt", .{ .write = true, .append = true });
+    try f.write_all(fs, "!");
+    fs.close(f);
+    try #expect(sim.file_data("basalt-sim-data/b.txt").! == "world!");
+    try #expect_error(error.not_found, fs.open("basalt-sim-data/none/x.txt", .{ .write = true, .create = true }));
 }
 
 test "内存里的文件系统：读写、目录、改名、删除，不碰磁盘" {

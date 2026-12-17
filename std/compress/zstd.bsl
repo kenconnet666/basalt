@@ -783,9 +783,9 @@ pub const Decompressor = struct {
 pub fn decompress(a: mem.Allocator, data: []const u8) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader());
-    while (d.state != .done) (d.step() catch |err| { d.deinit(); return err; });
+    defer d.deinit();
+    while (d.state != .done) (try d.step());
     const outcome: ![]u8 = d.win.to_owned_slice(a);
-    d.deinit();
     return outcome;
 }
 
@@ -817,9 +817,9 @@ test "zstd 解压：libzstd 压的各个级别、原样 / RLE 的块、空的、
     const a = testing.allocator();
     for f in fixtures {
         const out = try decompress(a, f.data);
-        #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
-        #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
-        mem.free(a, out);
+        defer mem.free(a, out);
+        try #expect(out.len == f.len);
+        try #expect(hash.crc32(out) == f.crc);
     }
 }
 
@@ -827,25 +827,21 @@ test "zstd 解压：当 Reader 一次读一个字节、一次读 7 个，和一�
     const a = testing.allocator();
     const f = fixtures[6];
     const whole = try decompress(a, f.data);
-    const run_checks: Fn() !void = || => {
-        for step in ([_]usize{ 1, 7 }) {
-            var src = io.BytesReader.init(f.data);
-            var d = Decompressor.init(a, src.reader());
-            var got = List(u8).init(a);
-            var buf: [7]u8 = undefined;
-            while (true) {
-                const n = d.read(buf[0..step]) catch |err| { got.deinit(); d.deinit(); return err; };
-                if (n == 0) break;
-                got.append_slice(buf[0..n]);
-            }
-            #expect(got.items == whole) catch |err| { got.deinit(); d.deinit(); return err; };
-            got.deinit();
-            d.deinit();
+    defer mem.free(a, whole);
+    for step in ([_]usize{ 1, 7 }) {
+        var src = io.BytesReader.init(f.data);
+        var d = Decompressor.init(a, src.reader());
+        defer d.deinit();
+        var got = List(u8).init(a);
+        defer got.deinit();
+        var buf: [7]u8 = undefined;
+        while (true) {
+            const n = try d.read(buf[0..step]);
+            if (n == 0) break;
+            got.append_slice(buf[0..n]);
         }
-    };
-    const result = run_checks();
-    mem.free(a, whole);
-    return result;
+        try #expect(got.items == whole);
+    }
 }
 
 // 解压出错的名字；没出错是 "ok"
@@ -865,17 +861,13 @@ test "zstd 解压：坏数据报对原因" {
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xf8 }) == "window_too_large");
     try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00 }) == "bad_frame_header");
     var bad = List(u8).init(a);
-    const run_checks: Fn() !void = || => {
-        bad.append_slice(z);
-        bad.items[z.len / 2] ^= 1; // 原样的块里改一位：内容的校验对不上
-        try #expect(fails(bad.items) == "checksum_mismatch");
-        bad.items[z.len / 2] ^= 1;
-        bad.append_slice(&.{ 1, 2, 3, 4 }); // 帧后面多的字节当下一个帧的魔数
-        try #expect(fails(bad.items) == "bad_magic");
-    };
-    const result = run_checks();
-    bad.deinit();
-    return result;
+    defer bad.deinit();
+    bad.append_slice(z);
+    bad.items[z.len / 2] ^= 1; // 原样的块里改一位：内容的校验对不上
+    try #expect(fails(bad.items) == "checksum_mismatch");
+    bad.items[z.len / 2] ^= 1;
+    bad.append_slice(&.{ 1, 2, 3, 4 }); // 帧后面多的字节当下一个帧的魔数
+    try #expect(fails(bad.items) == "bad_magic");
 }
 
 test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出来的要和原来一样" {

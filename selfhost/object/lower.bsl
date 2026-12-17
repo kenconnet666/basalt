@@ -259,60 +259,52 @@ const Sample = enum { calls, reject_calls };
 
 fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) !void {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var p = load.Program.init(a);
+    defer p.deinit();
     p.target = target;
     p.object_library = true;
-    #expect(p.load(path) and p.diags.items.len == 0) catch |err| { p.deinit(); arena.deinit(); return err; };
+    try #expect(p.load(path) and p.diags.items.len == 0);
     var tt = types.TypeTable.init(al);
-    const run_exercise: Fn() !void = || => {
-        var world = checker.World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .target } };
-        world.setup();
-        checker.check_world(&world);
-        try #expect(world.errors == 0);
-        var count: usize = 0;
-        for f in world.functions.items {
-            if (f.unit != 0) continue;
-            if (!f.is_export) continue;
-            count += 1;
-            const lowered = lower(&arena, target, f, &p);
-            if (sample == .reject_calls) {
-                try #expect_error(error.unsupported, lowered);
-                continue;
-            }
-            const fun = try lowered;
-            const win = target.os == .windows;
-            const bytes = if (win) (try coff.encode(al, &fun)) else try elf.encode(al, &fun);
-            if (dir != null) {
-                const ext = if (win) "obj" else "o";
-                try io.write_file(io.blocking(), fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
-            }
+    defer tt.deinit();
+    var world = checker.World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .target } };
+    world.setup();
+    checker.check_world(&world);
+    try #expect(world.errors == 0);
+    var count: usize = 0;
+    for f in world.functions.items {
+        if (f.unit != 0) continue;
+        if (!f.is_export) continue;
+        count += 1;
+        const lowered = lower(&arena, target, f, &p);
+        if (sample == .reject_calls) {
+            try #expect_error(error.unsupported, lowered);
+            continue;
         }
-        const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5 };
-        try #expect(count == expected);
-    };
-    const result = run_exercise();
-    tt.deinit();
-    p.deinit();
-    arena.deinit();
-    return result;
+        const fun = try lowered;
+        const win = target.os == .windows;
+        const bytes = if (win) (try coff.encode(al, &fun)) else try elf.encode(al, &fun);
+        if (dir != null) {
+            const ext = if (win) "obj" else "o";
+            try io.write_file(io.blocking(), fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
+        }
+    }
+    const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5 };
+    try #expect(count == expected);
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() !void = || => {
-        const al = arena.allocator();
-        const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl"));
-        const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
-        try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls);
-        try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls);
-        // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
-        const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl"));
-        try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls);
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
+    const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl"));
+    const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
+    try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls);
+    try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls);
+    // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
+    const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl"));
+    try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls);
 }

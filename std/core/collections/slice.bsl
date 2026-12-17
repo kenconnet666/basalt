@@ -350,29 +350,25 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
     const a = testing.allocator();
     const n: usize = 5000;
     const xs = mem.alloc(a, u64, n);
-    const run_checks: Fn() !void = || => {
-        var seed: u64 = 12345;
-        for *x in xs {
-            seed = seed *% 6364136223846793005 +% 1442695040888963407;
-            x.* = seed >> 40;
-        }
-        sort(xs);
-        try #expect(is_sorted(xs));
-        fill(xs, 4);
-        sort(xs);
-        try #expect(is_sorted(xs));
-        for *x, i in xs, [0..) { x.* = i; }
-        sort(xs);
-        try #expect(is_sorted(xs));
-        reverse(xs);
-        sort(xs);
-        try #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1);
-        // 递归的深度上限是 0：直接堆排序
-        reverse(xs);
-        heap(u64, Natural(u64), xs, .{});
-        try #expect(is_sorted(xs));
-    };
-    const result = run_checks();
-    mem.free(a, xs);
-    return result;
+    defer mem.free(a, xs);
+    var seed: u64 = 12345;
+    for *x in xs {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        x.* = seed >> 40;
+    }
+    sort(xs);
+    try #expect(is_sorted(xs));
+    fill(xs, 4);
+    sort(xs);
+    try #expect(is_sorted(xs));
+    for *x, i in xs, [0..) { x.* = i; }
+    sort(xs);
+    try #expect(is_sorted(xs));
+    reverse(xs);
+    sort(xs);
+    try #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1);
+    // 递归的深度上限是 0：直接堆排序
+    reverse(xs);
+    heap(u64, Natural(u64), xs, .{});
+    try #expect(is_sorted(xs));
 }

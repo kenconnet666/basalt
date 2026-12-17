@@ -144,28 +144,24 @@ pub const Buffer = struct {
     pub fn save_text(self: *const Buffer, a: mem.Allocator) ![]u8 {
         if (self.line_ending == .lf) return self.rope.to_string(a);
         var out = List(u8).init(a);
+        errdefer out.deinit();
         var c = self.rope.chunks(0);
-        const run_save_text: Fn() ![]u8 = || => {
-            while (c.valid()) : (c.next()) {
-                const v = c.text();
-                var pos: usize = 0;
-                while (pos < v.len) {
-                    const nl = v[pos..].index_of_byte('\n');
-                    if (nl == null) {
-                        out.append_slice(v[pos..]);
-                        break;
-                    }
-                    out.append_slice(v[pos .. pos + nl]);
-                    out.append_slice("\r\n");
-                    pos += nl + 1;
+        defer c.deinit(a);
+        while (c.valid()) : (c.next()) {
+            const v = c.text();
+            var pos: usize = 0;
+            while (pos < v.len) {
+                const nl = v[pos..].index_of_byte('\n');
+                if (nl == null) {
+                    out.append_slice(v[pos..]);
+                    break;
                 }
+                out.append_slice(v[pos .. pos + nl]);
+                out.append_slice("\r\n");
+                pos += nl + 1;
             }
-            return out.to_owned_slice();
-        };
-        const outcome = run_save_text();
-        c.deinit(a);
-        if (outcome) |_| {} else |_| { out.deinit(); }
-        return outcome;
+        }
+        return out.to_owned_slice();
     }
 
     // ------------------------------------------------------------ 编辑
@@ -183,33 +179,29 @@ pub const Buffer = struct {
             return &self.last;
         }
         var step = Step{};
-        const run_edit: Fn() !*const Patch = || => {
-            _ = try self.apply(edits, &step);
-            const now = if (options.time_ms != 0) options.time_ms else time.Instant.now().ns / 1000000;
-            for *t in self.redo_stack.items { t.deinit(a); }
-            self.redo_stack.clear();
-            if (!(self.try_merge(&step, options, now))) {
-                var t = Transaction{ .id = self.next_transaction, .time_ms = now, .kind = options.kind, .closed = options.kind == .other };
-                self.next_transaction += 1;
-                if (options.before) |b| t.before = b.clone(a);
-                t.steps.push(a, mem.replace(&step, .{})); // 步交给事务
-                self.undo_stack.push(a, t);
-            }
-            const t = &self.undo_stack.items[^1];
-            if (options.after) |af| {
-                t.set_after(a, af.clone(a));
-            } else if (options.before) |b| {
-                var s = b.clone(a);
-                s.transform(a, &self.last, .right);
-                t.set_after(a, s);
-            } else if (t.after) |*af| {
-                af.transform(a, &self.last, .right);
-            }
-            return &self.last;
-        };
-        const outcome = run_edit();
-        if (outcome) |_| {} else |_| { step.deinit(a); }
-        return outcome;
+        errdefer step.deinit(a);
+        _ = try self.apply(edits, &step);
+        const now = if (options.time_ms != 0) options.time_ms else time.Instant.now().ns / 1000000;
+        for *t in self.redo_stack.items { t.deinit(a); }
+        self.redo_stack.clear();
+        if (!(self.try_merge(&step, options, now))) {
+            var t = Transaction{ .id = self.next_transaction, .time_ms = now, .kind = options.kind, .closed = options.kind == .other };
+            self.next_transaction += 1;
+            if (options.before) |b| t.before = b.clone(a);
+            t.steps.push(a, mem.replace(&step, .{})); // 步交给事务
+            self.undo_stack.push(a, t);
+        }
+        const t = &self.undo_stack.items[^1];
+        if (options.after) |af| {
+            t.set_after(a, af.clone(a));
+        } else if (options.before) |b| {
+            var s = b.clone(a);
+            s.transform(a, &self.last, .right);
+            t.set_after(a, s);
+        } else if (t.after) |*af| {
+            af.transform(a, &self.last, .right);
+        }
+        return &self.last;
     }
 
     pub fn edit_one(self: *Buffer, start: usize, end: usize, s: []const u8, options: EditOptions) !*const Patch {
@@ -221,6 +213,7 @@ pub const Buffer = struct {
     pub fn reload(self: *Buffer, new_text_in: []const u8) !*const Patch {
         const a = self.a;
         var normalized: RawList(u8) = .{};
+        defer normalized.deinit(a);
         var new_text = new_text_in;
         var ending = LineEnding.lf;
         if (new_text.index_of_byte('\r') != null) {
@@ -228,22 +221,17 @@ pub const Buffer = struct {
             new_text = normalized.items;
         }
         const old = self.rope.to_string(a);
-        const hunks = diff.edits(a, old, new_text, .histogram) catch |err| { mem.free(a, old); normalized.deinit(a); return err; };
+        defer mem.free(a, old);
+        const hunks = try diff.edits(a, old, new_text, .histogram);
+        defer mem.free(a, hunks);
         var edits = List(TextEdit).init(a);
-        const run_reload: Fn() !*const Patch = || => {
-            for e in hunks { (edits.push(.{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] })); }
-            self.close_transaction();
-            const p = try self.edit(edits.items, .{});
-            self.close_transaction();
-            self.line_ending = ending;
-            return p;
-        };
-        const outcome = run_reload();
-        edits.deinit();
-        mem.free(a, hunks);
-        mem.free(a, old);
-        normalized.deinit(a);
-        return outcome;
+        defer edits.deinit();
+        for e in hunks { (edits.push(.{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] })); }
+        self.close_transaction();
+        const p = try self.edit(edits.items, .{});
+        self.close_transaction();
+        self.line_ending = ending;
+        return p;
     }
 
     // 从 version 到现在的补丁（组合起来的，调用方 deinit）；version 太旧（历史被丢掉了）时给空
@@ -300,20 +288,21 @@ pub const Buffer = struct {
     pub fn undo(self: *Buffer) !?SelectionSet {
         const a = self.a;
         var t = self.undo_stack.pop() ?? return null;
+        errdefer t.deinit(a);
         var inverse = List(TextEdit).init(a);
+        defer inverse.deinit();
         var k = t.steps.items.len;
         while (k > 0) {
             k -= 1;
             const step = &t.steps.items[k];
             inverse.clear();
             for e, i in step.edits.items, [0..) { (inverse.push(.{ .start = e.new_start, .end = e.new_end, .text = step.removed.items[i] })); }
-            _ = self.apply(inverse.items, null) catch |err| { inverse.deinit(); t.deinit(a); return err; };
+            _ = try self.apply(inverse.items, null);
         }
         self.close_transaction(); // 撤销后再打字不并进下面那一步
         var restore = if (t.before) |*b| (b.clone(a)) else cursor_at(a, &t.steps.items[0], false);
         t.closed = true;
         self.redo_stack.push(a, t);
-        inverse.deinit();
         return restore;
     }
 
@@ -321,15 +310,16 @@ pub const Buffer = struct {
     pub fn redo(self: *Buffer) !?SelectionSet {
         const a = self.a;
         var t = self.redo_stack.pop() ?? return null;
+        errdefer t.deinit(a);
         var forward = List(TextEdit).init(a);
+        defer forward.deinit();
         for *step in t.steps.items {
             forward.clear();
             for e, i in step.edits.items, [0..) { (forward.push(.{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] })); }
-            _ = self.apply(forward.items, null) catch |err| { forward.deinit(); t.deinit(a); return err; };
+            _ = try self.apply(forward.items, null);
         }
         var restore = if (t.after) |*s| (s.clone(a)) else cursor_at(a, &t.steps.items[^1], true);
         self.undo_stack.push(a, t);
-        forward.deinit();
         return restore;
     }
 
@@ -361,37 +351,33 @@ pub const Buffer = struct {
     fn apply(self: *Buffer, edits: []const TextEdit, record: ?*Step) !*const Patch {
         const a = self.a;
         var out: RawList(Edit) = .{};
-        const run_apply: Fn() !*const Patch = || => {
-            var delta: i64 = 0;
-            var prev_end: usize = 0;
-            for e in edits {
-                if (e.start > e.end or e.end > self.rope.size() or e.start < prev_end) #panic("buffer: edits out of order or out of the text");
-                prev_end = e.end;
-                if (e.start == e.end and e.text.len == 0) continue;
-                const ns = ((e.start as i64) + delta) as usize;
-                out.push(a, .{ .old_start = e.start, .old_end = e.end, .new_start = ns, .new_end = ns + e.text.len });
-                delta += (e.text.len as i64) - ((e.end - e.start) as i64);
-                if (record != null) {
-                    record.removed.push(a, self.rope.text(a, e.start, e.end));
-                    record.inserted.push(a, mem.dupe(a, u8, e.text));
-                }
+        errdefer out.deinit(a);
+        var delta: i64 = 0;
+        var prev_end: usize = 0;
+        for e in edits {
+            if (e.start > e.end or e.end > self.rope.size() or e.start < prev_end) #panic("buffer: edits out of order or out of the text");
+            prev_end = e.end;
+            if (e.start == e.end and e.text.len == 0) continue;
+            const ns = ((e.start as i64) + delta) as usize;
+            out.push(a, .{ .old_start = e.start, .old_end = e.end, .new_start = ns, .new_end = ns + e.text.len });
+            delta += (e.text.len as i64) - ((e.end - e.start) as i64);
+            if (record != null) {
+                record.removed.push(a, self.rope.text(a, e.start, e.end));
+                record.inserted.push(a, mem.dupe(a, u8, e.text));
             }
-            var i = edits.len;
-            while (i > 0) { // 从后往前改，前面的坐标不变
-                i -= 1;
-                self.rope.replace(a, edits[i].start, edits[i].end, edits[i].text);
-            }
-            if (record != null) record.edits = out.clone(a);
-            self.history.append_slice(a, out.items);
-            self.starts.push(a, self.history.items.len);
-            self.version += 1;
-            self.last.deinit(a);
-            self.last = .{ .edits = out };
-            return &self.last;
-        };
-        const outcome = run_apply();
-        if (outcome) |_| {} else |_| { out.deinit(a); }
-        return outcome;
+        }
+        var i = edits.len;
+        while (i > 0) { // 从后往前改，前面的坐标不变
+            i -= 1;
+            self.rope.replace(a, edits[i].start, edits[i].end, edits[i].text);
+        }
+        if (record != null) record.edits = out.clone(a);
+        self.history.append_slice(a, out.items);
+        self.starts.push(a, self.history.items.len);
+        self.version += 1;
+        self.last.deinit(a);
+        self.last = .{ .edits = out };
+        return &self.last;
     }
 
     // 能并进撤销栈顶的事务就并进去（step 交给它：多光标的另存一步，单个的接到上一步上、step 放掉），返回并了没有

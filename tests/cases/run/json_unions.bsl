@@ -53,43 +53,39 @@ fn show_any(v: Any) []const u8 {
 
 pub fn main() !void {
     var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     const a = arena.allocator();
 
-    const n = json.parse(Any, a, "42", .{}) catch |cause| { arena.deinit(); return cause; };
-    const t = json.parse(Any, a, "\"hi\"", .{}) catch |cause| { arena.deinit(); return cause; };
-    const z = json.parse(Any, a, "null", .{}) catch |cause| { arena.deinit(); return cause; };
-    const l = json.parse(Any, a, "[1.5, 2]", .{}) catch |cause| { arena.deinit(); return cause; };
+    const n = try json.parse(Any, a, "42", .{});
+    const t = try json.parse(Any, a, "\"hi\"", .{});
+    const z = try json.parse(Any, a, "null", .{});
+    const l = try json.parse(Any, a, "[1.5, 2]", .{});
     var buf: RawList(u8) = .{};
+    defer buf.deinit(a);
     var w = io.ListWriter{ .list = &buf, .a };
-    json.write(w.writer(), l) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
+    try json.write(w.writer(), l);
     io.println($"untagged {n.number} | {t.text} | {show_any(z)} | {buf.items}");
 
     // 标签放在哪都行：先找标签、再按那个变体读（载荷的结构体不报多出来的标签）
-    const c = json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{}) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
-    const r = json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false }) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
-    const e = json.parse(Shape, a, "{\"kind\": \"empty\"}", .{}) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
+    const c = try json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{});
+    const r = try json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false });
+    const e = try json.parse(Shape, a, "{\"kind\": \"empty\"}", .{});
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
     var out: RawList(u8) = .{};
-    const run_main: Fn() !void = || => {
-        var ow = io.ListWriter{ .list = &out, .a };
-        try json.write(ow.writer(), c);
-        try ow.writer().write(" ");
-        try json.write(ow.writer(), Shape.empty);
-        try ow.writer().write(" ");
-        try json.write(ow.writer(), Plain{ .square = 7 });
-        io.println($"write {out.items}");
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a };
+    try json.write(ow.writer(), c);
+    try ow.writer().write(" ");
+    try json.write(ow.writer(), Shape.empty);
+    try ow.writer().write(" ");
+    try json.write(ow.writer(), Plain{ .square = 7 });
+    io.println($"write {out.items}");
 
-        const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);
-        const unknown: []const u8 = if (json.parse(Shape, a, "{\"kind\": \"hexagon\"}", .{})) |_| "ok" else |err| #error_name(err);
-        io.println($"errors {missing} {unknown}");
+    const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);
+    const unknown: []const u8 = if (json.parse(Shape, a, "{\"kind\": \"hexagon\"}", .{})) |_| "ok" else |err| #error_name(err);
+    io.println($"errors {missing} {unknown}");
 
-        const sq = #union_init(Plain, "square", 9 as u32);
-        io.println($"union_init {#tag_name(sq)} {sq.square}");
-    };
-    const result = run_main();
-    out.deinit(a);
-    buf.deinit(a);
-    arena.deinit();
-    return result;
+    const sq = #union_init(Plain, "square", 9 as u32);
+    io.println($"union_init {#tag_name(sq)} {sq.square}");
 }

@@ -101,27 +101,23 @@ const Particle = struct { x: f32, y: f32, vx: f32, alive: bool };
 test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
-    const run_checks: Fn() !void = || => {
-        for i in [0..20) { (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 })); }
-        try #expect(ps.len == 20 and ps.cap >= 20);
-        for *x, v in ps.items("x"), ps.items("vx") { x.* += v; } // 只碰 x、vx 两列
-        const p = ps.get(3);
-        try #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive);
-        ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
-        try #expect(ps.items("y")[0] == 9);
-        const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
-        try #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5);
-        const last = ps.pop().!;
-        try #expect(last.x == 18.5 and ps.len == 18);
-        var alive: usize = 0;
-        for b in ps.items("alive") {
-            if (b) alive += 1;
-        }
-        try #expect(alive == 8); // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
-        ps.clear();
-        try #expect(ps.pop() == null);
-    };
-    const result = run_checks();
-    ps.deinit(a);
-    return result;
+    defer ps.deinit(a);
+    for i in [0..20) { (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 })); }
+    try #expect(ps.len == 20 and ps.cap >= 20);
+    for *x, v in ps.items("x"), ps.items("vx") { x.* += v; } // 只碰 x、vx 两列
+    const p = ps.get(3);
+    try #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive);
+    ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
+    try #expect(ps.items("y")[0] == 9);
+    const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
+    try #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5);
+    const last = ps.pop().!;
+    try #expect(last.x == 18.5 and ps.len == 18);
+    var alive: usize = 0;
+    for b in ps.items("alive") {
+        if (b) alive += 1;
+    }
+    try #expect(alive == 8); // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
+    ps.clear();
+    try #expect(ps.pop() == null);
 }

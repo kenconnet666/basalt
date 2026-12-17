@@ -90,12 +90,15 @@ fn stack_worker() void {
 pub fn main() !void {
     const a = mem.c_allocator();
 
+    defer mpmc.deinit(a);
+    defer ring.deinit(a);
     mpmc = try sync.MpmcQueue(u64).init(a, 1000); // 取整到 1024
     var ts: [8]thread.Thread(void) = undefined;
-    for i in [0..4) { ts[i] = thread.spawn(a, .{}, mpmc_producer, .{i as u64}) catch |err| { mpmc.deinit(a); return err; }; }
-    for i in [4..8) { ts[i] = thread.spawn(a, .{}, mpmc_consumer, .{}) catch |err| { mpmc.deinit(a); return err; }; }
+    for i in [0..4) { ts[i] = try thread.spawn(a, .{}, mpmc_producer, .{i as u64}); }
+    for i in [4..8) { ts[i] = try thread.spawn(a, .{}, mpmc_consumer, .{}); }
     for *t in &ts { t.join(); }
-    var small = sync.MpmcQueue(u64).init(a, 2) catch |err| { mpmc.deinit(a); return err; };
+    var small = try sync.MpmcQueue(u64).init(a, 2);
+    defer small.deinit(a);
     _ = small.push(1);
     _ = small.push(2);
     const full = small.push(3);
@@ -103,47 +106,40 @@ pub fn main() !void {
     _ = small.pop();
     io.println($"mpmc {popped} sum {popped_sum} full {full} empty {small.pop() == null}");
 
-    ring = sync.SpscRing(u32).init(a, 64) catch |err| { small.deinit(a); mpmc.deinit(a); return err; };
-    const run_main: Fn() !void = || => {
-        var p = try thread.spawn(a, .{}, spsc_producer, .{});
-        var c = try thread.spawn(a, .{}, spsc_consumer, .{});
-        p.join();
-        c.join();
-        io.println($"spsc {received} in order {in_order}");
+    ring = try sync.SpscRing(u32).init(a, 64);
+    var p = try thread.spawn(a, .{}, spsc_producer, .{});
+    var c = try thread.spawn(a, .{}, spsc_consumer, .{});
+    p.join();
+    c.join();
+    io.println($"spsc {received} in order {in_order}");
 
-        mpsc.init();
-        var ps: [4]thread.Thread(void) = undefined;
-        for *t, i in &ps, [0..) { t.* = try thread.spawn(a, .{}, mpsc_producer, .{i}); }
-        var got: u64 = 0;
-        var sum: u64 = 0;
-        while (got < 40000) {
-            if (mpsc.pop()) |n| {
-                got += 1;
-                sum += n.value;
-            }
+    mpsc.init();
+    var ps: [4]thread.Thread(void) = undefined;
+    for *t, i in &ps, [0..) { t.* = try thread.spawn(a, .{}, mpsc_producer, .{i}); }
+    var got: u64 = 0;
+    var sum: u64 = 0;
+    while (got < 40000) {
+        if (mpsc.pop()) |n| {
+            got += 1;
+            sum += n.value;
         }
-        for *t in &ps { t.join(); }
-        io.println($"mpsc {got} sum {sum}");
+    }
+    for *t in &ps { t.join(); }
+    io.println($"mpsc {got} sum {sum}");
 
-        for *n in &pool {
-            n.* = .{ .value = 0 };
-            stack.push(n);
-        }
-        var ws: [4]thread.Thread(void) = undefined;
-        for *t in &ws { t.* = try thread.spawn(a, .{}, stack_worker, .{}); }
-        for *t in &ws { t.join(); }
-        var count: u32 = 0;
-        var total: u32 = 0;
-        while (stack.pop()) |n| {
-            count += 1;
-            total += n.value;
-        }
-        io.println($"stack {count} nodes, bumps {total}");
-        _ = bumps;
-    };
-    const result = run_main();
-    ring.deinit(a);
-    small.deinit(a);
-    mpmc.deinit(a);
-    return result;
+    for *n in &pool {
+        n.* = .{ .value = 0 };
+        stack.push(n);
+    }
+    var ws: [4]thread.Thread(void) = undefined;
+    for *t in &ws { t.* = try thread.spawn(a, .{}, stack_worker, .{}); }
+    for *t in &ws { t.join(); }
+    var count: u32 = 0;
+    var total: u32 = 0;
+    while (stack.pop()) |n| {
+        count += 1;
+        total += n.value;
+    }
+    io.println($"stack {count} nodes, bumps {total}");
+    _ = bumps;
 }

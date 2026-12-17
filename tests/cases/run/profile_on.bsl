@@ -29,12 +29,13 @@ pub fn main() !void {
     prof.thread_name("main");
     const a = heap.gpa();
     const xs = mem.alloc(a, u32, 100);
+    defer mem.free(a, xs);
     var s: u32 = 0;
     var sum_zone = prof.zone(#src(), "sum");
     for *x, i in xs, [0..) { x.* = i as u32; }
     for x in xs { s += x; }
     sum_zone.deinit();
-    var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| { mem.free(a, xs); return err; };
+    var t = try thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32});
     const r = t.join();
     prof.plot("sum", s as f64);
     prof.message("done");
@@ -61,7 +62,7 @@ pub fn main() !void {
     io.print($"locks {n} {reading}\n");
 
     var steps: u32 = 0;
-    var c = co.spawn(.{}, walker, .{&steps}) catch |err| { mem.free(a, xs); return err; };
+    var c = try co.spawn(.{}, walker, .{&steps});
     while (!c.is_done()) {
         var z = prof.zone(#src(), "frame"); // resume 这边的区段：和协程里的各算各的
         c.resume();
@@ -69,14 +70,13 @@ pub fn main() !void {
     }
     io.print($"steps {steps}\n");
     c.deinit();
-    mem.free(a, xs);
 }
 
 fn walker(steps: *u32) !void {
     var z = prof.zone(#src(), "walk"); // 跨过让出的区段
+    defer z.deinit();
     for _ in [0..3) {
         steps.* += 1;
-        co.yield_now() catch |err| { z.deinit(); return err; };
+        try co.yield_now();
     }
-    z.deinit();
 }

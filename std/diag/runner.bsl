@@ -46,40 +46,36 @@ threadlocal var snapshots_taken: u32 = 0; // 这个测试里第几个 #expect_sn
 pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) !void {
     const a = mem.c_allocator();
     const text = fmt.alloc_print(a, $"{v}");
+    defer mem.free(a, text);
     snapshots_taken += 1;
     const dir = snapshot_dir(a, key);
+    defer mem.free(a, dir);
     const name = io.path.safe_name(a, current_test);
+    defer mem.free(a, name);
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt");
+    defer mem.free(a, path);
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
     const release_value: Fn() void = || => { if (old != null) mem.free(a, old); };
-    const run_expect_snapshot: Fn() !void = || => {
-        if (old != null and old.! == text) return;
-        if (bless) {
-            fsio.make_path(dir) catch {};
-            io.write_atomic(fsio, a, path, text) catch |err| {
-                io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
-                return error.expect_failed;
-            };
-            io.println($"  wrote snapshot {path}");
-            return;
-        }
-        if (old == null) {
-            io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
-            print_lines("  + ", text, 0, 20);
+    defer release_value();
+    if (old != null and old.! == text) return;
+    if (bless) {
+        fsio.make_path(dir) catch {};
+        io.write_atomic(fsio, a, path, text) catch |err| {
+            io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
             return error.expect_failed;
-        }
-        io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
-        print_diff(old.!, text);
+        };
+        io.println($"  wrote snapshot {path}");
+        return;
+    }
+    if (old == null) {
+        io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
+        print_lines("  + ", text, 0, 20);
         return error.expect_failed;
-    };
-    const result = run_expect_snapshot();
-    release_value();
-    mem.free(a, path);
-    mem.free(a, name);
-    mem.free(a, dir);
-    mem.free(a, text);
-    return result;
+    }
+    io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
+    print_diff(old.!, text);
+    return error.expect_failed;
 }
 
 // 测试文件旁边的 __snapshots__/<文件名去掉 .bsl>

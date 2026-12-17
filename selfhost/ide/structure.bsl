@@ -20,7 +20,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
     const ix = an.lines_of(unit);
     var nodes: RawList(*ast.Node) = .{};
     const decls = an.prog.units.items[unit].module.decls;
-    for d in decls { ast.walk(a, d, &nodes).!; }
+    for d in decls { ast.walk(a, d, &nodes); }
     for n in nodes.items {
         const foldable = switch (n.data) {
             .block, .container_type, .interface_type, .switch_expr, .anon_init, .typed_init => true,
@@ -86,7 +86,7 @@ fn add(a: mem.Allocator, out: *RawList(protocol.FoldingRange), first: u32, last:
 // 每个位置给一串，从里往外经 parent 连着
 pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
     var nodes: RawList(*ast.Node) = .{};
-    for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes).!; }
+    for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes); }
     const text = an.text_of(unit).bytes;
     const out = mem.alloc(a, protocol.SelectionRange, offsets.len);
     for off, k in offsets, [0..) {

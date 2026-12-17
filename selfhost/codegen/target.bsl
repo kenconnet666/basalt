@@ -285,12 +285,16 @@ import std.diag.sym.elf;
 test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保留去重分组" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);
+    defer l.deinit();
     const api = &l.api;
     init(api);
     const t = Target{ .arch = .x86_64, .os = .linux };
-    const tm = machine(api, t, t.cpu(), false) catch |cause| { l.deinit(); return cause; };
+    const tm = try machine(api, t, t.cpu(), false);
+    defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
+    defer api.context_dispose(ctx);
     const m = api.module_create_with_name_in_context("arrays", ctx);
+    defer api.dispose_module(m);
     prepare(api, m, tm);
     // ASan 有全局对象要注销时才生成清理函数。
     const word = api.int32_type_in_context(ctx);
@@ -298,86 +302,74 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     api.set_initializer(g, api.const_null(word));
     const f = api.add_function(m, "probe", api.function_type(api.void_type_in_context(ctx), null, 0, 0));
     const builder = api.create_builder_in_context(ctx);
+    defer api.dispose_builder(builder);
     api.position_builder_at_end(builder, api.append_basic_block_in_context(ctx, f, "entry"));
     _ = api.build_ret_void(builder);
-    optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage }) catch |cause| { api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    elf_init_arrays(api, m) catch |cause| { api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
+    try optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage });
+    try elf_init_arrays(api, m);
     const ir = api.print_module_to_string(m).!;
-    #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const run_checks: Fn() !void = || => {
-        const img = try elf.parse(obj);
-        try #expect((try img.section(".init_array.1")).len == 8);
-        try #expect((try img.section(".init_array.2")).len == 8);
-        try #expect((try img.section(".fini_array.1")).len == 8);
-        try #expect((try img.section(".ctors.65533")).len == 0);
-    };
-    const result = run_checks();
-    mem.free(a, obj);
-    api.dispose_message(ir);
-    api.dispose_builder(builder);
-    api.dispose_module(m);
-    api.context_dispose(ctx);
-    api.dispose_target_machine(tm);
-    l.deinit();
-    return result;
+    defer api.dispose_message(ir);
+    try #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null);
+    const obj = try emit_object(api, a, m, tm);
+    defer mem.free(a, obj);
+    const img = try elf.parse(obj);
+    try #expect((try img.section(".init_array.1")).len == 8);
+    try #expect((try img.section(".init_array.2")).len == 8);
+    try #expect((try img.section(".fini_array.1")).len == 8);
+    try #expect((try img.section(".ctors.65533")).len == 0);
 }
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);
+    defer l.deinit();
     const api = &l.api;
     init(api);
-    const tm = machine(api, platform.host, platform.host.cpu(), true) catch |cause| { l.deinit(); return cause; };
+    const tm = try machine(api, platform.host, platform.host.cpu(), true);
+    defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
+    defer api.context_dispose(ctx);
     const m = api.module_create_with_name_in_context("obj", ctx);
+    defer api.dispose_module(m);
     prepare(api, m, tm);
     // fn keep(x: i64) i64：经一个栈槽（O2 的 mem2reg 把它消掉）
     const i64_t = api.int64_type_in_context(ctx);
     var ps = [_]?*llvm.Type{i64_t};
     const f = api.add_function(m, "keep", api.function_type(i64_t, &ps, 1, 0));
     const b = api.create_builder_in_context(ctx);
+    defer api.dispose_builder(b);
     api.position_builder_at_end(b, api.append_basic_block_in_context(ctx, f, "entry"));
     const slot = api.build_alloca(b, i64_t, "x");
     _ = api.build_store(b, api.get_param(f, 0), slot);
     _ = api.build_ret(b, api.build_load2(b, i64_t, slot, ""));
-    optimize(api, m, tm, .{ .release = true }) catch |cause| { api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
+    try optimize(api, m, tm, .{ .release = true });
     const ir = api.print_module_to_string(m).!;
-    #expect(c.span(ir).index_of("alloca") == null) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; }; // 栈槽消掉了
-    const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const run_checks: Fn() !void = || => {
-        const arm = platform.host.arch == .aarch64;
-        switch (platform.host.os) {
-            .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
-            .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
-            else => {
-                const e_machine: u16 = switch (platform.host.arch) {
-                    .x86_64 => 62, // EM_X86_64
-                    .aarch64 => 183, // EM_AARCH64
-                    .riscv64 => 243, // EM_RISCV
-                    .loongarch64 => 258, // EM_LOONGARCH：两个字节（小端）
-                    .powerpc64le => 21, // EM_PPC64
-                    .s390x => 22, // EM_S390
-                    .mips64el => 8, // EM_MIPS
-                    .i686 => 3, // EM_386
-                    .armv7 => 40, // EM_ARM
-                    .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => 0, // 编译器不跑在 GPU、Cortex-M 上
-                };
-                const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
-                const at = obj[18..20].ptr;
-                const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
-                try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine);
-            },
-        }
-    };
-    const result = run_checks();
-    mem.free(a, obj);
-    api.dispose_message(ir);
-    api.dispose_builder(b);
-    api.dispose_module(m);
-    api.context_dispose(ctx);
-    api.dispose_target_machine(tm);
-    l.deinit();
-    return result;
+    defer api.dispose_message(ir);
+    try #expect(c.span(ir).index_of("alloca") == null); // 栈槽消掉了
+    const obj = try emit_object(api, a, m, tm);
+    defer mem.free(a, obj);
+    const arm = platform.host.arch == .aarch64;
+    switch (platform.host.os) {
+        .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
+        .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
+        else => {
+            const e_machine: u16 = switch (platform.host.arch) {
+                .x86_64 => 62, // EM_X86_64
+                .aarch64 => 183, // EM_AARCH64
+                .riscv64 => 243, // EM_RISCV
+                .loongarch64 => 258, // EM_LOONGARCH：两个字节（小端）
+                .powerpc64le => 21, // EM_PPC64
+                .s390x => 22, // EM_S390
+                .mips64el => 8, // EM_MIPS
+                .i686 => 3, // EM_386
+                .armv7 => 40, // EM_ARM
+                .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => 0, // 编译器不跑在 GPU、Cortex-M 上
+            };
+            const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
+            const at = obj[18..20].ptr;
+            const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
+            try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine);
+        },
+    }
 }

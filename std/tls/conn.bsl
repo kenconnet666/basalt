@@ -621,7 +621,7 @@ const Handshake = struct {
         self.p256 = crypto.P256.KeyPair.generate();
         var hello: RawList(u8) = .{};
         const first_groups = [2]u32{ group_x25519, group_p256 };
-        self.client_hello(&hello, &first_groups, "") catch |err| { hello.deinit(self.c.a); return err; };
+        self.client_hello(&hello, &first_groups, "");
         self.send_handshake(hello.items) catch |err| { hello.deinit(self.c.a); return err; };
         var sh = self.next_message(2) catch |err| { hello.deinit(self.c.a); return err; };
         var info = self.server_hello(sh) catch |err| { hello.deinit(self.c.a); return err; };
@@ -639,7 +639,7 @@ const Handshake = struct {
             self.replace_first_hello(info.suite);
             hello.clear();
             const groups = [1]u32{info.group};
-            self.client_hello(&hello, &groups, info.cookie) catch |err| { hello.deinit(self.c.a); return err; };
+            self.client_hello(&hello, &groups, info.cookie);
             self.send_handshake(hello.items) catch |err| { hello.deinit(self.c.a); return err; };
             sh = self.next_message(2) catch |err| { hello.deinit(self.c.a); return err; };
             const second = self.server_hello(sh) catch |err| { hello.deinit(self.c.a); return err; };
@@ -657,9 +657,10 @@ const Handshake = struct {
         return exit_value;
     }
 
-    fn client_hello(self: *Handshake, out: *RawList(u8), groups: []const u32, cookie: []const u8) !void {
+    fn client_hello(self: *Handshake, out: *RawList(u8), groups: []const u32, cookie: []const u8) void {
         const a = self.c.a;
         var b: RawList(u8) = .{};
+        defer b.deinit(a);
         put_int(&b, a, 0x0303, 2);
         b.append_slice(a, &self.random);
         b.push(a, 32);
@@ -671,6 +672,7 @@ const Handshake = struct {
             b.append_slice(a, &.{ 0, 6, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 1, 0 });
         }
         var ext: RawList(u8) = .{};
+        defer ext.deinit(a);
         // server_name（是 IP 时不发）
         var ipb: [16]u8 = undefined;
         const host = self.opts.host;
@@ -700,59 +702,53 @@ const Handshake = struct {
         ext.append_slice(a, &sigs);
         // key_share
         var shares: RawList(u8) = .{};
-        const run_client_hello: Fn() !void = || => {
-            for g in groups {
-                put_int(&shares, a, g, 2);
-                if (g == group_x25519) {
-                    const pk = crypto.X25519.public_key(self.x25519_secret);
-                    put_int(&shares, a, 32, 2);
-                    shares.append_slice(a, &pk);
-                } else if (g == group_p256) {
-                    var pk: [65]u8 = undefined;
-                    self.p256.public_key.to_sec1(&pk);
-                    put_int(&shares, a, 65, 2);
-                    shares.append_slice(a, &pk);
-                } else {
-                    var pk: [97]u8 = undefined;
-                    self.p384.public_key.to_sec1(&pk);
-                    put_int(&shares, a, 97, 2);
-                    shares.append_slice(a, &pk);
-                }
+        defer shares.deinit(a);
+        for g in groups {
+            put_int(&shares, a, g, 2);
+            if (g == group_x25519) {
+                const pk = crypto.X25519.public_key(self.x25519_secret);
+                put_int(&shares, a, 32, 2);
+                shares.append_slice(a, &pk);
+            } else if (g == group_p256) {
+                var pk: [65]u8 = undefined;
+                self.p256.public_key.to_sec1(&pk);
+                put_int(&shares, a, 65, 2);
+                shares.append_slice(a, &pk);
+            } else {
+                var pk: [97]u8 = undefined;
+                self.p384.public_key.to_sec1(&pk);
+                put_int(&shares, a, 97, 2);
+                shares.append_slice(a, &pk);
             }
-            put_int(&ext, a, 51, 2);
-            put_int(&ext, a, shares.items.len + 2, 2);
-            put_int(&ext, a, shares.items.len, 2);
-            ext.append_slice(a, shares.items);
-            // ALPN
-            if (self.opts.alpn.len > 0) {
-                var list = List(u8).init(a);
-                for p in self.opts.alpn {
-                    list.push(#trunc(u8, p.len));
-                    list.append_slice(p);
-                }
-                put_int(&ext, a, 16, 2);
-                put_int(&ext, a, list.items.len + 2, 2);
-                put_int(&ext, a, list.items.len, 2);
-                ext.append_slice(a, list.items);
-                list.deinit();
+        }
+        put_int(&ext, a, 51, 2);
+        put_int(&ext, a, shares.items.len + 2, 2);
+        put_int(&ext, a, shares.items.len, 2);
+        ext.append_slice(a, shares.items);
+        // ALPN
+        if (self.opts.alpn.len > 0) {
+            var list = List(u8).init(a);
+            for p in self.opts.alpn {
+                list.push(#trunc(u8, p.len));
+                list.append_slice(p);
             }
-            if (cookie.len > 0) {
-                put_int(&ext, a, 44, 2);
-                put_int(&ext, a, cookie.len + 2, 2);
-                put_int(&ext, a, cookie.len, 2);
-                ext.append_slice(a, cookie);
-            }
-            put_int(&b, a, ext.items.len, 2);
-            b.append_slice(a, ext.items);
-            out.push(a, 1);
-            put_int(out, a, b.items.len, 3);
-            out.append_slice(a, b.items);
-        };
-        const result = run_client_hello();
-        shares.deinit(a);
-        ext.deinit(a);
-        b.deinit(a);
-        return result;
+            put_int(&ext, a, 16, 2);
+            put_int(&ext, a, list.items.len + 2, 2);
+            put_int(&ext, a, list.items.len, 2);
+            ext.append_slice(a, list.items);
+            list.deinit();
+        }
+        if (cookie.len > 0) {
+            put_int(&ext, a, 44, 2);
+            put_int(&ext, a, cookie.len + 2, 2);
+            put_int(&ext, a, cookie.len, 2);
+            ext.append_slice(a, cookie);
+        }
+        put_int(&b, a, ext.items.len, 2);
+        b.append_slice(a, ext.items);
+        out.push(a, 1);
+        put_int(out, a, b.items.len, 3);
+        out.append_slice(a, b.items);
     }
 
     fn send_handshake(self: *Handshake, msg: []const u8) !void {
@@ -1018,31 +1014,27 @@ const Handshake = struct {
         if (v13) _ = try r.vec(1); // certificate_request_context
         var list = Reader{ .s = try r.vec(3) };
         var certs: RawList(x509.Certificate) = .{};
-        const run_certificates: Fn() !void = || => {
-            while (list.s.len > 0) {
-                const der = try list.vec(3);
-                if (v13) _ = try list.vec(2); // 每张证书的扩展（OCSP、SCT）不看
-                const cert = x509.Certificate.parse(der) catch |e| {
-                    self.c.cert_failure = e;
-                    return error.bad_certificate;
-                };
-                certs.push(self.c.a, cert);
-            }
-            if (certs.items.len == 0) return error.bad_certificate;
-            const now = self.opts.now ?? time.DateTime.now_utc().to_unix();
-            x509.verify_chain(certs.items, self.opts.roots, self.opts.host, now) catch |e| {
+        defer certs.deinit(self.c.a);
+        while (list.s.len > 0) {
+            const der = try list.vec(3);
+            if (v13) _ = try list.vec(2); // 每张证书的扩展（OCSP、SCT）不看
+            const cert = x509.Certificate.parse(der) catch |e| {
                 self.c.cert_failure = e;
                 return error.bad_certificate;
             };
-            const leaf = &certs.items[0];
-            if (leaf.public_key.len > key.len) return error.bad_certificate;
-            algo.* = leaf.key_algo;
-            mem.copy(key[0..leaf.public_key.len], leaf.public_key);
-            out_len.* = leaf.public_key.len;
+            certs.push(self.c.a, cert);
+        }
+        if (certs.items.len == 0) return error.bad_certificate;
+        const now = self.opts.now ?? time.DateTime.now_utc().to_unix();
+        x509.verify_chain(certs.items, self.opts.roots, self.opts.host, now) catch |e| {
+            self.c.cert_failure = e;
+            return error.bad_certificate;
         };
-        const result = run_certificates();
-        certs.deinit(self.c.a);
-        return result;
+        const leaf = &certs.items[0];
+        if (leaf.public_key.len > key.len) return error.bad_certificate;
+        algo.* = leaf.key_algo;
+        mem.copy(key[0..leaf.public_key.len], leaf.public_key);
+        out_len.* = leaf.public_key.len;
     }
 
     // TLS 1.2 的 ServerHello 以后（RFC 5246 第 7.3 节）：Certificate、ServerKeyExchange、[CertificateRequest]、ServerHelloDone；
@@ -1437,7 +1429,8 @@ const ServerHandshake = struct {
                 16 => {
                     var list = Reader{ .s = try body.vec(2) };
                     var offered = List([]const u8).init(self.c.a);
-                    while (list.s.len > 0) (offered.push(list.vec(1) catch |err| { offered.deinit(); return err; }));
+                    defer offered.deinit();
+                    while (list.s.len > 0) (offered.push(try list.vec(1)));
                     // 按服务器的偏好挑第一个客户端也给了的
                     outer: for mine in self.opts.alpn {
                         for theirs in offered.items {
@@ -1448,7 +1441,6 @@ const ServerHandshake = struct {
                             }
                         }
                     }
-                    offered.deinit();
                 },
                 else => {},
             }
@@ -1488,7 +1480,7 @@ const ServerHandshake = struct {
             const g: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else if (hello.groups & 4 != 0) group_p384 else return error.handshake_failure;
             self.base.replace_first_hello(suite);
             var hrr: RawList(u8) = .{};
-            self.server_hello(&hrr, &hrr_random, sid[0..sid_len], suite, g, "") catch |err| { hrr.deinit(self.c.a); return err; };
+            self.server_hello(&hrr, &hrr_random, sid[0..sid_len], suite, g, "");
             self.base.send_handshake(hrr.items) catch |err| { hrr.deinit(self.c.a); return err; };
             ch = self.base.next_message(1) catch |err| { hrr.deinit(self.c.a); return err; };
             hello = self.parse_hello(ch) catch |err| { hrr.deinit(self.c.a); return err; };
@@ -1540,7 +1532,7 @@ const ServerHandshake = struct {
         var random: [32]u8 = undefined;
         crypto.random_bytes(&random);
         var sh: RawList(u8) = .{};
-        self.server_hello(&sh, &random, sid[0..sid_len], suite, group, mine[0..mine_len]) catch |err| { sh.deinit(self.c.a); return err; };
+        self.server_hello(&sh, &random, sid[0..sid_len], suite, group, mine[0..mine_len]);
         self.base.send_handshake(sh.items) catch |err| { sh.deinit(self.c.a); return err; };
         if (sid_len > 0) { // 客户端在兼容中间设备的模式（给了 session id）：我们也发一个 ChangeCipherSpec
             const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
@@ -1557,9 +1549,10 @@ const ServerHandshake = struct {
         return exit_value;
     }
 
-    fn server_hello(self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) !void {
+    fn server_hello(self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) void {
         const a = self.c.a;
         var b: RawList(u8) = .{};
+        defer b.deinit(a);
         put_int(&b, a, 0x0303, 2);
         b.append_slice(a, random);
         b.push(a, #trunc(u8, sid.len));
@@ -1571,28 +1564,23 @@ const ServerHandshake = struct {
         }, 2);
         b.push(a, 0);
         var ext: RawList(u8) = .{};
-        const run_server_hello: Fn() !void = || => {
-            ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 });
-            put_int(&ext, a, 51, 2);
-            if (share.len == 0) { // HelloRetryRequest：只说要哪个组
-                put_int(&ext, a, 2, 2);
-                put_int(&ext, a, group, 2);
-            } else {
-                put_int(&ext, a, share.len + 4, 2);
-                put_int(&ext, a, group, 2);
-                put_int(&ext, a, share.len, 2);
-                ext.append_slice(a, share);
-            }
-            put_int(&b, a, ext.items.len, 2);
-            b.append_slice(a, ext.items);
-            out.push(a, 2);
-            put_int(out, a, b.items.len, 3);
-            out.append_slice(a, b.items);
-        };
-        const result = run_server_hello();
-        ext.deinit(a);
-        b.deinit(a);
-        return result;
+        defer ext.deinit(a);
+        ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 });
+        put_int(&ext, a, 51, 2);
+        if (share.len == 0) { // HelloRetryRequest：只说要哪个组
+            put_int(&ext, a, 2, 2);
+            put_int(&ext, a, group, 2);
+        } else {
+            put_int(&ext, a, share.len + 4, 2);
+            put_int(&ext, a, group, 2);
+            put_int(&ext, a, share.len, 2);
+            ext.append_slice(a, share);
+        }
+        put_int(&b, a, ext.items.len, 2);
+        b.append_slice(a, ext.items);
+        out.push(a, 2);
+        put_int(out, a, b.items.len, 3);
+        out.append_slice(a, b.items);
     }
 
     fn rest(self: *ServerHandshake, H: type, suite: Suite, shared: []const u8) !void {
@@ -1615,7 +1603,9 @@ const ServerHandshake = struct {
         const a = c.a;
         // EncryptedExtensions（ALPN）
         var ee: RawList(u8) = .{};
+        defer ee.deinit(a);
         var exts: RawList(u8) = .{};
+        defer exts.deinit(a);
         if (self.alpn_len > 0) {
             put_int(&exts, a, 16, 2);
             put_int(&exts, a, self.alpn_len + 3, 2);
@@ -1627,10 +1617,12 @@ const ServerHandshake = struct {
         put_int(&ee, a, exts.items.len + 2, 3);
         put_int(&ee, a, exts.items.len, 2);
         ee.append_slice(a, exts.items);
-        self.base.send_handshake(ee.items) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
+        try self.base.send_handshake(ee.items);
         // Certificate
         var cert: RawList(u8) = .{};
+        defer cert.deinit(a);
         var list: RawList(u8) = .{};
+        defer list.deinit(a);
         for der in self.opts.cert_chain {
             put_int(&list, a, der.len, 3);
             list.append_slice(a, der);
@@ -1641,7 +1633,7 @@ const ServerHandshake = struct {
         cert.push(a, 0);
         put_int(&cert, a, list.items.len, 3);
         cert.append_slice(a, list.items);
-        self.base.send_handshake(cert.items) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+        try self.base.send_handshake(cert.items);
         // CertificateVerify：签 64 个空格 || "TLS 1.3, server CertificateVerify" || 0 || 到 Certificate 为止的哈希
         const h_cert = self.base.transcript_hash(H);
         var content: [64 + 34 + 64]u8 = undefined;
@@ -1653,53 +1645,45 @@ const ServerHandshake = struct {
         mem.copy(content[n .. n + h_cert.len], &h_cert);
         const signed = content[0 .. n + h_cert.len];
         var sig_buf: [512]u8 = undefined;
-        const sig = self.sign(self.scheme(), signed, &sig_buf) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+        const sig = try self.sign(self.scheme(), signed, &sig_buf);
         var cv: RawList(u8) = .{};
-        const run_rest: Fn() !void = || => {
-            cv.push(a, 15);
-            put_int(&cv, a, sig.len + 4, 3);
-            put_int(&cv, a, self.scheme(), 2);
-            put_int(&cv, a, sig.len, 2);
-            cv.append_slice(a, sig);
-            try self.base.send_handshake(cv.items);
-            // 服务器的 Finished
-            const h_cv = self.base.transcript_hash(H);
-            var s_fin_key: [H.digest_len]u8 = undefined;
-            expand_label(H, &s_fin_key, &s_hs, "finished", "");
-            var verify: [H.digest_len]u8 = undefined;
-            crypto.Hmac(H).create(&verify, &h_cv, &s_fin_key);
-            var fin: [4 + 48]u8 = undefined;
-            fin[0] = 20;
-            fin[1] = 0;
-            fin[2] = 0;
-            fin[3] = #trunc(u8, H.digest_len);
-            mem.copy(fin[4 .. 4 + H.digest_len], &verify);
-            try self.base.send_handshake(fin[0 .. 4 + H.digest_len]);
-            // 应用数据的密钥（到服务器的 Finished 为止的哈希）：写的马上换，读的等客户端的 Finished
-            const h_sf = self.base.transcript_hash(H);
-            expand_label(H, &derived, &hs_secret, "derived", &empty_hash);
-            const master = crypto.Hkdf(H).extract(&derived, &zeros);
-            var c_ap: [H.digest_len]u8 = undefined;
-            var s_ap: [H.digest_len]u8 = undefined;
-            expand_label(H, &c_ap, &master, "c ap traffic", &h_sf);
-            expand_label(H, &s_ap, &master, "s ap traffic", &h_sf);
-            c.write_p = derive_protection(H, suite, &s_ap);
-            // 客户端的 Finished
-            var c_fin_key: [H.digest_len]u8 = undefined;
-            expand_label(H, &c_fin_key, &c_hs, "finished", "");
-            var want: [H.digest_len]u8 = undefined;
-            crypto.Hmac(H).create(&want, &h_sf, &c_fin_key);
-            const cfin = try self.base.next_message(20);
-            if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) return error.decrypt_error;
-            c.read_p = derive_protection(H, suite, &c_ap);
-        };
-        const result = run_rest();
-        cv.deinit(a);
-        list.deinit(a);
-        cert.deinit(a);
-        exts.deinit(a);
-        ee.deinit(a);
-        return result;
+        defer cv.deinit(a);
+        cv.push(a, 15);
+        put_int(&cv, a, sig.len + 4, 3);
+        put_int(&cv, a, self.scheme(), 2);
+        put_int(&cv, a, sig.len, 2);
+        cv.append_slice(a, sig);
+        try self.base.send_handshake(cv.items);
+        // 服务器的 Finished
+        const h_cv = self.base.transcript_hash(H);
+        var s_fin_key: [H.digest_len]u8 = undefined;
+        expand_label(H, &s_fin_key, &s_hs, "finished", "");
+        var verify: [H.digest_len]u8 = undefined;
+        crypto.Hmac(H).create(&verify, &h_cv, &s_fin_key);
+        var fin: [4 + 48]u8 = undefined;
+        fin[0] = 20;
+        fin[1] = 0;
+        fin[2] = 0;
+        fin[3] = #trunc(u8, H.digest_len);
+        mem.copy(fin[4 .. 4 + H.digest_len], &verify);
+        try self.base.send_handshake(fin[0 .. 4 + H.digest_len]);
+        // 应用数据的密钥（到服务器的 Finished 为止的哈希）：写的马上换，读的等客户端的 Finished
+        const h_sf = self.base.transcript_hash(H);
+        expand_label(H, &derived, &hs_secret, "derived", &empty_hash);
+        const master = crypto.Hkdf(H).extract(&derived, &zeros);
+        var c_ap: [H.digest_len]u8 = undefined;
+        var s_ap: [H.digest_len]u8 = undefined;
+        expand_label(H, &c_ap, &master, "c ap traffic", &h_sf);
+        expand_label(H, &s_ap, &master, "s ap traffic", &h_sf);
+        c.write_p = derive_protection(H, suite, &s_ap);
+        // 客户端的 Finished
+        var c_fin_key: [H.digest_len]u8 = undefined;
+        expand_label(H, &c_fin_key, &c_hs, "finished", "");
+        var want: [H.digest_len]u8 = undefined;
+        crypto.Hmac(H).create(&want, &h_sf, &c_fin_key);
+        const cfin = try self.base.next_message(20);
+        if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) return error.decrypt_error;
+        c.read_p = derive_protection(H, suite, &c_ap);
     }
 
     // TLS 1.2（RFC 5246 第 7.3 节）：ServerHello、Certificate、ServerKeyExchange、ServerHelloDone；
@@ -1718,6 +1702,7 @@ const ServerHandshake = struct {
         if (self.opts.tls13) mem.copy(random[24..32], "DOWNGRD\x01");
         // ServerHello
         var b: RawList(u8) = .{};
+        defer b.deinit(a);
         put_int(&b, a, 0x0303, 2);
         b.append_slice(a, &random);
         b.push(a, 0); // 空的会话 ID：不缓存会话
@@ -1729,6 +1714,7 @@ const ServerHandshake = struct {
         put_int(&b, a, suite_id, 2);
         b.push(a, 0);
         var ext: RawList(u8) = .{};
+        defer ext.deinit(a);
         ext.append_slice(a, &.{ 0, 11, 0, 2, 1, 0 }); // 点的格式：不压缩的
         if (hello.ems) (ext.append_slice(a, &.{ 0, 23, 0, 0 }));
         if (hello.reneg) (ext.append_slice(a, &.{ 0xff, 0x01, 0, 1, 0 }));
@@ -1742,22 +1728,25 @@ const ServerHandshake = struct {
         put_int(&b, a, ext.items.len, 2);
         b.append_slice(a, ext.items);
         var sh: RawList(u8) = .{};
+        defer sh.deinit(a);
         sh.push(a, 2);
         put_int(&sh, a, b.items.len, 3);
         sh.append_slice(a, b.items);
-        self.base.send_handshake(sh.items) catch |err| { sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+        try self.base.send_handshake(sh.items);
         // Certificate（1.2 的：只有证书）
         var list: RawList(u8) = .{};
+        defer list.deinit(a);
         for der in self.opts.cert_chain {
             put_int(&list, a, der.len, 3);
             list.append_slice(a, der);
         }
         var cert: RawList(u8) = .{};
+        defer cert.deinit(a);
         cert.push(a, 11);
         put_int(&cert, a, list.items.len + 3, 3);
         put_int(&cert, a, list.items.len, 3);
         cert.append_slice(a, list.items);
-        self.base.send_handshake(cert.items) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+        try self.base.send_handshake(cert.items);
         // ServerKeyExchange：挑一个组（x25519、P-256、P-384）、我们的公钥、签名
         const group: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else group_p384;
         var x_secret: [32]u8 = undefined;
@@ -1791,70 +1780,61 @@ const ServerHandshake = struct {
         var content: [64 + 4 + 255]u8 = undefined;
         const signed = ske_content(&content, &hello.random, &random, params[0 .. 4 + plen]);
         var sig_buf: [512]u8 = undefined;
-        const sig = self.sign(scheme_id, signed, &sig_buf) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+        const sig = try self.sign(scheme_id, signed, &sig_buf);
         var ske: RawList(u8) = .{};
-        const run_run12: Fn() !void = || => {
-            ske.push(a, 12);
-            put_int(&ske, a, 4 + plen + 4 + sig.len, 3);
-            ske.append_slice(a, params[0 .. 4 + plen]);
-            put_int(&ske, a, scheme_id, 2);
-            put_int(&ske, a, sig.len, 2);
-            ske.append_slice(a, sig);
-            try self.base.send_handshake(ske.items);
-            try self.base.send_handshake(&.{ 14, 0, 0, 0 }); // ServerHelloDone
-            // ClientKeyExchange：客户端的公钥，算预主密钥
-            const cke = try self.base.next_message(16);
-            var cr = Reader{ .s = cke[4..] };
-            const point = try cr.vec(1);
-            if (cr.s.len != 0) return error.decode_error;
-            var pms: [48]u8 = undefined;
-            var pms_len: usize = 0;
-            if (group == group_x25519) {
-                if (point.len != 32) return error.illegal_parameter;
-                var peer: [32]u8 = undefined;
-                mem.copy(&peer, point);
-                const sh_secret = crypto.X25519.shared(x_secret, peer) catch return error.illegal_parameter;
-                mem.copy(pms[0..32], &sh_secret);
-                pms_len = 32;
-            } else if (group == group_p256) {
-                const pk = crypto.P256.PublicKey.from_sec1(point) catch return error.illegal_parameter;
-                const sh_secret = crypto.P256.ecdh(p256.secret, pk) catch return error.illegal_parameter;
-                mem.copy(pms[0..32], &sh_secret);
-                pms_len = 32;
-            } else {
-                const pk = crypto.P384.PublicKey.from_sec1(point) catch return error.illegal_parameter;
-                const sh_secret = crypto.P384.ecdh(p384.secret, pk) catch return error.illegal_parameter;
-                mem.copy(pms[0..48], &sh_secret);
-                pms_len = 48;
-            }
-            var master: [48]u8 = undefined;
-            master12(H, &master, pms[0..pms_len], hello.ems, self.base.transcript.items, &hello.random, &random);
-            protections12(H, suite, &master, &hello.random, &random, &c.read_p, &c.write_p);
-            // 客户端的 ChangeCipherSpec（read_record 里开读的加密）、Finished
-            const want = finished12(H, &master, "client finished", self.base.transcript.items);
-            c.expect_ccs = true;
-            const cf = try self.base.next_message(20);
-            if (!c.read_enc) return error.unexpected_message;
-            if (cf.len != 16 or !crypto.timing_safe_eql(cf[4..], &want)) return error.decrypt_error;
-            if (self.base.msg_pos < self.base.msgs.items.len) return error.unexpected_message;
-            // 我们的 ChangeCipherSpec、Finished
-            const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
-            c.w.write(&ccs) catch return error.write_failed;
-            c.write_enc = true;
-            const vd = finished12(H, &master, "server finished", self.base.transcript.items);
-            var fin: [16]u8 = undefined;
-            mem.copy(fin[0..4], &.{ 20, 0, 0, 12 });
-            mem.copy(fin[4..16], &vd);
-            try self.base.send_handshake(&fin);
-        };
-        const result = run_run12();
-        ske.deinit(a);
-        cert.deinit(a);
-        list.deinit(a);
-        sh.deinit(a);
-        ext.deinit(a);
-        b.deinit(a);
-        return result;
+        defer ske.deinit(a);
+        ske.push(a, 12);
+        put_int(&ske, a, 4 + plen + 4 + sig.len, 3);
+        ske.append_slice(a, params[0 .. 4 + plen]);
+        put_int(&ske, a, scheme_id, 2);
+        put_int(&ske, a, sig.len, 2);
+        ske.append_slice(a, sig);
+        try self.base.send_handshake(ske.items);
+        try self.base.send_handshake(&.{ 14, 0, 0, 0 }); // ServerHelloDone
+        // ClientKeyExchange：客户端的公钥，算预主密钥
+        const cke = try self.base.next_message(16);
+        var cr = Reader{ .s = cke[4..] };
+        const point = try cr.vec(1);
+        if (cr.s.len != 0) return error.decode_error;
+        var pms: [48]u8 = undefined;
+        var pms_len: usize = 0;
+        if (group == group_x25519) {
+            if (point.len != 32) return error.illegal_parameter;
+            var peer: [32]u8 = undefined;
+            mem.copy(&peer, point);
+            const sh_secret = crypto.X25519.shared(x_secret, peer) catch return error.illegal_parameter;
+            mem.copy(pms[0..32], &sh_secret);
+            pms_len = 32;
+        } else if (group == group_p256) {
+            const pk = crypto.P256.PublicKey.from_sec1(point) catch return error.illegal_parameter;
+            const sh_secret = crypto.P256.ecdh(p256.secret, pk) catch return error.illegal_parameter;
+            mem.copy(pms[0..32], &sh_secret);
+            pms_len = 32;
+        } else {
+            const pk = crypto.P384.PublicKey.from_sec1(point) catch return error.illegal_parameter;
+            const sh_secret = crypto.P384.ecdh(p384.secret, pk) catch return error.illegal_parameter;
+            mem.copy(pms[0..48], &sh_secret);
+            pms_len = 48;
+        }
+        var master: [48]u8 = undefined;
+        master12(H, &master, pms[0..pms_len], hello.ems, self.base.transcript.items, &hello.random, &random);
+        protections12(H, suite, &master, &hello.random, &random, &c.read_p, &c.write_p);
+        // 客户端的 ChangeCipherSpec（read_record 里开读的加密）、Finished
+        const want = finished12(H, &master, "client finished", self.base.transcript.items);
+        c.expect_ccs = true;
+        const cf = try self.base.next_message(20);
+        if (!c.read_enc) return error.unexpected_message;
+        if (cf.len != 16 or !crypto.timing_safe_eql(cf[4..], &want)) return error.decrypt_error;
+        if (self.base.msg_pos < self.base.msgs.items.len) return error.unexpected_message;
+        // 我们的 ChangeCipherSpec、Finished
+        const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
+        c.w.write(&ccs) catch return error.write_failed;
+        c.write_enc = true;
+        const vd = finished12(H, &master, "server finished", self.base.transcript.items);
+        var fin: [16]u8 = undefined;
+        mem.copy(fin[0..4], &.{ 20, 0, 0, 12 });
+        mem.copy(fin[4..16], &vd);
+        try self.base.send_handshake(&fin);
     }
 };
 
@@ -1912,20 +1892,16 @@ fn hello12(out: *[44]u8, tail: []const u8) []const u8 {
 test "TLS 1.2 的 ServerHello：认 ECDHE_ECDSA 的套件；随机数里有降级的标记报 illegal_parameter；关了 1.2 报 protocol_version" {
     const a = testing.allocator();
     var conn = Conn{ .a, .r = undefined, .w = undefined, .rec = mem.alloc(a, u8, 1), .plain = mem.alloc(a, u8, 1) };
+    defer conn.deinit();
     var hs = Handshake{ .c = &conn, .opts = .{ .host = "x", .roots = undefined } };
-    const run_checks: Fn() !void = || => {
-        var buf: [44]u8 = undefined;
-        const ok = try hs.server_hello(hello12(&buf, "abcdefgh"));
-        try #expect(ok.v12 and !ok.rsa_auth and ok.suite == .aes128_gcm_sha256);
-        try #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x01"))) |_| false else |e| e == error.illegal_parameter);
-        try #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x00"))) |_| false else |e| e == error.illegal_parameter);
-        hs.opts.tls12 = false;
-        try #expect(if (hs.server_hello(hello12(&buf, "abcdefgh"))) |_| false else |e| e == error.protocol_version);
-    };
-    const result = run_checks();
-    hs.deinit();
-    conn.deinit();
-    return result;
+    defer hs.deinit();
+    var buf: [44]u8 = undefined;
+    const ok = try hs.server_hello(hello12(&buf, "abcdefgh"));
+    try #expect(ok.v12 and !ok.rsa_auth and ok.suite == .aes128_gcm_sha256);
+    try #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x01"))) |_| false else |e| e == error.illegal_parameter);
+    try #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x00"))) |_| false else |e| e == error.illegal_parameter);
+    hs.opts.tls12 = false;
+    try #expect(if (hs.server_hello(hello12(&buf, "abcdefgh"))) |_| false else |e| e == error.protocol_version);
 }
 
 // 本机的 TCP 上我们的客户端连我们的服务器（自签的证书当根）：四种服务器私钥、ALPN、来回一条消息、关闭；服务器关了 1.3 就是走 1.2
@@ -1955,33 +1931,29 @@ fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) !void {
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const port = l.port() catch |err| { l.close(fs); return err; };
-    var th = thread.spawn(a, .{}, echo_server, .{ l, cert, key_pem, tls13 }) catch |err| { l.close(fs); return err; };
-    const root = x509.Certificate.parse(cert) catch |err| { th.join(); l.close(fs); return err; };
+    defer l.close(fs);
+    const port = try l.port();
+    var th = try thread.spawn(a, .{}, echo_server, .{ l, cert, key_pem, tls13 });
+    defer th.join();
+    const root = try x509.Certificate.parse(cert);
     const list = [1]x509.Certificate{root};
     const roots = x509.Roots{ .certs = &list };
-    const s = io.TcpStream.connect(fs, io.Address.localhost(port)) catch |err| { th.join(); l.close(fs); return err; };
+    const s = try io.TcpStream.connect(fs, io.Address.localhost(port));
+    defer s.close(fs);
     var conn = io.stream(s, fs);
-    var t = Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "localhost", .roots = &roots, .alpn = &.{ "h2", "http/1.1" } }) catch |err| { s.close(fs); th.join(); l.close(fs); return err; };
-    const run_round_trip: Fn() !void = || => {
-        try #expect(t.alpn() == "http/1.1");
-        try #expect(t.version() == (if (tls13) 0x0304 else 0x0303));
-        try t.write("hello over tls");
-        var buf: [256]u8 = undefined;
-        var got: usize = 0;
-        while (true) {
-            const n = try t.read(buf[got..]);
-            if (n == 0) break; // 对面 close_notify 了
-            got += n;
-        }
-        try #expect(buf[0..got] == "echo: hello over tls");
-    };
-    const result = run_round_trip();
-    t.deinit();
-    s.close(fs);
-    th.join();
-    l.close(fs);
-    return result;
+    var t = try Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "localhost", .roots = &roots, .alpn = &.{ "h2", "http/1.1" } });
+    defer t.deinit();
+    try #expect(t.alpn() == "http/1.1");
+    try #expect(t.version() == (if (tls13) 0x0304 else 0x0303));
+    try t.write("hello over tls");
+    var buf: [256]u8 = undefined;
+    var got: usize = 0;
+    while (true) {
+        const n = try t.read(buf[got..]);
+        if (n == 0) break; // 对面 close_notify 了
+        got += n;
+    }
+    try #expect(buf[0..got] == "echo: hello over tls");
 }
 
 test "TLS 1.3 和 1.2：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 / RSA 的私钥，PKCS#8、SEC 1、PKCS#1 的 PEM），ALPN、来回、close_notify" {

@@ -30,7 +30,6 @@ import std.core.c;
 import std.sys;
 import .vulkan as vk;
 
-
 // 一次下发最多绑几个缓冲（描述符池按它建）
 const max_bindings: u32 = 16;
 // push constant 最多几个字节：Vulkan 保证的 maxPushConstantsSize 的最小值；管线布局都按它声明（计算核用到的是它的前面一段）
@@ -121,22 +120,18 @@ pub const Device = struct {
         const f = &self.f;
         const size: u64 = #max(n * #size_of(T), 4) as u64;
         var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
-        const run_buffer: Fn() !DeviceBuffer(T) = || => {
-            try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
-            var req = vk.MemoryRequirements{};
-            f.get_buffer_memory_requirements(self.device, b.handle, &req);
-            const want = vk.memory_host_visible | vk.memory_host_coherent;
-            const kind = self.memory_type(req.memory_type_bits, want) ?? return error.out_of_memory;
-            try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
-            try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
-            var mapped: ?*anyopaque = null;
-            try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
-            b.items = (mapped.! as [*]T)[0..n];
-            return b;
-        };
-        const outcome = run_buffer();
-        if (outcome) |_| {} else |_| { b.deinit(); }
-        return outcome;
+        errdefer b.deinit();
+        try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
+        var req = vk.MemoryRequirements{};
+        f.get_buffer_memory_requirements(self.device, b.handle, &req);
+        const want = vk.memory_host_visible | vk.memory_host_coherent;
+        const kind = self.memory_type(req.memory_type_bits, want) ?? return error.out_of_memory;
+        try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
+        try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
+        var mapped: ?*anyopaque = null;
+        try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
+        b.items = (mapped.! as [*]T)[0..n];
+        return b;
     }
 
     fn memory_type(self: *const Device, allowed: u32, want: u32) ?u32 {

@@ -160,22 +160,18 @@ fn row(ui: *Store, a: mem.Allocator, i: usize) u32 {
 test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没画的放掉" {
     const a = testing.allocator();
     var ui = Store{};
-    const run_checks: Fn() !void = || => {
-        ui.begin();
-        try #expect(checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
-        for i in [0..3) { _ = row(&ui, a, i); } // 10、11、12
-        ui.end(a);
-        try #expect(ui.len() == 4);
-        ui.begin();
-        try #expect(!(checkbox(&ui, a, true))); // 上一帧是 true，点一下变 false
-        var sum: u32 = 0;
-        for i in [0..2) { sum += (row(&ui, a, i)); } // 只画了前两个（10、12）：第三个在 end 时放掉
-        ui.end(a);
-        try #expect(sum == 22 and ui.len() == 3);
-    };
-    const result = run_checks();
-    ui.deinit(a);
-    return result;
+    defer ui.deinit(a);
+    ui.begin();
+    try #expect(checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
+    for i in [0..3) { _ = row(&ui, a, i); } // 10、11、12
+    ui.end(a);
+    try #expect(ui.len() == 4);
+    ui.begin();
+    try #expect(!(checkbox(&ui, a, true))); // 上一帧是 true，点一下变 false
+    var sum: u32 = 0;
+    for i in [0..2) { sum += (row(&ui, a, i)); } // 只画了前两个（10、12）：第三个在 end 时放掉
+    ui.end(a);
+    try #expect(sum == 22 and ui.len() == 3);
 }
 
 var measured: u32 = 0;
@@ -188,6 +184,7 @@ fn measure(text: []const u8, width: u32) u32 {
 test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
     const a = testing.allocator();
     var ui = Store{};
+    defer ui.deinit(a);
     var width: u32 = 2;
     for frame in [0..3) {
         if (frame == 2) width = 3;
@@ -198,6 +195,5 @@ test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
         });
         ui.end(a);
     }
-    #expect(measured == 2) catch |err| { ui.deinit(a); return err; };
-    ui.deinit(a);
+    try #expect(measured == 2);
 }

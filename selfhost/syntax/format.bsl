@@ -152,38 +152,34 @@ const Formatter = struct {
         self.stack.deinit(self.a);
     }
 
-    fn run(self: *Formatter, m: *const Module) ![]u8 {
+    fn run(self: *Formatter, m: *const Module) []u8 {
         var nodes: RawList(*Node) = .{};
-        const run_run: Fn() ![]u8 = || => {
-            for d in m.decls { (try ast.walk(self.a, d, &nodes)); }
-            for n in nodes.items { self.mark(n); }
-            self.operator_names();
-            var from: u32 = if (self.text.starts_with("\xEF\xBB\xBF")) 3 else 0; // BOM 不要
-            var i: usize = 0;
-            while (i < self.t.len) : (i += 1) {
-                const fresh = try self.emit_gap(from, i);
-                if (self.kind(i) == .eof) break;
-                if (!fresh and self.last != npos) (self.spaces(self.space_before(i)));
-                const j = if (self.kind(i) == .istring_begin) self.istring_end(i) else i;
-                self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]);
-                const k = self.kind(i);
-                if (is_open(k)) {
-                    self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line });
-                } else if (is_close(k) and self.stack.items.len > 0) {
-                    self.stack.items = self.stack.items[0..^1];
-                }
-                self.after_open = is_open(k);
-                self.last = j;
-                from = self.t[j].end;
-                i = j;
+        defer nodes.deinit(self.a);
+        for d in m.decls { (ast.walk(self.a, d, &nodes)); }
+        for n in nodes.items { self.mark(n); }
+        self.operator_names();
+        var from: u32 = if (self.text.starts_with("\xEF\xBB\xBF")) 3 else 0; // BOM 不要
+        var i: usize = 0;
+        while (i < self.t.len) : (i += 1) {
+            const fresh = self.emit_gap(from, i);
+            if (self.kind(i) == .eof) break;
+            if (!fresh and self.last != npos) (self.spaces(self.space_before(i)));
+            const j = if (self.kind(i) == .istring_begin) self.istring_end(i) else i;
+            self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]);
+            const k = self.kind(i);
+            if (is_open(k)) {
+                self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line });
+            } else if (is_close(k) and self.stack.items.len > 0) {
+                self.stack.items = self.stack.items[0..^1];
             }
-            self.out.push(self.a, '\n');
-            if (self.out.items.len == 1) self.out.clear(); // 空文件还是空的
-            return self.out.to_owned_slice(self.a);
-        };
-        const outcome = run_run();
-        nodes.deinit(self.a);
-        return outcome;
+            self.after_open = is_open(k);
+            self.last = j;
+            from = self.t[j].end;
+            i = j;
+        }
+        self.out.push(self.a, '\n');
+        if (self.out.items.len == 1) self.out.clear(); // 空文件还是空的
+        return self.out.to_owned_slice(self.a);
     }
 
     fn kind(self: *const Formatter, i: usize) Tok {
@@ -571,26 +567,22 @@ const Formatter = struct {
     }
 
     // 两个记号之间的注释和换行；返回下一个记号是不是另起一行
-    fn emit_gap(self: *Formatter, from: u32, next: usize) !bool {
+    fn emit_gap(self: *Formatter, from: u32, next: usize) bool {
         var after: u32 = 0;
         var cs: RawList(Comment) = .{};
-        const run_emit_gap: Fn() !bool = || => {
-            gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
-            for c in cs.items {
-                if (c.newlines == 0 and self.out.items.len > 0) {
-                    self.spaces(#max(c.spaces, 1)); // 行尾注释：空格照原样（至少一个）
-                } else {
-                    self.new_line(c.newlines, next, true);
-                }
-                self.comment(c.begin, c.end);
+        defer cs.deinit(self.a);
+        gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
+        for c in cs.items {
+            if (c.newlines == 0 and self.out.items.len > 0) {
+                self.spaces(#max(c.spaces, 1)); // 行尾注释：空格照原样（至少一个）
+            } else {
+                self.new_line(c.newlines, next, true);
             }
-            if ((after == 0 and self.out.items.len > 0) or self.kind(next) == .eof) return false; // 文件尾：最后只补一个换行
-            self.new_line(after, next, false);
-            return true;
-        };
-        const outcome = run_emit_gap();
-        cs.deinit(self.a);
-        return outcome;
+            self.comment(c.begin, c.end);
+        }
+        if ((after == 0 and self.out.items.len > 0) or self.kind(next) == .eof) return false; // 文件尾：最后只补一个换行
+        self.new_line(after, next, false);
+        return true;
     }
 
     // 一个插值字符串从开头到结尾的记号：里面（包括洞里的代码）照原样输出
@@ -610,81 +602,73 @@ const Formatter = struct {
 };
 
 // 两份文本只差在空白：记号（种类、文字、前面有没有换行）和普通注释都一样
-fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) !bool {
+fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) bool {
     var d = Diags{ .a };
+    defer d.deinit();
     const ty = lexer.lex(a, yt, &d);
-    if (d.list.items.len > 0 or tx.len != ty.len) { mem.free(a, ty); d.deinit(); return false; };
+    defer mem.free(a, ty);
+    if (d.list.items.len > 0 or tx.len != ty.len) return false;
     var cx: RawList(Comment) = .{};
+    defer cx.deinit(a);
     var cy: RawList(Comment) = .{};
+    defer cy.deinit(a);
     var kx: RawList(u8) = .{};
+    defer kx.deinit(a);
     var ky: RawList(u8) = .{};
-    const run_same_code: Fn() !bool = || => {
-        for i in [0..tx.len) {
-            if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
-            if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
-            cx.clear();
-            cy.clear();
-            var ax: u32 = 0;
-            var ay: u32 = 0;
-            gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax);
-            gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay);
-            if (cx.items.len != cy.items.len) return false;
-            for k in [0..cx.items.len) { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
-                const x_trailing = cx.items[k].newlines == 0 and (i > 0 or k > 0);
-                const y_trailing = cy.items[k].newlines == 0 and (i > 0 or k > 0);
-                kx.clear();
-                ky.clear();
-                comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx);
-                comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky);
-                if (!(kx.items == ky.items) or x_trailing != y_trailing) return false;
-            }
+    defer ky.deinit(a);
+    for i in [0..tx.len) {
+        if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
+        if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
+        cx.clear();
+        cy.clear();
+        var ax: u32 = 0;
+        var ay: u32 = 0;
+        gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax);
+        gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay);
+        if (cx.items.len != cy.items.len) return false;
+        for k in [0..cx.items.len) { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
+            const x_trailing = cx.items[k].newlines == 0 and (i > 0 or k > 0);
+            const y_trailing = cy.items[k].newlines == 0 and (i > 0 or k > 0);
+            kx.clear();
+            ky.clear();
+            comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx);
+            comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky);
+            if (!(kx.items == ky.items) or x_trailing != y_trailing) return false;
         }
-        return true;
-    };
-    const outcome = run_same_code();
-    ky.deinit(a);
-    kx.deinit(a);
-    cy.deinit(a);
-    cx.deinit(a);
-    mem.free(a, ty);
-    d.deinit();
-    return outcome;
+    }
+    return true;
 }
 
 // 格式化 text：有语法错的、格式化完记号或注释对不上原文的（格式化器的错）是 null；结果从 a 分配
-pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
+pub fn format(a: mem.Allocator, text: []const u8) ?[]u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var diags = Diags{ .a };
+    defer diags.deinit();
     const toks = lexer.lex(al, text, &diags);
     const m = parser.parse_tokens(al, text, toks, &diags);
-    if (diags.list.items.len > 0) { diags.deinit(); arena.deinit(); return null; }; // 语法错的不格式化
+    if (diags.list.items.len > 0) return null; // 语法错的不格式化
     const role = mem.alloc(al, Role, toks.len + 1);
     for *r in role { r.* = .none; }
     const snug = mem.alloc(al, bool, toks.len + 1);
     for *s in snug { s.* = false; }
     var f = Formatter{ .a, .text, .t = toks, .role, .snug };
-    const run_format: Fn() !?[]u8 = || => {
-        const out = try f.run(&m);
-        if (!(try same_code(a, text, toks, out))) {
-            mem.free(a, out);
-            return null;
-        }
-        return out;
-    };
-    const outcome = run_format();
-    f.deinit();
-    diags.deinit();
-    arena.deinit();
-    return outcome;
+    defer f.deinit();
+    const out = f.run(&m);
+    if (!(same_code(a, text, toks, out))) {
+        mem.free(a, out);
+        return null;
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
 
-fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
-    return (try format(a, text)) ?? (mem.dupe(a, u8, "<format failed>"));
+fn fmt_text(a: mem.Allocator, text: []const u8) []u8 {
+    return (format(a, text)) ?? (mem.dupe(a, u8, "<format failed>"));
 }
 
 test "自举的格式化：记号之间的空格、缩进、空行、注释、幂等（C++ 版的用例照搬）" {
@@ -705,11 +689,11 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "const x = ;", "<format failed>" },
     };
     for c in cases {
-        const got = try fmt_text(a, c[0]);
-        #expect(got == c[1]) catch |err| { mem.free(a, got); return err; };
-        const again = fmt_text(a, got) catch |err| { mem.free(a, got); return err; };
-        if (!(c[1] == "<format failed>")) (#expect(again == got) catch |err| { mem.free(a, again); mem.free(a, got); return err; });
-        mem.free(a, again);
-        mem.free(a, got);
+        const got = fmt_text(a, c[0]);
+        defer mem.free(a, got);
+        try #expect(got == c[1]);
+        const again = fmt_text(a, got);
+        defer mem.free(a, again);
+        if (!(c[1] == "<format failed>")) (try #expect(again == got));
     }
 }

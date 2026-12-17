@@ -130,40 +130,36 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         if (posix.pipe_cloexec(&fds) != 0) { parsed.deinit(t); scratch.deinit(); return error.launch_failed; };
         d.output = .{ .handle = fds[0] as i64 };
     }
-    const run_os_launch: Fn() !void = || => {
-        const pid = fork();
-        if (pid < 0) return error.launch_failed;
-        if (pid == 0) { // 子进程：只调异步信号安全的函数
-            if (d.capture) {
-                const nul = posix.open("/dev/null", 0, 0);
-                if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
-                _ = close(nul);
-            }
-            _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
-            _ = ptrace(pt_traceme, 0, 0, 0);
-            _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
-            _ = execv(path_z, argv.ptr);
-            _exit(127);
+    defer scratch.deinit();
+    defer parsed.deinit(t);
+    defer if (fds[1] >= 0) _ = close(fds[1]);
+    const pid = fork();
+    if (pid < 0) return error.launch_failed;
+    if (pid == 0) { // 子进程：只调异步信号安全的函数
+        if (d.capture) {
+            const nul = posix.open("/dev/null", 0, 0);
+            if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
+            _ = close(nul);
         }
-        d.pid = pid as u32;
-        d.tid = d.pid;
-        d.main_tid = d.pid;
-        var status: i32 = 0;
-        if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
-        _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
-        d.tids.push(a, d.pid);
-        // /proc/<pid>/mem 读内存
-        const mp = mem_path(a, d.pid) ?? return error.out_of_memory;
-        d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
-        if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
-        if (d.mem_fd < 0) return error.launch_failed;
-        d.primary.base = if (d.primary.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
-    };
-    const result = run_os_launch();
-    if (fds[1] >= 0) _ = close(fds[1]);
-    parsed.deinit(t);
-    scratch.deinit();
-    return result;
+        _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
+        _ = ptrace(pt_traceme, 0, 0, 0);
+        _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
+        _ = execv(path_z, argv.ptr);
+        _exit(127);
+    }
+    d.pid = pid as u32;
+    d.tid = d.pid;
+    d.main_tid = d.pid;
+    var status: i32 = 0;
+    if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
+    _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
+    d.tids.push(a, d.pid);
+    // /proc/<pid>/mem 读内存
+    const mp = mem_path(a, d.pid) ?? return error.out_of_memory;
+    d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
+    if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
+    if (d.mem_fd < 0) return error.launch_failed;
+    d.primary.base = if (d.primary.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
 }
 
 fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {

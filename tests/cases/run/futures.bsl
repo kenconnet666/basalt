@@ -61,8 +61,8 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 test "事件版" {
     const a = testing.allocator();
     var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |err| { ev.deinit(); return err; };
-    ev.deinit();
+    try #expect(!failed);
 }

@@ -90,30 +90,26 @@ pub fn number(data: []const u8) !u64 {
     return fmt.parse_int(u64, data, 16) catch return error.protocol;
 }
 
-fn encode(a: mem.Allocator, body: []const u8) ![]u8 {
+fn encode(a: mem.Allocator, body: []const u8) []u8 {
     const hex = "0123456789abcdef";
     var buf = List(u8).init(a);
-    const run_encode: Fn() ![]u8 = || => {
-        buf.push('$');
-        var sum: u8 = 0;
-        for ch in body {
-            const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
-            if (escape) {
-                buf.push('}');
-                sum +%= '}';
-            }
-            const b = if (escape) ch ^ 32 else ch;
-            buf.push(b);
-            sum +%= b;
+    defer buf.deinit();
+    buf.push('$');
+    var sum: u8 = 0;
+    for ch in body {
+        const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
+        if (escape) {
+            buf.push('}');
+            sum +%= '}';
         }
-        buf.push('#');
-        buf.push(hex[sum >> 4]);
-        buf.push(hex[sum & 15]);
-        return buf.to_owned_slice();
-    };
-    const outcome = run_encode();
-    buf.deinit();
-    return outcome;
+        const b = if (escape) ch ^ 32 else ch;
+        buf.push(b);
+        sum +%= b;
+    }
+    buf.push('#');
+    buf.push(hex[sum >> 4]);
+    buf.push(hex[sum & 15]);
+    return buf.to_owned_slice();
 }
 
 pub const Session = struct {
@@ -207,49 +203,45 @@ pub const Session = struct {
     }
 
     pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ![]u8 {
-        const frame = try encode(a, body);
-        self.socket.write_all(io.blocking(), frame) catch { mem.free(a, frame); return error.disconnected; };
+        const frame = encode(a, body);
+        defer mem.free(a, frame);
+        self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
         var reply: RawList(u8) = .{};
-        const run_request: Fn() ![]u8 = || => {
-            var retries: usize = 0;
-            while (true) {
-                const ch = try self.get();
-                if (ch == '+') continue;
-                if (ch == '-' and retries < 2) {
-                    retries += 1;
-                    self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
-                    continue;
-                }
-                if (ch != '$') return error.protocol;
-                try self.packet(a, &reply);
-                const msg = reply.items;
-                if (msg.len > 0 and msg[0] == 'O' and msg != "OK") {
-                    const n = (msg.len - 1) / 2;
-                    try decode(msg[1..], msg[0..n]);
-                    if (self.output) |f| {
-                        f.write_all(io.blocking(), msg[0..n]) catch return error.disconnected;
-                    } else {
-                        io.print(msg[0..n]);
-                        io.stdout().flush() catch return error.disconnected;
-                    }
-                    continue;
-                }
-                if (msg.len >= 3 and (msg[0] == 'W' or msg[0] == 'X')) self.exited = true;
-                return reply.to_owned_slice(a);
+        defer reply.deinit(a);
+        var retries: usize = 0;
+        while (true) {
+            const ch = try self.get();
+            if (ch == '+') continue;
+            if (ch == '-' and retries < 2) {
+                retries += 1;
+                self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
+                continue;
             }
-        };
-        const outcome = run_request();
-        reply.deinit(a);
-        mem.free(a, frame);
-        return outcome;
+            if (ch != '$') return error.protocol;
+            try self.packet(a, &reply);
+            const msg = reply.items;
+            if (msg.len > 0 and msg[0] == 'O' and msg != "OK") {
+                const n = (msg.len - 1) / 2;
+                try decode(msg[1..], msg[0..n]);
+                if (self.output) |f| {
+                    f.write_all(io.blocking(), msg[0..n]) catch return error.disconnected;
+                } else {
+                    io.print(msg[0..n]);
+                    io.stdout().flush() catch return error.disconnected;
+                }
+                continue;
+            }
+            if (msg.len >= 3 and (msg[0] == 'W' or msg[0] == 'X')) self.exited = true;
+            return reply.to_owned_slice(a);
+        }
     }
 
     // x86_64 和 Apple ARM64 都用小端。寄存器编号按整数写，值按目标内存字节顺序写。
     pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) !void {
         const le = #byte_swap(pc);
         const packet = fmt.alloc_print(a, $"P{index:x}={le:016x}");
-        self.ok(a, packet) catch |err| { mem.free(a, packet); return err; };
-        mem.free(a, packet);
+        defer mem.free(a, packet);
+        try self.ok(a, packet);
     }
 
     pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) !void {
@@ -263,17 +255,13 @@ import std.core.testing;
 
 test "调试协议：特殊字节转义和十六进制字段" {
     const a = testing.allocator();
-    const packet = try encode(a, "qSupported:");
-    #expect(packet == "$qSupported:#71") catch |err| { mem.free(a, packet); return err; };
-    const escaped = encode(a, "}$#*") catch |err| { mem.free(a, packet); return err; };
-    const run_checks: Fn() !void = || => {
-        try #expect(escaped.len == 12);
-        try #expect((try number(field("pid:2a;ppid:1;", "pid").!)) == 42);
-    };
-    const result = run_checks();
-    mem.free(a, escaped);
-    mem.free(a, packet);
-    return result;
+    const packet = encode(a, "qSupported:");
+    defer mem.free(a, packet);
+    try #expect(packet == "$qSupported:#71");
+    const escaped = encode(a, "}$#*");
+    defer mem.free(a, escaped);
+    try #expect(escaped.len == 12);
+    try #expect((try number(field("pid:2a;ppid:1;", "pid").!)) == 42);
 }
 
 test "调试服务子程序 rsp_fixture" {
@@ -283,40 +271,36 @@ test "调试服务子程序 rsp_fixture" {
 test "调试协议：与真实的调试服务握手、读取线程、继续并收退出码" {
     if (builtin.os != .linux and !posix.darwin) return;
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; }) ?? { arena.deinit(); return; };
-    const path = (process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
-    var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| { arena.deinit(); return err; };
-    const run_checks: Fn() !void = || => {
-        if (posix.darwin) (try s.ok(a, "qLaunchSuccess"));
-        _ = try s.request(a, "qSupported:");
-        const info = try s.request(a, "qProcessInfo");
-        try #expect((try number(field(info, "pid").!)) > 0);
-        const stop = try s.request(a, "?");
-        try #expect(stop.starts_with("T") or stop.starts_with("S"));
-        const ids = try s.request(a, "qfThreadInfo");
-        try #expect(ids.starts_with("m") and ids.len > 1);
-        // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
-        if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
-            const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
-            const descriptor = try s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
-            try #expect(field(descriptor, "generic").! == "pc");
-            var buf: [8]u8 = undefined;
-            try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
-            const pc = mem.read(u64, &buf, .little);
-            try #expect(pc != 0);
-            // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
-            try s.write_pc(a, pc_index, pc);
-            try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
-            try #expect(mem.read(u64, &buf, .little) == pc);
-            const memory = try s.request(a, fmt.alloc_print(a, $"m{pc:x},4"));
-            try decode(memory, buf[0..4]);
-        }
-        const end = try s.request(a, "c");
-        try #expect(end.starts_with("W00"));
-    };
-    const result = run_checks();
-    s.deinit();
-    arena.deinit();
-    return result;
+    const server = (try process.env_var(a, "BASALT_TEST_DEBUGSERVER")) ?? return;
+    const path = (try process.exe_path(a)).!;
+    var s = try Session.launch(a, server, path, &.{"rsp_fixture"});
+    defer s.deinit();
+    if (posix.darwin) (try s.ok(a, "qLaunchSuccess"));
+    _ = try s.request(a, "qSupported:");
+    const info = try s.request(a, "qProcessInfo");
+    try #expect((try number(field(info, "pid").!)) > 0);
+    const stop = try s.request(a, "?");
+    try #expect(stop.starts_with("T") or stop.starts_with("S"));
+    const ids = try s.request(a, "qfThreadInfo");
+    try #expect(ids.starts_with("m") and ids.len > 1);
+    // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
+    if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
+        const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
+        const descriptor = try s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
+        try #expect(field(descriptor, "generic").! == "pc");
+        var buf: [8]u8 = undefined;
+        try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        const pc = mem.read(u64, &buf, .little);
+        try #expect(pc != 0);
+        // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
+        try s.write_pc(a, pc_index, pc);
+        try decode(try s.request(a, fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        try #expect(mem.read(u64, &buf, .little) == pc);
+        const memory = try s.request(a, fmt.alloc_print(a, $"m{pc:x},4"));
+        try decode(memory, buf[0..4]);
+    }
+    const end = try s.request(a, "c");
+    try #expect(end.starts_with("W00"));
 }

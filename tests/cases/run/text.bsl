@@ -30,34 +30,51 @@ pub fn main() !void {
     io.println("");
 
     const nfc = try text.normalize(a, "e\u{301}", .nfc); // → é（U+00E9）
-    const nfd = text.normalize(a, "\u{E9}", .nfd) catch |err| { mem.free(a, nfc); return err; }; // → e + U+0301
-    const jamo = text.normalize(a, "\u{D55C}\u{AE00}", .nfd) catch |err| { mem.free(a, nfd); mem.free(a, nfc); return err; }; // 한글 → 六个字母
-    const back = text.normalize(a, jamo, .nfc) catch |err| { mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
+    defer mem.free(a, nfc);
+    const nfd = try text.normalize(a, "\u{E9}", .nfd); // → e + U+0301
+    defer mem.free(a, nfd);
+    const jamo = try text.normalize(a, "\u{D55C}\u{AE00}", .nfd); // 한글 → 六个字母
+    defer mem.free(a, jamo);
+    const back = try text.normalize(a, jamo, .nfc);
+    defer mem.free(a, back);
     io.println($"nfc {nfc.len} {nfd.len} nfd {jamo.len} {text.count(jamo)} hangul {back == "\u{D55C}\u{AE00}"}");
 
-    const up = text.to_upper(a, "stra\u{DF}e") catch |err| { mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const low = text.to_lower(a, "\u{130}") catch |err| { mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
+    const up = try text.to_upper(a, "stra\u{DF}e");
+    defer mem.free(a, up);
+    const low = try text.to_lower(a, "\u{130}");
+    defer mem.free(a, low);
     const f1 = text.eql_fold("Stra\u{DF}e", "STRASSE");
     const f2 = text.eql_fold("\u{3A3}\u{391}\u{3A3}", "\u{3C3}\u{3B1}\u{3C2}"); // ΣΑΣ / σας
     const f3 = text.eql_fold("abc", "abd");
     io.println($"case {up} \u{130}→{low} {low.len} fold {f1} {f2} {f3}");
     // 词尾的 Σ 小写是 ς（前面有字母、后面没有），单独的、词中间的是 σ；撇号不算断开
-    const sg = text.to_lower(a, "\u{39F}\u{394}\u{39F}\u{3A3} \u{3A3}\u{391}\u{3A3} \u{3A3}") catch |err| { mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const ap = text.to_lower(a, "\u{3A3}'\u{3A3}") catch |err| { mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
+    const sg = try text.to_lower(a, "\u{39F}\u{394}\u{39F}\u{3A3} \u{3A3}\u{391}\u{3A3} \u{3A3}");
+    defer mem.free(a, sg);
+    const ap = try text.to_lower(a, "\u{3A3}'\u{3A3}");
+    defer mem.free(a, ap);
     io.println($"sigma {sg} {ap}");
     // 兼容的规范化：连字 ﬃ、全角的数字、上标换成普通的；NFKC 把半角的カ和浊点合成ガ，NFKD 拆成两个
-    const k1 = text.normalize(a, "\u{FB03}\u{FF12}\u{FF15}", .nfkc) catch |err| { mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const k2 = text.normalize(a, "\u{B2}", .nfc) catch |err| { mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const k3 = text.normalize(a, "\u{B2}", .nfkc) catch |err| { mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const k4 = text.normalize(a, "\u{FF76}\u{FF9E}", .nfkc) catch |err| { mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const k5 = text.normalize(a, "\u{FF76}\u{FF9E}", .nfkd) catch |err| { mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
+    const k1 = try text.normalize(a, "\u{FB03}\u{FF12}\u{FF15}", .nfkc);
+    defer mem.free(a, k1);
+    const k2 = try text.normalize(a, "\u{B2}", .nfc);
+    defer mem.free(a, k2);
+    const k3 = try text.normalize(a, "\u{B2}", .nfkc);
+    defer mem.free(a, k3);
+    const k4 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkc);
+    defer mem.free(a, k4);
+    const k5 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkd);
+    defer mem.free(a, k5);
     io.println($"nfkc {k1} {k2} {k3} {k4} nfkd {text.count(k5) + 1}");
     // 土耳其语：I → ı、İ → i、I 加 U+0307 → i（隔着不是 0 / 230 类的不算）、i → İ；通用的规则里 I → i
-    const t1 = text.to_lower_turkic(a, "Istanbul") catch |err| { mem.free(a, k5); mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const t2 = text.to_lower_turkic(a, "\u{130}stanbul") catch |err| { mem.free(a, t1); mem.free(a, k5); mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const t3 = text.to_lower_turkic(a, "I\u{307}\u{301}") catch |err| { mem.free(a, t2); mem.free(a, t1); mem.free(a, k5); mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const t4 = text.to_upper_turkic(a, "izin") catch |err| { mem.free(a, t3); mem.free(a, t2); mem.free(a, t1); mem.free(a, k5); mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
-    const t5 = text.to_lower(a, "I") catch |err| { mem.free(a, t4); mem.free(a, t3); mem.free(a, t2); mem.free(a, t1); mem.free(a, k5); mem.free(a, k4); mem.free(a, k3); mem.free(a, k2); mem.free(a, k1); mem.free(a, ap); mem.free(a, sg); mem.free(a, low); mem.free(a, up); mem.free(a, back); mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };
+    const t1 = try text.to_lower_turkic(a, "Istanbul");
+    defer mem.free(a, t1);
+    const t2 = try text.to_lower_turkic(a, "\u{130}stanbul");
+    defer mem.free(a, t2);
+    const t3 = try text.to_lower_turkic(a, "I\u{307}\u{301}");
+    defer mem.free(a, t3);
+    const t4 = try text.to_upper_turkic(a, "izin");
+    defer mem.free(a, t4);
+    const t5 = try text.to_lower(a, "I");
     io.println($"turkic {t1} {t2} {t3} {t4} general {t5}");
 
     io.println($"width {text.width("\u{4E2D}a\u{301}b")} {text.char_width(0x301) + 1} {text.char_width(0x1F600)}");
@@ -91,23 +108,6 @@ pub fn main() !void {
     const ko2 = breaks_with(hangul, .{ .keep_hangul = true });
     io.println($"tailor {kj1.text()} / {kj2.text()} | {ko1.text()} / {ko2.text()}");
     mem.free(a, t5);
-    mem.free(a, t4);
-    mem.free(a, t3);
-    mem.free(a, t2);
-    mem.free(a, t1);
-    mem.free(a, k5);
-    mem.free(a, k4);
-    mem.free(a, k3);
-    mem.free(a, k2);
-    mem.free(a, k1);
-    mem.free(a, ap);
-    mem.free(a, sg);
-    mem.free(a, low);
-    mem.free(a, up);
-    mem.free(a, back);
-    mem.free(a, jamo);
-    mem.free(a, nfd);
-    mem.free(a, nfc);
 }
 
 // 用 | 连起来的几段（定长的缓冲，够用例用）

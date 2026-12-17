@@ -25,26 +25,22 @@ pub fn main() void {
 
 fn run() !void {
     var arena = mem.Arena.init(mem.c_allocator());
-    const run_run: Fn() !void = || => {
-        const a = arena.allocator();
-        const env = try json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{});
-        io.print($"id {env.id.integer} method {env.method} params {env.params.text}\n");
-        const pos = try json.parse(Pos, a, env.params.text, .{});
-        io.print($"line {pos.line} col {pos.col}\n");
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env = try json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{});
+    io.print($"id {env.id.integer} method {env.method} params {env.params.text}\n");
+    const pos = try json.parse(Pos, a, env.params.text, .{});
+    io.print($"line {pos.line} col {pos.col}\n");
 
-        const all = try json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{});
-        io.print("kinds:");
-        for v in all.array { io.print($" {#tag_name(v)}"); }
-        io.print("\n");
-        var buf: [256]u8 = undefined;
-        var w = io.FixedWriter.init(buf[0..]);
-        try json.write(w.writer(), all);
-        io.print($"back: {w.written()}\n");
-        const k = all.array[6].get("k");
-        if (k == null) return error.missing;
-        io.print($"get k = {k.string}\n");
-    };
-    const result = run_run();
-    arena.deinit();
-    return result;
+    const all = try json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{});
+    io.print("kinds:");
+    for v in all.array { io.print($" {#tag_name(v)}"); }
+    io.print("\n");
+    var buf: [256]u8 = undefined;
+    var w = io.FixedWriter.init(buf[0..]);
+    try json.write(w.writer(), all);
+    io.print($"back: {w.written()}\n");
+    const k = all.array[6].get("k");
+    if (k == null) return error.missing;
+    io.print($"get k = {k.string}\n");
 }

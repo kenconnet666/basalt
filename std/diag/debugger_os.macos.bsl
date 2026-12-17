@@ -68,50 +68,46 @@ fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) 
 
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     var scratch = mem.Arena.init(mem.c_allocator());
+    defer scratch.deinit();
     const a = scratch.allocator();
-    const tool = server_path(a) catch |err| { scratch.deinit(); return err; };
+    const tool = try server_path(a);
     const line = fmt.alloc_print(a, $"_ {args}");
-    var parsed = process.split_command_line(a, line) catch { scratch.deinit(); return error.out_of_memory; };
-    const run_os_launch: Fn() !void = || => {
-        const s = mem.create(d.a, remote_protocol.Session);
-        s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
-            io.eprintln($"error: starting {tool}: {#error_name(e)}");
-            mem.destroy(d.a, s);
-            return error.launch_failed;
-        };
-        d.remote = s;
-        if (d.capture) {
-            var fds: [2]i32 = undefined;
-            if (posix.pipe_cloexec(&fds) != 0) return error.system_error;
-            d.output = .{ .handle = fds[0] as i64 };
-            s.output = .{ .handle = fds[1] as i64 };
-        }
-        // 已连接的 fd 上，debugserver 启动目标后的第一个请求应为 qLaunchSuccess。
-        // 先读启动错误，避免把后续的断开连接误报为查不到进程号。
-        _ = try handshake(s, a, "qLaunchSuccess");
-        _ = try handshake(s, a, "qSupported:");
-        const info = try handshake(s, a, "qProcessInfo");
-        const pid = remote_protocol.field(info, "pid");
-        if (pid == null) {
-            io.eprintln("error: debugserver qProcessInfo returned no process id");
-            return error.launch_failed;
-        }
-        d.pid = fmt.parse_int(u32, pid, 16) catch {
-            io.eprintln("error: debugserver qProcessInfo returned an invalid process id");
-            return error.launch_failed;
-        };
-        const stop = try handshake(s, a, "?");
-        try threads_at_stop(d, a, stop);
-        d.main_tid = d.tid;
-        const loaded = try loaded_images(s, a);
-        const exe_image = remote_protocol.executable(loaded) ?? return error.no_symbols;
-        try relocate_macho(&d.primary, exe_image);
-        refresh_macho(d, loaded);
+    var parsed = process.split_command_line(a, line) catch return error.out_of_memory;
+    defer parsed.deinit(a);
+    const s = mem.create(d.a, remote_protocol.Session);
+    s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
+        io.eprintln($"error: starting {tool}: {#error_name(e)}");
+        mem.destroy(d.a, s);
+        return error.launch_failed;
     };
-    const result = run_os_launch();
-    parsed.deinit(a);
-    scratch.deinit();
-    return result;
+    d.remote = s;
+    if (d.capture) {
+        var fds: [2]i32 = undefined;
+        if (posix.pipe_cloexec(&fds) != 0) return error.system_error;
+        d.output = .{ .handle = fds[0] as i64 };
+        s.output = .{ .handle = fds[1] as i64 };
+    }
+    // 已连接的 fd 上，debugserver 启动目标后的第一个请求应为 qLaunchSuccess。
+    // 先读启动错误，避免把后续的断开连接误报为查不到进程号。
+    _ = try handshake(s, a, "qLaunchSuccess");
+    _ = try handshake(s, a, "qSupported:");
+    const info = try handshake(s, a, "qProcessInfo");
+    const pid = remote_protocol.field(info, "pid");
+    if (pid == null) {
+        io.eprintln("error: debugserver qProcessInfo returned no process id");
+        return error.launch_failed;
+    }
+    d.pid = fmt.parse_int(u32, pid, 16) catch {
+        io.eprintln("error: debugserver qProcessInfo returned an invalid process id");
+        return error.launch_failed;
+    };
+    const stop = try handshake(s, a, "?");
+    try threads_at_stop(d, a, stop);
+    d.main_tid = d.tid;
+    const loaded = try loaded_images(s, a);
+    const exe_image = remote_protocol.executable(loaded) ?? return error.no_symbols;
+    try relocate_macho(&d.primary, exe_image);
+    refresh_macho(d, loaded);
 }
 
 pub fn os_close(d: *Debugger) void {
@@ -232,45 +228,41 @@ pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) !void {
 
 fn advance_remote(d: *Debugger, single: bool) !Event {
     var scratch = mem.Arena.init(mem.c_allocator());
-    const run_advance_remote: Fn() !Event = || => {
-        const t = scratch.allocator();
-        const cmd = if (single) fmt.alloc_print(t, $"vCont;s:{d.tid:x}") else "c";
-        const reply = d.remote.!.request(t, cmd) catch return error.system_error;
-        if (reply.len < 3) return error.system_error;
-        const code = fmt.parse_int(u32, reply[1..3], 16) catch return error.system_error;
-        if (reply[0] == 'W' or reply[0] == 'X') {
-            d.done = true;
-            return .{ .exited = if (reply[0] == 'X') 128 + code else code };
-        }
-        try threads_at_stop(d, t, reply);
-        if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
-        const pc = try d.pc();
-        if (code == 5) {
-            for *bp in d.bps.items {
-                if (bp.addr == pc and bp.inserted) {
-                    os_remove(d, bp);
-                    if (bp.inserted) return error.system_error;
-                    d.at_bp = bp.addr;
-                    return .{ .breakpoint = bp.id };
-                }
+    defer scratch.deinit();
+    const t = scratch.allocator();
+    const cmd = if (single) fmt.alloc_print(t, $"vCont;s:{d.tid:x}") else "c";
+    const reply = d.remote.!.request(t, cmd) catch return error.system_error;
+    if (reply.len < 3) return error.system_error;
+    const code = fmt.parse_int(u32, reply[1..3], 16) catch return error.system_error;
+    if (reply[0] == 'W' or reply[0] == 'X') {
+        d.done = true;
+        return .{ .exited = if (reply[0] == 'X') 128 + code else code };
+    }
+    try threads_at_stop(d, t, reply);
+    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
+    const pc = try d.pc();
+    if (code == 5) {
+        for *bp in d.bps.items {
+            if (bp.addr == pc and bp.inserted) {
+                os_remove(d, bp);
+                if (bp.inserted) return error.system_error;
+                d.at_bp = bp.addr;
+                return .{ .breakpoint = bp.id };
             }
-            if (remote_protocol.field(reply[3..], "watch")) |raw| {
-                const at = remote_protocol.number(raw) catch return error.system_error;
-                for w in d.watches.items {
-                    if (at >= w.addr and at - w.addr < w.len) return .{ .watchpoint = w.id };
-                }
-            }
-            if (single) return .stepped;
-            // LLVM 的 debugtrap 是 brk #0xf000，ARM64 的异常 PC 还在这条指令上。
-            // 只越过这一种，不能跳过普通断点、单步目标或 trap 生成的其他 brk。
-            var insn: [4]u8 = undefined;
-            d.pending_exception = os_mem_read(d, pc, &insn) and mem.read(u32, &insn, .little) == 0xd43e0000;
         }
-        return .{ .exception = .{ .code, .address = pc, .first_chance = true } };
-    };
-    const outcome = run_advance_remote();
-    scratch.deinit();
-    return outcome;
+        if (remote_protocol.field(reply[3..], "watch")) |raw| {
+            const at = remote_protocol.number(raw) catch return error.system_error;
+            for w in d.watches.items {
+                if (at >= w.addr and at - w.addr < w.len) return .{ .watchpoint = w.id };
+            }
+        }
+        if (single) return .stepped;
+        // LLVM 的 debugtrap 是 brk #0xf000，ARM64 的异常 PC 还在这条指令上。
+        // 只越过这一种，不能跳过普通断点、单步目标或 trap 生成的其他 brk。
+        var insn: [4]u8 = undefined;
+        d.pending_exception = os_mem_read(d, pc, &insn) and mem.read(u32, &insn, .little) == 0xd43e0000;
+    }
+    return .{ .exception = .{ .code, .address = pc, .first_chance = true } };
 }
 
 pub fn os_resume(d: *Debugger, single: bool) !Event {

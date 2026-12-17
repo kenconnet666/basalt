@@ -243,66 +243,62 @@ fn normalize(a: mem.Allocator, s: []const u8) []u8 {
 fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
     var src = io.BytesReader.init(input);
     var out: RawList(u8) = .{};
+    defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
     var srv = Server.init(a, src.reader(), w.writer(), .{});
-    const run_serve: Fn() ![]u8 = || => {
-        while (try srv.next()) |req| {
-            if (req.head.target == "/stream") {
-                const bw = try req.respond_stream(200, &.{});
-                try bw.write("part1,");
-                try bw.write("part2");
-                try bw.finish();
-                continue;
-            }
-            if (req.head.target == "/ignore") {
-                try req.respond(204, &.{}, "");
-                continue;
-            }
-            const data = try req.read_all(a, 1 << 20);
-            var reply: RawList(u8) = .{};
-            var rw = io.ListWriter{ .list = &reply, .a };
-            rw.writer().print($"{req.head.method_text} {req.head.target} {data}") catch |err| { reply.deinit(a); mem.free(a, data); return err; };
-            req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items) catch |err| { reply.deinit(a); mem.free(a, data); return err; };
-            reply.deinit(a);
-            mem.free(a, data);
+    defer srv.deinit();
+    while (try srv.next()) |req| {
+        if (req.head.target == "/stream") {
+            const bw = try req.respond_stream(200, &.{});
+            try bw.write("part1,");
+            try bw.write("part2");
+            try bw.finish();
+            continue;
         }
-        return normalize(a, out.items);
-    };
-    const outcome = run_serve();
-    srv.deinit();
-    out.deinit(a);
-    return outcome;
+        if (req.head.target == "/ignore") {
+            try req.respond(204, &.{}, "");
+            continue;
+        }
+        const data = try req.read_all(a, 1 << 20);
+        defer mem.free(a, data);
+        var reply: RawList(u8) = .{};
+        defer reply.deinit(a);
+        var rw = io.ListWriter{ .list = &reply, .a };
+        try rw.writer().print($"{req.head.method_text} {req.head.target} {data}");
+        try req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items);
+    }
+    return normalize(a, out.items);
 }
 
 test "http 服务器：连着发的请求、按长度和分块的正文、没读的正文读掉、HEAD、流着回" {
     const a = testing.allocator();
     const input = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloPOST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nTrailer: x\r\n\r\nPOST /ignore HTTP/1.1\r\nContent-Length: 3\r\n\r\nxyzHEAD /h HTTP/1.1\r\n\r\nGET /stream HTTP/1.1\r\n\r\nGET /last HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
     const got = try serve(a, input);
+    defer mem.free(a, got);
     const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\n6\r\npart1,\r\n5\r\npart2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
-    #expect(got == want) catch |err| { mem.free(a, got); return err; };
-    mem.free(a, got);
+    try #expect(got == want);
 }
 
 test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完就关；100-continue" {
     const a = testing.allocator();
     const bad = try serve(a, "GET / HTTP/1.1\r\nBad Header: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n");
-    #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch |err| { mem.free(a, bad); return err; };
-    const v2 = serve(a, "GET / HTTP/2.0\r\n\r\n") catch |err| { mem.free(a, bad); return err; };
-    #expect(v2.starts_with("HTTP/1.1 505 ")) catch |err| { mem.free(a, v2); mem.free(a, bad); return err; };
+    defer mem.free(a, bad);
+    try #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    const v2 = try serve(a, "GET / HTTP/2.0\r\n\r\n");
+    defer mem.free(a, v2);
+    try #expect(v2.starts_with("HTTP/1.1 505 "));
     var big = List(u8).init(a);
+    defer big.deinit();
     big.append_slice("GET / HTTP/1.1\r\nX: ");
     for _ in [0..20000) { (big.push('a')); }
     big.append_slice("\r\n\r\n");
-    const huge = serve(a, big.items) catch |err| { big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(huge.starts_with("HTTP/1.1 431 ")) catch |err| { mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    const old = serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n") catch |err| { mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    const cont = serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok") catch |err| { mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok")) catch |err| { mem.free(a, cont); mem.free(a, old); mem.free(a, huge); big.deinit(); mem.free(a, v2); mem.free(a, bad); return err; };
-    mem.free(a, cont);
-    mem.free(a, old);
-    mem.free(a, huge);
-    big.deinit();
-    mem.free(a, v2);
-    mem.free(a, bad);
+    const huge = try serve(a, big.items);
+    defer mem.free(a, huge);
+    try #expect(huge.starts_with("HTTP/1.1 431 "));
+    const old = try serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n");
+    defer mem.free(a, old);
+    try #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ");
+    const cont = try serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    defer mem.free(a, cont);
+    try #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok"));
 }

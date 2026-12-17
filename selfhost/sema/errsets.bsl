@@ -319,7 +319,7 @@ fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_m
 fn has_errdefer(w: *World, body: *ast.Node) bool {
     var all: RawList(*ast.Node) = .{};
     defer all.deinit(w.a);
-    ast.walk(w.a, body, &all) catch return true;
+    ast.walk(w.a, body, &all);
     for n in all.items {
         if (n.data is .defer_stmt d) {
             if (d.on_error) return true;

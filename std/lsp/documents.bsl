@@ -215,20 +215,16 @@ pub const Documents = struct {
     }
 
     // 拷一份（从 a 分配）；没开着是 null
-    pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) !?Snapshot {
+    pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) ?Snapshot {
         var g = self.lock.lock(self.fs);
-        const run_get: Fn() !?Snapshot = || => {
-            const d = self.map.get_ptr(uri) ?? return null;
-            return Snapshot{
-                .uri = mem.dupe(a, u8, d.uri),
-                .language_id = mem.dupe(a, u8, d.language_id),
-                .version = d.version,
-                .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items), .lines = mem.dupe(a, u32, d.lines) },
-            };
+        defer g.deinit();
+        const d = self.map.get_ptr(uri) ?? return null;
+        return Snapshot{
+            .uri = mem.dupe(a, u8, d.uri),
+            .language_id = mem.dupe(a, u8, d.language_id),
+            .version = d.version,
+            .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items), .lines = mem.dupe(a, u32, d.lines) },
         };
-        const outcome = run_get();
-        g.deinit();
-        return outcome;
     }
 
     pub fn contains(self: *Documents, uri: []const u8) bool {
@@ -291,25 +287,21 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) []u8 {
 // 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
 pub fn path_to_uri(a: mem.Allocator, path: []const u8) ![]u8 {
     var out = List(u8).init(a);
-    const run_path_to_uri: Fn() ![]u8 = || => {
-        out.append_slice(if (path.len > 0 and path[0] == '/') "file://" else "file:///");
-        const digits = "0123456789ABCDEF";
-        for c0 in path {
-            const c = if (c0 == '\\') '/' else c0;
-            const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
-            if (plain) {
-                out.push(c);
-            } else {
-                out.push('%');
-                out.push(digits[c >> 4]);
-                out.push(digits[c & 15]);
-            }
+    errdefer out.deinit();
+    out.append_slice(if (path.len > 0 and path[0] == '/') "file://" else "file:///");
+    const digits = "0123456789ABCDEF";
+    for c0 in path {
+        const c = if (c0 == '\\') '/' else c0;
+        const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
+        if (plain) {
+            out.push(c);
+        } else {
+            out.push('%');
+            out.push(digits[c >> 4]);
+            out.push(digits[c & 15]);
         }
-        return out.to_owned_slice();
-    };
-    const outcome = run_path_to_uri();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    }
+    return out.to_owned_slice();
 }
 
 // ---------------------------------------------------------------- 测试
@@ -344,50 +336,42 @@ test "位置和偏移：UTF-16 数码元（😀 占 2）、UTF-8 数字节、UTF
 test "文档表：打开、增量改（跨行、插入、删除、整篇换）、版本、拷贝不受后面的改动影响、关掉" {
     const a = testing.allocator();
     var docs = Documents.init(io.blocking(), a);
-    docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" }) catch |err| { docs.deinit(); return err; };
+    defer docs.deinit();
+    try docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" });
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() !void = || => {
-        const before = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
-        const changes = [_]protocol.TextDocumentContentChangeEvent{
-            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
-            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
-            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
-        };
-        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
-        const after = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
-        try #expect(after.version == 2);
-        try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
-        try #expect(after.text.lines.len == 3);
-        try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
-        const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
-        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
-        try #expect((try docs.get(arena.allocator(), "file:///a.bsl")).!.text.bytes == "x");
-        docs.close("file:///a.bsl");
-        try #expect(docs.len() == 0);
-        try #expect((try docs.get(arena.allocator(), "file:///a.bsl")) == null);
+    defer arena.deinit();
+    const before = (docs.get(arena.allocator(), "file:///a.bsl")).!;
+    const changes = [_]protocol.TextDocumentContentChangeEvent{
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
     };
-    const result = run_checks();
-    arena.deinit();
-    docs.deinit();
-    return result;
+    docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
+    const after = (docs.get(arena.allocator(), "file:///a.bsl")).!;
+    try #expect(after.version == 2);
+    try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
+    try #expect(after.text.lines.len == 3);
+    try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
+    const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
+    docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
+    try #expect((docs.get(arena.allocator(), "file:///a.bsl")).!.text.bytes == "x");
+    docs.close("file:///a.bsl");
+    try #expect(docs.len() == 0);
+    try #expect((docs.get(arena.allocator(), "file:///a.bsl")) == null);
 }
 
 test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头的 /" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        if (io.path.drive_letters) {
-            try #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");
-            try #expect((uri_to_path(a, "file:///c%3A/x/y.bsl")) == "C:/x/y.bsl");
-            try #expect((uri_to_path(a, "file:///c:/x/y.bsl")) == "C:/x/y.bsl");
-            try #expect((try path_to_uri(a, "C:\\x\\a b.bsl")) == "file:///C:/x/a%20b.bsl");
-        } else {
-            try #expect((uri_to_path(a, "file:///home/x/a%20b.bsl")) == "/home/x/a b.bsl");
-            try #expect((try path_to_uri(a, "/home/x/a b.bsl")) == "file:///home/x/a%20b.bsl");
-        }
-        try #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl")) != "");
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (io.path.drive_letters) {
+        try #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");
+        try #expect((uri_to_path(a, "file:///c%3A/x/y.bsl")) == "C:/x/y.bsl");
+        try #expect((uri_to_path(a, "file:///c:/x/y.bsl")) == "C:/x/y.bsl");
+        try #expect((try path_to_uri(a, "C:\\x\\a b.bsl")) == "file:///C:/x/a%20b.bsl");
+    } else {
+        try #expect((uri_to_path(a, "file:///home/x/a%20b.bsl")) == "/home/x/a b.bsl");
+        try #expect((try path_to_uri(a, "/home/x/a b.bsl")) == "file:///home/x/a%20b.bsl");
+    }
+    try #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl")) != "");
 }

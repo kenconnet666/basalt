@@ -19,61 +19,61 @@ import engine.buffer.{Buffer, TextEdit};
 test "读入时 \\r\\n 换成 \\n、记下多数的行尾，存盘换回" {
     const a = testing.allocator();
     var b = Buffer.init(a, "a\r\nb\r\nc\n");
-    #expect(b.text().equals("a\nb\nc\n")) catch |err| { b.deinit(); return err; };
-    #expect(b.line_ending == .crlf) catch |err| { b.deinit(); return err; };
-    const saved = b.save_text(a) catch |err| { b.deinit(); return err; };
-    #expect(saved == "a\r\nb\r\nc\r\n") catch |err| { mem.free(a, saved); b.deinit(); return err; };
+    defer b.deinit();
+    try #expect(b.text().equals("a\nb\nc\n"));
+    try #expect(b.line_ending == .crlf);
+    const saved = try b.save_text(a);
+    defer mem.free(a, saved);
+    try #expect(saved == "a\r\nb\r\nc\r\n");
     var m = Buffer.init(a, "x\ny\nz\r\nold\rmac");
-    #expect(m.line_ending == .lf) catch |err| { m.deinit(); mem.free(a, saved); b.deinit(); return err; };
-    #expect(m.text().equals("x\ny\nz\nold\nmac")) catch |err| { m.deinit(); mem.free(a, saved); b.deinit(); return err; };
+    defer m.deinit();
+    try #expect(m.line_ending == .lf);
+    try #expect(m.text().equals("x\ny\nz\nold\nmac"));
     var plain = Buffer.init(a, "no newline");
-    const out = plain.save_text(a) catch |err| { plain.deinit(); m.deinit(); mem.free(a, saved); b.deinit(); return err; };
-    #expect(out == "no newline") catch |err| { mem.free(a, out); plain.deinit(); m.deinit(); mem.free(a, saved); b.deinit(); return err; };
-    mem.free(a, out);
-    plain.deinit();
-    m.deinit();
-    mem.free(a, saved);
-    b.deinit();
+    defer plain.deinit();
+    const out = try plain.save_text(a);
+    defer mem.free(a, out);
+    try #expect(out == "no newline");
 }
 
 test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" {
     const a = testing.allocator();
     var b = Buffer.init(a, "0123456789");
+    defer b.deinit();
     const before5 = b.anchor(5, .left);
     const after5 = b.anchor(5, .right);
     const at8 = b.anchor(8, .left);
-    const p = b.edit(&.{ TextEdit{ .start = 1, .end = 3, .text = "ab" }, TextEdit{ .start = 5, .end = 5, .text = "XYZ" }, TextEdit{ .start = 7, .end = 9, .text = "" } }, .{}) catch |err| { b.deinit(); return err; };
-    #expect(b.text().equals("0ab34XYZ569")) catch |err| { b.deinit(); return err; };
-    #expect(p.edits.items.len == 3) catch |err| { b.deinit(); return err; };
-    #expect(p.edits.items[1] == Edit{ .old_start = 5, .old_end = 5, .new_start = 5, .new_end = 8 }) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(before5) == 5) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(after5) == 8) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(at8) == 10) catch |err| { b.deinit(); return err; }; // 8 落在删掉的 [7,9) 里：左偏 → 删除点
-    _ = b.edit_one(0, 0, ">>", .{}) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(after5) == 10) catch |err| { b.deinit(); return err; };
+    const p = try b.edit(&.{ TextEdit{ .start = 1, .end = 3, .text = "ab" }, TextEdit{ .start = 5, .end = 5, .text = "XYZ" }, TextEdit{ .start = 7, .end = 9, .text = "" } }, .{});
+    try #expect(b.text().equals("0ab34XYZ569"));
+    try #expect(p.edits.items.len == 3);
+    try #expect(p.edits.items[1] == Edit{ .old_start = 5, .old_end = 5, .new_start = 5, .new_end = 8 });
+    try #expect(b.resolve(before5) == 5);
+    try #expect(b.resolve(after5) == 8);
+    try #expect(b.resolve(at8) == 10); // 8 落在删掉的 [7,9) 里：左偏 → 删除点
+    _ = try b.edit_one(0, 0, ">>", .{});
+    try #expect(b.resolve(after5) == 10);
     var cached = after5;
-    #expect(b.rebase(&cached) == 10) catch |err| { b.deinit(); return err; };
-    #expect(cached.version == b.version) catch |err| { b.deinit(); return err; };
-    _ = b.edit_one(0, 2, "", .{}) catch |err| { b.deinit(); return err; };
-    #expect(b.rebase(&cached) == 8) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(after5) == 8) catch |err| { b.deinit(); return err; };
+    try #expect(b.rebase(&cached) == 10);
+    try #expect(cached.version == b.version);
+    _ = try b.edit_one(0, 2, "", .{});
+    try #expect(b.rebase(&cached) == 8);
+    try #expect(b.resolve(after5) == 8);
     // 从最初版本到现在的组合补丁
     var all = b.changes_since(a, 0);
-    #expect(all.map(5, .right) == 8) catch |err| { all.deinit(a); b.deinit(); return err; };
-    all.deinit(a);
-    b.deinit();
+    defer all.deinit(a);
+    try #expect(all.map(5, .right) == 8);
 }
 
 // 在主选区的光标处打 s（打字、给定的时间），选区跟着走，时间往后 50 ms
 fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) !void {
     const at = sel.primary_selection().head;
     var before = sel.clone(a);
-    _ = b.edit_one(at, at, s, .{ .kind = .typing, .before = &before, .time_ms = t.* }) catch |err| { before.deinit(a); return err; };
+    defer before.deinit(a);
+    _ = try b.edit_one(at, at, s, .{ .kind = .typing, .before = &before, .time_ms = t.* });
     var p = b.changes_since(a, b.version - 1);
     sel.transform(a, &p, .right);
     t.* += 50;
     p.deinit(a);
-    before.deinit(a);
 }
 
 fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) !void {
@@ -84,99 +84,87 @@ fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) !
 test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复选区，重做" {
     const a = testing.allocator();
     var b = Buffer.init(a, "");
+    defer b.deinit();
     var sel = SelectionSet.one(a, Selection.cursor(0));
+    defer sel.deinit(a);
     var t: u64 = 1000;
-    for c in "hello" { (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); }
-    type_text(a, &b, &sel, &t, " ") catch |err| { sel.deinit(a); b.deinit(); return err; };
-    for c in "world" { (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); } // 新词：另起一步
-    #expect(b.text().equals("hello world")) catch |err| { sel.deinit(a); b.deinit(); return err; };
-    #expect(b.modified()) catch |err| { sel.deinit(a); b.deinit(); return err; };
-    var s1 = (b.undo() catch |err| { sel.deinit(a); b.deinit(); return err; }).!;
-    #expect(b.text().equals("hello ")) catch |err| { s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    #expect(s1.primary_selection() == Selection.cursor(6)) catch |err| { s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    var s2 = (b.undo() catch |err| { s1.deinit(a); sel.deinit(a); b.deinit(); return err; }).!;
-    #expect(b.text().equals("")) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    #expect(s2.primary_selection() == Selection.cursor(0)) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    #expect((b.undo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }) == null) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    #expect(!b.modified()) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
-    var r = (b.redo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }).!;
-    const run_checks: Fn() !void = || => {
-        try #expect(b.text().equals("hello "));
-        try #expect(r.primary_selection() == Selection.cursor(6));
-        var r2 = (try b.redo()).!;
-        r2.deinit(a);
-        try #expect(b.text().equals("hello world"));
-        // 超过 300 ms 另起一步
-        sel.set(Selection.cursor(11));
-        try type_text(a, &b, &sel, &t, "!");
-        t += 1000;
-        try type_text(a, &b, &sel, &t, "?");
-        var u = (try b.undo()).!;
-        u.deinit(a);
-        try #expect(b.text().equals("hello world!"));
-        // 新的编辑清空重做栈
-        _ = try b.edit_one(0, 0, "X", .{});
-        try #expect(!b.can_redo());
-    };
-    const result = run_checks();
-    r.deinit(a);
-    s2.deinit(a);
-    s1.deinit(a);
-    sel.deinit(a);
-    b.deinit();
-    return result;
+    for c in "hello" { (try type_char(a, &b, &sel, &t, c)); }
+    try type_text(a, &b, &sel, &t, " ");
+    for c in "world" { (try type_char(a, &b, &sel, &t, c)); } // 新词：另起一步
+    try #expect(b.text().equals("hello world"));
+    try #expect(b.modified());
+    var s1 = (try b.undo()).!;
+    defer s1.deinit(a);
+    try #expect(b.text().equals("hello "));
+    try #expect(s1.primary_selection() == Selection.cursor(6));
+    var s2 = (try b.undo()).!;
+    defer s2.deinit(a);
+    try #expect(b.text().equals(""));
+    try #expect(s2.primary_selection() == Selection.cursor(0));
+    try #expect((try b.undo()) == null);
+    try #expect(!b.modified());
+    var r = (try b.redo()).!;
+    defer r.deinit(a);
+    try #expect(b.text().equals("hello "));
+    try #expect(r.primary_selection() == Selection.cursor(6));
+    var r2 = (try b.redo()).!;
+    r2.deinit(a);
+    try #expect(b.text().equals("hello world"));
+    // 超过 300 ms 另起一步
+    sel.set(Selection.cursor(11));
+    try type_text(a, &b, &sel, &t, "!");
+    t += 1000;
+    try type_text(a, &b, &sel, &t, "?");
+    var u = (try b.undo()).!;
+    u.deinit(a);
+    try #expect(b.text().equals("hello world!"));
+    // 新的编辑清空重做栈
+    _ = try b.edit_one(0, 0, "X", .{});
+    try #expect(!b.can_redo());
 }
 
 test "连续退格合并；关掉事务后不再合并；存盘点" {
     const a = testing.allocator();
     var b = Buffer.init(a, "abcdef");
-    const run_checks: Fn() !void = || => {
-        var t: u64 = 0;
-        var at: usize = 6;
-        while (at > 3) : (at -= 1) {
-            t += 10;
-            _ = try b.edit_one(at - 1, at, "", .{ .kind = .deleting, .time_ms = t });
-        }
-        try #expect(b.text().equals("abc"));
-        b.mark_saved();
-        try #expect(!b.modified());
+    defer b.deinit();
+    var t: u64 = 0;
+    var at: usize = 6;
+    while (at > 3) : (at -= 1) {
         t += 10;
-        _ = try b.edit_one(2, 3, "", .{ .kind = .deleting, .time_ms = t }); // 存盘点之后：另起一步
-        try #expect(b.modified());
-        var u1 = (try b.undo()).!;
-        u1.deinit(a);
-        try #expect(b.text().equals("abc"));
-        try #expect(!b.modified());
-        var u2 = (try b.undo()).!;
-        u2.deinit(a);
-        try #expect(b.text().equals("abcdef")); // 三次退格是一步
-        try #expect(b.modified());
-    };
-    const result = run_checks();
-    b.deinit();
-    return result;
+        _ = try b.edit_one(at - 1, at, "", .{ .kind = .deleting, .time_ms = t });
+    }
+    try #expect(b.text().equals("abc"));
+    b.mark_saved();
+    try #expect(!b.modified());
+    t += 10;
+    _ = try b.edit_one(2, 3, "", .{ .kind = .deleting, .time_ms = t }); // 存盘点之后：另起一步
+    try #expect(b.modified());
+    var u1 = (try b.undo()).!;
+    u1.deinit(a);
+    try #expect(b.text().equals("abc"));
+    try #expect(!b.modified());
+    var u2 = (try b.undo()).!;
+    u2.deinit(a);
+    try #expect(b.text().equals("abcdef")); // 三次退格是一步
+    try #expect(b.modified());
 }
 
 test "外部修改按行差异合成一次编辑，没改的行上的锚点不动，可以撤销" {
     const a = testing.allocator();
     var b = Buffer.init(a, "line1\nline2\nline3\n");
+    defer b.deinit();
     const a3 = b.anchor(b.text().line_start(2), .left);
-    _ = b.reload("line1\nchanged\nline3\nline4\r\n") catch |err| { b.deinit(); return err; };
-    #expect(b.text().equals("line1\nchanged\nline3\nline4\n")) catch |err| { b.deinit(); return err; };
-    #expect(b.resolve(a3) == 14) catch |err| { b.deinit(); return err; };
-    #expect(b.line_ending == .lf) catch |err| { b.deinit(); return err; };
+    _ = try b.reload("line1\nchanged\nline3\nline4\r\n");
+    try #expect(b.text().equals("line1\nchanged\nline3\nline4\n"));
+    try #expect(b.resolve(a3) == 14);
+    try #expect(b.line_ending == .lf);
     var last = b.changes_since(a, b.version - 1);
-    const run_checks: Fn() !void = || => {
-        try #expect(last.edits.items.len == 2);
-        var u = (try b.undo()).!;
-        u.deinit(a);
-        try #expect(b.text().equals("line1\nline2\nline3\n"));
-        try #expect(b.resolve(a3) == 12);
-    };
-    const result = run_checks();
-    last.deinit(a);
-    b.deinit();
-    return result;
+    defer last.deinit(a);
+    try #expect(last.edits.items.len == 2);
+    var u = (try b.undo()).!;
+    u.deinit(a);
+    try #expect(b.text().equals("line1\nline2\nline3\n"));
+    try #expect(b.resolve(a3) == 12);
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关
@@ -199,56 +187,52 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 77 };
     var b = Buffer.init(a, "seed text\n");
+    defer b.deinit();
     var past = List([]u8).init(a); // 每一步的文字（自己的一份）
-    const release: Fn() void = || => {
+    defer {
         for s in past.items { mem.free(a, s); }
-    };
+        past.deinit();
+    }
     var future = List([]u8).init(a);
-    const release_next: Fn() void = || => {
+    defer {
         for s in future.items { mem.free(a, s); }
-    };
-    const run_checks: Fn() !void = || => {
-        past.push(b.text().to_string(a));
-        for _ in [0..400) {
-            const op = rng.below(10);
-            if (op < 6) {
-                const n = b.size();
-                const at = rng.below(n + 1);
-                const end = #min(n, at + rng.below(5));
-                var ins: [2]u8 = undefined;
-                var k = rng.below(3);
-                for j in [0..k) { ins[j] = 'a' + (rng.below(26) as u8); }
-                if (at == end and k == 0) {
-                    ins[0] = 'z';
-                    k = 1;
-                }
-                _ = try b.edit_one(at, end, ins[0..k], .{});
-                past.push(b.text().to_string(a));
-                for s in future.items { mem.free(a, s); }
-                future.clear();
-            } else if (op < 8) {
-                const got = try b.undo();
-                try #expect((got != null) == (past.items.len > 1));
-                if (got) |s| {
-                    var sel = s;
-                    sel.deinit(a);
-                    future.push(past.pop().!);
-                }
-            } else {
-                const got = try b.redo();
-                try #expect((got != null) == (future.items.len > 0));
-                if (got) |s| {
-                    var sel = s;
-                    sel.deinit(a);
-                    past.push(future.pop().!);
-                }
+        future.deinit();
+    }
+    past.push(b.text().to_string(a));
+    for _ in [0..400) {
+        const op = rng.below(10);
+        if (op < 6) {
+            const n = b.size();
+            const at = rng.below(n + 1);
+            const end = #min(n, at + rng.below(5));
+            var ins: [2]u8 = undefined;
+            var k = rng.below(3);
+            for j in [0..k) { ins[j] = 'a' + (rng.below(26) as u8); }
+            if (at == end and k == 0) {
+                ins[0] = 'z';
+                k = 1;
             }
-            try #expect(b.text().equals(past.items[^1]));
+            _ = try b.edit_one(at, end, ins[0..k], .{});
+            past.push(b.text().to_string(a));
+            for s in future.items { mem.free(a, s); }
+            future.clear();
+        } else if (op < 8) {
+            const got = try b.undo();
+            try #expect((got != null) == (past.items.len > 1));
+            if (got) |s| {
+                var sel = s;
+                sel.deinit(a);
+                future.push(past.pop().!);
+            }
+        } else {
+            const got = try b.redo();
+            try #expect((got != null) == (future.items.len > 0));
+            if (got) |s| {
+                var sel = s;
+                sel.deinit(a);
+                past.push(future.pop().!);
+            }
         }
-    };
-    const result = run_checks();
-    release_next(); future.deinit();
-    release(); past.deinit();
-    b.deinit();
-    return result;
+        try #expect(b.text().equals(past.items[^1]));
+    }
 }

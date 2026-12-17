@@ -235,86 +235,82 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Ra
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
     const bytes = mem.alloc(a, u8, line.len); // 分出来只会变短
+    errdefer mem.free(a, bytes);
     var ends = List(usize).init(a); // 每个参数在 bytes 里的 [开头, 末尾)
-    const run_split_command_line: Fn() !Args = || => {
-        var out: usize = 0;
-        var i: usize = 0;
-        // 程序
-        if (line.len > 0) {
-            const start = out;
-            if (line[0] == '"') {
-                i = 1;
-                while (i < line.len and line[i] != '"') : (i += 1) {
-                    bytes[out] = line[i];
-                    out += 1;
-                }
-                if (i < line.len) i += 1;
-            } else {
-                while (i < line.len and line[i] != ' ' and line[i] != '\t') : (i += 1) {
-                    bytes[out] = line[i];
-                    out += 1;
-                }
+    defer ends.deinit();
+    var out: usize = 0;
+    var i: usize = 0;
+    // 程序
+    if (line.len > 0) {
+        const start = out;
+        if (line[0] == '"') {
+            i = 1;
+            while (i < line.len and line[i] != '"') : (i += 1) {
+                bytes[out] = line[i];
+                out += 1;
             }
-            ends.push(start);
-            ends.push(out);
+            if (i < line.len) i += 1;
+        } else {
+            while (i < line.len and line[i] != ' ' and line[i] != '\t') : (i += 1) {
+                bytes[out] = line[i];
+                out += 1;
+            }
         }
-        while (true) {
-            while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
-            if (i >= line.len) break;
-            const start = out;
-            var quoted = false;
-            while (i < line.len) {
-                const ch = line[i];
-                if (!quoted and (ch == ' ' or ch == '\t')) break;
-                if (ch == '\\') {
-                    var k = i;
-                    while (k < line.len and line[k] == '\\') k += 1;
-                    const slashes = k - i;
-                    if (k < line.len and line[k] == '"') {
-                        for _ in [0 .. slashes / 2) {
-                            bytes[out] = '\\';
-                            out += 1;
-                        }
-                        if (slashes % 2 == 1) {
-                            bytes[out] = '"';
-                            out += 1;
-                            i = k + 1;
-                        } else {
-                            i = k; // 引号下一轮当进出
-                        }
-                    } else {
-                        for _ in [0..slashes) {
-                            bytes[out] = '\\';
-                            out += 1;
-                        }
-                        i = k;
+        ends.push(start);
+        ends.push(out);
+    }
+    while (true) {
+        while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+        if (i >= line.len) break;
+        const start = out;
+        var quoted = false;
+        while (i < line.len) {
+            const ch = line[i];
+            if (!quoted and (ch == ' ' or ch == '\t')) break;
+            if (ch == '\\') {
+                var k = i;
+                while (k < line.len and line[k] == '\\') k += 1;
+                const slashes = k - i;
+                if (k < line.len and line[k] == '"') {
+                    for _ in [0 .. slashes / 2) {
+                        bytes[out] = '\\';
+                        out += 1;
                     }
-                } else if (ch == '"') {
-                    if (quoted and i + 1 < line.len and line[i + 1] == '"') {
+                    if (slashes % 2 == 1) {
                         bytes[out] = '"';
                         out += 1;
-                        i += 2;
+                        i = k + 1;
                     } else {
-                        quoted = !quoted;
-                        i += 1;
+                        i = k; // 引号下一轮当进出
                     }
                 } else {
-                    bytes[out] = ch;
+                    for _ in [0..slashes) {
+                        bytes[out] = '\\';
+                        out += 1;
+                    }
+                    i = k;
+                }
+            } else if (ch == '"') {
+                if (quoted and i + 1 < line.len and line[i + 1] == '"') {
+                    bytes[out] = '"';
                     out += 1;
+                    i += 2;
+                } else {
+                    quoted = !quoted;
                     i += 1;
                 }
+            } else {
+                bytes[out] = ch;
+                out += 1;
+                i += 1;
             }
-            ends.push(start);
-            ends.push(out);
         }
-        const list = mem.alloc(a, []const u8, ends.items.len / 2);
-        for k in [0..list.len) { list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]]; }
-        return .{ .list, .bytes };
-    };
-    const outcome = run_split_command_line();
-    ends.deinit();
-    if (outcome) |_| {} else |_| { mem.free(a, bytes); }
-    return outcome;
+        ends.push(start);
+        ends.push(out);
+    }
+    const list = mem.alloc(a, []const u8, ends.items.len / 2);
+    for k in [0..list.len) { list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]]; }
+    return .{ .list, .bytes };
 }
 
 // 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）

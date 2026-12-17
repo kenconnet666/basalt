@@ -31,19 +31,15 @@ fn run() u8 {
     if (!use_daemon(a, args.list)) { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
     const path = protocol.socket_path(a, core) ?? { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
     const s = connect(a, path, core) ?? { const exit_value: u8 = local(a, core, args.list); mem.free(a, path); mem.free(a, core); args.deinit(a); return exit_value; };
-    const run_run: Fn() u8 = || => {
-        var ran: ?u8 = null;
-        if (remote(a, s, args.list, &ran)) |code| return code;
-        if (ran) |code| return code; // 程序已经跑过了：不再跑一遍
-        io.eprintln("basalt: the resident compiler went away; running the command here");
-        return local(a, core, args.list);
-    };
-    const outcome = run_run();
-    s.close(io.blocking());
-    mem.free(a, path);
-    mem.free(a, core);
-    args.deinit(a);
-    return outcome;
+    defer args.deinit(a);
+    defer mem.free(a, core);
+    defer mem.free(a, path);
+    defer s.close(io.blocking());
+    var ran: ?u8 = null;
+    if (remote(a, s, args.list, &ran)) |code| return code;
+    if (ran) |code| return code; // 程序已经跑过了：不再跑一遍
+    io.eprintln("basalt: the resident compiler went away; running the command here");
+    return local(a, core, args.list);
 }
 
 // 旁边的 basalt-core（同一个文件夹，编译器本体）
@@ -98,68 +94,60 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
 // 发请求、接回输出和退出码；连接半路断了是 null（程序跑过的话退出码在 ran 里）
 fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?u8) ?u8 {
     const dir = process.cwd(a) catch return null;
-    var vars = process.environ(a) catch { mem.free(a, dir); return null; };
-    const run_remote: Fn() ?u8 = || => {
-        var ok = protocol.send(s, protocol.cwd, dir);
-        for x in vars.list { ok = ok and protocol.send(s, protocol.env, x); }
-        for x in argv[1..] { ok = ok and protocol.send(s, protocol.arg, x); }
-        ok = ok and protocol.send(s, protocol.go, "");
-        if (!ok) return null;
-        var reader = protocol.Reader{ .s };
-        while (true) {
-            const f = reader.next(a) ?? return null;
-            switch (f.kind) {
-                protocol.stdout => io.stdout().write(f.data) catch {},
-                protocol.stderr => io.stderr().write(f.data) catch {},
-                protocol.exit => {
-                    io.stdout().flush() catch {};
-                    const exit_value: ?u8 = fmt.parse_int(u8, f.data, 10) catch 1;
-                    mem.free(a, f.data);
-                    return exit_value;
-                },
-                protocol.run => {
-                    const code = run_here(a, &reader);
-                    ran.* = code;
-                    var text: [4]u8 = undefined;
-                    if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) { mem.free(a, f.data); return null; };
-                },
-                else => { mem.free(a, f.data); return null; },
-            }
-            mem.free(a, f.data);
+    defer mem.free(a, dir);
+    var vars = process.environ(a) catch return null;
+    defer vars.deinit(a);
+    var ok = protocol.send(s, protocol.cwd, dir);
+    for x in vars.list { ok = ok and protocol.send(s, protocol.env, x); }
+    for x in argv[1..] { ok = ok and protocol.send(s, protocol.arg, x); }
+    ok = ok and protocol.send(s, protocol.go, "");
+    if (!ok) return null;
+    var reader = protocol.Reader{ .s };
+    while (true) {
+        const f = reader.next(a) ?? return null;
+        switch (f.kind) {
+            protocol.stdout => io.stdout().write(f.data) catch {},
+            protocol.stderr => io.stderr().write(f.data) catch {},
+            protocol.exit => {
+                io.stdout().flush() catch {};
+                const exit_value: ?u8 = fmt.parse_int(u8, f.data, 10) catch 1;
+                mem.free(a, f.data);
+                return exit_value;
+            },
+            protocol.run => {
+                const code = run_here(a, &reader);
+                ran.* = code;
+                var text: [4]u8 = undefined;
+                if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) { mem.free(a, f.data); return null; };
+            },
+            else => { mem.free(a, f.data); return null; },
         }
-    };
-    const outcome = run_remote();
-    vars.deinit(a);
-    mem.free(a, dir);
-    return outcome;
+        mem.free(a, f.data);
+    }
 }
 
 // 常驻进程编好的程序在这边跑：先设上它带来的环境变量（编译器补的 PATH），标准流跟着终端
 fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var argv = List([]const u8).init(al);
-    const run_run_here: Fn() u8 = || => {
-        while (reader.next(al)) |f| {
-            if (f.kind == protocol.go) break;
-            if (f.kind == protocol.arg) argv.push(f.data);
-            if (f.kind == protocol.env) {
-                const eq = f.data.index_of("=") ?? continue;
-                process.set_env(f.data[0..eq], f.data[eq + 1 ..]) catch {};
-            }
+    defer argv.deinit();
+    while (reader.next(al)) |f| {
+        if (f.kind == protocol.go) break;
+        if (f.kind == protocol.arg) argv.push(f.data);
+        if (f.kind == protocol.env) {
+            const eq = f.data.index_of("=") ?? continue;
+            process.set_env(f.data[0..eq], f.data[eq + 1 ..]) catch {};
         }
-        if (argv.items.len == 0) return 1;
-        io.stdout().flush() catch {};
-        var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
-            io.eprintln($"basalt: can't run {argv.items[0]}");
-            return 1;
-        };
-        return #trunc(u8, child.wait(io.blocking()));
+    }
+    if (argv.items.len == 0) return 1;
+    io.stdout().flush() catch {};
+    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
+        io.eprintln($"basalt: can't run {argv.items[0]}");
+        return 1;
     };
-    const outcome = run_run_here();
-    argv.deinit();
-    arena.deinit();
-    return outcome;
+    return #trunc(u8, child.wait(io.blocking()));
 }
 
 // 不经常驻进程：起 basalt-core 跑这条命令（标准流跟着终端）

@@ -494,28 +494,24 @@ fn field_children(a: mem.Allocator, out: *RawList(*Node), list: []FieldDecl) voi
 }
 
 // 先序遍历整棵子树（含 n 自己），一个个放进 out（同 C++ 的 walk 的先后）
-pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) !void {
+pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
     var stack: RawList(*Node) = .{};
+    defer stack.deinit(a);
     var kids: RawList(*Node) = .{};
-    const run_walk: Fn() !void = || => {
-        stack.push(a, n);
-        while (stack.items.len > 0) {
-            const x = stack.items[^1];
-            stack.items = stack.items[0..^1];
-            out.push(a, x);
-            kids.clear();
-            children(a, x, &kids);
-            var i = kids.items.len;
-            while (i > 0) {
-                i -= 1;
-                stack.push(a, kids.items[i]); // 倒着压，先出来的是第一个
-            }
+    defer kids.deinit(a);
+    stack.push(a, n);
+    while (stack.items.len > 0) {
+        const x = stack.items[^1];
+        stack.items = stack.items[0..^1];
+        out.push(a, x);
+        kids.clear();
+        children(a, x, &kids);
+        var i = kids.items.len;
+        while (i > 0) {
+            i -= 1;
+            stack.push(a, kids.items[i]); // 倒着压，先出来的是第一个
         }
-    };
-    const result = run_walk();
-    kids.deinit(a);
-    stack.deinit(a);
-    return result;
+    }
 }
 
 // ---------------------------------------------------------------- 转储

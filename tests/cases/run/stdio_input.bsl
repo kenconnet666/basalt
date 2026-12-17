@@ -61,18 +61,14 @@ pub fn main() !void {
     io.process.set_env(&long, "long") catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     const value = (io.process.env_var(a, &long) catch |err| { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return err; });
     if (value == null) { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return error.missing_long; }
-    const run_main: Fn() !void = || => {
-        try #expect(value == "long");
-        try #expect_error(error.invalid_argument, io.process.set_env("", "bad"));
-        try #expect_error(error.invalid_argument, io.process.set_env("a=b", "bad"));
-        try #expect_error(error.invalid_argument, io.process.set_env("a\x00b", "bad"));
-        try #expect_error(error.invalid_argument, io.process.set_env(name, "x\x00y"));
-        io.println("stdin and environment ok");
-    };
-    const result = run_main();
-    mem.free(a, value);
-    io.process.set_env(&long, null) catch {};
-    mem.free(a, empty);
-    snapshot.deinit(a);
-    return result;
+    defer snapshot.deinit(a);
+    defer mem.free(a, empty);
+    defer io.process.set_env(&long, null) catch {};
+    defer mem.free(a, value);
+    try #expect(value == "long");
+    try #expect_error(error.invalid_argument, io.process.set_env("", "bad"));
+    try #expect_error(error.invalid_argument, io.process.set_env("a=b", "bad"));
+    try #expect_error(error.invalid_argument, io.process.set_env("a\x00b", "bad"));
+    try #expect_error(error.invalid_argument, io.process.set_env(name, "x\x00y"));
+    io.println("stdin and environment ok");
 }

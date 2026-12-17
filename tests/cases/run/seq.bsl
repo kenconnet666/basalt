@@ -43,6 +43,7 @@ pub fn main() !void {
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     const min_age: u32 = 18;
     var names = seq.items(users[0..]).filter(|u| => u.age >= min_age).map(|u| => u.name).collect(a);
+    defer names.deinit(a);
     io.print("adults");
     for n in names.as_slice() { io.print($" {n}"); }
     io.print("\n");
@@ -109,23 +110,18 @@ pub fn main() !void {
 
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
-    const run_main: Fn() !void = || => {
-        m.put(a, 1, 10);
-        m.put(a, 2, 20);
-        m.put(a, 3, 30);
-        io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
+    defer m.deinit(a);
+    m.put(a, 1, 10);
+    m.put(a, 2, 20);
+    m.put(a, 3, 30);
+    io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
 
-        // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()
-        const e1 = seq.range(0, 10).take(2).chain(seq.range(20, 22)).sum();
-        const e2 = seq.items(ys[0..]).take_while(|y| => y < 4).sum();
-        const e3 = seq.range(0, 10).skip(7).sum() + seq.range(0, 10).skip_while(|i| => i < 9).sum() + seq.range(0, 10).skip(20).sum() + seq.range(0, 2).sum();
-        const e4 = seq.items(letters[0..]).enumerate().filter(|e| => e.index > 0).count() + seq.range(0, 3).take(0).count() + seq.range(0, 5).take(1).count();
-        const e5 = seq.items(ys[0..]).skip_while(|y| => y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
-        io.print($"each {e1} {e2} {e3} {e4} {e5}");
-        io.print($" | gen {seq.of(gen_multiples(5)).take(4).sum()} | dropped {dropped}\n");
-    };
-    const result = run_main();
-    m.deinit(a);
-    names.deinit(a);
-    return result;
+    // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()
+    const e1 = seq.range(0, 10).take(2).chain(seq.range(20, 22)).sum();
+    const e2 = seq.items(ys[0..]).take_while(|y| => y < 4).sum();
+    const e3 = seq.range(0, 10).skip(7).sum() + seq.range(0, 10).skip_while(|i| => i < 9).sum() + seq.range(0, 10).skip(20).sum() + seq.range(0, 2).sum();
+    const e4 = seq.items(letters[0..]).enumerate().filter(|e| => e.index > 0).count() + seq.range(0, 3).take(0).count() + seq.range(0, 5).take(1).count();
+    const e5 = seq.items(ys[0..]).skip_while(|y| => y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
+    io.print($"each {e1} {e2} {e3} {e4} {e5}");
+    io.print($" | gen {seq.of(gen_multiples(5)).take(4).sum()} | dropped {dropped}\n");
 }

@@ -103,37 +103,33 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     io.process.set_env("BASALT_PROCESS_CASE", "from parent") catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
     var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| { io.process.set_env("BASALT_PROCESS_CASE", null) catch {}; both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    const run_exercise: Fn() !void = || => {
-        try #expect(trim(got_env.stdout) == "from parent");
-        var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
-        var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
-        try #expect(napping.try_wait() == null);
-        var waited: ?u32 = null;
-        while (waited == null) {
-            try fs.sleep(.from_ms(20));
-            waited = napping.try_wait();
-        }
-        try #expect(waited.! == 0);
+    defer out.deinit(a);
+    defer lots.deinit(a);
+    defer cut.deinit(a);
+    defer fast.deinit(a);
+    defer here.deinit(a);
+    defer other.deinit(a);
+    defer arena.deinit();
+    defer both.deinit(arena.allocator());
+    defer io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
+    defer got_env.deinit(a);
+    try #expect(trim(got_env.stdout) == "from parent");
+    var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
+    var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
+    try #expect(napping.try_wait() == null);
+    var waited: ?u32 = null;
+    while (waited == null) {
+        try fs.sleep(.from_ms(20));
+        waited = napping.try_wait();
+    }
+    try #expect(waited.! == 0);
 
-        // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
-        var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
-        var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
-        long.kill(fs);
-        const code = long.wait(fs);
-        try #expect(code != 0);
-    };
-    const result = run_exercise();
-    got_env.deinit(a);
-    io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
-    both.deinit(arena.allocator());
-    arena.deinit();
-    other.deinit(a);
-    here.deinit(a);
-    fast.deinit(a);
-    cut.deinit(a);
-    lots.deinit(a);
-    out.deinit(a);
-    return result;
+    // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
+    var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
+    var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
+    long.kill(fs);
+    const code = long.wait(fs);
+    try #expect(code != 0);
 }
 
 test "阻塞版" {
@@ -171,15 +167,11 @@ test "环境变量、程序自己的路径" {
     // 这个程序自己的全路径（找放在旁边的库、配置用）
     const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; });
     if (self == null) { mem.free(a, path); return error.no_exe_path; }
-    const run_checks: Fn() !void = || => {
-        const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
-        try #expect(self.len > 0 and sep);
-        var blk = io.blocking();
-        const st = try blk.stat(self);
-        try #expect(st.size > 0);
-    };
-    const result = run_checks();
-    mem.free(a, self);
-    mem.free(a, path);
-    return result;
+    defer mem.free(a, path);
+    defer mem.free(a, self);
+    const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
+    try #expect(self.len > 0 and sep);
+    var blk = io.blocking();
+    const st = try blk.stat(self);
+    try #expect(st.size > 0);
 }

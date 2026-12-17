@@ -25,36 +25,32 @@ fn compare(path: [:0]const u8) !void {
 pub fn main() !void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-stat");
+    defer dir.deinit();
     const base = c.dupe_z(a, dir.path);
-    compare(base) catch |err| { c.free_z(a, base); dir.deinit(); return err; };
+    defer c.free_z(a, base);
+    try compare(base);
     const file = dir.file(a, "sample");
+    defer mem.free(a, file);
     const path = c.dupe_z(a, file);
+    defer c.free_z(a, path);
     const link = dir.file(a, "link");
+    defer mem.free(a, link);
     const alias = c.dupe_z(a, link);
+    defer c.free_z(a, alias);
     const fs = io.blocking();
-    io.write_file(fs, file, "basalt") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
-    if (symlink("sample", alias.ptr) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.link_failed; };
+    try io.write_file(fs, file, "basalt");
+    if (symlink("sample", alias.ptr) != 0) return error.link_failed;
     // 对比文件系统实际保存的精度。分别覆盖纪元以前和 2038 年以后的时间戳。
     for sec in ([_]i64{ -1, 2208988800 }) {
-        if (set_mtime(path.ptr, sec) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.set_time_failed; };
-        compare(path) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
-        compare(alias) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+        if (set_mtime(path.ptr, sec) != 0) return error.set_time_failed;
+        try compare(path);
+        try compare(alias);
     }
     const child = dir.file(a, "sample/child");
-    const run_main: Fn() !void = || => {
-        try #expect_error(error.not_dir, fs.stat(child));
-        try fs.delete(file);
-        try #expect_error(error.not_found, fs.stat(link));
-        try fs.delete(link);
-        io.println("stat abi ok");
-    };
-    const result = run_main();
-    mem.free(a, child);
-    c.free_z(a, alias);
-    mem.free(a, link);
-    c.free_z(a, path);
-    mem.free(a, file);
-    c.free_z(a, base);
-    dir.deinit();
-    return result;
+    defer mem.free(a, child);
+    try #expect_error(error.not_dir, fs.stat(child));
+    try fs.delete(file);
+    try #expect_error(error.not_found, fs.stat(link));
+    try fs.delete(link);
+    io.println("stat abi ok");
 }

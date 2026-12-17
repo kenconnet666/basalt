@@ -360,66 +360,62 @@ pub const Parser = struct {
         if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
         self.i += 1;
         var out: collections.RawList(u8) = .{};
-        const run_string: Fn() ![]u8 = || => {
-            while (true) {
-                // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
-                // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
-                const start = self.i;
-                var j = self.i;
-                var found = false;
-                while (!found and j + scan <= self.s.len) {
-                    const v = #load(ScanV, self.s[j..]);
-                    const stop = (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')) | (v < #splat(ScanV, 0x20));
-                    const m = #bitmask(stop);
-                    if (m != 0) {
-                        j += #ctz(m) as usize;
-                        found = true;
-                    } else {
-                        j += scan;
-                    }
-                }
-                if (!found) {
-                    while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
-                }
-                if (j > start) (out.append_slice(self.a, self.s[start..j]));
-                self.i = j;
-                if (self.i >= self.s.len) return self.fail(error.unexpected_end);
-                const c = self.s[self.i];
-                self.i += 1;
-                if (c == '"') break;
-                if (c < 0x20) return self.fail(error.invalid_string);
-                if (self.i >= self.s.len) return self.fail(error.unexpected_end);
-                const e = self.s[self.i];
-                self.i += 1;
-                switch (e) {
-                    '"' => out.push(self.a, '"'),
-                    '\\' => out.push(self.a, '\\'),
-                    '/' => out.push(self.a, '/'),
-                    'b' => out.push(self.a, 8),
-                    'f' => out.push(self.a, 12),
-                    'n' => out.push(self.a, '\n'),
-                    'r' => out.push(self.a, '\r'),
-                    't' => out.push(self.a, '\t'),
-                    'u' => {
-                        var cp = try self.hex4();
-                        if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
-                            if (!self.word("\\u")) return self.fail(error.invalid_string);
-                            const lo = try self.hex4();
-                            if (lo < 0xDC00 or lo >= 0xE000) return self.fail(error.invalid_string);
-                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                        } else if (cp >= 0xDC00 and cp < 0xE000) {
-                            return self.fail(error.invalid_string);
-                        }
-                        utf8(self.a, &out, cp);
-                    },
-                    else => return self.fail(error.invalid_string),
+        errdefer out.deinit(self.a);
+        while (true) {
+            // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
+            // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
+            const start = self.i;
+            var j = self.i;
+            var found = false;
+            while (!found and j + scan <= self.s.len) {
+                const v = #load(ScanV, self.s[j..]);
+                const stop = (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')) | (v < #splat(ScanV, 0x20));
+                const m = #bitmask(stop);
+                if (m != 0) {
+                    j += #ctz(m) as usize;
+                    found = true;
+                } else {
+                    j += scan;
                 }
             }
-            return out.to_owned_slice(self.a);
-        };
-        const outcome = run_string();
-        if (outcome) |_| {} else |_| { out.deinit(self.a); }
-        return outcome;
+            if (!found) {
+                while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
+            }
+            if (j > start) (out.append_slice(self.a, self.s[start..j]));
+            self.i = j;
+            if (self.i >= self.s.len) return self.fail(error.unexpected_end);
+            const c = self.s[self.i];
+            self.i += 1;
+            if (c == '"') break;
+            if (c < 0x20) return self.fail(error.invalid_string);
+            if (self.i >= self.s.len) return self.fail(error.unexpected_end);
+            const e = self.s[self.i];
+            self.i += 1;
+            switch (e) {
+                '"' => out.push(self.a, '"'),
+                '\\' => out.push(self.a, '\\'),
+                '/' => out.push(self.a, '/'),
+                'b' => out.push(self.a, 8),
+                'f' => out.push(self.a, 12),
+                'n' => out.push(self.a, '\n'),
+                'r' => out.push(self.a, '\r'),
+                't' => out.push(self.a, '\t'),
+                'u' => {
+                    var cp = try self.hex4();
+                    if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
+                        if (!self.word("\\u")) return self.fail(error.invalid_string);
+                        const lo = try self.hex4();
+                        if (lo < 0xDC00 or lo >= 0xE000) return self.fail(error.invalid_string);
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else if (cp >= 0xDC00 and cp < 0xE000) {
+                        return self.fail(error.invalid_string);
+                    }
+                    utf8(self.a, &out, cp);
+                },
+                else => return self.fail(error.invalid_string),
+            }
+        }
+        return out.to_owned_slice(self.a);
     }
 
     fn hex4(self: *Parser) !u32 {
@@ -549,12 +545,13 @@ fn value(T: type, p: *Parser) !T {
         try p.expect('[');
         try p.enter();
         var list = collections.List(#elem(T)).init(p.a);
+        errdefer list.deinit();
         if (!p.eat(']')) {
             while (true) {
                 const at = p.push_index(list.items.len);
-                list.push(value(#elem(T), p) catch |err| { list.deinit(); return err; });
+                list.push(try value(#elem(T), p));
                 p.pop(at);
-                if (p.next(']') catch |err| { list.deinit(); return err; }) continue;
+                if (try p.next(']')) continue;
                 break;
             }
         }
@@ -665,45 +662,41 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     try p.expect('{');
     var name: ?[]u8 = null;
     const release: Fn() void = || => { if (name) |nm| mem.free(p.a, nm); };
-    const run_union_tagged: Fn() !T = || => {
-        if (!p.eat('}')) {
-            while (true) {
-                const k = try p.string();
-                p.expect(':') catch |err| { mem.free(p.a, k); return err; };
-                if (name == null and k == key) {
-                    name = p.string() catch |err| { mem.free(p.a, k); return err; };
-                } else {
-                    p.skip() catch |err| { mem.free(p.a, k); return err; };
-                }
-                if (p.next('}') catch |err| { mem.free(p.a, k); return err; }) { mem.free(p.a, k); continue; };
-                mem.free(p.a, k);
-                break;
+    defer release();
+    if (!p.eat('}')) {
+        while (true) {
+            const k = try p.string();
+            p.expect(':') catch |err| { mem.free(p.a, k); return err; };
+            if (name == null and k == key) {
+                name = p.string() catch |err| { mem.free(p.a, k); return err; };
+            } else {
+                p.skip() catch |err| { mem.free(p.a, k); return err; };
             }
+            if (p.next('}') catch |err| { mem.free(p.a, k); return err; }) { mem.free(p.a, k); continue; };
+            mem.free(p.a, k);
+            break;
         }
-        const tag = name;
-        if (tag == null) {
-            _ = p.push_key(key);
-            return p.fail(error.missing_field);
-        }
-        p.reset(m);
-        for f in #fields(T) {
-            if (tag == f.name) {
-                if (comptime f.type == void) {
-                    try p.skip();
-                    return #union_init(T, f.name);
-                } else {
-                    if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
-                    p.skip_key = key;
-                    return #union_init(T, f.name, try value(f.type, p));
-                }
-            }
-        }
+    }
+    const tag = name;
+    if (tag == null) {
         _ = p.push_key(key);
-        return p.fail(error.wrong_type); // 没有这个名字的变体
-    };
-    const outcome = run_union_tagged();
-    release();
-    return outcome;
+        return p.fail(error.missing_field);
+    }
+    p.reset(m);
+    for f in #fields(T) {
+        if (tag == f.name) {
+            if (comptime f.type == void) {
+                try p.skip();
+                return #union_init(T, f.name);
+            } else {
+                if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
+                p.skip_key = key;
+                return #union_init(T, f.name, try value(f.type, p));
+            }
+        }
+    }
+    _ = p.push_key(key);
+    return p.fail(error.wrong_type); // 没有这个名字的变体
 }
 
 // 把 v 写成 JSON（紧凑的，没有空白）

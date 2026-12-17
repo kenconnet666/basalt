@@ -73,27 +73,23 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const w = wide(a, path) ?? return null;
     const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
     if (h == -1) { mem.free(a, w); return null; };
-    const run_os_read_file: Fn() ?[]u8 = || => {
-        var size: i64 = 0;
-        if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
-        const total = size as usize;
-        const out = mem.alloc(a, u8, total);
-        var at: usize = 0;
-        while (at < total) {
-            var got: u32 = 0;
-            const want = #min(total - at, 1 << 30) as u32;
-            if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
-                mem.free(a, out);
-                return null;
-            }
-            at += got as usize;
+    defer mem.free(a, w);
+    defer _ = CloseHandle(h);
+    var size: i64 = 0;
+    if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
+    const total = size as usize;
+    const out = mem.alloc(a, u8, total);
+    var at: usize = 0;
+    while (at < total) {
+        var got: u32 = 0;
+        const want = #min(total - at, 1 << 30) as u32;
+        if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
+            mem.free(a, out);
+            return null;
         }
-        return out;
-    };
-    const outcome = run_os_read_file();
-    _ = CloseHandle(h);
-    mem.free(a, w);
-    return outcome;
+        at += got as usize;
+    }
+    return out;
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
@@ -247,9 +243,10 @@ fn thread_handle(d: *Debugger) isize {
 
 pub fn os_reg(d: *Debugger, r: Reg) !u64 {
     var arena = mem.Arena.init(d.a);
-    const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
     const h = thread_handle(d);
-    get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
+    try get_ctx(d, h, ctx);
     const outcome: !u64 = switch (r) {
         .rax => rd64(ctx, 0x78),
         .rcx => rd64(ctx, 0x80),
@@ -262,7 +259,6 @@ pub fn os_reg(d: *Debugger, r: Reg) !u64 {
         .rip => rd64(ctx, 0xf8),
         .eflags => rd32(ctx, 0x44) as u64,
     };
-    arena.deinit();
     return outcome;
 }
 
@@ -273,14 +269,14 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 // 当前线程的寄存器（展开栈的起点）
 pub fn os_regs(d: *Debugger) !unwind.Regs {
     var arena = mem.Arena.init(d.a);
-    const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
-    get_ctx(d, thread_handle(d), ctx) catch |err| { arena.deinit(); return err; };
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, thread_handle(d), ctx);
     var r = unwind.Regs.init();
     r.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
     for i in [0..16) { r.r[i] = rd64(ctx, 0x78 + i * 8); }
     const outcome: !unwind.Regs = r;
-    arena.deinit();
     return outcome;
 }
 

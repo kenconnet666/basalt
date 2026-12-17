@@ -70,21 +70,17 @@ pub fn main() !void {
     io.print("other");
     const other = bs_capture_end(&n);
     if (other == null) { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; }
-    const run_main: Fn() !void = || => {
-        try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
-        bs_capture_begin();
-        try #expect(bs_capture_end(&n) == null and n == 0);
+    defer io.redirect_output(null, null);
+    defer bs_capture_free(data);
+    defer bs_capture_free(other);
+    try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
+    bs_capture_begin();
+    try #expect(bs_capture_end(&n) == null and n == 0);
 
-        var t = try thread.spawn(mem.c_allocator(), .{}, alternate, .{});
-        for _ in [0..2000) { send(); }
-        t.join();
-        io.redirect_output(null, null);
-        try #expect(calls == 4004 and bad == 0 and !bs_output_redirected());
-        io.println("output routing ok");
-    };
-    const result = run_main();
-    bs_capture_free(other);
-    bs_capture_free(data);
+    var t = try thread.spawn(mem.c_allocator(), .{}, alternate, .{});
+    for _ in [0..2000) { send(); }
+    t.join();
     io.redirect_output(null, null);
-    return result;
+    try #expect(calls == 4004 and bad == 0 and !bs_output_redirected());
+    io.println("output routing ok");
 }

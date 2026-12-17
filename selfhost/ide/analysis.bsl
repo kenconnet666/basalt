@@ -66,20 +66,16 @@ pub const Session = struct {
     }
 
     // 补全：path 的文字换成 text（光标处的名字换成了探针）再查一遍，探针记下那里能写的名字（不记索引）
-    pub fn probe(self: *Session, path: []const u8, text: []const u8, p: *Probe) !*Analysis {
+    pub fn probe(self: *Session, path: []const u8, text: []const u8, p: *Probe) *Analysis {
         var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
         const al = arena.allocator();
         var ov: HashMap([]const u8, []u8) = .{}; // 借着 overlay 的文字，只换 path 的
-        const run_probe: Fn() !*Analysis = || => {
-            var it = self.overlay.iter();
-            while (it.next()) |e| (ov.put(al, e.key, e.value));
-            ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
-            return Analysis.run(self.a, path, &ov, p);
-        };
-        const outcome = run_probe();
-        ov.deinit(al);
-        arena.deinit();
-        return outcome;
+        defer ov.deinit(al);
+        var it = self.overlay.iter();
+        while (it.next()) |e| (ov.put(al, e.key, e.value));
+        ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
+        return Analysis.run(self.a, path, &ov, p);
     }
 };
 

@@ -158,111 +158,107 @@ fn extract(al: mem.Allocator, archive: []const u8, dir: []const u8, why: *[]cons
 
 pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
-    const run_add_cmd: Fn() u8 = || => {
-        const al = arena.allocator();
-        var url: []const u8 = "";
-        var name: []const u8 = "";
-        var sub: []const u8 = "";
-        for x in args {
-            if (x.starts_with("--dir=")) {
-                sub = x[6..];
-            } else if (url.len == 0) {
-                url = x;
-            } else if (name.len == 0) {
-                name = x;
-            } else {
-                io.eprintln("usage: basalt add <url> [name] [--dir=folder]");
-                return 2;
-            }
-        }
-        if (url.len == 0) {
+    defer arena.deinit();
+    const al = arena.allocator();
+    var url: []const u8 = "";
+    var name: []const u8 = "";
+    var sub: []const u8 = "";
+    for x in args {
+        if (x.starts_with("--dir=")) {
+            sub = x[6..];
+        } else if (url.len == 0) {
+            url = x;
+        } else if (name.len == 0) {
+            name = x;
+        } else {
             io.eprintln("usage: basalt add <url> [name] [--dir=folder]");
             return 2;
         }
-        if (sub.len != 0 and !load.good_subdir(sub)) {
-            io.eprintln("error: --dir names a folder inside the downloaded package (relative, no ..)");
-            return 1;
-        }
-        const dir = load.package_dir_of(al, ".");
-        if (dir.len == 0) {
-            io.eprintln("error: basalt add runs in a package (a folder with package.jsonc, or below one)");
-            return 1;
-        }
-        const file = io.path.join(al, dir, "package.jsonc");
-        const shown = io.path.display(al, file);
-        const text = io.read_file(io.blocking(), al, file) catch {
-            io.eprintln($"error: {shown}: can't read it");
-            return 1;
-        };
-        const top = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
-            io.eprintln($"error: {shown}: it isn't valid JSONC");
-            return 1;
-        };
-        if (!(top == .object)) {
-            io.eprintln($"error: {shown}: it holds no object");
-            return 1;
-        }
-        var why: []const u8 = "";
-        const store = store_dir(al);
-        io.blocking().make_path(store) catch {};
-        const hash = fetch(al, store, url, "", &why);
-        if (hash == null) {
-            io.eprintln($"error: {why}");
-            return 1;
-        }
-        var pkg_dir = hash_dir(al, store, hash);
-        if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub);
-        const pkg_file = io.path.join(al, pkg_dir, "package.jsonc");
-        if (!io.is_file(io.blocking(), pkg_file)) {
-            io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc");
-            return 1;
-        }
-        var dname = name;
-        if (dname.len == 0) { // 名字默认是包自己 package.jsonc 的 name
-            const ptext = io.read_file(io.blocking(), al, pkg_file) catch "";
-            if (json.parse(json.Value, al, ptext, .{ .jsonc = true }) catch null) |pj| {
-                if (pj.get("name")) |n| {
-                    if (n == .string) dname = n.string;
-                }
-            }
-            if (dname.len == 0) {
-                io.eprintln($"error: the package at {url} has no package.jsonc with a \"name\": give the name yourself (basalt add <url> <name>)");
-                return 1;
-            }
-        }
-        const deps = top.get("deps");
-        if (deps != null) {
-            if (deps.get(dname) != null) {
-                io.eprintln($"error: {shown} already has a dependency named '{dname}' (remove it first to replace it)");
-                return 1;
-            }
-        }
-        const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
-        const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}");
-        // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
-        var updated: []const u8 = "";
-        if (top_key_object(text, "deps")) |at| {
-            const empty = deps == null or !(deps == .object) or deps.object.len == 0;
-            updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}");
-        } else {
-            // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）
-            const last = last_value_end(text);
-            const comma = last > 0 and text[last - 1] != ',' and text[last - 1] != '{';
-            var eol = last;
-            while (eol < text.len and text[eol] != '\n' and text[eol] != '\r') eol += 1;
-            if (text[last..eol].index_of("}") != null) eol = last; // 同一行就是收尾的 }：接在值后面
-            updated = fmt.alloc_print(al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}");
-        }
-        io.write_atomic(io.blocking(), al, file, updated) catch {
-            io.eprintln($"error: can't write {shown}");
-            return 1;
-        };
-        io.eprintln($"added '{dname}' ({hash})");
-        return 0;
+    }
+    if (url.len == 0) {
+        io.eprintln("usage: basalt add <url> [name] [--dir=folder]");
+        return 2;
+    }
+    if (sub.len != 0 and !load.good_subdir(sub)) {
+        io.eprintln("error: --dir names a folder inside the downloaded package (relative, no ..)");
+        return 1;
+    }
+    const dir = load.package_dir_of(al, ".");
+    if (dir.len == 0) {
+        io.eprintln("error: basalt add runs in a package (a folder with package.jsonc, or below one)");
+        return 1;
+    }
+    const file = io.path.join(al, dir, "package.jsonc");
+    const shown = io.path.display(al, file);
+    const text = io.read_file(io.blocking(), al, file) catch {
+        io.eprintln($"error: {shown}: can't read it");
+        return 1;
     };
-    const outcome = run_add_cmd();
-    arena.deinit();
-    return outcome;
+    const top = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+        io.eprintln($"error: {shown}: it isn't valid JSONC");
+        return 1;
+    };
+    if (!(top == .object)) {
+        io.eprintln($"error: {shown}: it holds no object");
+        return 1;
+    }
+    var why: []const u8 = "";
+    const store = store_dir(al);
+    io.blocking().make_path(store) catch {};
+    const hash = fetch(al, store, url, "", &why);
+    if (hash == null) {
+        io.eprintln($"error: {why}");
+        return 1;
+    }
+    var pkg_dir = hash_dir(al, store, hash);
+    if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub);
+    const pkg_file = io.path.join(al, pkg_dir, "package.jsonc");
+    if (!io.is_file(io.blocking(), pkg_file)) {
+        io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc");
+        return 1;
+    }
+    var dname = name;
+    if (dname.len == 0) { // 名字默认是包自己 package.jsonc 的 name
+        const ptext = io.read_file(io.blocking(), al, pkg_file) catch "";
+        if (json.parse(json.Value, al, ptext, .{ .jsonc = true }) catch null) |pj| {
+            if (pj.get("name")) |n| {
+                if (n == .string) dname = n.string;
+            }
+        }
+        if (dname.len == 0) {
+            io.eprintln($"error: the package at {url} has no package.jsonc with a \"name\": give the name yourself (basalt add <url> <name>)");
+            return 1;
+        }
+    }
+    const deps = top.get("deps");
+    if (deps != null) {
+        if (deps.get(dname) != null) {
+            io.eprintln($"error: {shown} already has a dependency named '{dname}' (remove it first to replace it)");
+            return 1;
+        }
+    }
+    const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
+    const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}");
+    // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
+    var updated: []const u8 = "";
+    if (top_key_object(text, "deps")) |at| {
+        const empty = deps == null or !(deps == .object) or deps.object.len == 0;
+        updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}");
+    } else {
+        // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）
+        const last = last_value_end(text);
+        const comma = last > 0 and text[last - 1] != ',' and text[last - 1] != '{';
+        var eol = last;
+        while (eol < text.len and text[eol] != '\n' and text[eol] != '\r') eol += 1;
+        if (text[last..eol].index_of("}") != null) eol = last; // 同一行就是收尾的 }：接在值后面
+        updated = fmt.alloc_print(al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}");
+    }
+    io.write_atomic(io.blocking(), al, file, updated) catch {
+        io.eprintln($"error: can't write {shown}");
+        return 1;
+    };
+    io.eprintln($"added '{dname}' ({hash})");
+    return 0;
 }
 
 // package.jsonc 的文字按有意义的记号走（保留注释、只插一段的改写用）：跳过空白和注释，字符串整个是一个记号
@@ -353,34 +349,30 @@ import std.core.testing;
 test "外部包：下载（file://）、解开、去掉唯一的顶层目录、算内容哈希、放进仓库；在仓库里了不下载；哈希对不上报错" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var blk = io.blocking();
-    const cwd = process.cwd(al) catch |err| { arena.deinit(); return err; };
+    const cwd = try process.cwd(al);
     const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}"));
-    const run_checks: Fn() !void = || => {
-        const src = io.path.join(al, tmp, "src");
-        try blk.make_path(io.path.join(al, src, "geo-1.0"));
-        try io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc"), "{ \"name\": \"geo\" }\n");
-        try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
-        var why: []const u8 = "";
-        const archive = io.path.join(al, src, "geo.tar.gz");
-        try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
-        const store = io.path.join(al, tmp, "store");
-        try blk.make_path(store);
-        const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
-        const hash = fetch(al, store, url, "", &why) ?? return error.fetch_failed;
-        try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
-        const dir = hash_dir(al, store, hash);
-        try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl"))); // 顶层的 geo-1.0/ 去掉了
-        try #expect(tree_hash(al, dir) == hash);
-        try #expect((fetch(al, store, "file:///nowhere", hash, &why) ?? "") == hash); // 已经在仓库里：不下载
-        const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0");
-        try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
-    };
-    const result = run_checks();
-    blk.delete_tree(al, tmp) catch {};
-    arena.deinit();
-    return result;
+    defer blk.delete_tree(al, tmp) catch {};
+    const src = io.path.join(al, tmp, "src");
+    try blk.make_path(io.path.join(al, src, "geo-1.0"));
+    try io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc"), "{ \"name\": \"geo\" }\n");
+    try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
+    var why: []const u8 = "";
+    const archive = io.path.join(al, src, "geo.tar.gz");
+    try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
+    const store = io.path.join(al, tmp, "store");
+    try blk.make_path(store);
+    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
+    const hash = fetch(al, store, url, "", &why) ?? return error.fetch_failed;
+    try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
+    const dir = hash_dir(al, store, hash);
+    try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl"))); // 顶层的 geo-1.0/ 去掉了
+    try #expect(tree_hash(al, dir) == hash);
+    try #expect((fetch(al, store, "file:///nowhere", hash, &why) ?? "") == hash); // 已经在仓库里：不下载
+    const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0");
+    try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
 }
 
 test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值的后面（注释、字符串里的括号和引号不算）" {

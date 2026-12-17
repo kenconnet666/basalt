@@ -1678,48 +1678,44 @@ fn put_list(a: mem.Allocator, out: *RawList(u8), what: []const u8, xs: []const u
 }
 
 // 装 path 的程序，转储成 bs_units 的写法；结果从 a 分配
-pub fn dump(a: mem.Allocator, path: []const u8) ![]u8 {
+pub fn dump(a: mem.Allocator, path: []const u8) []u8 {
     var p = Program.init(a);
+    defer p.deinit();
     const al = p.al();
     var out: RawList(u8) = .{};
-    const run_dump: Fn() ![]u8 = || => {
-        if (!p.load(path)) (out.append_slice(al, "failed\n"));
-        for pk, i in p.packages.items, [0..) {
-            out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
-            if (pk.implicit) (out.append_slice(al, " implicit"));
-            if (pk.external) (out.append_slice(al, " external"));
-            for d in pk.deps.items { (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}"))); }
-            out.append_slice(al, "\n");
-        }
-        for u, i in p.units.items, [0..) {
-            out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}"));
-            if (u.is_index) (out.append_slice(al, " index"));
-            if (u.lazy) (out.append_slice(al, " lazy"));
-            out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n"));
-            for imp in u.imports.items {
-                var at: u32 = 0;
-                for n in u.module.decls { // import 语句的起点（ImportEntry 只记了声明）
-                    switch (n.data) {
-                        .import_decl => |d| {
-                            if (d == imp.decl) at = n.span.begin;
-                        },
-                        else => {},
-                    }
+    defer out.deinit(al);
+    if (!p.load(path)) (out.append_slice(al, "failed\n"));
+    for pk, i in p.packages.items, [0..) {
+        out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
+        if (pk.implicit) (out.append_slice(al, " implicit"));
+        if (pk.external) (out.append_slice(al, " external"));
+        for d in pk.deps.items { (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}"))); }
+        out.append_slice(al, "\n");
+    }
+    for u, i in p.units.items, [0..) {
+        out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}"));
+        if (u.is_index) (out.append_slice(al, " index"));
+        if (u.lazy) (out.append_slice(al, " lazy"));
+        out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n"));
+        for imp in u.imports.items {
+            var at: u32 = 0;
+            for n in u.module.decls { // import 语句的起点（ImportEntry 只记了声明）
+                switch (n.data) {
+                    .import_decl => |d| {
+                        if (d == imp.decl) at = n.span.begin;
+                    },
+                    else => {},
                 }
-                const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}");
-                const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}");
-                out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
             }
-            put_list(al, &out, "siblings", u.siblings.items);
-            put_list(al, &out, "chain", u.index_chain.items);
+            const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}");
+            const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}");
+            out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
         }
-        for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"))); }
-        return mem.dupe(a, u8, out.items);
-    };
-    const outcome = run_dump();
-    out.deinit(al);
-    p.deinit();
-    return outcome;
+        put_list(al, &out, "siblings", u.siblings.items);
+        put_list(al, &out, "chain", u.index_chain.items);
+    }
+    for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"))); }
+    return mem.dupe(a, u8, out.items);
 }
 
 // ---------------------------------------------------------------- 对照的测试用的入口
@@ -1780,113 +1776,97 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         \\
     ) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     var p = Program.init(a);
-    const run_checks: Fn() !void = || => {
-        p.tests = true;
-        p.hosted_runtime = true;
-        try #expect(p.load(main) and p.diags.items.len == 0);
-        try #expect(!p.generators and !p.fuzz_input);
-        var allocators: usize = 0;
-        var startups: usize = 0;
-        var mapping: usize = 0;
-        for u in p.units.items {
-            if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
-            if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
-            if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
-            if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
-                try #expect(u.requested and u.standalone and u.runtime);
-            }
-            try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
-            try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
-            try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    defer arena.deinit();
+    defer tmp.deinit();
+    defer p.deinit();
+    p.tests = true;
+    p.hosted_runtime = true;
+    try #expect(p.load(main) and p.diags.items.len == 0);
+    try #expect(!p.generators and !p.fuzz_input);
+    var allocators: usize = 0;
+    var startups: usize = 0;
+    var mapping: usize = 0;
+    for u in p.units.items {
+        if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
+        if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
+        if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
+        if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
+            try #expect(u.requested and u.standalone and u.runtime);
         }
-        try #expect(allocators == 1 and startups == 1 and mapping == 1);
-    };
-    const result = run_checks();
-    p.deinit();
-    tmp.deinit();
-    arena.deinit();
-    return result;
+        try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
+        try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
+        try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    }
+    try #expect(allocators == 1 and startups == 1 and mapping == 1);
 }
 
 test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-object");
+    defer tmp.deinit();
     const source = tmp.file(a, "object.bsl");
-    const run_checks: Fn() !void = || => {
-        for library in ([_]bool{ true, false }) {
-            try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
-            var p = Program.init(a);
-            p.hosted_runtime = true;
-            p.symbolizer = true;
-            p.object_library = true;
-            #expect(p.load(source) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library) catch |cause| { p.deinit(); return cause; };
-            if (library) (#expect(p.units.items.len == 1) catch |cause| { p.deinit(); return cause; });
-            p.deinit();
-        }
-    };
-    const result = run_checks();
-    mem.free(a, source);
-    tmp.deinit();
-    return result;
+    defer mem.free(a, source);
+    for library in ([_]bool{ true, false }) {
+        try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.object_library = true;
+        try #expect(p.load(source) and p.diags.items.len == 0);
+        try #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library);
+        if (library) (try #expect(p.units.items.len == 1));
+    }
 }
 
 test "半精度转换运行时只在匹配目标和类型时加载一次" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-half");
+    defer tmp.deinit();
     const main = tmp.file(a, "main.bsl");
-    const run_checks: Fn() !void = || => {
-        for mode in [0..3) {
-            try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
-            var p = Program.init(a);
-            p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
-            p.soft_f16 = p.target.soft_f16();
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            var count: usize = 0;
-            for u in p.units.items {
-                if (u.prefix == "std.core.math.soft_f16_abi") {
-                    #expect(u.runtime) catch |cause| { p.deinit(); return cause; };
-                    count += 1;
-                }
+    defer mem.free(a, main);
+    for mode in [0..3) {
+        try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
+        p.soft_f16 = p.target.soft_f16();
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var count: usize = 0;
+        for u in p.units.items {
+            if (u.prefix == "std.core.math.soft_f16_abi") {
+                try #expect(u.runtime);
+                count += 1;
             }
-            #expect(count == (if (mode == 1) 1 else 0)) catch |cause| { p.deinit(); return cause; };
-            p.deinit();
         }
-    };
-    const result = run_checks();
-    mem.free(a, main);
-    tmp.deinit();
-    return result;
+        try #expect(count == (if (mode == 1) 1 else 0));
+    }
 }
 
 test "普通构建和基准不把测试运行器的导出当成根" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-runners");
+    defer tmp.deinit();
     const main = tmp.file(a, "main.bsl");
-    const run_checks: Fn() !void = || => {
-        try io.write_file(io.blocking(), main, "pub fn main() void {}");
-        for mode in [0..3) {
-            var p = Program.init(a);
-            p.hosted_runtime = true;
-            p.symbolizer = true;
-            p.tests = mode != 0;
-            p.test_runner = mode == 1;
-            p.bench_runner = mode == 2;
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            var runner = false;
-            var bench = false;
-            for u in p.units.items {
-                if (u.prefix == "std.diag.runner") runner = u.requested;
-                if (u.prefix == "std.diag.bench") bench = u.requested;
-            }
-            #expect(runner == p.test_runner and bench == p.bench_runner) catch |cause| { p.deinit(); return cause; };
-            p.deinit();
+    defer mem.free(a, main);
+    try io.write_file(io.blocking(), main, "pub fn main() void {}");
+    for mode in [0..3) {
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.tests = mode != 0;
+        p.test_runner = mode == 1;
+        p.bench_runner = mode == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var runner = false;
+        var bench = false;
+        for u in p.units.items {
+            if (u.prefix == "std.diag.runner") runner = u.requested;
+            if (u.prefix == "std.diag.bench") bench = u.requested;
         }
-    };
-    const result = run_checks();
-    mem.free(a, main);
-    tmp.deinit();
-    return result;
+        try #expect(runner == p.test_runner and bench == p.bench_runner);
+    }
 }
 
 test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
@@ -1919,57 +1899,49 @@ fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {
 test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-assertion-import");
+    defer tmp.deinit();
     const main = tmp.file(a, "main.bsl");
-    const run_checks: Fn() !void = || => {
-        const sources = [_][]const u8{
-            "fn hint(x: bool) bool { return #expect(x, true); }",
-            "test \"case\" { #expect(true) catch |err| return err; }",
-            "test \"case\" { #expect(true) catch |err| return err; }",
-            "fn f() !void { #expect(true) catch |err| return err; }",
-            "fn f() !void { #expect_error(error.bad, g()) catch |err| return err; }",
-        };
-        for src, i in sources, [0..) {
-            try io.write_file(io.blocking(), main, src);
-            var p = Program.init(a);
-            p.hosted_runtime = true;
-            p.tests = i == 2;
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            var requested = false;
-            for u in p.units.items {
-                if (u.prefix == "std.diag.expect") requested = u.requested;
-            }
-            #expect(requested == (i >= 2)) catch |cause| { p.deinit(); return cause; };
-            p.deinit();
-        }
+    defer mem.free(a, main);
+    const sources = [_][]const u8{
+        "fn hint(x: bool) bool { return #expect(x, true); }",
+        "test \"case\" { #expect(true) catch |err| return err; }",
+        "test \"case\" { #expect(true) catch |err| return err; }",
+        "fn f() !void { #expect(true) catch |err| return err; }",
+        "fn f() !void { #expect_error(error.bad, g()) catch |err| return err; }",
     };
-    const result = run_checks();
-    mem.free(a, main);
-    tmp.deinit();
-    return result;
+    for src, i in sources, [0..) {
+        try io.write_file(io.blocking(), main, src);
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.tests = i == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var requested = false;
+        for u in p.units.items {
+            if (u.prefix == "std.diag.expect") requested = u.requested;
+        }
+        try #expect(requested == (i >= 2));
+    }
 }
 
 test "只有作为值的惰性查询才隐式引入 std.core.co" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-query-frames");
+    defer tmp.deinit();
     const main = tmp.file(a, "main.bsl");
-    const run_checks: Fn() !void = || => {
-        const sources = [_][]const u8{
-            "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
-            "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
-            "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
-        };
-        for src, i in sources, [0..) {
-            try io.write_file(io.blocking(), main, src);
-            var p = Program.init(a);
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
-            #expect(p.generators == (i == 2)) catch |cause| { p.deinit(); return cause; };
-            p.deinit();
-        }
+    defer mem.free(a, main);
+    const sources = [_][]const u8{
+        "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
+        "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
+        "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
     };
-    const result = run_checks();
-    mem.free(a, main);
-    tmp.deinit();
-    return result;
+    for src, i in sources, [0..) {
+        try io.write_file(io.blocking(), main, src);
+        var p = Program.init(a);
+        defer p.deinit();
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        try #expect(p.generators == (i == 2));
+    }
 }
 
 test "裸机的内存：数和带单位的字符串" {

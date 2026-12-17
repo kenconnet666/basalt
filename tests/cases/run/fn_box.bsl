@@ -29,9 +29,9 @@ test "拷的是值" {
     const a = testing.allocator();
     var n: u32 = 1;
     const f: Fn() u32 = #fn_box(a, [n] || => n * 10);
+    defer #fn_free(a, f);
     n = 7;
-    #expect(f() == 10) catch |err| { #fn_free(a, f); return err; };
-    #fn_free(a, f);
+    try #expect(f() == 10);
 }
 
 fn call_with(f: Fn(u32) u32, x: u32) u32 {

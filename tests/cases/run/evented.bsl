@@ -75,8 +75,8 @@ pub fn main() !void {
     try exercise(io.blocking(), a, "blocking", false);
 
     var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
-    ev.run(exercise, .{ ev.io(), a, "evented", true }) catch |err| { ev.deinit(); return err; };
-    const r = ev.run(many, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
+    defer ev.deinit();
+    try ev.run(exercise, .{ ev.io(), a, "evented", true });
+    const r = try ev.run(many, .{ ev.io(), a });
     io.print($" | result {r}\n");
-    ev.deinit();
 }

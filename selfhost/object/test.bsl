@@ -68,45 +68,41 @@ fn record_sample(a: mem.Allocator, windows: bool) !x64.Function {
 
 test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const f = try record_sample(a, false);
-        const win = try record_sample(a, true);
-        const frame = try f.layout(&arena, false);
-        const packet = frame.types[5];
-        try #expect(packet.size.bytes == 28 and packet.size.alignment == 4);
-        const expected = [_]u32{ 0, 4, 8, 14, 20 };
-        for offset, i in expected, [0..) { (try #expect(packet.offsets[i] == offset)); }
-        try #expect(frame.types[1].offsets[0] == 0 and frame.types[1].offsets[1] == 0);
-        try #expect(frame.types[2].offsets[1] == 4);
-        const bytes = try elf.encode(a, &f);
-        const obj = try coff.encode(a, &win);
-        if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
-        }
-        const dup = [_]schema.Member{ .{ .name = "a", .ty = .i32 }, .{ .name = "a", .ty = .u8 } };
-        const ambiguous = [_]schema.Definition{.{ .structure = .{ .name = "Ambiguous", .fields = &dup } }};
-        try #expect_error(error.invalid_object, schema.resolve(&arena, &ambiguous));
-        const cyclic = [_]schema.Definition{.{ .array = .{ .element = .{ .composite = 0 }, .count = 2 } }};
-        try #expect_error(error.invalid_object, schema.resolve(&arena, &cyclic));
-        const huge = [_]schema.Definition{.{ .array = .{ .element = .u64, .count = 0xffffffff } }};
-        try #expect_error(error.invalid_object, schema.resolve(&arena, &huge));
-        var bad = f;
-        const overlap = [_]x64.Local{ RecordSample.locals[0], .{ .name = "overlap", .slot = 28, .ty = .{ .composite = 5 } } };
-        bad.locals = &overlap;
-        try #expect_error(error.invalid_object, bad.layout(&arena, true));
-        bad = f;
-        bad.result = .{ .composite = 5 };
-        try #expect_error(error.invalid_object, bad.layout(&arena, true));
-        bad.result_local = bad.locals.len as u32;
-        try #expect_error(error.invalid_object, bad.layout(&arena, true));
-        bad.result_local = 0;
-        try #expect_error(error.invalid_object, bad.layout(&arena, false));
-    };
-    const result_value = run_checks();
-    arena.deinit();
-    return result_value;
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f = try record_sample(a, false);
+    const win = try record_sample(a, true);
+    const frame = try f.layout(&arena, false);
+    const packet = frame.types[5];
+    try #expect(packet.size.bytes == 28 and packet.size.alignment == 4);
+    const expected = [_]u32{ 0, 4, 8, 14, 20 };
+    for offset, i in expected, [0..) { (try #expect(packet.offsets[i] == offset)); }
+    try #expect(frame.types[1].offsets[0] == 0 and frame.types[1].offsets[1] == 0);
+    try #expect(frame.types[2].offsets[1] == 4);
+    const bytes = try elf.encode(a, &f);
+    const obj = try coff.encode(a, &win);
+    if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+    }
+    const dup = [_]schema.Member{ .{ .name = "a", .ty = .i32 }, .{ .name = "a", .ty = .u8 } };
+    const ambiguous = [_]schema.Definition{.{ .structure = .{ .name = "Ambiguous", .fields = &dup } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &ambiguous));
+    const cyclic = [_]schema.Definition{.{ .array = .{ .element = .{ .composite = 0 }, .count = 2 } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &cyclic));
+    const huge = [_]schema.Definition{.{ .array = .{ .element = .u64, .count = 0xffffffff } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &huge));
+    var bad = f;
+    const overlap = [_]x64.Local{ RecordSample.locals[0], .{ .name = "overlap", .slot = 28, .ty = .{ .composite = 5 } } };
+    bad.locals = &overlap;
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad = f;
+    bad.result = .{ .composite = 5 };
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad.result_local = bad.locals.len as u32;
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad.result_local = 0;
+    try #expect_error(error.invalid_object, bad.layout(&arena, false));
 }
 
 fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
@@ -160,23 +156,19 @@ fn mixed(arena: *mem.Arena) !x64.Function {
 
 test "目标文件写出：八种整数、栈参数与变长栈帧" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const f = try mixed(&arena);
-        const sysv = try f.layout(&arena, false);
-        const win = try f.layout(&arena, true);
-        try #expect(sysv.stack == 48 and win.stack == 80 and win.params == 8);
-        try #expect(win.body_at > sysv.body_at);
-        const bytes = try elf.encode(a, &f);
-        const obj = try coff.encode(a, &f);
-        if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
-        }
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f = try mixed(&arena);
+    const sysv = try f.layout(&arena, false);
+    const win = try f.layout(&arena, true);
+    try #expect(sysv.stack == 48 and win.stack == 80 and win.params == 8);
+    try #expect(win.body_at > sysv.body_at);
+    const bytes = try elf.encode(a, &f);
+    const obj = try coff.encode(a, &f);
+    if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+    }
 }
 
 // 同级块复用 [rbp-12]。内部块结束后，调试器必须继续解析后面的同级块。
@@ -216,77 +208,69 @@ fn scoped(a: mem.Allocator) !x64.Function {
 
 test "目标文件写出：词法块边界、存活范围与栈槽复用" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        var f = try scoped(a);
-        const bytes = try elf.encode(a, &f);
-        const obj = try coff.encode(a, &f);
-        if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
-            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
-        }
-        const vars = mem.dupe(a, x64.Local, f.locals);
-        f.locals = vars;
-        vars[3].ty = .i64; // 覆盖 first 的后四字节
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        vars[3].ty = .i32;
-        vars[3].end = 22;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        vars[3].end = null;
-        const blocks = mem.dupe(a, Block, f.blocks);
-        f.blocks = blocks;
-        blocks[2].begin = 20;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        blocks[2].begin = 21;
-        blocks[1].parent = 2;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try scoped(a);
+    const bytes = try elf.encode(a, &f);
+    const obj = try coff.encode(a, &f);
+    if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+        try io.write_file(io.blocking(), fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+    }
+    const vars = mem.dupe(a, x64.Local, f.locals);
+    f.locals = vars;
+    vars[3].ty = .i64; // 覆盖 first 的后四字节
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    vars[3].ty = .i32;
+    vars[3].end = 22;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    vars[3].end = null;
+    const blocks = mem.dupe(a, Block, f.blocks);
+    f.blocks = blocks;
+    blocks[2].begin = 20;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    blocks[2].begin = 21;
+    blocks[1].parent = 2;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
 }
 
 test "目标文件写出：检查调用位移、符号下标、栈槽和行表边界" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        var f = try sample(a, false, false);
-        _ = try f.layout(&arena, false);
-        const invalid = [_]x64.Call{ .{ .offset = 16, .symbol = 0 }, .{ .offset = 12, .symbol = 1 }, .{ .offset = 11, .symbol = 0 } };
-        for _, i in invalid, [0..) {
-            f.calls = invalid[i .. i + 1];
-            try #expect_error(error.invalid_object, f.layout(&arena, false));
-        }
-        const overlap = [_]x64.Call{ .{ .offset = 12, .symbol = 0 }, .{ .offset = 12, .symbol = 0 } };
-        f.calls = &overlap;
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try sample(a, false, false);
+    _ = try f.layout(&arena, false);
+    const invalid = [_]x64.Call{ .{ .offset = 16, .symbol = 0 }, .{ .offset = 12, .symbol = 1 }, .{ .offset = 11, .symbol = 0 } };
+    for _, i in invalid, [0..) {
+        f.calls = invalid[i .. i + 1];
         try #expect_error(error.invalid_object, f.layout(&arena, false));
-        f.calls = overlap[0..1];
-        const body = mem.dupe(a, u8, f.body);
-        body[13] = 1;
-        f.body = body;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        f.calls = &.{};
-        const late_param = [_]x64.Local{ .{ .name = "tmp", .slot = 4 }, .{ .name = "arg", .slot = 8, .param = true } };
-        f.locals = &late_param;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        const misaligned = [_]x64.Local{.{ .name = "value", .slot = 12, .ty = .u64 }};
-        f.locals = &misaligned;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        const limit = [_]x64.Local{.{ .name = "limit", .slot = x64.max_stack }};
-        f.locals = &limit;
-        try #expect((try f.layout(&arena, false)).stack == x64.max_stack);
-        // Windows 还要预留 32 字节的调用区。
-        try #expect_error(error.invalid_object, f.layout(&arena, true));
-        const bad = [_]x64.Local{.{ .name = "bad", .slot = x64.max_stack + 16, .start = 0 }};
-        f.locals = &bad;
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-        f.locals = &.{};
-        f.lines = f.lines[1..];
-        try #expect_error(error.invalid_object, f.layout(&arena, false));
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    }
+    const overlap = [_]x64.Call{ .{ .offset = 12, .symbol = 0 }, .{ .offset = 12, .symbol = 0 } };
+    f.calls = &overlap;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    f.calls = overlap[0..1];
+    const body = mem.dupe(a, u8, f.body);
+    body[13] = 1;
+    f.body = body;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    f.calls = &.{};
+    const late_param = [_]x64.Local{ .{ .name = "tmp", .slot = 4 }, .{ .name = "arg", .slot = 8, .param = true } };
+    f.locals = &late_param;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    const misaligned = [_]x64.Local{.{ .name = "value", .slot = 12, .ty = .u64 }};
+    f.locals = &misaligned;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    const limit = [_]x64.Local{.{ .name = "limit", .slot = x64.max_stack }};
+    f.locals = &limit;
+    try #expect((try f.layout(&arena, false)).stack == x64.max_stack);
+    // Windows 还要预留 32 字节的调用区。
+    try #expect_error(error.invalid_object, f.layout(&arena, true));
+    const bad = [_]x64.Local{.{ .name = "bad", .slot = x64.max_stack + 16, .start = 0 }};
+    f.locals = &bad;
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
+    f.locals = &.{};
+    f.lines = f.lines[1..];
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
 }
 
 test "目标文件写出：跨页探测的起点、完整页和尾部" {
@@ -321,72 +305,64 @@ test "目标文件写出：跨页探测的起点、完整页和尾部" {
 
 test "目标文件写出：分支、调用、调试位置和展开表" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const a = arena.allocator();
-        const dir = try process.env_var(a, "BASALT_OBJECT_TEST_DIR");
-        for i in [0..2) {
-            const f = try sample(a, false, i != 0);
-            const bytes = try elf.encode(a, &f);
-            const img = try reader.parse(bytes);
-            try #expect(img.machine == 62 and img.is64);
-            try #expect((try img.section(".text")) == (try f.layout(&arena, false)).code);
-            const call = try img.section(".rela.text");
-            try #expect(call.len == 24 and mem.read(u64, call.ptr, .little) == 26 and mem.read(i64, call.ptr + 16, .little) == -4);
-            try #expect((try img.section(".rela.eh_frame")).len == 24);
-            try #expect((try img.section(".rela.debug_info")).len == 144);
-            try #expect((try img.section(".rela.debug_line")).len == 24);
-            const win = try sample(a, true, i != 0);
-            const obj = try coff.encode(a, &win);
-            try #expect(mem.read(u16, obj.ptr, .little) == 0x8664 and mem.read(u16, obj.ptr + 2, .little) == 5);
-            try #expect(mem.read(u16, obj.ptr + 52, .little) == 1);
-            const start = mem.read(u32, obj.ptr + 40, .little);
-            const frame = try win.layout(&arena, true);
-            try #expect(obj[start .. start + frame.size()] == frame.code);
-            if (dir) |d| {
-                try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.o"), bytes);
-                try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.obj"), obj);
-            }
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try process.env_var(a, "BASALT_OBJECT_TEST_DIR");
+    for i in [0..2) {
+        const f = try sample(a, false, i != 0);
+        const bytes = try elf.encode(a, &f);
+        const img = try reader.parse(bytes);
+        try #expect(img.machine == 62 and img.is64);
+        try #expect((try img.section(".text")) == (try f.layout(&arena, false)).code);
+        const call = try img.section(".rela.text");
+        try #expect(call.len == 24 and mem.read(u64, call.ptr, .little) == 26 and mem.read(i64, call.ptr + 16, .little) == -4);
+        try #expect((try img.section(".rela.eh_frame")).len == 24);
+        try #expect((try img.section(".rela.debug_info")).len == 144);
+        try #expect((try img.section(".rela.debug_line")).len == 24);
+        const win = try sample(a, true, i != 0);
+        const obj = try coff.encode(a, &win);
+        try #expect(mem.read(u16, obj.ptr, .little) == 0x8664 and mem.read(u16, obj.ptr + 2, .little) == 5);
+        try #expect(mem.read(u16, obj.ptr + 52, .little) == 1);
+        const start = mem.read(u32, obj.ptr + 40, .little);
+        const frame = try win.layout(&arena, true);
+        try #expect(obj[start .. start + frame.size()] == frame.code);
+        if (dir) |d| {
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.o"), bytes);
+            try io.write_file(io.blocking(), fmt.alloc_print(a, $"{d}/{f.name}.obj"), obj);
         }
-    };
-    const result = run_checks();
-    arena.deinit();
-    return result;
+    }
 }
 
 test "目标文件写出：内联的来源、调用行、形参和地址范围" {
     var arena = mem.Arena.init(testing.allocator());
-    const run_checks: Fn() !void = || => {
-        const params = [_]x64.Type{ .u64 };
-        const origins = [_]x64.Inlinee{.{ .name = "helper", .line = 2, .result = .u64, .params = &params }};
-        var blocks = [_]Block{.{ .begin = 1, .end = 2, .site = .{ .origin = 0, .call_line = 10 } }};
-        var locals = [_]x64.Local{.{ .name = "x", .ty = .u64, .slot = 8, .param = true, .scope = 1, .start = 1 }};
-        const lines = [_]x64.Line{ .{ .offset = 0, .line = 10 }, .{ .offset = 1, .line = 3 }, .{ .offset = 2, .line = 11 } };
-        var f = x64.Function{ .name = "caller", .source = "inlined.bsl", .line = 9, .body = "\x90\x90\x31\xc0", .locals = &locals, .lines = &lines, .blocks = &blocks, .inlinees = &origins };
-        for win in ([_]bool{ false, true }) {
-            // 第一项是内联函数的形参，不消耗外层函数的传参寄存器。
-            const frame = try f.layout(&arena, win);
-            try #expect(frame.params == 0 and frame.ranges[0].begin == frame.body_at + 1 and frame.ranges[0].end == frame.body_at + 2);
-            f.inlinees = &.{};
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            f.inlinees = &origins;
-            locals[0].ty = .i64;
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            locals[0].ty = .u64;
-            locals[0].param = false;
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            locals[0].param = true;
-            locals[0].start = 0;
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            locals[0].start = 1;
-            blocks[0].site = .{ .origin = 0, .call_line = 0 };
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            blocks[0].site = .{ .origin = 0, .call_line = 10 };
-            f.lines = lines[0..1];
-            try #expect_error(error.invalid_object, f.layout(&arena, win));
-            f.lines = &lines;
-        }
-    };
-    const result_value = run_checks();
-    arena.deinit();
-    return result_value;
+    defer arena.deinit();
+    const params = [_]x64.Type{ .u64 };
+    const origins = [_]x64.Inlinee{.{ .name = "helper", .line = 2, .result = .u64, .params = &params }};
+    var blocks = [_]Block{.{ .begin = 1, .end = 2, .site = .{ .origin = 0, .call_line = 10 } }};
+    var locals = [_]x64.Local{.{ .name = "x", .ty = .u64, .slot = 8, .param = true, .scope = 1, .start = 1 }};
+    const lines = [_]x64.Line{ .{ .offset = 0, .line = 10 }, .{ .offset = 1, .line = 3 }, .{ .offset = 2, .line = 11 } };
+    var f = x64.Function{ .name = "caller", .source = "inlined.bsl", .line = 9, .body = "\x90\x90\x31\xc0", .locals = &locals, .lines = &lines, .blocks = &blocks, .inlinees = &origins };
+    for win in ([_]bool{ false, true }) {
+        // 第一项是内联函数的形参，不消耗外层函数的传参寄存器。
+        const frame = try f.layout(&arena, win);
+        try #expect(frame.params == 0 and frame.ranges[0].begin == frame.body_at + 1 and frame.ranges[0].end == frame.body_at + 2);
+        f.inlinees = &.{};
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        f.inlinees = &origins;
+        locals[0].ty = .i64;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].ty = .u64;
+        locals[0].param = false;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].param = true;
+        locals[0].start = 0;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].start = 1;
+        blocks[0].site = .{ .origin = 0, .call_line = 0 };
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        blocks[0].site = .{ .origin = 0, .call_line = 10 };
+        f.lines = lines[0..1];
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        f.lines = &lines;
+    }
 }

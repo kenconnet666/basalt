@@ -232,6 +232,7 @@ import std.core.testing;
 test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长度、关闭；回的 pong 和关闭对" {
     const a = testing.allocator();
     var input = List(u8).init(a);
+    defer input.deinit();
     const mask = [4]u8{ 1, 2, 3, 4 };
     // 第一片 "Hel"（文字、没完）
     input.append_slice(&.{ 0x01, 0x83, 1, 2, 3, 4 });
@@ -248,61 +249,52 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     input.append_slice(&.{ 0x88, 0x82, 1, 2, 3, 4, 0x03 ^ 1, 0xe8 ^ 2 });
     var src = io.BytesReader.init(input.items);
     var out: RawList(u8) = .{};
+    defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = false };
-    const m1 = (ws.receive() catch |err| { ws.deinit(); out.deinit(a); input.deinit(); return err; }).!;
-    #expect(m1.kind == .text and m1.data == "Hello") catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(); return err; };
-    const m2 = (ws.receive() catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(); return err; }).!;
-    const run_checks: Fn() !void = || => {
-        try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
-        try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
-        // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
-        try #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8");
-    };
-    const result = run_checks();
-    m2.deinit(a);
-    m1.deinit(a);
-    ws.deinit();
-    out.deinit(a);
-    input.deinit();
-    return result;
+    defer ws.deinit();
+    const m1 = (try ws.receive()).!;
+    defer m1.deinit(a);
+    try #expect(m1.kind == .text and m1.data == "Hello");
+    const m2 = (try ws.receive()).!;
+    defer m2.deinit(a);
+    try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
+    try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
+    // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
+    try #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8");
 }
 
 test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧报错" {
     const a = testing.allocator();
     var out: RawList(u8) = .{};
+    defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
     var src = io.BytesReader.init("");
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = true };
+    defer ws.deinit();
     var big = List(u8).init(a);
+    defer big.deinit();
     for i in [0..70000) { (big.push(#trunc(u8, i * 7))); }
-    ws.send_binary(big.items) catch |err| { big.deinit(); ws.deinit(); out.deinit(a); return err; };
-    #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000) catch |err| { big.deinit(); ws.deinit(); out.deinit(a); return err; };
+    try ws.send_binary(big.items);
+    try #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000);
     // 服务器一边读回来一样
     var src2 = io.BytesReader.init(out.items);
     var out2: RawList(u8) = .{};
+    defer out2.deinit(a);
     var w2 = io.ListWriter{ .list = &out2, .a };
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
-    const m = (server.receive() catch |err| { server.deinit(); out2.deinit(a); big.deinit(); ws.deinit(); out.deinit(a); return err; }).!;
-    const run_checks: Fn() !void = || => {
-        try #expect(m.data == big.items);
-        // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
-        const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
-        for b in bads {
-            var s3 = io.BytesReader.init(b);
-            var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };
-            #expect(if (ws3.receive()) |_| false else |_| true) catch |err| { ws3.deinit(); return err; };
-            ws3.deinit();
-        }
-        var key_out: [28]u8 = undefined;
-        try #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); // RFC 6455 第 1.3 节的例子
-    };
-    const result = run_checks();
-    m.deinit(a);
-    server.deinit();
-    out2.deinit(a);
-    big.deinit();
-    ws.deinit();
-    out.deinit(a);
-    return result;
+    defer server.deinit();
+    const m = (try server.receive()).!;
+    defer m.deinit(a);
+    try #expect(m.data == big.items);
+    // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
+    const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
+    for b in bads {
+        var s3 = io.BytesReader.init(b);
+        var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };
+        defer ws3.deinit();
+        try #expect(if (ws3.receive()) |_| false else |_| true);
+    }
+    var key_out: [28]u8 = undefined;
+    try #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); // RFC 6455 第 1.3 节的例子
 }

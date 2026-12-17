@@ -694,92 +694,88 @@ const Interp = struct {
         const wa = self.w.a;
         const at = ast.Span{ .begin = span.begin, .end = span.end };
         var seen: RawList([]const u8) = .{};
-        const run_make_type: Fn() Val = || => {
-            switch (m.make) {
-                .struct_ => {
-                    var fields: RawList(types.StructField) = .{};
-                    var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
-                    for f, i in items, [0..) {
-                        if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "field", &seen, span) ?? return .undef;
-                        if (f.agg[1] != .ty) {
-                            self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type"));
+        defer seen.deinit(self.a);
+        switch (m.make) {
+            .struct_ => {
+                var fields: RawList(types.StructField) = .{};
+                var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
+                for f, i in items, [0..) {
+                    if (!self.need(f == .agg, f, span)) return .undef;
+                    const nm = self.made_name(f, "field", &seen, span) ?? return .undef;
+                    if (f.agg[1] != .ty) {
+                        self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type"));
+                        return .undef;
+                    }
+                    const ft = f.agg[1].ty;
+                    const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
+                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null;
+                    fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def });
+                }
+                if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
+                    var elems = List(*Type).init(self.a);
+                    for f in fields.items { elems.push(f.ty); }
+                    const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
+                    elems.deinit();
+                    return exit_value;
+                }
+                const t = tt.new_struct();
+                made_named(t, m, at, span.unit);
+                t.data.struct_.fields = fields;
+                return .{ .ty = t };
+            },
+            .enum_ => {
+                const t = tt.new_enum();
+                made_named(t, m, at, span.unit);
+                const et = t.data.enum_;
+                var lo: i128 = 0;
+                var hi: i128 = 0;
+                for f in items {
+                    if (!self.need(f == .agg, f, span)) return .undef;
+                    const nm = self.made_name(f, "member", &seen, span) ?? return .undef;
+                    if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
+                    const v = f.agg[1].int as i128;
+                    for x in et.members.items {
+                        if (x.value == v) {
+                            self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})"));
                             return .undef;
                         }
-                        const ft = f.agg[1].ty;
-                        const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
-                        positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null;
-                        fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def });
                     }
-                    if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
-                        var elems = List(*Type).init(self.a);
-                        for f in fields.items { elems.push(f.ty); }
-                        const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
-                        elems.deinit();
-                        return exit_value;
-                    }
-                    const t = tt.new_struct();
-                    made_named(t, m, at, span.unit);
-                    t.data.struct_.fields = fields;
-                    return .{ .ty = t };
-                },
-                .enum_ => {
-                    const t = tt.new_enum();
-                    made_named(t, m, at, span.unit);
-                    const et = t.data.enum_;
-                    var lo: i128 = 0;
-                    var hi: i128 = 0;
-                    for f in items {
-                        if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "member", &seen, span) ?? return .undef;
-                        if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
-                        const v = f.agg[1].int as i128;
-                        for x in et.members.items {
-                            if (x.value == v) {
-                                self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})"));
-                                return .undef;
-                            }
-                        }
-                        et.members.push(wa, .{ .name = nm, .value = v, .span = at });
-                        lo = #min(lo, v);
-                        hi = #max(hi, v);
-                    }
-                    const sg = lo < 0;
-                    const widths = [_]u32{ 8, 16, 32, 64 };
-                    for bits in widths {
-                        et.tag = tt.int_t(bits, sg, false);
-                        if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
-                    }
-                    return .{ .ty = t };
-                },
-                .union_ => {
-                    const t = tt.new_union();
-                    made_named(t, m, at, span.unit);
-                    const tag = tt.new_enum();
-                    const tn = tag.named().!;
-                    tn.name = fmt.alloc_print(wa, $"{m.name}.Tag");
-                    tn.display = fmt.alloc_print(wa, $"{m.display}.Tag");
-                    tn.span = at;
-                    tn.unit = span.unit;
-                    tn.state = .resolved;
-                    const n = items.len;
-                    tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
-                    const ut = t.data.union_;
-                    for f, i in items, [0..) {
-                        if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "variant", &seen, span) ?? return .undef;
-                        const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
-                        ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at });
-                        tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at });
-                    }
-                    ut.tag = tag;
-                    return .{ .ty = t };
-                },
-            }
-        };
-        const outcome = run_make_type();
-        seen.deinit(self.a);
-        return outcome;
+                    et.members.push(wa, .{ .name = nm, .value = v, .span = at });
+                    lo = #min(lo, v);
+                    hi = #max(hi, v);
+                }
+                const sg = lo < 0;
+                const widths = [_]u32{ 8, 16, 32, 64 };
+                for bits in widths {
+                    et.tag = tt.int_t(bits, sg, false);
+                    if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
+                }
+                return .{ .ty = t };
+            },
+            .union_ => {
+                const t = tt.new_union();
+                made_named(t, m, at, span.unit);
+                const tag = tt.new_enum();
+                const tn = tag.named().!;
+                tn.name = fmt.alloc_print(wa, $"{m.name}.Tag");
+                tn.display = fmt.alloc_print(wa, $"{m.display}.Tag");
+                tn.span = at;
+                tn.unit = span.unit;
+                tn.state = .resolved;
+                const n = items.len;
+                tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
+                const ut = t.data.union_;
+                for f, i in items, [0..) {
+                    if (!self.need(f == .agg, f, span)) return .undef;
+                    const nm = self.made_name(f, "variant", &seen, span) ?? return .undef;
+                    const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
+                    ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at });
+                    tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at });
+                }
+                ut.tag = tag;
+                return .{ .ty = t };
+            },
+        }
     }
 
     // 造类型的一项的名字（#StructField / #EnumField 的第 0 个字段）：要有、不重复；复制到 World 里

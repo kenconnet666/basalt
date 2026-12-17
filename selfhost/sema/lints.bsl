@@ -35,7 +35,7 @@ fn warn_imports(c: *Checker) void {
     var named: Set([]const u8) = .{};
     var nodes: RawList(*ast.Node) = .{};
     for d in c.src().module.decls {
-        if (d.data != .import_decl) ast.walk(c.al(), d, &nodes).!;
+        if (d.data != .import_decl) ast.walk(c.al(), d, &nodes);
     }
     for n in nodes.items {
         if (n.data == .ident) _ = named.put(c.al(), n.data.ident);
@@ -189,7 +189,7 @@ fn removed_forms(c: *Checker) void {
         }
     }
     var nodes: RawList(*ast.Node) = .{};
-    for d in u.module.decls { ast.walk(c.al(), d, &nodes).!; }
+    for d in u.module.decls { ast.walk(c.al(), d, &nodes); }
     for n in nodes.items {
         const params = switch (n.data) {
             .fn_decl => |f| f.params,

@@ -82,84 +82,80 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
     const a = testing.allocator();
     var rng = Rng{ .s = 7 };
     var ref: RawList(u32) = .{};
+    defer ref.deinit(a);
     for i in [0..300) { (ref.push(a, i as u32)); }
     var tree = IntTree.from_items(a, null, ref.items);
-    #expect(valid(&tree)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
-    #expect(equals(&tree, ref.items)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
+    defer tree.deinit(a);
+    try #expect(valid(&tree));
+    try #expect(equals(&tree, ref.items));
     var snaps = List(Snapshot).init(a);
-    const release: Fn() void = || => {
+    defer {
         for *sn in snaps.items {
             sn.tree.deinit(a);
             mem.free(a, sn.items);
         }
-    };
-    const run_checks: Fn() !void = || => {
-        var ins: [12]u32 = undefined;
-        for round in [0..2000) {
-            var lo = rng.below(ref.len() + 1);
-            var hi = rng.below(ref.len() + 1);
-            if (lo > hi) {
-                const t = lo;
-                lo = hi;
-                hi = t;
-            }
-            const n_ins = rng.below(12);
-            for i in [0..n_ins) { ins[i] = rng.next() % 1000; }
-            const with = ins[0..n_ins];
-            const kind = rng.below(3);
-            if (kind == 0) { // 切成三段，换掉中间
-                var h1 = split_at(a, &tree, lo);
-                var h2 = split_at(a, &h1.right, hi - lo);
-                try #expect(valid(&h1.left));
-                try #expect(valid(&h2.left));
-                try #expect(valid(&h2.right));
-                h2.left.deinit(a);
-                tree = IntTree.join(a, IntTree.join(a, h1.left, IntTree.from_items(a, null, with)), h2.right);
-                replace(a, &ref, lo, hi, with);
-            } else if (kind == 1) { // 就地改叶子：只在不跨叶子、不越界时成功
-                const n = hi - lo;
-                const ok = tree.replace_in_leaf(a, |s| => s.count > lo, |before, items| => {
-                    if (before.count > lo or lo - before.count + n > items.len) return null;
-                    const i = lo - before.count;
-                    return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
-                });
-                if (ok) replace(a, &ref, lo, hi, with);
-            } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
-                snaps.push(.{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) });
-            }
-            try #expect(valid(&tree));
-            try #expect(tree.summary().count == ref.len() as u64);
-            if (round % 50 == 0) (try #expect(equals(&tree, ref.items)));
+        snaps.deinit();
+    }
+    var ins: [12]u32 = undefined;
+    for round in [0..2000) {
+        var lo = rng.below(ref.len() + 1);
+        var hi = rng.below(ref.len() + 1);
+        if (lo > hi) {
+            const t = lo;
+            lo = hi;
+            hi = t;
         }
-        try #expect(equals(&tree, ref.items));
-        for *sn in snaps.items {
-            try #expect(valid(&sn.tree));
-            try #expect(equals(&sn.tree, sn.items));
+        const n_ins = rng.below(12);
+        for i in [0..n_ins) { ins[i] = rng.next() % 1000; }
+        const with = ins[0..n_ins];
+        const kind = rng.below(3);
+        if (kind == 0) { // 切成三段，换掉中间
+            var h1 = split_at(a, &tree, lo);
+            var h2 = split_at(a, &h1.right, hi - lo);
+            try #expect(valid(&h1.left));
+            try #expect(valid(&h2.left));
+            try #expect(valid(&h2.right));
+            h2.left.deinit(a);
+            tree = IntTree.join(a, IntTree.join(a, h1.left, IntTree.from_items(a, null, with)), h2.right);
+            replace(a, &ref, lo, hi, with);
+        } else if (kind == 1) { // 就地改叶子：只在不跨叶子、不越界时成功
+            const n = hi - lo;
+            const ok = tree.replace_in_leaf(a, |s| => s.count > lo, |before, items| => {
+                if (before.count > lo or lo - before.count + n > items.len) return null;
+                const i = lo - before.count;
+                return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
+            });
+            if (ok) replace(a, &ref, lo, hi, with);
+        } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
+            snaps.push(.{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) });
         }
-        // seek 按前缀和定位，游标前后走
-        if (ref.len() > 0) {
-            const half = ref.len() / 2;
-            var before = CountSum{};
-            var c = tree.seek(|s| => s.count > half, &before);
-            try #expect(c.valid());
-            try #expect(before.count == half as u64);
-            try #expect(c.item().* == ref.items[half]);
-            c.prev();
-            if (half > 0) (try #expect(c.item().* == ref.items[half - 1]));
-            var back: usize = 0;
-            var e = tree.last();
-            while (e.valid()) : (e.prev()) {
-                try #expect(e.item().* == ref.items[ref.len() - 1 - back]);
-                back += 1;
-            }
-            try #expect(back == ref.len());
+        try #expect(valid(&tree));
+        try #expect(tree.summary().count == ref.len() as u64);
+        if (round % 50 == 0) (try #expect(equals(&tree, ref.items)));
+    }
+    try #expect(equals(&tree, ref.items));
+    for *sn in snaps.items {
+        try #expect(valid(&sn.tree));
+        try #expect(equals(&sn.tree, sn.items));
+    }
+    // seek 按前缀和定位，游标前后走
+    if (ref.len() > 0) {
+        const half = ref.len() / 2;
+        var before = CountSum{};
+        var c = tree.seek(|s| => s.count > half, &before);
+        try #expect(c.valid());
+        try #expect(before.count == half as u64);
+        try #expect(c.item().* == ref.items[half]);
+        c.prev();
+        if (half > 0) (try #expect(c.item().* == ref.items[half - 1]));
+        var back: usize = 0;
+        var e = tree.last();
+        while (e.valid()) : (e.prev()) {
+            try #expect(e.item().* == ref.items[ref.len() - 1 - back]);
+            back += 1;
         }
-    };
-    const result = run_checks();
-    release(); snaps.deinit();
-    tree.deinit(a);
-    ref.deinit(a);
-    return result;
+        try #expect(back == ref.len());
+    }
 }
 
 // ref 里 [lo, hi) 换成 with
@@ -175,18 +171,14 @@ fn replace(a: mem.Allocator, ref: *RawList(u32), lo: usize, hi: usize, with: []c
 test "大量项并行建树，高度是对数级" {
     const a = testing.allocator();
     const pool = try tasks.Pool.init(a, .{ .threads = 3 }); // 真开线程：叶子分块在几个线程上建
+    defer pool.deinit();
     const ref = mem.alloc(a, u32, 100000);
+    defer mem.free(a, ref);
     for *x, i in ref, [0..) { x.* = (i * 3) as u32; }
     var t = IntTree.from_items(a, pool, ref);
-    const run_checks: Fn() !void = || => {
-        try #expect(valid(&t));
-        try #expect(t.summary().count == ref.len as u64);
-        try #expect(t.height() <= 9); // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
-        try #expect(equals(&t, ref));
-    };
-    const result = run_checks();
-    t.deinit(a);
-    mem.free(a, ref);
-    pool.deinit();
-    return result;
+    defer t.deinit(a);
+    try #expect(valid(&t));
+    try #expect(t.summary().count == ref.len as u64);
+    try #expect(t.height() <= 9); // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
+    try #expect(equals(&t, ref));
 }

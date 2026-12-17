@@ -60,11 +60,11 @@ fn value() u32 {
 
 fn sum() u32 {
     var n: u32 = 0;
+    defer n += 1000;
     for _ in [0..1) {
         defer n += 100;
         n += 10;
     }
-    defer n += 1000;
     n += 1;
     return n;
 }

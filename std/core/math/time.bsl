@@ -565,11 +565,11 @@ fn unix_now() i64 {
 
 test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     const saved = virtual_clock;
+    defer virtual_clock = saved;
     const fake: u64 = 0xffffffffffffffff;
     virtual_clock = &fake;
-    #expect(Instant.now().ns == fake) catch |err| { virtual_clock = saved; return err; };
-    #expect(monotonic_ns() != fake) catch |err| { virtual_clock = saved; return err; };
-    virtual_clock = saved;
+    try #expect(Instant.now().ns == fake);
+    try #expect(monotonic_ns() != fake);
 }
 
 test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {

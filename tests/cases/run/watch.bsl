@@ -63,11 +63,12 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     clean(fs, dir);
     fs.make_dir(dir) catch {};
     var w = try io.Watcher.init(fs, a, dir, .{ .recursive = true });
+    defer w.deinit(fs);
     var seen: Seen = .{};
     var g = io.Group.init(fs, a);
-    g.spawn(writer, .{ fs, dir, &seen }) catch |err| { w.deinit(fs); return err; };
+    try g.spawn(writer, .{ fs, dir, &seen });
     while (true) {
-        const c = w.next(fs) catch |err| { w.deinit(fs); return err; };
+        const c = try w.next(fs);
         if (c.kind == .created and c.path == "done.txt") break;
         if (c.kind == .created and c.path == "a.txt") seen.created_a = true;
         if (c.kind == .modified and (c.path == "a.txt" or c.path == "b.txt")) seen.modified = true;
@@ -81,10 +82,9 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
         if (c.kind == .deleted and c.path == "b.txt") seen.deleted_b = true;
     }
     g.wait();
-    #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b) catch |err| { w.deinit(fs); return err; };
-    #expect(seen.created_sub and seen.created_c and seen.deleted_b) catch |err| { w.deinit(fs); return err; };
+    try #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b);
+    try #expect(seen.created_sub and seen.created_c and seen.deleted_b);
     clean(fs, dir);
-    w.deinit(fs);
 }
 
 test "阻塞版" {
@@ -100,8 +100,8 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 test "事件版" {
     const a = testing.allocator();
     var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |err| { ev.deinit(); return err; };
-    ev.deinit();
+    try #expect(!failed);
 }

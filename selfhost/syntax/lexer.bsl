@@ -854,23 +854,19 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
 // 转储：一行一个记号“种类 起 止”（前面有换行的加“ nl”），然后一行一条诊断“! 编号 起 止 说明”（同 C 接口的 bs_lex，对照用）
 pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var diags = Diags{ .a };
+    defer diags.deinit();
     const toks = lex(a, text, &diags);
+    defer mem.free(a, toks);
     var out: RawList(u8) = .{};
-    const run_dump: Fn() ![]u8 = || => {
-        var w = io.ListWriter{ .list = &out, .a };
-        for t in toks {
-            w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
-        }
-        for d in diags.list.items {
-            w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
-        }
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_dump();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    mem.free(a, toks);
-    diags.deinit();
-    return outcome;
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    for t in toks {
+        w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
+    }
+    for d in diags.list.items {
+        w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
+    }
+    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试

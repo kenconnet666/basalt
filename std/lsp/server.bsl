@@ -213,7 +213,7 @@ const Echo = struct {
             return;
         }
         const p = req.params(protocol.TextDocumentIdentifier) catch return;
-        const d = (srv.docs.get(req.arena.allocator(), p.uri) catch return);
+        const d = (srv.docs.get(req.arena.allocator(), p.uri));
         if (d == null) return;
         req.reply(d.text.bytes) catch {};
     }
@@ -239,14 +239,14 @@ const Seen = struct {
 // 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
 fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *RawList(u8)) !u8 {
     var input: RawList(u8) = .{};
+    defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; }); }
+    for m in msgs { (try framing.write(iw.writer(), .content_length, m)); }
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
     const exit_value: !u8 = srv.run(h);
     srv.deinit();
-    input.deinit(a);
     return exit_value;
 }
 
@@ -255,12 +255,12 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
     for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out);
     var r = framing.Reader{ .r = back.reader() };
-    while (r.next(a, .content_length) catch |err| { r.deinit(a); return err; }) |body| {
-        const s = json.parse(Seen, al, body, .{}) catch |err| { r.deinit(a); return err; };
+    defer r.deinit(a);
+    while (try r.next(a, .content_length)) |body| {
+        const s = try json.parse(Seen, al, body, .{});
         got[s.id as usize] = s;
     }
     const outcome: ![8]?Seen = got;
-    r.deinit(a);
     return outcome;
 }
 
@@ -283,22 +283,18 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
     #expect(echo.notes == 3) catch |err| { out.deinit(a); return err; }; // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() !void = || => {
-        const al = arena.allocator();
-        const got = try replies(al, a, out.items);
-        const init = try json.parse(protocol.InitializeResult, al, got[1].!.result.!.text, json_options);
-        try #expect(init.capabilities.position_encoding.! == "utf-8");
-        try #expect(init.capabilities.text_document_sync.!.text_document_sync_options.change.! == .incremental);
-        try #expect(init.capabilities.hover_provider.!.boolean);
-        try #expect((try json.parse([]const u8, al, got[2].!.result.!.text, .{})) == "hello\nworld"); // é 是 2 个字节：UTF-8 的列 1～3
-        try #expect(got[3] != null and got[3].!.error_ == null and got[3].!.result == null); // shutdown 回 null
-        try #expect(got[4].!.error_.!.code == jsonrpc.invalid_request);
-        try #expect(got[5] == null); // exit 以后不再读
-    };
-    const result_value = run_checks();
-    arena.deinit();
-    out.deinit(a);
-    return result_value;
+    defer out.deinit(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const got = try replies(al, a, out.items);
+    const init = try json.parse(protocol.InitializeResult, al, got[1].!.result.!.text, json_options);
+    try #expect(init.capabilities.position_encoding.! == "utf-8");
+    try #expect(init.capabilities.text_document_sync.!.text_document_sync_options.change.! == .incremental);
+    try #expect(init.capabilities.hover_provider.!.boolean);
+    try #expect((try json.parse([]const u8, al, got[2].!.result.!.text, .{})) == "hello\nworld"); // é 是 2 个字节：UTF-8 的列 1～3
+    try #expect(got[3] != null and got[3].!.error_ == null and got[3].!.result == null); // shutdown 回 null
+    try #expect(got[4].!.error_.!.code == jsonrpc.invalid_request);
+    try #expect(got[5] == null); // exit 以后不再读
 }
 
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
@@ -313,12 +309,8 @@ test "生命周期：initialize 以前的请求回 server_not_initialized、通�
     #expect(code == 1) catch |err| { out.deinit(a); return err; };
     #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
     var arena = mem.Arena.init(a);
-    const run_checks: Fn() !void = || => {
-        const got = try replies(arena.allocator(), a, out.items);
-        try #expect(got[1].!.error_.!.code == protocol.ErrorCodes.server_not_initialized);
-    };
-    const result = run_checks();
-    arena.deinit();
-    out.deinit(a);
-    return result;
+    defer out.deinit(a);
+    defer arena.deinit();
+    const got = try replies(arena.allocator(), a, out.items);
+    try #expect(got[1].!.error_.!.code == protocol.ErrorCodes.server_not_initialized);
 }

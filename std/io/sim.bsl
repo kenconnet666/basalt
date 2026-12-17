@@ -322,31 +322,27 @@ pub const SimIo = struct {
     pub fn open(self: *SimIo, path: []const u8, opts: OpenOptions) !File {
         if (self.fault(.open, path)) |e| return e;
         const key = norm(self.a, path);
-        const run_open: Fn() !File = || => {
-            if (is_root(key)) return error.is_dir;
-            var n = self.nodes.get(key);
-            if (n) |x| {
-                if (x.is_dir) return error.is_dir;
-                if (opts.create and opts.exclusive) return error.already_exists;
-                if (opts.truncate) {
-                    x.data.clear();
-                    x.modified_ns = self.stamp();
-                }
-            } else {
-                if (!opts.create) return error.not_found;
-                try self.parent_ok(key);
-                self.add_node(key, false);
-                n = self.nodes.get(key);
+        defer mem.free(self.a, key);
+        if (is_root(key)) return error.is_dir;
+        var n = self.nodes.get(key);
+        if (n) |x| {
+            if (x.is_dir) return error.is_dir;
+            if (opts.create and opts.exclusive) return error.already_exists;
+            if (opts.truncate) {
+                x.data.clear();
+                x.modified_ns = self.stamp();
             }
-            const id = self.next_handle;
-            self.next_handle += 1;
-            const shown = mem.dupe(self.a, u8, path);
-            self.handles.put(self.a, id, .{ .node = n.!, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append });
-            return .{ .handle = id };
-        };
-        const outcome = run_open();
-        mem.free(self.a, key);
-        return outcome;
+        } else {
+            if (!opts.create) return error.not_found;
+            try self.parent_ok(key);
+            self.add_node(key, false);
+            n = self.nodes.get(key);
+        }
+        const id = self.next_handle;
+        self.next_handle += 1;
+        const shown = mem.dupe(self.a, u8, path);
+        self.handles.put(self.a, id, .{ .node = n.!, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append });
+        return .{ .handle = id };
     }
 
     pub fn close(self: *SimIo, f: File) void {

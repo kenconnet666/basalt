@@ -55,33 +55,29 @@ pub fn watch_take(w: *Watcher) !?ChangeKind {
 // Linux：给 root/rel 加监视（递归时连它下面的目录）
 fn add_dir(w: *Watcher, rel: []const u8) !void {
     var full = List(u8).init(w.a);
+    defer full.deinit();
     full.append_slice(w.root);
     if (rel.len > 0) {
         full.push('/');
         full.append_slice(rel);
     }
-    const wd = watch_add_path(w.handle, full.items) catch |err| { full.deinit(); return err; };
+    const wd = try watch_add_path(w.handle, full.items);
     if (w.dirs.get(wd) == null) {
         const copy = mem.dupe(w.a, u8, rel);
         w.dirs.put(w.a, wd, copy);
     }
-    if (!w.recursive) { full.deinit(); return; };
-    const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(); return err; };
-    const run_add_dir: Fn() !void = || => {
-        for e in entries {
-            if (!e.is_dir) continue;
-            var sub = List(u8).init(w.a);
-            sub.append_slice(rel);
-            if (rel.len > 0) sub.push('/');
-            sub.append_slice(e.name);
-            add_dir(w, sub.items) catch |err| { sub.deinit(); return err; };
-            sub.deinit();
-        }
-    };
-    const result = run_add_dir();
-    free_dir(w.a, entries);
-    full.deinit();
-    return result;
+    if (!w.recursive) return;
+    const entries = try read_dir_path(w.a, full.items);
+    defer free_dir(w.a, entries);
+    for e in entries {
+        if (!e.is_dir) continue;
+        var sub = List(u8).init(w.a);
+        defer sub.deinit();
+        sub.append_slice(rel);
+        if (rel.len > 0) sub.push('/');
+        sub.append_slice(e.name);
+        try add_dir(w, sub.items);
+    }
 }
 
 // 本机字节序的 u32（inotify_event、FILE_NOTIFY_INFORMATION 都是本机的；地址不一定对齐）

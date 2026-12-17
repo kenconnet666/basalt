@@ -2047,32 +2047,28 @@ pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *D
 // 转储：语法树（ast.dump），然后一行一条诊断“! 编号 起 止 说法”、改法“  fix "标题" 起-止 "新文字"”（同 C 接口的 bs_parse）
 pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var diags = Diags{ .a };
+    defer diags.deinit();
     const m = parse(arena.allocator(), text, &diags);
     var out: RawList(u8) = .{};
-    const run_dump: Fn() ![]u8 = || => {
-        ast.dump(a, &out, &m);
-        for d in diags.list.items {
-            const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
-            out.append_slice(a, line);
-            if (d.fix) |f| {
-                out.append_slice(a, "  fix ");
-                ast.quote(a, &out, f.title);
-                out.append_slice(a, " ");
-                ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end });
-                out.append_slice(a, " ");
-                ast.quote(a, &out, f.text);
-                out.append_slice(a, "\n");
-            }
-            mem.free(a, line);
+    errdefer out.deinit(a);
+    ast.dump(a, &out, &m);
+    for d in diags.list.items {
+        const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
+        out.append_slice(a, line);
+        if (d.fix) |f| {
+            out.append_slice(a, "  fix ");
+            ast.quote(a, &out, f.title);
+            out.append_slice(a, " ");
+            ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end });
+            out.append_slice(a, " ");
+            ast.quote(a, &out, f.text);
+            out.append_slice(a, "\n");
         }
-        return out.to_owned_slice(a);
-    };
-    const outcome = run_dump();
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    diags.deinit();
-    arena.deinit();
-    return outcome;
+        mem.free(a, line);
+    }
+    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试

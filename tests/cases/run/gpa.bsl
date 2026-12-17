@@ -38,44 +38,40 @@ pub fn main() !void {
     const a = heap.gpa();
     // 每种大小：同时拿着全部，写满以后再查（块大小算小了就会串）
     const all = mem.alloc(a, []u8, 9000);
-    const run_main: Fn() !void = || => {
-        for *p, i in all, [0..) {
-            p.* = mem.alloc(a, u8, i + 1);
-            mem.set(p.*, ((i + 1) % 253) as u8);
-        }
-        var ok = true;
-        for p in all {
-            for b in p { if (b != (p.len % 253) as u8) {
-                ok = false;
-            }; }
-            mem.free(a, p);
-        }
-        io.println($"sizes {all.len} {if (ok) "ok" else "BAD"}");
-
-        var done = sync.Locked(u32){ .value = 0 };
-        var t1 = try thread.spawn(a, .{}, churn, .{ a, 1 as u32, &done });
-        var t2 = try thread.spawn(a, .{}, churn, .{ a, 2 as u32, &done });
-        var t3 = try thread.spawn(a, .{}, churn, .{ a, 3 as u32, &done });
-        try t1.join();
-        try t2.join();
-        try t3.join();
-        io.println($"threads {done.value} ok");
-
-        var xs: [1000][]u32 = undefined;
-        for *x, i in &xs, [0..) { x.* = mem.alloc(a, u32, i % 50 + 1); }
-        var t4 = try thread.spawn(a, .{}, release_all, .{ a, xs[0..] }); // 别的线程放回
-        t4.join();
-        for *x, i in &xs, [0..) { x.* = mem.alloc(a, u32, i % 50 + 1); } // 收回来再用
-        for x in xs { mem.free(a, x); }
-        io.println($"cross {xs.len} ok");
-
-        const p = mem.alloc(a, u8, 20);
-        const same = a.resize(p.ptr, 20, 30, 1); // 32 字节那档：原地就行
-        const other = a.resize(p.ptr, 20, 100, 1);
+    defer mem.free(a, all);
+    for *p, i in all, [0..) {
+        p.* = mem.alloc(a, u8, i + 1);
+        mem.set(p.*, ((i + 1) % 253) as u8);
+    }
+    var ok = true;
+    for p in all {
+        for b in p { if (b != (p.len % 253) as u8) {
+            ok = false;
+        }; }
         mem.free(a, p);
-        io.println($"resize {same} {other}");
-    };
-    const result = run_main();
-    mem.free(a, all);
-    return result;
+    }
+    io.println($"sizes {all.len} {if (ok) "ok" else "BAD"}");
+
+    var done = sync.Locked(u32){ .value = 0 };
+    var t1 = try thread.spawn(a, .{}, churn, .{ a, 1 as u32, &done });
+    var t2 = try thread.spawn(a, .{}, churn, .{ a, 2 as u32, &done });
+    var t3 = try thread.spawn(a, .{}, churn, .{ a, 3 as u32, &done });
+    try t1.join();
+    try t2.join();
+    try t3.join();
+    io.println($"threads {done.value} ok");
+
+    var xs: [1000][]u32 = undefined;
+    for *x, i in &xs, [0..) { x.* = mem.alloc(a, u32, i % 50 + 1); }
+    var t4 = try thread.spawn(a, .{}, release_all, .{ a, xs[0..] }); // 别的线程放回
+    t4.join();
+    for *x, i in &xs, [0..) { x.* = mem.alloc(a, u32, i % 50 + 1); } // 收回来再用
+    for x in xs { mem.free(a, x); }
+    io.println($"cross {xs.len} ok");
+
+    const p = mem.alloc(a, u8, 20);
+    const same = a.resize(p.ptr, 20, 30, 1); // 32 字节那档：原地就行
+    const other = a.resize(p.ptr, 20, 100, 1);
+    mem.free(a, p);
+    io.println($"resize {same} {other}");
 }

@@ -261,15 +261,12 @@ Only fresh values count (from a call, a literal, a parameter); a copy read out o
     buf.deinit();
 
 @@ S110
-Warning: an early return skips the release of a local resource. Use a paired callback when available,
-or release it explicitly on every exit.
+Warning: an early return skips the release of a local resource. Release it with 'defer' right after the
+declaration ('errdefer' when it is handed to the caller on success).
 
     var list: List(u8) = .{};
-    read_into(&list) catch |err| {
-        list.deinit(a);
-        return err;
-    };
-    list.deinit(a);
+    defer list.deinit(a);
+    try read_into(&list);
 
 @@ S112
 Warning: a value with a 'deinit' is copied out of a field, an element, '*p', a union payload or a global. The copy

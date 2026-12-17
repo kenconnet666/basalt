@@ -19,48 +19,44 @@ import .build;
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
 pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
     const file = io.path.join(a, dir, "basalt.workspace.jsonc");
-    const text = io.read_file(io.blocking(), a, file) catch { mem.free(a, file); return null; };
+    defer mem.free(a, file);
+    const text = io.read_file(io.blocking(), a, file) catch return null;
+    defer mem.free(a, text);
     var arena = mem.Arena.init(a);
-    const run_members: Fn() ?[][]const u8 = || => {
-        const al = arena.allocator();
-        const bad: Fn([]const u8) void = |why| => {
-            io.eprintln($"error: {io.path.display(al, file)}: {why}");
-        };
-        const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
-            bad("it isn't valid JSONC");
-            return &.{};
-        };
-        const ms = (if (j == .object) j.get("members") else null);
-        if (ms == null) {
-            bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
-            return &.{};
-        }
-        if (!(ms == .array) or ms.array.len == 0) {
-            bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
-            return &.{};
-        }
-        var out = List([]const u8).init(a);
-        for m in ms.array {
-            if (!(m == .string)) {
-                bad("members are folders (strings)");
-                free(a, out.to_owned_slice());
-                return &.{};
-            }
-            const pj = io.path.join(al, io.path.join(al, dir, m.string), "package.jsonc");
-            if (!(io.blocking().stat(pj) catch null != null)) {
-                bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc"));
-                free(a, out.to_owned_slice());
-                return &.{};
-            }
-            out.push(mem.dupe(a, u8, m.string));
-        }
-        return out.to_owned_slice();
+    defer arena.deinit();
+    const al = arena.allocator();
+    const bad: Fn([]const u8) void = |why| => {
+        io.eprintln($"error: {io.path.display(al, file)}: {why}");
     };
-    const outcome = run_members();
-    arena.deinit();
-    mem.free(a, text);
-    mem.free(a, file);
-    return outcome;
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+        bad("it isn't valid JSONC");
+        return &.{};
+    };
+    const ms = (if (j == .object) j.get("members") else null);
+    if (ms == null) {
+        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+        return &.{};
+    }
+    if (!(ms == .array) or ms.array.len == 0) {
+        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+        return &.{};
+    }
+    var out = List([]const u8).init(a);
+    for m in ms.array {
+        if (!(m == .string)) {
+            bad("members are folders (strings)");
+            free(a, out.to_owned_slice());
+            return &.{};
+        }
+        const pj = io.path.join(al, io.path.join(al, dir, m.string), "package.jsonc");
+        if (!(io.blocking().stat(pj) catch null != null)) {
+            bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc"));
+            free(a, out.to_owned_slice());
+            return &.{};
+        }
+        out.push(mem.dupe(a, u8, m.string));
+    }
+    return out.to_owned_slice();
 }
 
 pub fn free(a: mem.Allocator, ms: [][]const u8) void {

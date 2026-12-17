@@ -219,6 +219,7 @@ fn place_local(p: *hir.Expr) ?*hir.Local {
 // 都不是（局部的、经局部指针的）给空
 fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
     var parts = List([]const u8).init(b.al()); // 从外往里
+    defer parts.deinit();
     var t = t0;
     while (true) {
         switch (t.data) {
@@ -242,27 +243,22 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
         }
     }
     var path = List(u8).init(b.al());
-    const run_escape_key: Fn() []const u8 = || => {
-        var i = parts.items.len;
-        while (i > 0) {
-            i -= 1;
-            path.append_slice(parts.items[i]);
-        }
-        const p = path.items;
-        switch (t.data) {
-            .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}"),
-            .local => |l| {
-                const via = p.starts_with("*") or p.starts_with("[]");
-                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}");
-                return "";
-            },
-            else => return "",
-        }
-    };
-    const outcome = run_escape_key();
-    path.deinit();
-    parts.deinit();
-    return outcome;
+    defer path.deinit();
+    var i = parts.items.len;
+    while (i > 0) {
+        i -= 1;
+        path.append_slice(parts.items[i]);
+    }
+    const p = path.items;
+    switch (t.data) {
+        .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}"),
+        .local => |l| {
+            const via = p.starts_with("*") or p.starts_with("[]");
+            if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}");
+            return "";
+        },
+        else => return "",
+    }
 }
 
 // 局部的地址交出这个函数（返回：target 为空；存进全局 / 调用方的内存）：先记下（report_escapes 只报运行时走得到的函数里的）；
@@ -279,6 +275,7 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     const l = escaping_local(v);
     if (l == null) {
         if (key.len == 0) return;
+        if (b.plain_defer_depth > 0) b.defer_keys.push(b.al(), key); // defer 里恢复：之后的暂存不算逃逸
         var kept: usize = 0;
         for e in w.escapes.items {
             if (e.func == func and e.key == key) continue;
@@ -287,6 +284,9 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
         }
         w.escapes.items = w.escapes.items[0..kept];
         return;
+    }
+    for k in b.restores.items {
+        if (k == key) return; // 作用域里的 defer 离开时会换成非局部的值
     }
     const kind = if (l.is_param) "parameter" else "local variable";
     const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");

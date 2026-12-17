@@ -195,28 +195,24 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         return .{ .ok = false };
     }
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };
-    const run_build: Fn() Result = || => {
-        if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
-        if (b.opts.check_only) return .{ .ok = true };
-        if (!b.plan() or !b.generate()) return .{ .ok = false };
-        const al = b.al();
-        if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
-        if (b.opts.compile_only or b.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, b.remarks.list.items) };
-        if (b.opts.target.is_gpu()) return b.gpu_output();
-        if (b.opts.patch.len != 0) {
-            var pr = link_patch(a, al, b.tc, b.objs.items, b.opts, b.ext());
-            if (pr.ok) hot_info(a, &pr, &b.p, &b.w, b.on_reload);
-            return pr;
-        }
-        return switch (b.link_program()) {
-            .linked => b.result(),
-            .failed => .{ .ok = false },
-            .stale => build(a, input, options), // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
-        };
+    defer b.deinit();
+    if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
+    if (b.opts.check_only) return .{ .ok = true };
+    if (!b.plan() or !b.generate()) return .{ .ok = false };
+    const al = b.al();
+    if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
+    if (b.opts.compile_only or b.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, b.remarks.list.items) };
+    if (b.opts.target.is_gpu()) return b.gpu_output();
+    if (b.opts.patch.len != 0) {
+        var pr = link_patch(a, al, b.tc, b.objs.items, b.opts, b.ext());
+        if (pr.ok) hot_info(a, &pr, &b.p, &b.w, b.on_reload);
+        return pr;
+    }
+    return switch (b.link_program()) {
+        .linked => b.result(),
+        .failed => .{ .ok = false },
+        .stale => build(a, input, options), // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
     };
-    const outcome = run_build();
-    b.deinit();
-    return outcome;
 }
 
 // 一次构建的状态（build 按阶段调它的方法）。地址不能变：World、生成的工作、运行时的线程都指着这里的字段
@@ -523,93 +519,89 @@ const Builder = struct {
         // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
         const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
         var link_args: RawList([]const u8) = .{};
-        const run_link_program: Fn() Linked = || => {
-            if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
-            self.tr.end();
-            if (opts.target.is_bare() and opts.target.arch == .thumbv6m and self.p.interrupts.items.len > 32) { // ARMv6-M 的 NVIC 至多 32 个外设中断
-                io.eprintln($"error: package.jsonc's \"interrupts\" has {self.p.interrupts.items.len} entries; {opts.target.name()} (ARMv6-M) has at most 32");
+        defer link_args.deinit(al);
+        if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
+        self.tr.end();
+        if (opts.target.is_bare() and opts.target.arch == .thumbv6m and self.p.interrupts.items.len > 32) { // ARMv6-M 的 NVIC 至多 32 个外设中断
+            io.eprintln($"error: package.jsonc's \"interrupts\" has {self.p.interrupts.items.len} entries; {opts.target.name()} (ARMv6-M) has at most 32");
+            return .failed;
+        }
+        if (opts.target.is_bare()) { // 裸机：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
+            if (self.p.memory.items.len == 0) {
+                io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
                 return .failed;
             }
-            if (opts.target.is_bare()) { // 裸机：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
-                if (self.p.memory.items.len == 0) {
-                    io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
-                    return .failed;
-                }
-                const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld");
-                io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)) catch {
-                    io.eprintln($"error: can't write {script}");
+            const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld");
+            io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)) catch {
+                io.eprintln($"error: can't write {script}");
+                return .failed;
+            };
+            bare.link_flags(al, script, self.cpu.flag, &link_args);
+        }
+        if (san_flag(opts.sanitize)) |f| link_args.push(al, f); // clang 驱动链上消毒器的运行时
+        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.rt.dir, &self.objs, &link_args)) return .failed; // Tracy 的客户端
+        if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
+        if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
+        if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
+        const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.target.exe_suffix()}");
+        if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
+            if (opts.target.is_windows()) {
+                link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a") });
+            } else {
+                link_args.push(al, "-rdynamic");
+            }
+        }
+        // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
+        if (self.thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{self.cache_root}/lto") else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={self.cache_root}/lto"));
+        const exe = exe_path;
+        io.blocking().make_path(io.path.parent(exe)) catch {};
+        if (opts.preload.len != 0) {
+            const cut = opts.preload.last_index_of(":") ?? 0; // 路径里可能有盘符：按最后一个 : 分
+            if (cut <= 1 or cut + 1 >= opts.preload.len) {
+                io.eprintln($"error: --preload wants <library>:<symbol>, got {opts.preload}");
+                return .failed;
+            }
+            const sym = opts.preload[cut + 1 ..];
+            // lld 按库的成员被拉进来的先后排导入表，--undefined 是读完文件才处理的：最前面放一个引用这个符号的小目标文件、紧跟着库，
+            // 处理到库时就把它拉进来（别的库都在目标文件后面）
+            const stub = preload_stub(al, self.tc, opts.target, self.cpu, self.cache_root, sym) ?? return .failed;
+            self.objs.insert(al, 0, opts.preload[0..cut]);
+            self.objs.insert(al, 0, stub);
+            link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}"));
+        }
+        const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, link_args.items, exe);
+        var linked = same_link(al, exe, stamp);
+        if (!linked and self.reused) {
+            for o in self.objs.items {
+                if (io.exists(io.blocking(), o)) continue;
+                io.blocking().delete(self.fp_path) catch {}; // 不再用上次的清单
+                return .stale;
+            }
+        }
+        if (!linked) {
+            self.tr.begin(al, "link", "");
+            linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext());
+            self.tr.end();
+            if (linked) remember_link(al, exe, stamp);
+        }
+        if (!linked) return .failed;
+        if (opts.target.is_windows() and opts.sanitize == 1) {
+            // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
+            for dll in ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) {
+                const to = io.path.sibling(al, exe, dll);
+                if (io.exists(io.blocking(), to)) continue;
+                const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, self.tc.clang, dll)) catch {
+                    io.eprintln($"error: can't read {dll} from the toolchain");
                     return .failed;
                 };
-                bare.link_flags(al, script, self.cpu.flag, &link_args);
-            }
-            if (san_flag(opts.sanitize)) |f| link_args.push(al, f); // clang 驱动链上消毒器的运行时
-            if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.rt.dir, &self.objs, &link_args)) return .failed; // Tracy 的客户端
-            if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
-            if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
-            if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
-            const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.target.exe_suffix()}");
-            if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
-                if (opts.target.is_windows()) {
-                    link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a") });
-                } else {
-                    link_args.push(al, "-rdynamic");
-                }
-            }
-            // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
-            if (self.thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{self.cache_root}/lto") else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={self.cache_root}/lto"));
-            const exe = exe_path;
-            io.blocking().make_path(io.path.parent(exe)) catch {};
-            if (opts.preload.len != 0) {
-                const cut = opts.preload.last_index_of(":") ?? 0; // 路径里可能有盘符：按最后一个 : 分
-                if (cut <= 1 or cut + 1 >= opts.preload.len) {
-                    io.eprintln($"error: --preload wants <library>:<symbol>, got {opts.preload}");
+                io.write_file(io.blocking(), to, bytes) catch {
+                    io.eprintln($"error: can't copy {dll} next to the program");
                     return .failed;
-                }
-                const sym = opts.preload[cut + 1 ..];
-                // lld 按库的成员被拉进来的先后排导入表，--undefined 是读完文件才处理的：最前面放一个引用这个符号的小目标文件、紧跟着库，
-                // 处理到库时就把它拉进来（别的库都在目标文件后面）
-                const stub = preload_stub(al, self.tc, opts.target, self.cpu, self.cache_root, sym) ?? return .failed;
-                self.objs.insert(al, 0, opts.preload[0..cut]);
-                self.objs.insert(al, 0, stub);
-                link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}"));
+                };
             }
-            const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, link_args.items, exe);
-            var linked = same_link(al, exe, stamp);
-            if (!linked and self.reused) {
-                for o in self.objs.items {
-                    if (io.exists(io.blocking(), o)) continue;
-                    io.blocking().delete(self.fp_path) catch {}; // 不再用上次的清单
-                    return .stale;
-                }
-            }
-            if (!linked) {
-                self.tr.begin(al, "link", "");
-                linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext());
-                self.tr.end();
-                if (linked) remember_link(al, exe, stamp);
-            }
-            if (!linked) return .failed;
-            if (opts.target.is_windows() and opts.sanitize == 1) {
-                // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
-                for dll in ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) {
-                    const to = io.path.sibling(al, exe, dll);
-                    if (io.exists(io.blocking(), to)) continue;
-                    const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, self.tc.clang, dll)) catch {
-                        io.eprintln($"error: can't read {dll} from the toolchain");
-                        return .failed;
-                    };
-                    io.write_file(io.blocking(), to, bytes) catch {
-                        io.eprintln($"error: can't copy {dll} next to the program");
-                        return .failed;
-                    };
-                }
-            }
-            self.exe = exe;
-            return .linked;
-        };
-        const outcome = run_link_program();
-        link_args.deinit(al);
-        return outcome;
+        }
+        self.exe = exe;
+        return .linked;
     }
 
     // 链好的程序和要交回去的（模糊测试的块、热重载、覆盖率），从 a 分配
@@ -1070,24 +1062,20 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         api.context_dispose(ctx);
         return null;
     };
-    const run_compile_module: Fn() ?[]const u8 = || => {
-        io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
-            // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
-            if (opts.on_module == null and io.exists(io.blocking(), cached)) return cached;
-            io.eprintln($"error: can't write {cached}");
-            return null;
-        };
-        return cached;
+    defer api.context_dispose(ctx);
+    defer c.free_z(a, name_z);
+    defer api.dispose_module(m);
+    defer api.dispose_target_data(td);
+    defer e.deinit();
+    defer work.tr.end();
+    defer mem.free(a, bytes);
+    io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
+        // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
+        if (opts.on_module == null and io.exists(io.blocking(), cached)) return cached;
+        io.eprintln($"error: can't write {cached}");
+        return null;
     };
-    const outcome = run_compile_module();
-    mem.free(a, bytes);
-    work.tr.end();
-    e.deinit();
-    api.dispose_target_data(td);
-    api.dispose_module(m);
-    c.free_z(a, name_z);
-    api.context_dispose(ctx);
-    return outcome;
+    return cached;
 }
 
 // GPU（syntax.md 第 19.2 节）：各模块的 bitcode 在进程里链成一个模块（SPIR-V 没有链接器的说法）；入口（带 hlsl.shader 的）以外的函数、
@@ -1171,14 +1159,7 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         api.context_dispose(ctx);
         return false;
     };
-    const bytes = spirv.trim_interfaces(a, raw) catch { // 每个入口的接口只留用到的变量（Vulkan 一个入口至多一个 push constant 的块）
-        io.eprintln($"error: out of memory");
-        mem.free(a, raw);
-        api.dispose_target_machine(tm);
-        release_value();
-        api.context_dispose(ctx);
-        return false;
-    };
+    const bytes = spirv.trim_interfaces(a, raw);
     io.blocking().make_path(io.path.parent(spv)) catch {};
     io.write_atomic(io.blocking(), al, spv, bytes) catch {
         io.eprintln($"error: can't write {spv}");
@@ -1641,6 +1622,7 @@ fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const 
         if (v.len != 0) return null;
     }
     var args = List([*:0]const u8).init(al);
+    defer args.deinit();
     for x in cmd {
         if (x == placeholder) {
             for o in objs { args.push(c.dupe_z(al, o).ptr); }
@@ -1649,22 +1631,17 @@ fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const 
         }
     }
     var g = lld_lock.lock();
-    if (lld_broken) { g.deinit(); args.deinit(); return null; };
+    defer g.deinit();
+    if (lld_broken) return null;
     var out: ?[*:0]u8 = null;
+    defer ext.free(out);
     var again: i32 = 1;
     const code = f(args.items.len as i32, args.items.ptr, &out, &again);
-    const run_lld_in_process: Fn() ?bool = || => {
-        if (code == -1 and out == null) return null; // 库里没编进 lld
-        if (again == 0) lld_broken = true;
-        if (code == 0) return true;
-        io.eprintln($"error: linking failed:\n{if (out) |o| c.span(o) else ""}");
-        return false;
-    };
-    const outcome = run_lld_in_process();
-    ext.free(out);
-    g.deinit();
-    args.deinit();
-    return outcome;
+    if (code == -1 and out == null) return null; // 库里没编进 lld
+    if (again == 0) lld_broken = true;
+    if (code == 0) return true;
+    io.eprintln($"error: linking failed:\n{if (out) |o| c.span(o) else ""}");
+    return false;
 }
 
 fn rsp_arg(al: mem.Allocator, out: *RawList(u8), x: []const u8) void {
@@ -1850,63 +1827,59 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     const real_stem = exe[0 .. exe.len - sfx.len];
     const stand_in = fmt.alloc_print(al, $"{cmd_dir}/program"); // 去掉后缀的：PDB、热重载的导入库都按它起名
     var extra: RawList([]const u8) = .{};
+    defer extra.deinit(al);
     for x in extra_args { extra.push(al, x.replace(al, real_stem, stand_in)); }
     var argv = List([]const u8).init(al);
-    const run_link: Fn() bool = || => {
-        argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "-g", "-o", fmt.alloc_print(al, $"{stand_in}{sfx}"), placeholder });
-        argv.append_slice(extra.items);
-        if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
-            argv.push("-fuse-ld=lld");
-            if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(&.{ "-isysroot", sdk });
-        } else if (t.is_windows()) {
-            argv.push(fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb"));
-            // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
-            argv.append_slice(&.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" });
-        } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）
-            argv.append_slice(&.{ "-fuse-ld=lld", "-nostdlib" });
-            if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
-        } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
-            const m = tc.musl.!;
-            argv.append_slice(&.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"), fmt.alloc_print(al, $"-B{m.lib}") });
-            if (m.unwind) |u| argv.push(u); // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
-            argv.push("-lc");
-            if (m.builtins) |b| argv.push(b);
-            if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
-        } else {
-            argv.append_slice(&.{ "-fuse-ld=lld", "-lm" });
-            if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
-            // 16 字节的原子在 libatomic 里（platform.Target.needs_libatomic：riscv64、loongarch64，同 gcc 在这两个架构上自己带的 --as-needed -latomic）
-            if (t.needs_libatomic()) argv.push("-Wl,--push-state,--as-needed,-latomic,--pop-state");
-            // mips64el：glibc 的 crt 文件把栈标成可执行的（MIPS 以前做浮点模拟要它），lld 要明说才链（GNU ld 默默给出可执行的栈，结果一样）；
-            // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：链成非 PIE 的（-z notext 加文本重定位也不行：MIPS 的 glibc 加载器
-            // 处理它时崩）；lld 里的 ThinLTO 默认跟着按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时 $t9 / $gp 对不上，明说照旧按 PIC 出
-            if (t.arch == .mips64el) argv.append_slice(&.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" });
-            // 目标机器另要特性的（riscv64 的 RV64GC、loongarch64 的 LA64）：clang 只给 LTO 传 mcpu，lld 里建的目标机器不带 D 扩展、
-            // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
-            if (c.span(t.features()).len != 0) argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
+    defer argv.deinit();
+    argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "-g", "-o", fmt.alloc_print(al, $"{stand_in}{sfx}"), placeholder });
+    argv.append_slice(extra.items);
+    if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
+        argv.push("-fuse-ld=lld");
+        if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(&.{ "-isysroot", sdk });
+    } else if (t.is_windows()) {
+        argv.push(fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb"));
+        // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
+        argv.append_slice(&.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" });
+    } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）
+        argv.append_slice(&.{ "-fuse-ld=lld", "-nostdlib" });
+        if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
+    } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
+        const m = tc.musl.!;
+        argv.append_slice(&.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"), fmt.alloc_print(al, $"-B{m.lib}") });
+        if (m.unwind) |u| argv.push(u); // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
+        argv.push("-lc");
+        if (m.builtins) |b| argv.push(b);
+        if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
+    } else {
+        argv.append_slice(&.{ "-fuse-ld=lld", "-lm" });
+        if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
+        // 16 字节的原子在 libatomic 里（platform.Target.needs_libatomic：riscv64、loongarch64，同 gcc 在这两个架构上自己带的 --as-needed -latomic）
+        if (t.needs_libatomic()) argv.push("-Wl,--push-state,--as-needed,-latomic,--pop-state");
+        // mips64el：glibc 的 crt 文件把栈标成可执行的（MIPS 以前做浮点模拟要它），lld 要明说才链（GNU ld 默默给出可执行的栈，结果一样）；
+        // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：链成非 PIE 的（-z notext 加文本重定位也不行：MIPS 的 glibc 加载器
+        // 处理它时崩）；lld 里的 ThinLTO 默认跟着按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时 $t9 / $gp 对不上，明说照旧按 PIC 出
+        if (t.arch == .mips64el) argv.append_slice(&.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" });
+        // 目标机器另要特性的（riscv64 的 RV64GC、loongarch64 的 LA64）：clang 只给 LTO 传 mcpu，lld 里建的目标机器不带 D 扩展、
+        // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
+        if (c.span(t.features()).len != 0) argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
+    }
+    // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去
+    var ok: bool = undefined;
+    if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext) else {
+        var whole = List([]const u8).init(al);
+        for x in restore(al, argv.items, stand_in, real_stem) {
+            if (x == placeholder) whole.append_slice(objs) else whole.push(x);
         }
-        // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去
-        var ok: bool = undefined;
-        if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext) else {
-            var whole = List([]const u8).init(al);
-            for x in restore(al, argv.items, stand_in, real_stem) {
-                if (x == placeholder) whole.append_slice(objs) else whole.push(x);
-            }
-            const exit_value = run_tool(al, whole.items, "linking");
-            whole.deinit();
-            ok = exit_value;
-        }
-        if (!ok) return false;
-        if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
-            const dsymutil = io.path.sibling(al, tc.clang, "dsymutil");
-            return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
-        }
-        return true;
-    };
-    const outcome = run_link();
-    argv.deinit();
-    extra.deinit(al);
-    return outcome;
+        const exit_value = run_tool(al, whole.items, "linking");
+        whole.deinit();
+        ok = exit_value;
+    }
+    if (!ok) return false;
+    if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
+        const dsymutil = io.path.sibling(al, tc.clang, "dsymutil");
+        return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
+    }
+    return true;
 }
 
 // 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
@@ -1947,68 +1920,64 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
         };
     }
     var base: RawList([]const u8) = .{};
-    const run_c_side: Fn() bool = || => {
-        base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" });
-        target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) ?? platform.default_cpu(opts.target), &base);
-        if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
-        if (opts.profile) base.push(al, "-DBS_PROFILE=1"); // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
-        const c_dir = fmt.alloc_print(al, $"{obj_dir}/c");
-        var cxx = false;
-        for pk in p.packages.items {
-            if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
-            io.blocking().make_path(c_dir) catch {};
-            // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；C++ 的源文件换成 gnu++23
-            var flags = List([]const u8).init(al);
-            flags.append_slice(base.items);
-            flags.push(fmt.alloc_print(al, $"-I{inc}")); // 生成的 export 头文件
-            for x in pk.c.include { flags.push(fmt.alloc_print(al, $"-I{x}")); }
-            for x in pk.c.defines { flags.push(fmt.alloc_print(al, $"-D{x}")); }
-            for src in pk.c.sources {
-                const is_cxx = src.ends_with(".cpp") or src.ends_with(".cc") or src.ends_with(".cxx") or src.ends_with(".c++");
-                cxx = cxx or is_cxx;
-                const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{io.path.file_name(src)}.o");
-                var argv = List([]const u8).init(al);
-                argv.push(tc.clang);
-                argv.append_slice(flags.items);
-                if (is_cxx) argv.items[2] = "-std=gnu++23";
-                argv.append_slice(&.{ "-c", src, "-o", obj });
-                if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}"))) { argv.deinit(); flags.deinit(); return false; };
-                objs.push(al, obj);
-                argv.deinit();
-            }
-            for x in pk.c.lib_dirs { link_args.push(al, fmt.alloc_print(al, $"-L{x}")); }
-            for x in pk.c.libs { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
-            for m in pk.c_modules.items {
-                for x in m.link { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
-            }
-            flags.deinit();
-        }
-        if (cxx) link_args.append_slice(al, cxx_link_args(opts.target));
-        // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
-        for wr in p.c_wraps.items {
-            io.blocking().make_path(c_dir) catch {};
-            const src = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.c");
-            io.write_file(io.blocking(), src, wr.text) catch {
-                io.eprintln($"error: can't write {src}");
-                return false;
-            };
-            const obj = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.o");
+    defer headers.deinit();
+    defer base.deinit(al);
+    base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" });
+    target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) ?? platform.default_cpu(opts.target), &base);
+    if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
+    if (opts.profile) base.push(al, "-DBS_PROFILE=1"); // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
+    const c_dir = fmt.alloc_print(al, $"{obj_dir}/c");
+    var cxx = false;
+    for pk in p.packages.items {
+        if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
+        io.blocking().make_path(c_dir) catch {};
+        // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；C++ 的源文件换成 gnu++23
+        var flags = List([]const u8).init(al);
+        flags.append_slice(base.items);
+        flags.push(fmt.alloc_print(al, $"-I{inc}")); // 生成的 export 头文件
+        for x in pk.c.include { flags.push(fmt.alloc_print(al, $"-I{x}")); }
+        for x in pk.c.defines { flags.push(fmt.alloc_print(al, $"-D{x}")); }
+        for src in pk.c.sources {
+            const is_cxx = src.ends_with(".cpp") or src.ends_with(".cc") or src.ends_with(".cxx") or src.ends_with(".c++");
+            cxx = cxx or is_cxx;
+            const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{io.path.file_name(src)}.o");
             var argv = List([]const u8).init(al);
             argv.push(tc.clang);
-            argv.append_slice(base.items);
-            argv.push("-w");
-            argv.append_slice(wr.flags);
+            argv.append_slice(flags.items);
+            if (is_cxx) argv.items[2] = "-std=gnu++23";
             argv.append_slice(&.{ "-c", src, "-o", obj });
-            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)"))) { argv.deinit(); return false; };
+            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}"))) { argv.deinit(); flags.deinit(); return false; };
             objs.push(al, obj);
             argv.deinit();
         }
-        return true;
-    };
-    const outcome = run_c_side();
-    base.deinit(al);
-    headers.deinit();
-    return outcome;
+        for x in pk.c.lib_dirs { link_args.push(al, fmt.alloc_print(al, $"-L{x}")); }
+        for x in pk.c.libs { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
+        for m in pk.c_modules.items {
+            for x in m.link { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
+        }
+        flags.deinit();
+    }
+    if (cxx) link_args.append_slice(al, cxx_link_args(opts.target));
+    // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
+    for wr in p.c_wraps.items {
+        io.blocking().make_path(c_dir) catch {};
+        const src = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.c");
+        io.write_file(io.blocking(), src, wr.text) catch {
+            io.eprintln($"error: can't write {src}");
+            return false;
+        };
+        const obj = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.o");
+        var argv = List([]const u8).init(al);
+        argv.push(tc.clang);
+        argv.append_slice(base.items);
+        argv.push("-w");
+        argv.append_slice(wr.flags);
+        argv.append_slice(&.{ "-c", src, "-o", obj });
+        if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)"))) { argv.deinit(); return false; };
+        objs.push(al, obj);
+        argv.deinit();
+    }
+    return true;
 }
 
 fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {
@@ -2292,41 +2261,33 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
     const case = io.path.join(al, root, "tests/cases/run/concat.bsl");
     var res = process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe }) catch |cause| { mem.free(a, r.exe); arena.deinit(); return cause; };
-    const run_checks: Fn() !void = || => {
-        if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
-        try #expect(res.code == 0);
-        try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
-    };
-    const result = run_checks();
-    res.deinit(al);
-    mem.free(a, r.exe);
-    arena.deinit();
-    return result;
+    defer arena.deinit();
+    defer mem.free(a, r.exe);
+    defer res.deinit(al);
+    if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
+    try #expect(res.code == 0);
+    try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
 }
 
 test "构建：#embed_file 读进来的文件改了，不再走“整个程序没变、用上次的目标文件”那条快路" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
-    if (toolchain.compiler_dir(al) == null) { arena.deinit(); return; }; // 不经 basalt 跑时没有工具链
-    var tmp = io.TempDir.create(a, "basalt-embed-test") catch |cause| { arena.deinit(); return cause; };
-    const run_checks: Fn() !void = || => {
-        const main_path = tmp.file(al, "main.bsl");
-        const msg = tmp.file(al, "msg.txt");
-        try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
-        const opts = Options{ .out_dir = tmp.file(al, "out"), .quiet = true };
-        for text in ([_][]const u8{ "one", "two" }) {
-            try io.write_file(io.blocking(), msg, text);
-            const r = build(a, main_path, opts);
-            #expect(r.ok) catch |cause| { free_result(a, r); return cause; };
-            var res = process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe }) catch |cause| { free_result(a, r); return cause; };
-            #expect(res.stdout == text) catch |cause| { res.deinit(al); free_result(a, r); return cause; };
-            res.deinit(al);
-            free_result(a, r);
-        }
-    };
-    const result = run_checks();
-    tmp.deinit();
-    arena.deinit();
-    return result;
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-embed-test");
+    defer tmp.deinit();
+    const main_path = tmp.file(al, "main.bsl");
+    const msg = tmp.file(al, "msg.txt");
+    try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
+    const opts = Options{ .out_dir = tmp.file(al, "out"), .quiet = true };
+    for text in ([_][]const u8{ "one", "two" }) {
+        try io.write_file(io.blocking(), msg, text);
+        const r = build(a, main_path, opts);
+        #expect(r.ok) catch |cause| { free_result(a, r); return cause; };
+        var res = process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe }) catch |cause| { free_result(a, r); return cause; };
+        #expect(res.stdout == text) catch |cause| { res.deinit(al); free_result(a, r); return cause; };
+        res.deinit(al);
+        free_result(a, r);
+    }
 }

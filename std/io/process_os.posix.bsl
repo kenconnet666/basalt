@@ -246,55 +246,51 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
     var sh_argv = List(?[*:0]const u8).init(a); // 安卓换目录时经 sh 起的那份
-    const run_spawn_posix: Fn() !Child = || => {
-        if (cmd.cwd != null) {
-            if (posix.bionic) {
-                // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-                sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path });
-                sh_argv.append_slice(argv.items[1..]); // argv 的末尾是 null
-                path = "/system/bin/sh";
-            } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
-                return error.out_of_memory;
-            }
+    defer strings.deinit();
+    defer offsets.deinit();
+    defer argv.deinit(a);
+    defer dir_z.deinit();
+    defer prog_z.deinit();
+    defer _ = posix_spawn_file_actions_destroy(&actions);
+    defer _ = posix_spawnattr_destroy(&attr);
+    defer release();
+    errdefer rollback();
+    defer sh_argv.deinit();
+    if (cmd.cwd != null) {
+        if (posix.bionic) {
+            // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
+            sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path });
+            sh_argv.append_slice(argv.items[1..]); // argv 的末尾是 null
+            path = "/system/bin/sh";
+        } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
+            return error.out_of_memory;
         }
-        var pid: i32 = 0;
-        const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
-        var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
-        // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
-        // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
-        var tries: u32 = 0;
-        while (r == 26 and tries < 20) : (tries += 1) {
-            _ = usleep(5000 * (tries + 1));
-            r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
-        }
-        if (r != 0) {
-            if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
-            if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
-            if (r == 8) return error.invalid_argument; // ENOEXEC
-            return error.system_resources;
-        }
-        var c = Child{ .handle = pid as i64, .job = -1 };
-        if (pipes[0][1] >= 0) c.stdin = File{ .handle = pipes[0][1] as i64 };
-        if (pipes[1][0] >= 0) c.stdout = File{ .handle = pipes[1][0] as i64 };
-        if (pipes[2][0] >= 0) c.stderr = File{ .handle = pipes[2][0] as i64 };
-        // 交给 Child 的这几头由 Child 管理
-        pipes[0][1] = -1;
-        pipes[1][0] = -1;
-        pipes[2][0] = -1;
-        return c;
-    };
-    const outcome = run_spawn_posix();
-    sh_argv.deinit();
-    if (outcome) |_| {} else |_| { rollback(); }
-    release();
-    _ = posix_spawnattr_destroy(&attr);
-    _ = posix_spawn_file_actions_destroy(&actions);
-    prog_z.deinit();
-    dir_z.deinit();
-    argv.deinit(a);
-    offsets.deinit();
-    strings.deinit();
-    return outcome;
+    }
+    var pid: i32 = 0;
+    const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
+    var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+    // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
+    // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
+    var tries: u32 = 0;
+    while (r == 26 and tries < 20) : (tries += 1) {
+        _ = usleep(5000 * (tries + 1));
+        r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+    }
+    if (r != 0) {
+        if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
+        if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
+        if (r == 8) return error.invalid_argument; // ENOEXEC
+        return error.system_resources;
+    }
+    var c = Child{ .handle = pid as i64, .job = -1 };
+    if (pipes[0][1] >= 0) c.stdin = File{ .handle = pipes[0][1] as i64 };
+    if (pipes[1][0] >= 0) c.stdout = File{ .handle = pipes[1][0] as i64 };
+    if (pipes[2][0] >= 0) c.stderr = File{ .handle = pipes[2][0] as i64 };
+    // 交给 Child 的这几头由 Child 管理
+    pipes[0][1] = -1;
+    pipes[1][0] = -1;
+    pipes[2][0] = -1;
+    return c;
 }
 
 extern fn posix_spawnp(pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32;

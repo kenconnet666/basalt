@@ -79,6 +79,6 @@ import std.core.testing;
 
 test "系统的根证书：读得到、解析得了的有几十个以上" {
     var store = try RootStore.system(testing.allocator());
-    #expect(store.certs.items.len >= 20) catch |err| { store.deinit(); return err; };
-    store.deinit();
+    defer store.deinit();
+    try #expect(store.certs.items.len >= 20);
 }

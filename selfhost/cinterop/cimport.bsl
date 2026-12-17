@@ -980,59 +980,55 @@ import ..platform;
 
 test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const a = arena.allocator();
     const dir = toolchain.compiler_dir(a);
-    if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(a, dir) ?? { arena.deinit(); return error.not_found; };
-    var cl = clang.Clang.open(a, tc.root) ?? { arena.deinit(); return error.not_found; };
-    const run_checks: Fn() !void = || => {
-        const root = load_root(tc.runtime);
-        const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c");
-        const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}"), "-DSHIM_FACTOR=2" };
-        const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
-        if (r.failure) |f| io.eprintln(f);
-        try #expect(r.failure == null);
-        const want = [_][]const u8{
-            "pub const vec = struct { x: f64, y: f64 };",
-            "pub const color = u32;",
-            "pub const GREEN: color = 5;",
-            "pub const BLUE: color = 6;",
-            "pub const world = struct {};",
-            "pub const tight = struct { _opaque: [5]u8,",
-            "    pub fn set_i(self: *tight, v: i32) void { __bs_set_geo_tight_i(self, v); }",
-            "pub const flags = struct { _opaque: [2]u32,",
-            "pub const num = struct { _opaque: [1]u32,",
-            "@link_name(\"geo_flags_sum\") pub extern fn flags_sum(f: ?*const flags) i32;",
-            "pub const cb = ?*fn (i32) i32;",
-            "pub const vmap = ?*fn (vec) vec;",
-            "@link_name(\"geo_counter\") pub extern var counter: i32;",
-            "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
-            "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
-            "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
-            "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",
-            "@link_name(\"geo_negator\") pub extern fn negator() vmap;",
-            "@link_name(\"__bs_w_geo_twice\") pub extern fn twice(x: i32) i32;",
-            "extern fn __bs_v_geo_tight_size(t: *const tight) i32;",
-            "pub const NAME = \"geo\";",
-            "pub const SCALE: f64 = 2.5;",
-            "pub const VERSION: i32 = 3;",
-        };
-        var missing: u32 = 0;
-        for w in want {
-            if (r.source.index_of(w) == null) {
-                io.eprintln($"missing: {w}");
-                missing += 1;
-            }
-        }
-        if (missing != 0) io.eprintln(r.source);
-        try #expect(missing == 0);
-        try #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null);
-        try #expect(r.headers_read.len != 0);
+    if (dir == null) return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(a, dir) ?? return error.not_found;
+    var cl = clang.Clang.open(a, tc.root) ?? return error.not_found;
+    defer cl.deinit();
+    const root = load_root(tc.runtime);
+    const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c");
+    const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}"), "-DSHIM_FACTOR=2" };
+    const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
+    if (r.failure) |f| io.eprintln(f);
+    try #expect(r.failure == null);
+    const want = [_][]const u8{
+        "pub const vec = struct { x: f64, y: f64 };",
+        "pub const color = u32;",
+        "pub const GREEN: color = 5;",
+        "pub const BLUE: color = 6;",
+        "pub const world = struct {};",
+        "pub const tight = struct { _opaque: [5]u8,",
+        "    pub fn set_i(self: *tight, v: i32) void { __bs_set_geo_tight_i(self, v); }",
+        "pub const flags = struct { _opaque: [2]u32,",
+        "pub const num = struct { _opaque: [1]u32,",
+        "@link_name(\"geo_flags_sum\") pub extern fn flags_sum(f: ?*const flags) i32;",
+        "pub const cb = ?*fn (i32) i32;",
+        "pub const vmap = ?*fn (vec) vec;",
+        "@link_name(\"geo_counter\") pub extern var counter: i32;",
+        "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
+        "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
+        "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
+        "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",
+        "@link_name(\"geo_negator\") pub extern fn negator() vmap;",
+        "@link_name(\"__bs_w_geo_twice\") pub extern fn twice(x: i32) i32;",
+        "extern fn __bs_v_geo_tight_size(t: *const tight) i32;",
+        "pub const NAME = \"geo\";",
+        "pub const SCALE: f64 = 2.5;",
+        "pub const VERSION: i32 = 3;",
     };
-    const result = run_checks();
-    cl.deinit();
-    arena.deinit();
-    return result;
+    var missing: u32 = 0;
+    for w in want {
+        if (r.source.index_of(w) == null) {
+            io.eprintln($"missing: {w}");
+            missing += 1;
+        }
+    }
+    if (missing != 0) io.eprintln(r.source);
+    try #expect(missing == 0);
+    try #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null);
+    try #expect(r.headers_read.len != 0);
 }
 
 // runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）

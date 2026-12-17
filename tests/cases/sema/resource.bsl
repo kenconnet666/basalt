@@ -49,6 +49,16 @@ fn early_manual(c: bool) !void {
     r.deinit();
 }
 
+// defer 过的：中途放掉再换一份新的，提前返回也会放，不报 S110
+fn deferred_renewed() !void {
+    var r = make();
+    defer r.deinit();
+    try step();
+    r.deinit();
+    r = make();
+    try step();
+}
+
 fn copies(h: *Holder, p: *Res) void {
     const a = h.r; // #error(S112): still belongs to the struct it's a field of
     const b = h.rs[1]; // #error(S112): the array or slice it's an element of
