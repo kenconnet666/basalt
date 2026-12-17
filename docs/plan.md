@@ -227,7 +227,12 @@
 | | 第四阶段　快速后端、JIT 和热重载 | ⬜ | x86_64 双 ABI 优先，逐函数差分，复用目标文件和内存装载的生成结果。 |
 | | 第五阶段　链接与独立自举 | ⬜ | 干净环境检验基础安装，追踪所有子进程和链接依赖。 |
 | | 第六阶段　优化和新目标 | ⬜ | 按实测逐项决定优化及后续架构，保留 LLVM、clang 选择。 |
-| | 剩下的顺序 | 🟡 | 用户 2026-12-17 定（照推荐）：① BIR 成为默认路径 → ② C 的调用约定和 LLVM 脱钩（已经用 basalt 算，结果还是 LLVM 的类型）→ ③ 运行时的 C 改成 basalt → ④ 去掉 C 库 → ⑤ x86_64 后端（debug 档先切）→ ⑥ 自己的链接器 → ⑦ 干净环境独立自举；终点只剩机器码和系统接口。①②③ 在不同的工作树并行做，各自测过后合进主线、主分支跑一次全量 CI。每步怎么做、做完的标准见 [toolchain.md 第 3 节](toolchain.md#剩下的顺序用户-2026-12-17-定照推荐) |
+| | 剩下的顺序 | 🟡 | 用户 2026-12-17 定（照推荐）：① BIR 成为默认路径 → ② C 的调用约定和 LLVM 脱钩（已经用 basalt 算，结果还是 LLVM 的类型）→ ③ 运行时的 C 改成 basalt → ④ 去掉 C 库 → ⑤ x86_64 后端（debug 档先切）→ ⑥ 自己的链接器 → ⑦ 干净环境独立自举；终点只剩机器码和系统接口。①②③ 在不同的工作树并行做，各自测过后合进主线、主分支跑一次全量 CI。每步怎么做、做完的标准见 [toolchain.md 第 3 节](toolchain.md#剩下的顺序用户-2026-12-17-定照推荐)。
+进度（2026-12-17）：① ✅ BIR 是唯一的路径（HIR 直接出 LLVM IR 的 stmts / exprs 删了，`test-cases --bir` 去掉）；② ✅ `cabi` 用中立的 `Coerce` 模型，只在出 IR 时换成 LLVM 的类型；
+③ 🟡 panic、退出、崩溃处理（Windows 用系统的 `RtlVirtualUnwind`，不再链 DbgHelp；POSIX 的 `sigaction` 和信号上下文按系统 / 架构 / C 库列表）、
+各架构的有栈协程切换、aarch64 的 CPU 特性、热重载线程（`std.diag.hot`，`builtin.hot`，种子 `seed-2026-12-17c`）都挪进了 std，C 运行时只剩
+认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化（下一步：`Target.symbolizable()` 打开 macOS 的 Mach-O / dSYM、s390x 的大端 DWARF，在 ports 的工作树经 GitHub CI 验证）。
+顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |
 | | QEMU 上的标准库回归 | ✅ | 在 7 个 Linux 模拟目标分别编译链接 `std.core` 和 `std.diag` 测试程序，QEMU 11.1.3 实跑 LEB128、半精度互转、DWARF 每目标 2 + 2 + 10 项，合计 98 过。整包扫描不再无条件加入四精度 ABI，避免 s390x、PowerPC64LE、MIPS64EL 编译无关的 bf16 入口失败。这三者与 LoongArch64 按需使用 [半精度转换](../std/core/math/soft_f16_abi.bsl)，保持 f16 签名以选对寄存器。ARMv7 Linux 用 [RTABI 入口](../std/core/math/soft_f16_abi.linux-armv7.bsl) 补齐双精度到半精度的直接舍入。 |
