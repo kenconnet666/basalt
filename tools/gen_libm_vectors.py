@@ -22,7 +22,10 @@ def bits32(x):
 
 
 def to32(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
+    try:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    except OverflowError:  # 超出 f32 的范围：舍入成无穷
+        return math.copysign(math.inf, x)
 
 
 def correctly_rounded(fn, args, single):
@@ -112,6 +115,22 @@ def inputs_atan2(rng, single):
     return pairs
 
 
+def inputs_pow(rng, single):
+    big = 38 if single else 300
+    pairs = [(2.0, 10.0), (2.0, 0.5), (10.0, -2.0), (0.5, 3.0), (-2.0, 3.0), (-2.0, -2.0), (1.0000001, 1e7)]
+    for _ in range(150):
+        pairs.append((10 ** rng.uniform(-10, 10), rng.uniform(-30, 30)))
+    for _ in range(50):  # 负数的整数次幂
+        pairs.append((-(10 ** rng.uniform(-3, 3)), float(rng.randint(-40, 40))))
+    for _ in range(50):  # x 接近 1、|y| 很大
+        pairs.append((1 + 10 ** rng.uniform(-12, -2) * rng.choice((1, -1)), 10 ** rng.uniform(2, 12) * rng.choice((1, -1))))
+    for _ in range(40):  # 结果接近上溢、下溢
+        x = 10 ** rng.uniform(0.1, 3)
+        y = rng.uniform(0.9, 1.0) * big * math.log(10) / math.log(x) * rng.choice((1, -1))
+        pairs.append((x, y))
+    return pairs
+
+
 FUNCS = [
     # 名字、mpmath 的函数、输入
     ("sin", mpmath.sin, inputs_trig),
@@ -126,6 +145,7 @@ FUNCS = [
     ("asin", mpmath.asin, inputs_asin),
     ("acos", mpmath.acos, inputs_asin),
     ("atan2", mpmath.atan2, inputs_atan2),
+    ("pow", mpmath.power, inputs_pow),
 ]
 
 
