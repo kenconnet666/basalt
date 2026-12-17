@@ -355,9 +355,7 @@ jobs:
           sdk=$(xcrun --show-sdk-path)
           flags=(--target=arm64-apple-macosx13.0 -isysroot "$sdk")
           mkdir -p rt-objs
-          for f in runtime/basalt_rt.c runtime/third_party/libbacktrace/{atomic,backtrace,dwarf,macho,fileline,mmap,mmapio,posix,print,simple,sort,state}.c; do
-            "$llvm/bin/clang" "${flags[@]}" -std=gnu23 -O2 -g -w -mcpu=apple-m1 -Iruntime -Iruntime/third_party/libbacktrace -c "$f" -o "rt-objs/$(basename "$f" .c).o"
-          done
+          "$llvm/bin/clang" "${flags[@]}" -std=gnu23 -O2 -g -w -mcpu=apple-m1 -Iruntime -c runtime/basalt_rt.c -o rt-objs/basalt_rt.o
           seed=$(bash tools/seed.sh --print)
           mkdir -p "$seed"
           "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
@@ -459,11 +457,5 @@ jobs:
           clang --version
           mkdir -p out
           status=0
-          clang -std=gnu23 -O2 -g -c runtime/basalt_rt.c -Iruntime -Iruntime/third_party/libbacktrace -o out/basalt_rt.o || status=1
-          # libbacktrace（读 DWARF 的栈回溯）只在 Linux 上用（同驱动）：Windows 读 PDB，macOS 以后接 Mach-O 的那份
-          if [ "$RUNNER_OS" = Linux ]; then
-            for n in atomic backtrace dwarf elf fileline mmap mmapio posix print simple sort state; do
-              clang -std=gnu23 -O2 -w -c runtime/third_party/libbacktrace/$n.c -Iruntime -Iruntime/third_party/libbacktrace -o out/bt_$n.o || { echo "libbacktrace/$n.c: failed"; status=1; }
-            done
-          fi
+          clang -std=gnu23 -O2 -g -c runtime/basalt_rt.c -Iruntime -o out/basalt_rt.o || status=1
           exit $status

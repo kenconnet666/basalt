@@ -1971,7 +1971,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
     const inc = fmt.alloc_print(al, $"-I{rt_dir}");
-    // JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：运行时带 C 里的符号化，libbacktrace 放空的，回溯就是空的
+    // JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：jit_stubs.h 给一个查不到的 bs_symbolize_frames，回溯里都是 ?
     const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
     var argv = List([]const u8).init(al);
     defer argv.deinit();
@@ -2025,13 +2025,13 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
 }
 
 const jit_stubs =
-    \\#ifndef _WIN32
-    \\#define _GNU_SOURCE
-    \\#endif
-    \\#include "third_party/libbacktrace/backtrace.h"
-    \\struct backtrace_state *backtrace_create_state(const char *f, int t, backtrace_error_callback e, void *d) { return nullptr; }
-    \\int backtrace_pcinfo(struct backtrace_state *s, uintptr_t pc, backtrace_full_callback cb, backtrace_error_callback e, void *d) { return 0; }
-    \\int backtrace_syminfo(struct backtrace_state *s, uintptr_t pc, backtrace_syminfo_callback cb, backtrace_error_callback e, void *d) { return 0; }
+    \\#include "basalt_rt.h"
+    \\uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+    \\    (void)pc;
+    \\    if (!max) return 0;
+    \\    *out = (BsFrameInfo){ .func = "?" };
+    \\    return 1;
+    \\}
     \\
 ;
 

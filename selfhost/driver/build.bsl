@@ -310,7 +310,7 @@ const Builder = struct {
         p.tests = opts.tests or opts.benches or self.fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
         p.test_runner = opts.tests;
         p.bench_runner = opts.benches;
-        // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
+        // 能自己符号化的目标（PE + PDB、ELF + DWARF、Mach-O 的 dSYM）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的）
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.hot = !opts.check_only and opts.hot;
@@ -1386,10 +1386,6 @@ fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, c
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, out: *RawList([]const u8)) bool {
     var sources = List([]const u8).init(al);
     sources.push("basalt_rt.c");
-    if (!t.symbolizable()) { // std.diag.sym 认不得映像格式的（macOS、s390x）：panic 的栈回溯用 libbacktrace；可执行文件的格式各用各的那份
-        const format = if (t.os == .macos) "macho" else "elf";
-        for n in ([_][]const u8{ "atomic", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "sort", "state" }) { sources.push(fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c")); }
-    }
     var blk = io.blocking();
     // 编出来的目标文件放在全局的缓存里（toolchain.cache_home 的 rt），所有项目共用：新项目第一次编不用再编一遍运行时
     // （2026-12-14 量过：Windows 上 basalt_rt.c 一个就是 1.0 s，小程序第一次编的一半）。没有全局的目录时退回项目自己的 dir。
@@ -1398,9 +1394,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
     const cache = if (toolchain.cache_home(al)) |h| fmt.alloc_print(al, $"{h}/rt") else dir;
     blk.make_path(cache) catch {};
     var headers = hash.Blake3.init();
-    for hname in ([_][]const u8{ "basalt_rt.h", "third_party/libbacktrace/backtrace.h", "third_party/libbacktrace/backtrace-supported.h", "third_party/libbacktrace/config.h", "third_party/libbacktrace/filenames.h", "third_party/libbacktrace/internal.h" }) {
-        headers.update(io.read_file(blk, al, fmt.alloc_print(al, $"{tc.runtime}/{hname}")) catch "");
-    }
+    headers.update(io.read_file(blk, al, fmt.alloc_print(al, $"{tc.runtime}/basalt_rt.h")) catch "");
     const cst = blk.stat(tc.clang) catch {
         io.eprintln($"error: can't find {tc.clang}");
         sources.deinit();
@@ -1417,9 +1411,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" });
         target_args(al, tc, t, cpu, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}"));
-        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace"));
         if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
-        if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
         var h = headers;
         for x in argv.items {
             h.update(x);
@@ -1781,7 +1773,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
         const m = tc.musl.!;
         argv.append_slice(&.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"), fmt.alloc_print(al, $"-B{m.lib}") });
-        if (m.unwind) |u| argv.push(u); // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
+        if (m.unwind) |u| argv.push(u); // panic 的栈回溯（std.diag.runtime.frames 要 _Unwind_Backtrace）
         argv.push("-lc");
         if (m.builtins) |b| argv.push(b);
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));

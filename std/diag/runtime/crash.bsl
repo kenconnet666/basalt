@@ -34,6 +34,11 @@ export fn bs_crash_install() void {
     }
 }
 
+// ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台（默认就是这样）退出码是 1（用例照它查）。不开 ASan 时没人读它
+export fn __asan_default_options() [*:0]const u8 {
+    return "abort_on_error=0";
+}
+
 // 打调用栈的时候（符号化本身出了 panic、崩溃）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 threadlocal var in_stack_trace = false;
 

@@ -87,7 +87,7 @@
 | 全程序优化 | ThinLTO（pre-link 管线 + 带摘要和模块哈希的 bitcode，链接时 lld 做） | — | release 档的普通构建（第九批做了）：每个模块跑 ThinLTO 的 pre-link 管线、出 bitcode（还是走目标文件缓存），lld 跨模块内联和优化、用 `--thinlto-cache-dir` 缓存；指令集标在每个函数上（`target-cpu`）。自己定的：交给 lld 而不是自己调 `lto::LTO`——和 C 目标文件一起的符号决议 lld 本来就做对了，同 clang 的 `-flto=thin`。插桩的（消毒器、覆盖率、模糊测试）、热重载、备注、“再过一遍 O2”的自查照旧一个模块一个目标文件。WholeProgramDevirt、FunctionSpecialization 以后看需要 | 做了（ThinLTO） |
 | 向量化的数学函数 | 向量库映射（SLEEF、libmvec、SVML、AMDLIBM） | 要另外带库 | 循环里的 `sin`、`exp` 也能向量化；Windows 没有 libmvec，要就 fork SLEEF | 以后 |
 | 往在跑的进程里链代码 | ORC：JITLink（COFF / ELF 的 x86-64）、远程执行（SimpleRemoteEPC）、符号重定向（RedirectionManager）、ReOptimizeLayer | `orc_rt` / `orc_rt` | 热补丁的另一条路：用 JITLink 把补丁链进在跑的程序，代替存档的补丁链接器 | 先验证（第 5 节） |
-| 进程里符号化 | `DebugInfo/Symbolize`（DWARF、原生的 PDB 读取） | — | 常驻进程把程序崩溃时的地址翻成 `.bsl` 的位置（程序自己单独跑时照旧 libbacktrace） | 做 |
+| 进程里符号化 | `DebugInfo/Symbolize`（DWARF、原生的 PDB 读取） | — | 常驻进程把程序崩溃时的地址翻成 `.bsl` 的位置（程序自己单独跑时是 std.diag.sym） | 做 |
 | 吞吐分析 | `MCA` 库 | — | LSP 里看一个循环每次迭代多少周期 | 以后 |
 | 函数插桩跟踪 | XRay | 没有 / `xray` | Tracy 已经在计划里 | 不用 |
 

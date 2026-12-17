@@ -43,7 +43,7 @@
 |---|---|---|---|
 | ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | 已做（2026-12-17）：`test-cases --bir` 统计退回补齐了向量 / 矩阵、decimal、fixed、packed 结构体、内建、`#asm` 和裸函数、强制尾调用、C 的变参调用、宽原子、循环属性、覆盖率、GPU 的计算核；函数体只经 BIR，HIR 直接生成 LLVM IR 的代码删了（stmts.bsl 并进 bir.bsl，exprs.bsl 只留运算的辅助、改名 ops.bsl）。多版本分派、C 的转接函数这些胶水还是直接造 LLVM，自己的后端时补 BIR 的写法 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
 | ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 用 basalt 算（照 clang 的 `X86_64ABIInfo` 等，11 套约定） | 已做：分类全按 basalt 自己的布局（`types.type_size` / `field_offset`，记录的元素照生成时的内存样子排），出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身，拼成结构体或数组），只有 `to_llvm` 换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试 12 个目标都一样（2026-12-17 过了），`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
-| ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`；panic、崩溃处理、CPU 特性、热重载线程进 `std.sys` / `std.diag`（2026-12-17 做完）；剩认不得映像格式的目标（macOS 的 Mach-O、s390x）上的 libbacktrace，换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
+| ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`；panic、崩溃处理、CPU 特性、热重载线程进 `std.sys` / `std.diag`；macOS（dSYM）、s390x 也由 `std.diag.sym` 符号化，libbacktrace 删掉（2026-12-17）；剩覆盖率数据的一个弱定义（要语言里的弱引用） | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS 进 `std.sys.startup`）；std 剩下的 libc 调用换成 OS 接口；memcpy、memset、`__chkstk`、浮点转换等内建用 basalt 写；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
 | ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；接上 `selfhost/object` 的写出器；debug 档先切过来，release 仍用 LLVM；同一套用例和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
 | ⑥ 自己的链接器（第五阶段） | 取代 lld | 先静态链自己的目标文件：PE 直接生成 kernel32 / ntdll 的导入表，Linux 出不依赖 libc 的静态 ELF；再补归档、TLS、弱符号、节回收、PDB；同一批目标文件和 lld 对比 | 链接不再需要 lld |
@@ -220,7 +220,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |
-| 符号化 | `bs_symbolize_frames` | U/U | D/D | `diag.runtime.frames` → `diag.sym.rt`（自己的锁、去掉当前目录前缀，按容量填入 `BsFrameInfo`）。PE + PDB、ELF 主程序和共享库的 DWARF、独立调试文件与函数名都由 basalt 读，查不到的给 `?`；不再用 DbgHelp 的符号、Linux 不再编 libbacktrace。认不得映像格式的目标（macOS、s390x）运行时还带 libbacktrace 的那份 |
+| 符号化 | `bs_symbolize_frames` | D/D | D/D | `diag.runtime.frames` → `diag.sym.rt`（自己的锁、去掉当前目录前缀，按容量填入 `BsFrameInfo`）。PE + PDB、ELF 主程序和共享库的 DWARF（大端小端）、独立调试文件、macOS 的 dSYM 与函数名都由 basalt 读，查不到的给 `?`；不用 DbgHelp、libbacktrace（2026-12-17 删了）。JIT 的测试程序不读 `sym.rt`，用测试给的查不到的那份 |
 | 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |

@@ -306,7 +306,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
   selfhost 没改再 `build` 3.0 s → 0.95 s、不用缓存 5.6 s → 3.8 s。剩下的大头：起进程、读和检查（小程序约 0.35 s）——常驻进程做（daemon.md 第 1.3 节），
   链接本身约 0.5 s，其中起 lld 进程、再载一遍 LLVM 的部分进程内的 lld 省掉了（小程序改一行 0.85 s → 0.70 s，daemon.md 第 1.1 节；
   编译器这次没载 LLVM（整个程序没变）时本来就不链；`BASALT_LLD_PROCESS=1` 退回起 lld 进程）。
-- 运行时的 C（`basalt_rt.c`、libbacktrace）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\rt`、`$XDG_CACHE_HOME/basalt/rt` 或 `~/.cache/basalt/rt`，
+- 运行时剩下的那点 C（`basalt_rt.c`）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\rt`、`$XDG_CACHE_HOME/basalt/rt` 或 `~/.cache/basalt/rt`，
   `BASALT_CACHE` 可以改），所有项目共用；文件名带键：完整的编译命令、clang 的大小和修改时间、源码和运行时头文件的内容（2026-12-14 起；以前每个项目一份、
   只比源码的修改时间，换了选项、编译器都不重编）。量过：新项目第一次编（打印一行的小程序，debug）2.09 s → 1.05 s。
 - 包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
@@ -425,7 +425,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   - **Linux**：LLVM 官方发布的包（clang、lld、lldb、compiler-rt，和 Windows 同一个 LLVM 版本，`tools/toolchain.sh` 下载校验），链系统的 glibc；
     官方的 lldb 要 Python 3.14 的 libpython，配一份现成的 CPython 3.14（python-build-standalone），同 llvm-mingw 带着 `libpython3.14.dll`；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
-  - 运行时（`basalt_rt.c` / `.h` 和它带的 libbacktrace、有栈协程的切栈）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
+  - 运行时（`basalt_rt.c` / `.h`）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
   - 编译器自己（Windows）用 mimalloc 换掉整个进程的 ucrt `malloc`（用户 2026-12-13 定换 LLVM 用的分配器）：`CMakeLists.txt` 按 v3.7.2 的源码包（钉了 SHA-256）编 `mimalloc.dll`、带上它自己的 `mimalloc-redirect.dll`，`build.ps1` 编 `basalt.exe` 时 `--preload=libmimalloc.dll.a:mi_version` 让它排在导入表的第一个（redirect 只接进程启动时就载上的，晚了不接；lld 按库的成员被拉进来的先后排导入表，`--preload` 在最前面放一个只引用那个符号的小目标文件、紧跟着导入库）。量过：selfhost 不用缓存的 debug 构建墙上 4.1 s → 3.4 s、CPU 少两成；release 档 CPU 少一成（release 档的大头是 lld 进程里的 ThinLTO，那边还没换）。
 - **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
   fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
@@ -455,7 +455,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 | VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |
 | SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
 
-- 运行时（`basalt_rt.c`、libbacktrace）照旧是 C。
+- 运行时几乎都在 std 里（panic、崩溃处理、切栈、符号化、热重载），`basalt_rt.c` 只剩覆盖率数据的一个弱定义。
 - 还要 fork 的只有两种：只认 MSVC 的（第 5 节），和缺了非要不可的钩子的。fork 时照下表的规矩：
 
 | 规矩 | 做法 |
