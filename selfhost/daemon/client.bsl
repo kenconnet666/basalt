@@ -159,6 +159,5 @@ fn local(a: mem.Allocator, core: []const u8, argv: []const []const u8) u8 {
         io.eprintln($"basalt: can't run {core}");
         return 1;
     };
-    const outcome: u8 = #trunc(u8, child.wait(io.blocking()));
-    return outcome;
+    return #trunc(u8, child.wait(io.blocking()));
 }

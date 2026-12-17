@@ -13,7 +13,6 @@ pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     const path = fmt.alloc_print(a, $"{dir}/{name}");
     defer mem.free(a, path);
     const data = fs.read_file(fs.blocking(), a, path) catch return error.not_found;
-    const exit_value: !time.Zone = time.parse_tzif(a, data);
-    mem.free(a, data);
-    return exit_value;
+    defer mem.free(a, data);
+    return time.parse_tzif(a, data);
 }

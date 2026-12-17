@@ -347,8 +347,7 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     }
     const r = call_op(b, f, args.items, n.span);
     if (r.ty.data == .pointer and !r.ty.data.pointer.many) return mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r });
-    const outcome: *hir.Expr = r;
-    return outcome;
+    return r;
 }
 
 // a[lo..hi] / a[lo..]：operator[..]，缺的上界是 a.len()

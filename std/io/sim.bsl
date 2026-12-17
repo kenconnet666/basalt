@@ -677,6 +677,7 @@ const sim_handles: i64 = 0x51_0000_0000;
 // 路径规范化：\ 换成 /，去掉 . 和空段，.. 退一层；开头的 / 留着（绝对路径），盘符照留；根是 "" 或 "/"
 fn norm(a: mem.Allocator, path: []const u8) []u8 {
     var parts = List([]const u8).init(a);
+    defer parts.deinit();
     var start: usize = 0;
     for i in [0 .. path.len + 1) {
         if (i < path.len and path[i] != '/' and path[i] != '\\') continue;
@@ -695,9 +696,7 @@ fn norm(a: mem.Allocator, path: []const u8) []u8 {
         if (i > 0) out.push('/');
         out.append_slice(s);
     }
-    const exit_value: []u8 = out.to_owned_slice();
-    parts.deinit();
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 fn parent(key: []const u8) []const u8 {

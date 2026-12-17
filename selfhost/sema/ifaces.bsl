@@ -17,11 +17,10 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
     const tt = w.types;
     var ps = List(*Type).init(w.a);
+    defer ps.deinit();
     for p in m.decl.params { ps.push(resolve_type(x, p.ty)); }
     const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
-    const exit_value: *Type = tt.function(ps.items, ret);
-    ps.deinit();
-    return exit_value;
+    return tt.function(ps.items, ret);
 }
 
 // 运行时接口仅允许 self 使用 Self。签名在检查期驻留，生成器和 BIR 验证器都只读。
@@ -813,8 +812,7 @@ pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
         rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
         return error_expr(b, n.span);
     }
-    const outcome: *hir.Expr = check(ia.at ?? b.paste.!.caller, hole, null);
-    return outcome;
+    return check(ia.at ?? b.paste.!.caller, hole, null);
 }
 
 // 收尾：一串写入包成只转一圈的循环，值是 write 的结果

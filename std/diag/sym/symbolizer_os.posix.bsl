@@ -108,10 +108,9 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
 // 一个文件（路径以 0 结束）的全部字节
 fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
     const fd = posix.open(z, 0, 0);
+    defer _ = close(fd);
     if (fd < 0) return null;
-    const exit_value: ?[]u8 = read_fd(a, fd);
-    _ = close(fd);
-    return exit_value;
+    return read_fd(a, fd);
 }
 
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
@@ -121,11 +120,10 @@ pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const z = mem.alloc(a, u8, path.len + 1);
+    defer mem.free(a, z);
     for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
-    const exit_value: ?[]u8 = read_z(a, z.ptr as [*:0]const u8);
-    mem.free(a, z);
-    return exit_value;
+    return read_z(a, z.ptr as [*:0]const u8);
 }
 
 // 可执行文件的路径（UTF-8）：macOS 用 _NSGetExecutablePath；Linux 读 /proc/self/exe
@@ -139,8 +137,7 @@ pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
         }
         var n: usize = 0;
         while (n < buf.len and buf[n] != 0) n += 1;
-        const result = mem.dupe(a, u8, buf[0..n]);
-        return result;
+        return mem.dupe(a, u8, buf[0..n]);
     }
     const path = mem.alloc(a, u8, 4096);
     defer mem.free(a, path);
@@ -148,6 +145,5 @@ pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
     if (n <= 0) {
         return null;
     }
-    const copy = mem.dupe(a, u8, path[0 .. n as usize]);
-    return copy;
+    return mem.dupe(a, u8, path[0 .. n as usize]);
 }

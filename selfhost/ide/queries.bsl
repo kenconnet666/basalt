@@ -508,6 +508,7 @@ fn lang_location(an: *const Analysis, a: mem.Allocator, d: lang_docs.Doc) ?proto
 pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: bool) []Span {
     var out = List(Span).init(a);
     var seen: Set(u64) = .{};
+    defer seen.deinit(a);
     if (include_decl) {
         out.push(decl);
         _ = seen.put(a, key(decl));
@@ -515,9 +516,7 @@ pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: 
     for r in an.index.refs.items {
         if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and !seen.put(a, key(r.use))) out.push(r.use); // put 给的是原来有没有
     }
-    const exit_value: []Span = out.to_owned_slice();
-    seen.deinit(a);
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 fn key(s: Span) u64 {
@@ -576,6 +575,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     const fd = n.data.fn_decl;
     const unit = unit_of_node(an, n);
     var ranges: RawList([2]u32) = .{};
+    defer ranges.deinit(a);
     const label = doc.fn_signature(a, an.text_of(unit).bytes, fd, &ranges);
     const lines = an.lines_of(unit);
     const d = doc.doc_before(a, &lines, n.span.begin);
@@ -599,9 +599,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     }
     const sigs = mem.alloc(a, protocol.SignatureInformation, 1);
     sigs[0] = sig;
-    const exit_value: ?protocol.SignatureHelp = .{ .signatures = sigs, .active_signature = 0, .active_parameter = active };
-    ranges.deinit(a);
-    return exit_value;
+    return .{ .signatures = sigs, .active_signature = 0, .active_parameter = active };
 }
 
 // ---------------------------------------------------------------- 大纲
@@ -760,6 +758,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
     }
     const old = an.span_text(found.decl);
     var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
+    defer shorthand.deinit(a);
     for r in an.index.refs.items {
         if (r.shorthand) _ = shorthand.put(a, key(r.use));
     }
@@ -769,9 +768,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
         if (shorthand.contains(key(s))) text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}") else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名
         out.push(.{ .at = s, .text });
     }
-    const exit_value: Renamed = .{ .edits = out.to_owned_slice() };
-    shorthand.deinit(a);
-    return exit_value;
+    return .{ .edits = out.to_owned_slice() };
 }
 
 pub const RenameResult = union(enum) {
@@ -809,6 +806,7 @@ fn text_edit_value(an: *const Analysis, a: mem.Allocator, s: Span, text: []const
 // 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后
 pub fn workspace_edit(an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding) protocol.WorkspaceEdit {
     var units = List(u32).init(a);
+    defer units.deinit();
     for e in edits {
         if (!units.items.contains(e.at.unit)) units.push(e.at.unit);
     }
@@ -820,9 +818,7 @@ pub fn workspace_edit(an: *const Analysis, a: mem.Allocator, edits: []const Rena
         }
         files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
     }
-    const exit_value: protocol.WorkspaceEdit = .{ .changes = .{ .object = files.to_owned_slice() } };
-    units.deinit();
-    return exit_value;
+    return .{ .changes = .{ .object = files.to_owned_slice() } };
 }
 
 // ---------------------------------------------------------------- 行内提示
@@ -921,15 +917,14 @@ fn names_type(refs: *const HashMap(u32, *const Ref), base: *ast.Node) bool {
 pub fn inlay_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []protocol.InlayHint {
     var out: RawList(protocol.InlayHint) = .{};
     var seen: Set(u32) = .{};
+    defer seen.deinit(a);
     for h in an.index.hints.items {
         if (h.at.unit == unit and h.at.begin >= begin and h.at.begin <= end and !seen.put(a, h.at.begin)) {
             out.push(a, .{ .position = an.position(unit, h.at.begin, enc), .label = .{ .string = h.label }, .kind = .type_ });
         }
     }
     param_hints(an, a, unit, begin, end, enc, &out);
-    const exit_value: []protocol.InlayHint = out.to_owned_slice(a);
-    seen.deinit(a);
-    return exit_value;
+    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 语义着色
@@ -993,6 +988,7 @@ fn tk_less(x: *const Tk, y: *const Tk) bool {
 
 pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Encoding) protocol.SemanticTokens {
     var toks = List(Tk).init(a); // 同一处只留先记的那个（泛型实例、贴进来的代码里同一处会记几次）
+    defer toks.deinit();
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
         if (r.use.unit == unit) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
@@ -1020,9 +1016,7 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
         line = b.line;
         col = b.character;
     }
-    const exit_value: protocol.SemanticTokens = .{ .data = data.to_owned_slice() };
-    toks.deinit();
-    return exit_value;
+    return .{ .data = data.to_owned_slice() };
 }
 
 // ---------------------------------------------------------------- 快速修复、重构
@@ -1350,7 +1344,9 @@ pub fn prepare_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u
 pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyIncomingCall {
     const decl = decl_at(an, unit, offset) ?? return &.{};
     var callers = List(Span).init(a); // 调它的函数（名字）
+    defer callers.deinit();
     var ranges = List(RawList(protocol.Range)).init(a);
+    defer ranges.deinit();
     for r in an.index.refs.items {
         if (r.decl.unit != decl.unit or r.decl.begin != decl.begin or (r.use.unit == decl.unit and r.use.begin == decl.begin)) continue;
         const caller = enclosing_fn(an, a, r.use) ?? continue;
@@ -1367,17 +1363,16 @@ pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
         const item = call_item(an, a, c, enc) ?? continue;
         out.push(.{ .from = item, .from_ranges = ranges.items[k].to_owned_slice(a) });
     }
-    const exit_value: []protocol.CallHierarchyIncomingCall = out.to_owned_slice();
-    ranges.deinit();
-    callers.deinit();
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyOutgoingCall {
     const decl = decl_at(an, unit, offset) ?? return &.{};
     const f = fn_named_at(an, a, decl) ?? return &.{};
     var callees = List(Span).init(a);
+    defer callees.deinit();
     var ranges = List(RawList(protocol.Range)).init(a);
+    defer ranges.deinit();
     for r in an.index.refs.items {
         if (r.use.unit != decl.unit or r.use.begin < f.span.begin or r.use.end > f.span.end or r.use.begin == decl.begin) continue;
         if (r.kind != .function and r.kind != .method) continue;
@@ -1394,10 +1389,7 @@ pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
         const item = call_item(an, a, c, enc) ?? continue;
         out.push(.{ .to = item, .from_ranges = ranges.items[k].to_owned_slice(a) });
     }
-    const exit_value: []protocol.CallHierarchyOutgoingCall = out.to_owned_slice();
-    ranges.deinit();
-    callees.deinit();
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 fn index_of_span(list: []const Span, s: ast.Span, unit: u32) ?usize {
@@ -1417,6 +1409,7 @@ pub fn inline_values(an: *const Analysis, a: mem.Allocator, unit: u32, first: u3
     const stop_line = lines.line_of(stopped);
     // 用到的地方（引用表）和声明的地方（声明表：参数、const / var）；停住那一行上的声明还没执行到，不给
     var spans = List(Span).init(a);
+    defer spans.deinit();
     const inside: Fn(Span) bool = |x| => x.unit == unit and x.begin >= f.span.begin and x.end <= f.span.end and x.begin >= first and x.end <= last;
     for r in an.index.refs.items {
         if ((r.kind == .local or r.kind == .param) and inside(r.use) and lines.line_of(r.use.begin) <= stop_line) spans.push(r.use);
@@ -1426,16 +1419,14 @@ pub fn inline_values(an: *const Analysis, a: mem.Allocator, unit: u32, first: u3
     }
     spans.items.sort_by(|x, y| => x.begin < y.begin);
     var seen: Set(u64) = .{}; // 行 << 32 | 名字的哈希：一行上同一个名字只给一次
+    defer seen.deinit(a);
     for sp in spans.items {
         const name = an.span_text(sp);
         if (name.len == 0 or name == "_") continue;
         if (seen.put(a, ((lines.line_of(sp.begin) as u64) << 32) | (#hash(name) & 0xFFFF_FFFF))) continue;
         out.push(.{ .inline_value_variable_lookup = .{ .range = an.range(sp, enc), .variable_name = name, .case_sensitive_lookup = true } });
     }
-    const exit_value: []protocol.InlineValue = out.to_owned_slice();
-    seen.deinit(a);
-    spans.deinit();
-    return exit_value;
+    return out.to_owned_slice();
 }
 
 // 包着 use 的最里层的函数
@@ -1512,6 +1503,7 @@ const Fixture = struct {
             .why => |w| return fmt.alloc_print(a, $"error: {w}"),
             .edits => |list| {
                 var out = List([]const u8).init(a);
+                defer out.deinit();
                 for e in list {
                     const line = self.an.position(e.at.unit, e.at.begin, .utf8).line + 1;
                     out.push(fmt.alloc_print(a, $"{io.path.file_name(self.an.path_of(e.at.unit))}:{line}:{e.text}"));
@@ -1522,9 +1514,7 @@ const Fixture = struct {
                     if (i != 0) joined.append_slice(", ");
                     joined.append_slice(x);
                 }
-                const exit_value: []const u8 = joined.to_owned_slice();
-                out.deinit();
-                return exit_value;
+                return joined.to_owned_slice();
             },
         }
     }

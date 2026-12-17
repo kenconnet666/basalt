@@ -464,32 +464,31 @@ fn any(p: *Parser) !Value {
     if (c == '{' or c == '[') {
         p.i += 1;
         try p.enter();
+        defer p.depth -= 1;
         if (c == '[') {
             var items = collections.List(Value).init(p.a);
+            errdefer items.deinit();
             if (!p.eat(']')) {
                 while (true) {
-                    items.push(any(p) catch |err| { items.deinit(); p.depth -= 1; return err; });
-                    if (p.next(']') catch |err| { items.deinit(); p.depth -= 1; return err; }) continue;
+                    items.push(try any(p));
+                    if (try p.next(']')) continue;
                     break;
                 }
             }
-            const exit_value: !Value = .{ .array = items.to_owned_slice() };
-            p.depth -= 1;
-            return exit_value;
+            return .{ .array = items.to_owned_slice() };
         }
         var members = collections.List(Member).init(p.a);
+        errdefer members.deinit();
         if (!p.eat('}')) {
             while (true) {
-                const key = p.string() catch |err| { members.deinit(); p.depth -= 1; return err; };
-                p.expect(':') catch |err| { members.deinit(); p.depth -= 1; return err; };
-                members.push(.{ .key, .value = any(p) catch |err| { members.deinit(); p.depth -= 1; return err; } });
-                if (p.next('}') catch |err| { members.deinit(); p.depth -= 1; return err; }) continue;
+                const key = try p.string();
+                try p.expect(':');
+                members.push(.{ .key, .value = try any(p) });
+                if (try p.next('}')) continue;
                 break;
             }
         }
-        const exit_value: !Value = .{ .object = members.to_owned_slice() };
-        p.depth -= 1;
-        return exit_value;
+        return .{ .object = members.to_owned_slice() };
     }
     if (c == '"') return .{ .string = try p.string() };
     if (p.word("null")) return Value.nil;
@@ -582,12 +581,11 @@ fn value(T: type, p: *Parser) !T {
             return p.fail(error.wrong_type);
         }
         const s = try p.string();
+        defer mem.free(p.a, s);
         for m in #fields(T) {
-            if (s == m.name) { const exit_value: !T = m.value as T; mem.free(p.a, s); return exit_value; };
+            if (s == m.name) return m.value as T;
         }
-        const exit_value: !T = p.fail(error.wrong_type);
-        mem.free(p.a, s);
-        return exit_value;
+        return p.fail(error.wrong_type);
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
@@ -599,24 +597,24 @@ fn value(T: type, p: *Parser) !T {
         if (!p.eat('}')) {
             while (true) {
                 const key = try p.string();
-                p.expect(':') catch |err| { mem.free(p.a, key); return err; };
+                defer mem.free(p.a, key); // 每读一个键放一个（continue、break 都放）
+                try p.expect(':');
                 var hit = skip_tag.len > 0 and key == skip_tag;
-                if (hit) (p.skip() catch |err| { mem.free(p.a, key); return err; });
+                if (hit) (try p.skip());
                 for f, i in #fields(T), [0..) {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
-                        #field(out, f.name) = value(f.type, p) catch |err| { mem.free(p.a, key); return err; };
+                        #field(out, f.name) = try value(f.type, p);
                         p.pop(at);
                         seen[i] = true;
                         hit = true;
                     }
                 }
                 if (!hit) {
-                    if (!p.opts.ignore_unknown) { const exit_value: !T = p.fail(error.unknown_field); mem.free(p.a, key); return exit_value; };
-                    p.skip() catch |err| { mem.free(p.a, key); return err; };
+                    if (!p.opts.ignore_unknown) return p.fail(error.unknown_field);
+                    try p.skip();
                 }
-                if (p.next('}') catch |err| { mem.free(p.a, key); return err; }) { mem.free(p.a, key); continue; };
-                mem.free(p.a, key);
+                if (try p.next('}')) continue;
                 break;
             }
         }
@@ -661,19 +659,18 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     const m = p.mark();
     try p.expect('{');
     var name: ?[]u8 = null;
-    const release: Fn() void = || => { if (name) |nm| mem.free(p.a, nm); };
-    defer release();
+    defer { if (name) |nm| mem.free(p.a, nm); }
     if (!p.eat('}')) {
         while (true) {
             const k = try p.string();
-            p.expect(':') catch |err| { mem.free(p.a, k); return err; };
+            defer mem.free(p.a, k);
+            try p.expect(':');
             if (name == null and k == key) {
-                name = p.string() catch |err| { mem.free(p.a, k); return err; };
+                name = try p.string();
             } else {
-                p.skip() catch |err| { mem.free(p.a, k); return err; };
+                try p.skip();
             }
-            if (p.next('}') catch |err| { mem.free(p.a, k); return err; }) { mem.free(p.a, k); continue; };
-            mem.free(p.a, k);
+            if (try p.next('}')) continue;
             break;
         }
     }

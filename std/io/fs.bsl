@@ -416,34 +416,26 @@ const Blocked(F: type, A: type) = struct {
     }
 };
 
-// 打开成功才调用回调，返回成功或错误时都先关文件。回调借用文件，不能自行关闭或带到外面。
-pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) !void) !void {
-    const file = try io.open(path, options);
-    const result = body(file);
-    io.close(file);
-    return result;
-}
-
 // 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
+    const f = try io.open(path, .{});
+    defer io.close(f);
     var out = collections.List(u8).init(a);
-    with_open(io, path, .{}, |f| => {
-        var buf: [65536]u8 = undefined;
-        while (true) {
-            const n = try io.read(f, &buf);
-            if (n == 0) break;
-            out.append_slice(buf[0..n]);
-        }
-    }) catch |err| {
-        out.deinit();
-        return err;
-    };
+    errdefer out.deinit();
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        const n = try io.read(f, &buf);
+        if (n == 0) break;
+        out.append_slice(buf[0..n]);
+    }
     return out.to_owned_slice();
 }
 
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
-    return with_open(io, path, .{ .read = false, .write = true, .create = true, .truncate = true }, |f| => f.write_all(io, data));
+    const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
+    defer io.close(f);
+    return f.write_all(io, data);
 }
 
 // 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）
@@ -542,12 +534,11 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
     const tmp = mem.alloc(a, u8, path.len + suffix.len + 16);
+    defer mem.free(a, tmp);
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
     for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
-    const result = replace_file(io, tmp, path, data);
-    mem.free(a, tmp);
-    return result;
+    return replace_file(io, tmp, path, data);
 }
 
 fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) !void {

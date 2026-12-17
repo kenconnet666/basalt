@@ -80,19 +80,18 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what != "lsp" and what != "mcp") return usage(argv[0]);
     if (what == "lsp") {
         var server = lsp_server.Server.init(io.blocking(), a);
+        defer server.deinit();
         var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
+        defer srv.deinit();
         srv.info = .{ .name = "basalt (selfhost)", .version = build.version };
-        const exit_value: u8 = server.serve(&srv) catch 1;
-        srv.deinit();
-        server.deinit();
-        return exit_value;
+        return server.serve(&srv) catch 1;
     }
     var tools = mcp_server.Tools.init(io.blocking(), a) catch return 1;
+    defer tools.deinit();
     var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = build.version });
+    defer srv.deinit();
     srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
-    srv.run(&tools as mcp.Handler) catch { srv.deinit(); tools.deinit(); return 1; };
-    srv.deinit();
-    tools.deinit();
+    srv.run(&tools as mcp.Handler) catch return 1;
     return 0;
 }
 
@@ -124,9 +123,8 @@ fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
 // basalt dump llvm（同 C++ 版）：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
 fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
     const r = build.build(a, file, .{ .release, .dump_ir = true, .quiet = false });
-    const exit_value: u8 = if (r.ok) 0 else 1;
-    build.free_result(a, r);
-    return exit_value;
+    defer build.free_result(a, r);
+    return if (r.ok) 0 else 1;
 }
 
 fn usage(self_name: []const u8) u8 {
@@ -239,8 +237,11 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
         log.err($"can't read {path}: {#error_name(e)}");
         return 1;
     };
+    defer mem.free(a, text);
     var diags = lexer.Diags{ .a };
+    defer diags.deinit();
     const toks = lexer.lex(a, text, &diags);
+    defer mem.free(a, toks);
     var at = Cursor{ .text };
     for t in toks {
         at.seek(t.begin);
@@ -251,11 +252,7 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
         where.seek(d.begin);
         io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
     }
-    const exit_value: u8 = if (diags.list.items.len > 0) 1 else 0;
-    mem.free(a, toks);
-    diags.deinit();
-    mem.free(a, text);
-    return exit_value;
+    return if (diags.list.items.len > 0) 1 else 0;
 }
 
 // 语法树（同 basalt dump ast），诊断写到标准错误。有错是 1
@@ -309,7 +306,9 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // bench：按 O2 编（同 C++ 版），跑 bench 块
     var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null, .package_target = true };
     var pass: RawList([]const u8) = .{};
+    defer pass.deinit(a);
     var fuzz_args = List([]const u8).init(a); // basalt fuzz 给 libFuzzer 的
+    defer fuzz_args.deinit();
     var debug_opts: debugger.Options = .{};
     var minimize = false;
     var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
@@ -323,8 +322,6 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         if (!x.starts_with("-")) {
             if (input != null) {
                 log.err($"more than one file: {input} and {x}");
-                fuzz_args.deinit();
-                pass.deinit(a);
                 return 2;
             }
             input = x;
@@ -384,8 +381,6 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             const found_target = platform.parse(x["--target=".len..]);
             if (found_target == null) {
                 log.err($"unknown target '{x["--target=".len..]}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
-                fuzz_args.deinit();
-                pass.deinit(a);
                 return 2;
             }
             opts.target = found_target;
@@ -402,8 +397,6 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.sanitize = if (x == "--sanitize=address") 1 else 2;
         } else {
             log.err($"unknown option {x}");
-            fuzz_args.deinit();
-            pass.deinit(a);
             return 2;
         }
     }
@@ -411,91 +404,69 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // 热重载、模糊测试、调试在编译器的进程里接着程序做：只对宿主（交叉编译的程序交给模拟器或者那台机器跑）
     if (!opts.target.eql(platform.host) and (opts.hot or what == "fuzz" or what == "debug" or what == "bench")) {
         log.err($"{if (opts.hot) "run --hot" else what} works only for this machine's target ({platform.host.name()}), not --target={opts.target.name()}");
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 2;
     }
     const file = input ?? if (what == "test" or what == "check") "." else {
         log.err($"{what}: which file?");
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 2;
     };
     // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员（同 C++ 版）
     if (what == "test" or what == "check" or what == "build") {
         if (workspace.members(a, file)) |ms| {
-            const exit_value: u8 = workspace.run(a, what, file, ms, rest, opts);
-            workspace.free(a, ms);
-            fuzz_args.deinit();
-            pass.deinit(a);
-            return exit_value;
+            defer workspace.free(a, ms);
+            return workspace.run(a, what, file, ms, rest, opts);
         }
     }
     if (what == "debug") {
         if (debug_opts.lldb and debug_opts.batch) {
             log.err("--batch requires the native debugger");
-            fuzz_args.deinit();
-            pass.deinit(a);
             return 2;
         }
-        if (debug_opts.existing) { const exit_value: u8 = debugger.run(a, file, pass.items, debug_opts); fuzz_args.deinit(); pass.deinit(a); return exit_value; };
+        if (debug_opts.existing) return debugger.run(a, file, pass.items, debug_opts);
     }
     if (what != "check" and what != "build") {
         var arena = mem.Arena.init(a);
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
         arena.deinit();
     }
-    if (opts.hot) { const exit_value: u8 = hot.run(a, file, opts, pass.items); fuzz_args.deinit(); pass.deinit(a); return exit_value; }; // 按函数打补丁的热重载会话
+    if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
     if (opts.pgo_gen and (opts.coverage or opts.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种
         log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 1;
     }
     if (opts.remarks and !opts.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
         log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 1;
     }
     const r = build.build(a, file, opts);
-    if (!r.ok) { fuzz_args.deinit(); pass.deinit(a); return 1; };
-    if (what == "check") { build.free_result(a, r); fuzz_args.deinit(); pass.deinit(a); return 0; };
+    defer build.free_result(a, r);
+    if (!r.ok) return 1;
+    if (what == "check") return 0;
     if (what == "build") {
         for x in r.remarks { io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
         if (opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
         io.println(r.exe);
-        build.free_result(a, r);
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 0;
     }
-    if (what == "debug") { const exit_value: u8 = debugger.run(a, r.exe, pass.items, debug_opts); build.free_result(a, r); fuzz_args.deinit(); pass.deinit(a); return exit_value; };
+    if (what == "debug") return debugger.run(a, r.exe, pass.items, debug_opts);
     if (what == "fuzz") {
         var arena = mem.Arena.init(a);
+        defer arena.deinit();
         const rc = if (minimize) fuzz.minimize(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, null) else fuzz.run(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, fuzz_args.items, null);
-        const exit_value: u8 = if (rc < 0) 1 else #trunc(u8, rc as u32);
-        arena.deinit();
-        build.free_result(a, r);
-        fuzz_args.deinit();
-        pass.deinit(a);
-        return exit_value;
+        return if (rc < 0) 1 else #trunc(u8, rc as u32);
     }
     var argv = List([]const u8).init(a);
+    defer argv.deinit();
     argv.push(r.exe);
     argv.append_slice(pass.items);
     const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench"); // 基线放在输出目录里（std.core.diag.bench）
+    defer mem.free(a, bench_dir);
     if (what == "bench") argv.push(bench_dir);
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
     const code = protocol.run_program(a, argv.items);
     if (code == null) {
         log.err($"can't run {r.exe}");
-        mem.free(a, bench_dir);
-        argv.deinit();
-        build.free_result(a, r);
-        fuzz_args.deinit();
-        pass.deinit(a);
         return 1;
     }
     if (opts.coverage) {
@@ -503,11 +474,5 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         io.eprint(report);
         mem.free(a, report);
     }
-    const outcome: u8 = code;
-    mem.free(a, bench_dir);
-    argv.deinit();
-    build.free_result(a, r);
-    fuzz_args.deinit();
-    pass.deinit(a);
-    return outcome;
+    return code;
 }

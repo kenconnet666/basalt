@@ -67,8 +67,7 @@ pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.E
         return null;
     }
     const r = ip.to_hir(v, e.ty, at);
-    const outcome: ?*hir.Expr = if (ip.failed) null else r;
-    return outcome;
+    return if (ip.failed) null else r;
 }
 
 const Flow = enum { normal, brk, cont, ret };
@@ -712,10 +711,9 @@ const Interp = struct {
                 }
                 if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
                     var elems = List(*Type).init(self.a);
+                    defer elems.deinit();
                     for f in fields.items { elems.push(f.ty); }
-                    const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
-                    elems.deinit();
-                    return exit_value;
+                    return .{ .ty = tt.tuple(elems.items) };
                 }
                 const t = tt.new_struct();
                 made_named(t, m, at, span.unit);

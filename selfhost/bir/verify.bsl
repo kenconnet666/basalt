@@ -815,11 +815,10 @@ import ..sema.types.{TypeTable};
 
 test "BIR：指针转换保留访问限定，位移按元素计数，地址整数必须是 usize" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_pointer_casts(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_pointer_casts(arena.allocator(), &tt);
 }
 
 fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) !void {
@@ -882,11 +881,10 @@ fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：断言检查比较的类型、来源、失败结果和支配关系" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_assertions(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_assertions(arena.allocator(), &tt);
 }
 
 fn check_assertions(a: mem.Allocator, tt: *TypeTable) !void {
@@ -922,11 +920,10 @@ fn check_assertions(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：哈希按输入种类检查参数，错误编号只接受错误集并产出 u16" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_hashes(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_hashes(arena.allocator(), &tt);
 }
 
 fn check_hashes(a: mem.Allocator, tt: *TypeTable) !void {
@@ -975,11 +972,10 @@ fn check_hashes(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：常量切片不借运行时数据，非空数据只读，void 字段只收占位符" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_static_slices(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_static_slices(arena.allocator(), &tt);
 }
 
 fn check_static_slices(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1049,11 +1045,10 @@ fn check_static_slices(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：原子操作保留内存序、指针权限和比较交换的结果类型" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_atomics(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_atomics(arena.allocator(), &tt);
 }
 
 fn check_atomics(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1106,11 +1101,10 @@ fn check_atomics(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：数值内建检查位宽、结果类型、实参数量与定义顺序" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_numeric(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_numeric(arena.allocator(), &tt);
 }
 
 fn check_numeric(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1156,11 +1150,10 @@ fn check_numeric(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：浮点位宽、运算和转换必须与声明类型一致" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_floating(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_floating(arena.allocator(), &tt);
 }
 
 fn check_floating(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1448,11 +1441,10 @@ import ..syntax.ast;
 
 test "BIR：展开作用域按父层排序，拒绝缺失的调用点和无效函数" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_inline_scopes(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_inline_scopes(arena.allocator(), &tt);
 }
 
 fn check_inline_scopes(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1477,11 +1469,10 @@ fn check_inline_scopes(a: mem.Allocator, tt: *TypeTable) !void {
 
 test "BIR：接口表、方法接收者和闭包上下文必须与签名匹配" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_dynamic(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_dynamic(arena.allocator(), &tt);
 }
 
 fn check_dynamic(a: mem.Allocator, tt: *TypeTable) !void {
@@ -1624,11 +1615,10 @@ test "BIR：切片地址必须受类型和读写权限约束，地址和写入�
 
 test "BIR：嵌套载荷的访问限定、零结尾、错误集和状态不能混用" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    const result = check_payloads(arena.allocator(), &tt);
-    tt.deinit();
-    arena.deinit();
-    return result;
+    defer tt.deinit();
+    return check_payloads(arena.allocator(), &tt);
 }
 
 fn check_payloads(a: mem.Allocator, tt: *TypeTable) !void {

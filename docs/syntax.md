@@ -1226,9 +1226,22 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 - 跨边界（用户 2026-12-16 定）：导出给 C 的函数（`export fn`）不能返回错误，函数里自己 `catch`，转成返回码或出参；任务池不在任务边界拦 panic，整个进程结束，要能接住的失败返回错误。
 - 对外传输时由服务显式映射业务标识（例如邮箱冲突映射为 HTTP 409 和稳定标识 `account.email-taken`），不要把错误编号或名字当协议。
 
-### 10.1 用普通回调配对资源操作
+### 10.1 清理：`defer` / `errdefer` 按作用域，回调只留给临界区
 
-调用方把要做的事写在括号里的 lambda 中。库先取得资源，同步调用一次，然后释放资源，最后把结果交给调用方。取得失败时不进入回调。回调里的 `return` 只结束回调。不能把保护中的数据指针、借来的句柄或临时缓冲留到回调之后使用。
+通用的清理照 Zig，写在取得资源的下一句（用户 2026-12-17 定）：`defer` 在离开所在块时做，`errdefer` 只在出错返回时做（成功时资源交给调用方）。同一块里的几条倒着做。中途就要放掉的（锁住的一小段），抽成一个函数、在里面 `defer`。
+
+```zig
+fn load(io: Io, a: mem.Allocator, path: []const u8) ![]Item {
+    const f = try io.open(path, .{});
+    defer io.close(f);
+    var list = List(Item).init(a);
+    errdefer list.deinit(); // 出错时放；成功时交给返回值
+    try read_items(io, f, &list);
+    return list.to_owned_slice();
+}
+```
+
+进入和离开之间本身有含义的（锁住的临界区、读写锁的读段和写段）用同步回调。库先取得锁，同步调用一次，再解锁。回调里的 `return` 只结束回调。不能把保护中的数据指针留到回调之后使用。
 
 ```zig
 var counter = sync.Locked(u32){ .value = 9 };
@@ -1245,18 +1258,7 @@ counter.with_lock(|_| => { record_visit(); });
 
 `||` 表示没有回调参数，`|_|` 表示收到一个参数但不用它。读写分别用 `RwLocked(T).with_read` 和 `with_write`。回调不能跳到外层循环。需要影响外层流程时，先保存结果，解锁后再判断。
 
-文件和内存可以分别用 `io.with_open`、`mem.with_buffer` 和 `mem.with_arena`。文件操作沿用文件系统的错误联合，回调返回错误时也先关文件。具体例子见 [锁的用例](../tests/cases/run/paired_locks.bsl) 和 [资源的用例](../tests/cases/run/paired_resources.bsl)。
-
-需要手动管理时，把可能提前退出的逻辑放进普通函数。拿到结果后先清理再返回。多次申请时只释放已取得的资源，成功时交给调用者的资源不能在这里释放。
-
-```zig
-fn process(mutex: *sync.Mutex) !u32 {
-    mutex.lock_raw();
-    const result = process_locked();
-    mutex.unlock();
-    return result;
-}
-```
+具体例子见 [锁的用例](../tests/cases/run/paired_locks.bsl) 和 [资源的用例](../tests/cases/run/paired_resources.bsl)。
 
 ### 10.2 错误返回追踪
 

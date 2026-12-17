@@ -940,7 +940,9 @@ pub const TypeTable = struct {
         et.tag = self.int_t(if (count <= 256) 8 else if (count <= 65536) 16 else 32, false, false);
         u.tag = tag;
         var key = List(u8).init(self.al());
+        defer key.deinit();
         var shown = List(u8).init(self.al());
+        defer shown.deinit();
         var i: usize = 0;
         while (i < count) : (i += 1) {
             const absent = i == elems.len;
@@ -956,10 +958,7 @@ pub const TypeTable = struct {
         u.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"choice({key.items})"), .display = shown.to_owned_slice() };
         et.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"{u.named.name}.Tag"), .display = fmt.alloc_print(self.al(), $"{u.named.display}.Tag") };
         self.choices.put(self.al(), k, t);
-        const exit_value = t;
-        shown.deinit();
-        key.deinit();
-        return exit_value;
+        return t;
     }
 
     // 元组：元素的类型一样就是同一个对象；字段名 0、1……
@@ -971,7 +970,9 @@ pub const TypeTable = struct {
         s.shape = .tuple;
         s.named.state = .resolved;
         var key = List(u8).init(self.al());
+        defer key.deinit();
         var shown = List(u8).init(self.al());
+        defer shown.deinit();
         for e, i in elems, [0..) {
             const name = fmt.alloc_print(self.al(), $"{i}");
             s.fields.push(self.al(), .{ .name, .ty = e });
@@ -985,10 +986,7 @@ pub const TypeTable = struct {
         s.named.name = fmt.alloc_print(self.al(), $"tuple({key.items})");
         s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}");
         self.tuples.put(self.al(), k, t);
-        const exit_value = t;
-        shown.deinit();
-        key.deinit();
-        return exit_value;
+        return t;
     }
 
     // 没写类型的结构体字面量：字段名和类型一样就是同一个对象
@@ -1006,7 +1004,9 @@ pub const TypeTable = struct {
         s.shape = .anon;
         s.named.state = .resolved;
         var key = List(u8).init(self.al());
+        defer key.deinit();
         var shown = List(u8).init(self.al());
+        defer shown.deinit();
         for n, i in names, [0..) {
             s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] });
             if (i > 0) {
@@ -1025,10 +1025,7 @@ pub const TypeTable = struct {
         s.named.name = fmt.alloc_print(self.al(), $"struct({key.items})");
         s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}");
         self.anon_structs.put(self.al(), k, t);
-        const exit_value = t;
-        shown.deinit();
-        key.deinit();
-        return exit_value;
+        return t;
     }
 
     // const Meters = distinct f32;：底下的类型的一份拷贝（数、bool、指针），每次都是新的类型

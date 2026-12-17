@@ -264,6 +264,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     if (!r.ok) return &.{};
     var files: RawList(FileDiagnostics) = .{};
     var texts = List(Text).init(a); // 和 files 一一对应
+    defer texts.deinit();
     for x in r.remarks {
         var at: ?usize = null;
         for f, i in files.items, [0..) {
@@ -287,9 +288,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         const pos = t.position_of(off, enc);
         files.items[i].items.push(a, .{ .range = .{ .start = pos, .end = pos }, .severity = .hint, .source = "basalt optimizer", .code = .{ .string = mem.dupe(a, u8, x.pass) }, .message = .{ .string = mem.dupe(a, u8, x.message) } });
     }
-    const exit_value: []FileDiagnostics = files.to_owned_slice(a);
-    texts.deinit();
-    return exit_value;
+    return files.to_owned_slice(a);
 }
 
 import std.io.process;

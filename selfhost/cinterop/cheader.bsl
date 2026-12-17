@@ -200,14 +200,13 @@ const CTypes = struct {
     fn field(self: *CTypes, t0: *Type, name: []const u8, why: *[]const u8) []const u8 {
         var t = t0;
         var dims = List(u8).init(self.a);
+        defer dims.deinit();
         while (t.data == .array) {
             dims.append_slice(fmt.alloc_print(self.a, $"[{t.data.array.len}]"));
             t = t.data.array.elem;
         }
         const c = self.of(t, why);
-        const exit_value: []const u8 = if (c.len == 0) "" else fmt.alloc_print(self.a, $"{c} {name}{dims.items}");
-        dims.deinit();
-        return exit_value;
+        return if (c.len == 0) "" else fmt.alloc_print(self.a, $"{c} {name}{dims.items}");
     }
 
     // typedef struct 名字 { … } 名字;（声明的结构体 / 联合 / 接口按符号名，编译器造的叫 bs_tN）

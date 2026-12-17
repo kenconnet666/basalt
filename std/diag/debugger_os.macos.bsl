@@ -292,6 +292,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     const regs = try os_regs(d);
     var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] };
     var stack = List(StackFrame).init(a);
+    defer stack.deinit();
     while (stack.items.len < max) {
         stack.push(cur);
         if (cur.rbp == 0 or cur.rbp % 16 != 0 or cur.rbp < cur.rsp) break;
@@ -302,15 +303,14 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         if (caller == 0 or (fp != 0 and fp <= cur.rbp)) break;
         cur = .{ .pc = caller, .rsp = cur.rbp +% 16, .rbp = fp };
     }
-    const outcome: ![]StackFrame = stack.to_owned_slice();
-    stack.deinit();
-    return outcome;
+    return stack.to_owned_slice();
 }
 
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals = List(LocalValue).init(out);
+    defer vals.deinit();
     for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         if (v.reg) |code| {
@@ -333,9 +333,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             vals.push(read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref));
         }
     }
-    const outcome: ![]LocalValue = vals.to_owned_slice();
-    vals.deinit();
-    return outcome;
+    return vals.to_owned_slice();
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {

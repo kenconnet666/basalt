@@ -152,10 +152,13 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     const a = testing.allocator();
     var rng = Rng{ .s = 1234 };
     const start = random_text(a, &rng, 3000);
+    defer mem.free(a, start);
     var ref: RawList(u8) = .{};
+    defer ref.deinit(a);
     ref.append_slice(a, start);
     var r = Rope.from_text(a, null, ref.items);
-    #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+    defer r.deinit(a);
+    try #expect(r.check());
     for round in [0..3000) {
         var lo = random_boundary(&rng, ref.items);
         var hi = random_boundary(&rng, ref.items);
@@ -169,6 +172,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
             while (hi < ref.len() and !is_char_start(ref.items[hi])) hi += 1;
         }
         const ins = random_text(a, &rng, if (rng.below(20) == 0) rng.below(400) else rng.below(4));
+        defer mem.free(a, ins);
         const with = if (rng.below(10) == 0) ins[0..0] else ins;
         r.replace(a, lo, hi, with);
         var next: RawList(u8) = .{};
@@ -177,20 +181,16 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
         next.append_slice(a, ref.items[hi..]);
         ref.deinit(a);
         ref = next;
-        #expect(r.size() == ref.len()) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+        try #expect(r.size() == ref.len());
         if (round % 97 == 0) {
-            #expect(r.check()) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
-            #expect(r.equals(ref.items)) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
-            #expect(r.summary().* == TextSummary.of(ref.items)) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+            try #expect(r.check());
+            try #expect(r.equals(ref.items));
+            try #expect(r.summary().* == TextSummary.of(ref.items));
         }
-        if (round % 500 == 0) (check_all_positions(&r, ref.items) catch |err| { mem.free(a, ins); r.deinit(a); ref.deinit(a); mem.free(a, start); return err; });
-        mem.free(a, ins);
+        if (round % 500 == 0) (try check_all_positions(&r, ref.items));
     }
-    #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+    try #expect(r.check());
     const all = r.to_string(a);
-    defer mem.free(a, start);
-    defer ref.deinit(a);
-    defer r.deinit(a);
     defer mem.free(a, all);
     try #expect(all == ref.items);
     try check_all_positions(&r, ref.items);

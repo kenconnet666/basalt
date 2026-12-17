@@ -573,20 +573,22 @@ const Builder = struct {
         const body = w.body ?? return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len });
+        defer _ = self.loops.pop();
         // 字符串和带守卫的 switch 只有出口，没有回边。
         if (w.once) {
-            if (w.cond != null or w.cont != null) { _ = self.loops.pop(); return error.loop; };
-            self.scoped(body) catch |cause| { _ = self.loops.pop(); return cause; };
-            if (self.open()) (self.jump(w, true) catch |cause| { _ = self.loops.pop(); return cause; });
-            self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { _ = self.loops.pop(); return cause; };
-            _ = self.loops.pop();
+            if (w.cond != null or w.cont != null) return error.loop;
+            try self.scoped(body);
+            if (self.open()) (try self.jump(w, true));
+            try self.merge(self.loops.items[slot].breaks.items, span);
             return;
         }
         const outer_fast = self.f.fast;
+        defer self.f.fast = outer_fast; // 循环属性的浮点模式只管循环里
         if (w.float_mode != 0) self.f.fast = w.float_mode == 1;
         const head = self.f.block();
         var entry = List(Id).init(self.f.a);
         var carried = List(usize).init(self.f.a);
+        defer carried.deinit();
         for *b, i in self.locals.items, [0..) {
             // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
             if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
@@ -597,18 +599,18 @@ const Builder = struct {
         self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice() } });
         self.bb = head;
         if (w.cond) |test| {
-            const cond = self.expr(test) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
+            const cond = try self.expr(test);
             const enter = self.f.block();
             const leave = self.f.block();
             self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
             self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() });
             self.bb = enter;
         }
-        self.scoped(body) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
-        if (self.open()) (self.jump(w, false) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; });
+        try self.scoped(body);
+        if (self.open()) (try self.jump(w, false));
         // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
         if (self.loops.items[slot].continues.items.len != 0) {
-            self.merge(self.loops.items[slot].continues.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
+            try self.merge(self.loops.items[slot].continues.items, span);
             self.loops.items[slot].in_step = true;
             if (w.cont) |step| {
                 // 每轮的捕获都在所有 continue 之前定义。只给步进恢复它们，不能把体内局部量带到下一轮。
@@ -619,7 +621,7 @@ const Builder = struct {
                     self.locals.append_slice(self.f.a, captures);
                     self.f.scope = self.loops.items[slot].capture_scope;
                 }
-                self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
+                try self.scoped(step);
                 self.locals.items = self.locals.items[0..count];
                 self.f.scope = scope;
             }
@@ -629,10 +631,7 @@ const Builder = struct {
                 self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
             }
         }
-        self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(); _ = self.loops.pop(); return cause; };
-        self.f.fast = outer_fast;
-        carried.deinit();
-        _ = self.loops.pop();
+        try self.merge(self.loops.items[slot].breaks.items, span);
     }
 
     fn block(self: *Builder, blk: *hir.Block) !void {
@@ -662,9 +661,11 @@ const Builder = struct {
             .block => |blk| {
                 const scope = self.f.scope;
                 const count = self.locals.items.len;
-                self.block(blk) catch |cause| { self.locals.items = self.locals.items[0..count]; self.f.scope = scope; return cause; };
-                self.locals.items = self.locals.items[0..count];
-                self.f.scope = scope;
+                defer {
+                    self.locals.items = self.locals.items[0..count];
+                    self.f.scope = scope;
+                }
+                try self.block(blk);
             },
             .switch_ => |sw| (try self.dispatch(sw, s.span)),
             .if_ => |x| (try self.branch(x, s.span)),

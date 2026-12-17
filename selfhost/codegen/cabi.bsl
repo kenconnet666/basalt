@@ -627,11 +627,10 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
         if (is_ret) { // 返回照原样（clang 给结构体本身的 IR 类型；这里写成元素一样的字面结构体）
             const st = e.mem_type(t);
             var parts = List(?*llvm.Type).init(e.a);
+            defer parts.deinit();
             const count = e.api.count_struct_element_types(st);
             for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
-            const exit_value: Arg = .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
-            parts.deinit();
-            return exit_value;
+            return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
         }
         if (darwin) return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members) }; // Darwin 不定栈上的对齐（同 clang 的 DarwinPCS）
         return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members), .stack_align = if (e.align_of(t) >= 16) 16 else 8 };
@@ -678,14 +677,13 @@ fn aapcs32(e: *Emitter, t: *Type, is_ret: bool, vfp: bool) Arg {
     if (vfp and hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
         const st = e.mem_type(t); // clang 给结构体本身的 IR 类型：这里写成元素一样的字面结构体
         var parts = List(?*llvm.Type).init(e.a);
+        defer parts.deinit();
         const count = e.api.count_struct_element_types(st);
         for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
         const lit = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0);
         // 对齐比元素大（写了 @align）且到 8 的：栈上按 8 放（alignstack）
         const over = e.align_of(t) > e.align_of(base.!) and e.align_of(t) >= 8;
-        const exit_value: Arg = .{ .kind = .direct, .coerce = lit, .stack_align = if (over and !is_ret) 8 else 0 };
-        parts.deinit();
-        return exit_value;
+        return .{ .kind = .direct, .coerce = lit, .stack_align = if (over and !is_ret) 8 else 0 };
     }
     const al = e.align_of(t);
     if (is_ret) {
@@ -1112,6 +1110,7 @@ fn n64_int(t: *Type) ?bool {
 // 聚合拆成的一串（同 clang 的 HandleAggregates）：结构体里 8 字节对齐的 double 字段按 double，其余按 i64、最后不满的按 iN
 fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
     var parts: RawList(?*llvm.Type) = .{};
+    defer parts.deinit(e.a);
     var last: u64 = 0;
     if (t.data == .struct_ and t.data.struct_.backing == null) {
         const lt = e.struct_type(t);
@@ -1125,9 +1124,7 @@ fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
         }
     }
     n64_ints(e, size - last, &parts);
-    const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
-    parts.deinit(e.a);
-    return exit_value;
+    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
 }
 
 // 16 字节以内的聚合返回时的样子（同 clang 的 returnAggregateInRegs）：一两个字段都是浮点、第一个在开头的按那几个浮点，别的按 i64 串
@@ -1144,10 +1141,9 @@ fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
         if (all and fs.items.len >= 1 and fs.items.len <= 2) return e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0);
     }
     var parts: RawList(?*llvm.Type) = .{};
+    defer parts.deinit(e.a);
     n64_ints(e, size, &parts);
-    const exit_value: *llvm.Type = e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
-    parts.deinit(e.a);
-    return exit_value;
+    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
 }
 
 // n 个字节按 i64 一格（同 clang 的 CoerceToIntArgs），最后不满的按 iN
@@ -1202,6 +1198,7 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
 // 拆开放的结构体的传法：按字段的偏移排成一个结构体（第一个字段前、两个字段中间的空当填 [N x i8]），拆参数时跳过填充
 fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
     var elts = List(?*llvm.Type).init(e.a);
+    defer elts.deinit();
     var padded = false;
     var packed = false;
     if (fp.off[0] != 0) {
@@ -1227,9 +1224,7 @@ fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
         elts.push(fp.ty[1]);
     }
     const ct = e.api.struct_type_in_context(e.ctx, elts.items.ptr, elts.items.len as u32, if (packed or fp.off[0] != 0) 1 else 0);
-    const exit_value: Arg = .{ .kind = .direct, .coerce = ct, .flatten = true, .padded };
-    elts.deinit();
-    return exit_value;
+    return .{ .kind = .direct, .coerce = ct, .flatten = true, .padded };
 }
 
 // 拆参数时这个元素是不是填充（padded 的结构体里的 [N x i8]）
@@ -1309,6 +1304,7 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
 fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) Lower {
     const a = e.names.allocator();
     var params = List(?*llvm.Type).init(e.a);
+    defer params.deinit();
     const sret = ret.kind == .indirect;
     if (sret) params.push(e.ptr_t());
     const first = mem.alloc(a, u32, args.len);
@@ -1335,9 +1331,7 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
     }
     const rt = if (ret.kind == .direct or ret.kind == .extend) ret.coerce.! else e.void_t();
     _ = ft;
-    const exit_value: Lower = .{ .ret, .args, .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0), .sret, .first, .count };
-    params.deinit();
-    return exit_value;
+    return .{ .ret, .args, .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0), .sret, .first, .count };
 }
 
 // 函数的声明或者调用（call）上标传法的属性：sret / byval（带类型和对齐）、signext / zeroext
@@ -1544,12 +1538,14 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     e.alloca_point = api.build_alloca(e.b, e.int_t(8), "alloca.point");
     const rt = ft.ret;
     var args = List(?*llvm.Value).init(e.a);
+    defer args.deinit();
     var ret_slot: ?*llvm.Value = null;
     if (impl.sret) {
         ret_slot = if (l.sret) api.get_param(cf, 0) else e.new_slot(rt, "ret");
         args.push(ret_slot);
     }
     var vals: RawList(?*llvm.Value) = .{};
+    defer vals.deinit(e.a);
     for pt, i in ft.params, [0..) {
         const ca = l.args[i];
         var slot: *llvm.Value = undefined;
@@ -1601,10 +1597,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     e.alloca_point = outer_point;
     e.func = outer_fn;
     if (outer_block != null) e.at_end(outer_block);
-    const exit_value = cf;
-    vals.deinit(e.a);
-    args.deinit();
-    return exit_value;
+    return cf;
 }
 
 // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定

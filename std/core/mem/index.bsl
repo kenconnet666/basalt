@@ -75,20 +75,6 @@ pub fn try_alloc(a: Allocator, T: type, n: usize) ![]T {
     return (p as [*]T)[0..n];
 }
 
-// 临时缓冲区只在同步回调期间有效。回调提前返回也释放整段。
-pub fn with_buffer(a: Allocator, T: type, n: usize, body: Fn([]T) void) void {
-    const buf = alloc(a, T, n);
-    body(buf);
-    free(a, buf);
-}
-
-// 同一批临时对象在回调结束后一起释放，不把临时分配器及其内存带出回调。
-pub fn with_arena(a: Allocator, body: Fn(Allocator) void) void {
-    var arena = Arena.init(a);
-    body(arena.allocator());
-    arena.deinit();
-}
-
 // 放掉 alloc / dupe / realloc 拿到的（整段，长度不能变）
 pub fn free(a: Allocator, s: []const $T) void {
     const size = s.len * #size_of(T);

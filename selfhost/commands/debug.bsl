@@ -21,11 +21,10 @@ pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Op
         log.err($"can't debug {exe}: {#error_name(e)} (check debug symbols or use --lldb)");
         return 1;
     };
+    defer d.deinit();
     var cli = Cli.init(a, &d);
-    const exit_code = run_commands(&cli, exe, opts);
-    cli.deinit();
-    d.deinit();
-    return exit_code;
+    defer cli.deinit();
+    return run_commands(&cli, exe, opts);
 }
 
 fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
@@ -62,15 +61,14 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
         return 1;
     }
     var argv = List([]const u8).init(al);
+    defer argv.deinit();
     argv.push(lldb);
     if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| {
         argv.append_slice(&.{ "-o", fmt.alloc_print(al, $"command script import \"{rt}/basalt_lldb.py\"") });
     }
     argv.append_slice(&.{ "--", exe });
     argv.append_slice(args);
-    const outcome = wait_lldb(lldb, argv.items);
-    argv.deinit();
-    return outcome;
+    return wait_lldb(lldb, argv.items);
 }
 
 fn wait_lldb(lldb: []const u8, argv: []const []const u8) u8 {

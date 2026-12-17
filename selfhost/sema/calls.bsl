@@ -557,12 +557,11 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);
     if (wants_paste(b, inst)) {
         var pre = List(?*hir.Expr).init(b.al());
+        defer pre.deinit();
         for p, i in f.params, [0..) {
             if (!compile_time_param(p)) pre.push(if (i < first or recheck[i]) null else checked[i]);
         }
-        const exit_value: *hir.Expr = paste_call(b, n, inst, self_arg, c, pre.items);
-        pre.deinit();
-        return exit_value;
+        return paste_call(b, n, inst, self_arg, c, pre.items);
     }
     var args = List(*hir.Expr).init(b.al());
     var rt: usize = 0; // 实例里第几个运行时参数（编译期的不传）
@@ -698,11 +697,10 @@ pub fn with_ctx(b: *Body, sig: *Type) *Type {
     const tt = b.tt();
     const f = sig.data.function;
     var ps = List(*Type).init(b.al());
+    defer ps.deinit();
     ps.push(tt.pointer(tt.u8_t(), true, false, false));
     ps.append_slice(f.params);
-    const exit_value: *Type = tt.function(ps.items, f.ret);
-    ps.deinit();
-    return exit_value;
+    return tt.function(ps.items, f.ret);
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
@@ -855,8 +853,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here"));
         note_made_chain(m.w, first_diag, func);
     }
-    const outcome: ?*hir.Function = func;
-    return outcome;
+    return func;
 }
 
 // ---------------------------------------------------------------- lambda、函数当值、调一个值（syntax.md 第 13 节）
@@ -1062,8 +1059,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, n.span, cl, mk(b, ctx_t, n.span, .{ .struct_init = inits.to_owned_slice() })));
     const addr = mk(b, tt.pointer(ctx_t, true, false, false), n.span, .{ .addr_of = local_ref(b, cl, n.span) });
-    const outcome: *hir.Expr = stmt_expr(b, expected, n.span, pre, mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = addr } }));
-    return outcome;
+    return stmt_expr(b, expected, n.span, pre, mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = addr } }));
 }
 
 // ---------------------------------------------------------------- #fn_box / #fn_free（syntax.md 第 13.3 节）
@@ -1161,8 +1157,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const cc = mk(b, tt.pointer(ctx_t, true, false, false), s, .{ .cast = .{ .kind = .slice_to_const, .value = local_ref(b, cl, s) } });
     const closure = mk(b, fn_t, s, .{ .make_closure = .{ .func = made.data.make_closure.func, .ctx = cc } });
     const res = stmt_expr(b, fn_t, s, pre, closure);
-    const outcome: *hir.Expr = if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
-    return outcome;
+    return if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
 }
 
 // #fn_free(a, f)：还回 #fn_box 分配的上下文（头里记着大小和对齐）
@@ -1260,6 +1255,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn"), .unit = c.unit, .home = f.home, .udas = f.udas }; // 属性跟着（#attr(f, T)）；跟着原函数生成
     var params = List(*hir.Local).init(b.al());
     var ps = List(*Type).init(b.al());
+    defer ps.deinit();
     const span = f.decl.name_span;
     const ctx = mem.create(b.al(), hir.Local);
     ctx.* = .{ .name = "__ctx", .ty = tt.pointer(tt.u8_t(), true, false, false), .span = .{ .unit = f.unit, .begin = span.begin, .end = span.end }, .is_param = true, .hidden = true };
@@ -1285,9 +1281,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     fn_.body = blk;
     c.w.functions.push(c.w.a, fn_);
     c.thunks.put(b.al(), f, fn_);
-    const exit_value = fn_;
-    ps.deinit();
-    return exit_value;
+    return fn_;
 }
 
 // 调一个值：Fn（上下文排在实参前面）或者 *fn（C 的函数指针）

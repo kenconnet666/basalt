@@ -521,8 +521,7 @@ const Control = struct {
         self.closing = stop;
         self.pending = mem.dupe(mem.c_allocator(), u8, body);
         self.ready.signal();
-        const outcome: bool = !stop;
-        return outcome;
+        return !stop;
     }
 
     fn shutdown(self: *Control, session: *Session) void {

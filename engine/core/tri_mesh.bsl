@@ -118,8 +118,7 @@ pub const TriMesh = struct {
             const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32)) ?? return false;
             if (back != 1) return false;
         }
-        const closed = edges.len() > 0;
-        return closed;
+        return edges.len() > 0;
     }
 
     fn corners(self: *const TriMesh, t: usize) [3]RVec3 {

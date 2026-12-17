@@ -1000,14 +1000,13 @@ fn cmp_holds(c: hir.CmpOp, order: i32) bool {
 // if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）
 fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     var expected = expected0;
     const other = i.otherwise;
     if (other == null) {
         rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        b.runtime_depth -= 1;
-        return outcome;
+        return error_expr(b, n.span);
     }
     const pre = new_block(b, n.span);
     const then_hint = branch_hint(b, i.then); // 两边是块时第一句的 #branch_hint
@@ -1024,9 +1023,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
             mark_used_in(b, if (k.data.bool_) other else i.then);
             shadow_expr(b, if (k.data.bool_) other else i.then);
             const v = check(b, if (k.data.bool_) i.then else other, expected);
-            const outcome: *hir.Expr = if (expected) |t| coerce(b, v, t) else v;
-            b.runtime_depth -= 1;
-            return outcome;
+            return if (expected) |t| coerce(b, v, t) else v;
         }
     }
     // then 的捕获只在 then 里，else 的只在 else 里
@@ -1049,23 +1046,17 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         x = coerce(b, x, t);
         y = coerce(b, y, t);
     } else if (!unify(b, &x, &y, n.span)) {
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        b.runtime_depth -= 1;
-        return outcome;
+        return error_expr(b, n.span);
     }
     const ty = if (x.ty.data == .noreturn) y.ty else x.ty;
     if (ty.is_untyped()) {
         rep(b, "S006", n.span, $"both branches are literals; the 'if' needs a type to land on");
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        b.runtime_depth -= 1;
-        return outcome;
+        return error_expr(b, n.span);
     }
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
     if (ebk.stmts.items.len != 0) y = stmt_expr(b, y.ty, other.span, ebk, y);
     const res = mk(b, ty, n.span, .{ .if_expr = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then = x, .otherwise = y } });
-    const outcome: *hir.Expr = with_pre(b, pre, res, n.span);
-    b.runtime_depth -= 1;
-    return outcome;
+    return with_pre(b, pre, res, n.span);
 }
 
 // if 当值的一支：捕获绑在它自己的作用域里
@@ -1667,14 +1658,13 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         const i = et.member_index(name);
         if (i == null) {
             var names = List(u8).init(b.al());
+            defer names.deinit();
             for m, k in et.members.items, [0..) {
                 if (k != 0) names.append_slice(", ");
                 names.append_slice(m.name);
             }
             rep(b, "S012", name_span, $"'{et.named.display}' has no field '{name}' (its flags: {names.items})");
-            const exit_value: *hir.Expr = error_expr(b, span);
-            names.deinit();
-            return exit_value;
+            return error_expr(b, span);
         }
         return bit_read(b, base, b.tt().bool_t, #ctz(et.members.items[i].value as u128) as u32, true, span);
     }
@@ -2422,6 +2412,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
 
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
@@ -2444,9 +2435,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
             }
         }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        b.runtime_depth -= 1;
-        return outcome;
+        return error_expr(b, n.span);
     }
     const payload = parts.success.ty;
     const pre = new_block(b, n.span);
@@ -2463,9 +2452,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
         }
         pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = hinted(b, parts.failed, hint, .none, c.op_span), .then = eb, .otherwise = null } }));
         const value = parts.success;
-        const outcome: *hir.Expr = stmt_expr(b, payload, n.span, pre, value);
-        b.runtime_depth -= 1;
-        return outcome;
+        return stmt_expr(b, payload, n.span, pre, value);
     }
     b.push_scope();
     const eb = new_block(b, c.rhs.span);
@@ -2482,14 +2469,13 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
     const val = coerce(b, parts.success, res_t);
     const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = hinted(b, parts.failed, hint, .none, c.op_span), .then = r, .otherwise = val } });
-    const outcome: *hir.Expr = stmt_expr(b, res_t, n.span, pre, res);
-    b.runtime_depth -= 1;
-    return outcome;
+    return stmt_expr(b, res_t, n.span, pre, res);
 }
 
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     const a = check_optional(b, bin.lhs);
     if (a.ty.data != .optional) {
@@ -2498,9 +2484,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
             rep(b, "S002", bin.op_span, $"'??' needs an optional on the left, found {tname(b, a.ty)}{hint}");
         }
         shadow_expr(b, bin.rhs);
-        const outcome: *hir.Expr = error_expr(b, n.span);
-        b.runtime_depth -= 1;
-        return outcome;
+        return error_expr(b, n.span);
     }
     const ot = a.ty;
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
@@ -2518,9 +2502,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         const v = coerce(b, mk(b, ot.data.optional, n.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, bin.lhs.span), .checked = false } }), res_t);
         res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = has, .then = v, .otherwise = y } });
     }
-    const outcome: *hir.Expr = stmt_expr(b, res.ty, n.span, pre, res);
-    b.runtime_depth -= 1;
-    return outcome;
+    return stmt_expr(b, res.ty, n.span, pre, res);
 }
 
 // error.x：随写随有，全程序一张表里的编号；类型是 anyerror

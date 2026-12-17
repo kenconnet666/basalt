@@ -18,9 +18,8 @@ import std.diag.log;
 
 fn child(n: u32) u32 {
     var z = prof.zone(#src(), "child");
-    const exit_value: u32 = n * 2;
-    z.deinit();
-    return exit_value;
+    defer z.deinit();
+    return n * 2;
 }
 
 pub fn main() !void {

@@ -245,9 +245,8 @@ fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *RawList
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
-    const exit_value: !u8 = srv.run(h);
-    srv.deinit();
-    return exit_value;
+    defer srv.deinit();
+    return srv.run(h);
 }
 
 fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {

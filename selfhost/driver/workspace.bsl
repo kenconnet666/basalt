@@ -92,6 +92,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
     }
     const per = #max(1, thread.cpu_count() / ms.len);
     var jobs: RawList(Member) = .{};
+    defer jobs.deinit(al);
     for m in ms {
         var argv = List([]const u8).init(al);
         argv.append_slice(&.{ self, what, io.path.join(al, dir, m), fmt.alloc_print(al, $"--jobs={per}") });
@@ -106,6 +107,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         jobs.push(al, .{ .argv = argv.to_owned_slice() });
     }
     var threads = List(?thread.Thread(void)).init(al);
+    defer threads.deinit();
     for *j in jobs.items { threads.push(thread.spawn(a, .{ .name = "member" }, Member.go, .{j}) catch null); }
     for *t, k in threads.items, [0..) {
         if (t.*) |*x| x.join() else jobs.items[k].go(); // 起不了线程：在这里跑
@@ -124,10 +126,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         j.out.deinit(heap.gpa());
         j.err.deinit(heap.gpa());
     }
-    const exit_value = rc;
-    threads.deinit();
-    jobs.deinit(al);
-    return exit_value;
+    return rc;
 }
 
 // 一个成员的子进程：输出攒在这里（在工作线程上跑：用线程安全的 gpa）

@@ -1884,11 +1884,10 @@ test "普通构建和基准不把测试运行器的导出当成根" {
 test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-check-snapshot");
+    defer tmp.deinit();
     const main = tmp.file(a, "main.bsl");
-    const result = check_snapshot_import(a, main);
-    mem.free(a, main);
-    tmp.deinit();
-    return result;
+    defer mem.free(a, main);
+    return check_snapshot_import(a, main);
 }
 
 fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {

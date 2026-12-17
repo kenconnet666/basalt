@@ -34,14 +34,17 @@ fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var check = false;
     var paths: RawList([]const u8) = .{};
+    defer paths.deinit(al);
     for x in args {
         if (x == "--check") check = true else paths.push(al, x);
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var files: RawList([]const u8) = .{};
+    defer files.deinit(al);
     for p in paths.items { collect(al, p, &files); }
     files.items.sort();
     var changed: usize = 0;
@@ -71,11 +74,7 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     if (check and changed != 0) io.println($"{changed} file{if (changed == 1) "" else "s"} not formatted (run basalt fmt)");
-    const exit_value: u8 = if (failed != 0 or (check and changed != 0)) 1 else 0;
-    files.deinit(al);
-    paths.deinit(al);
-    arena.deinit();
-    return exit_value;
+    return if (failed != 0 or (check and changed != 0)) 1 else 0;
 }
 
 pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {

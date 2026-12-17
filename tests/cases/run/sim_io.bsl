@@ -70,9 +70,8 @@ fn order(fs: io.Io, a: mem.Allocator) ![4]u8 {
 fn run_order(seed: u64) ![4]u8 {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{ .seed });
-    const exit_value: ![4]u8 = sim.run(order, .{ sim.io(), a });
-    sim.deinit();
-    return exit_value;
+    defer sim.deinit();
+    return sim.run(order, .{ sim.io(), a });
 }
 
 test "种子：0 是先来先跑，同一个种子每次一样" {

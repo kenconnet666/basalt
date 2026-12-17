@@ -434,10 +434,9 @@ fn join_into(a: mem.Allocator, slot: *[]u8, x: []const u8, y: []const u8) void {
 // 撤销 / 重做没记选区时：每段编辑前（after = false）/ 后的位置各一个光标
 fn cursor_at(a: mem.Allocator, step: *const Step, after: bool) SelectionSet {
     var list = List(Selection).init(a);
+    defer list.deinit();
     for e in step.edits.items { (list.push(Selection.cursor(if (after) e.new_end else e.old_end))); }
-    const set = SelectionSet.of(a, list.items);
-    list.deinit();
-    return set;
+    return SelectionSet.of(a, list.items);
 }
 
 // 打字合并时算“同一个词”：字母、数字、下划线和非 ASCII 的字

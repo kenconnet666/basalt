@@ -140,7 +140,7 @@ def check_dynamic(compiler, root, release):
                      f"--cache-dir={root / 'cache'}", "-o", probe)
         if bir:
             for token in ("bir fn paired_resources.allocations ->", "bir fn paired_resources.files ->",
-                          "std.core.mem.Allocator.for(paired_resources.Budget)", "bir fn std.core.mem.with_arena ->"):
+                          "std.core.mem.Allocator.for(paired_resources.Budget)", "bir fn paired_resources.open_once ->"):
                 require(token in report, token)
         output = run(probe)
         require(output == "resources ok\n", output)

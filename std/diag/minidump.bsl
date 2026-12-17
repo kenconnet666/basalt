@@ -109,12 +109,11 @@ const Data = struct {
     // MINIDUMP_STRING：字节数（不含结尾）、UTF-16 字符、两个字节的 0
     fn add_string(self: *Data, a: mem.Allocator, s: []const u16) u32 {
         var t: RawList(u8) = .{};
+        defer t.deinit(a);
         put32(&t, a, (s.len * 2) as u32);
         for c in s { (put16(&t, a, c)); }
         put16(&t, a, 0);
-        const at = self.add(a, t.items);
-        t.deinit(a);
-        return at;
+        return self.add(a, t.items);
     }
 };
 

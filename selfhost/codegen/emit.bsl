@@ -57,27 +57,15 @@ pub const Llvm = struct {
     // 缺函数是 missing_symbol
     pub fn open(a: mem.Allocator) !Llvm {
         const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") else mem.dupe(a, u8, platform.host.basalt_lib());
-        var l = find_lib(a, name) catch |cause| { mem.free(a, name); return cause; };
-        const api = llvm.Api.load(&l) catch {
-            l.deinit();
-            mem.free(a, name);
-            return error.missing_symbol;
-        };
+        defer mem.free(a, name);
+        var l = try find_lib(a, name);
+        errdefer l.deinit(); // 成功时交给返回值
+        const api = llvm.Api.load(&l) catch return error.missing_symbol;
         var ext_lib: ?sys.Library = null;
-        if (builtin.os == .windows) ext_lib = find_lib(a, "basalt.dll") catch |err| {
-            l.deinit();
-            mem.free(a, name);
-            return err;
-        };
-        const ext = Ext.load(ext_lib ?? l) catch {
-            if (ext_lib) |*x| x.deinit();
-            l.deinit();
-            mem.free(a, name);
-            return error.missing_symbol;
-        };
-        const outcome: !Llvm = .{ .lib = l, .api, .ext_lib, .ext };
-        mem.free(a, name);
-        return outcome;
+        if (builtin.os == .windows) ext_lib = try find_lib(a, "basalt.dll");
+        errdefer { if (ext_lib) |*x| x.deinit(); }
+        const ext = Ext.load(ext_lib ?? l) catch return error.missing_symbol;
+        return .{ .lib = l, .api, .ext_lib, .ext };
     }
 
     // 库不卸下（自己定的）：进程里载一次就一直留着。卸下以后再载是一份新的 LLVM，注册过的目标没了，
@@ -630,8 +618,7 @@ pub const Emitter = struct {
         }
         if (fields.items.len != st.fields.items.len) self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items));
         self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, if (st.byte_packed) 1 else 0); // @layout(.packed)：按字节紧排
-        const outcome: *llvm.Type = s;
-        return outcome;
+        return s;
     }
 
     // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节。
@@ -694,6 +681,7 @@ pub const Emitter = struct {
             }
         }
         var body = List(?*llvm.Type).init(self.a);
+        defer body.deinit();
         body.push(self.mem_type(ut.tag.!));
         if (best) |bt| {
             body.push(bt);
@@ -701,9 +689,7 @@ pub const Emitter = struct {
             if (extra != 0) body.push(self.api.array_type2(self.int_t(8), extra));
         }
         self.api.struct_set_body(s, body.items.ptr, body.items.len as u32, 0);
-        const exit_value = s;
-        body.deinit();
-        return exit_value;
+        return s;
     }
 
     pub fn alloc_size(self: *Emitter, t: *llvm.Type) u64 {
@@ -1126,6 +1112,7 @@ pub const Emitter = struct {
         if (!contains_union(t) or x.data == .undef) return self.constant(x, t);
         const api = self.api;
         var parts: RawList(?*llvm.Value) = .{};
+        defer parts.deinit(self.a);
         var at: u64 = 0;
         switch (t.data) {
             .union_ => |ut| {
@@ -1151,9 +1138,7 @@ pub const Emitter = struct {
         }
         const size = self.size_of(t);
         if (size > at) parts.push(self.a, api.const_null(api.array_type2(self.int_t(8), size - at)));
-        const exit_value: *llvm.Value = api.const_struct_in_context(self.ctx, parts.items.ptr, parts.items.len as u32, 1);
-        parts.deinit(self.a);
-        return exit_value;
+        return api.const_struct_in_context(self.ctx, parts.items.ptr, parts.items.len as u32, 1);
     }
 
     // 在 off 处放 c：前面空着的补 0 字节
@@ -1675,6 +1660,7 @@ pub const Emitter = struct {
     // basalt 之间的调用约定：标量直接传、成对的拆成两个、结构体等传地址、返回大的走 sret
     pub fn lower_fn(self: *Emitter, ft: types.FnInfo, sret: *bool, first: ?*RawList(u32)) *llvm.Type {
         var params = List(?*llvm.Type).init(self.a);
+        defer params.deinit();
         var ret = self.void_t();
         sret.* = false;
         switch (self.cat(ft.ret)) {
@@ -1699,9 +1685,7 @@ pub const Emitter = struct {
                 .none => {},
             }
         }
-        const exit_value: *llvm.Type = self.api.function_type(ret, params.items.ptr, params.items.len as u32, 0);
-        params.deinit();
-        return exit_value;
+        return self.api.function_type(ret, params.items.ptr, params.items.len as u32, 0);
     }
 
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）；其余是 internal（优化器能内联、删掉）
@@ -1877,11 +1861,10 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
     const i32_t = api.int32_type_in_context(ctx);
     const f = api.add_function(m, "answer", api.function_type(i32_t, null, 0, 0));
     const b = api.create_builder_in_context(ctx);
+    defer api.dispose_builder(b);
     api.position_builder_at_end(b, api.append_basic_block_in_context(ctx, f, "entry"));
     _ = api.build_ret(b, api.const_int(i32_t, 42, 0));
-    const exit_value = m;
-    api.dispose_builder(b);
-    return exit_value;
+    return m;
 }
 
 @tag(.serial)
@@ -1938,16 +1921,21 @@ const Case = struct {
 
     fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) !*Case {
         const self = mem.create(a, Case);
+        errdefer mem.destroy(a, self); // 成功时这些都交给返回的 Case（它的 close 放）
         self.arena = mem.Arena.init(a);
+        errdefer self.arena.deinit();
         const al = self.arena.allocator();
-        self.tmp = io.TempDir.create(a, "basalt-emit-test") catch |cause| { self.arena.deinit(); mem.destroy(a, self); return cause; };
+        self.tmp = try io.TempDir.create(a, "basalt-emit-test");
+        errdefer self.tmp.deinit();
         const path = self.tmp.file(al, fmt.alloc_print(al, $"{name}.bsl"));
-        io.write_file(io.blocking(), path, src) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
+        try io.write_file(io.blocking(), path, src);
         self.p = load.Program.init(a);
+        errdefer self.p.deinit();
         self.p.tests = tests;
         self.p.hosted_runtime = true; // LLJIT 和普通程序共用同一组 Basalt 运行时入口
-        if (!self.p.load(path)) { self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return error.not_found; };
+        if (!self.p.load(path)) return error.not_found;
         self.tt = types.TypeTable.init(al);
+        errdefer self.tt.deinit();
         // 这里用例只有一个入口文件，和驱动一致，依赖模块的测试不属于被测程序。
         self.w = World{ .a = al, .prog = &self.p, .types = &self.tt, .opts = .{ .tests, .test_modules = &.{true} } };
         self.w.setup();
@@ -1955,7 +1943,7 @@ const Case = struct {
         for d in self.w.diags.items {
             if (d.severity == .error_) io.println($"{d.code} {d.message}");
         }
-        if (self.w.errors != 0) { self.tt.deinit(); self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return error.not_found; };
+        if (self.w.errors != 0) return error.not_found;
         return self;
     }
 
@@ -2000,19 +1988,17 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
         const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
         try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
         var argv = List([]const u8).init(al);
+        defer argv.deinit();
         argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
         if (builtin.os != .windows) (argv.push("-fPIC"));
         if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(&.{ "-isysroot", sdk }));
         argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
-        var res = process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }) catch |cause| { argv.deinit(); return cause; };
+        var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(al);
         if (res.code != 0) {
             io.println(res.stderr);
-            res.deinit(al);
-            argv.deinit();
             return error.not_found;
         }
-        res.deinit(al);
-        argv.deinit();
     }
     var buf: ?*llvm.MemoryBuffer = null;
     var why: ?[*:0]u8 = null;
@@ -2169,11 +2155,11 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
     ;
     for prefix in ([_][]const u8{ "", "import std.core.mem;\n" }) {
         var j = try TestJit.open(a);
+        defer j.deinit(a);
         const src = fmt.alloc_print(a, $"{prefix}extern fn bs_sys_alloc(n: usize, align: usize) ?[*]u8;\nextern fn bs_sys_free(p: ?[*]u8, n: usize, align: usize) void;\n{body}");
-        const run = #ptr_from_int(*fn (usize) usize, (j.compile(a, "alloc_check", src) catch |cause| { mem.free(a, src); j.deinit(a); return cause; }) as usize);
-        #expect(run(33) == 42 and run(~(0 as usize)) == 0) catch |cause| { mem.free(a, src); j.deinit(a); return cause; };
-        mem.free(a, src);
-        j.deinit(a);
+        defer mem.free(a, src);
+        const run = #ptr_from_int(*fn (usize) usize, (try j.compile(a, "alloc_check", src)) as usize);
+        try #expect(run(33) == 42 and run(~(0 as usize)) == 0);
     }
 }
 
@@ -2248,7 +2234,8 @@ test "生成：循环、if、break / continue" {
 test "生成：结构体、数组、切片、字符串" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const f = #ptr_from_int(*fn (i32) i64, (j.compile(a, "shapes",
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "shapes",
         \\const P = struct { x: i32, y: i32 };
         \\
         \\fn swap(p: P) P {
@@ -2274,9 +2261,8 @@ test "生成：结构体、数组、切片、字符串" {
         \\    return t * 1000 + count("hello world", 'o') * 10 + p.y;
         \\}
         \\
-    ) catch |cause| { j.deinit(a); return cause; }) as usize);
-    #expect(f(7) == 105027) catch |cause| { j.deinit(a); return cause; }; // arr[1..3] = { 2, 3 }，+100；两个 'o'；p.y = 7
-    j.deinit(a);
+    )) as usize);
+    try #expect(f(7) == 105027); // arr[1..3] = { 2, 3 }，+100；两个 'o'；p.y = 7
 }
 
 @tag(.serial)
@@ -2331,7 +2317,8 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const f = #ptr_from_int(*fn (u32, i32) i64, (j.compile(a, "bits",
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (u32, i32) i64, (try j.compile(a, "bits",
         \\pub fn bits(x: u32, y: i32) i64 {
         \\    var t: i64 = 0;
         \\    t += #ctz(x) + #clz(x) * 100 + #pop_count(x) * 10000; // x = 0b1100：2、28、2
@@ -2349,16 +2336,16 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
         \\    return t;
         \\}
         \\
-    ) catch |cause| { j.deinit(a); return cause; }) as usize);
-    #expect(f(12, -7) == 10000000000 + 1000000000 + 3 * 100000000 + 13 * 1000000 + 2 + 2800 + 20000 + (-7) + (-3) * 10 + 7000) catch |cause| { j.deinit(a); return cause; };
-    j.deinit(a);
+    )) as usize);
+    try #expect(f(12, -7) == 10000000000 + 1000000000 + 3 * 100000000 + 13 * 1000000 + 2 + 2800 + 20000 + (-7) + (-3) * 10 + 7000);
 }
 
 @tag(.serial)
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const f = #ptr_from_int(*fn (f32) i64, (j.compile(a, "lanes",
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (f32) i64, (try j.compile(a, "lanes",
         \\const F4 = #Vector(4, f32);
         \\const I4 = #Vector(4, i32);
         \\
@@ -2382,9 +2369,8 @@ test "生成：向量（运算、比较、读写、shuffle、归约、掩码、g
         \\    return t;
         \\}
         \\
-    ) catch |cause| { j.deinit(a); return cause; }) as usize);
-    #expect(f(2.0) == 700000 + 40000 + 1200 + 130 + 13) catch |cause| { j.deinit(a); return cause; };
-    j.deinit(a);
+    )) as usize);
+    try #expect(f(2.0) == 700000 + 40000 + 1200 + 130 + 13);
 }
 
 // C 的调用约定的测试：宿主这边（C++ 版编的，传法是 clang 算的）的函数和生成的代码互相调
@@ -3125,7 +3111,8 @@ const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    const f = #ptr_from_int(*fn (f32) f32, (j.compile(a, "gpu",
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (f32) f32, (try j.compile(a, "gpu",
         \\@layout(.std430)
         \\const U = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
         \\
@@ -3139,8 +3126,7 @@ test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字�
         \\    return u.a[0] + u.a[2] + u.b + u.c[1] + (bytes as f32) * 100 + (#offset_of(U, "b") as f32) * 10000;
         \\}
         \\
-    ) catch |cause| { j.deinit(a); return cause; }) as usize);
+    )) as usize);
     const want = 10 + 3 + 5 + 6 + (#size_of(HostGpu) as f32) * 100 + (#offset_of(HostGpu, "b") as f32) * 10000;
-    #expect(f(1) == want) catch |cause| { j.deinit(a); return cause; };
-    j.deinit(a);
+    try #expect(f(1) == want);
 }

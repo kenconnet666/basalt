@@ -67,8 +67,10 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const root = "tests/cases";
     build.add_toolchain_to_path(al); // 用例的程序找得到 llvm-symbolizer（消毒器的报告翻成 .bsl 的行）
     var files: RawList([]const u8) = .{};
+    defer files.deinit(al);
     collect_cases(al, root, &files);
     var picked = List([]const u8).init(al);
+    defer picked.deinit();
     for f in files.items {
         var hit = filters.items.len == 0;
         for x in filters.items { hit = hit or f.index_of(x) != null; }
@@ -77,10 +79,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     picked.items.sort();
     const t = run_all(a, root, picked.items, &cfg);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
-    const exit_value: u8 = if (t.failed == 0) 0 else 1;
-    picked.deinit();
-    files.deinit(al);
-    return exit_value;
+    return if (t.failed == 0) 0 else 1;
 }
 
 pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
@@ -138,9 +137,12 @@ const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
 // 跑这些用例：几个线程同时跑，结果按先后打；fuzz、--hot 的放在最后一个个跑
 pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cfg: *const Config) Tally {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var pooled = List(usize).init(al);
+    defer pooled.deinit();
     var serial = List(usize).init(al);
+    defer serial.deinit();
     for f, i in files, [0..) {
         const text = io.read_file(io.blocking(), al, f) catch "";
         const alone = text.index_of("// #fuzz") != null or text.index_of("// #hot:") != null;
@@ -152,6 +154,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     for *r in results { r.* = null; }
     var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .results };
     var threads = List(?thread.Thread(void)).init(al);
+    defer threads.deinit();
     for _ in [1..#min(jobs, #max(pooled.items.len, 1))) { threads.push(thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null); }
     pool.work(); // 这个线程也干
     for *t in threads.items {
@@ -174,12 +177,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
         order.deinit();
     }
     for r in results { mem.free(heap.gpa(), r.!.text); }
-    const exit_value: Tally = pool.tally;
-    threads.deinit();
-    serial.deinit();
-    pooled.deinit();
-    arena.deinit();
-    return exit_value;
+    return pool.tally;
 }
 
 const Took = struct { seconds: f64, i: usize };
@@ -611,7 +609,9 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     };
     // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
     var out = Capture{ .a };
+    defer out.deinit();
     var err = Capture{ .a };
+    defer err.deinit();
     var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.! }) catch null;
     var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.! }) catch null;
     var edits: usize = 0;
@@ -652,10 +652,7 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
         }
     }
     if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n"));
-    const exit_value = ok;
-    err.deinit();
-    out.deinit();
-    return exit_value;
+    return ok;
 }
 
 // 改一处：第一个不在 // #hot 那几行里的“旧”
@@ -690,13 +687,12 @@ const Capture = struct {
 
     fn lines(self: *Capture) usize {
         var g = self.mu.lock();
+        defer g.deinit();
         var n: usize = 0;
         for ch in self.buf.items {
             if (ch == '\n') n += 1;
         }
-        const exit_value = n;
-        g.deinit();
-        return exit_value;
+        return n;
     }
 
     fn text(self: *Capture) []const u8 {

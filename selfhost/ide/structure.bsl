@@ -19,6 +19,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
     var out: RawList(protocol.FoldingRange) = .{};
     const ix = an.lines_of(unit);
     var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
     const decls = an.prog.units.items[unit].module.decls;
     for d in decls { ast.walk(a, d, &nodes); }
     for n in nodes.items {
@@ -69,9 +70,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
             line += 1;
         }
     }
-    const exit_value: []protocol.FoldingRange = out.to_owned_slice(a);
-    nodes.deinit(a);
-    return exit_value;
+    return out.to_owned_slice(a);
 }
 
 // 同样的行范围只要一个（函数体和它的块、类型和它的声明是同一段）
@@ -86,6 +85,7 @@ fn add(a: mem.Allocator, out: *RawList(protocol.FoldingRange), first: u32, last:
 // 每个位置给一串，从里往外经 parent 连着
 pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
     var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
     for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes); }
     const text = an.text_of(unit).bytes;
     const out = mem.alloc(a, protocol.SelectionRange, offsets.len);
@@ -118,9 +118,7 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
         inside.deinit();
         spans.deinit(a);
     }
-    const exit_value = out;
-    nodes.deinit(a);
-    return exit_value;
+    return out;
 }
 
 // 和上一段（外面那段）一样的不要，比它大的（语法树里偶尔有）也不要
