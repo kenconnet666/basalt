@@ -14,6 +14,7 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import .sym.frame.{Frame, TypeInfo, offset_address};
 import .sym.pe;
+import .sym.elf;
 import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
 import .sym.unwind;
@@ -173,6 +174,7 @@ pub const Symbols = struct {
     image: ?pe.Pe = null,
     pdb: ?Pdb = null,
     dwarf: ?Dwarf = null, // ELF 或 Mach-O 的调试信息
+    elf_image: ?elf.Elf = null, // ELF 的符号表：没有 DWARF 的函数（运行时里汇编写的跳板）退回这里取名字；借用 files 里的字节
     macho_uuid: [16]u8 = undefined, // 只在已匹配 dSYM 的符号上读取
     elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
     files: RawList([]u8) = .{},

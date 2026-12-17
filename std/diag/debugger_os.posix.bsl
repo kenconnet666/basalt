@@ -105,6 +105,7 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     const bytes = os_read_file(d.a, exe) ?? return error.launch_failed;
     d.files.push(d.a, bytes);
     const img = elf.parse(bytes) catch return error.launch_failed;
+    d.elf_image = img;
     const secs = img.dwarf_sections() catch return error.no_symbols;
     d.dwarf = Dwarf.open(d.a, secs) catch return error.no_symbols;
     d.elf_dyn = bytes.len > 17 and bytes[16] == 3; // ET_DYN（PIE）：加载偏移要看进程的映射
@@ -542,8 +543,18 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {
     if (posix.darwin) return false;
-    if (d.dwarf == null or addr < d.base) return false;
-    return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
+    if (addr < d.base) return false;
+    const relative = addr - d.base;
+    if (d.dwarf != null) {
+        if (d.dwarf.!.lookup(out, relative, frames) catch false) return true;
+        frames.clear();
+    }
+    // 没有 DWARF 的函数（运行时里汇编写的协程跳板 bs_ctx_start 等）退回 ELF 符号表：只有名字，没有行号
+    const img = d.elf_image ?? return false;
+    if (!img.contains_code(relative)) return false;
+    const name = img.function_at(relative) ?? return false;
+    frames.push(out, .{ .func = mem.dupe(out, u8, name) });
+    return true;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
@@ -668,7 +679,7 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
     const secs = img.dwarf_sections() catch return;
     if (secs.info.len == 0) return;
     const lib = mem.create(a, Symbols);
-    lib.* = .{ .a, .lo, .hi, .base = bias };
+    lib.* = .{ .a, .lo, .hi, .base = bias, .elf_image = img };
     lib.dwarf = Dwarf.open(a, secs) catch {
         mem.destroy(a, lib);
         return;
