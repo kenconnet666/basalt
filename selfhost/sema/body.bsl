@@ -909,21 +909,9 @@ fn can_fail(ret: *Type) bool {
 
 // throw e：同 return，但值必须是错误（error.名字，或者接住的错误原样再抛）
 fn throw_stmt(b: *Body, n: *ast.Node, value: *ast.Node) ?*hir.Stmt {
-    // 抛普通枚举的值：换成它的错误编号（throw 一定是抛，即使返回值类型就是这个枚举）
-    if (value.data != .error_lit and b.func != null and b.paste == null and can_fail(fn_body_ret(b.func.!))) {
-        const e = probe_thrown(b, value);
-        if (e != null) return make_return(b, n.span, coerce(b, enum_to_error(b, e, value.span), fn_body_ret(b.func.!)));
-    }
     const s = return_stmt(b, n, value) ?? return null;
     if (b.func != null and can_fail(fn_body_ret(b.func.!)) and !is_error_return(s)) rep(b, "S002", value.span, $"'throw' needs an error, like 'throw error.name'; use 'return' for a value");
     return s;
-}
-
-// throw 后面写的是“枚举.成员”或者一个枚举类型的变量时，取它的值
-fn probe_thrown(b: *Body, value: *ast.Node) ?*hir.Expr {
-    if (value.data != .ident and value.data != .field) return null;
-    const e = check(b, value, null);
-    return if (throwable(e.ty)) e else null;
 }
 
 fn is_error_return(s: *hir.Stmt) bool {
@@ -3239,17 +3227,6 @@ fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, paylo
         payload.* = mk(b, payload_t, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = at, .checked = false } });
         const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
         return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
-    }
-    if (value.ty.data == .error_set) { // catch |e| 里：e is FsError f
-        const t = resolve_type(b.ctx(), bin.rhs);
-        if (!throwable(t) or t.data.enum_.members.items.len == 0) {
-            if (!is_err(t)) rep(b, "S002", bin.rhs.span, $"an error 'is' only a plain enum, not {tname(b, t)}");
-            return null;
-        }
-        const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
-        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value)).!;
-        payload.* = error_to_enum(b, local_ref(b, tmp, bin.lhs.span), t, c.span);
-        return error_is(b, local_ref(b, tmp, bin.lhs.span), t, bin.rhs.span);
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
         if (!is_err(value.ty)) rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
