@@ -39,7 +39,7 @@ pub const Tok = enum(u8) {
     kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
     kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
-    kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
+    kw_threadlocal, kw_throw, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
     kw_is, // 只在比较位置由解析器识别
 };
 
@@ -117,7 +117,7 @@ pub const keywords = [_]Keyword{
     .{ .text = "pub", .kind = .kw_pub },             .{ .text = "return", .kind = .kw_return },
     .{ .text = "Self", .kind = .kw_self_type },      .{ .text = "struct", .kind = .kw_struct },
     .{ .text = "switch", .kind = .kw_switch },       .{ .text = "threadlocal", .kind = .kw_threadlocal },
-    .{ .text = "true", .kind = .kw_true },           .{ .text = "try", .kind = .kw_try },
+    .{ .text = "true", .kind = .kw_true },  .{ .text = "throw", .kind = .kw_throw },           .{ .text = "try", .kind = .kw_try },
     .{ .text = "undefined", .kind = .kw_undefined }, .{ .text = "union", .kind = .kw_union },
     .{ .text = "unreachable", .kind = .kw_unreachable }, .{ .text = "var", .kind = .kw_var },
     .{ .text = "volatile", .kind = .kw_volatile },   .{ .text = "while", .kind = .kw_while },

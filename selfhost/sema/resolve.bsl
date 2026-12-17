@@ -773,10 +773,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
-        .error_enum_type => |base| return error_enum_type(x, resolve_type(x, base), base.span),
+        .error_enum_type => |base| return bang_type(x, resolve_type(x, base), base.span),
         .error_union_type => |u| return error_union_type(x, u.set, u.payload),
         .unary => |u| { // !E 在表达式里也是逻辑非，只有类型位置才解释为错误枚举。
-            if (u.op == .bang) return error_enum_type(x, resolve_type(x, u.operand), u.operand.span);
+            if (u.op == .bang) return bang_type(x, resolve_type(x, u.operand), u.operand.span);
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
@@ -910,6 +910,17 @@ pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
         return x.error_t();
     }
     return x.tt().error_enum(base);
+}
+
+// !T：T 是普通枚举时是联合里的错误分支（迁移期的写法）；别的类型是“可能出错的 T”
+fn bang_type(x: Ctx, base: *Type, span: ast.Span) *Type {
+    if (is_error(base)) return base;
+    if (base.data == .enum_) return error_enum_type(x, base, span);
+    if (base.data == .noreturn or base.data == .error_union or base.data == .error_set) {
+        report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
+        return x.error_t();
+    }
+    return x.tt().error_union(x.tt().builtin("anyerror").?, base);
 }
 
 fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {

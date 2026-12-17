@@ -118,7 +118,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .try_expr => |v| return try_expr(b, n, v, expected),
         .error_lit => |name| return error_lit(b, n, name, expected),
-        .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
+        .return_expr, .throw_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
         .block => |blk| return branch_exit(b, n, blk),
         .anon_init => |items| return anon_init(b, n, items, expected),
         .lambda => |lam| return lambda(b, n, lam, expected),
@@ -2450,7 +2450,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a)).!;
     // 显式返回的失败支没有合流值。照语句检查捕获和 return，成功支只读一次临时结果。
-    const exits = c.rhs.data == .return_expr;
+    const exits = c.rhs.data == .return_expr or c.rhs.data == .throw_expr;
     const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
     if (payload.data == .void_ or exits or c.rhs.data == .block) {
         b.catch_depth += 1;
