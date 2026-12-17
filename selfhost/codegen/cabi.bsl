@@ -5,8 +5,9 @@ C 的调用约定（syntax.md 第 17 节）：extern / export 的函数、*fn �
 ?T 是 { T, u8 }、!T 是 { T, u16 }、联合是 { 标签, union { 各变体 } }；C 里没有的（数组当参数、bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）
 plan 给 null（*fn 照 basalt 之间的约定，extern / export 记进 Emitter.unsupported）。
 
-分类（SysV）按 basalt 的类型走（联合按各变体合并，同 clang 按 C 的字段）；coerce 成什么类型照 clang 的 GetINTEGERTypeAtOffset /
-GetSSETypeAtOffset 在 LLVM 的类型上找。生成：c_call 调 C 的函数、c_thunk 给 C 调的转接函数（export、*fn 取地址）。
+分类按 basalt 的类型和 basalt 自己的布局走（types.type_size / field_offset，不问 LLVM）：联合按各变体合并（同 clang 按 C 的字段），
+coerce 成什么样照 clang 的 GetINTEGERTypeAtOffset / GetSSETypeAtOffset 在内存的样子（elements：同生成时的 LLVM 类型排的元素和偏移）上找，
+出来的是中立的 Coerce；生成时才经 to_llvm 换成 LLVM 的类型。生成：c_call 调 C 的函数、c_thunk 给 C 调的转接函数（export、*fn 取地址）。
 *//
 
 import std.core.mem;
@@ -23,10 +24,100 @@ const Type = types.Type;
 
 pub const Kind = enum { direct, extend, indirect, ignore };
 
+// ---------------------------------------------------------------- 传法的类型（不依赖 LLVM）
+// 按 C 的约定传的值在寄存器、栈上是什么样子（同 clang 的 coerce 类型）：一个标量 / 向量，几个按顺序拼成的结构体，或者同一种的几个。
+// 分类只造它；生成时 to_llvm 换成 LLVM 的类型（自己的后端以后照它分寄存器）。自己定的（2026-12-17，自举路线的第 ② 步）
+
+pub const Scalar = union(enum) {
+    int: u32, // iN
+    float: types.FloatKind,
+    ptr,
+};
+
+pub const Part = union(enum) {
+    scalar: Scalar,
+    vector: struct { elem: Scalar, len: u32 },
+    pad: u64, // N 个字节的填充（[N x i8]：拆开传时跳过）
+    value: *Type, // 这个 basalt 类型的值本身（bool 是 i1）
+    mem: *Type, // 这个 basalt 类型在内存里的样子（bool 是 i8，结构体照它的字段）
+    aligner: u32, // 零长、按 N 对齐的元素（@align）
+    empty, // 零长的空结构体（void 的字段）
+};
+
+pub const Coerce = union(enum) {
+    one: Part,
+    array: struct { elem: Part, len: u64 },
+    record: struct { parts: []const Part, packed: bool = false },
+};
+
+fn c_int(bits: u32) Coerce {
+    return .{ .one = .{ .scalar = .{ .int = bits } } };
+}
+
+fn c_float(k: types.FloatKind) Coerce {
+    return .{ .one = .{ .scalar = .{ .float = k } } };
+}
+
+fn c_record(parts: []const Part, packed: bool) Coerce {
+    return .{ .record = .{ .parts, .packed } };
+}
+
+fn c_value(t: *Type) Coerce {
+    return .{ .one = .{ .value = t } };
+}
+
+fn c_vector(elem: Scalar, len: u32) Coerce {
+    return .{ .one = .{ .vector = .{ .elem, .len } } };
+}
+
+fn c_array(elem: Part, len: u64) Coerce {
+    return .{ .array = .{ .elem, .len } };
+}
+
+fn scalar_llvm(e: *Emitter, s: Scalar) *llvm.Type {
+    return switch (s) {
+        .int => |bits| e.int_t(bits),
+        .ptr => e.ptr_t(),
+        .float => |k| switch (k) {
+            .f16 => e.api.half_type_in_context(e.ctx),
+            .bf16 => e.api.b_float_type_in_context(e.ctx),
+            .f32 => e.api.float_type_in_context(e.ctx),
+            .f64 => e.api.double_type_in_context(e.ctx),
+            .f80 => e.api.x86_fp80_type_in_context(e.ctx),
+            .f128 => e.api.fp128_type_in_context(e.ctx),
+        },
+    };
+}
+
+fn part_llvm(e: *Emitter, p: Part) *llvm.Type {
+    return switch (p) {
+        .scalar => |s| scalar_llvm(e, s),
+        .vector => |v| e.api.vector_type(scalar_llvm(e, v.elem), v.len),
+        .pad => |n| e.api.array_type2(e.int_t(8), n),
+        .value => |t| e.value_type(t),
+        .mem => |t| e.mem_type(t),
+        .aligner => |n| e.aligner(n),
+        .empty => e.pair0(),
+    };
+}
+
+// 唯一换成 LLVM 类型的地方
+pub fn to_llvm(e: *Emitter, c: Coerce) *llvm.Type {
+    switch (c) {
+        .one => |p| return part_llvm(e, p),
+        .array => |r| return e.api.array_type2(part_llvm(e, r.elem), r.len),
+        .record => |r| {
+            const ts = mem.alloc(e.names.allocator(), ?*llvm.Type, r.parts.len);
+            for p, i in r.parts, [0..) { ts[i] = part_llvm(e, p); }
+            return e.api.struct_type_in_context(e.ctx, ts.ptr, ts.len as u32, if (r.packed) 1 else 0);
+        },
+    }
+}
+
 // 一个参数 / 返回值怎么传（同 clang 的 ABIArgInfo 里我们用到的那些）
 pub const Arg = struct {
     kind: Kind = .ignore,
-    coerce: ?*llvm.Type = null, // direct / extend：按什么类型传
+    coerce: ?Coerce = null, // direct / extend：按什么样子传
     flatten: bool = false, // direct 且 coerce 是结构体：拆成几个参数（只有参数）
     byval: bool = false, // indirect：SysV 上按值压栈；Win64 上传调用方拷贝的地址
     sext: bool = false,
@@ -35,7 +126,7 @@ pub const Arg = struct {
     stack_align: u32 = 0, // direct 的参数放到栈上时的对齐（AAPCS64 的 HFA：alignstack）
     padded: bool = false, // flatten 的结构体里有 [N x i8] 的填充：拆参数时跳过它们（RISC-V 的浮点结构体，同 clang 的 CoerceAndExpand）
     inreg: bool = false, // 标 inreg（MIPS N64 的聚合：小端上返回值提升成 i64、带 f128 的按 $f0 / $f1 返回）；拆开的每个都标
-    pad: ?*llvm.Type = null, // 前面先放一个这个类型的空参数（MIPS N64 按 16 对齐的参数：同 clang 的 PaddingType），调用时传 undef
+    pad: ?Coerce = null, // 前面先放一个这个样子的空参数（MIPS N64 按 16 对齐的参数：同 clang 的 PaddingType），调用时传 undef
 };
 
 // 一个签名的传法和它在 IR 里排出来的样子
@@ -111,42 +202,254 @@ pub fn sig_ok(ft: types.FnInfo) bool {
     return true;
 }
 
+// ---------------------------------------------------------------- 布局（basalt 自己算，同 sema 的 #size_of；生成时的 LLVM 类型和它对得上，测试里对拍）
+
+fn layout_of(e: *const Emitter) platform.Layout {
+    return e.opts.platform.layout();
+}
+
+fn size_of(e: *const Emitter, t: *const Type) u64 {
+    const lay = layout_of(e);
+    return types.type_size(&lay, t);
+}
+
+fn align_of(e: *const Emitter, t: *const Type) u32 {
+    const lay = layout_of(e);
+    return types.type_align(&lay, t) as u32;
+}
+
+// 整数在内存里：扩到整字节、按目标的对齐（同 types.bsl 的 int_align，LLVM 的 DataLayout）
+fn int_align(e: *const Emitter, bits: u64) u64 {
+    const lay = layout_of(e);
+    const bytes = (bits + 7) / 8;
+    var al: u64 = 1;
+    while (al < bytes and al < 16) al *= 2;
+    return if (al == 8) lay.i64_align else if (al == 16) lay.i128_align else al;
+}
+
+fn float_size(e: *const Emitter, k: types.FloatKind) u64 {
+    return if (k == .f80) layout_of(e).f80_size else k.size();
+}
+
+fn float_align(e: *const Emitter, k: types.FloatKind) u64 {
+    const lay = layout_of(e);
+    return if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size();
+}
+
+fn scalar_size(e: *const Emitter, x: Scalar) u64 {
+    return switch (x) {
+        .int => |bits| ((bits as u64 + 7) / 8).next_multiple_of(int_align(e, bits)),
+        .float => |k| float_size(e, k),
+        .ptr => layout_of(e).ptr,
+    };
+}
+
+fn scalar_align(e: *const Emitter, x: Scalar) u64 {
+    return switch (x) {
+        .int => |bits| int_align(e, bits),
+        .float => |k| float_align(e, k),
+        .ptr => layout_of(e).ptr,
+    };
+}
+
+// 寄存器里拼的一段（标量、短向量）占多大、按多少对齐（向量按大小取到 2 的幂对齐）
+fn part_size(e: *const Emitter, x: Part) u64 {
+    return switch (x) {
+        .scalar => |sc| scalar_size(e, sc),
+        .vector => |v| (scalar_size(e, v.elem) * v.len).next_multiple_of(part_align(e, x)),
+        else => unreachable,
+    };
+}
+
+fn part_align(e: *const Emitter, x: Part) u64 {
+    return switch (x) {
+        .scalar => |sc| scalar_align(e, sc),
+        .vector => |v| {
+            const raw = scalar_size(e, v.elem) * v.len;
+            var al: u64 = 1;
+            while (al < raw) al *= 2;
+            return al;
+        },
+        else => unreachable,
+    };
+}
+
+// 值的类型（value_type）写下来时占几个字节（store size：i1 → 1、i24 → 3）
+fn store_size(e: *const Emitter, t: *Type) u64 {
+    if (t.data == .bool_) return 1;
+    if (types.int_repr(t)) |it| return (it.data.int.bits as u64 + 7) / 8;
+    if (t.data is .float k) return if (k == .f80) 10 else k.size();
+    return size_of(e, t);
+}
+
+// ---------------------------------------------------------------- 内存的样子：同生成时 mem_type 排的元素（不问 LLVM）
+
+// 标量在内存里是什么（mem_type 是标量的那些）：bool 是 i8、u3 扩成 i8、错误编号 i16；不是标量的是 null
+fn scalar_mem(t: *Type) ?Scalar {
+    return switch (t.data) {
+        .bool_ => .{ .int = 8 },
+        .int, .enum_ => .{ .int = (types.int_repr(t).!.data.int.bits + 7) / 8 * 8 },
+        .error_set => .{ .int = 16 },
+        .float => |k| .{ .float = k },
+        .pointer => .ptr,
+        .decimal => |k| .{ .int = k.bits() },
+        .fixed => |f| scalar_mem(f.int),
+        .optional => |o| if (o.data == .pointer) .ptr else null,
+        .error_union => |u| if (u.payload.data == .void_) .{ .int = 16 } else null,
+        .struct_ => |st| if (st.backing) |bt| scalar_mem(bt) else null,
+        else => null,
+    };
+}
+
+// 内存里的一段（向量 <N x mem(T)>、标量）：值的类型就是这个样子时 direct_value 照值的类型传
+fn mem_part(t: *Type) ?Part {
+    if (scalar_mem(t)) |sc| return .{ .scalar = sc };
+    if (t.data is .vector v) {
+        if (v.rows == 0) {
+            if (scalar_mem(v.elem)) |sc| return .{ .vector = .{ .elem = sc, .len = v.len } };
+        }
+    }
+    return null;
+}
+
+fn part_eq(x: Part, y: Part) bool {
+    switch (x) {
+        .scalar => |a| return y == .scalar and scalar_eq(a, y.scalar),
+        .vector => |a| return y == .vector and a.len == y.vector.len and scalar_eq(a.elem, y.vector.elem),
+        else => return false,
+    }
+}
+
+fn scalar_eq(x: Scalar, y: Scalar) bool {
+    return switch (x) {
+        .int => |b| y == .int and y.int == b,
+        .float => |k| y == .float and y.float == k,
+        .ptr => y == .ptr,
+    };
+}
+
+// 记录在内存里的一个元素：basalt 的类型，或者编译器加的（切片的长度、?T 的 has、!T 的错误编号这些整数，指针，
+// 联合补齐的 [N x i8]，零长的对齐器、void 的字段）
+const Node = union(enum) { ty: *Type, int: u32, ptr, bytes: u64, aligner: u32, empty };
+const Elem = struct { node: Node, off: u64 };
+
+// t 当记录时内存里的元素和偏移（同 emit 的 struct_type、union_type、pair_mem_t 排的）；不是记录的给 false
+fn elements(e: *Emitter, t: *Type, out: *RawList(Elem)) bool {
+    const a = e.a;
+    const lay = layout_of(e);
+    switch (t.data) {
+        .slice => {
+            out.push(a, .{ .node = .ptr, .off = 0 });
+            out.push(a, .{ .node = .{ .int = lay.ptr as u32 }, .off = lay.ptr });
+        },
+        .interface_, .closure => {
+            out.push(a, .{ .node = .ptr, .off = 0 });
+            out.push(a, .{ .node = .ptr, .off = lay.ptr });
+        },
+        .optional => |o| {
+            if (o.data == .pointer) return false;
+            out.push(a, .{ .node = .{ .ty = o }, .off = 0 });
+            out.push(a, .{ .node = .{ .int = 1 }, .off = size_of(e, o) });
+        },
+        .error_union => |u| {
+            if (u.payload.data == .void_) return false;
+            out.push(a, .{ .node = .{ .ty = u.payload }, .off = 0 });
+            out.push(a, .{ .node = .{ .int = 2 }, .off = size_of(e, u.payload).next_multiple_of(2) });
+        },
+        .struct_ => |st| {
+            if (st.backing != null or st.gpu != 0) return false;
+            if (st.align > 1) out.push(a, .{ .node = .{ .aligner = st.align }, .off = 0 });
+            for f, i in st.fields.items, [0..) {
+                const off = types.field_offset(&lay, st, i);
+                if (f.align > 1) out.push(a, .{ .node = .{ .aligner = f.align }, .off });
+                out.push(a, .{ .node = if (f.ty.data == .void_) .empty else .{ .ty = f.ty }, .off });
+            }
+        },
+        .union_ => |u| {
+            out.push(a, .{ .node = .{ .ty = u.tag.! }, .off = 0 });
+            var best: ?*Type = null;
+            var max_size: u64 = 0;
+            for v in u.variants.items {
+                if (v.payload.data == .void_ or v.payload.data == .error_) continue;
+                const sz = size_of(e, v.payload);
+                max_size = #max(max_size, sz);
+                if (best) |bt| {
+                    const al = align_of(e, v.payload);
+                    const bal = align_of(e, bt);
+                    if (al > bal or (al == bal and sz > size_of(e, bt))) best = v.payload;
+                } else {
+                    best = v.payload;
+                }
+            }
+            if (best) |bt| {
+                const at = size_of(e, u.tag.!).next_multiple_of(align_of(e, bt));
+                out.push(a, .{ .node = .{ .ty = bt }, .off = at });
+                const extra = max_size - size_of(e, bt);
+                if (extra != 0) out.push(a, .{ .node = .{ .bytes = extra }, .off = at + size_of(e, bt) });
+            }
+        },
+        else => return false,
+    }
+    return true;
+}
+
+// off 落在哪个元素里：最后一个偏移不超过它的（同 LLVM 的 getElementContainingOffset：零长的对齐器让给后面的字段）
+fn containing(es: []const Elem, off: u64) Elem {
+    var k: usize = 0;
+    for x, i in es, [0..) {
+        if (x.off <= off) k = i;
+    }
+    return es[k];
+}
+
+// 内存里按数组排的（数组、矩阵）：元素的类型
+fn array_elem(t: *Type) ?*Type {
+    if (t.data is .array r) return r.elem;
+    if (t.data is .vector v) return if (v.rows > 0) v.elem else null;
+    return null;
+}
+
 // ---------------------------------------------------------------- 字段：按 C 的样子看一个类型
 
 // 记录（结构体、联合、两个字段的那些）里的一个字段：ty 为空时是 bytes 个字节的整数（切片的长度、?T 的 has、!T 的错误编号）
 const Field = struct { ty: ?*Type, bytes: u32 = 0, off: u64 };
 
-// t 当 C 的记录时的字段（偏移照 LLVM 的布局）；不是记录的给空
+// t 当 C 的记录时的字段（偏移照 basalt 的布局）；不是记录的给空
 fn fields(e: *Emitter, t: *Type, out: *RawList(Field)) bool {
     const a = e.a;
+    const lay = layout_of(e);
     switch (t.data) {
         .slice, .interface_, .closure => {
-            out.push(a, .{ .ty = null, .bytes = 8, .off = 0 });
-            out.push(a, .{ .ty = null, .bytes = 8, .off = 8 });
+            out.push(a, .{ .ty = null, .bytes = lay.ptr as u32, .off = 0 });
+            out.push(a, .{ .ty = null, .bytes = lay.ptr as u32, .off = lay.ptr });
         },
         .optional => |o| {
             if (o.data == .pointer) return false;
             out.push(a, .{ .ty = o, .off = 0 });
-            out.push(a, .{ .ty = null, .bytes = 1, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) });
+            out.push(a, .{ .ty = null, .bytes = 1, .off = size_of(e, o) });
         },
         .error_union => |u| {
             if (u.payload.data == .void_) return false;
             out.push(a, .{ .ty = u.payload, .off = 0 });
-            out.push(a, .{ .ty = null, .bytes = 2, .off = e.api.offset_of_element(e.dl, e.mem_type(t), 1) });
+            out.push(a, .{ .ty = null, .bytes = 2, .off = size_of(e, u.payload).next_multiple_of(2) });
         },
-        .struct_ => |s| {
-            if (s.backing != null) return false;
-            const lt = e.struct_type(t);
-            for f, i in s.fields.items, [0..) {
+        .struct_ => |st| {
+            if (st.backing != null) return false;
+            for f, i in st.fields.items, [0..) {
                 if (f.ty.data == .void_) continue; // void 的字段不占地方，C 里不写
-                out.push(a, .{ .ty = f.ty, .off = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i)) });
+                out.push(a, .{ .ty = f.ty, .off = types.field_offset(&lay, st, i) });
             }
         },
         .union_ => |u| {
-            const lt = e.union_type(t);
             out.push(a, .{ .ty = u.tag.!, .off = 0 });
-            if (e.api.count_struct_element_types(lt) < 2) return true;
-            const at = e.api.offset_of_element(e.dl, lt, 1);
+            var pa: u64 = 1;
+            var any = false;
+            for v in u.variants.items {
+                pa = #max(pa, align_of(e, v.payload));
+                if (v.payload.data != .void_ and v.payload.data != .error_) any = true;
+            }
+            if (!any) return true;
+            const at = size_of(e, u.tag.!).next_multiple_of(pa);
             for v in u.variants.items {
                 if (v.payload.data == .void_ or v.payload.data == .error_) continue;
                 out.push(a, .{ .ty = v.payload, .off = at });
@@ -167,18 +470,18 @@ fn is_record(t: *Type) bool {
 }
 
 fn field_size(e: *Emitter, f: Field) u64 {
-    return if (f.ty) |t| e.size_of(t) else f.bytes;
+    return if (f.ty) |t| size_of(e, t) else f.bytes;
 }
 
 fn field_align(e: *Emitter, f: Field) u64 {
-    return if (f.ty) |t| e.align_of(t) else f.bytes;
+    return if (f.ty) |t| align_of(e, t) else f.bytes;
 }
 
 // 字节 [start, end) 里有没有用户的数据（clang 的 BitsContainNoUserData 反过来，按字节算）：t 在 off 处
 fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
     if (off >= end) return false;
     if (t.data is .array a) {
-        const es = e.size_of(a.elem);
+        const es = size_of(e, a.elem);
         for i in [0..a.len) {
             if (has_data(e, a.elem, off + i * es, start, end)) return true;
         }
@@ -196,7 +499,7 @@ fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
         }
         return false;
     }
-    const outcome: bool = off + e.size_of(t) > start;
+    const outcome: bool = off + size_of(e, t) > start;
     return outcome; // 标量：整个都是数据
 }
 
@@ -261,7 +564,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
             }
         },
         .vector => |v| {
-            const size = e.size_of(t);
+            const size = size_of(e, t);
             if (size <= 4) {
                 put(&c, off, .integer);
                 if (off / 8 != (off + size - 1) / 8) c.hi = c.lo; // 跨了八字节的边界
@@ -276,8 +579,8 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
             }
         },
         .array => |a| {
-            const size = e.size_of(t);
-            const es = e.size_of(a.elem);
+            const size = size_of(e, t);
+            const es = size_of(e, a.elem);
             if (size > 16 and (size != es or size > avx_bytes(e))) return c;
             put(&c, off, .none);
             for i in [0..a.len) {
@@ -312,7 +615,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
 }
 
 fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) void {
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (size > 64) return; // 超过八个八字节
     put(c, off, .none);
     var fs: RawList(Field) = .{};
@@ -342,96 +645,109 @@ fn leaf_int(off: u64) Classes {
 
 // ---------------------------------------------------------------- coerce 成什么类型（clang 的 GetINTEGERTypeAtOffset / GetSSETypeAtOffset）
 
-// 八字节 at（在 LLVM 类型 ir 的 ir_off 处，源类型 src 的 at 字节起）按整数寄存器传：指针、i64 照原样；
-// 后面只有补齐的 i8 / i16 / i32 照原样；别的是装得下剩下的字节的 iN
-fn int_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *llvm.Type {
-    const api = e.api;
-    const kind = api.get_type_kind(ir);
-    if (ir_off == 0) {
-        if (kind == .pointer or (kind == .integer and api.get_int_type_width(ir) == 64)) return ir;
-        if (kind == .integer) {
-            const w = api.get_int_type_width(ir);
-            if ((w == 8 or w == 16 or w == 32) and !has_data(e, src, 0, at + w / 8, at + 8)) return ir;
-        }
+// 八字节 at（源类型 src 的 at 字节起）按整数寄存器传：在内存的样子上找 at 处的元素（n 是当前的元素，off 是 at 在它里面的偏移）：
+// 指针、i64 照原样；后面只有补齐的 i8 / i16 / i32 照原样；别的是装得下剩下的字节的 iN
+fn int_at(e: *Emitter, n: Node, off: u64, src: *Type, at: u64) Scalar {
+    const fallback = Scalar{ .int = (#min(size_of(e, src) - at, 8) * 8) as u32 };
+    var leaf: ?Scalar = null;
+    switch (n) {
+        .ptr => leaf = .ptr,
+        .int => |bytes| leaf = .{ .int = bytes * 8 },
+        .bytes => leaf = .{ .int = 8 }, // [N x i8]：每个元素都是 i8
+        .aligner, .empty => return fallback,
+        .ty => |t| {
+            if (scalar_mem(t)) |sc| {
+                leaf = sc;
+            } else if (array_elem(t)) |el| {
+                return int_at(e, .{ .ty = el }, off % size_of(e, el), src, at);
+            } else if (off < size_of(e, t)) {
+                var es: RawList(Elem) = .{};
+                defer es.deinit(e.a);
+                if (!elements(e, t, &es) or es.items.len == 0) return fallback;
+                const x = containing(es.items, off);
+                return int_at(e, x.node, off - x.off, src, at);
+            }
+        },
     }
-    if (kind == .struct_ and ir_off < e.alloc_size(ir)) {
-        const i = api.element_at_offset(e.dl, ir, ir_off);
-        return int_type_at(e, api.struct_get_type_at_index(ir, i), ir_off - api.offset_of_element(e.dl, ir, i), src, at);
+    const s = leaf ?? return fallback;
+    if (n == .bytes) return if (has_data(e, src, 0, at + 1, at + 8)) fallback else s; // 数组里的 i8：偏移按元素取模，总是在开头
+    if (off != 0) return fallback;
+    switch (s) {
+        .ptr => return s,
+        .int => |w| {
+            if (w == 64) return s;
+            if ((w == 8 or w == 16 or w == 32) and !has_data(e, src, 0, at + w / 8, at + 8)) return s;
+        },
+        .float => {},
     }
-    if (kind == .array) {
-        const el = api.get_element_type(ir).!;
-        const es = e.alloc_size(el);
-        return int_type_at(e, el, ir_off - ir_off / es * es, src, at);
-    }
-    return e.int_t((#min(e.size_of(src) - at, 8) * 8) as u32);
+    return fallback;
 }
 
-fn is_fp(k: llvm.TypeKind) bool {
-    return k == .half or k == .b_float or k == .float or k == .double or k == .x86_fp80 or k == .fp128;
+fn is_fp16(k: types.FloatKind) bool {
+    return k == .f16 or k == .bf16;
 }
 
-fn is_fp16(e: *Emitter, t: *llvm.Type) bool {
-    const k = e.api.get_type_kind(t);
-    return k == .half or k == .b_float;
+// 内存的样子里 off 处的浮点（记录、数组往里找；同 clang 的 getFPTypeAtOffset）
+fn fp_at(e: *Emitter, n: Node, off: u64) ?types.FloatKind {
+    const t = if (n is .ty x) x else return null;
+    if (scalar_mem(t)) |sc| return if (off == 0 and sc == .float) sc.float else null;
+    if (array_elem(t)) |el| return fp_at(e, .{ .ty = el }, off % size_of(e, el));
+    if (off >= size_of(e, t)) return null;
+    var es: RawList(Elem) = .{};
+    defer es.deinit(e.a);
+    if (!elements(e, t, &es) or es.items.len == 0) return null;
+    const x = containing(es.items, off);
+    return fp_at(e, x.node, off - x.off);
 }
 
-// ir 的 ir_off 处的浮点（结构体、数组往里找；同 clang 的 getFPTypeAtOffset）
-fn fp_at(e: *Emitter, ir: *llvm.Type, ir_off: u64) ?*llvm.Type {
-    const api = e.api;
-    const kind = api.get_type_kind(ir);
-    if (ir_off == 0 and is_fp(kind)) return ir;
-    if (kind == .struct_) {
-        if (api.count_struct_element_types(ir) == 0 or ir_off >= e.alloc_size(ir)) return null;
-        const i = api.element_at_offset(e.dl, ir, ir_off);
-        return fp_at(e, api.struct_get_type_at_index(ir, i), ir_off - api.offset_of_element(e.dl, ir, i));
-    }
-    if (kind == .array) {
-        const el = api.get_element_type(ir).!;
-        const es = e.alloc_size(el);
-        return fp_at(e, el, ir_off - ir_off / es * es);
-    }
-    return null;
-}
-
-// 八字节按 SSE 寄存器传（同 clang 的 GetSSETypeAtOffset）：一个浮点照原样，两个 float 是 <2 x float>，
-// 两个 / 四个 half（bfloat）是 <2 x half> / <4 x half>，half 和 float 混着的是 <4 x half>，别的是 double
-fn sse_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *llvm.Type {
-    const api = e.api;
-    const dbl = api.double_type_in_context(e.ctx);
-    const t0 = fp_at(e, ir, ir_off) ?? return dbl;
-    if (t0 == dbl) return dbl;
-    const rest = e.size_of(src) - at;
-    const t0_size = e.alloc_size(t0);
-    var t1: ?*llvm.Type = if (rest > t0_size) fp_at(e, ir, ir_off + t0_size) else null;
+// 八字节按 SSE 寄存器传（同 clang 的 GetSSETypeAtOffset）：一个浮点照原样，两个 f32 是 <2 x float>，
+// 两个 / 四个 f16（bf16）是 <2 x half> / <4 x half>，f16 和 f32 混着的是 <4 x half>，别的是 double
+fn sse_at(e: *Emitter, src: *Type, at: u64) Part {
+    const dbl = Part{ .scalar = .{ .float = .f64 } };
+    const t0 = fp_at(e, .{ .ty = src }, at) ?? return dbl;
+    if (t0 == .f64) return dbl;
+    const rest = size_of(e, src) - at;
+    const t0_size = float_size(e, t0);
+    var t1: ?types.FloatKind = if (rest > t0_size) fp_at(e, .{ .ty = src }, at + t0_size) else null;
     if (t1 == null) {
-        if (is_fp16(e, t0) and rest > 4) t1 = fp_at(e, ir, ir_off + 4); // half 后面跟着对齐到 4 的 float
-        if (t1 == null) return t0;
+        if (is_fp16(t0) and rest > 4) t1 = fp_at(e, .{ .ty = src }, at + 4); // f16 后面跟着对齐到 4 的 f32
+        if (t1 == null) return .{ .scalar = .{ .float = t0 } };
     }
     const f1 = t1.!;
-    if (api.get_type_kind(t0) == .float and api.get_type_kind(f1) == .float) return api.vector_type(t0, 2);
-    if (is_fp16(e, t0) and is_fp16(e, f1)) {
-        const t2 = if (rest > 4) fp_at(e, ir, ir_off + 4) else null;
-        return api.vector_type(t0, if (t2 == null) 2 else 4);
+    if (t0 == .f32 and f1 == .f32) return .{ .vector = .{ .elem = .{ .float = .f32 }, .len = 2 } };
+    if (is_fp16(t0) and is_fp16(f1)) {
+        const t2 = if (rest > 4) fp_at(e, .{ .ty = src }, at + 4) else null;
+        return .{ .vector = .{ .elem = .{ .float = t0 }, .len = if (t2 == null) 2 else 4 } };
     }
-    if (is_fp16(e, t0) or is_fp16(e, f1)) return api.vector_type(api.half_type_in_context(e.ctx), 4);
+    if (is_fp16(t0) or is_fp16(f1)) return .{ .vector = .{ .elem = .{ .float = .f16 }, .len = 4 } };
     return dbl;
 }
 
-// （SSE, SSEUP）：向量本身（只包着一个向量的结构体剥掉），别的是 <N x double>
-fn byte_vector(e: *Emitter, t: *Type) *llvm.Type {
-    var ir = e.mem_type(t);
-    while (e.api.get_type_kind(ir) == .struct_ and e.api.count_struct_element_types(ir) == 1) ir = e.api.struct_get_type_at_index(ir, 0);
-    if (e.api.get_type_kind(ir) == .vector or e.api.get_type_kind(ir) == .fp128) return ir; // __float128 照原样
-    return e.api.vector_type(e.api.double_type_in_context(e.ctx), (e.size_of(t) / 8) as u32);
+// （SSE, SSEUP）：向量本身（只包着一个元素的记录剥掉），别的是 <N x double>
+fn byte_vector(e: *Emitter, t: *Type) Part {
+    var cur = t;
+    while (true) {
+        var es: RawList(Elem) = .{};
+        defer es.deinit(e.a);
+        if (!elements(e, cur, &es) or es.items.len != 1) break;
+        cur = if (es.items[0].node is .ty x) x else break;
+    }
+    if (cur.data is .vector v) {
+        if (v.rows == 0) return .{ .vector = .{ .elem = scalar_mem(v.elem).!, .len = v.len } };
+    }
+    if (cur.data == .float and cur.data.float == .f128) return .{ .scalar = .{ .float = .f128 } }; // __float128 照原样
+    return .{ .vector = .{ .elem = .{ .float = .f64 }, .len = (size_of(e, t) / 8) as u32 } };
 }
 
 // 两半拼成 { lo, hi }：hi 要从第 8 个字节开始，lo 不满 8 字节的放大（float → double、整数 → i64）
-fn pair_type(e: *Emitter, lo0: *llvm.Type, hi: *llvm.Type) *llvm.Type {
+fn pair_type(e: *Emitter, lo0: Part, hi: Part) Coerce {
     var lo = lo0;
-    const hi_align = e.api.abi_alignment_of_type(e.dl, hi);
-    const start = e.alloc_size(lo).next_multiple_of(hi_align as u64);
-    if (start != 8) lo = if (is_fp(e.api.get_type_kind(lo))) e.api.double_type_in_context(e.ctx) else e.int_t(64);
-    return e.pair2(lo, hi);
+    const start = part_size(e, lo).next_multiple_of(part_align(e, hi));
+    if (start != 8) lo = if (lo == .scalar and lo.scalar == .float) .{ .scalar = .{ .float = .f64 } } else .{ .scalar = .{ .int = 64 } };
+    const parts = mem.alloc(e.names.allocator(), Part, 2);
+    parts[0] = lo;
+    parts[1] = hi;
+    return c_record(parts, false);
 }
 
 // C 里会提升的小整数（bool、8 / 16 位、错误编号、!void、packed struct(u16)）：SysV 上标 signext / zeroext；给的是有没有符号
@@ -449,7 +765,7 @@ fn promotable(t: *Type) ?bool {
     }
 }
 
-fn extend_arg(t: *Type, ct: *llvm.Type) ?Arg {
+fn extend_arg(t: *Type, ct: Coerce) ?Arg {
     const sg = promotable(t) ?? return null;
     return .{ .kind = .extend, .coerce = ct, .sext = sg, .zext = !sg };
 }
@@ -460,10 +776,10 @@ fn aggregate(t: *Type) bool {
 
 // 寄存器不够或者分到 memory 的参数：标量照常直接传（压栈），聚合按值压栈（8 字节对齐以上）；整数寄存器用完时 8 字节以内的按 iN
 fn indirect_arg(e: *Emitter, t: *Type, free_int: u32) Arg {
-    const illegal_vector = t.data == .vector and e.size_of(t) > avx_bytes(e);
-    if (!aggregate(t) and !illegal_vector) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
-    const al = #max(e.align_of(t), 8);
-    if (free_int == 0 and al == 8 and e.size_of(t) <= 8) return .{ .kind = .direct, .coerce = e.int_t((e.size_of(t) * 8) as u32) };
+    const illegal_vector = t.data == .vector and size_of(e, t) > avx_bytes(e);
+    if (!aggregate(t) and !illegal_vector) return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
+    const al = #max(align_of(e, t), 8);
+    if (free_int == 0 and al == 8 and size_of(e, t) <= 8) return .{ .kind = .direct, .coerce = c_int((size_of(e, t) * 8) as u32) };
     return .{ .kind = .indirect, .byval = true, .align = al };
 }
 
@@ -472,8 +788,7 @@ const Needed = struct { int: u32 = 0, sse: u32 = 0 };
 fn sysv_arg(e: *Emitter, t: *Type, free_int: u32, named: bool, need: *Needed) Arg {
     need.* = .{};
     const c = classify(e, t, 0, named);
-    const ir = e.mem_type(t);
-    var lo: ?*llvm.Type = null;
+    var lo: ?Part = null;
     switch (c.lo) {
         .none => {
             if (c.hi == .none) return .{ .kind = .ignore };
@@ -483,86 +798,86 @@ fn sysv_arg(e: *Emitter, t: *Type, free_int: u32, named: bool, need: *Needed) Ar
             need.int += 1;
             if (t.data == .int and t.data.int.bits == 128) { // __int128 按 i128 整个传（clang 17 起）
                 need.int += 1;
-                return .{ .kind = .direct, .coerce = e.int_t(128) };
+                return .{ .kind = .direct, .coerce = c_int(128) };
             }
-            lo = int_type_at(e, ir, 0, t, 0);
-            if (c.hi == .none and e.api.get_type_kind(lo.!) == .integer) {
-                if (extend_arg(t, e.value_type(t))) |x| return x;
+            const sc = int_at(e, .{ .ty = t }, 0, t, 0);
+            lo = .{ .scalar = sc };
+            if (c.hi == .none and sc == .int) {
+                if (extend_arg(t, c_value(t))) |x| return x;
             }
         },
         .sse => {
             need.sse += 1;
-            lo = sse_type_at(e, ir, 0, t, 0);
+            lo = sse_at(e, t, 0);
         },
         .sseup => {},
     }
-    var hi: ?*llvm.Type = null;
+    var hi: ?Part = null;
     switch (c.hi) {
         .integer => {
             need.int += 1;
-            hi = int_type_at(e, ir, 8, t, 8);
+            hi = .{ .scalar = int_at(e, .{ .ty = t }, 8, t, 8) };
         },
         .sse => {
             need.sse += 1;
-            hi = sse_type_at(e, ir, 8, t, 8);
+            hi = sse_at(e, t, 8);
         },
         .sseup => lo = byte_vector(e, t),
         else => {},
     }
     if (lo == null) {
         e.todo("C 的参数只有第二个八字节");
-        return .{ .kind = .direct, .coerce = hi };
+        return .{ .kind = .direct, .coerce = if (hi) |h| Coerce{ .one = h } else null };
     }
-    if (hi) |h| {
-        const ct = pair_type(e, lo, h);
-        return .{ .kind = .direct, .coerce = ct, .flatten = true };
-    }
-    return direct_value(e, t, lo);
+    if (hi) |h| return .{ .kind = .direct, .coerce = pair_type(e, lo, h), .flatten = true };
+    return direct_value(t, lo);
 }
 
-// 直接传：coerce 就是值本身的类型时照值的类型（bool 是 i1）
-fn direct_value(e: *Emitter, t: *Type, ct: *llvm.Type) Arg {
-    if (e.cat(t) == .scalar and ct == e.mem_type(t)) return .{ .kind = .direct, .coerce = e.value_type(t) };
-    return .{ .kind = .direct, .coerce = ct };
+// 直接传：coerce 就是值在内存里的样子时照值的类型（bool 是 i1）
+fn direct_value(t: *Type, x: Part) Arg {
+    if (mem_part(t)) |m| {
+        if (part_eq(m, x)) return .{ .kind = .direct, .coerce = c_value(t) };
+    }
+    return .{ .kind = .direct, .coerce = .{ .one = x } };
 }
 
 fn sysv_ret(e: *Emitter, t: *Type) Arg {
     const c = classify(e, t, 0, true);
-    const ir = e.mem_type(t);
-    var lo: ?*llvm.Type = null;
+    var lo: ?Part = null;
     switch (c.lo) {
         .none => {
             if (c.hi == .none) return .{ .kind = .ignore };
         },
         .memory => {
-            if (!aggregate(t)) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
-            return .{ .kind = .indirect, .align = e.align_of(t) };
+            if (!aggregate(t)) return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
+            return .{ .kind = .indirect, .align = align_of(e, t) };
         },
-        .x87 => lo = e.api.x86_fp80_type_in_context(e.ctx), // 返回在 x87 的 st0 里
+        .x87 => lo = .{ .scalar = .{ .float = .f80 } }, // 返回在 x87 的 st0 里
         .x87up => {},
         .integer => {
-            if (t.data == .int and t.data.int.bits == 128) return .{ .kind = .direct, .coerce = e.int_t(128) };
-            lo = int_type_at(e, ir, 0, t, 0);
-            if (c.hi == .none and e.api.get_type_kind(lo.!) == .integer) {
-                if (extend_arg(t, e.value_type(t))) |x| return x;
+            if (t.data == .int and t.data.int.bits == 128) return .{ .kind = .direct, .coerce = c_int(128) };
+            const sc = int_at(e, .{ .ty = t }, 0, t, 0);
+            lo = .{ .scalar = sc };
+            if (c.hi == .none and sc == .int) {
+                if (extend_arg(t, c_value(t))) |x| return x;
             }
         },
-        .sse => lo = sse_type_at(e, ir, 0, t, 0),
+        .sse => lo = sse_at(e, t, 0),
         .sseup => {},
     }
-    var hi: ?*llvm.Type = null;
+    var hi: ?Part = null;
     switch (c.hi) {
-        .integer => hi = int_type_at(e, ir, 8, t, 8),
-        .sse => hi = sse_type_at(e, ir, 8, t, 8),
+        .integer => hi = .{ .scalar = int_at(e, .{ .ty = t }, 8, t, 8) },
+        .sse => hi = sse_at(e, t, 8),
         .sseup => lo = byte_vector(e, t),
         else => {},
     }
     if (lo == null) {
         e.todo("C 的返回值只有第二个八字节");
-        return .{ .kind = .direct, .coerce = hi };
+        return .{ .kind = .direct, .coerce = if (hi) |h| Coerce{ .one = h } else null };
     }
     if (hi) |h| return .{ .kind = .direct, .coerce = pair_type(e, lo, h) };
-    return direct_value(e, t, lo);
+    return direct_value(t, lo);
 }
 
 // ---------------------------------------------------------------- Win64（clang 的 WinX86_64ABIInfo::classify）
@@ -572,26 +887,26 @@ fn sysv_ret(e: *Emitter, t: *Type) Arg {
 fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
     switch (t.data) {
         .void_, .noreturn => return .{ .kind = .ignore },
-        .bool_ => return .{ .kind = .extend, .coerce = e.int_t(1), .zext = true },
+        .bool_ => return .{ .kind = .extend, .coerce = c_int(1), .zext = true },
         else => {},
     }
     if (aggregate(t)) {
-        const size = e.size_of(t);
-        if (platform.win64_direct_record(size)) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
-        return .{ .kind = .indirect, .align = e.align_of(t) };
+        const size = size_of(e, t);
+        if (platform.win64_direct_record(size)) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
+        return .{ .kind = .indirect, .align = align_of(e, t) };
     }
     // long double（mingw 的 80 位）、__float128：参数传地址，返回走 sret（同 mingw 的 gcc，clang 照它）
     if (t.data == .float and (t.data.float == .f80 or t.data.float == .f128)) return .{ .kind = .indirect, .align = 16 };
     if (types.int_repr(t)) |it| {
         if (it.data.int.bits == 128) {
             if (!is_ret) return .{ .kind = .indirect, .align = 16 };
-            return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(64), 2) };
+            return .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) };
         }
     }
     if (t.data == .struct_ and t.data.struct_.backing != null and t.data.struct_.backing.!.data.int.bits == 128) {
-        return if (is_ret) .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(64), 2) } else .{ .kind = .indirect, .align = 16 };
+        return if (is_ret) .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) } else .{ .kind = .indirect, .align = 16 };
     }
-    return .{ .kind = .direct, .coerce = e.value_type(t) };
+    return .{ .kind = .direct, .coerce = c_value(t) };
 }
 
 // ---------------------------------------------------------------- AAPCS64（Linux 的 arm64；同 clang 的 AArch64ABIInfo 里 AAPCS 的那种）
@@ -602,53 +917,46 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (t.data is .vector v) {
         const bits = size * 8;
-        if (is_ret) return if (bits > 128) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (is_ret) return if (bits > 128) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
         const legal = (v.len & (v.len - 1)) == 0 and (bits == 64 or (bits == 128 and v.len != 1));
-        if (legal) return .{ .kind = .direct, .coerce = e.value_type(t) };
-        if (bits <= 32) return .{ .kind = .direct, .coerce = e.int_t(32) };
-        if (bits == 64) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), 2) };
-        if (bits == 128) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), 4) };
-        return .{ .kind = .indirect, .align = e.align_of(t) };
+        if (legal) return .{ .kind = .direct, .coerce = c_value(t) };
+        if (bits <= 32) return .{ .kind = .direct, .coerce = c_int(32) };
+        if (bits == 64) return .{ .kind = .direct, .coerce = c_vector(.{ .int = 32 }, 2) };
+        if (bits == 128) return .{ .kind = .direct, .coerce = c_vector(.{ .int = 32 }, 4) };
+        return .{ .kind = .indirect, .align = align_of(e, t) };
     }
     if (!aggregate(t)) {
         if (darwin) {
-            if (extend_arg(t, e.value_type(t))) |x| return x;
+            if (extend_arg(t, c_value(t))) |x| return x;
         }
-        return .{ .kind = .direct, .coerce = e.value_type(t) };
+        return .{ .kind = .direct, .coerce = c_value(t) };
     }
     if (size == 0) return .{ .kind = .ignore };
     var base: ?*Type = null;
     var members: u32 = 0;
     if (hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
-        const bt = e.value_type(base.!);
-        if (is_ret) { // 返回照原样（clang 给结构体本身的 IR 类型；这里写成元素一样的字面结构体）
-            const st = e.mem_type(t);
-            var parts = List(?*llvm.Type).init(e.a);
-            defer parts.deinit();
-            const count = e.api.count_struct_element_types(st);
-            for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
-            return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
-        }
-        if (darwin) return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members) }; // Darwin 不定栈上的对齐（同 clang 的 DarwinPCS）
-        return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members), .stack_align = if (e.align_of(t) >= 16) 16 else 8 };
+        const bt = Part{ .value = base.! };
+        if (is_ret) return .{ .kind = .direct, .coerce = mem_record(e, t) }; // 返回照原样（clang 给结构体本身的 IR 类型；这里写成元素一样的字面结构体）
+        if (darwin) return .{ .kind = .direct, .coerce = c_array(bt, members) }; // Darwin 不定栈上的对齐（同 clang 的 DarwinPCS）
+        return .{ .kind = .direct, .coerce = c_array(bt, members), .stack_align = if (align_of(e, t) >= 16) 16 else 8 };
     }
     if (size <= 16) {
         if (is_ret) {
-            if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+            if (size <= 8) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
             const rounded = (size + 7) / 8 * 8;
-            if (e.align_of(t) < 16 and rounded == 16) return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(64), 2) };
-            return .{ .kind = .direct, .coerce = e.int_t((rounded * 8) as u32) };
+            if (align_of(e, t) < 16 and rounded == 16) return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = 64 } }, 2) };
+            return .{ .kind = .direct, .coerce = c_int((rounded * 8) as u32) };
         }
-        const al: u64 = if (e.align_of(t) < 16) 8 else 16;
+        const al: u64 = if (align_of(e, t) < 16) 8 else 16;
         const rsize = size.next_multiple_of(al);
-        var bt = e.int_t((al * 8) as u32);
-        if ((rsize == 8 or rsize == 16) and al == 8 and only_pointers(e, t)) bt = e.ptr_t(); // 全是指针的：按指针传（别的分析看得清）
-        return .{ .kind = .direct, .coerce = if (rsize == al) bt else e.api.array_type2(bt, rsize / al) };
+        var bt = Part{ .scalar = .{ .int = (al * 8) as u32 } };
+        if ((rsize == 8 or rsize == 16) and al == 8 and only_pointers(e, t)) bt = .{ .scalar = .ptr }; // 全是指针的：按指针传（别的分析看得清）
+        return .{ .kind = .direct, .coerce = if (rsize == al) Coerce{ .one = bt } else c_array(bt, rsize / al) };
     }
-    return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
+    return .{ .kind = .indirect, .align = align_of(e, t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
 }
 
 // ---------------------------------------------------------------- 32 位 ARM 的 AAPCS-VFP（Linux 的 armhf；同 clang 的 ARMABIInfo）
@@ -660,41 +968,36 @@ fn aapcs32(e: *Emitter, t: *Type, is_ret: bool, vfp: bool) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (t.data == .vector) {
-        if (is_ret) return if (size > 16) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (is_ret) return if (size > 16) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
         // 参数：分量个数是 2 的幂、大于 32 位的照原样传；别的同 clang 的 coerceIllegalVector
         const n = t.data.vector.len;
-        if ((n & (n - 1)) == 0 and size > 4) return .{ .kind = .direct, .coerce = e.value_type(t) };
-        if (size <= 4) return .{ .kind = .direct, .coerce = e.int_t(32) };
-        if (size == 8 or size == 16) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), (size / 4) as u32) };
-        return .{ .kind = .indirect, .align = e.align_of(t) };
+        if ((n & (n - 1)) == 0 and size > 4) return .{ .kind = .direct, .coerce = c_value(t) };
+        if (size <= 4) return .{ .kind = .direct, .coerce = c_int(32) };
+        if (size == 8 or size == 16) return .{ .kind = .direct, .coerce = c_vector(.{ .int = 32 }, (size / 4) as u32) };
+        return .{ .kind = .indirect, .align = align_of(e, t) };
     }
-    if (!aggregate(t)) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
     if (size == 0) return .{ .kind = .ignore };
     var base: ?*Type = null;
     var members: u32 = 0;
     if (vfp and hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
-        const st = e.mem_type(t); // clang 给结构体本身的 IR 类型：这里写成元素一样的字面结构体
-        var parts = List(?*llvm.Type).init(e.a);
-        defer parts.deinit();
-        const count = e.api.count_struct_element_types(st);
-        for k in [0..count) { parts.push(e.api.struct_get_type_at_index(st, k as u32)); }
-        const lit = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0);
+        const lit = mem_record(e, t); // clang 给结构体本身的 IR 类型：这里写成元素一样的字面结构体
         // 对齐比元素大（写了 @align）且到 8 的：栈上按 8 放（alignstack）
-        const over = e.align_of(t) > e.align_of(base.!) and e.align_of(t) >= 8;
+        const over = align_of(e, t) > align_of(e, base.!) and align_of(e, t) >= 8;
         return .{ .kind = .direct, .coerce = lit, .stack_align = if (over and !is_ret) 8 else 0 };
     }
-    const al = e.align_of(t);
+    const al = align_of(e, t);
     if (is_ret) {
-        if (size <= 1) return .{ .kind = .direct, .coerce = e.int_t(8) };
-        if (size <= 2) return .{ .kind = .direct, .coerce = e.int_t(16) };
-        if (size <= 4) return .{ .kind = .direct, .coerce = e.int_t(32) };
+        if (size <= 1) return .{ .kind = .direct, .coerce = c_int(8) };
+        if (size <= 2) return .{ .kind = .direct, .coerce = c_int(16) };
+        if (size <= 4) return .{ .kind = .direct, .coerce = c_int(32) };
         return .{ .kind = .indirect, .align = al };
     }
     if (size > 64) return .{ .kind = .indirect, .byval = true, .align = #min(#max(al, 4), 8) };
-    if (al <= 4) return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(32), (size + 3) / 4) };
-    return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(64), (size + 7) / 8) };
+    if (al <= 4) return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = 32 } }, (size + 3) / 4) };
+    return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = 64 } }, (size + 7) / 8) };
 }
 
 // 同类的浮点（f16 / bf16 / f32 / f64 / f128）或者 8 / 16 字节的向量组成的聚合：base 是那一种，members 数个数
@@ -711,10 +1014,10 @@ fn hfa(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
             return true;
         },
         .vector => |v| {
-            const size = e.size_of(t);
+            const size = size_of(e, t);
             if (v.rows > 0 or v.elem.data == .bool_ or (size != 8 and size != 16)) return false;
             if (base.*) |b| {
-                if (b.data != .vector or e.size_of(b) != size) return false;
+                if (b.data != .vector or size_of(e, b) != size) return false;
             } else {
                 base.* = t;
             }
@@ -774,10 +1077,10 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const bits = e.size_of(t) * 8;
+    const bits = size_of(e, t) * 8;
     if (fixed and t.data == .float and bits <= 64 and regs.fpr > 0) {
         regs.fpr -= 1;
-        return .{ .kind = .direct, .coerce = e.value_type(t) };
+        return .{ .kind = .direct, .coerce = c_value(t) };
     }
     if (fixed and t.data == .struct_) {
         var fp = FpPair{};
@@ -794,7 +1097,7 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
             }
         }
     }
-    const al_bits = e.align_of(t) * 8;
+    const al_bits = align_of(e, t) * 8;
     var need: u32 = 1;
     if (!fixed and al_bits == 128) {
         need = 2 + regs.gpr % 2;
@@ -803,18 +1106,18 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
     }
     regs.gpr -= #min(need, regs.gpr);
     if (!aggregate(t) and t.data != .vector) {
-        if (rv_extend(t, e.value_type(t))) |x| return x;
-        return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (rv_extend(t, c_value(t))) |x| return x;
+        return .{ .kind = .direct, .coerce = c_value(t) };
     }
-    if (e.size_of(t) == 0) return .{ .kind = .ignore };
+    if (size_of(e, t) == 0) return .{ .kind = .ignore };
     // 64 位以内的：RISC-V 按正好的大小（clang 的 RISCVABIInfo “Use the smallest integer type”），LoongArch 按 GRLen（i64）；寄存器里一样，IR 的签名要对得上
-    if (bits <= 64) return .{ .kind = .direct, .coerce = e.int_t(if (e.opts.platform.arch == .riscv64) bits as u32 else 64) };
-    if (bits <= 128) return .{ .kind = .direct, .coerce = if (al_bits == 128) e.int_t(128) else e.api.array_type2(e.int_t(64), 2) };
-    return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
+    if (bits <= 64) return .{ .kind = .direct, .coerce = c_int(if (e.opts.platform.arch == .riscv64) bits as u32 else 64) };
+    if (bits <= 128) return .{ .kind = .direct, .coerce = if (al_bits == 128) c_int(128) else c_array(.{ .scalar = .{ .int = 64 } }, 2) };
+    return .{ .kind = .indirect, .align = align_of(e, t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
 }
 
 // 64 位以内的整数（bool、错误集、枚举照它们的整数）：有符号的、32 位的符号扩展，别的零扩展
-fn rv_extend(t: *Type, ct: *llvm.Type) ?Arg {
+fn rv_extend(t: *Type, ct: Coerce) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
         .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
@@ -838,42 +1141,42 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (t.data == .vector) {
         const bits = size * 8;
-        if (bits > 128) return .{ .kind = .indirect, .align = e.align_of(t) };
-        if (bits < 128) return .{ .kind = .direct, .coerce = e.int_t(bits as u32) };
-        return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (bits > 128) return .{ .kind = .indirect, .align = align_of(e, t) };
+        if (bits < 128) return .{ .kind = .direct, .coerce = c_int(bits as u32) };
+        return .{ .kind = .direct, .coerce = c_value(t) };
     }
-    if (!aggregate(t)) return widen64(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) return widen64(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
     if (size == 0) return .{ .kind = .ignore };
     // 参数：只有一个浮点或者 16 字节向量的结构体（一层层包着的、长 1 的数组也算）按那个元素传（同 clang 的 computeInfo：“must be passed in a register”）
     if (!is_ret) {
         if (single_elem(e, t)) |x| {
-            const ok = (x.data == .float and x.data.float != .f80) or (x.data == .vector and x.data.vector.rows == 0 and x.data.vector.elem.data != .bool_ and e.size_of(x) == 16);
-            if (ok) return .{ .kind = .direct, .coerce = e.value_type(x), .inreg = true }; // clang 的 getDirectInReg
+            const ok = (x.data == .float and x.data.float != .f80) or (x.data == .vector and x.data.vector.rows == 0 and x.data.vector.elem.data != .bool_ and size_of(e, x) == 16);
+            if (ok) return .{ .kind = .direct, .coerce = c_value(x), .inreg = true }; // clang 的 getDirectInReg
         }
     }
     var base: ?*Type = null;
     var members: u32 = 0;
-    if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8) return .{ .kind = .direct, .coerce = e.api.array_type2(e.value_type(base.!), members) };
+    if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8) return .{ .kind = .direct, .coerce = c_array(.{ .value = base.! }, members) };
     if (is_ret) {
-        if (size > 16) return .{ .kind = .indirect, .align = e.align_of(t) };
-        if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
-        var two = [_]?*llvm.Type{ e.int_t(64), e.int_t(64) };
-        return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, &two, 2, 0) };
+        if (size > 16) return .{ .kind = .indirect, .align = align_of(e, t) };
+        if (size <= 8) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
+        const two = [_]Part{ .{ .scalar = .{ .int = 64 } }, .{ .scalar = .{ .int = 64 } } };
+        return .{ .kind = .direct, .coerce = c_record(mem.dupe(e.names.allocator(), Part, &two), false) };
     }
-    const abi_align: u64 = if (e.align_of(t) >= 16) 16 else 8;
+    const abi_align: u64 = if (align_of(e, t) >= 16) 16 else 8;
     if (size <= 64) {
-        if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+        if (size <= 8) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
         const regs = (size + abi_align - 1) / abi_align;
-        return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t((abi_align * 8) as u32), regs) };
+        return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = (abi_align * 8) as u32 } }, regs) };
     }
     return .{ .kind = .indirect, .byval = true, .align = abi_align as u32 };
 }
 
 // 比 64 位小的整数扩展到 64 位（PPC64、SystemZ 的 isPromotableTypeForABI：i32 / u32 也扩展，按自己的符号）；bool、错误编号零扩展
-fn widen64(t: *Type, ct: *llvm.Type) ?Arg {
+fn widen64(t: *Type, ct: Coerce) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
         .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
@@ -909,7 +1212,7 @@ fn single_elem(e: *Emitter, t: *Type) ?*Type {
             else => break,
         }
     }
-    return if (cur != t and e.size_of(cur) == e.size_of(t)) cur else null;
+    return if (cur != t and size_of(e, cur) == size_of(e, t)) cur else null;
 }
 
 // ELFv2 的同类聚合：f32 / f64 / f128 或者 16 字节的向量（f16、bf16、f80 不算）
@@ -926,7 +1229,7 @@ fn ppc_ha(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
             return true;
         },
         .vector => |v| {
-            if (v.rows > 0 or v.elem.data == .bool_ or e.size_of(t) != 16) return false;
+            if (v.rows > 0 or v.elem.data == .bool_ or size_of(e, t) != 16) return false;
             if (base.*) |b| {
                 if (b.data != .vector) return false;
             } else {
@@ -964,27 +1267,27 @@ fn zarch(e: *Emitter, t: *Type, is_ret: bool) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
-    const al = e.align_of(t);
+    const size = size_of(e, t);
+    const al = align_of(e, t);
     if (is_ret) {
-        if (t.data == .vector and size <= 16) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (t.data == .vector and size <= 16) return .{ .kind = .direct, .coerce = c_value(t) };
         if (aggregate(t) or t.data == .vector or size > 8) return .{ .kind = .indirect, .align = al };
-        return widen64(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
+        return widen64(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
     }
-    if (widen64(t, e.value_type(t))) |x| return x;
+    if (widen64(t, c_value(t))) |x| return x;
     const one = z_single(t);
-    if (one.data == .vector and e.size_of(one) <= 16 and e.size_of(one) == size) return .{ .kind = .direct, .coerce = e.value_type(one) };
+    if (one.data == .vector and size_of(e, one) <= 16 and size_of(e, one) == size) return .{ .kind = .direct, .coerce = c_value(one) };
     if (size != 1 and size != 2 and size != 4 and size != 8) return .{ .kind = .indirect, .align = al };
     if (is_record(t)) {
         if (one.data is .float k) {
-            if (k == .f16 and size == 2) return .{ .kind = .direct, .coerce = e.value_type(one) };
-            if ((k == .f16 or k == .f32) and size == 4) return .{ .kind = .direct, .coerce = e.api.float_type_in_context(e.ctx) };
-            if (k == .f16 or k == .f32 or k == .f64) return .{ .kind = .direct, .coerce = e.api.double_type_in_context(e.ctx) };
+            if (k == .f16 and size == 2) return .{ .kind = .direct, .coerce = c_value(one) };
+            if ((k == .f16 or k == .f32) and size == 4) return .{ .kind = .direct, .coerce = c_float(.f32) };
+            if (k == .f16 or k == .f32 or k == .f64) return .{ .kind = .direct, .coerce = c_float(.f64) };
         }
-        return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) }; // 不扩展
+        return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) }; // 不扩展
     }
     if (aggregate(t) or t.data == .vector) return .{ .kind = .indirect, .align = al };
-    return .{ .kind = .direct, .coerce = e.value_type(t) };
+    return .{ .kind = .direct, .coerce = c_value(t) };
 }
 
 // 只包着一个字段的结构体剥到底（同 clang 的 SystemZABIInfo::getSingleElementType：数组不剥、允许尾部填充）；不是的返回它自己
@@ -1011,45 +1314,50 @@ fn x86_32(e: *Emitter, t: *Type, is_ret: bool) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (t.data == .vector) {
-        if (is_ret) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (is_ret) return .{ .kind = .direct, .coerce = c_value(t) };
         const el = t.data.vector.elem;
-        if (size == 8 and el.data != .float and t.data.vector.len > 1) return .{ .kind = .direct, .coerce = e.int_t(64) }; // MMX 的类型
-        return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (size == 8 and el.data != .float and t.data.vector.len > 1) return .{ .kind = .direct, .coerce = c_int(64) }; // MMX 的类型
+        return .{ .kind = .direct, .coerce = c_value(t) };
     }
     if (aggregate(t)) {
         if (size == 0) return .{ .kind = .ignore };
-        if (is_ret) return .{ .kind = .indirect, .align = e.align_of(t) };
+        if (is_ret) return .{ .kind = .indirect, .align = align_of(e, t) };
         if (size <= 16) {
             if (x86_fields(e, t)) |st| return .{ .kind = .direct, .coerce = st, .flatten = true };
         }
         return .{ .kind = .indirect, .byval = true, .align = 4 };
     }
     if (types.int_repr(t)) |it| {
-        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
     }
-    return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
+    return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
 }
 
-// 能按字段拆开传的结构体（同 clang 的 canExpandIndirectArgument）：IR 里的每个元素都是 32 / 64 位的整数、浮点或者指针，加起来就是整个的大小（没有填充）；
+// 能按字段拆开传的结构体（同 clang 的 canExpandIndirectArgument）：内存里的每个元素都是 32 / 64 位的整数、浮点或者指针，加起来就是整个的大小（没有填充）；
 // 返回拆成的字面结构体
-fn x86_fields(e: *Emitter, t: *Type) ?*llvm.Type {
+fn x86_fields(e: *Emitter, t: *Type) ?Coerce {
     if (!is_record(t)) return null;
-    const api = e.api;
-    const st = e.mem_type(t);
-    if (api.get_type_kind(st) != .struct_) return null;
-    const n = api.count_struct_element_types(st);
+    var es: RawList(Elem) = .{};
+    defer es.deinit(e.a);
+    if (!elements(e, t, &es) or es.items.len == 0) return null;
+    const parts = mem.alloc(e.names.allocator(), Part, es.items.len);
     var sum: u64 = 0;
-    for k in [0..n) {
-        const et = api.struct_get_type_at_index(st, k as u32);
-        const kind = api.get_type_kind(et);
-        const bits = e.alloc_size(et) * 8;
-        const basic = kind == .pointer or kind == .float or kind == .double or (kind == .integer and (api.get_int_type_width(et) == 32 or api.get_int_type_width(et) == 64));
+    for x, k in es.items, [0..) {
+        const sc: Scalar = switch (x.node) {
+            .ty => |ft| scalar_mem(ft) ?? return null,
+            .int => |bytes| .{ .int = bytes * 8 },
+            .ptr => .ptr,
+            else => return null,
+        };
+        const bits = scalar_size(e, sc) * 8;
+        const basic = sc == .ptr or (sc == .float and (sc.float == .f32 or sc.float == .f64)) or (sc == .int and (sc.int == 32 or sc.int == 64));
         if (!basic or (bits != 32 and bits != 64)) return null;
+        parts[k] = .{ .scalar = sc };
         sum += bits / 8;
     }
-    return if (n > 0 and sum == e.size_of(t)) st else null;
+    return if (sum == size_of(e, t)) c_record(parts, t.data == .struct_ and t.data.struct_.byte_packed) else null;
 }
 
 // ---------------------------------------------------------------- MIPS 的 N64（Linux 的 mips64el；同 clang 的 MipsABIInfo 的 N32 / N64）
@@ -1061,21 +1369,21 @@ fn n64_arg(e: *Emitter, t: *Type, off: *u64) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
-    const al: u64 = #min(#max(e.align_of(t) as u64, 8), 16);
+    const size = size_of(e, t);
+    const al: u64 = #min(#max(align_of(e, t) as u64, 8), 16);
     const orig = off.*;
     const cur = orig.next_multiple_of(al);
     off.* = cur + size.next_multiple_of(al);
-    const pad: ?*llvm.Type = if (orig + 8 > cur) null else e.int_t(((cur - orig) * 8) as u32);
+    const pad: ?Coerce = if (orig + 8 > cur) null else c_int(((cur - orig) * 8) as u32);
     if (aggregate(t) or t.data == .vector) {
         if (size == 0) return .{ .kind = .ignore };
         return .{ .kind = .direct, .coerce = n64_chunks(e, t, size), .flatten = true, .inreg = true, .pad };
     }
     if (n64_int(t)) |signed| {
         const sg = signed or size == 4;
-        return .{ .kind = .extend, .coerce = e.value_type(t), .sext = sg, .zext = !sg, .pad };
+        return .{ .kind = .extend, .coerce = c_value(t), .sext = sg, .zext = !sg, .pad };
     }
-    return .{ .kind = .direct, .coerce = e.value_type(t), .pad };
+    return .{ .kind = .direct, .coerce = c_value(t), .pad };
 }
 
 fn n64_ret(e: *Emitter, t: *Type) Arg {
@@ -1083,17 +1391,17 @@ fn n64_ret(e: *Emitter, t: *Type) Arg {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
     }
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     if (size == 0) return .{ .kind = .ignore };
     if (aggregate(t) or t.data == .vector) {
-        if (size > 16) return .{ .kind = .indirect, .align = e.align_of(t) };
+        if (size > 16) return .{ .kind = .indirect, .align = align_of(e, t) };
         return .{ .kind = .direct, .coerce = n64_ret_regs(e, t, size), .inreg = true };
     }
     if (n64_int(t)) |signed| {
-        if (size < 4) return .{ .kind = .extend, .coerce = e.value_type(t), .sext = signed, .zext = !signed };
-        if (size == 4) return .{ .kind = .extend, .coerce = e.value_type(t), .sext = true };
+        if (size < 4) return .{ .kind = .extend, .coerce = c_value(t), .sext = signed, .zext = !signed };
+        if (size == 4) return .{ .kind = .extend, .coerce = c_value(t), .sext = true };
     }
-    return .{ .kind = .direct, .coerce = e.value_type(t) };
+    return .{ .kind = .direct, .coerce = c_value(t) };
 }
 
 // C 里是整数（枚举、bool、错误编号这些也算）：返回有没有符号；不是整数的是 null
@@ -1108,54 +1416,52 @@ fn n64_int(t: *Type) ?bool {
 }
 
 // 聚合拆成的一串（同 clang 的 HandleAggregates）：结构体里 8 字节对齐的 double 字段按 double，其余按 i64、最后不满的按 iN
-fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
-    var parts: RawList(?*llvm.Type) = .{};
-    defer parts.deinit(e.a);
+fn n64_chunks(e: *Emitter, t: *Type, size: u64) Coerce {
+    var parts = List(Part).init(e.names.allocator());
     var last: u64 = 0;
     if (t.data == .struct_ and t.data.struct_.backing == null) {
-        const lt = e.struct_type(t);
+        const lay = layout_of(e);
         for f, i in t.data.struct_.fields.items, [0..) {
             if (f.ty.data != .float or f.ty.data.float != .f64) continue;
-            const o = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i));
+            const o = types.field_offset(&lay, t.data.struct_, i);
             if (o % 8 != 0) continue;
-            for _ in [0 .. (o - last) / 8) { parts.push(e.a, e.int_t(64)); }
-            parts.push(e.a, e.api.double_type_in_context(e.ctx));
+            for _ in [0 .. (o - last) / 8) { parts.push(.{ .scalar = .{ .int = 64 } }); }
+            parts.push(.{ .scalar = .{ .float = .f64 } });
             last = o + 8;
         }
     }
-    n64_ints(e, size - last, &parts);
-    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
+    n64_ints(size - last, &parts);
+    return c_record(parts.to_owned_slice(), false);
 }
 
 // 16 字节以内的聚合返回时的样子（同 clang 的 returnAggregateInRegs）：一两个字段都是浮点、第一个在开头的按那几个浮点，别的按 i64 串
-fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
+fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) Coerce {
     if (t.data == .struct_ and t.data.struct_.backing == null) {
-        var fs = List(?*llvm.Type).init(e.a);
-        defer fs.deinit();
+        var fs = List(Part).init(e.names.allocator());
+        defer fs.deinit(); // 交出去以后是空的
         var all = true;
         for f in t.data.struct_.fields.items {
             if (f.ty.data == .void_) continue;
             if (f.ty.data != .float) all = false;
-            fs.push(e.value_type(f.ty));
+            fs.push(.{ .value = f.ty });
         }
-        if (all and fs.items.len >= 1 and fs.items.len <= 2) return e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0);
+        if (all and fs.items.len >= 1 and fs.items.len <= 2) return c_record(fs.to_owned_slice(), t.data.struct_.byte_packed);
     }
-    var parts: RawList(?*llvm.Type) = .{};
-    defer parts.deinit(e.a);
-    n64_ints(e, size, &parts);
-    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
+    var parts = List(Part).init(e.names.allocator());
+    n64_ints(size, &parts);
+    return c_record(parts.to_owned_slice(), false);
 }
 
 // n 个字节按 i64 一格（同 clang 的 CoerceToIntArgs），最后不满的按 iN
-fn n64_ints(e: *Emitter, n: u64, parts: *RawList(?*llvm.Type)) void {
-    for _ in [0 .. n / 8) { parts.push(e.a, e.int_t(64)); }
-    if (n % 8 != 0) parts.push(e.a, e.int_t(((n % 8) * 8) as u32));
+fn n64_ints(n: u64, parts: *List(Part)) void {
+    for _ in [0 .. n / 8) { parts.push(.{ .scalar = .{ .int = 64 } }); }
+    if (n % 8 != 0) parts.push(.{ .scalar = .{ .int = ((n % 8) * 8) as u32 } });
 }
 
 // 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
 const FpPair = struct {
     n: u32 = 0,
-    ty: [2]*llvm.Type = undefined,
+    ty: [2]*Type = undefined,
     off: [2]u64 = undefined,
     float: [2]bool = undefined,
 };
@@ -1164,17 +1470,17 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
     switch (t.data) {
         .float, .int, .enum_, .bool_ => {
             const is_float = t.data == .float;
-            if (e.size_of(t) * 8 > 64) return false;
+            if (size_of(e, t) * 8 > 64) return false;
             if (!is_float and fp.n == 1 and !fp.float[0]) return false; // 两个整数：不算
             if (fp.n == 2) return false;
-            fp.ty[fp.n] = e.value_type(t);
+            fp.ty[fp.n] = t;
             fp.off[fp.n] = off;
             fp.float[fp.n] = is_float;
             fp.n += 1;
             return true;
         },
         .array => |a| {
-            const step = e.size_of(a.elem);
+            const step = size_of(e, a.elem);
             for i in [0..a.len) {
                 if (!fp_pair(e, a.elem, off + i * step, fp)) return false;
             }
@@ -1197,18 +1503,17 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
 
 // 拆开放的结构体的传法：按字段的偏移排成一个结构体（第一个字段前、两个字段中间的空当填 [N x i8]），拆参数时跳过填充
 fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
-    var elts = List(?*llvm.Type).init(e.a);
-    defer elts.deinit();
+    var elts = List(Part).init(e.names.allocator());
     var padded = false;
     var packed = false;
     if (fp.off[0] != 0) {
-        elts.push(e.api.array_type2(e.int_t(8), fp.off[0]));
+        elts.push(.{ .pad = fp.off[0] });
         padded = true;
     }
-    elts.push(fp.ty[0]);
+    elts.push(.{ .value = fp.ty[0] });
     if (fp.n == 2) {
-        const al2 = e.api.abi_alignment_of_type(e.dl, fp.ty[1]) as u64;
-        const end1 = fp.off[0] + e.api.store_size_of_type(e.dl, fp.ty[0]);
+        const al2: u64 = align_of(e, fp.ty[1]);
+        const end1 = fp.off[0] + store_size(e, fp.ty[0]);
         const natural = (end1 + al2 - 1) / al2 * al2;
         var pad: u64 = 0;
         if (fp.off[1] > natural) {
@@ -1218,18 +1523,41 @@ fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
         }
         packed = fp.off[1] % al2 != 0;
         if (pad != 0) {
-            elts.push(e.api.array_type2(e.int_t(8), pad));
+            elts.push(.{ .pad = pad });
             padded = true;
         }
-        elts.push(fp.ty[1]);
+        elts.push(.{ .value = fp.ty[1] });
     }
-    const ct = e.api.struct_type_in_context(e.ctx, elts.items.ptr, elts.items.len as u32, if (packed or fp.off[0] != 0) 1 else 0);
-    return .{ .kind = .direct, .coerce = ct, .flatten = true, .padded };
+    return .{ .kind = .direct, .coerce = c_record(elts.to_owned_slice(), packed or fp.off[0] != 0), .flatten = true, .padded };
 }
 
-// 拆参数时这个元素是不是填充（padded 的结构体里的 [N x i8]）
-pub fn is_padding(e: *Emitter, padded: bool, et: *llvm.Type) bool {
-    return padded and e.api.get_type_kind(et) == .array;
+// 拆参数时这一段是不是填充（padded 的结构体里的 [N x i8]）
+pub fn is_padding(padded: bool, x: Part) bool {
+    return padded and x == .pad;
+}
+
+// 记录照它在内存里的元素写成的字面结构体（AAPCS 的 HFA 照结构体本身的类型返回 / 传）
+fn mem_record(e: *Emitter, t: *Type) Coerce {
+    var es: RawList(Elem) = .{};
+    defer es.deinit(e.a);
+    _ = elements(e, t, &es);
+    const parts = mem.alloc(e.names.allocator(), Part, es.items.len);
+    for x, k in es.items, [0..) {
+        parts[k] = switch (x.node) {
+            .ty => |ft| .{ .mem = ft },
+            .int => |bytes| .{ .scalar = .{ .int = bytes * 8 } },
+            .ptr => .{ .scalar = .ptr },
+            .bytes => |n| .{ .pad = n },
+            .aligner => |n| .{ .aligner = n },
+            .empty => .empty,
+        };
+    }
+    return c_record(parts, false);
+}
+
+// 拆开传的那几段（flatten：记录的各段，不拆的是它自己一个）
+pub fn pieces(c: Coerce) []const Part {
+    return if (c is .record r) r.parts else &.{};
 }
 
 // ---------------------------------------------------------------- 一个签名的传法
@@ -1310,18 +1638,17 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
     const first = mem.alloc(a, u32, args.len);
     const count = mem.alloc(a, u32, args.len);
     for x, i in args, [0..) {
-        if (x.pad) |pt| params.push(pt); // 空参数（调用时传 undef、定义里不看）
+        if (x.pad) |pt| params.push(to_llvm(e, pt)); // 空参数（调用时传 undef、定义里不看）
         first[i] = params.items.len as u32;
         switch (x.kind) {
             .direct, .extend => {
                 const ct = x.coerce.!;
                 if (x.flatten) {
-                    for j in [0..e.api.count_struct_element_types(ct)) {
-                        const et = e.api.struct_get_type_at_index(ct, j as u32);
-                        if (!is_padding(e, x.padded, et)) params.push(et);
+                    for part in pieces(ct) {
+                        if (!is_padding(x.padded, part)) params.push(part_llvm(e, part));
                     }
                 } else {
-                    params.push(ct);
+                    params.push(to_llvm(e, ct));
                 }
             },
             .indirect => params.push(e.ptr_t()),
@@ -1329,7 +1656,7 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
         }
         count[i] = params.items.len as u32 - first[i];
     }
-    const rt = if (ret.kind == .direct or ret.kind == .extend) ret.coerce.! else e.void_t();
+    const rt = if (ret.kind == .direct or ret.kind == .extend) to_llvm(e, ret.coerce.!) else e.void_t();
     _ = ft;
     return .{ .ret, .args, .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0), .sret, .first, .count };
 }
@@ -1367,22 +1694,23 @@ fn add(e: *Emitter, f: *llvm.Value, call: bool, k: u32, at: *llvm.Attribute) voi
 // ---------------------------------------------------------------- 生成
 
 // 内存里的值（addr，类型 t）按 coerce 的样子取出来（同 clang 的 CreateCoercedLoad）：coerce 比它大时经一块临时内存；拆开的一个一个取
-fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *RawList(?*llvm.Value)) void {
+fn c_load(e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *RawList(?*llvm.Value)) void {
     const api = e.api;
+    const ct = to_llvm(e, c);
     var addr = addr0;
-    const size = e.size_of(t);
+    const size = size_of(e, t);
     const cal = api.abi_alignment_of_type(e.dl, ct);
-    var al = #min(e.align_of(t), cal);
+    var al = #min(align_of(e, t), cal);
     if (e.alloc_size(ct) > size) {
         const tmp = c_temp(e, ct);
-        _ = api.build_mem_cpy(e.b, tmp, cal, addr, e.align_of(t), e.usize_const(size));
+        _ = api.build_mem_cpy(e.b, tmp, cal, addr, align_of(e, t), e.usize_const(size));
         addr = tmp;
         al = cal;
     }
     if (flatten) {
-        for j in [0..api.count_struct_element_types(ct)) {
-            const et = api.struct_get_type_at_index(ct, j as u32);
-            if (is_padding(e, padded, et)) continue;
+        for part, j in pieces(c), [0..) {
+            if (is_padding(padded, part)) continue;
+            const et = part_llvm(e, part);
             const l = api.build_load2(e.b, et, api.build_struct_gep2(e.b, ct, addr, j as u32, ""), "");
             api.set_alignment(l, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
             out.push(e.a, l);
@@ -1395,17 +1723,18 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm
 }
 
 // 反过来：按 coerce 传进来 / 返回来的值放进内存（addr，类型 t）
-fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type) void {
+fn c_store(e: *Emitter, c: Coerce, flatten: bool, padded: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type) void {
     const api = e.api;
-    const size = e.size_of(t);
+    const ct = to_llvm(e, c);
+    const size = size_of(e, t);
     const cal = api.abi_alignment_of_type(e.dl, ct);
     const via = e.alloc_size(ct) > size;
     const dst = if (via) c_temp(e, ct) else addr;
-    const al = if (via) cal else #min(e.align_of(t), cal);
+    const al = if (via) cal else #min(align_of(e, t), cal);
     if (flatten) {
         var k: usize = 0; // vals 只有不是填充的那几个
-        for j in [0..api.count_struct_element_types(ct)) {
-            if (is_padding(e, padded, api.struct_get_type_at_index(ct, j as u32))) continue;
+        for part, j in pieces(c), [0..) {
+            if (is_padding(padded, part)) continue;
             const s = api.build_store(e.b, vals[k], api.build_struct_gep2(e.b, ct, dst, j as u32, ""));
             api.set_alignment(s, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
             k += 1;
@@ -1414,7 +1743,7 @@ fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, vals: []con
         const s = api.build_store(e.b, vals[0], dst);
         api.set_alignment(s, al);
     }
-    if (via) _ = api.build_mem_cpy(e.b, addr, e.align_of(t), dst, cal, e.usize_const(size));
+    if (via) _ = api.build_mem_cpy(e.b, addr, align_of(e, t), dst, cal, e.usize_const(size));
 }
 
 // al 对齐的地址加上 off 以后能保证的对齐

@@ -639,13 +639,13 @@ pub const Emitter = struct {
         return self.api.array_type2(self.int_t(8), n);
     }
 
-    fn pair0(self: *Emitter) *llvm.Type {
+    pub fn pair0(self: *Emitter) *llvm.Type {
         return self.api.struct_type_in_context(self.ctx, null, 0, 0);
     }
 
     // 大小是 0、对齐是 n 的元素：[0 x <n x i8>]。目标的 datalayout 给 n 字节的向量写了别的对齐时（s390x 的 128 位向量按 8 对齐），
     // 换成没写明的长度 <3n/4 x i8>（没写明的按自然对齐：存放大小向上取到 2 的幂，正好是 n）
-    fn aligner(self: *Emitter, n: u32) *llvm.Type {
+    pub fn aligner(self: *Emitter, n: u32) *llvm.Type {
         const api = self.api;
         var v = api.vector_type(self.int_t(8), n);
         if (api.abi_alignment_of_type(self.dl, v) != n and n >= 4) v = api.vector_type(self.int_t(8), n / 4 * 3);
@@ -2581,7 +2581,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *RawList(u8)) 
     if (l.ret.sext) out.append_slice(al, "signext ");
     if (l.ret.zext) out.append_slice(al, "zeroext ");
     if (l.ret.inreg) out.append_slice(al, "inreg ");
-    type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) l.ret.coerce.! else e.void_t(), out);
+    type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) cabi.to_llvm(e, l.ret.coerce.!) else e.void_t(), out);
     out.append_slice(al, " (");
     var n: usize = 0;
     if (l.sret) {
@@ -2592,14 +2592,15 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *RawList(u8)) 
         if (x.pad) |pt| { // 空参数
             if (n > 0) out.append_slice(al, ", ");
             n += 1;
-            type_text(e, pt, out);
+            type_text(e, cabi.to_llvm(e, pt), out);
         }
         switch (x.kind) {
             .direct, .extend => {
-                const ct = x.coerce.!;
-                const parts = if (x.flatten) e.api.count_struct_element_types(ct) else 1;
+                const ct = cabi.to_llvm(e, x.coerce.!);
+                const pieces = cabi.pieces(x.coerce.!);
+                const parts = if (x.flatten) pieces.len else 1;
                 for j in [0..parts) {
-                    if (x.flatten and cabi.is_padding(e, x.padded, e.api.struct_get_type_at_index(ct, j as u32))) continue;
+                    if (x.flatten and cabi.is_padding(x.padded, pieces[j])) continue;
                     if (n > 0) out.append_slice(al, ", ");
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);

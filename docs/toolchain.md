@@ -42,7 +42,7 @@
 | 顺序 | 做什么 | 怎么做 | 做完的标准 |
 |---|---|---|---|
 | ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | `test-cases` 加 `--bir` 统计退回老路径的函数和原因，按次数补缺口（向量、变参、闭包、强制尾调用……）；默认切到 BIR，删掉 HIR 直接生成 LLVM IR 的代码；ABI、目标相关的从 LLVM 生成里拆出来 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
-| ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 已经用 basalt 算（照 clang 的 `X86_64ABIInfo` 等，11 套约定），但结果写成 LLVM 的类型，自己的后端用不上 | 分类结果改成和后端无关的描述（每一块在哪类寄存器、哪几个字节、还是进栈），LLVM 的生成再把它映射成 LLVM 的类型；先 x86_64 的两套，再别的 | 映射出来的 LLVM 类型和以前逐个一样，`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
+| ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 用 basalt 算（照 clang 的 `X86_64ABIInfo` 等，11 套约定） | 已做：分类全按 basalt 自己的布局（`types.type_size` / `field_offset`，记录的元素照生成时的内存样子排），出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身，拼成结构体或数组），只有 `to_llvm` 换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试 12 个目标都一样（2026-12-17 过了），`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
 | ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`（顺便做按需保存寄存器、call / ret 配对）；崩溃处理、平台初始化、热重载线程进 `std.sys` / `std.diag`；libbacktrace 换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS 进 `std.sys.startup`）；std 剩下的 libc 调用换成 OS 接口；memcpy、memset、`__chkstk`、浮点转换等内建用 basalt 写；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
 | ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；接上 `selfhost/object` 的写出器；debug 档先切过来，release 仍用 LLVM；同一套用例和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
