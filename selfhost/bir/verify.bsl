@@ -177,7 +177,7 @@ const Check = struct {
         const init = try self.definition(id, at);
         if (t.data == .void_) return init.ty == t and init.op == .unit;
         if (init.op == .slot or init.op == .address) return error.operand;
-        return init.ty == t;
+        return init.ty == t or (ir.compile_time_only(init.ty) and ir.compile_time_only(t)); // type、anyval 的值运行时没有内容
     }
 
     fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {

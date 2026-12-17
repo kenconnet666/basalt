@@ -304,6 +304,10 @@ pub fn scalar(t: *Type) bool {
     return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed or packed_struct(t);
 }
 
+pub fn compile_time_only(t: *Type) bool {
+    return t.data == .meta or t.data == .anyval;
+}
+
 pub fn packed_struct(t: *Type) bool {
     return t.data == .struct_ and t.data.struct_.backing != null;
 }
@@ -317,6 +321,7 @@ pub fn passable(t: *Type) bool {
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,
         .vector => |v| scalar(v.elem), // 向量、矩阵：按值（SSA），分量是标量
+        .meta, .anyval => true, // type、anyval 的值：只在编译期有，运行时没有内容（展开的 for 里 #params 的项带着它）
         else => scalar(t),
     };
 }

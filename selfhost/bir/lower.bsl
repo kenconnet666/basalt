@@ -313,7 +313,12 @@ const Builder = struct {
                     self.unsupported(x.ty);
                     return error.type;
                 }
-                return self.emit_op(x, .{ .record = try self.arguments(fields, true) });
+                const ids = try self.arguments(fields, true);
+                // 编译期才有的字段（type、anyval：#fields / #params 的项）运行时没有内容：那一格放 poison
+                for f, i in x.ty.data.struct_.fields.items, [0..) {
+                    if (ir.compile_time_only(f.ty)) ids[i] = self.f.put(self.bb, f.ty, x.span, .poison);
+                }
+                return self.emit_op(x, .{ .record = ids });
             },
             .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
@@ -458,7 +463,8 @@ const Builder = struct {
                 return self.emit_op(x, .{ .assertion = .{ .ok, .kind = ex.kind, .text = ex.text } });
             },
             .asm => |a| return self.emit_op(x, .{ .asm = .{ .template = a.template, .constraints = a.constraints, .args = try self.arguments(a.args), .side_effects = a.side_effects } }),
-            .rat, .type_value, .make_type => return error.compile_time,
+            .type_value, .make_type => return self.emit_op(x, .poison), // 只在编译期有（同老路径给 poison）
+            .rat => return error.compile_time,
         }
     }
 
