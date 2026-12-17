@@ -1216,7 +1216,7 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 - **`try f()`**：出错就把错误交给调用方。**`catch |e| …`**、`if (f()) |v| … else |e| …`：就地处理。
 - **结果必须处理**：`f();` 和 `_ = f();` 都报 S002。只丢成功值写 `_ = try f();`，明确忽略 `!void` 的错误写 `f() catch {};`。
 - **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩；`x catch null` 得到 `?T`。
-- **`switch` 错误**：`!T` 目前是任意错误，必须写 `else`。按函数推断种类还没实现（errors.md 第 4 节）。
+- **`switch` 错误**：种类按函数推断（errors.md 第 4 节）。推得出时分支齐了可以不写 `else`，写了不可能出现的名字报错；经函数指针、接口方法、`Fn` 值、C 函数、变量里存的错误来的推不出，必须写 `else`。
 - **`x.!`**：出错就停（用户 2026-12-11 定，同 Swift 的 `try!`）：所有档都查，先打错误返回追踪，再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它。和 `catch #unreachable` 不同：那是“不会出错”，release 档不查。
 - `#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。
 - `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。
@@ -1224,7 +1224,7 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 
 ### 10.0 还没删掉的旧写法
 
-下面这些仍能编过，标准库里还有用到，等错误种类推断做好后删（在那之前它们给 `switch` 查漏提供依据）：
+下面这些仍能编过，标准库里还有用到，待删：
 
 - **标记的错误分支 `T | !E`**：`E` 是普通枚举，例如 `fn parse(s: []const u8) u32 | !ParseError`。`return error.empty;` 在期望类型里查唯一声明 `empty` 的枚举，也可以写 `ParseError.empty`；`switch` 里写 `!ParseError err => …`，`if (r is !ParseError)`。`!E` 和 `E` 成员、数值、布局相同，在联合里是不同分支。需要附带详情用 `std.core.Failure(!E, Details)`。见 [error_enum.bsl](../tests/cases/run/error_enum.bsl)、[marked_catch.bsl](../tests/cases/run/marked_catch.bsl)、[parse_result.bsl](../tests/cases/run/parse_result.bsl)。
 - **错误集 `error{…}` 和 `E!T`**：`E` 是错误集，编号同上面的全程序表。

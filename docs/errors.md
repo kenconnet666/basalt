@@ -62,7 +62,7 @@ fn start(a: mem.Allocator, path: []const u8) !void {
 - 导出给 C 的函数（`export fn`）不能返回错误，编译报错；函数里自己 `catch`，转成返回码或出参。
 - 任务池不在任务边界拦 panic，整个进程结束；要能接住的失败返回错误。
 
-## 4. 错误种类的推断（还没实现；做法自己定的）
+## 4. 错误种类的推断（已实现；做法自己定的）
 
 推断只用来检查对接住的错误做的 `switch`：分支齐了可以不写 `else`，写了不可能出现的名字报错。运行时的表示不变。
 
@@ -77,7 +77,7 @@ fn start(a: mem.Allocator, path: []const u8) !void {
 
 **实现上**：函数体全部查完以后，在 HIR 上求不动点，再回头核对记下来的 `switch`；不能在语法树上猜，`return x` 带不带错误要看类型。漏掉一个来源会让没有 `else` 的 `switch` 在运行时走到不可达分支，所以默认是“任意”，认得出的才收窄；不可达分支在各档都停下来报错。
 
-**必须仍然要求 `else` 的反例**（先写成 `tests/cases/sema` 的用例，再动编译器）：
+**必须仍然要求 `else` 的反例**（[用例](../tests/cases/sema/error_switch.bsl)，实现在 [errsets.bsl](../selfhost/sema/errsets.bsl)）：
 
 - 经函数指针、接口方法调来的错误；
 - `var last = error.a; … return last;`；

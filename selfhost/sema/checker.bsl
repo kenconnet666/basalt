@@ -202,6 +202,7 @@ pub fn check_world(w: *World) void {
         drain(w);
     }
     report_escapes(w); // S031：只报运行时走得到的函数里的
+    check_error_switches(w);
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
     if (w.opts.index != null or w.opts.probe != null) {
@@ -421,6 +422,7 @@ pub const World = struct {
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 codegen/emit.bsl 排；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
+    error_switches: List(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     frames_ok: bool = false, // 协程的帧函数（std.core.co 的 frame_alloc / frame_free）找到了
     frame_alloc: ?*hir.Function = null, // 生成时协程调它们（HIR 里没有这两个调用）

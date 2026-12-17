@@ -1922,7 +1922,8 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             rep(b, "S021", n.span, $"a switch on strings needs an 'else' prong");
         } else if (es != null) {
             if (es.any) {
-                rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
+                // 种类要等函数体都查完才推得出（下面记一笔）；认不出时在那时报“要 else”
+                if (b.func == null or ct != null) rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
             } else {
                 var missing: List(u8) = .{};
                 for name in es.names {
@@ -1950,6 +1951,21 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             if (!covers_all(b, seen.items, tt.int_t(1, false, false))) rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
         } else if (!covers_all(b, seen.items, sty)) {
             rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
+        }
+    }
+    if (usable and es != null and es.any and ct == null and b.func != null) {
+        const handled = mem.dupe(b.al(), []const u8, seen_names.items).!;
+        b.x.c.w.error_switches.push(b.x.c.w.a, .{ .func = b.func.!, .subject = subj, .handled, .has_else, .span = b.at(n.span) }).!;
+        if (!has_else) { // 核对过就走不到；万一走到了停下报错，不当成不可达
+            const why = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = "an error outside the inferred set reached this switch" });
+            const stop = st(b, n.span, .{ .expr = intrinsic(b, tt.noreturn_t, n.span, .panic, &.{why}) });
+            if (chain) {
+                const blk = new_block(b, n.span);
+                blk.stmts.push(b.al(), stop).!;
+                else_block = blk;
+            } else {
+                otherwise = stop;
+            }
         }
     }
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
