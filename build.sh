@@ -27,7 +27,7 @@ step() { echo "---- $1: $((SECONDS - t0)) s"; t0=$SECONDS; }
 cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
 step "build the thin layer"
-seed="$(bash tools/seed.sh --print)/basalt"
+seed="${BASALT_SEED:-$(bash tools/seed.sh --print)}/basalt" # BASALT_SEED：用本地编的种子（还没发布时）
 if [ ! -x "$seed" ]; then # 没有种子：下载 tools/seed.txt 写的那版（GitHub Releases）
     bash tools/seed.sh --download || { echo "没有种子 ${seed}，也下载不到（用编好的 basalt：tools/seed.sh --update <它的目录>）" >&2; exit 1; }
 fi

@@ -40,7 +40,8 @@ if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
 Step 'build the thin layer'
-$Seed = Join-Path (& (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print) 'basalt.exe'
+$SeedDir = if ($env:BASALT_SEED) { $env:BASALT_SEED } else { & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print } # BASALT_SEED：用本地编的种子（还没发布时）
+$Seed = Join-Path $SeedDir 'basalt.exe'
 if (-not (Test-Path $Seed)) { # 没有种子：下载 tools/seed.txt 写的那版（GitHub Releases）
     & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Download
     if ($LASTEXITCODE -or -not (Test-Path $Seed)) { throw "没有种子 $Seed，也下载不到（用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>）" }

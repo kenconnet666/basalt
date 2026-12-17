@@ -445,7 +445,7 @@ const Interp = struct {
                     const b = self.place(ov.opt) orelse return null;
                     if (!self.need(b.* == .agg, b.*, e.span)) return null;
                     if (ov.checked and !(b.agg[0] == .bool_ and b.agg[0].bool_)) {
-                        self.fail(e.span, "it unwraps an empty optional ('.?')");
+                        self.fail(e.span, "it unwraps an empty optional ('.!')");
                         return null;
                     }
                     return &b.agg[1];
@@ -496,7 +496,7 @@ const Interp = struct {
             .opt_value => |ov| {
                 if (pointer_like(ov.opt.ty.data.optional)) { // 可以为空的指针：值就是它
                     const p = self.eval(ov.opt);
-                    if (!self.stop() and ov.checked and p == .ptr and p.ptr.at == null) self.fail(e.span, "it unwraps a null pointer ('.?')");
+                    if (!self.stop() and ov.checked and p == .ptr and p.ptr.at == null) self.fail(e.span, "it unwraps a null pointer ('.!')");
                     return p;
                 }
                 const p = self.place(e) orelse return .undef;

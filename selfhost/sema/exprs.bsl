@@ -2243,25 +2243,10 @@ fn unwrap(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
 }
 
 // x.!：取 E!T 的值，出错就停（所有档都查，先打错误返回追踪）
-// ?T 上的 x.!：没有值就停（两档都查）
-fn unwrap_present(b: *Body, n: *ast.Node, base: *ast.Node, o: *hir.Expr) *hir.Expr {
-    const tt = b.tt();
-    const tmp = hidden_local(b, "__opt", o.ty, base.span);
-    const pre = new_block(b, n.span);
-    pre.stmts.push(b.al(), var_stmt(b, base.span, tmp, o)).!;
-    const msg = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = "unwrapped an empty optional ('.!')" });
-    const stop = intrinsic(b, tt.noreturn_t, n.span, .panic, &.{msg});
-    const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, base.span) });
-    const none = mk(b, tt.bool_t, n.span, .{ .unary = .{ .op = .not, .operand = has } });
-    pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = none, .then = st(b, n.span, .{ .expr = stop }), .otherwise = null } })).!;
-    const ty = o.ty.data.optional;
-    return stmt_expr(b, ty, n.span, pre, mk(b, ty, n.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, base.span), .checked = false } }));
-}
-
 // x.!：E!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
 fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
-    if (a.ty.data == .optional) return unwrap_present(b, n, base, a);
+    if (a.ty.data == .optional) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 同 .?：可当左值，两档都查
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", n.span, $"'.!' needs an error union or an optional, found {tname(b, a.ty)}");
         return error_expr(b, n.span);

@@ -302,9 +302,9 @@ pub fn poison(e: *Emitter, t: *Type) Val {
 
 // 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
 pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vol: bool, span: Span) *llvm.Value {
-    if (checked and e.opts.checks) {
+    if (checked) { // x.!（和过渡期的 x.?）：两档都查
         e.require(e.read_status(t, base, vol), || => {
-            e.panic("unwrapped an empty optional ('.?')", span);
+            e.panic("unwrapped an empty optional ('.!')", span);
         });
     }
     return e.part_addr(t, base, 0);
@@ -312,10 +312,10 @@ pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vo
 
 // ?*T 用空指针，其他可寄存器传递的可选值用第二个分量标记存在性。
 pub fn optional_value(e: *Emitter, v: Val, checked: bool, span: Span) Val {
-    if (checked and e.opts.checks) {
+    if (checked) {
         const present = v.b orelse e.api.build_is_not_null(e.b, v.a, "");
         e.require(present, || => {
-            e.panic(if (v.b == null) "unwrapped a null pointer ('.?')" else "unwrapped an empty optional ('.?')", span);
+            e.panic(if (v.b == null) "unwrapped a null pointer ('.!')" else "unwrapped an empty optional ('.!')", span);
         });
     }
     return .{ .a = v.a };
