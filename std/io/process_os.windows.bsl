@@ -31,6 +31,12 @@ pub fn os_kill(c: *Child) void {
     _ = TerminateJobObject(#ptr_from_int(*anyopaque, c.job as usize), 1);
 }
 
+// 马上结束本进程：TerminateProcess 不跑 DLL 的卸载通知、不拿加载器锁和堆锁（ExitProcess 会）
+pub fn os_exit_now(code: u8) noreturn {
+    _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    unreachable;
+}
+
 // 不收掉子进程、限时等它结束：等进程句柄
 pub const ExitWatch = struct {
     pidfd: i32 = -1,
@@ -412,6 +418,7 @@ extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
 extern fn GetExitCodeProcess(h: ?*anyopaque, code: *u32) i32;
 extern fn GetStdHandle(which: u32) ?*anyopaque;
 extern fn GetCurrentProcess() ?*anyopaque;
+extern fn TerminateProcess(h: ?*anyopaque, code: u32) i32;
 extern fn GetCurrentProcessId() u32;
 extern fn DuplicateHandle(src_process: ?*anyopaque, src: ?*anyopaque, dst_process: ?*anyopaque, dst: *?*anyopaque, access: u32, inherit: i32, options: u32) i32;
 extern fn CreateNamedPipeW(name: [*]const u16, open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, sa: ?*SecurityAttributes) ?*anyopaque;

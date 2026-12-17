@@ -281,6 +281,8 @@ import builtin;
 import std.core.testing;
 import std.io;
 import std.io.fs;
+import std.core.fmt;
+import std.thread;
 
 fn u32_at(b: []const u8, at: usize) u32 {
     return mem.read(u32, b[at..].ptr, .little);
@@ -341,10 +343,13 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
     return result;
 }
 
+extern fn GetCurrentProcessId() u32;
+
 test "minidump：写自己这个进程的转储（Windows），线程、模块、栈、本线程的栈指针都在" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
-    const path = "minidump_test.dmp";
+    var name: [64]u8 = undefined;
+    const path = try fmt.buf_print(&name, $"minidump_test_{GetCurrentProcessId()}.dmp"); // 几个测试进程同时跑时不抢同一个文件
     try write(a, path, 0);
     const bytes = try io.read_file(io.blocking(), a, path);
     const run_checks: Fn() !void = || => {
@@ -366,5 +371,43 @@ test "minidump：写自己这个进程的转储（Windows），线程、模块�
     const result = run_checks();
     fs.delete_path(path) catch {};
     mem.free(a, bytes);
+    return result;
+}
+
+// 一直分配、放掉：大块的走 VirtualAlloc / VirtualFree，在堆锁里待得久（卡住那次被挂起的线程就停在这里）
+fn churn(stop: *u32) void {
+    const a = mem.c_allocator();
+    while (#atomic_load(stop, .acquire) == 0) {
+        const big = mem.alloc(a, u8, 700000);
+        big[0] = 1;
+        mem.free(a, big);
+        const small = mem.alloc(a, u8, 48);
+        mem.free(a, small);
+    }
+}
+
+// 收集时挂起别的线程读上下文和栈：挂起期间分配会等被挂起的线程放开堆锁，它又等不到恢复（以前偶发整个进程卡住）
+test "minidump：别的线程一直在分配时反复收集本进程（Windows），不卡住" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var stop: u32 = 0;
+    var busy = List(thread.Thread(void)).init(a);
+    const run_checks: Fn() !void = || => {
+        for _ in [0..3) { busy.push(try thread.spawn(a, .{ .name = "churn" }, churn, .{&stop})); }
+        for _ in [0..40) {
+            var arena = mem.Arena.init(a);
+            const d = os_collect(arena.allocator(), 0, 0) catch |err| { arena.deinit(); return err; };
+            const n = d.threads.len;
+            arena.deinit();
+            try #expect(n >= 4);
+        }
+    };
+    const result = run_checks();
+    #atomic_store(&stop, 1, .release);
+    for *t in busy.items {
+        t.join();
+        t.deinit();
+    }
+    busy.deinit();
     return result;
 }

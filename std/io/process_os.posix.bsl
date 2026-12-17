@@ -40,6 +40,11 @@ pub fn os_kill(c: *Child) void {
     _ = kill(-(c.handle as i32), 9); // SIGKILL 发给整组
 }
 
+// 马上结束本进程：_exit 直接是系统调用，不跑 atexit、不冲 C 的缓冲
+pub fn os_exit_now(code: u8) noreturn {
+    sys_exit(code as i32);
+}
+
 // 不收掉子进程、限时等它结束：等 pidfd 可读（Linux 5.3 以后；开不了的旧内核、macOS 不限时）
 pub const ExitWatch = struct {
     pidfd: i32 = -1,
@@ -305,6 +310,7 @@ extern fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
+@link_name("_exit") extern fn sys_exit(code: i32) noreturn;
 extern fn close(fd: i32) i32;
 extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)
 extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long

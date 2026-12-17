@@ -243,7 +243,8 @@ const Runner = struct {
     }
 
     // 看门狗（2026-12-13 加的：macOS 上 http 的测试卡死，CI 白等了一个多小时、看不出是哪个）：跑了 60 秒还没完的在标准错误打它的名字
-    // （一个打一次）；给了超时的，超过的打名字、整个进程失败退出（同 go test -timeout；卡住的测试停不下来，只能整个退）
+    // （一个打一次）；给了超时的，超过的打名字、整个进程失败退出（同 go test -timeout；卡住的测试停不下来，只能整个退）。
+    // 退出用 exit_now：卡住的常常是别的线程拿着堆锁不放，exit 的收尾也会等它（2026-12-17 std.diag 测试卡住时看门狗打了名字却退不掉）
     fn watch(self: *Runner) void {
         while (!#atomic_load(&self.stop, .acquire)) {
             var naps: u32 = 0; // 每 20 ms 看一下要不要停（测试都跑完时不多等），每 500 ms 扫一遍
@@ -262,7 +263,7 @@ const Runner = struct {
                 if (self.timeout_s != 0 and secs >= self.timeout_s) {
                     io.eprintln($"error: test '{j.name}' is still running after {secs} s (--timeout / BASALT_TEST_TIMEOUT): stopping");
                     bs_flush_stdout();
-                    process.exit(1);
+                    process.exit_now(1);
                 }
             }
             g.deinit();

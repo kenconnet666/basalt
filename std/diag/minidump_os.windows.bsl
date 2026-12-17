@@ -55,10 +55,16 @@ const max_stack: usize = 1 << 20; // 每个线程的栈最多写 1 MB（从栈�
 // 读进程里 addr 起的 n 字节，读到多少给多少（读不到是空）
 fn read_mem(a: mem.Allocator, addr: u64, n: usize) ?[]u8 {
     const buf = mem.alloc(a, u8, n);
-    var got: usize = 0;
-    _ = ReadProcessMemory(GetCurrentProcess(), #ptr_from_int(*const u8, addr as usize), buf.ptr, n, &got);
+    const got = read_into(addr, buf);
     if (got == 0) return null;
     return buf[0..got];
+}
+
+// 读进程里 addr 起的内存进 buf，返回读到的字节数；不分配：别的线程挂起着时也能调
+fn read_into(addr: u64, buf: []u8) usize {
+    var got: usize = 0;
+    _ = ReadProcessMemory(GetCurrentProcess(), #ptr_from_int(*const u8, addr as usize), buf.ptr, buf.len, &got);
+    return got;
 }
 
 fn rd32(b: []const u8, at: usize) u32 {
@@ -125,20 +131,27 @@ fn rd_set32(b: []u8, v: u32) bool {
     return true;
 }
 
-// 一个线程：上下文、TEB、从栈指针到栈顶的内容
-fn add_thread(a: mem.Allocator, t: *Thread, ctx: []const u8) void {
-    t.context = ctx;
+// 栈顶（TEB 里 NT_TIB.StackBase）；没有 TEB、读不到是 0
+fn stack_top(teb: u64) u64 {
+    if (teb == 0) return 0;
+    var b: [8]u8 = undefined;
+    return if (read_into(teb + 8, &b) == 8) rd64(&b, 0) else 0;
+}
+
+// 从栈指针读到栈顶（最多 scratch.len）进 scratch，返回读到的字节数。不分配：读别的线程时它正挂起着，
+// 可能停在拿着堆锁的地方（malloc / free 里），这时分配会一直等它、它又等不到 ResumeThread
+fn read_stack(ctx: []const u8, top: u64, scratch: []u8) usize {
     const sp = rd64(ctx, 0x98) & ~(15 as u64); // CONTEXT.Rsp
-    var top: u64 = 0;
-    if (t.teb != 0) {
-        if (read_mem(a, t.teb + 8, 8)) |b| top = rd64(b, 0); // NT_TIB.StackBase
-    }
-    if (sp == 0 or top <= sp) return;
-    const n = #min((top - sp) as usize, max_stack);
-    if (read_mem(a, sp, n)) |s| {
-        t.stack_base = sp;
-        t.stack = s;
-    }
+    if (sp == 0 or top <= sp) return 0;
+    return read_into(sp, scratch[0..#min((top - sp) as usize, scratch.len)]);
+}
+
+// 一个线程：上下文、从栈指针到栈顶的内容（read_stack 读进 scratch 的 got 个字节，这里拷出去）
+fn add_thread(a: mem.Allocator, t: *Thread, ctx: []const u8, scratch: []const u8, got: usize) void {
+    t.context = ctx;
+    if (got == 0) return;
+    t.stack_base = rd64(ctx, 0x98) & ~(15 as u64);
+    t.stack = mem.dupe(a, u8, scratch[0..got]);
 }
 
 fn aligned_context(a: mem.Allocator) ![]u8 {
@@ -188,6 +201,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
         const e = mem.alloc(a, u8, 28); // THREADENTRY32
         var threads = List(Thread).init(a);
         var regions = List(Region).init(a);
+        const scratch = mem.alloc(a, u8, max_stack); // 读栈用：挂起别的线程以前就分配好（见 read_stack）
         const pid = GetCurrentProcessId();
         const me = GetCurrentThreadId();
         var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
@@ -199,19 +213,22 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
             const h = OpenThread(0x1fffff, 0, tid);
             if (h == 0) continue;
             t.teb = thread_teb(h);
+            const top = stack_top(t.teb);
             if (tid == fault_tid and fault_ctx.len != 0) {
-                add_thread(a, &t, fault_ctx);
+                add_thread(a, &t, fault_ctx, scratch, read_stack(fault_ctx, top, scratch));
             } else if (tid == me) {
                 const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
                 RtlCaptureContext(ctx.ptr);
-                add_thread(a, &t, ctx);
+                add_thread(a, &t, ctx, scratch, read_stack(ctx, top, scratch));
             } else {
                 const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
-                const was = SuspendThread(h);
-                if (was != 0xffffffff) {
+                // 挂起到恢复之间只调系统函数、不分配（见 read_stack）
+                if (SuspendThread(h) != 0xffffffff) {
                     _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
-                    if (GetThreadContext(h, ctx.ptr) != 0) add_thread(a, &t, ctx);
+                    const have = GetThreadContext(h, ctx.ptr) != 0;
+                    const got = if (have) read_stack(ctx, top, scratch) else 0;
                     _ = ResumeThread(h);
+                    if (have) add_thread(a, &t, ctx, scratch, got);
                 }
             }
             if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
