@@ -279,6 +279,15 @@ const Output = struct {
                 for id, i in n.args, [0..) { args[i] = self.values[id]; }
                 return intrinsics.emit_numeric(e, n.op, self.f.values.items[n.args[0]].ty, args[0..n.args.len]);
             },
+            .asm => |a| {
+                const vals = mem.alloc(e.names.allocator(), Val, a.args.len);
+                const tys = mem.alloc(e.names.allocator(), *Type, a.args.len);
+                for id, i in a.args, [0..) {
+                    vals[i] = self.values[id];
+                    tys[i] = self.f.values.items[id].ty;
+                }
+                return exprs.emit_asm(e, a.template, a.constraints, a.side_effects, v.ty, tys, vals);
+            },
             .intrinsic => |it| {
                 const vals = mem.alloc(e.names.allocator(), Val, it.args.len);
                 const tys = mem.alloc(e.names.allocator(), *Type, it.args.len);
@@ -393,9 +402,18 @@ const Output = struct {
             },
             .enum_cast => |c| return exprs.enum_cast(e, self.values[c.value].a.!, self.f.values.items[c.value].ty, v.ty, c.checked, v.span),
             .enum_name => |id| return exprs.enum_name(e, self.f.values.items[id].ty, self.values[id].a.!),
-            .resize => |c| return exprs.resize(e, self.values[c.value], self.f.values.items[c.value].ty, v.ty, e.value_type(v.ty), c.checked, v.span),
-            .int_to_float, .float_to_int_sat, .float_resize => |id| return exprs.float_cast(e, self.values[id], self.f.values.items[id].ty, v.ty, e.value_type(v.ty)),
+            // 向量逐个分量转：按分量的类型挑指令（同老路径的 cast_value）
+            .resize => |c| return exprs.resize(e, self.values[c.value], ir.lane(self.f.values.items[c.value].ty), ir.lane(v.ty), e.value_type(v.ty), c.checked, v.span),
+            .int_to_float, .float_to_int_sat, .float_resize => |id| return exprs.float_cast(e, self.values[id], ir.lane(self.f.values.items[id].ty), ir.lane(v.ty), e.value_type(v.ty)),
             .bit_cast => |id| return .{ .a = e.api.build_bit_cast(e.b, self.values[id].a, e.value_type(v.ty), "") },
+            .array_vector => |id| { // 同老路径：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
+                const src = self.values[id].a.!;
+                if (v.ty.data == .vector) return .{ .a = e.load_vector(src, v.ty, e.align_of(v.ty.data.vector.elem)) };
+                const vt = self.f.values.items[id].ty;
+                const slot = e.new_slot(v.ty, "arr");
+                e.store_vector(slot, vt, src, e.align_of(vt.data.vector.elem));
+                return .{ .a = slot };
+            },
             .bool_to_int => |id| return .{ .a = e.api.build_z_ext(e.b, self.values[id].a, e.value_type(v.ty), "") },
             .none => return self.wrap(v.ty, null, e.bool_const(false), result),
             .some => |id| return self.wrap(v.ty, id, e.bool_const(true), result),
@@ -413,6 +431,7 @@ const Output = struct {
                 return e.load(exprs.optional_addr(e, t, opt.a.!, u.checked, false, v.span), v.ty);
             },
             .unit, .uninitialized => return .{},
+            .poison => return if (e.cat(v.ty) == .aggregate) .{ .a = e.new_slot(v.ty, "undef") } else exprs.poison(e, v.ty), // 聚合：一块没写的栈
             .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.!),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
             .success => |item| return self.wrap(v.ty, item, e.api.const_int(e.int_t(16), 0, 0), result),
@@ -529,7 +548,7 @@ const Output = struct {
         switch (b.end) {
             .open => unreachable,
             .unreachable_ => {
-                if (e.opts.checks) e.panic("reached unreachable code", b.span);
+                if (e.opts.checks and !e.cur.!.naked) e.panic("reached unreachable code", b.span); // 裸函数没有栈帧：不调 panic
                 _ = e.api.build_unreachable(e.b);
             },
             .missing_case => stmts.missing_case(e, b.span),
@@ -553,7 +572,13 @@ const Output = struct {
                 if (e.sret) |dst| e.store(dst, self.f.ret, self.values[id]);
                 stmts.return_value(e, self.f.ret, self.values[id]);
             },
-            .jump => |dest| e.br(self.edge(dest)),
+            .jump => |dest| {
+                const to = self.edge(dest);
+                const br = e.api.build_br(e.b, to);
+                if (dest.latch) |w| { // 回边：循环属性
+                    if (stmts.loop_md(e, w)) |md| stmts.set_loop(e, br, md);
+                }
+            },
             .branch => |c| _ = e.api.build_cond_br(e.b, self.values[c.cond].a, self.edge(c.yes), self.edge(c.no)),
         }
     }

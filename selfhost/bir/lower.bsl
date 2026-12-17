@@ -47,6 +47,7 @@ const Builder = struct {
 
     fn find(self: *Builder, l: *hir.Local) !*Binding {
         for *b in self.locals.items { if (b.local == l) return b; }
+        self.note = l.name;
         return error.local;
     }
 
@@ -312,7 +313,12 @@ const Builder = struct {
                     self.unsupported(x.ty);
                     return error.type;
                 }
-                return self.emit_op(x, .{ .record = try self.arguments(fields, true) });
+                const ids = try self.arguments(fields, true);
+                // 编译期才有的字段（type、anyval：#fields / #params 的项）运行时没有内容：那一格放 poison
+                for f, i in x.ty.data.struct_.fields.items, [0..) {
+                    if (ir.compile_time_only(f.ty)) ids[i] = self.f.put(self.bb, f.ty, x.span, .poison);
+                }
+                return self.emit_op(x, .{ .record = ids });
             },
             .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
@@ -343,7 +349,7 @@ const Builder = struct {
                 .float_resize => return self.emit_op(x, .{ .float_resize = try self.expr(c.value) }),
                 .bool_to_int => return self.emit_op(x, .{ .bool_to_int = try self.expr(c.value) }),
                 .int_to_enum => return self.emit_op(x, if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast),
-                .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast),
+                .int_resize => return self.emit_op(x, if (ir.integer(ir.lane(x.ty)) and (ir.integer(ir.lane(c.value.ty)) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast),
                 .reinterpret => {
                     if (c.value.ty.data == .error_set and x.ty.is_int()) return self.emit_op(x, .{ .error_number = try self.expr(c.value) });
                     if (ir.bit_castable(c.value.ty, x.ty)) return self.emit_op(x, .{ .bit_cast = try self.expr(c.value) }); // decimal / fixed ⇄ 同宽的整数
@@ -361,6 +367,7 @@ const Builder = struct {
                     return self.emit_op(x, .{ .freeze = id });
                 },
                 .error_set => return self.emit_op(x, .{ .widen_error = try self.expr(c.value) }),
+                .array_vector => return self.emit_op(x, .{ .array_vector = try self.expr(c.value) }),
                 else => {
                     self.note = #tag_name(c.kind);
                     return error.cast;
@@ -376,7 +383,7 @@ const Builder = struct {
                 if (stored(x)) return self.emit_op(x, .{ .load = try self.address(x) });
                 return self.emit_op(x, .{ .unwrap = .{ .value = try self.expr(o.opt), .checked = o.checked } });
             },
-            .undef => return self.emit_op(x, if (x.ty.data == .void_) .unit else return error.undefined_value),
+            .undef => return self.emit_op(x, if (x.ty.data == .void_) .unit else .poison),
             .error_name => |src| return self.emit_op(x, .{ .error_text = try self.expr(src) }),
             .error_const => |name| return self.emit_op(x, .{ .error_name = name }),
             .err_wrap_ok => |src| return self.emit_op(x, .{ .success = if (src) |item| (try self.expr(item)) else null }),
@@ -455,8 +462,9 @@ const Builder = struct {
                 }
                 return self.emit_op(x, .{ .assertion = .{ .ok, .kind = ex.kind, .text = ex.text } });
             },
-            .asm => return error.assembly,
-            .rat, .type_value, .make_type => return error.compile_time,
+            .asm => |a| return self.emit_op(x, .{ .asm = .{ .template = a.template, .constraints = a.constraints, .args = try self.arguments(a.args), .side_effects = a.side_effects } }),
+            .type_value, .make_type => return self.emit_op(x, .poison), // 只在编译期有（同老路径给 poison）
+            .rat => return error.compile_time,
         }
     }
 
@@ -636,14 +644,17 @@ const Builder = struct {
     }
 
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
-        if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
         const body = w.body ?? return error.loop;
+        const attrs: ?*hir.While = if (w.unroll != 0 or w.vectorize >= 0) w else null; // @vectorize(.independent) 的访问组老路径也不生成
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len });
         defer _ = self.loops.pop();
         // 字符串和带守卫的 switch 只有出口，没有回边。
         if (w.once) {
-            if (w.cond != null or w.cont != null) return error.loop;
+            if (w.cond != null or w.cont != null) {
+                self.note = "once with a condition or a step";
+                return error.loop;
+            }
             try self.scoped(body);
             if (self.open()) (try self.jump(w, true));
             try self.merge(self.loops.items[slot].breaks.items, span);
@@ -695,7 +706,7 @@ const Builder = struct {
             if (self.open()) {
                 const back = mem.alloc(self.f.a, Id, carried.items.len);
                 for index, k in carried.items, [0..) { back[k] = self.locals.items[index].id; }
-                self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
+                self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back, .latch = attrs } });
             }
         }
         try self.merge(self.loops.items[slot].breaks.items, span);
@@ -726,6 +737,13 @@ const Builder = struct {
             .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d.action, .on_error = d.on_error, .scope = self.f.scope }),
             .return_ => |r| (try self.return_stmt(s.span, r)),
             .block => |blk| {
+                if (blk.flat) { // 解构声明：拆出来的变量留在这一层
+                    for x in blk.stmts.items {
+                        if (!self.open()) break;
+                        try self.stmt(x);
+                    }
+                    return;
+                }
                 const scope = self.f.scope;
                 const count = self.locals.items.len;
                 defer {
@@ -759,7 +777,10 @@ const Builder = struct {
                 } else if (!l.hidden) return error.undefined_local;
                 self.locals.push(self.f.a, b);
                 if (l.step_capture) {
-                    if (self.loops.items.len == 0 or l.is_mut) return error.loop;
+                    if (self.loops.items.len == 0 or l.is_mut) {
+                        self.note = "mutable step capture";
+                        return error.loop;
+                    }
                     const loop = &self.loops.items[^1];
                     loop.captures.push(self.f.a, b);
                     loop.capture_scope = self.f.scope;
@@ -768,6 +789,7 @@ const Builder = struct {
             .assign => |x| {
                 if (x.lhs.data != .local or x.lhs.data.local.needs_storage) {
                     const dst = try self.address(x.lhs);
+                    if (x.rhs.data == .undef) return; // = undefined：不写（内存里是什么就是什么，同老路径）
                     self.write(dst, try self.expr(x.rhs), s.span);
                     return;
                 }
@@ -791,7 +813,7 @@ const Builder = struct {
 // note：退回时补充说明（哪个类型、哪个内建）
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool, note: ?*[]const u8 = null) !ir.Function {
     const sig = src.ty.!.data.function;
-    if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic) return error.signature;
+    if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.variadic) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math ?? false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
     errdefer if (note) |n| { n.* = builder.note; };
@@ -806,6 +828,10 @@ pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, chec
     }
     try builder.block(src.body.!);
     if (builder.open()) {
+        if (src.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）
+            f.finish(builder.bb, src.body.!.span, .unreachable_);
+            return f;
+        }
         if (sig.ret.data != .void_) return error.fallthrough;
         f.finish(builder.bb, src.body.!.span, .ret_void);
     }

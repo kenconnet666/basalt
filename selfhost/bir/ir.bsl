@@ -88,6 +88,7 @@ pub const Op = union(enum) {
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
     intrinsic: Intrinsic,
+    asm: struct { template: []const u8, constraints: []const u8, args: []const Id, side_effects: bool }, // #asm：模板、约束串已经是 LLVM 的写法
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
     len: Id,
@@ -108,6 +109,7 @@ pub const Op = union(enum) {
     float_to_int_sat: Id, // 向零截断，越界饱和，NaN 取零
     float_resize: Id,
     bit_cast: Id,
+    array_vector: Id, // [N]T ⇄ #Vector(N, T)：按内存里的样子读写
     bool_to_int: Id,
     error_number: Id, // 错误的全程序编号，固定为 u16。
     enum_name: Id,
@@ -127,6 +129,7 @@ pub const Op = union(enum) {
     project: struct { base: Id, index: u32, checked: bool },
     unit,
     uninitialized, // 只占结构体字段或数组元素的位置，不能作为已求值的操作数。
+    poison, // undefined 当值（没有用的值：读它的结果不定）
     error_name: []const u8,
     error_text: Id,
     widen_error: Id,
@@ -157,7 +160,8 @@ pub const Op = union(enum) {
 // 普通层的 span 指向局部声明，展开层指向调用点，callee 提供函数名和定义文件。
 pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null };
 pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
-pub const Edge = struct { target: Id, args: []const Id = &.{} };
+// latch：回到循环开头的那条边带着循环（@unroll / @vectorize 的属性挂在它上面，同老路径的 llvm.loop）
+pub const Edge = struct { target: Id, args: []const Id = &.{}, latch: ?*hir.While = null };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
 pub const Case = struct {
@@ -223,6 +227,8 @@ pub fn integer(t: *Type) bool {
 // 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
 // packed struct 和它底下的整数（或者同宽的另一个 packed struct）值就是同一个 iN，宽度不必是整字节
 pub fn bit_castable(from: *Type, to: *Type) bool {
+    // 向量和矩阵：分量一样、个数一样就是同一个 <N x T>
+    if (from.data == .vector and to.data == .vector) return from.data.vector.elem == to.data.vector.elem and from.data.vector.len == to.data.vector.len;
     if (packed_struct(from) or packed_struct(to)) return value_bits(from) != 0 and value_bits(from) == value_bits(to);
     const width = bit_width(from);
     return width != 0 and width == bit_width(to);
@@ -243,11 +249,9 @@ fn bit_width(t: *Type) u32 {
     return 0;
 }
 
-// 宽整数的普通运算和原子操作分开接入。后者还需要逐目标验证对齐和运行时支持。
+// 原子操作的类型同检查器（128 位的由生成按目标落成 cmpxchg16b / casp 或者库函数，同老路径的 emit_atomic）
 pub fn atomic_type(t: *Type) bool {
-    if (!passable(t) or !hir.atomic_type(t)) return false;
-    if (int_repr(t)) |repr| return repr.data.int.bits <= 64;
-    return true;
+    return passable(t) and hir.atomic_type(t);
 }
 
 pub fn arithmetic(t: *Type) bool {
@@ -266,8 +270,9 @@ pub fn switch_key(t: *Type) bool {
     return integer(t) or (enumeration(t) and !flags(t)) or t.data == .bool_ or t.data == .error_set;
 }
 
+// 大小比较：整数、浮点、枚举（按它的整数，derive 的 operator< 用）；== / != 还收别的标量、可空的指针、字符串
 pub fn comparable(t: *Type, op: hir.CmpOp) bool {
-    return integer(t) or t.data == .float or ((op == .eq or op == .ne) and (scalar(t) or t.is_optional_pointer() or is_string(t)));
+    return integer(t) or t.data == .float or enumeration(t) or ((op == .eq or op == .ne) and (scalar(t) or t.is_optional_pointer() or is_string(t)));
 }
 
 pub fn callback(t: *Type) ?*Type {
@@ -299,6 +304,10 @@ pub fn scalar(t: *Type) bool {
     return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed or packed_struct(t);
 }
 
+pub fn compile_time_only(t: *Type) bool {
+    return t.data == .meta or t.data == .anyval;
+}
+
 pub fn packed_struct(t: *Type) bool {
     return t.data == .struct_ and t.data.struct_.backing != null;
 }
@@ -312,6 +321,7 @@ pub fn passable(t: *Type) bool {
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,
         .vector => |v| scalar(v.elem), // 向量、矩阵：按值（SSA），分量是标量
+        .meta, .anyval => true, // type、anyval 的值：只在编译期有，运行时没有内容（展开的 for 里 #params 的项带着它）
         else => scalar(t),
     };
 }

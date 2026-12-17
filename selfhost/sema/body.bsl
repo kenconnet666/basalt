@@ -3106,6 +3106,7 @@ fn destructure_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rhs = null;
     }
     const out = new_block(b, n.span);
+    out.flat = true;
     destructure(b, v.pattern.!, rhs, out, !v.is_const);
     return st(b, n.span, .{ .block = out });
 }

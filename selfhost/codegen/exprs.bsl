@@ -1210,18 +1210,30 @@ fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
 
 // #asm（syntax.md 第 19.3 节）：输入按值的类型传，输出是返回值；模板、约束串检查时已经转成 LLVM 的写法
 fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
+    const al = e.names.allocator();
+    const tys = mem.alloc(al, *Type, a.args.len);
+    const vs = mem.alloc(al, Val, a.args.len);
+    for arg, i in a.args, [0..) {
+        vs[i] = value(e, arg);
+        tys[i] = arg.ty;
+    }
+    return emit_asm(e, a.template, a.constraints, a.side_effects, x.ty, tys, vs);
+}
+
+// 实参都算好了的 #asm（HIR、BIR 两条路径共用）
+pub fn emit_asm(e: *Emitter, template: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type, vals: []const Val) Val {
     const api = e.api;
     const al = e.names.allocator();
-    const ps = mem.alloc(al, ?*llvm.Type, a.args.len);
-    const vs = mem.alloc(al, ?*llvm.Value, a.args.len);
-    for arg, i in a.args, [0..) {
-        vs[i] = value(e, arg).a.!;
-        ps[i] = e.value_type(arg.ty);
+    const ps = mem.alloc(al, ?*llvm.Type, tys.len);
+    const vs = mem.alloc(al, ?*llvm.Value, tys.len);
+    for t, i in tys, [0..) {
+        vs[i] = vals[i].a.!;
+        ps[i] = e.value_type(t);
     }
-    const void_out = x.ty.data == .void_;
-    const fty = api.function_type(if (void_out) e.void_t() else e.value_type(x.ty), ps.ptr, a.args.len as u32, 0);
-    const ia = api.get_inline_asm(fty, a.template.ptr, a.template.len, a.constraints.ptr, a.constraints.len, if (a.side_effects) 1 else 0, 0, .att, 0);
-    const r = api.build_call2(e.b, fty, ia, vs.ptr, a.args.len as u32, "");
+    const void_out = out.data == .void_;
+    const fty = api.function_type(if (void_out) e.void_t() else e.value_type(out), ps.ptr, tys.len as u32, 0);
+    const ia = api.get_inline_asm(fty, template.ptr, template.len, constraints.ptr, constraints.len, if (side_effects) 1 else 0, 0, .att, 0);
+    const r = api.build_call2(e.b, fty, ia, vs.ptr, tys.len as u32, "");
     return if (void_out) .{} else .{ .a = r };
 }
 

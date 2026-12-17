@@ -177,7 +177,7 @@ const Check = struct {
         const init = try self.definition(id, at);
         if (t.data == .void_) return init.ty == t and init.op == .unit;
         if (init.op == .slot or init.op == .address) return error.operand;
-        return init.ty == t;
+        return init.ty == t or (ir.compile_time_only(init.ty) and ir.compile_time_only(t)); // type、anyval 的值运行时没有内容
     }
 
     fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {
@@ -424,6 +424,10 @@ const Check = struct {
                 }
             },
             .atomic => |a| (try self.atomic(a, at, v.ty)),
+            .asm => |a| { // 操作数的类型检查器查过（整数、浮点、指针、向量）
+                for id0 in a.args { _ = try self.use(id0, at); }
+                if (!ir.result(v.ty)) return error.type;
+            },
             .intrinsic => |it| { // 各实参的类型由检查器查过：这里只查实参都在、和常量对得上、结果能当值
                 if (it.consts.len != it.args.len) return error.arity;
                 for id0 in it.args { _ = try self.use(id0, at); }
@@ -492,18 +496,38 @@ const Check = struct {
                     if (!can_requalify(t.data.optional, v.ty.data.optional)) return error.type;
                 } else if (!can_requalify(t, v.ty)) return error.type;
             },
+            // 数的转换：向量逐个分量转（形状一样，下面按分量查）
             .resize => |c| {
-                const from = try self.use(c.value, at);
-                if (!ir.integer(v.ty) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
+                const whole = try self.use(c.value, at);
+                if (!ir.same_shape(whole, v.ty)) return error.type;
+                const from = ir.lane(whole);
+                if (!ir.integer(ir.lane(v.ty)) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
             },
-            .int_to_float => |src| if (v.ty.data != .float or !ir.integer(try self.use(src, at))) return error.type,
-            .float_to_int_sat => |src| if (!ir.integer(v.ty) or (try self.use(src, at)).data != .float) return error.type,
+            .int_to_float => |src| {
+                const whole = try self.use(src, at);
+                if (!ir.same_shape(whole, v.ty) or ir.lane(v.ty).data != .float or !ir.integer(ir.lane(whole))) return error.type;
+            },
+            .float_to_int_sat => |src| {
+                const whole = try self.use(src, at);
+                if (!ir.same_shape(whole, v.ty) or !ir.integer(ir.lane(v.ty)) or ir.lane(whole).data != .float) return error.type;
+            },
             .float_resize => |src| {
-                const from = try self.use(src, at);
-                if (v.ty.data != .float or from.data != .float or v.ty == from) return error.type;
+                const whole = try self.use(src, at);
+                const from = ir.lane(whole);
+                const to = ir.lane(v.ty);
+                if (!ir.same_shape(whole, v.ty) or to.data != .float or from.data != .float or to == from) return error.type;
             },
-            .bool_to_int => |src| if (!ir.integer(v.ty) or (try self.use(src, at)).data != .bool_) return error.type,
+            .bool_to_int => |src| {
+                const whole = try self.use(src, at);
+                if (!ir.same_shape(whole, v.ty) or !ir.integer(ir.lane(v.ty)) or ir.lane(whole).data != .bool_) return error.type;
+            },
             .bit_cast => |src| if (!ir.bit_castable(try self.use(src, at), v.ty)) return error.type,
+            .array_vector => |src| {
+                const from = try self.use(src, at);
+                const arr = if (from.data == .array) from else v.ty;
+                const vec = if (from.data == .array) v.ty else from;
+                if (arr.data != .array or vec.data != .vector or arr.data.array.elem != vec.data.vector.elem or arr.data.array.len != vec.data.vector.len) return error.type;
+            },
             .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
             .error_number => |src| {
                 if (!ir.integer(v.ty) or v.ty.data.int.is_signed or v.ty.data.int.is_size or v.ty.data.int.bits != 16) return error.type;
@@ -524,7 +548,7 @@ const Check = struct {
                 if (t.data != .optional or t.data.optional != v.ty) return error.type;
             },
             .unit => if (v.ty.data != .void_) return error.type,
-            .uninitialized => if (!ir.passable(v.ty)) return error.type,
+            .uninitialized, .poison => if (!ir.passable(v.ty)) return error.type,
             .error_text => |id0| {
                 if ((try self.use(id0, at)).data != .error_set or v.ty.data != .slice) return error.type;
                 const elem = v.ty.data.slice.elem;
