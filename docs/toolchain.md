@@ -34,6 +34,23 @@
 
 ## 3. 六个阶段
 
+### 剩下的顺序（用户 2026-12-17 定，照推荐）
+
+终点是只剩机器码和操作系统的底层接口：Windows 只调 kernel32 / ntdll，Linux 直接系统调用；LLVM、clang、lld 成为可选组件（release 的高级优化、编别人的 C 源码、别的架构的对照）。
+每步保留老路径做对照、能回退；①②③ 互不依赖，在不同的工作树并行做，各自测过后合进主线，全量 CI 在主分支上跑一次。
+
+| 顺序 | 做什么 | 怎么做 | 做完的标准 |
+|---|---|---|---|
+| ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | `test-cases` 加 `--bir` 统计退回老路径的函数和原因，按次数补缺口（向量、变参、闭包、强制尾调用……）；默认切到 BIR，删掉 HIR 直接生成 LLVM IR 的代码；ABI、目标相关的从 LLVM 生成里拆出来 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
+| ② C 的调用约定用 basalt 算 | 现在每个 extern 的传法由 clang 的 CodeGen 算（`hir.CPlan`） | SysV x86-64 的参数分类和 Win64 的规则用 basalt 写（参考 clang 的 `X86_64ABIInfo`、Zig 的 `x86_64/abi.zig`），先和 clang 的结果逐个对拍 | `c_abi`、`aggregate` 等用例对拍一致，关掉 clang 这一路 |
+| ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`（顺便做按需保存寄存器、call / ret 配对）；崩溃处理、平台初始化、热重载线程进 `std.sys` / `std.diag`；libbacktrace 换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
+| ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS 进 `std.sys.startup`）；std 剩下的 libc 调用换成 OS 接口；memcpy、memset、`__chkstk`、浮点转换等内建用 basalt 写；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
+| ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；接上 `selfhost/object` 的写出器；debug 档先切过来，release 仍用 LLVM；同一套用例和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
+| ⑥ 自己的链接器（第五阶段） | 取代 lld | 先静态链自己的目标文件：PE 直接生成 kernel32 / ntdll 的导入表，Linux 出不依赖 libc 的静态 ELF；再补归档、TLS、弱符号、节回收、PDB；同一批目标文件和 lld 对比 | 链接不再需要 lld |
+| ⑦ 独立自举验收 | | 干净的机器只放种子和系统：自己的后端和链接器编出自己 | 第二级、第三级一致；LLVM、clang、lld 都是可选的 |
+
+之后是第六阶段：BIR 上的优化，其他架构各自立项。
+
 ### 第一阶段　运行时和组件发现
 
 先给每个 `bs_*` 入口标出调用方、链接名、目标、异常上下文和旧种子是否依赖。保持导出符号和参数布局，逐组替换后用同一批输入对拍。
