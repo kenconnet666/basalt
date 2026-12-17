@@ -262,11 +262,10 @@ pub const Dwarf = struct {
 
     pub fn open(a: mem.Allocator, s: Sections) !Dwarf {
         var units = List(Unit).init(a);
-        const rollback: Fn() void = || => {
+        errdefer {
             for u in units.items { free_abbrevs(a, u.abbrevs); }
             units.deinit();
-        };
-        errdefer rollback();
+        }
         var cur = Cursor{ .order = s.order, .b = s.info };
         while (!cur.eof()) {
             const off = cur.at;
@@ -1184,26 +1183,26 @@ fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
 // 缩写表：编号一般是 1、2、3… 连着的；不连着的不支持
 fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) ![]Abbrev {
     var out = List(Abbrev).init(a);
-    const rollback: Fn() void = || => {
+    errdefer {
         for ab in out.items { mem.free(a, ab.attrs); }
         out.deinit();
-    };
+    }
     var cur = Cursor{ .b = sec, .at = off };
     while (true) {
         const code = cur.uleb();
-        if (cur.bad) { rollback(); return error.bad_dwarf; };
+        if (cur.bad) return error.bad_dwarf;
         if (code == 0) break;
-        if (code != out.items.len as u64 + 1) { rollback(); return error.unsupported; };
+        if (code != out.items.len as u64 + 1) return error.unsupported;
         const tag = cur.uleb();
         const children = cur.u8_() != 0;
         var attrs = List(AbbrevAttr).init(a);
+        errdefer attrs.deinit();
         while (true) {
             const name = cur.uleb();
             const form = cur.uleb();
             var implicit: i64 = 0;
             if (form == 0x21) implicit = cur.sleb();
-            if (cur.bad) { attrs.deinit(); rollback();
-                return error.bad_dwarf; };
+            if (cur.bad) return error.bad_dwarf;
             if (name == 0 and form == 0) break;
             attrs.push(.{ .name, .form, .implicit });
         }

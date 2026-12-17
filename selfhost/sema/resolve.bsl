@@ -271,11 +271,10 @@ pub fn resolve(c: *Checker, s: *Symbol) void {
 fn resolve_symbol(c: *Checker, s: *Symbol) void {
     // 最外层的声明解析完（它的状态已经是 done）再解析排着的类型：先写在这里，最后才跑
     c.w.resolve_depth += 1;
-    const release_value: Fn() void = || => {
+    defer {
         c.w.resolve_depth -= 1;
         if (c.w.resolve_depth == 0) settle_pending(c.w);
-    };
-    defer release_value();
+    }
     const x = Ctx{ .c }; // 模块里的声明不带谁的泛型绑定
     if (s.state == .resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
@@ -289,66 +288,66 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         return;
     }
     s.state = .resolving;
-    const run_resolve_symbol: Fn() void = || => { // LSP：名字的声明（import 的别名：用到目标）
-        switch (s.kind) {
-            .type => type_decl(x, s, s.decl.!.data.var_decl), // 类型上的属性在 apply_type_attrs 里
-            .fn_ => {
-                const f = s.decl.!.data.fn_decl;
-                if (is_operator_name(f.name) and !s.op) {
-                    if (f.name[8..] == "|>") {
-                        report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
-                    } else {
-                        report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left; only the symbol operators such as '⊗' '∪' '**' can be module functions)");
-                    }
+    defer {
+        code_index.index_symbol(c, s); // LSP：名字的声明（import 的别名：用到目标）
+        s.state = .done;
+    }
+    // LSP：名字的声明（import 的别名：用到目标）
+    switch (s.kind) {
+        .type => type_decl(x, s, s.decl.!.data.var_decl), // 类型上的属性在 apply_type_attrs 里
+        .fn_ => {
+            const f = s.decl.!.data.fn_decl;
+            if (is_operator_name(f.name) and !s.op) {
+                if (f.name[8..] == "|>") {
+                    report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
+                } else {
+                    report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left; only the symbol operators such as '⊗' '∪' '**' can be module functions)");
                 }
-                if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
-                if (!s.generic and f.where.len != 0)
-                    report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
-                if (s.generic) return; // 模板：用到时按实参展开
-                const func = new_function(x, f, null, true);
-                s.func = func;
-                resolve_signature(c.w, func);
-            },
-            .global => {
-                const v = s.decl.!.data.var_decl;
-                if (v.is_const and v.ty == null) {
-                    if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
-                        s.kind = .type;
-                        s.ty = t;
-                        name_instance(c, t, v.name);
-                        return;
-                    }
-                    // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
-                    if (v.value) |val| {
-                        const fa = alias_fn(x, val);
-                        if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
-                            s.kind = .alias;
-                            s.target = target;
-                            return;
-                        }
-                        if (fa.func) |func| { // 类型里的函数
-                            s.kind = .fn_;
-                            s.func = func;
-                            return;
-                        }
-                    }
-                }
-                resolve_global(x, s, null);
-            },
-            // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
-            .alias => {
-                if (s.op) {
-                    op_import(x, s);
+            }
+            if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
+            if (!s.generic and f.where.len != 0)
+                report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
+            if (s.generic) return; // 模板：用到时按实参展开
+            const func = new_function(x, f, null, true);
+            s.func = func;
+            resolve_signature(c.w, func);
+        },
+        .global => {
+            const v = s.decl.!.data.var_decl;
+            if (v.is_const and v.ty == null) {
+                if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
+                    s.kind = .type;
+                    s.ty = t;
+                    name_instance(c, t, v.name);
                     return;
                 }
-                if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
-            },
-            .ctor, .module, .builtin_module => {},
-        }
-    };
-    run_resolve_symbol();
-    code_index.index_symbol(c, s);
-    s.state = .done;
+                // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
+                if (v.value) |val| {
+                    const fa = alias_fn(x, val);
+                    if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
+                        s.kind = .alias;
+                        s.target = target;
+                        return;
+                    }
+                    if (fa.func) |func| { // 类型里的函数
+                        s.kind = .fn_;
+                        s.func = func;
+                        return;
+                    }
+                }
+            }
+            resolve_global(x, s, null);
+        },
+        // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
+        .alias => {
+            if (s.op) {
+                op_import(x, s);
+                return;
+            }
+            if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
+        },
+        .ctor, .module, .builtin_module => {},
+    }
 }
 
 // const Name = struct { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析

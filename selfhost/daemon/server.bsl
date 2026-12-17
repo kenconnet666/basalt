@@ -77,45 +77,42 @@ fn watch(st: *State) void {
 
 fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var reader = protocol.Reader{ .s };
     var dir: []const u8 = ".";
     var vars = List([]const u8).init(al);
+    defer vars.deinit();
     var argv = List([]const u8).init(al);
-    const run_handle: Fn() void = || => {
-        argv.push("basalt");
-        while (true) {
-            const f = reader.next(al);
-            if (f == null) return; // 客户端走了
-            switch (f.kind) {
-                protocol.cwd => dir = f.data,
-                protocol.env => vars.push(f.data),
-                protocol.arg => argv.push(f.data),
-                protocol.go => break,
-                else => return,
-            }
+    defer argv.deinit();
+    argv.push("basalt");
+    while (true) {
+        const f = reader.next(al);
+        if (f == null) return; // 客户端走了
+        switch (f.kind) {
+            protocol.cwd => dir = f.data,
+            protocol.env => vars.push(f.data),
+            protocol.arg => argv.push(f.data),
+            protocol.go => break,
+            else => return,
         }
-        use_env(al, vars.items);
-        // 这次请求里再起的 basalt（测试程序、工作区的成员、请客户端跑的程序里又调 basalt）不再连常驻进程：它一次只处理一个请求、
-        // 正等着外层这个做完，连上去就卡住了。子进程继承这个变量，请客户端跑程序时也带过去（protocol.Remote.run 发的是这时的环境变量）
-        process.set_env("BASALT_DAEMON", "0") catch {};
-        var remote = protocol.Remote{ .s, .reader = &reader };
-        process.set_cwd(dir) catch {
-            remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n"));
-            remote.write(protocol.exit, "1");
-            return;
-        };
-        io.redirect_output(protocol.forward_output, &remote);
-        protocol.remote = &remote;
-        const code = command(a, argv.items);
-        protocol.remote = null;
-        io.redirect_output(null, null);
-        remote.write(protocol.exit, fmt.alloc_print(al, $"{code}"));
+    }
+    use_env(al, vars.items);
+    // 这次请求里再起的 basalt（测试程序、工作区的成员、请客户端跑的程序里又调 basalt）不再连常驻进程：它一次只处理一个请求、
+    // 正等着外层这个做完，连上去就卡住了。子进程继承这个变量，请客户端跑程序时也带过去（protocol.Remote.run 发的是这时的环境变量）
+    process.set_env("BASALT_DAEMON", "0") catch {};
+    var remote = protocol.Remote{ .s, .reader = &reader };
+    process.set_cwd(dir) catch {
+        remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n"));
+        remote.write(protocol.exit, "1");
+        return;
     };
-    run_handle();
-    argv.deinit();
-    vars.deinit();
-    arena.deinit();
+    io.redirect_output(protocol.forward_output, &remote);
+    protocol.remote = &remote;
+    const code = command(a, argv.items);
+    protocol.remote = null;
+    io.redirect_output(null, null);
+    remote.write(protocol.exit, fmt.alloc_print(al, $"{code}"));
 }
 
 // 换成客户端的环境变量：先删光再设（Windows 上 "=C:" 这类记各个盘当前目录的隐藏项 environ 不列，不动它们）

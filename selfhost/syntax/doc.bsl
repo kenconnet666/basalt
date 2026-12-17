@@ -357,10 +357,9 @@ fn block_open(f: *const LineIndex, close: u32) ?u32 {
 fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var parts = List(RawList(DocLine)).init(a); // 从下往上
     defer parts.deinit();
-    const release: Fn() void = || => {
+    defer {
         for *p in parts.items { p.deinit(a); }
-    };
-    defer release();
+    }
     var top = line;
     var l: u32 = line - 1;
     while (l >= 1) {

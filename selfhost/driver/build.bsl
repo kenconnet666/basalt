@@ -476,9 +476,9 @@ const Builder = struct {
         };
         api.dispose_target_machine(probe);
         var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
-        const release_value: Fn() void = || => { for *log in work.bir_logs { log.deinit(work.a); } };
-        defer release_value();
-        ;
+        defer {
+            for *log in work.bir_logs { log.deinit(work.a); }
+        }
         if (!compile_all(&work, &self.objs, al)) return false;
         prune_cache(al, self.cache.dir);
         if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return false;
@@ -809,7 +809,8 @@ fn compiler_stamp(al: mem.Allocator) []const u8 {
 }
 
 // 几个模块同时生成（build.md 第 4.3 节）：工作线程各有自己的 LLVMContext（每个模块一个）、TargetMachine 和 arena，
-// 从一个原子的下标里领模块；检查完的 World 只读。结果按模块的顺序排（链接的顺序和串行时一样）
+// 从一个原子的下标里领模块，大的先领（最长任务先做：大模块最后才开始的话，别的线程早闲了还得等它）；检查完的 World 只读。
+// 结果按模块的顺序排（链接的顺序和串行时一样，和领的先后无关）
 const Work = struct {
     a: mem.Allocator,
     l: *const emit.Llvm, // llvm-c 和中间层
@@ -826,6 +827,7 @@ const Work = struct {
     remarks_only: bool = false, // 只为收备注优化一遍（S032 的查）：不出目标文件
     tr: Trace = .{}, // --time-trace
     next: u32 = 0,
+    order: []const u32 = &.{}, // 领模块的先后：要生成的函数体大的在前
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
     bir_logs: []RawList(u8) = &.{},
@@ -843,6 +845,7 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     }
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
+    work.order = take_order(al, work.w, n, count > 1);
     var threads = List(thread.Thread(void)).init(al);
     defer threads.deinit();
     for _ in [1..count) {
@@ -851,17 +854,36 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     }
     work_loop(work); // 这个线程也干
     for *t in threads.items { t.join(); }
-    const release_value: Fn() void = || => { for r in results {
-        if (r) |x| mem.free(a, x);
-    } };
-    defer release_value();
-    ;
+    defer {
+        for r in results {
+            if (r) |x| mem.free(a, x);
+        }
+    }
     for *log in work.bir_logs { io.print(log.items); }
     if (#atomic_load(&work.failed, .acquire)) return false;
     for r in results {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
     }
     return true;
+}
+
+// 领模块的先后：一个线程时照模块的顺序；几个线程时按要生成的函数体（源码的长度，泛型实例各算一份）从大到小，一样大的照模块的顺序
+const Ranked = struct { weight: u64, unit: u32 };
+
+fn take_order(al: mem.Allocator, w: *const World, n: usize, by_size: bool) []u32 {
+    const order = mem.alloc(al, u32, n);
+    for *k, i in order, [0..) { k.* = i as u32; }
+    if (!by_size) return order;
+    const ranked = mem.alloc(al, Ranked, n);
+    for *r, i in ranked, [0..) { r.* = .{ .weight = 0, .unit = i as u32 }; }
+    for f in w.functions.items {
+        const body = f.decl.body ?? continue;
+        const u = hir.emit_unit(f);
+        if (u < n) ranked[u].weight += body.span.end - body.span.begin;
+    }
+    ranked.sort_by(|x, y| => x.weight > y.weight or (x.weight == y.weight and x.unit < y.unit));
+    for *k, r in order, ranked { k.* = r.unit; }
+    return order;
 }
 
 fn work_loop(work: *Work) void {
@@ -874,8 +896,9 @@ fn work_loop(work: *Work) void {
     };
     const n = work.w.prog.units.items.len as u32;
     while (true) {
-        const k = #atomic_rmw(&work.next, .add, 1, .relaxed);
-        if (k >= n or #atomic_load(&work.failed, .acquire)) break;
+        const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
+        if (i >= n or #atomic_load(&work.failed, .acquire)) break;
+        const k = work.order[i];
         var arena = mem.Arena.init(work.a);
         const al = arena.allocator();
         const obj = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[k].prefix}.o");
@@ -1014,13 +1037,14 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
 fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options, objs: []const []const u8, spv: []const u8) bool {
     const api = &lib.api;
     const ctx = api.context_create();
+    defer api.context_dispose(ctx);
     var dest: ?*llvm.Module = null;
-    const release_value: Fn() void = || => { if (dest) |m| api.dispose_module(m); };
+    defer {
+        if (dest) |m| api.dispose_module(m);
+    }
     for o in objs {
         const bytes = io.read_file(io.blocking(), al, o) catch {
             io.eprintln($"error: can't read {o}");
-            release_value();
-            api.context_dispose(ctx);
             return false;
         };
         const buf = api.create_memory_buffer_with_memory_range_copy(bytes.ptr, bytes.len, "module");
@@ -1028,8 +1052,6 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         if (api.parse_bitcode_in_context2(ctx, buf, &m) != 0 or m == null) {
             io.eprintln($"error: {o}: can't read the bitcode (a compiler bug)");
             api.dispose_memory_buffer(buf);
-            release_value();
-            api.context_dispose(ctx);
             return false;
         }
         if (dest == null) {
@@ -1037,13 +1059,11 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         } else if (api.link_modules2(dest, m) != 0) { // 链完 m 就没了
             io.eprintln($"error: linking the GPU modules failed (a compiler bug)");
             api.dispose_memory_buffer(buf);
-            release_value();
-            api.context_dispose(ctx);
             return false;
         }
         api.dispose_memory_buffer(buf);
     }
-    const m = dest ?? { release_value(); api.context_dispose(ctx); return false; };
+    const m = dest ?? return false;
     const inline_kind = api.get_enum_attribute_kind_for_name("alwaysinline", 12);
     const noinline_kind = api.get_enum_attribute_kind_for_name("noinline", 8);
     const optnone_kind = api.get_enum_attribute_kind_for_name("optnone", 7);
@@ -1063,48 +1083,33 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     }
     const tm = target.machine(api, opts.target, "", true) catch {
         io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-libs.yml)");
-        release_value();
-        api.context_dispose(ctx);
         return false;
     };
     target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {
         io.eprintln($"error: the optimizer failed on the GPU module");
-        api.dispose_target_machine(tm);
-        release_value();
-        api.context_dispose(ctx);
         return false;
     };
+    defer api.dispose_target_machine(tm);
     var why: ?[*:0]u8 = null;
     const bad = api.verify_module(m, .return_status, &why) != 0;
     if (why) |x| {
         if (bad) io.eprintln($"error: invalid GPU IR (a compiler bug): {c.span(x)}");
         api.dispose_message(x);
     }
-    if (bad) { api.dispose_target_machine(tm); release_value(); api.context_dispose(ctx); return false; };
+    if (bad) return false;
     if (opts.emit_llvm) write_ll(a, api, m, spv);
     const raw = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: emitting SPIR-V failed");
-        api.dispose_target_machine(tm);
-        release_value();
-        api.context_dispose(ctx);
         return false;
     };
+    defer mem.free(a, raw);
     const bytes = spirv.trim_interfaces(a, raw);
+    defer mem.free(a, bytes);
     io.blocking().make_path(io.path.parent(spv)) catch {};
     io.write_atomic(io.blocking(), al, spv, bytes) catch {
         io.eprintln($"error: can't write {spv}");
-        mem.free(a, bytes);
-        mem.free(a, raw);
-        api.dispose_target_machine(tm);
-        release_value();
-        api.context_dispose(ctx);
         return false;
     };
-    mem.free(a, bytes);
-    mem.free(a, raw);
-    api.dispose_target_machine(tm);
-    release_value();
-    api.context_dispose(ctx);
     return true;
 }
 

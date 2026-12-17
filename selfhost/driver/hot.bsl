@@ -292,21 +292,21 @@ const Session = struct {
             note("not patched (fix the errors and save again)");
             return;
         }
+        defer build.free_result(self.a, r);
         self.take_sources(r); // 新 import 的文件
         if (batch.reused) {
             note("no code changed (inputs unchanged)");
-            build.free_result(self.a, r);
             return;
         }
         if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)");
         if (batch.restart.items.len != 0) {
             note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ")})");
-            build.free_result(self.a, r);
             return;
         }
         // 还原也走启动版的入口。上轮已生效且本轮没变的入口不必再跳一次。
         var identical = batch.changed.count == self.applied.count;
         var revert: RawList([]const u8) = .{};
+        defer revert.deinit(batch.al);
         var previous = self.applied.iter();
         while (previous.next()) |f| {
             if (batch.changed.get(f.key)) |fingerprint| {
@@ -319,58 +319,51 @@ const Session = struct {
         if (identical) {
             self.remember(batch.input);
             note("no code changed");
-            revert.deinit(batch.al);
-            build.free_result(self.a, r);
             return;
         }
         batch.publish.items.sort();
         const changed = batch.publish.items;
         var req = List(u8).init(batch.al);
-        const run_patch: Fn() void = || => {
-            if (r.exe.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"dll {r.exe}\n"));
-            for n in changed { req.append_slice(fmt.alloc_print(batch.al, $"fn {n}\n")); }
-            for n in revert.items { req.append_slice(fmt.alloc_print(batch.al, $"revert {n}\n")); }
-            if (r.on_reload.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"reload {r.on_reload}\n"));
-            const txt = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.txt");
-            const done = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.done");
-            var blk = io.blocking();
-            io.write_atomic(blk, batch.al, txt, req.items) catch {
-                note($"can't write {txt}");
-                return;
-            };
-            // 运行时严格按序读取。只有成功发布的请求占用序号，编译失败和空改动不占。
-            self.patches = no;
-            // 等程序里的热重载线程装好（它每 50 ms 看一次）
-            var i: u32 = 0;
-            while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
-            const reply = io.read_file(blk, batch.al, done) catch {
-                note("the program didn't take the patch (is it still running?)");
-                return;
-            };
-            if (reply.trim() != "ok") {
-                note($"patch failed: {reply.trim()}");
-                return;
-            }
-            self.remember(batch.input);
-            var added = batch.added.iter();
-            while (added.next()) |e| {
-                self.signatures.put(self.al, mem.dupe(self.al, u8, e.key), mem.dupe(self.al, u8, e.value));
-            }
-            self.clear_applied();
-            var installed = batch.changed.iter();
-            while (installed.next()) |entry| {
-                self.applied.put(self.a, mem.dupe(self.a, u8, entry.key), mem.dupe(self.a, u8, entry.value));
-            }
-            const shown = changed[0..#min(changed.len, 5)];
-            const more = if (changed.len > 5) ", …" else "";
-            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})");
-            const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ")}{more}");
-            note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(batch.al, t0)}{names}");
+        defer req.deinit();
+        if (r.exe.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"dll {r.exe}\n"));
+        for n in changed { req.append_slice(fmt.alloc_print(batch.al, $"fn {n}\n")); }
+        for n in revert.items { req.append_slice(fmt.alloc_print(batch.al, $"revert {n}\n")); }
+        if (r.on_reload.len != 0) req.append_slice(fmt.alloc_print(batch.al, $"reload {r.on_reload}\n"));
+        const txt = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.txt");
+        const done = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.done");
+        var blk = io.blocking();
+        io.write_atomic(blk, batch.al, txt, req.items) catch {
+            note($"can't write {txt}");
+            return;
         };
-        run_patch();
-        req.deinit();
-        revert.deinit(batch.al);
-        build.free_result(self.a, r);
+        // 运行时严格按序读取。只有成功发布的请求占用序号，编译失败和空改动不占。
+        self.patches = no;
+        // 等程序里的热重载线程装好（它每 50 ms 看一次）
+        var i: u32 = 0;
+        while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
+        const reply = io.read_file(blk, batch.al, done) catch {
+            note("the program didn't take the patch (is it still running?)");
+            return;
+        };
+        if (reply.trim() != "ok") {
+            note($"patch failed: {reply.trim()}");
+            return;
+        }
+        self.remember(batch.input);
+        var added = batch.added.iter();
+        while (added.next()) |e| {
+            self.signatures.put(self.al, mem.dupe(self.al, u8, e.key), mem.dupe(self.al, u8, e.value));
+        }
+        self.clear_applied();
+        var installed = batch.changed.iter();
+        while (installed.next()) |entry| {
+            self.applied.put(self.a, mem.dupe(self.a, u8, entry.key), mem.dupe(self.a, u8, entry.value));
+        }
+        const shown = changed[0..#min(changed.len, 5)];
+        const more = if (changed.len > 5) ", …" else "";
+        const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})");
+        const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ")}{more}");
+        note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(batch.al, t0)}{names}");
     }
 };
 

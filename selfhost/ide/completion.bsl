@@ -228,8 +228,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
             defer probe.deinit();
             var an: ?*Analysis = null;
-            const release: Fn() void = || => { if (an) |x| x.destroy(); };
-            defer release();
+            defer { if (an) |x| x.destroy(); }
             for suffix in ([_][]const u8{ "", ";" }) {
                 probe.items.clear();
                 probe.hit = false;

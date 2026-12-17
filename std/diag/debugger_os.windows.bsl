@@ -105,67 +105,66 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         cmd.append_slice(args);
     }
     const wcmd = wide(a, cmd.items) ?? return error.launch_failed;
+    defer mem.free(a, wcmd);
     var si: [112]u8 = undefined; // STARTUPINFOEXW
     for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
     var writer: isize = 0;
-    var attrs: ?[]u8 = null;
-    const release: Fn() void = || => { if (attrs) |v| {
-        DeleteProcThreadAttributeList(v.ptr);
-        mem.free(a, v);
-    } };
-    const run_os_launch: Fn() !void = || => {;
-        var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
-        if (d.capture) {
-            var reader: isize = 0;
-            if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
-            d.output = .{ .handle = reader as i64 };
-            // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
-            if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
-            var size: usize = 0;
-            _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
-            const list = mem.alloc(a, u8, size);
-            errdefer mem.free(a, list);
-            if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
-                return error.launch_failed;
-            }
-            attrs = list;
-            if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
-            wr32(&si, 0, 112);
-            wr32(&si, 60, 0x100);
-            wr64(&si, 88, #bit_cast(u64, writer));
-            wr64(&si, 96, #bit_cast(u64, writer));
-            wr64(&si, 104, #int_from_ptr(list.ptr));
-            flags |= 0x80000;
+    defer {
+        if (writer != 0) _ = CloseHandle(writer);
+    }
+    var attrs: ?[]u8 = null; // 初始化过的属性表：出去时删掉、放掉
+    defer {
+        if (attrs) |v| {
+            DeleteProcThreadAttributeList(v.ptr);
+            mem.free(a, v);
         }
-        if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
-        d.process = #bit_cast(isize, rd64(&pi, 0));
-        d.thread = #bit_cast(isize, rd64(&pi, 8));
-        d.pid = rd32(&pi, 16);
-        d.tid = rd32(&pi, 20);
-        d.main_tid = d.tid;
-        d.tids.push(d.a, d.tid);
-        d.thandles.push(d.a, d.thread);
-        // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
-        var ev: [176]u8 = undefined;
-        while (true) {
-            if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
-            const code = rd32(&ev, 0);
-            if (code == ev_create_process) {
-                close_event_file(&ev);
-                d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
-                d.module_bases.push(a, d.primary.base);
-                return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
-            }
-            _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
+    }
+    var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
+    if (d.capture) {
+        var reader: isize = 0;
+        if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
+        d.output = .{ .handle = reader as i64 };
+        // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
+        if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
+        var size: usize = 0;
+        _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
+        const list = mem.alloc(a, u8, size);
+        if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
+            mem.free(a, list);
+            return error.launch_failed;
         }
-    };
-    const result = run_os_launch();
-    release();
-    if (writer != 0) _ = CloseHandle(writer);
-    mem.free(a, wcmd);
-    return result;
+        attrs = list; // 从这起由上面的 defer 删、放
+        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
+        wr32(&si, 0, 112);
+        wr32(&si, 60, 0x100);
+        wr64(&si, 88, #bit_cast(u64, writer));
+        wr64(&si, 96, #bit_cast(u64, writer));
+        wr64(&si, 104, #int_from_ptr(list.ptr));
+        flags |= 0x80000;
+    }
+    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
+    d.process = #bit_cast(isize, rd64(&pi, 0));
+    d.thread = #bit_cast(isize, rd64(&pi, 8));
+    d.pid = rd32(&pi, 16);
+    d.tid = rd32(&pi, 20);
+    d.main_tid = d.tid;
+    d.tids.push(d.a, d.tid);
+    d.thandles.push(d.a, d.thread);
+    // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
+    var ev: [176]u8 = undefined;
+    while (true) {
+        if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
+        const code = rd32(&ev, 0);
+        if (code == ev_create_process) {
+            close_event_file(&ev);
+            d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
+            d.module_bases.push(a, d.primary.base);
+            return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
+        }
+        _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
+    }
 }
 
 // CREATE_PROCESS 和 LOAD_DLL 里的文件句柄归调试器，继续事件不会自动关掉它们。
