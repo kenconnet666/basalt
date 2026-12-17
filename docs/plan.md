@@ -237,11 +237,11 @@ C 库 / 编译器运行时的约 20 个：`malloc` 这一族、`fwrite` 这一�
 `dl_iterate_phdr`、`_Unwind_*`）。做法：第一步 ✅ std 不直接调 C 库（Windows 的系统分配走进程堆、标准流读写句柄、时间用 Win32、退出用 TerminateProcess）；
 第二步 ✅ 数学函数用 basalt 写（`std/core/math/libm/`：sin、cos、tan、exp、exp2、log、log2、log10、atan、asin、acos、atan2、pow、fmod、floor 这些，f64 和 f32；
 照 musl / fdlibm，`tools/gen_libm_vectors.py` 用 mpmath 生成 7788 个正确舍入的向量，都在 1 ulp 以内；还没有 fma，只在没有 FMA 指令的 CPU 档上要）；
-第三步 ✅ Windows x86_64：`std/sys/crt_windows.bsl` 给入口、TLS 目录、`memcpy` 这几个、栈探测、`__main`、`exit` / `atexit`、`#cpu_supports` 的 `__cpu_model`（cpuid），
+第三步 ✅ Windows x86_64：`std/crt/crt.windows.bsl`（std.crt 包，和 Linux 共用的在 `libc.bsl`）给入口、TLS 目录、`memcpy` 这几个、栈探测、`__main`、`exit` / `atexit`、`#cpu_supports` 的 `__cpu_model`（cpuid），
 这些模块出本机的目标文件（不进 ThinLTO），`-nostdlib` 链；编译器自己也这样链（导入表只有 KERNEL32、ADVAPI32、WS2_32 和同步的 API 集，另有构建时预载的 mimalloc）。
 程序自己调的 C 库函数按需从 UCRT、libmingwex 找；消毒器、覆盖率、PGO、模糊测试、`--profile`、热重载、带 C / C++ 源码的包照旧链 C 运行时。
 剩下：Windows ARM64（CI 上验证）、Linux、macOS（libSystem 是系统接口，留着）。
-Linux 的做法（自己定的，2026-12-17；分支 `nocrt/linux`）：同 Windows，`std/sys/nocrt/crt.linux.bsl` 加系统调用层是 basalt 写的一个小 C 库——导出 std 用到的
+Linux 的做法（自己定的，2026-12-17；分支 `nocrt/linux`）：同 Windows，`std/crt/crt.linux.bsl` 加 `std/crt/linux/`（系统调用写的一个小 C 库）——导出 std 用到的
 约 100 个 C 函数（`read`、`mmap`、`pthread_create`……），语义照 libc（返回 -1、设 `errno`），std 别处不用改；`builtin.libc` 在这样的构建里是 `"none"`。
 L1：系统调用（先 x86_64，别的架构在 CI 上）、`_start`（argv、environ、auxv）、主线程的静态 TLS（照 PT_TLS，模块标 PIE Level 让 LLVM 出 local-exec 的访问）、
 `-static -nostdlib -no-pie` 链；L2：`malloc` 这一族（std.sys 的系统分配直接按页要，小块自己分）、线程（`clone` + 每个线程的 TLS 块 + futex 等结束）；

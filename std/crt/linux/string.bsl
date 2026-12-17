@@ -58,3 +58,11 @@ export fn strncmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
     }
     return 0;
 }
+
+// LLVM 在 Linux 上把只和 0 比的 memcmp 换成 bcmp
+export fn bcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
+    for i in [0..n) {
+        if (a[i] != b[i]) return 1;
+    }
+    return 0;
+}
