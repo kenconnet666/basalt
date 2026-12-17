@@ -85,10 +85,9 @@ static bool bs_symbols_ready(void) {
 #endif
 
 #ifndef BS_SYM_BSL
-#include <pthread.h>
 #include "third_party/libbacktrace/backtrace.h"
 
-static pthread_mutex_t bs_bt_lock = PTHREAD_MUTEX_INITIALIZER; // libbacktrace 的状态第一次用时才建
+static atomic_flag bs_bt_lock = ATOMIC_FLAG_INIT; // libbacktrace 的状态第一次用时才建：一次一个线程（自旋，符号化不常用）
 
 static void bs_bt_error(void *data, const char *msg, int errnum) {
     (void)data, (void)msg, (void)errnum;
@@ -119,16 +118,23 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     static char cwd[512];
     static size_t cwd_len;
     if (!cwd_len) {
+#ifdef _WIN32
+        DWORD n = GetCurrentDirectoryA(sizeof cwd, cwd); // 不用 CRT 的 getcwd：JIT 里它是解析不了的别名（_getcwd）
+        if (!n || n >= sizeof cwd) return;
+#else
         if (!getcwd(cwd, sizeof cwd - 1)) return;
+#endif
         cwd_len = strlen(cwd);
     }
-    if (strncmp(out->file, cwd, cwd_len) == 0 && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
+    if (strncmp(out->file, cwd, cwd_len) != 0) return;
+    char sep = out->file[cwd_len]; // 前缀相同，这一个字节至少是结尾的 0
+    if (sep == '/' || sep == '\\') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）；只给最里面的一层。弱定义：程序里有 std.diag.sym.rt 的就用它的
-[[gnu::weak]] uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+// 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）；只给最里面的一层
+uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
     if (!max) return 0;
-    pthread_mutex_lock(&bs_bt_lock);
+    while (atomic_flag_test_and_set_explicit(&bs_bt_lock, memory_order_acquire)) {}
     *out = (BsFrameInfo){ .func = "?" };
     struct backtrace_state *s = bs_bt_state();
     if (s) {
@@ -137,7 +143,7 @@ static void bs_trim_cwd(BsFrameInfo *out) {
         if (out->func[0] == '?') backtrace_syminfo(s, at, bs_symname, bs_bt_error, out); // 没有调试信息的：符号表里的名字
     }
     bs_trim_cwd(out);
-    pthread_mutex_unlock(&bs_bt_lock);
+    atomic_flag_clear_explicit(&bs_bt_lock, memory_order_release);
     return 1;
 }
 #endif
@@ -171,8 +177,7 @@ static _Thread_local bool bs_in_stack_trace;
 // ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
 // 打出是什么、正在跑的测试（有的话）、调用栈，退出码 102（panic 是 101）。调试器挂着时不管（让调试器停在出事的地方）。
 
-void bs_test_abort(void);
-const char *bs_current_test(void); // 这个线程上正在跑的测试的名字（std.diag.runner）
+static const char *bs_current_test(void); // 这个线程上正在跑的测试的名字（std.diag.runner 登记的）
 
 static void bs_crash_frames(void **pcs, uint32_t n) {
     if (bs_in_stack_trace) return;
@@ -893,10 +898,19 @@ uint8_t *bs_ctx_stack_limit(void *sp) {
 
 static bool bs_fuzzing; // libFuzzer 接管 abort，记录触发 panic 的输入
 
-// 测试的边界在 std.diag.runner：测试跑在自己的栈上，panic 时 bs_test_abort 切回运行器（不返回）；不在测试里时它直接返回。
-// 没链测试运行器的程序（普通程序、模糊测试）用这两个空的
-[[gnu::weak]] void bs_test_abort(void) {}
-[[gnu::weak]] const char *bs_current_test(void) { return nullptr; }
+// 测试的边界在 std.diag.runner：测试跑在自己的栈上；运行器开始时登记两个函数——panic 时切回运行器（在跑测试就不返回）、
+// 崩溃报告拿测试名。没登记的（普通程序、模糊测试）就是不在测试里。不用弱符号：JIT 的 COFF 不认弱外部符号
+static void (*bs_test_abort_hook)(void);
+static const char *(*bs_test_name_hook)(void);
+
+void bs_set_test_hooks(void (*abort)(void), const char *(*name)(void)) {
+    bs_test_abort_hook = abort;
+    bs_test_name_hook = name;
+}
+
+static const char *bs_current_test(void) {
+    return bs_test_name_hook ? bs_test_name_hook() : nullptr;
+}
 
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
 #if defined(__APPLE__)
@@ -924,7 +938,7 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_print_stack();
     bs_flush_stderr();
     bs_stop_in_debugger();
-    bs_test_abort(); // 在跑测试：切回运行器，这个测试算失败、别的照跑
+    if (bs_test_abort_hook) bs_test_abort_hook(); // 在跑测试：切回运行器，这个测试算失败、别的照跑
     bs_out_dump();
     if (bs_fuzzing) abort();
     bs_exit_after_panic(101);
