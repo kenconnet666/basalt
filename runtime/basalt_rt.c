@@ -32,17 +32,6 @@
 
 static void bs_install_crash_handler(void);
 
-// 攒着的直接写出去、不再攒（攒着的线程要结束进程了：崩溃、测试外的 panic）
-static void bs_out_dump(void) {
-    size_t len;
-    uint8_t *bytes = bs_capture_end(&len);
-    if (!bytes) return;
-    // 仅在即将终止进程时执行。绕开回调，不在崩溃上下文里释放堆内存。
-    fflush(stdout);
-    if (len) fwrite(bytes, 1, len, stdout);
-    fflush(stdout);
-}
-
 #if BS_HOT
 static void bs_hot_start(void);
 #endif
@@ -155,7 +144,8 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 // 打调用栈的时候（符号化本身出了 panic）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 static _Thread_local bool bs_in_stack_trace;
 
-[[gnu::noinline]] static void bs_print_stack(void) {
+// panic（std.diag.runtime 的 bs_panic）打调用栈：同崩溃处理按平台走栈
+[[gnu::noinline]] void bs_panic_stack(void) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
     void *pcs[64];
@@ -177,7 +167,6 @@ static _Thread_local bool bs_in_stack_trace;
 // ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
 // 打出是什么、正在跑的测试（有的话）、调用栈，退出码 102（panic 是 101）。调试器挂着时不管（让调试器停在出事的地方）。
 
-static const char *bs_current_test(void); // 这个线程上正在跑的测试的名字（std.diag.runner 登记的）
 
 static void bs_crash_frames(void **pcs, uint32_t n) {
     if (bs_in_stack_trace) return;
@@ -249,7 +238,7 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 }
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
-    bs_out_dump(); // 这个测试到出事为止的输出
+    bs_capture_dump(); // 这个测试到出事为止的输出
     BsCrash c = { info, nullptr, bs_current_test() };
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
@@ -378,7 +367,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     else if (sig == SIGBUS) snprintf(what, sizeof what, "bus error at address 0x%llx", (unsigned long long)addr);
     else if (sig == SIGILL) snprintf(what, sizeof what, "illegal instruction");
     else snprintf(what, sizeof what, "arithmetic exception (signal %d)", sig);
-    bs_out_dump(); // 这个测试到出事为止的输出
+    bs_capture_dump(); // 这个测试到出事为止的输出
     bs_crash_header(what, bs_current_test());
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
@@ -896,53 +885,14 @@ uint8_t *bs_ctx_stack_limit(void *sp) {
 }
 #endif
 
-static bool bs_fuzzing; // libFuzzer 接管 abort，记录触发 panic 的输入
-
-// 测试的边界在 std.diag.runner：测试跑在自己的栈上；运行器开始时登记两个函数——panic 时切回运行器（在跑测试就不返回）、
-// 崩溃报告拿测试名。没登记的（普通程序、模糊测试）就是不在测试里。不用弱符号：JIT 的 COFF 不认弱外部符号
-static void (*bs_test_abort_hook)(void);
-static const char *(*bs_test_name_hook)(void);
-
-void bs_set_test_hooks(void (*abort)(void), const char *(*name)(void)) {
-    bs_test_abort_hook = abort;
-    bs_test_name_hook = name;
-}
-
-static const char *bs_current_test(void) {
-    return bs_test_name_hook ? bs_test_name_hook() : nullptr;
-}
-
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
 #if defined(__APPLE__)
 [[gnu::used, gnu::visibility("default")]] const char *__asan_default_options(void) { return "abort_on_error=0"; }
 #endif
 
-// 覆盖率的数据：profile 运行时（-fprofile-instr-generate）的强定义盖掉这个空的。它平时在 atexit 里写，panic 不跑 atexit，自己写
+// 覆盖率的数据：profile 运行时（-fprofile-instr-generate）的强定义盖掉这个空的。它平时在 atexit 里写，panic 不跑 atexit，
+// std.diag.runtime 的 bs_exit_now 自己写
 [[gnu::weak]] int __llvm_profile_write_file(void) { return 0; }
-
-// panic 以后退出（退出码 101）：写出 C 的流、覆盖率的数据，再 _exit——不跑 atexit 和 C++ 的静态析构：别的线程这时还在跑，
-// 析构它们正用着的东西会卡住或者崩（2026-12-13：用例运行器里编运行时的线程 panic，exit 析构 LLVM 的线程池、join 它的工作线程，
-// 另一个线程正在进程内的 lld 里等这个池，整个进程卡了五个多小时）。同 Zig 的 panic（abort）、Rust 的 panic=abort 不跑析构；
-// 用 _exit 不用 _Exit：TSan 拦 _exit（报过竞争时退出码改成 66）。Windows 同崩溃处理用 TerminateProcess（DLL 的卸载也不跑）
-[[noreturn]] static void bs_exit_after_panic(int code) {
-    fflush(nullptr);
-    __llvm_profile_write_file();
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), (UINT)code);
-#endif
-    _exit(code);
-}
-
-void bs_panic(const char *msg, const char *file, int line) {
-    bs_panic_header(msg, file, line);
-    bs_print_stack();
-    bs_flush_stderr();
-    bs_stop_in_debugger();
-    if (bs_test_abort_hook) bs_test_abort_hook(); // 在跑测试：切回运行器，这个测试算失败、别的照跑
-    bs_out_dump();
-    if (bs_fuzzing) abort();
-    bs_exit_after_panic(101);
-}
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // std.diag.runner 导出 bs_test_main，负责筛选、并行调度、按先后报告结果、JSON 事件和语料。
@@ -970,15 +920,6 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
     fclose(fp);
     *size = buf ? (size_t)n : 0;
     return buf;
-}
-
-// ---------------------------------------------------------------- basalt fuzz（syntax.md 第 18 节）
-
-int bs_fuzz_init(int *argc, char **argv[]) {
-    bs_fuzzing = true;
-    bs_rt_init(*argc, *argv);
-    bs_test_init(); // 测试和模糊测试共用固定种子
-    return 0;
 }
 
 // ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）

@@ -14,6 +14,16 @@ import .runtime.streams;
 
 extern fn bs_trace_reset() void;
 extern fn abort() noreturn;
+extern fn bs_rt_init(argc: i32, argv: ?[*][*:0]const u8) void;
+extern fn bs_test_init() void;
+
+// 生成的 LLVMFuzzerInitialize 转过来：初始化进程，panic 交给 libFuzzer；同测试一样固定哈希的种子
+export fn bs_fuzz_init(argc: *i32, argv: *?[*][*:0]const u8) i32 {
+    runtime.fuzzing = true;
+    bs_rt_init(argc.*, argv.*);
+    bs_test_init();
+    return 0;
+}
 
 // libFuzzer 每轮输入共用一个进程。清掉上一轮错误，检查全局测试分配器后再通知它保存输入。
 export fn bs_fuzz_one(run: *fn ([*]const u8, usize) u16, data: [*]const u8, size: usize, names: ?[*]const [*:0]const u8) i32 {

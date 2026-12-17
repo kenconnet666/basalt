@@ -46,7 +46,9 @@ uint8_t *bs_ctx_stack_limit(void *sp);
 
 // ---------------------------------------------------------------- panic、初始化、错误返回追踪
 
-[[noreturn]] void bs_panic(const char *msg, const char *file, int line);
+[[noreturn]] void bs_panic(const char *msg, const char *file, int line); // std.diag.runtime：头、调用栈、测试里切回运行器，不然退出码 101
+[[noreturn]] void bs_exit_now(int code); // 写出 C 的流和覆盖率的数据，不跑 atexit、析构就结束进程
+void bs_panic_stack(void); // panic 打调用栈（这里按平台走栈，同崩溃处理）
 [[noreturn]] void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line); // #panic(msg)
 [[noreturn]] void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line); // x.! 出错：错误名
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
@@ -100,8 +102,7 @@ typedef struct BsTest {
 #define BS_TEST_LEAKED 2u
 void bs_test_init(void); // 测试里哈希的种子固定
 bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err); // 测试跑在自己的栈上
-// 运行器登记：panic 时调 abort（在跑测试就切回 bs_test_invoke、不返回，不然返回），崩溃报告调 name 拿正在跑的测试
-void bs_set_test_hooks(void (*abort)(void), const char *(*name)(void));
+const char *bs_current_test(void); // 这个线程上正在跑的测试（运行器登记给 std.diag.runtime 的；不在测试里是 null）
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
 // aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）
@@ -110,6 +111,7 @@ bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主
 // 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打
 void bs_capture_begin(void);
 uint8_t *bs_capture_end(size_t *len);
+void bs_capture_dump(void); // 要结束进程了（崩溃）：这个线程攒着的直接写出去
 void bs_capture_free(uint8_t *p);
 // 整个进程的输出口（std 的 io.redirect_output）：没在攒的线程写标准输出 / 标准错误都交给 sink（fd 1 / 2）；sink 是 null 时恢复写 C 的 stdio
 void bs_set_output_sink(void (*sink)(void *ctx, int32_t fd, const uint8_t *p, size_t n), void *ctx);
