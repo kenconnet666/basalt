@@ -740,7 +740,8 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         b.loops.push(b.al(), .{ .label = w.label, .w = s }).!;
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
-        if (capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload)) |has| {
+        const subject = if (w.cond.data == .binary and w.cond.data.binary.op == .kw_is) is_binding(b, w.cond, cap, body, &payload) else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload);
+        if (subject) |has| {
             const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = has } });
             body.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = no, .then = st(b, n.span, .{ .break_ = .{ .target = s } }), .otherwise = null } })).!;
         }
@@ -3056,6 +3057,30 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
 // ---------------------------------------------------------------- 捕获
 
 // if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；返回“有值”，payload 是捕获拿到的东西
+// x is T name：x 是 ?T 时同 |name| 捕获（T 要是它的载荷类型）；是联合时先把 x 存下、比标签，name 是那一支的载荷
+fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
+    const bin = cond.data.binary;
+    const value = check_optional(b, bin.lhs);
+    if (value.ty.data == .optional) {
+        const want = resolve_type(b.ctx(), bin.rhs);
+        if (want != value.ty.data.optional and !is_err(want)) rep(b, "S002", bin.rhs.span, $"this is {tname(b, value.ty)}: 'is' can only ask for {tname(b, value.ty.data.optional)}");
+        return capture_subject(b, value, bin.lhs, c, pre, payload);
+    }
+    if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
+        if (!is_err(value.ty)) rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
+        return null;
+    }
+    const u = value.ty.data.union_;
+    const i = choice_index(b, u, bin.rhs) orelse return null;
+    const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
+    pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value)).!;
+    payload.* = mk(b, u.variants.items[i].payload, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = i as u32, .checked = false } });
+    const tag_t = u.tag.?;
+    const tag = mk(b, tag_t, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
+    const which = mk(b, tag_t, bin.rhs.span, .{ .int = i as i512 });
+    return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
+}
+
 fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
     payload.* = null;
     var o = o0;
@@ -3091,6 +3116,7 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
     payload.* = null;
     err.* = null;
     const tt = b.tt();
+    if (c != null and cond.data == .binary and cond.data.binary.op == .kw_is) return is_binding(b, cond, c.?, pre, payload);
     const o = check_optional(b, cond);
     if (o.ty.data == .error_union) {
         const eu = o.ty.data.error_union;

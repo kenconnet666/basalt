@@ -191,6 +191,7 @@ const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
+    cond_name: ?*Capture = null, // 刚查过的条件里 x is T name 的 name
     keywords: List(Span) = .{},
     attr_args: List(Span) = .{},
     needs: ast.ModuleNeeds = .{},
@@ -1307,8 +1308,10 @@ const Parser = struct {
 
     // if、while 和 switch 的条件统一用圆括号，缺失时给一次完整的修复。
     fn condition(self: *Parser) *Node {
+        self.cond_name = null;
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
+            self.cond_name = self.is_name(cond); // (x is T name)
             _ = self.expect(.r_paren);
             return cond;
         }
@@ -1323,11 +1326,30 @@ const Parser = struct {
         return cond;
     }
 
+    // 条件后面的名字：|v| 捕获，或者 x is T name 里的 name
+    fn cond_binding(self: *Parser, cond: *const Node) ?*Capture {
+        if (self.cond_name) |c| return c;
+        _ = cond;
+        return if (self.starts_capture()) self.capture() else null;
+    }
+
+    fn is_name(self: *Parser, cond: *const Node) ?*Capture {
+        const is_test = switch (cond.data) {
+            .binary => |x| x.op == .kw_is,
+            else => false,
+        };
+        if (!is_test or self.cur() != .identifier) return null;
+        const c = mem.create(self.a, Capture).!;
+        c.* = .{ .name = self.text(self.pos), .span = self.cur_span() };
+        _ = self.advance();
+        return c;
+    }
+
     fn if_expr(self: *Parser) *Node {
         const start = self.pos;
         _ = self.advance(); // if
         const cond = self.condition();
-        const cap: ?*Capture = if (self.starts_capture()) self.capture() else null;
+        const cap = self.cond_binding(cond);
         const then = self.branch();
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
@@ -1341,7 +1363,7 @@ const Parser = struct {
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // while
         const cond = self.condition();
-        const cap: ?*Capture = if (self.starts_capture()) self.capture() else null;
+        const cap = self.cond_binding(cond);
         var cont: ?*Node = null;
         if (self.accept(.colon)) {
             _ = self.expect(.l_paren);

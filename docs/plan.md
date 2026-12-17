@@ -18,7 +18,7 @@
 
 | 批 | 内容 |
 |---|---|
-| 空值、错误和清理改版 ⬜ | 用户 2026-12-16 定：`?T`；错误照 Zig 作返回值（`!T`、`try`、`catch`），另有 `throw`、可带数据；恢复 `defer` / `errdefer`；删掉 `orelse`、`E!T`、`anyerror`。设计和未定项见 [errors.md](errors.md)，取代下一行里的联合错误和显式返回。编译器和源码还没改。 |
+| 空值、错误和清理改版 🟡 | 用户 2026-12-16 定：`?T`；错误照 Zig 作返回值（`!T`、`try`、`catch`），另有 `throw`、可带数据；恢复 `defer` / `errdefer`；删掉 `orelse`、`E!T`、`anyerror`。设计和未定项见 [errors.md](errors.md)。分支 `syntax/errors`：`defer` / `errdefer`、`try`、判过空的 `?T` 按载荷用、`x is T name` 已做（新旧并存，Windows 上过了对应用例）。还没做：`!T` 推断、`throw` 和带数据、`.!` 用于 `?T`、`catch` 的离开规则、换种子、迁移源码和用例、删旧写法、改 syntax.md、两个平台全量 CI。 |
 | 语义清晰的写法 🟡 | 用户选定方案 A，`A \| B \| Failure \| null` 的各项都是普通返回值。四种数学区间、类型判断、分支穷尽和不可变局部量缩小已接入。用户决定移除 `inline`、`try` 关键字和特殊尾随块，回调在括号里，`return` 只退出最近的函数或 lambda。普通 `for` 直接遍历反射结果，联合分支按捕获类型检查。优化属性独立。见 `clear_intervals.bsl` 和 `ordinary_results.bsl`。已将旧前缀签名迁为 `anyerror!T` 以保留错误追踪。旧种子编译第一级时由 `tools/seed_stage.cmake` 生成兼容输入，更新种子后去掉此适配。 |
 | 语句体与返回值 ✅ | 用户要求取消独立代码块。解析器拒绝裸块、标签块和携带结果的 `break`。原有用途改成方法、普通回调、分支或显式清理。循环和带标签的 `switch` 保留跳转语义。同步迁移自举编译器、标准库、引擎、测试和 TLS 检查程序，删除 JetBrains 的 `BLK` 模板。见 `syntax.md` 第 11 节和 `syntax/blocks.bsl`。 |
 | 显式返回 ✅ | 根据旧版编译器的 AST 迁移 7463 处 `try`，其中 7462 处由脚本改写，管道里的 1 处拆成局部变量。旧接口用 `catch \|err\| return err` 明确早退，保留错误追踪和清理。新接口直接返回联合并按类型判断。迁移工具见 `tools/migrate_try.py`。LSP 为缩小类型的局部名保留声明和当前位置类型，补齐编译期短路分支的引用。用 4 个文件实测着色 596/596、引用 328/328，修复检查未执行分支时 `#compile_error_at` 的偏移哨兵溢出。 |
