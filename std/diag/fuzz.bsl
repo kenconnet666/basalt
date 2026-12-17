@@ -19,7 +19,7 @@ extern fn bs_test_init() void;
 
 // 生成的 LLVMFuzzerInitialize 转过来：初始化进程，panic 交给 libFuzzer；同测试一样固定哈希的种子
 export fn bs_fuzz_init(argc: *i32, argv: *?[*][*:0]const u8) i32 {
-    runtime.fuzzing = true;
+    runtime.fuzz_abort = abort;
     bs_rt_init(argc.*, argv.*);
     bs_test_init();
     return 0;

@@ -41,18 +41,12 @@ export fn bs_test_init() void {
 
 extern fn bs_crash_install() void;
 extern fn bs_hot_start() void;
-extern fn __acrt_iob_func(index: u32) *anyopaque;
-extern fn _fileno(file: *anyopaque) i32;
-extern fn _setmode(fd: i32, mode: i32) i32;
 extern fn SetConsoleOutputCP(codepage: u32) i32;
 
 // UCRT 文本模式会把输入中的 Ctrl-Z 当 EOF、折叠 CRLF，也会在输出的 LF 前插入 CR。
 // 没有控制台或只重定向部分标准流时，_fileno 可能返回负值。
+// 标准流直接读写句柄（std.diag.runtime.streams、io 的 bs_read_stdin），是字节；控制台按 UTF-8
 fn prepare_stdio() void {
-    for index in [0..3) {
-        const fd = _fileno(__acrt_iob_func(index as u32));
-        if (fd >= 0) _ = _setmode(fd, 0x8000); // _O_BINARY
-    }
     _ = SetConsoleOutputCP(65001); // CP_UTF8
 }
 
@@ -169,7 +163,9 @@ fn process_seed() u64 {
         if (random_read(&s as [*]u8, 8) != 8) s = 0;
     }
     if (s != 0) return s;
-    const seconds = if (builtin.os == .windows) _time64(null) else if (#size_of(usize) == 4) __time64(null) else time(null);
+    var ft: u64 = 0;
+    if (builtin.os == .windows) GetSystemTimePreciseAsFileTime(&ft);
+    const seconds = if (builtin.os == .windows) #bit_cast(i64, ft / 10000000) else if (#size_of(usize) == 4) __time64(null) else time(null);
     return (#bit_cast(u64, seconds) *% step) ^ (#int_from_ptr(&s) as u64);
 }
 
@@ -182,7 +178,6 @@ extern fn GetCurrentProcessId() u32;
 extern fn GetCurrentThreadId() u32;
 extern fn GetModuleHandleW(name: ?[*:0]const u16) usize;
 extern fn time(out: ?*i64) i64;
-extern fn _time64(out: ?*i64) i64;
 extern fn __time64(out: ?*i64) i64;
 
 test "进程哈希用的 SplitMix64 固定向量" {

@@ -11,13 +11,12 @@ extern fn __llvm_profile_write_file() i32; // 覆盖率 / PGO 的计数（profil
 extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
 extern fn GetCurrentProcess() *anyopaque;
 extern fn _exit(code: i32) noreturn;
-extern fn abort() noreturn;
 
 // 运行器登记（std.diag.runner）：panic 时调 test_abort，这个线程在跑测试就切回运行器（不返回）、这个测试算失败；
 // 崩溃报告调 test_name 拿正在跑的测试。没登记的（普通程序、模糊测试）就是不在测试里
 pub var test_abort: ?*fn () void = null;
 pub var test_name: ?*fn () ?[*:0]const u8 = null;
-pub var fuzzing = false; // diag.fuzz 设：panic 交给 libFuzzer（abort，它存下触发的输入）
+pub var fuzz_abort: ?*fn () noreturn = null; // diag.fuzz 设：panic 交给 libFuzzer（abort，它存下触发的输入）
 
 // C 的崩溃处理打出正在跑的测试
 export fn bs_current_test() ?[*:0]const u8 {
@@ -33,7 +32,7 @@ export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn 
     bs_stop_in_debugger();
     if (test_abort) |back| back();
     streams.dump_capture();
-    if (fuzzing) abort();
+    if (fuzz_abort) |stop| stop();
     exit_now(101);
 }
 
@@ -48,7 +47,10 @@ export fn bs_exit_now(code: i32) noreturn {
 fn exit_now(code: i32) noreturn {
     streams.flush_all();
     if (builtin.counters) _ = __llvm_profile_write_file(); // 它平时在 atexit 里写，这里不跑 atexit
-    if (builtin.os == .windows) _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    if (builtin.os == .windows) {
+        _ = TerminateProcess(GetCurrentProcess(), code as u32);
+        unreachable;
+    }
     _exit(code);
 }
 

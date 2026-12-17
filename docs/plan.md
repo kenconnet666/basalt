@@ -232,6 +232,12 @@
 ③ 🟡 panic、退出、崩溃处理（Windows 用系统的 `RtlVirtualUnwind`，不再链 DbgHelp；POSIX 的 `sigaction` 和信号上下文按系统 / 架构 / C 库列表）、
 各架构的有栈协程切换、aarch64 的 CPU 特性、热重载线程（`std.diag.hot`，`builtin.hot`，种子 `seed-2026-12-17c`）都挪进了 std，C 运行时只剩
 认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化（下一步：`Target.symbolizable()` 打开 macOS 的 Mach-O / dSYM、s390x 的大端 DWARF，在 ports 的工作树经 GitHub CI 验证）。
+④ 🟡（2026-12-17 起，工作树 `basalt-syntax` 的分支 `nocrt/windows`，先 Windows）：盘点（`threads.bsl` 的 `--objects` 去掉自己定义的）Windows 要 58 个外部符号，
+C 库 / 编译器运行时的约 20 个：`malloc` 这一族、`fwrite` 这一族、`mem*`、`_time64`、`_exit` / `abort`、`___chkstk_ms`、`__main`、`_tls_index`、入口；Linux 要 53 个（另有 `pthread_*`、`__tls_get_addr`、
+`dl_iterate_phdr`、`_Unwind_*`）。做法：第一步 ✅ std 不直接调 C 库（Windows 的系统分配走进程堆、标准流读写句柄、时间用 Win32、退出用 TerminateProcess）；
+第二步数学函数用 basalt 写（`#sin` 这些被 LLVM 换成 `sin` 的调用；照 musl / Zig 的 compiler_rt 移植 f32、f64 的，和 UCRT 逐位对照）；
+第三步运行时模块给 `memcpy` 这几个（x86_64 用 `rep movsb`）、`___chkstk_ms`、`__main`（跑 `.ctors`）、TLS 目录（`_tls_used` / `_tls_index`）、自己的入口，`-nostdlib` 链；
+消毒器、覆盖率、PGO、模糊测试、`--profile`、带 C / C++ 源码的包照旧链 C 库。Linux 在 Windows 之后（系统调用、线程和 TLS 自己建、展开器）。
 临时：`runtime/basalt_rt.c` 留成空文件给旧种子（它们的驱动链接时要找到、编它），下一版种子发了以后删。顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |
