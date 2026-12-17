@@ -1986,9 +1986,7 @@ const Case = struct {
             if (d.severity == .error_) io.println($"{d.code} {d.message}");
         }
         if (self.w.errors != 0) { self.tt.deinit(); self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return error.not_found; };
-        const outcome: !*Case = self;
-        if (outcome) |_| {} else |_| { self.tt.deinit(); self.p.deinit(); self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); }
-        return outcome;
+        return self;
     }
 
     fn deinit(self: *Case, a: mem.Allocator) void {

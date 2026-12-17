@@ -336,9 +336,7 @@ fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) ![]Hunk {
         }
         out.push(.{ .old_start = si as u32, .old_end = i as u32, .new_start = sj as u32, .new_end = j as u32 });
     }
-    const outcome: ![]Hunk = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // 记号是整数（相同的内容同一个数）；结果用完 mem.free
@@ -374,9 +372,7 @@ fn line_starts(a: mem.Allocator, s: []const u8) !RawList(usize) {
     out.push(a, 0);
     for c, i in s, [0..) { if (c == '\n') (out.push(a, i + 1)); }
     if (out.last().! != s.len) (out.push(a, s.len));
-    const outcome: !RawList(usize) = out;
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+    return out;
 }
 
 const Interned = struct { a: RawList(u32), b: RawList(u32) };

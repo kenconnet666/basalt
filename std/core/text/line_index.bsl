@@ -24,9 +24,7 @@ pub fn line_starts(a: mem.Allocator, s: []const u8) ![]u32 {
     for c, i in s, [0..) {
         if (c == '\n') (out.push((i + 1) as u32));
     }
-    const outcome: ![]u32 = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 pub const LineIndex = struct {

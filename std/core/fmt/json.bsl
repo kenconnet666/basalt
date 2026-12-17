@@ -845,9 +845,7 @@ pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: collections.RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     write_string(w.writer(), s) catch { out.deinit(a); return error.out_of_memory; };
-    const outcome: ![]u8 = out.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+    return out.to_owned_slice(a);
 }
 
 // 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）

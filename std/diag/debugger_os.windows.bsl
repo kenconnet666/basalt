@@ -584,9 +584,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
-    const outcome: ![]StackFrame = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // CodeView 编号转成 CONTEXT 里从 RAX 开始的通用寄存器下标；子寄存器读取低位。

@@ -694,9 +694,7 @@ pub const Debugger = struct {
         const view = try self.indexed(out, parent);
         const values = mem.alloc(out, LocalValue, n);
         for *v, i in values, [0..) { v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; }; }
-        const outcome: ![]LocalValue = values;
-        if (outcome) |_| {} else |_| { mem.free(out, values); }
-        return outcome;
+        return values;
     }
 
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
@@ -1018,9 +1016,7 @@ fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: b
     os_load_symbols(&d.primary, exe) catch |err| { d.deinit(); return err; };
     os_launch(&d, exe, args) catch |err| { d.deinit(); return err; };
     d.event_tid = d.tid;
-    const outcome: !Debugger = d;
-    if (outcome) |_| {} else |_| { d.deinit(); }
-    return outcome;
+    return d;
 }
 
 // ---------------------------------------------------------------- 测试

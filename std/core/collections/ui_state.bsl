@@ -135,9 +135,7 @@ pub const Store = struct {
         const c = mem.create(a, Cell(T));
         c.* = .{ .value = init };
         self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame });
-        const outcome: !*Cell(T) = c;
-        if (outcome) |_| {} else |_| { mem.destroy(a, c); }
-        return outcome;
+        return c;
     }
 };
 

@@ -79,9 +79,7 @@ pub const Device = struct {
         check(f.create_fence(d.device, &.{}, null, &d.fence)) catch |err| { d.deinit(); return err; };
         const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
         check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors)) catch |err| { d.deinit(); return err; };
-        const outcome: !Device = d;
-        if (outcome) |_| {} else |_| { d.deinit(); }
-        return outcome;
+        return d;
     }
 
     // 第一个有计算队列的物理设备

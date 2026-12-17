@@ -68,9 +68,7 @@ const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", 
 fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) ![]u8 {
     var s = List(u8).init(a);
     for _ in [0..pieces) { (s.append_slice(alphabet[rng.below(alphabet.len)])); }
-    const outcome: ![]u8 = s.to_owned_slice();
-    if (outcome) |_| {} else |_| { s.deinit(); }
-    return outcome;
+    return s.to_owned_slice();
 }
 
 // 随机的字符边界

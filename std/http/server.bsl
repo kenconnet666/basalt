@@ -236,9 +236,7 @@ fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
         rest = rest[i + 6 + 29 ..];
     }
     out.append_slice(rest);
-    const outcome: ![]u8 = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // 请求流 input 交给服务器，每个请求：回 "方法 目标 正文"（HEAD 也这样回；/stream 分两块流着回；/ignore 不读正文）

@@ -97,9 +97,7 @@ pub const Msf = struct {
             mem.copy(out[done .. done + n], self.data[blk * bs .. blk * bs + n]);
             done += n;
         }
-        const outcome: ![]u8 = out;
-        if (outcome) |_| {} else |_| { mem.free(a, out); }
-        return outcome;
+        return out;
     }
 };
 
@@ -546,9 +544,7 @@ pub const Pdb = struct {
             slot.* = at as u32;
             at += len + 2;
         }
-        const outcome: ![]u32 = idx;
-        if (outcome) |_| {} else |_| { mem.free(a, idx); }
-        return outcome;
+        return idx;
     }
 
     fn inline_name(self: *Pdb, id: u32) ![]const u8 {

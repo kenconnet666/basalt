@@ -72,9 +72,7 @@ pub const RootStore = struct {
         var self = RootStore.init(a);
         add_system(&self) catch |err| { self.deinit(); return err; }; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
         if (self.certs.items.len == 0) { self.deinit(); return error.no_roots; };
-        const outcome: !RootStore = self;
-        if (outcome) |_| {} else |_| { self.deinit(); }
-        return outcome;
+        return self;
     }
 };
 

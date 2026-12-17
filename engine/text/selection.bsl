@@ -62,9 +62,7 @@ pub const SelectionSet = struct {
         var set = SelectionSet{ .primary = sels.len - 1 };
         set.list.append_slice(a, sels);
         set.normalize(a) catch |err| { set.deinit(a); return err; };
-        const outcome: !SelectionSet = set;
-        if (outcome) |_| {} else |_| { set.deinit(a); }
-        return outcome;
+        return set catch |err| { set.deinit(a); return err; };
     }
 
     pub fn clone(self: *const SelectionSet, a: mem.Allocator) !SelectionSet {

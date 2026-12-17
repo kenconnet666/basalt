@@ -167,8 +167,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var wide: WidePath = undefined;
     const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd) ?? { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
-    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const h = FindFirstFileW(w, &fd) ?? { return win_error(); };
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { return win_error(); };
     while (true) {
         var name: [1040]u8 = undefined;
         const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);

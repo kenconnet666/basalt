@@ -756,9 +756,7 @@ fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) ![]const u8 {
     var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     json.write_with(w.writer(), v, lsp.json_options) catch { out.deinit(a); return error.out_of_memory; };
-    const outcome: ![]const u8 = out.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+    return out.to_owned_slice(a);
 }
 
 const Publish = struct {

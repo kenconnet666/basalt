@@ -701,9 +701,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         first = false;
         if (!ok or regs.rip == 0) break;
     }
-    const outcome: ![]StackFrame = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // 帧指针链的一步：函数入口 / push rbp / ret 上返回地址在栈上的位置不同（只有第一层会碰到）；其余 [rbp] 是上一层的 rbp、[rbp+8] 是返回地址

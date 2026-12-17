@@ -62,9 +62,7 @@ pub const Watcher = struct {
             mem.free(a, root); mem.free(a, buf);
             return e;
         };
-        const outcome: !Watcher = w;
-        if (outcome) |_| {} else |_| { mem.free(a, root); mem.free(a, buf); }
-        return outcome;
+        return w;
     }
 
     pub fn deinit(self: *Watcher, io: Io) void {

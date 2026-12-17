@@ -758,9 +758,7 @@ fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
         out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]);
     }
     out.items = out.items[0..n];
-    const outcome: ![]u8 = out.to_owned_slice(a);
-    if (outcome) |_| {} else |_| { out.deinit(a); }
-    return outcome;
+    return out.to_owned_slice(a);
 }
 
 fn noise(a: mem.Allocator, n: usize) ![]u8 {

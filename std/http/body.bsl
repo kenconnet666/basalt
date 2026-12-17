@@ -218,9 +218,7 @@ pub const BodyReader = struct {
             list.items = list.items.ptr[0 .. list.items.len + n];
             if (list.items.len > limit) { list.deinit(a); return error.body_too_large; };
         }
-        const outcome: ![]u8 = list.to_owned_slice(a);
-        if (outcome) |_| {} else |_| { list.deinit(a); }
-        return outcome;
+        return list.to_owned_slice(a);
     }
 };
 

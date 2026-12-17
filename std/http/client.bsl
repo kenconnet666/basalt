@@ -191,9 +191,7 @@ pub const Client = struct {
         };
         if (!upgrade) resp.pool = self.pool;
         self.exchange(resp, url, https, method, body, opts) catch |err| { rollback(); return err; };
-        const outcome: !*Response = resp;
-        if (outcome) |_| {} else |_| { rollback(); }
-        return outcome;
+        return resp;
     }
 
     // 新连一个（https 的握 TLS）

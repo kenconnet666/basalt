@@ -170,9 +170,7 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) ![]u8 {
     const buf = mem.alloc(a, u8, n);
     if (!os_mem_read(d, addr, buf)) { mem.free(a, buf); return error.system_error; };
-    const outcome: ![]u8 = buf;
-    if (outcome) |_| {} else |_| { mem.free(a, buf); }
-    return outcome;
+    return buf;
 }
 
 // debugserver 在 arm64 上按 x0..x28、fp、lr、sp、pc、cpsr 报通用寄存器。

@@ -291,9 +291,7 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) ![]u8 {
     }
     // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
     if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
-    const outcome: ![]u8 = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { out.deinit(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）

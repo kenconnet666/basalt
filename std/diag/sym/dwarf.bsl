@@ -1247,9 +1247,7 @@ fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) ![]Abbrev {
         }
         out.push(.{ .tag, .children, .attrs = attrs.to_owned_slice() });
     }
-    const outcome: ![]Abbrev = out.to_owned_slice();
-    if (outcome) |_| {} else |_| { rollback(); }
-    return outcome;
+    return out.to_owned_slice();
 }
 
 // 一个属性值按 form 读出来（游标走到下一个）
