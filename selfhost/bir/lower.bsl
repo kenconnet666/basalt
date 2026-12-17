@@ -96,7 +96,7 @@ const Builder = struct {
         return switch (x.data) {
             .local => |l| l.needs_storage,
             .global, .deref => true,
-            .index => |ix| ix.base.ty.data != .array or stored(ix.base),
+            .index => |ix| (ix.base.ty.data != .array and ix.base.ty.data != .vector) or stored(ix.base),
             .field => |f| stored(f.base),
             .opt_value => |o| o.opt.ty.data.optional.data != .pointer and stored(o.opt),
             else => false,
@@ -144,7 +144,7 @@ const Builder = struct {
             .deref => |base| return self.emit_address(x, p.span, .{ .base = .{ .value = try self.expr(base) }, .fields }),
             .index => |ix| {
                 if (!ir.is_usize(ix.index.ty)) return error.index;
-                if (ix.base.ty.data == .array) {
+                if (ix.base.ty.data == .array or ix.base.ty.data == .vector) { // 向量的一个分量：同数组
                     const array = try self.address(ix.base);
                     return self.emit_address(x, p.span, .{ .base = .{ .array = array }, .index = try self.expr(ix.index), .checked = ix.checked, .fields });
                 }
@@ -182,7 +182,7 @@ const Builder = struct {
         if (ty.data == .pointer and ty.data.pointer.many and (op == .add or op == .sub)) {
             return self.f.put(self.bb, ty, span, .{ .offset = .{ .base = lhs, .count = rhs, .subtract = op == .sub } });
         }
-        if (!ir.arithmetic(ty)) return error.operation;
+        if (!ir.arithmetic(ir.lane(ty))) return error.operation; // 向量逐分量算
         return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
     }
 
@@ -340,7 +340,7 @@ const Builder = struct {
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
             .unary => |u| {
-                if (!ir.arithmetic(x.ty)) return error.unary;
+                if (!ir.arithmetic(ir.lane(x.ty))) return error.unary;
                 return self.emit_op(x, .{ .unary = .{ .op = u.op, .operand = try self.expr(u.operand) } });
             },
             .make_iface => |m| return self.emit_op(x, .{ .iface = .{ .context = try self.expr(m.ptr), .table = m.table, .slots = m.slots } }),
@@ -356,7 +356,7 @@ const Builder = struct {
                 return self.binary(x.ty, b.op, lhs, rhs, x.span);
             },
             .compare => |c| {
-                if (!ir.comparable(c.lhs.ty, c.op) or c.lhs.ty != c.rhs.ty) return error.comparison;
+                if (!ir.comparable(ir.lane(c.lhs.ty), c.op) or c.lhs.ty != c.rhs.ty) return error.comparison;
                 return self.emit_op(x, .{ .cmp = .{ .op = c.op, .lhs = try self.expr(c.lhs), .rhs = try self.expr(c.rhs) } });
             },
             .intrinsic => |i| {
@@ -372,6 +372,19 @@ const Builder = struct {
                 }
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     return self.emit_op(x, .{ .expect = .{ .cond = try self.expr(i.args[0]), .likely = i.args[1].data.bool_ } });
+                }
+                if (ir.vector_intrinsic(i.op)) {
+                    // #shuffle 的掩码是常量：不当实参
+                    const n = if (i.op == .shuffle) i.args.len - 1 else i.args.len;
+                    var vec = ir.Vector{ .op = i.op, .args = try self.arguments(i.args[0..n]) };
+                    if (i.op == .vec_load or i.op == .vec_store) vec.flags = i.args[if (i.op == .vec_load) 1 else 2].data.int;
+                    if (i.op == .shuffle) {
+                        const lanes = i.args[^1].data.array_init;
+                        const mask = mem.alloc(self.f.a, u32, lanes.len);
+                        for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
+                        vec.mask = mask;
+                    }
+                    return self.emit_op(x, .{ .vector = vec });
                 }
                 if (hir.numeric_arity(i.op) != 0) {
                     return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = try self.arguments(i.args) } });

@@ -69,6 +69,9 @@ pub const Address = struct {
 pub const Slice = struct { base: Id, lo: Id, hi: ?Id };
 pub const Checked = struct { value: Id, checked: bool };
 pub const Atomic = struct { op: hir.AtomicOp, args: []const Id };
+// 向量 / 矩阵的内建（#splat、#shuffle、#select、#reduce_*、#load / #store、#gather……）：实参按 HIR 的先后，
+// #load / #store 的标志那一格是常量（也照样是实参），flags 记它的值；#shuffle 的掩码不当实参，记在 mask
+pub const Vector = struct { op: hir.Intr, args: []const Id, flags: i512 = 0, mask: []const u32 = &.{} };
 pub const Op = union(enum) {
     param,
     int: i512,
@@ -83,6 +86,7 @@ pub const Op = union(enum) {
     load: Id,
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
+    vector: Vector,
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
     len: Id,
@@ -266,6 +270,26 @@ pub fn callable(sig: *Type) bool {
     return true;
 }
 
+// 按分量看：向量 / 矩阵是它的分量类型，别的是它自己（逐分量的运算、比较、转换按分量查）
+pub fn lane(t: *Type) *Type {
+    return if (t.data == .vector) t.data.vector.elem else t;
+}
+
+// 一样的形状：都不是向量，或者分量一样多、行数一样的向量 / 矩阵
+pub fn same_shape(a: *Type, b: *Type) bool {
+    if (a.data != .vector or b.data != .vector) return a.data != .vector and b.data != .vector;
+    return a.data.vector.len == b.data.vector.len and a.data.vector.rows == b.data.vector.rows;
+}
+
+// 走 Vector 那条指令的内建
+pub fn vector_intrinsic(op: hir.Intr) bool {
+    return switch (op) {
+        .splat, .vec_load, .vec_store, .masked_load, .masked_store, .gather, .scatter, .shuffle, .select,
+        .reduce_add, .reduce_mul, .reduce_min, .reduce_max, .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => true,
+        else => false,
+    };
+}
+
 pub fn scalar(t: *Type) bool {
     return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
 }
@@ -278,6 +302,7 @@ pub fn passable(t: *Type) bool {
         .slice, .interface_, .closure => true,
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,
+        .vector => |v| scalar(v.elem), // 向量、矩阵：按值（SSA），分量是标量
         else => scalar(t),
     };
 }
