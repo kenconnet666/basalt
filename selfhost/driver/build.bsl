@@ -307,9 +307,13 @@ const Builder = struct {
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.hot = !opts.check_only and opts.hot;
+        // Windows x86_64 不链 C 运行时（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数都是 std 的。消毒器、覆盖率、PGO、
+        // --profile、热重载照旧链 C 运行时；包里有 C / C++ 的，load 读完包以后再关掉
+        p.nocrt = p.hosted_runtime and opts.target.os == .windows and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
+            !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
-        p.soft_f16 = opts.target.soft_f16() and !opts.check_only;
-        p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
+        p.soft_f16 = (opts.target.soft_f16() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的半精度转换
+        p.soft_f128 = (opts.target.soft_f128() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的 f128 运算
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
         p.c_reader = &self.reader;
@@ -567,6 +571,12 @@ const Builder = struct {
         }
         if (!linked) {
             self.tr.begin(al, "link", "");
+            // 不链 C 运行时：只链系统的导入库（std 用到的那些；link 的 Windows 分支另加同步、套接字、证书的）
+            // 后端才生成的引用（main 开头的 __main、TLS 访问的 _tls_index、循环换成的 strlen）IR 里看不见：ThinLTO 会当没人用的删掉，
+            // 明说留着（TLS 目录在 bs_tls_directory 的汇编里）
+            // 程序自己调的 C 库函数（extern fn strcmp 这些、f80 的数学函数）最后按需从 UCRT 的导入库、mingw 的 libmingwex 找：
+            // 不调的程序不导入它们（std 不调）
+            if (self.p.nocrt) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
             linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext());
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);
@@ -972,7 +982,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     var diag = LlvmDiag{ .path, .remarks = work.remarks };
     work.l.ext.diagnostics(m, if (work.remarks != null) on_remark else null, on_llvm_error, &diag);
     defer work.l.ext.diagnostics(m, null, null, null); // 不再引用 diag
-    const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument });
+    // 不进 ThinLTO 的模块（load.Unit.native）出本机的目标文件
+    const thin = work.thin and !w.prog.units.items[unit].native;
+    const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = thin, .sanitize = opts.sanitize, .instrument });
     optimized catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
@@ -997,7 +1009,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.on_module) |h| {
         if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
     }
-    if (!work.thin and (opts.target.os == .linux or opts.target.os == .android)) {
+    if (!thin and (opts.target.os == .linux or opts.target.os == .android)) {
         target.elf_init_arrays(api, m) catch {
             io.eprintln($"error: {path}: emitting ELF initialization arrays failed");
             return null;
@@ -1006,7 +1018,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");
-    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
+    const bytes = (if (thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         work.tr.end();
         return null;
