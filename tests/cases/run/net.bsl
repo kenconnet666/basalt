@@ -119,10 +119,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
     try local_group.spawn(local_client, .{ fs, sock_path, &echoed });
     local_group.wait();
     ll.close(fs);
-    var gone = false;
-    if (fs.stat(sock_path)) |_| {} else |_| {
-        gone = true;
-    }
+    const gone = !io.exists(fs, sock_path);
     io.print($"{name}: local echoed {echoed} bytes | socket file gone {gone}\n");
 }
 

@@ -62,14 +62,15 @@ fn run_failing(pool: *tasks.Pool) !void {
 pub fn main() !void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
+    defer pool.deinit();
     var r1: u64 = 0;
     var r2: u64 = 0;
-    tasks.group(pool, |g| => {
+    try tasks.group(pool, |g| => {
         const x = try g.spawn(sum_to, .{10 as u64});
         const y = try g.spawn(fib_seq, .{30 as u32});
         r1 = x.wait();
         r2 = y.wait();
-    }) catch |err| { pool.deinit(); return err; };
+    });
     io.println($"group {r1} {r2} fib {fib_par(pool, 30)}");
 
     const n: usize = 1000000;
@@ -83,8 +84,7 @@ pub fn main() !void {
     });
     io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
 
-    var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
-    defer pool.deinit();
+    var solo = try tasks.Pool.init(a, .{ .threads = 0 }); // 就地按 spawn 的顺序跑
     defer solo.deinit();
     try tasks.group(solo, |g| => {
         _ = try g.spawn(note, .{'1' as u8});
@@ -150,10 +150,11 @@ fn worker_asks_main(pool: *tasks.Pool) void {
 fn main_thread(a: mem.Allocator) !void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
-    tasks.group(pool, |g| => {
+    defer pool.deinit();
+    try tasks.group(pool, |g| => {
         for i in [0..10) { _ = try g.spawn_with(.{ .on = .main }, pinned, .{i as u32}); }
         _ = try g.spawn(worker_asks_main, .{pool});
-    }) catch |err| { pool.deinit(); return err; };
+    });
     var in_order = true;
     for i in [0..10) {
         if (main_order[i] != i as u32) in_order = false;
@@ -165,7 +166,6 @@ fn main_thread(a: mem.Allocator) !void {
         queued = pool.run_main();
     }) catch {};
     io.println($"main-thread {main_seen - 3} on main {on_main.load(.seq_cst) - 3} in order {in_order} from worker {from_worker} run_main {queued}");
-    pool.deinit();
 }
 
 // 优先级：一个线程的池子先被 gate 挡住，主线程排进普通、高、低的任务；放开以后那个线程按 高 → 普通 → 低 跑

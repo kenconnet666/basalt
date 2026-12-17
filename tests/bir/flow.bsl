@@ -160,9 +160,9 @@ fn cleanup() u64 {
             break :outer;
         }
     }
-    const exit_value = trace;
+    const result = trace;
     note(9);
-    return exit_value;
+    return result;
 }
 
 @inline(.never)

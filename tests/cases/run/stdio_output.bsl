@@ -51,8 +51,9 @@ fn send() void {
 pub fn main() !void {
     if (bs_output_redirected()) return error.unexpected_sink;
     io.redirect_output(switch_once, &left);
+    defer io.redirect_output(null, null);
     io.print("o");
-    #expect(calls == 2 and bad == 0) catch |err| { io.redirect_output(null, null); return err; };
+    try #expect(calls == 2 and bad == 0);
 
     bs_capture_begin();
     io.print("a\x00b");
@@ -60,18 +61,17 @@ pub fn main() !void {
     var large: [8193]u8 = undefined;
     mem.set(&large, 'x');
     io.print(&large);
-    var child = thread.spawn(mem.c_allocator(), .{}, send, .{}) catch |err| { io.redirect_output(null, null); return err; };
+    var child = try thread.spawn(mem.c_allocator(), .{}, send, .{});
     child.join();
     var n: usize = 0;
     const data = bs_capture_end(&n);
-    if (data == null) { io.redirect_output(null, null); return error.no_capture; }
-    #expect(calls == 4 and n == 8197) catch |err| { bs_capture_free(data); io.redirect_output(null, null); return err; };
+    if (data == null) return error.no_capture;
+    defer bs_capture_free(data);
+    try #expect(calls == 4 and n == 8197);
     bs_capture_begin();
     io.print("other");
     const other = bs_capture_end(&n);
-    if (other == null) { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; }
-    defer io.redirect_output(null, null);
-    defer bs_capture_free(data);
+    if (other == null) return error.no_capture;
     defer bs_capture_free(other);
     try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
     bs_capture_begin();

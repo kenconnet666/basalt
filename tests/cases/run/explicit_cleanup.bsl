@@ -42,9 +42,9 @@ fn loop() void {
 
 fn result() i32 {
     counter = 7;
-    const exit_value = counter;
+    const value = counter;
     counter += 100;
-    return exit_value;
+    return value;
 }
 
 pub fn main() void {
