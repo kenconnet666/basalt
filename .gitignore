@@ -11,3 +11,4 @@ basalt-out/
 /.idea/shelf/
 /.idea/dataSources*
 /.idea/
+__pycache__/
