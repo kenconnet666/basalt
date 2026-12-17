@@ -1215,7 +1215,7 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 - **`!T`**：要么是 `T`，要么是一个错误 → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。又可能出错又可能没有值写 `!?T`（先 `try`，再 `??`）；`?!T` 编译报错。一个“错误值”本身的类型写 `anyerror`。
 - **`try f()`**：出错就把错误交给调用方。**`catch |e| …`**、`if (f()) |v| … else |e| …`：就地处理。
 - **结果必须处理**：`f();` 和 `_ = f();` 都报 S002。只丢成功值写 `_ = try f();`，明确忽略 `!void` 的错误写 `f() catch {};`。
-- **`catch` 的后备值**：定下不给（需要成功值时分支必须离开），**编译器现在还收** `f() catch 0`、`f() catch null`，旧代码里也还有。
+- **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩；`x catch null` 得到 `?T`。
 - **`switch` 错误**：`!T` 目前是任意错误，必须写 `else`。按函数推断种类还没实现（errors.md 第 4 节）。
 - **`x.!`**：出错就停（用户 2026-12-11 定，同 Swift 的 `try!`）：所有档都查，先打错误返回追踪，再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它。和 `catch #unreachable` 不同：那是“不会出错”，release 档不查。
 - `#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。
