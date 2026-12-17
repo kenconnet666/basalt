@@ -7,7 +7,7 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 标量的 ?T / !T、接口值、Fn）拆成两个参数；结构体、数组、联合、内存里的 ?T 传调用方拷贝的地址；返回值标量直接返回，成对的返回两个值的
 结构体，放在内存里的写进调用方给的 sret。debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic。
 
-这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；语句在 stmts.bsl，表达式在 exprs.bsl。
+这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；函数体经 BIR（bir.bsl：HIR → BIR → LLVM），运算的辅助在 ops.bsl。
 还没移植的写法（C 的调用约定、调试信息、协程、内建、覆盖率……）记进 Emitter.unsupported，生成照常往下走（docs/plan.md 的自举一行）。
 
     var e = Emitter.init(api, a, &world, module, data_layout, .{});
@@ -28,7 +28,6 @@ import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World, Span};
 import .llvm;
-import .stmts;
 import .cabi;
 import .debug;
 import .bir;
@@ -186,11 +185,9 @@ pub const FnInfo = struct {
 };
 
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
-pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlock, depth: usize };
 
 pub const Options = struct {
-    bir: ?*RawList(u8) = null, // 本模块的诊断，所有工作线程结束后按模块顺序打印
-    bir_dump: bool = true, // 走了 BIR 的函数也打（验证后的指令）；false 只打退回老路径的（llvm fn 名字 (原因)）
+    bir: ?*RawList(u8) = null, // --bir：本模块的 BIR 打在这里，所有工作线程结束后按模块顺序打印
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
@@ -235,16 +232,13 @@ pub const Emitter = struct {
     cov: ?coverage.State = null, // 插计数的函数生成时
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
     func: ?*llvm.Value = null,
+    split_before: ?*llvm.BasicBlock = null, // new_block 插在它前面（bir.generate 设成下一个 BIR 块）
     cur: ?*hir.Function = null,
     sret: ?*llvm.Value = null, // 放在内存里的返回值写到这里
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
     locals: HashMap(*hir.Local, *llvm.Value) = .{},
-    loops: RawList(Loop) = .{},
-    cleanups: RawList(hir.ScopeExit) = .{}, // 登记了的 清理操作（按作用域排；scopes 是每层作用域的第一个）
-    scopes: RawList(usize) = .{},
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
-    materializing: ?*hir.Expr = null, // place() 正把哪个不是位置的值算进临时的（查互相递归）
     vol: bool = false, // load_as / store_as 读写经 *volatile 的位置的那一段：这一段出的 load、store、memcpy 都标 volatile（syntax.md 第 19.3 节）
 
     pub fn init(api: *const llvm.Api, a: mem.Allocator, w: *World, m: *llvm.Module, dl: *llvm.TargetData, opts: Options) Emitter {
@@ -272,9 +266,6 @@ pub const Emitter = struct {
         self.thunks.deinit(self.a);
         self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
-        self.loops.deinit(self.a);
-        self.cleanups.deinit(self.a);
-        self.scopes.deinit(self.a);
         self.names.deinit();
     }
 
@@ -346,7 +337,6 @@ pub const Emitter = struct {
             if (hir.emit_unit(f) != unit) continue;
             if (gpu and !self.w.gpu_live.contains(f)) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
-                if (self.opts.bir != null) bir.fallback(self, f, "dispatch");
                 self.dispatch(f);
                 continue;
             }
@@ -1446,7 +1436,11 @@ pub const Emitter = struct {
         return self.api.get_basic_block_terminator(bb) != null;
     }
 
+    // 生成一个 BIR 块时拆出来的块（检查的成功 / 失败、switch 的范围）插在下一个 BIR 块前面，按建的先后：
+    // 布局跟着源码走（-O0 的机器码照 IR 的块序），行断点落在最低的地址，不能先落到后面才走的错误路径上
     pub fn new_block(self: *Emitter, name: [*:0]const u8) *llvm.BasicBlock {
+        // 只在同一个函数里插：生成途中会去生成别的函数（C 的转接、闭包的入口）
+        if (self.split_before) |next| if (self.api.get_basic_block_parent(next) == self.func) return self.api.insert_basic_block_in_context(self.ctx, next, name);
         return self.api.append_basic_block_in_context(self.ctx, self.func.!, name);
     }
 
@@ -1479,11 +1473,6 @@ pub const Emitter = struct {
 
     pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) *llvm.Value {
         return self.api.build_cond_br(self.b, cond, yes, no);
-    }
-
-    // 走不到的代码（return / break 后面）：开一个没有前驱的块接着生成，LLVM 会删掉
-    pub fn dead_block(self: *Emitter) void {
-        self.at_end(self.new_block("dead"));
     }
 
     pub fn phi(self: *Emitter, t: *llvm.Type, xs: []const ?*llvm.Value, from: []const ?*llvm.BasicBlock) *llvm.Value {
@@ -1784,12 +1773,10 @@ pub const Emitter = struct {
             }
         }
         if (f.captured.len != 0) debug.captured_vars(self, f); // lambda 抓到的变量按原名看
-        self.loops.clear();
-        self.cleanups.clear();
-        self.scopes.clear();
         coverage.begin(self, f);
         coverage.count_at(self, f.body.!, f.body.!.span);
-        if (self.opts.bir == null or !bir.generate(self, f)) stmts.block(self, f.body.!);
+        // 函数体都经 BIR（HIR → BIR → LLVM）：BIR 收不了的是编译器的错（bir.generate 报出来）
+        _ = bir.generate(self, f);
         if (!self.terminated()) {
             const ret = f.ty.!.data.function.ret;
             if (self.cat(ret) == .none and ret.data != .noreturn and !f.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）
@@ -1983,7 +1970,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
     const inc = fmt.alloc_print(al, $"-I{rt_dir}");
-    // JIT 的程序不一定读进 std.diag.sym.rt：运行时带着 C 里的弱定义的符号化（libbacktrace 放空的，回溯就是空的；读进了的用 basalt 的）
+    // JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：运行时带 C 里的符号化，libbacktrace 放空的，回溯就是空的
     const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
     var argv = List([]const u8).init(al);
     defer argv.deinit();
@@ -1993,11 +1980,12 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     // 缓存的目标文件名带上编译命令的哈希：选项变了（不只是源码）也重编
     var key: u32 = 0;
     for x in argv.items { key = crc32_update(key, x); }
+    key = crc32_update(key, jit_stubs); // 空实现的头文件也算
     const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.{key:x}.o");
     const src_t = (try blk.stat(src)).modified_ns;
     const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
     if (!fresh) {
-        try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
+        try io.write_file(blk, stub, jit_stubs);
         argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
@@ -2032,8 +2020,10 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     }
 }
 
-const jit_stubs_linux =
+const jit_stubs =
+    \\#ifndef _WIN32
     \\#define _GNU_SOURCE
+    \\#endif
     \\#include "third_party/libbacktrace/backtrace.h"
     \\struct backtrace_state *backtrace_create_state(const char *f, int t, backtrace_error_callback e, void *d) { return nullptr; }
     \\int backtrace_pcinfo(struct backtrace_state *s, uintptr_t pc, backtrace_full_callback cb, backtrace_error_callback e, void *d) { return 0; }

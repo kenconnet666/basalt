@@ -40,10 +40,11 @@ const Builder = struct {
     loops: RawList(Loop) = .{},
     note: []const u8 = "", // 退回老路径时补充说明（哪个类型、哪个内建），--bir 打出来
     exits: u32 = 0, // 跳出（return / break / continue / unreachable）的次数：块里一条语句前后变了，剩下的另算一段计数
+    cover: bool = false, // 这个函数插覆盖率的计数（--coverage 且是用户自己的包里的）；不插的一条 count 都不放（不改编号、块的排布）
 
     // 覆盖率：这里开始一段代码（同老路径 coverage.count 的位置）
     fn count(self: *Builder, key: *const anyopaque, from: Span, to: Span) void {
-        if (self.open()) _ = self.f.put(self.bb, self.types.void_t, from, .{ .count = .{ .key, .from, .to } });
+        if (self.cover and self.open()) _ = self.f.put(self.bb, self.types.void_t, from, .{ .count = .{ .key, .from, .to } });
     }
 
     // 记下是哪个类型不收
@@ -832,12 +833,12 @@ const Builder = struct {
     }
 };
 
-// note：退回时补充说明（哪个类型、哪个内建）
-pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool, note: ?*[]const u8 = null) !ir.Function {
+// note：退回时补充说明（哪个类型、哪个内建）；cover：插覆盖率的计数
+pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool, note: ?*[]const u8 = null, cover: bool = false) !ir.Function {
     const sig = src.ty.!.data.function;
     if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.variadic) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math ?? false };
-    var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
+    var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks, .cover };
     errdefer if (note) |n| { n.* = builder.note; };
     for p in src.params {
         if (!ir.passable(p.ty)) {

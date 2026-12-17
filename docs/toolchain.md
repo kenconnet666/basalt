@@ -37,11 +37,11 @@
 ### 剩下的顺序（用户 2026-12-17 定，照推荐）
 
 终点是只剩机器码和操作系统的底层接口：Windows 只调 kernel32 / ntdll，Linux 直接系统调用；LLVM、clang、lld 成为可选组件（release 的高级优化、编别人的 C 源码、别的架构的对照）。
-每步保留老路径做对照、能回退；①②③ 互不依赖，在不同的工作树并行做，各自测过后合进主线，全量 CI 在主分支上跑一次。
+①②③ 互不依赖，在不同的工作树并行做，各自测过后合进主线，全量 CI 在主分支上跑一次。
 
 | 顺序 | 做什么 | 怎么做 | 做完的标准 |
 |---|---|---|---|
-| ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | `test-cases` 加 `--bir` 统计退回老路径的函数和原因，按次数补缺口（向量、变参、闭包、强制尾调用……）；默认切到 BIR，删掉 HIR 直接生成 LLVM IR 的代码；ABI、目标相关的从 LLVM 生成里拆出来 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
+| ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | 已做（2026-12-17）：`test-cases --bir` 统计退回补齐了向量 / 矩阵、decimal、fixed、packed 结构体、内建、`#asm` 和裸函数、强制尾调用、C 的变参调用、宽原子、循环属性、覆盖率、GPU 的计算核；函数体只经 BIR，HIR 直接生成 LLVM IR 的代码删了（stmts.bsl 并进 bir.bsl，exprs.bsl 只留运算的辅助、改名 ops.bsl）。多版本分派、C 的转接函数这些胶水还是直接造 LLVM，自己的后端时补 BIR 的写法 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
 | ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 用 basalt 算（照 clang 的 `X86_64ABIInfo` 等，11 套约定） | 已做：分类全按 basalt 自己的布局（`types.type_size` / `field_offset`，记录的元素照生成时的内存样子排），出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身，拼成结构体或数组），只有 `to_llvm` 换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试 12 个目标都一样（2026-12-17 过了），`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
 | ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`（顺便做按需保存寄存器、call / ret 配对）；崩溃处理、平台初始化、热重载线程进 `std.sys` / `std.diag`；libbacktrace 换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS 进 `std.sys.startup`）；std 剩下的 libc 调用换成 OS 接口；memcpy、memset、`__chkstk`、浮点转换等内建用 basalt 写；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
@@ -127,10 +127,10 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 - **数组长度**。固定数组的元素个数由类型决定。若来源带下标、调用或解包，按顺序求值一次并保留检查。`array_len` 可引用数组值或已校验的地址，无需读取内容。切片的 `len` 则取运行时长度。
 - **测试断言**使用 `assertion` 指令。比较断言从已经计算的比较取得运算符和两边的值，测试运行器仍按原顺序打印子表达式。标记错误枚举的断言只在失败时按联合标签读取当前分支，使用局部名字表调用 `bs_expect_error`。验证器检查操作数支配关系、诊断类型和失败结果。分支预测提示 `expect` 保持独立。
 - **哈希**。`hash` 区分数值位模式、浮点、字节切片和两个 u64 的合并。字段按源码顺序只求值一次，运行时读取种子。BIR 和原路径共用数值转换、正负零归一和字节哈希。旧错误集转编号用 `error_number`，只允许得到 u16，与错误枚举的视图转换分开。
-- **数值内建**。标量数值操作按实参顺序求值。验证器检查参数个数、类型和结果，位计数返回 u32，浮点的整数次幂接受 i32 指数。位宽、带符号运算、零输入、NaN 处理和融合乘加与原路径共用生成逻辑。向量仍走原路径。
+- **数值内建**。标量数值操作按实参顺序求值。验证器检查参数个数、类型和结果，位计数返回 u32，浮点的整数次幂接受 i32 指数。位宽、带符号运算、零输入、NaN 处理和融合乘加由 `intrinsics.emit_numeric` 生成，向量逐分量算。
 - **部分初始化**。结构体和数组的 `uninitialized` 只占构造参数的位置，必须与对应字段或元素同型。聚合元素不写，标量和寄存器对保留原路径的 `poison`。这与局部变量声明不同，未初始化的局部栈槽在检查模式下仍填 `0xAA`。
 - **验证器**。先查类型和块参数、终结指令、定义支配使用、合法的内存与原子属性。打印结果保持稳定，可按函数对比。内部编号、宿主指针和临时路径不进入持久化键。
-- **过渡**。先让 BIR 降到既有 LLVM 路线。比较原路径与新路径的结构化输出和运行结果，再启用第二后端。避免逐个照搬 llvm-c 的 API。
+- **过渡**。BIR 先降到既有 LLVM 路线（2026-12-17 起是唯一的路径），再启用第二后端。避免逐个照搬 llvm-c 的 API。
 - **增量**。缓存键覆盖编译器与 BIR 版本、目标与 CPU、构建选项、函数体、依赖接口、被内联实现、泛型实参、编译期读取和外部输入。用无改动、改私有函数体、改公共布局、改导入文件四组场景检验失效范围和全量重编的一致性。
 
 ### 第四阶段　快速后端、JIT 和热重载
@@ -223,7 +223,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数。C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
-| 测试边界 | `bs_test_invoke`、`bs_test_abort`、`bs_current_test` | —/— | —/— | `diag.runner`：测试跑在自己的栈上（`core.context` 的切换），C 的 panic 调 `bs_test_abort` 切回运行器、崩溃报告调 `bs_current_test` 拿测试名；没链运行器的程序用 C 里的弱定义。不再要各架构一份的 `jmp_save` / `jmp_restore` |
+| 测试边界 | `bs_test_invoke`、`bs_set_test_hooks` | —/— | —/— | `diag.runner`：测试跑在自己的栈上（`core.context` 的切换）；开始时把“切回运行器”“正在跑的测试名”登记给运行时（panic、崩溃报告用），不用弱符号。不再要各架构一份的 `jmp_save` / `jmp_restore` |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | `diag.runtime.streams` 判断刷新是否直达系统 stdio，保留 C 查询入口 |

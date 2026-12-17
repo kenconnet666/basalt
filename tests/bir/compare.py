@@ -1,4 +1,5 @@
-"""同一份 HIR 经原路径与 BIR 生成程序，比较指令语义、实际结果和溢出位置。"""
+"""BIR 的回归：带 --bir 的构建打出各函数的 BIR 核对指令，不带的照常编（缓存分开），两份的结果、溢出位置一样。
+HIR 直接生成 LLVM IR 的那条路删了以后（2026-12-17）两份都走 BIR。"""
 import os
 import platform
 import random
@@ -431,7 +432,7 @@ def check_flow(compiler, root, release):
 def check_dispatch(compiler, root, release):
     source = SOURCE.with_name("dispatch.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
-    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", "\n".join(lines), re.M))
     mode = "release" if release else "debug"
 
     def line(fragment):

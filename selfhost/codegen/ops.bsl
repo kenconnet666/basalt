@@ -1,8 +1,7 @@
 //*
-表达式 → IR（emit.bsl 的 Emitter 用；照 C++ emit_ir.cpp 的“表达式”一节）。三个入口：
-value(e) 是标量 / 成对的值；place(e) 是位置的地址；emit_into(e, dst) 把值写进 dst（结构体、数组按字段写，不经临时）。
-emit(e) 按类别挑：放在内存里的给地址（本来是位置的直接用位置，不是的算进临时的）。
-运算：整数的加减乘 debug 档查溢出（release 档标 nsw / nuw）、除以 0 所有档都查、移位的位数 debug 档查；浮点照 IEEE。
+BIR 的指令里的运算落成 LLVM（bir.bsl 用；原来是 HIR 直接生成表达式的那一份，那条路删了以后只剩这些辅助）：
+整数的加减乘 debug 档查溢出（release 档标 nsw / nuw）、除以 0 所有档都查、移位的位数 debug 档查；浮点照 IEEE；
+数的转换、比较、联合 / 可选 / 切片 / 接口值的构造和读取、断言、哈希、#asm、按 basalt 的约定调用。
 *//
 
 import std.core.mem;
@@ -11,12 +10,8 @@ import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{Span};
 import .llvm;
-import .emit.{Emitter, Val, fn_sig};
-import .stmts;
-import .intrinsics;
-import .cabi;
+import .emit.{Emitter, Val};
 import .debug;
-import .coverage;
 
 const Type = types.Type;
 
@@ -48,137 +43,6 @@ pub fn variant_addr(e: *Emitter, t: *Type, base: *llvm.Value, index: u32, checke
     return ptr;
 }
 
-// 表达式的值（结构体 / 数组：本来就是一个位置的，直接给位置的地址，别改它；不是的话算进临时的）
-pub fn emit(e: *Emitter, x: *hir.Expr) Val {
-    switch (e.cat(x.ty)) {
-        .aggregate => return .{ .a = place_or_temp(e, x) },
-        .none => {
-            switch (x.data) {
-                .call => |c| {
-                    debug.at(e, x.span);
-                    _ = call(e, c, null);
-                },
-                .undef => {},
-                else => _ = value(e, x),
-            }
-            return .{};
-        },
-        else => return value(e, x),
-    }
-}
-
-// 把 x 的值写进 dst（结构体、数组按字段写，不经临时）
-pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
-    if (e.cat(x.ty) != .aggregate) {
-        e.store(dst, x.ty, emit(e, x));
-        return;
-    }
-    switch (x.data) {
-        .struct_init => |fields| {
-            const decl = x.ty.data.struct_.fields.items;
-            for f, i in fields, [0..) {
-                // anyval 的字段（#StructField 的 .default）运行时只占一个字节的位置：不存（以前按值自己的类型存，u32 的默认值写出了界、
-                // 在 MIPS 上是不对齐的存储，qemu 里 SIGBUS）
-                if (decl[i].ty.data == .anyval) continue;
-                emit_into(e, f, e.field_addr(x.ty, dst, i));
-            }
-        },
-        .array_init => |elems| {
-            const lt = e.mem_type(x.ty);
-            for el, i in elems, [0..) { emit_into(e, el, gep2(e, lt, dst, 0, i)); }
-        },
-        .call => |c| {
-            debug.at(e, x.span);
-            _ = call(e, c, dst);
-        },
-        .iface_call => |c| {
-            debug.at(e, x.span);
-            _ = iface_call(e, c, dst);
-        },
-        .call_value => |c| {
-            debug.at(e, x.span);
-            _ = call_value(e, c, dst);
-        },
-        .union_init => |u| {
-            init_variant(e, x.ty, dst, u.variant);
-            if (u.payload) |p| emit_into(e, p, variant_addr(e, x.ty, dst, u.variant, false, x.span));
-        },
-        .stmt_expr => |se| {
-            stmts.block(e, se.body);
-            if (e.terminated()) e.dead_block();
-            emit_into(e, se.value.!, dst);
-        },
-        .opt_wrap => |v| {
-            emit_into(e, v, e.part_addr(x.ty, dst, 0));
-            e.write_status(x.ty, dst, e.bool_const(true));
-        },
-        .opt_none => e.fill(dst, 0, x.ty),
-        .err_wrap_ok => |v| {
-            emit_into(e, v.!, e.part_addr(x.ty, dst, 0));
-            e.write_status(x.ty, dst, e.api.const_int(e.int_t(16), 0, 0));
-        },
-        .err_wrap_err => |code| {
-            const cv = value(e, code).a.!;
-            e.fill(dst, 0, x.ty);
-            e.write_status(x.ty, dst, cv);
-        },
-        .if_expr => |i| {
-            const then = e.new_block("if.then");
-            const els = e.new_block("if.else");
-            const end = e.new_block("if.end");
-            _ = coverage.cond_br(e, value(e, i.cond).a.!, then, els, i.cond);
-            e.at_end(then);
-            coverage.count_at(e, i.then, i.then.span);
-            emit_into(e, i.then, dst);
-            if (!e.terminated()) e.br(end);
-            e.at_end(els);
-            coverage.count_at(e, i.otherwise, i.otherwise.span);
-            emit_into(e, i.otherwise, dst);
-            if (!e.terminated()) e.br(end);
-            e.at_end(end);
-        },
-        .cast => |c| emit_into(e, c.value, dst), // 放在内存里的值换个类型（![]u8 → ![]const u8、!T → !T……）：表示一样，照写进去
-        .undef => {}, // 不写：内存里是什么就是什么
-        .intrinsic => |it| e.store(dst, x.ty, intrinsic(e, x, it)), // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
-        // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
-        else => {
-            const src = place(e, x);
-            if (hir.is_volatile(x)) { // 读经 *volatile 的结构体、数组：volatile 的 memcpy
-                e.vol = true;
-                e.copy(dst, src, x.ty);
-                e.vol = false;
-            } else {
-                e.store(dst, x.ty, .{ .a = src });
-            }
-        },
-    }
-}
-
-// 元素就在值里的（数组、向量）：下标取的位置跟着底下的值走；切片、[*]T 的元素在别处，下标总是一个位置
-fn elems_inline(t: *Type) bool {
-    return t.data == .array or t.data == .vector;
-}
-
-pub fn is_place(x: *hir.Expr) bool {
-    return switch (x.data) {
-        .local, .global, .deref => true,
-        .field => |f| is_place(f.base),
-        .payload => |p| is_place(p.base),
-        .opt_value => |o| o.opt.ty.data.optional.data != .pointer and is_place(o.opt),
-        .err_value => |eu| is_place(eu),
-        .index => |i| !elems_inline(i.base.ty) or is_place(i.base),
-        else => false,
-    };
-}
-
-// 结构体 / 数组的值的地址：位置直接给，别的算进临时的
-pub fn place_or_temp(e: *Emitter, x: *hir.Expr) *llvm.Value {
-    if (is_place(x)) return place(e, x);
-    const tmp = e.new_slot(x.ty, "tmp");
-    emit_into(e, x, tmp);
-    return tmp;
-}
-
 fn gep2(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: u64, j: u64) *llvm.Value {
     var idx = [_]?*llvm.Value{ e.usize_const(i), e.usize_const(j) };
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 2, "");
@@ -194,67 +58,6 @@ pub fn global_address(e: *Emitter, g: *hir.Global) *llvm.Value {
     const gv = e.global(g);
     if (g.is_threadlocal) return e.call_intrinsic("llvm.threadlocal.address", &.{e.ptr_t()}, &.{gv});
     return gv;
-}
-
-// 位置的地址
-pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
-    switch (x.data) {
-        .local => |l| return e.locals.get(l).!,
-        .intrinsic => |it| return intrinsic(e, x, it).a.!, // 放在内存里的结果：临时的地址
-        .global => |g| return global_address(e, g),
-        .deref => |p| return value(e, p).a.!,
-        .field => |f| {
-            const base = place_or_temp(e, f.base);
-            return e.field_addr(f.base.ty, base, f.index);
-        },
-        .payload => |p| return variant_addr(e, p.base.ty, place_or_temp(e, p.base), p.variant, p.checked, x.span),
-        .stmt_expr => |se| {
-            stmts.block(e, se.body);
-            if (e.terminated()) e.dead_block();
-            return place(e, se.value.!);
-        },
-        .err_value => |eu| return e.part_addr(eu.ty, place_or_temp(e, eu), 0),
-        .opt_value => |o| return optional_addr(e, o.opt.ty, place_or_temp(e, o.opt), o.checked, hir.is_volatile(o.opt), x.span),
-        .index => |ix| return index_place(e, x, ix),
-        else => {
-            // 不是位置的值（结构体的临时值上取字段时走到这里）；同一个表达式又回到这里说明 emit_into 和 place 都不认它：编译器的错
-            if (e.materializing == x) #panic("internal error: no way to emit this aggregate expression (a compiler bug)");
-            const outer = e.materializing;
-            e.materializing = x;
-            const tmp = e.new_slot(x.ty, "tmp");
-            emit_into(e, x, tmp);
-            e.materializing = outer;
-            return tmp;
-        },
-    }
-}
-
-fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
-    const bt = ix.base.ty;
-    switch (bt.data) {
-        .gpu_buffer => { // GPU 的缓冲：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32
-            const h = value(e, ix.base).a.!;
-            const i = e.api.build_int_cast2(e.b, value(e, ix.index).a.!, e.int_t(32), 0, "");
-            const p11 = e.api.pointer_type_in_context(e.ctx, 11);
-            return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(h), e.int_t(32) }, &.{ h, i });
-        },
-        .vector => |v| {
-            // 向量的一个分量：第 i 个在 i 倍分量大小的地方；底下不是变量的先放进临时的，SROA 会换成 extractelement / insertelement
-            const base = place_or_temp(e, ix.base);
-            return gep1(e, e.mem_type(v.elem), base, value(e, ix.index).a.!);
-        },
-        .array => return array_element(e, bt, place_or_temp(e, ix.base), value(e, ix.index).a.!, ix.checked, x.span),
-        .slice => {
-            const s = value(e, ix.base);
-            const i = value(e, ix.index).a.!;
-            if (ix.checked and e.opts.checks) bounds(e, i, s.b.!, x.span);
-            return gep1(e, e.mem_type(x.ty), s.a.!, i);
-        },
-        else => { // [*]T
-            const p = value(e, ix.base).a.!;
-            return gep1(e, e.mem_type(x.ty), p, value(e, ix.index).a.!);
-        },
-    }
 }
 
 pub fn array_element(e: *Emitter, t: *Type, base: *llvm.Value, i: *llvm.Value, checked: bool, at: Span) *llvm.Value {
@@ -275,15 +78,6 @@ pub fn bounds(e: *Emitter, i: *llvm.Value, len: *llvm.Value, s: Span) void {
         const f = e.runtime("bs_panic_index", e.void_t(), &.{ u, u, e.ptr_t(), e.int_t(32) }, true);
         _ = e.call_rt(f, &.{ i, len, e.file_name(s), e.i32_const(e.line(s)) });
     });
-}
-
-// !T 的错误编号（0 是没错）
-fn err_code_of(e: *Emitter, eu: *hir.Expr) *llvm.Value {
-    return switch (e.cat(eu.ty)) {
-        .scalar => value(e, eu).a.!,
-        .pair => value(e, eu).b.!,
-        else => e.read_status(eu.ty, place_or_temp(e, eu), hir.is_volatile(eu)),
-    };
 }
 
 // 没有用的值（noreturn 的那一支、undefined）
@@ -319,128 +113,6 @@ pub fn optional_value(e: *Emitter, v: Val, checked: bool, span: Span) Val {
     return .{ .a = v.a };
 }
 
-// 标量 / 成对的值
-pub fn value(e: *Emitter, x: *hir.Expr) Val {
-    switch (x.data) {
-        .int => |v| return .{ .a = e.int_const(e.value_type(x.ty), v) },
-        .float => |v| return .{ .a = e.api.const_real(e.value_type(x.ty), v) },
-        .float_bits => |v| return .{ .a = e.const_float_bits(e.value_type(x.ty), v) },
-        .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), r.to_f64()) },
-        .bool_ => |v| return .{ .a = e.bool_const(v) },
-        .str => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
-        .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
-        .undef => return poison(e, x.ty),
-        .global => |g| {
-            if (g.literal(x.ty)) |init| return value(e, init);
-            return e.load(place(e, x), x.ty);
-        },
-        .local, .field, .index, .deref, .payload => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
-        .tag_of => |b| return union_tag(e, b.ty, place_or_temp(e, b)),
-        .stmt_expr => |se| {
-            stmts.block(e, se.body);
-            if (e.terminated()) e.dead_block(); // return / break / continue 当表达式：后面的是走不到的
-            if (se.value) |v| return value(e, v);
-            return .{};
-        },
-        .union_init, .struct_init => return .{ .a = place_or_temp(e, x) },
-        .opt_wrap => |inner| {
-            const ot = x.ty.data.optional;
-            if (ot.data == .pointer) return value(e, inner);
-            if (e.cat(x.ty) == .pair) return .{ .a = value(e, inner).a, .b = e.bool_const(true) };
-            return .{ .a = place_or_temp(e, x) };
-        },
-        .opt_none => {
-            const ot = x.ty.data.optional;
-            if (ot.data == .pointer) return .{ .a = e.null_ptr() };
-            if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = e.bool_const(false) };
-            return .{ .a = place_or_temp(e, x) };
-        },
-        .opt_has => |o| {
-            if (o.ty.data.optional.data != .pointer and is_place(o)) return .{ .a = e.read_status(o.ty, place(e, o), hir.is_volatile(o)) };
-            switch (e.cat(o.ty)) {
-                .scalar => return .{ .a = e.api.build_is_not_null(e.b, value(e, o).a, "") },
-                .pair => return .{ .a = value(e, o).b },
-                else => return .{ .a = e.read_status(o.ty, place_or_temp(e, o), hir.is_volatile(o)) },
-            }
-        },
-        .opt_value => |o| {
-            if (e.cat(o.opt.ty) == .aggregate or is_place(x)) return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
-            return optional_value(e, value(e, o.opt), o.checked, x.span);
-        },
-        .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
-        .err_wrap_ok => |v| {
-            const u = x.ty.data.error_union;
-            if (u.payload.data == .void_) return .{ .a = e.api.const_int(e.int_t(16), 0, 0) };
-            if (e.cat(x.ty) == .pair) return .{ .a = value(e, v.!).a, .b = e.api.const_int(e.int_t(16), 0, 0) };
-            return .{ .a = place_or_temp(e, x) };
-        },
-        .err_wrap_err => |code| {
-            const u = x.ty.data.error_union;
-            if (u.payload.data == .void_) return value(e, code);
-            if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = value(e, code).a };
-            return .{ .a = place_or_temp(e, x) };
-        },
-        .err_is_err => |eu| return .{ .a = e.api.build_i_cmp(e.b, .ne, err_code_of(e, eu), e.api.const_int(e.int_t(16), 0, 0), "") },
-        .err_code => |eu| return .{ .a = err_code_of(e, eu) },
-        .err_value => |eu| {
-            if (e.cat(eu.ty) == .pair) return .{ .a = value(e, eu).a };
-            return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
-        },
-        .addr_of => |p| return .{ .a = place(e, p) },
-        .len => |b| {
-            if (b.ty.data == .array) {
-                _ = place_or_temp(e, b); // 要算出下标和地址，但不能为了取长度读取整个数组。
-                return .{ .a = e.usize_const(b.ty.data.array.len) };
-            }
-            return .{ .b = null, .a = value(e, b).b };
-        },
-        .slice => |s| return slice(e, x, s),
-        .call => |c| {
-            debug.at(e, x.span);
-            return call(e, c, null);
-        },
-        .binary => |bi| {
-            const a = value(e, bi.lhs).a.!;
-            const c = value(e, bi.rhs).a.!;
-            return .{ .a = binop(e, bi.op, x.ty, a, c, bi.rhs.ty, x.span) };
-        },
-        .unary => |u| return .{ .a = unary(e, u.op, x.ty, value(e, u.operand).a.!, x.span) },
-        .compare => |cmp| return .{ .a = compare(e, cmp) },
-        .logical => |l| return .{ .a = logical(e, l) },
-        .cast => |c| return cast_value(e, x, c),
-        .iface_call => |c| {
-            debug.at(e, x.span);
-            return iface_call(e, c, null);
-        },
-        .call_value => |c| {
-            debug.at(e, x.span);
-            return call_value(e, c, null);
-        },
-        .make_closure => |m| {
-            const f = e.declare(m.func).func;
-            return .{ .a = f, .b = if (m.ctx) |cx| value(e, cx).a else e.null_ptr() };
-        },
-        .fn_ref => |f| { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
-            if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
-            return .{ .a = e.declare(f).func };
-        },
-        .make_iface => |m| return iface_value(e, value(e, m.ptr).a, m.table, m.slots),
-        .size_of => |s| return layout_value(e, s),
-        .if_expr => |i| return if_value(e, x, i),
-        .array_init => |elems| {
-            if (x.ty.data == .vector) return .{ .a = vector_init(e, x, elems) };
-            return .{ .a = place_or_temp(e, x) };
-        },
-        .enum_name => |v| return enum_name(e, v.ty, value(e, v).a.!),
-        .intrinsic => |it| return intrinsic(e, x, it),
-        .asm => |a| return inline_asm(e, x, a),
-        .expect => |ex| return .{ .a = expect(e, x, ex) },
-        .hash => |h| return .{ .a = hash(e, x, h) },
-        .error_name => |code| return error_text(e, x.ty, value(e, code).a.!),
-        .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
-    }
-}
-
 // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）。
 pub fn error_text(e: *Emitter, ty: *Type, code: *llvm.Value) Val {
     const tab = e.error_slices();
@@ -448,67 +120,10 @@ pub fn error_text(e: *Emitter, ty: *Type, code: *llvm.Value) Val {
     return e.load(p, ty);
 }
 
-// .{ … } 当向量：全是常量就是一个常量向量（用值的类型，bool 是 i1），别的一个个 insertelement
-fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
-    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len);
-    var all_const = true;
-    for el, i in elems, [0..) {
-        xs[i] = value(e, el).a;
-        all_const = all_const and e.api.is_constant(xs[i]) != 0;
-    }
-    if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
-    var v = e.api.get_poison(e.value_type(x.ty));
-    for el, i in xs, [0..) { v = e.api.build_insert_element(e.b, v, el, e.usize_const(i), ""); } // 下标同 C++ 版用 i64（LLVM 规范化的写法）
-    return v;
-}
-
-fn if_value(e: *Emitter, x: *hir.Expr, i: hir.IfExpr) Val {
-    const cv = value(e, i.cond).a.!;
-    const then = e.new_block("if.then");
-    const els = e.new_block("if.else");
-    const end = e.new_block("if.end");
-    _ = coverage.cond_br(e, cv, then, els, i.cond);
-    e.at_end(then);
-    coverage.count_at(e, i.then, i.then.span);
-    // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison
-    var a = value(e, i.then);
-    if (i.then.ty.data == .noreturn) a = poison(e, x.ty);
-    const then_end = e.api.get_insert_block(e.b);
-    e.br(end);
-    e.at_end(els);
-    coverage.count_at(e, i.otherwise, i.otherwise.span);
-    var d = value(e, i.otherwise);
-    if (i.otherwise.ty.data == .noreturn) d = poison(e, x.ty);
-    const els_end = e.api.get_insert_block(e.b);
-    e.br(end);
-    e.at_end(end);
-    if (a.a == null) return .{};
-    const from = [_]?*llvm.BasicBlock{ then_end, els_end };
-    var out = Val{ .a = e.phi(e.api.type_of(a.a), &.{ a.a, d.a }, &from) };
-    if (a.b != null) out.b = e.phi(e.api.type_of(a.b), &.{ a.b, d.b }, &from);
-    return out;
-}
-
 // 使用目标的数据布局，交叉编译时不能用宿主的大小和对齐。
 pub fn layout_value(e: *Emitter, s: hir.SizeOf) Val {
     if (e.cat(s.of) == .none) return .{ .a = e.usize_const(0) };
     return .{ .a = e.usize_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
-}
-
-// and / or：短路
-fn logical(e: *Emitter, l: hir.Logical) *llvm.Value {
-    const a = value(e, l.lhs).a.!;
-    const rhs = e.new_block(if (l.is_and) "and.rhs" else "or.rhs");
-    const end = e.new_block("logic.end");
-    // 短路的那条边（and 的假、or 的真）直接到 end：phi 的来处是它最后跳出的块（开了覆盖率时是插计数的小块）
-    const from = if (l.is_and) coverage.cond_br(e, a, rhs, end, l.lhs)[1] else coverage.cond_br(e, a, end, rhs, l.lhs)[0];
-    e.at_end(rhs);
-    coverage.count_at(e, l.rhs, l.rhs.span);
-    const c = value(e, l.rhs).a;
-    const rhs_end = e.api.get_insert_block(e.b);
-    e.br(end);
-    e.at_end(end);
-    return e.phi(e.int_t(1), &.{ e.bool_const(!l.is_and), c }, &.{ from, rhs_end });
 }
 
 // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
@@ -566,32 +181,6 @@ pub fn iface_value(e: *Emitter, p: ?*llvm.Value, symbol: []const u8, methods: []
     return .{ .a = p, .b = table };
 }
 
-fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
-    var ptr: *llvm.Value = undefined;
-    var len: ?*llvm.Value = null;
-    var elem: *llvm.Type = undefined;
-    switch (s.base.ty.data) {
-        .array => |a| {
-            ptr = place(e, s.base);
-            len = e.usize_const(a.len);
-            elem = e.mem_type(a.elem);
-        },
-        .pointer => |p| { // [*]T：长度不知道，只查 lo <= hi
-            ptr = value(e, s.base).a.!;
-            elem = e.mem_type(p.elem);
-        },
-        else => {
-            const v = value(e, s.base);
-            ptr = v.a.!;
-            len = v.b;
-            elem = e.mem_type(s.base.ty.data.slice.elem);
-        },
-    }
-    const lo = value(e, s.lo).a.!;
-    const hi = if (s.hi) |h| value(e, h).a.! else len.!;
-    return slice_value(e, elem, ptr, len, lo, hi, x.span);
-}
-
 pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span) Val {
     if (e.opts.checks) {
         const ok = if (len != null) e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, len, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
@@ -606,74 +195,12 @@ pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.
 
 // ---------------------------------------------------------------- 调用
 
-pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
-    if (e.dbg) |d| d.call_count += 1;
-    const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
-    if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.!.data.function, info.func, .{ .expressions = c.args }, dst);
-    const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.!.data.function.ret, c.args, null, dst);
-    if (e.last_call) |ci| e.param_attrs(ci, true, c.callee, info.sret, info.first); // 同 C++ 版：调用上带着函数的属性
-    return r;
-}
-
 // 方法表是指针数组。32 位目标的奇数槽不保证有 8 字节对齐。
 pub fn iface_method(e: *Emitter, table: *llvm.Value, index: u32) *llvm.Value {
     const slot = gep1(e, e.ptr_t(), table, e.usize_const(index));
     const fp = e.api.build_load2(e.b, e.ptr_t(), slot, "");
     e.api.set_alignment(fp, e.api.abi_alignment_of_type(e.dl, e.ptr_t()));
     return fp;
-}
-
-// s.name()：从函数表里取出槽，第一个实参是接口值的上下文
-fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
-    if (e.dbg) |d| d.call_count += 1;
-    const v = value(e, c.iface);
-    var sret = false;
-    const fty = e.lower_fn(c.sig.data.function, &sret, null);
-    const fp = iface_method(e, v.b.!, c.slot);
-    return call_with(e, fty, fp, sret, c.sig.data.function.ret, c.args, v.a, dst);
-}
-
-// 调一个值：Fn（函数指针是前一半，上下文是后一半、排在实参前面）或者 *fn（就是函数指针）
-fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
-    if (e.dbg) |d| d.call_count += 1;
-    const v = value(e, c.callee);
-    if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
-        if (cabi.lower(e, c.lowered, false)) |l| return cabi.c_call(e, l, c.lowered.data.function, v.a.!, .{ .expressions = c.args }, dst);
-    }
-    var sret = false;
-    const fty = e.lower_fn(c.lowered.data.function, &sret, null);
-    return call_with(e, fty, v.a.!, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
-}
-
-// 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
-fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret_type: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
-    var args = List(?*llvm.Value).init(e.a);
-    defer args.deinit();
-    var sret: ?*llvm.Value = null;
-    if (has_sret) {
-        sret = dst ?? e.new_slot(ret_type, "ret");
-        args.push(sret);
-    }
-    if (leading != null) args.push(leading);
-    for a in call_args {
-        switch (e.cat(a.ty)) {
-            .scalar => args.push(value(e, a).a),
-            .pair => {
-                const v = value(e, a);
-                args.push(v.a);
-                args.push(v.b);
-            },
-            .aggregate => { // 参数不能改：调用方拷一份传地址（LLVM 能证明原值没变时去掉拷贝）
-                const tmp = e.new_slot(a.ty, "arg");
-                emit_into(e, a, tmp);
-                args.push(tmp);
-            },
-            .none => _ = emit(e, a),
-        }
-    }
-    const r = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
-    if (ret_type.data == .noreturn) e.dead_block();
-    return r;
 }
 
 // 实参已排好，按 Basalt 的调用约定生成调用和返回值。
@@ -862,14 +389,6 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
     }
 }
 
-fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
-    const t = types.scalar_of(c.lhs.ty); // 向量逐个分量比，得到 <N x i1>
-    const lhs = value(e, c.lhs);
-    const rhs = value(e, c.rhs);
-    if (t.data == .slice) return str_equal(e, c.op, lhs, rhs);
-    return scalar_compare(e, c.op, t, lhs.a.!, rhs.a.!);
-}
-
 // 浮点的不等包含无序，其他五种比较遇到 NaN 都为假。
 pub fn scalar_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llvm.Value) *llvm.Value {
     if (t.data == .float) {
@@ -989,31 +508,6 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
     return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
 }
 
-fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
-    const v = value(e, c.value);
-    const from = types.scalar_of(c.value.ty); // 向量按分量的类型转（转换指令逐个分量）
-    const to = types.scalar_of(x.ty);
-    const tt = e.value_type(x.ty);
-    const api = e.api;
-    switch (c.kind) {
-        .int_resize => return resize(e, v, from, to, tt, c.checked, x.span),
-        .int_to_float, .float_to_int, .float_resize => return float_cast(e, v, from, to, tt),
-        .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
-        .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(from.data.pointer.elem.data.array.len) },
-        .slice_to_const, .ptr_cast, .const_cast, .error_set, .reinterpret => return v,
-        .slice_ptr => return .{ .a = v.a },
-        .closure_ctx => return .{ .a = v.b },
-        .array_vector => { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
-            if (x.ty.data == .vector) return .{ .a = e.load_vector(v.a.!, x.ty, e.align_of(x.ty.data.vector.elem)) };
-            const vf = c.value.ty;
-            const slot = e.new_slot(x.ty, "arr");
-            e.store_vector(slot, vf, v.a.!, e.align_of(vf.data.vector.elem));
-            return .{ .a = slot };
-        },
-        .int_to_enum => return enum_cast(e, v.a.!, from, to, c.checked, x.span),
-    }
-}
-
 // 按源整数的数学值检查。位模式相同的 i8(-1) 和 u8(255) 不能互认。
 pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, checked: bool, span: Span) Val {
     const api = e.api;
@@ -1034,14 +528,6 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
 }
 
 // ---------------------------------------------------------------- #expect、内建
-
-// 比较两边已由检查器保存。原路径和 BIR 将已求值的操作数交给同一个断言调用。
-fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
-    const ok = value(e, ex.ok).a.!;
-    const lhs: Val = if (ex.lhs) |l| value(e, l) else .{};
-    const rhs: Val = if (ex.rhs) |r| value(e, r) else .{};
-    return emit_assertion(e, x.span, ex.text, ex.kind, ex.op, ok, lhs, rhs);
-}
 
 // 结果是 !void 的错误编号（error.expect_failed）。布尔和 u16 按 C ABI 零扩展。
 pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.ExpectKind, comparison: hir.CmpOp, ok: *llvm.Value, lhs: Val, rhs: Val) *llvm.Value {
@@ -1147,13 +633,6 @@ fn hash_bytes(e: *Emitter, p: *llvm.Value, n: *llvm.Value) *llvm.Value {
     return e.call_rt(f, &.{ p, n });
 }
 
-fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
-    const input = value(e, h.a);
-    const other = if (h.b) |rhs| value(e, rhs).a else null;
-    debug.at(e, x.span);
-    return hash_value(e, h.kind, input, other);
-}
-
 // 两条路径共用运行时种子和数值规格化。输入已按源码顺序求值，不能重读字段。
 pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Value) *llvm.Value {
     const api = e.api;
@@ -1202,22 +681,6 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
         .bytes => return hash_bytes(e, input.a.!, input.b.!),
         .mix => return mix64(e, api.build_xor(e.b, input.a, other.!, ""), 0x4b33a62ed433d4a3),
     }
-}
-
-fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
-    return intrinsics.intrinsic(e, x, it);
-}
-
-// #asm（syntax.md 第 19.3 节）：输入按值的类型传，输出是返回值；模板、约束串检查时已经转成 LLVM 的写法
-fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
-    const al = e.names.allocator();
-    const tys = mem.alloc(al, *Type, a.args.len);
-    const vs = mem.alloc(al, Val, a.args.len);
-    for arg, i in a.args, [0..) {
-        vs[i] = value(e, arg);
-        tys[i] = arg.ty;
-    }
-    return emit_asm(e, a.template, a.constraints, a.side_effects, x.ty, tys, vs);
 }
 
 // 实参都算好了的 #asm（HIR、BIR 两条路径共用）

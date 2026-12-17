@@ -17,7 +17,6 @@ import ..sema.hir;
 import ..sema.types;
 import .llvm;
 import .emit.{Emitter, Val};
-import .exprs;
 import ..platform;
 
 const Type = types.Type;
@@ -1768,10 +1767,8 @@ fn c_temp(e: *Emitter, ct: *llvm.Type) *llvm.Value {
     return e.new_slot_of(ct, "coerce");
 }
 
-// HIR 在此按顺序求值，已经求值的标量也走同一份 C 参数分类、扩展和结果处理。
-pub const CallArgs = union(enum) { expressions: []*hir.Expr, values: []const Val };
-
-pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: CallArgs, dst: ?*llvm.Value) Val {
+// 按 C 的约定调：实参是算好的值（变参的部分按 C 的默认提升做好了，直接传）
+pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: []const Val, dst: ?*llvm.Value) Val {
     const api = e.api;
     const ret_type = ft.ret;
     var args = List(?*llvm.Value).init(e.a);
@@ -1784,29 +1781,21 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     }
     var vals: RawList(?*llvm.Value) = .{};
     defer vals.deinit(e.a);
-    const count = switch (input) {
-        .expressions => |xs| xs.len,
-        .values => |xs| xs.len,
-    };
-    for i in [0..count) {
-        const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
+    for v, i in input, [0..) {
         if (i >= l.args.len) {
-            args.push(if (x != null) exprs.value(e, x).a else input.values[i].a);
+            args.push(v.a);
             continue;
         }
         const ca = l.args[i];
-        const ty = if (x != null) x.ty else ft.params[i];
-        if (e.cat(ty) == .none) {
-            if (x != null) _ = exprs.emit(e, x);
-            continue;
-        }
+        const ty = ft.params[i];
+        if (e.cat(ty) == .none) continue;
         const tmp = e.new_slot(ty, "carg");
-        if (x != null) exprs.emit_into(e, x, tmp) else e.store(tmp, ty, input.values[i]);
+        e.store(tmp, ty, v);
         switch (ca.kind) {
             .direct, .extend => {
                 vals.clear();
                 c_load(e, ca.coerce.!, ca.flatten, ca.padded, tmp, ty, &vals);
-                for v, j in vals.items, [0..) { args.items[l.first[i] + j] = v; }
+                for piece, j in vals.items, [0..) { args.items[l.first[i] + j] = piece; }
             },
             .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
             .ignore => {},
@@ -1823,9 +1812,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     apply_attrs(e, l, ft, ci, true);
     e.last_call = ci;
     if (ret_type.data == .noreturn) {
-        _ = api.build_unreachable(e.b);
-        // BIR 直接终止基本块，按表达式递归生成时才需要继续插入死代码。
-        if (input == .expressions) e.dead_block();
+        _ = api.build_unreachable(e.b); // BIR 的 noreturn 调用就是块的终止
         return .{};
     }
     if (e.cat(ret_type) == .none) return .{};
