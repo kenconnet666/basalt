@@ -192,13 +192,13 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
         },
         .enum_ => |info| {
             const i = info.member_index(name) orelse return;
-            ix.ref(use, where (info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{name}").!, .enum_member, false, false);
+            ix.ref(use, where (info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}").!, .enum_member, false, false);
         },
         .union_ => |info| {
             const i = info.variant_index(name) orelse return;
             const v = info.variants.items[i];
             const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}").!;
-            ix.ref(use, where (v.span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{v.name}{payload}").!, .enum_member, false, false);
+            ix.ref(use, where (v.span), fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}").!, .enum_member, false, false);
         },
         else => {},
     }
@@ -255,7 +255,7 @@ fn ctor_kind(v: *ast.VarDecl) SymbolKind {
 
 // import .geo.{Vec2}、import .geo.Vec2：名字 → 目标模块里的声明（import .geo.area as a 的名字不在末尾，不记）
 fn import_alias(c: *Checker, s: *Symbol) void {
-    const ix = c.w.opts.index.?;
+    const ix = c.w.opts.index.!;
     const t = s.target orelse return;
     if (t.span.end <= t.span.begin) return;
     const n = #min(s.member.len as u32, s.span.end - s.span.begin);
@@ -503,7 +503,7 @@ pub fn probing(c: *const Checker, name: []const u8) bool {
 }
 
 fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span) void {
-    const p = c.w.opts.probe.?;
+    const p = c.w.opts.probe.!;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
     if (label.len == 0 or label == p.name or (label.starts_with("operator") and label.len > 8) or label.index_of(".") != null or label.index_of("$") != null) return;
     for it in p.items.items {
@@ -544,7 +544,7 @@ fn probe_table(c: *Checker, m: *Checker, table: *const HashMap([]const u8, u32),
 // 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的（同 lookup 的先后）
 pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     const c = x.c;
-    const p = c.w.opts.probe.?;
+    const p = c.w.opts.probe.!;
     p.hit = true;
     p.types_only = types_only;
     if (b) |bd| {
@@ -573,7 +573,7 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     }
     // 普通声明优先；只有能挂起的函数才补全这些调用。
     if (b) |bd| {
-        if (!types_only and bd.func != null and bd.func.?.promise != null and bd.ct_block_depth == 0 and bd.paste == null) {
+        if (!types_only and bd.func != null and bd.func.!.promise != null and bd.ct_block_depth == 0 and bd.paste == null) {
             for form in calls.wait_forms { probe_add(c, form.name, .function, form.signature, .{}); }
         }
     }
@@ -581,7 +581,7 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
 
 // 模块.探针：它 pub 的声明（pub import 转出的也在里面）
 pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
-    const p = c.w.opts.probe.?;
+    const p = c.w.opts.probe.!;
     p.hit = true;
     p.member = true;
     if (types_only) p.types_only = true;
@@ -592,7 +592,7 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
 
 // error. 只补能原样提交的成员。多个错误枚举中的同名成员须用枚举名限定。
 pub fn probe_errors(c: *Checker, result: *Type) void {
-    const p = c.w.opts.probe.?;
+    const p = c.w.opts.probe.!;
     p.hit = true;
     p.member = true;
     if (result.error_base != null) {
@@ -615,7 +615,7 @@ fn probe_error_members(c: *Checker, result: *Type, t: *Type) void {
 
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
-    const p = c.w.opts.probe.?;
+    const p = c.w.opts.probe.!;
     p.hit = true;
     p.member = true;
     var t = t0 orelse return;
@@ -705,7 +705,7 @@ fn members_of(m: *Checker, t: *Type, depth: u32) void {
 
 fn placeholder_type(c: *Checker, name: []const u8) *Type {
     const t = c.w.types.new_struct();
-    const nd = t.named().?;
+    const nd = t.named().!;
     c.placeholders += 1;
     nd.name = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>").!;
     nd.display = name;
@@ -732,7 +732,7 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
     if (owner) |o| {
-        if (o.named().?.env) |te| {
+        if (o.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| env.put(a, e.key, e.value).!;
         }

@@ -73,7 +73,7 @@ pub const Store = struct {
             if (e.value.frame != self.frame) stale.push(a, e.key) catch { stale.deinit(a); return; }; // 内存不够就留到下一帧再放
         }
         for k in stale.items {
-            const s = self.slots.remove(k).?;
+            const s = self.slots.remove(k).!;
             s.free(s.p, a);
         }
         stale.deinit(a);
@@ -85,7 +85,7 @@ pub const Store = struct {
     }
 
     pub fn push_id(self: *Store, a: mem.Allocator, key: $K) mem.Error!void {
-        self.ids.push(a, #hash(.{ self.top(), #hash(key) })) catch |err| return err;
+        try self.ids.push(a, #hash(.{ self.top(), #hash(key) }));
     }
 
     pub fn pop_id(self: *Store) void {
@@ -94,21 +94,21 @@ pub const Store = struct {
 
     // 块里压着 key：ui.id(a, i, || => { … })
     pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) mem.Error!void {
-        self.push_id(a, key) catch |err| return err;
+        try self.push_id(a, key);
         body();
         self.pop_id();
     }
 
     // 调用处的状态：第一次是 init，之后是上一帧留下的；指针在这份状态放掉以前一直有效
     pub fn state(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src = #src()) mem.Error!*T {
-        const c = self.cell(a, T, init, at) catch |err| return err;
+        const c = try self.cell(a, T, init, at);
         return &c.value;
     }
 
     // 调用处记住的结果：deps 的 #hash 和上一次一样就直接给，不一样（或者第一次）才调 f
     pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) mem.Error!R {
         const h = #hash(deps);
-        const c = self.cell(a, R, undefined, at) catch |err| return err;
+        const c = try self.cell(a, R, undefined, at);
         if (!c.valid or c.deps != h) {
             c.value = f();
             c.deps = h;
@@ -132,7 +132,7 @@ pub const Store = struct {
             s.free(s.p, a); // 同一个键换了类型：放掉旧的
             _ = self.slots.remove(k);
         }
-        const c = mem.create(a, Cell(T)) catch |err| return err;
+        const c = try mem.create(a, Cell(T));
         c.* = .{ .value = init };
         self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame }) catch |err| { mem.destroy(a, c); return err; };
         const outcome: mem.Error!*Cell(T) = c;
@@ -144,14 +144,14 @@ pub const Store = struct {
 import std.core.testing;
 
 fn checkbox(ui: *Store, a: mem.Allocator, click: bool) anyerror!bool {
-    const on = ui.state(a, bool, false) catch |err| return err;
+    const on = try ui.state(a, bool, false);
     if (click) on.* = !on.*;
     return on.*;
 }
 
 // 循环里的一行：压着 i，里面的 state 是同一个调用处
 fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
-    ui.push_id(a, i) catch |err| return err;
+    try ui.push_id(a, i);
     const n = ui.state(a, u32, 10) catch |err| { ui.pop_id(); return err; };
     n.* += i as u32;
     const outcome: anyerror!u32 = n.*;
@@ -164,16 +164,16 @@ test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没�
     var ui = Store{};
     const run_checks: Fn() anyerror!void = || => {
         ui.begin();
-        #expect(checkbox(&ui, a, true) catch |err| return err) catch |err| return err; // checkbox 里那一行是键：同一个调用处
-        for i in [0..3) { _ = row(&ui, a, i) catch |err| return err; } // 10、11、12
+        try #expect(try checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
+        for i in [0..3) { _ = try row(&ui, a, i); } // 10、11、12
         ui.end(a);
-        #expect(ui.len() == 4) catch |err| return err;
+        try #expect(ui.len() == 4);
         ui.begin();
-        #expect(!(checkbox(&ui, a, true) catch |err| return err)) catch |err| return err; // 上一帧是 true，点一下变 false
+        try #expect(!(try checkbox(&ui, a, true))); // 上一帧是 true，点一下变 false
         var sum: u32 = 0;
-        for i in [0..2) { sum += (row(&ui, a, i) catch |err| return err); } // 只画了前两个（10、12）：第三个在 end 时放掉
+        for i in [0..2) { sum += (try row(&ui, a, i)); } // 只画了前两个（10、12）：第三个在 end 时放掉
         ui.end(a);
-        #expect(sum == 22 and ui.len() == 3) catch |err| return err;
+        try #expect(sum == 22 and ui.len() == 3);
     };
     const result = run_checks();
     ui.deinit(a);

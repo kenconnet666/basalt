@@ -72,7 +72,7 @@ const Payload = struct {
     body: Body,
     pub fn json_write(self: Payload, w: io.Writer, opts: json.Options) io.Error!void {
         _ = opts;
-        json.write_with(w, self.body, .{ .case = .camel, .omit_null = true }) catch |err| return err;
+        try json.write_with(w, self.body, .{ .case = .camel, .omit_null = true });
     }
 };
 
@@ -180,8 +180,8 @@ const Session = struct {
             }
         }
         self.target = debugger.launch_captured(self.a, args.program, args.args) catch |e| { w.fail(req, #error_name(e)); return; };
-        const d = &self.target.?;
-        self.reader = thread.spawn(mem.c_allocator(), .{ .name = "debug output" }, Wire.drain, .{ w, d.output.? }) catch {
+        const d = &self.target.!;
+        self.reader = thread.spawn(mem.c_allocator(), .{ .name = "debug output" }, Wire.drain, .{ w, d.output.! }) catch {
             d.deinit();
             self.target = null;
             w.fail(req, "cannot start output reader");
@@ -197,7 +197,7 @@ const Session = struct {
     fn install(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const funcs = req.command == "setFunctionBreakpoints";
         if (!funcs and args.source == null) { self.wire.fail(req, "missing source"); return; }
-        const file = if (funcs) "" else args.source.?.path;
+        const file = if (funcs) "" else args.source.!.path;
         if (!funcs and file.len == 0) { self.wire.fail(req, "missing source path"); return; }
         var i: usize = 0;
         while (i < self.bindings.items.len) {
@@ -238,7 +238,7 @@ const Session = struct {
             }
             self.bindings.push(self.a, .{ .file = key, .id }).!;
             result[j] = .{ .id, .verified = true };
-            if (d.locate(t, d.break_addr(id).?)) |loc| {
+            if (d.locate(t, d.break_addr(id).!)) |loc| {
                 if (loc.line > 0) result[j].line = loc.line;
             }
         }
@@ -338,12 +338,12 @@ const Session = struct {
             if (args.filter == "named") return &.{};
             return d.elements(t, parent, args.start, args.count);
         }
-        const names = d.children(t, parent) catch |err| return err;
+        const names = try d.children(t, parent);
         const head = named_page(names, args);
         if (args.filter == "named" or parent.count == 0 or (args.count != 0 and head.len == args.count)) return head;
         const start = args.start -| names.len;
         const count = if (args.count == 0) #min(parent.count, 4096) as usize else args.count - head.len;
-        const tail = d.elements(t, parent, start, count) catch |err| return err;
+        const tail = try d.elements(t, parent, start, count);
         if (head.len == 0) return tail;
         if (tail.len == 0) return head;
         const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len).!;
@@ -453,7 +453,7 @@ const Session = struct {
         const args = if (req.arguments) |raw| json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch { w.fail(req, "invalid arguments"); return; } else Arguments{};
         if (cmd == "launch") { self.launch(req, args); return; }
         if (self.target == null) { w.fail(req, "launch a program first"); return; }
-        const d = &self.target.?;
+        const d = &self.target.!;
         if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "threads") {
@@ -497,7 +497,7 @@ const Control = struct {
         while (self.pending != null) self.ready.wait(&g);
         const stop = req.command == "disconnect" or req.command == "terminate";
         if (self.running) {
-            const d = &session.target.?;
+            const d = &session.target.!;
             if (req.command == "threads") {
                 session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
                 g.deinit();
@@ -533,7 +533,7 @@ const Control = struct {
         var g = self.gate.lock();
         if (self.closing) { g.deinit(); return; };
         self.closing = true;
-        if (self.running) session.target.?.interrupt() catch {};
+        if (self.running) session.target.!.interrupt() catch {};
         self.ready.signal();
         g.deinit();
     }
@@ -551,7 +551,7 @@ const Control = struct {
             const restart = self.adjust;
             self.adjust = false;
             session.dispatch(t, req);
-            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
+            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.!, "continue", .{});
             scratch.deinit();
             mem.free(mem.c_allocator(), body);
             if (self.closing and self.pending == null) break;

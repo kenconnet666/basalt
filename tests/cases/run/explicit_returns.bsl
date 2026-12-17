@@ -20,8 +20,8 @@ fn add(a: u32, b: u32) u32 {
 
 fn nested(fail: bool) Failure!u32 {
     const run_nested: Fn() Failure!u32 = || => {
-        const tried = step(1, false) catch |err| return err;
-        const inline = add(tried, step(2, fail) catch |err| return err);
+        const tried = try step(1, false);
+        const inline = add(tried, try step(2, fail));
         return inline;
     };
     const outcome = run_nested();
@@ -31,7 +31,7 @@ fn nested(fail: bool) Failure!u32 {
 }
 
 pub fn main() anyerror!void {
-    const sum = nested(false) catch |err| return err;
+    const sum = try nested(false);
     const ok = trace;
     trace = 0;
     if (nested(true)) |_| {

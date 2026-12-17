@@ -24,7 +24,7 @@ fn rd64(b: [*]const u8, at: usize) u64 {
 fn ensure_module(addr: u64, m: unwind.Mem) void {
     var h: ?*anyopaque = null;
     if (GetModuleHandleExW(0x6, addr as usize, &h) == 0) return; // FROM_ADDRESS | UNCHANGED_REFCOUNT
-    const base = #int_from_ptr(h.?) as u64;
+    const base = #int_from_ptr(h.!) as u64;
     for md in modules.items {
         if (md.base == base) return;
     }

@@ -69,10 +69,10 @@ pub fn eql_ignore_case(a: []const u8, b: []const u8) bool {
 }
 
 test "text.ascii：分类、大小写、十六进制" {
-    #expect(is_digit('7') and !is_digit('a') and is_hex('F') and !is_hex('g')) catch |err| return err;
-    #expect(is_alpha('q') and !is_alpha('_') and is_ident('_') and !is_ident('-') and !is_alnum(0xE4)) catch |err| return err;
-    #expect(is_space('\t') and is_space('\r') and !is_space(0xA0)) catch |err| return err;
-    #expect(to_upper('a') == 'A' and to_lower('Z') == 'z' and to_upper('1') == '1' and to_lower(0xC4) == 0xC4) catch |err| return err;
-    #expect(hex_value('b').? == 11 and hex_value('9').? == 9 and hex_value('x') == null) catch |err| return err;
-    #expect(eql_ignore_case("Content-Length", "content-length") and !eql_ignore_case("abc", "abd") and !eql_ignore_case("a", "ab")) catch |err| return err;
+    try #expect(is_digit('7') and !is_digit('a') and is_hex('F') and !is_hex('g'));
+    try #expect(is_alpha('q') and !is_alpha('_') and is_ident('_') and !is_ident('-') and !is_alnum(0xE4));
+    try #expect(is_space('\t') and is_space('\r') and !is_space(0xA0));
+    try #expect(to_upper('a') == 'A' and to_lower('Z') == 'z' and to_upper('1') == '1' and to_lower(0xC4) == 0xC4);
+    try #expect(hex_value('b').! == 11 and hex_value('9').! == 9 and hex_value('x') == null);
+    try #expect(eql_ignore_case("Content-Length", "content-length") and !eql_ignore_case("abc", "abd") and !eql_ignore_case("a", "ab"));
 }

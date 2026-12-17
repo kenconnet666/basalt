@@ -60,7 +60,7 @@ pub fn begin(e: *Emitter, f: *hir.Function) void {
     if (!on(e, f.unit) or body.span.unit != f.unit) return;
     const a = e.names.allocator();
     var len: usize = 0;
-    const name = mem.dupe(a, u8, e.api.get_value_name2(e.func, &len).?[0..len]).!;
+    const name = mem.dupe(a, u8, e.api.get_value_name2(e.func, &len).![0..len]).!;
     // 函数名的全局变量（同 LLVM 的 createPGOFuncNameVar：内部的、不跨编译单元）
     const init = e.api.const_string_in_context2(e.ctx, name.ptr, name.len, 1);
     const g = e.api.add_global(e.m, e.api.type_of(init), e.z(fmt.alloc_print(a, $"__profn_{name}").!));
@@ -98,22 +98,22 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     const span = if (cond) |x| x.span else Span{};
     if (st == null or !on(e, span.unit)) {
         hint(e, e.cond_br(c, yes, no), cond);
-        const bb = e.api.get_insert_block(e.b).?;
+        const bb = e.api.get_insert_block(e.b).!;
         return .{ bb, bb };
     }
-    const tc = st.?.counters;
-    st.?.counters += 2;
+    const tc = st.!.counters;
+    st.!.counters += 2;
     const p1 = pos(e, span.unit, span.begin);
     const p2 = pos(e, span.unit, span.end);
-    st.?.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
+    st.!.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
     const bt = e.new_block("cov.true");
     const bf = e.new_block("cov.false");
     hint(e, e.cond_br(c, bt, bf), cond);
     e.at_end(bt);
-    increment(e, st.?, tc);
+    increment(e, st.!, tc);
     e.br(yes);
     e.at_end(bf);
-    increment(e, st.?, tc + 1);
+    increment(e, st.!, tc + 1);
     e.br(no);
     return .{ bt, bf };
 }
@@ -164,6 +164,6 @@ fn increment(e: *Emitter, st: *State, id: u32) void {
 // 偏移所在的行、列（从 1 数）
 fn pos(e: *Emitter, unit: u32, offset: u32) [2]u32 {
     _ = e.line(.{ .unit, .begin = offset, .end = offset }); // 行表
-    const ls = e.lines.get_ptr(unit).?;
+    const ls = e.lines.get_ptr(unit).!;
     return .{ ls.line_of(offset), ls.col_of(offset) };
 }

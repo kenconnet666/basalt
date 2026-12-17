@@ -21,7 +21,7 @@ const op_variable: u32 = 59;
 pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
-    const words = mem.alloc(a, u32, n) catch |err| return err;
+    const words = try mem.alloc(a, u32, n);
     for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
     if (words[0] != magic) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
 
@@ -45,9 +45,9 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
         } else if (op == op_function_end) {
             func = null;
         } else if (func) |f| {
-            if (op == op_function_call and count >= 4) _ = calls.get(f).?.put(al, w[3]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+            if (op == op_function_call and count >= 4) _ = calls.get(f).!.put(al, w[3]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
             for id in ids(op, w) {
-                if (globals.contains(id)) _ = uses.get(f).?.put(al, id) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+                if (globals.contains(id)) _ = uses.get(f).!.put(al, id) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
             }
         } else if (op == op_variable and count >= 4) {
             _ = globals.put(al, w[2]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
@@ -57,13 +57,13 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     // 第二遍：改写入口的接口，别的照拷
     var out: List(u32) = .{};
     const run_trim_interfaces: Fn() mem.Error![]u8 = || => {
-        out.append_slice(a, words[0..5]) catch |err| return err;
+        try out.append_slice(a, words[0..5]);
         at = 5;
         while (at < n) {
             const count = (words[at] >> 16) as usize;
             const w = words[at .. at + count];
             if (words[at] & 0xFFFF != op_entry_point or count < 4) {
-                out.append_slice(a, w) catch |err| return err;
+                try out.append_slice(a, w);
                 at += count;
                 continue;
             }
@@ -72,11 +72,11 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
             name_end += 1; // 带 0 的那个字
             if (name_end > count) {
-                out.append_slice(a, w) catch |err| return err;
+                try out.append_slice(a, w);
                 at += count;
                 continue;
             }
-            var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| return err;
+            var reach = try reachable_uses(al, w[2], &uses, &calls);
             const start = out.items.len;
             out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); return err; };
             for id in w[name_end..] {
@@ -87,7 +87,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             at += count;
             reach.deinit(al);
         }
-        const result = mem.alloc(a, u8, out.items.len * 4) catch |err| return err;
+        const result = try mem.alloc(a, u8, out.items.len * 4);
         for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
         return result;
     };
@@ -102,7 +102,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
 }
 
 fn new_set(al: mem.Allocator) mem.Error!*Set(u32) {
-    const s = mem.create(al, Set(u32)) catch |err| return err;
+    const s = try mem.create(al, Set(u32));
     s.* = .{};
     return s;
 }
@@ -179,7 +179,7 @@ test "SPIR-V：入口的接口只留调用树里用到的变量" {
     };
     var bytes: [words.len * 4]u8 = undefined;
     for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
-    const out = trim_interfaces(a, &bytes) catch |err| return err;
+    const out = try trim_interfaces(a, &bytes);
     var got: [words.len]u32 = undefined;
     for i in [0 .. out.len / 4) { got[i] = mem.read(u32, out[4 * i ..].ptr, .little); }
     // 入口 1：%10（经函数 3；它读的 %12 本来就没列，不加）；入口 2：%11（Aligned 10 不算）

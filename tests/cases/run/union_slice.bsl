@@ -31,6 +31,6 @@ fn verify(entries: []const Entry) anyerror!void {
 
 pub fn main() anyerror!void {
     // 让验证函数在运行时真正读取底层数组，避免优化器把整段校验折成常量。
-    verify(#black_box(groups[0].entries)) catch |err| return err;
+    try verify(#black_box(groups[0].entries));
     io.println("union slice ok");
 }

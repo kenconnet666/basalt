@@ -69,15 +69,15 @@ pub fn main() anyerror!void {
     io.print("other");
     const other = bs_capture_end(&n) orelse { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; };
     const run_main: Fn() anyerror!void = || => {
-        #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]) catch |err| return err;
+        try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
         bs_capture_begin();
-        #expect(bs_capture_end(&n) == null and n == 0) catch |err| return err;
+        try #expect(bs_capture_end(&n) == null and n == 0);
 
-        var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| return err;
+        var t = try thread.spawn(mem.c_allocator(), .{}, alternate, .{});
         for _ in [0..2000) { send(); }
         t.join();
         io.redirect_output(null, null);
-        #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| return err;
+        try #expect(calls == 4004 and bad == 0 and !bs_output_redirected());
         io.println("output routing ok");
     };
     const result = run_main();

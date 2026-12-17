@@ -23,7 +23,7 @@ const Target = struct { name: []const u8, func: *hir.Function };
 // 自己写了同名方法的不生成；两个字段转发同一个名字、自己又没写是 S003。类型解析完、方法都登记了以后调
 pub fn delegates(x: Ctx, t: *Type) void {
     if (t.data != .struct_) return;
-    const nd = t.named().?;
+    const nd = t.named().!;
     const decl = nd.decl orelse return;
     if (decl.data != .container_type) return;
     const info = t.data.struct_;
@@ -58,8 +58,8 @@ pub fn delegates(x: Ctx, t: *Type) void {
                         rep(&b, "S012", v.span, $"'{fnd.display}' has no method '{mname}' to delegate");
                     }
                 }
-            } else if (it_t != null and it_t.?.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
-                const it = it_t.?.data.interface_;
+            } else if (it_t != null and it_t.!.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
+                const it = it_t.!.data.interface_;
                 for im, k in it.methods.items, [0..) {
                     if (method_of(w, ft, im.name)) |m| {
                         names.push(b.al(), .{ .name = im.name, .func = m }).!;
@@ -107,14 +107,14 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     const nt = if (fp) ft.data.pointer.elem else ft;
     const sig = (target.ty orelse return).data.function;
     const self0: ?*Type = if (sig.params.len != 0) sig.params[0] else null;
-    const sp = self0 != null and self0.?.data == .pointer and !self0.?.data.pointer.many and self0.?.data.pointer.elem == nt;
-    if (self0 == null or (self0.? != nt and !sp)) {
+    const sp = self0 != null and self0.!.data == .pointer and !self0.!.data.pointer.many and self0.!.data.pointer.elem == nt;
+    if (self0 == null or (self0.! != nt and !sp)) {
         rep(b, "S012", fld.span, $"'{tname(b, nt)}.{name}' has no self parameter; only methods are delegated");
         return;
     }
     const tt = b.tt();
     var params: List(ParamSpec) = .{};
-    params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.?.data.pointer.is_const, false, false) else t }).!;
+    params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.!.data.pointer.is_const, false, false) else t }).!;
     for k in [1..sig.params.len) {
         const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}").!;
         params.push(b.al(), .{ .name = pname, .ty = sig.params[k] }).!;
@@ -129,9 +129,9 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     if (!sp) {
         if (fp) arg0 = mk(b, nt, s, .{ .deref = field });
     } else if (fp) {
-        arg0 = coerce(b, field, self0.?); // 字段本来就是指针
+        arg0 = coerce(b, field, self0.!); // 字段本来就是指针
     } else {
-        arg0 = coerce(b, addr_of(b, field, s), self0.?); // 取字段的地址
+        arg0 = coerce(b, addr_of(b, field, s), self0.!); // 取字段的地址
     }
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), arg0).!;
@@ -140,7 +140,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     const blk = new_block(b, s);
     blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })).!;
     f.body = blk;
-    t.named().?.methods.put(b.al(), name, f).!;
+    t.named().!.methods.put(b.al(), name, f).!;
     params.deinit(b.al());
 }
 
@@ -148,7 +148,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
 
 // 类型解析完、方法都登记了以后：照 @derive(…) 的每一项生成
 pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     var b = Body{ .x };
     if (t.data != .struct_) {
         rep(&b, "S025", nd.span, $"'@derive' applies to structs");
@@ -198,7 +198,7 @@ fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
 }
 
 fn add_op(b: *Body, t: *Type, name: []const u8, f: *hir.Function) void {
-    const ops = &t.named().?.ops;
+    const ops = &t.named().!.ops;
     if (ops.get_ptr(name)) |l| {
         l.push(b.al(), f).!;
         return;
@@ -210,7 +210,7 @@ fn add_op(b: *Body, t: *Type, name: []const u8, f: *hir.Function) void {
 
 // 编译器生成的方法：参数是局部变量（都算用过），签名定好、登记成要生成的
 fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret: *Type) *hir.Function {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const a = b.al();
     const w = b.x.c.w;
     const decl = mem.create(a, ast.FnDecl).!;
@@ -240,12 +240,12 @@ fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret
 }
 
 fn param_ref(b: *Body, f: *hir.Function, i: usize) *hir.Expr {
-    return local_ref(b, f.params[i], f.owner.?.named().?.span);
+    return local_ref(b, f.params[i], f.owner.!.named().!.span);
 }
 
 // 体是先跑 pre、再 return value（value 为空：报过错了，放一个出错的值，反正不会生成）
 fn set_body(b: *Body, f: *hir.Function, pre: ?*hir.Block, value: ?*hir.Expr) void {
-    const span = f.owner.?.named().?.span;
+    const span = f.owner.!.named().!.span;
     const blk = pre orelse new_block(b, span);
     blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = value orelse error_expr(b, span) } })).!;
     f.body = blk;
@@ -254,7 +254,7 @@ fn set_body(b: *Body, f: *hir.Function, pre: ?*hir.Block, value: ?*hir.Expr) voi
 // @derive(.deinit)：按声明的倒序调那些按值放着、自己有 deinit 的字段（指针、切片不归它管）；
 // 字段的 deinit 要别的参数（分配器）时，生成的 deinit 也收同样的参数传下去
 fn derive_deinit(b: *Body, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     if (nd.methods.contains("deinit")) return;
     const tt = b.tt();
     const si = t.data.struct_;
@@ -275,10 +275,10 @@ fn derive_deinit(b: *Body, t: *Type) void {
     params.push(b.al(), .{ .name = "self", .ty = tt.pointer(t, false, false, false) }).!;
     if (dfs.items.len > 0) { // 参数名照第一个字段的 deinit
         const first = dfs.items[0];
-        const fps = first.ty.?.data.function.params;
+        const fps = first.ty.!.data.function.params;
         for k in [1..fps.len) { params.push(b.al(), .{ .name = first.params[k].name, .ty = fps[k] }).!; }
         for df, k in dfs.items, [0..) {
-            const ps = df.ty.?.data.function.params;
+            const ps = df.ty.!.data.function.params;
             var same = ps.len == fps.len;
             if (same) {
                 for m in [1..ps.len) { same = same and ps[m] == fps[m]; }
@@ -295,7 +295,7 @@ fn derive_deinit(b: *Body, t: *Type) void {
     const self = mk(b, t, span, .{ .deref = param_ref(b, f, 0) });
     for fi, k in owned.items, [0..) {
         const df = dfs.items[k];
-        const sig = df.ty.?.data.function;
+        const sig = df.ty.!.data.function;
         const field = mk(b, si.fields.items[fi].ty, span, .{ .field = .{ .base = self, .index = fi as u32 } });
         var args: List(*hir.Expr) = .{};
         args.push(b.al(), if (sig.params[0].data == .pointer) addr_of(b, field, span) else field).!;
@@ -313,21 +313,21 @@ fn derive_deinit(b: *Body, t: *Type) void {
 // @derive(.format)：生成 format(self, w: io.Writer, spec: fmt.Spec) io.Error!void，写成 Name{ .x = 1, .s = "a", .c = .red }
 // （字符串加引号、枚举写 .成员、字段里的结构体用它自己的 format）
 fn derive_format(b: *Body, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     if (nd.methods.contains("format")) return; // 手写了的用手写的
     const w = b.x.c.w;
     const ws = std_decl(w, "std.core.io", "Writer");
     const ss = std_decl(w, "std.core.fmt", "Spec");
     const es = std_decl(w, "std.core.io", "Error");
-    const wi = if (ws != null and ws.?.kind == .type) ws.?.ty else null;
-    const spec = if (ss != null and ss.?.kind == .type) ss.?.ty else null;
-    const err = if (es != null and es.?.kind == .type) es.?.ty else null;
-    if (wi == null or spec == null or err == null or wi.?.data != .interface_ or err.?.data != .error_set) {
+    const wi = if (ws != null and ws.!.kind == .type) ws.!.ty else null;
+    const spec = if (ss != null and ss.!.kind == .type) ss.!.ty else null;
+    const err = if (es != null and es.!.kind == .type) es.!.ty else null;
+    if (wi == null or spec == null or err == null or wi.!.data != .interface_ or err.!.data != .error_set) {
         rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
         return;
     }
     const tt = b.tt();
-    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.? }, .{ .name = "spec", .ty = spec.? } }, tt.error_union(err.?, tt.void_t));
+    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(err.!, tt.void_t));
     nd.methods.put(b.al(), "format", f).!; // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
     var c = open_chain(b, param_ref(b, f, 1), span, span) orelse return;

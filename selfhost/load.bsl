@@ -634,7 +634,7 @@ pub const Program = struct {
             } else if (level == null) {
                 self.err("B001", shown, 0, 0, "a warning's level is \"warn\", \"error\" or \"off\"");
             } else {
-                self.packages.items[id].warn[k.?] = level.?;
+                self.packages.items[id].warn[k.!] = level.!;
             }
         }
     }
@@ -662,8 +662,8 @@ pub const Program = struct {
         if (!name_ok) {
             self.err("B001", shown, 0, 0, "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
         } else {
-            pk.name = name.?.string;
-            pk.prefix = name.?.string;
+            pk.name = name.!.string;
+            pk.prefix = name.!.string;
         }
         if (prefix) |v| {
             if (!(v == .string) or !good_name(v.string)) {
@@ -744,7 +744,7 @@ pub const Program = struct {
                 self.err("B001", shown, 0, 0, usage);
                 return;
             }
-            self.memory.push(a, .{ .name = r.key, .origin = origin.?, .length = length.? }).!;
+            self.memory.push(a, .{ .name = r.key, .origin = origin.!, .length = length.! }).!;
         }
         var flash = false;
         var ram = false;
@@ -845,7 +845,7 @@ pub const Program = struct {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"").!);
             return no_unit;
         }
-        if (url != null and (hash == null or !(hash.? == .string))) {
+        if (url != null and (hash == null or !(hash.! == .string))) {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)").!);
             return no_unit;
         }
@@ -868,12 +868,12 @@ pub const Program = struct {
             }
         }
         if (url) |u| {
-            ddir = packages.hash_dir(a, self.store, hash.?.string);
+            ddir = packages.hash_dir(a, self.store, hash.!.string);
             if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
                 io.eprintln($"basalt: fetching '{dname}' from {u.string}");
                 io.blocking().make_path(self.store) catch {};
                 var why: []const u8 = "";
-                const got = packages.fetch(a, self.store, u.string, hash.?.string, &why) orelse {
+                const got = packages.fetch(a, self.store, u.string, hash.!.string, &why) orelse {
                     self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': {why}").!);
                     return no_unit;
                 };
@@ -936,7 +936,7 @@ pub const Program = struct {
         }
         // 名字.标签.bsl：按逻辑名（名字.bsl）分组，每组留对目标最贴切的；不带标签的那份是别的目标都用的
         for name in tagged.items {
-            const tag = variant_tag(name).?;
+            const tag = variant_tag(name).!;
             const logical = fmt.alloc_print(a, $"{name[0 .. name.len - tag.len - 5]}.bsl").!;
             var v: ?*Variants = null;
             for *x in d.variants.items {
@@ -945,9 +945,9 @@ pub const Program = struct {
             if (v == null) {
                 d.variants.push(a, .{ .logical }).!;
                 v = &d.variants.items[^1];
-                if (d.files.items.contains(logical)) v.?.files.push(a, logical).!;
+                if (d.files.items.contains(logical)) v.!.files.push(a, logical).!;
             }
-            v.?.files.push(a, name).!;
+            v.!.files.push(a, name).!;
         }
         for *v in d.variants.items {
             var best: []const u8 = "";
@@ -1204,7 +1204,7 @@ pub const Program = struct {
         const shown = io.path.display(a, file).!;
         var m: ast.Module = undefined;
         if (parse_cache != null and unsaved == null) {
-            const p = parse_cache.?.get(key, text);
+            const p = parse_cache.!.get(key, text);
             self.parse_diags(shown, &p.diags);
             m = p.module;
         } else {
@@ -1235,7 +1235,7 @@ pub const Program = struct {
         const d = self.list_dir(io.path.parent(file));
         for v in d.variants.items {
             if (v.logical == name and v.clash.len != 0) {
-                const why = fmt.alloc_print(a, $"{d.real.get(name).?} and {v.clash} both fit {self.target.name()}: give one of them a more specific target ('linux-aarch64')").!;
+                const why = fmt.alloc_print(a, $"{d.real.get(name).!} and {v.clash} both fit {self.target.name()}: give one of them a more specific target ('linux-aarch64')").!;
                 if (entry) self.failure = why else self.err_at("B006", from, why);
                 return null;
             }
@@ -1665,10 +1665,10 @@ fn std_sort(a: mem.Allocator, items: [][]const u8) void {
 
 fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32) mem.Error!void {
     if (xs.len == 0) return;
-    out.append_slice(a, "  ") catch |cause| return cause;
-    out.append_slice(a, what) catch |cause| return cause;
-    for x in xs { (out.append_slice(a, fmt.alloc_print(a, $" {x}") catch |cause| return cause) catch |cause| return cause); }
-    out.append_slice(a, "\n") catch |cause| return cause;
+    try out.append_slice(a, "  ");
+    try out.append_slice(a, what);
+    for x in xs { (try out.append_slice(a, try fmt.alloc_print(a, $" {x}"))); }
+    try out.append_slice(a, "\n");
 }
 
 // 装 path 的程序，转储成 bs_units 的写法；结果从 a 分配
@@ -1677,19 +1677,19 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     const al = p.al();
     var out: List(u8) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
-        if (!p.load(path)) (out.append_slice(al, "failed\n") catch |cause| return cause);
+        if (!p.load(path)) (try out.append_slice(al, "failed\n"));
         for pk, i in p.packages.items, [0..) {
-            out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}") catch |cause| return cause) catch |cause| return cause;
-            if (pk.implicit) (out.append_slice(al, " implicit") catch |cause| return cause);
-            if (pk.external) (out.append_slice(al, " external") catch |cause| return cause);
-            for d in pk.deps.items { (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}") catch |cause| return cause) catch |cause| return cause); }
-            out.append_slice(al, "\n") catch |cause| return cause;
+            try out.append_slice(al, try fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
+            if (pk.implicit) (try out.append_slice(al, " implicit"));
+            if (pk.external) (try out.append_slice(al, " external"));
+            for d in pk.deps.items { (try out.append_slice(al, try fmt.alloc_print(al, $" dep={d.name}:{d.index}"))); }
+            try out.append_slice(al, "\n");
         }
         for u, i in p.units.items, [0..) {
-            out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}") catch |cause| return cause) catch |cause| return cause;
-            if (u.is_index) (out.append_slice(al, " index") catch |cause| return cause);
-            if (u.lazy) (out.append_slice(al, " lazy") catch |cause| return cause);
-            out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n") catch |cause| return cause) catch |cause| return cause;
+            try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}"));
+            if (u.is_index) (try out.append_slice(al, " index"));
+            if (u.lazy) (try out.append_slice(al, " lazy"));
+            try out.append_slice(al, try fmt.alloc_print(al, $" {u.path}\n"));
             for imp in u.imports.items {
                 var at: u32 = 0;
                 for n in u.module.decls { // import 语句的起点（ImportEntry 只记了声明）
@@ -1700,14 +1700,14 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
                         else => {},
                     }
                 }
-                const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}") catch |cause| return cause;
-                const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}") catch |cause| return cause;
-                out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n") catch |cause| return cause) catch |cause| return cause;
+                const target = if (imp.target.unit == no_unit) "-" else try fmt.alloc_print(al, $"{imp.target.unit}");
+                const member = if (imp.target.member.len == 0) "" else try fmt.alloc_print(al, $" {imp.target.member}");
+                try out.append_slice(al, try fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
             }
-            put_list(al, &out, "siblings", u.siblings.items) catch |cause| return cause;
-            put_list(al, &out, "chain", u.index_chain.items) catch |cause| return cause;
+            try put_list(al, &out, "siblings", u.siblings.items);
+            try put_list(al, &out, "chain", u.index_chain.items);
         }
-        for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause); }
+        for d in p.diags.items { (try out.append_slice(al, try fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"))); }
         return mem.dupe(a, u8, out.items);
     };
     const outcome = run_dump();
@@ -1777,8 +1777,8 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     const run_checks: Fn() anyerror!void = || => {
         p.tests = true;
         p.hosted_runtime = true;
-        #expect(p.load(main) and p.diags.items.len == 0) catch |cause| return cause;
-        #expect(!p.frames and !p.fuzz_input) catch |cause| return cause;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        try #expect(!p.frames and !p.fuzz_input);
         var allocators: usize = 0;
         var startups: usize = 0;
         var mapping: usize = 0;
@@ -1787,13 +1787,13 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
             if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
             if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
             if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
-                #expect(u.requested and u.standalone and u.runtime) catch |cause| return cause;
+                try #expect(u.requested and u.standalone and u.runtime);
             }
-            #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix") catch |cause| return cause;
-            #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap")) catch |cause| return cause;
-            #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid") catch |cause| return cause;
+            try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
+            try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
+            try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
         }
-        #expect(allocators == 1 and startups == 1 and mapping == 1) catch |cause| return cause;
+        try #expect(allocators == 1 and startups == 1 and mapping == 1);
     };
     const result = run_checks();
     p.deinit();
@@ -1804,11 +1804,11 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
 
 test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-object") catch |cause| return cause;
+    var tmp = try io.TempDir.create(a, "basalt-object");
     const source = tmp.file(a, "object.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         for library in ([_]bool{ true, false }) {
-            io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}") catch |cause| return cause;
+            try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.symbolizer = true;
@@ -1827,11 +1827,11 @@ test "未链接的库对象不自带宿主入口，带 main 的自举保留运�
 
 test "半精度转换运行时只在匹配目标和类型时加载一次" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-half") catch |cause| return cause;
+    var tmp = try io.TempDir.create(a, "basalt-half");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         for mode in [0..3) {
-            io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }") catch |cause| return cause;
+            try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
             var p = Program.init(a);
             p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
             p.soft_f16 = p.target.soft_f16();
@@ -1855,10 +1855,10 @@ test "半精度转换运行时只在匹配目标和类型时加载一次" {
 
 test "普通构建和基准不把测试运行器的导出当成根" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-runners") catch |cause| return cause;
+    var tmp = try io.TempDir.create(a, "basalt-runners");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        io.write_file(io.blocking(), main, "pub fn main() void {}") catch |cause| return cause;
+        try io.write_file(io.blocking(), main, "pub fn main() void {}");
         for mode in [0..3) {
             var p = Program.init(a);
             p.hosted_runtime = true;
@@ -1885,7 +1885,7 @@ test "普通构建和基准不把测试运行器的导出当成根" {
 
 test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-check-snapshot") catch |err| return err;
+    var tmp = try io.TempDir.create(a, "basalt-check-snapshot");
     const main = tmp.file(a, "main.bsl") catch |err| { tmp.deinit(); return err; };
     const result = check_snapshot_import(a, main);
     mem.free(a, main);
@@ -1897,7 +1897,7 @@ fn check_snapshot_import(a: mem.Allocator, path: []const u8) anyerror!void {
     const text = "test \"case\" { #expect_snapshot(42) catch unreachable; }";
     const regular = "test \"case\" { #expect(true) catch unreachable; } // #expect_snapshot(42)";
     for mode in [0..3) {
-        io.write_file(io.blocking(), path, if (mode == 1) regular else text) catch |err| return err;
+        try io.write_file(io.blocking(), path, if (mode == 1) regular else text);
         var p = Program.init(a);
         p.tests = mode != 0;
         const ok = p.load(path) and p.diags.items.len == 0;
@@ -1906,13 +1906,13 @@ fn check_snapshot_import(a: mem.Allocator, path: []const u8) anyerror!void {
             if (u.prefix == "std.diag.runner") runner = u.requested;
         }
         p.deinit();
-        #expect(ok and runner == (mode == 2)) catch |err| return err;
+        try #expect(ok and runner == (mode == 2));
     }
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-assertion-import") catch |cause| return cause;
+    var tmp = try io.TempDir.create(a, "basalt-assertion-import");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         const sources = [_][]const u8{
@@ -1923,7 +1923,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
             "fn f() anyerror!void { #expect_error(error.bad, g()) catch |err| return err; }",
         };
         for src, i in sources, [0..) {
-            io.write_file(io.blocking(), main, src) catch |cause| return cause;
+            try io.write_file(io.blocking(), main, src);
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.tests = i == 2;
@@ -1944,7 +1944,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
 
 test "只有作为值的惰性查询才隐式引入协程帧" {
     const a = testing.allocator();
-    var tmp = io.TempDir.create(a, "basalt-query-frames") catch |cause| return cause;
+    var tmp = try io.TempDir.create(a, "basalt-query-frames");
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         const sources = [_][]const u8{
@@ -1953,7 +1953,7 @@ test "只有作为值的惰性查询才隐式引入协程帧" {
             "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
         };
         for src, i in sources, [0..) {
-            io.write_file(io.blocking(), main, src) catch |cause| return cause;
+            try io.write_file(io.blocking(), main, src);
             var p = Program.init(a);
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             #expect(p.frames == (i == 2)) catch |cause| { p.deinit(); return cause; };
@@ -1967,9 +1967,9 @@ test "只有作为值的惰性查询才隐式引入协程帧" {
 }
 
 test "裸机的内存：数和带单位的字符串" {
-    #expect(mem_number(.{ .string = "0x2000_0000" }).? == 0x2000_0000) catch |cause| return cause;
-    #expect(mem_number(.{ .string = "64K" }).? == 65536 and mem_number(.{ .string = "1M" }).? == 1048576) catch |cause| return cause;
-    #expect(mem_number(.{ .integer = 4096 }).? == 4096 and mem_number(.{ .string = "x" }) == null) catch |cause| return cause;
+    try #expect(mem_number(.{ .string = "0x2000_0000" }).! == 0x2000_0000);
+    try #expect(mem_number(.{ .string = "64K" }).! == 65536 and mem_number(.{ .string = "1M" }).! == 1048576);
+    try #expect(mem_number(.{ .integer = 4096 }).! == 4096 and mem_number(.{ .string = "x" }) == null);
 }
 
 import std.core.testing;
@@ -1990,7 +1990,7 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
     for t, i in targets, [0..) {
         var p = Program.init(a);
-        p.target = platform.parse(t).?;
+        p.target = platform.parse(t).!;
         #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
         var backends: usize = 0;
         for u in p.units.items {
@@ -2004,8 +2004,8 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     // LSP 打开的文件按哪个目标查：变体照标签；被变体盖住的默认那份换一个用它的目标（只有 .windows 时是 Linux，.windows、.posix 都有时是裸机）
     io.write_file(blk, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub const n: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     io.write_file(blk, tmp.file(al, "roots.windows.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub const n: u32 = 2;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    const win = platform.parse("x86_64-windows").?;
-    const lin = platform.parse("x86_64-linux").?;
+    const win = platform.parse("x86_64-windows").!;
+    const lin = platform.parse("x86_64-linux").!;
     const roots = target_of_file(al, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, win);
     #expect(roots.os == .linux and roots.arch == .x86_64) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     #expect(target_of_file(al, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, lin).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
@@ -2016,7 +2016,7 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
     io.write_file(blk, tmp.file(al, "backend.posix.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     var p = Program.init(a);
-    p.target = platform.parse("x86_64-windows").?;
+    p.target = platform.parse("x86_64-windows").!;
     _ = p.load(main);
     var b006: usize = 0;
     for d in p.diags.items {

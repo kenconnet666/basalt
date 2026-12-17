@@ -234,10 +234,10 @@ fn switch_in(f: *Fiber) void {
     f.state = .running;
     if (builtin.profile) { // Tracy 的纤程：协程里的区段跨过让出也各算各的；回来时回到 resume 它的那个（协程里 resume 的）或者线程自己
         if (f.prof_name == null) f.prof_name = prof.fiber_name();
-        prof.fiber_enter(f.prof_name.?);
+        prof.fiber_enter(f.prof_name.!);
     }
     const release: Fn() void = || => { if (builtin.profile) {
-        if (outer) |o| prof.fiber_enter(o.prof_name.?) else prof.fiber_leave();
+        if (outer) |o| prof.fiber_enter(o.prof_name.!) else prof.fiber_leave();
     } };;
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;
@@ -277,7 +277,7 @@ pub fn yield_now() Error!void {
 
 // 让出 n 次（按帧推进的脚本：每帧 resume 一次）
 pub fn wait_frames(n: u32) Error!void {
-    for _ in [0..n) { (yield_now() catch |err| return err); }
+    for _ in [0..n) { (try yield_now()); }
 }
 
 // 现在在不在有栈协程里
@@ -305,7 +305,7 @@ const Block(F: type, A: type, R: type) = struct {
 
     // 协程的入口（运行时的跳板调的，不返回）：跑完就切回去、不再回来
     fn entry(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         if (builtin.sanitize == .address) __sanitizer_finish_switch_fiber(null, &self.fiber.back_lo, &self.fiber.back_size); // 第一次切进来
         if (R == void) {
             #call(self.f, self.args);
@@ -384,6 +384,6 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 
 // 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
 pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
-    var c = spawn(opts, call_raw, .{ start, ctx }) catch |err| return err;
+    var c = try spawn(opts, call_raw, .{ start, ctx });
     return c.into_fiber();
 }

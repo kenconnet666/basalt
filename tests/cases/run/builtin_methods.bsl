@@ -14,7 +14,7 @@ import std.core.regex;
 
 pub fn main() void {
     const line = "  name = Ada  ";
-    const kv = line.trim().split_once("=").?;
+    const kv = line.trim().split_once("=").!;
     io.println($"{kv.head.trim()}={kv.tail.trim()} | ok {line.trim().starts_with("name")}");
     var it = "x y z".split(" ");
     var n: usize = 0;
@@ -26,7 +26,7 @@ pub fn main() void {
     io.println($" ({n})");
     var xs = [_]i32{ 5, 2, 9, 1, 3 };
     xs.sort();
-    io.println($"sorted {xs[0]} {xs[1]} {xs[2]} {xs[3]} {xs[4]} | has 5 {xs.contains(5)} | max {xs.max().?}");
+    io.println($"sorted {xs[0]} {xs[1]} {xs[2]} {xs[3]} {xs[4]} | has 5 {xs.contains(5)} | max {xs.max().!}");
     var ys = [_]u32{ 1, 2, 3 };
     const view: []u32 = &ys;
     view.reverse();
@@ -36,7 +36,7 @@ pub fn main() void {
     const a = mem.c_allocator();
     var re = regex.compile(a, "[0-9]+") catch return;
     const id: []const u8 = "id: 42";
-    const m = id.find(&re).?;
+    const m = id.find(&re).!;
     const parts = [_][]const u8{ "a", "b", "c" };
     const joined = (&parts).join(a, ", ") catch { re.deinit(); return; };
     io.println($"regex {"123".matches(&re)} {id.matches(&re)} {id.has_match(&re)} at {m.start} | joined {joined}");

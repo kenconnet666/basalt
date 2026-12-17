@@ -27,7 +27,7 @@ fn err_name(p: []const u8) []const u8 {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
-    var email = regex.compile(a, "([a-z]+)@([a-z]+)\\.com") catch |err| return err;
+    var email = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
     const text = "mail: bob@example.com!";
     const m = email.find(text) orelse { email.deinit(); return error.no_match; };
     io.println($"email {m.group(text, 1) orelse "?"} {m.group(text, 2) orelse "?"}");

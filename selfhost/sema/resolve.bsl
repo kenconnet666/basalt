@@ -35,7 +35,7 @@ pub const Ctx = struct {
 
     // 具名类型里面（它的字段、方法的签名、成员）：在它声明的模块里、带着它的绑定
     pub fn in_type(w: *World, t: *Type) Ctx {
-        const nd = t.named().?;
+        const nd = t.named().!;
         return .{ .c = &w.mods[nd.unit], .owner = t, .env = nd.env };
     }
 
@@ -239,7 +239,7 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
     var t = x.owner;
     while (t) |cur| {
         if (type_member(x.c.w, cur, name)) |m| return m;
-        t = cur.named().?.outer;
+        t = cur.named().!.outer;
     }
     const it = x.iface orelse return null;
     for a in it.assoc.items {
@@ -286,16 +286,16 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
             release_value();
             return;
         }
-        report(x, "S015", s.decl.?.span, $"this declaration depends on itself");
+        report(x, "S015", s.decl.!.span, $"this declaration depends on itself");
         release_value();
         return;
     }
     s.state = .resolving;
     const run_resolve_symbol: Fn() void = || => { // LSP：名字的声明（import 的别名：用到目标）
         switch (s.kind) {
-            .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
+            .type => type_decl(x, s, s.decl.!.data.var_decl), // 类型上的属性在 apply_type_attrs 里
             .fn_ => {
-                const f = s.decl.?.data.fn_decl;
+                const f = s.decl.!.data.fn_decl;
                 if (is_operator_name(f.name) and !s.op) {
                     if (f.name[8..] == "|>") {
                         report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
@@ -312,7 +312,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 resolve_signature(c.w, func);
             },
             .global => {
-                const v = s.decl.?.data.var_decl;
+                const v = s.decl.!.data.var_decl;
                 if (v.is_const and v.ty == null) {
                     if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
                         s.kind = .type;
@@ -357,14 +357,14 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
 // const Name = struct { … } / error { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析
 // （方法、指针字段里写到它自己时拿到的是它）
 fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
-    const val = v.value.?;
+    const val = v.value.!;
     switch (val.data) {
         .error_set_type => |names| s.ty = error_set(x, names, v.name),
         .interface_type => |ie| s.ty = new_interface(x, val, ie, v.name),
         .distinct_type => |base_n| s.ty = distinct_type(x, base_n, v.name),
         else => {
             const t = new_named(x.c, val, v.name, v.name_span);
-            t.named().?.attrs = v.attrs;
+            t.named().!.attrs = v.attrs;
             s.ty = t;
             if (x.c.w.shallow_args > 0) { // 当泛型的实参：只要类型对象，字段等外面的声明解析完（要字段的地方经 named_ready 当场补）
                 x.c.w.pending_named.push(x.c.w.a, t).!;
@@ -390,7 +390,7 @@ pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u
         .distinct_type => |base_n| return distinct_type(x, base_n, display),
         else => {
             const t = new_named(x.c, val, display, name_span);
-            const nd = t.named().?;
+            const nd = t.named().!;
             nd.name = symbol;
             nd.env = x.env;
             resolve_named(x.c, t);
@@ -544,7 +544,7 @@ fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) orelse return null;
     if (s.kind != .fn_ or !s.generic) return null;
-    const f = s.decl.?.data.fn_decl;
+    const f = s.decl.!.data.fn_decl;
     if (!is_type_kw(f.ret)) return null;
     const name: ?ast.Span = switch (n.data) {
         .ident => n.span,
@@ -882,9 +882,9 @@ const Alternatives = struct {
             return self.collect(x, n.data.binary.lhs) and self.collect(x, n.data.binary.rhs);
         }
         const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
-        if (ty != null and is_error(ty.?)) return false;
-        if (ty != null and ty.?.data == .error_set) {
-            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.?)}'");
+        if (ty != null and is_error(ty.!)) return false;
+        if (ty != null and ty.!.data == .error_set) {
+            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.!)}'");
             return false;
         }
         if (self.add(x, ty, n.span)) return true;
@@ -920,7 +920,7 @@ fn bang_type(x: Ctx, base: *Type, span: ast.Span) *Type {
         report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
         return x.error_t();
     }
-    return x.tt().error_union(x.tt().builtin("anyerror").?, base);
+    return x.tt().error_union(x.tt().builtin("anyerror").!, base);
 }
 
 fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
@@ -1038,11 +1038,11 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         if (b.args[i].data == .infer_type) {
             const name = b.args[i].data.infer_type;
             const bv = bound(x, name);
-            if (bv == null or bv.?.* != .int) {
+            if (bv == null or bv.!.* != .int) {
                 report(x, "S026", b.args[i].span, $"'${name}' only goes in a generic function's parameter types");
                 return x.error_t();
             }
-            got = bv.?.int.v;
+            got = bv.!.int.v;
         } else {
             const r = type_int(x, b.args[i], x.tt().usize_t());
             got = r.v orelse {
@@ -1139,7 +1139,7 @@ fn parse_int(s: []const u8) ?i128 {
 
 // List(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
 pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
-    const v = s.decl.?.data.var_decl;
+    const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"'{v.name}' takes {v.params.len} parameters, got {args.len}");
         return x.error_t();
@@ -1187,7 +1187,7 @@ fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
         .string_lit => |s| return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
         else => {},
     }
-    if (want == null or want.?.is_int()) {
+    if (want == null or want.!.is_int()) {
         if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
     }
     const errors = x.c.w.errors;
@@ -1242,7 +1242,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
         }
         if (b == .int and !is_type_kw(p.ty) and !has_infer(p.ty)) b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
         // comptime table: $T：按常量的类型绑 T
-        if (b == .expr and p.ty != null and p.ty.?.data == .infer_type) env.put(m.al(), p.ty.?.data.infer_type, .{ .ty = b.expr.ty }).!;
+        if (b == .expr and p.ty != null and p.ty.!.data == .infer_type) env.put(m.al(), p.ty.!.data.infer_type, .{ .ty = b.expr.ty }).!;
         env.put(m.al(), p.name, b).!;
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
@@ -1259,7 +1259,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
     if (m.instances.get(key)) |t| return t;
     const display = fmt.alloc_print(m.al(), $"{v.name}{args_text(m.al(), given.items, false)}").!;
     const t = new_named(m, decl, display, v.name_span);
-    const nd = t.named().?;
+    const nd = t.named().!;
     nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}").!;
     nd.env = env;
     nd.site = at;
@@ -1351,7 +1351,7 @@ fn new_named(c: *Checker, decl: *ast.Node, display: []const u8, name_span: ast.S
         .enum_ => tt.new_enum(),
         .union_ => tt.new_union(),
     };
-    const nd = t.named().?;
+    const nd = t.named().!;
     nd.decl = decl;
     nd.display = display;
     nd.name = prefixed(c, display);
@@ -1369,7 +1369,7 @@ pub fn named_ready(w: *World, t: *Type) void {
 }
 
 fn resolve_named(c: *Checker, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     if (nd.state != .unresolved) return;
     nd.state = .resolving;
     const x = Ctx.in_type(c.w, t);
@@ -1408,7 +1408,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
 // 类型声明上的属性（类型解析完、方法都登记了以后）：@layout、@align 的位置、@flags 的位置；@derive 和 GPU 的布局是那一步
 //（@flags 在排成员时、结构体的 @align 在排字段时就用了）
 fn apply_type_attrs(x: Ctx, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     var udas: List(*hir.Expr) = .{};
     for a in nd.attrs {
         if (a.name == "derive") {
@@ -1478,7 +1478,7 @@ fn gpu_why(x: Ctx, t: *Type, rule: u8, name: []const u8) ?[]const u8 {
 // @layout(.packed)：按字节紧排（字段只收标量、数组和别的紧排的结构体；字段不能取地址，地址可能没对齐）；
 // @layout(.std430 / .std140 / .scalar)：按 GPU 缓冲的规则排，那一步
 fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
     const kind = el orelse "";
     if (kind != "packed" and kind != "std430" and kind != "std140" and kind != "scalar") {
@@ -1521,7 +1521,7 @@ fn byte_packable(t: *const Type) bool {
 }
 
 fn container(t: *Type) ast.Container {
-    return t.named().?.decl.?.data.container_type;
+    return t.named().!.decl.!.data.container_type;
 }
 
 pub fn has_member(t: *Type, n: []const u8) bool {
@@ -1535,7 +1535,7 @@ pub fn has_member(t: *Type, n: []const u8) bool {
 
 // pub const capacity: usize = 4; pub const Item = T; pub const Guard = struct { … };：先登记，用到时解析
 fn register_member_vars(x: Ctx, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     for d in container(t).decls {
         if (d.data != .var_decl) continue;
         const v = d.data.var_decl;
@@ -1555,7 +1555,7 @@ fn register_member_vars(x: Ctx, t: *Type) void {
 }
 
 fn member_declared(t: *Type, name: []const u8) bool {
-    for m in t.named().?.members.items {
+    for m in t.named().!.members.items {
         if (m.name == name) return true;
     }
     return false;
@@ -1578,16 +1578,16 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
     if (s.state == .done) return;
     const x = Ctx.in_type(w, t);
     if (s.state == .resolving) {
-        report(x, "S015", s.decl.?.span, $"this declaration depends on itself");
+        report(x, "S015", s.decl.!.span, $"this declaration depends on itself");
         return;
     }
     s.state = .resolving;
-    const v = s.decl.?.data.var_decl;
-    if (v.is_const and v.ty == null and v.value != null and v.value.?.data == .container_type) {
+    const v = s.decl.!.data.var_decl;
+    if (v.is_const and v.ty == null and v.value != null and v.value.!.data == .container_type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定，名字跟着实例
-        const nd = t.named().?;
-        const nt = new_named(x.c, v.value.?, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}").!, v.name_span);
-        const inner = nt.named().?;
+        const nd = t.named().!;
+        const nt = new_named(x.c, v.value.!, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}").!, v.name_span);
+        const inner = nt.named().!;
         inner.name = fmt.alloc_print(x.al(), $"{nd.name}.{v.name}").!;
         inner.env = x.env;
         inner.outer = t; // 它里面直接写的名字也查外面的类型（self: *Guard）
@@ -1610,7 +1610,7 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
 }
 
 fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const decl = container(t);
     for a in nd.attrs { // 类型上的 @align(n)：布局算大小时就要
         if (a.name == "align") st.align = attr_align(x, a);
@@ -1678,7 +1678,7 @@ fn packed_layout(x: Ctx, t: *Type, st: *types.StructInfo) void {
     }
     const bits = bt.data.int.bits;
     if (ok and off != bits) {
-        report(x, "S002", tag.span, $"the fields of '{t.named().?.display}' take {off} bits, but its backing {x.name(bt)} has {bits}");
+        report(x, "S002", tag.span, $"the fields of '{t.named().!.display}' take {off} bits, but its backing {x.name(bt)} has {bits}");
         ok = false;
     }
     if (ok) st.backing = bt;
@@ -1718,7 +1718,7 @@ fn contains_by_value(t: *Type, target: *Type) bool {
 
 // enum(u8) { red, green = 5, blue }：没写的是上一个加一（写了值的是表达式那一步，先当没写）；不写标签类型时按值的范围选最小的
 fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const decl = container(t);
     for a in nd.attrs { et.flags = et.flags or a.name == "flags"; } // @flags：每个成员是一位（syntax.md 第 7.1 节）
     var tag: ?*Type = null;
@@ -1775,7 +1775,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         if (tag) |tg| {
             const bits = tg.data.int.bits;
             if (n > bits) {
-                report(x, "S007", decl.tag.?.span, $"'{nd.display}' has {n} flags, more than the {bits} bits of {x.name(tg)}");
+                report(x, "S007", decl.tag.!.span, $"'{nd.display}' has {n} flags, more than the {bits} bits of {x.name(tg)}");
                 tag = null;
             }
         }
@@ -1784,7 +1784,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             tag = x.tt().int_t(if (n <= 8) 8 else if (n <= 16) 16 else if (n <= 32) 32 else 64, false, false);
         }
         et.tag = tag;
-        for *m in et.members.items { m.value = wrap(m.value, tag.?); }
+        for *m in et.members.items { m.value = wrap(m.value, tag.!); }
         return;
     }
     if (tag == null) {
@@ -1796,13 +1796,13 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         }
         for bits in ([_]u16{ 8, 16, 32, 64 }) {
             tag = x.tt().int_t(bits, lo < 0, false);
-            if (types.fits(lo, tag.?) and types.fits(hi, tag.?)) break;
+            if (types.fits(lo, tag.!) and types.fits(hi, tag.!)) break;
         }
     }
     et.tag = tag;
     for *m in et.members.items {
-        if (!types.fits(m.value, tag.?)) report(x, "S007", m.span, $"'{m.name}' = {m.value} doesn't fit in {x.name(tag.?)}");
-        m.value = wrap(m.value, tag.?);
+        if (!types.fits(m.value, tag.!)) report(x, "S007", m.span, $"'{m.name}' = {m.value} doesn't fit in {x.name(tag.!)}");
+        m.value = wrap(m.value, tag.!);
     }
 }
 
@@ -1916,7 +1916,7 @@ fn empty_init_node(x: Ctx, span: ast.Span) *ast.Node {
 
 // union(enum) { circle: f32, none }：变体的载荷类型（没有的是 void）；标签是编译器造的枚举，或者 union(E) 给的枚举（变体和成员一一对应）
 fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const decl = container(t);
     var tag: ?*Type = null;
     if (decl.tag) |tg| {
@@ -1947,8 +1947,8 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         if (f.ty) |ft| {
             if (ft.data == .container_type) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
                 pt = new_named(x.c, ft, fmt.alloc_print(x.al(), $"{nd.display}.{f.name}").!, f.span);
-                pt.named().?.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定（C++ 版没带）
-                pt.named().?.outer = t;
+                pt.named().!.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定（C++ 版没带）
+                pt.named().!.outer = t;
                 resolve_named(x.c, pt);
             } else {
                 pt = resolve_type(x, ft);
@@ -2001,7 +2001,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
 
 // 类型里的声明：方法（泛型的先记下，调用时造）、运算符；const / var 在 register_member_vars 登记过了
 fn resolve_type_decls(x: Ctx, t: *Type) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const decl = container(t);
     for d in decl.decls {
         switch (d.data) {
@@ -2085,7 +2085,7 @@ fn name_module_ops(c: *Checker) void {
             if (s.kind != .fn_) continue;
             const func = s.func orelse continue;
             var k: List(u8) = .{};
-            for p, j in func.ty.?.data.function.params, [0..) {
+            for p, j in func.ty.!.data.function.params, [0..) {
                 if (j != 0) k.push(c.al(), ',').!;
                 k.append_slice(c.al(), types.type_key(c.al(), p)).!;
             }
@@ -2147,7 +2147,7 @@ fn op_word(op: []const u8, nparams: usize) ?[]const u8 {
 
 // 类型里的 operator 函数：查写法和参数个数、登记进 ops（同一个运算符按参数的类型能写几份，一样的参数写两次报 S003）
 fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     const op = f.name[8..];
     const np = f.params.len;
     const word = op_word(op, np) orelse {
@@ -2168,7 +2168,7 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
     const func = new_function(x, f, t, true);
     func.symbol = fmt.alloc_print(x.al(), $"{nd.name}.{f.name}").!; // 写的名字（Vec3.operator+）：和同名的方法分开
     resolve_signature(x.c.w, func);
-    const sig = func.ty.?.data.function;
+    const sig = func.ty.!.data.function;
     if (word.ends_with("_assign")) {
         const ok = sig.params.len > 0 and sig.params[0].data == .pointer and sig.params[0].data.pointer.elem == t and !sig.params[0].data.pointer.is_const and sig.ret.data == .void_;
         if (!ok) {
@@ -2177,9 +2177,9 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
         }
     }
     if (nd.ops.get_ptr(f.name) == null) nd.ops.put(x.al(), f.name, .{}).!;
-    const list = nd.ops.get_ptr(f.name).?;
+    const list = nd.ops.get_ptr(f.name).!;
     for g in list.items {
-        if (same_types(g.ty.?.data.function.params, sig.params)) {
+        if (same_types(g.ty.!.data.function.params, sig.params)) {
             report(x, "S003", f.name_span, $"'{f.name}' with these parameter types is declared twice in '{nd.display}'");
             x.c.note(x.c.at(g.decl.name_span), "the other one is here");
             return;
@@ -2198,12 +2198,12 @@ fn same_types(l: []*Type, r: []*Type) bool {
 
 // 同一个运算符写了几份时符号名带参数的类型：Vec3.mul(Vec3,f32)（只有一份的不带）
 fn name_overloads(x: Ctx, t: *Type) void {
-    var it = t.named().?.ops.iter();
+    var it = t.named().!.ops.iter();
     while (it.next()) |e| {
         if (e.value.items.len < 2) continue;
         for func in e.value.items {
             var k: List(u8) = .{};
-            for p, i in func.ty.?.data.function.params, [0..) {
+            for p, i in func.ty.!.data.function.params, [0..) {
                 if (i != 0) k.push(x.al(), ',').!;
                 k.append_slice(x.al(), types.type_key(x.al(), p)).!;
             }
@@ -2273,7 +2273,7 @@ fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
 // ---------------------------------------------------------------- 函数和全局变量
 
 fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
-    if (owner) |t| return fmt.alloc_print(c.al(), $"{t.named().?.name}.{name}").!;
+    if (owner) |t| return fmt.alloc_print(c.al(), $"{t.named().!.name}.{name}").!;
     return prefixed(c, name);
 }
 
@@ -2317,7 +2317,7 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
     }
     const n = t.named() orelse return;
     if (n.unit < c.w.prog.units.items.len and !c.w.prog.is_std(c.w.prog.units.items[n.unit].package)) {
-        if (best.* == null or n.unit < best.*.?) best.* = n.unit;
+        if (best.* == null or n.unit < best.*.!) best.* = n.unit;
     }
     if (n.env) |e| { // 泛型类型的实例：再看它的实参
         var it = e.iter();
@@ -2333,7 +2333,7 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
     func.* = .{
         .decl = f,
         .owner,
-        .display = if (owner) |t| fmt.alloc_print(c.al(), $"{t.named().?.display}.{f.name}").! else f.name,
+        .display = if (owner) |t| fmt.alloc_print(c.al(), $"{t.named().!.display}.{f.name}").! else f.name,
         .symbol = if (f.is_extern or f.is_export) f.name else symbol_name(c, f.name, owner),
         .unit = c.unit,
         .env = x.env,
@@ -2369,8 +2369,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         for a in p.attrs { report(x, "S025", a.span, $"attributes don't go on parameters"); }
         if (compile_time_param(p)) continue;
         var t = x.error_t();
-        if (p.ty != null and p.ty.?.data == .container_type) {
-            report(x, "S005", p.ty.?.span, $"an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct {{ … }};'");
+        if (p.ty != null and p.ty.!.data == .container_type) {
+            report(x, "S005", p.ty.!.span, $"an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct {{ … }};'");
         } else {
             t = resolve_type(x, p.ty);
         }
@@ -2399,8 +2399,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
             ret = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result").!, .{});
-            ret.named().?.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定（C++ 版没带）
-            ret.named().?.outer = func.owner;
+            ret.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定（C++ 版没带）
+            ret.named().!.outer = func.owner;
             resolve_named(x.c, ret);
         } else {
             ret = resolve_type(x, r);
@@ -2507,9 +2507,9 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
         if (n == "inline") {
-            if (el != null and el.? == "always") {
+            if (el != null and el.! == "always") {
                 func.inline_always = true;
-            } else if (el != null and el.? == "never") {
+            } else if (el != null and el.! == "never") {
                 func.inline_never = true;
             } else {
                 report(x, "S025", a.span, $"'@inline' takes .always or .never");
@@ -2590,8 +2590,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 func.target_features = out.to_owned_slice(x.al()).!;
             }
         } else if (n == "float_mode") {
-            if (el != null and (el.? == "fast" or el.? == "strict")) {
-                func.fast_math = el.? == "fast";
+            if (el != null and (el.! == "fast" or el.! == "strict")) {
+                func.fast_math = el.! == "fast";
             } else if (el == null and a.args.len == 1 and a.args[0].data == .anon_init) {
                 x.c.unsupported(x.c.at(a.span), "'@float_mode' takes .fast or .strict, not a set of flags");
             } else {
@@ -2633,7 +2633,7 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
         sizes[i] = v as u32;
     }
     if (!f.is_pub) report(x, "S025", f.name_span, $"a kernel is pub (the host loads it by name)");
-    const sig = func.ty.?.data.function;
+    const sig = func.ty.!.data.function;
     var push: u64 = 0;
     for p, i in sig.params, [0..) {
         if (p.data == .gpu_buffer) continue;
@@ -2724,7 +2724,7 @@ pub fn is_interp(t: *Type) bool {
 // 全局变量；owner 不为空时是类型里的（符号名是 类型.名字）。只解析声明：初值不查，没写类型的不知道类型
 fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     const c = x.c;
-    const v = s.decl.?.data.var_decl;
+    const v = s.decl.!.data.var_decl;
     const g = mem.create(c.al(), hir.Global).!;
     g.* = .{
         .name = v.name,

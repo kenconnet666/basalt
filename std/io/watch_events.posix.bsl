@@ -6,7 +6,7 @@ import std.core.collections.{List};
 
 // 开始监视：给根目录（递归时连它下面的）加 inotify 的监视
 pub fn watch_start(w: *Watcher) FsError!void {
-    add_dir(w, "") catch |err| return err;
+    try add_dir(w, "");
 }
 
 // 从 w.buf 里解析一个 inotify_event：路径放进 w.path，给出哪种变化；不报的给 null

@@ -20,7 +20,7 @@ pub const BitSet = struct {
     // n 位，全是 0
     pub fn init(a: mem.Allocator, n: usize) mem.Error!BitSet {
         var s: BitSet = .{};
-        s.resize(a, n) catch |err| return err;
+        try s.resize(a, n);
         return s;
     }
 
@@ -34,7 +34,7 @@ pub const BitSet = struct {
         const want = n.div_ceil(64);
         if (want != self.words.len) {
             const old = self.words.len;
-            self.words = mem.realloc(a, self.words, want) catch |err| return err;
+            self.words = try mem.realloc(a, self.words, want);
             for w in [old..want) { self.words[w] = 0; }
         }
         if (n < self.bits and n % 64 != 0) self.words[n / 64] &= ((1 as u64) << ((n % 64) as u32)) - 1; // 去掉的位清成 0

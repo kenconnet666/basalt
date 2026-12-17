@@ -162,7 +162,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
         if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
         if (d.mem_fd < 0) return error.launch_failed;
-        d.primary.base = if (d.primary.elf_dyn) (main_map_base(a, d.pid, exe) catch |err| return err) else 0;
+        d.primary.base = if (d.primary.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
     };
     const result = run_os_launch();
     if (fds[1] >= 0) _ = close(fds[1]);
@@ -225,7 +225,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
         while (dash < line.len and line[dash] != '-') dash += 1;
         var v: u64 = 0;
         for c in line[0..dash] { v = v * 16 + hex_val(c); }
-        if (best == null or v < best.?) best = v;
+        if (best == null or v < best.!) best = v;
     }
     const outcome: DebugError!u64 = best orelse { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
     mem.free(a, maps);
@@ -300,7 +300,7 @@ fn get_regs(d: *Debugger, regs: *[27]u64) DebugError!void {
 
 fn set_rip(d: *Debugger, rip: u64) DebugError!void {
     var regs: [27]u64 = undefined;
-    get_regs(d, &regs) catch |err| return err;
+    try get_regs(d, &regs);
     regs[r_rip] = rip;
     if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
 }
@@ -308,7 +308,7 @@ fn set_rip(d: *Debugger, rip: u64) DebugError!void {
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     if (posix.darwin) return error.unsupported;
     var regs: [27]u64 = undefined;
-    get_regs(d, &regs) catch |err| return err;
+    try get_regs(d, &regs);
     return switch (r) {
         .rax => regs[r_rax],
         .rbx => regs[r_rbx],
@@ -394,7 +394,7 @@ fn park_peers(d: *Debugger) DebugError!void {
         if ((status >> 8) & 0xff == 19) {
             _ = remove_tid(&d.stop_sent, id);
             if (remove_tid(&d.fresh_tids, id)) {
-                for w in d.watches.items { (set_watch_thread(id as i32, w, true) catch |err| return err); }
+                for w in d.watches.items { (try set_watch_thread(id as i32, w, true)); }
             }
             d.parked.push(d.a, id) catch return error.out_of_memory;
         } else {
@@ -451,7 +451,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             }
             if (single) {
                 d.tid = tid as u32;
-                park_peers(d) catch |err| return err;
+                try park_peers(d);
                 return .stepped;
             }
             _ = ptrace(pt_cont, tid, 0, 0);
@@ -469,7 +469,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             for t, i in d.fresh_tids.items, [0..) {
                 if (t == tid as u32) {
                     _ = d.fresh_tids.swap_remove(i);
-                    for w in d.watches.items { (set_watch_thread(tid, w, true) catch |err| return err); }
+                    for w in d.watches.items { (try set_watch_thread(tid, w, true)); }
                     _ = ptrace(pt_cont, tid, 0, 0);
                     continue :wait;
                 }
@@ -480,11 +480,11 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             continue;
         }
         d.tid = tid as u32;
-        park_peers(d) catch |err| return err;
+        try park_peers(d);
         if (sig_here == 19 and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const sig = sig_here;
         var regs: [27]u64 = undefined;
-        get_regs(d, &regs) catch |err| return err;
+        try get_regs(d, &regs);
         const rip = regs[r_rip];
         if (sig == sigtrap) {
             if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
@@ -492,7 +492,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
                 const bp = &d.bps.items[i];
                 if (bp.inserted) {
                     os_remove(d, bp);
-                    set_rip(d, bp.addr) catch |err| return err;
+                    try set_rip(d, bp.addr);
                     d.at_bp = bp.addr;
                     return .{ .breakpoint = bp.id };
                 }
@@ -524,10 +524,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         os_remove(d, &d.bps.items[idx]); // 已经拿掉了（命中时），再拿一次无害
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         sig = 0;
-        const ev = wait_event(d, true) catch |err| return err;
+        const ev = try wait_event(d, true);
         if (!d.done) {
             for *b in d.bps.items {
-                if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
+                if (b.addr == stopped) (try os_insert(d, b));
             }
         }
         if (single) return ev;
@@ -537,11 +537,11 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         }
     } else if (single) {
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
-        return wait_event(d, true) catch |err| return err;
+        return try wait_event(d, true);
     }
-    release_peers(d) catch |err| return err;
+    try release_peers(d);
     if (ptrace(pt_cont, d.tid as i32, 0, sig) != 0) return error.system_error;
-    return wait_event(d, false) catch |err| return err;
+    return try wait_event(d, false);
 }
 
 // ---------------------------------------------------------------- 符号（DWARF）和栈
@@ -549,26 +549,26 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
     if (posix.darwin) return false;
     if (d.dwarf == null or addr < d.base) return false;
-    return d.dwarf.?.lookup(out, addr - d.base, frames) catch false;
+    return d.dwarf.!.lookup(out, addr - d.base, frames) catch false;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.?.find_function(name) catch return error.no_symbols) orelse return null;
+    const at = (d.dwarf.!.find_function(name) catch return error.no_symbols) orelse return null;
     return at + d.base;
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.?.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
+    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
     for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
-    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
+    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.!));
     return os_mem_read(d, addr, buf);
 }
 
@@ -690,7 +690,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     if (posix.darwin) return error.unsupported;
     os_refresh(d);
     var raw: [27]u64 = undefined;
-    get_regs(d, &raw) catch |err| return err;
+    try get_regs(d, &raw);
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
@@ -742,13 +742,13 @@ fn frame_chain_step(d: *Debugger, m: unwind.Mem, regs: *eh_frame.Regs, first: bo
 pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    return d.dwarf.?.type_info(out, ti) catch return error.no_symbols;
+    return d.dwarf.!.type_info(out, ti) catch return error.no_symbols;
 }
 
 pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    return d.dwarf.?.fields(out, ti) catch return error.no_symbols;
+    return d.dwarf.!.fields(out, ti) catch return error.no_symbols;
 }
 
 // pc_now 已由上层把非顶帧的返回地址移回调用指令，查展开规则时不再减一。
@@ -767,7 +767,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
-    const vars = s.dwarf.?.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
+    const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
     var raw: [27]u64 = undefined;
     var loaded = false;
@@ -787,7 +787,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 base = rsp;
             } else {
                 if (!current) continue;
-                if (!loaded) (get_regs(d, &raw) catch |err| return err);
+                if (!loaded) (try get_regs(d, &raw));
                 loaded = true;
                 base = raw[indices[code]];
             }
@@ -805,7 +805,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
 
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var regs: [27]u64 = undefined;
-    get_regs(d, &regs) catch |err| return err;
+    try get_regs(d, &regs);
     var r = unwind.Regs.init();
     r.rip = regs[r_rip];
     r.r[4] = regs[r_rsp];
@@ -819,7 +819,7 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
-    const at = (d.dwarf.?.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
+    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
     const outcome: DebugError!?u64 = at + d.base;
     arena.deinit();
     return outcome;
@@ -830,9 +830,9 @@ const dr_base: u64 = 848;
 
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     if (posix.darwin) return error.unsupported;
-    set_watch_thread(d.tid as i32, w, on) catch |err| return err; // 停着的这个线程必须成功
+    try set_watch_thread(d.tid as i32, w, on); // 停着的这个线程必须成功
     for t in d.tids.items {
-        if (t != d.tid) (set_watch_thread(t as i32, w, on) catch |err| return err);
+        if (t != d.tid) (try set_watch_thread(t as i32, w, on));
     }
 }
 

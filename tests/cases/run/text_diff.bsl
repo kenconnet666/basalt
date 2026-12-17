@@ -18,16 +18,16 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerro
         var pos: usize = 0;
         var changed: usize = 0;
         for h in hunks {
-            #expect(h.old_start as usize >= pos) catch |err| return err;
-            #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len()) catch |err| return err;
-            out.append_slice(al, a[pos..h.old_start]) catch |err| return err;
-            out.append_slice(al, b[h.new_start..h.new_end]) catch |err| return err;
+            try #expect(h.old_start as usize >= pos);
+            try #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len());
+            try out.append_slice(al, a[pos..h.old_start]);
+            try out.append_slice(al, b[h.new_start..h.new_end]);
             changed += ((h.old_end - h.old_start) + (h.new_end - h.new_start)) as usize;
             pos = h.old_end;
         }
-        out.append_slice(al, a[pos..]) catch |err| return err;
-        #expect(out.len() == b.len) catch |err| return err;
-        for t, i in b, [0..) { (#expect(out.items[i] == t) catch |err| return err); }
+        try out.append_slice(al, a[pos..]);
+        try #expect(out.len() == b.len);
+        for t, i in b, [0..) { (try #expect(out.items[i] == t)); }
         return changed;
     };
     const outcome = run_check_hunks();
@@ -38,7 +38,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerro
 // 最短编辑距离（只有插入删除），O(nm) 的动态规划，给小例子对照 Myers 是不是最短
 fn edit_distance(a: []const u32, b: []const u32) anyerror!usize {
     const al = testing.allocator();
-    var prev = mem.alloc(al, usize, b.len + 1) catch |err| return err;
+    var prev = try mem.alloc(al, usize, b.len + 1);
     var cur = mem.alloc(al, usize, b.len + 1) catch |err| { mem.free(al, prev); return err; };
     for j in [0 .. b.len + 1) { prev[j] = j; }
     for i in [1 .. a.len + 1) {
@@ -99,7 +99,7 @@ test "按行：改动集中在真正改了的行" {
     const al = testing.allocator();
     const a = "int main() {\n    int x = 1;\n    return x;\n}\n";
     const b = "int main() {\n    int x = 2;\n    int y = 3;\n    return x;\n}\n";
-    const hunks = diff.lines(al, a, b, .histogram) catch |err| return err;
+    const hunks = try diff.lines(al, a, b, .histogram);
     #expect(hunks.len == 1) catch |err| { mem.free(al, hunks); return err; };
     #expect(hunks[0] == diff.Hunk{ .old_start = 1, .old_end = 2, .new_start = 1, .new_end = 3 }) catch |err| { mem.free(al, hunks); return err; };
     const p = diff.edits(al, a, b, .histogram) catch |err| { mem.free(al, hunks); return err; };
@@ -132,8 +132,8 @@ test "按行：改动集中在真正改了的行" {
     for part in ([_][]const u8{ head.items, "abd", tail.items }) { (y.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     const bp = diff.edits(al, x.items, y.items, .histogram) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }; // 同一行里的改动：整行换
     const run_checks: Fn() anyerror!void = || => {
-        #expect(bp.len == 1) catch |err| return err;
-        #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 }) catch |err| return err;
+        try #expect(bp.len == 1);
+        try #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 });
     };
     const result = run_checks();
     mem.free(al, bp);
@@ -152,7 +152,7 @@ test "按行：改动集中在真正改了的行" {
 
 test "重复很多的行和改动很多也正确" {
     const al = testing.allocator();
-    const a = mem.alloc(al, u32, 5000) catch |err| return err;
+    const a = try mem.alloc(al, u32, 5000);
     const b = mem.alloc(al, u32, 5000) catch |err| { mem.free(al, a); return err; };
     var rng = Rng{ .s = 23 };
     for i in [0..a.len) {

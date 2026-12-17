@@ -7,13 +7,13 @@ fn slice() []const i32 {
 }
 
 test "切片不行" for x in slice() { // #error(S002): needs an array of cases (its length is known when compiling), found []const i32
-    #expect(x > 0) catch |err| return err;
+    try #expect(x > 0);
 }
 
 test "区间不行" for i in [0..3) { // #error(S002): takes one array of cases and one capture
-    #expect(i < 3) catch |err| return err;
+    try #expect(i < 3);
 }
 
 test "两个不行" for a, b in xs, xs { // #error(S002): takes one array of cases and one capture
-    #expect(a == b) catch |err| return err;
+    try #expect(a == b);
 }

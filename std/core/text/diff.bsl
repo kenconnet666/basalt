@@ -63,7 +63,7 @@ const Myers = struct {
 
     fn init(a: mem.Allocator, n: usize, m: usize) mem.Error!Myers {
         const max = (n + m + 1) as i64;
-        const fwd = mem.alloc(a, i64, (2 * max + 3) as usize) catch |err| return err;
+        const fwd = try mem.alloc(a, i64, (2 * max + 3) as usize);
         const bwd = mem.alloc(a, i64, (2 * max + 3) as usize) catch |err| { mem.free(a, fwd); return err; };
         // 代价上限（git 的 xdl 用 sqrt(N)，最少 256）：超过就按走得最远的点切开，结果仍正确、只是不一定最短
         const limit = #max(256, (#sqrt((n + m) as f64) as i64) * 4);
@@ -170,7 +170,7 @@ const Myers = struct {
 };
 
 fn myers(a: mem.Allocator, x: []const u32, y: []const u32, removed: []u8, added: []u8) mem.Error!void {
-    var my = Myers.init(a, x.len, y.len) catch |err| return err;
+    var my = try Myers.init(a, x.len, y.len);
     my.run(x, y, removed, added);
     my.deinit(a);
 }
@@ -189,7 +189,7 @@ const Histogram = struct {
     a: mem.Allocator,
 
     fn init(a: mem.Allocator, n_tokens: usize) mem.Error!Histogram {
-        const head = mem.alloc(a, u32, n_tokens) catch |err| return err;
+        const head = try mem.alloc(a, u32, n_tokens);
         const count = mem.alloc(a, u32, n_tokens) catch |err| { mem.free(a, head); return err; };
         for *h in head { h.* = none; }
         for *c in count { c.* = 0; }
@@ -221,7 +221,7 @@ const Histogram = struct {
                 mem.set(removed, 1);
                 return;
             }
-            self.populate(a) catch |err| return err;
+            try self.populate(a);
             var lcs = Lcs{};
             const ok = self.find_lcs(a, b, &lcs);
             self.clear(a);
@@ -231,7 +231,7 @@ const Histogram = struct {
                 mem.set(added, 1);
                 return;
             }
-            self.run(a[0..lcs.a], b[0..lcs.b], removed[0..lcs.a], added[0..lcs.b]) catch |err| return err;
+            try self.run(a[0..lcs.a], b[0..lcs.b], removed[0..lcs.a], added[0..lcs.b]);
             const ea = (lcs.a + lcs.len) as usize; // 后半段接着循环（等于尾递归）
             const eb = (lcs.b + lcs.len) as usize;
             a = a[ea..];
@@ -244,7 +244,7 @@ const Histogram = struct {
     // 每个记号在 a 里出现的位置（链表，从小到大）和次数
     fn populate(self: *Histogram, a: []const u32) mem.Error!void {
         self.next.items = self.next.items[0..0];
-        self.next.ensure_capacity(self.a, a.len) catch |err| return err;
+        try self.next.ensure_capacity(self.a, a.len);
         self.next.items = self.next.items.ptr[0..a.len];
         var i = a.len;
         while (i > 0) {
@@ -343,18 +343,18 @@ fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) mem.Error!
 
 // 记号是整数（相同的内容同一个数）；结果用完 mem.free
 pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorithm: Algorithm) mem.Error![]Hunk {
-    const removed = mem.alloc(a, u8, before.len) catch |err| return err;
+    const removed = try mem.alloc(a, u8, before.len);
     const added = mem.alloc(a, u8, after.len) catch |err| { mem.free(a, removed); return err; };
     const run_tokens: Fn() mem.Error![]Hunk = || => {
         mem.set(removed, 0);
         mem.set(added, 0);
         if (algorithm == .myers) {
-            myers(a, before, after, removed, added) catch |err| return err;
+            try myers(a, before, after, removed, added);
         } else {
             var n: u32 = 0;
             for t in before { n = #max(n, t + 1); }
             for t in after { n = #max(n, t + 1); }
-            var h = Histogram.init(a, n as usize) catch |err| return err;
+            var h = try Histogram.init(a, n as usize);
             h.run(before, after, removed, added) catch |err| { h.deinit(); return err; };
             h.deinit();
         }
@@ -373,7 +373,7 @@ fn line_starts(a: mem.Allocator, s: []const u8) mem.Error!List(usize) {
     var out: List(usize) = .{};
     out.push(a, 0) catch |err| { out.deinit(a); return err; };
     for c, i in s, [0..) { if (c == '\n') (out.push(a, i + 1) catch |err| { out.deinit(a); return err; }); }
-    if (out.last().? != s.len) (out.push(a, s.len) catch |err| { out.deinit(a); return err; });
+    if (out.last().! != s.len) (out.push(a, s.len) catch |err| { out.deinit(a); return err; });
     const outcome: mem.Error!List(usize) = out;
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
@@ -390,8 +390,8 @@ fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly:
         out.b.deinit(a);
     };
     const run_intern: Fn() mem.Error!Interned = || => {
-        add_lines(a, &ids, x, lx, &out.a) catch |err| return err;
-        add_lines(a, &ids, y, ly, &out.b) catch |err| return err;
+        try add_lines(a, &ids, x, lx, &out.a);
+        try add_lines(a, &ids, y, ly, &out.b);
         return out;
     };
     const outcome = run_intern();
@@ -401,7 +401,7 @@ fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly:
 }
 
 fn add_lines(a: mem.Allocator, ids: *HashMap([]const u8, u32), s: []const u8, starts: []const usize, dst: *List(u32)) mem.Error!void {
-    dst.ensure_capacity(a, starts.len - 1) catch |err| return err;
+    try dst.ensure_capacity(a, starts.len - 1);
     var i: usize = 0;
     while (i + 1 < starts.len) : (i += 1) {
         const line = s[starts[i]..starts[i + 1]];
@@ -410,9 +410,9 @@ fn add_lines(a: mem.Allocator, ids: *HashMap([]const u8, u32), s: []const u8, st
             id = v;
         } else {
             id = ids.len() as u32;
-            ids.put(a, line, id) catch |err| return err;
+            try ids.put(a, line, id);
         }
-        dst.push(a, id) catch |err| return err;
+        try dst.push(a, id);
     }
 }
 
@@ -443,7 +443,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];
     const y = after[t.prefix .. after.len - t.suffix];
-    var lx = line_starts(a, x) catch |err| return err;
+    var lx = try line_starts(a, x);
     var ly = line_starts(a, y) catch |err| { lx.deinit(a); return err; };
     var ids = intern(a, x, y, lx.items, ly.items) catch |err| { ly.deinit(a); lx.deinit(a); return err; };
     const hunks = tokens(a, ids.a.items, ids.b.items, algorithm) catch |err| { ids.b.deinit(a); ids.a.deinit(a); ly.deinit(a); lx.deinit(a); return err; };
@@ -463,7 +463,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
 
 // 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
 pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) mem.Error![]Edit {
-    const hunks = lines(a, before, after, algorithm) catch |err| return err;
+    const hunks = try lines(a, before, after, algorithm);
     var lx = line_starts(a, before) catch |err| { mem.free(a, hunks); return err; }; // 去掉的公共的头停在行首：两边的行号对得上整个文字的行
     var ly = line_starts(a, after) catch |err| { lx.deinit(a); mem.free(a, hunks); return err; };
     const out = mem.alloc(a, Edit, hunks.len) catch |err| { ly.deinit(a); lx.deinit(a); mem.free(a, hunks); return err; };
@@ -497,7 +497,7 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
             const new_lo = hunks[i].new_start as usize - lead;
             const old_hi = #min(hunks[j].old_end as usize + context, old_lines);
             const new_hi = hunks[j].new_end as usize + (old_hi - hunks[j].old_end as usize);
-            const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi) catch |err| return err;
+            const head = try fmt_range(a, old_lo, old_hi, new_lo, new_hi);
             out.append_slice(a, head) catch |err| { mem.free(a, head); return err; };
             var at = old_lo;
             for h in hunks[i .. j + 1] {
@@ -528,9 +528,9 @@ fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_
 fn put_lines(a: mem.Allocator, out: *List(u8), mark: u8, s: []const u8, starts: []const usize, from: usize, to: usize) mem.Error!void {
     for k in [from..to) {
         const l = s[starts[k]..starts[k + 1]];
-        out.push(a, mark) catch |err| return err;
-        out.append_slice(a, l) catch |err| return err;
-        if (l.len == 0 or l[^1] != '\n') (out.push(a, '\n') catch |err| return err);
+        try out.push(a, mark);
+        try out.append_slice(a, l);
+        if (l.len == 0 or l[^1] != '\n') (try out.push(a, '\n'));
     }
 }
 
@@ -538,7 +538,7 @@ test "统一格式：隔得近的并成一段，前后带上下文" {
     const a = testing.allocator();
     const before = "a\nb\nc\nd\ne\nf\ng\nh\n";
     const after = "a\nB\nc\nd\ne\nf\ng\nH\nz";
-    const d = unified(a, before, after, 1) catch |err| return err;
+    const d = try unified(a, before, after, 1);
     #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n") catch |err| { mem.free(a, d); return err; };
     const same = unified(a, before, before, 3) catch |err| { mem.free(a, d); return err; };
     #expect(same.len == 0) catch |err| { mem.free(a, same); mem.free(a, d); return err; };

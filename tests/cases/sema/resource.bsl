@@ -55,7 +55,7 @@ fn released_then_returned_plain() Res {
 
 fn early_manual(c: bool) anyerror!void {
     var r = make(); // #error(S110): a 'return' between 'r' and its 'r.deinit()'
-    step() catch |err| return err;
+    try step();
     if (c) return;
     r.deinit();
 }

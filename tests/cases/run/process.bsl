@@ -32,7 +32,7 @@ fn trim(s: []const u8) []const u8 {
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
-    var out = io.process.run(fs, a, .{ .argv = &argv }) catch |cause| return cause;
+    var out = try io.process.run(fs, a, .{ .argv = &argv });
     #expect(trim(out.stdout) == "hello") catch |cause| { out.deinit(a); return cause; };
     #expect(trim(out.stderr) == "oops") catch |cause| { out.deinit(a); return cause; };
     #expect(out.code == 3) catch |cause| { out.deinit(a); return cause; };
@@ -55,17 +55,17 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     // stdin 接管道：写进去、关掉，子进程原样写回来
     const cat: []const []const u8 = if (builtin.os == .windows) &.{ "findstr", "^" } else &.{"cat"};
     var child = io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe }) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    child.stdin.?.write_all(fs, "piped text\n") catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    fs.close(child.stdin.?);
+    child.stdin.!.write_all(fs, "piped text\n") catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+    fs.close(child.stdin.!);
     child.stdin = null;
     var buf: [256]u8 = undefined;
     var got: usize = 0;
     while (true) {
-        const n = child.stdout.?.read(fs, buf[got..]) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
+        const n = child.stdout.!.read(fs, buf[got..]) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
         if (n == 0) break;
         got += n;
     }
-    fs.close(child.stdout.?);
+    fs.close(child.stdout.!);
     #expect(child.wait(fs) == 0) catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
     #expect(trim(buf[0..got]) == "piped text") catch |cause| { fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
 
@@ -104,23 +104,23 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
     var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| { io.process.set_env("BASALT_PROCESS_CASE", null) catch {}; both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
     const run_exercise: Fn() anyerror!void = || => {
-        #expect(trim(got_env.stdout) == "from parent") catch |cause| return cause;
+        try #expect(trim(got_env.stdout) == "from parent");
         var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
-        var napping = io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore }) catch |cause| return cause;
-        #expect(napping.try_wait() == null) catch |cause| return cause;
+        var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
+        try #expect(napping.try_wait() == null);
         var waited: ?u32 = null;
         while (waited == null) {
-            fs.sleep(.from_ms(20)) catch |cause| return cause;
+            try fs.sleep(.from_ms(20));
             waited = napping.try_wait();
         }
-        #expect(waited.? == 0) catch |cause| return cause;
+        try #expect(waited.! == 0);
 
         // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
         var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
-        var long = io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore }) catch |cause| return cause;
+        var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
         long.kill(fs);
         const code = long.wait(fs);
-        #expect(code != 0) catch |cause| return cause;
+        try #expect(code != 0);
     };
     const result = run_exercise();
     got_env.deinit(a);
@@ -137,7 +137,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
 }
 
 test "阻塞版" {
-    exercise(io.blocking(), testing.allocator()) catch |cause| return cause;
+    try exercise(io.blocking(), testing.allocator());
 }
 
 fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
@@ -148,7 +148,7 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    var ev = io.Evented.init(a, .{}) catch |cause| return cause;
+    var ev = try io.Evented.init(a, .{});
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     #expect(!failed) catch |cause| { ev.deinit(); return cause; };
@@ -157,13 +157,13 @@ test "事件版" {
 
 test "找不到的程序" {
     const fs = io.blocking();
-    #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} })) catch |cause| return cause;
-    #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} })) catch |cause| return cause;
+    try #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} }));
+    try #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} }));
 }
 
 test "环境变量、程序自己的路径" {
     const a = testing.allocator();
-    const path = (io.process.env_var(a, "PATH") catch |cause| return cause) orelse return error.no_path;
+    const path = (try io.process.env_var(a, "PATH")) orelse return error.no_path;
     #expect(path.len > 0) catch |cause| { mem.free(a, path); return cause; };
     #expect((io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
     #expect((io.process.env_var(a, "") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
@@ -171,10 +171,10 @@ test "环境变量、程序自己的路径" {
     const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; }) orelse { mem.free(a, path); return error.no_exe_path; };
     const run_checks: Fn() anyerror!void = || => {
         const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
-        #expect(self.len > 0 and sep) catch |cause| return cause;
+        try #expect(self.len > 0 and sep);
         var blk = io.blocking();
-        const st = blk.stat(self) catch |cause| return cause;
-        #expect(st.size > 0) catch |cause| return cause;
+        const st = try blk.stat(self);
+        try #expect(st.size > 0);
     };
     const result = run_checks();
     mem.free(a, self);

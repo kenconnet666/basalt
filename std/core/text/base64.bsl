@@ -116,19 +116,19 @@ test "base64：RFC 4648 的例子、URL 的字母表、空白、写错的" {
     var buf: [64]u8 = undefined;
     const cases = [_][2][]const u8{ .{ "", "" }, .{ "f", "Zg==" }, .{ "fo", "Zm8=" }, .{ "foo", "Zm9v" }, .{ "foob", "Zm9vYg==" }, .{ "fooba", "Zm9vYmE=" }, .{ "foobar", "Zm9vYmFy" } };
     for c in cases {
-        #expect(encode(&buf, c[0]) == c[1]) catch |err| return err;
+        try #expect(encode(&buf, c[0]) == c[1]);
         var back: [16]u8 = undefined;
-        const n = decode(&back, c[1]) catch |err| return err;
-        #expect(back[0..n] == c[0]) catch |err| return err;
+        const n = try decode(&back, c[1]);
+        try #expect(back[0..n] == c[0]);
     }
     const raw = [_]u8{ 0xfb, 0xff, 0xbf };
-    #expect(encode(&buf, &raw) == "+/+/") catch |err| return err;
-    #expect(encode_url(&buf, &raw) == "-_-_") catch |err| return err;
+    try #expect(encode(&buf, &raw) == "+/+/");
+    try #expect(encode_url(&buf, &raw) == "-_-_");
     var back: [16]u8 = undefined;
-    #expect((decode(&back, "Zm9v\r\nYmFy\n") catch |err| return err) == 6) catch |err| return err;
-    #expect((decode_url(&back, "Zm9vYg") catch |err| return err) == 4) catch |err| return err;
-    #expect(if (decode(&back, "Zm9v!")) |_| false else |_| true) catch |err| return err;
-    #expect(if (decode(&back, "Zg=a")) |_| false else |_| true) catch |err| return err;
-    #expect(if (decode(&back, "Zh==")) |_| false else |_| true) catch |err| return err; // 多出来的位不是 0
-    #expect(if (decode(&back, "Zm9vY")) |_| false else |_| true) catch |err| return err;
+    try #expect((try decode(&back, "Zm9v\r\nYmFy\n")) == 6);
+    try #expect((try decode_url(&back, "Zm9vYg")) == 4);
+    try #expect(if (decode(&back, "Zm9v!")) |_| false else |_| true);
+    try #expect(if (decode(&back, "Zg=a")) |_| false else |_| true);
+    try #expect(if (decode(&back, "Zh==")) |_| false else |_| true); // 多出来的位不是 0
+    try #expect(if (decode(&back, "Zm9vY")) |_| false else |_| true);
 }

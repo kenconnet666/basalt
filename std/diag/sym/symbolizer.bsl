@@ -64,10 +64,10 @@ const ElfImage = struct {
     // 只接受和映像相符的独立文件，调试段借用的字节一直保留到 deinit。
     fn try_debug(self: *ElfImage, a: mem.Allocator, file: []const u8, checksum: ?u32, id: []const u8) bool {
         const bytes = os_read_file(a, file) orelse return false;
-        const orig = &self.image.?;
+        const orig = &self.image.!;
         const debug = elf.parse(bytes) catch { mem.free(a, bytes); return false; };
         if (debug.machine != orig.machine or debug.is64 != orig.is64 or debug.order != orig.order or
-            (checksum != null and crc32(bytes) != checksum.?) or (id.len != 0 and debug.build_id() != id)) {
+            (checksum != null and crc32(bytes) != checksum.!) or (id.len != 0 and debug.build_id() != id)) {
                 mem.free(a, bytes);
                 return false;
             }
@@ -77,7 +77,7 @@ const ElfImage = struct {
     }
 
     fn load_debug(self: *ElfImage, a: mem.Allocator, path: ?[]const u8) void {
-        const img = &self.image.?;
+        const img = &self.image.!;
         const link = img.debug_link();
         if (link) |d| {
             const owned: ?[]u8 = if (path == null) os_exe_path(a) else null;
@@ -190,7 +190,7 @@ pub const Symbolizer = struct {
         const at = (pc as u64) - 1;
         if (builtin.os == .windows) {
             if (self.failed) return false;
-            const w = &self.win.?;
+            const w = &self.win.!;
             if (at < w.base or at - w.base > 0xffffffff) return false; // 映像外面的地址（系统库、栈、堆）
             const rva = #trunc(u32, at - w.base);
             const spot = w.image.locate(rva) orelse return false;
@@ -224,7 +224,7 @@ pub const Symbolizer = struct {
         };
         if (self.shared) |*cached| cached.deinit(self.a);
         self.shared = .{ .mapping = mapped, .bytes, .loaded };
-        return self.shared.?.loaded.lookup(out, at, frames);
+        return self.shared.!.loaded.lookup(out, at, frames);
     }
 
     fn load(self: *Symbolizer) Error!void {
@@ -297,11 +297,11 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     const run_checks: Fn() anyerror!void = || => {
         const fp: *fn () u64 = marker;
         // 给的是返回地址：函数开头 + 1 落在这个函数里
-        #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames)) catch |err| return err;
-        #expect(frames.items.len >= 1) catch |err| return err;
-        #expect(frames.items[0].func.contains("marker")) catch |err| return err;
-        #expect(frames.items[0].file.ends_with("symbolizer.bsl")) catch |err| return err;
-        #expect(frames.items[0].line != 0) catch |err| return err;
+        try #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames));
+        try #expect(frames.items.len >= 1);
+        try #expect(frames.items[0].func.contains("marker"));
+        try #expect(frames.items[0].file.ends_with("symbolizer.bsl"));
+        try #expect(frames.items[0].line != 0);
     };
     const result = run_checks();
     frames.deinit(a);
@@ -315,7 +315,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
     var frames: List(Frame) = .{};
-    var base = os_main_base().?;
+    var base = os_main_base().!;
     if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
         const fp: *fn () u64 = marker;
         base = (#int_from_ptr(fp) & ~(0xfff as u64)) - 0x80000;
@@ -341,26 +341,26 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
     if (builtin.os != .windows) return;
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
-    const exe = os_read_exe(a).?;
+    const exe = os_read_exe(a).!;
     var image = pe.parse(a, exe) catch |err| { arena.deinit(); return err; };
-    const bytes = os_read_file(a, image.pdb_path).?;
+    const bytes = os_read_file(a, image.pdb_path).!;
     var db = Pdb.open(a, bytes) catch |err| { image.deinit(a); arena.deinit(); return err; };
     const run_checks: Fn() anyerror!void = || => {
         const fp: *fn () u64 = marker;
-        const want = #int_from_ptr(fp) - os_main_base().?;
+        const want = #int_from_ptr(fp) - os_main_base().!;
         // 函数名（带或不带包前缀）→ 地址
-        const spot = (db.find_function("symbolizer.marker") catch |err| return err).?;
-        #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want)) catch |err| return err;
-        const spot2 = (db.find_function("marker") catch |err| return err).?;
-        #expect(spot2.off == spot.off) catch |err| return err;
-        #expect((db.find_function("no_such_function_here") catch |err| return err) == null) catch |err| return err;
+        const spot = (try db.find_function("symbolizer.marker")).!;
+        try #expect(image.rva_of(spot.isect, spot.off).! == #trunc(u32, want));
+        const spot2 = (try db.find_function("marker")).!;
+        try #expect(spot2.off == spot.off);
+        try #expect((try db.find_function("no_such_function_here")) == null);
         // 地址 → 行 → 地址：同一行的最低地址不比原来的高，查回来还是这一行
-        const f = (db.lookup(a, spot.isect, spot.off + 1) catch |err| return err).?;
-        #expect(f.line != 0) catch |err| return err;
-        const back = (db.find_line("sym/symbolizer.bsl", f.line) catch |err| return err).?;
-        #expect(back.isect == spot.isect and back.off <= spot.off + 1) catch |err| return err;
-        const g = (db.lookup(a, back.isect, back.off) catch |err| return err).?;
-        #expect(g.line == f.line) catch |err| return err;
+        const f = (try db.lookup(a, spot.isect, spot.off + 1)).!;
+        try #expect(f.line != 0);
+        const back = (try db.find_line("sym/symbolizer.bsl", f.line)).!;
+        try #expect(back.isect == spot.isect and back.off <= spot.off + 1);
+        const g = (try db.lookup(a, back.isect, back.off)).!;
+        try #expect(g.line == f.line);
     };
     const result = run_checks();
     db.deinit();
@@ -373,26 +373,26 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     if (builtin.os == .windows or posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
-    const exe = os_read_exe(a).?;
+    const exe = os_read_exe(a).!;
     const img = elf.parse(exe) catch |err| { arena.deinit(); return err; };
     var dw = Dwarf.open(a, img.dwarf_sections() catch |err| { arena.deinit(); return err; }) catch |err| { arena.deinit(); return err; };
     const fp: *fn () u64 = marker;
-    const bias = os_main_base().?;
+    const bias = os_main_base().!;
     const want = #int_from_ptr(fp) - bias;
-    const at = (dw.find_function("symbolizer.marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).?;
+    const at = (dw.find_function("symbolizer.marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).!;
     #expect(at == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
-    #expect((dw.find_function("marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).? == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
+    #expect((dw.find_function("marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).! == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
     #expect((dw.find_function("no_such_function_here") catch |err| { dw.deinit(); arena.deinit(); return err; }) == null) catch |err| { dw.deinit(); arena.deinit(); return err; };
     // 地址 → 行 → 地址
     var frames: List(Frame) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        #expect(dw.lookup(a, at + 1, &frames) catch |err| return err) catch |err| return err;
+        try #expect(try dw.lookup(a, at + 1, &frames));
         const line = frames.items[0].line;
-        const back = (dw.find_line(a, "sym/symbolizer.bsl", line) catch |err| return err).?;
-        #expect(back <= at + 1) catch |err| return err;
+        const back = (try dw.find_line(a, "sym/symbolizer.bsl", line)).!;
+        try #expect(back <= at + 1);
         frames.clear();
-        #expect(dw.lookup(a, back, &frames) catch |err| return err) catch |err| return err;
-        #expect(frames.items[0].line == line) catch |err| return err;
+        try #expect(try dw.lookup(a, back, &frames));
+        try #expect(frames.items[0].line == line);
     };
     const result = run_checks();
     frames.deinit(a);

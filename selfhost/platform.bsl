@@ -500,7 +500,7 @@ const z13 = [_][]const u8{ "distinct-ops", "fp-extension", "high-word", "interlo
 
 // 目标的默认档（不写 --cpu 时）
 pub fn default_cpu(t: Target) Cpu {
-    return cpu_of(t, "").?;
+    return cpu_of(t, "").!;
 }
 
 // --cpu= 的名字：几个有名字的档（特性检查时就知道），别的 LLVM 认的 CPU 名字（znver4、cortex-a76……：只算这个架构一定有的那些）；
@@ -562,7 +562,7 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
 // 这台机器的 CPU（--cpu=native）：LLVM 给的名字和特性串（+avx2,+bmi2,-avx512f,…）；特性的名字照 #cpu_supports 的叫法
 pub fn host_cpu(t: Target, llvm_name: []const u8, llvm_features: []const u8) Cpu {
     var feats: List([]const u8) = .{};
-    const base = cpu_of(t, llvm_name).?;
+    const base = cpu_of(t, llvm_name).!;
     feats.append_slice(heap.gpa(), base.features).!;
     var it = llvm_features.split(",");
     while (it.next()) |f| {
@@ -628,50 +628,50 @@ pub fn parse(s: []const u8) ?Target {
 }
 
 test "平台：--target 的写法" {
-    #expect(parse("x86_64-w64-windows-gnu").?.eql(.{ .arch = .x86_64, .os = .windows })) catch |err| return err;
-    #expect(parse("aarch64-linux-gnu").?.eql(.{ .arch = .aarch64, .os = .linux })) catch |err| return err;
-    #expect(parse("arm64-linux").?.eql(.{ .arch = .aarch64, .os = .linux })) catch |err| return err;
-    #expect(parse("x86_64-linux").?.name() == "x86_64-linux") catch |err| return err;
-    #expect(parse("x86_64-linux-musl").?.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").?.is_musl() and !parse("x86_64-linux-gnu").?.is_musl()) catch |err| return err;
-    #expect(!parse("x86_64-linux-musl").?.eql(.{ .arch = .x86_64, .os = .linux })) catch |err| return err;
+    try #expect(parse("x86_64-w64-windows-gnu").!.eql(.{ .arch = .x86_64, .os = .windows }));
+    try #expect(parse("aarch64-linux-gnu").!.eql(.{ .arch = .aarch64, .os = .linux }));
+    try #expect(parse("arm64-linux").!.eql(.{ .arch = .aarch64, .os = .linux }));
+    try #expect(parse("x86_64-linux").!.name() == "x86_64-linux");
+    try #expect(parse("x86_64-linux-musl").!.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").!.is_musl() and !parse("x86_64-linux-gnu").!.is_musl());
+    try #expect(!parse("x86_64-linux-musl").!.eql(.{ .arch = .x86_64, .os = .linux }));
     var names = known.split(", "); // 列出来的都认得、名字照原样回来
-    while (names.next()) |n| (#expect(parse(n).?.name() == n) catch |err| return err);
-    #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux })) catch |err| return err;
-    #expect(parse("riscv64-windows") == null) catch |err| return err; // riscv64 只做 Linux
-    #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux") catch |err| return err;
-    #expect(parse("ppc64el-linux").?.name() == "powerpc64le-linux" and parse("powerpc64le-linux-gnu").?.arch == .powerpc64le) catch |err| return err;
-    #expect(parse("s390x-linux-gnu").?.name() == "s390x-linux" and parse("s390x-linux").?.big_endian() and parse("s390x-windows") == null) catch |err| return err;
-    #expect(parse("mips64el-linux-gnuabi64").?.name() == "mips64el-linux" and !parse("mips64el-linux").?.musttail()) catch |err| return err;
-    #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos })) catch |err| return err;
-    #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos") catch |err| return err;
-    #expect(parse("x86_64-freebsd") == null) catch |err| return err;
-    #expect(parse("spirv-vulkan").?.is_gpu() and parse("spirv-unknown-vulkan1.3-compute").?.name() == "spirv-vulkan") catch |err| return err;
-    #expect(parse("aarch64-linux-android28").?.eql(.{ .arch = .aarch64, .os = .android })) catch |err| return err;
-    #expect(parse("x86_64-android").?.name() == "x86_64-android") catch |err| return err;
-    #expect(parse("thumbv7em-none-eabihf").?.eql(.{ .arch = .thumbv7em, .os = .none }) and parse("thumbv7em-none").?.is_bare()) catch |err| return err;
-    #expect(c.span(parse("thumbv8m.main-none").?.triple()) == "thumbv8m.main-none-eabihf" and !parse("thumbv6m-none-eabi").?.hard_float()) catch |err| return err;
-    #expect(parse("thumbv7em-linux") == null and parse("armv7-none") == null) catch |err| return err;
-    #expect(parse(host.name()).?.eql(host)) catch |err| return err;
+    while (names.next()) |n| (try #expect(parse(n).!.name() == n));
+    try #expect(parse("riscv64-linux-gnu").!.eql(.{ .arch = .riscv64, .os = .linux }));
+    try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
+    try #expect(parse("loongarch64-linux-gnu").!.name() == "loongarch64-linux");
+    try #expect(parse("ppc64el-linux").!.name() == "powerpc64le-linux" and parse("powerpc64le-linux-gnu").!.arch == .powerpc64le);
+    try #expect(parse("s390x-linux-gnu").!.name() == "s390x-linux" and parse("s390x-linux").!.big_endian() and parse("s390x-windows") == null);
+    try #expect(parse("mips64el-linux-gnuabi64").!.name() == "mips64el-linux" and !parse("mips64el-linux").!.musttail());
+    try #expect(parse("x86_64-apple-darwin").!.eql(.{ .arch = .x86_64, .os = .macos }));
+    try #expect(parse("arm64-apple-macosx13.0").!.name() == "aarch64-macos");
+    try #expect(parse("x86_64-freebsd") == null);
+    try #expect(parse("spirv-vulkan").!.is_gpu() and parse("spirv-unknown-vulkan1.3-compute").!.name() == "spirv-vulkan");
+    try #expect(parse("aarch64-linux-android28").!.eql(.{ .arch = .aarch64, .os = .android }));
+    try #expect(parse("x86_64-android").!.name() == "x86_64-android");
+    try #expect(parse("thumbv7em-none-eabihf").!.eql(.{ .arch = .thumbv7em, .os = .none }) and parse("thumbv7em-none").!.is_bare());
+    try #expect(c.span(parse("thumbv8m.main-none").!.triple()) == "thumbv8m.main-none-eabihf" and !parse("thumbv6m-none-eabi").!.hard_float());
+    try #expect(parse("thumbv7em-linux") == null and parse("armv7-none") == null);
+    try #expect(parse(host.name()).!.eql(host));
 }
 
 test "平台：C 库按目标选择，同一架构的 glibc 和 musl 有各自的 ABI" {
-    #expect(parse("i686-linux").?.libc_name() == "glibc") catch |err| return err;
-    #expect(parse("i686-linux-musl").?.libc_name() == "musl") catch |err| return err;
-    #expect(parse("armv7-linux-musleabihf").?.libc_name() == "musl") catch |err| return err;
-    #expect(parse("x86_64-w64-windows-gnu").?.libc_name() == "ucrt") catch |err| return err;
-    #expect(parse("aarch64-macos").?.libc_name() == "libSystem") catch |err| return err;
-    #expect(parse("aarch64-android").?.libc_name() == "bionic") catch |err| return err;
-    #expect(parse("thumbv7m-none").?.libc_name() == "none" and parse("spirv-vulkan").?.libc_name() == "none") catch |err| return err;
+    try #expect(parse("i686-linux").!.libc_name() == "glibc");
+    try #expect(parse("i686-linux-musl").!.libc_name() == "musl");
+    try #expect(parse("armv7-linux-musleabihf").!.libc_name() == "musl");
+    try #expect(parse("x86_64-w64-windows-gnu").!.libc_name() == "ucrt");
+    try #expect(parse("aarch64-macos").!.libc_name() == "libSystem");
+    try #expect(parse("aarch64-android").!.libc_name() == "bionic");
+    try #expect(parse("thumbv7m-none").!.libc_name() == "none" and parse("spirv-vulkan").!.libc_name() == "none");
 }
 
 test "平台：--cpu 的档" {
     const x = Target{ .arch = .x86_64, .os = .linux };
-    #expect(default_cpu(x).name == "x86-64-v3" and default_cpu(x).vector_bits == 256) catch |err| return err;
-    #expect(cpu_of(x, "x86-64-v4").?.features.contains("avx512f")) catch |err| return err;
-    #expect(!cpu_of(x, "x86-64-v2").?.features.contains("avx2")) catch |err| return err;
-    #expect(cpu_of(x, "znver4").?.flag == "-march=znver4") catch |err| return err;
+    try #expect(default_cpu(x).name == "x86-64-v3" and default_cpu(x).vector_bits == 256);
+    try #expect(cpu_of(x, "x86-64-v4").!.features.contains("avx512f"));
+    try #expect(!cpu_of(x, "x86-64-v2").!.features.contains("avx2"));
+    try #expect(cpu_of(x, "znver4").!.flag == "-march=znver4");
     const a = Target{ .arch = .aarch64, .os = .linux };
-    #expect(cpu_of(a, "apple-m1").?.features.contains("dotprod")) catch |err| return err;
+    try #expect(cpu_of(a, "apple-m1").!.features.contains("dotprod"));
     const h = host_cpu(x, "znver3", "+avx2,+bmi2,-avx512f,+fma");
-    #expect(h.features.contains("avx2") and !h.features.contains("avx512f") and h.vector_bits == 256) catch |err| return err;
+    try #expect(h.features.contains("avx2") and !h.features.contains("avx512f") and h.vector_bits == 256);
 }

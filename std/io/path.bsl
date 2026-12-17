@@ -112,15 +112,15 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
         // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
         // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
         if (root.len == 2) {
-            out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]) catch |err| return err;
-            out.push(a, ':') catch |err| return err;
+            try out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
+            try out.push(a, ':');
         }
-        if (abs) (out.push(a, '/') catch |err| return err);
+        if (abs) (try out.push(a, '/'));
         for seg, i in parts.items, [0..) {
-            if (i != 0) (out.push(a, '/') catch |err| return err);
-            out.append_slice(a, seg) catch |err| return err;
+            if (i != 0) (try out.push(a, '/'));
+            try out.append_slice(a, seg);
         }
-        if (out.items.len == 0) (out.push(a, '.') catch |err| return err);
+        if (out.items.len == 0) (try out.push(a, '.'));
         return out.to_owned_slice(a);
     };
     const outcome = run_normalize();
@@ -132,7 +132,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
 // 绝对路径：相对的拼上当前目录，再 normalize（编译器拿它当文件的键：同一个文件不管怎么写都一样）
 pub fn absolute(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     if (is_absolute(p)) return normalize(a, p);
-    const here = process.cwd(a) catch |err| return err;
+    const here = try process.cwd(a);
     const whole = join(a, here, p) catch |err| { mem.free(a, here); return err; };
     const exit_value: mem.Error![]u8 = normalize(a, whole);
     mem.free(a, whole);
@@ -153,7 +153,7 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) mem.Error![]u8 {
     var n = name.len;
     while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
     if (n == 0) return mem.dupe(a, u8, "_");
-    const out = mem.alloc(a, u8, n) catch |err| return err;
+    const out = try mem.alloc(a, u8, n);
     for ch, i in name[0..n], [0..) {
         const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|';
         out[i] = if (bad) '_' else ch;
@@ -195,7 +195,7 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 
 
 // 显示用：分隔符统一成 /、去掉开头的 ./
 pub fn display(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
-    const out = mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p) catch |err| return err;
+    const out = try mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
     for *c in out {
         if (c.* == '\\') c.* = '/';
     }
@@ -206,10 +206,10 @@ import std.core.testing;
 
 test "io.path：拆、接、规整" {
     const a = testing.allocator();
-    #expect(parent("a/b/c.bsl") == "a/b" and parent("/x") == "/" and parent("c.bsl") == "") catch |err| return err;
-    #expect(file_name("a/b/c.bsl") == "c.bsl" and stem("a/b/c.bsl") == "c" and extension("a/b/c.bsl") == ".bsl") catch |err| return err;
-    #expect(stem(".bsl") == ".bsl" and extension(".bsl") == "") catch |err| return err;
-    const j = join(a, "src", "main.bsl") catch |err| return err;
+    try #expect(parent("a/b/c.bsl") == "a/b" and parent("/x") == "/" and parent("c.bsl") == "");
+    try #expect(file_name("a/b/c.bsl") == "c.bsl" and stem("a/b/c.bsl") == "c" and extension("a/b/c.bsl") == ".bsl");
+    try #expect(stem(".bsl") == ".bsl" and extension(".bsl") == "");
+    const j = try join(a, "src", "main.bsl");
     #expect(j == "src/main.bsl") catch |err| { mem.free(a, j); return err; };
     const j2 = join(a, "src/", "/abs") catch |err| { mem.free(a, j); return err; };
     #expect(j2 == "/abs") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };

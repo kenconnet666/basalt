@@ -160,12 +160,12 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
     const vi = mem.alloc(a, u8, 276) catch return error.out_of_memory;
     _ = rd_set32(vi, 276);
     const gv = ntdll_fn("RtlGetVersion");
-    if (gv != null and (#bit_cast(GetVersion, gv.?))(vi.ptr) == 0) {
+    if (gv != null and (#bit_cast(GetVersion, gv.!))(vi.ptr) == 0) {
         d.system.major = rd32(vi, 4);
         d.system.minor = rd32(vi, 8);
         d.system.build = rd32(vi, 12);
     }
-    d.modules = collect_modules(a) catch |err| return err;
+    d.modules = try collect_modules(a);
     // 异常：EXCEPTION_POINTERS { EXCEPTION_RECORD *, CONTEXT * }
     var fault_tid: u32 = 0;
     var fault_ctx: []const u8 = "";

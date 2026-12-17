@@ -62,14 +62,14 @@ pub fn adler32_update(adler: u32, data: []const u8) u32 {
 }
 
 test "CRC32 和 Adler-32：已知的值、分段接着算一样" {
-    #expect(crc32("") == 0) catch |err| return err;
-    #expect(crc32("123456789") == 0xcbf43926) catch |err| return err;
-    #expect(crc32("The quick brown fox jumps over the lazy dog") == 0x414fa339) catch |err| return err;
-    #expect(crc32_update(crc32("The quick brown "), "fox jumps over the lazy dog") == 0x414fa339) catch |err| return err;
-    #expect(adler32("") == 1) catch |err| return err;
-    #expect(adler32("Wikipedia") == 0x11e60398) catch |err| return err;
-    #expect(adler32_update(adler32("Wiki"), "pedia") == 0x11e60398) catch |err| return err;
+    try #expect(crc32("") == 0);
+    try #expect(crc32("123456789") == 0xcbf43926);
+    try #expect(crc32("The quick brown fox jumps over the lazy dog") == 0x414fa339);
+    try #expect(crc32_update(crc32("The quick brown "), "fox jumps over the lazy dog") == 0x414fa339);
+    try #expect(adler32("") == 1);
+    try #expect(adler32("Wikipedia") == 0x11e60398);
+    try #expect(adler32_update(adler32("Wiki"), "pedia") == 0x11e60398);
     var big: [20000]u8 = undefined;
     for i in [0..big.len) { big[i] = 0xff; }
-    #expect(adler32(&big) == adler32_update(adler32(big[0..7000]), big[7000..])) catch |err| return err;
+    try #expect(adler32(&big) == adler32_update(adler32(big[0..7000]), big[7000..]));
 }

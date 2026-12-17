@@ -14,7 +14,7 @@ pub const Options = struct {
 
     pub fn init(a: mem.Allocator, argc: i32, argv: [*]const [*:0]const u8) mem.Error!Options {
         if (builtin.os == .windows) {
-            const args = process.args(a) catch |err| return err;
+            const args = try process.args(a);
             return .{ .wide = args, .argv, .count = args.list.len };
         }
         return .{ .argv, .count = #max(0, argc) as usize };

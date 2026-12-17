@@ -545,7 +545,7 @@ pub const Tools = struct {
     // 相对当前目录的换成绝对的；分隔符都换成 /
     fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) mem.Error![]u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
-        const out = if (abs) (mem.dupe(a, u8, file) catch |err| return err) else fmt.alloc_print(a, $"{self.cwd}/{file}") catch |err| return err;
+        const out = if (abs) (try mem.dupe(a, u8, file)) else try fmt.alloc_print(a, $"{self.cwd}/{file}");
         for *ch in out {
             if (ch.* == '\\') ch.* = '/';
         }
@@ -1110,7 +1110,7 @@ const Seen = struct {
 
 test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 查分析（输出同 C++ 版），explain 起 basalt" {
     const a = testing.allocator();
-    var tools = Tools.init(io.blocking(), a) catch |err| return err;
+    var tools = try Tools.init(io.blocking(), a);
     // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
     // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
     const lib = process.env_var(a, "BASALT_LIB") catch |err| { tools.deinit(); return err; };
@@ -1162,30 +1162,30 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
-        while (r.next(a, .newline) catch |err| return err) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |err| return err;
+        while (try r.next(a, .newline)) |body| {
+            const s = try json.parse(Seen, al, body, .{});
             got[s.id as usize] = s.result;
         }
-        const check = mcp.protocol.result_text(got[2].?);
-        #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope")) catch |err| return err;
-        const def = mcp.protocol.result_text(got[3].?);
-        #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32")) catch |err| return err;
-        const refs = mcp.protocol.result_text(got[4].?);
-        #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:")) catch |err| return err;
-        const syms = mcp.protocol.result_text(got[5].?);
-        #expect(syms.contains("1: const answer") and syms.contains("3: fn main")) catch |err| return err;
+        const check = mcp.protocol.result_text(got[2].!);
+        try #expect(mcp.protocol.result_is_error(got[2].!) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
+        const def = mcp.protocol.result_text(got[3].!);
+        try #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32"));
+        const refs = mcp.protocol.result_text(got[4].!);
+        try #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:"));
+        const syms = mcp.protocol.result_text(got[5].!);
+        try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
         if (can_explain) {
-            #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")) catch |err| return err;
-        } else #expect(got[6] == null) catch |err| return err;
-        #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4")) catch |err| return err;
-        #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32")) catch |err| return err;
-        #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;")) catch |err| return err;
+            try #expect(!mcp.protocol.result_is_error(got[6].!) and mcp.protocol.result_text(got[6].!).contains("Unknown name"));
+        } else try #expect(got[6] == null);
+        try #expect(mcp.protocol.result_is_error(got[7].!) and mcp.protocol.result_text(got[7].!).contains("no 'missing' on line 4"));
+        try #expect(mcp.protocol.result_text(got[8].!).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].!).contains("y: u32"));
+        try #expect(mcp.protocol.result_text(got[9].!).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].!).contains("clean.bsl:1:7: const answer: u32 = 42;"));
 
         // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
         const done = mcp_rename_direct(&tools, al, file2);
-        #expect(done.contains("renamed 2 place(s) to 'reply'")) catch |err| return err;
-        const after = io.read_file(io.blocking(), al, file2) catch |err| return err;
-        #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;")) catch |err| return err;
+        try #expect(done.contains("renamed 2 place(s) to 'reply'"));
+        const after = try io.read_file(io.blocking(), al, file2);
+        try #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;"));
     };
     const result_value = run_checks();
     r.deinit(a);
@@ -1200,41 +1200,41 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
 }
 
 test "给代理的命令行：位置的写法；actions 列出快速修复和重构、按编号套上；complete" {
-    const p = parse_place("C:/a b/x-y.bsl:12:5-14:9").?;
-    #expect(p.file == "C:/a b/x-y.bsl" and p.line == 12 and p.column.? == 5 and p.end_line.? == 14 and p.end_column.? == 9) catch |err| return err;
-    const q = parse_place("x.bsl:3").?;
-    #expect(q.file == "x.bsl" and q.line == 3 and q.column == null and q.end_line == null) catch |err| return err;
-    const r = parse_place("my-file.bsl:3-7").?;
-    #expect(r.file == "my-file.bsl" and r.line == 3 and r.end_line.? == 7 and r.end_column == null) catch |err| return err;
-    #expect(parse_place("x.bsl") == null) catch |err| return err;
+    const p = parse_place("C:/a b/x-y.bsl:12:5-14:9").!;
+    try #expect(p.file == "C:/a b/x-y.bsl" and p.line == 12 and p.column.! == 5 and p.end_line.! == 14 and p.end_column.! == 9);
+    const q = parse_place("x.bsl:3").!;
+    try #expect(q.file == "x.bsl" and q.line == 3 and q.column == null and q.end_line == null);
+    const r = parse_place("my-file.bsl:3-7").!;
+    try #expect(r.file == "my-file.bsl" and r.line == 3 and r.end_line.! == 7 and r.end_column == null);
+    try #expect(parse_place("x.bsl") == null);
 
     const a = testing.allocator();
-    var tools = Tools.init(io.blocking(), a) catch |err| return err;
+    var tools = try Tools.init(io.blocking(), a);
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        const file = tmp.file(al, "act.bsl") catch |err| return err;
-        io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n") catch |err| return err;
+        const file = try tmp.file(al, "act.bsl");
+        try io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n");
         // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
         var listed = Lines{ .a = al, .unlimited = true };
         tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20 }, &listed);
-        #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\"")) catch |err| return err;
+        try #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\""));
         var applied = Lines{ .a = al };
         tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20, .apply = 1 }, &applied);
-        #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'")) catch |err| return err;
-        const after = io.read_file(io.blocking(), al, file) catch |err| return err;
-        #expect(after.contains("    const value = 1 + 2;\n    const x = value;")) catch |err| return err;
+        try #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'"));
+        const after = try io.read_file(io.blocking(), al, file);
+        try #expect(after.contains("    const value = 1 + 2;\n    const x = value;"));
         var bad = Lines{ .a = al };
         tools.actions(al, .{ .file, .line = 2, .apply = 9 }, &bad);
-        #expect(bad.failed and bad.text().contains("apply one of")) catch |err| return err;
+        try #expect(bad.failed and bad.text().contains("apply one of"));
         // 第 4 行 `_ = x;` 的 x 后面：补全里有 x
         var done = Lines{ .a = al, .unlimited = true };
         tools.complete(al, .{ .file, .line = 4, .column = 10 }, &done);
         var found = false;
         var it = done.text().lines();
         while (it.next()) |l| found = found or l.starts_with("x  ");
-        #expect(found) catch |err| return err;
+        try #expect(found);
     };
     const result = run_checks();
     tmp.deinit();
@@ -1245,38 +1245,38 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {
     const a = testing.allocator();
-    var tools = Tools.init(io.blocking(), a) catch |err| return err;
+    var tools = try Tools.init(io.blocking(), a);
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        io.write_file(io.blocking(), tmp.file(al, "package.jsonc") catch |err| return err, "{ \"name\": \"ctx\" }\n") catch |err| return err;
-        const lib = tmp.file(al, "shapes.bsl") catch |err| return err;
-        io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n") catch |err| return err;
-        const user = tmp.file(al, "main.bsl") catch |err| return err;
-        io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n") catch |err| return err;
+        try io.write_file(io.blocking(), try tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
+        const lib = try tmp.file(al, "shapes.bsl");
+        try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");
+        const user = try tmp.file(al, "main.bsl");
+        try io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n");
         // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
         var ctx = Lines{ .a = al, .unlimited = true };
         tools.context(al, .{ .file = user }, &ctx);
         const c = ctx.text();
-        #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {")) catch |err| return err;
-        #expect(!c.contains(" w: u32")) catch |err| return err;
+        try #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {"));
+        try #expect(!c.contains(" w: u32"));
         // search：开头对上的排在含着的前面
         var found = Lines{ .a = al, .unlimited = true };
         tools.search(al, .{ .file = user, .query = "area" }, &found);
         var hits = found.text().lines(); // 只比文件名：macOS 的临时目录 /var 是 /private/var 的链接，分析里记的是解开的路径
-        #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of")) catch |err| return err;
+        try #expect(!found.failed and hits.next().!.contains("shapes.bsl:2:8: fn area_of"));
         // api：签名和文档的第一句、字段；不 pub 的方法不列
         var listed = Lines{ .a = al, .unlimited = true };
         tools.api(al, .{ .module = lib }, &listed);
         const l = listed.text();
-        #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden")) catch |err| return err;
+        try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
         var std_api = Lines{ .a = al, .unlimited = true };
         tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
-        #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void")) catch |err| return err;
+        try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void"));
         var missing = Lines{ .a = al };
         tools.api(al, .{ .module = "std.nope" }, &missing);
-        #expect(missing.failed) catch |err| return err;
+        try #expect(missing.failed);
     };
     const result = run_checks();
     tmp.deinit();

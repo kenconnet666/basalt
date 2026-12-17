@@ -29,7 +29,7 @@ fn ordinary(v: u32 | Failure) u32 | Failure {
 }
 
 fn no_propagation(v: u32 | Failure) void {
-    _ = v catch |err| return err; // #error(S002): use 'switch' or 'if ... is ...'
+    _ = try v; // #error(S002): 'try' passes the error to the caller
     _ = v catch 0; // #error(S002): use 'switch' or 'if ... is ...'
 }
 

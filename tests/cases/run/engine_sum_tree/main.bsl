@@ -110,9 +110,9 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
             if (kind == 0) { // 切成三段，换掉中间
                 var h1 = split_at(a, &tree, lo);
                 var h2 = split_at(a, &h1.right, hi - lo);
-                #expect(valid(&h1.left)) catch |err| return err;
-                #expect(valid(&h2.left)) catch |err| return err;
-                #expect(valid(&h2.right)) catch |err| return err;
+                try #expect(valid(&h1.left));
+                try #expect(valid(&h2.left));
+                try #expect(valid(&h2.right));
                 h2.left.deinit(a);
                 tree = IntTree.join(a, IntTree.join(a, h1.left, IntTree.from_items(a, null, with)), h2.right);
                 replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
@@ -125,34 +125,34 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                 });
                 if (ok) replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
             } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
-                snaps.push(a, .{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) catch |err| return err }) catch |err| return err;
+                try snaps.push(a, .{ .tree = tree.clone(), .items = try mem.dupe(a, u32, ref.items) });
             }
-            #expect(valid(&tree)) catch |err| return err;
-            #expect(tree.summary().count == ref.len() as u64) catch |err| return err;
-            if (round % 50 == 0) (#expect(equals(&tree, ref.items)) catch |err| return err);
+            try #expect(valid(&tree));
+            try #expect(tree.summary().count == ref.len() as u64);
+            if (round % 50 == 0) (try #expect(equals(&tree, ref.items)));
         }
-        #expect(equals(&tree, ref.items)) catch |err| return err;
+        try #expect(equals(&tree, ref.items));
         for *sn in snaps.items {
-            #expect(valid(&sn.tree)) catch |err| return err;
-            #expect(equals(&sn.tree, sn.items)) catch |err| return err;
+            try #expect(valid(&sn.tree));
+            try #expect(equals(&sn.tree, sn.items));
         }
         // seek 按前缀和定位，游标前后走
         if (ref.len() > 0) {
             const half = ref.len() / 2;
             var before = CountSum{};
             var c = tree.seek(|s| => s.count > half, &before);
-            #expect(c.valid()) catch |err| return err;
-            #expect(before.count == half as u64) catch |err| return err;
-            #expect(c.item().* == ref.items[half]) catch |err| return err;
+            try #expect(c.valid());
+            try #expect(before.count == half as u64);
+            try #expect(c.item().* == ref.items[half]);
             c.prev();
-            if (half > 0) (#expect(c.item().* == ref.items[half - 1]) catch |err| return err);
+            if (half > 0) (try #expect(c.item().* == ref.items[half - 1]));
             var back: usize = 0;
             var e = tree.last();
             while (e.valid()) : (e.prev()) {
-                #expect(e.item().* == ref.items[ref.len() - 1 - back]) catch |err| return err;
+                try #expect(e.item().* == ref.items[ref.len() - 1 - back]);
                 back += 1;
             }
-            #expect(back == ref.len()) catch |err| return err;
+            try #expect(back == ref.len());
         }
     };
     const result = run_checks();
@@ -165,24 +165,24 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
 // ref 里 [lo, hi) 换成 with
 fn replace(a: mem.Allocator, ref: *List(u32), lo: usize, hi: usize, with: []const u32) anyerror!void {
     var out: List(u32) = .{};
-    out.append_slice(a, ref.items[0..lo]) catch |err| return err;
-    out.append_slice(a, with) catch |err| return err;
-    out.append_slice(a, ref.items[hi..]) catch |err| return err;
+    try out.append_slice(a, ref.items[0..lo]);
+    try out.append_slice(a, with);
+    try out.append_slice(a, ref.items[hi..]);
     ref.deinit(a);
     ref.* = out;
 }
 
 test "大量项并行建树，高度是对数级" {
     const a = testing.allocator();
-    const pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err; // 真开线程：叶子分块在几个线程上建
+    const pool = try tasks.Pool.init(a, .{ .threads = 3 }); // 真开线程：叶子分块在几个线程上建
     const ref = mem.alloc(a, u32, 100000) catch |err| { pool.deinit(); return err; };
     for *x, i in ref, [0..) { x.* = (i * 3) as u32; }
     var t = IntTree.from_items(a, pool, ref);
     const run_checks: Fn() anyerror!void = || => {
-        #expect(valid(&t)) catch |err| return err;
-        #expect(t.summary().count == ref.len as u64) catch |err| return err;
-        #expect(t.height() <= 9) catch |err| return err; // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
-        #expect(equals(&t, ref)) catch |err| return err;
+        try #expect(valid(&t));
+        try #expect(t.summary().count == ref.len as u64);
+        try #expect(t.height() <= 9); // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
+        try #expect(equals(&t, ref));
     };
     const result = run_checks();
     t.deinit(a);

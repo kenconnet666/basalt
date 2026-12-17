@@ -31,13 +31,13 @@ fn require(mode: u8, rollback: *bool) E!u32 {
 
 pub fn main() anyerror!void {
     var state: u32 = 0;
-    if ((lookup(0, &state) catch |cause| return cause) != null or state != 1) #panic("null");
+    if ((try lookup(0, &state)) != null or state != 1) #panic("null");
     if (lookup(1, &state)) |_| {
         #panic("missing error");
     } else |err| {
         if (err != error.failed or state != 12) #panic("rollback");
     }
-    if (lookup(2, &state).!.? != 42 or state != 13) #panic("success");
+    if (lookup(2, &state).!.! != 42 or state != 13) #panic("success");
     var rollback = false;
     const fallback = require(0, &rollback) catch |err| switch (err) {
         error.missing => 7,

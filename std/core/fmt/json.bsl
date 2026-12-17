@@ -76,7 +76,7 @@ pub const Enums = enum { names, numbers };
 // 解析整段文字成 T（后面只能有空白）
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T {
     var p = Parser{ .s = text, .a, .opts };
-    const v = value(T, &p) catch |err| return err;
+    const v = try value(T, &p);
     if (p.peek() != 0) return p.fail(error.syntax);
     return v;
 }
@@ -290,7 +290,7 @@ pub const Parser = struct {
             if (self.opts.jsonc and self.eat(close)) return false;
             return true;
         }
-        self.expect(close) catch |err| return err;
+        try self.expect(close);
         return false;
     }
 
@@ -382,7 +382,7 @@ pub const Parser = struct {
                 if (!found) {
                     while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
                 }
-                if (j > start) (out.append_slice(self.a, self.s[start..j]) catch |err| return err);
+                if (j > start) (try out.append_slice(self.a, self.s[start..j]));
                 self.i = j;
                 if (self.i >= self.s.len) return self.fail(error.unexpected_end);
                 const c = self.s[self.i];
@@ -393,25 +393,25 @@ pub const Parser = struct {
                 const e = self.s[self.i];
                 self.i += 1;
                 switch (e) {
-                    '"' => out.push(self.a, '"') catch |err| return err,
-                    '\\' => out.push(self.a, '\\') catch |err| return err,
-                    '/' => out.push(self.a, '/') catch |err| return err,
-                    'b' => out.push(self.a, 8) catch |err| return err,
-                    'f' => out.push(self.a, 12) catch |err| return err,
-                    'n' => out.push(self.a, '\n') catch |err| return err,
-                    'r' => out.push(self.a, '\r') catch |err| return err,
-                    't' => out.push(self.a, '\t') catch |err| return err,
+                    '"' => try out.push(self.a, '"'),
+                    '\\' => try out.push(self.a, '\\'),
+                    '/' => try out.push(self.a, '/'),
+                    'b' => try out.push(self.a, 8),
+                    'f' => try out.push(self.a, 12),
+                    'n' => try out.push(self.a, '\n'),
+                    'r' => try out.push(self.a, '\r'),
+                    't' => try out.push(self.a, '\t'),
                     'u' => {
-                        var cp = self.hex4() catch |err| return err;
+                        var cp = try self.hex4();
                         if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
                             if (!self.word("\\u")) return self.fail(error.invalid_string);
-                            const lo = self.hex4() catch |err| return err;
+                            const lo = try self.hex4();
                             if (lo < 0xDC00 or lo >= 0xE000) return self.fail(error.invalid_string);
                             cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                         } else if (cp >= 0xDC00 and cp < 0xE000) {
                             return self.fail(error.invalid_string);
                         }
-                        utf8(self.a, &out, cp) catch |err| return err;
+                        try utf8(self.a, &out, cp);
                     },
                     else => return self.fail(error.invalid_string),
                 }
@@ -438,27 +438,27 @@ pub const Parser = struct {
     pub fn skip(self: *Parser) Error!void {
         const c = self.peek();
         if (c == '"') {
-            const s = self.string() catch |err| return err;
+            const s = try self.string();
             mem.free(self.a, s);
         } else if (c == '{' or c == '[') {
-            self.enter() catch |err| return err;
+            try self.enter();
             const close: u8 = if (c == '{') '}' else ']';
             self.i += 1;
             if (!self.eat(close)) {
                 while (true) {
                     if (c == '{') {
-                        const k = self.string() catch |err| return err;
+                        const k = try self.string();
                         mem.free(self.a, k);
-                        self.expect(':') catch |err| return err;
+                        try self.expect(':');
                     }
-                    self.skip() catch |err| return err;
-                    if (self.next(close) catch |err| return err) continue;
+                    try self.skip();
+                    if (try self.next(close)) continue;
                     break;
                 }
             }
             self.depth -= 1;
         } else if (!self.word("true") and !self.word("false") and !self.word("null")) {
-            _ = self.number() catch |err| return err;
+            _ = try self.number();
         }
     }
 };
@@ -468,7 +468,7 @@ fn any(p: *Parser) Error!Value {
     const c = p.peek();
     if (c == '{' or c == '[') {
         p.i += 1;
-        p.enter() catch |err| return err;
+        try p.enter();
         if (c == '[') {
             var items: collections.List(Value) = .{};
             if (!p.eat(']')) {
@@ -496,11 +496,11 @@ fn any(p: *Parser) Error!Value {
         p.depth -= 1;
         return exit_value;
     }
-    if (c == '"') return .{ .string = p.string() catch |err| return err };
+    if (c == '"') return .{ .string = try p.string() };
     if (p.word("null")) return Value.nil;
     if (p.word("true")) return .{ .boolean = true };
     if (p.word("false")) return .{ .boolean = false };
-    const tok = p.number() catch |err| return err;
+    const tok = try p.number();
     var integral = true;
     for ch in tok {
         if (ch == '.' or ch == 'e' or ch == 'E') integral = false;
@@ -521,34 +521,34 @@ fn value(T: type, p: *Parser) Error!T {
     if (comptime #has_method(T, "json_parse")) {
         return T.json_parse(p);
     } else if (T == Value) {
-        return any(p) catch |err| return err;
+        return try any(p);
     } else if (T == Raw) {
         p.ws();
         const start = p.i;
-        p.skip() catch |err| return err;
-        return Raw{ .text = mem.dupe(p.a, u8, p.s[start..p.i]) catch |err| return err };
+        try p.skip();
+        return Raw{ .text = try mem.dupe(p.a, u8, p.s[start..p.i]) };
     } else if (#type_kind(T) == .bool) {
         if (p.word("true")) return true;
         if (p.word("false")) return false;
         return p.fail(error.wrong_type);
     } else if (#type_kind(T) == .int) {
-        const tok = p.number() catch |err| return err;
+        const tok = try p.number();
         return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow else error.invalid_number);
     } else if (#type_kind(T) == .float) {
-        const tok = p.number() catch |err| return err;
+        const tok = try p.number();
         if (#bits(T) == 32) return fmt.parse_f32(tok) catch return p.fail(error.invalid_number);
         return fmt.parse_f64(tok) catch return p.fail(error.invalid_number);
     } else if (#type_kind(T) == .optional) {
         if (p.word("null")) return null;
-        return value(#elem(T), p) catch |err| return err;
+        return try value(#elem(T), p);
     } else if (#type_kind(T) == .pointer) { // *const T：从 a 分配一个读进去（递归的结构：SelectionRange.parent）
         const ptr = mem.create(p.a, #elem(T)) catch return error.out_of_memory;
-        ptr.* = value(#elem(T), p) catch |err| return err;
+        ptr.* = try value(#elem(T), p);
         return ptr;
     } else if (#type_kind(T) == .slice) {
-        if (#elem(T) == u8) return p.string() catch |err| return err;
-        p.expect('[') catch |err| return err;
-        p.enter() catch |err| return err;
+        if (#elem(T) == u8) return try p.string();
+        try p.expect('[');
+        try p.enter();
         var list: collections.List(#elem(T)) = .{};
         if (!p.eat(']')) {
             while (true) {
@@ -565,29 +565,29 @@ fn value(T: type, p: *Parser) Error!T {
         return exit_value;
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
-        p.expect('[') catch |err| return err;
-        p.enter() catch |err| return err;
+        try p.expect('[');
+        try p.enter();
         for *x, i in &out, [0..) {
-            if (i > 0) (p.expect(',') catch |err| return err);
+            if (i > 0) (try p.expect(','));
             const at = p.push_index(i);
-            x.* = value(#elem(T), p) catch |err| return err;
+            x.* = try value(#elem(T), p);
             p.pop(at);
         }
         if (p.opts.jsonc) _ = p.eat(',');
-        p.expect(']') catch |err| return err;
+        try p.expect(']');
         p.depth -= 1;
         return out;
     } else if (#type_kind(T) == .enum_) {
         p.ws();
         if (p.i < p.s.len and (ascii.is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
-            const tok = p.number() catch |err| return err;
+            const tok = try p.number();
             const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
             for m in #fields(T) {
                 if (n == m.value) return m.value as T;
             }
             return p.fail(error.wrong_type);
         }
-        const s = p.string() catch |err| return err;
+        const s = try p.string();
         for m in #fields(T) {
             if (s == m.name) { const exit_value: Error!T = m.value as T; mem.free(p.a, s); return exit_value; };
         }
@@ -600,11 +600,11 @@ fn value(T: type, p: *Parser) Error!T {
         for *x in &seen { x.* = false; }
         const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
         p.skip_key = "";
-        p.expect('{') catch |err| return err;
-        p.enter() catch |err| return err;
+        try p.expect('{');
+        try p.enter();
         if (!p.eat('}')) {
             while (true) {
-                const key = p.string() catch |err| return err;
+                const key = try p.string();
                 p.expect(':') catch |err| { mem.free(p.a, key); return err; };
                 var hit = skip_tag.len > 0 and key == skip_tag;
                 if (hit) (p.skip() catch |err| { mem.free(p.a, key); return err; });
@@ -665,13 +665,13 @@ fn union_untagged(T: type, p: *Parser) Error!T {
 // 带标签的联合：先在对象里找标签的键（字符串，变体的名字），再退回来按那个变体读（载荷的结构体跳过标签的键）
 fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
     const m = p.mark();
-    p.expect('{') catch |err| return err;
+    try p.expect('{');
     var name: ?[]u8 = null;
     const release: Fn() void = || => { if (name) |nm| mem.free(p.a, nm); };
     const run_union_tagged: Fn() Error!T = || => {
         if (!p.eat('}')) {
             while (true) {
-                const k = p.string() catch |err| return err;
+                const k = try p.string();
                 p.expect(':') catch |err| { mem.free(p.a, k); return err; };
                 if (name == null and k == key) {
                     name = p.string() catch |err| { mem.free(p.a, k); return err; };
@@ -691,12 +691,12 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
         for f in #fields(T) {
             if (tag == f.name) {
                 if (comptime f.type == void) {
-                    p.skip() catch |err| return err;
+                    try p.skip();
                     return #union_init(T, f.name);
                 } else {
                     if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
                     p.skip_key = key;
-                    return #union_init(T, f.name, value(f.type, p) catch |err| return err);
+                    return #union_init(T, f.name, try value(f.type, p));
                 }
             }
         }
@@ -727,20 +727,20 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
             .float => |x| return w.print($"{x}"),
             .string => |str| return write_string(w, str),
             .array => |xs| {
-                w.write("[") catch |err| return err;
+                try w.write("[");
                 for x, i in xs, [0..) {
-                    if (i > 0) (w.write(",") catch |err| return err);
-                    write_with(w, x, opts) catch |err| return err;
+                    if (i > 0) (try w.write(","));
+                    try write_with(w, x, opts);
                 }
                 return w.write("]");
             },
             .object => |ms| {
-                w.write("{") catch |err| return err;
+                try w.write("{");
                 for m, i in ms, [0..) {
-                    if (i > 0) (w.write(",") catch |err| return err);
-                    write_string(w, m.key) catch |err| return err;
-                    w.write(":") catch |err| return err;
-                    write_with(w, m.value, opts) catch |err| return err;
+                    if (i > 0) (try w.write(","));
+                    try write_string(w, m.key);
+                    try w.write(":");
+                    try write_with(w, m.value, opts);
                 }
                 return w.write("}");
             },
@@ -763,26 +763,26 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
         return write_string(w, #tag_name(v));
     } else if (#type_kind(T) == .slice or #type_kind(T) == .array) {
         if (#elem(T) == u8) return write_string(w, v);
-        w.write("[") catch |err| return err;
+        try w.write("[");
         for x, i in v, [0..) {
-            if (i > 0) (w.write(",") catch |err| return err);
-            write_with(w, x, opts) catch |err| return err;
+            if (i > 0) (try w.write(","));
+            try write_with(w, x, opts);
         }
         return w.write("]");
     } else if (#type_kind(T) == .struct_) {
-        w.write("{") catch |err| return err;
-        write_fields(w, v, opts, true) catch |err| return err;
+        try w.write("{");
+        try write_fields(w, v, opts, true);
         return w.write("}");
     } else if (#type_kind(T) == .union_) {
         if (comptime #has_method(T, "json_tag")) { // 带标签：{"type":"变体名", 载荷的字段…}
             const key = comptime T.json_tag();
             for f in #fields(T) {
                 if (#tag_name(v) == f.name) {
-                    w.write("{") catch |err| return err;
-                    write_string(w, key) catch |err| return err;
-                    w.write(":") catch |err| return err;
-                    write_string(w, f.name) catch |err| return err;
-                    if (comptime f.type != void) (write_fields(w, #field(v, f.name), opts, false) catch |err| return err);
+                    try w.write("{");
+                    try write_string(w, key);
+                    try w.write(":");
+                    try write_string(w, f.name);
+                    if (comptime f.type != void) (try write_fields(w, #field(v, f.name), opts, false));
                     return w.write("}");
                 }
             }
@@ -812,33 +812,33 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.
             if (opts.omit_null and #field(v, f.name) == null) emit = false;
         }
         if (emit) {
-            if (!first) (w.write(",") catch |err| return err);
+            if (!first) (try w.write(","));
             first = false;
-            if (opts.case == .camel) (write_camel_key(w, json_key(f.name)) catch |err| return err) else write_string(w, json_key(f.name)) catch |err| return err;
-            w.write(":") catch |err| return err;
-            write_with(w, #field(v, f.name), opts) catch |err| return err;
+            if (opts.case == .camel) (try write_camel_key(w, json_key(f.name))) else try write_string(w, json_key(f.name));
+            try w.write(":");
+            try write_with(w, #field(v, f.name), opts);
         }
     }
 }
 
 // 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
 pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
-    w.write("\"") catch |err| return err;
+    try w.write("\"");
     var start: usize = 0;
     for c, i in s, [0..) {
         if (c != '"' and c != '\\' and c >= 0x20) continue;
-        if (i > start) (w.write(s[start..i]) catch |err| return err);
+        if (i > start) (try w.write(s[start..i]));
         switch (c) {
-            '"' => w.write("\\\"") catch |err| return err,
-            '\\' => w.write("\\\\") catch |err| return err,
-            '\n' => w.write("\\n") catch |err| return err,
-            '\r' => w.write("\\r") catch |err| return err,
-            '\t' => w.write("\\t") catch |err| return err,
-            else => w.print($"\\u{c as u32:04x}") catch |err| return err,
+            '"' => try w.write("\\\""),
+            '\\' => try w.write("\\\\"),
+            '\n' => try w.write("\\n"),
+            '\r' => try w.write("\\r"),
+            '\t' => try w.write("\\t"),
+            else => try w.print($"\\u{c as u32:04x}"),
         }
         start = i + 1;
     }
-    if (start < s.len) (w.write(s[start..]) catch |err| return err);
+    if (start < s.len) (try w.write(s[start..]));
     return w.write("\"");
 }
 
@@ -879,7 +879,7 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
 // 写 camelCase 的键（带引号）：text_document → "textDocument"、开头的 _ 照原样（_meta → "_meta"）；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。
 // 字段名是标识符，不用转义
 fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
-    w.write("\"") catch |err| return err;
+    try w.write("\"");
     var buf: [64]u8 = undefined;
     var len: usize = 0;
     var i: usize = 0;
@@ -890,13 +890,13 @@ fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
             c = ascii_upper(n[i]);
         }
         if (len == buf.len) {
-            w.write(buf[0..len]) catch |err| return err;
+            try w.write(buf[0..len]);
             len = 0;
         }
         buf[len] = c;
         len += 1;
     }
-    w.write(buf[0..len]) catch |err| return err;
+    try w.write(buf[0..len]);
     return w.write("\"");
 }
 
@@ -908,16 +908,16 @@ fn ascii_upper(c: u8) u8 {
 fn utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!void {
     if (cp < 0x80) return out.push(a, cp as u8);
     if (cp < 0x800) {
-        out.push(a, (0xC0 | (cp >> 6)) as u8) catch |err| return err;
+        try out.push(a, (0xC0 | (cp >> 6)) as u8);
         return out.push(a, (0x80 | (cp & 0x3F)) as u8);
     }
     if (cp < 0x10000) {
-        out.push(a, (0xE0 | (cp >> 12)) as u8) catch |err| return err;
-        out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8) catch |err| return err;
+        try out.push(a, (0xE0 | (cp >> 12)) as u8);
+        try out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
         return out.push(a, (0x80 | (cp & 0x3F)) as u8);
     }
-    out.push(a, (0xF0 | (cp >> 18)) as u8) catch |err| return err;
-    out.push(a, (0x80 | ((cp >> 12) & 0x3F)) as u8) catch |err| return err;
-    out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8) catch |err| return err;
+    try out.push(a, (0xF0 | (cp >> 18)) as u8);
+    try out.push(a, (0x80 | ((cp >> 12) & 0x3F)) as u8);
+    try out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
     return out.push(a, (0x80 | (cp & 0x3F)) as u8);
 }

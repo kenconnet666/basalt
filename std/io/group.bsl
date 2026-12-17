@@ -42,7 +42,7 @@ pub const Group = struct {
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
     pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
-        _ = self.spawn_unit(f, args) catch |err| return err;
+        _ = try self.spawn_unit(f, args);
     }
 
     // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
@@ -145,7 +145,7 @@ const Job(F: type, A: type) = struct {
     slot: usize,
 
     fn entry(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         #call(self.f, self.args);
         const g = self.g;
         const slot = self.slot;
@@ -161,7 +161,7 @@ const TaskJob(T: type) = struct {
     slot: usize,
 
     fn done(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         self.task.deinit();
         const g = self.g;
         const slot = self.slot;
@@ -197,7 +197,7 @@ pub const Future(F: type, A: type) = struct {
     notify: ?*SelectWord, // 正在 select 它的：做完时叫一声
 
     fn entry(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         if (ResultOf(F) == void) {
             #call(self.f, self.args);
         } else {
@@ -207,8 +207,8 @@ pub const Future(F: type, A: type) = struct {
     }
 
     fn task_done(p: ?*anyopaque) void {
-        const self = p.? as *Self;
-        const h = self.frame.?;
+        const self = p.! as *Self;
+        const h = self.frame.!;
         if (ResultOf(F) != void) self.result = #coro_promise(h, co.TaskPromise(ResultOf(F))).result;
         #coro_destroy(h);
         self.frame = null;
@@ -331,7 +331,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
     for it, i in items, [0..) {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
-    const w = mem.create(a, SelectWord) catch |err| return err;
+    const w = try mem.create(a, SelectWord);
     w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
     for it in items {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
@@ -404,7 +404,7 @@ const JoinState = struct {
 // 一项做完（Io 在根帧做完时调，阻塞版在它的线程上）：记下第一个做完的；结果是错误、或者是 any 时取消别的；计数减到 0 叫醒等的
 const JoinDone(Out: type) = struct {
     fn done(p: ?*anyopaque) void {
-        const slot = p.? as *JoinSlot;
+        const slot = p.! as *JoinSlot;
         const j = slot.join;
         // 只有事件循环持有可取消的句柄。阻塞线程不读写其他任务的槽。
         const cancellable = slot.unit != null;
@@ -524,7 +524,7 @@ pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, args: $A)
     if (#return_type(F) != void) #compile_error("io.with_timeout: the function must return void");
     var st = TimeoutState{ .done = false, .timed_out = false };
     var g = Group.init(io, a);
-    g.spawn(Finish(F, A).run, .{ f, args, &g, &st }) catch |err| return err;
+    try g.spawn(Finish(F, A).run, .{ f, args, &g, &st });
     g.spawn(timer_then_cancel, .{ io, d, &g, &st }) catch |e| {
         g.wait();
         return e;

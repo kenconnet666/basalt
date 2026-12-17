@@ -17,7 +17,7 @@ const spv = #gpu_module("kernels/scale.bsl");
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var dev = gpu.Device.init(a) catch |err| return err;
+    var dev = try gpu.Device.init(a);
     var src = dev.buffer(f32, n) catch |err| { dev.deinit(); return err; };
     for *x, i in src.items, [0..) { x.* = i as f32; }
     var out = dev.buffer(f32, n) catch |err| { src.deinit(); dev.deinit(); return err; };

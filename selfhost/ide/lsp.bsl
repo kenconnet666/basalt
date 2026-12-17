@@ -398,7 +398,7 @@ pub const Server = struct {
                     var list = todo;
                     for uri in list.items {
                         var arena = mem.Arena.init(self.a);
-                        self.reanalyze(self.srv.?, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                        self.reanalyze(self.srv.!, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
                         mem.free(self.a, uri);
                         arena.deinit();
                     }
@@ -406,7 +406,7 @@ pub const Server = struct {
                     #atomic_store(&self.busy, 0, .release);
                 } else if (self.take_remark()) |uri| {
                     var arena = mem.Arena.init(self.a);
-                    self.collect_remarks(self.srv.?, arena.allocator(), uri);
+                    self.collect_remarks(self.srv.!, arena.allocator(), uri);
                     arena.deinit();
                     mem.free(self.a, uri);
                     #atomic_store(&self.busy, 0, .release);
@@ -460,8 +460,8 @@ pub const Server = struct {
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) anyerror!void {
-        const path = lsp.uri_to_path(a, uri) catch |cause| return cause;
-        const doc = (srv.docs.get(a, uri) catch |cause| return cause) orelse return;
+        const path = try lsp.uri_to_path(a, uri);
+        const doc = (try srv.docs.get(a, uri)) orelse return;
         var g = self.session_lock.lock(self.fs);
         self.session.set_file(path, doc.text.bytes) catch |cause| { g.deinit(); return cause; };
         const an = (self.session.analyze(path) catch |cause| { g.deinit(); return cause; });
@@ -471,8 +471,8 @@ pub const Server = struct {
             an.destroy();
             return err;
         };
-        self.install(path, an, doc.version) catch |cause| return cause;
-        self.diags.analyzed(srv, a, diags) catch |cause| return cause;
+        try self.install(path, an, doc.version);
+        try self.diags.analyzed(srv, a, diags);
     }
 
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
@@ -716,7 +716,7 @@ const Diagnostics = struct {
         var f: *File = undefined;
         if (self.files.get(path)) |existing| f = existing else {
             if (empty) return; // 没东西、以前也没发过
-            const n = mem.create(self.a, File) catch |cause| return cause;
+            const n = try mem.create(self.a, File);
             n.* = .{ .path = mem.dupe(self.a, u8, path) catch |e| {
                 mem.destroy(self.a, n);
                 return e;
@@ -730,15 +730,15 @@ const Diagnostics = struct {
         const slot = if (kind == .found) &f.found else &f.remarks;
         if (slot.*) |old| mem.free(self.a, old);
         slot.* = null;
-        if (!empty) slot.* = mem.dupe(self.a, u8, items) catch |cause| return cause;
-        const uri = lsp.path_to_uri(tmp, path) catch |cause| return cause;
+        if (!empty) slot.* = try mem.dupe(self.a, u8, items);
+        const uri = try lsp.path_to_uri(tmp, path);
         if (f.found == null and f.remarks == null) {
             _ = self.files.remove(path);
             self.free_file(f);
-            srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } }) catch |cause| return cause;
+            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
             return;
         }
-        srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = merge(tmp, f.found, f.remarks) catch |cause| return cause } }) catch |cause| return cause;
+        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
     }
 
     fn free_file(self: *Diagnostics, f: *File) void {
@@ -758,7 +758,7 @@ const Diagnostics = struct {
 
 // 两个 Diagnostic[] 的 JSON 并成一个（null 是没有；至少一个不是 null）
 fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 {
-    const p = x orelse return y.?;
+    const p = x orelse return y.!;
     const q = y orelse return p;
     return fmt.alloc_print(a, $"[{p[1 .. ^1]},{q[1 .. ^1]}]");
 }
@@ -842,32 +842,32 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
-        while (r.next(a, .content_length) catch |cause| return cause) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
+        while (try r.next(a, .content_length)) |body| {
+            const s = try json.parse(Seen, al, body, .{});
             if (s.method) |m| {
-                if (m == "textDocument/publishDiagnostics" and s.params.?.text.contains("nope")) diag_seen = true;
+                if (m == "textDocument/publishDiagnostics" and s.params.!.text.contains("nope")) diag_seen = true;
             } else if (s.id) |id| {
                 results[id as usize] = if (s.result) |res| res.text else "null";
                 if (s.error_) |e| failures[id as usize] = e.text;
             }
         }
-        #expect(diag_seen) catch |cause| return cause;
-        #expect(results[1].?.contains("semanticTokensProvider") and results[1].?.contains("tokenTypes") and results[1].?.contains("prepareProvider")) catch |cause| return cause;
-        #expect(results[6].?.contains("\"data\":[")) catch |cause| return cause; // 着色
-        #expect(results[7].?.contains("[")) catch |cause| return cause; // 类型提示（x 的类型推不出来：可以是空的）
-        #expect(results[8].?.contains("p: u32") and results[8].?.contains("\"activeParameter\":1")) catch |cause| return cause; // add(x, 2) 的第二个参数
-        #expect(results[9].?.contains("\"placeholder\":\"answer\"")) catch |cause| return cause;
-        #expect(results[10].?.contains("\"changes\"") and results[10].?.contains("reply")) catch |cause| return cause;
-        #expect(failures[11] != null and failures[11].?.contains("-32803")) catch |cause| return cause; // 名字不合法：RequestFailed
-        #expect(results[12].?.contains("[")) catch |cause| return cause;
-        #expect(results[2].?.contains("u32")) catch |cause| return cause; // 悬停在 answer 上
-        #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")) catch |cause| return cause; // 它的声明：插件的“去源码”
-        #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")) catch |cause| return cause; // 签名里的类型名：插件做成链接
-        #expect(results[14].?.contains("[p]: file:") and results[14].?.contains("parameter declaration")) catch |cause| return cause; // 参数也记着种类：插件照编辑器的语义着色上色
-        #expect(results[15].?.contains("\"p:\"") and results[15].?.contains("\"q:\"")) catch |cause| return cause; // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
-        #expect(results[3].?.contains("\"line\":0")) catch |cause| return cause; // 跳到第 0 行的声明
-        #expect(results[4].?.contains("answer") and results[4].?.contains("main")) catch |cause| return cause;
-        #expect(results[5].?.contains("pub fn main()")) catch |cause| return cause; // 格式化：两个空格并成一个
+        try #expect(diag_seen);
+        try #expect(results[1].!.contains("semanticTokensProvider") and results[1].!.contains("tokenTypes") and results[1].!.contains("prepareProvider"));
+        try #expect(results[6].!.contains("\"data\":[")); // 着色
+        try #expect(results[7].!.contains("[")); // 类型提示（x 的类型推不出来：可以是空的）
+        try #expect(results[8].!.contains("p: u32") and results[8].!.contains("\"activeParameter\":1")); // add(x, 2) 的第二个参数
+        try #expect(results[9].!.contains("\"placeholder\":\"answer\""));
+        try #expect(results[10].!.contains("\"changes\"") and results[10].!.contains("reply"));
+        try #expect(failures[11] != null and failures[11].!.contains("-32803")); // 名字不合法：RequestFailed
+        try #expect(results[12].!.contains("["));
+        try #expect(results[2].!.contains("u32")); // 悬停在 answer 上
+        try #expect(results[2].!.contains("[basalt.declaration]: file:") and results[2].!.contains("#L1,7")); // 它的声明：插件的“去源码”
+        try #expect(results[14].!.contains("fn mk(p: Pair) Pair") and results[14].!.contains("[Pair]: file:") and results[14].!.contains("#L11,7")); // 签名里的类型名：插件做成链接
+        try #expect(results[14].!.contains("[p]: file:") and results[14].!.contains("parameter declaration")); // 参数也记着种类：插件照编辑器的语义着色上色
+        try #expect(results[15].!.contains("\"p:\"") and results[15].!.contains("\"q:\"")); // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
+        try #expect(results[3].!.contains("\"line\":0")); // 跳到第 0 行的声明
+        try #expect(results[4].!.contains("answer") and results[4].!.contains("main"));
+        try #expect(results[5].!.contains("pub fn main()")); // 格式化：两个空格并成一个
     };
     const result_value = run_checks();
     r.deinit(a);
@@ -919,17 +919,17 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
-        while (r.next(a, .content_length) catch |cause| return cause) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
+        while (try r.next(a, .content_length)) |body| {
+            const s = try json.parse(Seen, al, body, .{});
             if (s.method) |m| {
-                if (m != "textDocument/publishDiagnostics" or !s.params.?.text.contains("main.bsl")) continue;
-                if (seen == 0) first_has_error = s.params.?.text.contains("nope");
-                last_for_file = s.params.?.text;
+                if (m != "textDocument/publishDiagnostics" or !s.params.!.text.contains("main.bsl")) continue;
+                if (seen == 0) first_has_error = s.params.!.text.contains("nope");
+                last_for_file = s.params.!.text;
                 seen += 1;
             }
         }
-        #expect(first_has_error) catch |cause| return cause;
-        #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]")) catch |cause| return cause;
+        try #expect(first_has_error);
+        try #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]"));
     };
     const result = run_checks();
     r.deinit(a);
@@ -988,18 +988,18 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
-        while (r.next(a, .content_length) catch |cause| return cause) |body| {
-            const m = json.parse(Seen, al, body, .{}) catch |cause| return cause;
+        while (try r.next(a, .content_length)) |body| {
+            const m = try json.parse(Seen, al, body, .{});
             const method = m.method orelse continue;
             if (method == "client/registerCapability") {
-                registered = m.params.?.text.contains("workspace/didChangeWatchedFiles") and m.params.?.text.contains("**/*.bsl");
+                registered = m.params.!.text.contains("workspace/didChangeWatchedFiles") and m.params.!.text.contains("**/*.bsl");
             } else if (method == "textDocument/publishDiagnostics") {
-                if (m.params.?.text.contains("dep.bsl")) (dep_seen.push(al, m.params.?.text) catch |cause| return cause) else others += 1;
+                if (m.params.!.text.contains("dep.bsl")) (try dep_seen.push(al, m.params.!.text)) else others += 1;
             }
         }
-        #expect(registered) catch |cause| return cause;
-        #expect(others == 0) catch |cause| return cause; // main.bsl 和 std 的文件没诊断、以前也没发过：不发
-        #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]")) catch |cause| return cause;
+        try #expect(registered);
+        try #expect(others == 0); // main.bsl 和 std 的文件没诊断、以前也没发过：不发
+        try #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]"));
     };
     const result = run_checks();
     r.deinit(a);
@@ -1016,9 +1016,9 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
 
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
     const a = testing.allocator();
-    const lib = process.env_var(a, "BASALT_LIB") catch |cause| return cause;
+    const lib = try process.env_var(a, "BASALT_LIB");
     if (lib == null) return; // 不是 basalt test 起的（找不到 LLVM 的库）：跳过
-    mem.free(a, lib.?);
+    mem.free(a, lib.!);
     var server = Server.init(io.blocking(), a);
     server.debounce_ms = 0; // 备注当场收：确定先后
 
@@ -1051,17 +1051,17 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
-        while (r.next(a, .content_length) catch |cause| return cause) |body| {
-            const m = json.parse(Seen, al, body, .{}) catch |cause| return cause;
+        while (try r.next(a, .content_length)) |body| {
+            const m = try json.parse(Seen, al, body, .{});
             if (m.method) |name| {
-                if (name == "textDocument/publishDiagnostics" and m.params.?.text.contains("vec.bsl")) (seen.push(al, m.params.?.text) catch |cause| return cause);
+                if (name == "textDocument/publishDiagnostics" and m.params.!.text.contains("vec.bsl")) (try seen.push(al, m.params.!.text));
             }
         }
         // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
-        #expect(seen.items.len == 3) catch |cause| return cause;
-        #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized")) catch |cause| return cause;
-        #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer")) catch |cause| return cause;
-        #expect(seen.items[2].contains("\"diagnostics\":[]")) catch |cause| return cause;
+        try #expect(seen.items.len == 3);
+        try #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized"));
+        try #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer"));
+        try #expect(seen.items[2].contains("\"diagnostics\":[]"));
     };
     const result = run_checks();
     r.deinit(a);
@@ -1086,7 +1086,7 @@ const Staged = struct {
 
     pub fn read(self: *Staged, buf: []u8) io.Error!usize {
         if (!self.switched) {
-            const n = self.first.read(buf) catch |cause| return cause;
+            const n = try self.first.read(buf);
             if (n > 0) return n;
             self.switched = true;
             if (self.settle) |sv| sv.settle();

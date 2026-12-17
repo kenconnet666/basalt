@@ -80,11 +80,11 @@ fn u64_at(b: []const u8, off: usize) Error!u64 {
 // 解析整个文件（字符串指回 data：data 要活得比结果久）
 pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     if (data.len < 32) return error.bad_macho;
-    const magic = u32_at(data, 0) catch |err| return err;
+    const magic = try u32_at(data, 0);
     if (magic == 0xbebafeca or magic == 0xcafebabe) return error.unsupported; // 通用二进制
     if (magic != 0xfeedfacf) return error.bad_macho; // 只认 64 位小端
-    const ncmds = u32_at(data, 16) catch |err| return err;
-    const command_end = 32 + ((u32_at(data, 20) catch |err| return err) as usize);
+    const ncmds = try u32_at(data, 16);
+    const command_end = 32 + ((try u32_at(data, 20)) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs: List(Section) = .{};
     const run_parse: Fn() Error!MachO = || => {
@@ -92,23 +92,23 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
         var at: usize = 32;
         var i: u32 = 0;
         while (i < ncmds) : (i += 1) {
-            const cmd = u32_at(data, at) catch |err| return err;
-            const size = (u32_at(data, at + 4) catch |err| return err) as usize;
+            const cmd = try u32_at(data, at);
+            const size = (try u32_at(data, at + 4)) as usize;
             if (size < 8 or at + size > command_end) return error.bad_macho;
             if (cmd == 0x19) { // LC_SEGMENT_64
                 if (size < 72) return error.bad_macho;
                 var seg: [16]u8 = undefined;
                 for k in [0..16) { seg[k] = data[at + 8 + k]; }
-                const vmaddr = u64_at(data, at + 24) catch |err| return err;
-                const nsects = (u32_at(data, at + 64) catch |err| return err) as usize;
+                const vmaddr = try u64_at(data, at + 24);
+                const nsects = (try u32_at(data, at + 64)) as usize;
                 if (cstr(&seg) == "__TEXT") {
                     out.text_vmaddr = vmaddr;
-                    out.text_size = u64_at(data, at + 32) catch |err| return err;
+                    out.text_size = try u64_at(data, at + 32);
                 }
                 var s = at + 72;
                 for _ in [0..nsects) {
                     if (s + 80 > at + size) return error.bad_macho;
-                    var sec = Section{ .segment = seg, .name = undefined, .addr = u64_at(data, s + 32) catch |err| return err, .size = u64_at(data, s + 40) catch |err| return err, .offset = u32_at(data, s + 48) catch |err| return err };
+                    var sec = Section{ .segment = seg, .name = undefined, .addr = try u64_at(data, s + 32), .size = try u64_at(data, s + 40), .offset = try u32_at(data, s + 48) };
                     for k in [0..16) { sec.name[k] = data[s + k]; }
                     var sg: [16]u8 = undefined;
                     for k in [0..16) { sg[k] = data[s + 16 + k]; }
@@ -216,17 +216,17 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     #expect(m.sections.len == 2) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     var other = parse(a, f.items) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect(m.matches(&other)) catch |err| return err;
+        try #expect(m.matches(&other));
         other.uuid[4] ^= 1;
-        #expect(!m.matches(&other)) catch |err| return err;
-        #expect(m.section("__DWARF", "__debug_info") == "ABCD") catch |err| return err;
-        #expect(m.section("__DWARF", "__debug_line").len == 0) catch |err| return err;
-        #expect(m.dwarf_sections().info == "ABCD") catch |err| return err;
+        try #expect(!m.matches(&other));
+        try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
+        try #expect(m.section("__DWARF", "__debug_line").len == 0);
+        try #expect(m.dwarf_sections().info == "ABCD");
         // 不是 Mach-O
         if (parse(a, "not a mach-o file, just text........")) |_| {
-            #expect(false) catch |err| return err;
+            try #expect(false);
         } else |e| {
-            #expect(e == error.bad_macho) catch |err| return err;
+            try #expect(e == error.bad_macho);
         }
     };
     const result = run_checks();

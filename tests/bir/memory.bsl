@@ -66,12 +66,12 @@ fn maybe(x: u32, keep: bool) ?u32 {
 
 @inline(.never)
 fn unwrap(x: ?u32) u32 {
-    return x.?;
+    return x.!;
 }
 
 @inline(.never)
 fn read_ptr(x: ?*const u32) u32 {
-    return x.?.*;
+    return x.!.*;
 }
 
 @inline(.never)
@@ -89,7 +89,7 @@ fn lookup(items: []const u32, i: usize) Problem!u32 {
 
 @inline(.never)
 fn relay_error(items: []const u32, i: usize) Problem!u32 {
-    const value = lookup(items, i) catch |cause| return cause;
+    const value = try lookup(items, i);
     return value + 1;
 }
 
@@ -105,7 +105,7 @@ fn ensure(present: bool) Problem!void {
 
 @inline(.never)
 fn forward(present: bool) Problem!void {
-    ensure(present) catch |cause| return cause;
+    try ensure(present);
 }
 
 @inline(.never)
@@ -139,7 +139,7 @@ fn recover(items: []const u32, i: usize) ?u32 {
 
 pub fn main() anyerror!void {
     const alloc = mem.c_allocator();
-    var args = io.process.args(alloc) catch |cause| return cause;
+    var args = try io.process.args(alloc);
     const n = args.list.len;
     args.deinit(alloc);
     var packet = Packet{ .tag = 5, .count = 35 };
@@ -153,12 +153,12 @@ pub fn main() anyerror!void {
     if (raw(items.ptr, 4) != 6 or at(items, 4) != 6) return error.raw;
     if (maybe(12, false)) |_| return error.none;
     if (unwrap(maybe(42, true)) != 42 or read_ptr(&items[1]) != 9) return error.some;
-    if (narrow(99) != 99 or (relay_error(items, 1) catch |cause| return cause) != 10) return error.normal;
+    if (narrow(99) != 99 or (try relay_error(items, 1)) != 10) return error.normal;
     if (relay_error(items, 5)) |_| return error.unexpected else |err| {
         if (err != error.missing) return error.wrong;
     }
     if (force(items, 2) != 3 or !absent(null) or absent(1)) return error.condition;
-    forward(true) catch |cause| return cause;
+    try forward(true);
     if (forward(false)) |_| return error.success else |err| {
         if (err != error.missing) return error.wrong;
     }
@@ -173,6 +173,6 @@ pub fn main() anyerror!void {
     if (n == 4) io.println($"optional {unwrap(null)}");
     if (n == 5) io.println($"pointer {read_ptr(null)}");
     if (n == 6) io.println($"cast {narrow(256)}");
-    if (n == 7) _ = relay_error(items, 10) catch |cause| return cause;
+    if (n == 7) _ = try relay_error(items, 10);
     if (n == 8) io.println($"force {force(items, 10)}");
 }

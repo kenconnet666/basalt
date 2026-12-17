@@ -49,7 +49,7 @@ pub fn main() void {
         arena.deinit();
         return;
     };
-    const items = v.get("items").?;
+    const items = v.get("items").!;
     io.println($"value: {v.object.len} members, items has {items.array.len}");
     report("plain json", a, text, .{});
     report("unclosed comment", a, "{\"name\": \"x\" /* 没关上", .{ .jsonc = true });

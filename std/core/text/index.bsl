@@ -133,7 +133,7 @@ pub fn encode(cp_in: u32, buf: *[4]u8) usize {
 fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!void {
     var buf: [4]u8 = undefined;
     const n = encode(cp, &buf);
-    out.append_slice(a, buf[0..n]) catch |err| return err;
+    try out.append_slice(a, buf[0..n]);
 }
 
 // ---------------------------------------------------------------- 表（tools/gen_ucd.py 的格式）
@@ -792,24 +792,24 @@ fn ccc(cp: u32) u32 {
 fn decompose_into(a: mem.Allocator, out: *collections.List(u32), cp: u32, compat: bool) mem.Error!void {
     if (cp >= s_base and cp < s_base + s_count) {
         const i = cp - s_base;
-        out.push(a, l_base + i / n_count) catch |err| return err;
-        out.push(a, v_base + (i % n_count) / t_count) catch |err| return err;
-        if (i % t_count != 0) (out.push(a, t_base + i % t_count) catch |err| return err);
+        try out.push(a, l_base + i / n_count);
+        try out.push(a, v_base + (i % n_count) / t_count);
+        if (i % t_count != 0) (try out.push(a, t_base + i % t_count));
         return;
     }
     if (compat and cp >= 0xA0) { // 最小的是 U+00A0（不换行的空格 → 空格）
         if (map_lookup(kdecomp_table, cp)) |seq| {
-            for k in [0..seq.len) { (out.push(a, seq.at(k)) catch |err| return err); }
+            for k in [0..seq.len) { (try out.push(a, seq.at(k))); }
             return;
         }
     }
     if (cp >= 0xC0) {
         if (map_lookup(decomp_table, cp)) |seq| {
-            for k in [0..seq.len) { (out.push(a, seq.at(k)) catch |err| return err); }
+            for k in [0..seq.len) { (try out.push(a, seq.at(k))); }
             return;
         }
     }
-    out.push(a, cp) catch |err| return err;
+    try out.push(a, cp);
 }
 
 // 两个码点能合成的（主合成字）；不能是 null
@@ -854,7 +854,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     var out: collections.List(u8) = .{};
     const run_normalize: Fn() mem.Error![]u8 = || => {
         if (form == .nfd or form == .nfkd) {
-            for cp in xs { (push_utf8(a, &out, cp) catch |err| return err); }
+            for cp in xs { (try push_utf8(a, &out, cp)); }
             return out.to_owned_slice(a);
         }
         // 规范合成：起始字符和后面没被挡住的字符能合成就合成（中间有组合类 0 或不小于它的字符就挡住了）
@@ -877,7 +877,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
             xs[n] = cp;
             n += 1;
         }
-        for cp in xs[0..n] { (push_utf8(a, &out, cp) catch |err| return err); }
+        for cp in xs[0..n] { (try push_utf8(a, &out, cp)); }
         return out.to_owned_slice(a);
     };
     const outcome = run_normalize();
@@ -891,7 +891,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
 fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) mem.Error![]u8 {
     var out: collections.List(u8) = .{};
     const run_map_case: Fn() mem.Error![]u8 = || => {
-        out.ensure_capacity(a, s.len) catch |err| return err;
+        try out.ensure_capacity(a, s.len);
         const lower = t.ptr == lower_table.ptr;
         var drop_dot = false; // 土耳其语的小写：I 和后面的 U+0307 并成了 i，那个 U+0307 不要
         var it = chars(s);
@@ -899,13 +899,13 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
             const start = it.pos;
             const cp = it.next() orelse break;
             if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
-                push_utf8(a, &out, 0x3C2) catch |err| return err;
+                try push_utf8(a, &out, 0x3C2);
                 continue;
             }
             if (turkic) { // SpecialCasing.txt 里 tr / az 的几条
                 if (lower and cp == 'I') {
                     drop_dot = dot_follows(s, it.pos); // Before_Dot：İ 是 i，不然是 ı
-                    push_utf8(a, &out, if (drop_dot) 'i' else 0x131) catch |err| return err;
+                    try push_utf8(a, &out, if (drop_dot) 'i' else 0x131);
                     continue;
                 }
                 if (lower and cp == 0x307 and drop_dot) {
@@ -913,21 +913,21 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
                     continue;
                 }
                 if (lower and cp == 0x130) { // İ → i
-                    out.push(a, 'i') catch |err| return err;
+                    try out.push(a, 'i');
                     continue;
                 }
                 if (!lower and cp == 'i') { // i → İ
-                    push_utf8(a, &out, 0x130) catch |err| return err;
+                    try push_utf8(a, &out, 0x130);
                     continue;
                 }
             }
             if (cp < 0x80) {
                 const b = cp as u8;
-                out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b) catch |err| return err;
+                try out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b);
             } else if (map_lookup(t, cp)) |seq| {
-                for k in [0..seq.len) { (push_utf8(a, &out, seq.at(k)) catch |err| return err); }
+                for k in [0..seq.len) { (try push_utf8(a, &out, seq.at(k))); }
             } else {
-                push_utf8(a, &out, cp) catch |err| return err;
+                try push_utf8(a, &out, cp);
             }
         }
         return out.to_owned_slice(a);
@@ -1041,7 +1041,7 @@ pub fn eql_fold(x: []const u8, y: []const u8) bool {
         const b = fy.next();
         if (a == null and b == null) return true;
         if (a == null or b == null) return false;
-        if (a.? != b.?) return false;
+        if (a.! != b.!) return false;
     }
 }
 

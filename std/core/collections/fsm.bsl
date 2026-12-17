@@ -248,14 +248,14 @@ const DoorMachine = Machine(Door, DoorEvent, &.{
 test "状态机：平的转移表，不合法的事件报错、状态不变" {
     var d = DoorMachine.init(.closed);
     const t = d.fire(.open) catch return error.invalid_transition;
-    #expect(t.from == .closed and t.to == .opened and d.state == .opened) catch |err| return err;
-    #expect(!d.can(.lock) and d.can(.close)) catch |err| return err;
-    #expect_error(error.invalid_transition, d.fire(.lock)) catch |err| return err;
-    #expect(d.state == .opened) catch |err| return err;
+    try #expect(t.from == .closed and t.to == .opened and d.state == .opened);
+    try #expect(!d.can(.lock) and d.can(.close));
+    try #expect_error(error.invalid_transition, d.fire(.lock));
+    try #expect(d.state == .opened);
     _ = d.fire(.close) catch return error.invalid_transition;
     _ = d.fire(.lock) catch return error.invalid_transition;
-    #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null) catch |err| return err;
-    #expect(DoorMachine.next(.locked, .unlock) == .closed) catch |err| return err;
+    try #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null);
+    try #expect(DoorMachine.next(.locked, .unlock) == .closed);
 }
 
 // 层次：moving 有 walk、run 两个子状态；stop 写在 moving 上，两个子状态都能用；进 moving 落到 walk
@@ -297,12 +297,12 @@ test "状态机：层次——子状态继承父状态的转移，进复合状�
     var m = BodyMachine.init(.idle);
     var log = Log{};
     _ = m.fire_with(.go, &log) catch return error.invalid_transition; // idle → moving（落到 walk）：-idle +moving +walk
-    #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle)) catch |err| return err;
+    try #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle));
     _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // walk → run：-walk +run（不退 moving）
     _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // run → run：自己转到自己，退出再进入
     _ = m.fire_with(.stop, &log) catch return error.invalid_transition; // stop 写在 moving 上：-run -moving +idle
     const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
-    #expect(log.n == want.len) catch |err| return err;
-    for w, i in want, [0..) { (#expect(log.buf[i] == w) catch |err| return err); }
-    #expect(BodyMachine.init(.moving).state == .walk) catch |err| return err;
+    try #expect(log.n == want.len);
+    for w, i in want, [0..) { (try #expect(log.buf[i] == w)); }
+    try #expect(BodyMachine.init(.moving).state == .walk);
 }

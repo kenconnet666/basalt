@@ -29,17 +29,17 @@ fn sq(x: i32) i32 {
 }
 
 test "平方" for c in squares {
-    #expect(sq(c.input) == c.want) catch |err| return err;
+    try #expect(sq(c.input) == c.want);
 }
 
 test "解构" for .{ .input, .want = expected } in squares {
-    #expect(sq(input) == expected) catch |err| return err;
+    try #expect(sq(input) == expected);
 }
 
 test "指针" for *w in &words {
-    #expect(w.*.len > 0) catch |err| return err;
+    try #expect(w.*.len > 0);
 }
 
 test "普通的测试照旧" {
-    #expect(sq(4) == 16) catch |err| return err;
+    try #expect(sq(4) == 16);
 }

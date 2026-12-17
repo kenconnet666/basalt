@@ -42,7 +42,7 @@ fn warn_imports(c: *Checker) void {
     }
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
-        const imp = s.decl.?.data.import_decl;
+        const imp = s.decl.!.data.import_decl;
         const name = if (imp.items.len == 0) bound_name(imp) else text_of(c, s.span);
         s.used = named.contains(name) or w.allowed("S102", s.span);
     }
@@ -50,13 +50,13 @@ fn warn_imports(c: *Checker) void {
     var unused_items: HashMap(*ast.Node, usize) = .{};
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
-        const k = s.decl.?;
+        const k = s.decl.!;
         unused_items.put(c.al(), k, (unused_items.get(k) orelse 0) + 1).!;
     }
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
         c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used").!);
-        remove_import(c, s.decl.?, s.span, unused_items.get(s.decl.?) orelse 1);
+        remove_import(c, s.decl.!, s.span, unused_items.get(s.decl.!) orelse 1);
     }
     for g in c.globs.items {
         if (g.used or g.decl.is_pub) continue; // pub import .x.* 是转出给别人用的，不报
@@ -146,7 +146,7 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
                 seen.push(c.al(), t.name).!;
             }
         } else if (t.tag == "return") {
-            const nothing = ret != null and ret.?.data == .ident and (ret.?.data.ident == "void" or ret.?.data.ident == "noreturn");
+            const nothing = ret != null and ret.!.data == .ident and (ret.!.data.ident == "void" or ret.!.data.ident == "noreturn");
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@return'");
             } else if (nothing) {

@@ -243,7 +243,7 @@ pub const Queue(T: type) = struct {
     // 最多放 capacity 个（capacity > 0）
     pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
         if (capacity == 0) #panic("io.Queue.init: the capacity must be at least 1");
-        return .{ .items = mem.alloc(a, T, capacity) catch |err| return err };
+        return .{ .items = try mem.alloc(a, T, capacity) };
     }
 
     // 还在里面的值不管（有要放的东西的话先取完）

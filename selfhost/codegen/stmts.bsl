@@ -17,7 +17,7 @@ import .coro;
 import .coverage;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
-    const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
+    const saved = debug.enter_block(e, blk, blk == e.cur.!.body.!);
     // lambda跑的次数和外面不一样（在 fn 的循环里）；贴进来的 fn 本身不算（体由只转一圈的循环体计）
     push_scope(e);
     const items = blk.stmts.items;
@@ -42,7 +42,7 @@ fn push_scope(e: *Emitter) void {
 }
 
 fn pop_scope(e: *Emitter) void {
-    e.cleanups.items = e.cleanups.items[0..e.scopes.pop().?];
+    e.cleanups.items = e.cleanups.items[0..e.scopes.pop().!];
 }
 
 // if / while 的体：自己一层作用域
@@ -107,7 +107,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const vol = hir.is_volatile(x.lhs);
             const cur = e.load_as(dst, x.lhs.ty, vol);
             const rhs = exprs.emit(e, x.rhs);
-            e.store_as(dst, x.lhs.ty, .{ .a = exprs.binop(e, x.op, x.lhs.ty, cur.a.?, rhs.a.?, x.rhs.ty, s.span) }, vol);
+            e.store_as(dst, x.lhs.ty, .{ .a = exprs.binop(e, x.op, x.lhs.ty, cur.a.!, rhs.a.!, x.rhs.ty, s.span) }, vol);
         },
         .block => |blk| block(e, blk),
         .if_ => |x| {
@@ -115,7 +115,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const then = e.new_block("if.then");
             const end = e.new_block("if.end");
             const els = if (x.otherwise != null) e.new_block("if.else") else end;
-            _ = coverage.cond_br(e, cv.?, then, els, x.cond);
+            _ = coverage.cond_br(e, cv.!, then, els, x.cond);
             e.at_end(then);
             coverage.count_at(e, x.then, x.then.span);
             stmt_scoped(e, x.then);
@@ -145,8 +145,8 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
         .switch_ => |sw| switch_stmt(e, s.span, sw),
         .same_len => |x| {
             if (!e.opts.checks) return;
-            const a = exprs.value(e, x.a).a.?;
-            const b = exprs.value(e, x.b).a.?;
+            const a = exprs.value(e, x.a).a.!;
+            const b = exprs.value(e, x.b).a.!;
             same_len(e, a, b, s.span);
         },
         .err_trace => |begin| err_trace(e, begin, s.span),
@@ -171,7 +171,7 @@ pub fn err_trace(e: *Emitter, begin: bool, span: Span) void {
     const p = e.ptr_t();
     const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
     e.zext_param(f.func, 0);
-    const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.?.display) });
+    const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display) });
     e.zext_arg(call, 0);
 }
 
@@ -188,7 +188,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     e.br(cond);
     e.at_end(cond);
     if (w.cond) |cx| {
-        _ = coverage.cond_br(e, exprs.value(e, cx).a.?, body, end, cx);
+        _ = coverage.cond_br(e, exprs.value(e, cx).a.!, body, end, cx);
     } else {
         e.br(body);
     }
@@ -200,7 +200,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     }
     if (!e.terminated()) {
         const back = e.api.build_br(e.b, if (w.once) end else cont);
-        if (md != null and w.cont == null and !w.once) set_loop(e, back, md.?); // 回到开头的那条边
+        if (md != null and w.cont == null and !w.once) set_loop(e, back, md.!); // 回到开头的那条边
     }
     if (w.cont) |cs| {
         e.at_end(cont);
@@ -278,7 +278,7 @@ fn jump(e: *Emitter, target: *hir.While, is_break: bool) void {
 }
 
 fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
-    const f = e.cur.?;
+    const f = e.cur.!;
     if (r.value) |x| {
         const tail = switch (x.data) {
             .call => |cl| cl.tail,
@@ -291,14 +291,14 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
         }
     }
     // 返回值先算好，再跑 清理操作。任务的结果写进 promise 的第 0 个字段
-    const task = e.coro != null and e.coro.?.task != null;
+    const task = e.coro != null and e.coro.!.task != null;
     const out = coro.result_slot(e);
     var v: Val = .{};
     if (r.value) |x| {
-        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, out.?) else v = exprs.emit(e, x);
-        if (task and e.cat(x.ty) != .aggregate) e.store(out.?, x.ty, v);
+        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, out.!) else v = exprs.emit(e, x);
+        if (task and e.cat(x.ty) != .aggregate) e.store(out.!, x.ty, v);
     }
-    const rt = f.ty.?.data.function.ret;
+    const rt = f.ty.!.data.function.ret;
     run_cleanups(e, 0, r.errors);
     if (e.terminated()) return;
     // 返回的表达式走不到后面（noreturn 的调用、break）：生成在没有前驱的块里，值用 poison 占位
@@ -329,9 +329,9 @@ pub fn return_value(e: *Emitter, rt: *types.Type, v: Val) void {
 fn tail_return(e: *Emitter, x: *hir.Expr) void {
     e.last_call = null;
     _ = exprs.emit(e, x);
-    const ci = e.last_call.?;
+    const ci = e.last_call.!;
     e.api.set_tail_call_kind(ci, .must_tail);
-    const bb = e.api.get_instruction_parent(ci).?;
+    const bb = e.api.get_instruction_parent(ci).!;
     while (e.api.get_last_instruction(bb)) |last| {
         if (last == ci) break;
         e.api.instruction_erase_from_parent(last);
@@ -357,7 +357,7 @@ fn hint_weight(h: hir.Hint) u32 {
 pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []const $Case, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint) void {
     const kt = e.api.type_of(key);
     const it = types.int_repr(ty);
-    const sg = it != null and it.?.data.int.is_signed;
+    const sg = it != null and it.!.data.int.is_signed;
     const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
     var big: List(BigRange) = .{};
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
@@ -419,7 +419,7 @@ pub fn missing_case(e: *Emitter, span: Span) void {
 }
 
 fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
-    const key = exprs.value(e, sw.subject).a.?;
+    const key = exprs.value(e, sw.subject).a.!;
     const dflt = e.new_block("switch.default");
     const end = e.new_block("switch.end");
     const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len).!;

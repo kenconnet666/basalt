@@ -79,7 +79,7 @@ pub fn main() void {
     show(null);
     io.println("");
     const some: ?u32 = 5;
-    if (some.? != 5) io.println("wrong");
+    if (some.! != 5) io.println("wrong");
     var other: i32 = 1;
     const pa: ?*i32 = &answer;
     const none: ?*i32 = null;
@@ -98,7 +98,7 @@ pub fn main() void {
     const n3 = mutable_or_fail(false, buf[0..]) catch "failed";
     io.println($"widen {n1} {n2} {n3}");
     const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
-    io.println($"ro {ro.?}");
+    io.println($"ro {ro.!}");
     io.println($"picked {#tag_name(pick(true) catch .green)} {#tag_name(pick(false) catch .red)}");
     io.println($"caught {digits_or_null("42") orelse 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) orelse 0} {(maybe_digits("") catch null) orelse 9}");
 }
@@ -123,7 +123,7 @@ fn digits_or_null(s: []const u8) ?u32 {
 
 fn maybe_digits(s: []const u8) ParseError!?u32 {
     if (s.len == 0) return null;
-    return digits(s) catch |err| return err;
+    return try digits(s);
 }
 
 // E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）

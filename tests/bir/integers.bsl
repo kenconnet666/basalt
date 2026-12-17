@@ -65,7 +65,7 @@ fn product(a: i32, b: i32) i32 {
 
 pub fn main() anyerror!void {
     const alloc = mem.c_allocator();
-    var args = io.process.args(alloc) catch |err| return err;
+    var args = try io.process.args(alloc);
     const b = args.list.len as i32;
     args.deinit(alloc);
     const a: i32 = 2147483647;

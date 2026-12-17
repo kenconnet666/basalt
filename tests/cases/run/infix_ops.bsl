@@ -75,7 +75,7 @@ fn parse(x: i32) error{bad}!i32 {
 }
 
 fn via_try(x: i32) error{bad}!i32 {
-    const parsed = parse(x) catch |err| return err;
+    const parsed = try parse(x);
     return parsed |> add(1);
 }
 

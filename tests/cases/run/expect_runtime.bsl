@@ -49,7 +49,7 @@ fn read_item(n: u32) u32 | !ReadError | !NetworkError | null {
 }
 
 pub fn main() anyerror!void {
-    #expect(true) catch |err| return err;
+    try #expect(true);
     const min: i64 = -9223372036854775808;
     const max: u64 = 0xffffffffffffffff;
     failed(#expect(min == 0));
@@ -74,9 +74,9 @@ pub fn main() anyerror!void {
     failed(#expect(a[0..] == b[0..]));
     // 失败后打印的值仍是第一次比较时的值，短路右侧也不能为报告而执行。
     failed(#expect(record(1) >= record(2)));
-    #expect(calls == 12 or record(3) != 0) catch |err| return err;
-    #expect(&a != &b) catch |err| return err;
-    #expect_error(error.missing, read_item(0)) catch |err| return err;
+    try #expect(calls == 12 or record(3) != 0);
+    try #expect(&a != &b);
+    try #expect_error(error.missing, read_item(0));
     failed(#expect_error(error.missing, read_item(1)));
     failed(#expect_error(error.missing, read_item(2)));
     failed(#expect_error(error.missing, read_item(3)));

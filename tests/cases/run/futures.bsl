@@ -21,37 +21,37 @@ fn fail(fs: io.Io) Boom!u32 {
 }
 
 fn nap(fs: io.Io, ms: u64, tag: u32) io.Canceled!u32 {
-    fs.sleep(.from_ms(ms)) catch |err| return err;
+    try fs.sleep(.from_ms(ms));
     return tag;
 }
 
 fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) anyerror!void {
-    const sq = io.future(fs, a, square, .{7 as u32}) catch |err| return err;
-    #expect(sq.wait() == 49) catch |err| return err;
+    const sq = try io.future(fs, a, square, .{7 as u32});
+    try #expect(sq.wait() == 49);
 
-    const bad = io.future(fs, a, fail, .{fs}) catch |err| return err;
-    #expect_error(error.boom, bad.wait()) catch |err| return err;
+    const bad = try io.future(fs, a, fail, .{fs});
+    try #expect_error(error.boom, bad.wait());
 
     // 慢的 200 ms、快的 1 ms：select 给快的那个
-    const slow = io.future(fs, a, nap, .{ fs, 200 as u64, 1 as u32 }) catch |err| return err;
-    const fast = io.future(fs, a, nap, .{ fs, 1 as u64, 2 as u32 }) catch |err| return err;
+    const slow = try io.future(fs, a, nap, .{ fs, 200 as u64, 1 as u32 });
+    const fast = try io.future(fs, a, nap, .{ fs, 1 as u64, 2 as u32 });
     const pick = [_]io.Selectable{ slow.selectable(), fast.selectable() };
-    const first = io.select(fs, a, &pick) catch |err| return err;
-    #expect(first == 1) catch |err| return err;
-    #expect(fast.is_done()) catch |err| return err;
+    const first = try io.select(fs, a, &pick);
+    try #expect(first == 1);
+    try #expect(fast.is_done());
     // 已经做完的：马上返回它
-    #expect((io.select(fs, a, &pick) catch |err| return err) == 1) catch |err| return err;
-    #expect((fast.wait() catch |err| return err) == 2) catch |err| return err;
+    try #expect((try io.select(fs, a, &pick)) == 1);
+    try #expect((try fast.wait()) == 2);
     if (evented) {
         slow.cancel(); // 事件版：正在睡的马上醒，拿到 error.canceled
-        #expect_error(error.canceled, slow.wait()) catch |err| return err;
+        try #expect_error(error.canceled, slow.wait());
     } else {
-        #expect((slow.wait() catch |err| return err) == 1) catch |err| return err; // 阻塞版的线程打不断：等它睡完
+        try #expect((try slow.wait()) == 1); // 阻塞版的线程打不断：等它睡完
     }
 }
 
 test "阻塞版" {
-    exercise(io.blocking(), testing.allocator(), false) catch |err| return err;
+    try exercise(io.blocking(), testing.allocator(), false);
 }
 
 fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
@@ -62,7 +62,7 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    var ev = io.Evented.init(a, .{}) catch |err| return err;
+    var ev = try io.Evented.init(a, .{});
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     #expect(!failed) catch |err| { ev.deinit(); return err; };

@@ -44,10 +44,10 @@ pub const RsaPublicKey = struct {
     // PKCS#1 的 RSAPublicKey：SEQUENCE { INTEGER n, INTEGER e }
     pub fn from_pkcs1_der(der: []const u8) RsaError!RsaPublicKey {
         var r = Der{ .s = der };
-        var seq = Der{ .s = r.take(0x30) catch |err| return err };
+        var seq = Der{ .s = try r.take(0x30) };
         if (r.s.len != 0) return error.bad_encoding;
-        const n = seq.integer() catch |err| return err;
-        const e = seq.integer() catch |err| return err;
+        const n = try seq.integer();
+        const e = try seq.integer();
         if (seq.s.len != 0) return error.bad_encoding;
         return from_components(n, e);
     }
@@ -81,7 +81,7 @@ const Der = struct {
 
     // 正的 INTEGER（去掉补的那个前导 0）
     fn integer(self: *Der) RsaError![]const u8 {
-        const v = self.take(0x02) catch |err| return err;
+        const v = try self.take(0x02);
         if (v.len == 0 or v[0] & 0x80 != 0) return error.bad_encoding;
         return v;
     }
@@ -139,32 +139,32 @@ pub const RsaPrivateKey = struct {
     // PKCS#1 的 RSAPrivateKey（SEQUENCE { 0, n, e, d, p, q, dp, dq, qinv }）或者包着它的 PKCS#8
     pub fn from_der(der: []const u8) RsaError!RsaPrivateKey {
         var r = Der{ .s = der };
-        var seq = Der{ .s = r.take(0x30) catch |err| return err };
-        const ver = seq.integer_any() catch |err| return err;
+        var seq = Der{ .s = try r.take(0x30) };
+        const ver = try seq.integer_any();
         if (ver.len != 1 or ver[0] != 0) return error.bad_encoding;
         if (seq.s.len > 0 and seq.s[0] == 0x30) {
             // PKCS#8：AlgorithmIdentifier（rsaEncryption）、OCTET STRING 里是 PKCS#1
-            var alg = Der{ .s = seq.take(0x30) catch |err| return err };
-            const oid = alg.take(0x06) catch |err| return err;
+            var alg = Der{ .s = try seq.take(0x30) };
+            const oid = try alg.take(0x06);
             if (!(oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")) return error.unsupported_key;
-            return from_der(seq.take(0x04) catch |err| return err);
+            return from_der(try seq.take(0x04));
         }
-        const n = seq.integer() catch |err| return err;
-        const e = seq.integer() catch |err| return err;
-        _ = seq.integer() catch |err| return err; // d：用 CRT 的几个
-        const pp = seq.integer() catch |err| return err;
-        const qq = seq.integer() catch |err| return err;
-        const dp = seq.integer() catch |err| return err;
-        const dq = seq.integer() catch |err| return err;
-        const qinv = seq.integer() catch |err| return err;
-        var sk = RsaPrivateKey{ .pk = RsaPublicKey.from_components(n, e) catch |err| return err, .p = undefined, .q = undefined, .dp = undefined, .dq = undefined, .qinv = undefined, .hl = 0 };
+        const n = try seq.integer();
+        const e = try seq.integer();
+        _ = try seq.integer(); // d：用 CRT 的几个
+        const pp = try seq.integer();
+        const qq = try seq.integer();
+        const dp = try seq.integer();
+        const dq = try seq.integer();
+        const qinv = try seq.integer();
+        var sk = RsaPrivateKey{ .pk = try RsaPublicKey.from_components(n, e), .p = undefined, .q = undefined, .dp = undefined, .dq = undefined, .qinv = undefined, .hl = 0 };
         sk.hl = (strip(pp).len + 7) / 8;
         if (sk.hl == 0 or sk.hl > half_limbs or (strip(qq).len + 7) / 8 > sk.hl) return error.unsupported_key;
-        load(&sk.p, pp) catch |err| return err;
-        load(&sk.q, qq) catch |err| return err;
-        load(&sk.dp, dp) catch |err| return err;
-        load(&sk.dq, dq) catch |err| return err;
-        load(&sk.qinv, qinv) catch |err| return err;
+        try load(&sk.p, pp);
+        try load(&sk.q, qq);
+        try load(&sk.dp, dp);
+        try load(&sk.dq, dq);
+        try load(&sk.qinv, qinv);
         return sk;
     }
 
@@ -309,7 +309,7 @@ pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPriva
     em[ps_end] = 0;
     for i in [0..info.len) { em[ps_end + 1 + i] = info[i]; }
     for i in [0..H.digest_len) { em[k - H.digest_len + i] = digest[i]; }
-    sk.private_op(out[0..k], em[0..k]) catch |err| return err;
+    try sk.private_op(out[0..k], em[0..k]);
     return out[0..k];
 }
 
@@ -342,7 +342,7 @@ pub fn sign_pss(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey
     if (unused != 0) em[0] &= 0xff >> unused;
     for i in [0..hlen) { em[db_len + i] = mh[i]; }
     em[em_len - 1] = 0xbc;
-    sk.private_op(out[0..k], em_full[0..k]) catch |err| return err;
+    try sk.private_op(out[0..k], em_full[0..k]);
     return out[0..k];
 }
 
@@ -357,7 +357,7 @@ fn digest_info(H: type) []const u8 {
 pub fn verify_pkcs1v15(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em: [8 * max_limbs]u8 = undefined;
-    public_op(em[0..pk.k], sig, pk) catch |err| return err;
+    try public_op(em[0..pk.k], sig, pk);
     const info = digest_info(H);
     const t_len = info.len + H.digest_len;
     if (pk.k < t_len + 11) return error.signature_verification_failed;
@@ -391,7 +391,7 @@ fn mgf1_xor(H: type, out: []u8, seed: []const u8) void {
 pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em_full: [8 * max_limbs]u8 = undefined;
-    public_op(em_full[0..pk.k], sig, pk) catch |err| return err;
+    try public_op(em_full[0..pk.k], sig, pk);
     // emBits = 模数的位数 - 1；emLen = ceil(emBits / 8)
     const top = pk.n[pk.limbs - 1];
     const mod_bits = (pk.limbs - 1) * 64 + (64 - #clz(top) as usize);
@@ -432,57 +432,57 @@ import .kdf.{unhex};
 
 fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) anyerror!void {
     var der: [600]u8 = undefined;
-    const pk = RsaPublicKey.from_pkcs1_der(unhex(&der, der_hex)) catch |err| return err;
+    const pk = try RsaPublicKey.from_pkcs1_der(unhex(&der, der_hex));
     var digest: [H.digest_len]u8 = undefined;
     _ = unhex(&digest, digest_hex);
     var sb: [512]u8 = undefined;
     const v15 = unhex(&sb, v15_hex);
-    verify_pkcs1v15(H, v15, &digest, &pk) catch |err| return err;
-    #expect(if (verify_pss(H, v15, &digest, &pk)) |_| false else |_| true) catch |err| return err;
+    try verify_pkcs1v15(H, v15, &digest, &pk);
+    try #expect(if (verify_pss(H, v15, &digest, &pk)) |_| false else |_| true);
     var pb: [512]u8 = undefined;
     const pss = unhex(&pb, pss_hex);
-    verify_pss(H, pss, &digest, &pk) catch |err| return err;
-    #expect(if (verify_pkcs1v15(H, pss, &digest, &pk)) |_| false else |_| true) catch |err| return err;
+    try verify_pss(H, pss, &digest, &pk);
+    try #expect(if (verify_pkcs1v15(H, pss, &digest, &pk)) |_| false else |_| true);
     digest[0] ^= 1;
-    #expect(if (verify_pkcs1v15(H, v15, &digest, &pk)) |_| false else |_| true) catch |err| return err;
-    #expect(if (verify_pss(H, pss, &digest, &pk)) |_| false else |_| true) catch |err| return err;
+    try #expect(if (verify_pkcs1v15(H, v15, &digest, &pk)) |_| false else |_| true);
+    try #expect(if (verify_pss(H, pss, &digest, &pk)) |_| false else |_| true);
     digest[0] ^= 1;
     pb[100] ^= 0x10;
-    #expect(if (verify_pss(H, pss, &digest, &pk)) |_| false else |_| true) catch |err| return err;
+    try #expect(if (verify_pss(H, pss, &digest, &pk)) |_| false else |_| true);
 }
 
 test "RSA 验签：PKCS#1 v1.5 和 PSS（SHA-256、SHA-384），cryptography（OpenSSL）签的验得过，换了填充、改了哈希或者签名都验不过" {
-    rsa_case(Sha256, "3082010a028201010099e0c8828c83eaf479b46992d6ceea313d16e398f89be3a35823c53914732cfb37927f460cb6fb97de2da4b69f1c0b259bc574925dab22abb76c5a72d2a940d61e0c2c977a81a88579052569c3498b9e59c2c71a6f960c4ec9d577458c294912790b0660ef9404a82d0dbde3540c2619993368ba9188179de1de6f02e6f865370b26630dab2289ea95951432be3dd7d711002d3d84cd4ecd5e1f3de3a5f455b3633c666fefffc36687638a08c02b3c9b52040ee0a7bca010b27708441a58858655fe1797d9ea1c31ae6927c889eedab822fedf342f1e3266a55c0aa2a9a02930a84b9bfaac598a8cffc66e210591bf341d6b19554246ce22e44091c371a667bd0203010001",
+    try rsa_case(Sha256, "3082010a028201010099e0c8828c83eaf479b46992d6ceea313d16e398f89be3a35823c53914732cfb37927f460cb6fb97de2da4b69f1c0b259bc574925dab22abb76c5a72d2a940d61e0c2c977a81a88579052569c3498b9e59c2c71a6f960c4ec9d577458c294912790b0660ef9404a82d0dbde3540c2619993368ba9188179de1de6f02e6f865370b26630dab2289ea95951432be3dd7d711002d3d84cd4ecd5e1f3de3a5f455b3633c666fefffc36687638a08c02b3c9b52040ee0a7bca010b27708441a58858655fe1797d9ea1c31ae6927c889eedab822fedf342f1e3266a55c0aa2a9a02930a84b9bfaac598a8cffc66e210591bf341d6b19554246ce22e44091c371a667bd0203010001",
         "d318b749f5e628b0c97fadffbbc026aaee4abd4317dd3a6b908b0af09b315123",
         "675f41e1dcc5a060787be72c743ba10a58f8af7c4c75ab253b60a6702aa037c242ae0b79d1105afb659f90108c5070a3e4ebb6796daed6640a7863a0d63492f98f2de1ef2c65dcd5c268b48662d01cee8665aa60823106d754e00d346dc636448dd84e3f177741d49a7617d22da1929c873d0f62ab42f728b89497bd47350a464b53299ebd20bf25cf24392fd45e7c64872964aa73584deac1b176b13017c5ac8c0e8c5fade37e1c4f6a48a2e3e608eeeb1476bc3b8598f076085c06bf9c29b824b0c22de9cc0890b0a8ca3a45e3674de7f11eee665b16e677441faa6b64228248371452333b0a5a89250a6eb020e5888069b4d5d6e1d785f4e244233b1f0e9f",
-        "667742cb2c45d59322d887aa77bfd9f8419f06804598170304e01ed6e12f9549e0aa6ec88f2ac69401fdb67a96c46ad4a0ca13b7f1f26d90073e4e712474f63240e816057c03d4cef1d89819a25991e27758c2d405c5f84797c1d41d09ee8c775c6abce8ec696932e3c1cce4633947d909138d86045155f2708ec814a895aea44eb9398c1a6221e4f8b019ba462578e85b6946e1e1957fe2c23bb1815f13aab249f8dad340d602cb251a0638cdc0728b0d1018ad657eb2ca7801922a5ab83977f4144dec24ca758230dc22694ea0a96d4cfd56151217d858180e23a8ae4ac257781a606d1cf75cdff9a994585f4b280be3b05f504464767bbaff1d8629fec9ab") catch |err| return err;
-    rsa_case(Sha384, "3082010a0282010100a26657630213d566b11cef30367bb4c16d26c4aa95292aaac9ccf33b64349ec82e6703715a2516da20a2765b375ea7ad9728b24e2cc016f3958d1d55ed1e513fcfb30ea74d6ad6d63f08ad6f2a9e9c9954dc47390306d1e897772fdbec1d534d7a76051c3f2e290f83f766f868bb1ca888925dfa149fe9ad14acfd9ec5e8d00d233dcb3482bba4d13639dde9dea608d74726ca0e311f73730b77d4cac9077508e51bd77313dd1a5891966dee39ed990eec0c4852aff14a051548af8dacd7ebb347d2bc1fec6cfd5da9b706b235690905365917135314c5516d6480c8e77fc2a238218b6f6fe374ce0078ae851e3d289ea59f7e38d8281f4f7e5bdb6bf624369f0203010001",
+        "667742cb2c45d59322d887aa77bfd9f8419f06804598170304e01ed6e12f9549e0aa6ec88f2ac69401fdb67a96c46ad4a0ca13b7f1f26d90073e4e712474f63240e816057c03d4cef1d89819a25991e27758c2d405c5f84797c1d41d09ee8c775c6abce8ec696932e3c1cce4633947d909138d86045155f2708ec814a895aea44eb9398c1a6221e4f8b019ba462578e85b6946e1e1957fe2c23bb1815f13aab249f8dad340d602cb251a0638cdc0728b0d1018ad657eb2ca7801922a5ab83977f4144dec24ca758230dc22694ea0a96d4cfd56151217d858180e23a8ae4ac257781a606d1cf75cdff9a994585f4b280be3b05f504464767bbaff1d8629fec9ab");
+    try rsa_case(Sha384, "3082010a0282010100a26657630213d566b11cef30367bb4c16d26c4aa95292aaac9ccf33b64349ec82e6703715a2516da20a2765b375ea7ad9728b24e2cc016f3958d1d55ed1e513fcfb30ea74d6ad6d63f08ad6f2a9e9c9954dc47390306d1e897772fdbec1d534d7a76051c3f2e290f83f766f868bb1ca888925dfa149fe9ad14acfd9ec5e8d00d233dcb3482bba4d13639dde9dea608d74726ca0e311f73730b77d4cac9077508e51bd77313dd1a5891966dee39ed990eec0c4852aff14a051548af8dacd7ebb347d2bc1fec6cfd5da9b706b235690905365917135314c5516d6480c8e77fc2a238218b6f6fe374ce0078ae851e3d289ea59f7e38d8281f4f7e5bdb6bf624369f0203010001",
         "f0953cde72a8924388a2514ee6ce959997e6bf691bd7239a71b7935df915b016e1b3b6b701d40c9dc86b634af9cd9501",
         "8b7a4d71b5d9a09d7c047e50eb231d2be97618a341b2b78dc389f378de1ffba2b708af853b5bb4412d6dddb5bf4f20f2faaefc2fd90a15cf718679b2550445135cdc072fecd5a308fd0c2b8d099c1ae89aea7f8cb0e9566695f0347d4459cda1a08b084bcfe6d1d93b0976d78f5f6ac32256ca16b7b9d3d8ed2fed961f38a0f55ca123a121092d4fa6fe656c861e00b26fad91ce3a8953cc89e6f6398637e10b42d0a16e53e06df81b72e1bfa9621e38136f0b828bc5b3a44002be9751cd38bb02281e2839753dee21a7e5822afba7a77c3a18a73349b4b8ac02c1cb0f3878bffa5424554bb1a6e67675fa8ec778a3bfac25d8c7868b70f5f5eb582a74d9e457",
-        "359ff8204e775b9966eadb6dfbae96753773b2f6e958db469fda862be62309628aa71d96c354bc3b9f39da5948594fe498ee27c944dc4f070550359e807957b16749ea2150ec8dbeaad38e8b6f3f1bb93241be46d583391036673a0caed388c35c78ffff42a7dea3060f705d3b3bfee3404ed91635ff781ffeddd815578cdca91107e563d2c6f00d6a6b2e05771393c883c18737c1af2b17e350a295523461ed802c2606ac78f1adf7bd9abd62a922979e16ff31670c49814ed7a28eac6aff5097df7783168ba4c5dc509b8bfd3554076a1e16f27c8eadcd2de5942b25acbb6127546b47e4ad3ca2ab0f9ace2822a4054072bdd6d487233651093154578a0443") catch |err| return err;
+        "359ff8204e775b9966eadb6dfbae96753773b2f6e958db469fda862be62309628aa71d96c354bc3b9f39da5948594fe498ee27c944dc4f070550359e807957b16749ea2150ec8dbeaad38e8b6f3f1bb93241be46d583391036673a0caed388c35c78ffff42a7dea3060f705d3b3bfee3404ed91635ff781ffeddd815578cdca91107e563d2c6f00d6a6b2e05771393c883c18737c1af2b17e350a295523461ed802c2606ac78f1adf7bd9abd62a922979e16ff31670c49814ed7a28eac6aff5097df7783168ba4c5dc509b8bfd3554076a1e16f27c8eadcd2de5942b25acbb6127546b47e4ad3ca2ab0f9ace2822a4054072bdd6d487233651093154578a0443");
 }
 
 test "RSA 签名：PKCS#1 v1.5 的和 cryptography（OpenSSL）逐字节一样；PSS 签的自己验得过、每次不一样（随机的盐）；PKCS#1 和 PKCS#8 的私钥都读得了" {
     var b: [600]u8 = undefined;
-    const sk = RsaPrivateKey.from_der(#embed_file("testdata/rsa2048.der")) catch |err| return err;
-    const sk8 = RsaPrivateKey.from_der(#embed_file("testdata/rsa2048_pkcs8.der")) catch |err| return err;
+    const sk = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048.der"));
+    const sk8 = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048_pkcs8.der"));
     var digest: [32]u8 = undefined;
     _ = unhex(&digest, "c40b8c7bf8b613cf824fb93ccc6a39bb41d05765895e2626a2ca977bd21efe73");
     var out: [512]u8 = undefined;
-    const sig = sign_pkcs1v15(Sha256, &out, &digest, &sk) catch |err| return err;
-    #expect(sig == unhex(&b, "1b6370f1d7df236caff573820c1aedde73a81456a87fb49858eb5d520ac3c504bac0622799fe5eae1f89155bc2a0e74a84b5b51558433135e0b65e9cbdee22d329b75fd643d1114dbb087b6a963abb3fb5193c67716285a698e4295633b201945c86ddce20288621866fb4063211c37eca6b37279d1a69fbe547265d358b42da94484f56e9deab2807453b41a11549b7dfcb476867b2cfb3254b4221057202d9f406d421b855dd9cd2d06bb2b267d38598a84f226e529884c2365d1e96fa26d357b0b536fd6b3c1cd611a3b636488918dd21ebf82c8c5060c4bad52051f36424cc71a610ac762604d39558466d4309d83fbb70286512a3291ab716e8fbfb926d")) catch |err| return err;
+    const sig = try sign_pkcs1v15(Sha256, &out, &digest, &sk);
+    try #expect(sig == unhex(&b, "1b6370f1d7df236caff573820c1aedde73a81456a87fb49858eb5d520ac3c504bac0622799fe5eae1f89155bc2a0e74a84b5b51558433135e0b65e9cbdee22d329b75fd643d1114dbb087b6a963abb3fb5193c67716285a698e4295633b201945c86ddce20288621866fb4063211c37eca6b37279d1a69fbe547265d358b42da94484f56e9deab2807453b41a11549b7dfcb476867b2cfb3254b4221057202d9f406d421b855dd9cd2d06bb2b267d38598a84f226e529884c2365d1e96fa26d357b0b536fd6b3c1cd611a3b636488918dd21ebf82c8c5060c4bad52051f36424cc71a610ac762604d39558466d4309d83fbb70286512a3291ab716e8fbfb926d"));
     var out8: [512]u8 = undefined;
-    const sig8 = sign_pkcs1v15(Sha256, &out8, &digest, &sk8) catch |err| return err;
-    #expect(sig8 == sig) catch |err| return err;
+    const sig8 = try sign_pkcs1v15(Sha256, &out8, &digest, &sk8);
+    try #expect(sig8 == sig);
     var p1: [512]u8 = undefined;
     var p2: [512]u8 = undefined;
-    const s1 = sign_pss(Sha256, &p1, &digest, &sk) catch |err| return err;
-    const s2 = sign_pss(Sha256, &p2, &digest, &sk) catch |err| return err;
-    verify_pss(Sha256, s1, &digest, &sk.pk) catch |err| return err;
-    verify_pss(Sha256, s2, &digest, &sk.pk) catch |err| return err;
-    #expect(!(s1 == s2)) catch |err| return err;
+    const s1 = try sign_pss(Sha256, &p1, &digest, &sk);
+    const s2 = try sign_pss(Sha256, &p2, &digest, &sk);
+    try verify_pss(Sha256, s1, &digest, &sk.pk);
+    try verify_pss(Sha256, s2, &digest, &sk.pk);
+    try #expect(!(s1 == s2));
     var d384: [48]u8 = undefined;
     for i in [0..48) { d384[i] = #trunc(u8, i * 5); }
     var p3: [512]u8 = undefined;
-    verify_pss(Sha384, sign_pss(Sha384, &p3, &d384, &sk) catch |err| return err, &d384, &sk.pk) catch |err| return err;
+    try verify_pss(Sha384, try sign_pss(Sha384, &p3, &d384, &sk), &d384, &sk.pk);
 }

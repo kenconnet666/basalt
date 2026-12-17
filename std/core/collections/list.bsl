@@ -17,7 +17,7 @@ pub const List(T: type) = struct {
     // 先分配好 n 个的地方
     pub fn init_capacity(a: mem.Allocator, n: usize) mem.Error!Self {
         var self: Self = .{};
-        self.ensure_capacity(a, n) catch |err| return err;
+        try self.ensure_capacity(a, n);
         return self;
     }
 
@@ -38,7 +38,7 @@ pub const List(T: type) = struct {
     // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后 List 是空的
     @releases
     pub fn to_owned_slice(self: *Self, a: mem.Allocator) mem.Error![]T {
-        const out = mem.realloc(a, self.items.ptr[0..self.cap], self.items.len) catch |err| return err;
+        const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.* = .{};
         return out;
     }
@@ -67,7 +67,7 @@ pub const List(T: type) = struct {
     fn grow(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
         var cap = if (self.cap < 8) 8 else self.cap * 2;
         if (cap < n) cap = n;
-        const grown = mem.realloc(a, self.items.ptr[0..self.cap], cap) catch |err| return err;
+        const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
         self.items = grown[0..self.items.len];
         self.cap = cap;
     }
@@ -75,7 +75,7 @@ pub const List(T: type) = struct {
     // 放到最后
     pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
         const n = self.items.len;
-        if (n == self.cap) (self.grow(a, n + 1) catch |err| return err);
+        if (n == self.cap) (try self.grow(a, n + 1));
         self.items = self.items.ptr[0 .. n + 1];
         self.items[n] = x;
     }
@@ -83,7 +83,7 @@ pub const List(T: type) = struct {
     // 一串都放到最后
     pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) mem.Error!void {
         const n = self.items.len;
-        self.ensure_capacity(a, n + xs.len) catch |err| return err;
+        try self.ensure_capacity(a, n + xs.len);
         self.items = self.items.ptr[0 .. n + xs.len];
         for x, i in xs, [0..) { self.items[n + i] = x; }
     }
@@ -101,7 +101,7 @@ pub const List(T: type) = struct {
     pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) mem.Error!void {
         const n = self.items.len;
         _ = self.items.ptr[0..n][i..]; // i ≤ 长度（debug 档查）
-        self.ensure_capacity(a, n + 1) catch |err| return err;
+        try self.ensure_capacity(a, n + 1);
         self.items = self.items.ptr[0 .. n + 1];
         var k = n;
         while (k > i) : (k -= 1) self.items[k] = self.items[k - 1];
@@ -115,7 +115,7 @@ pub const List(T: type) = struct {
         _ = self.items[start..end]; // 范围在里面（debug 档查）
         const len = old - n + xs.len;
         if (xs.len > n) {
-            self.ensure_capacity(a, len) catch |err| return err;
+            try self.ensure_capacity(a, len);
             self.items = self.items.ptr[0..len];
             mem.copy_backwards(self.items[start + xs.len .. len], self.items[end..old]);
         } else if (xs.len < n) {
@@ -150,7 +150,7 @@ pub const List(T: type) = struct {
 
     // 拷一份（元素按值拷）
     pub fn clone(self: *const Self, a: mem.Allocator) mem.Error!Self {
-        var out = Self.init_capacity(a, self.items.len) catch |err| return err;
+        var out = try Self.init_capacity(a, self.items.len);
         out.items = out.items.ptr[0..self.items.len];
         for x, i in self.items, [0..) { out.items[i] = x; }
         return out;
@@ -163,15 +163,15 @@ test "replace_range：变长、变短、一样长、在末尾" {
     const a = testing.allocator();
     var xs: List(u8) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        xs.append_slice(a, "hello world") catch |err| return err;
-        xs.replace_range(a, 6, 5, "basalt!") catch |err| return err;
-        #expect(xs.items == "hello basalt!") catch |err| return err;
-        xs.replace_range(a, 0, 6, "") catch |err| return err;
-        #expect(xs.items == "basalt!") catch |err| return err;
-        xs.replace_range(a, 0, 3, "BAS") catch |err| return err;
-        #expect(xs.items == "BASalt!") catch |err| return err;
-        xs.replace_range(a, xs.items.len, 0, "?") catch |err| return err;
-        #expect(xs.items == "BASalt!?") catch |err| return err;
+        try xs.append_slice(a, "hello world");
+        try xs.replace_range(a, 6, 5, "basalt!");
+        try #expect(xs.items == "hello basalt!");
+        try xs.replace_range(a, 0, 6, "");
+        try #expect(xs.items == "basalt!");
+        try xs.replace_range(a, 0, 3, "BAS");
+        try #expect(xs.items == "BASalt!");
+        try xs.replace_range(a, xs.items.len, 0, "?");
+        try #expect(xs.items == "BASalt!?");
     };
     const result = run_checks();
     xs.deinit(a);

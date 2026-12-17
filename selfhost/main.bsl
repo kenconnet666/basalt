@@ -325,7 +325,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         }
         if (!x.starts_with("-")) {
             if (input != null) {
-                log.err($"more than one file: {input.?} and {x}");
+                log.err($"more than one file: {input.!} and {x}");
                 fuzz_args.deinit(a);
                 pass.deinit(a);
                 return 2;
@@ -370,7 +370,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
         } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法
-            opts.jobs = fmt.parse_int(u32, x[(x.index_of("=").? + 1) ..], 10) catch 0;
+            opts.jobs = fmt.parse_int(u32, x[(x.index_of("=").! + 1) ..], 10) catch 0;
         } else if (x == "--profile") {
             opts.profile = true;
         } else if (x == "--coverage" and what != "fuzz") {

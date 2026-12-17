@@ -41,8 +41,8 @@ pub fn main() void {
             io.println($"{f.name} {r.min}..{r.max} {label}");
         }
     }
-    io.println($"type Settings: {#attr(Settings, ui.Label).?.text}");
-    io.println($"fn reset: {#attr(reset, ui.Label).?.text} {#attr(reset, ui.Hidden) == null}");
+    io.println($"type Settings: {#attr(Settings, ui.Label).!.text}");
+    io.println($"fn reset: {#attr(reset, ui.Label).!.text} {#attr(reset, ui.Hidden) == null}");
     for m in #fields(Quality) {
         if (#attr(m, ui.Label)) |l| io.println($"{m.name}: {l.text}");
     }

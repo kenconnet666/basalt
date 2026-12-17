@@ -260,7 +260,7 @@ pub const RatBig = struct {
             m = m.shr(1);
             q += 1;
         }
-        const mv = m.to(u128).?;
+        const mv = m.to(u128).!;
         const top = m.bit_len() as i64;
         if (top == p) { // 正规数
             const ex = q + p - 1;
@@ -382,10 +382,10 @@ import std.core.testing;
 test "RatBig：解析小数、十六进制浮点、分数，写法" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
-        const s = fmt.alloc_print(arena.allocator(), $"{RatBig.parse(&arena, "1_000.25").?} {RatBig.parse(&arena, ".5").?} {RatBig.parse(&arena, "-2.5e+3").?} {RatBig.parse(&arena, "0x1.8p3").?} {RatBig.parse(&arena, "6/-4").?} {RatBig.parse(&arena, "1/3").?:.4} {RatBig.parse(&arena, "2.5").?:.0}").!;
-        #expect(s == "1000.25 0.5 -2500 12 -1.5 0.3333 2") catch |err| return err; // -3/2 是有限小数，写成小数
-        #expect(RatBig.parse(&arena, "1.2.3") == null and RatBig.parse(&arena, "0x1.8") == null and RatBig.parse(&arena, "1e") == null and RatBig.parse(&arena, "1/0") == null) catch |err| return err;
-        #expect(RatBig.parse(&arena, "1e100001") == null) catch |err| return err;
+        const s = fmt.alloc_print(arena.allocator(), $"{RatBig.parse(&arena, "1_000.25").!} {RatBig.parse(&arena, ".5").!} {RatBig.parse(&arena, "-2.5e+3").!} {RatBig.parse(&arena, "0x1.8p3").!} {RatBig.parse(&arena, "6/-4").!} {RatBig.parse(&arena, "1/3").!:.4} {RatBig.parse(&arena, "2.5").!:.0}").!;
+        try #expect(s == "1000.25 0.5 -2500 12 -1.5 0.3333 2"); // -3/2 是有限小数，写成小数
+        try #expect(RatBig.parse(&arena, "1.2.3") == null and RatBig.parse(&arena, "0x1.8") == null and RatBig.parse(&arena, "1e") == null and RatBig.parse(&arena, "1/0") == null);
+        try #expect(RatBig.parse(&arena, "1e100001") == null);
     };
     const result = run_checks();
     arena.deinit();
@@ -395,13 +395,13 @@ test "RatBig：解析小数、十六进制浮点、分数，写法" {
 test "RatBig：舍入成二进制浮点（就近、一样近取偶，次正规数、溢出）" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
-        const tenth = RatBig.parse(&arena, "0.1").?;
-        #expect(tenth.to_float_bits(f16_format) == 0x2e66 and tenth.to_float_bits(f32_format) == 0x3dcccccd and tenth.to_f64() == 0.1) catch |err| return err;
-        #expect(tenth.to_float_bits(f80_format) == 0x3ffb_cccc_cccc_cccc_cccd and tenth.to_float_bits(f128_format) == 0x3ffb_9999_9999_9999_9999_9999_9999_999a) catch |err| return err;
-        #expect(RatBig.parse(&arena, "65520").?.to_float_bits(f16_format) == 0x7c00) catch |err| return err; // 正好在 65504 和下一档中间：取偶进到无穷
-        #expect(RatBig.parse(&arena, "0x1p-24").?.to_float_bits(f16_format) == 1 and RatBig.parse(&arena, "0x1p-26").?.to_float_bits(f16_format) == 0) catch |err| return err;
-        #expect(RatBig.parse(&arena, "-1e400").?.to_f64() == -#bit_cast(f64, (0x7ff0_0000_0000_0000 as u64))) catch |err| return err;
-        #expect(RatBig.init(&arena, 0.1 as f64).? == RatBig.parse(&arena, "0.1000000000000000055511151231257827021181583404541015625").?) catch |err| return err;
+        const tenth = RatBig.parse(&arena, "0.1").!;
+        try #expect(tenth.to_float_bits(f16_format) == 0x2e66 and tenth.to_float_bits(f32_format) == 0x3dcccccd and tenth.to_f64() == 0.1);
+        try #expect(tenth.to_float_bits(f80_format) == 0x3ffb_cccc_cccc_cccc_cccd and tenth.to_float_bits(f128_format) == 0x3ffb_9999_9999_9999_9999_9999_9999_999a);
+        try #expect(RatBig.parse(&arena, "65520").!.to_float_bits(f16_format) == 0x7c00); // 正好在 65504 和下一档中间：取偶进到无穷
+        try #expect(RatBig.parse(&arena, "0x1p-24").!.to_float_bits(f16_format) == 1 and RatBig.parse(&arena, "0x1p-26").!.to_float_bits(f16_format) == 0);
+        try #expect(RatBig.parse(&arena, "-1e400").!.to_f64() == -#bit_cast(f64, (0x7ff0_0000_0000_0000 as u64)));
+        try #expect(RatBig.init(&arena, 0.1 as f64).! == RatBig.parse(&arena, "0.1000000000000000055511151231257827021181583404541015625").!);
     };
     const result = run_checks();
     arena.deinit();

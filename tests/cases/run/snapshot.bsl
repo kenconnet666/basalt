@@ -36,17 +36,17 @@ fn reader() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
-    for *t in &ts { t.* = thread.spawn(a, .{}, reader, .{}) catch |err| return err; }
+    for *t in &ts { t.* = try thread.spawn(a, .{}, reader, .{}); }
     for i in [1..2001) {
         var t = Table{ .a = i as i64, .b = -(i as i64), .data = undefined };
         for *d in &t.data { d.* = (i & 0xFF) as u8; }
-        snap.publish(a, t) catch |err| return err;
+        try snap.publish(a, t);
     }
     #atomic_store(&stop, 1, .release);
     for *t in &ts { t.join(); }
     snap.collect(); // 读者都注销了：旧版本都能放
     sync.register_reader();
-    last = snap.load().?.a;
+    last = snap.load().!.a;
     sync.unregister_reader();
     io.println($"snapshot torn {torn} published 2000 last {last} pending {snap.pending_count()}");
     snap.deinit();

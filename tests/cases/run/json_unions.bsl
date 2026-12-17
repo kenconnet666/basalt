@@ -73,11 +73,11 @@ pub fn main() anyerror!void {
     var out: List(u8) = .{};
     const run_main: Fn() anyerror!void = || => {
         var ow = io.ListWriter{ .list = &out, .a };
-        json.write(ow.writer(), c) catch |cause| return cause;
-        ow.writer().write(" ") catch |cause| return cause;
-        json.write(ow.writer(), Shape.empty) catch |cause| return cause;
-        ow.writer().write(" ") catch |cause| return cause;
-        json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| return cause;
+        try json.write(ow.writer(), c);
+        try ow.writer().write(" ");
+        try json.write(ow.writer(), Shape.empty);
+        try ow.writer().write(" ");
+        try json.write(ow.writer(), Plain{ .square = 7 });
         io.println($"write {out.items}");
 
         const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);

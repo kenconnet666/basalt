@@ -130,7 +130,7 @@ pub const Server = struct {
 
     // 有什么就报什么能力
     fn capabilities(self: *Server) protocol.ServerCapabilities {
-        const h = self.h.?;
+        const h = self.h.!;
         var c = protocol.ServerCapabilities{ .tools = .{ .list_changed = false } };
         if (h.resources().len > 0) c.resources = .{ .subscribe = false, .list_changed = false };
         if (h.prompts().len > 0) c.prompts = .{ .list_changed = false };
@@ -164,16 +164,16 @@ pub const Server = struct {
         if (m == "ping") {
             req.reply(Empty{}) catch {};
         } else if (m == "tools/list") {
-            req.reply(protocol.ListToolsResult{ .tools = self.h.?.tools() }) catch {};
+            req.reply(protocol.ListToolsResult{ .tools = self.h.!.tools() }) catch {};
         } else if (m == "tools/call") {
             self.call_tool(req);
         } else if (m == "resources/list") {
-            req.reply(protocol.ListResourcesResult{ .resources = self.h.?.resources() }) catch {};
+            req.reply(protocol.ListResourcesResult{ .resources = self.h.!.resources() }) catch {};
         } else if (m == "resources/read") {
             const p = req.params_or_fail(protocol.ReadResourceParams) orelse return;
-            self.h.?.read_resource(req, p.uri);
+            self.h.!.read_resource(req, p.uri);
         } else if (m == "prompts/list") {
-            req.reply(protocol.ListPromptsResult{ .prompts = self.h.?.prompts() }) catch {};
+            req.reply(protocol.ListPromptsResult{ .prompts = self.h.!.prompts() }) catch {};
         } else if (m == "prompts/get") {
             self.get_prompt(req);
         } else {
@@ -210,10 +210,10 @@ pub const Server = struct {
 
     fn call_tool(self: *Server, req: *jsonrpc.Request) void {
         const p = req.params_or_fail(protocol.CallToolParams) orelse return;
-        for t in self.h.?.tools() {
+        for t in self.h.!.tools() {
             if (t.name == p.name) {
                 var call = Call{ .req, .name = p.name, .arguments = p.arguments };
-                self.h.?.call_tool(&call);
+                self.h.!.call_tool(&call);
                 return;
             }
         }
@@ -222,9 +222,9 @@ pub const Server = struct {
 
     fn get_prompt(self: *Server, req: *jsonrpc.Request) void {
         const p = req.params_or_fail(protocol.GetPromptParams) orelse return;
-        for pr in self.h.?.prompts() {
+        for pr in self.h.!.prompts() {
             if (pr.name == p.name) {
-                self.h.?.get_prompt(req, p);
+                self.h.!.get_prompt(req, p);
                 return;
             }
         }
@@ -320,8 +320,8 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerr
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_session: Fn() anyerror![10]?Seen = || => {
-        while (r.next(a, .newline) catch |err| return err) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |err| return err;
+        while (try r.next(a, .newline)) |body| {
+            const s = try json.parse(Seen, al, body, .{});
             got[s.id as usize] = s;
         }
         return got;
@@ -338,7 +338,7 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     const run_checks: Fn() anyerror!void = || => {
-        const got = session(a, arena.allocator(), &.{
+        const got = try session(a, arena.allocator(), &.{
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
@@ -349,20 +349,20 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/get\",\"params\":{\"name\":\"review\"}}",
             "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}",
             "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":3}}}",
-        }) catch |err| return err;
-        const init = got[1].?.result.?;
-        #expect(init.get("protocolVersion").?.string == "2025-06-18") catch |err| return err;
-        #expect(init.get("serverInfo").?.get("name").?.string == "t") catch |err| return err;
-        #expect(init.get("capabilities").?.get("resources") != null) catch |err| return err;
-        const tools = got[2].?.result.?.get("tools").?;
-        #expect(tools.array.len == 2 and tools.array[0].get("inputSchema").?.get("type").?.string == "object") catch |err| return err;
-        #expect(protocol.result_text(got[3].?.result.?) == "hi") catch |err| return err;
-        #expect(got[4].?.result.?.get("isError").?.boolean and protocol.result_text(got[4].?.result.?) == "it broke") catch |err| return err;
-        #expect(got[5].?.error_.?.code == jsonrpc.invalid_params) catch |err| return err;
-        #expect(got[6].?.result.?.get("contents").?.array[0].get("text").?.string == "hello") catch |err| return err;
-        #expect(got[7].?.result.?.get("messages").?.array[0].get("role").?.string == "user") catch |err| return err;
-        #expect(got[8].?.result.? == .object) catch |err| return err;
-        #expect(got[9].?.result.?.get("isError").?.boolean and protocol.result_text(got[9].?.result.?) == "invalid arguments for 'echo': wrong_type at $.text") catch |err| return err;
+        });
+        const init = got[1].!.result.!;
+        try #expect(init.get("protocolVersion").!.string == "2025-06-18");
+        try #expect(init.get("serverInfo").!.get("name").!.string == "t");
+        try #expect(init.get("capabilities").!.get("resources") != null);
+        const tools = got[2].!.result.!.get("tools").!;
+        try #expect(tools.array.len == 2 and tools.array[0].get("inputSchema").!.get("type").!.string == "object");
+        try #expect(protocol.result_text(got[3].!.result.!) == "hi");
+        try #expect(got[4].!.result.!.get("isError").!.boolean and protocol.result_text(got[4].!.result.!) == "it broke");
+        try #expect(got[5].!.error_.!.code == jsonrpc.invalid_params);
+        try #expect(got[6].!.result.!.get("contents").!.array[0].get("text").!.string == "hello");
+        try #expect(got[7].!.result.!.get("messages").!.array[0].get("role").!.string == "user");
+        try #expect(got[8].!.result.! == .object);
+        try #expect(got[9].!.result.!.get("isError").!.boolean and protocol.result_text(got[9].!.result.!) == "invalid arguments for 'echo': wrong_type at $.text");
     };
     const result_value = run_checks();
     arena.deinit();
@@ -373,21 +373,21 @@ test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     const run_checks: Fn() anyerror!void = || => {
-        const got = session(a, arena.allocator(), &.{
+        const got = try session(a, arena.allocator(), &.{
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"yo\"},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\"}}}",
             "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}",
-        }) catch |err| return err;
-        const d = got[1].?.result.?;
-        #expect(d.get("supportedVersions").?.array[0].string == protocol.latest) catch |err| return err;
-        #expect(d.get("capabilities").?.get("tools") != null) catch |err| return err;
-        #expect(protocol.result_text(got[2].?.result.?) == "yo") catch |err| return err;
-        const e = got[3].?.error_.?;
-        #expect(e.code == protocol.unsupported_version) catch |err| return err;
-        #expect(e.data.?.get("requested").?.string == "1900-01-01") catch |err| return err;
-        #expect(e.data.?.get("supported").?.array.len == protocol.versions.len) catch |err| return err;
-        #expect(got[4].?.error_.?.code == jsonrpc.invalid_params) catch |err| return err;
+        });
+        const d = got[1].!.result.!;
+        try #expect(d.get("supportedVersions").!.array[0].string == protocol.latest);
+        try #expect(d.get("capabilities").!.get("tools") != null);
+        try #expect(protocol.result_text(got[2].!.result.!) == "yo");
+        const e = got[3].!.error_.!;
+        try #expect(e.code == protocol.unsupported_version);
+        try #expect(e.data.!.get("requested").!.string == "1900-01-01");
+        try #expect(e.data.!.get("supported").!.array.len == protocol.versions.len);
+        try #expect(got[4].!.error_.!.code == jsonrpc.invalid_params);
     };
     const result_value = run_checks();
     arena.deinit();

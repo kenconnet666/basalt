@@ -87,7 +87,7 @@ const Ledger = struct {
             self.items = grown as [*]Block;
             self.capacity = cap;
         }
-        self.items.?[self.count] = b.*;
+        self.items.![self.count] = b.*;
         self.count += 1;
         self.bytes = total;
         return true;
@@ -161,7 +161,7 @@ fn fresh_state() *State {
         slabs = slab;
         used = 0;
     }
-    const state = &slabs.?.slots[used];
+    const state = &slabs.!.slots[used];
     used += 1;
     state.* = .{};
     const outcome: *State = state;
@@ -221,7 +221,7 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
     var i = records.count;
     while (i != 0) {
         i -= 1;
-        const b = &records.items.?[i];
+        const b = &records.items.![i];
         if (b.ptr != p) continue;
         if (b.size != size or b.alignment != align) {
             const actual = b.size;
@@ -244,7 +244,7 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
         }
         records.bytes -= size;
         records.count -= 1;
-        if (i != records.count) b.* = records.items.?[records.count];
+        if (i != records.count) b.* = records.items.![records.count];
         d.lock.leave();
         bs_sys_free(p, size, align);
         return;

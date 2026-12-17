@@ -506,8 +506,8 @@ pub const Curve(C: type) = struct {
                 return error.bad_encoding;
             }
             var sig: Signature = undefined;
-            pos = der_int(der, pos, &sig.r) catch |err| return err;
-            pos = der_int(der, pos, &sig.s) catch |err| return err;
+            pos = try der_int(der, pos, &sig.r);
+            pos = try der_int(der, pos, &sig.s);
             if (pos != der.len) return error.bad_encoding;
             return sig;
         }
@@ -591,64 +591,64 @@ fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8
         sa[i] = #trunc(u8, i + 1);
         sb[i] = #trunc(u8, i + b_first);
     }
-    const ka = K.KeyPair.from_secret(sa) catch |err| return err;
+    const ka = try K.KeyPair.from_secret(sa);
     var enc: [1 + 2 * K.scalar_len]u8 = undefined;
     ka.public_key.to_sec1(&enc);
-    #expect(enc[0..] == unhex(&buf, apub)) catch |err| return err;
+    try #expect(enc[0..] == unhex(&buf, apub));
     var cb: [1 + K.scalar_len]u8 = undefined;
     _ = unhex(&cb, bpub_c);
-    const bp = K.PublicKey.from_sec1(&cb) catch |err| return err; // 压缩的点要开方
-    const kb = K.KeyPair.from_secret(sb) catch |err| return err;
+    const bp = try K.PublicKey.from_sec1(&cb); // 压缩的点要开方
+    const kb = try K.KeyPair.from_secret(sb);
     var enc_b: [1 + 2 * K.scalar_len]u8 = undefined;
     var enc_b2: [1 + 2 * K.scalar_len]u8 = undefined;
     bp.to_sec1(&enc_b);
     kb.public_key.to_sec1(&enc_b2);
-    #expect(enc_b[0..] == enc_b2[0..]) catch |err| return err;
-    const s1 = K.ecdh(sa, bp) catch |err| return err;
-    const s2 = K.ecdh(sb, K.PublicKey.from_sec1(&enc) catch |err| return err) catch |err| return err;
-    #expect(s1[0..] == unhex(&buf, shared) and s1[0..] == s2[0..]) catch |err| return err;
+    try #expect(enc_b[0..] == enc_b2[0..]);
+    const s1 = try K.ecdh(sa, bp);
+    const s2 = try K.ecdh(sb, try K.PublicKey.from_sec1(&enc));
+    try #expect(s1[0..] == unhex(&buf, shared) and s1[0..] == s2[0..]);
     var db: [64]u8 = undefined;
     const d = unhex(&db, digest);
     var sigb: [128]u8 = undefined;
-    const sig = K.Signature.from_der(unhex(&sigb, sig_der)) catch |err| return err;
-    K.verify(d, sig, ka.public_key) catch |err| return err;
-    #expect(if (K.verify(d, sig, kb.public_key)) |_| false else |_| true) catch |err| return err;
+    const sig = try K.Signature.from_der(unhex(&sigb, sig_der));
+    try K.verify(d, sig, ka.public_key);
+    try #expect(if (K.verify(d, sig, kb.public_key)) |_| false else |_| true);
     db[3] ^= 1;
-    #expect(if (K.verify(d, sig, ka.public_key)) |_| false else |_| true) catch |err| return err;
+    try #expect(if (K.verify(d, sig, ka.public_key)) |_| false else |_| true);
     // 不在曲线上的点
     enc[^1] ^= 1;
-    #expect(if (K.PublicKey.from_sec1(&enc)) |_| false else |_| true) catch |err| return err;
+    try #expect(if (K.PublicKey.from_sec1(&enc)) |_| false else |_| true);
 }
 
 test "P-256 / P-384：公钥、ECDH、压缩的点、ECDSA 验签和 cryptography（OpenSSL）一样；不在曲线上的点、改了的签名报错" {
-    check_curve(P256, "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
+    try check_curve(P256, "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
         "0368ec7cf08cd4106e43b14de895426522bd0a45150c027e45c7953434d747e7ba", "ec559d31e54c6c292383fef21cd1747c331ffc66548e52b56d3588d06c992682",
         "b3ecd488984f0dc5e376ad743f9240cb75e6f4f2367face8c46109a1edf7d2ff",
-        "30460221009f492b537f5440cf300dbc1fbd14996bbbc50619cd5e943fdd26c41c2e604744022100958166792c390041fcb712676d1553f0bf978028749b54d137e034c4bd3c7f15", 0x40) catch |err| return err;
-    check_curve(P384, "04c76f2283dda95cd49b0ed9e733d2904474e37216f124e13d2c9ab4cf01021c49ad9cabb3d0b97499aef2f0ab313fa02826bc1f83451b5c8962a75caff73588d4400a6296436154fb343c393e91048a6c7bcbadc83cd8a5f26feae883156f92a1",
+        "30460221009f492b537f5440cf300dbc1fbd14996bbbc50619cd5e943fdd26c41c2e604744022100958166792c390041fcb712676d1553f0bf978028749b54d137e034c4bd3c7f15", 0x40);
+    try check_curve(P384, "04c76f2283dda95cd49b0ed9e733d2904474e37216f124e13d2c9ab4cf01021c49ad9cabb3d0b97499aef2f0ab313fa02826bc1f83451b5c8962a75caff73588d4400a6296436154fb343c393e91048a6c7bcbadc83cd8a5f26feae883156f92a1",
         "020f3b4e71292f2de3a7c7befb785008417858f3cffe8192345e11735f4e75ed8a20218bddfd9c6656943b2db8cabf2e40",
         "d278922c138f3541e24e81a4a1ba00b99733b286a290532a2bee9b9bc066549bf57af9350203250ed2bff98029bfe206",
         "4eed9acf75b33a6dc4afecb73a3c7e15f11a7868d584a274240abff15af1f2f5422333fa0822ad325832c4397e9a4917",
-        "3065023041ed173b800fcc3a7a36678844ae11be7ca2dc94edb070372a9edc7ec001ecc9823e01b98d5b6b2951ace06a3d96ccd6023100fb66a26677f4554b91df5752905c50c5ac6930e5fd1f9f7c17c8a30fbb990a7f80ee945b7bfc58a3e187126bbacded62", 0x40) catch |err| return err;
+        "3065023041ed173b800fcc3a7a36678844ae11be7ca2dc94edb070372a9edc7ec001ecc9823e01b98d5b6b2951ace06a3d96ccd6023100fb66a26677f4554b91df5752905c50c5ac6930e5fd1f9f7c17c8a30fbb990a7f80ee945b7bfc58a3e187126bbacded62", 0x40);
 }
 
 // RFC 6979 附录 A.2.5 / A.2.6 的例子（"sample"）：确定的 k 给出一样的签名，DER 一样，自己验得过
 fn check_sign(K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) anyerror!void {
     var sk: [K.scalar_len]u8 = undefined;
     _ = unhex(&sk, secret_hex);
-    const kp = K.KeyPair.from_secret(sk) catch |err| return err;
+    const kp = try K.KeyPair.from_secret(sk);
     var db: [64]u8 = undefined;
     const d = unhex(&db, digest_hex);
     const sig = kp.sign(d);
     var out: [128]u8 = undefined;
     var want: [128]u8 = undefined;
-    #expect(sig.to_der(&out) == unhex(&want, der_hex)) catch |err| return err;
-    K.verify(d, sig, kp.public_key) catch |err| return err;
+    try #expect(sig.to_der(&out) == unhex(&want, der_hex));
+    try K.verify(d, sig, kp.public_key);
 }
 
 test "ECDSA 签名：RFC 6979 的确定性 k（P-256 / SHA-256、P-384 / SHA-384）和 cryptography 一样" {
-    check_sign(P256, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
-        "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8") catch |err| return err;
-    check_sign(P384, "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5", "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe",
-        "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8") catch |err| return err;
+    try check_sign(P256, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
+        "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+    try check_sign(P384, "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5", "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe",
+        "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8");
 }

@@ -136,10 +136,10 @@ fn timestamp_ns(t: c.Timespec) i64 {
 test "文件修改时间在纳秒边界饱和，最早一秒里的有效部分保留精度" {
     const hi: i64 = 9223372036854775807;
     const lo: i64 = -9223372036854775808;
-    #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775806 }) == hi - 1) catch |err| return err;
-    #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775808 }) == hi) catch |err| return err;
-    #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224193 }) == lo + 1) catch |err| return err;
-    #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224191 }) == lo) catch |err| return err;
+    try #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775806 }) == hi - 1);
+    try #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775808 }) == hi);
+    try #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224193 }) == lo + 1);
+    try #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224191 }) == lo);
 }
 
 extern fn fstatat(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;

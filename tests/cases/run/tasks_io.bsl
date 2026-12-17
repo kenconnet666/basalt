@@ -70,18 +70,18 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!v
     var text: [64]u8 = undefined;
     var text_n: usize = 0;
     var answer: u32 = 0;
-    const l = io.TcpListener.listen(fs, io.Address.ip4(127, 0, 0, 1, 0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.ip4(127, 0, 0, 1, 0));
     const run_exercise: Fn() anyerror!void = || => {
-        const port = l.port() catch |err| return err;
+        const port = try l.port();
         const path = "tasks_io_case.tmp";
         var g = io.Group.init(fs, a);
-        g.spawn(parent, .{ fs, a, naps, &count, &fut_out }) catch |err| return err;
-        g.spawn(serve_once, .{ fs, l }) catch |err| return err;
-        g.spawn(ask, .{ fs, port, &echo, &echo_n }) catch |err| return err;
-        g.spawn(file_round, .{ fs, path, &text, &text_n }) catch |err| return err;
-        g.spawn(blocking_part, .{ fs, &answer }) catch |err| return err;
+        try g.spawn(parent, .{ fs, a, naps, &count, &fut_out });
+        try g.spawn(serve_once, .{ fs, l });
+        try g.spawn(ask, .{ fs, port, &echo, &echo_n });
+        try g.spawn(file_round, .{ fs, path, &text, &text_n });
+        try g.spawn(blocking_part, .{ fs, &answer });
         g.wait();
-        fs.delete(path) catch |err| return err;
+        try fs.delete(path);
         io.println($"{name}: naps {count} | echo {echo[0..echo_n]} | file {text_n} {text[0..text_n]} | blocking {answer} | future {fut_out}");
     };
     const result = run_exercise();
@@ -102,8 +102,8 @@ async fn long_nap(fs: io.Io, out: *bool) co.Task(void) {
 fn cancel_case(fs: io.Io, a: mem.Allocator) anyerror!void {
     var canceled = false;
     var g = io.Group.init(fs, a);
-    g.spawn(long_nap, .{ fs, &canceled }) catch |err| return err;
-    fs.sleep(.from_ms(10)) catch |err| return err;
+    try g.spawn(long_nap, .{ fs, &canceled });
+    try fs.sleep(.from_ms(10));
     g.cancel();
     g.wait();
     if (canceled) io.print("canceled sleep") else io.print("not canceled");
@@ -123,9 +123,9 @@ fn in_fiber(fs: io.Io) u32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    exercise(io.blocking(), a, "blocking", 50) catch |err| return err;
+    try exercise(io.blocking(), a, "blocking", 50);
 
-    var ev = io.Evented.init(a, .{ .stack_size = 128 * 1024 }) catch |err| return err;
+    var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
     ev.run(exercise, .{ ev.io(), a, "evented", 10000 as u32 }) catch |err| { ev.deinit(); return err; };
     ev.run(cancel_case, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
     const r = ev.run(add_later, .{ ev.io(), 20 as u32 });

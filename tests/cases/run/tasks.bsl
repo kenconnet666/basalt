@@ -51,22 +51,22 @@ fn fails(x: u32) anyerror!u32 {
 }
 
 fn run_failing(pool: *tasks.Pool) anyerror!void {
-    tasks.group(pool, |g| => {
-        const a = g.spawn(fails, .{1 as u32}) catch |err| return err;
-        const b = g.spawn(fails, .{2 as u32}) catch |err| return err;
-        _ = a.wait() catch |err| return err;
-        _ = b.wait() catch |err| return err;
-    }) catch |err| return err;
+    try tasks.group(pool, |g| => {
+        const a = try g.spawn(fails, .{1 as u32});
+        const b = try g.spawn(fails, .{2 as u32});
+        _ = try a.wait();
+        _ = try b.wait();
+    });
 }
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
+    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     var r1: u64 = 0;
     var r2: u64 = 0;
     tasks.group(pool, |g| => {
-        const x = g.spawn(sum_to, .{10 as u64}) catch |err| return err;
-        const y = g.spawn(fib_seq, .{30 as u32}) catch |err| return err;
+        const x = try g.spawn(sum_to, .{10 as u64});
+        const y = try g.spawn(fib_seq, .{30 as u32});
         r1 = x.wait();
         r2 = y.wait();
     }) catch |err| { pool.deinit(); return err; };
@@ -85,11 +85,11 @@ pub fn main() anyerror!void {
 
     var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
     const run_main: Fn() anyerror!void = || => {
-        tasks.group(solo, |g| => {
-            _ = g.spawn(note, .{'1' as u8}) catch |err| return err;
-            _ = g.spawn(note, .{'2' as u8}) catch |err| return err;
-            _ = g.spawn(note, .{'3' as u8}) catch |err| return err;
-        }) catch |err| return err;
+        try tasks.group(solo, |g| => {
+            _ = try g.spawn(note, .{'1' as u8});
+            _ = try g.spawn(note, .{'2' as u8});
+            _ = try g.spawn(note, .{'3' as u8});
+        });
         io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
 
         if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
@@ -108,15 +108,15 @@ pub fn main() anyerror!void {
         var ran = atomic.Atomic(u32){};
         tasks.group(solo, |outer| => {
             outer.cancel();
-            _ = outer.spawn(inner_work, .{ solo, &ran }) catch |err| return err;
+            _ = try outer.spawn(inner_work, .{ solo, &ran });
         }) catch {};
         var started = atomic.Atomic(u32){};
         tasks.group(solo, |outer| => {
-            _ = outer.spawn(cancel_then_spawn, .{ solo, outer, &started }) catch |err| return err;
+            _ = try outer.spawn(cancel_then_spawn, .{ solo, outer, &started });
         }) catch {};
         io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
-        priorities(a) catch |err| return err;
-        main_thread(a) catch |err| return err;
+        try priorities(a);
+        try main_thread(a);
     };
     const result = run_main();
     solo.deinit();
@@ -153,10 +153,10 @@ fn worker_asks_main(pool: *tasks.Pool) void {
 
 fn main_thread(a: mem.Allocator) anyerror!void {
     main_addr = #int_from_ptr(&mark_here);
-    var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
+    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     tasks.group(pool, |g| => {
-        for i in [0..10) { _ = g.spawn_with(.{ .on = .main }, pinned, .{i as u32}) catch |err| return err; }
-        _ = g.spawn(worker_asks_main, .{pool}) catch |err| return err;
+        for i in [0..10) { _ = try g.spawn_with(.{ .on = .main }, pinned, .{i as u32}); }
+        _ = try g.spawn(worker_asks_main, .{pool});
     }) catch |err| { pool.deinit(); return err; };
     var in_order = true;
     for i in [0..10) {
@@ -165,7 +165,7 @@ fn main_thread(a: mem.Allocator) anyerror!void {
     // 不等：排着，主线程自己 run_main 跑掉
     var queued: usize = 0;
     tasks.group(pool, |g| => {
-        for i in [0..3) { _ = g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32}) catch |err| return err; }
+        for i in [0..3) { _ = try g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32}); }
         queued = pool.run_main();
     }) catch {};
     io.println($"main-thread {main_seen - 3} on main {on_main.load(.seq_cst) - 3} in order {in_order} from worker {from_worker} run_main {queued}");
@@ -188,19 +188,19 @@ fn mark(c: u8, last: ?*sync.Event) void {
 }
 
 fn priorities(a: mem.Allocator) anyerror!void {
-    var one = tasks.Pool.init(a, .{ .threads = 1 }) catch |err| return err;
+    var one = try tasks.Pool.init(a, .{ .threads = 1 });
     var gate = sync.Event{};
     var all_done = sync.Event{};
     const no_event: ?*sync.Event = null;
     const done_event: ?*sync.Event = &all_done;
     var g = tasks.Group{ .pool = one };
     const run_priorities: Fn() anyerror!void = || => {
-        _ = g.spawn(blocker, .{&gate}) catch |err| return err;
-        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
-        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
-        _ = g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event }) catch |err| return err;
-        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
-        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
+        _ = try g.spawn(blocker, .{&gate});
+        _ = try g.spawn(mark, .{ 'n' as u8, no_event });
+        _ = try g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event });
+        _ = try g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event });
+        _ = try g.spawn(mark, .{ 'n' as u8, no_event });
+        _ = try g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event });
         gate.set();
         all_done.wait();
         io.println($"priority {prio_log[0..prio_n]}");

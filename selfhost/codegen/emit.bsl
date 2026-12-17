@@ -335,7 +335,7 @@ pub const Emitter = struct {
             if (base.len == 0) continue;
             if (api.get_string_attribute_at_index(func, attribute_function_index, fkey.ptr, fkey.len as u32)) |old| {
                 var n: u32 = 0;
-                const extra = api.get_string_attribute_value(old, &n).?[0..n];
+                const extra = api.get_string_attribute_value(old, &n).![0..n];
                 self.str_attr(func, fkey, fmt.alloc_print(self.names.allocator(), $"{base},{extra}").!);
             } else {
                 self.str_attr(func, fkey, base);
@@ -363,7 +363,7 @@ pub const Emitter = struct {
         const gpu = self.opts.platform.is_gpu(); // GPU：只生成从 @kernel 走得到的函数，全局变量用到才生成（reach.bsl 的 gpu_live）
         for g in self.w.globals.items {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
-            if (!gpu and g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
+            if (!gpu and g.unit == unit and g.ty != null and !g.ty.!.is_untyped()) _ = self.global(g);
         }
         for f in self.w.functions.items {
             if (hir.emit_unit(f) != unit) continue;
@@ -381,7 +381,7 @@ pub const Emitter = struct {
             self.define(f);
             if (f.kernel != null) self.kernel_entry(f);
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
-                if (cabi.lower(self, f.ty.?, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
+                if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
         }
     }
@@ -392,10 +392,10 @@ pub const Emitter = struct {
     // 后端照数据布局出 Offset、Block），读出来再调体（链接时内联进来）
     fn kernel_entry(self: *Emitter, f: *hir.Function) void {
         const api = self.api;
-        const sig = f.ty.?.data.function;
+        const sig = f.ty.!.data.function;
         const saved = self.func;
         const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
-        const k = f.kernel.?;
+        const k = f.kernel.!;
         self.str_attr(ef, "hlsl.shader", "compute");
         self.str_attr(ef, "hlsl.numthreads", fmt.alloc_print(self.names.allocator(), $"{k[0]},{k[1]},{k[2]}").!);
         self.func = ef;
@@ -506,8 +506,8 @@ pub const Emitter = struct {
     // 常量的整数表示：整数、枚举的标签、packed struct 底下的整数
     pub fn const_repr(t: *Type) types.IntInfo {
         return switch (t.data) {
-            .struct_ => |s| s.backing.?.data.int,
-            else => types.int_repr(t).?.data.int,
+            .struct_ => |s| s.backing.!.data.int,
+            else => types.int_repr(t).!.data.int,
         };
     }
 
@@ -515,7 +515,7 @@ pub const Emitter = struct {
     pub fn value_type(self: *Emitter, t: *Type) *llvm.Type {
         return switch (t.data) {
             .bool_ => self.int_t(1),
-            .int, .enum_ => self.int_t(types.int_repr(t).?.data.int.bits),
+            .int, .enum_ => self.int_t(types.int_repr(t).!.data.int.bits),
             .float => |k| switch (k) {
                 .f16 => self.api.half_type_in_context(self.ctx),
                 .bf16 => self.api.b_float_type_in_context(self.ctx),
@@ -542,7 +542,7 @@ pub const Emitter = struct {
     pub fn mem_type(self: *Emitter, t: *Type) *llvm.Type {
         return switch (t.data) {
             .bool_ => self.int_t(8),
-            .int, .enum_ => self.int_t((types.int_repr(t).?.data.int.bits + 7) / 8 * 8),
+            .int, .enum_ => self.int_t((types.int_repr(t).!.data.int.bits + 7) / 8 * 8),
             .float, .pointer, .decimal => self.value_type(t),
             .fixed => |f| self.mem_type(f.int),
             .slice, .interface_, .closure => self.pair_mem_t(t),
@@ -590,7 +590,7 @@ pub const Emitter = struct {
 
     fn part_of(self: *Emitter, t: *Type) Part {
         const it = types.int_repr(t);
-        return .{ .mem = self.mem_type(t), .val = self.value_type(t), .sext = it != null and it.?.data.int.is_signed, .is_bool = t.data == .bool_ };
+        return .{ .mem = self.mem_type(t), .val = self.value_type(t), .sext = it != null and it.!.data.int.is_signed, .is_bool = t.data == .bool_ };
     }
 
     pub fn pair_mem_t(self: *Emitter, t: *Type) *llvm.Type {
@@ -711,7 +711,7 @@ pub const Emitter = struct {
             }
         }
         var body: List(?*llvm.Type) = .{};
-        body.push(self.a, self.mem_type(ut.tag.?)).!;
+        body.push(self.a, self.mem_type(ut.tag.!)).!;
         if (best) |bt| {
             body.push(self.a, bt).!;
             const extra = max_size - self.alloc_size(bt);
@@ -856,7 +856,7 @@ pub const Emitter = struct {
                         const lanes_n = self.api.get_array_length2(at);
                         const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n as usize).!;
                         for *l, k in lanes, [0..) { l.* = self.api.get_aggregate_element(c1, k as u32); }
-                        c1 = self.api.const_array2(self.api.get_element_type(at).?, lanes.ptr, lanes_n);
+                        c1 = self.api.const_array2(self.api.get_element_type(at).!, lanes.ptr, lanes_n);
                     }
                     elems[slot] = c1;
                 }
@@ -932,7 +932,7 @@ pub const Emitter = struct {
             _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
         }
         const info = self.declare(main);
-        const ret = main.ty.?.data.function.ret;
+        const ret = main.ty.!.data.function.ret;
         if (ret.data == .union_) {
             self.call_result_main(main, info, ret);
         } else {
@@ -966,7 +966,7 @@ pub const Emitter = struct {
         var args = [_]?*llvm.Value{slot};
         const call = api.build_call2(self.b, info.ty, info.func, &args, 1, "");
         self.param_attrs(call, true, main, true, info.first);
-        const tag = exprs.union_tag(self, ret, slot).a.?;
+        const tag = exprs.union_tag(self, ret, slot).a.!;
         const ok = self.new_block("ok");
         const variants = ret.data.union_.variants.items;
         const sw = api.build_switch(self.b, tag, ok, variants.len as u32 - 1);
@@ -976,7 +976,7 @@ pub const Emitter = struct {
             api.add_case(sw, self.int_const(api.type_of(tag), i as i128), bad);
             self.at_end(bad);
             const addr = exprs.variant_addr(self, ret, slot, i as u32, false, .{});
-            const name = exprs.enum_name(self, v.payload, self.load(addr, v.payload).a.?).a.?;
+            const name = exprs.enum_name(self, v.payload, self.load(addr, v.payload).a.!).a.!;
             const names = api.build_alloca(self.b, api.array_type2(self.ptr_t(), 2), "error.names");
             var offset = [_]?*llvm.Value{self.i32_const(1)};
             const pos = api.build_in_bounds_gep2(self.b, self.ptr_t(), names, &offset, 1, "");
@@ -1118,7 +1118,7 @@ pub const Emitter = struct {
             if (defines and self.api.get_initializer(gv) == null) self.define_global(g, gv);
             return gv;
         }
-        const t = g.ty.?;
+        const t = g.ty.!;
         if (g.shared) { // GPU 的工作组共享内存：addrspace(3)，没有初值（同 clang 的 HLSL 的 groupshared）
             const sv = self.api.add_global_in_address_space(self.m, self.mem_type(t), self.z(g.symbol), 3);
             self.api.set_initializer(sv, self.api.get_poison(self.mem_type(t)));
@@ -1142,7 +1142,7 @@ pub const Emitter = struct {
     // 这个模块定义的全局变量：初值（为空是全 0）、链接、段、调试信息。先放一个全 0 的：初值里取自己的地址（var x = &x）时不再进来。
     // 含联合的初值是按偏移拼的 packed 结构体（类型和声明时的不一样）：换一个这个类型的全局变量，用到旧的地方都换成它
     fn define_global(self: *Emitter, g: *hir.Global, gv0: *llvm.Value) void {
-        const t = g.ty.?;
+        const t = g.ty.!;
         var gv = gv0;
         self.api.set_initializer(gv, self.api.const_null(self.mem_type(t)));
         if (g.init) |x| {
@@ -1181,7 +1181,7 @@ pub const Emitter = struct {
         switch (t.data) {
             .union_ => |ut| {
                 const u = x.data.union_init;
-                const tag = ut.tag.?;
+                const tag = ut.tag.!;
                 self.put_part(&parts, &at, 0, self.mem_int(tag, tag.data.enum_.members.items[u.variant].value));
                 if (u.payload) |p| self.put_part(&parts, &at, api.offset_of_element(self.dl, self.union_type(t), 1), self.laid_out(p, ut.variants.items[u.variant].payload));
             },
@@ -1261,7 +1261,7 @@ pub const Emitter = struct {
         var args: List(?*llvm.Value) = .{};
         for k in [0..api.count_params(info.func)) { args.push(self.a, api.get_param(info.func, k as u32)).!; }
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
-        if (info.sret) self.mark_sret(call, f.ty.?.data.function.ret); // must_tail：sret 两边要一样
+        if (info.sret) self.mark_sret(call, f.ty.!.data.function.ret); // must_tail：sret 两边要一样
         api.set_tail_call_kind(call, if (self.opts.platform.indirect_musttail()) .must_tail else .tail); // ppc64le：普通的调用再返回
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
         self.func = null;
@@ -1280,7 +1280,7 @@ pub const Emitter = struct {
         const here = self.api.get_insert_block(self.b);
         const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
         debug.no_location(self);
-        self.api.position_builder_before(self.b, self.alloca_point.?);
+        self.api.position_builder_before(self.b, self.alloca_point.!);
         const slot = self.api.build_alloca(self.b, lt, self.z(name));
         self.api.set_alignment(slot, al);
         if (here) |bb| self.api.position_builder_at_end(self.b, bb);
@@ -1423,25 +1423,25 @@ pub const Emitter = struct {
         switch (self.cat(t)) {
             .scalar => {
                 if (t.data == .vector) {
-                    self.store_vector(addr, t, v.a.?, self.align_at(addr, t));
+                    self.store_vector(addr, t, v.a.!, self.align_at(addr, t));
                     self.vol = outer;
                     return;
                 }
                 const mt = self.mem_type(t);
-                var x = v.a.?;
+                var x = v.a.!;
                 if (self.api.type_of(x) != mt) {
                     const it = types.int_repr(t);
-                    x = if (it != null and it.?.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
+                    x = if (it != null and it.!.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
                 }
                 self.st(x, addr, self.align_at(addr, t));
             },
             .pair => {
                 const ps = self.pair_parts(t);
-                self.store_part(self.part_addr(t, addr, 0), ps[0], v.a.?);
-                self.store_part(self.part_addr(t, addr, 1), ps[1], v.b.?);
+                self.store_part(self.part_addr(t, addr, 0), ps[0], v.a.!);
+                self.store_part(self.part_addr(t, addr, 1), ps[1], v.b.!);
             },
             .aggregate => {
-                if (v.a.? != addr) self.copy(addr, v.a.?, t);
+                if (v.a.! != addr) self.copy(addr, v.a.!, t);
             },
             .none => {},
         }
@@ -1465,7 +1465,7 @@ pub const Emitter = struct {
         var x = x0;
         if (self.api.type_of(x) != mt) {
             const it = types.int_repr(t.data.vector.elem);
-            x = if (it != null and it.?.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
+            x = if (it != null and it.!.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
         }
         self.st(x, addr, al);
     }
@@ -1473,7 +1473,7 @@ pub const Emitter = struct {
     // 和 like 一样形状的整数常量 n：like 是向量时每个分量都是 n
     pub fn const_like(self: *Emitter, like: *llvm.Type, n: u64) *llvm.Value {
         if (self.api.get_type_kind(like) != .vector) return self.api.const_int(like, n, 0);
-        return self.splat(self.api.const_int(self.api.get_element_type(like).?, n, 0), self.api.get_vector_size(like));
+        return self.splat(self.api.const_int(self.api.get_element_type(like).!, n, 0), self.api.get_vector_size(like));
     }
 
     // 和 like 一样形状的常量：like 是向量时每个分量都是 k（k 是标量的常量）
@@ -1515,7 +1515,7 @@ pub const Emitter = struct {
     }
 
     pub fn new_block(self: *Emitter, name: [*:0]const u8) *llvm.BasicBlock {
-        return self.api.append_basic_block_in_context(self.ctx, self.func.?, name);
+        return self.api.append_basic_block_in_context(self.ctx, self.func.!, name);
     }
 
     pub fn at_end(self: *Emitter, bb: *llvm.BasicBlock) void {
@@ -1593,7 +1593,7 @@ pub const Emitter = struct {
     // 传地址的结构体等是调用方拷的一份——只读、不重叠、不被存起来
     // on_call：标在调用上（同 C++ 版直接调用时带上函数的属性表；优化器有的地方只看调用上的）
     pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, callee: *const hir.Function, sret: bool, first: []const u32) void {
-        const ft = callee.ty.?.data.function;
+        const ft = callee.ty.!.data.function;
         const put: Fn(u32, *llvm.Attribute) void = |at, attr| => if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
         if (sret) {
             put(1, self.type_attr("sret", self.mem_type(ft.ret)));
@@ -1713,7 +1713,7 @@ pub const Emitter = struct {
         if (s.unit >= self.w.prog.units.items.len) return 0;
         if (self.lines.get_ptr(s.unit)) |ls| return ls.line_of(s.begin);
         self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text).!).!;
-        return self.lines.get_ptr(s.unit).?.line_of(s.begin);
+        return self.lines.get_ptr(s.unit).!.line_of(s.begin);
     }
 
     // bs_panic(消息, 文件, 行)
@@ -1776,20 +1776,20 @@ pub const Emitter = struct {
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {
         if (self.fns.get_ptr(f)) |info| return info;
-        const ft = f.ty.?.data.function;
+        const ft = f.ty.!.data.function;
         if (f.is_extern) { // C 的函数：照 C 的约定声明
-            if (cabi.lower(self, f.ty.?, f.variadic)) |l| {
+            if (cabi.lower(self, f.ty.!, f.variadic)) |l| {
                 // 几个模块各声明了同一个 C 函数（std 里的 CloseHandle 这些）：放进同一个 LLVM 模块时用同一个声明，不然后来的被改名
                 if (self.api.get_named_function(self.m, self.z(f.symbol))) |cf| {
                     self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
-                    return self.fns.get_ptr(f).?;
+                    return self.fns.get_ptr(f).!;
                 }
                 const cf = self.api.add_function(self.m, self.z(f.symbol), l.fty);
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
                 self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
-                return self.fns.get_ptr(f).?;
+                return self.fns.get_ptr(f).!;
             }
             self.todo("extern fn 的签名 C 里写不出来");
         }
@@ -1819,7 +1819,7 @@ pub const Emitter = struct {
         }
         self.param_attrs(func, false, f, sret, first.items);
         self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
-        return self.fns.get_ptr(f).?;
+        return self.fns.get_ptr(f).!;
     }
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
@@ -1861,10 +1861,10 @@ pub const Emitter = struct {
         self.cleanups.clear();
         self.scopes.clear();
         coverage.begin(self, f);
-        coverage.count_at(self, f.body.?, f.body.?.span);
-        if (self.opts.bir == null or !bir.generate(self, f)) stmts.block(self, f.body.?);
+        coverage.count_at(self, f.body.!, f.body.!.span);
+        if (self.opts.bir == null or !bir.generate(self, f)) stmts.block(self, f.body.!);
         if (!self.terminated()) {
-            const ret = f.ty.?.data.function.ret;
+            const ret = f.ty.!.data.function.ret;
             if (self.cat(ret) == .none and ret.data != .noreturn and !f.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）
                 _ = self.api.build_ret_void(self.b);
             } else {
@@ -1872,7 +1872,7 @@ pub const Emitter = struct {
             }
         }
         coverage.end(self);
-        self.api.instruction_erase_from_parent(self.alloca_point.?);
+        self.api.instruction_erase_from_parent(self.alloca_point.!);
         self.alloca_point = null;
         debug.end_function(self);
         self.locals.clear();
@@ -1947,18 +1947,18 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
 @tag(.serial)
 test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打出的 IR 里有它" {
     const a = testing.allocator();
-    var l = Llvm.open(a) catch |cause| return cause;
+    var l = try Llvm.open(a);
     const api = &l.api;
     const ctx = api.context_create();
     const m = answer_module(api, ctx);
     var why: ?[*:0]u8 = null;
     #expect(api.verify_module(m, .return_status, &why) == 0) catch |cause| { api.dispose_module(m); api.context_dispose(ctx); l.deinit(); return cause; };
     if (why) |w| api.dispose_message(w);
-    const ir = api.print_module_to_string(m).?;
+    const ir = api.print_module_to_string(m).!;
     const run_checks: Fn() anyerror!void = || => {
         const text = c.span(ir);
-        #expect(text.index_of("define i32 @answer()") != null) catch |cause| return cause;
-        #expect(text.index_of("ret i32 42") != null) catch |cause| return cause;
+        try #expect(text.index_of("define i32 @answer()") != null);
+        try #expect(text.index_of("ret i32 42") != null);
     };
     const result = run_checks();
     api.dispose_message(ir);
@@ -1971,7 +1971,7 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
 @tag(.serial)
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
     const a = testing.allocator();
-    var l = Llvm.open(a) catch |cause| return cause;
+    var l = try Llvm.open(a);
     const api = &l.api;
     api.initialize_x86_target_info();
     api.initialize_x86_target();
@@ -1983,11 +1983,11 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
     const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
     const run_checks: Fn() anyerror!void = || => {
         const tsm = api.orc_create_new_thread_safe_module(answer_module(api, ctx), tsc);
-        #expect(api.orc_lljit_add_llvmir_module(jit, api.orc_lljit_get_main_jit_dylib(jit), tsm) == null) catch |cause| return cause;
+        try #expect(api.orc_lljit_add_llvmir_module(jit, api.orc_lljit_get_main_jit_dylib(jit), tsm) == null);
         var addr: u64 = 0;
-        #expect(api.orc_lljit_lookup(jit, &addr, "answer") == null) catch |cause| return cause;
+        try #expect(api.orc_lljit_lookup(jit, &addr, "answer") == null);
         const f = #ptr_from_int(*fn () i32, addr as usize);
-        #expect(f() == 42) catch |cause| return cause;
+        try #expect(f() == 42);
     };
     const result = run_checks();
     api.orc_dispose_thread_safe_context(tsc);
@@ -2005,7 +2005,7 @@ const Case = struct {
     w: World,
 
     fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) anyerror!*Case {
-        const self = mem.create(a, Case) catch |cause| return cause;
+        const self = try mem.create(a, Case);
         self.arena = mem.Arena.init(a);
         const al = self.arena.allocator();
         self.tmp = io.TempDir.create(a, "basalt-emit-test") catch |cause| { self.arena.deinit(); mem.destroy(a, self); return cause; };
@@ -2057,18 +2057,18 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) a
         var blk = io.blocking();
         const tc = toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found;
         const rt_dir = tc.runtime;
-        const src = fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c") catch |cause| return cause;
-        const tmp = process.temp_dir(al) catch |cause| return cause;
-        const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test") catch |cause| return cause;
+        const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
+        const tmp = try process.temp_dir(al);
+        const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
         blk.make_dir(dir) catch {};
-        const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o") catch |cause| return cause;
-        const src_t = (blk.stat(src) catch |cause| return cause).modified_ns;
+        const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");
+        const src_t = (try blk.stat(src)).modified_ns;
         const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
         if (!fresh) {
-            const inc = fmt.alloc_print(al, $"-I{rt_dir}") catch |cause| return cause;
+            const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
             // Linux 上 panic 的栈回溯用 libbacktrace（读 exe 自己的 DWARF，JIT 出来的代码本来就不在里面）：放空的，回溯就是空的
-            const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h") catch |cause| return cause;
-            io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux) catch |cause| return cause;
+            const stub = try fmt.alloc_print(al, $"{dir}/jit_stubs.h");
+            try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
             var argv: List([]const u8) = .{};
             argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}") catch |cause| { argv.deinit(al); return cause; }, "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" }) catch |cause| { argv.deinit(al); return cause; };
             if (builtin.os != .windows) (argv.push(al, "-fPIC") catch |cause| { argv.deinit(al); return cause; });
@@ -2086,15 +2086,15 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) a
         }
         var buf: ?*llvm.MemoryBuffer = null;
         var why: ?[*:0]u8 = null;
-        if (api.create_memory_buffer_with_contents_of_file((c.dupe_z(al, obj) catch |cause| return cause).ptr, &buf, &why) != 0) return error.not_found;
+        if (api.create_memory_buffer_with_contents_of_file((try c.dupe_z(al, obj)).ptr, &buf, &why) != 0) return error.not_found;
         const jd = api.orc_lljit_get_main_jit_dylib(jit);
         if (api.orc_lljit_add_object_file(jit, jd, buf) != null) return error.not_found;
         // 静态库：问 clang 在哪（-print-libgcc-file-name 是编译器内建库，-print-file-name 按它的库目录找）
-        const target_flag = fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}") catch |cause| return cause;
+        const target_flag = try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}");
         const all = [_][]const []const u8{ &.{ tc.clang, target_flag, "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, target_flag, "-print-file-name=libmingwex.a" }, &.{ tc.clang, target_flag, "-print-file-name=libucrt.a" } };
         const libs = if (builtin.os == .windows) all[0..] else all[0..1];
         for argv in libs {
-            var res = process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch |cause| return cause;
+            var res = try process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe });
             const path = res.stdout.trim();
             var gen: ?*llvm.OrcDefinitionGenerator = null;
             if (api.orc_create_static_library_search_generator_for_path(&gen, api.orc_lljit_get_obj_linking_layer(jit), (c.dupe_z(al, path) catch |cause| { res.deinit(al); return cause; }).ptr)) |err| {
@@ -2137,7 +2137,7 @@ const TestJit = struct {
     ir: ?[]u8 = null,
 
     fn open(a: mem.Allocator) anyerror!TestJit {
-        var l = Llvm.open(a) catch |cause| return cause;
+        var l = try Llvm.open(a);
         const run_open: Fn() anyerror!TestJit = || => {
             const api = &l.api;
             // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
@@ -2149,12 +2149,12 @@ const TestJit = struct {
             var gen: ?*llvm.OrcDefinitionGenerator = null;
             if (api.orc_create_dynamic_library_search_generator_for_process(&gen, api.orc_lljit_get_global_prefix(jit), null, null) != null) return error.not_found;
             api.orc_jit_dylib_add_generator(api.orc_lljit_get_main_jit_dylib(jit), gen);
-            attach_runtime(a, api, jit.?) catch |cause| return cause;
+            try attach_runtime(a, api, jit.!);
             const tm = target.machine(api, platform.host, platform.host.cpu(), false) catch return error.not_found; // JIT 在编译器的进程里跑：总是宿主
-            var self = TestJit{ .l, .jit = jit.?, .tm };
+            var self = TestJit{ .l, .jit = jit.!, .tm };
             // MinGW 的目标上 LLVM 在 main 开头插 __main（跑全局构造函数，链接时 mingw 的 crt 给）：JIT 里给一个空的
             const noop: *fn () void = jit_noop;
-            self.define("__main", #int_from_ptr(noop)) catch |cause| return cause;
+            try self.define("__main", #int_from_ptr(noop));
             return self;
         };
         const outcome = run_open();
@@ -2181,7 +2181,7 @@ const TestJit = struct {
     // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
     fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) anyerror!u64 {
         const api = &self.l.api;
-        var cs = Case.open(a, name, src, self.tests) catch |cause| return cause;
+        var cs = try Case.open(a, name, src, self.tests);
         const al = cs.arena.allocator();
         const w = &cs.w;
         const ctx = api.context_create();
@@ -2202,7 +2202,7 @@ const TestJit = struct {
                 api.dispose_message(x);
             }
             if (bad) {
-                const ir = api.print_module_to_string(m).?;
+                const ir = api.print_module_to_string(m).!;
                 io.println(c.span(ir));
                 api.dispose_message(ir);
             }
@@ -2216,7 +2216,7 @@ const TestJit = struct {
             };
             const symbol = if (cs.find(name)) |f| f.symbol else ""; // 没有这个函数：只交给 JIT、不取地址
             if (self.keep_ir) {
-                const ir = api.print_module_to_string(m).?;
+                const ir = api.print_module_to_string(m).!;
                 if (self.ir) |x| mem.free(a, x);
                 self.ir = mem.dupe(a, u8, c.span(ir)) catch |cause| { api.dispose_message(ir); return cause; };
                 api.dispose_message(ir);
@@ -2225,7 +2225,7 @@ const TestJit = struct {
             if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm) != null) return error.not_found;
             if (symbol.len == 0) return 0;
             var addr: u64 = 0;
-            if (api.orc_lljit_lookup(self.jit, &addr, (c.dupe_z(al, symbol) catch |cause| return cause).ptr) != null) return error.not_found;
+            if (api.orc_lljit_lookup(self.jit, &addr, (try c.dupe_z(al, symbol)).ptr) != null) return error.not_found;
             return addr;
         };
         const outcome = run_compile();
@@ -2251,7 +2251,7 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
         \\
     ;
     for prefix in ([_][]const u8{ "", "import std.core.mem;\n" }) {
-        var j = TestJit.open(a) catch |cause| return cause;
+        var j = try TestJit.open(a);
         const src = fmt.alloc_print(a, $"{prefix}extern fn bs_sys_alloc(n: usize, align: usize) ?[*]u8;\nextern fn bs_sys_free(p: ?[*]u8, n: usize, align: usize) void;\n{body}") catch |cause| { j.deinit(a); return cause; };
         const run = #ptr_from_int(*fn (usize) usize, (j.compile(a, "alloc_check", src) catch |cause| { mem.free(a, src); j.deinit(a); return cause; }) as usize);
         #expect(run(33) == 42 and run(~(0 as usize)) == 0) catch |cause| { mem.free(a, src); j.deinit(a); return cause; };
@@ -2263,9 +2263,9 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
 @tag(.serial)
 test "生成：整数运算、局部变量、调用" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
-        const f = #ptr_from_int(*fn (i32, i32) i32, (j.compile(a, "add",
+        const f = #ptr_from_int(*fn (i32, i32) i32, (try j.compile(a, "add",
             \\fn twice(x: i32) i32 {
             \\    const y = x;
             \\    return y * 2;
@@ -2277,9 +2277,9 @@ test "生成：整数运算、局部变量、调用" {
             \\    return s - 1 + (x / 3) % 2;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(20, 3) == 42) catch |cause| return cause;
-        #expect(f(-6, 0) == -13) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(20, 3) == 42);
+        try #expect(f(-6, 0) == -13);
     };
     const result = run_checks();
     j.deinit(a);
@@ -2289,9 +2289,9 @@ test "生成：整数运算、局部变量、调用" {
 @tag(.serial)
 test "生成：窄整数保留完整移位量，单比特指数不执行越界右移" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
-        const f = #ptr_from_int(*fn (u32) u32, (j.compile(a, "edges",
+        const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "edges",
             \\pub fn edges(n: u32) u32 {
             \\    const left = (1 as u7) << n;
             \\    const right = (64 as u7) >> n;
@@ -2300,11 +2300,11 @@ test "生成：窄整数保留完整移位量，单比特指数不执行越界�
             \\    return (left as u32) + (right as u32) * 100 + (sat as u32) * 10000 + power * 10000000;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(0) == 10036401) catch |cause| return cause;
-        #expect(f(1) == 30063202) catch |cause| return cause;
-        #expect(f(128) == 12551604) catch |cause| return cause;
-        #expect(f(256) == 12550416) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(0) == 10036401);
+        try #expect(f(1) == 30063202);
+        try #expect(f(128) == 12551604);
+        try #expect(f(256) == 12550416);
     };
     const result = run_checks();
     j.deinit(a);
@@ -2314,9 +2314,9 @@ test "生成：窄整数保留完整移位量，单比特指数不执行越界�
 @tag(.serial)
 test "生成：循环、if、break / continue" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
-        const f = #ptr_from_int(*fn (u32) u64, (j.compile(a, "sum_odd",
+        const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "sum_odd",
             \\pub fn sum_odd(n: u32) u64 {
             \\    var s: u64 = 0;
             \\    var i: u32 = 0;
@@ -2329,10 +2329,10 @@ test "生成：循环、if、break / continue" {
             \\    return s;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(0) == 0) catch |cause| return cause;
-        #expect(f(4) == 4004) catch |cause| return cause; // 1 + 3，转了 4 圈
-        #expect(f(100) == 12025) catch |cause| return cause; // 1 + 3 + 5 + 7 + 9，i = 11 时 break，一共 12 圈
+        )) as usize);
+        try #expect(f(0) == 0);
+        try #expect(f(4) == 4004); // 1 + 3，转了 4 圈
+        try #expect(f(100) == 12025); // 1 + 3 + 5 + 7 + 9，i = 11 时 break，一共 12 圈
     };
     const result = run_checks();
     j.deinit(a);
@@ -2342,7 +2342,7 @@ test "生成：循环、if、break / continue" {
 @tag(.serial)
 test "生成：结构体、数组、切片、字符串" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const f = #ptr_from_int(*fn (i32) i64, (j.compile(a, "shapes",
         \\const P = struct { x: i32, y: i32 };
         \\
@@ -2377,9 +2377,9 @@ test "生成：结构体、数组、切片、字符串" {
 @tag(.serial)
 test "生成：可选值、错误联合、switch、枚举、联合" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
-        const f = #ptr_from_int(*fn (i32) i32, (j.compile(a, "pick",
+        const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "pick",
             \\const Color = enum { red, green, blue };
             \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
             \\
@@ -2416,10 +2416,10 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
             \\    return h * 10000 + c * 100 + area(s) + weight(if (x > 0) .blue else .green);
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(8) == 40000 + 900 + 16 + 100) catch |cause| return cause;
-        #expect(f(3) == -10000 + 400 + 9 + 100) catch |cause| return cause;
-        #expect(f(-4) == -20000 + 0 + 16 + 10) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(8) == 40000 + 900 + 16 + 100);
+        try #expect(f(3) == -10000 + 400 + 9 + 100);
+        try #expect(f(-4) == -20000 + 0 + 16 + 10);
     };
     const result = run_checks();
     j.deinit(a);
@@ -2429,7 +2429,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
 @tag(.serial)
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const f = #ptr_from_int(*fn (u32, i32) i64, (j.compile(a, "bits",
         \\pub fn bits(x: u32, y: i32) i64 {
         \\    var t: i64 = 0;
@@ -2456,7 +2456,7 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
 @tag(.serial)
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const f = #ptr_from_int(*fn (f32) i64, (j.compile(a, "lanes",
         \\const F4 = #Vector(4, f32);
         \\const I4 = #Vector(4, i32);
@@ -2502,11 +2502,11 @@ fn host_neg(x: i32) i32 {
 @tag(.serial)
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         const hm: *fn (Pair, Big, u8, bool, []const u8, Mix) Big = host_mix;
-        j.define("host_mix", #int_from_ptr(hm)) catch |cause| return cause;
-        const f = #ptr_from_int(*fn (Pair, Big, u8, bool, []const u8, Mix, *fn (i32) i32) Big, (j.compile(a, "jit_mix",
+        try j.define("host_mix", #int_from_ptr(hm));
+        const f = #ptr_from_int(*fn (Pair, Big, u8, bool, []const u8, Mix, *fn (i32) i32) Big, (try j.compile(a, "jit_mix",
             \\const Pair = struct { a: i32, b: i32 };
             \\const Big = struct { x: i64, y: i64, z: i64 };
             \\const Mix = struct { f: f32, d: f64 };
@@ -2527,11 +2527,11 @@ test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
             \\    return r;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
+        )) as usize);
         const r = f(.{ .a = 1, .b = 2 }, .{ .x = 3, .y = 4, .z = 5 }, 7, false, "hello", .{ .f = 1.5, .d = 0.5 }, host_neg);
-        #expect(r.x == 21 + (-5) * 1000 + 14 * 100000) catch |cause| return cause; // host_mix 收到 a = 2、b = 1
-        #expect(r.y == 3 + 4 + 5 + 8) catch |cause| return cause;
-        #expect(r.z == 5 + 5) catch |cause| return cause; // flag 取反以后是 true：s.len；(1.5 + 1) * 2 + 0.5 = 5.5 → 5
+        try #expect(r.x == 21 + (-5) * 1000 + 14 * 100000); // host_mix 收到 a = 2、b = 1
+        try #expect(r.y == 3 + 4 + 5 + 8);
+        try #expect(r.z == 5 + 5); // flag 取反以后是 true：s.len；(1.5 + 1) * 2 + 0.5 = 5.5 → 5
     };
     const result = run_checks();
     j.deinit(a);
@@ -2697,7 +2697,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
     if (l.ret.sext) out.append_slice(al, "signext ").!;
     if (l.ret.zext) out.append_slice(al, "zeroext ").!;
     if (l.ret.inreg) out.append_slice(al, "inreg ").!;
-    type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) l.ret.coerce.? else e.void_t(), out);
+    type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) l.ret.coerce.! else e.void_t(), out);
     out.append_slice(al, " (").!;
     var n: usize = 0;
     if (l.sret) {
@@ -2712,7 +2712,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
         }
         switch (x.kind) {
             .direct, .extend => {
-                const ct = x.coerce.?;
+                const ct = x.coerce.!;
                 const parts = if (x.flatten) e.api.count_struct_element_types(ct) else 1;
                 for j in [0..parts) {
                     if (x.flatten and cabi.is_padding(e, x.padded, e.api.struct_get_type_at_index(ct, j as u32))) continue;
@@ -2738,7 +2738,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
 }
 
 fn type_text(e: *Emitter, t: *llvm.Type, out: *List(u8)) void {
-    const s = e.api.print_type_to_string(t).?;
+    const s = e.api.print_type_to_string(t).!;
     out.append_slice(e.names.allocator(), c.span(s)).!;
     e.api.dispose_message(s);
 }
@@ -2752,12 +2752,12 @@ fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8
             const j = i + from.len;
             const more = j < s.len and (s[j] == '.' or s[j] == '_' or (s[j] >= '0' and s[j] <= '9') or (s[j] >= 'a' and s[j] <= 'z') or (s[j] >= 'A' and s[j] <= 'Z'));
             if (!more) {
-                out.append_slice(a, to) catch |cause| return cause;
+                try out.append_slice(a, to);
                 i = j;
                 continue;
             }
         }
-        out.push(a, s[i]) catch |cause| return cause;
+        try out.push(a, s[i]);
         i += 1;
     }
     return out.to_owned_slice(a);
@@ -2814,13 +2814,13 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 @tag(.serial)
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没有 AVX、AAPCS64、LP64D、ELFv2、s390x、N64、i386、AAPCS-VFP）" {
     const a = testing.allocator();
-    var l = Llvm.open(a) catch |cause| return cause;
+    var l = try Llvm.open(a);
     const api = &l.api;
     var cs = Case.open(a, "abi_cases", abi_bsl, false) catch |cause| { l.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         const al = cs.arena.allocator();
-        const c_path = fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c") catch |cause| return cause;
-        io.write_file(io.blocking(), c_path, abi_c) catch |cause| return cause;
+        const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
+        try io.write_file(io.blocking(), c_path, abi_c);
         const targets = [_]platform.Target{
             .{ .arch = .x86_64, .os = .windows },
             .{ .arch = .x86_64, .os = .linux },
@@ -2839,8 +2839,8 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
         var bad: usize = 0;
         for t in targets {
             // clang 的：编成 IR，取每个 declare
-            const triple = fmt.alloc_print(al, $"--target={c.span(t.triple())}") catch |cause| return cause;
-            var res = process.run(io.blocking(), a, .{ .argv = &.{ clang, triple, t.march(), "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe }) catch |cause| return cause;
+            const triple = try fmt.alloc_print(al, $"--target={c.span(t.triple())}");
+            var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, triple, t.march(), "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
             if (res.code != 0) io.println(res.stderr);
             #expect(res.code == 0) catch |cause| { res.deinit(a); return cause; };
             var theirs: HashMap([]const u8, []const u8) = .{};
@@ -2850,7 +2850,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
             while (lines.next()) |ln| {
                 if (ln.starts_with("target datalayout = \"")) layout = ln[21..^1];
                 if (ln.starts_with("%") and ln.index_of(" = type ") != null) {
-                    const eq = ln.index_of(" = type ").?;
+                    const eq = ln.index_of(" = type ").!;
                     named.push(al, .{ ln[0..eq], ln[eq + 8 ..] }) catch |cause| { named.deinit(al); theirs.deinit(al); res.deinit(a); return cause; };
                 }
                 if (!ln.starts_with("declare ")) continue;
@@ -2873,14 +2873,14 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                 // i686 的 i128 参数照 LLVM 调库函数的传法按值传（C 那边没有 __int128，_BitInt(128) 传地址：不照它，cabi.bsl 的 x86_32）
                 if ((t.arch == .i686 or t.arch == .armv7) and f.symbol == "c_i128") continue; // 32 位的 C 没有 __int128
                 // sema 自己的布局（编译期的 #size_of 用）和这个目标的 DataLayout 对得上
-                for pt in f.ty.?.data.function.params {
+                for pt in f.ty.!.data.function.params {
                     if (types.type_size(&lay, pt) != e.size_of(pt) or types.type_align(&lay, pt) != e.align_of(pt)) {
                         io.println($"{t.name()} {f.symbol}: {types.type_key(e.names.allocator(), pt)} is {types.type_size(&lay, pt)} / {types.type_align(&lay, pt)} in sema, {e.size_of(pt)} / {e.align_of(pt)} in LLVM");
                         bad += 1;
                     }
                 }
                 var mine: List(u8) = .{};
-                const low = cabi.lower(&e, f.ty.?, f.variadic) orelse {
+                const low = cabi.lower(&e, f.ty.!, f.variadic) orelse {
                     io.println($"{t.name()} {f.symbol}: no C plan");
                     bad += 1;
                     mine.deinit(e.names.allocator());
@@ -2903,7 +2903,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
             theirs.deinit(al);
             res.deinit(a);
         }
-        #expect(bad == 0) catch |cause| return cause;
+        try #expect(bad == 0);
     };
     const result = run_checks();
     cs.deinit(a);
@@ -2914,11 +2914,11 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
 @tag(.serial)
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.debug_info = true;
         j.keep_ir = true;
-        const f = #ptr_from_int(*fn (i32) i32, (j.compile(a, "dbg_main",
+        const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "dbg_main",
             \\const Point = struct { x: i32, y: i32, next: ?*Point };
             \\const Shape = union(enum) { dot, square: i32 };
             \\
@@ -2951,16 +2951,16 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
             \\    return total;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(3) == 9 + 6 + 6 + 12 + 3) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("!DICompileUnit(") != null) catch |cause| return cause;
-        #expect(ir.index_of("!DISubprogram(name: \"dbg_main.dbg_main\"") != null or ir.index_of("!DISubprogram(name: \"dbg_main") != null) catch |cause| return cause;
-        #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null) catch |cause| return cause;
-        #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null) catch |cause| return cause;
-        #expect(ir.index_of("name: \"dbg_main.Point\"") != null) catch |cause| return cause; // 类型按符号名（同 C++）
-        #expect(ir.index_of("!DISubprogram(name: \"twice(") != null) catch |cause| return cause; // 按回调参数特化的函数保留调用处的内联位置
-        #expect(ir.index_of("inlinedAt:") != null) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(3) == 9 + 6 + 6 + 12 + 3);
+        const ir = j.ir.!;
+        try #expect(ir.index_of("!DICompileUnit(") != null);
+        try #expect(ir.index_of("!DISubprogram(name: \"dbg_main.dbg_main\"") != null or ir.index_of("!DISubprogram(name: \"dbg_main") != null);
+        try #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null);
+        try #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null);
+        try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名（同 C++）
+        try #expect(ir.index_of("!DISubprogram(name: \"twice(") != null); // 按回调参数特化的函数保留调用处的内联位置
+        try #expect(ir.index_of("inlinedAt:") != null);
     };
     const result = run_checks();
     j.deinit(a);
@@ -2970,7 +2970,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
 @tag(.serial)
 test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理操作、任务和 await）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const f = #ptr_from_int(*fn (u32) u64, (j.compile(a, "gen_sum",
         \\import std.core.co;
         \\
@@ -3014,10 +3014,10 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理
 @tag(.serial)
 test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值、取地址、整个结构体的拷贝），照样能跑" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
-        const f = #ptr_from_int(*fn (u32) u32, (j.compile(a, "vol_main",
+        const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "vol_main",
             \\const Regs = struct { data: u32, dir: u32, buf: [4]u8 };
             \\
             \\fn poke(r: *volatile Regs, n: u32) u32 {
@@ -3036,13 +3036,13 @@ test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值�
             \\    return poke(&regs, n);
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(4) == 7) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("store volatile i32 1") != null) catch |cause| return cause;
-        #expect(ir.index_of("load volatile i32") != null) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(4) == 7);
+        const ir = j.ir.!;
+        try #expect(ir.index_of("store volatile i32 1") != null);
+        try #expect(ir.index_of("load volatile i32") != null);
         const whole = ir.index_of("i64 12, i1 true)") orelse return error.not_found; // 整个结构体：volatile 的 memcpy
-        #expect(ir[whole + 1 ..].index_of("i64 12, i1 true)") != null) catch |cause| return cause; // 整个读一次、整个写一次
+        try #expect(ir[whole + 1 ..].index_of("i64 12, i1 true)") != null); // 整个读一次、整个写一次
     };
     const result = run_checks();
     j.deinit(a);
@@ -3052,7 +3052,7 @@ test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值�
 @tag(.serial)
 test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输出的屏障），照样能跑" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
         // JIT 跑在宿主上：x86-64 是 AT&T 的两操作数（add 的输入绑到输出上），aarch64（macOS 的 CI）是三操作数
@@ -3072,12 +3072,12 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
             \\}
             \\
         ;
-        const f = #ptr_from_int(*fn (u32) u32, (j.compile(a, "asm_main", src) catch |cause| return cause) as usize);
-        #expect(f(21) == 42) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null) catch |cause| return cause;
-        #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null) catch |cause| return cause;
-        #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null) catch |cause| return cause;
+        const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "asm_main", src)) as usize);
+        try #expect(f(21) == 42);
+        const ir = j.ir.!;
+        try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null);
+        try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null);
+        try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
     };
     const result = run_checks();
     j.deinit(a);
@@ -3087,7 +3087,7 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
 @tag(.serial)
 test "生成：@naked（没有序言尾声、导出的名字就是它自己、末尾 unreachable），按约定从寄存器返回照样能跑" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
         // 汇编自己把结果放进返回值的寄存器、自己返回（x86-64：eax、ret；aarch64：w0、ret）
@@ -3106,12 +3106,12 @@ test "生成：@naked（没有序言尾声、导出的名字就是它自己、�
             \\}
             \\
         ;
-        const f = #ptr_from_int(*fn () u32, (j.compile(a, "naked_answer", src) catch |cause| return cause) as usize);
-        #expect(f() == 42) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("@naked_answer()") != null and ir.index_of("naked_answer.impl") == null) catch |cause| return cause; // 没有 .impl 和转接函数
-        #expect(ir.index_of(" naked ") != null and ir.index_of(" noinline ") != null) catch |cause| return cause;
-        #expect(ir.index_of("unreachable") != null) catch |cause| return cause;
+        const f = #ptr_from_int(*fn () u32, (try j.compile(a, "naked_answer", src)) as usize);
+        try #expect(f() == 42);
+        const ir = j.ir.!;
+        try #expect(ir.index_of("@naked_answer()") != null and ir.index_of("naked_answer.impl") == null); // 没有 .impl 和转接函数
+        try #expect(ir.index_of(" naked ") != null and ir.index_of(" noinline ") != null);
+        try #expect(ir.index_of("unreachable") != null);
     };
     const result = run_checks();
     j.deinit(a);
@@ -3121,10 +3121,10 @@ test "生成：@naked（没有序言尾声、导出的名字就是它自己、�
 @tag(.serial)
 test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
-        _ = j.compile(a, "main",
+        _ = try j.compile(a, "main",
             \\const E = error{bad};
             \\
             \\fn work(x: i32) E!i32 {
@@ -3136,12 +3136,12 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
             \\    _ = work(1) catch |err| return err;
             \\}
             \\
-        ) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("define i32 @main(i32 %0, ptr %1)") != null) catch |cause| return cause;
-        #expect(ir.index_of("call void @bs_rt_init(i32 %0, ptr %1)") != null) catch |cause| return cause;
-        #expect(ir.index_of("@bs_report_error(i16 zeroext") != null) catch |cause| return cause;
-        #expect(ir.index_of("@bs.error_names") != null) catch |cause| return cause;
+        );
+        const ir = j.ir.!;
+        try #expect(ir.index_of("define i32 @main(i32 %0, ptr %1)") != null);
+        try #expect(ir.index_of("call void @bs_rt_init(i32 %0, ptr %1)") != null);
+        try #expect(ir.index_of("@bs_report_error(i16 zeroext") != null);
+        try #expect(ir.index_of("@bs.error_names") != null);
     };
     const result = run_checks();
     j.deinit(a);
@@ -3151,17 +3151,17 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
 @tag(.serial)
 test "生成：@target 的分派、循环的属性、含联合的常量、#hash" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     j.keep_ir = true;
     // @target 的特性按宿主的架构写（另一个架构的检查器报 S002）
     const feats = if (builtin.arch == "aarch64") "@target(.{ \"sve2\", \"dotprod\" })" else "@target(.{ \"avx512f\", \"avx2\" })";
     const src = fmt.alloc_print(a, $"{misc_head}{feats}\n{misc_tail}") catch |cause| { j.deinit(a); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        const f = #ptr_from_int(*fn (i32) i64, (j.compile(a, "misc", src) catch |cause| return cause) as usize);
-        #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("misc.scale.impl") != null) catch |cause| return cause; // 分派存挑出来的版本的地方
-        #expect(ir.index_of("llvm.loop.unroll.count") != null) catch |cause| return cause;
+        const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc", src)) as usize);
+        try #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000);
+        const ir = j.ir.!;
+        try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
+        try #expect(ir.index_of("llvm.loop.unroll.count") != null);
     };
     const result = run_checks();
     mem.free(a, src);
@@ -3207,10 +3207,10 @@ const misc_tail =
 
 test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权重、#unpredictable、显式转交错误的路径）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
-        const f = #ptr_from_int(*fn (i32) i32, (j.compile(a, "hints",
+        const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "hints",
             \\const E = error{bad};
             \\
             \\fn half(x: i32) E!i32 {
@@ -3251,15 +3251,15 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
             \\    return t + kind(x) * 100 + smaller(x, 3) * 1000;
             \\}
             \\
-        ) catch |cause| return cause) as usize);
-        #expect(f(4) == 4 + 300 + 3000) catch |cause| return cause;
-        #expect(f(0) == 100) catch |cause| return cause;
-        #expect(f(-2) == -1) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("llvm.expect.with.probability") != null) catch |cause| return cause; // cold 的那边
-        #expect(ir.index_of("@llvm.expect.i1") != null) catch |cause| return cause; // catch 中直接返回的错误分支
-        #expect(ir.index_of("!\"branch_weights\", i32 0, i32 2000, i32 1") != null) catch |cause| return cause; // switch：默认分支（else，unlikely）0、likely 2000、不标的 1
-        #expect(ir.index_of("!unpredictable") != null) catch |cause| return cause;
+        )) as usize);
+        try #expect(f(4) == 4 + 300 + 3000);
+        try #expect(f(0) == 100);
+        try #expect(f(-2) == -1);
+        const ir = j.ir.!;
+        try #expect(ir.index_of("llvm.expect.with.probability") != null); // cold 的那边
+        try #expect(ir.index_of("@llvm.expect.i1") != null); // catch 中直接返回的错误分支
+        try #expect(ir.index_of("!\"branch_weights\", i32 0, i32 2000, i32 1") != null); // switch：默认分支（else，unlikely）0、likely 2000、不标的 1
+        try #expect(ir.index_of("!unpredictable") != null);
     };
     const result = run_checks();
     j.deinit(a);
@@ -3269,11 +3269,11 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
 @tag(.serial)
 test "生成：测试构建的入口（测试表、bs_test_main）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const run_checks: Fn() anyerror!void = || => {
         j.keep_ir = true;
         j.tests = true;
-        _ = j.compile(a, "tests_entry",
+        _ = try j.compile(a, "tests_entry",
             \\test "plain" {
             \\    #expect(1 + 1 == 2) catch |err| return err;
             \\}
@@ -3288,13 +3288,13 @@ test "生成：测试构建的入口（测试表、bs_test_main）" {
             \\    #expect("a" == "a") catch |err| return err;
             \\}
             \\
-        ) catch |cause| return cause;
-        const ir = j.ir.?;
-        #expect(ir.index_of("@bs.tests = internal constant [3 x { ptr, ptr, ptr, i32, ptr, i32, ptr, ptr, ptr }]") != null) catch |cause| return cause;
-        #expect(ir.index_of("i32 3, ptr null, ptr null, ptr @") != null) catch |cause| return cause; // 表测试：3 组，最后是标签
-        #expect(ir.index_of("c\"slow,ci\\00\"") != null and ir.index_of("c\"serial\\00\"") != null) catch |cause| return cause; // 标签逗号分开
-        #expect(ir.index_of("call i32 @bs_test_main(ptr @bs.tests, i32 3") != null) catch |cause| return cause;
-        #expect(ir.index_of("@bs_expect_str(") != null) catch |cause| return cause; // #expect 的两边：字符串
+        );
+        const ir = j.ir.!;
+        try #expect(ir.index_of("@bs.tests = internal constant [3 x { ptr, ptr, ptr, i32, ptr, i32, ptr, ptr, ptr }]") != null);
+        try #expect(ir.index_of("i32 3, ptr null, ptr null, ptr @") != null); // 表测试：3 组，最后是标签
+        try #expect(ir.index_of("c\"slow,ci\\00\"") != null and ir.index_of("c\"serial\\00\"") != null); // 标签逗号分开
+        try #expect(ir.index_of("call i32 @bs_test_main(ptr @bs.tests, i32 3") != null);
+        try #expect(ir.index_of("@bs_expect_str(") != null); // #expect 的两边：字符串
     };
     const result = run_checks();
     j.deinit(a);
@@ -3308,7 +3308,7 @@ const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 @tag(.serial)
 test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
     const a = testing.allocator();
-    var j = TestJit.open(a) catch |cause| return cause;
+    var j = try TestJit.open(a);
     const f = #ptr_from_int(*fn (f32) f32, (j.compile(a, "gpu",
         \\@layout(.std430)
         \\const U = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };

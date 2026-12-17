@@ -28,7 +28,7 @@ pub fn main() anyerror!void {
     log.info("logged to tracy too");
     prof.thread_name("main");
     const a = heap.gpa();
-    const xs = mem.alloc(a, u32, 100) catch |err| return err;
+    const xs = try mem.alloc(a, u32, 100);
     var s: u32 = 0;
     var sum_zone = prof.zone(#src(), "sum");
     for *x, i in xs, [0..) { x.* = i as u32; }

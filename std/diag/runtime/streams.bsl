@@ -41,7 +41,7 @@ const Capture = struct {
             self.data = realloc(self.data, cap) orelse return;
             self.capacity = cap;
         }
-        _ = memcpy(self.data.? + self.len, p, n);
+        _ = memcpy(self.data.! + self.len, p, n);
         self.len = need;
     }
 };

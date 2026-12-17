@@ -49,7 +49,7 @@ pub fn reach(w: *World, f: *hir.Function) void {
     work.push(w.a, f).!;
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
-        walk_block(&walk, g.body.?);
+        walk_block(&walk, g.body.!);
     }
     work.deinit(w.a);
 }

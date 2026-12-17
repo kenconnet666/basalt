@@ -28,18 +28,18 @@ fn writer(fs: io.Io, f: io.File, at: u64, text: []const u8) void {
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerror!void {
     var log = Log{};
     var sleepers = io.Group.init(fs, a);
-    sleepers.spawn(sleeper, .{ fs, 10 as u64, 1 as u32, &log }) catch |err| return err;
-    sleepers.spawn(sleeper, .{ fs, 90 as u64, 2 as u32, &log }) catch |err| return err;
-    sleepers.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log }) catch |err| return err;
+    try sleepers.spawn(sleeper, .{ fs, 10 as u64, 1 as u32, &log });
+    try sleepers.spawn(sleeper, .{ fs, 90 as u64, 2 as u32, &log });
+    try sleepers.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log });
     sleepers.wait();
     const path = "evented_case.tmp";
-    const f = fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true }) catch |err| return err;
+    const f = try fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true });
     var writers = io.Group.init(fs, a);
     writers.spawn(writer, .{ fs, f, 0 as u64, "hello " }) catch |err| { fs.close(f); return err; };
     writers.spawn(writer, .{ fs, f, 6 as u64, "evented" }) catch |err| { fs.close(f); return err; };
     writers.wait();
     fs.close(f);
-    const text = io.read_file(fs, a, path) catch |err| return err;
+    const text = try io.read_file(fs, a, path);
     fs.delete(path) catch |err| { mem.free(a, text); return err; };
     if (!ordered) { // 只查都醒了：三个排好
         for i in [0..2) {
@@ -64,7 +64,7 @@ fn nap(fs: io.Io, count: *u32) void {
 fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
     var count: u32 = 0;
     var g = io.Group.init(fs, a);
-    for _ in [0..1000) { (g.spawn(nap, .{ fs, &count }) catch |err| return err); }
+    for _ in [0..1000) { (try g.spawn(nap, .{ fs, &count })); }
     g.wait();
     io.print($"many: {count}");
     return 7;
@@ -72,9 +72,9 @@ fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    exercise(io.blocking(), a, "blocking", false) catch |err| return err;
+    try exercise(io.blocking(), a, "blocking", false);
 
-    var ev = io.Evented.init(a, .{ .stack_size = 128 * 1024 }) catch |err| return err;
+    var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
     ev.run(exercise, .{ ev.io(), a, "evented", true }) catch |err| { ev.deinit(); return err; };
     const r = ev.run(many, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
     io.print($" | result {r}\n");

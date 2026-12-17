@@ -59,7 +59,7 @@ fn fast(fs: io.Io, hits: *u32) void {
 
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var log = Log{};
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     var g = io.Group.init(fs, a);
     g.spawn(long_sleep, .{ fs, &log }) catch |err| { l.close(fs); return err; };
     g.spawn(waits_accept, .{ fs, l, &log }) catch |err| { l.close(fs); return err; };
@@ -84,7 +84,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var ev = io.Evented.init(a, .{}) catch |err| return err;
+    var ev = try io.Evented.init(a, .{});
     ev.run(exercise, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
     ev.deinit();
 }

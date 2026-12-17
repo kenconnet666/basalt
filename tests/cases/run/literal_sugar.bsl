@@ -66,7 +66,7 @@ pub fn main() void {
     var x: u8 = 1;
     const k: u32 = 7;
     const other = if (x > 5) null else k;
-    io.println($"pick {if (pick(true, &x) != null) "some" else "none"} {if (pick(false, &x) == null) "none" else "some"}, other {other.?}");
+    io.println($"pick {if (pick(true, &x) != null) "some" else "none"} {if (pick(false, &x) == null) "none" else "some"}, other {other.!}");
 
     var arr = [_]u32{ 1, 2, 3, 4 };
     const xs: []const u32 = &arr;

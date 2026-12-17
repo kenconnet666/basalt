@@ -139,7 +139,7 @@ pub const Ranges = struct {
                 const high = #checked_add(self.offset, n) orelse return null;
                 if (n != 0) self.pending = .{ .low = self.offset, .high, .pos };
             }
-            if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous.? };
+            if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous.! };
             if (self.pending) |row| {
                 self.pending = null;
                 return row;
@@ -160,34 +160,34 @@ pub fn position(data: []const u8, initial: Position, pc: u32) ?Position {
 test "CodeView：内联行号变化、文件切换、空洞和截断" {
     const start = Position{ .file = 8, .line = 12 };
     const rows = "\x0b\x2a\x05\x00\x06\x05\x03\x04\x04\x02\x0b\x03\x04\x04\x00";
-    #expect(position(rows, start, 9) == null) catch |err| return err;
-    const first = position(rows, start, 13).?;
-    #expect(first.line == 13 and first.file == 8) catch |err| return err;
-    const second = position(rows, start, 14).?;
-    #expect(second.line == 11 and second.file == 0) catch |err| return err;
-    #expect(position(rows, start, 16) == null) catch |err| return err;
-    #expect(position(rows, start, 19).?.line == 11) catch |err| return err;
-    #expect(position(rows, start, 23) == null) catch |err| return err;
-    #expect(position("\x0c\x80\x80\xc0\x00\x80\x00", start, 32768).?.line == 12) catch |err| return err;
-    #expect(position("\x0b\x2a\x04\xc0\x01", start, 10) == null) catch |err| return err;
-    #expect(position("\x03\xe0", start, 0) == null) catch |err| return err;
+    try #expect(position(rows, start, 9) == null);
+    const first = position(rows, start, 13).!;
+    try #expect(first.line == 13 and first.file == 8);
+    const second = position(rows, start, 14).!;
+    try #expect(second.line == 11 and second.file == 0);
+    try #expect(position(rows, start, 16) == null);
+    try #expect(position(rows, start, 19).!.line == 11);
+    try #expect(position(rows, start, 23) == null);
+    try #expect(position("\x0c\x80\x80\xc0\x00\x80\x00", start, 32768).!.line == 12);
+    try #expect(position("\x0b\x2a\x04\xc0\x01", start, 10) == null);
+    try #expect(position("\x03\xe0", start, 0) == null);
 }
 
 test "CodeView：标注写出和读取跨越压缩边界，拒绝溢出" {
     const start = Position{ .file = 0, .line = 12000 };
     for offset in ([_]u32{ 0, 15, 16, 127, 128, 16383, 16384, 0x1fffffff }) {
         for line in ([_]u32{ 1, 11997, 12000, 12003, 12004, 0xffffff }) {
-            const change = Annotation.row(offset, start.line, line).?;
-            const last = Annotation.finish(16).?;
+            const change = Annotation.row(offset, start.line, line).!;
+            const last = Annotation.finish(16).!;
             var data: [15]u8 = undefined;
             for v, i in change.bytes[0..change.len], [0..) { data[i] = v; }
             for v, i in last.bytes[0..last.len], [0..) { data[change.len + i] = v; }
             const stream = data[0 .. change.len + last.len];
-            #expect(position(stream, start, offset).?.line == line) catch |err| return err;
-            #expect(position(stream, start, offset + 16) == null) catch |err| return err;
+            try #expect(position(stream, start, offset).!.line == line);
+            try #expect(position(stream, start, offset + 16) == null);
         }
     }
-    #expect(Annotation.row(0x20000000, 1, 2) == null) catch |err| return err;
-    #expect(Annotation.row(0, 1, 0x1000000) == null) catch |err| return err;
-    #expect(Annotation.finish(0) == null and Annotation.finish(0x20000000) == null) catch |err| return err;
+    try #expect(Annotation.row(0x20000000, 1, 2) == null);
+    try #expect(Annotation.row(0, 1, 0x1000000) == null);
+    try #expect(Annotation.finish(0) == null and Annotation.finish(0x20000000) == null);
 }

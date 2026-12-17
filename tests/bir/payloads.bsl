@@ -32,7 +32,7 @@ fn forward(bytes: []u8, ok: bool) anyerror![]const u8 {
 @inline(.never)
 fn nested(bytes: []u8, mode: u32) ReadError!?[]const u8 {
     if (mode == 0) return null;
-    const got = require_view(bytes, mode == 1) catch |err| return err;
+    const got = try require_view(bytes, mode == 1);
     return got;
 }
 
@@ -71,9 +71,9 @@ fn borrow(n: u32) u32 {
         value.id += 10;
         value.pair[1] += 3;
     } else return 0;
-    const saved = item.?;
-    item.?.id += 1;
-    return saved.id * 100 + item.?.id + item.?.pair[1];
+    const saved = item.!;
+    item.!.id += 1;
+    return saved.id * 100 + item.!.id + item.!.pair[1];
 }
 
 @inline(.never)
@@ -83,7 +83,7 @@ fn mutate(view: ?[]u8) usize {
         part.* = part.*[1..];
         part.*[0] = 'Z';
     } else return 0;
-    return current.?.len;
+    return current.!.len;
 }
 
 @inline(.never)
@@ -95,7 +95,7 @@ fn zeros(buf: []u8) ?[:0]const u8 {
 
 @inline(.never)
 fn force_view(view: ?[]const u8) usize {
-    return view.?.len;
+    return view.!.len;
 }
 
 @inline(.never)
@@ -131,14 +131,14 @@ const Packed = struct { mark: u8, id: u32 };
 
 @inline(.never)
 fn packed_write(p: *volatile ?Packed) void {
-    p.*.?.id += 1;
+    p.*.!.id += 1;
 }
 
 @inline(.never)
 fn borrow_word(n: u32) u32 {
     var maybe: ?u32 = n;
     if (maybe) |*v| v.* += 4;
-    return maybe.?;
+    return maybe.!;
 }
 
 @inline(.never)
@@ -149,9 +149,9 @@ fn borrow_volatile(p: *volatile ?Item) void {
 @inline(.never)
 fn edit_pointer(n: u32) u32 {
     var item = record(n, "editable");
-    const p = &item.?.id;
+    const p = &item.!.id;
     p.* += 7;
-    return item.?.id;
+    return item.!.id;
 }
 
 // 普通联合的类型分支既能按值读取，也能在分支里显式操作原对象。
@@ -191,45 +191,45 @@ fn release_list(source: List(u32) | null, a: mem.Allocator) usize {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     const argc = args.list.len;
     args.deinit(a);
     if (argc == 2) _ = force_view(null);
     if (argc == 3) _ = force_item(0);
-    if (argc == 4) _ = nested(&.{}, 2) catch |err| return err;
+    if (argc == 4) _ = try nested(&.{}, 2);
 
     var data = [_]u8{ 'a', 'b', 'c', 'd' };
-    if (maybe_view(&data, false) != null or freeze(maybe_view(&data, true)).? != "abcd") return error.view;
+    if (maybe_view(&data, false) != null or freeze(maybe_view(&data, true)).! != "abcd") return error.view;
     if (maybe_view(data[0..0], true) == null) return error.empty_slice;
     if (forward(&data, false)) |_| return error.unexpected else |err| {
         if (err != error.missing) return error.wrong;
     }
     if (forward(&data, true).! != "abcd") return error.forward;
-    if (nested(&data, 0).! != null or nested(&data, 1).!.? != "abcd") return error.nested;
+    if (nested(&data, 0).! != null or nested(&data, 1).!.! != "abcd") return error.nested;
     if (nested(&data, 2)) |_| return error.unexpected else |err| {
         if (err != error.missing) return error.wrong;
     }
     const one = record(1, "one");
     const two = record(2, "two");
-    if (choose(one, two, false).?.name != "two" or choose(null, two, true) != null) return error.choice;
-    if (swap(one, two, 3).?.id != 2 or swap(one, null, 4).?.id != 1 or swap(one, null, 1) != null) return error.loop;
+    if (choose(one, two, false).!.name != "two" or choose(null, two, true) != null) return error.choice;
+    if (swap(one, two, 3).!.id != 2 or swap(one, null, 4).!.id != 1 or swap(one, null, 1) != null) return error.loop;
     if (borrow(5) != 1525 or borrow(0) != 0) return error.reference;
     if (mutate(maybe_view(&data, true)) != 3 or data[1] != 'Z' or mutate(null) != 0) return error.mutation;
-    if (zeros(&data).? != "aZc" or data[3] != 0 or force_view("aZc") != 3 or force_item(3) != 3) return error.force;
+    if (zeros(&data).! != "aZc" or data[3] != 0 or force_view("aZc") != 3 or force_item(3) != 3) return error.force;
     if (classify(0) != 200 or classify(1) != 100 or classify(8) != 7) return error.reply;
     if (large_exit(1) != null) return error.large;
     var packed: ?Packed = .{ .mark = 9, .id = 1 };
     packed_write(&packed);
-    if (packed.?.mark != 9 or packed.?.id != 2) return error.packed_value;
+    if (packed.!.mark != 9 or packed.!.id != 2) return error.packed_value;
     var original = two;
     borrow_volatile(&original);
-    if (original.?.id != 5 or borrow_word(4) != 8 or edit_pointer(5) != 12) return error.alias;
+    if (original.!.id != 5 or borrow_word(4) != 8 or edit_pointer(5) != 12) return error.alias;
     const found = lookup(true);
     if (found == null) { return error.lost; }
     if (found.len != 0 or lookup(false) != null) return error.lookup;
     if (rename(3) != 12 or rename(0) != 200 or rename(1) != 100) return error.branch;
     var list: List(u32) = .{};
-    list.push(a, 7) catch |err| return err;
+    try list.push(a, 7);
     if (release_list(list, a) != 1 or release_list(null, a) != 0) return error.list;
     io.println("payloads ok");
 }

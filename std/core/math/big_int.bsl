@@ -611,12 +611,12 @@ import std.core.testing;
 test "IntBig：四则、截断的除法、移位、比较、写法" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
-        const a = IntBig.parse(&arena, "123456789012345678901234567890").?;
-        const b = IntBig.parse(&arena, "-0xffff_ffff_ffff_ffff_ffff").?;
-        #expect(fmt.alloc_print(arena.allocator(), $"{a * a}").! == "15241578753238836750495351562536198787501905199875019052100") catch |err| return err;
-        #expect(fmt.alloc_print(arena.allocator(), $"{a / b} {a % b} {a.div_floor(b)} {b:x} {a >> 70} {b >> 70} {-a << 3}").! == "-102121 75387480132951065270715 -102122 -ffffffffffffffffffff 104571967 -1024 -987654312098765431209876543120") catch |err| return err;
-        #expect(a > b and !(a == b) and a * 0 == 0 and (a - a).is_zero() and !(a - a).neg) catch |err| return err;
-        #expect(IntBig.parse(&arena, "12a") == null and IntBig.parse(&arena, "") == null and IntBig.parse(&arena, "0b102") == null) catch |err| return err;
+        const a = IntBig.parse(&arena, "123456789012345678901234567890").!;
+        const b = IntBig.parse(&arena, "-0xffff_ffff_ffff_ffff_ffff").!;
+        try #expect(fmt.alloc_print(arena.allocator(), $"{a * a}").! == "15241578753238836750495351562536198787501905199875019052100");
+        try #expect(fmt.alloc_print(arena.allocator(), $"{a / b} {a % b} {a.div_floor(b)} {b:x} {a >> 70} {b >> 70} {-a << 3}").! == "-102121 75387480132951065270715 -102122 -ffffffffffffffffffff 104571967 -1024 -987654312098765431209876543120");
+        try #expect(a > b and !(a == b) and a * 0 == 0 and (a - a).is_zero() and !(a - a).neg);
+        try #expect(IntBig.parse(&arena, "12a") == null and IntBig.parse(&arena, "") == null and IntBig.parse(&arena, "0b102") == null);
     };
     const result = run_checks();
     arena.deinit();
@@ -628,10 +628,10 @@ test "IntBig：和整数类型互转（i128 的最小值、u256、装不下的�
     const run_checks: Fn() anyerror!void = || => {
         const m: i128 = -170141183460469231731687303715884105728;
         const w: u256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe;
-        #expect(IntBig.init(&arena, m).to(i128).? == m and IntBig.init(&arena, w).to(u256).? == w) catch |err| return err;
-        #expect(IntBig.init(&arena, w).to(u64) == null and IntBig.init(&arena, -1 as i64).to(u8) == null and IntBig.init(&arena, 255 as i64).to(u8).? == 255) catch |err| return err;
-        #expect(IntBig.init(&arena, w).to_f64() == 0x1p256 and (IntBig.init(&arena, 3 as i64) ** 200).bit_len() == 317) catch |err| return err;
-        #expect(fmt.alloc_print(arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|").! == "-0000042|   7|") catch |err| return err;
+        try #expect(IntBig.init(&arena, m).to(i128).! == m and IntBig.init(&arena, w).to(u256).! == w);
+        try #expect(IntBig.init(&arena, w).to(u64) == null and IntBig.init(&arena, -1 as i64).to(u8) == null and IntBig.init(&arena, 255 as i64).to(u8).! == 255);
+        try #expect(IntBig.init(&arena, w).to_f64() == 0x1p256 and (IntBig.init(&arena, 3 as i64) ** 200).bit_len() == 317);
+        try #expect(fmt.alloc_print(arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|").! == "-0000042|   7|");
     };
     const result = run_checks();
     arena.deinit();

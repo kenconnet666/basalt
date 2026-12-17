@@ -87,7 +87,7 @@ pub fn spawn(io: Io, cmd: Command) ProcessError!Child {
 // 标准流一般给 .ignore（跟着父进程的话，父进程的管道要等它也退了才关）
 pub fn spawn_detached(cmd: Command) ProcessError!void {
     if (cmd.argv.len == 0) return error.invalid_argument;
-    os_release(os_spawn(&cmd, false, true) catch |cause| return cause);
+    os_release(try os_spawn(&cmd, false, true));
 }
 
 // run 的结果：标准输出、标准错误（从给 run 的分配器分配）和退出码
@@ -119,7 +119,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     var c = cmd;
     c.stdout = .pipe;
     c.stderr = .pipe;
-    var child = spawn(io, c) catch |cause| return cause;
+    var child = try spawn(io, c);
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
     var timed_out = false;
     // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
@@ -131,13 +131,13 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     var out_buf: List(u8) = .{};
     var out_failed = false;
-    g.spawn(drain, .{ io, scratch, child.stderr.?, &err_buf, &err_failed }) catch {
-        drain(io, scratch, child.stderr.?, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
+    g.spawn(drain, .{ io, scratch, child.stderr.!, &err_buf, &err_failed }) catch {
+        drain(io, scratch, child.stderr.!, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
     };
-    drain(io, scratch, child.stdout.?, &out_buf, &out_failed);
+    drain(io, scratch, child.stdout.!, &out_buf, &out_failed);
     g.wait();
-    io.close(child.stdout.?);
-    io.close(child.stderr.?);
+    io.close(child.stdout.!);
+    io.close(child.stderr.!);
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
@@ -246,7 +246,7 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
 // 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
-    const bytes = mem.alloc(a, u8, line.len) catch |cause| return cause; // 分出来只会变短
+    const bytes = try mem.alloc(a, u8, line.len); // 分出来只会变短
     var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
     const run_split_command_line: Fn() mem.Error!Args = || => {
         var out: usize = 0;
@@ -267,8 +267,8 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                     out += 1;
                 }
             }
-            ends.push(a, start) catch |cause| return cause;
-            ends.push(a, out) catch |cause| return cause;
+            try ends.push(a, start);
+            try ends.push(a, out);
         }
         while (true) {
             while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
@@ -316,10 +316,10 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                     i += 1;
                 }
             }
-            ends.push(a, start) catch |cause| return cause;
-            ends.push(a, out) catch |cause| return cause;
+            try ends.push(a, start);
+            try ends.push(a, out);
         }
-        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| return cause;
+        const list = try mem.alloc(a, []const u8, ends.items.len / 2);
         for k in [0..list.len) { list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]]; }
         return .{ .list, .bytes };
     };
@@ -348,7 +348,7 @@ pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
 // 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
-    const all = (env_var(a, "PATH") catch |cause| return cause) orelse return null;
+    const all = (try env_var(a, "PATH")) orelse return null;
     var dirs = all.split(list_sep);
     while (dirs.next()) |d| {
         if (d.len == 0) continue;

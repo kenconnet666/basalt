@@ -141,13 +141,13 @@ const Kids = struct {
 
 fn on_child(cur: Cursor, parent: Cursor, data: ?*anyopaque) i32 {
     _ = parent;
-    const k = data.? as *Kids;
+    const k = data.! as *Kids;
     k.list.push(k.a, cur).!;
     return clang.child_continue;
 }
 
 fn on_field(cur: Cursor, data: ?*anyopaque) i32 {
-    const k = data.? as *Kids;
+    const k = data.! as *Kids;
     k.list.push(k.a, cur).!;
     return clang.field_continue;
 }
@@ -168,7 +168,7 @@ const Heads = struct {
 fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, data: ?*anyopaque) void {
     _ = stack;
     _ = depth;
-    const h = data.? as *Heads;
+    const h = data.! as *Heads;
     const name = h.api.take(h.a, h.api.get_file_name(file));
     if (name.len != 0 and !name.starts_with("basalt-c-")) h.list.push(h.a, slashes(h.a, name)).!;
 }
@@ -938,15 +938,15 @@ const Tr = struct {
                 const kind = api.eval_result_get_kind(r);
                 var why: []const u8 = "";
                 const t = self.ty(api.get_cursor_type(vd), &why);
-                if (kind == clang.eval_int and t != null and t.? != "bool") {
+                if (kind == clang.eval_int and t != null and t.! != "bool") {
                     const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(a, $"{api.eval_result_get_as_unsigned(r)}").! else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}").!;
-                    line = fmt.alloc_print(a, $"pub const {name}: {t.?} = {v};").!;
-                } else if (kind == clang.eval_float and t != null and (t.? == "f32" or t.? == "f64")) {
+                    line = fmt.alloc_print(a, $"pub const {name}: {t.!} = {v};").!;
+                } else if (kind == clang.eval_float and t != null and (t.! == "f32" or t.! == "f64")) {
                     const f = api.eval_result_get_as_double(r);
                     if (f == f and f - f == 0) { // 不是 nan / inf
                         var lit = fmt.alloc_print(a, $"{f}").!;
                         if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0").!;
-                        line = fmt.alloc_print(a, $"pub const {name}: {t.?} = {lit};").!;
+                        line = fmt.alloc_print(a, $"pub const {name}: {t.!} = {lit};").!;
                     }
                 }
             }
@@ -984,7 +984,7 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
         const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
         const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
         if (r.failure) |f| io.eprintln(f);
-        #expect(r.failure == null) catch |err| return err;
+        try #expect(r.failure == null);
         const want = [_][]const u8{
             "pub const vec = struct { x: f64, y: f64 };",
             "pub const color = u32;",
@@ -1018,9 +1018,9 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
             }
         }
         if (missing != 0) io.eprintln(r.source);
-        #expect(missing == 0) catch |err| return err;
-        #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| return err;
-        #expect(r.headers_read.len != 0) catch |err| return err;
+        try #expect(missing == 0);
+        try #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null);
+        try #expect(r.headers_read.len != 0);
     };
     const result = run_checks();
     cl.deinit();

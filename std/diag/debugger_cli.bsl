@@ -164,7 +164,7 @@ pub const Cli = struct {
         } else id = self.d.break_function_body(arg);
         if (id) |n| {
             self.put(fmt.alloc_print(t, $"breakpoint {n} at 0x") catch "");
-            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).?:x}") catch "");
+            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).!:x}") catch "");
         } else |_| {
             self.putf("error: not found (is the program built with debug info?)");
         }
@@ -281,7 +281,7 @@ pub const Cli = struct {
 
     fn selected_locals(self: *Cli, t: mem.Allocator) DebugError![]LocalValue {
         if (self.frame == 0) return self.d.locals(t);
-        const frames = self.d.source_stack(t, self.frame + 1) catch |err| return err;
+        const frames = try self.d.source_stack(t, self.frame + 1);
         if (self.frame >= frames.len) return error.not_found;
         const selected = frames[self.frame];
         return self.d.locals_at(t, selected.state, selected.physical, selected.site());
@@ -370,43 +370,43 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
+    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
     var cli = Cli.init(a, &d);
     const run_checks: Fn() anyerror!void = || => {
-        #expect(contains((cli.execute("help") catch |err| return err).text, "break FUNC")) catch |err| return err;
-        #expect(contains((cli.execute("delete 42") catch |err| return err).text, "error:")) catch |err| return err;
-        #expect(contains((cli.execute("ignore 1 abc") catch |err| return err).text, "error:")) catch |err| return err;
+        try #expect(contains((try cli.execute("help")).text, "break FUNC"));
+        try #expect(contains((try cli.execute("delete 42")).text, "error:"));
+        try #expect(contains((try cli.execute("ignore 1 abc")).text, "error:"));
         // 错的命令不结束会话
-        #expect(contains((cli.execute("nonsense") catch |err| return err).text, "unknown command")) catch |err| return err;
-        #expect(contains((cli.execute("break no_such_function_here") catch |err| return err).text, "not found")) catch |err| return err;
+        try #expect(contains((try cli.execute("nonsense")).text, "unknown command"));
+        try #expect(contains((try cli.execute("break no_such_function_here")).text, "not found"));
         // 在 debuggee_two 的函数体开头下断点，加条件，运行：停在那里
-        #expect(contains((cli.execute("b debuggee_two") catch |err| return err).text, "breakpoint 1 at 0x")) catch |err| return err;
-        #expect(contains((cli.execute("cond 1 x >= 2") catch |err| return err).text, "ok")) catch |err| return err;
-        const stop = (cli.execute("continue") catch |err| return err).text;
-        #expect(contains(stop, "breakpoint 1, ")) catch |err| return err;
-        #expect(contains(stop, "debuggee_two")) catch |err| return err;
-        #expect(contains(stop, "debugger.bsl:")) catch |err| return err;
+        try #expect(contains((try cli.execute("b debuggee_two")).text, "breakpoint 1 at 0x"));
+        try #expect(contains((try cli.execute("cond 1 x >= 2")).text, "ok"));
+        const stop = (try cli.execute("continue")).text;
+        try #expect(contains(stop, "breakpoint 1, "));
+        try #expect(contains(stop, "debuggee_two"));
+        try #expect(contains(stop, "debugger.bsl:"));
         // 形参、调用栈、线程
-        #expect(contains((cli.execute("locals") catch |err| return err).text, "param x: u32 = 2")) catch |err| return err;
-        #expect(contains((cli.execute("p x") catch |err| return err).text, "param x: u32 = 2")) catch |err| return err;
-        #expect(contains((cli.execute("breaks") catch |err| return err).text, "hits 1")) catch |err| return err;
-        #expect(contains((cli.execute("p (x + 2) * 3") catch |err| return err).text, "i64 = 12")) catch |err| return err;
-        #expect(contains((cli.execute("p x % 2 == 0") catch |err| return err).text, "bool = true")) catch |err| return err;
-        #expect(contains((cli.execute("p x / 0") catch |err| return err).text, "error:")) catch |err| return err;
-        const bt = (cli.execute("bt") catch |err| return err).text;
-        #expect(contains(bt, "#0 ")) catch |err| return err;
-        #expect(contains(bt, "debuggee_two")) catch |err| return err;
-        #expect(contains((cli.execute("threads") catch |err| return err).text, "* ")) catch |err| return err;
-        #expect(contains((cli.execute("reg rip") catch |err| return err).text, "rip = 0x")) catch |err| return err;
+        try #expect(contains((try cli.execute("locals")).text, "param x: u32 = 2"));
+        try #expect(contains((try cli.execute("p x")).text, "param x: u32 = 2"));
+        try #expect(contains((try cli.execute("breaks")).text, "hits 1"));
+        try #expect(contains((try cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
+        try #expect(contains((try cli.execute("p x % 2 == 0")).text, "bool = true"));
+        try #expect(contains((try cli.execute("p x / 0")).text, "error:"));
+        const bt = (try cli.execute("bt")).text;
+        try #expect(contains(bt, "#0 "));
+        try #expect(contains(bt, "debuggee_two"));
+        try #expect(contains((try cli.execute("threads")).text, "* "));
+        try #expect(contains((try cli.execute("reg rip")).text, "rip = 0x"));
         // 按行单步：还在这个函数里
-        const nx = (cli.execute("next") catch |err| return err).text;
-        #expect(contains(nx, "debugger.bsl:")) catch |err| return err;
+        const nx = (try cli.execute("next")).text;
+        try #expect(contains(nx, "debugger.bsl:"));
         // 跑到结束
-        _ = cli.execute("delete 1") catch |err| return err;
-        const end = (cli.execute("c") catch |err| return err).text;
-        #expect(contains(end, "exited with code 0")) catch |err| return err;
-        #expect((cli.execute("quit") catch |err| return err).quit) catch |err| return err;
+        _ = try cli.execute("delete 1");
+        const end = (try cli.execute("c")).text;
+        try #expect(contains(end, "exited with code 0"));
+        try #expect((try cli.execute("quit")).quit);
     };
     const result = run_checks();
     cli.deinit();

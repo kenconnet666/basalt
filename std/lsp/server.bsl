@@ -72,7 +72,7 @@ pub const Server = struct {
     // 跑到 exit（或者输入完了）；返回进程的退出码
     pub fn run(self: *Server, h: Handler) jsonrpc.Error!u8 {
         self.h = h;
-        self.ep.run(self as jsonrpc.Handler) catch |err| return err;
+        try self.ep.run(self as jsonrpc.Handler);
         return if (#atomic_load(&self.state, .acquire) == shut_down) 0 else 1;
     }
 
@@ -86,7 +86,7 @@ pub const Server = struct {
     fn trace_line(self: *Server, msg: *const jsonrpc.Message, id: []const u8, took: ?time.Duration) void {
         var w = self.trace orelse return;
         var buf: [1024]u8 = undefined;
-        const at = self.trace_start.?.elapsed().ms();
+        const at = self.trace_start.!.elapsed().ms();
         const uri = if (msg.params(TraceUri)) |p| (if (p.text_document) |d| d.uri else "") else |_| "";
         const line = if (took) |d|
             fmt.buf_print(&buf, $"{at:>8} {msg.method} #{id} {d.ns / 1000}us {uri}\n") catch return
@@ -142,7 +142,7 @@ pub const Server = struct {
             req.reply(none) catch {};
         } else {
             const t = time.Instant.now();
-            self.h.?.request(self, req);
+            self.h.!.request(self, req);
             self.trace_line(&req.msg, req.id.text, t.elapsed());
         }
     }
@@ -162,7 +162,7 @@ pub const Server = struct {
         } else if (m == "textDocument/didClose") {
             if (msg.params(protocol.DidCloseTextDocumentParams)) |p| self.docs.close(p.text_document.uri) else |_| {}
         }
-        self.h.?.notification(self, msg);
+        self.h.!.notification(self, msg);
     }
 
     fn initialize(self: *Server, req: *jsonrpc.Request, st: u32) void {
@@ -182,7 +182,7 @@ pub const Server = struct {
             }
         }
         self.docs.encoding = enc;
-        var caps = self.h.?.capabilities(&p);
+        var caps = self.h.!.capabilities(&p);
         caps.position_encoding = enc.name();
         caps.text_document_sync = .{ .text_document_sync_options = .{ .open_close = true, .change = .incremental } };
         #atomic_store(&self.state, running, .release);
@@ -284,15 +284,15 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
     var arena = mem.Arena.init(a);
     const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
-        const got = replies(al, a, out.items) catch |err| return err;
-        const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| return err;
-        #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| return err;
-        #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| return err;
-        #expect(init.capabilities.hover_provider.?.boolean) catch |err| return err;
-        #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| return err) == "hello\nworld") catch |err| return err; // é 是 2 个字节：UTF-8 的列 1～3
-        #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| return err; // shutdown 回 null
-        #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| return err;
-        #expect(got[5] == null) catch |err| return err; // exit 以后不再读
+        const got = try replies(al, a, out.items);
+        const init = try json.parse(protocol.InitializeResult, al, got[1].!.result.!.text, json_options);
+        try #expect(init.capabilities.position_encoding.! == "utf-8");
+        try #expect(init.capabilities.text_document_sync.!.text_document_sync_options.change.! == .incremental);
+        try #expect(init.capabilities.hover_provider.!.boolean);
+        try #expect((try json.parse([]const u8, al, got[2].!.result.!.text, .{})) == "hello\nworld"); // é 是 2 个字节：UTF-8 的列 1～3
+        try #expect(got[3] != null and got[3].!.error_ == null and got[3].!.result == null); // shutdown 回 null
+        try #expect(got[4].!.error_.!.code == jsonrpc.invalid_request);
+        try #expect(got[5] == null); // exit 以后不再读
     };
     const result_value = run_checks();
     arena.deinit();
@@ -313,8 +313,8 @@ test "生命周期：initialize 以前的请求回 server_not_initialized、通�
     #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
     var arena = mem.Arena.init(a);
     const run_checks: Fn() anyerror!void = || => {
-        const got = replies(arena.allocator(), a, out.items) catch |err| return err;
-        #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| return err;
+        const got = try replies(arena.allocator(), a, out.items);
+        try #expect(got[1].!.error_.!.code == protocol.ErrorCodes.server_not_initialized);
     };
     const result = run_checks();
     arena.deinit();

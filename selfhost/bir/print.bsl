@@ -67,7 +67,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                         .variant => |p| w.print($"address variant %{p.parent}.{p.index} checked={loc.checked}").!,
                         .optional => |base| w.print($"address optional %{base} checked={loc.checked}").!,
                         .array => |base| {
-                            w.print($"address array %{base}[%{loc.index.?}]").!;
+                            w.print($"address array %{base}[%{loc.index.!}]").!;
                             if (loc.checked) w.write(" checked").!;
                         },
                         .global => |g| {

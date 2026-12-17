@@ -10,7 +10,7 @@ fn before_call(add: *fn (i32) i32, value: i32) i32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
     const add = lib.symbol(*fn (i32) i32, "bridge_add") orelse { lib.deinit(); args.deinit(a); return error.no_symbol; };
     const n = before_call(add, 40);

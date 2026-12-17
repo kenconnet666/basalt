@@ -14,6 +14,6 @@ fn find(xs: []const u8, want: u8) ?usize {
 fn find_none() ?usize { return null; }
 
 pub fn main() void {
-    io.println($"{find("abc", 'b').?}");
-    io.println($"{find("abc", 'z').?}");
+    io.println($"{find("abc", 'b').!}");
+    io.println($"{find("abc", 'z').!}");
 }

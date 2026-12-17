@@ -64,8 +64,8 @@ pub fn main() void {
     if (name_of(&names, 3)) |n| io.println(n) else io.println("none");
     var slot: ?i32 = 7;
     if (slot) |*v| v.* += 1;
-    io.println($"bumped {slot.?}");
-    const p = pair_or(null, Pair{ .a = 3, .b = 4 }).?;
+    io.println($"bumped {slot.!}");
+    const p = pair_or(null, Pair{ .a = 3, .b = 4 }).!;
     const q = if (pair_or(Pair{ .a = 9, .b = 0 }, null)) |got| got.a else -1;
     io.println($"pick {p.a} {q}");
     var n: u32 = 0;
@@ -76,6 +76,6 @@ pub fn main() void {
         sum += k;
     }
     io.println($" sum {sum}");
-    io.println($"limit {limit.?} {no_limit orelse 0}");
-    if (half(3) != null or half(4).? != 2) io.println("wrong");
+    io.println($"limit {limit.!} {no_limit orelse 0}");
+    if (half(3) != null or half(4).! != 2) io.println("wrong");
 }

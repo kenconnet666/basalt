@@ -15,7 +15,7 @@ const Edit = patch.Edit;
 test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     const a = testing.allocator();
     // 在 2 插 3 个字；把 [6, 9) 换成 1 个字
-    var p = Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } }) catch |err| return err;
+    var p = try Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } });
     #expect(p.map(1, .left) == 1) catch |err| { p.deinit(a); return err; };
     #expect(p.map(2, .left) == 2) catch |err| { p.deinit(a); return err; };
     #expect(p.map(2, .right) == 5) catch |err| { p.deinit(a); return err; };
@@ -27,8 +27,8 @@ test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     #expect(p.map(20, .right) == 21) catch |err| { p.deinit(a); return err; };
     var inv = p.invert(a) catch |err| { p.deinit(a); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect(inv.map(5, .left) == 2) catch |err| return err;
-        #expect(inv.map(10, .left) == 9) catch |err| return err;
+        try #expect(inv.map(5, .left) == 2);
+        try #expect(inv.map(10, .left) == 9);
     };
     const result = run_checks();
     inv.deinit(a);
@@ -66,18 +66,18 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
         while (k + 1 < 2 * n) : (k += 2) {
             const lo = #max(cuts[k], pos);
             const hi = #max(cuts[k + 1], lo);
-            if (k > 0 and lo == pos and !p.is_empty() and p.edits.last().?.old_end == lo) continue; // 不要首尾相接的两段（规范形式）
-            out.append_slice(a, s.items[pos..lo]) catch |err| return err;
+            if (k > 0 and lo == pos and !p.is_empty() and p.edits.last().!.old_end == lo) continue; // 不要首尾相接的两段（规范形式）
+            try out.append_slice(a, s.items[pos..lo]);
             const ins = rng.below(4);
             const c = 'A' + (rng.below(26) as u8);
             const ns = out.len();
-            for _ in [0..ins) { (out.push(a, c) catch |err| return err); }
-            p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() }) catch |err| return err;
+            for _ in [0..ins) { (try out.push(a, c)); }
+            try p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() });
             pos = hi;
         }
-        out.append_slice(a, s.items[pos..]) catch |err| return err;
+        try out.append_slice(a, s.items[pos..]);
         s.clear();
-        s.append_slice(a, out.items) catch |err| return err;
+        try s.append_slice(a, out.items);
         return p;
     };
     const outcome = run_random_edits();

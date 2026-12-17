@@ -292,14 +292,14 @@ const Lexer = struct {
     modes: List(ModeEntry) = .{},
 
     fn run(self: *Lexer) mem.Error!void {
-        self.modes.push(self.a, .{ .mode = .code }) catch |err| return err;
+        try self.modes.push(self.a, .{ .mode = .code });
         const len = self.s.len as u32;
         // 整个文件先查一遍 UTF-8
         var i: u32 = 0;
         while (i < len) {
             const n = utf8_len(self.s[i..]);
             if (n == 0) {
-                self.error_at("L001", i, i + 1, fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}") catch |err| return err) catch |err| return err;
+                try self.error_at("L001", i, i + 1, try fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
                 break;
             }
             i += n;
@@ -308,17 +308,17 @@ const Lexer = struct {
         while (self.pos < len) {
             const before = self.pos;
             const mode = self.top().mode;
-            if (mode == .istring or mode == .istring_ml) (self.istring_text(mode == .istring_ml) catch |err| return err) else self.code_token() catch |err| return err;
+            if (mode == .istring or mode == .istring_ml) (try self.istring_text(mode == .istring_ml)) else try self.code_token();
             if (self.pos == before and self.top().mode == mode and self.pos < len) {
-                self.error_text("L001", self.pos, self.pos + 1, "lexer made no progress") catch |err| return err; // 词法器的 bug：保底前进
+                try self.error_text("L001", self.pos, self.pos + 1, "lexer made no progress"); // 词法器的 bug：保底前进
                 self.pos += 1;
             }
         }
         if (self.modes.items.len > 1) {
-            if (self.top().mode == .istring_ml) (self.emit(.istring_end, self.pos, self.pos) catch |err| return err) else self.error_text("L004", self.pos, self.pos, "unterminated interpolated string at end of file") catch |err| return err;
+            if (self.top().mode == .istring_ml) (try self.emit(.istring_end, self.pos, self.pos)) else try self.error_text("L004", self.pos, self.pos, "unterminated interpolated string at end of file");
         }
         self.newline_before = true;
-        self.emit(.eof, self.pos, self.pos) catch |err| return err;
+        try self.emit(.eof, self.pos, self.pos);
     }
 
     fn top(self: *Lexer) *ModeEntry {
@@ -340,17 +340,17 @@ const Lexer = struct {
     }
 
     fn error_text(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []const u8) mem.Error!void {
-        return self.diags.add(code, begin, end, mem.dupe(self.diags.a, u8, message) catch |err| return err);
+        return self.diags.add(code, begin, end, try mem.dupe(self.diags.a, u8, message));
     }
 
     fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) mem.Error!void {
-        self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end }) catch |err| return err;
+        try self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
         self.newline_before = false;
     }
 
     fn push_mode(self: *Lexer, m: Mode) mem.Error!void {
         if (self.modes.items.len >= 64) return self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply");
-        self.modes.push(self.a, .{ .mode = m }) catch |err| return err;
+        try self.modes.push(self.a, .{ .mode = m });
     }
 
     fn pop_mode(self: *Lexer) void {
@@ -375,13 +375,13 @@ const Lexer = struct {
                     self.pos += 4;
                     return true;
                 }
-                self.error_text("L005", start, start + 2, "\\x needs exactly two hex digits") catch |err| return err;
+                try self.error_text("L005", start, start + 2, "\\x needs exactly two hex digits");
                 self.pos += 2;
                 return false;
             },
             'u' => {
                 if (self.peek(2) != '{') {
-                    self.error_text("L005", start, start + 2, "\\u needs braces: \\u{1F600}") catch |err| return err;
+                    try self.error_text("L005", start, start + 2, "\\u needs braces: \\u{1F600}");
                     self.pos += 2;
                     return false;
                 }
@@ -396,7 +396,7 @@ const Lexer = struct {
                 }
                 const closed: u32 = if (self.peek(i) == '}') 1 else 0;
                 if (closed == 0 or digits == 0 or digits > 6 or cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000)) {
-                    self.error_text("L005", start, self.pos + i + closed, "invalid \\u{...} escape: 1-6 hex digits, a valid code point") catch |err| return err;
+                    try self.error_text("L005", start, self.pos + i + closed, "invalid \\u{...} escape: 1-6 hex digits, a valid code point");
                     self.pos += i + closed;
                     return false;
                 }
@@ -406,7 +406,7 @@ const Lexer = struct {
             else => {
                 const shown: u8 = if (c != 0) c else ' ';
                 const one = [_]u8{shown};
-                self.error_at("L005", start, start + 2, fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'") catch |err| return err) catch |err| return err;
+                try self.error_at("L005", start, start + 2, try fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'"));
                 self.pos += if (c != 0) 2 else 1;
                 return false;
             },
@@ -473,14 +473,14 @@ const Lexer = struct {
         if (self.pos < n and is_ident_char(s[self.pos])) {
             const bad = self.pos;
             while (self.pos < n and is_ident_char(s[self.pos])) self.pos += 1;
-            self.error_text("L003", bad, self.pos, "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))") catch |err| return err;
+            try self.error_text("L003", bad, self.pos, "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))");
             return self.emit(.invalid, start, self.pos);
         }
         if (!ok) {
-            self.error_text("L003", start, self.pos, "malformed number literal ('_' only between digits, digits after the prefix)") catch |err| return err;
+            try self.error_text("L003", start, self.pos, "malformed number literal ('_' only between digits, digits after the prefix)");
             return self.emit(.invalid, start, self.pos);
         }
-        self.emit(if (is_float) .float_lit else .int_lit, start, self.pos) catch |err| return err;
+        try self.emit(if (is_float) .float_lit else .int_lit, start, self.pos);
     }
 
     fn char_lit(self: *Lexer) mem.Error!void {
@@ -490,7 +490,7 @@ const Lexer = struct {
         var ok = true;
         while (self.pos < self.len() and self.s[self.pos] != '\'' and self.s[self.pos] != '\n') {
             if (self.s[self.pos] == '\\') {
-                if (!(self.escape() catch |err| return err)) ok = false;
+                if (!(try self.escape())) ok = false;
             } else {
                 const n = utf8_len(self.s[self.pos..]);
                 self.pos += if (n != 0) n else 1;
@@ -498,15 +498,15 @@ const Lexer = struct {
             count += 1;
         }
         if (self.peek(0) != '\'') {
-            self.error_text("L004", start, self.pos, "unterminated character literal") catch |err| return err;
+            try self.error_text("L004", start, self.pos, "unterminated character literal");
             return self.emit(.invalid, start, self.pos);
         }
         self.pos += 1;
         if (count != 1) {
-            self.error_text("L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings") catch |err| return err;
+            try self.error_text("L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings");
             return self.emit(.invalid, start, self.pos);
         }
-        self.emit(if (ok) .char_lit else .invalid, start, self.pos) catch |err| return err;
+        try self.emit(if (ok) .char_lit else .invalid, start, self.pos);
     }
 
     fn string_lit(self: *Lexer) mem.Error!void {
@@ -515,17 +515,17 @@ const Lexer = struct {
         var ok = true;
         while (self.pos < self.len() and self.s[self.pos] != '"' and self.s[self.pos] != '\n') {
             if (self.s[self.pos] == '\\') {
-                if (!(self.escape() catch |err| return err)) ok = false;
+                if (!(try self.escape())) ok = false;
             } else {
                 self.pos += 1;
             }
         }
         if (self.peek(0) != '"') {
-            self.error_text("L004", start, self.pos, "unterminated string literal (strings cannot span lines; use \\\\ lines)") catch |err| return err;
+            try self.error_text("L004", start, self.pos, "unterminated string literal (strings cannot span lines; use \\\\ lines)");
             return self.emit(.invalid, start, self.pos);
         }
         self.pos += 1;
-        self.emit(if (ok) .string_lit else .invalid, start, self.pos) catch |err| return err;
+        try self.emit(if (ok) .string_lit else .invalid, start, self.pos);
     }
 
     // 插值字符串里的一段文字，直到引号、洞、换行（单行的到行尾是错误，多行的到行尾就结束）
@@ -534,21 +534,21 @@ const Lexer = struct {
         while (true) {
             const c = self.peek(0);
             if (self.pos >= self.len() or c == '\n' or (c == '\r' and self.peek(1) == '\n')) {
-                if (self.pos > start) (self.emit(.istring_text, start, self.pos) catch |err| return err);
-                if (!multiline) (self.error_text("L004", start, self.pos, "unterminated interpolated string") catch |err| return err);
-                self.emit(.istring_end, self.pos, self.pos) catch |err| return err;
+                if (self.pos > start) (try self.emit(.istring_text, start, self.pos));
+                if (!multiline) (try self.error_text("L004", start, self.pos, "unterminated interpolated string"));
+                try self.emit(.istring_end, self.pos, self.pos);
                 self.pop_mode();
                 return;
             }
             if (c == '"' and !multiline) {
-                if (self.pos > start) (self.emit(.istring_text, start, self.pos) catch |err| return err);
-                self.emit(.istring_end, self.pos, self.pos + 1) catch |err| return err;
+                if (self.pos > start) (try self.emit(.istring_text, start, self.pos));
+                try self.emit(.istring_end, self.pos, self.pos + 1);
                 self.pos += 1;
                 self.pop_mode();
                 return;
             }
             if (c == '\\' and !multiline) {
-                _ = self.escape() catch |err| return err;
+                _ = try self.escape();
                 continue;
             }
             if (c == '{' or c == '}') {
@@ -557,14 +557,14 @@ const Lexer = struct {
                     continue;
                 }
                 if (c == '}') {
-                    self.error_text("L006", self.pos, self.pos + 1, "unmatched '}' in interpolated string; write '}}' for a literal brace") catch |err| return err;
+                    try self.error_text("L006", self.pos, self.pos + 1, "unmatched '}' in interpolated string; write '}}' for a literal brace");
                     self.pos += 1;
                     continue;
                 }
-                if (self.pos > start) (self.emit(.istring_text, start, self.pos) catch |err| return err);
-                self.emit(.hole_begin, self.pos, self.pos + 1) catch |err| return err;
+                if (self.pos > start) (try self.emit(.istring_text, start, self.pos));
+                try self.emit(.hole_begin, self.pos, self.pos + 1);
                 self.pos += 1;
-                self.push_mode(.hole) catch |err| return err;
+                try self.push_mode(.hole);
                 self.top().hole_owner = if (multiline) .istring_ml else .istring;
                 return;
             }
@@ -576,7 +576,7 @@ const Lexer = struct {
     fn identifier(self: *Lexer) mem.Error!void {
         const start = self.pos;
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
-        self.emit(keyword_kind(self.s[start..self.pos]), start, self.pos) catch |err| return err;
+        try self.emit(keyword_kind(self.s[start..self.pos]), start, self.pos);
     }
 
     // 带前缀的名字 @x、#x、$x：前缀后面必须紧跟名字
@@ -585,11 +585,11 @@ const Lexer = struct {
         self.pos += 1;
         if (!is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
-            self.error_at("L002", start, start + 1, fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name") catch |err| return err) catch |err| return err;
+            try self.error_at("L002", start, start + 1, try fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name"));
             return self.emit(.invalid, start, self.pos);
         }
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
-        self.emit(kind, start, self.pos) catch |err| return err;
+        try self.emit(kind, start, self.pos);
     }
 
     // 跳过空白和注释。洞里遇到换行是错误（洞不能跨行）
@@ -600,17 +600,17 @@ const Lexer = struct {
                 self.pos += 1;
             } else if (c == '\n' or (c == '\r' and self.peek(1) == '\n')) {
                 if (in_hole) {
-                    self.error_text("L006", self.pos, self.pos, "unterminated '{' in interpolated string (holes cannot span lines)") catch |err| return err;
+                    try self.error_text("L006", self.pos, self.pos, "unterminated '{' in interpolated string (holes cannot span lines)");
                     self.reset_to_code();
                     return;
                 }
                 self.pos += if (c == '\r') 2 else 1;
                 self.newline_before = true;
             } else if (c == '\r') {
-                self.error_text("L001", self.pos, self.pos + 1, "lone carriage return; use LF or CRLF line endings") catch |err| return err;
+                try self.error_text("L001", self.pos, self.pos + 1, "lone carriage return; use LF or CRLF line endings");
                 self.pos += 1;
             } else if (c == '\t') {
-                self.error_text("L001", self.pos, self.pos + 1, "tab characters are only allowed in comments and strings") catch |err| return err;
+                try self.error_text("L001", self.pos, self.pos + 1, "tab characters are only allowed in comments and strings");
                 self.pos += 1;
             } else if (c == '/' and self.peek(1) == '/') {
                 // 注释不出记号。单独一行的 //* 开一个块注释，到配对的单独一行的 *// 为止（能嵌套）；别的 // 到行尾
@@ -619,10 +619,10 @@ const Lexer = struct {
                 while (bol > 0 and self.s[bol - 1] != '\n') bol -= 1;
                 if (block_mark(self.s, bol) == .open) {
                     const end = block_comment_end(self.s, bol);
-                    if (end == null) (self.error_text("L011", start, start + 3, "unterminated block comment: '//*' without a matching '*//' line (block comments nest)") catch |err| return err);
+                    if (end == null) (try self.error_text("L011", start, start + 3, "unterminated block comment: '//*' without a matching '*//' line (block comments nest)"));
                     self.pos = end orelse self.len();
                     if (in_hole) {
-                        self.error_text("L006", start, start + 3, "unterminated '{' in interpolated string (holes cannot span lines)") catch |err| return err;
+                        try self.error_text("L006", start, start + 3, "unterminated '{' in interpolated string (holes cannot span lines)");
                         self.reset_to_code();
                         return;
                     }
@@ -700,7 +700,7 @@ const Lexer = struct {
     // 代码里（含洞里）的一个记号
     fn code_token(self: *Lexer) mem.Error!void {
         const in_hole = self.top().mode == .hole;
-        self.skip_trivia(in_hole) catch |err| return err;
+        try self.skip_trivia(in_hole);
         if (self.pos >= self.len()) return;
         if (in_hole and self.top().mode != .hole) return; // 洞没配上，已经回到代码
         const start = self.pos;
@@ -708,7 +708,7 @@ const Lexer = struct {
         if (in_hole) {
             const t = self.top();
             if (c == '}' and t.depth == 0) {
-                self.emit(.hole_end, start, start + 1) catch |err| return err;
+                try self.emit(.hole_end, start, start + 1);
                 self.pos += 1;
                 self.pop_mode();
                 return;
@@ -733,12 +733,12 @@ const Lexer = struct {
         if (c == '#') return self.prefixed(.builtin, '#');
         if (c == '$') {
             if (self.peek(1) == '"') {
-                self.emit(.istring_begin, start, start + 2) catch |err| return err;
+                try self.emit(.istring_begin, start, start + 2);
                 self.pos += 2;
                 return self.push_mode(.istring);
             }
             if (self.peek(1) == '\\' and self.peek(2) == '\\') {
-                self.emit(.istring_begin, start, start + 3) catch |err| return err;
+                try self.emit(.istring_begin, start, start + 3);
                 self.pos += 3;
                 return self.push_mode(.istring_ml);
             }
@@ -753,7 +753,7 @@ const Lexer = struct {
             self.pos += 1;
             while (self.pos < self.len() and self.s[self.pos] != '`' and self.s[self.pos] != '\n') self.pos += 1;
             if (self.peek(0) != '`' or self.pos == start + 1) {
-                self.error_text("L002", start, self.pos, "unterminated or empty `quoted` identifier") catch |err| return err;
+                try self.error_text("L002", start, self.pos, "unterminated or empty `quoted` identifier");
                 return self.emit(.invalid, start, self.pos);
             }
             self.pos += 1;
@@ -773,14 +773,14 @@ const Lexer = struct {
                 if (m == 0) break;
                 end += m;
             }
-            self.error_at("L001", start, end, fmt.alloc_print(self.diags.a, $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)") catch |err| return err) catch |err| return err;
+            try self.error_at("L001", start, end, try fmt.alloc_print(self.diags.a, $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"));
             self.pos = end;
             return self.emit(.invalid, start, end);
         }
         const shown = [_]u8{if (c >= 0x20 and c < 0x7F) c else '?'};
-        self.error_at("L001", start, start + 1, fmt.alloc_print(self.diags.a, $"unexpected character '{shown[0..]}'") catch |err| return err) catch |err| return err;
+        try self.error_at("L001", start, start + 1, try fmt.alloc_print(self.diags.a, $"unexpected character '{shown[0..]}'"));
         self.pos += if (n != 0) n else 1;
-        self.emit(.invalid, start, self.pos) catch |err| return err;
+        try self.emit(.invalid, start, self.pos);
     }
 };
 

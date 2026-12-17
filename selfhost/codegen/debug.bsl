@@ -89,7 +89,7 @@ pub fn finish(e: *Emitter) void {
 }
 
 pub fn file(e: *Emitter, unit: u32) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     if (d.files.get(unit)) |f| return f;
     const units = e.w.prog.units.items;
     const path = if (unit < units.len) units[unit].path else "<builtin>";
@@ -102,12 +102,12 @@ pub fn file(e: *Emitter, unit: u32) *Md {
 fn col(e: *Emitter, s: Span) u32 {
     if (s.unit >= e.w.prog.units.items.len) return 0;
     _ = e.line(s); // 行表
-    return e.lines.get_ptr(s.unit).?.col_of(s.begin);
+    return e.lines.get_ptr(s.unit).!.col_of(s.begin);
 }
 
 // 位置所在的文件和作用域的不一样时（内联进来的代码里的实参、贴回来的块）套一层 DILexicalBlockFile：不然行号记在作用域的文件上，是错的
 fn scope_for(e: *Emitter, sc: *Md, unit: u32) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     if (unit == d.unit and sc == d.scope) return sc;
     const key = FileScope{ .scope = sc, .unit };
     if (d.file_scopes.get(key)) |bf| return bf;
@@ -134,7 +134,7 @@ pub fn at(e: *Emitter, s: Span) void {
             const c = d.parents.items[i - 1];
             i = c.caller;
             if (c.unit == s.unit) {
-                sc = c.scope.?;
+                sc = c.scope.!;
                 ia = c.inlined_at;
                 layer_unit = c.unit;
                 break;
@@ -163,7 +163,7 @@ pub fn no_location(e: *Emitter) void {
 pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const d = e.dbg orelse return;
     const api = e.api;
-    const ft = f.ty.?.data.function;
+    const ft = f.ty.!.data.function;
     var sig: List(?*Md) = .{};
     sig.push(e.a, if (e.cat(ft.ret) == .none) null else di_type(e, ft.ret)).!;
     for p in ft.params { sig.push(e.a, di_type(e, p)).!; }
@@ -172,7 +172,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const span = fn_span(e, f);
     const ln = e.line(span);
     const sp = api.di_builder_create_function(d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped, if (e.opts.checks) 0 else 1);
-    api.set_subprogram(e.func.?, sp);
+    api.set_subprogram(e.func.!, sp);
     d.scope = sp;
     d.inlined_at = null;
     d.unit = f.unit;
@@ -196,7 +196,7 @@ fn fn_span(e: *Emitter, f: *hir.Function) Span {
 
 pub fn lexical(e: *Emitter, parent: *Md, span: Span) *Md {
     if (span.unit >= e.w.prog.units.items.len) return parent;
-    return e.api.di_builder_create_lexical_block(e.dbg.?.di, scope_for(e, parent, span.unit), file(e, span.unit), e.line(span), col(e, span));
+    return e.api.di_builder_create_lexical_block(e.dbg.!.di, scope_for(e, parent, span.unit), file(e, span.unit), e.line(span), col(e, span));
 }
 
 // dbg_declare 本身没有生效起点。初始化期间执行函数时，用初始化之后的词法范围
@@ -229,7 +229,7 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
         api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, ln, ty, 1, 0, 0);
     const loc = api.di_builder_create_debug_location(e.ctx, ln, col(e, l.span), sc, d.inlined_at);
     if (e.coro != null) {
-        d.pending.push(e.a, .{ .slot, .variable = v, .loc, .block = api.get_insert_block(e.b).? }).!;
+        d.pending.push(e.a, .{ .slot, .variable = v, .loc, .block = api.get_insert_block(e.b).! }).!;
     } else {
         _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
     }
@@ -293,7 +293,7 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
         var ops = [_]u64{ 0x06, 0x23, state_offset };
         const expr = api.di_builder_create_expression(d.di, &ops, ops.len);
         for s in d.states.items {
-            _ = api.di_builder_insert_declare_record_before(d.di, saved.?, s.variable, expr, s.loc, s.store orelse dispatch);
+            _ = api.di_builder_insert_declare_record_before(d.di, saved.!, s.variable, expr, s.loc, s.store orelse dispatch);
         }
     }
     for item in d.pending.items {
@@ -304,7 +304,7 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
             ops[2] = off;
             if (e.opts.checks) {
                 if (saved == null) saved = save_frame(e, frame);
-                slot = saved.?;
+                slot = saved.!;
                 expr = ops[0..];
             } else {
                 slot = frame;
@@ -313,7 +313,7 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
         }
         const loc = api.di_builder_create_expression(d.di, expr.ptr, expr.len);
         // 对称转移的 musttail 与 ret 之间不放调试记录，ARM64 会把跳转后的记录丢掉。
-        var before = api.get_basic_block_terminator(item.block).?;
+        var before = api.get_basic_block_terminator(item.block).!;
         if (api.get_previous_instruction(before)) |prev| {
             if (api.get_instruction_opcode(prev) == .call and api.get_tail_call_kind(prev) == .must_tail) before = prev;
         }
@@ -373,8 +373,8 @@ pub fn restore(e: *Emitter, saved: Saved) void {
 }
 
 pub fn nested(e: *Emitter, parent: Saved, f: *hir.Function, site: Span) Saved {
-    const d = e.dbg.?;
-    const sc = parent.scope.?;
+    const d = e.dbg.!;
+    const sc = parent.scope.!;
     const caller = if (site.unit == parent.unit) sc else scope_for(e, sc, site.unit);
     const loc = e.api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), caller, parent.inlined_at);
     d.parents.push(e.a, parent).!;
@@ -384,7 +384,7 @@ pub fn nested(e: *Emitter, parent: Saved, f: *hir.Function, site: Span) Saved {
 pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
     const saved = save(e);
     const sc = saved.scope orelse return saved;
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     if (blk.inlined) |inl| {
         d.call_count += 1;
         restore(e, nested(e, saved, inl, blk.call_site));
@@ -397,7 +397,7 @@ pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
 
 // 贴进来的 fn 在调试信息里的函数（不对应哪个生成的函数，只给内联的位置当作用域）
 fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     if (d.inline_sps.get(f)) |sp| return sp;
     const df = file(e, f.unit);
     const sty = e.api.di_builder_create_subroutine_type(d.di, df, null, 0, 0);
@@ -411,14 +411,14 @@ pub fn global(e: *Emitter, g: *hir.Global, gv: *llvm.Value) void {
     const d = e.dbg orelse return;
     const f = file(e, g.unit);
     const span = Span{ .unit = g.unit, .begin = g.span.begin, .end = g.span.end };
-    const ge = e.api.di_builder_create_global_variable_expression(d.di, d.cu, g.symbol.ptr, g.symbol.len, g.symbol.ptr, g.symbol.len, f, e.line(span), di_type(e, g.ty.?), if (g.is_export) 0 else 1, e.api.di_builder_create_expression(d.di, null, 0), null, 0);
+    const ge = e.api.di_builder_create_global_variable_expression(d.di, d.cu, g.symbol.ptr, g.symbol.len, g.symbol.ptr, g.symbol.len, f, e.line(span), di_type(e, g.ty.!), if (g.is_export) 0 else 1, e.api.di_builder_create_expression(d.di, null, 0), null, 0);
     e.api.global_add_debug_info(gv, ge);
 }
 
 // ---------------------------------------------------------------- 类型
 
 fn basic(e: *Emitter, name: []const u8, bits: u64, enc: u32) *Md {
-    return e.api.di_builder_create_basic_type(e.dbg.?.di, name.ptr, name.len, bits, enc, 0);
+    return e.api.di_builder_create_basic_type(e.dbg.!.di, name.ptr, name.len, bits, enc, 0);
 }
 
 // 十进制：叫 d64 … d512 的结构体，按 64 位一段 { w0, w1, … }（256 / 512 位的整数两种调试信息都显示不了），
@@ -428,7 +428,7 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
     const k = t.data.decimal;
     const name = k.name();
     const bits = k.bits();
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, 64, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, 64, 0, "", 0);
     const word = basic(e, "u64", 64, dw_ate_unsigned);
     var els: [8]?*Md = undefined;
     const n = bits / 64;
@@ -443,7 +443,7 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
 fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
     const f = file(e, 0);
     const bits = e.size_of(t) * 8;
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0);
     var els = [1]?*Md{member(e, fwd, "raw", bits, e.align_of(t) * 8, 0, di_type(e, int))};
     const md = struct_md(e, name, 0, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
@@ -452,7 +452,7 @@ fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
 
 fn bf16_codeview(e: *Emitter, t: *Type) *Md {
     const f = file(e, 0);
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
     var els = [1]?*Md{member(e, fwd, "bits", 16, 16, 0, basic(e, "u16", 16, dw_ate_unsigned))};
     const md = struct_md(e, "bf16", 0, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
@@ -461,25 +461,25 @@ fn bf16_codeview(e: *Emitter, t: *Type) *Md {
 
 fn typedef(e: *Emitter, name: []const u8, to: *Md) *Md {
     const f = file(e, 0);
-    return e.api.di_builder_create_typedef(e.dbg.?.di, to, name.ptr, name.len, f, 0, f, 0);
+    return e.api.di_builder_create_typedef(e.dbg.!.di, to, name.ptr, name.len, f, 0, f, 0);
 }
 
 fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off: u64, ty: *Md) ?*Md {
     const f = file(e, 0);
-    return e.api.di_builder_create_member_type(e.dbg.?.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty);
+    return e.api.di_builder_create_member_type(e.dbg.!.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty);
 }
 
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {
     const f = file(e, unit);
-    return e.api.di_builder_create_struct_type(e.dbg.?.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr, els.len as u32, 0, null, "", 0);
+    return e.api.di_builder_create_struct_type(e.dbg.!.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr, els.len as u32, 0, null, "", 0);
 }
 
 fn ptr_md(e: *Emitter, to: ?*Md, name: []const u8) *Md {
-    return e.api.di_builder_create_pointer_type(e.dbg.?.di, to, 64, 64, 0, name.ptr, name.len);
+    return e.api.di_builder_create_pointer_type(e.dbg.!.di, to, 64, 64, 0, name.ptr, name.len);
 }
 
 pub fn di_type(e: *Emitter, t: *Type) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     if (d.types.get(t)) |x| return x;
     const api = e.api;
     const name = types.type_name(e.names.allocator(), t);
@@ -533,11 +533,11 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         },
         .enum_ => |et| {
             var els: List(?*Md) = .{};
-            const tag = et.tag.?.data.int;
+            const tag = et.tag.!.data.int;
             for m in et.members.items { els.push(e.a, api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1)).!; }
             const span = named_span(et.named);
             const f = file(e, span.unit);
-            md = api.di_builder_create_enumeration_type(d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8, els.items.ptr, els.items.len as u32, di_type(e, et.tag.?));
+            md = api.di_builder_create_enumeration_type(d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8, els.items.ptr, els.items.len as u32, di_type(e, et.tag.!));
             els.deinit(e.a);
         },
         .union_ => md = union_md(e, t),
@@ -576,7 +576,7 @@ fn named_span(n: types.Named) Span {
 }
 
 fn struct_type_md(e: *Emitter, t: *Type) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     const api = e.api;
     const st = t.data.struct_;
     const span = named_span(st.named);
@@ -588,7 +588,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
             const n: u64 = switch (fd.ty.data) {
                 .bool_ => 1,
                 .int => |it| it.bits,
-                .enum_ => |et| et.tag.?.data.int.bits,
+                .enum_ => |et| et.tag.!.data.int.bits,
                 .struct_ => |ps| if (ps.backing) |pb| pb.data.int.bits else e.size_of(fd.ty) * 8,
                 else => e.size_of(fd.ty) * 8,
             };
@@ -619,7 +619,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
 
 // { tag: 标签枚举, payload: 各个变体的 union }（CodeView 没有 DWARF 的 variant part，两个平台都用普通的 union）
 fn union_md(e: *Emitter, t: *Type) *Md {
-    const d = e.dbg.?;
+    const d = e.dbg.!;
     const api = e.api;
     const ut = t.data.union_;
     const span = named_span(ut.named);
@@ -639,7 +639,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
         const vs = Span{ .unit = span.unit, .begin = v.span.begin, .end = v.span.end };
         vars.push(e.a, api.di_builder_create_member_type(d.di, f, v.name.ptr, v.name.len, f, e.line(vs), e.size_of(v.payload) * 8, e.align_of(v.payload) * 8, 0, 0, di_type(e, v.payload))).!;
     }
-    const tag = ut.tag.?;
+    const tag = ut.tag.!;
     var els: List(?*Md) = .{};
     els.push(e.a, api.di_builder_create_member_type(d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag))).!;
     if (vars.items.len != 0) {

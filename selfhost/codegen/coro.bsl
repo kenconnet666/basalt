@@ -104,7 +104,7 @@ fn ret_none(e: *Emitter) void {
 fn frame_call(e: *Emitter, f: *hir.Function, args: []const ?*llvm.Value) *llvm.Value {
     const info = e.declare(f);
     const ci = e.api.build_call2(e.b, info.ty, info.func, #const_cast(args.ptr), args.len as u32, "");
-    if (info.sret) e.mark_sret(ci, f.ty.?.data.function.ret);
+    if (info.sret) e.mark_sret(ci, f.ty.!.data.function.ret);
     return ci;
 }
 
@@ -131,19 +131,19 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     debug.function(e, f, false);
     e.sret = null;
     const frame = api.get_param(rf, 0);
-    const pt = f.promise orelse f.yields.?;
+    const pt = f.promise orelse f.yields.!;
     const size = api.add_global(e.m, e.usize_t(), e.z(fmt.alloc_print(e.names.allocator(), $"{f.symbol}.frame_size").!));
     api.set_linkage(size, .internal);
     api.set_global_constant(size, 1);
     e.coro = .{ .frame, .promise = at(e, frame, promise_offset(e, pt)), .task = f.promise, .start = e.new_block("coro.start"), .cleanup = e.new_block("coro.cleanup"), .placeholder = e.new_block("coro.placeholder"), .size };
-    const c = &e.coro.?;
+    const c = &e.coro.!;
     e.at_end(c.cleanup); // 还帧（带着大小，同 clang 的 operator delete(p, size)）
     debug.at(e, .{}); // 编译器生成的清理调用用第 0 行，ThinLTO 内联时需要所属的作用域。
-    _ = frame_call(e, e.w.frame_free.?, &.{ frame, api.build_load2(e.b, e.usize_t(), size, "") });
+    _ = frame_call(e, e.w.frame_free.!, &.{ frame, api.build_load2(e.b, e.usize_t(), size, "") });
     ret_none(e);
     e.at_end(c.placeholder);
     ret_none(e);
-    e.at_end(api.get_entry_basic_block(rf).?);
+    e.at_end(api.get_entry_basic_block(rf).!);
     e.fast = f.fast_math orelse false;
     // 参数：栈槽（拆完在帧里），入口往那里写；体里和局部变量一样用
     var params: List(?*llvm.Value) = .{};
@@ -164,11 +164,11 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.at_end(c.start);
     debug.coro_state(e, 0, null);
     coverage.begin(e, f);
-    coverage.count_at(e, f.body.?, f.body.?.span);
-    stmts.block(e, f.body.?);
+    coverage.count_at(e, f.body.!, f.body.!.span);
+    stmts.block(e, f.body.!);
     if (!e.terminated()) final(e); // 体走完：最后一次挂起（done 了）
     coverage.end(e);
-    api.instruction_erase_from_parent(e.alloca_point.?);
+    api.instruction_erase_from_parent(e.alloca_point.!);
     e.alloca_point = null;
     var offsets: HashMap(*llvm.Value, u64) = .{};
     const frame_size = split(e, rf, pt, &offsets, params.items);
@@ -177,7 +177,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     var slots: List(?u64) = .{};
     for s in params.items { slots.push(e.a, if (s) |v| offsets.get(v) else null).!; }
     ramp(e, f, info, rf, pt, frame_size, slots.items);
-    e.coro.?.points.deinit(e.a);
+    e.coro.!.points.deinit(e.a);
     e.coro = null;
     e.locals.clear();
     e.low_align.clear();
@@ -195,7 +195,7 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
     e.at_end(e.new_block("entry"));
     debug.no_location(e); // 入口没有 DISubprogram：指令不能带位置
     e.sret = if (info.sret) api.get_param(info.func, 0) else null;
-    const frame = frame_call(e, e.w.frame_alloc.?, &.{api.const_int(e.usize_t(), frame_size, 0)});
+    const frame = frame_call(e, e.w.frame_alloc.!, &.{api.const_int(e.usize_t(), frame_size, 0)});
     _ = api.build_store(e.b, rf, at(e, frame, resume_at));
     _ = api.build_store(e.b, rf, at(e, frame, destroy_at));
     _ = api.build_store(e.b, e.i32_const(0), at(e, frame, state_at));
@@ -213,7 +213,7 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
         };
         e.store(at(e, frame, off), p.ty, v);
     }
-    const gt = f.ty.?.data.function.ret; // co.Gen(T) / co.Task(T)：第一个字段放句柄（检查时查过）
+    const gt = f.ty.!.data.function.ret; // co.Gen(T) / co.Task(T)：第一个字段放句柄（检查时查过）
     if (e.sret) |out| {
         _ = api.build_store(e.b, frame, api.build_struct_gep2(e.b, e.struct_type(gt), out, e.field_slot(gt, 0), ""));
         _ = api.build_ret_void(e.b);
@@ -228,7 +228,7 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
 // 拆以前用一个占位的 switch 连着“接着跑”和“被销毁”两块（跨让出点的值靠它看得出来），拆的时候换掉
 pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may_skip: bool) void {
     const api = e.api;
-    const c = &e.coro.?;
+    const c = &e.coro.!;
     const k = c.points.items.len + 1;
     const store = api.build_store(e.b, e.i32_const(k as u32), at(e, c.frame, state_at));
     if (!last) debug.coro_state(e, k as u32, store);
@@ -240,7 +240,7 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
         const r = api.build_call2(e.b, w.ty, w.func, &args, 2, "");
         if (may_skip) {
             const real = e.new_block("coro.suspend");
-            _ = e.cond_br(r, real, resume.?);
+            _ = e.cond_br(r, real, resume.!);
             e.at_end(real);
         } else {
             next = r;
@@ -255,7 +255,7 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
     e.at_end(destroy); // 被销毁：先跑这里登记着的 清理操作，再还帧
     stmts.run_cleanups(e, 0, .no);
     if (!e.terminated()) e.br(c.cleanup);
-    e.at_end(resume.?);
+    e.at_end(resume.!);
 }
 
 // 调的函数：函数值和它的类型
@@ -263,16 +263,16 @@ pub const Callee = struct { func: *llvm.Value, ty: *llvm.Type };
 
 // 最后一次挂起：任务转去跑等它的协程（没人等就回到恢复它的人），生成器直接挂起。各处的 return 和走到末尾都跳到同一个块（第一次用到时造）
 pub fn final(e: *Emitter) void {
-    if (e.coro.?.final_bb == null) {
+    if (e.coro.!.final_bb == null) {
         const here = e.api.get_insert_block(e.b);
         const bb = e.new_block("coro.final");
-        e.coro.?.final_bb = bb;
+        e.coro.!.final_bb = bb;
         e.at_end(bb);
-        const c = e.coro.?;
+        const c = e.coro.!;
         if (c.task) |t| suspend(e, true, wrapper(e, t, true), c.promise, false) else suspend(e, true, null, null, false);
         if (here) |h| e.at_end(h);
     }
-    e.br(e.coro.?.final_bb.?);
+    e.br(e.coro.!.final_bb.!);
 }
 
 // 对称转移用的两个小函数（每种 promise 一对，内联掉）：
@@ -348,7 +348,7 @@ pub fn await_task(e: *Emitter, x: *hir.Expr, aw: *hir.Await) Val {
     const tt = aw.task.ty;
     const child = api.build_load2(e.b, e.ptr_t(), api.build_struct_gep2(e.b, e.struct_type(tt), t.a, e.field_slot(tt, 0), ""), "");
     debug.at(e, x.span);
-    const pt = aw.promise.?;
+    const pt = aw.promise.!;
     suspend(e, false, wrapper(e, pt, false), child, false);
     if (aw.resume_only) return .{}; // for await：流 yield 了或者做完了，接下来的由展开的代码看
     const res = api.build_struct_gep2(e.b, e.struct_type(pt), at(e, child, promise_offset(e, pt)), e.field_slot(pt, 0), "");
@@ -390,7 +390,7 @@ fn call_slot(e: *Emitter, h: *llvm.Value, off: u64, mode: u32) void {
     const r = api.build_call2(e.b, resume_type(e), f, &args, 2, "");
     if (!trampoline(e) or mode != 0) return; // 销毁不转移
     // 蹦床：恢复函数返回了接下来要跑的帧就接着跑它，直到返回 null
-    const from = api.get_insert_block(e.b).?;
+    const from = api.get_insert_block(e.b).!;
     const check = e.new_block("coro.next");
     const again = e.new_block("coro.run");
     const done = e.new_block("coro.ran");
@@ -418,7 +418,7 @@ pub fn result_slot(e: *Emitter) ?*llvm.Value {
 
 // yield：值写进 promise（流写进第 0 个字段、对称转移回等它的；生成器写进 promise、回到恢复它的）
 pub fn yield_value(e: *Emitter, s: *hir.Stmt, y: *hir.Expr) void {
-    const c = e.coro.?;
+    const c = e.coro.!;
     const out = if (c.task) |t| e.api.build_struct_gep2(e.b, e.struct_type(t), c.promise, e.field_slot(t, 0), "") else c.promise;
     if (e.cat(y.ty) == .aggregate) exprs.emit_into(e, y, out) else e.store(out, y.ty, exprs.emit(e, y));
     debug.at(e, s.span);
@@ -430,8 +430,8 @@ pub fn yield_value(e: *Emitter, s: *hir.Stmt, y: *hir.Expr) void {
 // 拆恢复函数：跨块的值和 phi 降成栈槽、栈槽挪进帧（offsets 记下每个栈槽的偏移）、占位的 switch 换成返回 / 转移、入口加分派。返回帧的大小
 fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value, u64), params: []const ?*llvm.Value) u64 {
     const api = e.api;
-    const c = &e.coro.?;
-    const entry = api.get_entry_basic_block(rf).?;
+    const c = &e.coro.!;
+    const entry = api.get_entry_basic_block(rf).!;
     demote_phis(e, rf, entry);
     demote_values(e, rf, entry);
     // 栈槽都在入口块里（codegen 的 alloca 和上面降出来的）：要跨让出点的和参数挪进帧，别的留作恢复函数自己的栈槽（Crossing）
@@ -474,7 +474,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     }
     api.delete_basic_block(c.placeholder);
     // 入口的分派：状态号 × 2 + 模式（0 恢复、1 销毁）；状态 0 是还没开始
-    const br = api.get_basic_block_terminator(entry).?;
+    const br = api.get_basic_block_terminator(entry).!;
     api.position_builder_before(e.b, br);
     set_current(e, c.frame);
     const st = api.build_load2(e.b, e.int_t(32), at(e, c.frame, state_at), "state");
@@ -529,16 +529,16 @@ const Crossing = struct {
         for b, i in blocks.items, [0..) {
             const t = api.get_basic_block_terminator(b) orelse continue;
             for k in [0 .. api.get_num_successors(t) as usize) {
-                const j = x.index.get(api.get_successor(t, k as u32)).?;
+                const j = x.index.get(api.get_successor(t, k as u32)).!;
                 succ[i].push(al, j).!;
                 pred[j].push(al, i as u32).!;
             }
         }
         for p in points {
-            const s = x.index.get(api.get_instruction_parent(p.term).?).?;
+            const s = x.index.get(api.get_instruction_parent(p.term).!).!;
             x.pre.push(al, closure(al, pred, &.{s})).!;
-            const d = x.index.get(p.destroy_bb).?;
-            const after = if (p.resume_bb) |r| closure(al, succ, &.{ x.index.get(r).?, d }) else closure(al, succ, &.{d});
+            const d = x.index.get(p.destroy_bb).!;
+            const after = if (p.resume_bb) |r| closure(al, succ, &.{ x.index.get(r).!, d }) else closure(al, succ, &.{d});
             x.post.push(al, after).!;
         }
         const exit_value = x;
@@ -586,7 +586,7 @@ const Crossing = struct {
                 },
                 else => return false,
             }
-            used.push(self.arena.allocator(), self.index.get(api.get_instruction_parent(user).?).?).!;
+            used.push(self.arena.allocator(), self.index.get(api.get_instruction_parent(user).!).!).!;
         }
         return true;
     }
@@ -629,11 +629,11 @@ fn demote_phis(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
         const ty = api.type_of(p);
         const slot = entry_slot(e, entry, ty);
         for k in [0 .. api.count_incoming(p) as usize) {
-            api.position_builder_before(e.b, api.get_basic_block_terminator(api.get_incoming_block(p, k as u32)).?);
+            api.position_builder_before(e.b, api.get_basic_block_terminator(api.get_incoming_block(p, k as u32)).!);
             _ = api.build_store(e.b, api.get_incoming_value(p, k as u32), slot);
         }
-        var first = api.get_first_instruction(api.get_instruction_parent(p).?).?;
-        while (api.get_instruction_opcode(first) == .phi) first = api.get_next_instruction(first).?;
+        var first = api.get_first_instruction(api.get_instruction_parent(p).!).!;
+        while (api.get_instruction_opcode(first) == .phi) first = api.get_next_instruction(first).!;
         api.position_builder_before(e.b, first);
         const l = api.build_load2(e.b, ty, slot, "");
         api.replace_all_uses_with(p, l);
@@ -658,7 +658,7 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
     }
     var users: List(*llvm.Value) = .{};
     for v in vals.items {
-        const home = api.get_instruction_parent(v).?;
+        const home = api.get_instruction_parent(v).!;
         const ty = api.type_of(v);
         users.clear();
         var u = api.get_first_use(v);
@@ -667,7 +667,7 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
             if (api.get_instruction_parent(user) != home and !users.items.contains(user)) users.push(e.a, user).!;
         }
         const slot = entry_slot(e, entry, ty);
-        api.position_builder_before(e.b, api.get_next_instruction(v).?);
+        api.position_builder_before(e.b, api.get_next_instruction(v).!);
         _ = api.build_store(e.b, v, slot);
         for user in users.items {
             api.position_builder_before(e.b, user);
@@ -691,6 +691,6 @@ fn used_elsewhere(e: *Emitter, v: *llvm.Value, home: *llvm.BasicBlock) bool {
 
 // 入口块开头的栈槽（之后跟着别的栈槽一起挪进帧）
 fn entry_slot(e: *Emitter, entry: *llvm.BasicBlock, ty: *llvm.Type) *llvm.Value {
-    e.api.position_builder_before(e.b, e.api.get_first_instruction(entry).?);
+    e.api.position_builder_before(e.b, e.api.get_first_instruction(entry).!);
     return e.api.build_alloca(e.b, ty, "");
 }

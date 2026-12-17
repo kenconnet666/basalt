@@ -87,7 +87,7 @@ const Frame = struct {
 
 // 造出来的类型的名字（类型函数的实例名）、位置；已经解析完
 fn made_named(t: *Type, m: *hir.MakeType, at: ast.Span, unit: u32) void {
-    const nd = t.named().?;
+    const nd = t.named().!;
     nd.name = m.name;
     nd.display = m.display;
     nd.span = at;
@@ -285,7 +285,7 @@ const Interp = struct {
         const r = v.slice;
         const out = mem.alloc(self.a, u8, r.len as usize).!;
         for i in [0 .. r.len as usize) {
-            const c = r.at.?[i];
+            const c = r.at.![i];
             out[i] = if (c == .int) #trunc(u8, c.int) else '?';
         }
         return out;
@@ -431,7 +431,7 @@ const Interp = struct {
                 if (!self.need(b.* == .agg, b.*, e.span)) return null;
                 const ut = pr.base.ty.data.union_;
                 if (pr.checked and b.agg[0] == .int) {
-                    const tag = ut.tag.?;
+                    const tag = ut.tag.!;
                     const want = fit(tag.data.enum_.members.items[pr.variant].value as i512, tag);
                     if (b.agg[0].int != want) {
                         self.failf(e.span, fmt.alloc_print(self.a, $"it reads the union variant '{ut.variants.items[pr.variant].name}', which isn't the active one").!);
@@ -576,7 +576,7 @@ const Interp = struct {
                 return p.agg[0];
             },
             .union_init => |u| {
-                const tag = e.ty.data.union_.tag.?;
+                const tag = e.ty.data.union_.tag.!;
                 const t = Val{ .int = fit(tag.data.enum_.members.items[u.variant].value as i512, tag) };
                 const payload = if (u.payload) |p| self.copy(self.eval(p)) else Val.void_;
                 if (self.stop()) return .undef;
@@ -686,9 +686,9 @@ const Interp = struct {
         if (self.stop()) return .undef;
         var items: []Val = &.{};
         if (list == .slice and list.slice.at != null) {
-            items = list.slice.at.?[0 .. list.slice.len as usize];
-        } else if (list == .ptr and list.ptr.at != null and list.ptr.at.?[0] == .agg) {
-            items = list.ptr.at.?[0].agg;
+            items = list.slice.at.![0 .. list.slice.len as usize];
+        } else if (list == .ptr and list.ptr.at != null and list.ptr.at.![0] == .agg) {
+            items = list.ptr.at.![0].agg;
         } else if (list != .slice) {
             _ = self.need(false, list, span);
             return .undef;
@@ -759,7 +759,7 @@ const Interp = struct {
                     const t = tt.new_union();
                     made_named(t, m, at, span.unit);
                     const tag = tt.new_enum();
-                    const tn = tag.named().?;
+                    const tn = tag.named().!;
                     tn.name = fmt.alloc_print(wa, $"{m.name}.Tag").!;
                     tn.display = fmt.alloc_print(wa, $"{m.display}.Tag").!;
                     tn.span = at;
@@ -829,8 +829,8 @@ const Interp = struct {
                 before = v.ptr.before;
                 len = v.ptr.room;
                 room = len;
-            } else if (v == .ptr and v.ptr.at != null and v.ptr.at.?[0] == .agg) { // *[N]T
-                const arr = v.ptr.at.?[0].agg;
+            } else if (v == .ptr and v.ptr.at != null and v.ptr.at.![0] == .agg) { // *[N]T
+                const arr = v.ptr.at.![0].agg;
                 base = arr.ptr;
                 len = arr.len;
                 room = len;
@@ -873,11 +873,11 @@ const Interp = struct {
             }
             const n = r.int as u64;
             if (op == .add) {
-                ref.at = ref.at.? + (n as usize);
+                ref.at = ref.at.! + (n as usize);
                 ref.room -= n;
                 ref.before += n;
             } else {
-                ref.at = ref.at.? - (n as usize);
+                ref.at = ref.at.! - (n as usize);
                 ref.room += n;
                 ref.before -= n;
             }
@@ -922,14 +922,14 @@ const Interp = struct {
             while (true) {
                 if (k & 1 != 0) {
                     const v = #checked_mul(acc, p);
-                    if (v == null or v.? < lo or v.? > hi) return self.overflow(t, s);
-                    acc = v.?;
+                    if (v == null or v.! < lo or v.! > hi) return self.overflow(t, s);
+                    acc = v.!;
                 }
                 k >>= 1;
                 if (k == 0) return .{ .int = acc };
                 const q = #checked_mul(p, p);
-                if (q == null or q.? < lo or q.? > hi) return self.overflow(t, s);
-                p = q.?;
+                if (q == null or q.! < lo or q.! > hi) return self.overflow(t, s);
+                p = q.!;
             }
         }
         // 移位的位数是另一个类型：按它的数值算
@@ -1052,7 +1052,7 @@ const Interp = struct {
         switch (l) {
             .ty => |x| return .{ .bool_ = (r == .ty and r.ty == x) == eq }, // f.type == i32
             .err => |x| {
-                const same = r == .err and (if (x) |a| r.err != null and r.err.? == a else r.err == null);
+                const same = r == .err and (if (x) |a| r.err != null and r.err.! == a else r.err == null);
                 return .{ .bool_ = same == eq };
             },
             .ptr => |x| return .{ .bool_ = (r == .ptr and r.ptr.at == x.at) == eq },
@@ -1289,7 +1289,7 @@ const Interp = struct {
             },
             .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同生成的 llvm.smul.fix / sdiv.fix）
                 if (!self.ints(v, s)) return .undef;
-                const t = t0.?;
+                const t = t0.!;
                 const bits = width(t);
                 const sg = signed(t);
                 if (bits > 250) return self.wide(t, s); // 两倍宽还要放进 512 位
@@ -1319,7 +1319,7 @@ const Interp = struct {
             },
             .checked_add, .checked_sub, .checked_mul => {
                 if (!self.ints(v, s)) return .undef;
-                const t = t0.?;
+                const t = t0.!;
                 const bits = width(t);
                 const sg = signed(t);
                 if (too_wide(bits, sg)) return self.wide(t, s);
@@ -1337,7 +1337,7 @@ const Interp = struct {
             },
             .ctz, .clz, .pop_count => {
                 if (!self.ints(v, s)) return .undef;
-                const bits = width(t0.?);
+                const bits = width(t0.!);
                 const m = pattern(v[0].int, bits);
                 const n: u32 = switch (op) {
                     .pop_count => #pop_count(m),
@@ -1356,22 +1356,22 @@ const Interp = struct {
                     return .{ .float = if ((a < b) == mn) a else b };
                 }
                 if (!self.ints(v, s)) return .undef;
-                const a = fit(v[0].int, t0.?);
-                const b = fit(v[1].int, t0.?);
+                const a = fit(v[0].int, t0.!);
+                const b = fit(v[1].int, t0.!);
                 return .{ .int = if ((a < b) == mn) a else b };
             },
             .abs => {
                 if (v[0] == .float) return .{ .float = if (v[0].float < 0) -v[0].float else v[0].float };
                 if (!self.ints(v, s)) return .undef;
-                const t = t0.?;
+                const t = t0.!;
                 const x = fit(v[0].int, t);
                 if (x >= 0 or x == i512_min) return .{ .int = x };
                 return .{ .int = fit(-x, t) }; // 最小的负数回绕成它自己（同 llvm.abs）
             },
             .powi => { // x ** n：按 pow 算（运行时的 llvm.powi 是连乘，可能差最后一位）
                 if (v[0] != .float or v[1] != .int) return .undef;
-                const k = kind_of(t0.?);
-                if (!k.fits_f64()) return self.wide_float(t0.?, s);
+                const k = kind_of(t0.!);
+                if (!k.fits_f64()) return self.wide_float(t0.!, s);
                 var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].int)) as f64 } };
                 return .{ .float = float_fn(.pow, &pv, k) };
             },
@@ -1379,13 +1379,13 @@ const Interp = struct {
                 for x in v {
                     if (x != .float) return .undef;
                 }
-                const k = kind_of(t0.?);
-                if (!k.fits_f64() and op != .floor and op != .ceil and op != .trunc and op != .round) return self.wide_float(t0.?, s); // 只有取整是精确的
+                const k = kind_of(t0.!);
+                if (!k.fits_f64() and op != .floor and op != .ceil and op != .trunc and op != .round) return self.wide_float(t0.!, s); // 只有取整是精确的
                 return .{ .float = float_fn(op, v, k) };
             },
             .bit_reverse, .byte_swap => {
                 if (!self.ints(v, s)) return .undef;
-                const bits = width(t0.?);
+                const bits = width(t0.!);
                 const m = pattern(v[0].int, bits);
                 var out: i512 = 0;
                 if (op == .bit_reverse) {
@@ -1396,11 +1396,11 @@ const Interp = struct {
                     const n = bits / 8;
                     for i in [0..n) { out |= ((m >> ((i * 8) as u9)) & 0xff) << (((n - 1 - i) * 8) as u9); }
                 }
-                return .{ .int = fit(out, t0.?) };
+                return .{ .int = fit(out, t0.!) };
             },
             .deposit_bits, .extract_bits => { // 逐位：pdep 把 x 的低位依次放进 mask 的置位处，pext 反过来
                 if (!self.ints(v, s)) return .undef;
-                const bits = width(t0.?);
+                const bits = width(t0.!);
                 const src = pattern(v[0].int, bits);
                 const mask = pattern(v[1].int, bits);
                 var out: i512 = 0;
@@ -1414,22 +1414,22 @@ const Interp = struct {
                     }
                     k += 1;
                 }
-                return .{ .int = fit(out, t0.?) };
+                return .{ .int = fit(out, t0.!) };
             },
             .clmul => { // 逐位：a 的第 i 位是 1 就把 b << i 异或进来（只留类型的位宽）
                 if (!self.ints(v, s)) return .undef;
-                const bits = width(t0.?);
+                const bits = width(t0.!);
                 const a = pattern(v[0].int, bits);
                 const b = pattern(v[1].int, bits);
                 var out: i512 = 0;
                 for i in [0..bits) {
                     if ((a >> (i as u9)) & 1 != 0) out ^= pattern(b << (i as u9), bits);
                 }
-                return .{ .int = fit(out, t0.?) };
+                return .{ .int = fit(out, t0.!) };
             },
             .rotl, .rotr => {
                 if (!self.ints(v, s)) return .undef;
-                const t = t0.?;
+                const t = t0.!;
                 const bits = width(t);
                 if (bits >= 512) return .{ .int = if (op == .rotl) #rotl(v[0].int, v[1].int) else #rotr(v[0].int, v[1].int) };
                 const m = pattern(v[0].int, bits);
@@ -1441,7 +1441,7 @@ const Interp = struct {
             },
             .expect, .unpredictable, .black_box => return v[0], // 提示不改值；编译期没有优化器可以瞒
             .bit_cast => { // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
-                const from = t0.?;
+                const from = t0.!;
                 var raw: i512 = 0;
                 if (v[0] == .float) {
                     raw = types.float_bits(v[0].float, kind_of(from)) as i512;
@@ -1518,7 +1518,7 @@ const Interp = struct {
             if (i < args.len) self.frame().locals.put(self.a, p, &args[i]).!;
         }
         if (self.frames.items.len % new_stack_every == 0) { // 同 C++ 版的 runOnNewStack：在一个新栈上的协程里跑完
-            var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.? }) catch {
+            var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.! }) catch {
                 self.fail(s, "out of memory for the compile-time call stack");
                 _ = self.frames.pop();
                 return .undef;
@@ -1526,7 +1526,7 @@ const Interp = struct {
             fresh.resume();
             fresh.deinit();
         } else {
-            _ = self.exec_block(func.body.?);
+            _ = self.exec_block(func.body.!);
         }
         const r = self.frame().ret;
         _ = self.frames.pop();
@@ -1635,7 +1635,7 @@ const Interp = struct {
     fn run_cleanups(self: *Interp, mark: usize, f: Flow) Flow {
         const saved_target = self.target;
         while (self.frame().cleanups.items.len > mark and !self.failed) {
-            const d = self.frame().cleanups.pop().?;
+            const d = self.frame().cleanups.pop().!;
             if (d.on_error and (f != .ret or !self.frame().failing)) continue;
             const saved_ret = self.frame().ret;
             _ = self.exec(d.action);
@@ -1685,12 +1685,12 @@ const Interp = struct {
         for c in sw.cases {
             var hit = false;
             if (v == .err) {
-                for n in c.errors { hit = hit or (v.err != null and v.err.? == n); }
+                for n in c.errors { hit = hit or (v.err != null and v.err.! == n); }
             } else {
                 for k in c.values { hit = hit or k == x; }
                 for r in c.ranges { hit = hit or (r.lo <= x and x <= r.hi); }
             }
-            if (hit) return self.exec(c.body.?);
+            if (hit) return self.exec(c.body.!);
         }
         if (sw.otherwise) |o| return self.exec(o);
         self.fail(s, "no prong of the switch matches");
@@ -1749,13 +1749,13 @@ const Interp = struct {
                 },
                 .error_union => |eu| {
                     if (items[0] == .err and items[0].err != null) {
-                        return self.mk(t, s, .{ .err_wrap_err = self.mk(eu.set, s, .{ .error_const = items[0].err.? }) });
+                        return self.mk(t, s, .{ .err_wrap_err = self.mk(eu.set, s, .{ .error_const = items[0].err.! }) });
                     }
                     if (eu.payload.data == .void_) return self.mk(t, s, .{ .err_wrap_ok = null });
                     return self.mk(t, s, .{ .err_wrap_ok = self.to_hir(items[1], eu.payload, s) orelse return null });
                 },
                 .union_ => |ut| {
-                    const tag = ut.tag.?;
+                    const tag = ut.tag.!;
                     for vr, k in ut.variants.items, [0..) {
                         if (items[0] == .int and fit(tag.data.enum_.members.items[k].value as i512, tag) == fit(items[0].int, tag)) {
                             const p = if (vr.payload.data == .void_) null else (self.to_hir(items[1], vr.payload, s) orelse return null);
@@ -1797,8 +1797,8 @@ fn lane(v: Val, i: u64) Val {
 fn bytes_equal(a: Ref, b: Ref) bool {
     if (a.len != b.len) return false;
     for i in [0 .. a.len as usize) {
-        const x = a.at.?[i];
-        const y = b.at.?[i];
+        const x = a.at.![i];
+        const y = b.at.![i];
         if (x != .int or y != .int or x.int != y.int) return false;
     }
     return true;

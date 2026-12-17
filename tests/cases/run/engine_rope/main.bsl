@@ -81,32 +81,32 @@ fn random_boundary(rng: *Rng, s: []const u8) usize {
 }
 
 fn check_all_positions(r: *const Rope, s: []const u8) anyerror!void {
-    #expect(r.size() == s.len) catch |err| return err;
-    #expect(r.summary().* == TextSummary.of(s)) catch |err| return err;
+    try #expect(r.size() == s.len);
+    try #expect(r.summary().* == TextSummary.of(s));
     var line_starts: List(usize) = .{};
     const a = testing.allocator();
     const run_check_all_positions: Fn() anyerror!void = || => {
-        line_starts.push(a, 0) catch |err| return err;
+        try line_starts.push(a, 0);
         for c, i in s, [0..) {
-            if (c == '\n') (line_starts.push(a, i + 1) catch |err| return err);
+            if (c == '\n') (try line_starts.push(a, i + 1));
         }
-        #expect(r.line_count() as usize == line_starts.len()) catch |err| return err;
+        try #expect(r.line_count() as usize == line_starts.len());
         for st, row in line_starts.items, [0..) {
-            #expect(r.line_start(row as u32) == st) catch |err| return err;
+            try #expect(r.line_start(row as u32) == st);
             const e = if (row + 1 < line_starts.len()) line_starts.items[row + 1] - 1 else s.len;
-            #expect(r.line_end(row as u32) == e) catch |err| return err;
+            try #expect(r.line_end(row as u32) == e);
         }
         for o in [0 .. s.len + 1) {
             if (o < s.len and !is_char_start(s[o])) continue;
             const p = brute_point(s, o);
-            #expect(r.offset_to_point(o) == p) catch |err| return err;
-            #expect(r.point_to_offset(p) == o) catch |err| return err;
+            try #expect(r.offset_to_point(o) == p);
+            try #expect(r.point_to_offset(p) == o);
             const u = brute_utf16(s, o);
-            #expect(r.offset_to_utf16(o) == u) catch |err| return err;
-            #expect(r.utf16_to_offset(u) == o) catch |err| return err;
+            try #expect(r.offset_to_utf16(o) == u);
+            try #expect(r.utf16_to_offset(u) == o);
             const pu = brute_point_utf16(s, o);
-            #expect(r.offset_to_point_utf16(o) == pu) catch |err| return err;
-            #expect(r.point_utf16_to_offset(pu) == o) catch |err| return err;
+            try #expect(r.offset_to_point_utf16(o) == pu);
+            try #expect(r.point_utf16_to_offset(pu) == o);
         }
     };
     const result = run_check_all_positions();
@@ -119,21 +119,21 @@ fn check_all_positions(r: *const Rope, s: []const u8) anyerror!void {
 test "块的位图和摘要" {
     const c = rope.Chunk.make("a\t中\n😀b\n");
     const s = c.summary();
-    #expect(s == TextSummary.of("a\t中\n😀b\n")) catch |err| return err;
-    #expect(s.bytes == 12) catch |err| return err;
-    #expect(s.chars == 7) catch |err| return err;
-    #expect(s.utf16 == 8) catch |err| return err; // 😀 是代理对
-    #expect(s.lines == Point{ .row = 2, .column = 0 }) catch |err| return err;
-    #expect(s.longest_row == 0) catch |err| return err;
-    #expect(s.longest_row_chars == 3) catch |err| return err;
-    #expect(c.tabs == 2) catch |err| return err;
+    try #expect(s == TextSummary.of("a\t中\n😀b\n"));
+    try #expect(s.bytes == 12);
+    try #expect(s.chars == 7);
+    try #expect(s.utf16 == 8); // 😀 是代理对
+    try #expect(s.lines == Point{ .row = 2, .column = 0 });
+    try #expect(s.longest_row == 0);
+    try #expect(s.longest_row_chars == 3);
+    try #expect(c.tabs == 2);
     // 摘要的拼接：最长行跨段
     var x = TextSummary.of("xx\nabc");
     const y = TextSummary.of("defg\nz");
     x.add(&y);
-    #expect(x == TextSummary.of("xx\nabcdefg\nz")) catch |err| return err;
-    #expect(x.longest_row == 1) catch |err| return err;
-    #expect(x.longest_row_chars == 7) catch |err| return err;
+    try #expect(x == TextSummary.of("xx\nabcdefg\nz"));
+    try #expect(x.longest_row == 1);
+    try #expect(x.longest_row_chars == 7);
 }
 
 test "各种换算和照字面算的一致（ASCII、中文、表情、制表符、空行）" {
@@ -147,11 +147,11 @@ test "各种换算和照字面算的一致（ASCII、中文、表情、制表符
     }
     var r = Rope.from_text(a, null, "a😀b");
     const run_checks: Fn() anyerror!void = || => {
-        #expect(r.utf16_to_offset(2) == 5) catch |err| return err; // 代理对中间：取这个字之后
-        #expect(r.clip_offset(2, .left) == 1) catch |err| return err;
-        #expect(r.clip_offset(2, .right) == 5) catch |err| return err;
-        #expect(r.point_to_offset(.{ .row = 0, .column = 99 }) == 6) catch |err| return err; // 列超过行尾夹到行尾
-        #expect(r.point_to_offset(.{ .row = 5, .column = 0 }) == 6) catch |err| return err;
+        try #expect(r.utf16_to_offset(2) == 5); // 代理对中间：取这个字之后
+        try #expect(r.clip_offset(2, .left) == 1);
+        try #expect(r.clip_offset(2, .right) == 5);
+        try #expect(r.point_to_offset(.{ .row = 0, .column = 99 }) == 6); // 列超过行尾夹到行尾
+        try #expect(r.point_to_offset(.{ .row = 5, .column = 0 }) == 6);
     };
     const result = run_checks();
     r.deinit(a);
@@ -161,7 +161,7 @@ test "各种换算和照字面算的一致（ASCII、中文、表情、制表符
 test "随机编辑（插入、删除、替换）和数组对照，结构和块都合规" {
     const a = testing.allocator();
     var rng = Rng{ .s = 1234 };
-    const start = random_text(a, &rng, 3000) catch |err| return err;
+    const start = try random_text(a, &rng, 3000);
     var ref: List(u8) = .{};
     ref.append_slice(a, start) catch |err| { ref.deinit(a); mem.free(a, start); return err; };
     var r = Rope.from_text(a, null, ref.items);
@@ -199,13 +199,13 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
     const all = r.to_string(a);
     const run_checks: Fn() anyerror!void = || => {
-        #expect(all == ref.items) catch |err| return err;
-        check_all_positions(&r, ref.items) catch |err| return err;
+        try #expect(all == ref.items);
+        try check_all_positions(&r, ref.items);
         // 删光再打字
         r.erase(a, 0, r.size());
-        #expect(r.is_empty()) catch |err| return err;
+        try #expect(r.is_empty());
         r.insert(a, 0, "x");
-        #expect(r.equals("x")) catch |err| return err;
+        try #expect(r.equals("x"));
     };
     const result = run_checks();
     mem.free(a, all);
@@ -218,7 +218,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
 test "快照和原文互不影响" {
     const a = testing.allocator();
     var rng = Rng{ .s = 99 };
-    const text = random_text(a, &rng, 20000) catch |err| return err;
+    const text = try random_text(a, &rng, 20000);
     var r = Rope.from_text(a, null, text);
     var snap = r.clone(); // O(1)
     #expect(snap.tree.same_root(&r.tree)) catch |err| { snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
@@ -248,8 +248,8 @@ test "快照和原文互不影响" {
     #expect(snap.equals(text)) catch |err| { both.deinit(a); b.deinit(a); cut.deinit(a); expect.deinit(a); snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var fresh = Rope.from_text(a, null, cut.items);
     const run_checks: Fn() anyerror!void = || => {
-        #expect(r.same_text(&fresh)) catch |err| return err; // 分块不同、内容相同
-        #expect(!r.same_text(&snap)) catch |err| return err;
+        try #expect(r.same_text(&fresh)); // 分块不同、内容相同
+        try #expect(!r.same_text(&snap));
     };
     const result = run_checks();
     fresh.deinit(a);
@@ -266,7 +266,7 @@ test "快照和原文互不影响" {
 test "slice、append、按行和按块遍历" {
     const a = testing.allocator();
     var rng = Rng{ .s = 5 };
-    const text = random_text(a, &rng, 5000) catch |err| return err;
+    const text = try random_text(a, &rng, 5000);
     var r = Rope.from_text(a, null, text);
     for _ in [0..200) {
         var lo = random_boundary(&rng, text);
@@ -323,13 +323,13 @@ test "slice、append、按行和按块遍历" {
         var o: usize = 0;
         while (o < r.size()) {
             const v = reader.read(o);
-            #expect(v.len > 0) catch |err| return err;
-            read_all.append_slice(a, v) catch |err| return err;
+            try #expect(v.len > 0);
+            try read_all.append_slice(a, v);
             o += v.len;
         }
-        #expect(read_all.items == text) catch |err| return err;
-        #expect(reader.read(r.size()).len == 0) catch |err| return err;
-        #expect(reader.read(37) == text[37..reader.end()]) catch |err| return err;
+        try #expect(read_all.items == text);
+        try #expect(reader.read(r.size()).len == 0);
+        try #expect(reader.read(37) == text[37..reader.end()]);
     };
     const result = run_checks();
     read_all.deinit(a);
@@ -348,7 +348,7 @@ test "slice、append、按行和按块遍历" {
 
 test "大文本按格点并行建块，块都在 56～128 字节" {
     const a = testing.allocator();
-    const pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
+    const pool = try tasks.Pool.init(a, .{ .threads = 3 });
     var rng = Rng{ .s = 3 };
     const text = random_text(a, &rng, 300000) catch |err| { pool.deinit(); return err; };
     var r = Rope.from_text(a, pool, text);
@@ -365,13 +365,13 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
             hi = #max(hi, cs.text().len);
             n += 1;
         }
-        #expect(lo >= 56) catch |err| return err;
-        #expect(hi <= 128) catch |err| return err;
-        #expect(text.len / n >= 100) catch |err| return err; // 读入时块接近装满
+        try #expect(lo >= 56);
+        try #expect(hi <= 128);
+        try #expect(text.len / n >= 100); // 读入时块接近装满
         for _ in [0..1000) {
             const o = random_boundary(&rng, text);
-            #expect(r.point_to_offset(r.offset_to_point(o)) == o) catch |err| return err;
-            #expect(r.utf16_to_offset(r.offset_to_utf16(o)) == o) catch |err| return err;
+            try #expect(r.point_to_offset(r.offset_to_point(o)) == o);
+            try #expect(r.utf16_to_offset(r.offset_to_utf16(o)) == o);
         }
     };
     const result = run_checks();

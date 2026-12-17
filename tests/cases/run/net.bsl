@@ -45,7 +45,7 @@ fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
 }
 
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var total: u32 = 0;
     var tcp_group = io.Group.init(fs, a);
@@ -90,30 +90,30 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     const ua = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { mem.free(a, addrs); l.close(fs); return err; };
     const ub = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { ua.close(fs); mem.free(a, addrs); l.close(fs); return err; };
     const run_exercise: Fn() anyerror!void = || => {
-        const pa = ua.port() catch |err| return err;
-        const pb = ub.port() catch |err| return err;
-        _ = ua.send_to(fs, "ping", io.Address.localhost(pb)) catch |err| return err;
+        const pa = try ua.port();
+        const pb = try ub.port();
+        _ = try ua.send_to(fs, "ping", io.Address.localhost(pb));
         var ubuf: [64]u8 = undefined;
-        const d1 = ub.recv_from(fs, &ubuf) catch |err| return err;
+        const d1 = try ub.recv_from(fs, &ubuf);
         const ping_ok = ubuf[0..d1.len] == "ping" and d1.from.port == pa;
-        _ = ub.send_to(fs, "pong", d1.from) catch |err| return err;
-        const d2 = ua.recv_from(fs, &ubuf) catch |err| return err;
+        _ = try ub.send_to(fs, "pong", d1.from);
+        const d2 = try ua.recv_from(fs, &ubuf);
         const pong_ok = ubuf[0..d2.len] == "pong" and d2.from.port == pb;
-        _ = ua.send_to(fs, "0123456789", io.Address.localhost(pb)) catch |err| return err;
+        _ = try ua.send_to(fs, "0123456789", io.Address.localhost(pb));
         var small: [4]u8 = undefined;
-        const d3 = ub.recv_from(fs, &small) catch |err| return err;
+        const d3 = try ub.recv_from(fs, &small);
         io.print($"{name}: udp ping from {if (ping_ok) "a" else "?"} | pong from {if (pong_ok) "b" else "?"} | truncated {d3.len}\n");
 
         // 本地套接字（AF_UNIX）：按路径监听、连上、回显；关掉时套接字文件删掉
         var pbuf: [64]u8 = undefined;
-        const sock_path = fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock") catch |err| return err;
+        const sock_path = try fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock");
         fs.make_dir("basalt-out") catch {};
         fs.delete(sock_path) catch {};
-        const ll = io.LocalListener.listen(fs, sock_path) catch |err| return err;
+        const ll = try io.LocalListener.listen(fs, sock_path);
         var echoed: u32 = 0;
         var local_group = io.Group.init(fs, a);
-        local_group.spawn(serve_local, .{ fs, ll }) catch |err| return err;
-        local_group.spawn(local_client, .{ fs, sock_path, &echoed }) catch |err| return err;
+        try local_group.spawn(serve_local, .{ fs, ll });
+        try local_group.spawn(local_client, .{ fs, sock_path, &echoed });
         local_group.wait();
         ll.close(fs);
         var gone = false;
@@ -163,12 +163,12 @@ fn ticker(fs: io.Io, ticks: *u32, stop: *bool) void {
 pub fn main() anyerror!void {
     const p1 = io.Address.parse("127.0.0.1:8080");
     const p2 = io.Address.parse("[::1]:443");
-    io.print($"parse 127.0.0.1:8080 {p1 != null and p1.?.port == 8080 and p1.?.ip[3] == 1} | [::1]:443 {p2 != null and p2.?.v6 and p2.?.ip[15] == 1}");
+    io.print($"parse 127.0.0.1:8080 {p1 != null and p1.!.port == 8080 and p1.!.ip[3] == 1} | [::1]:443 {p2 != null and p2.!.v6 and p2.!.ip[15] == 1}");
     io.print($" | bad {io.Address.parse("1.2.3:80") != null} {io.Address.parse("1.2.3.4:99999") != null} {io.Address.parse("[::1]") != null}\n");
 
     const a = mem.c_allocator();
-    exercise(io.blocking(), a, "blocking") catch |err| return err;
-    var ev = io.Evented.init(a, .{}) catch |err| return err;
+    try exercise(io.blocking(), a, "blocking");
+    var ev = try io.Evented.init(a, .{});
     ev.run(exercise, .{ ev.io(), a, "evented" }) catch |err| { ev.deinit(); return err; };
     ev.deinit();
 }

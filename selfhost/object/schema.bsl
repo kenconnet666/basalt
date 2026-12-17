@@ -56,11 +56,11 @@ fn aligned(bytes: u32, alignment: u32) Error!u32 {
 
 pub fn resolve(arena: *mem.Arena, defs: []const Definition) Error![]const Layout {
     const a = arena.allocator();
-    const types = mem.alloc(a, Layout, defs.len) catch |err| return err;
+    const types = try mem.alloc(a, Layout, defs.len);
     var names = arena.map([]const u8, bool);
     for def, i in defs, [0..) {
         if (def == .array) {
-            const elem = def.array.element.layout(types[0..i]) catch |err| return err;
+            const elem = try def.array.element.layout(types[0..i]);
             const bytes = #checked_mul(elem.bytes, def.array.count) orelse return error.invalid_object;
             if (bytes == 0) return error.invalid_object;
             types[i] = .{ .size = .{ .bytes, .alignment = elem.alignment } };
@@ -68,20 +68,20 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) Error![]const Layout
         }
         const record = if (def == .structure) def.structure else def.overlay;
         if (!valid_name(record.name) or record.fields.len == 0 or record.fields.len > 65535) return error.invalid_object;
-        const offsets = mem.alloc(a, u32, record.fields.len) catch |err| return err;
+        const offsets = try mem.alloc(a, u32, record.fields.len);
         var size = Size{ .bytes = 0, .alignment = 1 };
         names.clear();
         for field, j in record.fields, [0..) {
             if (!valid_name(field.name) or names.contains(field.name)) return error.invalid_object;
-            names.put(field.name, true) catch |err| return err;
-            const part = field.ty.layout(types[0..i]) catch |err| return err;
-            const at = if (def == .overlay) 0 else aligned(size.bytes, part.alignment) catch |err| return err;
+            try names.put(field.name, true);
+            const part = try field.ty.layout(types[0..i]);
+            const at = if (def == .overlay) 0 else try aligned(size.bytes, part.alignment);
             offsets[j] = at;
             const end = #checked_add(at, part.bytes) orelse return error.invalid_object;
             size.bytes = #max(size.bytes, end);
             size.alignment = #max(size.alignment, part.alignment);
         }
-        size.bytes = aligned(size.bytes, size.alignment) catch |err| return err;
+        size.bytes = try aligned(size.bytes, size.alignment);
         types[i] = .{ .size, .offsets };
     }
     return types;

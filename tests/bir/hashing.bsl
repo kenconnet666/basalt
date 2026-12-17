@@ -108,13 +108,13 @@ fn verify(seed: u64) anyerror!void {
     const final = fold(first ^ expected(1, seed), 0x4b33a62ed433d4a3);
     const key = Key{ .name = text, .age = 17, .live = true };
     if (record_key(key) != final or tuple_key(text, 17, true) != final) return error.fields;
-    check_map(mem.c_allocator(), key) catch |err| return err;
+    try check_map(mem.c_allocator(), key);
 }
 
 pub fn main() anyerror!void {
-    verify(bs_hash_seed) catch |err| return err;
+    try verify(bs_hash_seed);
     bs_test_init();
-    verify(0x2d358dccaa6c78a5) catch |err| return err;
+    try verify(0x2d358dccaa6c78a5);
     if (visits != 2) return error.evaluation_count;
     io.println("hashing ok");
 }

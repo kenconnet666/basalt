@@ -149,7 +149,7 @@ pub const Pool = struct {
     pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        const workers = mem.alloc(a, Worker, opts.threads) catch |err| return err;
+        const workers = try mem.alloc(a, Worker, opts.threads);
         const threads = mem.alloc(a, thread.Thread(void), opts.threads) catch |err| {
             mem.free(a, workers);
             return err;
@@ -223,7 +223,7 @@ pub const Pool = struct {
                 return;
             };
             if (queue.len() > quarantine_size) {
-                const old = queue.pop_front().?;
+                const old = queue.pop_front().!;
                 old.free(old.p, self.a);
             }
         });
@@ -368,7 +368,7 @@ pub const Future(F: type, A: type) = struct {
     group: *Group,
 
     fn exec(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         const outer = current_group; // 任务里起的组以这个组为父（help 时会套着跑别的任务：存下、换回）
         current_group = self.group;
         if (#return_type(F) == void) {
@@ -384,23 +384,23 @@ pub const Future(F: type, A: type) = struct {
 
     // 交出结果：标成做完、组的计数减一（之后等它的那边可能马上放掉它）
     fn publish(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         #atomic_store(&self.done, 1, .release);
         self.group.pending.done();
     }
 
     // 返回了错误、没人 wait 过
     fn unobserved(p: ?*anyopaque) bool {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         return #atomic_load(&self.failed, .relaxed) != 0 and #atomic_load(&self.waited, .relaxed) == 0;
     }
 
     fn destroy(p: ?*anyopaque, a: mem.Allocator) void {
-        mem.destroy(a, p.? as *Self);
+        mem.destroy(a, p.! as *Self);
     }
 
     fn kill(p: ?*anyopaque) void {
-        #atomic_store(&(p.? as *Self).alive, future_dead, .relaxed);
+        #atomic_store(&(p.! as *Self).alive, future_dead, .relaxed);
     }
 
     fn check_alive(self: *const Self) void {
@@ -463,7 +463,7 @@ pub const Group = struct {
     // 同 spawn，带选项（优先级）
     pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) mem.Error!*Future(F, A) {
         const a = self.pool.a;
-        const fut = mem.create(a, Future(F, A)) catch |err| return err;
+        const fut = try mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
         fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
         var registered = false;
@@ -551,12 +551,12 @@ const Chunk = struct {
     left: *sync.WaitGroup,
 
     fn exec(p: ?*anyopaque) void {
-        const self = p.? as *Chunk;
+        const self = p.! as *Chunk;
         self.body(self.r);
     }
 
     fn publish(p: ?*anyopaque) void {
-        const self = p.? as *Chunk;
+        const self = p.! as *Chunk;
         self.left.done();
     }
 };

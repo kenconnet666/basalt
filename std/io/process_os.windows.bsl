@@ -59,7 +59,7 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var n: usize = 0;
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
-    const line = mem.alloc(a, u8, len as usize) catch |err| return err;
+    const line = try mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
     const exit_value: mem.Error!Args = split_command_line(a, line);
     mem.free(a, line);
@@ -107,7 +107,7 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
     var w: [32768]u16 = undefined;
     const n = GetModuleFileNameW(null, &w, w.len as u32);
     if (n == 0 or n >= w.len) return null;
-    return utf8_of(a, w[0..n]) catch |err| return err;
+    return try utf8_of(a, w[0..n]);
 }
 
 // ---------------------------------------------------------------- 接口：环境变量
@@ -115,7 +115,7 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
     var local: [256]u16 = undefined;
-    const wname = if (name.len < local.len) local[0..] else mem.alloc(a, u16, name.len + 1) catch |err| return err;
+    const wname = if (name.len < local.len) local[0..] else try mem.alloc(a, u16, name.len + 1);
     const run_os_env_var: Fn() mem.Error!?[]u8 = || => {
         const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
         if (n <= 0) return null;
@@ -126,10 +126,10 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
         const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
         if (len == 0) {
             if (GetLastError() != 0) return null;
-            return mem.alloc(a, u8, 0) catch |err| return err;
+            return try mem.alloc(a, u8, 0);
         }
         if (len >= wval.len) return null;
-        return utf8_of(a, wval[0..len]) catch |err| return err;
+        return try utf8_of(a, wval[0..len]);
     };
     const outcome = run_os_env_var();
     if (name.len >= local.len) mem.free(a, wname);
@@ -142,7 +142,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     append_wide(a, name, &wname, true) catch |err| { wname.deinit(a); return err; };
     var wval: List(u16) = .{};
     const run_os_set_env: Fn() ProcessError!void = || => {
-        if (value) |v| (append_wide(a, v, &wval, true) catch |err| return err);
+        if (value) |v| (try append_wide(a, v, &wval, true));
         if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
             const e = GetLastError();
             if (e == 203 and value == null) return; // 已经不存在，与 unsetenv 一致
@@ -181,7 +181,7 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
 // UTF-16 → 新分配的 UTF-8
 fn utf8_of(a: mem.Allocator, w: []const u16) mem.Error![]u8 {
     const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
-    const out = mem.alloc(a, u8, len as usize) catch |err| return err;
+    const out = try mem.alloc(a, u8, len as usize);
     _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
     return out;
 }
@@ -284,10 +284,10 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
         }
         if (detached) {
             _ = CloseHandle(pi.thread);
-            return Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
+            return Child{ .handle = #int_from_ptr(pi.process.!) as i64, .job = -1 };
         }
         _ = CloseHandle(pi.thread);
-        var c = Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = #int_from_ptr(job.?) as i64 };
+        var c = Child{ .handle = #int_from_ptr(pi.process.!) as i64, .job = #int_from_ptr(job.!) as i64 };
         if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
         if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
         if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };

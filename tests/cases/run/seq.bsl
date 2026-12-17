@@ -38,7 +38,7 @@ pub fn main() anyerror!void {
     // 切片 → filter → map → collect
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     const min_age: u32 = 18;
-    var names = seq.items(users[0..]).filter(|u| => u.age >= min_age).map(|u| => u.name).collect(a) catch |err| return err;
+    var names = try seq.items(users[0..]).filter(|u| => u.age >= min_age).map(|u| => u.name).collect(a);
     io.print("adults");
     for n in names.as_slice() { io.print($" {n}"); }
     io.print("\n");
@@ -97,18 +97,18 @@ pub fn main() anyerror!void {
     const zs = [_]i32{ 1, 7, -4, 6, 9 };
     const big = seq.items(zs[0..]).find(|z| => z % 2 == 0 and z > 0);
     const none = seq.items(zs[0..]).find(|z| => z > 100);
-    io.print($"find {big.?} {if (none == null) "none" else "some"}");
-    io.print($" | first {seq.items(zs[0..]).first().?} | last {seq.items(zs[0..]).last().?}");
-    io.print($" | min {seq.items(zs[0..]).min().?} | max {seq.items(zs[0..]).take(4).max().?}");
+    io.print($"find {big.!} {if (none == null) "none" else "some"}");
+    io.print($" | first {seq.items(zs[0..]).first().!} | last {seq.items(zs[0..]).last().!}");
+    io.print($" | min {seq.items(zs[0..]).min().!} | max {seq.items(zs[0..]).take(4).max().!}");
     const empty = seq.items(zs[0..0]).min();
     io.print($" | empty {if (empty == null) "none" else "some"}\n");
 
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
     const run_main: Fn() anyerror!void = || => {
-        m.put(a, 1, 10) catch |err| return err;
-        m.put(a, 2, 20) catch |err| return err;
-        m.put(a, 3, 30) catch |err| return err;
+        try m.put(a, 1, 10);
+        try m.put(a, 2, 20);
+        try m.put(a, 3, 30);
         io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
 
         // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()

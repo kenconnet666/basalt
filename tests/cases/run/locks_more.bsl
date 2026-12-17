@@ -97,7 +97,7 @@ fn queue_bump() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [4]thread.Thread(void) = undefined;
-    for *t in &ts { t.* = thread.spawn(a, .{}, bump, .{}) catch |err| return err; }
+    for *t in &ts { t.* = try thread.spawn(a, .{}, bump, .{}); }
     for *t in &ts { t.join(); }
     var free: bool = false;
     if (ticket.try_lock()) |g| {
@@ -127,12 +127,12 @@ pub fn main() anyerror!void {
     const second = m.try_lock_raw();
     m.unlock();
     io.println($"raw {first} {second}");
-    small_locks(a) catch |err| return err;
+    try small_locks(a);
 }
 
 fn small_locks(a: mem.Allocator) anyerror!void {
     var ts: [4]thread.Thread(void) = undefined;
-    for *t, i in &ts, [0..) { t.* = thread.spawn(a, .{}, byte_bump, .{i}) catch |err| return err; }
+    for *t, i in &ts, [0..) { t.* = try thread.spawn(a, .{}, byte_bump, .{i}); }
     for *t in &ts { t.join(); }
     var per_object: u32 = 0;
     for o in objects { per_object += o.hits; }
@@ -148,7 +148,7 @@ fn small_locks(a: mem.Allocator) anyerror!void {
     held.deinit();
     io.println($"byte {#size_of(sync.ByteLock)} {byte_count} per-object {per_object} try {b_free} {!b_busy} timeout {timed_out}");
 
-    for *t in &ts { t.* = thread.spawn(a, .{}, bit_bump, .{}) catch |err| return err; }
+    for *t in &ts { t.* = try thread.spawn(a, .{}, bit_bump, .{}); }
     for *t in &ts { t.join(); }
     var bit_free: bool = false;
     if (Bit.try_lock(&bit_word)) |g| {
@@ -161,7 +161,7 @@ fn small_locks(a: mem.Allocator) anyerror!void {
     bheld.deinit();
     io.println($"bit {bit_count} low bits {bit_word} try {bit_free} {!bit_busy}");
 
-    for *t in &ts { t.* = thread.spawn(a, .{}, queue_bump, .{}) catch |err| return err; }
+    for *t in &ts { t.* = try thread.spawn(a, .{}, queue_bump, .{}); }
     for *t in &ts { t.join(); }
     var n1: sync.QueueLock.Node = .{};
     var n2: sync.QueueLock.Node = .{};

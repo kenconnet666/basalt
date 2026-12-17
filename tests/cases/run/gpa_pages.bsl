@@ -14,12 +14,12 @@ import std.thread;
 var shared: [100][]u8 = undefined;
 
 fn fill(a: mem.Allocator) anyerror!void {
-    for *p in &shared { p.* = mem.alloc(a, u8, 2000) catch |err| return err; } // 2048 那档：一页 31 块，100 块占 4 页
+    for *p in &shared { p.* = try mem.alloc(a, u8, 2000); } // 2048 那档：一页 31 块，100 块占 4 页
 }
 
 fn use_class(a: mem.Allocator) anyerror!void {
     var mine: [124][]u8 = undefined;
-    for *p in &mine { p.* = mem.alloc(a, u8, 2000) catch |err| return err; } // 4 页 × 31 块：先把没主的 4 页都收养了
+    for *p in &mine { p.* = try mem.alloc(a, u8, 2000); } // 4 页 × 31 块：先把没主的 4 页都收养了
     io.println($"adopted {before_adopt - heap.gpa_stats().pages_abandoned}");
     for p in mine { mem.free(a, p); }
 }
@@ -30,11 +30,11 @@ var before_adopt: usize = 0;
 var full: [31][]u8 = undefined;
 
 fn fill_page(a: mem.Allocator) anyerror!void {
-    for *p in &full { p.* = mem.alloc(a, u8, 2000) catch |err| return err; } // 2048 那档一页正好 31 块
+    for *p in &full { p.* = try mem.alloc(a, u8, 2000); } // 2048 那档一页正好 31 块
 }
 
 fn alloc_one(a: mem.Allocator) anyerror!void {
-    const p = mem.alloc(a, u8, 2000) catch |err| return err;
+    const p = try mem.alloc(a, u8, 2000);
     io.println("a full abandoned page is passed over true");
     mem.free(a, p);
 }
@@ -42,9 +42,9 @@ fn alloc_one(a: mem.Allocator) anyerror!void {
 pub fn main() anyerror!void {
     const a = heap.gpa();
     const base = heap.gpa_stats().pages_used;
-    const big = mem.alloc(a, []u8, 4000) catch |err| return err;
+    const big = try mem.alloc(a, []u8, 4000);
     const run_main: Fn() anyerror!void = || => {
-        for *p in big { p.* = mem.alloc(a, u8, 1000) catch |err| return err; } // 1024 那档：一页 63 块，约 64 页
+        for *p in big { p.* = try mem.alloc(a, u8, 1000); } // 1024 那档：一页 63 块，约 64 页
         const peak = heap.gpa_stats().pages_used;
         for p in big { mem.free(a, p); }
         const after = heap.gpa_stats();
@@ -52,20 +52,20 @@ pub fn main() anyerror!void {
         io.println($"cached at most 64 {after.pages_cached <= 64}");
 
         const ab0 = heap.gpa_stats().pages_abandoned;
-        var t1 = thread.spawn(a, .{}, fill, .{a}) catch |err| return err;
-        t1.join() catch |err| return err;
+        var t1 = try thread.spawn(a, .{}, fill, .{a});
+        try t1.join();
         before_adopt = heap.gpa_stats().pages_abandoned;
         io.println($"abandoned {before_adopt - ab0}");
         for p in shared { mem.free(a, p); } // 放回没主的页：挂在它们的 thread_free 上
-        var t2 = thread.spawn(a, .{}, use_class, .{a}) catch |err| return err;
-        t2.join() catch |err| return err;
+        var t2 = try thread.spawn(a, .{}, use_class, .{a});
+        try t2.join();
         const end = heap.gpa_stats();
         io.println($"empty pages released {end.pages_abandoned == ab0}");
 
-        var t3 = thread.spawn(a, .{}, fill_page, .{a}) catch |err| return err;
-        t3.join() catch |err| return err;
-        var t4 = thread.spawn(a, .{}, alloc_one, .{a}) catch |err| return err;
-        t4.join() catch |err| return err;
+        var t3 = try thread.spawn(a, .{}, fill_page, .{a});
+        try t3.join();
+        var t4 = try thread.spawn(a, .{}, alloc_one, .{a});
+        try t4.join();
         for p in full { mem.free(a, p); }
     };
     const result = run_main();

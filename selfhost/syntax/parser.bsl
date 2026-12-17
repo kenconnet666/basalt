@@ -2071,9 +2071,9 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     const m = parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
-        ast.dump(a, &out, &m) catch |cause| return cause;
+        try ast.dump(a, &out, &m);
         for d in diags.list.items {
-            const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause;
+            const line = try fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
             out.append_slice(a, line) catch |cause| { mem.free(a, line); return cause; };
             if (d.fix) |f| {
                 out.append_slice(a, "  fix ") catch |cause| { mem.free(a, line); return cause; };

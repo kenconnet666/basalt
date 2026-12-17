@@ -109,7 +109,7 @@ pub const Compressor = struct {
 
     pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) mem.Error!Compressor {
         const level = #min(opts.level, 9);
-        const win = mem.alloc(a, u8, win_cap + win_slack) catch |err| return err; // 找匹配时会读过头（见 win_slack）
+        const win = try mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
         const head = mem.alloc(a, u16, hash_size) catch |err| { mem.free(a, win); return err; };
         const prev = mem.alloc(a, u16, window_len) catch |err| { mem.free(a, head); mem.free(a, win); return err; };
         const syms = mem.alloc(a, u32, max_syms + 1) catch |err| { mem.free(a, prev); mem.free(a, head); mem.free(a, win); return err; };
@@ -137,7 +137,7 @@ pub const Compressor = struct {
 
     pub fn write(self: *Compressor, bytes: []const u8) io.Error!void {
         if (self.finished) return error.write_failed;
-        self.start() catch |err| return err;
+        try self.start();
         switch (self.container) {
             .raw => {},
             .zlib => self.check = hash.adler32_update(self.check, bytes),
@@ -146,47 +146,47 @@ pub const Compressor = struct {
         self.total_in += bytes.len;
         var rest = bytes;
         while (rest.len > 0) {
-            if (self.strstart + self.lookahead == win_cap) (self.slide() catch |err| return err);
+            if (self.strstart + self.lookahead == win_cap) (try self.slide());
             const n = #min(rest.len, win_cap - (self.strstart + self.lookahead));
             mem.copy(self.win[self.strstart + self.lookahead .. self.strstart + self.lookahead + n], rest[0..n]);
             self.lookahead += n;
             rest = rest[n..];
-            self.process(false) catch |err| return err;
+            try self.process(false);
         }
     }
 
     // 到现在为止写进来的都推出去（结束当前块、补一个空的不压缩块），再让底下的 flush
     pub fn flush(self: *Compressor) io.Error!void {
         if (self.finished) return;
-        self.start() catch |err| return err;
-        self.process(true) catch |err| return err;
-        self.flush_block(false) catch |err| return err;
-        self.put(0, 3) catch |err| return err; // 空的不压缩块
+        try self.start();
+        try self.process(true);
+        try self.flush_block(false);
+        try self.put(0, 3); // 空的不压缩块
         self.align_byte();
-        self.put(0xffff0000, 32) catch |err| return err;
-        self.drain() catch |err| return err;
-        self.dst.flush() catch |err| return err;
+        try self.put(0xffff0000, 32);
+        try self.drain();
+        try self.dst.flush();
     }
 
     // 写最后一块和容器的尾、推出去；之后不能再写
     pub fn finish(self: *Compressor) io.Error!void {
         if (self.finished) return;
-        self.start() catch |err| return err;
-        self.process(true) catch |err| return err;
-        self.flush_block(true) catch |err| return err;
+        try self.start();
+        try self.process(true);
+        try self.flush_block(true);
         self.align_byte();
         switch (self.container) {
             .raw => {},
             .zlib => {
-                for i in [0..4) { (self.put((self.check >> ((24 - 8 * i) as u5)) & 0xff, 8) catch |err| return err); }
+                for i in [0..4) { (try self.put((self.check >> ((24 - 8 * i) as u5)) & 0xff, 8)); }
             },
             .gzip => {
-                self.put(self.check, 32) catch |err| return err;
-                self.put(#trunc(u32, self.total_in), 32) catch |err| return err;
+                try self.put(self.check, 32);
+                try self.put(#trunc(u32, self.total_in), 32);
             },
         }
-        self.drain() catch |err| return err;
-        self.dst.flush() catch |err| return err;
+        try self.drain();
+        try self.dst.flush();
         self.finished = true;
     }
 
@@ -201,16 +201,16 @@ pub const Compressor = struct {
                 const flevel: u32 = if (self.level < 2) 0 else if (self.level < 6) 1 else if (self.level == 6) 2 else 3;
                 var flg = flevel << 6;
                 flg += 31 - (0x78 * 256 + flg) % 31;
-                self.put(0x78, 8) catch |err| return err;
-                self.put(flg, 8) catch |err| return err;
+                try self.put(0x78, 8);
+                try self.put(flg, 8);
             },
             .gzip => {
                 // 魔数、deflate、没有标志、时间 0、XFL（最慢的 2、最快的 4）、系统未知
                 const xfl: u32 = if (self.level == 9) 2 else if (self.level == 1) 4 else 0;
-                self.put(0x00088b1f, 32) catch |err| return err;
-                self.put(0, 32) catch |err| return err;
-                self.put(xfl, 8) catch |err| return err;
-                self.put(255, 8) catch |err| return err;
+                try self.put(0x00088b1f, 32);
+                try self.put(0, 32);
+                try self.put(xfl, 8);
+                try self.put(255, 8);
             },
         }
     }
@@ -219,7 +219,7 @@ pub const Compressor = struct {
 
     // 后一半挪到前一半：位置都减 32 KiB，挪出去的链断开
     fn slide(self: *Compressor) io.Error!void {
-        if (self.level == 0) (self.flush_block(false) catch |err| return err); // 不压缩的块要用窗口里的原文
+        if (self.level == 0) (try self.flush_block(false)); // 不压缩的块要用窗口里的原文
         mem.copy(self.win[0..window_len], self.win[window_len..win_cap]);
         self.strstart -= window_len;
         self.match_start -|= window_len;
@@ -320,7 +320,7 @@ pub const Compressor = struct {
                 self.lookahead -= 1;
                 self.strstart += 1;
             }
-            if (full) (self.flush_block(false) catch |err| return err);
+            if (full) (try self.flush_block(false));
         }
     }
 
@@ -352,10 +352,10 @@ pub const Compressor = struct {
                 self.match_available = false;
                 self.match_len = min_match - 1;
                 self.strstart += 1;
-                if (full) (self.flush_block(false) catch |err| return err);
+                if (full) (try self.flush_block(false));
             } else if (self.match_available) {
                 // 前一个位置不如这一个：它出字面量（块到 strstart 为止，含它、不含这一个）
-                if (self.tally_lit(self.win[self.strstart - 1])) (self.flush_block(false) catch |err| return err);
+                if (self.tally_lit(self.win[self.strstart - 1])) (try self.flush_block(false));
                 self.strstart += 1;
                 self.lookahead -= 1;
             } else {
@@ -393,7 +393,7 @@ pub const Compressor = struct {
         const stored_len = (self.strstart as i64) - self.block_start;
         if (!last and stored_len == 0 and self.nsyms == 0) return;
         if (self.level == 0) {
-            self.emit_stored(last) catch |err| return err;
+            try self.emit_stored(last);
             self.block_start = self.strstart as i64;
             return self.drain();
         }
@@ -415,24 +415,24 @@ pub const Compressor = struct {
         const nstored = if (stored_len == 0) 1 else stored_len.div_ceil(65535);
         const stored_bits = (stored_len as u64) * 8 + (nstored as u64) * (3 + 7 + 32);
         if (can_store and stored_bits <= #min(dyn_bits, fixed_bits)) {
-            self.emit_stored(last) catch |err| return err;
+            try self.emit_stored(last);
         } else if (fixed_bits <= dyn_bits) {
-            self.put(bfinal | 1 << 1, 3) catch |err| return err;
+            try self.put(bfinal | 1 << 1, 3);
             var fl = Code{};
             mem.copy(&fl.lens, &fixed_lit);
             var fd = Code{};
             for *l in fd.lens[0..32] { l.* = 5; }
-            self.emit_syms(&fl, &fd) catch |err| return err;
+            try self.emit_syms(&fl, &fd);
         } else {
-            self.put(bfinal | 2 << 1, 3) catch |err| return err;
-            hdr.emit(self) catch |err| return err;
-            self.emit_syms(&lit, &dist) catch |err| return err;
+            try self.put(bfinal | 2 << 1, 3);
+            try hdr.emit(self);
+            try self.emit_syms(&lit, &dist);
         }
         self.nsyms = 0;
         self.litfreq = #zero([286]u32);
         self.distfreq = #zero([30]u32);
         self.block_start = self.strstart as i64;
-        self.drain() catch |err| return err;
+        try self.drain();
     }
 
     // 这一块的符号用这两套码长要多少位（不含块头）
@@ -452,11 +452,11 @@ pub const Compressor = struct {
         while (true) {
             const n = #min(end - start, 65535);
             const is_last = last and start + n == end;
-            self.put(if (is_last) 1 else 0, 3) catch |err| return err;
+            try self.put(if (is_last) 1 else 0, 3);
             self.align_byte();
-            self.put((n as u32) | (~(n as u32) & 0xffff) << 16, 32) catch |err| return err;
-            self.drain_bits() catch |err| return err;
-            self.out(self.win[start .. start + n]) catch |err| return err;
+            try self.put((n as u32) | (~(n as u32) & 0xffff) << 16, 32);
+            try self.drain_bits();
+            try self.out(self.win[start .. start + n]);
             start += n;
             if (start == end) break;
         }
@@ -468,19 +468,19 @@ pub const Compressor = struct {
         for s in self.syms[0..self.nsyms] {
             const d = s >> 16;
             if (d == 0) {
-                self.put(lit.codes[s & 0xff], lit.lens[s & 0xff]) catch |err| return err;
+                try self.put(lit.codes[s & 0xff], lit.lens[s & 0xff]);
             } else {
                 const l = s & 0xff;
                 const lc = len_code[l] as u32;
-                self.put(lit.codes[257 + lc], lit.lens[257 + lc]) catch |err| return err;
-                if (length_extra[lc] != 0) (self.put(l + 3 - length_base[lc], length_extra[lc]) catch |err| return err);
+                try self.put(lit.codes[257 + lc], lit.lens[257 + lc]);
+                if (length_extra[lc] != 0) (try self.put(l + 3 - length_base[lc], length_extra[lc]));
                 const dc = dist_code(d - 1);
-                self.put(dist.codes[dc], dist.lens[dc]) catch |err| return err;
-                if (dist_extra[dc] != 0) (self.put(d - dist_base[dc], dist_extra[dc]) catch |err| return err);
+                try self.put(dist.codes[dc], dist.lens[dc]);
+                if (dist_extra[dc] != 0) (try self.put(d - dist_base[dc], dist_extra[dc]));
             }
-            if (self.plen > pending_cap - 16) (self.drain() catch |err| return err);
+            if (self.plen > pending_cap - 16) (try self.drain());
         }
-        self.put(lit.codes[end_of_block], lit.lens[end_of_block]) catch |err| return err;
+        try self.put(lit.codes[end_of_block], lit.lens[end_of_block]);
     }
 
     // ------------------------------------------------ 位
@@ -491,7 +491,7 @@ pub const Compressor = struct {
         self.bitcount += n;
         if (self.bitcount >= 32) {
             if (self.plen + 4 > pending_cap) {
-                self.dst.write(self.pending[0..self.plen]) catch |err| return err;
+                try self.dst.write(self.pending[0..self.plen]);
                 self.plen = 0;
             }
             #store(self.pending.ptr + self.plen, #bit_cast(#Vector(4, u8), #trunc(u32, self.bitbuf)));
@@ -510,7 +510,7 @@ pub const Compressor = struct {
     fn drain_bits(self: *Compressor) io.Error!void {
         while (self.bitcount >= 8) {
             if (self.plen == pending_cap) {
-                self.dst.write(self.pending[0..self.plen]) catch |err| return err;
+                try self.dst.write(self.pending[0..self.plen]);
                 self.plen = 0;
             }
             self.pending[self.plen] = #trunc(u8, self.bitbuf);
@@ -522,15 +522,15 @@ pub const Compressor = struct {
 
     // 原样的字节（先对齐）
     fn out(self: *Compressor, bytes: []const u8) io.Error!void {
-        self.drain() catch |err| return err;
-        self.dst.write(bytes) catch |err| return err;
+        try self.drain();
+        try self.dst.write(bytes);
     }
 
     // pending 连位缓冲里的整字节写给底下（不够一个字节的留着）
     fn drain(self: *Compressor) io.Error!void {
-        self.drain_bits() catch |err| return err;
+        try self.drain_bits();
         if (self.plen > 0) {
-            self.dst.write(self.pending[0..self.plen]) catch |err| return err;
+            try self.dst.write(self.pending[0..self.plen]);
             self.plen = 0;
         }
     }
@@ -627,16 +627,16 @@ const Header = struct {
     }
 
     fn emit(self: *Header, c: *Compressor) io.Error!void {
-        c.put(self.nlit - 257, 5) catch |err| return err;
-        c.put(self.ndist - 1, 5) catch |err| return err;
-        c.put(self.npre - 4, 4) catch |err| return err;
-        for k in [0..self.npre) { (c.put(self.pre.lens[precode_order[k]], 3) catch |err| return err); }
+        try c.put(self.nlit - 257, 5);
+        try c.put(self.ndist - 1, 5);
+        try c.put(self.npre - 4, 4);
+        for k in [0..self.npre) { (try c.put(self.pre.lens[precode_order[k]], 3)); }
         self.pre.make_codes();
         for it in self.items[0..self.nitems] {
             const sym = (it & 0xff) as u32;
             const extra = (it >> 8) as u32;
-            c.put(self.pre.codes[sym], self.pre.lens[sym]) catch |err| return err;
-            if (sym == 16) (c.put(extra, 2) catch |err| return err) else if (sym == 17) (c.put(extra, 3) catch |err| return err) else if (sym == 18) (c.put(extra, 7) catch |err| return err);
+            try c.put(self.pre.codes[sym], self.pre.lens[sym]);
+            if (sym == 16) (try c.put(extra, 2)) else if (sym == 17) (try c.put(extra, 3)) else if (sym == 18) (try c.put(extra, 7));
         }
     }
 };
@@ -764,7 +764,7 @@ fn words(a: mem.Allocator, n: usize, seed: u64) mem.Error![]u8 {
 }
 
 fn noise(a: mem.Allocator, n: usize) mem.Error![]u8 {
-    const out = mem.alloc(a, u8, n) catch |err| return err;
+    const out = try mem.alloc(a, u8, n);
     var x: u64 = 12345;
     for *b in out {
         x = x *% 6364136223846793005 +% 1442695040888963407;
@@ -788,7 +788,7 @@ const Gated = struct {
 };
 
 fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) anyerror!usize {
-    const packed = compress(a, data, opts) catch |err| return err;
+    const packed = try compress(a, data, opts);
     const back = decompress(a, packed, opts.container) catch |err| { mem.free(a, packed); return err; };
     #expect(back == data) catch |err| { mem.free(a, back); mem.free(a, packed); return err; };
     const outcome: anyerror!usize = packed.len;
@@ -799,7 +799,7 @@ fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) anyerror!usize 
 
 test "压缩：各级别、三种容器，空的、一个字节、文字、随机、长的重复、超过窗口的大输入，解回来一样" {
     const a = testing.allocator();
-    const text = words(a, 24000, 1) catch |err| return err;
+    const text = try words(a, 24000, 1);
     const big = words(a, 300000, 2) catch |err| { mem.free(a, text); return err; };
     const rnd = noise(a, 70000) catch |err| { mem.free(a, big); mem.free(a, text); return err; };
     var runs: [9000]u8 = undefined;
@@ -813,8 +813,8 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
     // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
     const t2 = words(a, 24000, 1) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect((round_trip(a, t2, .{ .level = 9 }) catch |err| return err) < 24000 / 3) catch |err| return err;
-        #expect((round_trip(a, rnd, .{ .level = 6 }) catch |err| return err) < rnd.len + rnd.len / 100) catch |err| return err;
+        try #expect((try round_trip(a, t2, .{ .level = 9 })) < 24000 / 3);
+        try #expect((try round_trip(a, rnd, .{ .level = 6 })) < rnd.len + rnd.len / 100);
     };
     const result = run_checks();
     mem.free(a, t2);
@@ -826,7 +826,7 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
 
 test "压缩：流式写（零碎的长度、中间 flush 几次），解回来一样；flush 以后的部分对面能先解出来" {
     const a = testing.allocator();
-    const data = words(a, 100000, 3) catch |err| return err;
+    const data = try words(a, 100000, 3);
     const run_checks: Fn() anyerror!void = || => {
         for level in ([_]u8{ 0, 1, 6, 9 }) {
             var out: List(u8) = .{};
@@ -879,5 +879,5 @@ fuzz "压缩：任意数据压了再解回来一样" |data| {
     const a = testing.allocator();
     if (data.len == 0) return;
     const opts = Options{ .level = data[0] % 10, .container = if (data[0] / 10 % 3 == 0) .raw else if (data[0] / 10 % 3 == 1) .zlib else .gzip };
-    _ = round_trip(a, data[1..], opts) catch |err| return err;
+    _ = try round_trip(a, data[1..], opts);
 }

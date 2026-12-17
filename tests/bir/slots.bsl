@@ -200,7 +200,7 @@ fn volatile_array(p: *volatile Packet, i: usize) void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     const n = args.list.len;
     args.deinit(a);
     if (n == 2) {
@@ -235,7 +235,7 @@ pub fn main() anyerror!void {
         return error.record;
     }
     var got: u32 = 0;
-    const value = leave(&got, false) catch |err| return err;
+    const value = try leave(&got, false);
     if (value != 13 or got != 20) {
         return error.saved_value;
     }

@@ -35,7 +35,7 @@ fn read_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
 }
 
 fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
-    const result = read_digit(mutex, text) catch |err| return err;
+    const result = try read_digit(mutex, text);
     return result + 1;
 }
 

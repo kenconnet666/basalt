@@ -140,8 +140,8 @@ pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
     head.* = .{};
     var pos: usize = 0;
     // 请求行前面的空行忽略（RFC 9112 第 2.2 节）
-    var line = next_line(text_in, &pos) catch |err| return err;
-    while (line.len == 0) line = next_line(text_in, &pos) catch |err| return err;
+    var line = try next_line(text_in, &pos);
+    while (line.len == 0) line = try next_line(text_in, &pos);
     const sp1 = line.index_of_byte(' ') orelse return error.bad_request_line;
     const rest = line[sp1 + 1 ..];
     const sp2 = rest.index_of_byte(' ') orelse return error.bad_request_line;
@@ -152,17 +152,17 @@ pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
         if (c <= ' ' or c == 0x7f) return error.bad_request_line;
     }
     head.method = method_of(head.method_text);
-    head.version = parse_version(rest[sp2 + 1 ..]) catch |err| return err;
-    parse_fields(text_in, &pos, head, true) catch |err| return err;
+    head.version = try parse_version(rest[sp2 + 1 ..]);
+    try parse_fields(text_in, &pos, head, true);
 }
 
 // text 是响应头（到空行为止，含空行）
 pub fn parse_response(text_in: []const u8, head: *Head) Error!void {
     head.* = .{};
     var pos: usize = 0;
-    const line = next_line(text_in, &pos) catch |err| return err;
+    const line = try next_line(text_in, &pos);
     if (line.len < 12 or line[8] != ' ') return error.bad_request_line;
-    head.version = parse_version(line[0..8]) catch |err| return err;
+    head.version = try parse_version(line[0..8]);
     var status: u16 = 0;
     for c in line[9..12] {
         if (c < '0' or c > '9') return error.bad_request_line;
@@ -171,7 +171,7 @@ pub fn parse_response(text_in: []const u8, head: *Head) Error!void {
     if (status < 100 or (line.len > 12 and line[12] != ' ')) return error.bad_request_line;
     head.status = status;
     head.reason = if (line.len > 13) line[13..] else "";
-    parse_fields(text_in, &pos, head, false) catch |err| return err;
+    try parse_fields(text_in, &pos, head, false);
 }
 
 fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error!void {
@@ -179,7 +179,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
     var connection_close = false;
     var connection_keep = false;
     while (true) {
-        const line = next_line(s, pos) catch |err| return err;
+        const line = try next_line(s, pos);
         if (line.len == 0) break;
         if (line[0] == ' ' or line[0] == '\t') return error.bad_header; // 折行
         const colon = line.index_of_byte(':') orelse return error.bad_header;
@@ -330,27 +330,27 @@ fn two(dst: []u8, v: u64) void {
 
 // 写一个请求头（headers 里写了 Host 就不再补）
 pub fn write_request_head(w: io.Writer, method: []const u8, target: []const u8, headers: []const Header) io.Error!void {
-    w.print($"{method} {target} HTTP/1.1\r\n") catch |err| return err;
-    for h in headers { (w.print($"{h.name}: {h.value}\r\n") catch |err| return err); }
-    w.write("\r\n") catch |err| return err;
+    try w.print($"{method} {target} HTTP/1.1\r\n");
+    for h in headers { (try w.print($"{h.name}: {h.value}\r\n")); }
+    try w.write("\r\n");
 }
 
 // ---------------------------------------------------------------- 测试
 
 test "http 的头：请求行、头字段、分帧和连接，大小写、空白、单独的 LF" {
     var h: Head = .{};
-    parse_request("\r\nPOST /up?x=1 HTTP/1.1\r\nHost: a.example\r\ncontent-LENGTH:  12 \r\nX-Empty:\r\nConnection: Keep-Alive, close\nExpect: 100-continue\r\n\r\n", &h) catch |err| return err;
-    #expect(h.method == .post and h.target == "/up?x=1" and h.version == .http11) catch |err| return err;
-    #expect(h.get("host").? == "a.example" and h.get("x-empty").? == "" and h.get("nope") == null) catch |err| return err;
-    #expect(h.content_length.? == 12 and !h.chunked and !h.keep_alive and h.expect_continue) catch |err| return err;
-    parse_request("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", &h) catch |err| return err;
-    #expect(h.version == .http10 and h.keep_alive and h.content_length == null) catch |err| return err;
-    parse_request("PURGE * HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", &h) catch |err| return err;
-    #expect(h.method == .other and h.method_text == "PURGE" and h.chunked) catch |err| return err;
-    parse_response("HTTP/1.1 404 Not Found\r\nContent-Length: 5, 5\r\nContent-Encoding: gzip\r\n\r\n", &h) catch |err| return err;
-    #expect(h.status == 404 and h.reason == "Not Found" and h.content_length.? == 5 and h.encoding == .gzip) catch |err| return err;
-    parse_response("HTTP/1.1 204\r\n\r\n", &h) catch |err| return err;
-    #expect(h.status == 204 and h.reason == "") catch |err| return err;
+    try parse_request("\r\nPOST /up?x=1 HTTP/1.1\r\nHost: a.example\r\ncontent-LENGTH:  12 \r\nX-Empty:\r\nConnection: Keep-Alive, close\nExpect: 100-continue\r\n\r\n", &h);
+    try #expect(h.method == .post and h.target == "/up?x=1" and h.version == .http11);
+    try #expect(h.get("host").! == "a.example" and h.get("x-empty").! == "" and h.get("nope") == null);
+    try #expect(h.content_length.! == 12 and !h.chunked and !h.keep_alive and h.expect_continue);
+    try parse_request("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n", &h);
+    try #expect(h.version == .http10 and h.keep_alive and h.content_length == null);
+    try parse_request("PURGE * HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", &h);
+    try #expect(h.method == .other and h.method_text == "PURGE" and h.chunked);
+    try parse_response("HTTP/1.1 404 Not Found\r\nContent-Length: 5, 5\r\nContent-Encoding: gzip\r\n\r\n", &h);
+    try #expect(h.status == 404 and h.reason == "Not Found" and h.content_length.! == 5 and h.encoding == .gzip);
+    try parse_response("HTTP/1.1 204\r\n\r\n", &h);
+    try #expect(h.status == 204 and h.reason == "");
 }
 
 fn request_error(s: []const u8) []const u8 {
@@ -360,22 +360,22 @@ fn request_error(s: []const u8) []const u8 {
 }
 
 test "http 的头：走私和注入的写法都报错" {
-    #expect(request_error("GET / HTTP/1.1\r\nHost : x\r\n\r\n") == "bad_header") catch |err| return err; // 名字后面有空白
-    #expect(request_error("GET / HTTP/1.1\r\nA: b\r\n c\r\n\r\n") == "bad_header") catch |err| return err; // 折行
-    #expect(request_error("GET / HTTP/1.1\r\nA: b\rc\r\n\r\n") == "bad_header") catch |err| return err;
-    #expect(request_error("POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n") == "bad_content_length") catch |err| return err;
-    #expect(request_error("POST / HTTP/1.1\r\nContent-Length: +3\r\n\r\n") == "bad_content_length") catch |err| return err;
-    #expect(request_error("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n") == "bad_transfer_encoding") catch |err| return err;
-    #expect(request_error("POST / HTTP/1.1\r\nTransfer-Encoding: chunked, gzip\r\n\r\n") == "bad_transfer_encoding") catch |err| return err;
-    #expect(request_error("GET / HTTP/2.0\r\n\r\n") == "bad_version") catch |err| return err;
-    #expect(request_error("GET /a b HTTP/1.1\r\n\r\n") == "bad_request_line") catch |err| return err;
-    #expect(request_error("G(T / HTTP/1.1\r\n\r\n") == "bad_request_line") catch |err| return err;
-    #expect(if (check_header(.{ .name = "X", .value = "a\r\nSet-Cookie: x" })) |_| false else |_| true) catch |err| return err;
+    try #expect(request_error("GET / HTTP/1.1\r\nHost : x\r\n\r\n") == "bad_header"); // 名字后面有空白
+    try #expect(request_error("GET / HTTP/1.1\r\nA: b\r\n c\r\n\r\n") == "bad_header"); // 折行
+    try #expect(request_error("GET / HTTP/1.1\r\nA: b\rc\r\n\r\n") == "bad_header");
+    try #expect(request_error("POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n") == "bad_content_length");
+    try #expect(request_error("POST / HTTP/1.1\r\nContent-Length: +3\r\n\r\n") == "bad_content_length");
+    try #expect(request_error("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n") == "bad_transfer_encoding");
+    try #expect(request_error("POST / HTTP/1.1\r\nTransfer-Encoding: chunked, gzip\r\n\r\n") == "bad_transfer_encoding");
+    try #expect(request_error("GET / HTTP/2.0\r\n\r\n") == "bad_version");
+    try #expect(request_error("GET /a b HTTP/1.1\r\n\r\n") == "bad_request_line");
+    try #expect(request_error("G(T / HTTP/1.1\r\n\r\n") == "bad_request_line");
+    try #expect(if (check_header(.{ .name = "X", .value = "a\r\nSet-Cookie: x" })) |_| false else |_| true);
 }
 
 test "http 的 Date 头" {
     var buf: [29]u8 = undefined;
-    #expect(http_date(&buf, 784111777) == "Sun, 06 Nov 1994 08:49:37 GMT") catch |err| return err;
-    #expect(http_date(&buf, 0) == "Thu, 01 Jan 1970 00:00:00 GMT") catch |err| return err;
-    #expect(http_date(&buf, 951782400) == "Tue, 29 Feb 2000 00:00:00 GMT") catch |err| return err;
+    try #expect(http_date(&buf, 784111777) == "Sun, 06 Nov 1994 08:49:37 GMT");
+    try #expect(http_date(&buf, 0) == "Thu, 01 Jan 1970 00:00:00 GMT");
+    try #expect(http_date(&buf, 951782400) == "Tue, 29 Feb 2000 00:00:00 GMT");
 }

@@ -40,7 +40,7 @@ pub fn main() anyerror!void {
     io.println("");
     // parse：JSON 按描述的类型解析、再校验
     const a = mem.c_allocator();
-    const p = user_schema.parse(a, "{\"name\": \"bob\", \"age\": 41}", &issues) catch |err| return err;
+    const p = try user_schema.parse(a, "{\"name\": \"bob\", \"age\": 41}", &issues);
     const email: []const u8 = if (p.email) |_| "set" else "null";
     io.print($"parse: {p.name} {p.age} {email} / ");
     if (user_schema.parse(a, "{\"name\": \"x\", \"age\": 200}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field} {issues[0].reason}");

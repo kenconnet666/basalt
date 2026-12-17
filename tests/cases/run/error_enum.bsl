@@ -140,6 +140,6 @@ pub fn main() anyerror!void {
     if (parse_id("account.new-code") != null) {
         return error.unknown;
     }
-    const v = legacy() catch |err| return err;
+    const v = try legacy();
     io.println($"{#tag_name(v)} {explain(open(0))} {explain(open(1))} {explain(open(2))} {explain(open(3))}");
 }

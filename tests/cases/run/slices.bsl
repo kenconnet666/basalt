@@ -46,5 +46,5 @@ pub fn main() void {
     const o = Opts{ .weights = &.{ 1, 2, 3 } };
     const none = Opts{};
     const d = defaults(false) catch &.{};
-    io.println($"opt {sum(o.weights.?)} {if (none.weights == null) "none" else "some"}, err {sum(d)}");
+    io.println($"opt {sum(o.weights.!)} {if (none.weights == null) "none" else "some"}, err {sum(d)}");
 }

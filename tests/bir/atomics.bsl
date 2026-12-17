@@ -109,7 +109,7 @@ fn ordered(items: []u32, trace: *u32) ?u32 {
 }
 
 pub fn main() anyerror!void {
-    var thread_handle = thread.spawn(mem.c_allocator(), .{}, worker, .{}) catch |err| return err;
+    var thread_handle = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
     worker();
     thread_handle.join();
     if (load(&shared_count) != 2000) return error.lost_update;

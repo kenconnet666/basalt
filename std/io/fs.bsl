@@ -58,7 +58,7 @@ pub const File = struct {
 
     pub fn write_all(self: File, io: Io, data: []const u8) FsError!void {
         var done: usize = 0;
-        while (done < data.len) done += (io.write(self, data[done..]) catch |err| return err);
+        while (done < data.len) done += (try io.write(self, data[done..]));
     }
 
     // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
@@ -95,7 +95,7 @@ pub const File = struct {
 
     pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {
         var done: usize = 0;
-        while (done < data.len) done += (await self.write_op(io, data[done..]) catch |err| return err);
+        while (done < data.len) done += (try await self.write_op(io, data[done..]));
     }
 
     pub fn close(self: File, io: Io) void {
@@ -234,7 +234,7 @@ pub const Io = interface {
         };
         const removed = self.delete_entries(a, path, entries);
         free_dir(a, entries);
-        removed catch |err| return err;
+        try removed;
         self.delete(path) catch |e| {
             if (e != error.not_found) return e;
         };
@@ -245,7 +245,7 @@ pub const Io = interface {
             const child = join_rel(a, path, e.name) catch return error.out_of_memory;
             const removed = if (e.is_dir) self.delete_tree(a, child) else self.delete(child);
             mem.free(a, child);
-            removed catch |err| return err;
+            try removed;
         }
     }
 
@@ -397,9 +397,9 @@ pub const Pending(R: type) = struct {
         } else if (R == NetError!Socket) {
             return r.sock;
         } else if (R == NetError!TcpStream) {
-            return TcpStream{ .sock = r.sock catch |err| return err };
+            return TcpStream{ .sock = try r.sock };
         } else if (R == NetError!LocalStream) {
-            return LocalStream{ .sock = r.sock catch |err| return err };
+            return LocalStream{ .sock = try r.sock };
         } else if (R == NetError!Datagram) {
             return r.dgram;
         } else if (R == u32) {
@@ -514,7 +514,7 @@ const Blocked(F: type, A: type) = struct {
     result: #return_type(F),
 
     fn entry(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         if (#return_type(F) == void) {
             #call(self.f, self.args);
         } else {
@@ -525,7 +525,7 @@ const Blocked(F: type, A: type) = struct {
 
 // 打开成功才调用回调，返回成功或错误时都先关文件。回调借用文件，不能自行关闭或带到外面。
 pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) FsError!void) FsError!void {
-    const file = io.open(path, options) catch |err| return err;
+    const file = try io.open(path, options);
     const result = body(file);
     io.close(file);
     return result;
@@ -537,7 +537,7 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
     with_open(io, path, .{}, |f| => {
         var buf: [65536]u8 = undefined;
         while (true) {
-            const n = io.read(f, &buf) catch |err| return err;
+            const n = try io.read(f, &buf);
             if (n == 0) break;
             out.append_slice(a, buf[0..n]) catch return error.out_of_memory;
         }
@@ -606,7 +606,7 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
 }
 
 fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) FsError!void {
-    const dir = if (rel.len == 0) (mem.dupe(a, u8, root) catch |err| return err) else join_rel(a, root, rel) catch return error.out_of_memory;
+    const dir = if (rel.len == 0) (try mem.dupe(a, u8, root)) else join_rel(a, root, rel) catch return error.out_of_memory;
     const listing = io.read_dir(a, dir);
     mem.free(a, dir);
     const entries = listing catch |e| {
@@ -630,7 +630,7 @@ fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, ski
         if (e.is_dir) {
             const nested = walk_into(io, a, root, path, skip, out);
             mem.free(a, path);
-            nested catch |err| return err;
+            try nested;
         } else {
             out.push(a, path) catch {
                 mem.free(a, path);
@@ -642,7 +642,7 @@ fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, ski
 
 fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
     const sep = if (x.ends_with("/") or x.ends_with("\\")) "" else "/";
-    const out = mem.alloc(a, u8, x.len + sep.len + y.len) catch |err| return err;
+    const out = try mem.alloc(a, u8, x.len + sep.len + y.len);
     mem.copy(out, x);
     mem.copy(out[x.len..], sep);
     mem.copy(out[x.len + sep.len ..], y);
@@ -667,7 +667,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
 }
 
 fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) FsError!void {
-    write_file(io, tmp_path, data) catch |err| return err;
+    try write_file(io, tmp_path, data);
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
         return e;
@@ -703,7 +703,7 @@ pub const Blocking = struct {
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
     pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx }) catch |err| return err;
+        var t = try thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx });
         t.detach();
         return null;
     }
@@ -711,7 +711,7 @@ pub const Blocking = struct {
     // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
     pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx }) catch |err| return err;
+        var t = try thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx });
         t.detach();
         return null;
     }

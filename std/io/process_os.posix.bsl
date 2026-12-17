@@ -86,7 +86,7 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     const argv = bs_rt_args(&argc) orelse return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
     for i in [0 .. argc as usize) { total += span(argv[i]).len; }
-    const bytes = mem.alloc(a, u8, total) catch |err| return err;
+    const bytes = try mem.alloc(a, u8, total);
     const list = mem.alloc(a, []const u8, argc as usize) catch |err| { mem.free(a, bytes); return err; };
     var at: usize = 0;
     for i in [0 .. argc as usize) {
@@ -107,14 +107,14 @@ pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
 
 pub fn os_set_cwd(path: []const u8) ProcessError!void {
     const a = heap.gpa();
-    const z = dupe_z(a, path) catch |err| return err;
+    const z = try dupe_z(a, path);
     if (chdir(z.ptr) != 0) { free_z(a, z); return error.not_found; };
     free_z(a, z);
 }
 
 // TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
 pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
-    if (os_env_var(a, "TMPDIR") catch |err| return err) |d| {
+    if (try os_env_var(a, "TMPDIR")) |d| {
         if (d.len != 0) return d;
         mem.free(a, d);
     }
@@ -129,19 +129,19 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         if (_NSGetExecutablePath(&raw, &size) != 0) return null;
         var real: [4096]u8 = undefined;
         const p: [*:0]const u8 = realpath(&raw, &real) orelse (&raw as [*:0]const u8); // 理不了（不大可能）就用 dyld 给的
-        return mem.dupe(a, u8, span(p)) catch |err| return err;
+        return try mem.dupe(a, u8, span(p));
     }
     var buf: [4096]u8 = undefined;
     const n = readlink("/proc/self/exe", &buf, buf.len);
     if (n <= 0 or (n as usize) >= buf.len) return null;
-    return mem.dupe(a, u8, buf[0 .. n as usize]) catch |err| return err;
+    return try mem.dupe(a, u8, buf[0 .. n as usize]);
 }
 
 // ---------------------------------------------------------------- 接口：环境变量
 
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     var local: [256]u8 = undefined;
-    const z = if (name.len < local.len) local[0 .. name.len + 1] else mem.alloc(a, u8, name.len + 1) catch |err| return err;
+    const z = if (name.len < local.len) local[0 .. name.len + 1] else try mem.alloc(a, u8, name.len + 1);
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
     const v = getenv(z.ptr) orelse { if (name.len >= local.len) mem.free(a, z); return null; };
@@ -152,7 +152,7 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     const a = heap.gpa();
-    const zname = dupe_z(a, name) catch |err| return err;
+    const zname = try dupe_z(a, name);
     if (value) |v| {
         const zval = dupe_z(a, v) catch |err| { free_z(a, zname); return err; };
         if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: ProcessError!void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
@@ -168,9 +168,9 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
     const env = posix.environment() orelse return;
     var k: usize = 0;
     while (env[k]) |s| : (k += 1) {
-        ends.push(a, bytes.items.len) catch |err| return err;
-        bytes.append_slice(a, span(s)) catch |err| return err;
-        ends.push(a, bytes.items.len) catch |err| return err;
+        try ends.push(a, bytes.items.len);
+        try bytes.append_slice(a, span(s));
+        try ends.push(a, bytes.items.len);
     }
 }
 
@@ -239,7 +239,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
             },
         }
     }
-    var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
+    var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
     var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
     const run_spawn_posix: Fn() ProcessError!Child = || => {
         if (cmd.cwd != null) {

@@ -66,7 +66,7 @@ fn read_register(p: *volatile u32) u32 {
 
 @inline(.never)
 fn boxed(a: mem.Allocator, n: u32) anyerror!u32 {
-    const f: Fn(u32) u32 = #fn_box(a, [n] |x| => x + n) catch |err| return err;
+    const f: Fn(u32) u32 = try #fn_box(a, [n] |x| => x + n);
     const result = f(4);
     #fn_free(a, f);
     return result;
@@ -97,6 +97,6 @@ pub fn main() anyerror!void {
     if (advance(p, 2) != 42) return error.stride;
     shift(&p, 2);
     if (&p[0] != &xs[1] or read_register(&p[0].lo) != 123) return error.address;
-    if ((boxed(mem.c_allocator(), 38) catch |err| return err) != 42) return error.boxed;
+    if ((try boxed(mem.c_allocator(), 38)) != 42) return error.boxed;
     io.println("pointers ok");
 }

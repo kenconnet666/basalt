@@ -90,5 +90,5 @@ pub fn main() void {
     var o = Outer{ .c = 1, .blk = .{ .x = 7 } };
     const opt: ?Counters = cs[0];
     io.print($"align: {#size_of(Counters)} {#align_of(Counters)} {#offset_of(Counters, "b")} | {#size_of(Block)} {#align_of(Block)} ");
-    io.println($"| {#size_of(Outer)} {#offset_of(Outer, "blk")} | {#size_of(?Counters)} | {opt.?.b} {on_line} {#int_from_ptr(&o.blk) % 32 == 0} {o.blk.x} | {seed.a} {seed.b} | buffer {#int_from_ptr(&buffer) % 64 == 0}");
+    io.println($"| {#size_of(Outer)} {#offset_of(Outer, "blk")} | {#size_of(?Counters)} | {opt.!.b} {on_line} {#int_from_ptr(&o.blk) % 32 == 0} {o.blk.x} | {seed.a} {seed.b} | buffer {#int_from_ptr(&buffer) % 64 == 0}");
 }

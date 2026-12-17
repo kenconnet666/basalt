@@ -11,7 +11,7 @@ import std.core.fmt;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var fs = io.blocking();
-    const dir = process.cwd(a) catch |err| return err;
+    const dir = try process.cwd(a);
     const path = fmt.alloc_print(a, $"{dir}/basalt-file-lock-test.tmp") catch |err| { mem.free(a, dir); return err; };
     io.write_file(fs, path, "x") catch |err| { mem.free(a, path); mem.free(a, dir); return err; };
     const f1 = fs.open(path, .{ .read = true, .write = true }) catch |err| { fs.delete(path) catch {}; mem.free(a, path); mem.free(a, dir); return err; };

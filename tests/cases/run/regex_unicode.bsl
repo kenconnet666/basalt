@@ -40,7 +40,7 @@ fn err_name(p: []const u8) []const u8 {
 pub fn main() anyerror!void {
     const a = heap.gpa();
 
-    var one = regex.compile(a, "^.$") catch |err| return err;
+    var one = try regex.compile(a, "^.$");
     const bad = [_]u8{0xFF};
     io.println($"dot {one.matches("é")} {one.matches("ab")} {one.matches(bad[0..])}");
 
@@ -125,12 +125,12 @@ pub fn main() anyerror!void {
     var named = regex.compile(a, "(?P<user>[a-z]+)@(?<host>[a-z.]+)") catch |err| { negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
     const contact = "mail bob@example.org now";
     const nm = named.find(contact) orelse { named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; };
-    io.println($"named {nm.group(contact, named.group_index("user").?) orelse "?"} {nm.group(contact, named.group_index("host").?) orelse "?"} {named.group_index("nope") == null}");
+    io.println($"named {nm.group(contact, named.group_index("user").!) orelse "?"} {nm.group(contact, named.group_index("host").!) orelse "?"} {named.group_index("nope") == null}");
     io.println($"named errors {err_name("(?<a>x)(?<a>y)")} {err_name("(?<=a)b")} {err_name("(?<1x>a)")} {err_name("(?i")}");
     var sn = regex.compile_static(a, "(?i)(?<word>héllo)") catch |err| { named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
     const hi = "say HÉLLO";
     const snm = sn.find(hi) orelse { sn.deinit(); named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; };
-    io.println($"static named {snm.group(hi, sn.group_index("word").?) orelse "?"}");
+    io.println($"static named {snm.group(hi, sn.group_index("word").!) orelse "?"}");
     sn.deinit();
     named.deinit();
     negc.deinit();

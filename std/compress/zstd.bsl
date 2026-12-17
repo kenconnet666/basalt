@@ -176,7 +176,7 @@ fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
 // FSE 表的描述（计数），返回读掉了几个字节
 fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize {
     var b = FwdBits{ .s = src };
-    const log = 5 + (b.read(4) catch |err| return err);
+    const log = 5 + (try b.read(4));
     if (log > max_log) return error.corrupt;
     var counts: [256]i16 = undefined;
     var remaining: i32 = ((1 as i32) << (log as u5)) + 1;
@@ -189,11 +189,11 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
         const low = b.peek(nbits - 1);
         if ((low & (threshold - 1)) < max) {
             v = low & (threshold - 1);
-            _ = b.read(nbits - 1) catch |err| return err;
+            _ = try b.read(nbits - 1);
         } else {
             v = b.peek(nbits) & (2 * threshold - 1);
             if (v >= threshold) v -= max;
-            _ = b.read(nbits) catch |err| return err;
+            _ = try b.read(nbits);
         }
         const count = (v as i32) - 1;
         remaining -= if (count < 0) -count else count;
@@ -202,7 +202,7 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
         if (count == 0) {
             // 后面跟着“再有几个 0”的标记：每次 2 位，3 是还有
             while (true) {
-                const rep = b.read(2) catch |err| return err;
+                const rep = try b.read(2);
                 for _ in [0..rep) {
                     if (s > max_symbol) return error.corrupt;
                     counts[s] = 0;
@@ -217,7 +217,7 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
         }
     }
     if (remaining != 1 or s > max_symbol + 1) return error.corrupt;
-    build_fse(t, counts[0..s], log) catch |err| return err;
+    try build_fse(t, counts[0..s], log);
     return b.pos.div_ceil(8);
 }
 
@@ -295,15 +295,15 @@ fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
             const b = src[1 + i / 2];
             weights[i] = if (i % 2 == 0) b >> 4 else b & 15;
         }
-        build_huffman(h, weights[0..n]) catch |err| return err;
+        try build_huffman(h, weights[0..n]);
         return 1 + bytes;
     }
     // FSE 压缩的权重：两个状态交替解，流用完时补上另一个状态的符号（RFC 8878 第 4.2.1.2 节）
     const size = header as usize;
     if (src.len < 1 + size) return error.corrupt;
     var t: Fse = .{};
-    const used = read_fse(&t, src[1 .. 1 + size], 255, 6) catch |err| return err;
-    var bits = RevBits.init(src[1 + used .. 1 + size]) catch |err| return err;
+    const used = try read_fse(&t, src[1 .. 1 + size], 255, 6);
+    var bits = try RevBits.init(src[1 + used .. 1 + size]);
     var s1 = bits.read(t.log);
     var s2 = bits.read(t.log);
     bits.reload();
@@ -330,13 +330,13 @@ fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
         s2 = e2.baseline + bits.read(e2.nbits);
         bits.reload();
     }
-    build_huffman(h, weights[0..n]) catch |err| return err;
+    try build_huffman(h, weights[0..n]);
     return 1 + size;
 }
 
 // 一条霍夫曼流解出 out.len 个字面量。中间不查读没读过头：过了头 used 只会更大、回不到正好 64，最后一查就知道
 fn decode_stream(h: *const Huffman, src: []const u8, out: []u8) Error!void {
-    var bits = RevBits.init(src) catch |err| return err;
+    var bits = try RevBits.init(src);
     const mb = h.max_bits;
     var i: usize = 0;
     // 四个一组，一组 reload 一次：四个符号最多 44 位
@@ -432,7 +432,7 @@ pub const Decompressor = struct {
     fn read_first(self: *Decompressor, out: []u8) Error!bool {
         const n = self.src.read(out[0..1]) catch return error.read_failed;
         if (n == 0) return false;
-        self.read_full(out[1..]) catch |err| return err;
+        try self.read_full(out[1..]);
         return true;
     }
 
@@ -448,11 +448,11 @@ pub const Decompressor = struct {
             self.frame_start = if (self.frame_start > cut) self.frame_start - cut else 0;
         }
         switch (self.state) {
-            .frame_header => self.frame_header() catch |err| return err,
-            .block => self.next_block() catch |err| return err,
+            .frame_header => try self.frame_header(),
+            .block => try self.next_block(),
             .checksum => {
                 var b: [4]u8 = undefined;
-                self.read_full(&b) catch |err| return err;
+                try self.read_full(&b);
                 self.sum();
                 const want = (b[0] as u32) | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
                 if (#trunc(u32, self.xxh.final()) != want) return error.checksum_mismatch;
@@ -471,7 +471,7 @@ pub const Decompressor = struct {
 
     fn frame_header(self: *Decompressor) Error!void {
         var m: [4]u8 = undefined;
-        if (!(self.read_first(&m) catch |err| return err)) {
+        if (!(try self.read_first(&m))) {
             if (self.frames == 0) return error.truncated;
             self.state = .done;
             return;
@@ -480,12 +480,12 @@ pub const Decompressor = struct {
         if (mv & 0xfffffff0 == 0x184d2a50) {
             // skippable 帧：4 字节的长度，跳过
             var lb: [4]u8 = undefined;
-            self.read_full(&lb) catch |err| return err;
+            try self.read_full(&lb);
             var len = (lb[0] as u32) | (lb[1] as u32) << 8 | (lb[2] as u32) << 16 | (lb[3] as u32) << 24;
             var junk: [256]u8 = undefined;
             while (len > 0) {
                 const n = #min(len, 256);
-                self.read_full(junk[0..n]) catch |err| return err;
+                try self.read_full(junk[0..n]);
                 len -= n;
             }
             self.frames += 1;
@@ -493,7 +493,7 @@ pub const Decompressor = struct {
         }
         if (mv != magic) return error.bad_magic;
         var d: [1]u8 = undefined;
-        self.read_full(&d) catch |err| return err;
+        try self.read_full(&d);
         const desc = d[0];
         if (desc & 0x08 != 0) return error.bad_frame_header; // 保留位
         const fcs_flag = desc >> 6;
@@ -503,17 +503,17 @@ pub const Decompressor = struct {
         var window: u64 = 0;
         if (!single) {
             var w: [1]u8 = undefined;
-            self.read_full(&w) catch |err| return err;
+            try self.read_full(&w);
             const exp = (w[0] >> 3) as u64;
             const base = (1 as u64) << ((10 + exp) as u6);
             window = base + (base / 8) * ((w[0] & 7) as u64);
         }
         var dict: [4]u8 = .{ 0, 0, 0, 0 };
-        self.read_full(dict[0..dict_bytes]) catch |err| return err;
+        try self.read_full(dict[0..dict_bytes]);
         if (dict[0] | dict[1] | dict[2] | dict[3] != 0) return error.unsupported_dictionary;
         const fcs_bytes = [4]usize{ if (single) 1 else 0, 2, 4, 8 }[fcs_flag];
         var fb = #zero([8]u8);
-        self.read_full(fb[0..fcs_bytes]) catch |err| return err;
+        try self.read_full(fb[0..fcs_bytes]);
         var fcs: u64 = 0;
         for i in [0..fcs_bytes) { fcs |= (fb[i] as u64) << ((8 * i) as u6); }
         if (fcs_bytes == 2) fcs += 256;
@@ -543,7 +543,7 @@ pub const Decompressor = struct {
             return;
         }
         var h: [3]u8 = undefined;
-        self.read_full(&h) catch |err| return err;
+        try self.read_full(&h);
         const v = (h[0] as u32) | (h[1] as u32) << 8 | (h[2] as u32) << 16;
         self.last_block = v & 1 != 0;
         const typ = (v >> 1) & 3;
@@ -555,12 +555,12 @@ pub const Decompressor = struct {
                 const at = self.win.items.len;
                 self.win.ensure_capacity(self.a, at + size) catch return error.out_of_memory;
                 self.win.items = self.win.items.ptr[0 .. at + size];
-                self.read_full(self.win.items[at..]) catch |err| return err;
+                try self.read_full(self.win.items[at..]);
             },
             1 => { // 一个字节重复 size 次
                 if (size > limit) return error.corrupt;
                 var b: [1]u8 = undefined;
-                self.read_full(&b) catch |err| return err;
+                try self.read_full(&b);
                 const at = self.win.items.len;
                 self.win.ensure_capacity(self.a, at + size) catch return error.out_of_memory;
                 self.win.items = self.win.items.ptr[0 .. at + size];
@@ -570,8 +570,8 @@ pub const Decompressor = struct {
                 if (size > limit) return error.corrupt;
                 self.block.ensure_capacity(self.a, size) catch return error.out_of_memory;
                 self.block.items = self.block.items.ptr[0..size];
-                self.read_full(self.block.items) catch |err| return err;
-                self.compressed_block(self.block.items, limit) catch |err| return err;
+                try self.read_full(self.block.items);
+                try self.compressed_block(self.block.items, limit);
             },
             else => return error.corrupt,
         }
@@ -579,8 +579,8 @@ pub const Decompressor = struct {
     }
 
     fn compressed_block(self: *Decompressor, src: []const u8, limit: usize) Error!void {
-        const used = self.literals_section(src) catch |err| return err;
-        self.sequences(src[used..], limit) catch |err| return err;
+        const used = try self.literals_section(src);
+        try self.sequences(src[used..], limit);
     }
 
     // 字面量的一段，解到 self.literals；返回读掉了几个字节
@@ -640,14 +640,14 @@ pub const Decompressor = struct {
                 if (src.len < header + comp) return error.corrupt;
                 var data = src[header .. header + comp];
                 if (typ == 2) {
-                    const used = read_huffman(&self.huf, data) catch |err| return err;
+                    const used = try read_huffman(&self.huf, data);
                     self.huf_valid = true;
                     data = data[used..];
                 } else if (!self.huf_valid) {
                     return error.corrupt; // 复用上一块的树，可是没有
                 }
                 if (streams == 1) {
-                    decode_stream(&self.huf, data, out) catch |err| return err;
+                    try decode_stream(&self.huf, data, out);
                 } else {
                     if (data.len < 6) return error.corrupt;
                     const s1 = (data[0] as usize) | (data[1] as usize) << 8;
@@ -661,7 +661,7 @@ pub const Decompressor = struct {
                     for i in [0..4) {
                         const lo = i * part;
                         const hi = if (i == 3) regen else lo + part;
-                        decode_stream(&self.huf, data[p .. p + sizes[i]], out[lo..hi]) catch |err| return err;
+                        try decode_stream(&self.huf, data[p .. p + sizes[i]], out[lo..hi]);
                         p += sizes[i];
                     }
                 }
@@ -674,7 +674,7 @@ pub const Decompressor = struct {
     fn table(self: *Decompressor, t: *Fse, mode: u8, src: []const u8, defaults: []const i16, default_log: u32, max_symbol: u32, max_log: u32) Error!usize {
         switch (mode) {
             0 => {
-                build_fse(t, defaults, default_log) catch |err| return err;
+                try build_fse(t, defaults, default_log);
                 return 0;
             },
             1 => {
@@ -718,12 +718,12 @@ pub const Decompressor = struct {
             const modes = src[p];
             p += 1;
             if (modes & 3 != 0) return error.corrupt;
-            p += (self.table(&self.ll, modes >> 6, src[p..], &ll_default, 6, 35, 9) catch |err| return err);
-            p += (self.table(&self.of, (modes >> 4) & 3, src[p..], &of_default, 5, 31, 8) catch |err| return err);
-            p += (self.table(&self.ml, (modes >> 2) & 3, src[p..], &ml_default, 6, 52, 9) catch |err| return err);
+            p += (try self.table(&self.ll, modes >> 6, src[p..], &ll_default, 6, 35, 9));
+            p += (try self.table(&self.of, (modes >> 4) & 3, src[p..], &of_default, 5, 31, 8));
+            p += (try self.table(&self.ml, (modes >> 2) & 3, src[p..], &ml_default, 6, 52, 9));
             self.tables_valid = true;
             if (p > src.len) return error.corrupt;
-            var bits = RevBits.init(src[p..]) catch |err| return err;
+            var bits = try RevBits.init(src[p..]);
             var ll_state = bits.read(self.ll.log);
             var of_state = bits.read(self.of.log);
             var ml_state = bits.read(self.ml.log);
@@ -817,7 +817,7 @@ const fixtures = [_]Fixture{
 test "zstd 解压：libzstd 压的各个级别、原样 / RLE 的块、空的、几个帧夹着 skippable 帧、流式没写内容长度、几块复用表、1 KiB 的窗口" {
     const a = testing.allocator();
     for f in fixtures {
-        const out = decompress(a, f.data) catch |err| return err;
+        const out = try decompress(a, f.data);
         #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
         #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
         mem.free(a, out);
@@ -827,7 +827,7 @@ test "zstd 解压：libzstd 压的各个级别、原样 / RLE 的块、空的、
 test "zstd 解压：当 Reader 一次读一个字节、一次读 7 个，和一次解完一样" {
     const a = testing.allocator();
     const f = fixtures[6];
-    const whole = decompress(a, f.data) catch |err| return err;
+    const whole = try decompress(a, f.data);
     const run_checks: Fn() anyerror!void = || => {
         for step in ([_]usize{ 1, 7 }) {
             var src = io.BytesReader.init(f.data);
@@ -859,20 +859,20 @@ fn fails(data: []const u8) []const u8 {
 test "zstd 解压：坏数据报对原因" {
     const a = testing.allocator();
     const z = fixtures[3].data; // noise：原样的块、带校验
-    #expect(fails("") == "truncated") catch |err| return err;
-    #expect(fails(z[0 .. z.len / 2]) == "truncated") catch |err| return err;
-    #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfe, 0, 0 }) == "bad_magic") catch |err| return err;
-    #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x00, 0x07 }) == "unsupported_dictionary") catch |err| return err;
-    #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xf8 }) == "window_too_large") catch |err| return err;
-    #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00 }) == "bad_frame_header") catch |err| return err;
+    try #expect(fails("") == "truncated");
+    try #expect(fails(z[0 .. z.len / 2]) == "truncated");
+    try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfe, 0, 0 }) == "bad_magic");
+    try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x00, 0x07 }) == "unsupported_dictionary");
+    try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xf8 }) == "window_too_large");
+    try #expect(fails(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00 }) == "bad_frame_header");
     var bad: List(u8) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        bad.append_slice(a, z) catch |err| return err;
+        try bad.append_slice(a, z);
         bad.items[z.len / 2] ^= 1; // 原样的块里改一位：内容的校验对不上
-        #expect(fails(bad.items) == "checksum_mismatch") catch |err| return err;
+        try #expect(fails(bad.items) == "checksum_mismatch");
         bad.items[z.len / 2] ^= 1;
-        bad.append_slice(a, &.{ 1, 2, 3, 4 }) catch |err| return err; // 帧后面多的字节当下一个帧的魔数
-        #expect(fails(bad.items) == "bad_magic") catch |err| return err;
+        try bad.append_slice(a, &.{ 1, 2, 3, 4 }); // 帧后面多的字节当下一个帧的魔数
+        try #expect(fails(bad.items) == "bad_magic");
     };
     const result = run_checks();
     bad.deinit(a);

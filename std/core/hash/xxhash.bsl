@@ -93,15 +93,15 @@ pub fn xxh64(data: []const u8, seed: u64) u64 {
 }
 
 test "XXH64：官方的值（空的、短的、过 32 字节的）、分段接着算一样" {
-    #expect(xxh64("", 0) == 0xef46db3751d8e999) catch |err| return err;
-    #expect(xxh64("a", 0) == 0xd24ec4f1a98c6e5b) catch |err| return err;
-    #expect(xxh64("abc", 0) == 0x44bc2cf5ad770999) catch |err| return err;
-    #expect(xxh64("Nobody inspects the spammish repetition", 0) == 0xfbcea83c8a378bf1) catch |err| return err;
+    try #expect(xxh64("", 0) == 0xef46db3751d8e999);
+    try #expect(xxh64("a", 0) == 0xd24ec4f1a98c6e5b);
+    try #expect(xxh64("abc", 0) == 0x44bc2cf5ad770999);
+    try #expect(xxh64("Nobody inspects the spammish repetition", 0) == 0xfbcea83c8a378bf1);
     var big: [1000]u8 = undefined;
     for i in [0..1000) { big[i] = #trunc(u8, i * 31); }
     var h = Xxh64.init(7);
     h.update(big[0..13]);
     h.update(big[13..600]);
     h.update(big[600..]);
-    #expect(h.final() == xxh64(&big, 7)) catch |err| return err;
+    try #expect(h.final() == xxh64(&big, 7));
 }

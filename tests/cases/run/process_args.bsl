@@ -10,21 +10,21 @@ import std.core.testing;
 
 test "命令行参数和当前目录" {
     const a = testing.allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     #expect(args.list.len >= 1 and args.list[0].len > 0) catch |err| { args.deinit(a); return err; };
     const dir = io.process.cwd(a) catch |err| { args.deinit(a); return err; };
     #expect(dir.len > 0) catch |err| { mem.free(a, dir); args.deinit(a); return err; };
     // MSVC 的规矩（和 spawn 拼的反过来）；两个平台都跑得了
     var s = io.process.split_command_line(a, "\"C:\\Program Files\\x.exe\" a\\\\b \"c d\" e\\\"f \"g\"\"h\" \\\\\"i j\" \"\"") catch |err| { mem.free(a, dir); args.deinit(a); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect(s.list.len == 7) catch |err| return err;
-        #expect(s.list[0] == "C:\\Program Files\\x.exe") catch |err| return err;
-        #expect(s.list[1] == "a\\\\b") catch |err| return err;
-        #expect(s.list[2] == "c d") catch |err| return err;
-        #expect(s.list[3] == "e\"f") catch |err| return err;
-        #expect(s.list[4] == "g\"h") catch |err| return err;
-        #expect(s.list[5] == "\\i j") catch |err| return err;
-        #expect(s.list[6] == "") catch |err| return err;
+        try #expect(s.list.len == 7);
+        try #expect(s.list[0] == "C:\\Program Files\\x.exe");
+        try #expect(s.list[1] == "a\\\\b");
+        try #expect(s.list[2] == "c d");
+        try #expect(s.list[3] == "e\"f");
+        try #expect(s.list[4] == "g\"h");
+        try #expect(s.list[5] == "\\i j");
+        try #expect(s.list[6] == "");
     };
     const result = run_checks();
     s.deinit(a);

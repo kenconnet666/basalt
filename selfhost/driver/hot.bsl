@@ -377,7 +377,7 @@ const Session = struct {
 
 // 旧调用者可能仍在执行，闭包也可能仍持有旧环境。LLVM 的指针类型已经看不出这些差异。
 fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
-    const ty = types.type_key(a, f.ty.?);
+    const ty = types.type_key(a, f.ty.!);
     if (!f.is_export and !f.naked and !f.variadic and f.promise == null and !f.captured_by_value and f.captured.len == 0) return ty;
     var key: List(u8) = .{};
     key.append_slice(a, ty).!;
@@ -443,7 +443,7 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
     var g = self.mu.lock();
-    var lines = c.span(text.?).lines();
+    var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
         const row = Row.parse(line) orelse continue;
         if (row.kind == "fn") {
@@ -478,12 +478,12 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     const text = l.ext.hot_fingerprints(m);
     var keep: List(u8) = .{};
     var g = self.mu.lock();
-    var lines = c.span(text.?).lines();
+    var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
         const row = Row.parse(line) orelse continue;
         if (row.kind == "fn") {
             const was = self.base.get(row.name);
-            if (was != null and was.? == row.value) continue;
+            if (was != null and was.! == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name).!;
             batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value).!).!;
             // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。

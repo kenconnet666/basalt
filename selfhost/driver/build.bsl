@@ -92,7 +92,7 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache").!;
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").?, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
     if (!r.ok) return null;
     if (opts.check_only) return "";
     const exit_value: ?[]const u8 = io.read_file(io.blocking(), a, r.exe) catch null;
@@ -149,7 +149,7 @@ const RemarkList = struct {
 };
 
 fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const u8, line: u32, col: u32, message: [*:0]const u8) void {
-    const r = user.? as *RemarkList;
+    const r = user.! as *RemarkList;
     const p: []const u8 = c.span(pass);
     if (r.only.len != 0 and p != r.only) return;
     var g = r.lock.lock();
@@ -393,7 +393,7 @@ const Builder = struct {
         // 热重载：入口模块的 on_reload 由运行时的热重载线程按名字找、调：没人调也要外部可见
         if (opts.hot) for f in w.functions.items {
             if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
-                if (f.ty == null or f.ty.?.data.function.params.len != 0 or f.ty.?.data.function.ret.data != .void_ or f.variadic or f.naked or f.comptime_only) {
+                if (f.ty == null or f.ty.!.data.function.params.len != 0 or f.ty.!.data.function.ret.data != .void_ or f.variadic or f.naked or f.comptime_only) {
                     io.eprintln("error: --hot requires 'fn on_reload() void'");
                     return false;
                 }
@@ -471,7 +471,7 @@ const Builder = struct {
             io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
             return false;
         };
-        const l = &self.llvm_lib.?;
+        const l = &self.llvm_lib.!;
         const api = &l.api;
         target.init(api);
         // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
@@ -502,9 +502,9 @@ const Builder = struct {
                 io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
                 return .{ .ok = false };
             };
-            target.init(&self.llvm_lib.?.api);
+            target.init(&self.llvm_lib.!.api);
         }
-        if (!gpu_link(self.a, al, &self.llvm_lib.?, opts, self.objs.items, spv)) return .{ .ok = false };
+        if (!gpu_link(self.a, al, &self.llvm_lib.!, opts, self.objs.items, spv)) return .{ .ok = false };
         return .{ .ok = true, .exe = mem.dupe(self.a, u8, spv).! };
     }
 
@@ -617,7 +617,7 @@ const Builder = struct {
         const a = self.a;
         var r = Result{ .ok = true, .exe = mem.dupe(a, u8, self.exe).!, .remarks = sorted_remarks(a, self.remarks.list.items) };
         if (self.fuzz_target) |f| {
-            const t = f.test_decl.?;
+            const t = f.test_decl.!;
             r.fuzz_name = mem.dupe(a, u8, t.name).!;
             r.fuzz_corpus = mem.dupe(a, u8, emit.corpus_of(self.al(), &self.p, f.unit, t.name)).!;
         }
@@ -877,7 +877,7 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
     for *log in work.bir_logs { io.print(log.items); }
     if (#atomic_load(&work.failed, .acquire)) { release_value(); threads.deinit(al); return false; };
     for r in results {
-        if (r.?.len != 0) objs.push(al, mem.dupe(al, u8, r.?).!).!; // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
+        if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!).!).!; // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
     }
     release_value();
     threads.deinit(al);
@@ -889,7 +889,7 @@ fn work_loop(work: *Work) void {
     const api = &work.l.api;
     const tm = target.machine(api, work.opts.target, work.cpu.name.ptr, work.opts.release) catch {
         #atomic_store(&work.failed, true, .release);
-        if (own) work.tr.ext.?.time_trace_thread_end();
+        if (own) work.tr.ext.!.time_trace_thread_end();
         return;
     };
     const n = work.w.prog.units.items.len as u32;
@@ -909,7 +909,7 @@ fn work_loop(work: *Work) void {
         arena.deinit();
     }
     api.dispose_target_machine(tm);
-    if (own) work.tr.ext.?.time_trace_thread_end();
+    if (own) work.tr.ext.!.time_trace_thread_end();
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
@@ -1430,8 +1430,8 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
         io.eprintln($"error: can't load LLVM to ask for this machine's CPU: {emit.failure_text(a, err)}");
         return null;
     };
-    const name = l.api.get_host_cpu_name().?;
-    const feats = l.api.get_host_cpu_features().?;
+    const name = l.api.get_host_cpu_name().!;
+    const feats = l.api.get_host_cpu_features().!;
     const n = platform.host_cpu(opts.target, mem.dupe(heap.gpa(), u8, c.span(name)).!, mem.dupe(heap.gpa(), u8, c.span(feats)).!);
     native_cpu = n;
     const exit_value = n;
@@ -1866,7 +1866,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
             argv.append_slice(al, &.{ "-fuse-ld=lld", "-nostdlib" }).!;
             if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
         } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
-            const m = tc.musl.?;
+            const m = tc.musl.!;
             argv.append_slice(al, &.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}").!, fmt.alloc_print(al, $"-B{m.lib}").! }).!;
             if (m.unwind) |u| argv.push(al, u).!; // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
             argv.push(al, "-lc").!;
@@ -2134,7 +2134,7 @@ const Lines = struct {
 
     fn get(self: *Lines, unit: u32) *LineIndex {
         if (self.tables.items[unit] == null) self.tables.items[unit] = LineIndex.init(self.al, self.p.units.items[unit].text).!;
-        return &self.tables.items[unit].?;
+        return &self.tables.items[unit].!;
     }
 };
 
@@ -2286,8 +2286,8 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     var res = process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe }) catch |cause| { mem.free(a, r.exe); arena.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
-        #expect(res.code == 0) catch |cause| return cause;
-        #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null) catch |cause| return cause;
+        try #expect(res.code == 0);
+        try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
     };
     const result = run_checks();
     res.deinit(al);
@@ -2303,12 +2303,12 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     if (toolchain.compiler_dir(al) == null) { arena.deinit(); return; }; // 不经 basalt 跑时没有工具链
     var tmp = io.TempDir.create(a, "basalt-embed-test") catch |cause| { arena.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        const main_path = tmp.file(al, "main.bsl") catch |cause| return cause;
-        const msg = tmp.file(al, "msg.txt") catch |cause| return cause;
-        io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n") catch |cause| return cause;
-        const opts = Options{ .out_dir = tmp.file(al, "out") catch |cause| return cause, .quiet = true };
+        const main_path = try tmp.file(al, "main.bsl");
+        const msg = try tmp.file(al, "msg.txt");
+        try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
+        const opts = Options{ .out_dir = try tmp.file(al, "out"), .quiet = true };
         for text in ([_][]const u8{ "one", "two" }) {
-            io.write_file(io.blocking(), msg, text) catch |cause| return cause;
+            try io.write_file(io.blocking(), msg, text);
             const r = build(a, main_path, opts);
             #expect(r.ok) catch |cause| { free_result(a, r); return cause; };
             var res = process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe }) catch |cause| { free_result(a, r); return cause; };

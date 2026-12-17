@@ -64,7 +64,7 @@ pub const Der = struct {
 
     // 下一个元素，标签要是 tag
     pub fn expect(self: *Der, tag: u8) Error![]const u8 {
-        const e = self.next() catch |err| return err;
+        const e = try self.next();
         if (e.tag != tag) return error.bad_certificate;
         return e.body;
     }
@@ -72,7 +72,7 @@ pub const Der = struct {
     // 下一个元素标签是 tag 就拿走，不是就不动
     pub fn optional(self: *Der, tag: u8) Error!?[]const u8 {
         if (self.s.len == 0 or self.s[0] != tag) return null;
-        return self.expect(tag) catch |err| return err;
+        return try self.expect(tag);
     }
 };
 
@@ -115,7 +115,7 @@ const oid_common_name = "\x55\x04\x03";
 // AlgorithmIdentifier 里的签名算法（RSA-PSS 的参数要是“同一个哈希、MGF1 同一个哈希、盐长等于哈希长”，TLS / 证书里都是这样）
 fn sig_algo(alg: []const u8) Error!SigAlgo {
     var d = Der{ .s = alg };
-    const oid = d.expect(0x06) catch |err| return err;
+    const oid = try d.expect(0x06);
     if (oid == oid_rsa_sha256) return .rsa_pkcs1_sha256;
     if (oid == oid_rsa_sha384) return .rsa_pkcs1_sha384;
     if (oid == oid_rsa_sha512) return .rsa_pkcs1_sha512;
@@ -125,11 +125,11 @@ fn sig_algo(alg: []const u8) Error!SigAlgo {
     if (oid == oid_ed25519) return .ed25519;
     if (oid == oid_rsa_pss) {
         // RSASSA-PSS-params ::= SEQUENCE { [0] hashAlgorithm, [1] maskGenAlgorithm, [2] saltLength, … }：只看哈希
-        var params = Der{ .s = d.expect(0x30) catch |err| return err };
-        const h0 = (params.optional(0xa0) catch |err| return err) orelse return error.unsupported_certificate;
+        var params = Der{ .s = try d.expect(0x30) };
+        const h0 = (try params.optional(0xa0)) orelse return error.unsupported_certificate;
         var hd = Der{ .s = h0 };
-        var hseq = Der{ .s = hd.expect(0x30) catch |err| return err };
-        const hoid = hseq.expect(0x06) catch |err| return err;
+        var hseq = Der{ .s = try hd.expect(0x30) };
+        const hoid = try hseq.expect(0x06);
         if (hoid == oid_sha256) return .rsa_pss_sha256;
         if (hoid == oid_sha384) return .rsa_pss_sha384;
         if (hoid == oid_sha512) return .rsa_pss_sha512;
@@ -159,58 +159,58 @@ pub const Certificate = struct {
 
     pub fn parse(der: []const u8) Error!Certificate {
         var outer = Der{ .s = der };
-        var cert_seq = Der{ .s = outer.expect(0x30) catch |err| return err };
+        var cert_seq = Der{ .s = try outer.expect(0x30) };
         if (!outer.done()) return error.bad_certificate;
-        const tbs_el = cert_seq.next() catch |err| return err;
+        const tbs_el = try cert_seq.next();
         if (tbs_el.tag != 0x30) return error.bad_certificate;
-        const outer_alg = cert_seq.expect(0x30) catch |err| return err;
-        const sig_bits = cert_seq.expect(0x03) catch |err| return err;
+        const outer_alg = try cert_seq.expect(0x30);
+        const sig_bits = try cert_seq.expect(0x03);
         if (sig_bits.len == 0 or sig_bits[0] != 0) return error.bad_certificate; // 签名的 BIT STRING 没有空着的位
         var c = Certificate{
             .der, .tbs = tbs_el.whole, .version = 1, .issuer = "", .subject = "", .not_before = 0, .not_after = 0,
-            .key_algo = .other, .public_key = "", .sig_algo = sig_algo(outer_alg) catch |err| return err, .signature = sig_bits[1..],
+            .key_algo = .other, .public_key = "", .sig_algo = try sig_algo(outer_alg), .signature = sig_bits[1..],
         };
         var t = Der{ .s = tbs_el.body };
-        if (t.optional(0xa0) catch |err| return err) |v| {
+        if (try t.optional(0xa0)) |v| {
             var vd = Der{ .s = v };
-            const ver = vd.expect(0x02) catch |err| return err;
+            const ver = try vd.expect(0x02);
             if (ver.len != 1 or ver[0] > 2) return error.bad_certificate;
             c.version = ver[0] + 1;
         }
-        _ = t.expect(0x02) catch |err| return err; // 序列号
-        const inner_alg = t.expect(0x30) catch |err| return err;
+        _ = try t.expect(0x02); // 序列号
+        const inner_alg = try t.expect(0x30);
         if (!(inner_alg == outer_alg)) return error.bad_certificate; // 两处的签名算法要一样
-        c.issuer = (t.next() catch |err| return err).whole;
-        var validity = Der{ .s = t.expect(0x30) catch |err| return err };
-        c.not_before = parse_time(validity.next() catch |err| return err) catch |err| return err;
-        c.not_after = parse_time(validity.next() catch |err| return err) catch |err| return err;
-        c.subject = (t.next() catch |err| return err).whole;
-        var spki = Der{ .s = t.expect(0x30) catch |err| return err };
-        var kalg = Der{ .s = spki.expect(0x30) catch |err| return err };
-        const koid = kalg.expect(0x06) catch |err| return err;
-        const key_bits = spki.expect(0x03) catch |err| return err;
+        c.issuer = (try t.next()).whole;
+        var validity = Der{ .s = try t.expect(0x30) };
+        c.not_before = try parse_time(try validity.next());
+        c.not_after = try parse_time(try validity.next());
+        c.subject = (try t.next()).whole;
+        var spki = Der{ .s = try t.expect(0x30) };
+        var kalg = Der{ .s = try spki.expect(0x30) };
+        const koid = try kalg.expect(0x06);
+        const key_bits = try spki.expect(0x03);
         if (key_bits.len == 0 or key_bits[0] != 0) return error.bad_certificate;
         c.public_key = key_bits[1..];
         if (koid == oid_rsa) {
             c.key_algo = .rsa;
         } else if (koid == oid_ec) {
-            const curve = kalg.expect(0x06) catch |err| return err;
+            const curve = try kalg.expect(0x06);
             c.key_algo = if (curve == oid_p256) .ec_p256 else if (curve == oid_p384) .ec_p384 else .other;
         } else if (koid == oid_ed25519) {
             c.key_algo = .ed25519;
         }
-        _ = t.optional(0xa1) catch |err| return err;
-        _ = t.optional(0xa2) catch |err| return err;
-        if (t.optional(0xa3) catch |err| return err) |ext_wrap| {
+        _ = try t.optional(0xa1);
+        _ = try t.optional(0xa2);
+        if (try t.optional(0xa3)) |ext_wrap| {
             var ew = Der{ .s = ext_wrap };
-            var exts = Der{ .s = ew.expect(0x30) catch |err| return err };
+            var exts = Der{ .s = try ew.expect(0x30) };
             while (!exts.done()) {
-                var ext = Der{ .s = exts.expect(0x30) catch |err| return err };
-                const id = ext.expect(0x06) catch |err| return err;
+                var ext = Der{ .s = try exts.expect(0x30) };
+                const id = try ext.expect(0x06);
                 var critical = false;
-                if (ext.optional(0x01) catch |err| return err) |b| critical = b.len == 1 and b[0] != 0;
-                const value = ext.expect(0x04) catch |err| return err;
-                c.extension(id, value, critical) catch |err| return err;
+                if (try ext.optional(0x01)) |b| critical = b.len == 1 and b[0] != 0;
+                const value = try ext.expect(0x04);
+                try c.extension(id, value, critical);
             }
         }
         return c;
@@ -219,18 +219,18 @@ pub const Certificate = struct {
     fn extension(self: *Certificate, id: []const u8, value: []const u8, critical: bool) Error!void {
         var v = Der{ .s = value };
         if (id == oid_san) {
-            self.san = v.expect(0x30) catch |err| return err;
+            self.san = try v.expect(0x30);
         } else if (id == oid_basic_constraints) {
-            var bc = Der{ .s = v.expect(0x30) catch |err| return err };
-            if (bc.optional(0x01) catch |err| return err) |b| self.is_ca = b.len == 1 and b[0] != 0;
-            if (bc.optional(0x02) catch |err| return err) |n| {
+            var bc = Der{ .s = try v.expect(0x30) };
+            if (try bc.optional(0x01)) |b| self.is_ca = b.len == 1 and b[0] != 0;
+            if (try bc.optional(0x02)) |n| {
                 if (n.len == 0 or n.len > 2 or n[0] & 0x80 != 0) return error.bad_certificate;
                 var x: u32 = 0;
                 for byte in n { x = x << 8 | byte; }
                 self.path_len = x;
             }
         } else if (id == oid_key_usage) {
-            const bits = v.expect(0x03) catch |err| return err;
+            const bits = try v.expect(0x03);
             if (bits.len < 2) return error.bad_certificate;
             // BIT STRING 的第 0 位是第一个字节的最高位
             var u: u16 = 0;
@@ -259,7 +259,7 @@ pub const Certificate = struct {
         const ip_len = parse_ip(host, &ip);
         var names = Der{ .s = san };
         while (!names.done()) {
-            const n = names.next() catch |err| return err;
+            const n = try names.next();
             if (ip_len == 0 and n.tag == 0x82 and dns_match(n.body, host)) return;
             if (ip_len != 0 and n.tag == 0x87 and n.body == ip[0..ip_len]) return;
         }
@@ -273,21 +273,21 @@ fn parse_time(e: Element) Error!i64 {
     var year: i64 = 0;
     var rest: []const u8 = "";
     if (e.tag == 0x17 and s.len == 13) {
-        year = digits(s[0..2]) catch |err| return err;
+        year = try digits(s[0..2]);
         year += if (year < 50) 2000 else 1900;
         rest = s[2..];
     } else if (e.tag == 0x18 and s.len == 15) {
-        year = digits(s[0..4]) catch |err| return err;
+        year = try digits(s[0..4]);
         rest = s[4..];
     } else {
         return error.bad_certificate;
     }
     if (rest[10] != 'Z') return error.bad_certificate;
-    const month = digits(rest[0..2]) catch |err| return err;
-    const day = digits(rest[2..4]) catch |err| return err;
-    const hour = digits(rest[4..6]) catch |err| return err;
-    const minute = digits(rest[6..8]) catch |err| return err;
-    const second = digits(rest[8..10]) catch |err| return err;
+    const month = try digits(rest[0..2]);
+    const day = try digits(rest[2..4]);
+    const hour = try digits(rest[4..6]);
+    const minute = try digits(rest[6..8]);
+    const second = try digits(rest[8..10]);
     if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return error.bad_certificate;
     return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
 }
@@ -461,7 +461,7 @@ pub const Roots = struct {
 // 服务器给的链（第一个是自己的证书，后面的中间证书顺序不限）验到信任的根，再查主机名；now 是 Unix 秒
 pub fn verify_chain(chain: []const Certificate, roots: *const Roots, host: []const u8, now: i64) Error!void {
     if (chain.len == 0) return error.bad_certificate;
-    chain[0].verify_hostname(host) catch |err| return err;
+    try chain[0].verify_hostname(host);
     var cur = &chain[0];
     var depth: u32 = 0;
     while (true) {
@@ -502,31 +502,31 @@ const inter_der = #embed_file("testdata/intermediate.der");
 const leaf_der = #embed_file("testdata/leaf.der");
 
 test "X.509：解析、签名、证书链（中间证书顺序不限）、主机名（通配只配一段）、有效期、不信任的根" {
-    const ca = Certificate.parse(ca_der) catch |err| return err;
-    const inter = Certificate.parse(inter_der) catch |err| return err;
-    const leaf = Certificate.parse(leaf_der) catch |err| return err;
-    #expect(ca.is_ca and ca.key_algo == .ec_p256 and inter.key_algo == .rsa and inter.path_len.? == 0) catch |err| return err;
-    #expect(leaf.sig_algo == .rsa_pkcs1_sha384 and !leaf.is_ca and leaf.not_before == 1577836800 and leaf.not_after == 4070908800) catch |err| return err;
-    leaf.verify_signed_by(&inter) catch |err| return err;
-    inter.verify_signed_by(&ca) catch |err| return err;
-    #expect(if (leaf.verify_signed_by(&ca)) |_| false else |_| true) catch |err| return err;
+    const ca = try Certificate.parse(ca_der);
+    const inter = try Certificate.parse(inter_der);
+    const leaf = try Certificate.parse(leaf_der);
+    try #expect(ca.is_ca and ca.key_algo == .ec_p256 and inter.key_algo == .rsa and inter.path_len.! == 0);
+    try #expect(leaf.sig_algo == .rsa_pkcs1_sha384 and !leaf.is_ca and leaf.not_before == 1577836800 and leaf.not_after == 4070908800);
+    try leaf.verify_signed_by(&inter);
+    try inter.verify_signed_by(&ca);
+    try #expect(if (leaf.verify_signed_by(&ca)) |_| false else |_| true);
     const root_list = [_]Certificate{ca};
     const roots = Roots{ .certs = &root_list };
     const now: i64 = 1800000000;
     const chain = [_]Certificate{ leaf, inter };
-    verify_chain(&chain, &roots, "www.basalt.test", now) catch |err| return err;
-    verify_chain(&chain, &roots, "BASALT.test.", now) catch |err| return err;
-    verify_chain(&chain, &roots, "10.0.0.1", now) catch |err| return err;
+    try verify_chain(&chain, &roots, "www.basalt.test", now);
+    try verify_chain(&chain, &roots, "BASALT.test.", now);
+    try verify_chain(&chain, &roots, "10.0.0.1", now);
     const reordered = [_]Certificate{ leaf, ca, inter }; // 多给的、顺序乱的
-    verify_chain(&reordered, &roots, "a.basalt.test", now) catch |err| return err;
-    #expect(if (verify_chain(&chain, &roots, "a.b.basalt.test", now)) |_| false else |e| e == error.hostname_mismatch) catch |err| return err;
-    #expect(if (verify_chain(&chain, &roots, "10.0.0.2", now)) |_| false else |e| e == error.hostname_mismatch) catch |err| return err;
-    #expect(if (verify_chain(&chain, &roots, "basalt.test", 1500000000)) |_| false else |e| e == error.certificate_expired) catch |err| return err;
+    try verify_chain(&reordered, &roots, "a.basalt.test", now);
+    try #expect(if (verify_chain(&chain, &roots, "a.b.basalt.test", now)) |_| false else |e| e == error.hostname_mismatch);
+    try #expect(if (verify_chain(&chain, &roots, "10.0.0.2", now)) |_| false else |e| e == error.hostname_mismatch);
+    try #expect(if (verify_chain(&chain, &roots, "basalt.test", 1500000000)) |_| false else |e| e == error.certificate_expired);
     const leaf_only = [_]Certificate{leaf};
-    #expect(if (verify_chain(&leaf_only, &roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer) catch |err| return err;
+    try #expect(if (verify_chain(&leaf_only, &roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer);
     const no_roots = Roots{ .certs = &.{} };
-    #expect(if (verify_chain(&chain, &no_roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer) catch |err| return err;
+    try #expect(if (verify_chain(&chain, &no_roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer);
     // 坏的 DER
-    #expect(if (Certificate.parse(leaf_der[0..^1])) |_| false else |_| true) catch |err| return err;
-    #expect(dns_match("*.example.com", "a.example.com") and !dns_match("*.com", "example.com") and !dns_match("*.example.com", "example.com")) catch |err| return err;
+    try #expect(if (Certificate.parse(leaf_der[0..^1])) |_| false else |_| true);
+    try #expect(dns_match("*.example.com", "a.example.com") and !dns_match("*.com", "example.com") and !dns_match("*.example.com", "example.com"));
 }

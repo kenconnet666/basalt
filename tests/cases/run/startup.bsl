@@ -33,11 +33,11 @@ pub fn main() anyerror!void {
     const args = bs_rt_args(&count) orelse return error.no_args;
     if (count != 2 or c.span(args[1]) != "basalt") return error.wrong_args;
     const first = bs_hash_seed;
-    verify(first, c.span(args[1])) catch |err| return err;
+    try verify(first, c.span(args[1]));
     bs_test_init();
     const fixed: u64 = 0x2d358dccaa6c78a5;
     if (bs_hash_seed != fixed) return error.test_seed;
-    verify(fixed, c.span(args[1])) catch |err| return err;
+    try verify(fixed, c.span(args[1]));
     bs_test_init();
     if (bs_hash_seed != fixed) return error.seed_changed;
     io.println("startup ok");

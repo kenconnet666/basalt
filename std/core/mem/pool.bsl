@@ -54,7 +54,7 @@ pub const Pool(T: type) = struct {
                 return p as *T;
             }
         }
-        self.grow() catch |err| return err;
+        try self.grow();
         return self.create();
     }
 

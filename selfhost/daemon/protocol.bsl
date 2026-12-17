@@ -142,6 +142,6 @@ pub const Remote = struct {
 
 // 常驻进程的输出口（io.redirect_output 的 sink）：ctx 是 *Remote
 pub fn forward_output(ctx: ?*anyopaque, fd: i32, p: [*]const u8, n: usize) void {
-    const r = ctx.? as *Remote;
+    const r = ctx.! as *Remote;
     r.write(if (fd == 2) stderr else stdout, p[0..n]);
 }

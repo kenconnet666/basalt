@@ -27,7 +27,7 @@ pub const Task(W: type) = struct {
 
     // 新的任务单元：在 parent 里起的挂在它下面（它已经取消了的话，起来的也是取消了的）
     pub fn create(a: mem.Allocator, root: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque, parent: ?*Self) mem.Error!*Self {
-        const t = mem.create(a, Self) catch |err| return err;
+        const t = try mem.create(a, Self);
         t.* = .{ .root, .done, .ctx };
         if (parent) |p| {
             t.parent = p;
@@ -116,9 +116,9 @@ pub fn run(W: type, a: mem.Allocator, r: Ready(W), main: *co.Fiber, cur_task: *?
         }
         return;
     }
-    const t = r.task.?;
+    const t = r.task.!;
     cur_task.* = t;
-    #coro_resume(r.frame.?);
+    #coro_resume(r.frame.!);
     cur_task.* = null;
     if (#coro_done(t.root)) {
         live.* -= 1;

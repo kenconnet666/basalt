@@ -172,7 +172,7 @@ fn run_type_blocks(w: *World) void {
     while (w.type_blocks_run < w.type_blocks.items.len) {
         const tb = w.type_blocks.items[w.type_blocks_run];
         w.type_blocks_run += 1;
-        const nd = tb.ty.named().?;
+        const nd = tb.ty.named().!;
         const x = Ctx.in_type(w, tb.ty);
         const site: ?Span = if (nd.ctor != null and nd.site.end > nd.site.begin) nd.site else null;
         run_comptime_block(x, tb.node, fmt.alloc_print(x.c.al(), $"{nd.name}.comptime.{tb.index + 1}").!, site);

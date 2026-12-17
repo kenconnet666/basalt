@@ -62,8 +62,8 @@ async fn parent(fs: io.Io, canceled: *bool) co.Task(void) {
 fn nested(fs: io.Io, a: mem.Allocator) anyerror!void {
     var canceled = false;
     var g = io.Group.init(fs, a);
-    g.spawn(parent, .{ fs, &canceled }) catch |err| return err;
-    fs.sleep(.from_ms(10)) catch |err| return err;
+    try g.spawn(parent, .{ fs, &canceled });
+    try fs.sleep(.from_ms(10));
     g.cancel();
     g.wait();
     if (canceled) io.println("nested canceled") else io.println("nested not canceled");
@@ -74,7 +74,7 @@ pub fn main() anyerror!void {
     var b = exercise(io.blocking(), "blocking");
     b.run();
 
-    var ev = io.Evented.init(a, .{}) catch |err| return err;
+    var ev = try io.Evented.init(a, .{});
     ev.run(exercise, .{ ev.io(), "evented" });
     ev.run(nested, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
     ev.deinit();

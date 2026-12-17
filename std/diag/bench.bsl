@@ -80,7 +80,7 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
         const t = &benches[i];
         const name = c.span(t.name);
         if (!selected(name, filters.items) or !by_tag.selects(c.span(t.tags))) continue;
-        const f = t.run.? as Bench;
+        const f = t.run.! as Bench;
         f() catch |e| { // 预热
             io.println($"FAIL {name}  ({c.span(t.file)}:{t.line})");
             io.println($"  returned error.{c.span(error_names[#error_code(e)])}");

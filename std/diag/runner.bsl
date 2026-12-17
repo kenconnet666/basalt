@@ -54,7 +54,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
     const release_value: Fn() void = || => { if (old) |o| mem.free(a, o); };
     const run_expect_snapshot: Fn() anyerror!void = || => {
-        if (old != null and old.? == text) return;
+        if (old != null and old.! == text) return;
         if (bless) {
             fsio.make_path(dir) catch {};
             io.write_atomic(fsio, a, path, text) catch |err| {
@@ -70,7 +70,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
             return error.expect_failed;
         }
         io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
-        print_diff(old.?, text);
+        print_diff(old.!, text);
         return error.expect_failed;
     };
     const result = run_expect_snapshot();

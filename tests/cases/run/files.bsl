@@ -31,10 +31,10 @@ pub fn main() anyerror!void {
     fs.delete("basalt-files-test/b.txt") catch {};
     fs.delete("basalt-files-test/文件.txt") catch {};
     fs.delete(dir) catch {};
-    fs.make_dir(dir) catch |err| return err;
+    try fs.make_dir(dir);
 
-    io.write_file(fs, "basalt-files-test/a.txt", "hello world") catch |err| return err;
-    const text = io.read_file(fs, a, "basalt-files-test/a.txt") catch |err| return err;
+    try io.write_file(fs, "basalt-files-test/a.txt", "hello world");
+    const text = try io.read_file(fs, a, "basalt-files-test/a.txt");
     io.println($"read {text} {text.len}");
 
     const f = fs.open("basalt-files-test/a.txt", .{ .write = true }) catch |err| { mem.free(a, text); return err; };

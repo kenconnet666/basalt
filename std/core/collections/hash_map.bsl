@@ -97,7 +97,7 @@ pub const HashMap(K: type, V: type) = struct {
             self.slots[i].value = v;
             return;
         }
-        if (self.growth_left == 0) (self.grow(a) catch |err| return err);
+        if (self.growth_left == 0) (try self.grow(a));
         self.insert_new(k, v, h);
         self.version +%= 1;
     }
@@ -195,7 +195,7 @@ pub const HashMap(K: type, V: type) = struct {
         const cap = self.slots.len;
         var want: usize = 8;
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
-        const ctrl = mem.alloc(a, u64, want >> 3) catch |err| return err;
+        const ctrl = try mem.alloc(a, u64, want >> 3);
         const slots = mem.alloc(a, Entry(K, V), want) catch |err| { mem.free(a, ctrl); return err; };
         for g in [0..ctrl.len) { ctrl[g] = msbs; }
         const old_ctrl = self.ctrl;
@@ -254,7 +254,7 @@ pub const Set(K: type) = struct {
     // 放进去；返回原来有没有
     pub fn put(self: *Self, a: mem.Allocator, k: K) mem.Error!bool {
         if (self.map.contains(k)) return true;
-        self.map.put(a, k, .{}) catch |err| return err;
+        try self.map.put(a, k, .{});
         return false;
     }
 

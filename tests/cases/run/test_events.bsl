@@ -13,9 +13,9 @@ import std.io;
 
 test "passes \"quoted\"" {
     io.print("inside the test\n");
-    #expect(1 + 1 == 2) catch |err| return err;
+    try #expect(1 + 1 == 2);
 }
 
 test "fails" {
-    #expect(1 + 1 == 3) catch |err| return err;
+    try #expect(1 + 1 == 3);
 }

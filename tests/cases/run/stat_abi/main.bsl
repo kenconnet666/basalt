@@ -15,16 +15,16 @@ fn compare(path: [:0]const u8) anyerror!void {
     var got: posix.Stat = undefined;
     if (reference_stat(path.ptr, &expected.size, &expected.mtime_ns, &expected.mode) != 0) return error.reference_failed;
     if (posix.stat_path(path.ptr, &got) != 0) return error.stat_failed;
-    #expect(got.size == expected.size and got.mode == expected.mode) catch |err| return err;
-    #expect(got.mtime_ns == expected.mtime_ns and got.reserved == 0) catch |err| return err;
-    const st = io.blocking().stat(path) catch |err| return err;
-    #expect(st.size == got.size and st.modified_ns == got.mtime_ns) catch |err| return err;
-    #expect(st.is_dir == (got.mode & 0o170000 == 0o040000)) catch |err| return err;
+    try #expect(got.size == expected.size and got.mode == expected.mode);
+    try #expect(got.mtime_ns == expected.mtime_ns and got.reserved == 0);
+    const st = try io.blocking().stat(path);
+    try #expect(st.size == got.size and st.modified_ns == got.mtime_ns);
+    try #expect(st.is_dir == (got.mode & 0o170000 == 0o040000));
 }
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var dir = io.TempDir.create(a, "basalt-stat") catch |err| return err;
+    var dir = try io.TempDir.create(a, "basalt-stat");
     const base = c.dupe_z(a, dir.path) catch |err| { dir.deinit(); return err; };
     compare(base) catch |err| { c.free_z(a, base); dir.deinit(); return err; };
     const file = dir.file(a, "sample") catch |err| { c.free_z(a, base); dir.deinit(); return err; };
@@ -42,10 +42,10 @@ pub fn main() anyerror!void {
     }
     const child = dir.file(a, "sample/child") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     const run_main: Fn() anyerror!void = || => {
-        #expect_error(error.not_dir, fs.stat(child)) catch |err| return err;
-        fs.delete(file) catch |err| return err;
-        #expect_error(error.not_found, fs.stat(link)) catch |err| return err;
-        fs.delete(link) catch |err| return err;
+        try #expect_error(error.not_dir, fs.stat(child));
+        try fs.delete(file);
+        try #expect_error(error.not_found, fs.stat(link));
+        try fs.delete(link);
         io.println("stat abi ok");
     };
     const result = run_main();

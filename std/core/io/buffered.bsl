@@ -26,7 +26,7 @@ pub const BufferedWriter = struct {
 
     // 先放进缓冲，放不下时先把缓冲写出去；比整个缓冲还大的直接写给里面的
     pub fn write(self: *BufferedWriter, bytes: []const u8) Error!void {
-        if (#unlikely(self.len + bytes.len > self.buf.len)) (self.flush() catch |err| return err);
+        if (#unlikely(self.len + bytes.len > self.buf.len)) (try self.flush());
         if (bytes.len >= self.buf.len) return self.inner.write(bytes);
         mem.copy(self.buf[self.len..], bytes);
         self.len += bytes.len;
@@ -37,7 +37,7 @@ pub const BufferedWriter = struct {
         if (self.len > 0) {
             const n = self.len;
             self.len = 0;
-            self.inner.write(self.buf[0..n]) catch |err| return err;
+            try self.inner.write(self.buf[0..n]);
         }
         return self.inner.flush();
     }
@@ -62,7 +62,7 @@ pub const BufferedReader = struct {
     pub fn read(self: *BufferedReader, out: []u8) Error!usize {
         if (self.start == self.end) {
             if (out.len >= self.buf.len) return self.inner.read(out);
-            if (!(self.fill() catch |err| return err)) return 0;
+            if (!(try self.fill())) return 0;
         }
         const n = #min(out.len, self.end - self.start);
         mem.copy(out[0..n], self.buf[self.start .. self.start + n]);
@@ -72,7 +72,7 @@ pub const BufferedReader = struct {
 
     // 一个字节；读完了是 null
     pub fn read_byte(self: *BufferedReader) Error!?u8 {
-        if (self.start == self.end and !(self.fill() catch |err| return err)) return null;
+        if (self.start == self.end and !(try self.fill())) return null;
         const b = self.buf[self.start];
         self.start += 1;
         return b;
@@ -83,7 +83,7 @@ pub const BufferedReader = struct {
     pub fn read_until(self: *BufferedReader, delim: u8, out: []u8) Error!?[]u8 {
         var n: usize = 0;
         while (true) {
-            if (self.start == self.end and !(self.fill() catch |err| return err)) {
+            if (self.start == self.end and !(try self.fill())) {
                 if (n == 0) return null;
                 return out[0..n];
             }
@@ -103,7 +103,7 @@ pub const BufferedReader = struct {
 
     // 一行（\n 结束，去掉行尾的 \r）；读完了是 null
     pub fn read_line(self: *BufferedReader, out: []u8) Error!?[]u8 {
-        const line = (self.read_until('\n', out) catch |err| return err) orelse return null;
+        const line = (try self.read_until('\n', out)) orelse return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
         return line;
     }
@@ -116,7 +116,7 @@ pub const BufferedReader = struct {
     // 缓冲空了：从里面的读一次；读完了是 false
     fn fill(self: *BufferedReader) Error!bool {
         self.start = 0;
-        self.end = self.inner.read(self.buf) catch |err| return err;
+        self.end = try self.inner.read(self.buf);
         return self.end > 0;
     }
 };

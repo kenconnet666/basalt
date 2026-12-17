@@ -70,7 +70,7 @@ pub const Text = struct {
 
     // 行表从 a 分配；bytes 不拷
     pub fn init(a: mem.Allocator, bytes: []const u8) mem.Error!Text {
-        return .{ .bytes, .lines = text.line_starts(a, bytes) catch |err| return err };
+        return .{ .bytes, .lines = try text.line_starts(a, bytes) };
     }
 
     // 位置 → 字节偏移
@@ -143,7 +143,7 @@ const Doc = struct {
 
     // 重算每行的开头
     fn reindex(self: *Doc, a: mem.Allocator) mem.Error!void {
-        const fresh = text.line_starts(a, self.bytes.items) catch |err| return err;
+        const fresh = try text.line_starts(a, self.bytes.items);
         mem.free(a, self.lines);
         self.lines = fresh;
     }
@@ -152,14 +152,14 @@ const Doc = struct {
         switch (c) {
             .text_document_content_change_partial => |p| {
                 const s = self.view().span_of(p.range, enc);
-                self.bytes.replace_range(a, s[0], s[1] - s[0], p.text) catch |err| return err;
+                try self.bytes.replace_range(a, s[0], s[1] - s[0], p.text);
             },
             .text_document_content_change_whole_document => |w| {
                 self.bytes.clear();
-                self.bytes.append_slice(a, w.text) catch |err| return err;
+                try self.bytes.append_slice(a, w.text);
             },
         }
-        self.reindex(a) catch |err| return err;
+        try self.reindex(a);
     }
 };
 
@@ -182,7 +182,7 @@ pub const Documents = struct {
 
     // didOpen：已经开着的换成新的（规格说不会发生，照新的来）
     pub fn open(self: *Documents, item: protocol.TextDocumentItem) mem.Error!void {
-        var d = Doc{ .uri = mem.dupe(self.a, u8, item.uri) catch |err| return err, .language_id = &.{}, .version = item.version };
+        var d = Doc{ .uri = try mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
         d.language_id = mem.dupe(self.a, u8, item.language_id) catch |err| { d.deinit(self.a); return err; };
         d.bytes.append_slice(self.a, item.text) catch |err| { d.deinit(self.a); return err; };
         d.reindex(self.a) catch |err| { d.deinit(self.a); return err; };
@@ -220,10 +220,10 @@ pub const Documents = struct {
         const run_get: Fn() mem.Error!?Snapshot = || => {
             const d = self.map.get_ptr(uri) orelse return null;
             return Snapshot{
-                .uri = mem.dupe(a, u8, d.uri) catch |err| return err,
-                .language_id = mem.dupe(a, u8, d.language_id) catch |err| return err,
+                .uri = try mem.dupe(a, u8, d.uri),
+                .language_id = try mem.dupe(a, u8, d.language_id),
                 .version = d.version,
-                .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items) catch |err| return err, .lines = mem.dupe(a, u32, d.lines) catch |err| return err },
+                .text = .{ .bytes = try mem.dupe(a, u8, d.bytes.items), .lines = try mem.dupe(a, u32, d.lines) },
             };
         };
         const outcome = run_get();
@@ -300,17 +300,17 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
 pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var out: List(u8) = .{};
     const run_path_to_uri: Fn() mem.Error![]u8 = || => {
-        out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///") catch |err| return err;
+        try out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///");
         const digits = "0123456789ABCDEF";
         for c0 in path {
             const c = if (c0 == '\\') '/' else c0;
             const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
             if (plain) {
-                out.push(a, c) catch |err| return err;
+                try out.push(a, c);
             } else {
-                out.push(a, '%') catch |err| return err;
-                out.push(a, digits[c >> 4]) catch |err| return err;
-                out.push(a, digits[c & 15]) catch |err| return err;
+                try out.push(a, '%');
+                try out.push(a, digits[c >> 4]);
+                try out.push(a, digits[c & 15]);
             }
         }
         return out.to_owned_slice(a);
@@ -333,20 +333,20 @@ test "位置和偏移：UTF-16 数码元（😀 占 2）、UTF-8 数字节、UTF
     const s = "a😀b\r\n中x\n";
     const lines = [_]u32{ 0, 8, 13 };
     const t = Text{ .bytes = s, .lines = &lines };
-    #expect(t.offset_of(at(0, 1), .utf16) == 1) catch |err| return err;
-    #expect(t.offset_of(at(0, 3), .utf16) == 5) catch |err| return err; // 😀 后面
-    #expect(t.offset_of(at(0, 2), .utf16) == 1) catch |err| return err; // 落在 😀 中间：停在它前面
-    #expect(t.offset_of(at(0, 5), .utf8) == 5) catch |err| return err;
-    #expect(t.offset_of(at(0, 2), .utf32) == 5) catch |err| return err;
-    #expect(t.offset_of(at(0, 99), .utf16) == 6) catch |err| return err; // 行尾，不含 \r\n
-    #expect(t.offset_of(at(1, 1), .utf16) == 11) catch |err| return err; // 中 后面
-    #expect(t.offset_of(at(9, 0), .utf16) == s.len) catch |err| return err;
+    try #expect(t.offset_of(at(0, 1), .utf16) == 1);
+    try #expect(t.offset_of(at(0, 3), .utf16) == 5); // 😀 后面
+    try #expect(t.offset_of(at(0, 2), .utf16) == 1); // 落在 😀 中间：停在它前面
+    try #expect(t.offset_of(at(0, 5), .utf8) == 5);
+    try #expect(t.offset_of(at(0, 2), .utf32) == 5);
+    try #expect(t.offset_of(at(0, 99), .utf16) == 6); // 行尾，不含 \r\n
+    try #expect(t.offset_of(at(1, 1), .utf16) == 11); // 中 后面
+    try #expect(t.offset_of(at(9, 0), .utf16) == s.len);
     const p = t.position_of(5, .utf16);
-    #expect(p.line == 0 and p.character == 3) catch |err| return err;
+    try #expect(p.line == 0 and p.character == 3);
     const q = t.position_of(12, .utf8);
-    #expect(q.line == 1 and q.character == 4) catch |err| return err;
+    try #expect(q.line == 1 and q.character == 4);
     const r = t.position_of(13, .utf16);
-    #expect(r.line == 2 and r.character == 0) catch |err| return err;
+    try #expect(r.line == 2 and r.character == 0);
 }
 
 test "文档表：打开、增量改（跨行、插入、删除、整篇换）、版本、拷贝不受后面的改动影响、关掉" {
@@ -355,24 +355,24 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
     docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" }) catch |err| { docs.deinit(); return err; };
     var arena = mem.Arena.init(a);
     const run_checks: Fn() anyerror!void = || => {
-        const before = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?;
+        const before = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
         const changes = [_]protocol.TextDocumentContentChangeEvent{
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
         };
-        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes }) catch |err| return err;
-        const after = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?;
-        #expect(after.version == 2) catch |err| return err;
-        #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n") catch |err| return err;
-        #expect(after.text.lines.len == 3) catch |err| return err;
-        #expect(before.text.bytes == "fn main() {\n    x;\n}\n") catch |err| return err; // 先拿的那份没变
+        try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
+        const after = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
+        try #expect(after.version == 2);
+        try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
+        try #expect(after.text.lines.len == 3);
+        try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
         const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
-        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole }) catch |err| return err;
-        #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?.text.bytes == "x") catch |err| return err;
+        try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
+        try #expect((try docs.get(arena.allocator(), "file:///a.bsl")).!.text.bytes == "x");
         docs.close("file:///a.bsl");
-        #expect(docs.len() == 0) catch |err| return err;
-        #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err) == null) catch |err| return err;
+        try #expect(docs.len() == 0);
+        try #expect((try docs.get(arena.allocator(), "file:///a.bsl")) == null);
     };
     const result = run_checks();
     arena.deinit();
@@ -385,15 +385,15 @@ test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头
     const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
         if (io.path.drive_letters) {
-            #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl") catch |err| return err) == "C:/x/a b.bsl") catch |err| return err;
-            #expect((uri_to_path(a, "file:///c%3A/x/y.bsl") catch |err| return err) == "C:/x/y.bsl") catch |err| return err;
-            #expect((uri_to_path(a, "file:///c:/x/y.bsl") catch |err| return err) == "C:/x/y.bsl") catch |err| return err;
-            #expect((path_to_uri(a, "C:\\x\\a b.bsl") catch |err| return err) == "file:///C:/x/a%20b.bsl") catch |err| return err;
+            try #expect((try uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");
+            try #expect((try uri_to_path(a, "file:///c%3A/x/y.bsl")) == "C:/x/y.bsl");
+            try #expect((try uri_to_path(a, "file:///c:/x/y.bsl")) == "C:/x/y.bsl");
+            try #expect((try path_to_uri(a, "C:\\x\\a b.bsl")) == "file:///C:/x/a%20b.bsl");
         } else {
-            #expect((uri_to_path(a, "file:///home/x/a%20b.bsl") catch |err| return err) == "/home/x/a b.bsl") catch |err| return err;
-            #expect((path_to_uri(a, "/home/x/a b.bsl") catch |err| return err) == "file:///home/x/a%20b.bsl") catch |err| return err;
+            try #expect((try uri_to_path(a, "file:///home/x/a%20b.bsl")) == "/home/x/a b.bsl");
+            try #expect((try path_to_uri(a, "/home/x/a b.bsl")) == "file:///home/x/a%20b.bsl");
         }
-        #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl") catch |err| return err) != "") catch |err| return err;
+        try #expect((try uri_to_path(a, "file:///%E4%B8%AD.bsl")) != "");
     };
     const result = run_checks();
     arena.deinit();

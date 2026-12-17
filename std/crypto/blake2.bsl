@@ -195,12 +195,12 @@ import .kdf.{unhex};
 test "BLAKE2b / BLAKE2s：和 hashlib 一样（定长的、带密钥的短输出）" {
     var b: [128]u8 = undefined;
     const d1 = Blake2b512.hash("abc");
-    #expect(d1[0..] == unhex(&b, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")) catch |err| return err;
+    try #expect(d1[0..] == unhex(&b, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"));
     const d2 = Blake2s256.hash("abc");
-    #expect(d2[0..] == unhex(&b, "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982")) catch |err| return err;
+    try #expect(d2[0..] == unhex(&b, "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"));
     var h = Blake2b.init(20, "key");
     h.update("abc");
     var out: [20]u8 = undefined;
     h.final(&out);
-    #expect(out[0..] == unhex(&b, "63c5e9d2e167991e7fca9fe84b4afcb2fab7cc99")) catch |err| return err;
+    try #expect(out[0..] == unhex(&b, "63c5e9d2e167991e7fca9fe84b4afcb2fab7cc99"));
 }

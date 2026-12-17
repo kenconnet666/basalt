@@ -10,7 +10,7 @@ import std.core.collections.{List};
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
+    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
 
     const xs = mem.alloc(a, u64, 1000000) catch |err| { pool.deinit(); return err; };
     for *x, i in xs, [0..) { x.* = i as u64; }

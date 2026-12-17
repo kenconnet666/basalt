@@ -27,13 +27,13 @@ const QueryRun = struct {
 fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *Type, at: ast.Span) ?*Type {
     const w = b.x.c.w;
     const s = std_decl(w, module, name);
-    if (s == null or s.?.kind != .ctor) {
+    if (s == null or s.!.kind != .ctor) {
         rep(b, "S004", at, $"this needs {module}.{name} (import std.core.collections)");
         return null;
     }
     var given: List(hir.Value) = .{};
     for t in args { given.push(b.al(), .{ .ty = t }).!; }
-    const t = type_instance(&w.mods[s.?.owner], s.?.decl.?.data.var_decl, &given, b.at(at));
+    const t = type_instance(&w.mods[s.!.owner], s.!.decl.!.data.var_decl, &given, b.at(at));
     const exit_value: ?*Type = if (is_err(t)) null else t;
     given.deinit(b.al());
     return exit_value;
@@ -57,7 +57,7 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
     const loop = new_while(b);
     const body = new_block(b, s);
     var elem: *hir.Expr = undefined; // 循环体里当前的元素（还没绑名字）
-    const src_n = c.expr.?;
+    const src_n = c.expr.!;
     if (src_n.data == .range) { // lo..hi
         const rg = src_n.data.range;
         var lo = check(b, rg.lo orelse return false, null);
@@ -107,10 +107,10 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
             loop.cont = st(b, s, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } });
             const et = if (t.data == .slice) t.data.slice.elem else t.data.array.elem;
             elem = mk(b, et, s, .{ .index = .{ .base = seq, .index = local_ref(b, i, s), .checked = false } });
-        } else if (nd != null and (nd.?.methods.contains("next") or nd.?.methods.contains("iter"))) {
+        } else if (nd != null and (nd.!.methods.contains("next") or nd.!.methods.contains("iter"))) {
             // 迭代器：next(self: *Self) ?T；容器先 iter() 拿迭代器
             var it_v = src;
-            if (!nd.?.methods.contains("next")) {
+            if (!nd.!.methods.contains("next")) {
                 if (!is_place(src)) src = hoist(b, src, out, "__src");
                 it_v = method_call(b, src, "iter", &.{}, s) orelse return false;
             }
@@ -172,18 +172,18 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
         .from => _ = query_source(b, r, c, out, |body| => query_clauses(b, r, i + 1, last, body)),
         .join => { // join y in ys on kx equals ky：又一层循环，先比两边的键
             _ = query_source(b, r, c, out, |body| => {
-                var kl = check(b, c.key_l.?, null);
-                var kr = check(b, c.key_r.?, null);
+                var kl = check(b, c.key_l.!, null);
+                var kr = check(b, c.key_r.!, null);
                 if (is_err(kl.ty) or is_err(kr.ty)) return;
                 const w = b.x.c.w;
                 const mark = w.mark();
                 if (!unify(b, &kl, &kr, c.span)) {
                     w.rewind(mark);
-                    rep(b, "S002", .{ .begin = c.key_l.?.span.begin, .end = c.key_r.?.span.end }, $"the keys of 'join' don't match: operands don't match: {tname(b, kl.ty)} and {tname(b, kr.ty)}");
+                    rep(b, "S002", .{ .begin = c.key_l.!.span.begin, .end = c.key_r.!.span.end }, $"the keys of 'join' don't match: operands don't match: {tname(b, kl.ty)} and {tname(b, kr.ty)}");
                     return;
                 }
                 const eq = value_eq(b, kl, kr, c.span) orelse {
-                    rep(b, "S002", c.key_l.?.span, $"the keys of 'join' can't be compared with == ({tname(b, kl.ty)})");
+                    rep(b, "S002", c.key_l.!.span, $"the keys of 'join' can't be compared with == ({tname(b, kl.ty)})");
                     return;
                 };
                 const then = new_block(b, c.span);
@@ -192,16 +192,16 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
             });
         },
         .where => {
-            const cond = expr(b, c.expr.?, tt.bool_t);
+            const cond = expr(b, c.expr.!, tt.bool_t);
             const then = new_block(b, c.span);
             query_clauses(b, r, i + 1, last, then);
             out.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond, .then = st(b, c.span, .{ .block = then }), .otherwise = null } })).!;
         },
         .let, .into => {
-            var v = check(b, c.expr.?, null);
+            var v = check(b, c.expr.!, null);
             if (v.ty.is_untyped()) {
-                rep(b, "S006", c.expr.?.span, $"give this value a type: '{n_text(b, c.expr.?.span)} as u32'");
-                v = error_expr(b, c.expr.?.span);
+                rep(b, "S006", c.expr.!.span, $"give this value a type: '{n_text(b, c.expr.!.span)} as u32'");
+                v = error_expr(b, c.expr.!.span);
             }
             b.push_scope();
             const l = declare_query_var(b, c.name, c.name_span, v.ty);
@@ -307,7 +307,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const func = mem.create(b.al(), hir.Function).!;
     func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(b.al(), $"{outer_fn.symbol}.q{id}").!, .unit = c.unit };
     const ctx_t = tt.new_struct();
-    const nd = ctx_t.named().?;
+    const nd = ctx_t.named().!;
     nd.name = fmt.alloc_print(b.al(), $"{func.symbol}.ctx").!;
     nd.display = fmt.alloc_print(b.al(), $"{func.display} context").!;
     nd.state = .resolved;
@@ -325,7 +325,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         const v = query_select(&inner, q);
         if (is_err(v.ty)) return;
         if (yt == null) yt = v.ty;
-        body.stmts.push(inner.al(), st(&inner, q.select.?.span, .{ .yield_ = coerce(&inner, v, yt.?) })).!;
+        body.stmts.push(inner.al(), st(&inner, q.select.!.span, .{ .yield_ = coerce(&inner, v, yt.!) })).!;
     } };
     query_clauses(&inner, &r, 0, q.clauses.len, top);
     all.body = st(&inner, s, .{ .block = top });
@@ -368,26 +368,26 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var cnt: ?*hir.Local = null;
     var r = QueryRun{ .q, .all, .tail = |body, _| => {
         const v: ?*hir.Expr = if (q.into == .count) null else query_select(b, q);
-        if (v != null and is_err(v.?.ty)) return;
+        if (v != null and is_err(v.!.ty)) return;
         switch (q.into) {
             .count => {
                 if (q.select) |sel| _ = check(b, sel, null); // 照样查（有没有写错）
                 if (acc == null) acc = agg_start(b, pre, tt.usize_t(), zero_of(b, tt.usize_t(), s), s);
-                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.?, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } })).!;
+                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.!, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } })).!;
             },
             .sum => {
-                const x = v.?;
+                const x = v.!;
                 if (!x.ty.is_numeric()) {
-                    rep(b, "S002", q.select.?.span, $"'into sum' adds numbers, found {tname(b, x.ty)}");
+                    rep(b, "S002", q.select.!.span, $"'into sum' adds numbers, found {tname(b, x.ty)}");
                     return;
                 }
                 if (acc == null) acc = agg_start(b, pre, x.ty, zero_of(b, x.ty, s), s);
-                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.?, s), .rhs = coerce(b, x, acc.?.ty) } })).!;
+                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.!, s), .rhs = coerce(b, x, acc.!.ty) } })).!;
             },
             .avg => {
-                const x = v.?;
+                const x = v.!;
                 if (!x.ty.is_numeric()) {
-                    rep(b, "S002", q.select.?.span, $"'into avg' averages numbers, found {tname(b, x.ty)}");
+                    rep(b, "S002", q.select.!.span, $"'into avg' averages numbers, found {tname(b, x.ty)}");
                     return;
                 }
                 const f64t = tt.f64_t();
@@ -396,26 +396,26 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     cnt = agg_start(b, pre, tt.usize_t(), zero_of(b, tt.usize_t(), s), s);
                 }
                 const xf = if (x.ty.is_int()) mk(b, f64t, s, .{ .cast = .{ .kind = .int_to_float, .value = x } }) else coerce(b, x, f64t);
-                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.?, s), .rhs = xf } })).!;
-                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, cnt.?, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } })).!;
+                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, acc.!, s), .rhs = xf } })).!;
+                body.stmts.push(b.al(), st(b, s, .{ .compound_assign = .{ .op = .add, .lhs = local_ref(b, cnt.!, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } })).!;
             },
             .any, .all => {
                 const any = q.into == .any;
-                const bv = coerce(b, v.?, tt.bool_t);
+                const bv = coerce(b, v.!, tt.bool_t);
                 if (is_err(bv.ty)) return;
                 if (acc == null) acc = agg_start(b, pre, tt.bool_t, mk(b, tt.bool_t, s, .{ .bool_ = !any }), s);
                 const hit = new_block(b, s); // any 碰到 true、all 碰到 false：结果定了，跳出
-                hit.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, acc.?, s), .rhs = mk(b, tt.bool_t, s, .{ .bool_ = any }) } })).!;
+                hit.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, acc.!, s), .rhs = mk(b, tt.bool_t, s, .{ .bool_ = any }) } })).!;
                 hit.stmts.push(b.al(), st(b, s, .{ .break_ = .{ .target = all } })).!;
                 const cond = if (any) bv else mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = bv } });
                 body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond, .then = st(b, s, .{ .block = hit }), .otherwise = null } })).!;
             },
             else => { // min / max / first / last：?T
-                const x0 = v.?;
+                const x0 = v.!;
                 const ot = tt.optional(x0.ty);
                 if (acc == null) acc = agg_start(b, pre, ot, mk(b, ot, s, .opt_none), s);
                 const x = hoist(b, x0, body, "__val");
-                const set = st(b, s, .{ .assign = .{ .lhs = local_ref(b, acc.?, s), .rhs = mk(b, ot, s, .{ .opt_wrap = x }) } });
+                const set = st(b, s, .{ .assign = .{ .lhs = local_ref(b, acc.!, s), .rhs = mk(b, ot, s, .{ .opt_wrap = x }) } });
                 if (q.into == .last) {
                     body.stmts.push(b.al(), set).!;
                     return;
@@ -427,12 +427,12 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     body.stmts.push(b.al(), st(b, s, .{ .block = blk })).!;
                     return;
                 }
-                const cur = mk(b, x0.ty, s, .{ .opt_value = .{ .opt = local_ref(b, acc.?, s), .checked = false } });
+                const cur = mk(b, x0.ty, s, .{ .opt_value = .{ .opt = local_ref(b, acc.!, s), .checked = false } });
                 const better = (if (q.into == .min) value_lt(b, x, cur, s) else value_lt(b, cur, x, s)) orelse {
-                    rep(b, "S012", q.select.?.span, $"{tname(b, x0.ty)} has no 'operator<' ('into min' / 'into max' compare with <)");
+                    rep(b, "S012", q.select.!.span, $"{tname(b, x0.ty)} has no 'operator<' ('into min' / 'into max' compare with <)");
                     return;
                 };
-                const empty = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, acc.?, s) }) } });
+                const empty = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, acc.!, s) }) } });
                 body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .logical = .{ .is_and = false, .lhs = empty, .rhs = better } }), .then = set, .otherwise = null } })).!;
             },
         }
@@ -443,8 +443,8 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const a = acc orelse return error_expr(b, s);
     if (q.into == .avg) { // 没有元素时是 null
         const ot = tt.optional(a.ty);
-        const none = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, cnt.?, s), .rhs = zero_of(b, tt.usize_t(), s) } });
-        const mean = mk(b, a.ty, s, .{ .binary = .{ .op = .div, .lhs = local_ref(b, a, s), .rhs = mk(b, a.ty, s, .{ .cast = .{ .kind = .int_to_float, .value = local_ref(b, cnt.?, s) } }) } });
+        const none = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, cnt.!, s), .rhs = zero_of(b, tt.usize_t(), s) } });
+        const mean = mk(b, a.ty, s, .{ .binary = .{ .op = .div, .lhs = local_ref(b, a, s), .rhs = mk(b, a.ty, s, .{ .cast = .{ .kind = .int_to_float, .value = local_ref(b, cnt.!, s) } }) } });
         return stmt_expr(b, ot, s, pre, mk(b, ot, s, .{ .if_expr = .{ .cond = none, .then = mk(b, ot, s, .opt_none), .otherwise = mk(b, ot, s, .{ .opt_wrap = mean }) } }));
     }
     return stmt_expr(b, a.ty, s, pre, local_ref(b, a, s));
@@ -485,15 +485,15 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const w = b.x.c.w;
     const as_s = std_decl(w, "std.core.mem", "Allocator");
     const es_s = std_decl(w, "std.core.mem", "Error");
-    const ai: ?*Type = if (as_s != null and as_s.?.kind == .type and as_s.?.ty != null and as_s.?.ty.?.data == .interface_) as_s.?.ty else null;
-    const err: ?*Type = if (es_s != null and es_s.?.kind == .type and es_s.?.ty != null and es_s.?.ty.?.data == .error_set) es_s.?.ty else null;
+    const ai: ?*Type = if (as_s != null and as_s.!.kind == .type and as_s.!.ty != null and as_s.!.ty.!.data == .interface_) as_s.!.ty else null;
+    const err: ?*Type = if (es_s != null and es_s.!.kind == .type and es_s.!.ty != null and es_s.!.ty.!.data == .error_set) es_s.!.ty else null;
     const a = if (q.alloc) |x| check(b, x, null) else error_expr(b, s);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or err == null or a.ty != ai.?) {
-        rep(b, "S002", q.alloc.?.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
+    if (ai == null or err == null or a.ty != ai.!) {
+        rep(b, "S002", q.alloc.!.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
-    const step_t = tt.error_union(err.?, tt.void_t);
+    const step_t = tt.error_union(err.!, tt.void_t);
     const pre = new_block(b, s);
     const av = hoist(b, a, pre, "__alloc");
     const res = hidden_local(b, "__step", step_t, s); // 每次 push 的结果：出错就跳出整个
@@ -520,13 +520,13 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 coll = coll_start(b, pre, map, s);
             }
             const kk = hoist(b, k, body, "__key");
-            const found = method_call(b, local_ref(b, coll.?, s), "get_ptr", &.{kk}, s) orelse return;
+            const found = method_call(b, local_ref(b, coll.!, s), "get_ptr", &.{kk}, s) orelse return;
             const slot = hidden_local(b, "__group", found.ty, s);
             slot.is_mut = true;
             body.stmts.push(b.al(), var_stmt(b, s, slot, found)).!;
             const fresh = new_block(b, s); // 没有这一组：放一个空的 List
-            query_step(b, fresh, method_call(b, local_ref(b, coll.?, s), "put", &.{ av, kk, empty_init(b, group_list.?, s) }, s), res, all, s);
-            if (method_call(b, local_ref(b, coll.?, s), "get_ptr", &.{kk}, s)) |again| fresh.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, slot, s), .rhs = again } })).!;
+            query_step(b, fresh, method_call(b, local_ref(b, coll.!, s), "put", &.{ av, kk, empty_init(b, group_list.!, s) }, s), res, all, s);
+            if (method_call(b, local_ref(b, coll.!, s), "get_ptr", &.{kk}, s)) |again| fresh.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, slot, s), .rhs = again } })).!;
             const missing = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, slot, s) }) } });
             body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = missing, .then = st(b, s, .{ .block = fresh }), .otherwise = null } })).!;
             const list = mk(b, found.ty.data.optional, s, .{ .opt_value = .{ .opt = local_ref(b, slot, s), .checked = false } });
@@ -540,7 +540,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             const lt = (if (set) std_instance(b, "std.core.collections.hash_map", "Set", &.{v.ty}, s) else std_instance(b, "std.core.collections.list", "List", &.{v.ty}, s)) orelse return;
             coll = coll_start(b, pre, lt, s);
         }
-        query_step(b, body, method_call(b, local_ref(b, coll.?, s), if (set) "put" else "push", &.{ av, v }, s), res, all, s);
+        query_step(b, body, method_call(b, local_ref(b, coll.!, s), if (set) "put" else "push", &.{ av, v }, s), res, all, s);
     };
     var order_at = q.clauses.len;
     for c, i in q.clauses, [0..) {
@@ -571,7 +571,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             }
             rec_t = tt.anon_struct(names.items, types_l.items);
             types_l.deinit(b.al());
-            recs_t = std_instance(b, "std.core.collections.list", "List", &.{rec_t.?}, s);
+            recs_t = std_instance(b, "std.core.collections.list", "List", &.{rec_t.!}, s);
             const rt = recs_t orelse {
                 vals.deinit(b.al());
                 return;
@@ -580,18 +580,18 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             rl.is_mut = true;
             recs = rl;
             pre.stmts.push(b.al(), var_stmt(b, s, rl, empty_init(b, rt, s))).!; // 在整个查询前面（出错跳出也放得掉）
-            query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.?, s, .{ .struct_init = vals.to_owned_slice(b.al()).! }) }, s), res, all, s);
+            query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice(b.al()).! }) }, s), res, all, s);
         } };
         query_clauses(b, &r, 0, order_at, top);
         if (recs) |rl| {
-            const items_t = recs_t.?.data.struct_;
-            const ii = items_t.field_index("items").?;
-            const less = order_fn(b, oc, rec_t.?, names.items, spans.items);
+            const items_t = recs_t.!.data.struct_;
+            const ii = items_t.field_index("items").!;
+            const less = order_fn(b, oc, rec_t.!, names.items, spans.items);
             const ss = std_decl(w, "std.core.collections.sort", "sort_by");
-            if (less != null and ss != null and ss.?.kind == .fn_) {
-                const sf = ss.?.decl.?.data.fn_decl;
+            if (less != null and ss != null and ss.!.kind == .fn_) {
+                const sf = ss.!.decl.!.data.fn_decl;
                 const items = mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } });
-                const fp = mk(b, tt.pointer(less.?.ty.?, false, false, false), s, .{ .fn_ref = less.? });
+                const fp = mk(b, tt.pointer(less.!.ty.!, false, false, false), s, .{ .fn_ref = less.! });
                 const args = [_]*hir.Expr{ av, items, fp };
                 const np = sf.params.len;
                 const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
@@ -602,13 +602,13 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     checked[k] = if (k < args.len) args[k] else null;
                     lams[k] = null;
                 }
-                if (fn_instance(b, &w.mods[ss.?.owner], sf, null, fixed, checked, lams, s)) |inst| {
+                if (fn_instance(b, &w.mods[ss.!.owner], sf, null, fixed, checked, lams, s)) |inst| {
                     var call_args: List(*hir.Expr) = .{};
-                    const ips = inst.ty.?.data.function.params;
+                    const ips = inst.ty.!.data.function.params;
                     for x, k in args, [0..) {
                         if (k < ips.len) call_args.push(b.al(), coerce(b, x, ips[k])).!;
                     }
-                    query_step(b, top, mk(b, inst.ty.?.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice(b.al()).! } }), res, all, s);
+                    query_step(b, top, mk(b, inst.ty.!.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice(b.al()).! } }), res, all, s);
                 }
             } else if (ss == null) {
                 rep(b, "S004", oc.span, $"'orderby' needs std.core.sort (import std.core.sort)");
@@ -624,11 +624,11 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             top.stmts.push(b.al(), var_stmt(b, s, i, mk(b, tt.usize_t(), s, .{ .int = 0 }))).!;
             loop.cond = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, i, s), .rhs = local_ref(b, cnt, s) } });
             loop.cont = st(b, s, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } });
-            const rec = mk(b, rec_t.?, s, .{ .index = .{ .base = items, .index = local_ref(b, i, s), .checked = false } });
+            const rec = mk(b, rec_t.!, s, .{ .index = .{ .base = items, .index = local_ref(b, i, s), .checked = false } });
             b.push_scope();
             var r2 = QueryRun{ .q, .all, .inner = loop, .tail = final_tail };
             for nm, k in names.items, [0..) {
-                const ft = rec_t.?.data.struct_.fields.items[k].ty;
+                const ft = rec_t.!.data.struct_.fields.items[k].ty;
                 const l = declare_query_var(b, nm, spans.items[k], ft);
                 l.used = true; // 编译器重新绑的（用户写的那个已经查过）
                 body.stmts.push(b.al(), var_stmt(b, s, l, mk(b, ft, s, .{ .field = .{ .base = rec, .index = k as u32 } }))).!;
@@ -648,7 +648,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         if (method_call(b, local_ref(b, rl, s), "deinit", &.{av}, s)) |free| pre.stmts.push(b.al(), st(b, s, .{ .expr = free })).!;
     }
     const cl = coll orelse return error_expr(b, s); // 查出值的地方报过错了
-    const out_t = tt.error_union(err.?, cl.ty);
+    const out_t = tt.error_union(err.!, cl.ty);
     const out = hidden_local(b, "__query", out_t, s);
     out.is_mut = true;
     pre.stmts.push(b.al(), var_stmt(b, s, out, null)).!;
@@ -681,7 +681,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
     }
     if (method_call(b, local_ref(b, cl, s), "deinit", &.{av}, s)) |d| fail.stmts.push(b.al(), st(b, s, .{ .expr = d })).!;
-    fail.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_err = mk(b, err.?, s, .{ .err_code = local_ref(b, res, s) }) }) } })).!;
+    fail.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_err = mk(b, err.!, s, .{ .err_code = local_ref(b, res, s) }) }) } })).!;
     const ok = new_block(b, s);
     ok.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_ok = local_ref(b, cl, s) }) } })).!;
     pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .err_is_err = local_ref(b, res, s) }), .then = st(b, s, .{ .block = fail }), .otherwise = st(b, s, .{ .block = ok }) } })).!;
@@ -709,7 +709,7 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
     const tt = b.tt();
     const c = b.x.c;
     const w = c.w;
-    const outer_fn = b.func.?;
+    const outer_fn = b.func.!;
     c.lambda_count += 1;
     const id = c.lambda_count;
     const decl = mem.create(b.al(), ast.FnDecl).!;
@@ -763,8 +763,8 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
             before_lt = after_lt;
             after_lt = t;
         }
-        body.stmts.push(b.al(), st(&inner, s, .{ .if_ = .{ .cond = before_lt.?, .then = st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = true }) } }), .otherwise = null } })).!;
-        body.stmts.push(b.al(), st(&inner, s, .{ .if_ = .{ .cond = after_lt.?, .then = st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = false }) } }), .otherwise = null } })).!;
+        body.stmts.push(b.al(), st(&inner, s, .{ .if_ = .{ .cond = before_lt.!, .then = st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = true }) } }), .otherwise = null } })).!;
+        body.stmts.push(b.al(), st(&inner, s, .{ .if_ = .{ .cond = after_lt.!, .then = st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = false }) } }), .otherwise = null } })).!;
     }
     body.stmts.push(b.al(), st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = false }) } })).!;
     inner.pop_scope();
@@ -775,11 +775,11 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
 
 // 键的 <：字符串按字节（std.core.mem.less），别的照 <
 fn order_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, ms: ?*Symbol, s: ast.Span) ?*hir.Expr {
-    if (types.is_string(x.ty) and ms != null and ms.?.kind == .fn_ and ms.?.func != null) {
+    if (types.is_string(x.ty) and ms != null and ms.!.kind == .fn_ and ms.!.func != null) {
         const args = mem.alloc(b.al(), *hir.Expr, 2).!;
         args[0] = x;
         args[1] = y;
-        return mk(b, b.tt().bool_t, s, .{ .call = .{ .callee = ms.?.func.?, .args } });
+        return mk(b, b.tt().bool_t, s, .{ .call = .{ .callee = ms.!.func.!, .args } });
     }
     return value_lt(b, x, y, s);
 }

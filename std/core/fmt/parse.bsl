@@ -469,8 +469,8 @@ const pow5_128 = [651]u128{
 // ---------------------------------------------------------------- 测试
 
 test "指数：正负号、数字之间的 _、没有数字和别的字符不认、大的封顶" {
-    #expect(parse_exponent("12", false).? == 12 and parse_exponent("-3", false).? == -3 and parse_exponent("+7", false).? == 7) catch |err| return err;
-    #expect(parse_exponent("1_0", true).? == 10 and parse_exponent("1_0", false) == null) catch |err| return err;
-    #expect(parse_exponent("", false) == null and parse_exponent("-", false) == null and parse_exponent("_1", true) == null and parse_exponent("1x", false) == null) catch |err| return err;
-    #expect(parse_exponent("99999999999999999999", false).? >= 0x10000000) catch |err| return err;
+    try #expect(parse_exponent("12", false).! == 12 and parse_exponent("-3", false).! == -3 and parse_exponent("+7", false).! == 7);
+    try #expect(parse_exponent("1_0", true).! == 10 and parse_exponent("1_0", false) == null);
+    try #expect(parse_exponent("", false) == null and parse_exponent("-", false) == null and parse_exponent("_1", true) == null and parse_exponent("1x", false) == null);
+    try #expect(parse_exponent("99999999999999999999", false).! >= 0x10000000);
 }

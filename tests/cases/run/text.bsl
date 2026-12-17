@@ -29,7 +29,7 @@ pub fn main() anyerror!void {
     }
     io.println("");
 
-    const nfc = text.normalize(a, "e\u{301}", .nfc) catch |err| return err; // → é（U+00E9）
+    const nfc = try text.normalize(a, "e\u{301}", .nfc); // → é（U+00E9）
     const nfd = text.normalize(a, "\u{E9}", .nfd) catch |err| { mem.free(a, nfc); return err; }; // → e + U+0301
     const jamo = text.normalize(a, "\u{D55C}\u{AE00}", .nfd) catch |err| { mem.free(a, nfd); mem.free(a, nfc); return err; }; // 한글 → 六个字母
     const back = text.normalize(a, jamo, .nfc) catch |err| { mem.free(a, jamo); mem.free(a, nfd); mem.free(a, nfc); return err; };

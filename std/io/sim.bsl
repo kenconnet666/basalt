@@ -162,8 +162,8 @@ pub const SimIo = struct {
             running = self;
             const clock = time.virtual_clock;
             time.virtual_clock = &self.now_ns;
-            self.push_ready(.{ .fiber = main.fiber.?, .frame = null, .task = null });
-            self.loop(main.fiber.?);
+            self.push_ready(.{ .fiber = main.fiber.!, .frame = null, .task = null });
+            self.loop(main.fiber.!);
             if (#return_type(F) == void) {
                 time.virtual_clock = clock;
                 running = outer;
@@ -254,7 +254,7 @@ pub const SimIo = struct {
         var n: *Node = undefined;
         if (self.nodes.get(key)) |existing| n = existing else {
             self.add_node(key, false);
-            n = self.nodes.get(key).?;
+            n = self.nodes.get(key).!;
         }
         n.data.clear();
         n.data.append_slice(self.a, data) catch #panic("io.SimIo: out of memory");
@@ -347,14 +347,14 @@ pub const SimIo = struct {
                 }
             } else {
                 if (!opts.create) return error.not_found;
-                self.parent_ok(key) catch |cause| return cause;
+                try self.parent_ok(key);
                 self.add_node(key, false);
                 n = self.nodes.get(key);
             }
             const id = self.next_handle;
             self.next_handle += 1;
             const shown = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
-            self.handles.put(self.a, id, .{ .node = n.?, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append }) catch {
+            self.handles.put(self.a, id, .{ .node = n.!, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append }) catch {
                 mem.free(self.a, shown);
                 return error.out_of_memory;
             };
@@ -408,7 +408,7 @@ pub const SimIo = struct {
         if (is_root(key)) { mem.free(self.a, key); return error.access_denied; };
         const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
         if (n.is_dir and self.has_children(key)) { mem.free(self.a, key); return error.not_empty; };
-        const e = self.nodes.remove_entry(key).?;
+        const e = self.nodes.remove_entry(key).!;
         mem.free(self.a, e.key);
         if (self.open_somewhere(e.value)) { // 还开着它的句柄照样读写（同 Linux 删掉打开着的文件），关最后一个时才放
             self.orphans.push(self.a, e.value) catch #panic("io.SimIo: out of memory");
@@ -445,7 +445,7 @@ pub const SimIo = struct {
             if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/')) moving.push(a, e.key).!;
         }
         for old_key in moving.items {
-            const e = self.nodes.remove_entry(old_key).?;
+            const e = self.nodes.remove_entry(old_key).!;
             const k = mem.alloc(a, u8, dst.len + old_key.len - src.len) catch #panic("io.SimIo: out of memory");
             mem.copy(k[0..dst.len], dst);
             mem.copy(k[dst.len..], old_key[src.len..]);

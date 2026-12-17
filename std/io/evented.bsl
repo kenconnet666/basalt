@@ -135,7 +135,7 @@ pub const Evented = struct {
             .in_flight = 0,
             .seq = 0,
             .cur_task = null,
-            .os = ev_init(a) catch |err| return err,
+            .os = try ev_init(a),
             .remote_lock = .{},
             .remote = .{},
             .remote_wakes = .{},
@@ -185,8 +185,8 @@ pub const Evented = struct {
             const outer = current_loop;
             current_loop = self;
             _ = ev_arm(&self.os); // 别的线程叫醒循环用的先备好（Linux 的 eventfd 挂进环里：这时 self 的地址不再变）
-            self.push_ready(.{ .fiber = main.fiber.?, .frame = null, .task = null });
-            self.loop(main.fiber.?);
+            self.push_ready(.{ .fiber = main.fiber.!, .frame = null, .task = null });
+            self.loop(main.fiber.!);
             if (#return_type(F) == void) {
                 current_loop = outer;
                 main.deinit();
@@ -338,15 +338,15 @@ pub const Evented = struct {
 
     // 监听、绑定的套接字交给后端（Windows 接到完成端口上），接不上关掉
     pub fn tcp_listen(self: *Evented, addr: Address) NetError!Socket {
-        return self.adopt(tcp_listen_sync(addr) catch |err| return err, addr.v6);
+        return self.adopt(try tcp_listen_sync(addr), addr.v6);
     }
 
     pub fn local_listen(self: *Evented, path: []const u8) NetError!Socket {
-        return self.adopt(local_listen_sync(path) catch |err| return err, false);
+        return self.adopt(try local_listen_sync(path), false);
     }
 
     pub fn udp_bind(self: *Evented, addr: Address) NetError!Socket {
-        return self.adopt(udp_bind_sync(addr) catch |err| return err, addr.v6);
+        return self.adopt(try udp_bind_sync(addr), addr.v6);
     }
 
     fn adopt(self: *Evented, s: Socket, v6: bool) NetError!Socket {

@@ -320,7 +320,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
                 return error_expr(b, s);
             }
         }
-        if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
+        if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.!, a.span, .{ .tag_of = a });
         if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {
             // 编译期就知道的成员（comptime 参数、常量）：直接是名字的字符串常量（#compile_error 的插值、编译期的 if 都认）
             const av = ct_value(b, a);
@@ -644,11 +644,11 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
             }
             ft = x.ty;
         }
-        x = if (ft.?.data == .vector) broadcast(b, x, ft.?) else coerce(b, x, ft.?); // 向量：逐个分量，标量广播
+        x = if (ft.!.data == .vector) broadcast(b, x, ft.!) else coerce(b, x, ft.!); // 向量：逐个分量，标量广播
         if (is_err(x.ty)) return error_expr(b, s);
         xs.push(b.al(), x).!;
     }
-    return intrinsic(b, ft.?, s, op, xs.to_owned_slice(b.al()).!);
+    return intrinsic(b, ft.!, s, op, xs.to_owned_slice(b.al()).!);
 }
 
 fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) bool {
@@ -996,7 +996,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
             return error_expr(b, s);
         }
         const mt = mem.create(b.al(), hir.MakeType).!;
-        const f = b.func.?;
+        const f = b.func.!;
         mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display };
         return mk(b, tt.meta_t, s, .{ .make_type = mt });
     }
@@ -1042,8 +1042,8 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 const k: ?i512 = if (it.name == "locality") const_int(ct_known(check(b, v, tt.u8_t()))) else null;
                 if (it.name == "rw" and (el == "read" or el == "write")) {
                     rw = if (el == "write") 1 else 0;
-                } else if (it.name == "locality" and k != null and k.? >= 0 and k.? <= 3) {
-                    locality = k.?;
+                } else if (it.name == "locality" and k != null and k.! >= 0 and k.! <= 3) {
+                    locality = k.!;
                 } else {
                     rep(b, "S010", v.span, $"{usage}");
                     return error_expr(b, s);
@@ -1464,11 +1464,11 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return error_expr(b, s);
         }
         const k = const_int(ct_value(b, expr(b, args[1], tt.usize_t())));
-        if (k == null or k.? <= 0 or (k.? & (k.? - 1)) != 0 or k.? > 4096) {
+        if (k == null or k.! <= 0 or (k.! & (k.! - 1)) != 0 or k.! > 4096) {
             rep(b, "S007", args[1].span, $"'#assume_aligned' takes a power of two up to 4096, known when compiling");
             return error_expr(b, s);
         }
-        return intrinsic(b, tt.void_t, s, .assume_aligned, &.{ p, mk(b, tt.usize_t(), args[1].span, .{ .int = k.? }) });
+        return intrinsic(b, tt.void_t, s, .assume_aligned, &.{ p, mk(b, tt.usize_t(), args[1].span, .{ .int = k.! }) });
     }
     if (name == "trap" or name == "breakpoint") {
         if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
@@ -1733,7 +1733,7 @@ fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
         const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
         xs[0] = str_value(b, p.name, s);
         xs[1] = type_value(b, ps[i + off], s);
-        xs[2] = if (i < f.defaults.len and f.defaults[i] != null) f.defaults[i].? else mk(b, tt.anyval_t, s, .undef);
+        xs[2] = if (i < f.defaults.len and f.defaults[i] != null) f.defaults[i].! else mk(b, tt.anyval_t, s, .undef);
         xs[3] = str_value(b, if (dc) |d| (if (d.param(p.name)) |tag| tag.text else "") else "", s);
         items.push(b.al(), mk(b, pt, s, .{ .struct_init = xs })).!;
     }
@@ -1919,12 +1919,12 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     if (e.ty.data == .union_ and e.ty.has_error_branch()) {
         const wanted = expr(b, args[0], e.ty);
         if (is_err(wanted.ty)) return error_expr(b, s);
-        if (wanted.data != .union_init or wanted.data.union_init.payload == null or wanted.data.union_init.payload.?.ty.error_base == null) {
+        if (wanted.data != .union_init or wanted.data.union_init.payload == null or wanted.data.union_init.payload.!.ty.error_base == null) {
             rep(b, "S002", args[0].span, $"#expect_error needs a marked error member");
             return error_expr(b, s);
         }
         const init = wanted.data.union_init;
-        const member = init.payload.?;
+        const member = init.payload.!;
         const pre = new_block(b, s);
         const saved = hidden_local(b, "__tested", e.ty, args[1].span);
         pre.stmts.push(b.al(), var_stmt(b, args[1].span, saved, e)).!;
@@ -2085,8 +2085,8 @@ fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
         // 编辑器也检查未选中的分支，偏移可能是查找失败的哨兵值。先用原位宽界定范围再缩窄。
         where = lit.span;
         const room = (lit.span.end as i512) - (lit.span.begin as i512) - 1;
-        if (off.? >= 0 and off.? < room) {
-            const begin = lit.span.begin + 1 + (off.? as u32);
+        if (off.! >= 0 and off.! < room) {
+            const begin = lit.span.begin + 1 + (off.! as u32);
             where = .{ .unit = lit.span.unit, .begin, .end = begin + 1 };
         }
     }
@@ -2293,7 +2293,7 @@ pub fn vector_index(b: *Body, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) 
     if (is_err(r.ty) or is_err(c.ty)) return error_expr(b, n.span);
     var flat: *hir.Expr = undefined;
     if (const_int(r) != null and const_int(c) != null) {
-        flat = mk(b, tt.usize_t(), n.span, .{ .int = const_int(c).? * (v.rows as i512) + const_int(r).? });
+        flat = mk(b, tt.usize_t(), n.span, .{ .int = const_int(c).! * (v.rows as i512) + const_int(r).! });
     } else {
         const rows = mk(b, tt.usize_t(), n.span, .{ .int = v.rows as i512 });
         const scaled = mk(b, tt.usize_t(), n.span, .{ .binary = .{ .op = .mul_wrap, .lhs = c, .rhs = rows } });
@@ -2566,7 +2566,7 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
         vt = vec_type(b, name, args[0], 0) orelse return error_expr(b, s);
     } else {
         val = vec_arg(b, name, args[if (scattered) 2 else 1], 0) orelse return error_expr(b, s);
-        vt = val.?.ty;
+        vt = val.!.ty;
     }
     const elem = vt.data.vector.elem;
     if (elem.data == .bool_ or (elem.is_int() and elem.data.int.bits % 8 != 0)) {
@@ -2578,9 +2578,9 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     if (scattered) {
         const at: usize = if (load) 2 else 1;
         idx = vec_arg(b, name, args[at], 0) orelse return error_expr(b, s);
-        const iv = idx.?.ty.data.vector;
+        const iv = idx.!.ty.data.vector;
         if (!iv.elem.is_int() or iv.len != vt.data.vector.len) {
-            rep(b, "S002", args[at].span, $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.?.ty)}");
+            rep(b, "S002", args[at].span, $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.!.ty)}");
             return error_expr(b, s);
         }
     }
@@ -2589,12 +2589,12 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     const mask = if (mask_at < args.len) expr(b, args[mask_at], mt) else splat_value(b, mk(b, tt.bool_t, s, .{ .bool_ = true }), mt, s);
     if (is_err(mask.ty)) return error_expr(b, s);
     if (!load) {
-        if (scattered) return intrinsic(b, tt.void_t, s, .scatter, &.{ mem_e, idx.?, val.?, mask });
-        return intrinsic(b, tt.void_t, s, .masked_store, &.{ mem_e, val.?, mask });
+        if (scattered) return intrinsic(b, tt.void_t, s, .scatter, &.{ mem_e, idx.!, val.!, mask });
+        return intrinsic(b, tt.void_t, s, .masked_store, &.{ mem_e, val.!, mask });
     }
     const fill = if (mask_at + 1 < args.len) expr(b, args[mask_at + 1], vt) else zero_value(b, vt, s);
     if (is_err(fill.ty)) return error_expr(b, s);
-    if (scattered) return intrinsic(b, vt, s, .gather, &.{ mem_e, idx.?, mask, fill });
+    if (scattered) return intrinsic(b, vt, s, .gather, &.{ mem_e, idx.!, mask, fill });
     return intrinsic(b, vt, s, .masked_load, &.{ mem_e, mask, fill });
 }
 

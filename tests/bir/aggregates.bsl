@@ -109,7 +109,7 @@ pub fn main() anyerror!void {
         return error.callback;
     }
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     if (args.list.len > 1) {
         _ = checked(tagged(0));
     }

@@ -38,7 +38,7 @@ pub const Input = struct {
             }
             scanned = have.len;
             if (self.end == self.buf.len) return error.head_too_large;
-            if (!(self.fill() catch |err| return err)) {
+            if (!(try self.fill())) {
                 if (self.end == self.start) return null;
                 // 请求之间多余的空行不算半个头
                 if (have.trim_chars("\r\n").len == 0) return null;
@@ -87,7 +87,7 @@ pub const Input = struct {
                 if (n == 0) self.eof = true;
                 return n;
             }
-            if (!(self.fill() catch |err| return err)) return 0;
+            if (!(try self.fill())) return 0;
         }
         const n = #min(out.len, self.end - self.start);
         mem.copy(out[0..n], self.buf[self.start .. self.start + n]);
@@ -109,7 +109,7 @@ pub const Input = struct {
             }
             from = self.end - self.start;
             if (from > limit or self.end == self.buf.len) return error.bad_chunk;
-            if (!(self.fill() catch |err| return err)) return error.truncated;
+            if (!(try self.fill())) return error.truncated;
         }
     }
 };
@@ -145,12 +145,12 @@ pub const BodyReader = struct {
         switch (self.framing) {
             .none => return 0,
             .until_close => {
-                const n = self.in.read(out) catch |err| return err;
+                const n = try self.in.read(out);
                 if (n == 0) self.done = true;
                 return n;
             },
             .length => {
-                const n = self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]) catch |err| return err;
+                const n = try self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]);
                 if (n == 0) return error.truncated;
                 self.left -= n;
                 if (self.left == 0) self.done = true;
@@ -158,15 +158,15 @@ pub const BodyReader = struct {
             },
             .chunked => {
                 if (self.left == 0) {
-                    self.chunk_header() catch |err| return err;
+                    try self.chunk_header();
                     if (self.done) return 0;
                 }
-                const n = self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]) catch |err| return err;
+                const n = try self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]);
                 if (n == 0) return error.truncated;
                 self.left -= n;
                 if (self.left == 0) {
                     // 块后面的 CRLF
-                    if ((self.in.read_line(2) catch |err| return err).len != 0) return error.bad_chunk;
+                    if ((try self.in.read_line(2)).len != 0) return error.bad_chunk;
                 }
                 return n;
             },
@@ -175,7 +175,7 @@ pub const BodyReader = struct {
 
     // 下一块的长度行；长度 0 是最后一块：读掉尾部的头字段
     fn chunk_header(self: *BodyReader) Error!void {
-        const line = self.in.read_line(4096) catch |err| return err;
+        const line = try self.in.read_line(4096);
         const semi = line.index_of_byte(';') orelse line.len;
         const digits = line[0..semi].trim_chars(" \t");
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
@@ -185,7 +185,7 @@ pub const BodyReader = struct {
             n = n * 16 + d;
         }
         if (n == 0) {
-            while ((self.in.read_line(8192) catch |err| return err).len != 0) {}
+            while ((try self.in.read_line(8192)).len != 0) {}
             self.done = true;
             return;
         }
@@ -245,7 +245,7 @@ pub const BodyWriter = struct {
             .length => {
                 if (data.len > self.left) return error.write_failed;
                 self.left -= data.len;
-                self.w.write(data) catch |err| return err;
+                try self.w.write(data);
             },
             .chunked => {
                 var hex: [16]u8 = undefined;
@@ -257,12 +257,12 @@ pub const BodyWriter = struct {
                     n >>= 4;
                     if (n == 0) break;
                 }
-                self.w.write(hex[i..]) catch |err| return err;
-                self.w.write("\r\n") catch |err| return err;
-                self.w.write(data) catch |err| return err;
-                self.w.write("\r\n") catch |err| return err;
+                try self.w.write(hex[i..]);
+                try self.w.write("\r\n");
+                try self.w.write(data);
+                try self.w.write("\r\n");
             },
-            .until_close => self.w.write(data) catch |err| return err,
+            .until_close => try self.w.write(data),
         }
     }
 
@@ -274,8 +274,8 @@ pub const BodyWriter = struct {
     pub fn finish(self: *BodyWriter) io.Error!void {
         if (self.finished) return;
         self.finished = true;
-        if (self.framing == .chunked) (self.w.write("0\r\n\r\n") catch |err| return err);
+        if (self.framing == .chunked) (try self.w.write("0\r\n\r\n"));
         if (self.framing == .length and self.left != 0) return error.write_failed;
-        self.w.flush() catch |err| return err;
+        try self.w.flush();
     }
 };

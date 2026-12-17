@@ -48,7 +48,7 @@ fn wrong_fallback(v: u32 | !FileError) void {
 }
 
 fn unrelated_handler(v: u32 | !FileError | !NetworkError) u32 | !FileError {
-    return v catch |err| return err; // #error(S002): expected
+    return try v; // #error(S002): expected
 }
 
 fn read_value() u32 | bool | !FileError {

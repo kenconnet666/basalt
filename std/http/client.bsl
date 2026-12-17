@@ -101,14 +101,14 @@ pub const Client = struct {
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!*Response {
-        var url = parse_url(url_text) catch |err| return err;
+        var url = try parse_url(url_text);
         var method = opts.method;
         var send_body = opts.body;
         var redirects: u8 = 0;
         // 重定向的目标拼在这里（Location 可能是相对的）
         var location: [2048]u8 = undefined;
         while (true) {
-            const resp = self.send(url, method, send_body, opts) catch |err| return err;
+            const resp = try self.send(url, method, send_body, opts);
             const status = resp.head.status;
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
             const loc = resp.head.get("location");
@@ -118,12 +118,12 @@ pub const Client = struct {
                 return error.too_many_redirects;
             }
             redirects += 1;
-            const next = resolve(&location, url, loc.?) catch |e| {
+            const next = resolve(&location, url, loc.!) catch |e| {
                 resp.deinit();
                 return e;
             };
             resp.deinit();
-            url = parse_url(next) catch |err| return err;
+            url = try parse_url(next);
             if (status == 303 or ((status == 301 or status == 302) and method == .post)) {
                 method = .get;
                 send_body = null;
@@ -133,7 +133,7 @@ pub const Client = struct {
 
     // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
     pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!WebSocket {
-        var url = parse_url(url_text) catch |err| return err;
+        var url = try parse_url(url_text);
         if (text.ascii.eql_ignore_case(url.scheme, "ws")) url.scheme = "http"
         else if (text.ascii.eql_ignore_case(url.scheme, "wss")) url.scheme = "https"
         else return error.unsupported_scheme;
@@ -144,7 +144,7 @@ pub const Client = struct {
         var o = opts;
         o.websocket_key = key;
         o.decompress = false;
-        const resp = self.send(url, .get, null, o) catch |err| return err;
+        const resp = try self.send(url, .get, null, o);
         var acc: [28]u8 = undefined;
         const want = accept_key(&acc, key);
         const ok = resp.head.status == 101 and resp.head.has_token("upgrade", "websocket") and
@@ -160,7 +160,7 @@ pub const Client = struct {
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
     pub fn get(self: *const Client, url: []const u8, limit: usize) Error![]u8 {
-        const resp = self.fetch(url, .{}) catch |err| return err;
+        const resp = try self.fetch(url, .{});
         const exit_value: Error![]u8 = resp.read_all(self.a, limit);
         resp.deinit();
         return exit_value;
@@ -169,7 +169,7 @@ pub const Client = struct {
     fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) Error!*Response {
         const https = text.ascii.eql_ignore_case(url.scheme, "https");
         if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
-        for h in opts.headers { (check_header(h) catch |err| return err); }
+        for h in opts.headers { (try check_header(h)); }
         const upgrade = opts.websocket_key.len > 0;
         // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次
         if (self.pool) |pool| {
@@ -184,7 +184,7 @@ pub const Client = struct {
                 }
             }
         }
-        const resp = self.connect(url, https, opts) catch |err| return err;
+        const resp = try self.connect(url, https, opts);
         const rollback: Fn() void = || => {
             resp.pool = null; // 没成：正文还没准备好，不能放回池里
             resp.deinit();
@@ -241,7 +241,7 @@ pub const Client = struct {
                 mem.free(self.a, addrs);
                 return error.tls_failed;
             };
-            resp.input.r = resp.tls.?.reader();
+            resp.input.r = resp.tls.!.reader();
             store.deinit();
         }
         const outcome: Error!*Response = resp;
@@ -280,9 +280,9 @@ pub const Client = struct {
         cw.flush() catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {
-            const head_text = (resp.input.read_head() catch |err| return err) orelse return error.truncated;
+            const head_text = (try resp.input.read_head()) orelse return error.truncated;
             resp.stale = false;
-            parse_response(head_text, &resp.head) catch |err| return err;
+            try parse_response(head_text, &resp.head);
             if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;
         }
         const st = resp.head.status;
@@ -431,7 +431,7 @@ pub const Response = struct {
     // 正文整个读进来（超过 limit 是 body_too_large）
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) Error![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
-        const d = self.decomp.?.reader();
+        const d = self.decomp.!.reader();
         var list: List(u8) = .{};
         const run_read_all: Fn() Error![]u8 = || => {
             while (true) {
@@ -513,20 +513,20 @@ fn route(a: mem.Allocator, req: *Request) anyerror!void {
     const t = req.head.target;
     if (t == "/hello") return req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
     if (t == "/gzip") {
-        const z = compress.compress(a, "zipped body, zipped body, zipped body", .{ .container = .gzip }) catch |err| return err;
+        const z = try compress.compress(a, "zipped body, zipped body, zipped body", .{ .container = .gzip });
         const exit_value: anyerror!void = req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
         mem.free(a, z);
         return exit_value;
     }
     if (t == "/zstd") return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "zstd" }}, &hello_zst);
     if (t == "/echo") {
-        const b = req.read_all(a, 1 << 20) catch |err| return err;
+        const b = try req.read_all(a, 1 << 20);
         const exit_value: anyerror!void = req.respond(200, &.{}, b);
         mem.free(a, b);
         return exit_value;
     }
     if (t == "/ws") { // WebSocket 回显：文字回文字、二进制回二进制，对面关了就完
-        var ws = req.websocket(null) catch |err| return err;
+        var ws = try req.websocket(null);
         while (ws.receive() catch |err| { ws.deinit(); return err; }) |m| {
             if (m.kind == .text) (ws.send_text(m.data) catch |err| { m.deinit(a); ws.deinit(); return err; }) else ws.send_binary(m.data) catch |err| { m.deinit(a); ws.deinit(); return err; };
             m.deinit(a);
@@ -537,9 +537,9 @@ fn route(a: mem.Allocator, req: *Request) anyerror!void {
     if (t == "/old") return req.respond(302, &.{.{ .name = "Location", .value = "/hello" }}, "");
     if (t == "/dir/loop") return req.respond(302, &.{.{ .name = "Location", .value = "loop" }}, "");
     if (t == "/chunks") {
-        const w = req.respond_stream(200, &.{}) catch |err| return err;
-        w.write("a") catch |err| return err;
-        w.write("bc") catch |err| return err;
+        const w = try req.respond_stream(200, &.{});
+        try w.write("a");
+        try w.write("bc");
         return w.finish();
     }
     return req.respond(404, &.{}, "");
@@ -548,7 +548,7 @@ fn route(a: mem.Allocator, req: *Request) anyerror!void {
 test "http 客户端：经本机的 TCP 连自己的服务器——取正文、gzip / zstd 自动解开、POST 回显、跟着重定向走、分块、404、重定向转圈报错" {
     const a = testing.allocator();
     const fs = io.blocking();
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
     var c = Client{ .io = fs, .a };
@@ -574,11 +574,11 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     #expect(chunks == "abc") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     const missing = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/nope") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect(missing.head.status == 404) catch |err| return err;
-        if (c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop") catch |err| return err, .{ .max_redirects = 2 })) |r| {
+        try #expect(missing.head.status == 404);
+        if (c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop"), .{ .max_redirects = 2 })) |r| {
             r.deinit();
             return error.test_failed;
-        } else |e| #expect(e == error.too_many_redirects) catch |err| return err;
+        } else |e| try #expect(e == error.too_many_redirects);
     };
     const result = run_checks();
     missing.deinit();
@@ -597,7 +597,7 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
 test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB 的二进制（64 位的长度）、ping、关闭握手；不是升级的请求回 400" {
     const a = testing.allocator();
     const fs = io.blocking();
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
     var c = Client{ .io = fs, .a };
@@ -609,16 +609,16 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     var ub: [64]u8 = undefined;
     var ws = c.websocket(fmt.buf_print(&ub, $"ws://127.0.0.1:{port}/ws") catch |err| { release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { release(); t.join(); l.close(fs); return err; };
     ws.send_text("hello websocket") catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const m1 = (ws.receive() catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; }).?;
+    const m1 = (ws.receive() catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; }).!;
     #expect(m1.kind == .text and m1.data == "hello websocket") catch |err| { m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     var big: List(u8) = .{};
     for i in [0..100000) { (big.push(a, #trunc(u8, i * 13)) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }); }
     ws.ping("are you there") catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     ws.send_binary(big.items) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    const m2 = (ws.receive() catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).?; // 对面的 pong 跳过了
+    const m2 = (ws.receive() catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).!; // 对面的 pong 跳过了
     #expect(m2.kind == .binary and m2.data == big.items) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     ws.close(1000, "bye") catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
-    #expect((ws.receive() catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }) == null and ws.close_code.? == 1000) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
+    #expect((ws.receive() catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }) == null and ws.close_code.! == 1000) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     const plain = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws") catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     #expect(plain.head.status == 400) catch |err| { plain.deinit(); m2.deinit(a); big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     plain.deinit();
@@ -633,7 +633,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
 test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文读掉再放回去；不给池是一个请求一个连接" {
     const a = testing.allocator();
     const fs = io.blocking();
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var t = thread.spawn(a, .{}, test_server, .{l}) catch |err| { l.close(fs); return err; };
     var plain = Client{ .io = fs, .a };
@@ -697,7 +697,7 @@ fn tls_server(l: io.TcpListener) void {
 test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自己给的根证书），连接池在 TLS 上也复用" {
     const a = testing.allocator();
     const fs = io.blocking();
-    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     const port = l.port() catch |err| { l.close(fs); return err; };
     var t = thread.spawn(a, .{}, tls_server, .{l}) catch |err| { l.close(fs); return err; };
     const root = tls.x509.Certificate.parse(#embed_file("../tls/testdata/server_p256.der")) catch |err| { l.close(fs); return err; };
@@ -713,16 +713,16 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     const run_checks: Fn() anyerror!void = || => {
         var c = Client{ .io = fs, .a, .pool = &pool };
         var ub: [64]u8 = undefined;
-        const url = fmt.buf_print(&ub, $"https://localhost:{port}/hello") catch |err| return err;
+        const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");
         for _ in [0..2) {
-            const r = c.fetch(url, .{ .roots = &roots }) catch |err| return err;
+            const r = try c.fetch(url, .{ .roots = &roots });
             #expect(r.head.status == 200) catch |err| { r.deinit(); return err; };
             const body = r.read_all(a, 1024) catch |err| { r.deinit(); return err; };
             #expect(body == "secure hello") catch |err| { mem.free(a, body); r.deinit(); return err; };
             mem.free(a, body);
             r.deinit();
         }
-        #expect(pool.idle_count() == 1) catch |err| return err;
+        try #expect(pool.idle_count() == 1);
         // 测试的服务器一次只服务一个连接：先把池里空着的关掉
         pool.deinit();
         pool = Pool.init(a);
@@ -732,7 +732,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
         if (other.fetch(url, .{ .roots = &no_roots })) |r| {
             r.deinit();
             return error.test_failed;
-        } else |e| #expect(e == error.tls_failed) catch |err| return err;
+        } else |e| try #expect(e == error.tls_failed);
     };
     const result = run_checks();
     pool.deinit();
@@ -742,16 +742,16 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
 }
 
 test "http 客户端：URL 的各种写法" {
-    const u = parse_url("http://user@[::1]:8080/a/b?x=1#frag") catch |err| return err;
-    #expect(u.host == "::1" and u.ipv6 and u.port == 8080 and u.target == "/a/b?x=1") catch |err| return err;
-    const v = parse_url("HTTPS://example.com?q") catch |err| return err;
-    #expect(v.port == 443 and v.target == "?q" and v.host == "example.com") catch |err| return err;
-    const w = parse_url("http://h") catch |err| return err;
-    #expect(w.port == 80 and w.target == "/") catch |err| return err;
-    #expect(if (parse_url("example.com/x")) |_| false else |_| true) catch |err| return err;
-    #expect(if (parse_url("http://h:99999/")) |_| false else |_| true) catch |err| return err;
+    const u = try parse_url("http://user@[::1]:8080/a/b?x=1#frag");
+    try #expect(u.host == "::1" and u.ipv6 and u.port == 8080 and u.target == "/a/b?x=1");
+    const v = try parse_url("HTTPS://example.com?q");
+    try #expect(v.port == 443 and v.target == "?q" and v.host == "example.com");
+    const w = try parse_url("http://h");
+    try #expect(w.port == 80 and w.target == "/");
+    try #expect(if (parse_url("example.com/x")) |_| false else |_| true);
+    try #expect(if (parse_url("http://h:99999/")) |_| false else |_| true);
     var buf: [2048]u8 = undefined;
-    #expect((resolve(&buf, parse_url("http://h:8/a/b/c?q") catch |err| return err, "d") catch |err| return err) == "http://h:8/a/b/d") catch |err| return err;
-    #expect((resolve(&buf, parse_url("http://h/a/b") catch |err| return err, "/x") catch |err| return err) == "http://h:80/x") catch |err| return err;
-    #expect((resolve(&buf, parse_url("http://h/") catch |err| return err, "http://o/y") catch |err| return err) == "http://o/y") catch |err| return err;
+    try #expect((try resolve(&buf, try parse_url("http://h:8/a/b/c?q"), "d")) == "http://h:8/a/b/d");
+    try #expect((try resolve(&buf, try parse_url("http://h/a/b"), "/x")) == "http://h:80/x");
+    try #expect((try resolve(&buf, try parse_url("http://h/"), "http://o/y")) == "http://o/y");
 }

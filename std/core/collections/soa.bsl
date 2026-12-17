@@ -54,7 +54,7 @@ pub const SoA(T: type) = struct {
     }
 
     pub fn push(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
-        if (self.len == self.cap) (self.grow(a, if (self.cap == 0) 8 else self.cap * 2) catch |err| return err);
+        if (self.len == self.cap) (try self.grow(a, if (self.cap == 0) 8 else self.cap * 2));
         self.len += 1;
         self.set(self.len - 1, v);
     }
@@ -113,24 +113,24 @@ test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        for i in [0..20) { (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| return err); }
-        #expect(ps.len == 20 and ps.cap >= 20) catch |err| return err;
+        for i in [0..20) { (try ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 })); }
+        try #expect(ps.len == 20 and ps.cap >= 20);
         for *x, v in ps.items("x"), ps.items("vx") { x.* += v; } // 只碰 x、vx 两列
         const p = ps.get(3);
-        #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive) catch |err| return err;
+        try #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive);
         ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
-        #expect(ps.items("y")[0] == 9) catch |err| return err;
+        try #expect(ps.items("y")[0] == 9);
         const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
-        #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5) catch |err| return err;
-        const last = ps.pop().?;
-        #expect(last.x == 18.5 and ps.len == 18) catch |err| return err;
+        try #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5);
+        const last = ps.pop().!;
+        try #expect(last.x == 18.5 and ps.len == 18);
         var alive: usize = 0;
         for b in ps.items("alive") {
             if (b) alive += 1;
         }
-        #expect(alive == 8) catch |err| return err; // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
+        try #expect(alive == 8); // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
         ps.clear();
-        #expect(ps.pop() == null) catch |err| return err;
+        try #expect(ps.pop() == null);
     };
     const result = run_checks();
     ps.deinit(a);

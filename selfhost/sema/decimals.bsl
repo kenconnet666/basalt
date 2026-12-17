@@ -65,7 +65,7 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr
     if (r.num.neg) bits = bits + (math.IntBig.init(a, 1 as i64) << (k.bits() - 1));
     const top = math.IntBig.init(a, 1 as i64).shl(511);
     if (!(bits < top)) bits = bits - (top << 1);
-    return mk_at(b, to, e.span, .{ .int = bits.to(i512).? });
+    return mk_at(b, to, e.span, .{ .int = bits.to(i512).! });
 }
 
 // ---------------------------------------------------------------- 隐式转、as
@@ -128,8 +128,8 @@ pub fn decimal_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*h
         rep(b, "S008", span, $"{tname(b, tx)} and {tname(b, ty)} don't mix{hint}");
         return null;
     }
-    if (is_err(xs.?.ty) or is_err(ys.?.ty)) return null;
-    return .{ xs.?, ys.? };
+    if (is_err(xs.!.ty) or is_err(ys.!.ty)) return null;
+    return .{ xs.!, ys.! };
 }
 
 pub fn decimal_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {

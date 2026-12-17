@@ -40,9 +40,9 @@ fn named_wait(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8) ?*hir.Expr 
             rep(b, "S004", c.callee.span, $"'{name}' needs 'import std.io;'");
             return call_failed(b, n, c);
         };
-        if (s.kind != .fn_ or s.decl == null or s.decl.?.data != .fn_decl) return call_failed(b, n, c);
+        if (s.kind != .fn_ or s.decl == null or s.decl.!.data != .fn_decl) return call_failed(b, n, c);
         code_index.index_builtin(b.x.c, b.at(c.callee.span), form.signature, .function, s.span);
-        const op = if (s.generic) generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null, name)
+        const op = if (s.generic) generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null, name)
             else call_direct(b, n, s.func orelse return call_failed(b, n, c), null, c);
         return await_value(b, n, n, op);
     }
@@ -71,8 +71,8 @@ fn wait_args(b: *Body, name: []const u8, last: ?*hir.Expr, at: ast.Span) bool {
             rep(b, "S002", at, $"'{name}' item {i} needs a task 'co.Task(T)', found {tname(b, f.ty)}");
             return false;
         };
-        if (name == "await_any" and first != null and output != first.?) {
-            rep(b, "S002", at, $"'await_any' needs the same result type for every task, found {tname(b, first.?)} and {tname(b, output)}");
+        if (name == "await_any" and first != null and output != first.!) {
+            rep(b, "S002", at, $"'await_any' needs the same result type for every task, found {tname(b, first.!)} and {tname(b, output)}");
             return false;
         }
         first = output;
@@ -128,7 +128,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return call_failed(b, n, c);
             }
             resolve(b.x.c, s);
-            if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
+            if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null);
             const func = s.func orelse return call_failed(b, n, c);
             return call_direct(b, n, func, null, c);
         },
@@ -143,7 +143,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S011", c.callee.span, $"this is not a function, so it can't be called");
                     return call_failed(b, n, c);
                 }
-                if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
+                if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null);
                 const func = s.func orelse return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
             }
@@ -168,9 +168,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             var t = base.ty;
             if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
             const nd0 = t.named();
-            if (nd0 != null and nd0.?.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
-                const nd = nd0.?;
-                const gf = nd.generic_fns.get(f.name).?;
+            if (nd0 != null and nd0.!.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
+                const nd = nd0.!;
+                const gf = nd.generic_fns.get(f.name).!;
                 if (nd.unit != b.x.c.unit and !gf.is_pub) {
                     not_pub(b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}").!, nd.unit, gf.name_span);
                     return call_failed(b, n, c);
@@ -237,7 +237,7 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
 pub fn call_builtin_method(b: *Body, n: *ast.Node, c: ast.Call, base: *hir.Expr, span: ast.Span, name: []const u8) ?*hir.Expr {
     const recv = builtin_receiver(b, base, span) orelse return null;
     const s = builtin_method(b, recv.ty, name) orelse return null;
-    if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, recv);
+    if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, recv);
     const sf = s.func orelse return call_failed(b, n, c);
     const ssig = sf.ty orelse return call_failed(b, n, c);
     if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
@@ -290,20 +290,20 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     var t = recv.ty;
     if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
     const func = method_of(b.x.c.w, t, name);
-    const sig: ?*Type = if (func != null) func.?.ty else null;
-    if (sig == null or sig.?.data.function.params.len == 0) {
+    const sig: ?*Type = if (func != null) func.!.ty else null;
+    if (sig == null or sig.!.data.function.params.len == 0) {
         rep(b, "S012", at, $"{tname(b, recv.ty)} has no method '{name}'");
         return null;
     }
-    note_first_call(b, func.?, at);
-    const ps = sig.?.data.function.params;
+    note_first_call(b, func.!, at);
+    const ps = sig.!.data.function.params;
     const self = self_value(b, recv, ps[0], t, at, name) orelse return null;
     var all: List(*hir.Expr) = .{};
     all.push(b.al(), self).!;
     for a, i in args, [0..) {
         if (i + 1 < ps.len) all.push(b.al(), coerce(b, a, ps[i + 1])).!;
     }
-    return mk(b, sig.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = all.to_owned_slice(b.al()).! } });
+    return mk(b, sig.!.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = all.to_owned_slice(b.al()).! } });
 }
 
 // 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
@@ -551,7 +551,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     const tpl_env = mem.create(b.al(), hir.Env).!;
     tpl_env.* = .{};
     if (owner) |o| {
-        if (o.named().?.env) |te| {
+        if (o.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| tpl_env.put(b.al(), e.key, e.value).!;
         }
@@ -574,7 +574,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         const p = f.params[i];
         if (is_type_kw(p.ty)) {
             fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
-            tpl_env.put(b.al(), p.name, fixed[i].?).!;
+            tpl_env.put(b.al(), p.name, fixed[i].!).!;
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
@@ -600,17 +600,17 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
                     fixed[i] = .{ .expr = e }; // 常量的结构体、数组：按渲染出的键分实例
                 },
             }
-            tpl_env.put(b.al(), p.name, fixed[i].?).!;
+            tpl_env.put(b.al(), p.name, fixed[i].!).!;
             continue;
         }
         if (want) |t| {
             checked[i] = check(b, a, t);
-        } else if ((a.data != .anon_init or p.ty.?.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit and a.data != .lambda) {
+        } else if ((a.data != .anon_init or p.ty.!.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit and a.data != .lambda) {
             const e = check(b, a, null); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
             checked[i] = e;
             // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
             // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
-            if (e.data == .make_closure and (a.data == .ident or a.data == .field) and p.ty.?.data != .infer_type) recheck[i] = true;
+            if (e.data == .make_closure and (a.data == .ident or a.data == .field) and p.ty.!.data != .infer_type) recheck[i] = true;
         }
     }
     if (wait_name.len != 0 and !wait_args(b, wait_name, checked[^1], c.args[^1].span)) return error_expr(b, n.span);
@@ -632,7 +632,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         if (compile_time_param(p)) continue;
         const pt = sig.data.function.params[rt];
         if (checked[i] != null and !recheck[i]) {
-            args.push(b.al(), coerce(b, checked[i].?, pt)).!;
+            args.push(b.al(), coerce(b, checked[i].!, pt)).!;
         } else if (i >= first and i - first < c.args.len) {
             args.push(b.al(), expr(b, c.args[i - first], pt)).!;
         } else if (p.value != null) {
@@ -658,7 +658,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
 // 实例的体这时查（只查这种小的：几句以内）
 fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
     if (!inst.inline_always or inst.decl.body == null) return null;
-    const fb = inst.decl.body.?;
+    const fb = inst.decl.body.!;
     if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
     const body = inst.body orelse return null;
@@ -735,7 +735,7 @@ fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
 // 类型函数的实例在检查时跑一遍（eval.bsl），得到类型；同一个实例只跑一次，各处拿到同一个类型；类型函数自己不生成
 fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     if (inst.type_result) |t| return type_value(b, t, at);
-    if (inst.ty.?.data.function.params.len != 0) {
+    if (inst.ty.!.data.function.params.len != 0) {
         rep(b, "S005", at, $"a type function runs at compile time, so its parameters must be too: write 'T: type' or 'comptime n: usize' ('{inst.display}')");
         return error_expr(b, at);
     }
@@ -749,7 +749,7 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     const run = mk(b, tt.meta_t, at, .{ .call = .{ .callee = inst, .args = &.{} } });
     const r = ct_eval(b, run, b.at(at), false);
     inst.making = false;
-    const t = if (r != null and r.?.data == .type_value) r.?.data.type_value else tt.error_t;
+    const t = if (r != null and r.!.data == .type_value) r.!.data.type_value else tt.error_t;
     inst.type_result = t;
     return type_value(b, t, at);
 }
@@ -772,7 +772,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
     if (owner) |o| {
-        if (o.named().?.env) |te| {
+        if (o.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| env.put(a, e.key, e.value).!;
         }
@@ -828,7 +828,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         const st = resolve_type(tpl, wi.subject);
         const it_t = resolve_type(tpl, wi.iface);
         if (it_t.data != .interface_) {
-            if (!is_err(it_t)) m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'where' needs an interface, found {tname(b, it_t)}").!);
+            if (!is_err(it_t)) m.err("S027", m.at(wi.iface.!.span), fmt.alloc_print(a, $"'where' needs an interface, found {tname(b, it_t)}").!);
             continue;
         }
         if (!is_err(st)) {
@@ -843,7 +843,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
             if (prev.ty != st or prev.iface == it_t.data.interface_) continue;
             for mm in it_t.data.interface_.methods.items {
                 if (prev.iface.method_index(mm.name) != null) {
-                    m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'{tname(b, st)}' is constrained by two interfaces that both have a method '{mm.name}': which default to use is unclear; drop one, or put the method in one interface that uses the other").!);
+                    m.err("S027", m.at(wi.iface.!.span), fmt.alloc_print(a, $"'{tname(b, st)}' is constrained by two interfaces that both have a method '{mm.name}': which default to use is unclear; drop one, or put the method in one interface that uses the other").!);
                 }
             }
         }
@@ -854,9 +854,9 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         var in_blocks: List([]const u8) = .{};
         var elsewhere: List([]const u8) = .{};
         for p in f.params {
-            if (p.ty != null and p.ty.?.data == .fn_type and p.ty.?.data.fn_type.closure) {
-                for q in p.ty.?.data.fn_type.params { infer_vars(q, &in_blocks, a); }
-                infer_vars(p.ty.?.data.fn_type.ret, &elsewhere, a);
+            if (p.ty != null and p.ty.!.data == .fn_type and p.ty.!.data.fn_type.closure) {
+                for q in p.ty.!.data.fn_type.params { infer_vars(q, &in_blocks, a); }
+                infer_vars(p.ty.!.data.fn_type.ret, &elsewhere, a);
             } else {
                 infer_vars(p.ty, &elsewhere, a);
             }
@@ -968,12 +968,12 @@ pub fn outer_local(b: *Body, name: []const u8, span: ast.Span) ?*hir.Expr {
 // l 在 b 这一段里怎么拿：自己的就是它，外层的经上下文（捕获一律取地址，改了外面看得见）
 pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (owns(b, l) or b.frame == null) return local_ref(b, l, span);
-    const fr = b.frame.?;
+    const fr = b.frame.!;
     const ctx = fr.ctx orelse {
         rep(b, "S002", span, $"this lambda is passed as a '*fn' (a C function pointer, no context), so it can't use '{l.name}'");
         return error_expr(b, span);
     };
-    const st_info = fr.ctx_type.?.data.struct_;
+    const st_info = fr.ctx_type.!.data.struct_;
     var j: usize = 0;
     while (j < fr.captured.items.len and fr.captured.items[j] != l) j += 1;
     if (fr.boxed) {
@@ -981,7 +981,7 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
             rep(b, "S002", span, $"#fn_box keeps only the values it lists; add '{l.name}' to its list");
             return error_expr(b, span);
         }
-        const bc = mk(b, fr.ctx_type.?, span, .{ .deref = local_ref(b, ctx, span) });
+        const bc = mk(b, fr.ctx_type.!, span, .{ .deref = local_ref(b, ctx, span) });
         return mk(b, st_info.fields.items[j].ty, span, .{ .field = .{ .base = bc, .index = j as u32 } });
     }
     if (j == fr.captured.items.len) {
@@ -991,7 +991,7 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     }
     const pt = st_info.fields.items[j].ty;
     if (fr.by_value) return mk(b, pt, span, .{ .field = .{ .base = local_ref(b, ctx, span), .index = j as u32 } }); // 字段就是值
-    const c = mk(b, fr.ctx_type.?, span, .{ .deref = local_ref(b, ctx, span) });
+    const c = mk(b, fr.ctx_type.!, span, .{ .deref = local_ref(b, ctx, span) });
     const f = mk(b, pt, span, .{ .field = .{ .base = c, .index = j as u32 } });
     return mk(b, l.ty, span, .{ .deref = f });
 }
@@ -1043,7 +1043,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     var ps: List(*Type) = .{};
     if (!c_ptr) {
         const ctx_t = tt.new_struct();
-        const nd = ctx_t.named().?;
+        const nd = ctx_t.named().!;
         nd.name = fmt.alloc_print(b.al(), $"{func.symbol}.ctx").!;
         nd.display = fmt.alloc_print(b.al(), $"{func.display} context").!;
         nd.state = .resolved;
@@ -1103,7 +1103,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     c.w.functions.push(c.w.a, func).!;
     if (c_ptr) { const outcome: *hir.Expr = mk(b, expected, n.span, .{ .fn_ref = func }); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; };
     if (box_ctx) |out| {
-        out.* = frame.ctx_type.?;
+        out.* = frame.ctx_type.!;
         const outcome: *hir.Expr = mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
         patterns.deinit(b.al());
         ps.deinit(b.al());
@@ -1111,7 +1111,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     }
     if (frame.captured.items.len == 0) { const outcome: *hir.Expr = mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } }); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; };
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
-    const ctx_t = frame.ctx_type.?;
+    const ctx_t = frame.ctx_type.!;
     var inits: List(*hir.Expr) = .{};
     for l, j in frame.captured.items, [0..) {
         const place = place_in(b, l, n.span);
@@ -1172,7 +1172,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const err = mem_error(w);
     const a = check(b, bc.args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or err == null or a.ty != ai.?) {
+    if (ai == null or err == null or a.ty != ai.!) {
         const hint = if (ai != null) "" else " (import std.core.mem)";
         rep(b, "S002", bc.args[0].span, $"#fn_box needs a mem.Allocator first, found {tname(b, a.ty)}{hint}");
         return error_expr(b, s);
@@ -1198,10 +1198,10 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     var ctx_t: *Type = tt.error_t;
     const made = lambda_with(b, bc.args[1], bc.args[1].data.lambda, fn_t, keep.items, &ctx_t);
     if (is_err(made.ty) or made.data != .make_closure) { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
-    const it = ai.?.data.interface_;
+    const it = ai.!.data.interface_;
     const alloc_slot = it.method_index("alloc") orelse { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
-    const eut = tt.error_union(err.?, fn_t);
+    const eut = tt.error_union(err.!, fn_t);
     const size = types.type_size(&tt.layout, ctx_t);
     const align = #max(types.type_align(&tt.layout, ctx_t), 16);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
@@ -1218,7 +1218,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     // 要不到：error.out_of_memory
     w.note_error("out_of_memory");
     const none = new_block(b, s);
-    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err.?, s, .{ .error_const = "out_of_memory" }) });
+    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err.!, s, .{ .error_const = "out_of_memory" }) });
     none.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = oom } })).!;
     // 头：大小、对齐；上下文在头后面，放拷的值
     const got = new_block(b, s);
@@ -1236,7 +1236,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, p, s) });
     pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = has, .then = st(b, s, .{ .block = got }), .otherwise = st(b, s, .{ .block = none }) } })).!;
     const res = stmt_expr(b, eut, s, pre, local_ref(b, r, s));
-    const outcome: *hir.Expr = if (expected != null and expected.?.data == .error_union) coerce(b, res, expected.?) else res;
+    const outcome: *hir.Expr = if (expected != null and expected.!.data == .error_union) coerce(b, res, expected.!) else res;
     keep.deinit(b.al());
     return outcome;
 }
@@ -1254,7 +1254,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     const a = check(b, bc.args[0], null);
     const f = check(b, bc.args[1], null);
     if (is_err(a.ty) or is_err(f.ty)) return error_expr(b, s);
-    if (ai == null or a.ty != ai.?) {
+    if (ai == null or a.ty != ai.!) {
         rep(b, "S002", bc.args[0].span, $"#fn_free needs the mem.Allocator the Fn was boxed with, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
@@ -1262,7 +1262,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
         rep(b, "S002", bc.args[1].span, $"#fn_free takes an Fn from #fn_box, found {tname(b, f.ty)}");
         return error_expr(b, s);
     }
-    const it = ai.?.data.interface_;
+    const it = ai.!.data.interface_;
     const free_slot = it.method_index("free") orelse return error_expr(b, s);
     const free_sig = iface_slot_sig(w, it, free_slot);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
@@ -1301,7 +1301,7 @@ fn word_at(b: *Body, s: ast.Span, p: *hir.Expr) *hir.Expr {
 pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span, expected0: ?*Type) *hir.Expr {
     const sig = f.ty orelse return error_expr(b, span);
     var expected = expected0;
-    if (expected != null and expected.?.data == .optional) expected = expected.?.data.optional;
+    if (expected != null and expected.!.data == .optional) expected = expected.!.data.optional;
     if (expected) |t| {
         if (is_err(t)) return error_expr(b, span);
         if (t.data == .closure) {
@@ -1331,7 +1331,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     const c = b.x.c;
     if (c.thunks.get(f)) |t| return t;
     const tt = b.tt();
-    const sig = f.ty.?.data.function;
+    const sig = f.ty.!.data.function;
     const fn_ = mem.create(b.al(), hir.Function).!;
     fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn").!, .unit = c.unit, .home = f.home, .udas = f.udas }; // 属性跟着（#attr(f, T)）；跟着原函数生成
     var params: List(*hir.Local) = .{};
@@ -1423,7 +1423,7 @@ fn generic_callback(b: *Body, t: *Type) bool {
 
 fn wants_paste(b: *Body, func: *hir.Function) bool {
     if (!func.comptime_only or func.ty == null or func.decl.body == null) return false;
-    for p in func.ty.?.data.function.params { if (is_interp(p) or generic_callback(b, p)) return true; }
+    for p in func.ty.!.data.function.params { if (is_interp(p) or generic_callback(b, p)) return true; }
     return false;
 }
 
@@ -1441,7 +1441,7 @@ fn index_callee(b: *Body, c: ast.Call, func: *hir.Function) void {
 pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
     const f = func.decl;
     index_callee(b, c, func); // 贴进来的没有调用的 HIR
-    const sig = func.ty.?.data.function;
+    const sig = func.ty.!.data.function;
     const tt = b.tt();
     const self_n: usize = if (self_arg != null) 1 else 0;
     // 运行时的参数和它们的实参：编译期的参数也写在实参里（simd.each(8, xs, ys)），按位置对上、跳过它们；
@@ -1479,14 +1479,14 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
             const arg = rargs.items[i];
             const p = rparams.items[i];
             if (is_interp(pt) and arg != null) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
-                const a = arg.?;
+                const a = arg.!;
                 if (a.data == .istring) {
                     pf.interps.push(b.al(), .{ .name = p.name, .parts = a.data.istring }).!;
                     continue;
                 }
                 if (a.data == .ident and b.paste != null) { // 外层 fn 的 Interp 原样转交下去：洞还在最初的调用处算
-                    if (find_interp(b.paste.?, a.data.ident)) |outer| {
-                        pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at orelse b.paste.?.caller }).!;
+                    if (find_interp(b.paste.!, a.data.ident)) |outer| {
+                        pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at orelse b.paste.!.caller }).!;
                         continue;
                     }
                 }
@@ -1506,17 +1506,17 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                 continue;
             }
             if (generic_callback(b, pt)) {
-                if (arg == null or arg.?.data != .lambda) {
+                if (arg == null or arg.!.data != .lambda) {
                     rep(b, "S026", n.span, $"'{p.name}' needs a lambda whose parameter types can be inferred at each call");
                     return error_expr(b, n.span);
                 }
-                pf.bodies.push(b.al(), .{ .name = p.name, .node = arg.?, .sig = pt.data.closure }).!;
+                pf.bodies.push(b.al(), .{ .name = p.name, .node = arg.!, .sig = pt.data.closure }).!;
                 continue;
             }
             const given = if (i < pre.len) pre[i] else null;
             var v: *hir.Expr = undefined;
             if (i < self_n) {
-                v = coerce(b, self_arg.?, pt);
+                v = coerce(b, self_arg.!, pt);
             } else if (given) |g| {
                 v = coerce(b, g, pt);
             } else if (arg) |x| {
@@ -1545,13 +1545,13 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
         ib.push_scope();
         for l in binds.items { ib.names.push(b.al(), .{ .name = l.name, .local = l }).!; }
         // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
-        const fbody = f.body.?;
+        const fbody = f.body.!;
         const inner = new_block(&ib, fbody.span);
         push_stmts(&ib, inner, fbody.data.block.stmts);
         // anyerror!void 走到末尾：结果是没错
         const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
         if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
-            inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.?, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } })).!;
+            inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.!, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } })).!;
         }
         exit.body = st(&ib, fbody.span, .{ .block = inner });
         blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit })).!;
@@ -1611,7 +1611,7 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
 // fn 的体里的 return：写结果、跳出贴进来的代码
 pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.Stmt {
     const blk = new_block(b, n.span);
-    const ret = pf.func.ty.?.data.function.ret;
+    const ret = pf.func.ty.!.data.function.ret;
     var v: ?*hir.Expr = null;
     if (value) |x| {
         if (ret.data == .void_) {

@@ -55,7 +55,7 @@ pub fn main() anyerror!void {
     io.println("");
 
     const a = mem.c_allocator();
-    var adults = from u in users where u.age >= 18 select u.age into list(a) catch |err| return err;
+    var adults = try (from u in users where u.age >= 18 select u.age into list(a));
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
     for x in (from n in adults select n + 1) { io.print($" {x}"); }
@@ -103,8 +103,8 @@ pub fn main() anyerror!void {
         var it = by_city.iter();
         while (it.next()) |e| e.value.deinit(a);
     };
-    const london = by_city.get_ptr("london").?;
-    const paris = by_city.get_ptr("paris").?;
+    const london = by_city.get_ptr("london").!;
+    const paris = by_city.get_ptr("paris").!;
     io.println($"group: london {london.items.len} {london.items[0]} {london.items[1]} / paris {paris.items.len} {paris.items[0]}");
 
     const n_adults = from u in users where u.age >= 18 select u into count;
@@ -118,7 +118,7 @@ pub fn main() anyerror!void {
     const all_kids = from u in users select u.age < 18 into all;
     const mean = from u in users select u.age into avg;
     var cities = from u in users select u.city into set(a) catch |err| { release(); by_city.deinit(a); old_first.deinit(a); names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };
-    io.println($"agg: {n_adults} {age_sum} {youngest.?} {oldest.?} {nobody == null} {first_l.?} {last_l.?} {any_kid} {all_kids} {mean.?:.1} {cities.len()}");
+    io.println($"agg: {n_adults} {age_sum} {youngest.!} {oldest.!} {nobody == null} {first_l.!} {last_l.!} {any_kid} {all_kids} {mean.!:.1} {cities.len()}");
     cities.deinit(a);
     release(); by_city.deinit(a);
     old_first.deinit(a);

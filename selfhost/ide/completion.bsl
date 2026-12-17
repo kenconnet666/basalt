@@ -114,11 +114,11 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
             },
             .var_decl => |v| {
                 const val: ?*ast.Node = v.value;
-                const k: SymbolKind = if (val != null and val.?.data == .container_type) switch (val.?.data.container_type.kind) {
+                const k: SymbolKind = if (val != null and val.!.data == .container_type) switch (val.!.data.container_type.kind) {
                     .enum_ => .enum_,
                     .union_ => .union_,
                     .struct_ => .struct_,
-                } else if (val != null and val.?.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
+                } else if (val != null and val.!.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
                 add(out, v.name, k);
             },
             else => {},
@@ -246,7 +246,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
-                const docs = if (probe.hit and an != null and an.?.known(it.decl)) doc_of(an.?, a, it.decl, it.kind, it.label) else "";
+                const docs = if (probe.hit and an != null and an.!.known(it.decl)) doc_of(an.!, a, it.decl, it.kind, it.label) else "";
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}") catch |err| { release(); probe.deinit(); return err; }, docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
@@ -288,7 +288,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
     io.write_file(io.blocking(), path, text) catch |err| { tmp.deinit(); arena.deinit(); return err; };
     var s = Session.init(ga);
-    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).? as u32 + delta;
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
     const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
     #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     const members = labels(a, completion(&s, a, path, text, at(".re;", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
@@ -299,7 +299,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     #expect(scope.index_of("await_all") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     const async_text = "import std.core.co;\nasync fn work() co.Task(void) { await_; }";
-    const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").? as u32 + 6) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").! as u32 + 6) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
     for form in wait_forms { (#expect(waits.index_of(form.name) != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }); }
     #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "inline ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "sqrt ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
@@ -323,27 +323,27 @@ test "LSP 的错误补全只列出标记枚举中的无歧义成员" {
 }
 
 fn check_error_members(s: *Session, a: mem.Allocator, tmp: *io.TempDir) anyerror!void {
-    const path = tmp.file(a, "app.bsl") catch |err| return err;
+    const path = try tmp.file(a, "app.bsl");
     const text = "const Kind = enum { normal };\nconst Disk = enum { missing, denied };\nconst Net = enum { timeout, denied };\nfn read() Kind | !Disk | !Net | null { return error.; }";
-    io.write_file(io.blocking(), path, text) catch |err| return err;
-    const at = text.index_of("error.").? as u32 + 6;
-    const names = labels(a, completion(s, a, path, text, at) catch |err| return err);
-    #expect(names.index_of("missing ") != null and names.index_of("timeout ") != null) catch |err| return err;
-    #expect(names.index_of("normal ") == null and names.index_of("denied ") == null) catch |err| return err;
+    try io.write_file(io.blocking(), path, text);
+    const at = text.index_of("error.").! as u32 + 6;
+    const names = labels(a, try completion(s, a, path, text, at));
+    try #expect(names.index_of("missing ") != null and names.index_of("timeout ") != null);
+    try #expect(names.index_of("normal ") == null and names.index_of("denied ") == null);
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
-        const doc = Text.init(a, "const m = a \\otim") catch |err| return err;
-        const l = symbols(a, doc, 17, .utf16).?;
-        #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗") catch |err| return err;
-        const r = l.items[0].text_edit.?.text_edit.range;
-        #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17) catch |err| return err;
-        #expect(symbols(a, Text.init(a, "x \\sub") catch |err| return err, 6, .utf16).?.items.len == 2) catch |err| return err; // subset、subseteq
-        #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";") catch |err| return err, 16, .utf16) == null) catch |err| return err; // 字符串里的 \\n 后面
-        #expect(symbols(a, Text.init(a, "const otim") catch |err| return err, 10, .utf16) == null) catch |err| return err;
+        const doc = try Text.init(a, "const m = a \\otim");
+        const l = symbols(a, doc, 17, .utf16).!;
+        try #expect(l.items.len == 1 and l.items[0].text_edit.!.text_edit.new_text == "⊗");
+        const r = l.items[0].text_edit.!.text_edit.range;
+        try #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17);
+        try #expect(symbols(a, try Text.init(a, "x \\sub"), 6, .utf16).!.items.len == 2); // subset、subseteq
+        try #expect(symbols(a, try Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
+        try #expect(symbols(a, try Text.init(a, "const otim"), 10, .utf16) == null);
     };
     const result = run_checks();
     arena.deinit();

@@ -16,7 +16,7 @@ fn script(name: []const u8, n: u32) co.Error!u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         step(name, i + 1);
-        co.yield_now() catch |err| return err;
+        try co.yield_now();
     }
     return n;
 }
@@ -28,7 +28,7 @@ fn step(name: []const u8, i: u32) void {
 
 fn inner(k: u32) co.Error!void {
     io.print($">inner {k}");
-    co.yield_now() catch |err| return err;
+    try co.yield_now();
 }
 
 // 协程里 resume 别的协程：别的让出时回到这里，不是回到最外面
@@ -71,7 +71,7 @@ fn deep() u64 {
 
 fn float_worker(x: f64) co.Error!f64 {
     var acc = x;
-    co.yield_now() catch |err| return err;
+    try co.yield_now();
     acc += 1.0;
     return acc;
 }
@@ -82,7 +82,7 @@ fn counter(n: *u32) co.Error!void {
 
 pub fn main() anyerror!void {
     // 按帧推进的脚本：每 resume 一次跑到下一个让出
-    var a = co.spawn(.{}, script, .{ "a", 3 as u32 }) catch |err| return err;
+    var a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
     io.print("script:");
     a.resume();
     a.resume();
@@ -125,14 +125,14 @@ pub fn main() anyerror!void {
         f2.resume();
         f1.resume();
         f2.resume();
-        const first_float = f1.result() catch |err| return err;
-        const second_float = f2.result() catch |err| return err;
+        const first_float = try f1.result();
+        const second_float = try f2.result();
         io.print($"unstarted: {hits != 0} | floats: {first_float} {second_float}\n");
 
         // 很多个（栈按页要、用完就还）
         var total: u32 = 0;
         for _ in [0..100000) {
-            var c = co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total}) catch |err| return err;
+            var c = try co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total});
             c.resume();
             c.deinit();
         }

@@ -23,7 +23,7 @@ fn put(dst: [*]u8, cap: usize, s: []const u8) void {
 fn lookup(a: mem.Allocator, pc: usize) List(Frame) {
     if (global == null) global = Symbolizer.init(mem.c_allocator());
     var frames: List(Frame) = .{};
-    if (!global.?.lookup(a, pc, &frames)) frames.clear();
+    if (!global.!.lookup(a, pc, &frames)) frames.clear();
     return frames;
 }
 

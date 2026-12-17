@@ -197,7 +197,7 @@ pub const Object(F: type, T: type) = struct {
     // 解析 JSON（std.core.json，按描述的类型直接解析）再校验：有不对的字段时返回 error.invalid，前 out.len 个记进 out；
     // 结果里的字符串、切片从 a 分配，用完 json.free(T, a, v)
     pub fn parse(self: *const Self, a: mem.Allocator, text: []const u8, out: []Issue) anyerror!T {
-        const v = json.parse(T, a, text, .{}) catch |err| return err;
+        const v = try json.parse(T, a, text, .{});
         if (self.check(&v, out) > 0) {
             json.free(T, a, v);
             return error.invalid;

@@ -98,7 +98,7 @@ const Gate = struct {
 var gate_for_once: ?*Gate = null;
 
 fn init_once() void {
-    _ = gate_for_once.?.inits.fetch_add(1, .relaxed);
+    _ = gate_for_once.!.inits.fetch_add(1, .relaxed);
 }
 
 fn gated(g: *Gate) void {
@@ -127,13 +127,13 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var s = Shared{};
     var ts: [4]thread.Thread(u64) = undefined;
-    for i in [0..4) { ts[i] = thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 }) catch |err| return err; }
+    for i in [0..4) { ts[i] = try thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 }); }
     var sum: u64 = 0;
     for *t in &ts { sum += t.join(); }
     io.println($"atomic {s.hits.load(.seq_cst)} sum {sum}");
     io.println($"mutex {s.plain} locked {s.stats.value} spin {s.spun}");
 
-    var r1 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
+    var r1 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
     var r2 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r1.deinit(); return err; };
     var r3 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r2.deinit(); r1.deinit(); return err; };
     var r4 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r3.deinit(); r2.deinit(); r1.deinit(); return err; };
@@ -145,7 +145,7 @@ pub fn main() anyerror!void {
     io.println($"rw {s.rw.value} readers {ok}");
 
     var q = Queue{};
-    var c = thread.spawn(a, .{}, consumer, .{&q}) catch |err| return err;
+    var c = try thread.spawn(a, .{}, consumer, .{&q});
     var p = thread.spawn(a, .{}, producer, .{&q}) catch |err| { c.deinit(); return err; };
     p.deinit();
     c.deinit();

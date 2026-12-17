@@ -35,7 +35,7 @@ pub const LineIndex = struct {
 
     // 行表从 a 分配
     pub fn init(a: mem.Allocator, s: []const u8) mem.Error!LineIndex {
-        return .{ .text = s, .starts = line_starts(a, s) catch |err| return err };
+        return .{ .text = s, .starts = try line_starts(a, s) };
     }
 
     pub fn count(self: LineIndex) u32 {
@@ -84,7 +84,7 @@ import std.core.testing;
 test "text.LineIndex：偏移和行列互换" {
     const a = testing.allocator();
     const src = "ab\r\n中文x\n\nend";
-    const ix = LineIndex.init(a, src) catch |err| return err;
+    const ix = try LineIndex.init(a, src);
     #expect(ix.count() == 4 and ix.starts[1] == 4) catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4) catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.col_of(10) == 3) catch |err| { mem.free(a, ix.starts); return err; }; // “中文”两个码点之后

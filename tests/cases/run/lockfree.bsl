@@ -90,7 +90,7 @@ fn stack_worker() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
-    mpmc = sync.MpmcQueue(u64).init(a, 1000) catch |err| return err; // 取整到 1024
+    mpmc = try sync.MpmcQueue(u64).init(a, 1000); // 取整到 1024
     var ts: [8]thread.Thread(void) = undefined;
     for i in [0..4) { ts[i] = thread.spawn(a, .{}, mpmc_producer, .{i as u64}) catch |err| { mpmc.deinit(a); return err; }; }
     for i in [4..8) { ts[i] = thread.spawn(a, .{}, mpmc_consumer, .{}) catch |err| { mpmc.deinit(a); return err; }; }
@@ -105,15 +105,15 @@ pub fn main() anyerror!void {
 
     ring = sync.SpscRing(u32).init(a, 64) catch |err| { small.deinit(a); mpmc.deinit(a); return err; };
     const run_main: Fn() anyerror!void = || => {
-        var p = thread.spawn(a, .{}, spsc_producer, .{}) catch |err| return err;
-        var c = thread.spawn(a, .{}, spsc_consumer, .{}) catch |err| return err;
+        var p = try thread.spawn(a, .{}, spsc_producer, .{});
+        var c = try thread.spawn(a, .{}, spsc_consumer, .{});
         p.join();
         c.join();
         io.println($"spsc {received} in order {in_order}");
 
         mpsc.init();
         var ps: [4]thread.Thread(void) = undefined;
-        for *t, i in &ps, [0..) { t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| return err; }
+        for *t, i in &ps, [0..) { t.* = try thread.spawn(a, .{}, mpsc_producer, .{i}); }
         var got: u64 = 0;
         var sum: u64 = 0;
         while (got < 40000) {
@@ -130,7 +130,7 @@ pub fn main() anyerror!void {
             stack.push(n);
         }
         var ws: [4]thread.Thread(void) = undefined;
-        for *t in &ws { t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| return err; }
+        for *t in &ws { t.* = try thread.spawn(a, .{}, stack_worker, .{}); }
         for *t in &ws { t.join(); }
         var count: u32 = 0;
         var total: u32 = 0;

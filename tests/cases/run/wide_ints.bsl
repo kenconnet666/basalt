@@ -60,7 +60,7 @@ pub fn main() void {
     var m: HashMap(u256, u32) = .{};
     m.put(heap.gpa(), c, 1).!;
     m.put(heap.gpa(), c + 1, 2).!;
-    io.print($"map: {m.get(c + 1).?}\n");
+    io.print($"map: {m.get(c + 1).!}\n");
 
     // 超过 512 位：一样是 LLVM 的整数
     var g: u1024 = 1;
@@ -77,7 +77,7 @@ pub fn main() void {
     var wm: HashMap(u1024, u32) = .{}; // 超过 512 位的键按字节哈希
     wm.put(heap.gpa(), g, 1).!;
     wm.put(heap.gpa(), g + 1, 2).!;
-    io.print($"wide map: {wm.get(g + 1).?} / {wm.get(g).?}\n");
+    io.print($"wide map: {wm.get(g + 1).!} / {wm.get(g).!}\n");
     wm.deinit(heap.gpa());
     m.deinit(heap.gpa());
 }

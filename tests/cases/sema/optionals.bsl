@@ -7,7 +7,7 @@ fn f(p: ?Point, n: i32, maybe: ?u8) void {
     _ = p.x; // #error(S002): write '?.x'
     _ = n?.x; // #error(S002): '?.' needs an optional on the left
     if (n) |v| _ = v; // #error(S002): a capture '|x|' needs an optional here
-    _ = n.?; // #error(S002): '.?' needs an optional
+    _ = n.!; // #error(S002): '.!' needs an error union or an optional
     if (n == null) {} // #error(S002): only an optional can be compared with 'null'
     if (maybe == maybe) {} // #error(S002): can't compare ?u8 with '=='
     if (maybe) |*m| m.* = 1; // #error(S009): can't assign through a constant

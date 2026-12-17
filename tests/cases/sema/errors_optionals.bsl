@@ -8,7 +8,7 @@ fn parse(s: []const u8) E!u32 {
 }
 
 fn plain() u32 {
-    const n = parse("1") catch |err| return err; // #error(S002): expected u32, found E
+    const n = try parse("1"); // #error(S002): 'try' passes the error to the caller
     return n;
 }
 
@@ -17,6 +17,6 @@ fn handle() void {
     const x: u32 = null; // #error(S002): 'null' needs an optional type
     const y: u32 = 5;
     _ = y orelse 0; // #error(S002): 'orelse' needs an optional
-    _ = y.?; // #error(S002): '.?' needs an optional
+    _ = y.!; // #error(S002): '.!' needs an error union or an optional
     _ = x;
 }

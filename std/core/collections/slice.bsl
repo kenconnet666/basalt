@@ -163,7 +163,7 @@ pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
 pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) mem.Error![]u8 {
     var n: usize = 0;
     for p, i in parts, [0..) { n += p.len + (if (i > 0) sep.len else 0); }
-    const out = mem.alloc(a, u8, n) catch |err| return err;
+    const out = try mem.alloc(a, u8, n);
     var at: usize = 0;
     for p, i in parts, [0..) {
         if (i > 0) {
@@ -317,13 +317,13 @@ test "找、数、比" {
     const xs = [_]u32{ 3, 1, 4, 1, 5 };
     const same = [_]u32{ 3, 1, 4, 1, 5 };
     const shorter = [_]u32{ 3, 1 };
-    #expect(contains(&xs, 4) and !contains(&xs, 9)) catch |err| return err;
-    #expect(index_of(&xs, 1).? == 1 and last_index_of(&xs, 1).? == 3) catch |err| return err;
-    #expect(count(&xs, 1) == 2) catch |err| return err;
-    #expect(eql(&xs, &same) and !eql(&xs, &shorter)) catch |err| return err;
-    #expect(min(&xs).? == 1 and max(&xs).? == 5 and sum(&xs) == 14) catch |err| return err;
+    try #expect(contains(&xs, 4) and !contains(&xs, 9));
+    try #expect(index_of(&xs, 1).! == 1 and last_index_of(&xs, 1).! == 3);
+    try #expect(count(&xs, 1) == 2);
+    try #expect(eql(&xs, &same) and !eql(&xs, &shorter));
+    try #expect(min(&xs).! == 1 and max(&xs).! == 5 and sum(&xs) == 14);
     const empty: []const u32 = &.{};
-    #expect(min(empty) == null) catch |err| return err;
+    try #expect(min(empty) == null);
 }
 
 test "原地改：反过来、填、排好" {
@@ -332,24 +332,24 @@ test "原地改：反过来、填、排好" {
     const ascending = [_]i32{ -2, 0, 3, 5, 9 };
     const descending = [_]i32{ 9, 5, 3, 0, -2 };
     reverse(&xs);
-    #expect(eql(&xs, &reversed)) catch |err| return err;
+    try #expect(eql(&xs, &reversed));
     sort(&xs);
-    #expect(eql(&xs, &ascending) and is_sorted(&xs)) catch |err| return err;
-    #expect(binary_search(&xs, 5).? == 3 and binary_search(&xs, 4) == null) catch |err| return err;
+    try #expect(eql(&xs, &ascending) and is_sorted(&xs));
+    try #expect(binary_search(&xs, 5).! == 3 and binary_search(&xs, 4) == null);
     sort_by(&xs, by_desc);
-    #expect(eql(&xs, &descending)) catch |err| return err;
+    try #expect(eql(&xs, &descending));
     fill(&xs, 7);
-    #expect(count(&xs, 7) == 5) catch |err| return err;
+    try #expect(count(&xs, 7) == 5);
     var names = [_][]const u8{ "pear", "apple", "fig", "apples" }; // 字符串按字节的字典序
     sort(&names);
-    #expect(names[0] == "apple" and names[1] == "apples" and names[3] == "pear" and is_sorted(&names)) catch |err| return err;
-    #expect(binary_search(&names, "fig").? == 2 and min(&names).? == "apple" and max(&names).? == "pear") catch |err| return err;
+    try #expect(names[0] == "apple" and names[1] == "apples" and names[3] == "pear" and is_sorted(&names));
+    try #expect(binary_search(&names, "fig").! == 2 and min(&names).! == "apple" and max(&names).! == "pear");
 }
 
 test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {
     const a = testing.allocator();
     const n: usize = 5000;
-    const xs = mem.alloc(a, u64, n) catch |err| return err;
+    const xs = try mem.alloc(a, u64, n);
     const run_checks: Fn() anyerror!void = || => {
         var seed: u64 = 12345;
         for *x in xs {
@@ -357,20 +357,20 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
             x.* = seed >> 40;
         }
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| return err;
+        try #expect(is_sorted(xs));
         fill(xs, 4);
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| return err;
+        try #expect(is_sorted(xs));
         for *x, i in xs, [0..) { x.* = i; }
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| return err;
+        try #expect(is_sorted(xs));
         reverse(xs);
         sort(xs);
-        #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1) catch |err| return err;
+        try #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1);
         // 递归的深度上限是 0：直接堆排序
         reverse(xs);
         heap(u64, Natural(u64), xs, .{});
-        #expect(is_sorted(xs)) catch |err| return err;
+        try #expect(is_sorted(xs));
     };
     const result = run_checks();
     mem.free(a, xs);

@@ -352,7 +352,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (cur) |idx| {
         const bp = &d.bps.items[idx];
         os_remove(d, bp);
-        set_rip(d, thread_handle(d), bp.addr, true) catch |err| return err;
+        try set_rip(d, thread_handle(d), bp.addr, true);
         d.stepping_over = bp.addr;
         for t, i in d.tids.items, [0..) {
             if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| { release_peers(d); return err; });
@@ -368,10 +368,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
             else => return ev,
         }
     } else if (single) {
-        set_rip(d, thread_handle(d), os_reg(d, .rip) catch |err| return err, true) catch |err| return err;
-        return wait_for(d, status) catch |err| return err;
+        try set_rip(d, thread_handle(d), try os_reg(d, .rip), true);
+        return try wait_for(d, status);
     }
-    return wait_for(d, status) catch |err| return err;
+    return try wait_for(d, status);
 }
 
 // 继续进程、等下一个事件；返回要报告的，中途的无关事件（加载 DLL、起线程、系统的第一个断点）自己处理掉
@@ -409,7 +409,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     if (bp_at(d, addr)) |i| {
                         const bp = &d.bps.items[i];
                         os_remove(d, bp);
-                        set_rip(d, thread_handle(d), bp.addr, null) catch |err| return err;
+                        try set_rip(d, thread_handle(d), bp.addr, null);
                         d.at_bp = bp.addr;
                         return .{ .breakpoint = bp.id };
                     }
@@ -424,7 +424,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     if (d.stepping_over) |stopped| { // 越过断点：插回去
                         d.stepping_over = null;
                         for *b in d.bps.items {
-                            if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
+                            if (b.addr == stopped) (try os_insert(d, b));
                         }
                     }
                     if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
@@ -437,7 +437,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 const tid = rd32(&ev, 8);
                 d.tids.push(d.a, tid) catch return error.out_of_memory;
                 d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
-                if (d.stepping_over != null) (park_thread(d, tid, d.thandles.items[^1]) catch |err| return err);
+                if (d.stepping_over != null) (try park_thread(d, tid, d.thandles.items[^1]));
                 const was = d.tid;
                 d.tid = tid;
                 for w in d.watches.items { set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; } // 新线程也要盯着
@@ -484,7 +484,7 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
     var keep = false;
     ;
     os_load_symbols(lib, path[0 .. size as usize]) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
-    for s in lib.image.?.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
+    for s in lib.image.!.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
     d.libraries.push(d.a, lib) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
     keep = true;
     if (!keep) {
@@ -521,19 +521,19 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
     const bytes = os_read_file(a, exe) orelse return error.launch_failed;
     d.files.push(a, bytes) catch return error.out_of_memory;
     d.image = pe.parse(a, bytes) catch return error.launch_failed;
-    if (!d.image.?.has_pdb) return error.no_symbols;
-    const pdb_bytes = os_read_file(a, d.image.?.pdb_path) orelse return error.no_symbols;
+    if (!d.image.!.has_pdb) return error.no_symbols;
+    const pdb_bytes = os_read_file(a, d.image.!.pdb_path) orelse return error.no_symbols;
     d.files.push(a, pdb_bytes) catch return error.out_of_memory;
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
-    if (d.pdb.?.age != d.image.?.age) return error.no_symbols;
-    for i in [0..16) { if (d.pdb.?.guid[i] != d.image.?.guid[i]) return error.no_symbols; }
+    if (d.pdb.!.age != d.image.!.age) return error.no_symbols;
+    for i in [0..16) { if (d.pdb.!.guid[i] != d.image.!.guid[i]) return error.no_symbols; }
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
     if (d.image == null or d.pdb == null) return false;
-    const img = &d.image.?;
-    const db = &d.pdb.?;
+    const img = &d.image.!;
+    const db = &d.pdb.!;
     if (addr < d.base or addr - d.base > 0xffffffff) return false;
     const spot = img.locate(#trunc(u32, addr - d.base)) orelse return false;
     return db.lookup_frames(out, spot.isect, spot.off, frames) catch false;
@@ -541,20 +541,20 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
 
 fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     if (d.image == null) return null;
-    const rva = d.image.?.rva_of(isect, off) orelse return null;
+    const rva = d.image.!.rva_of(isect, off) orelse return null;
     return d.base + rva;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
-    const spot = (d.pdb.?.find_function(name) catch return error.no_symbols) orelse return null;
+    const spot = (d.pdb.!.find_function(name) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, spot.off);
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: List(Spot) = .{};
-    const spot = (d.pdb.?.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) orelse { spots.deinit(a); return null; };
+    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) orelse { spots.deinit(a); return null; };
     for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch { spots.deinit(a); return error.out_of_memory; };
     }
@@ -564,7 +564,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
 }
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
-    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
+    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.!));
     return mem_read(d, addr, buf);
 }
 
@@ -576,7 +576,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         const loaded = unwind.load_module(d.a, m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
         d.mods.push(d.a, loaded) catch return error.out_of_memory;
     }
-    var regs = os_regs(d) catch |err| return err;
+    var regs = try os_regs(d);
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
     while (out.items.len < max) {
@@ -602,8 +602,8 @@ fn cv_register(code: u16) ?usize {
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
-    const spot = s.image.?.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
-    const db = &s.pdb.?;
+    const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
+    const db = &s.pdb.!;
     const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) orelse return error.not_found;
     var vals: List(LocalValue) = .{};
     var regs: ?unwind.Regs = null;
@@ -616,8 +616,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         if (l.reg) |code| {
             if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
             const ri = cv_register(code) orelse continue;
-            if (regs == null) regs = os_regs(d) catch |err| return err;
-            const bits = regs.?.r[ri];
+            if (regs == null) regs = try os_regs(d);
+            const bits = regs.!.r[ri];
             if (ref and bits == 0) continue;
             const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits) orelse continue;
             vals.push(out, value) catch return error.out_of_memory;
@@ -633,8 +633,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 base = rbp;
             } else {
                 if (!current) continue;
-                if (regs == null) regs = os_regs(d) catch |err| return err;
-                base = regs.?.r[ri];
+                if (regs == null) regs = try os_regs(d);
+                base = regs.!.r[ri];
             }
         } else {
             const base_kind = if (l.is_param) found.param_base else found.local_base;
@@ -653,26 +653,26 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
 
 pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
     if (d.pdb == null) return error.no_symbols;
-    return d.pdb.?.type_info(out, ti) catch return error.no_symbols;
+    return d.pdb.!.type_info(out, ti) catch return error.no_symbols;
 }
 
 pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
     if (d.pdb == null) return error.no_symbols;
-    return d.pdb.?.fields(out, ti) catch return error.no_symbols;
+    return d.pdb.!.fields(out, ti) catch return error.no_symbols;
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
 pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;
     if (entry < d.base) return null;
-    const spot = d.image.?.locate(#trunc(u32, entry - d.base)) orelse return null;
-    const off = (d.pdb.?.next_row_after(spot.isect, spot.off) catch return error.no_symbols) orelse return null;
+    const spot = d.image.!.locate(#trunc(u32, entry - d.base)) orelse return null;
+    const off = (d.pdb.!.next_row_after(spot.isect, spot.off) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, off);
 }
 
 // 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
-    for h in d.thandles.items { (set_watch_thread(d, w, on, h) catch |err| return err); }
+    for h in d.thandles.items { (try set_watch_thread(d, w, on, h)); }
 }
 
 fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {

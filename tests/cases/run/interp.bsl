@@ -27,7 +27,7 @@ const Point = struct {
 
     pub fn format(self: Point, w: io.Writer, spec: fmt.Spec) io.Error!void {
         _ = spec;
-        w.print($"({self.x}, {self.y})") catch |cause| return cause;
+        try w.print($"({self.x}, {self.y})");
     }
 };
 
@@ -57,7 +57,7 @@ fn get(ok: bool) E!u32 {
 }
 
 fn show(ok: bool) E!void {
-    io.print($"a {get(ok) catch |cause| return cause} b ");
+    io.print($"a {try get(ok)} b ");
 }
 
 pub fn main() void {

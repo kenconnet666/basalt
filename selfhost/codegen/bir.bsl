@@ -19,7 +19,7 @@ import .intrinsics;
 import .stmts;
 
 pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
-    var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
+    var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
     w.writer().print($"llvm fn {src.symbol} ({reason})\n").!;
 }
 
@@ -36,7 +36,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         arena.deinit();
         return true;
     };
-    var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
+    var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
     print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
     const root = debug.save(e);
@@ -48,14 +48,14 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
             if (scope.callee) |callee| {
                 frame = debug.nested(e, frame, callee, scope.span);
             } else {
-                frame.scope = debug.lexical(e, frame.scope.?, scope.span);
+                frame.scope = debug.lexical(e, frame.scope.!, scope.span);
             }
             out.scopes[i + 1] = frame;
         }
     }
-    out.blocks[0] = e.api.get_insert_block(e.b).?;
+    out.blocks[0] = e.api.get_insert_block(e.b).!;
     for p, i in src.params, [0..) {
-        out.values[f.blocks.items[0].params.items[i]] = e.load(e.locals.get(p).?, p.ty);
+        out.values[f.blocks.items[0].params.items[i]] = e.load(e.locals.get(p).!, p.ty);
     }
     // 以 CFG 的逆后序布置 LLVM 块，避免把循环出口插入尚未结束的局部变量作用域。
     for bb in order[1..] {
@@ -116,7 +116,7 @@ const Output = struct {
             if (e.cat(t) == .aggregate) {
                 // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
                 args[n] = e.new_slot(t, "arg");
-                e.store(args[n].?, t, arg);
+                e.store(args[n].!, t, arg);
             } else args[n] = arg.a;
             n += 1;
             if (arg.b) |aux| {
@@ -136,24 +136,24 @@ const Output = struct {
                 const info = e.declare(f).*;
                 if (info.c) |l| return cabi.c_call(e, l, ft, info.func, self.c_args(c), null);
                 const result = self.native_call(c, info.ty, info.func, info.sret, null);
-                e.param_attrs(e.last_call.?, true, f, info.sret, info.first);
+                e.param_attrs(e.last_call.!, true, f, info.sret, info.first);
                 return result;
             },
             .method => |m| {
                 const receiver = self.values[m.receiver];
-                const ptr = exprs.iface_method(e, receiver.b.?, m.slot);
+                const ptr = exprs.iface_method(e, receiver.b.!, m.slot);
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
-                return self.native_call(c, ty, ptr, sret, receiver.a.?);
+                return self.native_call(c, ty, ptr, sret, receiver.a.!);
             },
             .closure => |id| {
                 const callback = self.values[id];
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
-                return self.native_call(c, ty, callback.a.?, sret, callback.b.?);
+                return self.native_call(c, ty, callback.a.!, sret, callback.b.!);
             },
             .indirect => |id| {
-                const ptr = self.values[id].a.?;
+                const ptr = self.values[id].a.!;
                 if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, self.c_args(c), null);
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
@@ -170,34 +170,34 @@ const Output = struct {
             .variant => |p| {
                 const t = self.f.values.items[p.parent].ty;
                 elem = t.data.union_.variants.items[p.index].payload;
-                ptr = exprs.variant_addr(e, t, self.values[p.parent].a.?, p.index, loc.checked, v.span);
+                ptr = exprs.variant_addr(e, t, self.values[p.parent].a.!, p.index, loc.checked, v.span);
             },
             .optional => |id| {
                 const t = self.f.values.items[id].ty;
                 elem = t.data.optional;
-                ptr = exprs.optional_addr(e, t, self.values[id].a.?, loc.checked, self.is_volatile(id), v.span);
+                ptr = exprs.optional_addr(e, t, self.values[id].a.!, loc.checked, self.is_volatile(id), v.span);
             },
             .array => |id| {
                 const t = self.f.values.items[id].ty;
                 elem = t.data.array.elem;
-                ptr = exprs.array_element(e, t, self.values[id].a.?, self.values[loc.index.?].a.?, loc.checked, v.span);
+                ptr = exprs.array_element(e, t, self.values[id].a.!, self.values[loc.index.!].a.!, loc.checked, v.span);
             },
             .slot => |id| {
                 elem = self.f.values.items[id].ty;
-                ptr = self.values[id].a.?;
+                ptr = self.values[id].a.!;
             },
             .global => |g| {
-                elem = g.ty.?;
+                elem = g.ty.!;
                 ptr = exprs.global_address(e, g);
             },
             .value => |id| {
                 const t = self.f.values.items[id].ty;
-                elem = ir.element(t).?;
+                elem = ir.element(t).!;
                 const base = self.values[id];
-                ptr = base.a.?;
+                ptr = base.a.!;
                 if (loc.index) |index| {
-                    const i = self.values[index].a.?;
-                    if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.?, v.span);
+                    const i = self.values[index].a.!;
+                    if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.!, v.span);
                     ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
                 }
             },
@@ -216,8 +216,8 @@ const Output = struct {
     fn error_code(self: *Output, id: ir.Id) *llvm.Value {
         const t = self.f.values.items[id].ty;
         const v = self.values[id];
-        if (self.e.cat(t) == .aggregate) return self.e.read_status(t, v.a.?, false);
-        return v.b orelse v.a.?;
+        if (self.e.cat(t) == .aggregate) return self.e.read_status(t, v.a.!, false);
+        return v.b orelse v.a.!;
     }
 
     // 同一条 BIR 构造指令可以产生空指针、寄存器对或完整的内存值。失败和空值不能遗留上次循环的载荷。
@@ -277,7 +277,7 @@ const Output = struct {
             .slot => |s| {
                 // 形参沿用函数序言建立的槽。调试声明与指针始终指向真正的存储。
                 const l = s.local;
-                if (l.is_param) return .{ .a = e.locals.get(l).? };
+                if (l.is_param) return .{ .a = e.locals.get(l).! };
                 const slot = e.new_slot(v.ty, l.name);
                 if (l.align > e.align_of(v.ty)) e.api.set_alignment(slot, l.align);
                 if (s.init) |src| e.store(slot, v.ty, self.values[src]) else if (e.opts.checks) e.fill(slot, 0xAA, v.ty);
@@ -286,7 +286,7 @@ const Output = struct {
             },
             .address => |loc| return self.address(loc, v),
             .load => |id| {
-                const addr = self.values[id].a.?;
+                const addr = self.values[id].a.!;
                 const vol = self.is_volatile(id);
                 // 一般的聚合 load 只借地址，SSA 读必须在下一次可能改写源位置的指令之前取快照。
                 if (e.cat(v.ty) == .aggregate and !vol) {
@@ -306,7 +306,7 @@ const Output = struct {
             },
             .array_item => |item| {
                 const t = self.f.values.items[item.base].ty;
-                const ptr = exprs.array_element(e, t, self.values[item.base].a.?, self.values[item.index].a.?, item.checked, v.span);
+                const ptr = exprs.array_element(e, t, self.values[item.base].a.!, self.values[item.index].a.!, item.checked, v.span);
                 return e.load(ptr, v.ty);
             },
             .array_view => |id| {
@@ -323,7 +323,7 @@ const Output = struct {
             },
             .field => |p| {
                 const base = self.f.values.items[p.base].ty;
-                return e.load(e.field_addr(base, self.values[p.base].a.?, p.index), v.ty);
+                return e.load(e.field_addr(base, self.values[p.base].a.!, p.index), v.ty);
             },
             .variant => |u| {
                 const dst = result orelse e.new_slot(v.ty, "variant");
@@ -331,14 +331,14 @@ const Output = struct {
                 if (u.value) |id| e.store(exprs.variant_addr(e, v.ty, dst, u.index, false, v.span), self.f.values.items[id].ty, self.values[id]);
                 return .{ .a = dst };
             },
-            .tag => |id| return exprs.union_tag(e, self.f.values.items[id].ty, self.values[id].a.?),
+            .tag => |id| return exprs.union_tag(e, self.f.values.items[id].ty, self.values[id].a.!),
             .project => |p| {
                 const base = self.f.values.items[p.base].ty;
-                return e.load(exprs.variant_addr(e, base, self.values[p.base].a.?, p.index, p.checked, v.span), v.ty);
+                return e.load(exprs.variant_addr(e, base, self.values[p.base].a.!, p.index, p.checked, v.span), v.ty);
             },
             .store => |s| {
                 const ty = self.f.values.items[s.value].ty;
-                e.store_as(self.values[s.address].a.?, ty, self.values[s.value], self.is_volatile(s.address));
+                e.store_as(self.values[s.address].a.!, ty, self.values[s.value], self.is_volatile(s.address));
                 return .{};
             },
             .hash => |h| return .{ .a = exprs.hash_value(e, h.kind, self.values[h.input], if (h.other) |rhs| self.values[rhs].a else null) },
@@ -349,60 +349,60 @@ const Output = struct {
             .int_from_ptr => |id| return .{ .a = e.api.build_ptr_to_int(e.b, self.values[id].a, e.usize_t(), "") },
             .ptr_from_int => |id| return .{ .a = e.api.build_int_to_ptr(e.b, self.values[id].a, e.ptr_t(), "") },
             .offset => |o| {
-                const count = self.values[o.count].a.?;
-                return .{ .a = exprs.binop(e, if (o.subtract) .sub else .add, v.ty, self.values[o.base].a.?, count, self.f.values.items[o.count].ty, v.span) };
+                const count = self.values[o.count].a.!;
+                return .{ .a = exprs.binop(e, if (o.subtract) .sub else .add, v.ty, self.values[o.base].a.!, count, self.f.values.items[o.count].ty, v.span) };
             },
             .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .error_number, .enum_view => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
-                const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;
-                return exprs.slice_value(e, e.mem_type(v.ty.data.slice.elem), base.a.?, base.b, self.values[s.lo].a.?, hi, v.span);
+                const hi = if (s.hi) |id| self.values[id].a.! else base.b.!;
+                return exprs.slice_value(e, e.mem_type(v.ty.data.slice.elem), base.a.!, base.b, self.values[s.lo].a.!, hi, v.span);
             },
-            .enum_cast => |c| return exprs.enum_cast(e, self.values[c.value].a.?, self.f.values.items[c.value].ty, v.ty, c.checked, v.span),
-            .enum_name => |id| return exprs.enum_name(e, self.f.values.items[id].ty, self.values[id].a.?),
+            .enum_cast => |c| return exprs.enum_cast(e, self.values[c.value].a.!, self.f.values.items[c.value].ty, v.ty, c.checked, v.span),
+            .enum_name => |id| return exprs.enum_name(e, self.f.values.items[id].ty, self.values[id].a.!),
             .resize => |c| return exprs.resize(e, self.values[c.value], self.f.values.items[c.value].ty, v.ty, e.value_type(v.ty), c.checked, v.span),
             .int_to_float, .float_to_int_sat, .float_resize => |id| return exprs.float_cast(e, self.values[id], self.f.values.items[id].ty, v.ty, e.value_type(v.ty)),
             .bit_cast => |id| return .{ .a = e.api.build_bit_cast(e.b, self.values[id].a, e.value_type(v.ty), "") },
             .bool_to_int => |id| return .{ .a = e.api.build_z_ext(e.b, self.values[id].a, e.value_type(v.ty), "") },
             .none => return self.wrap(v.ty, null, e.bool_const(false), result),
             .some => |id| return self.wrap(v.ty, id, e.bool_const(true), result),
-            .has_at => |id| return .{ .a = e.read_status(self.f.values.items[id].ty, self.values[id].a.?, self.is_volatile(id)) },
+            .has_at => |id| return .{ .a = e.read_status(self.f.values.items[id].ty, self.values[id].a.!, self.is_volatile(id)) },
             .has => |id| {
                 const t = self.f.values.items[id].ty;
                 const opt = self.values[id];
-                if (e.cat(t) == .aggregate) return .{ .a = e.read_status(t, opt.a.?, false) };
+                if (e.cat(t) == .aggregate) return .{ .a = e.read_status(t, opt.a.!, false) };
                 return .{ .a = opt.b orelse e.api.build_is_not_null(e.b, opt.a, "") };
             },
             .unwrap => |u| {
                 const t = self.f.values.items[u.value].ty;
                 const opt = self.values[u.value];
                 if (e.cat(t) != .aggregate) return exprs.optional_value(e, opt, u.checked, v.span);
-                return e.load(exprs.optional_addr(e, t, opt.a.?, u.checked, false, v.span), v.ty);
+                return e.load(exprs.optional_addr(e, t, opt.a.!, u.checked, false, v.span), v.ty);
             },
             .unit, .uninitialized => return .{},
-            .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.?),
+            .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.!),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
             .success => |item| return self.wrap(v.ty, item, e.api.const_int(e.int_t(16), 0, 0), result),
-            .failure => |id| return self.wrap(v.ty, null, self.values[id].a.?, result),
+            .failure => |id| return self.wrap(v.ty, null, self.values[id].a.!, result),
             .is_error => |id| return .{ .a = e.api.build_i_cmp(e.b, .ne, self.error_code(id), e.api.const_int(e.int_t(16), 0, 0), "") },
             .error_code => |id| return .{ .a = self.error_code(id) },
             .payload => |id| {
                 const t = self.f.values.items[id].ty;
-                if (e.cat(t) == .aggregate) return e.load(e.part_addr(t, self.values[id].a.?, 0), v.ty);
+                if (e.cat(t) == .aggregate) return e.load(e.part_addr(t, self.values[id].a.!, 0), v.ty);
                 return .{ .a = self.values[id].a };
             },
             .assertion => |ex| {
-                const ok = self.values[ex.ok].a.?;
+                const ok = self.values[ex.ok].a.!;
                 if (ex.marked) |m| {
                     const ty = self.f.values.items[m.result].ty;
-                    return .{ .a = exprs.marked_assertion(e, v.span, ex.text, ok, ty, self.values[m.result].a.?, m.want) };
+                    return .{ .a = exprs.marked_assertion(e, v.span, ex.text, ok, ty, self.values[m.result].a.!, m.want) };
                 }
                 if (ex.kind == .plain) return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, .eq, ok, .{}, .{}) };
                 const cmp = self.f.values.items[ex.ok].op.cmp;
                 return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, cmp.op, ok, self.values[cmp.lhs], self.values[cmp.rhs]) };
             },
             .same_len => |l| {
-                stmts.same_len(e, self.values[l.first].a.?, self.values[l.other].a.?, v.span);
+                stmts.same_len(e, self.values[l.first].a.!, self.values[l.other].a.!, v.span);
                 return .{};
             },
             .trace => |begin| {
@@ -420,21 +420,21 @@ const Output = struct {
                 return .{ .a = e.api.const_bit_cast(raw, ty) };
             },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
-            .unary => |u| return .{ .a = exprs.unary(e, u.op, v.ty, self.values[u.operand].a.?, v.span) },
-            .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).?) },
+            .unary => |u| return .{ .a = exprs.unary(e, u.op, v.ty, self.values[u.operand].a.!, v.span) },
+            .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).!) },
             .iface => |it| return exprs.iface_value(e, self.values[it.context].a, it.table, it.slots),
             .closure => |c| return .{ .a = e.declare(c.func).func, .b = if (c.context) |ctx| self.values[ctx].a else e.null_ptr() },
             .call => |c| return self.call(c),
             .binary => |s| {
-                const lhs = self.values[s.lhs].a.?;
-                const rhs = self.values[s.rhs].a.?;
+                const lhs = self.values[s.lhs].a.!;
+                const rhs = self.values[s.rhs].a.!;
                 if (s.checked) return intrinsics.checked_result(e, v.ty, s.op, lhs, rhs);
                 return .{ .a = exprs.binop(e, s.op, v.ty, lhs, rhs, self.f.values.items[s.rhs].ty, v.span) };
             },
             .cmp => |c| {
                 const ty = self.f.values.items[c.lhs].ty;
                 if (ty.data == .slice) return .{ .a = exprs.str_equal(e, c.op, self.values[c.lhs], self.values[c.rhs]) };
-                return .{ .a = exprs.scalar_compare(e, c.op, ty, self.values[c.lhs].a.?, self.values[c.rhs].a.?) };
+                return .{ .a = exprs.scalar_compare(e, c.op, ty, self.values[c.lhs].a.!, self.values[c.rhs].a.!) };
             },
             .bind => |d| {
                 const value = self.values[d.value];
@@ -466,7 +466,7 @@ const Output = struct {
             const phi = self.values[params[i]];
             e.api.add_incoming(phi.a, &arg, &from, 1);
             if (phi.b) |aux| {
-                arg[0] = self.values[id].b.?;
+                arg[0] = self.values[id].b.!;
                 e.api.add_incoming(aux, &arg, &from, 1);
             }
         }
@@ -487,7 +487,7 @@ const Output = struct {
         const b = &self.f.blocks.items[bb];
         e.at_end(self.blocks[bb]);
         for id in b.params.items {
-            if (self.incoming.get(id)) |slot| e.copy(self.values[id].a.?, slot, self.f.values.items[id].ty);
+            if (self.incoming.get(id)) |slot| e.copy(self.values[id].a.!, slot, self.f.values.items[id].ty);
         }
         for id, i in b.body.items, [0..) {
             // 最后构造后直接返回的聚合值可写入调用方的返回槽。
@@ -508,7 +508,7 @@ const Output = struct {
                 const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len).!;
                 for cs, i in sw.cases, [0..) { targets[i] = self.blocks[cs.target]; }
                 const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
-                stmts.switch_dispatch(e, self.values[sw.subject].a.?, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
+                stmts.switch_dispatch(e, self.values[sw.subject].a.!, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },
             .call_exit => |c| _ = self.call(c),
             .trap => intrinsics.trap(e),

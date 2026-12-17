@@ -49,7 +49,7 @@ fn run(entry: Resume) anyerror!void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
     const result: anyerror!void = if (lib.symbol(Resume, "sequence.series")) |entry| run(entry) else error.no_symbol;
     lib.deinit();

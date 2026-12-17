@@ -19,7 +19,7 @@ const Point = struct { x: i32, y: i32 };
 
 test "放了就没事" {
     const a = testing.allocator();
-    const buf = mem.alloc(a, u8, 16) catch |err| return err;
+    const buf = try mem.alloc(a, u8, 16);
     mem.set(buf, 7);
     #expect(buf[3] == 7) catch |err| { mem.free(a, buf); return err; };
     const copy = mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, buf); return err; };
@@ -29,8 +29,8 @@ test "放了就没事" {
     var xs = mem.alloc(a, u32, 2) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
     xs = mem.realloc(a, xs, 100) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        #expect(xs.len == 100) catch |err| return err;
-        #expect((mem.alloc(a, u64, 0) catch |err| return err).len == 0) catch |err| return err;
+        try #expect(xs.len == 100);
+        try #expect((try mem.alloc(a, u64, 0)).len == 0);
     };
     const result = run_checks();
     mem.free(a, xs);
@@ -42,13 +42,13 @@ test "放了就没事" {
 
 test "忘了放" {
     const a = testing.allocator();
-    const s = mem.dupe(a, u8, "hello") catch |err| return err;
-    #expect(s.len == 5) catch |err| return err;
+    const s = try mem.dupe(a, u8, "hello");
+    try #expect(s.len == 5);
 }
 
 test "按字节的" {
-    #expect("basalt".index_of_byte('a').? == 1) catch |err| return err;
-    #expect(mem.align_forward(13, 8) == 16) catch |err| return err;
+    try #expect("basalt".index_of_byte('a').! == 1);
+    try #expect(mem.align_forward(13, 8) == 16);
 }
 
 test "arena" {
@@ -57,15 +57,15 @@ test "arena" {
         const a = arena.allocator();
         var total: usize = 0;
         for i in [0..1000) {
-            const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| return err;
+            const xs = try mem.alloc(a, u64, i % 7 + 1);
             xs[0] = i;
             total += xs.len;
         }
-        #expect(total == 3997) catch |err| return err;
-        const big = mem.alloc(a, u8, 100_000) catch |err| return err; // 比块大：单独一块
+        try #expect(total == 3997);
+        const big = try mem.alloc(a, u8, 100_000); // 比块大：单独一块
         big[99_999] = 1;
         arena.reset();
-        const again = mem.alloc(a, u32, 4) catch |err| return err;
+        const again = try mem.alloc(a, u32, 4);
         again[3] = 9;
     };
     const result = run_checks();
@@ -77,28 +77,28 @@ test "固定缓冲" {
     var buf: [64]u8 = undefined;
     var fb = mem.FixedBuffer.init(&buf);
     const a = fb.allocator();
-    const xs = mem.alloc(a, u8, 32) catch |err| return err;
-    #expect(fb.end == 32) catch |err| return err;
+    const xs = try mem.alloc(a, u8, 32);
+    try #expect(fb.end == 32);
     mem.free(a, xs); // 最后一块：收回
-    #expect(fb.end == 0) catch |err| return err;
-    _ = mem.alloc(a, u8, 60) catch |err| return err;
-    #expect_error(error.out_of_memory, mem.alloc(a, u8, 8)) catch |err| return err;
+    try #expect(fb.end == 0);
+    _ = try mem.alloc(a, u8, 60);
+    try #expect_error(error.out_of_memory, mem.alloc(a, u8, 8));
     fb.reset();
-    const ys = mem.alloc(a, u16, 4) catch |err| return err;
-    #expect(ys.len == 4) catch |err| return err;
+    const ys = try mem.alloc(a, u16, 4);
+    try #expect(ys.len == 4);
 }
 
 test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
-        var last: *Point = pool.create() catch |err| return err;
+        var last: *Point = try pool.create();
         for i in [0..200) {
-            last = pool.create() catch |err| return err;
+            last = try pool.create();
             last.* = .{ .x = i as i32, .y = 0 };
         }
         pool.destroy(last);
-        const again = pool.create() catch |err| return err;
-        #expect(again == last) catch |err| return err; // 放回去的先用
+        const again = try pool.create();
+        try #expect(again == last); // 放回去的先用
     };
     const result = run_checks();
     pool.deinit();
@@ -127,7 +127,7 @@ const Counting = struct {
 test "自己写的分配器" {
     var counting = Counting{ .inner = testing.allocator() };
     const a = &counting as mem.Allocator;
-    const s = mem.dupe(a, u8, "abc") catch |err| return err;
+    const s = try mem.dupe(a, u8, "abc");
     mem.free(a, s);
-    #expect(counting.count == 1) catch |err| return err;
+    try #expect(counting.count == 1);
 }

@@ -411,39 +411,39 @@ fn serve(ep: *Endpoint, h: Handler, req: *Request) void {
 }
 
 fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Error!void {
-    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
-    w.write(id.text) catch |cause| return cause;
-    w.write(",\"result\":") catch |cause| return cause;
-    json.write_with(w, result, opts) catch |cause| return cause;
+    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
+    try w.write(id.text);
+    try w.write(",\"result\":");
+    try json.write_with(w, result, opts);
     return w.write("}");
 }
 
 fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, data: $D, opts: json.Options) io.Error!void {
-    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
-    w.write(id.text) catch |cause| return cause;
-    w.print($",\"error\":{{\"code\":{code},\"message\":") catch |cause| return cause;
-    json.write_string(w, message) catch |cause| return cause;
-    w.write(",\"data\":") catch |cause| return cause;
-    json.write_with(w, data, opts) catch |cause| return cause;
+    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
+    try w.write(id.text);
+    try w.print($",\"error\":{{\"code\":{code},\"message\":");
+    try json.write_string(w, message);
+    try w.write(",\"data\":");
+    try json.write_with(w, data, opts);
     return w.write("}}");
 }
 
 fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Error!void {
-    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
-    w.write(id.text) catch |cause| return cause;
-    w.print($",\"error\":{{\"code\":{code},\"message\":") catch |cause| return cause;
-    json.write_string(w, message) catch |cause| return cause;
+    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
+    try w.write(id.text);
+    try w.print($",\"error\":{{\"code\":{code},\"message\":");
+    try json.write_string(w, message);
     return w.write("}}");
 }
 
 // 请求（id 不空）或通知
 fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) io.Error!void {
-    w.write("{\"jsonrpc\":\"2.0\",") catch |cause| return cause;
-    if (id) |n| (w.print($"\"id\":{n},") catch |cause| return cause);
-    w.write("\"method\":") catch |cause| return cause;
-    json.write_string(w, method) catch |cause| return cause;
-    w.write(",\"params\":") catch |cause| return cause;
-    json.write_with(w, params, opts) catch |cause| return cause;
+    try w.write("{\"jsonrpc\":\"2.0\",");
+    if (id) |n| (try w.print($"\"id\":{n},"));
+    try w.write("\"method\":");
+    try json.write_string(w, method);
+    try w.write(",\"params\":");
+    try json.write_with(w, params, opts);
     return w.write("}");
 }
 
@@ -517,16 +517,16 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
         var sum: i64 = 0;
         var codes: [8]i64 = undefined;
         var ncodes: usize = 0;
-        while (r.next(a, .content_length) catch |cause| return cause) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
+        while (try r.next(a, .content_length)) |body| {
+            const s = try json.parse(Seen, al, body, .{});
             if (s.result) |res| sum += res.integer;
             if (s.error_) |e| {
                 codes[ncodes] = e.code;
                 ncodes += 1;
             }
         }
-        #expect(sum == 5) catch |cause| return cause;
-        #expect(ncodes == 4) catch |cause| return cause;
+        try #expect(sum == 5);
+        try #expect(ncodes == 4);
         var want = [_]bool{ false, false, false, false };
         for c in codes[0..ncodes] {
             if (c == method_not_found) want[0] = true;
@@ -534,7 +534,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
             if (c == parse_error) want[2] = true;
             if (c == invalid_request) want[3] = true;
         }
-        #expect(want[0] and want[1] and want[2] and want[3]) catch |cause| return cause;
+        try #expect(want[0] and want[1] and want[2] and want[3]);
     };
     const result_value = run_checks();
     r.deinit(a);
@@ -613,22 +613,22 @@ fn run_ep(ep: *Endpoint, h: Handler) void {
 test "call：发请求等回复（结果和对面的错误）；call_detached 不等，回复丢掉" {
     const a = testing.allocator();
     const fs = io.blocking();
-    var q = io.Queue([]u8).init(a, 16) catch |cause| return cause;
+    var q = try io.Queue([]u8).init(a, 16);
     var echo = Echo{ .fs, .a, .back = &q };
     var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
     const run_checks: Fn() anyerror!void = || => {
         var g = io.Group.init(fs, a);
-        g.spawn(run_ep, .{ &ep, &calc as Handler }) catch |cause| return cause;
-        const r1 = ep.call(a, "double", 21 as i64, i64) catch |cause| return cause;
-        #expect(r1 == .ok and r1.ok == 42) catch |cause| return cause;
-        const r2 = ep.call(a, "triple", 1 as i64, i64) catch |cause| return cause;
-        #expect(r2 == .err and r2.err.code == method_not_found) catch |cause| return cause;
+        try g.spawn(run_ep, .{ &ep, &calc as Handler });
+        const r1 = try ep.call(a, "double", 21 as i64, i64);
+        try #expect(r1 == .ok and r1.ok == 42);
+        const r2 = try ep.call(a, "triple", 1 as i64, i64);
+        try #expect(r2 == .err and r2.err.code == method_not_found);
         if (r2 == .err) mem.free(a, r2.err.message);
-        ep.call_detached("double", 5 as i64) catch |cause| return cause; // 回复到了丢掉，不打乱后面的
-        const r3 = ep.call(a, "double", 7 as i64, i64) catch |cause| return cause;
-        #expect(r3 == .ok and r3.ok == 14) catch |cause| return cause;
+        try ep.call_detached("double", 5 as i64); // 回复到了丢掉，不打乱后面的
+        const r3 = try ep.call(a, "double", 7 as i64, i64);
+        try #expect(r3 == .ok and r3.ok == 14);
         q.close(fs);
         g.wait();
     };

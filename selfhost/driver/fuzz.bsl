@@ -30,7 +30,7 @@ pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?
     var msg: List(u8) = .{};
     msg.append_slice(al, fmt.alloc_print(al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}").!).!;
     if (found.items.len != 0) msg.append_slice(al, "; pick one with -- <part of its name>:").!;
-    for f in found.items { msg.append_slice(al, fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.?.name}\"").!).!; }
+    for f in found.items { msg.append_slice(al, fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.!.name}\"").!).!; }
     io.eprintln(msg.items);
     msg.deinit(al);
     found.deinit(al);

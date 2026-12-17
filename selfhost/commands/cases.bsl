@@ -160,12 +160,12 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     }
     for i in serial.items {
         results[i] = one(root, files[i], cfg);
-        pool.show(results[i].?);
+        pool.show(results[i].!);
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
     if (files.len > 20) {
         var order: List(Took) = .{};
-        for r, i in results, [0..) { order.push(al, .{ .seconds = r.?.seconds, .i }).!; }
+        for r, i in results, [0..) { order.push(al, .{ .seconds = r.!.seconds, .i }).!; }
         order.items.sort_by(|x, y| => x.seconds > y.seconds);
         for t in order.items[0..#min(10, order.items.len)] {
             if (t.seconds < 2) break;
@@ -174,7 +174,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
         }
         order.deinit(al);
     }
-    for r in results { mem.free(heap.gpa(), r.?.text); }
+    for r in results { mem.free(heap.gpa(), r.!.text); }
     const exit_value: Tally = pool.tally;
     threads.deinit(al);
     serial.deinit(al);
@@ -204,7 +204,7 @@ const Pool = struct {
             const r = one(self.root, self.files[i], self.cfg);
             var g = self.mu.lock();
             self.results[i] = r;
-            while (self.shown < self.order.len and self.results[self.order[self.shown]] != null) : (self.shown += 1) self.show(self.results[self.order[self.shown]].?);
+            while (self.shown < self.order.len and self.results[self.order[self.shown]] != null) : (self.shown += 1) self.show(self.results[self.order[self.shown]].!);
             g.deinit();
         }
     }
@@ -615,8 +615,8 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
     var out = Capture{ .a };
     var err = Capture{ .a };
-    var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.? }) catch null;
-    var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.? }) catch null;
+    var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.! }) catch null;
+    var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.! }) catch null;
     var edits: usize = 0;
     var code: i32 = 0;
     var timed_out = false;
@@ -640,8 +640,8 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     }
     if (t1) |*t| t.join();
     if (t2) |*t| t.join();
-    blk.close(child.stdout.?);
-    blk.close(child.stderr.?);
+    blk.close(child.stdout.!);
+    blk.close(child.stderr.!);
     const got = fmt.alloc_print(al, $"{out.text()}{err.text()}").!;
     var ok = true;
     if (code != sp.exit_code as i32 or timed_out) {
@@ -716,9 +716,9 @@ const Capture = struct {
 import std.core.testing;
 
 test "外部运行器按秒读进程上限，无效输入仍保留宿主的保护时限" {
-    #expect(runner_timeout(null) == 60 and runner_timeout("0") == 60) catch |err| return err;
-    #expect(runner_timeout("-1") == 60 and runner_timeout("abc") == 60) catch |err| return err;
-    #expect(runner_timeout("1") == 1 and runner_timeout("600") == 600) catch |err| return err;
+    try #expect(runner_timeout(null) == 60 and runner_timeout("0") == 60);
+    try #expect(runner_timeout("-1") == 60 and runner_timeout("abc") == 60);
+    try #expect(runner_timeout("1") == 1 and runner_timeout("600") == 600);
 }
 
 @tag(.slow, .serial) // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"

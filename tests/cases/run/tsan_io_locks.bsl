@@ -31,8 +31,8 @@ fn b_then_a() void {
 
 pub fn main() anyerror!void {
     const al = mem.c_allocator();
-    var t1 = thread.spawn(al, .{}, a_then_b, .{}) catch |err| return err;
+    var t1 = try thread.spawn(al, .{}, a_then_b, .{});
     t1.join();
-    var t2 = thread.spawn(al, .{}, b_then_a, .{}) catch |err| return err;
+    var t2 = try thread.spawn(al, .{}, b_then_a, .{});
     t2.join();
 }

@@ -35,9 +35,9 @@ pub const Suspension = struct {
             return #checked_add(s.base, at);
         }
         if (s.image == null or s.pdb == null or relative > 0xffffffff) return null;
-        const start = s.image.?.locate(relative as u32) orelse return null;
-        const spot = (s.pdb.?.coro_site(start.isect, start.off, label) catch return null) orelse return null;
-        const rva = s.image.?.rva_of(spot.isect, spot.off) orelse return null;
+        const start = s.image.!.locate(relative as u32) orelse return null;
+        const spot = (s.pdb.!.coro_site(start.isect, start.off, label) catch return null) orelse return null;
+        const rva = s.image.!.rva_of(spot.isect, spot.off) orelse return null;
         return #checked_add(s.base, rva as u64);
     }
 
@@ -74,11 +74,11 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) Debu
     const run_suspended_locals: Fn() DebugError![]LocalValue = || => {
         if (s.dwarf) |*dw| {
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
-            for v in vars { (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect) catch |err| return err); }
+            for v in vars { (try append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect)); }
         } else if (s.pdb != null and s.image != null and pc <= 0xffffffff) {
-            const spot = s.image.?.locate(pc as u32) orelse return error.not_found;
-            const vars = (s.pdb.?.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
-            for v in vars.items { (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect) catch |err| return err); }
+            const spot = s.image.!.locate(pc as u32) orelse return error.not_found;
+            const vars = (s.pdb.!.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+            for v in vars.items { (try append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect)); }
         }
         return result.to_owned_slice(out) catch return error.out_of_memory;
     };

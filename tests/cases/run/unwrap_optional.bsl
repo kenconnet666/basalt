@@ -9,7 +9,7 @@ fn find(x: u32) ?u32 {
     return x;
 }
 
-const c = find(2).!;
+const c = comptime find(2).!;
 
 pub fn main() void {
     io.println($"{find(1).! + c}");

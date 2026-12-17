@@ -15,8 +15,8 @@ fn bump() void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var t1 = thread.spawn(a, .{}, bump, .{}) catch |err| return err;
-    var t2 = thread.spawn(a, .{}, bump, .{}) catch |err| return err;
+    var t1 = try thread.spawn(a, .{}, bump, .{});
+    var t2 = try thread.spawn(a, .{}, bump, .{});
     t1.join();
     t2.join();
 }

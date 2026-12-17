@@ -529,7 +529,7 @@ fn degraded_work(fs: Io, a: mem.Allocator, ok: *bool) void {
 // 平常走不到这条路，这里把环换成“没有”（同 io_uring_setup 失败时）跑一遍
 test "事件版：没有 io_uring 时自动退回，照样能用" {
     const a = testing.allocator();
-    var ev = Evented.init(a, .{}) catch |cause| return cause;
+    var ev = try Evented.init(a, .{});
     ev.os.ring.deinit();
     ev.os.ring = Uring.none();
     var ok = false;

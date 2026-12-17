@@ -221,10 +221,10 @@ import std.core.time;
 // 同一时钟刻度可能有并行用例启动。只使用这次调用亲自创建的目录。
 fn fix_test_dir(al: mem.Allocator, stamp: u64) anyerror![]const u8 {
     const fs = io.blocking();
-    fs.make_path("basalt-out") catch |err| return err;
+    try fs.make_path("basalt-out");
     var index: usize = 0;
     while (true) : (index += 1) {
-        const dir = fmt.alloc_print(al, $"basalt-out/fix-test-{stamp}-{index}") catch |err| return err;
+        const dir = try fmt.alloc_print(al, $"basalt-out/fix-test-{stamp}-{index}");
         fs.make_dir(dir) catch |err| {
             mem.free(al, dir);
             if (err != error.already_exists) return err;
@@ -268,7 +268,7 @@ test "basalt fix：具名函数写出函数体，保留显式字段、类型、�
     };
     const ok = got == after;
     arena.deinit();
-    #expect(ok) catch |err| return err;
+    try #expect(ok);
 }
 
 test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" {
@@ -298,7 +298,7 @@ test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" 
     };
     const ok = got == after;
     arena.deinit();
-    #expect(ok) catch |err| return err;
+    try #expect(ok);
 }
 
 test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
@@ -318,26 +318,26 @@ test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
     io.blocking().delete(first) catch {};
     io.blocking().delete(second) catch {};
     arena.deinit();
-    #expect(separate) catch |err| return err;
+    try #expect(separate);
 }
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
 fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) anyerror![]const u8 {
-    const dir = fix_test_dir(al, time.Instant.now().ns) catch |err| return err;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
     const result = fix_in_dir(a, al, dir, before, clean);
-    io.blocking().delete_tree(al, dir) catch |err| return err;
+    try io.blocking().delete_tree(al, dir);
     return result;
 }
 
 fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []const u8, clean: bool) anyerror![]const u8 {
-    const file = fmt.alloc_print(al, $"{dir}/app.bsl") catch |err| return err;
-    io.write_file(io.blocking(), file, before) catch |err| return err;
-    #expect(fix_cmd(a, &.{ "--check", file }) == 1) catch |err| return err;
-    #expect(fix_cmd(a, &.{file}) == 0) catch |err| return err;
-    const after = io.read_file(io.blocking(), al, file) catch |err| return err;
-    #expect(fix_cmd(a, &.{ "--check", file }) == 0) catch |err| return err; // 改完没有要改的了
-    if (clean) (#expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok) catch |err| return err);
+    const file = try fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{ "--check", file }) == 1);
+    try #expect(fix_cmd(a, &.{file}) == 0);
+    const after = try io.read_file(io.blocking(), al, file);
+    try #expect(fix_cmd(a, &.{ "--check", file }) == 0); // 改完没有要改的了
+    if (clean) (try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok));
     return after;
 }
 

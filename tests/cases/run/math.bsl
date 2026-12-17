@@ -91,7 +91,7 @@ pub fn main() void {
     const dq = D.quat_axis_angle(.{ 0, 0, 1 }, D.radians(90));
     const dhalf = D.quat_rotate(D.quat_slerp(D.quat_identity, dq, 0.5), .{ 1, 0, 0 });
     const dm = D.Mat4{ 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 1, 2, 3, 1 };
-    const dinv = D.inverse4(dm).?;
+    const dinv = D.inverse4(dm).!;
     const round_trip = dm * dinv;
     io.println($"f64 {#round(tiny * 1e15) * 1e-15} {tiny > 0} {dhalf.x:.12} inverse {if (D.approx_eq(round_trip[0, 0], 1, 1e-12) and D.approx_eq(round_trip[3, 0], 0, 1e-12)) "ok" else "bad"}");
 }

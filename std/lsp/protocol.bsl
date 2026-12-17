@@ -4697,7 +4697,7 @@ pub const Definition = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!Definition {
         const m = p.mark();
         if (p.read(Location)) |v| return Definition{ .location = v } else |_| p.reset(m);
-        return Definition{ .location_array = p.read([]const Location) catch |err| return err };
+        return Definition{ .location_array = try p.read([]const Location) };
     }
 };
 
@@ -4708,7 +4708,7 @@ pub const Declaration = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!Declaration {
         const m = p.mark();
         if (p.read(Location)) |v| return Declaration{ .location = v } else |_| p.reset(m);
-        return Declaration{ .location_array = p.read([]const Location) catch |err| return err };
+        return Declaration{ .location_array = try p.read([]const Location) };
     }
 };
 
@@ -4721,7 +4721,7 @@ pub const InlineValue = union(enum) {
         const m = p.mark();
         if (p.read(InlineValueText)) |v| return InlineValue{ .inline_value_text = v } else |_| p.reset(m);
         if (p.read(InlineValueVariableLookup)) |v| return InlineValue{ .inline_value_variable_lookup = v } else |_| p.reset(m);
-        return InlineValue{ .inline_value_evaluatable_expression = p.read(InlineValueEvaluatableExpression) catch |err| return err };
+        return InlineValue{ .inline_value_evaluatable_expression = try p.read(InlineValueEvaluatableExpression) };
     }
 };
 
@@ -4732,7 +4732,7 @@ pub const DocumentDiagnosticReport = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DocumentDiagnosticReport {
         const m = p.mark();
         if (p.read(RelatedFullDocumentDiagnosticReport)) |v| return DocumentDiagnosticReport{ .related_full_document_diagnostic_report = v } else |_| p.reset(m);
-        return DocumentDiagnosticReport{ .related_unchanged_document_diagnostic_report = p.read(RelatedUnchangedDocumentDiagnosticReport) catch |err| return err };
+        return DocumentDiagnosticReport{ .related_unchanged_document_diagnostic_report = try p.read(RelatedUnchangedDocumentDiagnosticReport) };
     }
 };
 
@@ -4743,7 +4743,7 @@ pub const DocumentDiagnosticReportProgress = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DocumentDiagnosticReportProgress {
         const m = p.mark();
         if (p.read(DocumentDiagnosticReport)) |v| return DocumentDiagnosticReportProgress{ .document_diagnostic_report = v } else |_| p.reset(m);
-        return DocumentDiagnosticReportProgress{ .document_diagnostic_report_partial_result = p.read(DocumentDiagnosticReportPartialResult) catch |err| return err };
+        return DocumentDiagnosticReportProgress{ .document_diagnostic_report_partial_result = try p.read(DocumentDiagnosticReportPartialResult) };
     }
 };
 
@@ -4756,7 +4756,7 @@ pub const PrepareRenameResult = union(enum) {
         const m = p.mark();
         if (p.read(Range)) |v| return PrepareRenameResult{ .range = v } else |_| p.reset(m);
         if (p.read(PrepareRenamePlaceholder)) |v| return PrepareRenameResult{ .prepare_rename_placeholder = v } else |_| p.reset(m);
-        return PrepareRenameResult{ .prepare_rename_default_behavior = p.read(PrepareRenameDefaultBehavior) catch |err| return err };
+        return PrepareRenameResult{ .prepare_rename_default_behavior = try p.read(PrepareRenameDefaultBehavior) };
     }
 };
 
@@ -4767,7 +4767,7 @@ pub const ProgressToken = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ProgressToken {
         const m = p.mark();
         if (p.read(i32)) |v| return ProgressToken{ .integer = v } else |_| p.reset(m);
-        return ProgressToken{ .string = p.read([]const u8) catch |err| return err };
+        return ProgressToken{ .string = try p.read([]const u8) };
     }
 };
 
@@ -4778,7 +4778,7 @@ pub const WorkspaceDocumentDiagnosticReport = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!WorkspaceDocumentDiagnosticReport {
         const m = p.mark();
         if (p.read(WorkspaceFullDocumentDiagnosticReport)) |v| return WorkspaceDocumentDiagnosticReport{ .workspace_full_document_diagnostic_report = v } else |_| p.reset(m);
-        return WorkspaceDocumentDiagnosticReport{ .workspace_unchanged_document_diagnostic_report = p.read(WorkspaceUnchangedDocumentDiagnosticReport) catch |err| return err };
+        return WorkspaceDocumentDiagnosticReport{ .workspace_unchanged_document_diagnostic_report = try p.read(WorkspaceUnchangedDocumentDiagnosticReport) };
     }
 };
 
@@ -4789,7 +4789,7 @@ pub const TextDocumentContentChangeEvent = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!TextDocumentContentChangeEvent {
         const m = p.mark();
         if (p.read(TextDocumentContentChangePartial)) |v| return TextDocumentContentChangeEvent{ .text_document_content_change_partial = v } else |_| p.reset(m);
-        return TextDocumentContentChangeEvent{ .text_document_content_change_whole_document = p.read(TextDocumentContentChangeWholeDocument) catch |err| return err };
+        return TextDocumentContentChangeEvent{ .text_document_content_change_whole_document = try p.read(TextDocumentContentChangeWholeDocument) };
     }
 };
 
@@ -4800,7 +4800,7 @@ pub const MarkedString = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!MarkedString {
         const m = p.mark();
         if (p.read([]const u8)) |v| return MarkedString{ .string = v } else |_| p.reset(m);
-        return MarkedString{ .marked_string_with_language = p.read(MarkedStringWithLanguage) catch |err| return err };
+        return MarkedString{ .marked_string_with_language = try p.read(MarkedStringWithLanguage) };
     }
 };
 
@@ -4811,7 +4811,7 @@ pub const DocumentFilter = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DocumentFilter {
         const m = p.mark();
         if (p.read(TextDocumentFilter)) |v| return DocumentFilter{ .text_document_filter = v } else |_| p.reset(m);
-        return DocumentFilter{ .notebook_cell_text_document_filter = p.read(NotebookCellTextDocumentFilter) catch |err| return err };
+        return DocumentFilter{ .notebook_cell_text_document_filter = try p.read(NotebookCellTextDocumentFilter) };
     }
 };
 
@@ -4822,7 +4822,7 @@ pub const GlobPattern = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!GlobPattern {
         const m = p.mark();
         if (p.read(Pattern)) |v| return GlobPattern{ .pattern = v } else |_| p.reset(m);
-        return GlobPattern{ .relative_pattern = p.read(RelativePattern) catch |err| return err };
+        return GlobPattern{ .relative_pattern = try p.read(RelativePattern) };
     }
 };
 
@@ -4835,7 +4835,7 @@ pub const NotebookDocumentFilter = union(enum) {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterNotebookType)) |v| return NotebookDocumentFilter{ .notebook_document_filter_notebook_type = v } else |_| p.reset(m);
         if (p.read(NotebookDocumentFilterScheme)) |v| return NotebookDocumentFilter{ .notebook_document_filter_scheme = v } else |_| p.reset(m);
-        return NotebookDocumentFilter{ .notebook_document_filter_pattern = p.read(NotebookDocumentFilterPattern) catch |err| return err };
+        return NotebookDocumentFilter{ .notebook_document_filter_pattern = try p.read(NotebookDocumentFilterPattern) };
     }
 };
 
@@ -4848,7 +4848,7 @@ pub const TextDocumentFilter = union(enum) {
         const m = p.mark();
         if (p.read(TextDocumentFilterLanguage)) |v| return TextDocumentFilter{ .text_document_filter_language = v } else |_| p.reset(m);
         if (p.read(TextDocumentFilterScheme)) |v| return TextDocumentFilter{ .text_document_filter_scheme = v } else |_| p.reset(m);
-        return TextDocumentFilter{ .text_document_filter_pattern = p.read(TextDocumentFilterPattern) catch |err| return err };
+        return TextDocumentFilter{ .text_document_filter_pattern = try p.read(TextDocumentFilterPattern) };
     }
 };
 
@@ -4862,7 +4862,7 @@ pub const SemanticTokensRegistrationOptionsRange = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensRegistrationOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsRange{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensRegistrationOptionsRange{ .object1 = p.read(SemanticTokensRegistrationOptionsRangeV1) catch |err| return err };
+        return SemanticTokensRegistrationOptionsRange{ .object1 = try p.read(SemanticTokensRegistrationOptionsRangeV1) };
     }
 };
 
@@ -4873,7 +4873,7 @@ pub const SemanticTokensRegistrationOptionsFull = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensRegistrationOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsFull{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensRegistrationOptionsFull{ .semantic_tokens_full_delta = p.read(SemanticTokensFullDelta) catch |err| return err };
+        return SemanticTokensRegistrationOptionsFull{ .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta) };
     }
 };
 
@@ -4888,7 +4888,7 @@ pub const WorkspaceEditDocumentChangesItem = union(enum) {
         if (p.read(TextDocumentEdit)) |v| return WorkspaceEditDocumentChangesItem{ .text_document_edit = v } else |_| p.reset(m);
         if (p.read(CreateFile)) |v| return WorkspaceEditDocumentChangesItem{ .create_file = v } else |_| p.reset(m);
         if (p.read(RenameFile)) |v| return WorkspaceEditDocumentChangesItem{ .rename_file = v } else |_| p.reset(m);
-        return WorkspaceEditDocumentChangesItem{ .delete_file = p.read(DeleteFile) catch |err| return err };
+        return WorkspaceEditDocumentChangesItem{ .delete_file = try p.read(DeleteFile) };
     }
 };
 
@@ -4899,7 +4899,7 @@ pub const InlayHintLabel = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!InlayHintLabel {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintLabel{ .string = v } else |_| p.reset(m);
-        return InlayHintLabel{ .inlay_hint_label_part_array = p.read([]const InlayHintLabelPart) catch |err| return err };
+        return InlayHintLabel{ .inlay_hint_label_part_array = try p.read([]const InlayHintLabelPart) };
     }
 };
 
@@ -4910,7 +4910,7 @@ pub const InlayHintTooltip = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!InlayHintTooltip {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintTooltip{ .string = v } else |_| p.reset(m);
-        return InlayHintTooltip{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return InlayHintTooltip{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -4921,7 +4921,7 @@ pub const NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem = union(en
     pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
-        return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = p.read(NotebookDocumentFilterWithCells) catch |err| return err };
+        return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
     }
 };
 
@@ -4932,7 +4932,7 @@ pub const InlineCompletionItemInsertText = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!InlineCompletionItemInsertText {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlineCompletionItemInsertText{ .string = v } else |_| p.reset(m);
-        return InlineCompletionItemInsertText{ .string_value = p.read(StringValue) catch |err| return err };
+        return InlineCompletionItemInsertText{ .string_value = try p.read(StringValue) };
     }
 };
 
@@ -4943,7 +4943,7 @@ pub const DidChangeConfigurationRegistrationOptionsSection = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DidChangeConfigurationRegistrationOptionsSection {
         const m = p.mark();
         if (p.read([]const u8)) |v| return DidChangeConfigurationRegistrationOptionsSection{ .string = v } else |_| p.reset(m);
-        return DidChangeConfigurationRegistrationOptionsSection{ .string_array = p.read([]const []const u8) catch |err| return err };
+        return DidChangeConfigurationRegistrationOptionsSection{ .string_array = try p.read([]const []const u8) };
     }
 };
 
@@ -4954,7 +4954,7 @@ pub const CompletionItemDocumentation = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CompletionItemDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return CompletionItemDocumentation{ .string = v } else |_| p.reset(m);
-        return CompletionItemDocumentation{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return CompletionItemDocumentation{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -4965,7 +4965,7 @@ pub const CompletionItemTextEdit = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CompletionItemTextEdit {
         const m = p.mark();
         if (p.read(TextEdit)) |v| return CompletionItemTextEdit{ .text_edit = v } else |_| p.reset(m);
-        return CompletionItemTextEdit{ .insert_replace_edit = p.read(InsertReplaceEdit) catch |err| return err };
+        return CompletionItemTextEdit{ .insert_replace_edit = try p.read(InsertReplaceEdit) };
     }
 };
 
@@ -4978,7 +4978,7 @@ pub const HoverContents = union(enum) {
         const m = p.mark();
         if (p.read(MarkupContent)) |v| return HoverContents{ .markup_content = v } else |_| p.reset(m);
         if (p.read(MarkedString)) |v| return HoverContents{ .marked_string = v } else |_| p.reset(m);
-        return HoverContents{ .marked_string_array = p.read([]const MarkedString) catch |err| return err };
+        return HoverContents{ .marked_string_array = try p.read([]const MarkedString) };
     }
 };
 
@@ -4989,7 +4989,7 @@ pub const WorkspaceSymbolLocation = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!WorkspaceSymbolLocation {
         const m = p.mark();
         if (p.read(Location)) |v| return WorkspaceSymbolLocation{ .location = v } else |_| p.reset(m);
-        return WorkspaceSymbolLocation{ .location_uri_only = p.read(LocationUriOnly) catch |err| return err };
+        return WorkspaceSymbolLocation{ .location_uri_only = try p.read(LocationUriOnly) };
     }
 };
 
@@ -5000,7 +5000,7 @@ pub const CancelParamsId = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CancelParamsId {
         const m = p.mark();
         if (p.read(i32)) |v| return CancelParamsId{ .integer = v } else |_| p.reset(m);
-        return CancelParamsId{ .string = p.read([]const u8) catch |err| return err };
+        return CancelParamsId{ .string = try p.read([]const u8) };
     }
 };
 
@@ -5014,7 +5014,7 @@ pub const SemanticTokensOptionsRange = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensOptionsRange{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensOptionsRange{ .object1 = p.read(SemanticTokensOptionsRangeV1) catch |err| return err };
+        return SemanticTokensOptionsRange{ .object1 = try p.read(SemanticTokensOptionsRangeV1) };
     }
 };
 
@@ -5025,7 +5025,7 @@ pub const SemanticTokensOptionsFull = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensOptionsFull{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensOptionsFull{ .semantic_tokens_full_delta = p.read(SemanticTokensFullDelta) catch |err| return err };
+        return SemanticTokensOptionsFull{ .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta) };
     }
 };
 
@@ -5038,7 +5038,7 @@ pub const TextDocumentEditEditsItem = union(enum) {
         const m = p.mark();
         if (p.read(TextEdit)) |v| return TextDocumentEditEditsItem{ .text_edit = v } else |_| p.reset(m);
         if (p.read(AnnotatedTextEdit)) |v| return TextDocumentEditEditsItem{ .annotated_text_edit = v } else |_| p.reset(m);
-        return TextDocumentEditEditsItem{ .snippet_text_edit = p.read(SnippetTextEdit) catch |err| return err };
+        return TextDocumentEditEditsItem{ .snippet_text_edit = try p.read(SnippetTextEdit) };
     }
 };
 
@@ -5049,7 +5049,7 @@ pub const InlayHintLabelPartTooltip = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!InlayHintLabelPartTooltip {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintLabelPartTooltip{ .string = v } else |_| p.reset(m);
-        return InlayHintLabelPartTooltip{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return InlayHintLabelPartTooltip{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -5060,7 +5060,7 @@ pub const NotebookDocumentSyncOptionsNotebookSelectorItem = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentSyncOptionsNotebookSelectorItem {
         const m = p.mark();
         if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
-        return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = p.read(NotebookDocumentFilterWithCells) catch |err| return err };
+        return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
     }
 };
 
@@ -5071,7 +5071,7 @@ pub const ServerCapabilitiesTextDocumentSync = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesTextDocumentSync {
         const m = p.mark();
         if (p.read(TextDocumentSyncOptions)) |v| return ServerCapabilitiesTextDocumentSync{ .text_document_sync_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesTextDocumentSync{ .text_document_sync_kind = p.read(TextDocumentSyncKind) catch |err| return err };
+        return ServerCapabilitiesTextDocumentSync{ .text_document_sync_kind = try p.read(TextDocumentSyncKind) };
     }
 };
 
@@ -5082,7 +5082,7 @@ pub const ServerCapabilitiesNotebookDocumentSync = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesNotebookDocumentSync {
         const m = p.mark();
         if (p.read(NotebookDocumentSyncOptions)) |v| return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_registration_options = p.read(NotebookDocumentSyncRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_registration_options = try p.read(NotebookDocumentSyncRegistrationOptions) };
     }
 };
 
@@ -5093,7 +5093,7 @@ pub const ServerCapabilitiesHoverProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesHoverProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesHoverProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesHoverProvider{ .hover_options = p.read(HoverOptions) catch |err| return err };
+        return ServerCapabilitiesHoverProvider{ .hover_options = try p.read(HoverOptions) };
     }
 };
 
@@ -5106,7 +5106,7 @@ pub const ServerCapabilitiesDeclarationProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDeclarationProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(DeclarationOptions)) |v| return ServerCapabilitiesDeclarationProvider{ .declaration_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesDeclarationProvider{ .declaration_registration_options = p.read(DeclarationRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesDeclarationProvider{ .declaration_registration_options = try p.read(DeclarationRegistrationOptions) };
     }
 };
 
@@ -5117,7 +5117,7 @@ pub const ServerCapabilitiesDefinitionProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDefinitionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDefinitionProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDefinitionProvider{ .definition_options = p.read(DefinitionOptions) catch |err| return err };
+        return ServerCapabilitiesDefinitionProvider{ .definition_options = try p.read(DefinitionOptions) };
     }
 };
 
@@ -5130,7 +5130,7 @@ pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(TypeDefinitionOptions)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_registration_options = p.read(TypeDefinitionRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_registration_options = try p.read(TypeDefinitionRegistrationOptions) };
     }
 };
 
@@ -5143,7 +5143,7 @@ pub const ServerCapabilitiesImplementationProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesImplementationProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(ImplementationOptions)) |v| return ServerCapabilitiesImplementationProvider{ .implementation_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesImplementationProvider{ .implementation_registration_options = p.read(ImplementationRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesImplementationProvider{ .implementation_registration_options = try p.read(ImplementationRegistrationOptions) };
     }
 };
 
@@ -5154,7 +5154,7 @@ pub const ServerCapabilitiesReferencesProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesReferencesProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesReferencesProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesReferencesProvider{ .reference_options = p.read(ReferenceOptions) catch |err| return err };
+        return ServerCapabilitiesReferencesProvider{ .reference_options = try p.read(ReferenceOptions) };
     }
 };
 
@@ -5165,7 +5165,7 @@ pub const ServerCapabilitiesDocumentHighlightProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentHighlightProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentHighlightProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentHighlightProvider{ .document_highlight_options = p.read(DocumentHighlightOptions) catch |err| return err };
+        return ServerCapabilitiesDocumentHighlightProvider{ .document_highlight_options = try p.read(DocumentHighlightOptions) };
     }
 };
 
@@ -5176,7 +5176,7 @@ pub const ServerCapabilitiesDocumentSymbolProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentSymbolProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentSymbolProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentSymbolProvider{ .document_symbol_options = p.read(DocumentSymbolOptions) catch |err| return err };
+        return ServerCapabilitiesDocumentSymbolProvider{ .document_symbol_options = try p.read(DocumentSymbolOptions) };
     }
 };
 
@@ -5187,7 +5187,7 @@ pub const ServerCapabilitiesCodeActionProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesCodeActionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesCodeActionProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesCodeActionProvider{ .code_action_options = p.read(CodeActionOptions) catch |err| return err };
+        return ServerCapabilitiesCodeActionProvider{ .code_action_options = try p.read(CodeActionOptions) };
     }
 };
 
@@ -5200,7 +5200,7 @@ pub const ServerCapabilitiesColorProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesColorProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(DocumentColorOptions)) |v| return ServerCapabilitiesColorProvider{ .document_color_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesColorProvider{ .document_color_registration_options = p.read(DocumentColorRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesColorProvider{ .document_color_registration_options = try p.read(DocumentColorRegistrationOptions) };
     }
 };
 
@@ -5211,7 +5211,7 @@ pub const ServerCapabilitiesWorkspaceSymbolProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesWorkspaceSymbolProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesWorkspaceSymbolProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesWorkspaceSymbolProvider{ .workspace_symbol_options = p.read(WorkspaceSymbolOptions) catch |err| return err };
+        return ServerCapabilitiesWorkspaceSymbolProvider{ .workspace_symbol_options = try p.read(WorkspaceSymbolOptions) };
     }
 };
 
@@ -5222,7 +5222,7 @@ pub const ServerCapabilitiesDocumentFormattingProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentFormattingProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentFormattingProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentFormattingProvider{ .document_formatting_options = p.read(DocumentFormattingOptions) catch |err| return err };
+        return ServerCapabilitiesDocumentFormattingProvider{ .document_formatting_options = try p.read(DocumentFormattingOptions) };
     }
 };
 
@@ -5233,7 +5233,7 @@ pub const ServerCapabilitiesDocumentRangeFormattingProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDocumentRangeFormattingProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentRangeFormattingProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentRangeFormattingProvider{ .document_range_formatting_options = p.read(DocumentRangeFormattingOptions) catch |err| return err };
+        return ServerCapabilitiesDocumentRangeFormattingProvider{ .document_range_formatting_options = try p.read(DocumentRangeFormattingOptions) };
     }
 };
 
@@ -5244,7 +5244,7 @@ pub const ServerCapabilitiesRenameProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesRenameProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesRenameProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesRenameProvider{ .rename_options = p.read(RenameOptions) catch |err| return err };
+        return ServerCapabilitiesRenameProvider{ .rename_options = try p.read(RenameOptions) };
     }
 };
 
@@ -5257,7 +5257,7 @@ pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesFoldingRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(FoldingRangeOptions)) |v| return ServerCapabilitiesFoldingRangeProvider{ .folding_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesFoldingRangeProvider{ .folding_range_registration_options = p.read(FoldingRangeRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesFoldingRangeProvider{ .folding_range_registration_options = try p.read(FoldingRangeRegistrationOptions) };
     }
 };
 
@@ -5270,7 +5270,7 @@ pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesSelectionRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(SelectionRangeOptions)) |v| return ServerCapabilitiesSelectionRangeProvider{ .selection_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesSelectionRangeProvider{ .selection_range_registration_options = p.read(SelectionRangeRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesSelectionRangeProvider{ .selection_range_registration_options = try p.read(SelectionRangeRegistrationOptions) };
     }
 };
 
@@ -5283,7 +5283,7 @@ pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesCallHierarchyProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(CallHierarchyOptions)) |v| return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_registration_options = p.read(CallHierarchyRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_registration_options = try p.read(CallHierarchyRegistrationOptions) };
     }
 };
 
@@ -5296,7 +5296,7 @@ pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(LinkedEditingRangeOptions)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_registration_options = p.read(LinkedEditingRangeRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_registration_options = try p.read(LinkedEditingRangeRegistrationOptions) };
     }
 };
 
@@ -5307,7 +5307,7 @@ pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesSemanticTokensProvider {
         const m = p.mark();
         if (p.read(SemanticTokensOptions)) |v| return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_registration_options = p.read(SemanticTokensRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_registration_options = try p.read(SemanticTokensRegistrationOptions) };
     }
 };
 
@@ -5320,7 +5320,7 @@ pub const ServerCapabilitiesMonikerProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesMonikerProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(MonikerOptions)) |v| return ServerCapabilitiesMonikerProvider{ .moniker_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesMonikerProvider{ .moniker_registration_options = p.read(MonikerRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesMonikerProvider{ .moniker_registration_options = try p.read(MonikerRegistrationOptions) };
     }
 };
 
@@ -5333,7 +5333,7 @@ pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(TypeHierarchyOptions)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_registration_options = p.read(TypeHierarchyRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_registration_options = try p.read(TypeHierarchyRegistrationOptions) };
     }
 };
 
@@ -5346,7 +5346,7 @@ pub const ServerCapabilitiesInlineValueProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineValueProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(InlineValueOptions)) |v| return ServerCapabilitiesInlineValueProvider{ .inline_value_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlineValueProvider{ .inline_value_registration_options = p.read(InlineValueRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesInlineValueProvider{ .inline_value_registration_options = try p.read(InlineValueRegistrationOptions) };
     }
 };
 
@@ -5359,7 +5359,7 @@ pub const ServerCapabilitiesInlayHintProvider = union(enum) {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlayHintProvider{ .boolean = v } else |_| p.reset(m);
         if (p.read(InlayHintOptions)) |v| return ServerCapabilitiesInlayHintProvider{ .inlay_hint_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlayHintProvider{ .inlay_hint_registration_options = p.read(InlayHintRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesInlayHintProvider{ .inlay_hint_registration_options = try p.read(InlayHintRegistrationOptions) };
     }
 };
 
@@ -5370,7 +5370,7 @@ pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesDiagnosticProvider {
         const m = p.mark();
         if (p.read(DiagnosticOptions)) |v| return ServerCapabilitiesDiagnosticProvider{ .diagnostic_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesDiagnosticProvider{ .diagnostic_registration_options = p.read(DiagnosticRegistrationOptions) catch |err| return err };
+        return ServerCapabilitiesDiagnosticProvider{ .diagnostic_registration_options = try p.read(DiagnosticRegistrationOptions) };
     }
 };
 
@@ -5381,7 +5381,7 @@ pub const ServerCapabilitiesInlineCompletionProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ServerCapabilitiesInlineCompletionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineCompletionProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlineCompletionProvider{ .inline_completion_options = p.read(InlineCompletionOptions) catch |err| return err };
+        return ServerCapabilitiesInlineCompletionProvider{ .inline_completion_options = try p.read(InlineCompletionOptions) };
     }
 };
 
@@ -5392,7 +5392,7 @@ pub const DiagnosticCode = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DiagnosticCode {
         const m = p.mark();
         if (p.read(i32)) |v| return DiagnosticCode{ .integer = v } else |_| p.reset(m);
-        return DiagnosticCode{ .string = p.read([]const u8) catch |err| return err };
+        return DiagnosticCode{ .string = try p.read([]const u8) };
     }
 };
 
@@ -5403,7 +5403,7 @@ pub const DiagnosticMessage = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DiagnosticMessage {
         const m = p.mark();
         if (p.read([]const u8)) |v| return DiagnosticMessage{ .string = v } else |_| p.reset(m);
-        return DiagnosticMessage{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return DiagnosticMessage{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -5414,7 +5414,7 @@ pub const CompletionItemDefaultsEditRange = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CompletionItemDefaultsEditRange {
         const m = p.mark();
         if (p.read(Range)) |v| return CompletionItemDefaultsEditRange{ .range = v } else |_| p.reset(m);
-        return CompletionItemDefaultsEditRange{ .edit_range_with_insert_replace = p.read(EditRangeWithInsertReplace) catch |err| return err };
+        return CompletionItemDefaultsEditRange{ .edit_range_with_insert_replace = try p.read(EditRangeWithInsertReplace) };
     }
 };
 
@@ -5425,7 +5425,7 @@ pub const SignatureInformationDocumentation = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SignatureInformationDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return SignatureInformationDocumentation{ .string = v } else |_| p.reset(m);
-        return SignatureInformationDocumentation{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return SignatureInformationDocumentation{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -5436,7 +5436,7 @@ pub const NotebookDocumentFilterWithNotebookNotebook = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentFilterWithNotebookNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookDocumentFilterWithNotebookNotebook{ .string = v } else |_| p.reset(m);
-        return NotebookDocumentFilterWithNotebookNotebook{ .notebook_document_filter = p.read(NotebookDocumentFilter) catch |err| return err };
+        return NotebookDocumentFilterWithNotebookNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
     }
 };
 
@@ -5447,7 +5447,7 @@ pub const NotebookDocumentFilterWithCellsNotebook = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!NotebookDocumentFilterWithCellsNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookDocumentFilterWithCellsNotebook{ .string = v } else |_| p.reset(m);
-        return NotebookDocumentFilterWithCellsNotebook{ .notebook_document_filter = p.read(NotebookDocumentFilter) catch |err| return err };
+        return NotebookDocumentFilterWithCellsNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
     }
 };
 
@@ -5458,7 +5458,7 @@ pub const TextDocumentSyncOptionsSave = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!TextDocumentSyncOptionsSave {
         const m = p.mark();
         if (p.read(bool)) |v| return TextDocumentSyncOptionsSave{ .boolean = v } else |_| p.reset(m);
-        return TextDocumentSyncOptionsSave{ .save_options = p.read(SaveOptions) catch |err| return err };
+        return TextDocumentSyncOptionsSave{ .save_options = try p.read(SaveOptions) };
     }
 };
 
@@ -5469,7 +5469,7 @@ pub const WorkspaceOptionsTextDocumentContent = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!WorkspaceOptionsTextDocumentContent {
         const m = p.mark();
         if (p.read(TextDocumentContentOptions)) |v| return WorkspaceOptionsTextDocumentContent{ .text_document_content_options = v } else |_| p.reset(m);
-        return WorkspaceOptionsTextDocumentContent{ .text_document_content_registration_options = p.read(TextDocumentContentRegistrationOptions) catch |err| return err };
+        return WorkspaceOptionsTextDocumentContent{ .text_document_content_registration_options = try p.read(TextDocumentContentRegistrationOptions) };
     }
 };
 
@@ -5480,7 +5480,7 @@ pub const ParameterInformationLabel = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ParameterInformationLabel {
         const m = p.mark();
         if (p.read([]const u8)) |v| return ParameterInformationLabel{ .string = v } else |_| p.reset(m);
-        return ParameterInformationLabel{ .value1 = p.read([2]u32) catch |err| return err };
+        return ParameterInformationLabel{ .value1 = try p.read([2]u32) };
     }
 };
 
@@ -5491,7 +5491,7 @@ pub const ParameterInformationDocumentation = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ParameterInformationDocumentation {
         const m = p.mark();
         if (p.read([]const u8)) |v| return ParameterInformationDocumentation{ .string = v } else |_| p.reset(m);
-        return ParameterInformationDocumentation{ .markup_content = p.read(MarkupContent) catch |err| return err };
+        return ParameterInformationDocumentation{ .markup_content = try p.read(MarkupContent) };
     }
 };
 
@@ -5502,7 +5502,7 @@ pub const WorkspaceFoldersServerCapabilitiesChangeNotifications = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!WorkspaceFoldersServerCapabilitiesChangeNotifications {
         const m = p.mark();
         if (p.read([]const u8)) |v| return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .string = v } else |_| p.reset(m);
-        return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .boolean = p.read(bool) catch |err| return err };
+        return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .boolean = try p.read(bool) };
     }
 };
 
@@ -5513,7 +5513,7 @@ pub const NotebookCellTextDocumentFilterNotebook = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!NotebookCellTextDocumentFilterNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookCellTextDocumentFilterNotebook{ .string = v } else |_| p.reset(m);
-        return NotebookCellTextDocumentFilterNotebook{ .notebook_document_filter = p.read(NotebookDocumentFilter) catch |err| return err };
+        return NotebookCellTextDocumentFilterNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
     }
 };
 
@@ -5524,7 +5524,7 @@ pub const RelativePatternBaseUri = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!RelativePatternBaseUri {
         const m = p.mark();
         if (p.read(WorkspaceFolder)) |v| return RelativePatternBaseUri{ .workspace_folder = v } else |_| p.reset(m);
-        return RelativePatternBaseUri{ .uri = p.read([]const u8) catch |err| return err };
+        return RelativePatternBaseUri{ .uri = try p.read([]const u8) };
     }
 };
 
@@ -5538,7 +5538,7 @@ pub const ClientSemanticTokensRequestOptionsRange = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ClientSemanticTokensRequestOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsRange{ .boolean = v } else |_| p.reset(m);
-        return ClientSemanticTokensRequestOptionsRange{ .object1 = p.read(ClientSemanticTokensRequestOptionsRangeV1) catch |err| return err };
+        return ClientSemanticTokensRequestOptionsRange{ .object1 = try p.read(ClientSemanticTokensRequestOptionsRangeV1) };
     }
 };
 
@@ -5549,7 +5549,7 @@ pub const ClientSemanticTokensRequestOptionsFull = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ClientSemanticTokensRequestOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsFull{ .boolean = v } else |_| p.reset(m);
-        return ClientSemanticTokensRequestOptionsFull{ .client_semantic_tokens_request_full_delta = p.read(ClientSemanticTokensRequestFullDelta) catch |err| return err };
+        return ClientSemanticTokensRequestOptionsFull{ .client_semantic_tokens_request_full_delta = try p.read(ClientSemanticTokensRequestFullDelta) };
     }
 };
 
@@ -5560,7 +5560,7 @@ pub const ImplementationRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!ImplementationRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return ImplementationRequestResult{ .definition = v } else |_| p.reset(m);
-        return ImplementationRequestResult{ .definition_link_array = p.read([]const DefinitionLink) catch |err| return err };
+        return ImplementationRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
     }
 };
 
@@ -5571,7 +5571,7 @@ pub const TypeDefinitionRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!TypeDefinitionRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return TypeDefinitionRequestResult{ .definition = v } else |_| p.reset(m);
-        return TypeDefinitionRequestResult{ .definition_link_array = p.read([]const DefinitionLink) catch |err| return err };
+        return TypeDefinitionRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
     }
 };
 
@@ -5582,7 +5582,7 @@ pub const DeclarationRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DeclarationRequestResult {
         const m = p.mark();
         if (p.read(Declaration)) |v| return DeclarationRequestResult{ .declaration = v } else |_| p.reset(m);
-        return DeclarationRequestResult{ .declaration_link_array = p.read([]const DeclarationLink) catch |err| return err };
+        return DeclarationRequestResult{ .declaration_link_array = try p.read([]const DeclarationLink) };
     }
 };
 
@@ -5593,7 +5593,7 @@ pub const SemanticTokensDeltaRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!SemanticTokensDeltaRequestResult {
         const m = p.mark();
         if (p.read(SemanticTokens)) |v| return SemanticTokensDeltaRequestResult{ .semantic_tokens = v } else |_| p.reset(m);
-        return SemanticTokensDeltaRequestResult{ .semantic_tokens_delta = p.read(SemanticTokensDelta) catch |err| return err };
+        return SemanticTokensDeltaRequestResult{ .semantic_tokens_delta = try p.read(SemanticTokensDelta) };
     }
 };
 
@@ -5604,7 +5604,7 @@ pub const InlineCompletionRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!InlineCompletionRequestResult {
         const m = p.mark();
         if (p.read(InlineCompletionList)) |v| return InlineCompletionRequestResult{ .inline_completion_list = v } else |_| p.reset(m);
-        return InlineCompletionRequestResult{ .inline_completion_item_array = p.read([]const InlineCompletionItem) catch |err| return err };
+        return InlineCompletionRequestResult{ .inline_completion_item_array = try p.read([]const InlineCompletionItem) };
     }
 };
 
@@ -5615,7 +5615,7 @@ pub const CompletionRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CompletionRequestResult {
         const m = p.mark();
         if (p.read([]const CompletionItem)) |v| return CompletionRequestResult{ .completion_item_array = v } else |_| p.reset(m);
-        return CompletionRequestResult{ .completion_list = p.read(CompletionList) catch |err| return err };
+        return CompletionRequestResult{ .completion_list = try p.read(CompletionList) };
     }
 };
 
@@ -5626,7 +5626,7 @@ pub const DefinitionRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DefinitionRequestResult {
         const m = p.mark();
         if (p.read(Definition)) |v| return DefinitionRequestResult{ .definition = v } else |_| p.reset(m);
-        return DefinitionRequestResult{ .definition_link_array = p.read([]const DefinitionLink) catch |err| return err };
+        return DefinitionRequestResult{ .definition_link_array = try p.read([]const DefinitionLink) };
     }
 };
 
@@ -5637,7 +5637,7 @@ pub const DocumentSymbolRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!DocumentSymbolRequestResult {
         const m = p.mark();
         if (p.read([]const SymbolInformation)) |v| return DocumentSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
-        return DocumentSymbolRequestResult{ .document_symbol_array = p.read([]const DocumentSymbol) catch |err| return err };
+        return DocumentSymbolRequestResult{ .document_symbol_array = try p.read([]const DocumentSymbol) };
     }
 };
 
@@ -5648,7 +5648,7 @@ pub const CodeActionRequestResultItem = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!CodeActionRequestResultItem {
         const m = p.mark();
         if (p.read(Command)) |v| return CodeActionRequestResultItem{ .command = v } else |_| p.reset(m);
-        return CodeActionRequestResultItem{ .code_action = p.read(CodeAction) catch |err| return err };
+        return CodeActionRequestResultItem{ .code_action = try p.read(CodeAction) };
     }
 };
 
@@ -5659,7 +5659,7 @@ pub const WorkspaceSymbolRequestResult = union(enum) {
     pub fn json_parse(p: *json.Parser) json.Error!WorkspaceSymbolRequestResult {
         const m = p.mark();
         if (p.read([]const SymbolInformation)) |v| return WorkspaceSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
-        return WorkspaceSymbolRequestResult{ .workspace_symbol_array = p.read([]const WorkspaceSymbol) catch |err| return err };
+        return WorkspaceSymbolRequestResult{ .workspace_symbol_array = try p.read([]const WorkspaceSymbol) };
     }
 };
 

@@ -241,7 +241,7 @@ pub fn arithmetic(t: *Type) bool {
 }
 
 pub fn enumeration(t: *Type) bool {
-    return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.?) and t.data.enum_.tag.?.data.int.bits <= 128;
+    return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.!) and t.data.enum_.tag.!.data.int.bits <= 128;
 }
 
 pub fn flags(t: *Type) bool {
@@ -277,7 +277,7 @@ pub fn passable(t: *Type) bool {
     return switch (t.data) {
         .array => true,
         .struct_ => |s| s.backing == null,
-        .union_ => |u| u.tag != null and enumeration(u.tag.?) and u.variants.items.len == u.tag.?.data.enum_.members.items.len,
+        .union_ => |u| u.tag != null and enumeration(u.tag.!) and u.variants.items.len == u.tag.!.data.enum_.members.items.len,
         .slice, .interface_, .closure => true,
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,

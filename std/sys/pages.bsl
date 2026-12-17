@@ -85,7 +85,7 @@ const StackCache = struct {
     }
 
     fn pop(self: *StackCache) [*]u8 {
-        const lo = self.head.?;
+        const lo = self.head.!;
         self.head = StackCache.link(lo, self.size).next;
         self.count -= 1;
         return lo;

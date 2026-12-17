@@ -95,7 +95,7 @@ fn verify() anyerror!void {
 }
 
 pub fn main() anyerror!void {
-    verify_inline() catch |err| return err;
-    verify() catch |err| return err;
+    try verify_inline();
+    try verify();
     io.println("diagnostics ok");
 }

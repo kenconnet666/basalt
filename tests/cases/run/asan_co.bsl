@@ -34,7 +34,7 @@ fn overflow() co.Error!void {
 
 pub fn main() anyerror!void {
     var sum: u32 = 0;
-    var c = co.spawn(.{}, run_deep, .{&sum}) catch |err| return err;
+    var c = try co.spawn(.{}, run_deep, .{&sum});
     var rounds: u32 = 0;
     while (!c.is_done()) {
         c.resume();

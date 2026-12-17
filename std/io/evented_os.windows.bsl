@@ -82,7 +82,7 @@ pub fn ev_next(b: *Backend) ?Completion {
     const entry = b.entries[b.at];
     b.at += 1;
     if (entry.key == wake_key) return .notified;
-    const e = entry.overlapped.? as *EvOp;
+    const e = entry.overlapped.! as *EvOp;
     e.os.status = entry.internal as u32;
     e.os.bytes = entry.bytes;
     return .{ .op = e };
@@ -96,7 +96,7 @@ pub fn ev_cancel(b: *Backend, e: *EvOp) void {
 // ---------------------------------------------------------------- 句柄：接到完成端口上
 
 pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) FsError!File {
-    const f = open_file(path, opts, true) catch |cause| return cause;
+    const f = try open_file(path, opts, true);
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
     if (CreateIoCompletionPort(h, b.port, 0, 0) == null) {
         _ = CloseHandle(h);
@@ -134,7 +134,7 @@ fn drop_socket(b: *Backend, s: Socket) void {
 
 // overlapped 地打开目录、接完成端口
 pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
-    const h = watch_open_path(path, true) catch |cause| return cause;
+    const h = try watch_open_path(path, true);
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, h as usize), b.port, 0, 0) == null) {
         _ = CloseHandle(#ptr_from_int(*anyopaque, h as usize));
         return error.access_denied;
@@ -144,7 +144,7 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
 
 // 父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
 pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
-    var c = spawn_child(cmd, true) catch |cause| return cause;
+    var c = try spawn_child(cmd, true);
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for end in ends {
         const f = end orelse continue;
@@ -437,7 +437,7 @@ pub fn ev_start_process_wait(b: *Backend, e: *EvOp, c: *Child) Start {
     e.os.port = b.port;
     var wh: ?*anyopaque = null;
     if (RegisterWaitForSingleObject(&wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, e, 0xFFFFFFFF, 0x8) == 0) return .here; // WT_EXECUTEONLYONCE
-    e.aux = #int_from_ptr(wh.?);
+    e.aux = #int_from_ptr(wh.!);
     return .uncancelable;
 }
 
@@ -458,7 +458,7 @@ const wake_key: usize = 1;
 // 子进程结束时在线程池的线程上跑（C 的约定）：只把等它的操作投进完成端口，别的都在循环的线程上做
 fn process_exited(ctx: ?*anyopaque, timed_out: u8) void {
     _ = timed_out;
-    const e = ctx.? as *EvOp;
+    const e = ctx.! as *EvOp;
     _ = PostQueuedCompletionStatus(e.os.port, 0, 0, &e.os.ov);
 }
 

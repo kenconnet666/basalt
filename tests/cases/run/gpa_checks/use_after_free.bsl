@@ -6,8 +6,8 @@ import std.heap;
 
 pub fn main() anyerror!void {
     const a = heap.gpa();
-    const p = mem.alloc(a, u8, 40) catch |err| return err;
+    const p = try mem.alloc(a, u8, 40);
     mem.free(a, p);
     p[20] = 7;
-    _ = mem.alloc(a, u8, 40) catch |err| return err;
+    _ = try mem.alloc(a, u8, 40);
 }

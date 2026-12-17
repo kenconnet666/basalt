@@ -69,10 +69,10 @@ fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
 }
 
 fn transfer(fail: bool) TxError!void {
-    transaction(fail, |tx| => {
+    try transaction(fail, |tx| => {
         _ = tx;
         io.print("exec ");
-    }) catch |err| return err;
+    });
 }
 
 // 结果是整个错误联合，出错时先清理再跳出

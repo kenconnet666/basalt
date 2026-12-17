@@ -25,9 +25,9 @@ pub const Elf = struct {
     pub fn section(self: *const Elf, name: []const u8) Error![]const u8 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            const name_off = self.u32_at(at) catch |err| return err;
+            const name_off = try self.u32_at(at);
             if (cstr(self.names, name_off) != name) continue;
-            const sh = self.header_fields(at) catch |err| return err;
+            const sh = try self.header_fields(at);
             return self.section_bytes(sh);
         }
         return "";
@@ -37,9 +37,9 @@ pub const Elf = struct {
     pub fn section_addr(self: *const Elf, name: []const u8) Error!?u64 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            const name_off = self.u32_at(at) catch |err| return err;
+            const name_off = try self.u32_at(at);
             if (cstr(self.names, name_off) != name) continue;
-            return if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 12) catch |err| return err) as u64;
+            return if (self.is64) (try self.u64_at(at + 16)) else (try self.u32_at(at + 12)) as u64;
         }
         return null;
     }
@@ -74,16 +74,16 @@ pub const Elf = struct {
     }
 
     fn table_function(self: *const Elf, at: usize, addr: u64) Error!?[]const u8 {
-        const table = self.header_fields(at) catch |err| return err;
+        const table = try self.header_fields(at);
         const stride: usize = if (self.is64) 24 else 16;
-        const entsize = self.word(at + (if (self.is64) 56 else 36)) catch |err| return err;
+        const entsize = try self.word(at + (if (self.is64) 56 else 36));
         if (entsize != stride or table.size % stride != 0) return error.bad_elf;
-        const link = self.u32_at(at + (if (self.is64) 40 else 24)) catch |err| return err;
+        const link = try self.u32_at(at + (if (self.is64) 40 else 24));
         if (link >= self.shnum) return error.bad_elf;
-        const strings = self.header_fields(self.shoff + link * self.shentsize) catch |err| return err;
+        const strings = try self.header_fields(self.shoff + link * self.shentsize);
         if (strings.kind != 3) return error.bad_elf; // SHT_STRTAB
-        const names = self.section_bytes(strings) catch |err| return err;
-        const data = self.section_bytes(table) catch |err| return err;
+        const names = try self.section_bytes(strings);
+        const data = try self.section_bytes(table);
         var best: ?[]const u8 = null;
         var start: u64 = 0;
         var offset: usize = 0;
@@ -91,19 +91,19 @@ pub const Elf = struct {
             const entry = table.offset + offset;
             const ty = data[offset + (if (self.is64) 4 else 12)] & 15;
             if (ty != 2 and ty != 10) continue; // STT_FUNC / STT_GNU_IFUNC
-            const index = self.u16_at(entry + (if (self.is64) 6 else 14)) catch |err| return err;
+            const index = try self.u16_at(entry + (if (self.is64) 6 else 14));
             if (index == 0 or index >= self.shnum) continue;
-            var value = self.word(entry + (if (self.is64) 8 else 4)) catch |err| return err;
+            var value = try self.word(entry + (if (self.is64) 8 else 4));
             if (self.machine == 40) value &= ~(1 as u64); // ARM Thumb 函数入口的最低位是状态位
             if (addr < value or value < start) continue;
-            const size = self.word(entry + (if (self.is64) 16 else 8)) catch |err| return err;
+            const size = try self.word(entry + (if (self.is64) 16 else 8));
             if (addr != value and addr - value >= size) continue;
             const section_at = self.shoff + index * self.shentsize;
-            const section = self.header_fields(section_at) catch |err| return err;
+            const section = try self.header_fields(section_at);
             if (section.flags & 6 != 6) continue; // SHF_ALLOC | SHF_EXECINSTR
-            const base = self.word(section_at + (if (self.is64) 16 else 12)) catch |err| return err;
+            const base = try self.word(section_at + (if (self.is64) 16 else 12));
             if (value < base or addr - base >= section.size or size > section.size - (value - base)) continue;
-            const name_off = self.u32_at(entry) catch |err| return err;
+            const name_off = try self.u32_at(entry);
             const name = cstr(names, name_off);
             if (name.len == 0 or name_off + name.len >= names.len) continue;
             if (best == null or value > start) {
@@ -123,11 +123,11 @@ pub const Elf = struct {
 
     fn word(self: *const Elf, off: usize) Error!u64 {
         if (self.is64) return self.u64_at(off);
-        return (self.u32_at(off) catch |err| return err) as u64;
+        return (try self.u32_at(off)) as u64;
     }
 
     fn file_size(self: *const Elf, off: usize) Error!usize {
-        const n = self.word(off) catch |err| return err;
+        const n = try self.word(off);
         if (n > ~(0 as usize)) return error.bad_elf;
         return n as usize;
     }
@@ -153,17 +153,17 @@ pub const Elf = struct {
     pub fn dwarf_sections(self: *const Elf) Error!dwarf.Sections {
         return .{
             .order = self.order,
-            .info = self.section(".debug_info") catch |err| return err,
-            .abbrev = self.section(".debug_abbrev") catch |err| return err,
-            .str = self.section(".debug_str") catch |err| return err,
-            .line = self.section(".debug_line") catch |err| return err,
-            .line_str = self.section(".debug_line_str") catch |err| return err,
-            .loc = self.section(".debug_loc") catch |err| return err,
-            .loclists = self.section(".debug_loclists") catch |err| return err,
-            .ranges = self.section(".debug_ranges") catch |err| return err,
-            .rnglists = self.section(".debug_rnglists") catch |err| return err,
-            .addr = self.section(".debug_addr") catch |err| return err,
-            .str_offsets = self.section(".debug_str_offsets") catch |err| return err,
+            .info = try self.section(".debug_info"),
+            .abbrev = try self.section(".debug_abbrev"),
+            .str = try self.section(".debug_str"),
+            .line = try self.section(".debug_line"),
+            .line_str = try self.section(".debug_line_str"),
+            .loc = try self.section(".debug_loc"),
+            .loclists = try self.section(".debug_loclists"),
+            .ranges = try self.section(".debug_ranges"),
+            .rnglists = try self.section(".debug_rnglists"),
+            .addr = try self.section(".debug_addr"),
+            .str_offsets = try self.section(".debug_str_offsets"),
         };
     }
 
@@ -171,9 +171,9 @@ pub const Elf = struct {
     pub fn load_bias(self: *const Elf, ehdr_addr: u64) Error!u64 {
         for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
-            if ((self.u32_at(at) catch |err| return err) != 1) continue; // PT_LOAD
-            const vaddr = if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 8) catch |err| return err) as u64;
-            const offset = if (self.is64) (self.u64_at(at + 8) catch |err| return err) else (self.u32_at(at + 4) catch |err| return err) as u64;
+            if ((try self.u32_at(at)) != 1) continue; // PT_LOAD
+            const vaddr = if (self.is64) (try self.u64_at(at + 16)) else (try self.u32_at(at + 8)) as u64;
+            const offset = if (self.is64) (try self.u64_at(at + 8)) else (try self.u32_at(at + 4)) as u64;
             if (offset == 0) return ehdr_addr -% vaddr;
         }
         return error.bad_elf;
@@ -196,10 +196,10 @@ pub const Elf = struct {
 
     fn header_fields(self: *const Elf, at: usize) Error!Sh {
         return .{
-            .kind = self.u32_at(at + 4) catch |err| return err,
-            .flags = self.word(at + 8) catch |err| return err,
-            .offset = self.file_size(at + (if (self.is64) 24 else 16)) catch |err| return err,
-            .size = self.file_size(at + (if (self.is64) 32 else 20)) catch |err| return err,
+            .kind = try self.u32_at(at + 4),
+            .flags = try self.word(at + 8),
+            .offset = try self.file_size(at + (if (self.is64) 24 else 16)),
+            .size = try self.file_size(at + (if (self.is64) 32 else 20)),
         };
     }
 };
@@ -243,29 +243,29 @@ pub fn parse(data: []const u8) Error!Elf {
     const is64 = data[4] == 2;
     if (!is64 and data[4] != 1) return error.bad_elf;
     var e = Elf{ .data, .is64, .order, .machine = 0, .shoff = 0, .shnum = 0, .shentsize = 0, .phoff = 0, .phnum = 0, .phentsize = 0, .is_pie = false };
-    e.machine = e.u16_at(18) catch |err| return err;
-    e.is_pie = (e.u16_at(16) catch |err| return err) == 3;
+    e.machine = try e.u16_at(18);
+    e.is_pie = (try e.u16_at(16)) == 3;
     var shstrndx: usize = 0;
     if (is64) {
-        e.phoff = e.file_size(0x20) catch |err| return err;
-        e.shoff = e.file_size(0x28) catch |err| return err;
-        e.phentsize = (e.u16_at(0x36) catch |err| return err) as usize;
-        e.phnum = (e.u16_at(0x38) catch |err| return err) as usize;
-        e.shentsize = (e.u16_at(0x3a) catch |err| return err) as usize;
-        e.shnum = (e.u16_at(0x3c) catch |err| return err) as usize;
-        shstrndx = (e.u16_at(0x3e) catch |err| return err) as usize;
+        e.phoff = try e.file_size(0x20);
+        e.shoff = try e.file_size(0x28);
+        e.phentsize = (try e.u16_at(0x36)) as usize;
+        e.phnum = (try e.u16_at(0x38)) as usize;
+        e.shentsize = (try e.u16_at(0x3a)) as usize;
+        e.shnum = (try e.u16_at(0x3c)) as usize;
+        shstrndx = (try e.u16_at(0x3e)) as usize;
     } else {
-        e.phoff = (e.u32_at(0x1c) catch |err| return err) as usize;
-        e.shoff = (e.u32_at(0x20) catch |err| return err) as usize;
-        e.phentsize = (e.u16_at(0x2a) catch |err| return err) as usize;
-        e.phnum = (e.u16_at(0x2c) catch |err| return err) as usize;
-        e.shentsize = (e.u16_at(0x2e) catch |err| return err) as usize;
-        e.shnum = (e.u16_at(0x30) catch |err| return err) as usize;
-        shstrndx = (e.u16_at(0x32) catch |err| return err) as usize;
+        e.phoff = (try e.u32_at(0x1c)) as usize;
+        e.shoff = (try e.u32_at(0x20)) as usize;
+        e.phentsize = (try e.u16_at(0x2a)) as usize;
+        e.phnum = (try e.u16_at(0x2c)) as usize;
+        e.shentsize = (try e.u16_at(0x2e)) as usize;
+        e.shnum = (try e.u16_at(0x30)) as usize;
+        shstrndx = (try e.u16_at(0x32)) as usize;
     }
     if (e.shnum == 0 or shstrndx >= e.shnum or e.shentsize < (if (is64) 64 else 40) or e.shoff > data.len or e.shnum > (data.len - e.shoff) / e.shentsize) return error.bad_elf;
     if (e.phnum != 0 and (e.phentsize < (if (is64) 56 else 32) or e.phoff > data.len or e.phnum > (data.len - e.phoff) / e.phentsize)) return error.bad_elf;
-    const f = e.header_fields(e.shoff + shstrndx * e.shentsize) catch |err| return err;
+    const f = try e.header_fields(e.shoff + shstrndx * e.shentsize);
     if (f.offset > data.len or f.size > data.len - f.offset) return error.bad_elf;
     e.shstr = f.offset;
     e.names = data[f.offset .. f.offset + f.size];
@@ -287,12 +287,12 @@ test "DWARF：大端 ELF 的节名、目标架构和文件范围" {
     mem.write(u64, data[216..].ptr, 269, .big);
     mem.write(u64, data[224..].ptr, 5, .big);
     mem.copy(data[256..], "\x00.debug_info\x00hello");
-    const image = parse(&data) catch |err| return err;
-    const sections = image.dwarf_sections() catch |err| return err;
-    #expect(image.machine == 22 and sections.order == .big and sections.info == "hello") catch |err| return err;
-    #expect_error(error.bad_elf, parse(data[0..267])) catch |err| return err;
+    const image = try parse(&data);
+    const sections = try image.dwarf_sections();
+    try #expect(image.machine == 22 and sections.order == .big and sections.info == "hello");
+    try #expect_error(error.bad_elf, parse(data[0..267]));
     data[5] = 0;
-    #expect_error(error.bad_elf, parse(&data)) catch |err| return err;
+    try #expect_error(error.bad_elf, parse(&data));
 }
 
 test "ELF：独立调试文件的构建标识、路径和校验字段" {
@@ -309,19 +309,19 @@ test "ELF：独立调试文件的构建标识、路径和校验字段" {
     mem.copy(data[76..], "GNU\x00\x01\xab\x0c\xff");
     var buf: [64]u8 = undefined;
     const path = debug_path(&buf, img.build_id()) orelse "";
-    #expect(path == "/usr/lib/debug/.build-id/01/ab0cff.debug") catch |err| return err;
-    #expect(debug_path(buf[0 .. path.len - 1], img.build_id()) == null) catch |err| return err;
+    try #expect(path == "/usr/lib/debug/.build-id/01/ab0cff.debug");
+    try #expect(debug_path(buf[0 .. path.len - 1], img.build_id()) == null);
     data[68] = 5;
-    #expect(img.build_id().len == 0) catch |err| return err;
+    try #expect(img.build_id().len == 0);
     img.names = "\x00.gnu_debuglink\x00";
     mem.write(u64, data[32..].ptr, 12, .little);
     mem.copy(data[64..], "a.debug\x00\x78\x56\x34\x12");
     const link = img.debug_link() orelse unreachable;
-    #expect(link.name == "a.debug" and link.crc == 0x12345678) catch |err| return err;
+    try #expect(link.name == "a.debug" and link.crc == 0x12345678);
     mem.copy(data[64..], "../file");
-    #expect(img.debug_link() == null) catch |err| return err;
+    try #expect(img.debug_link() == null);
     data[32] = 11;
-    #expect(img.debug_link() == null) catch |err| return err;
+    try #expect(img.debug_link() == null);
 }
 
 test "ELF：大端符号表按节关联字符串，拒绝越界、未定义和非代码符号" {
@@ -351,22 +351,22 @@ test "ELF：大端符号表按节关联字符串，拒绝越界、未定义和�
     mem.write(u16, data[366..].ptr, 1, .big);
     mem.write(u64, data[368..].ptr, 0x1004, .big);
     mem.write(u64, data[376..].ptr, 8, .big);
-    const image = parse(&data) catch |err| return err;
-    #expect(image.function_at(0x1003) == null and image.function_at(0x100c) == null) catch |err| return err;
-    #expect((image.function_at(0x1004) orelse "") == "mark") catch |err| return err;
+    const image = try parse(&data);
+    try #expect(image.function_at(0x1003) == null and image.function_at(0x100c) == null);
+    try #expect((image.function_at(0x1004) orelse "") == "mark");
     mem.write(u32, data[260..].ptr, 11, .big);
-    #expect((image.function_at(0x100b) orelse "") == "mark") catch |err| return err;
+    try #expect((image.function_at(0x100b) orelse "") == "mark");
     // 每次只破坏一个字节，恢复之后再验证下一个条件。
     for i in ([_]usize{ 143, 287, 295, 299, 319, 325, 363, 364, 367, 383 }) {
         const saved = data[i];
         data[i] = if (i == 325) 1 else 0;
-        #expect(image.function_at(0x1005) == null) catch |err| return err;
+        try #expect(image.function_at(0x1005) == null);
         data[i] = saved;
     }
     mem.write(u64, data[376..].ptr, ~(0 as u64), .big);
-    #expect(image.function_at(0x1004) == null) catch |err| return err;
+    try #expect(image.function_at(0x1004) == null);
     mem.write(u16, data[54..].ptr, 56, .big);
     mem.write(u16, data[56..].ptr, 1, .big);
     mem.write(u64, data[32..].ptr, 380, .big);
-    #expect_error(error.bad_elf, parse(&data)) catch |err| return err;
+    try #expect_error(error.bad_elf, parse(&data));
 }

@@ -468,26 +468,26 @@ fn check_ops(F: type, rounds: usize) anyerror!void {
         const br = sample(F, (i / 12) % 12 + (if (i < 144) 0 else 12), &t);
         const a = S.from_rep(ar);
         const b = S.from_rep(br);
-        #expect(same(F, S.add(ar, br), a + b)) catch |err| return err;
-        #expect(same(F, S.sub(ar, br), a - b)) catch |err| return err;
-        #expect(same(F, S.mul(ar, br), a * b)) catch |err| return err;
-        #expect(same(F, S.div(ar, br), a / b)) catch |err| return err;
-        #expect((S.compare(ar, br, 1) < 0) == (a < b)) catch |err| return err;
-        #expect((S.compare(ar, br, 1) <= 0) == (a <= b)) catch |err| return err;
-        #expect((S.compare(ar, br, -1) > 0) == (a > b)) catch |err| return err;
-        #expect((S.compare(ar, br, 1) == 0) == (a == b)) catch |err| return err;
-        #expect(S.unordered(ar, br) == (a != a or b != b)) catch |err| return err;
+        try #expect(same(F, S.add(ar, br), a + b));
+        try #expect(same(F, S.sub(ar, br), a - b));
+        try #expect(same(F, S.mul(ar, br), a * b));
+        try #expect(same(F, S.div(ar, br), a / b));
+        try #expect((S.compare(ar, br, 1) < 0) == (a < b));
+        try #expect((S.compare(ar, br, 1) <= 0) == (a <= b));
+        try #expect((S.compare(ar, br, -1) > 0) == (a > b));
+        try #expect((S.compare(ar, br, 1) == 0) == (a == b));
+        try #expect(S.unordered(ar, br) == (a != a or b != b));
     }
 }
 
 test "软浮点 f32、f64：加减乘除和比较，同宿主的硬件逐位一样" {
-    check_ops(f32, 20000) catch |err| return err;
-    check_ops(f64, 20000) catch |err| return err;
+    try check_ops(f32, 20000);
+    try check_ops(f64, 20000);
 }
 
 test "软浮点 f128：加减乘除和比较，同 C 运行时自带的逐位一样" {
     if (!(builtin.arch == "x86_64")) return; // 对拍要宿主自带的四精度运算
-    check_ops(f128, 4000) catch |err| return err;
+    try check_ops(f128, 4000);
 }
 
 // 预期值直接用 IEEE 754 位模式，避免调用方和对照路径同时落到同一个软件实现。
@@ -501,28 +501,28 @@ fn half_widths(bits: u16, single: u32, double: u64) bool {
 }
 
 test "软浮点：格式转换保留半精度的符号、次正规数、最大值和无穷" {
-    #expect(half_widths(0x8000, 0x80000000, 0x8000000000000000)) catch |err| return err;
-    #expect(half_widths(0x0001, 0x33800000, 0x3e70000000000000)) catch |err| return err;
-    #expect(half_widths(0xbe00, 0xbfc00000, 0xbff8000000000000)) catch |err| return err;
-    #expect(half_widths(0x7bff, 0x477fe000, 0x40effc0000000000)) catch |err| return err;
-    #expect(half_widths(0x7c00, 0x7f800000, 0x7ff0000000000000)) catch |err| return err;
+    try #expect(half_widths(0x8000, 0x80000000, 0x8000000000000000));
+    try #expect(half_widths(0x0001, 0x33800000, 0x3e70000000000000));
+    try #expect(half_widths(0xbe00, 0xbfc00000, 0xbff8000000000000));
+    try #expect(half_widths(0x7bff, 0x477fe000, 0x40effc0000000000));
+    try #expect(half_widths(0x7c00, 0x7f800000, 0x7ff0000000000000));
 }
 
 test "软浮点：格式 bf16 和 f32 的次正规数、舍入与 NaN" {
     const S = Soft(f32);
-    #expect(S.trunc(bf16, 0x00008000) == 0) catch |err| return err;
-    #expect(S.trunc(bf16, 0x00008001) == 1) catch |err| return err;
-    #expect(S.trunc(bf16, 0x807f8000) == 0x8080) catch |err| return err;
-    #expect(S.trunc(bf16, 0x3f808000) == 0x3f80) catch |err| return err;
-    #expect(S.trunc(bf16, 0x3f818000) == 0x3f82) catch |err| return err;
-    #expect(S.trunc(bf16, 0x7f7fffff) == 0x7f80) catch |err| return err;
-    #expect(S.trunc(bf16, 0xff800001) == 0xffc0) catch |err| return err;
+    try #expect(S.trunc(bf16, 0x00008000) == 0);
+    try #expect(S.trunc(bf16, 0x00008001) == 1);
+    try #expect(S.trunc(bf16, 0x807f8000) == 0x8080);
+    try #expect(S.trunc(bf16, 0x3f808000) == 0x3f80);
+    try #expect(S.trunc(bf16, 0x3f818000) == 0x3f82);
+    try #expect(S.trunc(bf16, 0x7f7fffff) == 0x7f80);
+    try #expect(S.trunc(bf16, 0xff800001) == 0xffc0);
     for i in [0..65536) {
         const bits = i as u16;
         const wide = S.extend(bf16, bits);
-        #expect(wide == (bits as u32) << 16) catch |err| return err;
+        try #expect(wide == (bits as u32) << 16);
         const expected = if (S.is_nan(wide)) bits | 0x40 else bits;
-        #expect(S.trunc(bf16, wide) == expected) catch |err| return err;
+        try #expect(S.trunc(bf16, wide) == expected);
     }
 }
 
@@ -534,28 +534,28 @@ test "软浮点：格式之间互转、和整数互转（同宿主的转换比�
         const d = S64.from_rep(sample(f64, i, &s));
         const f = d as f32;
         // f64 ↔ f32 ↔ f16
-        #expect(S64.trunc(f32, S64.rep(d)) == S32.rep(f) or f != f) catch |err| return err;
-        #expect(same(f64, S64.extend(f32, S32.rep(f)), f as f64)) catch |err| return err;
+        try #expect(S64.trunc(f32, S64.rep(d)) == S32.rep(f) or f != f);
+        try #expect(same(f64, S64.extend(f32, S32.rep(f)), f as f64));
         const h = f as f16;
-        #expect(S32.trunc(f16, S32.rep(f)) == #bit_cast(u16, h) or h != h) catch |err| return err;
-        #expect(same(f32, S32.extend(f16, #bit_cast(u16, h)), h as f32)) catch |err| return err;
+        try #expect(S32.trunc(f16, S32.rep(f)) == #bit_cast(u16, h) or h != h);
+        try #expect(same(f32, S32.extend(f16, #bit_cast(u16, h)), h as f32));
         // 整数 → 浮点：64 位的整数进 f64、f32 要舍入
         const n: i64 = #bit_cast(i64, s);
         const k: i32 = #trunc(i32, n);
-        #expect(same(f64, S64.from_int(i64, n), n as f64) and same(f32, S32.from_int(i64, n), n as f32)) catch |err| return err;
-        #expect(same(f64, S64.from_int(i32, k), k as f64) and same(f32, S32.from_int(i32, k), k as f32)) catch |err| return err;
-        #expect(same(f64, S64.from_uint(u64, s, false), s as f64) and same(f32, S32.from_uint(u64, s, false), s as f32)) catch |err| return err;
+        try #expect(same(f64, S64.from_int(i64, n), n as f64) and same(f32, S32.from_int(i64, n), n as f32));
+        try #expect(same(f64, S64.from_int(i32, k), k as f64) and same(f32, S32.from_int(i32, k), k as f32));
+        try #expect(same(f64, S64.from_uint(u64, s, false), s as f64) and same(f32, S32.from_uint(u64, s, false), s as f32));
         // 浮点 → 整数：范围里的向 0 截断（范围外的各家不一样，不比）
-        if (d == d and d > -9.0e18 and d < 9.0e18) (#expect(S64.to_int(i64, S64.rep(d)) == (d as i64)) catch |err| return err);
-        if (d == d and d > -2.1e9 and d < 2.1e9) (#expect(S64.to_int(i32, S64.rep(d)) == (d as i32)) catch |err| return err);
-        if (f == f and f > -2.1e9 and f < 2.1e9) (#expect(S32.to_int(i32, S32.rep(f)) == (f as i32)) catch |err| return err);
-        if (d == d and d >= 0 and d < 1.8e19) (#expect(S64.to_uint(u64, S64.rep(d)) == (d as u64)) catch |err| return err);
-        if (f == f and f >= 0 and f < 4.2e9) (#expect(S32.to_uint(u32, S32.rep(f)) == (f as u32)) catch |err| return err);
+        if (d == d and d > -9.0e18 and d < 9.0e18) (try #expect(S64.to_int(i64, S64.rep(d)) == (d as i64)));
+        if (d == d and d > -2.1e9 and d < 2.1e9) (try #expect(S64.to_int(i32, S64.rep(d)) == (d as i32)));
+        if (f == f and f > -2.1e9 and f < 2.1e9) (try #expect(S32.to_int(i32, S32.rep(f)) == (f as i32)));
+        if (d == d and d >= 0 and d < 1.8e19) (try #expect(S64.to_uint(u64, S64.rep(d)) == (d as u64)));
+        if (f == f and f >= 0 and f < 4.2e9) (try #expect(S32.to_uint(u32, S32.rep(f)) == (f as u32)));
     }
-    #expect(S64.to_int(i32, S64.rep(1.0e300)) == 2147483647 and S64.to_int(i32, S64.rep(-1.0e300)) == -2147483648) catch |err| return err;
-    #expect(S32.to_uint(u32, S32.rep(-3.5)) == 0) catch |err| return err;
+    try #expect(S64.to_int(i32, S64.rep(1.0e300)) == 2147483647 and S64.to_int(i32, S64.rep(-1.0e300)) == -2147483648);
+    try #expect(S32.to_uint(u32, S32.rep(-3.5)) == 0);
     const two = S64.from_int(i32, 2);
-    #expect(S64.powi(two, 10) == S64.rep(1024.0) and S64.powi(two, -2) == S64.rep(0.25)) catch |err| return err;
+    try #expect(S64.powi(two, 10) == S64.rep(1024.0) and S64.powi(two, -2) == S64.rep(0.25));
 }
 
 test "软浮点 f128：和 f16 / f32 / f64 互转、和整数互转（同 C 运行时自带的比）" {
@@ -566,27 +566,27 @@ test "软浮点 f128：和 f16 / f32 / f64 互转、和整数互转（同 C 运�
         const ar = sample(f128, i, &s);
         const a = S.from_rep(ar);
         const d: f64 = a as f64;
-        #expect(S.trunc(f64, ar) == #bit_cast(u64, d) or d != d) catch |err| return err;
-        #expect(same(f128, S.extend(f64, #bit_cast(u64, d)), d as f128)) catch |err| return err;
+        try #expect(S.trunc(f64, ar) == #bit_cast(u64, d) or d != d);
+        try #expect(same(f128, S.extend(f64, #bit_cast(u64, d)), d as f128));
         const f: f32 = a as f32;
-        #expect(S.trunc(f32, ar) == #bit_cast(u32, f) or f != f) catch |err| return err;
-        #expect(same(f128, S.extend(f32, #bit_cast(u32, f)), f as f128)) catch |err| return err;
+        try #expect(S.trunc(f32, ar) == #bit_cast(u32, f) or f != f);
+        try #expect(same(f128, S.extend(f32, #bit_cast(u32, f)), f as f128));
         const h: f16 = a as f16;
-        #expect(S.trunc(f16, ar) == #bit_cast(u16, h) or h != h) catch |err| return err;
-        #expect(same(f128, S.extend(f16, #bit_cast(u16, h)), h as f128)) catch |err| return err;
+        try #expect(S.trunc(f16, ar) == #bit_cast(u16, h) or h != h);
+        try #expect(same(f128, S.extend(f16, #bit_cast(u16, h)), h as f128));
         // 整数 → f128 → 整数：64 位的是精确的，128 位的大数要舍入（和自带的比）
         const n: i64 = #bit_cast(i64, s);
         const x = S.from_int(i64, n);
-        #expect(same(f128, x, n as f128) and S.to_int(i64, x) == n) catch |err| return err;
-        #expect(S.to_uint(u64, x) == (if (n < 0) 0 else (n as u64))) catch |err| return err;
+        try #expect(same(f128, x, n as f128) and S.to_int(i64, x) == n);
+        try #expect(S.to_uint(u64, x) == (if (n < 0) 0 else (n as u64)));
         const w: i128 = ((n as i128) << 50) + (i as i128);
-        #expect(same(f128, S.from_int(i128, w), w as f128) and same(f128, S.from_uint(u128, #bit_cast(u128, w), false), #bit_cast(u128, w) as f128)) catch |err| return err;
-        #expect(S.to_int(i128, S.from_int(i128, w)) == (S.from_rep(S.from_int(i128, w)) as i128)) catch |err| return err;
+        try #expect(same(f128, S.from_int(i128, w), w as f128) and same(f128, S.from_uint(u128, #bit_cast(u128, w), false), #bit_cast(u128, w) as f128));
+        try #expect(S.to_int(i128, S.from_int(i128, w)) == (S.from_rep(S.from_int(i128, w)) as i128));
         // 小数向 0 截断
-        #expect(S.to_int(i64, S.div(x, S.from_int(i32, 3))) == ((S.from_rep(x) / 3) as i64)) catch |err| return err;
+        try #expect(S.to_int(i64, S.div(x, S.from_int(i32, 3))) == ((S.from_rep(x) / 3) as i64));
     }
     const two = S.from_int(i32, 2);
-    #expect(S.powi(two, 10) == S.from_int(i32, 1024) and S.powi(two, -2) == ((S.bias - 2) as u128) << 112) catch |err| return err;
+    try #expect(S.powi(two, 10) == S.from_int(i32, 1024) and S.powi(two, -2) == ((S.bias - 2) as u128) << 112);
 }
 
 import builtin;

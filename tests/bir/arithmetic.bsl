@@ -126,7 +126,7 @@ fn sign_words(x: i64) i64 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     const n = args.list.len as u32;
     args.deinit(a);
     const min: i32 = -2147483648;

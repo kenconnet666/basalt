@@ -244,7 +244,7 @@ fn choose_exit(mode: usize, stop: *fn (u8) noreturn) u8 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = io.process.args(a) catch |err| return err;
+    var args = try io.process.args(a);
     const n = args.list.len;
     args.deinit(a);
     stop_if(n, "explicit panic");
@@ -266,7 +266,7 @@ pub fn main() anyerror!void {
     if (slice_sum(&.{ 1, 10, 4, 0, 7 }) != 5) return error.slice;
     if (cleanup() != 2121 or trace != 21219) return error.cleanup;
     trace = 0;
-    if ((forward(false) catch |cause| return cause) != 42 or trace != 31) return error.normal;
+    if ((try forward(false)) != 42 or trace != 31) return error.normal;
     trace = 0;
     if (forward(true)) |_| return error.expected else |_| {}
     if (trace != 321) return error.failed;
@@ -274,6 +274,6 @@ pub fn main() anyerror!void {
     if (propagate(true)) |_| return error.expected else |_| {}
     if (trace != 54) return error.propagated;
     trace = 0;
-    if ((propagate(false) catch |cause| return cause) != 42 or trace != 5) return error.returned;
+    if ((try propagate(false)) != 42 or trace != 5) return error.returned;
     io.println("flow ok");
 }

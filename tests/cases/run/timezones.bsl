@@ -15,7 +15,7 @@ import std.core.time;
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var sh = io.time_zone(a, "Asia/Shanghai") catch |err| return err;
+    var sh = try io.time_zone(a, "Asia/Shanghai");
     io.println($"shanghai {sh.at(1704067200)}");
 
     var ny = io.time_zone(a, "America/New_York") catch |err| { sh.deinit(); return err; };
@@ -50,9 +50,9 @@ pub fn main() anyerror!void {
     io.println($"missing {m1} {m2}");
 
     // POSIX TZ 规则本身（TZif 的尾部）：美东、南澳（半小时、南半球）、伊朗（<+0330>，没有夏令时）
-    const us = time.posix_tz("EST5EDT,M3.2.0,M11.1.0").?;
-    const au = time.posix_tz("ACST-9:30ACDT,M10.1.0,M4.1.0/3").?;
-    const ir = time.posix_tz("<+0330>-3:30").?;
+    const us = time.posix_tz("EST5EDT,M3.2.0,M11.1.0").!;
+    const au = time.posix_tz("ACST-9:30ACDT,M10.1.0,M4.1.0/3").!;
+    const ir = time.posix_tz("<+0330>-3:30").!;
     io.println($"posix {us.offset_at(1705320000)} {us.offset_at(1719835200)} | {au.offset_at(1719835200)} {au.offset_at(1705320000)} | {ir.offset_at(1705320000)}");
     utc.deinit();
     lon.deinit();

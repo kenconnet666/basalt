@@ -17,7 +17,7 @@ pub fn main() anyerror!void {
     const macos = #tag_name(builtin.os) == "macos";
     const android = builtin.os == .android; // bionic：libc.so（不带版本号），64 位的在 /system/lib64
     const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else if (macos) "libSystem.dylib" else if (android) "libc.so" else "libc.so.6";
-    var lib = sys.Library.open(libc) catch |err| return err;
+    var lib = try sys.Library.open(libc);
     const abs = lib.symbol(*fn (i32) i32, "abs") orelse { lib.deinit(); return error.no_abs; };
     const strlen = lib.symbol(*fn ([*:0]const u8) usize, "strlen") orelse { lib.deinit(); return error.no_strlen; };
     io.println($"abs {abs(-7)}, strlen {strlen("hello")}");
@@ -45,7 +45,7 @@ pub fn main() anyerror!void {
     const run_main: Fn() anyerror!void = || => {
         // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
         // 在 x86_64 的机器上跑 i686 的（libc6-i386）：C 库在 /lib32
-        var whole = sys.Library.open(full) catch if (builtin.os == .linux) (sys.Library.open("/lib/libc.so.6") catch (sys.Library.open("/lib32/libc.so.6") catch |err| return err)) else return error.not_found;
+        var whole = sys.Library.open(full) catch if (builtin.os == .linux) (sys.Library.open("/lib/libc.so.6") catch (try sys.Library.open("/lib32/libc.so.6"))) else return error.not_found;
         whole.deinit();
         io.println("full path ok");
     };

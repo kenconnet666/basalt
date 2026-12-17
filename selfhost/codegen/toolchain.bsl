@@ -131,8 +131,8 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
     const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}").!;
     var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
     var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a").!;
-    if (blk.stat(unwind.?)) |_| {} else |_| unwind = null;
-    if (blk.stat(builtins.?)) |_| {} else |_| {
+    if (blk.stat(unwind.!)) |_| {} else |_| unwind = null;
+    if (blk.stat(builtins.!)) |_| {} else |_| {
         builtins = null;
         if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
             const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc").!;
@@ -179,9 +179,9 @@ test "工具链：找得到 clang 和运行时" {
     const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
-        const tc = find(al, dir).?;
-        #expect(io.exists(io.blocking(), tc.clang)) catch |err| return err;
-        #expect(tc.runtime.ends_with("runtime")) catch |err| return err;
+        const tc = find(al, dir).!;
+        try #expect(io.exists(io.blocking(), tc.clang));
+        try #expect(tc.runtime.ends_with("runtime"));
     };
     const result = run_checks();
     arena.deinit();

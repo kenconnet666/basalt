@@ -38,13 +38,13 @@ pub const RootStore = struct {
 
     // 加一份 DER 的证书（拷一份）；解析不了的不加、返回假
     pub fn add_der(self: *RootStore, der: []const u8) mem.Error!bool {
-        const copy = mem.dupe(self.a, u8, der) catch |err| return err;
+        const copy = try mem.dupe(self.a, u8, der);
         const cert = x509.Certificate.parse(copy) catch {
             mem.free(self.a, copy);
             return false;
         };
-        self.blobs.push(self.a, copy) catch |err| return err;
-        self.certs.push(self.a, cert) catch |err| return err;
+        try self.blobs.push(self.a, copy);
+        try self.certs.push(self.a, cert);
         return true;
     }
 
@@ -83,7 +83,7 @@ pub const RootStore = struct {
 import std.core.testing;
 
 test "系统的根证书：读得到、解析得了的有几十个以上" {
-    var store = RootStore.system(testing.allocator()) catch |err| return err;
+    var store = try RootStore.system(testing.allocator());
     #expect(store.certs.items.len >= 20) catch |err| { store.deinit(); return err; };
     store.deinit();
 }

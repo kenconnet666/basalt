@@ -22,7 +22,7 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
     var protos: List(u8) = .{};
     for f in w.functions.items {
         if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
-        const sig = f.ty.?.data.function;
+        const sig = f.ty.!.data.function;
         var why: []const u8 = "";
         var line: List(u8) = .{};
         line.append_slice(a, fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}(").!).!;
@@ -141,7 +141,7 @@ const CTypes = struct {
                 .f128 => "__float128",
             },
             .enum_ => |et| { // 枚举：标签整数的 typedef
-                const tag = self.of(et.tag.?, why);
+                const tag = self.of(et.tag.!, why);
                 if (tag.len == 0) return "";
                 const name = c_type_name(a, if (et.named.alias.len != 0) et.named.alias else et.named.name);
                 self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {tag} {name};\n").!)).!;
@@ -177,7 +177,7 @@ const CTypes = struct {
                 return exit_value;
             },
             .union_ => |ut| { // { 标签, 载荷 }：载荷是各变体的 union
-                const tag = self.of(ut.tag.?, why);
+                const tag = self.of(ut.tag.!, why);
                 if (tag.len == 0) return "";
                 var vs: List(u8) = .{};
                 for v, i in ut.variants.items, [0..) {

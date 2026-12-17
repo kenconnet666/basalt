@@ -71,19 +71,19 @@ const Block(F: type, A: type, R: type) = struct {
 
     // 新线程的入口（按 C 的约定；thread_os.*.bsl 的 os_spawn 按系统挑一个交给系统）
     pub fn win_entry(p: ?*anyopaque) u32 {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         self.run();
         return 0;
     }
 
     pub fn posix_entry(p: ?*anyopaque) ?*anyopaque {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         self.run();
         return null;
     }
 
     fn destroy(p: ?*anyopaque) void {
-        const self = p.? as *Self;
+        const self = p.! as *Self;
         mem.destroy(self.a, self);
     }
 };
@@ -135,7 +135,7 @@ pub const Thread(R: type) = struct {
 
 // 起一个线程跑 f(args…)；args 是元组，按值拷进去
 pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#return_type(F)) {
-    const b = mem.create(a, Block(F, A, #return_type(F))) catch |err| return err;
+    const b = try mem.create(a, Block(F, A, #return_type(F)));
     b.f = f;
     b.args = args;
     b.state = running;

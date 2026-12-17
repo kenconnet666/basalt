@@ -31,7 +31,7 @@ pub fn main() anyerror!void {
     log.info($"x = {x}");
     log.debug($"not shown");
     const a = mem.c_allocator();
-    const z = c.dupe_z(a, "abc") catch |err| return err;
+    const z = try c.dupe_z(a, "abc");
     const back = c.span(z.ptr);
     const n: c.c_int = 4;
     io.println($"c {back} {strlen(z.ptr)} {n}");

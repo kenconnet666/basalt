@@ -23,7 +23,7 @@ fn double_it(v: geo.vec) geo.vec {
 
 // 大的结构体按值进来（SysV 压栈、Win64 传地址；basalt 之间传地址）：一定要经转接函数，后面的指针参数才在对的地方
 fn box_sum(b: geo.box, data: ?*anyopaque) f64 {
-    const k = (data.? as *f64).*;
+    const k = (data.! as *f64).*;
     return (b.a + b.b + b.c + b.d) * k;
 }
 

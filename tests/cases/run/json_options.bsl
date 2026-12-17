@@ -64,12 +64,12 @@ const Contents = union(enum) {
 
     pub fn json_parse(p: *json.Parser) json.Error!Contents {
         if (p.peek() == 'n') {
-            _ = p.read(?u8) catch |err| return err;
+            _ = try p.read(?u8);
             return Contents.none;
         }
         const m = p.mark();
         if (p.read([]const u8)) |s| return Contents{ .text = s } else |_| p.reset(m);
-        return Contents{ .markup = p.read(MarkupContent) catch |err| return err };
+        return Contents{ .markup = try p.read(MarkupContent) };
     }
 };
 
@@ -87,29 +87,29 @@ fn run() anyerror!void {
         var w = io.ListWriter{ .list = &out, .a };
 
         const p = Params{ .text_document = .{ .uri = "file:///a.bsl" }, .position = .{ .line = 3, .character = 7 }, .kind = .function };
-        json.write_with(w.writer(), p, opts) catch |err| return err;
+        try json.write_with(w.writer(), p, opts);
         io.print($"{out.items}\n");
-        const back = json.parse(Params, a, out.items, opts) catch |err| return err;
+        const back = try json.parse(Params, a, out.items, opts);
         io.print($"uri {back.text_document.uri} line {back.position.line} character {back.position.character} kind {#tag_name(back.kind)}\n");
-        const by_name = json.parse(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":\"variable\"}", opts) catch |err| return err;
+        const by_name = try json.parse(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":\"variable\"}", opts);
         io.print($"kind by name: {#tag_name(by_name.kind)}\n");
 
         out.clear();
-        json.write_with(w.writer(), Item{ .label = "x" }, opts) catch |err| return err;
+        try json.write_with(w.writer(), Item{ .label = "x" }, opts);
         io.print($"{out.items}\n");
         out.clear();
-        json.write_with(w.writer(), Item{ .label = "x", .detail = "u32" }, opts) catch |err| return err;
+        try json.write_with(w.writer(), Item{ .label = "x", .detail = "u32" }, opts);
         io.print($"{out.items}\n");
 
         out.clear();
-        json.write(w.writer(), Contents{ .text = "plain" }) catch |err| return err;
-        w.writer().write(" ") catch |err| return err;
-        json.write(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } }) catch |err| return err;
-        w.writer().write(" ") catch |err| return err;
-        json.write(w.writer(), Contents.none) catch |err| return err;
+        try json.write(w.writer(), Contents{ .text = "plain" });
+        try w.writer().write(" ");
+        try json.write(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } });
+        try w.writer().write(" ");
+        try json.write(w.writer(), Contents.none);
         io.print($"{out.items}\n");
         for text in ([_][]const u8{ "\"plain\"", "{\"kind\":\"markdown\",\"value\":\"**x**\"}", "null" }) {
-            switch (json.parse(Contents, a, text, .{}) catch |err| return err) {
+            switch (try json.parse(Contents, a, text, .{})) {
                 .text => |s| io.print($"text {s}\n"),
                 .markup => |m| io.print($"markup {m.kind} {m.value}\n"),
                 .none => io.print("none\n"),
@@ -117,10 +117,10 @@ fn run() anyerror!void {
         }
 
         out.clear();
-        json.write_with(w.writer(), Cancel{ ._meta = 7, .request_id = 2 }, opts) catch |err| return err;
+        try json.write_with(w.writer(), Cancel{ ._meta = 7, .request_id = 2 }, opts);
         io.print($"{out.items}\n");
-        const c = json.parse(Cancel, a, out.items, opts) catch |err| return err;
-        io.print($"meta {c._meta.?} request {c.request_id}\n");
+        const c = try json.parse(Cancel, a, out.items, opts);
+        io.print($"meta {c._meta.!} request {c.request_id}\n");
 
         // 出错的地方：路径（键照 JSON 里的写法）、行列；缺字段时指到缺的那个
         report(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\n  \"position\":{\"line\":\"x\",\"character\":0},\"kind\":1}");

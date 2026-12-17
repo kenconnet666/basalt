@@ -55,7 +55,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
             self.entries.items[i].value = v;
             return;
         }
-        self.entries.push(a, .{ .key = k, .value = v }) catch |err| return err;
+        try self.entries.push(a, .{ .key = k, .value = v });
         self.index.put(a, k, self.entries.items.len - 1) catch |err| { _ = self.entries.pop(); return err; };
     }
 
@@ -63,7 +63,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     pub fn remove(self: *Self, k: K) ?V {
         const i = self.index.remove(k) orelse return null;
         const e = self.entries.remove(i);
-        for *moved in self.entries.items[i..] { self.index.get_ptr(moved.key).?.* -= 1; }
+        for *moved in self.entries.items[i..] { self.index.get_ptr(moved.key).!.* -= 1; }
         return e.value;
     }
 
@@ -71,7 +71,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     pub fn swap_remove(self: *Self, k: K) ?V {
         const i = self.index.remove(k) orelse return null;
         const e = self.entries.swap_remove(i);
-        if (i < self.entries.items.len) self.index.get_ptr(self.entries.items[i].key).?.* = i;
+        if (i < self.entries.items.len) self.index.get_ptr(self.entries.items[i].key).!.* = i;
         return e.value;
     }
 

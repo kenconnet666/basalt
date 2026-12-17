@@ -37,8 +37,8 @@ pub fn main() void {
     const v = root.nodes.items[0].v;
     switch (v) {
         .expr => |x| {
-            const got = x.env.?.get("x").?;
-            io.print($"expr {x.n} {x.scope.? == &root} {got.int}");
+            const got = x.env.!.get("x").!;
+            io.print($"expr {x.n} {x.scope.! == &root} {got.int}");
         },
         else => {},
     }

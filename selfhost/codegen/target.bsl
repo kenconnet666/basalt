@@ -77,7 +77,7 @@ pub fn init(api: *const llvm.Api) void {
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
 pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) Error!*llvm.TargetMachine {
     // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
-    const norm = api.normalize_target_triple(t.triple()).?;
+    const norm = api.normalize_target_triple(t.triple()).!;
     var lt: ?*llvm.Target = null;
     var why: ?[*:0]u8 = null;
     if (api.get_target_from_triple(norm, &lt, &why) != 0) {
@@ -112,9 +112,9 @@ pub fn expose_hot(api: *const llvm.Api, m: *llvm.Module) void {
 // 模块按目标机器定数据布局和三元组（生成之前设：类型的大小、对齐照它算）
 pub fn prepare(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) void {
     const td = api.create_target_data_layout(tm);
-    const s = api.copy_string_rep_of_target_data(td).?;
+    const s = api.copy_string_rep_of_target_data(td).!;
     api.set_data_layout(m, s);
-    const norm = api.get_target_machine_triple(tm).?; // 建目标机器时 normalize 过的
+    const norm = api.get_target_machine_triple(tm).!; // 建目标机器时 normalize 过的
     api.set_target(m, norm);
     api.dispose_message(norm);
     api.dispose_message(s);
@@ -137,7 +137,7 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
     if (p.instrument) |f| {
-        run_pipeline(api, m, tm, base) catch |cause| return cause;
+        try run_pipeline(api, m, tm, base);
         f(m);
         return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed);
     }
@@ -179,7 +179,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         const name_z = c.dupe_z(a, name).!;
         const before = instructions(api, fv);
         const g = api.get_named_function(twice, name_z.ptr);
-        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.?) else 0;
+        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.!) else 0;
         // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
         // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
         if (after == 0 and api.get_first_use(fv) != null) continue;
@@ -189,7 +189,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         if (after != 0 and api.count_params(g) != api.count_params(fv)) continue;
         // 第二遍给参数推出了取值范围（range）、按它删了分支：同上，内联以后剩下的调用点才都传那个范围里的值（IPSCCP 在内联前面）。
         // 测试运行器调 io.fs.free_dir 的地方都先判过空，第二遍推出 len ≥ 1、删掉了空切片的那支（2026-12-14 拆包以后）
-        if (after != 0 and new_param_range(api, fv, g.?)) continue;
+        if (after != 0 and new_param_range(api, fv, g.!)) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
         if (after < before and (before - after) as u64 * 10 > before) {
             report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
@@ -232,8 +232,8 @@ fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {
 // 优化和插桩结束后、直接出目标文件之前，按系统 ABI 发出注册表。保留优先级和关联的 COMDAT，
 // 同一插桩函数在多个编译单元里的记录必须一起去重。ThinLTO 的位码留给链接器处理。
 pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) Error!void {
-    init_array(api, m, "llvm.global_ctors", ".init_array") catch |cause| return cause;
-    init_array(api, m, "llvm.global_dtors", ".fini_array") catch |cause| return cause;
+    try init_array(api, m, "llvm.global_ctors", ".init_array");
+    try init_array(api, m, "llvm.global_dtors", ".fini_array");
 }
 
 fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) Error!void {
@@ -276,7 +276,7 @@ pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: 
 pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuffer) Error![]u8 {
     if (buf == null) return error.emit_failed;
     const n = api.get_buffer_size(buf);
-    const p = api.get_buffer_start(buf).? as [*]const u8;
+    const p = api.get_buffer_start(buf).! as [*]const u8;
     const outcome: Error![]u8 = mem.dupe(a, u8, p[0..n]) catch { api.dispose_memory_buffer(buf); return error.out_of_memory; };
     api.dispose_memory_buffer(buf);
     return outcome;
@@ -291,7 +291,7 @@ import std.diag.sym.elf;
 @tag(.serial)
 test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保留去重分组" {
     const a = testing.allocator();
-    var l = emit.Llvm.open(a) catch |cause| return cause;
+    var l = try emit.Llvm.open(a);
     const api = &l.api;
     init(api);
     const t = Target{ .arch = .x86_64, .os = .linux };
@@ -309,15 +309,15 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     _ = api.build_ret_void(builder);
     optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage }) catch |cause| { api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     elf_init_arrays(api, m) catch |cause| { api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const ir = api.print_module_to_string(m).?;
+    const ir = api.print_module_to_string(m).!;
     #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        const img = elf.parse(obj) catch |cause| return cause;
-        #expect((img.section(".init_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
-        #expect((img.section(".init_array.2") catch |cause| return cause).len == 8) catch |cause| return cause;
-        #expect((img.section(".fini_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
-        #expect((img.section(".ctors.65533") catch |cause| return cause).len == 0) catch |cause| return cause;
+        const img = try elf.parse(obj);
+        try #expect((try img.section(".init_array.1")).len == 8);
+        try #expect((try img.section(".init_array.2")).len == 8);
+        try #expect((try img.section(".fini_array.1")).len == 8);
+        try #expect((try img.section(".ctors.65533")).len == 0);
     };
     const result = run_checks();
     mem.free(a, obj);
@@ -333,7 +333,7 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
-    var l = emit.Llvm.open(a) catch |cause| return cause;
+    var l = try emit.Llvm.open(a);
     const api = &l.api;
     init(api);
     const tm = machine(api, platform.host, platform.host.cpu(), true) catch |cause| { l.deinit(); return cause; };
@@ -350,14 +350,14 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     _ = api.build_store(b, api.get_param(f, 0), slot);
     _ = api.build_ret(b, api.build_load2(b, i64_t, slot, ""));
     optimize(api, m, tm, .{ .release = true }) catch |cause| { api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const ir = api.print_module_to_string(m).?;
+    const ir = api.print_module_to_string(m).!;
     #expect(c.span(ir).index_of("alloca") == null) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; }; // 栈槽消掉了
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         const arm = platform.host.arch == .aarch64;
         switch (platform.host.os) {
-            .windows => #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)) catch |cause| return cause, // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
-            .macos => #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)) catch |cause| return cause, // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
+            .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
+            .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
             else => {
                 const e_machine: u16 = switch (platform.host.arch) {
                     .x86_64 => 62, // EM_X86_64
@@ -374,7 +374,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
                 const at = obj[18..20].ptr;
                 const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
-                #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine) catch |cause| return cause;
+                try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine);
             },
         }
     };
