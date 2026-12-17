@@ -153,6 +153,7 @@ pub const Unit = struct {
     // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
     // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）
     runtime: bool = false,
+    native: bool = false, // 出本机的目标文件、不进 ThinLTO：后端才生成的引用（__main、_tls_index、strlen）要找得到它定义的符号（nocrt 的模块）
 };
 
 // 一个文件夹的内容（只列一遍）。按目标挑的变体（名字.windows.bsl 这些，build.md 第 1 节）在这里就换好了：
@@ -481,6 +482,7 @@ pub const Program = struct {
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
+    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std/sys/crt_windows.bsl（入口、TLS、memcpy）和 std/core/math/libm/（数学函数）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -1016,6 +1018,7 @@ pub const Program = struct {
                 self.hosted_runtime = false;
                 self.symbolizer = false;
                 self.hot = false;
+                self.nocrt = false;
             }
         }
         if (self.tests and !self.packages.items[0].implicit) {
@@ -1042,6 +1045,16 @@ pub const Program = struct {
         if (self.bench_runner and self.std_module("diag", "bench.bsl") == no_unit) {
             self.failure = "can't read std's bench runner (std.diag.bench)";
             return false;
+        }
+        // 包里有 C / C++（源码、库、C 头文件的模块、钩子）的照旧链 C 运行时
+        for pk in self.packages.items {
+            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks) self.nocrt = false;
+        }
+        if (self.nocrt) {
+            if (!self.native_leaf("sys", "crt_windows.bsl")) return false;
+            for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
+                if (!self.native_leaf("core", fmt.alloc_print(a, $"math/libm/{f}"))) return false;
+            }
         }
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
@@ -1511,6 +1524,13 @@ pub const Program = struct {
             return no_unit;
         }
         return id;
+    }
+
+    // 不链 C 运行时的模块（入口、TLS、memcpy、数学函数）：同 runtime_leaf，另外不进 ThinLTO
+    fn native_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
+        if (!self.runtime_leaf(pkg, file)) return false;
+        self.units.items[self.std_module(pkg, file)].native = true; // 已经读进来的，std_module 给原来的那个
+        return true;
     }
 
     fn runtime_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {

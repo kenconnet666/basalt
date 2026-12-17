@@ -2,6 +2,8 @@
 //! FreeBSD msun 的那份）——log2(|x|) 算到双倍精度（t1 + t2），乘 y 拆成高低两半，再 2^(…) 拼回去；误差在 1 ulp 以内。
 //! powf 在 f64 里算 pow 再舍入到 f32（f64 的误差远小于 f32 的 1 ulp，特殊值的规矩一样）。说明见 trig.bsl 开头。
 
+import .trig.{scalbn}; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字
+
 export fn pow(x: f64, y: f64) f64 {
     return pow64(x, y);
 }

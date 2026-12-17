@@ -6,38 +6,51 @@ import std.io;
 import std.core.mem;
 import std.sys.posix;
 
-extern fn _pipe(fds: *[2]i32, size: u32, flags: i32) i32;
-extern fn _write(fd: i32, bytes: [*]const u8, len: u32) i32;
-extern fn _dup2(from: i32, to: i32) i32;
-extern fn _close(fd: i32) i32;
+extern fn CreatePipe(read: *?*anyopaque, write: *?*anyopaque, attrs: ?*anyopaque, size: u32) i32;
+extern fn SetStdHandle(which: u32, h: *anyopaque) i32;
+extern fn WriteFile(h: *anyopaque, p: [*]const u8, n: u32, written: *u32, overlapped: ?*anyopaque) i32;
+extern fn CloseHandle(h: *anyopaque) i32;
 extern fn write(fd: i32, bytes: [*]const u8, len: usize) isize;
 extern fn dup2(from: i32, to: i32) i32;
 extern fn close(fd: i32) i32;
 
-fn close_fd(fd: i32) void {
-    if (builtin.os == .windows) _ = _close(fd) else _ = close(fd);
+// Windows：标准输入是进程的 STD_INPUT_HANDLE（std 直接读句柄，不经 C 运行时的 0 号描述符）
+fn pipe_input_windows() !void {
+    var r: ?*anyopaque = null;
+    var w: ?*anyopaque = null;
+    if (CreatePipe(&r, &w, null, 4096) == 0) return error.pipe_failed;
+    if (SetStdHandle(0xfffffff6, r.!) == 0) return error.dup_failed; // STD_INPUT_HANDLE
+    const data = [_]u8{ 'a', 0, 13, 10, 26, 255 };
+    var n: u32 = 0;
+    _ = WriteFile(w.!, &data, 6, &n, null);
+    _ = CloseHandle(w.!);
+    if (n != 6) return error.write_failed;
+    try read_back(&data);
 }
 
-fn pipe_input() !void {
-    var fds: [2]i32 = undefined;
-    const win = builtin.os == .windows;
-    const rc = if (win) _pipe(&fds, 4096, 0x8000) else posix.pipe_cloexec(&fds);
-    if (rc != 0) return error.pipe_failed;
-    if (fds[0] != 0) {
-        const copied = if (win) _dup2(fds[0], 0) else dup2(fds[0], 0);
-        if (copied < 0) { close_fd(fds[0]); return error.dup_failed; };
-        close_fd(fds[0]);
-    }
-    const data = [_]u8{ 'a', 0, 13, 10, 26, 255 };
-    const n = if (win) _write(fds[1], &data, 6) else write(fds[1], &data, 6);
-    close_fd(fds[1]);
-    if (n != 6) return error.write_failed;
+fn read_back(data: *const [6]u8) !void {
     var buf: [32]u8 = undefined;
     const reader = io.stdin();
     try reader.read_exact(buf[0..2]);
     try #expect((try reader.read(buf[2..])) == 4);
     try #expect(buf[0..6] == data[0..]);
     try #expect((try reader.read(&buf)) == 0);
+}
+
+fn pipe_input() !void {
+    if (builtin.os == .windows) return pipe_input_windows();
+    var fds: [2]i32 = undefined;
+    const rc = posix.pipe_cloexec(&fds);
+    if (rc != 0) return error.pipe_failed;
+    if (fds[0] != 0) {
+        if (dup2(fds[0], 0) < 0) { _ = close(fds[0]); return error.dup_failed; };
+        _ = close(fds[0]);
+    }
+    const data = [_]u8{ 'a', 0, 13, 10, 26, 255 };
+    const n = write(fds[1], &data, 6);
+    _ = close(fds[1]);
+    if (n != 6) return error.write_failed;
+    try read_back(&data);
 }
 
 pub fn main() !void {
