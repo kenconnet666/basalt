@@ -644,6 +644,8 @@ pub fn scalbn(x: f64, n_in: i32) f64 {
 
 // ---------------------------------------------------------------- 测试
 
+import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
+
 // 测试用（这个文件夹的几个文件共用）：差不过 ulps 个 ulp（同号，或者都是 NaN）
 pub fn near(got: f64, want: f64, ulps: u64) bool {
     if (got == want) return true;
@@ -701,10 +703,10 @@ pub fn near32(got: f32, want: f32) bool {
 }
 
 test "三角函数：和 mpmath 算的正确舍入的结果差不过 1 ulp（大小、π/2 的倍数附近、很大的参数）" {
-    try check64(sin64, &sin_f64);
-    try check64(cos64, &cos_f64);
-    try check64(tan64, &tan_f64);
-    try check32(sin32, &sin_f32);
-    try check32(cos32, &cos_f32);
-    try check32(tan32, &tan_f32);
+    try check64(sin64, &vectors.sin_f64);
+    try check64(cos64, &vectors.cos_f64);
+    try check64(tan64, &vectors.tan_f64);
+    try check32(sin32, &vectors.sin_f32);
+    try check32(cos32, &vectors.cos_f32);
+    try check32(tan32, &vectors.tan_f32);
 }

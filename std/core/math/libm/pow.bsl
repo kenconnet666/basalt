@@ -247,15 +247,18 @@ pub fn pow64(x: f64, y: f64) f64 {
 
 // ---------------------------------------------------------------- 测试
 
+import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
+import .trig.{near, near32};
+
 test "幂：和 mpmath 算的正确舍入的结果差不过 1 ulp" {
-    for c in pow_f64 {
+    for c in vectors.pow_f64 {
         const x = #bit_cast(f64, c[0]);
         const y = #bit_cast(f64, c[1]);
         const want = #bit_cast(f64, c[2]);
         const got = pow64(x, y);
         try #expect(near(got, want, 1));
     }
-    for c in pow_f32 {
+    for c in vectors.pow_f32 {
         const x = #bit_cast(f32, c[0]);
         const y = #bit_cast(f32, c[1]);
         const want = #bit_cast(f32, c[2]);

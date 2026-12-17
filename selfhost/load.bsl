@@ -482,7 +482,7 @@ pub const Program = struct {
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
-    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std/sys/crt_windows.bsl（入口、TLS、memcpy）和 std/core/math/libm/（数学函数）
+    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std/sys/nocrt/（入口、TLS、memcpy）和 std/core/math/libm/（数学函数）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -1051,7 +1051,7 @@ pub const Program = struct {
             if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks) self.nocrt = false;
         }
         if (self.nocrt) {
-            if (!self.native_leaf("sys", "crt_windows.bsl")) return false;
+            if (!self.native_leaf("sys", "nocrt/crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
             for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
                 if (!self.native_leaf("core", fmt.alloc_print(a, $"math/libm/{f}"))) return false;
             }

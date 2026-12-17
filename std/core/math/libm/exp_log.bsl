@@ -514,17 +514,20 @@ pub fn log10_32(x: f32) f32 {
 
 // ---------------------------------------------------------------- 测试
 
+import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
+import .trig.{check64, check32};
+
 test "指数和对数：和 mpmath 算的正确舍入的结果差不过 1 ulp" {
-    try check64(exp64, &exp_f64);
-    try check64(exp2_64, &exp2_f64);
-    try check64(log64, &log_f64);
-    try check64(log2_64, &log2_f64);
-    try check64(log10_64, &log10_f64);
-    try check32(exp32, &exp_f32);
-    try check32(exp2_32, &exp2_f32);
-    try check32(log32, &log_f32);
-    try check32(log2_32, &log2_f32);
-    try check32(log10_32, &log10_f32);
+    try check64(exp64, &vectors.exp_f64);
+    try check64(exp2_64, &vectors.exp2_f64);
+    try check64(log64, &vectors.log_f64);
+    try check64(log2_64, &vectors.log2_f64);
+    try check64(log10_64, &vectors.log10_f64);
+    try check32(exp32, &vectors.exp_f32);
+    try check32(exp2_32, &vectors.exp2_f32);
+    try check32(log32, &vectors.log_f32);
+    try check32(log2_32, &vectors.log2_f32);
+    try check32(log10_32, &vectors.log10_f32);
 }
 
 test "指数和对数：特殊值" {

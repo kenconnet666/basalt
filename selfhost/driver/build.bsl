@@ -312,7 +312,7 @@ const Builder = struct {
         p.nocrt = p.hosted_runtime and opts.target.os == .windows and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
             !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
-        p.soft_f16 = opts.target.soft_f16() and !opts.check_only;
+        p.soft_f16 = (opts.target.soft_f16() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的半精度转换
         p.soft_f128 = (opts.target.soft_f128() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的 f128 运算
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体

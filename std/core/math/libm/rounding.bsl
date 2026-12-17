@@ -174,6 +174,8 @@ pub fn fmod32(x: f32, y: f32) f32 {
 
 // ---------------------------------------------------------------- 测试
 
+import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
+
 test "取整：正负、正中间、很大的、次正规数、0 的符号" {
     try #expect(floor64(2.5) == 2.0 and floor64(-2.5) == -3.0 and floor64(-0.0) == 0.0 and #bit_cast(u64, floor64(-0.0)) >> 63 == 1);
     try #expect(ceil64(2.1) == 3.0 and ceil64(-2.9) == -2.0 and #bit_cast(u64, ceil64(-0.5)) >> 63 == 1);
@@ -184,14 +186,14 @@ test "取整：正负、正中间、很大的、次正规数、0 的符号" {
 }
 
 test "余数：和 mpmath 算的一样（精确），符号跟着 x" {
-    for c in fmod_f64 {
+    for c in vectors.fmod_f64 {
         const x = #bit_cast(f64, c[0]);
         const y = #bit_cast(f64, c[1]);
         const want = #bit_cast(f64, c[2]);
         const got = fmod64(x, y);
         try #expect(#bit_cast(u64, got) == #bit_cast(u64, want));
     }
-    for c in fmod_f32 {
+    for c in vectors.fmod_f32 {
         const x = #bit_cast(f32, c[0]);
         const y = #bit_cast(f32, c[1]);
         const want = #bit_cast(f32, c[2]);

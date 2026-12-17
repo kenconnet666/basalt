@@ -360,21 +360,24 @@ pub fn atan2_32(y: f32, x: f32) f32 {
 
 // ---------------------------------------------------------------- 测试
 
+import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
+import .trig.{check64, check32, near, near32};
+
 test "反三角函数：和 mpmath 算的正确舍入的结果差不过 1 ulp" {
-    try check64(atan64, &atan_f64);
-    try check64(asin64, &asin_f64);
-    try check64(acos64, &acos_f64);
-    try check32(atan32, &atan_f32);
-    try check32(asin32, &asin_f32);
-    try check32(acos32, &acos_f32);
-    for c in atan2_f64 {
+    try check64(atan64, &vectors.atan_f64);
+    try check64(asin64, &vectors.asin_f64);
+    try check64(acos64, &vectors.acos_f64);
+    try check32(atan32, &vectors.atan_f32);
+    try check32(asin32, &vectors.asin_f32);
+    try check32(acos32, &vectors.acos_f32);
+    for c in vectors.atan2_f64 {
         const y = #bit_cast(f64, c[0]);
         const x = #bit_cast(f64, c[1]);
         const want = #bit_cast(f64, c[2]);
         const got = atan2_64(y, x);
         try #expect(near(got, want, 1));
     }
-    for c in atan2_f32 {
+    for c in vectors.atan2_f32 {
         const y = #bit_cast(f32, c[0]);
         const x = #bit_cast(f32, c[1]);
         const want = #bit_cast(f32, c[2]);
