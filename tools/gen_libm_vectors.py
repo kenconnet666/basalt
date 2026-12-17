@@ -131,6 +131,17 @@ def inputs_pow(rng, single):
     return pairs
 
 
+def inputs_fmod(rng, single):
+    big = 38 if single else 300
+    tiny = -44 if single else -320
+    pairs = [(5.5, 2.0), (-5.5, 2.0), (1e30, 3.0), (3.0, 1e30), (7.0, 7.0), (-0.0, 1.0)]
+    for _ in range(200):
+        pairs.append((10 ** rng.uniform(-10, big) * rng.choice((1, -1)), 10 ** rng.uniform(-10, 10) * rng.choice((1, -1))))
+    for _ in range(40):  # 次正规数
+        pairs.append((10 ** rng.uniform(tiny, tiny + 10), 10 ** rng.uniform(tiny, tiny + 5)))
+    return pairs
+
+
 FUNCS = [
     # 名字、mpmath 的函数、输入
     ("sin", mpmath.sin, inputs_trig),
@@ -146,6 +157,7 @@ FUNCS = [
     ("acos", mpmath.acos, inputs_asin),
     ("atan2", mpmath.atan2, inputs_atan2),
     ("pow", mpmath.power, inputs_pow),
+    ("fmod", None, inputs_fmod),  # C 的 fmod 是精确的、符号跟着 x（mpmath.fmod 跟着 y、没有 -0）：用 math.fmod
 ]
 
 
@@ -162,7 +174,11 @@ def main():
                 args = x if isinstance(x, tuple) else (x,)
                 if single:
                     args = tuple(to32(a) for a in args)
-                y = correctly_rounded(fn, args, single)
+                if fn is None:
+                    y = math.fmod(*args)  # 精确：结果放得进参数的格式
+                    y = to32(y) if single else y
+                else:
+                    y = correctly_rounded(fn, args, single)
                 if math.isnan(y):
                     continue
                 conv = bits32 if single else bits64
