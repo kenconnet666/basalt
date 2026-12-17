@@ -1977,13 +1977,16 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
     if (builtin.os != .windows) (argv.push("-fPIC"));
     if (toolchain.darwin_sdk(platform.host)) |sdk| (argv.append_slice(&.{ "-isysroot", sdk }));
-    // 缓存的目标文件名带上编译命令的哈希：选项变了（不只是源码）也重编
+    // 缓存的目标文件名带上编译命令、空实现的头文件、运行时源码（含头文件）的哈希：临时目录是各工作树共用的，
+    // 按修改时间比会拿到别的工作树刚编的另一版（2026-12-17 的 CI：③ 的工作树去掉了 C 的 bs_panic，主分支的测试链上了它的目标文件）
     var key: u32 = 0;
     for x in argv.items { key = crc32_update(key, x); }
-    key = crc32_update(key, jit_stubs); // 空实现的头文件也算
+    key = crc32_update(key, jit_stubs);
+    for name in ([_][]const u8{ "basalt_rt.c", "basalt_rt.h" }) {
+        key = crc32_update(key, try io.read_file(blk, al, fmt.alloc_print(al, $"{rt_dir}/{name}")));
+    }
     const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.{key:x}.o");
-    const src_t = (try blk.stat(src)).modified_ns;
-    const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
+    const fresh = if (blk.stat(obj)) |_| true else |_| false;
     if (!fresh) {
         try io.write_file(blk, stub, jit_stubs);
         argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
