@@ -64,7 +64,11 @@ BASALT_API int bs_pgo_merge(const char *const *inputs, size_t n, const char *out
    kind：0 做了、1 没做、2 分析；file 是调试信息里的路径，行列从 1 数；字符串只在调用里有效。sink 为 null 时换回默认的处理。
    几个模块在几个线程里优化：各自的 context 各装各的，sink 自己加锁 */
 typedef void (*bs_remark_sink)(void *user, int kind, const char *pass, const char *file, unsigned line, unsigned col, const char *message);
-BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user);
+// LLVM 报的错和警告（后端、内联汇编的操作数和汇编）：severity 0 是错、1 是警告；message 带位置（<inline asm>:1:2: …）
+typedef void (*bs_error_sink)(void *user, int severity, const char *message);
+// 模块的 context 上的诊断处理：remark 不为空时收优化备注，error 收错和警告——不再印到进程的 stderr（常驻进程里没人看得见）、
+// 也不当作没事（2026-12-17：AArch64 不认的内联汇编修饰被跳过、构建照样成功）。两个都为空时换回 LLVM 默认的处理
+BASALT_API void bs_llvm_diagnostics(void *module, bs_remark_sink remark, bs_error_sink error, void *user);
 
 /* --time-trace（同 clang 的 -ftime-trace）：LLVM 的 time trace 只有 C++ 接口，包在这里。每个要记的线程先调 time_trace_begin
    （granularity 微秒：短于它的段不记），scope_begin / scope_end 成对地记一段（detail 可以是 null；优化管线里的每个 pass 自己会记），

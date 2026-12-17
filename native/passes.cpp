@@ -3,24 +3,33 @@
 
 #include <llvm/Bitcode/BitcodeWriterPass.h>
 #include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/Passes/PassBuilder.h>
 
 namespace bs {
 
 namespace {
 
-// 优化备注：只要对写代码的人有用的几个 pass（自己定的：GVN、LICM 的备注多而碎，内联只要没做的）；
-// 向量化做了的也要（“这个循环向量化成 8 宽”）
-class RemarkHandler : public llvm::DiagnosticHandler {
+// 模块的诊断：错和警告（后端、内联汇编）交给 error，自己定的（2026-12-17）：不印到进程的 stderr，由编译器当这个模块的错报；
+// 优化备注只要对写代码的人有用的几个 pass（自己定的：GVN、LICM 的备注多而碎，内联只要没做的）；向量化做了的也要（“这个循环向量化成 8 宽”）
+class Handler : public llvm::DiagnosticHandler {
 public:
-    explicit RemarkHandler(RemarkSink sink) : sink_(std::move(sink)) {}
-    bool isAnalysisRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
-    bool isMissedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
-    bool isPassedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass) && pass != "inline"; }
-    bool isAnyRemarkEnabled() const override { return true; }
+    Handler(RemarkSink remark, ErrorSink error) : sink_(std::move(remark)), error_(std::move(error)) {}
+    bool isAnalysisRemarkEnabled(llvm::StringRef pass) const override { return sink_ && wanted(pass); }
+    bool isMissedOptRemarkEnabled(llvm::StringRef pass) const override { return sink_ && wanted(pass); }
+    bool isPassedOptRemarkEnabled(llvm::StringRef pass) const override { return sink_ && wanted(pass) && pass != "inline"; }
+    bool isAnyRemarkEnabled() const override { return bool(sink_); }
     bool handleDiagnostics(const llvm::DiagnosticInfo &di) override {
+        if (error_ && (di.getSeverity() == llvm::DS_Error || di.getSeverity() == llvm::DS_Warning)) {
+            std::string text;
+            llvm::raw_string_ostream os(text);
+            llvm::DiagnosticPrinterRawOStream printer(os);
+            di.print(printer);
+            error_(di.getSeverity() == llvm::DS_Error ? 0 : 1, os.str());
+            return true;
+        }
         auto *r = llvm::dyn_cast<llvm::DiagnosticInfoOptimizationBase>(&di);
-        if (!r) return false; // 别的诊断照默认的处理
+        if (!r || !sink_) return false; // 别的诊断照默认的处理
         if (!r->isEnabled() || !r->isLocationAvailable()) return true;
         // 定义在别的模块里（一个 .bsl 一个 LLVM 模块，跨模块内联要等 ThinLTO）、写了 @inline(.never) 的：不是写代码的人能改的
         if (r->getRemarkName() == "NoDefinition" || r->getRemarkName() == "NeverInline") return true;
@@ -40,11 +49,14 @@ public:
 private:
     static bool wanted(llvm::StringRef pass) { return pass == "inline" || pass == "loop-vectorize" || pass == "slp-vectorizer" || pass == "loop-unroll"; }
     RemarkSink sink_;
+    ErrorSink error_;
 };
 
 } // namespace
 
-std::unique_ptr<llvm::DiagnosticHandler> remark_handler(RemarkSink sink) { return std::make_unique<RemarkHandler>(std::move(sink)); }
+std::unique_ptr<llvm::DiagnosticHandler> diagnostic_handler(RemarkSink remark, ErrorSink error) {
+    return std::make_unique<Handler>(std::move(remark), std::move(error));
+}
 
 // libFuzzer 要的插桩：边的 8 位计数、PC 表、间接调用、比较的两边
 llvm::SanitizerCoverageOptions fuzzer_coverage(const llvm::Triple &tt) {

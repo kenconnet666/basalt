@@ -56,15 +56,17 @@ BASALT_API void *bs_llvm_thin_bitcode(void *module) {
     return llvm::wrap(llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(out.data(), out.size())).release());
 }
 
-BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user) {
+BASALT_API void bs_llvm_diagnostics(void *module, bs_remark_sink remark, bs_error_sink error, void *user) {
     llvm::LLVMContext &ctx = module_of(module).getContext();
-    if (!sink) {
+    if (!remark && !error) {
         ctx.setDiagnosticHandler(std::make_unique<llvm::DiagnosticHandler>());
         return;
     }
-    ctx.setDiagnosticHandler(bs::remark_handler([sink, user](bs::Remark r) {
-        sink(user, (int)r.kind, r.pass.c_str(), r.file.c_str(), r.line, r.col, r.message.c_str());
-    }));
+    bs::RemarkSink r;
+    if (remark) r = [remark, user](bs::Remark x) { remark(user, (int)x.kind, x.pass.c_str(), x.file.c_str(), x.line, x.col, x.message.c_str()); };
+    bs::ErrorSink e;
+    if (error) e = [error, user](int severity, const std::string &message) { error(user, severity, message.c_str()); };
+    ctx.setDiagnosticHandler(bs::diagnostic_handler(std::move(r), std::move(e)));
 }
 
 BASALT_API int bs_time_trace_begin(unsigned granularity_us, const char *process) {
