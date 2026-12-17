@@ -16,8 +16,8 @@ evented_os.posix.bsl 在 Linux 上是 io_uring、别的 POSIX 系统和起不来
 （第一次用时起、都忙着时再加，最多 4 个），做完记进 remote、经后端叫醒循环（Windows 投完成包、Linux 写 eventfd）。
 边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有没做完的时 deinit 是错（panic）；
 所有的都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环里调要等的操作时退回阻塞的做法；
-循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
-还没做：Windows 的计时器是毫秒级的；Windows 的栈按需提交；macOS 的 kqueue 后端（现在都交给常驻线程）。
+循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上按需提交（std.sys.pages）。
+还没做：Windows 的计时器是毫秒级的；macOS 的 kqueue 后端（现在都交给常驻线程）。
 *//
 
 import std.core.mem;

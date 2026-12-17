@@ -1,19 +1,19 @@
 // #release
-// 先归还再取栈，保护页仍然不能写。
+// 先归还再取栈，保护页仍然不能写（Windows 上能用的那段下面只保留不提交，碰到也是崩）。
 // #exit: 102
 // #output: crash:
-extern fn bs_stack_alloc(size: *usize) ?[*]u8;
+import std.core.co;
 
-extern fn bs_stack_free(lo: [*]u8, size: usize) void;
+extern fn bs_stack_alloc(out: *co.Stack, size: usize, top: usize) bool;
+extern fn bs_stack_free(s: *const co.Stack) void;
 
 pub fn main() !void {
-    var size: usize = 65536;
-    const first = bs_stack_alloc(&size);
-    if (first == null) return error.no_stack;
-    bs_stack_free(first, size);
-    const lo = bs_stack_alloc(&size);
-    if (lo == null) return error.no_stack;
-    const guard = #ptr_from_int(*volatile u8, #int_from_ptr(lo) - 1);
+    var first: co.Stack = undefined;
+    if (!bs_stack_alloc(&first, 65536, 1)) return error.no_stack;
+    bs_stack_free(&first);
+    var s: co.Stack = undefined;
+    if (!bs_stack_alloc(&s, 65536, 1)) return error.no_stack;
+    const guard = #ptr_from_int(*volatile u8, #int_from_ptr(s.lo) - 1);
     guard.* = 1;
     return error.guard_is_writable;
 }

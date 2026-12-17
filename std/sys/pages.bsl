@@ -65,49 +65,98 @@ fn page_size() usize {
     return n;
 }
 
-// 同一线程只缓存一种页数的向下增长栈。链表放在已经用过的栈顶，不触碰下方的新页或保护页。
-// Debug 和消毒器仍直接归还映射，便于及时发现释放后访问。未登记的外部线程没有清理点，不缓存。
+// ---------------------------------------------------------------- 有栈协程的栈
+
+// 一块栈（同 basalt_rt.h 的 BsStack、std.core.co 里的那份）：能用的是 [lo, lo + size)，再往下是保护页。
+// Windows 上 [limit, lo + size) 已经提交，base 是保留的起点（TEB 的 DeallocationStack），guarantee 是栈溢出时留给处理的字节
+// （TEB 的 GuaranteedStackBytes）；别的系统整段映射（物理页用到才给），limit = lo、guarantee = 0
+pub const Stack = struct { lo: [*]u8, size: usize, limit: [*]u8, base: [*]u8, guarantee: usize };
+
+// Windows 按需提交（同系统的线程栈、CreateFiberEx；参考 corosensei 的 stack/windows.rs）。从下往上：只保留不提交的一页（硬保护页）、
+// 留给软保护区往下挪的地方、能用的栈。一开始只提交最上面 top 那么多，紧挨着下面是软保护区（两页加保证量，都是 PAGE_GUARD）：
+// 栈用到它时内核把碰到的页变成普通的页、在下面再提交新的、改 TEB 的 StackLimit（切换时 TEB 的这几项跟着协程走）；挪不下去时报栈溢出，
+// 软保护区变成普通的页留给处理（崩溃过滤器要在原线程上建报告线程）。协程的保证量比线程的（64 KB）小：每个协程都要提交它
+const guard_pages: usize = 2; // 64 位上出错的地址可能在保护页里 8 KB 以内（同 corosensei）
+const fiber_guarantee: usize = 16 * 1024;
+const page_guard: u32 = 0x100;
+
+// 同一线程缓存还回来的栈，按大小分几格（事件版的 256 KB、co.spawn 默认的 56 KB 各自复用）。链表放在用过的栈顶上，不碰下面的新页和保护页；
+// Windows 上还记着它提交到哪（再拿出来时 TEB 的 StackLimit 照它）。Debug 和消毒器直接还给系统，便于及时发现释放后访问；
+// 没登记的外部线程没有清理的时候，不缓存。
 const reuse = builtin.mode == .release and builtin.sanitize == .none;
 const max_cache_bytes = 12 * 1024 * 1024;
 const max_cached_stacks = 256;
 const max_stack_bytes = 512 * 1024;
 const idle_stack_bytes = 128 * 1024;
-const Link = struct { next: ?[*]u8 };
+const size_classes = 4;
+const Link = struct { next: ?[*]u8, limit: [*]u8 };
+const Bucket = struct { size: usize, count: usize, head: ?[*]u8 };
+
 const StackCache = struct {
     enabled: bool = false,
-    live: usize = 0,
-    size: usize = 0,
+    live: usize = 0, // 这个线程要走、还没还的
     count: usize = 0,
-    head: ?[*]u8 = null,
+    bytes: usize = 0,
+    buckets: [size_classes]Bucket = #zero([size_classes]Bucket),
 
     fn link(lo: [*]u8, size: usize) *Link {
         return #ptr_from_int(*Link, #int_from_ptr(lo) + size - #size_of(Link));
     }
 
-    fn pop(self: *StackCache) [*]u8 {
-        const lo = self.head.!;
-        self.head = StackCache.link(lo, self.size).next;
-        self.count -= 1;
-        return lo;
+    // 那一格里拿一块：最上面提交的够 first 才用（Windows；别的系统整段都能写）
+    fn take(self: *StackCache, size: usize, first: usize) ?Stack {
+        for *b in &self.buckets {
+            if (b.size != size or b.head == null) continue;
+            const lo = b.head.!;
+            const l = StackCache.link(lo, size);
+            if (#int_from_ptr(lo) + size - #int_from_ptr(l.limit) < first) return null;
+            b.head = l.next;
+            b.count -= 1;
+            self.count -= 1;
+            self.bytes -= size;
+            self.live += 1;
+            return describe(lo, size, l.limit);
+        }
+        return null;
     }
 
     fn trim(self: *StackCache) void {
-        while (self.head != null) release_stack(self.pop(), self.size);
+        for *b in &self.buckets {
+            while (b.head) |lo| {
+                const l = StackCache.link(lo, b.size);
+                b.head = l.next;
+                const s = describe(lo, b.size, l.limit);
+                unmap_stack(&s);
+            }
+            b.* = #zero(Bucket);
+        }
+        self.count = 0;
+        self.bytes = 0;
     }
 
-    fn put(self: *StackCache, lo: [*]u8, size: usize, page: usize) bool {
+    fn put(self: *StackCache, s: *const Stack) bool {
         if (self.live == 0) return false;
         self.live -= 1;
-        // 退出最后一个协程（含事件循环的主栈）时只留一块小栈给连续的 spawn。
+        // 退出最后一个协程（含事件循环的主栈）时只留一块小栈给接着的 spawn
         if (self.live == 0) self.trim();
-        if (page == 0 or size == 0 or size > max_stack_bytes or size % page != 0) return false;
-        if (self.live == 0 and size > idle_stack_bytes) return false;
-        if (self.count >= max_cached_stacks or (self.count + 1) * (size + page) > max_cache_bytes) return false;
-        if (self.count != 0 and self.size != size) return false;
-        self.size = size;
-        StackCache.link(lo, size).next = self.head;
-        self.head = lo;
+        if (s.size > max_stack_bytes) return false;
+        if (self.live == 0 and s.size > idle_stack_bytes) return false;
+        if (self.count >= max_cached_stacks or self.bytes + s.size > max_cache_bytes) return false;
+        var slot: ?*Bucket = null;
+        for *b in &self.buckets {
+            if (b.size == s.size) {
+                slot = b;
+                break;
+            }
+            if (slot == null and b.count == 0) slot = b; // 空着的格子：换成这个大小
+        }
+        const b = slot ?? return false;
+        b.size = s.size;
+        StackCache.link(s.lo, s.size).* = .{ .next = b.head, .limit = s.limit };
+        b.head = s.lo;
+        b.count += 1;
         self.count += 1;
+        self.bytes += s.size;
         return true;
     }
 };
@@ -124,64 +173,105 @@ pub fn stack_thread_exit() void {
     stacks = .{};
 }
 
-// 信号备用栈有独立的注册和撤销过程，直接向系统申请，不参与协程栈复用。
+// 能用 size 字节、最上面 top 字节先能写的一块栈（取整到页）；要不到给 false，out 不动
+export fn bs_stack_alloc(out: *Stack, size: usize, top: usize) bool {
+    const page = page_size();
+    if (page == 0 or size == 0) return false;
+    const usable = round_up(size, page) ?? return false;
+    const first = round_up(#max(top, 1), page) ?? return false;
+    if (first > usable) return false;
+    const cached = reuse and stacks.enabled;
+    if (cached) {
+        if (stacks.take(usable, first)) |s| {
+            out.* = s;
+            return true;
+        }
+    }
+    out.* = map_stack(usable, first) ?? return false;
+    if (cached) stacks.live += 1;
+    return true;
+}
+
+export fn bs_stack_free(s: *const Stack) void {
+    if (reuse and stacks.enabled and stacks.put(s)) return;
+    unmap_stack(s);
+}
+
+fn round_up(n: usize, page: usize) ?usize {
+    const r = #checked_add(n, page - 1) ?? return null;
+    return r / page * page;
+}
+
+// 软保护区加硬保护页（Windows），别的系统只有一页硬保护页
+fn below(page: usize) usize {
+    if (windows) return guard_pages * page + (round_up(fiber_guarantee, page) ?? 0) + page;
+    return page;
+}
+
+// 缓存里的一块：lo、大小、提交到哪就定了别的几项
+fn describe(lo: [*]u8, size: usize, limit: [*]u8) Stack {
+    const base = #ptr_from_int([*]u8, #int_from_ptr(lo) - below(page_size()));
+    return .{ .lo, .size, .limit, .base, .guarantee = if (windows) fiber_guarantee else 0 };
+}
+
+// 新映射一块：能用 usable 字节（页的倍数），Windows 上先提交最上面 first 字节
+fn map_stack(usable: usize, first: usize) ?Stack {
+    const page = page_size();
+    const extra = below(page);
+    const total = #checked_add(usable, extra) ?? return null;
+    if (total > (~(0 as usize) >> 1)) return null;
+    if (windows) {
+        const base = VirtualAlloc(null, total, reserve, no_access) ?? return null;
+        const lo = (base as [*]u8) + extra;
+        const limit = lo + (usable - first);
+        const guard = extra - page;
+        if (VirtualAlloc(limit as *anyopaque, first, commit, read_write) == null or
+            VirtualAlloc(#ptr_from_int(*anyopaque, #int_from_ptr(limit) - guard), guard, commit, read_write | page_guard) == null) {
+                _ = VirtualFree(base, 0, release);
+                return null;
+            }
+        return .{ .lo, .size = usable, .limit, .base = base as [*]u8, .guarantee = fiber_guarantee };
+    }
+    const lo = map_posix(usable, page) ?? return null;
+    return describe(lo, usable, lo);
+}
+
+fn unmap_stack(s: *const Stack) void {
+    if (windows) {
+        _ = VirtualFree(s.base as *anyopaque, 0, release);
+    } else {
+        release_stack(s.lo, s.size);
+    }
+}
+
+// 整段映射、最下面一页不可访问；给能用的最低地址
+fn map_posix(usable: usize, page: usize) ?[*]u8 {
+    if (!(darwin or linux)) return null;
+    const total = #checked_add(usable, page) ?? return null;
+    const base = mmap(null, total, 3, anonymous, -1, 0);
+    if (base == ~(0 as usize)) return null;
+    if (base == 0 or mprotect(#ptr_from_int(*anyopaque, base), page, 0) != 0) {
+        _ = munmap(base, total);
+        return null;
+    }
+    return #ptr_from_int([*]u8, base + page);
+}
+
+// 信号的备用栈（POSIX）：有独立的登记和撤销，直接向系统要，不参与协程栈的复用。size 取整到页后写回
 pub fn reserve_stack(size: *usize) ?[*]u8 {
-    return allocate_stack(size, false);
-}
-
-export fn bs_stack_alloc(size: *usize) ?[*]u8 {
-    return allocate_stack(size, reuse and stacks.enabled);
-}
-
-export fn bs_stack_free(lo: [*]u8, size: usize) void {
-    if (reuse and stacks.enabled and stacks.put(lo, size, page_size())) return;
-    release_stack(lo, size);
-}
-
-// 只在保护页就绪后写回可用长度。页取整、加保护页和地址计算都必须能表示。
-fn allocate_stack(size: *usize, cached: bool) ?[*]u8 {
     const page = page_size();
     if (page == 0 or size.* == 0) return null;
-    const rounded = #checked_add(size.*, page - 1) ?? return null;
-    const usable = rounded / page * page;
-    const total = #checked_add(usable, page) ?? return null;
-    if (total > (~(0 as usize) >> 1)) return null;
-    if (cached and stacks.head != null and stacks.size == usable) {
-        size.* = usable;
-        stacks.live += 1;
-        return stacks.pop();
-    }
-    var lo: [*]u8 = undefined;
-    if (windows) {
-        // 先保留整段地址，再只提交可用页。最低的一页保持不可访问。
-        const base = VirtualAlloc(null, total, reserve, no_access) ?? return null;
-        lo = (base as [*]u8) + page;
-        if (VirtualAlloc(lo as *anyopaque, usable, commit, read_write) == null) {
-            _ = VirtualFree(base, 0, release);
-            return null;
-        }
-    } else if (darwin or linux) {
-        const base = mmap(null, total, 3, anonymous, -1, 0);
-        if (base == ~(0 as usize)) return null;
-        if (base == 0 or mprotect(#ptr_from_int(*anyopaque, base), page, 0) != 0) {
-            _ = munmap(base, total);
-            return null;
-        }
-        lo = #ptr_from_int([*]u8, base + page);
-    } else return null;
-    if (cached) stacks.live += 1;
+    const usable = round_up(size.*, page) ?? return null;
+    if (usable > (~(0 as usize) >> 2)) return null;
+    const lo = map_posix(usable, page) ?? return null;
     size.* = usable;
     return lo;
 }
 
 pub fn release_stack(lo: [*]u8, size: usize) void {
     const page = page_size();
-    if (page == 0) return;
+    if (page == 0 or !(darwin or linux)) return;
     const base = #checked_sub(#int_from_ptr(lo), page) ?? return;
-    if (windows) {
-        _ = VirtualFree(#ptr_from_int(*anyopaque, base), 0, release);
-    } else if (darwin or linux) {
-        const total = #checked_add(size, page) ?? return;
-        _ = munmap(base, total);
-    }
+    const total = #checked_add(size, page) ?? return;
+    _ = munmap(base, total);
 }

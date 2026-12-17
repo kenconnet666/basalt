@@ -23,12 +23,26 @@ uint8_t *bs_test_alloc(void *state, size_t size, size_t align);
 bool bs_test_resize(void *state, uint8_t *p, size_t old_size, size_t new_size, size_t align);
 void bs_test_free(void *state, uint8_t *p, size_t size, size_t align);
 
-// 栈由 std.sys.pages 管理，有栈协程（std.core.co.Coroutine）按页要栈（*size 取整后写回、下面带保护页，返回能用的最低地址）、还栈；
-// 在 [lo, lo + size) 上排好第一次切进去的样子（从 fn(arg) 开始，fn 不返回）；切换：寄存器压在当前栈上、栈顶存进 *from，换到 to
-uint8_t *bs_stack_alloc(size_t *size);
-void bs_stack_free(uint8_t *lo, size_t size);
-void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg);
+// 有栈协程（std.core.co）的一块栈，std.sys.pages 给、还（同线程缓存几种大小）。能用的是 [lo, lo + size)（取整到页），再往下是保护页。
+// Windows 上按需提交（同系统的线程栈、CreateFiberEx）：[limit, lo + size) 已经提交，limit 下面是 PAGE_GUARD 的软保护区，用到时内核往下挪、
+// 改 TEB 的 StackLimit；base 是保留的起点（TEB 的 DeallocationStack，最下面一页只保留不提交）；guarantee 是栈溢出时留给处理的字节
+// （TEB 的 GuaranteedStackBytes，每个协程自己的）。别的系统整段映射（物理页用到才给），limit = lo、guarantee = 0
+typedef struct BsStack {
+    uint8_t *lo;
+    size_t size;
+    uint8_t *limit;
+    uint8_t *base;
+    size_t guarantee;
+} BsStack;
+// 要一块：size 是能用的字节，top 是最上面先要能写的字节（交接的一块、第一次切进去的帧）；要不到给 false，*s 不动
+bool bs_stack_alloc(BsStack *s, size_t size, size_t top);
+void bs_stack_free(const BsStack *s);
+// 在 at（栈里交接的一块的起点）下面排好第一次切进去的样子：从 fn(arg) 开始，fn 不返回。
+// 切换：寄存器压在当前栈上、栈顶存进 *from，换到 to（Windows 连 TEB 里的栈范围、保证量一起换）
+void *bs_ctx_make(const BsStack *s, uint8_t *at, void (*fn)(void *), void *arg);
 void bs_ctx_switch(void **from, void *to);
+// 挂起的（或做完的）协程现在提交到哪：sp 是它切走时的栈顶；Windows 上是它的帧里存的 TEB.StackLimit，别的系统是 null
+uint8_t *bs_ctx_stack_limit(void *sp);
 
 // ---------------------------------------------------------------- panic、初始化、错误返回追踪
 
