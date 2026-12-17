@@ -919,10 +919,10 @@ def check_payloads(compiler, root, release):
         require("error.missing" in trace, trace)
         if release:
             continue
-        for fragment in ("return maybe_view(bytes, ok) orelse", "const got = require_view", "_ = nested(&.{}, 2)"):
+        for fragment in ("return maybe_view(bytes, ok) orelse", "const got = try require_view", "_ = try nested(&.{}, 2)"):
             require(location(fragment) in trace, trace)
         panic = run(exe, "x", code=101)
-        require("unwrapped an empty optional" in panic and location("return view.?.len;") in panic, panic)
+        require("unwrapped an empty optional" in panic and location("return view.!.len;") in panic, panic)
         ir = (out / "obj" / mode / "payloads.ll").read_text(encoding="utf-8")
         for name, align in (("packed_write", 1), ("borrow_volatile", 4)):
             body = re.search(rf"^define [^\n]*@payloads\.{name}\(.*?^\}}", ir, re.M | re.S)[0]
@@ -982,13 +982,13 @@ def check_memory(compiler, root, release):
                    stdin=f"b {loop}\nc\np rest.len\np rest[0]\nc\np rest.len\np rest[0]\ndelete 1\nc\n")
         require(re.findall(r"rest\.len: \w+ = (\d+)", stop) == ["2", "1"], stop)
         require(re.findall(r"rest\[0\]: u32 = (\d+)", stop) == ["9", "3"], stop)
-        for fragment in ("if (i >= items.len) return error.missing;", "const value = lookup", "_ = relay_error"):
+        for fragment in ("if (i >= items.len) return error.missing;", "const value = try lookup", "_ = try relay_error"):
             require(line(fragment) in propagated, propagated)
         for count, (message, stmt) in enumerate((
                 ("index 5 is out of bounds for length 5", "return items[i];"),
                 ("slice [3..6] is out of bounds for length 5", "return items[lo..hi];"),
-                ("unwrapped an empty optional", "return x.?;"),
-                ("unwrapped a null pointer", "return x.?.*;"),
+                ("unwrapped an empty optional", "return x.!;"),
+                ("unwrapped a null pointer", "return x.!.*;"),
                 ("integer cast doesn't fit", "return x as u8;")), 1):
             panic = run(exe, *(["x"] * count), code=101)
             require(message in panic and line(stmt, "at" if count == 1 else None) in panic, panic)
