@@ -480,6 +480,7 @@ pub const Program = struct {
     hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
+    hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -1014,6 +1015,7 @@ pub const Program = struct {
             if (self.object_library) {
                 self.hosted_runtime = false;
                 self.symbolizer = false;
+                self.hot = false;
             }
         }
         if (self.tests and !self.packages.items[0].implicit) {
@@ -1070,6 +1072,10 @@ pub const Program = struct {
         }
         if (self.symbolizer and self.std_module("diag", "sym/rt.bsl") == no_unit) {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
+            return false;
+        }
+        if (self.hot and self.std_module("diag", "hot.bsl") == no_unit) {
+            self.failure = "can't read std's hot reload (std.diag.hot)";
             return false;
         }
         var half_loaded = !self.soft_f16 or self.std_package < 0;

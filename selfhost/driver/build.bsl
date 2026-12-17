@@ -304,6 +304,7 @@ const Builder = struct {
         // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
+    p.hot = !opts.check_only and opts.hot;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f16 = opts.target.soft_f16() and !opts.check_only;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;

@@ -55,6 +55,10 @@ pub fn os_lib_error(buf: []u8) []const u8 {
     return buf[0 .. head.len + n];
 }
 
+pub fn os_lib_program() ?*anyopaque {
+    return GetModuleHandleW(null);
+}
+
 pub fn os_lib_symbol(h: *anyopaque, name: [:0]const u8) ?*anyopaque {
     return GetProcAddress(h, name.ptr);
 }
@@ -71,4 +75,5 @@ extern fn LoadLibraryW(name: [*]const u16) ?*anyopaque;
 extern fn LoadLibraryExW(name: [*]const u16, file: ?*anyopaque, flags: u32) ?*anyopaque;
 extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn FreeLibrary(m: *anyopaque) i32;
+extern fn GetModuleHandleW(name: ?[*]const u16) ?*anyopaque;
 extern fn GetLastError() u32;
