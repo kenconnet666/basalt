@@ -76,15 +76,14 @@ const Changes = struct {
     fn wait(self: *Changes) ?u32 {
         if (builtin.os != .windows and builtin.os != .linux) return self.poll();
         var ev = io.Evented.init(self.a, .{}) catch return self.poll();
+        defer ev.deinit();
         // 没有 io_uring 时阻塞读交给线程池，子进程退出时不能取消。
         if (builtin.os == .linux) {
             if (ev.os.ring.fd < 0) {
-                ev.deinit();
                 return self.poll();
             }
         }
         const code = ev.run(Changes.listen, .{ self, ev.io() });
-        ev.deinit();
         return code;
     }
 

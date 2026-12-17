@@ -29,10 +29,13 @@ import ..sema.cases;
 
 pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var by_tag = TagFilter{};
+    defer by_tag.deinit(al);
     var cfg = Config{ .by_tag = &by_tag };
     var filters = List([]const u8).init(al);
+    defer filters.deinit();
     for x in args {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
@@ -50,9 +53,6 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             const found_target = platform.parse(x["--target=".len..]);
             if (found_target == null) {
                 io.eprintln($"test-cases: unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux)");
-                filters.deinit();
-                by_tag.deinit(al);
-                arena.deinit();
                 return 2;
             }
             cfg.target = found_target;
@@ -80,9 +80,6 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const exit_value: u8 = if (t.failed == 0) 0 else 1;
     picked.deinit();
     files.deinit(al);
-    filters.deinit();
-    by_tag.deinit(al);
-    arena.deinit();
     return exit_value;
 }
 

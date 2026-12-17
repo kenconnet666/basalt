@@ -620,40 +620,36 @@ const Handshake = struct {
         crypto.random_bytes(&self.x25519_secret);
         self.p256 = crypto.P256.KeyPair.generate();
         var hello: RawList(u8) = .{};
+        defer hello.deinit(self.c.a);
         const first_groups = [2]u32{ group_x25519, group_p256 };
         self.client_hello(&hello, &first_groups, "");
-        self.send_handshake(hello.items) catch |err| { hello.deinit(self.c.a); return err; };
-        var sh = self.next_message(2) catch |err| { hello.deinit(self.c.a); return err; };
-        var info = self.server_hello(sh) catch |err| { hello.deinit(self.c.a); return err; };
+        try self.send_handshake(hello.items);
+        var sh = try self.next_message(2);
+        var info = try self.server_hello(sh);
         if (info.v12) {
             self.c.v12 = true;
-            if (info.suite == .aes256_gcm_sha384) { const exit_value: !void = self.rest12(crypto.Sha384, info); hello.deinit(self.c.a); return exit_value; };
-            const exit_value: !void = self.rest12(crypto.Sha256, info);
-            hello.deinit(self.c.a);
-            return exit_value;
+            if (info.suite == .aes256_gcm_sha384) return self.rest12(crypto.Sha384, info);
+            return self.rest12(crypto.Sha256, info);
         }
         if (info.retry) {
             // HelloRetryRequest：第一个 ClientHello 在记录里换成它的哈希（message_hash），用服务器要的组再发一次
-            if (info.group != group_x25519 and info.group != group_p256 and info.group != group_p384) { hello.deinit(self.c.a); return error.illegal_parameter; };
+            if (info.group != group_x25519 and info.group != group_p256 and info.group != group_p384) return error.illegal_parameter;
             if (info.group == group_p384) self.p384 = crypto.P384.KeyPair.generate();
             self.replace_first_hello(info.suite);
             hello.clear();
             const groups = [1]u32{info.group};
             self.client_hello(&hello, &groups, info.cookie);
-            self.send_handshake(hello.items) catch |err| { hello.deinit(self.c.a); return err; };
-            sh = self.next_message(2) catch |err| { hello.deinit(self.c.a); return err; };
-            const second = self.server_hello(sh) catch |err| { hello.deinit(self.c.a); return err; };
-            if (second.retry or second.suite != info.suite or second.group != info.group) { hello.deinit(self.c.a); return error.illegal_parameter; };
+            try self.send_handshake(hello.items);
+            sh = try self.next_message(2);
+            const second = try self.server_hello(sh);
+            if (second.retry or second.suite != info.suite or second.group != info.group) return error.illegal_parameter;
             info = second;
         }
         if (info.suite == .aes256_gcm_sha384) {
             self.c.hs_hash = .sha384;
-            const exit_value: !void = self.rest(crypto.Sha384, info);
-            hello.deinit(self.c.a);
-            return exit_value;
+            return self.rest(crypto.Sha384, info);
         }
         const exit_value: !void = self.rest(crypto.Sha256, info);
-        hello.deinit(self.c.a);
         return exit_value;
     }
 
@@ -1480,13 +1476,13 @@ const ServerHandshake = struct {
             const g: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else if (hello.groups & 4 != 0) group_p384 else return error.handshake_failure;
             self.base.replace_first_hello(suite);
             var hrr: RawList(u8) = .{};
+            defer hrr.deinit(self.c.a);
             self.server_hello(&hrr, &hrr_random, sid[0..sid_len], suite, g, "");
-            self.base.send_handshake(hrr.items) catch |err| { hrr.deinit(self.c.a); return err; };
-            ch = self.base.next_message(1) catch |err| { hrr.deinit(self.c.a); return err; };
-            hello = self.parse_hello(ch) catch |err| { hrr.deinit(self.c.a); return err; };
-            if (hello.use12 or hello.suite.! != suite) { hrr.deinit(self.c.a); return error.illegal_parameter; };
-            if ((g == group_x25519 and hello.x25519 == null) or (g == group_p256 and hello.p256 == null) or (g == group_p384 and hello.p384 == null)) { hrr.deinit(self.c.a); return error.illegal_parameter; };
-            hrr.deinit(self.c.a);
+            try self.base.send_handshake(hrr.items);
+            ch = try self.base.next_message(1);
+            hello = try self.parse_hello(ch);
+            if (hello.use12 or hello.suite.! != suite) return error.illegal_parameter;
+            if ((g == group_x25519 and hello.x25519 == null) or (g == group_p256 and hello.p256 == null) or (g == group_p384 and hello.p384 == null)) return error.illegal_parameter;
         }
         // 挑一个组、算共享的秘密、准备好我们的公钥
         var shared: [48]u8 = undefined;
@@ -1532,20 +1528,18 @@ const ServerHandshake = struct {
         var random: [32]u8 = undefined;
         crypto.random_bytes(&random);
         var sh: RawList(u8) = .{};
+        defer sh.deinit(self.c.a);
         self.server_hello(&sh, &random, sid[0..sid_len], suite, group, mine[0..mine_len]);
-        self.base.send_handshake(sh.items) catch |err| { sh.deinit(self.c.a); return err; };
+        try self.base.send_handshake(sh.items);
         if (sid_len > 0) { // 客户端在兼容中间设备的模式（给了 session id）：我们也发一个 ChangeCipherSpec
             const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
-            self.c.w.write(&ccs) catch { sh.deinit(self.c.a); return error.write_failed; };
+            self.c.w.write(&ccs) catch return error.write_failed;
         }
         if (suite == .aes256_gcm_sha384) {
             self.c.hs_hash = .sha384;
-            const exit_value: !void = self.rest(crypto.Sha384, suite, shared[0..shared_len]);
-            sh.deinit(self.c.a);
-            return exit_value;
+            return self.rest(crypto.Sha384, suite, shared[0..shared_len]);
         }
         const exit_value: !void = self.rest(crypto.Sha256, suite, shared[0..shared_len]);
-        sh.deinit(self.c.a);
         return exit_value;
     }
 

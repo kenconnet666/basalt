@@ -903,6 +903,7 @@ pub const Program = struct {
         const a = self.al();
         var out: RawList([]const u8) = .{};
         var todo = List([]const u8).init(a);
+        defer todo.deinit();
         todo.push(dir);
         while (todo.pop()) |d| {
             const here = self.list_dir(d); // 逻辑名：对不上目标的变体不在里面，module() 换成挑中的那份
@@ -913,9 +914,7 @@ pub const Program = struct {
             }
         }
         std_sort(a, out.items);
-        const exit_value: [][]const u8 = out.to_owned_slice(a);
-        todo.deinit();
-        return exit_value;
+        return out.to_owned_slice(a);
     }
 
     fn list_dir(self: *Program, dir: []const u8) *Dir {
@@ -977,9 +976,8 @@ pub const Program = struct {
         }
         std_sort(a, d.bsl.items);
         self.dirs.put(a, mem.dupe(a, u8, dir), d);
-        const exit_value = d;
         tagged.deinit();
-        return exit_value;
+        return d;
     }
 
     fn run(self: *Program, input: []const u8) bool {
@@ -1174,9 +1172,8 @@ pub const Program = struct {
             out.push('.');
             out.append_slice(name_part(a, s));
         }
-        const exit_value: []const u8 = out.to_owned_slice();
         parts.deinit(a);
-        return exit_value;
+        return out.to_owned_slice();
     }
 
     // 点名读一个模块（不是 import 来的：测试运行器、钩子这些），记下有人要它
@@ -1335,9 +1332,8 @@ pub const Program = struct {
             text.append_slice(ci.wrappers);
             self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(), .flags = flags.to_owned_slice() });
         }
-        const exit_value = id;
         diags.deinit();
-        return exit_value;
+        return id;
     }
 
     // 包里的模块：同文件夹的别的 .bsl（按名字排）、这个文件夹往上到包根各层的 index.bsl（近的先）
@@ -1766,16 +1762,16 @@ fn mem_number(v: json.Value) ?u64 {
 test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    var tmp = io.TempDir.create(a, "basalt-needs") catch |cause| { arena.deinit(); return cause; };
+    defer arena.deinit();
+    var tmp = try io.TempDir.create(a, "basalt-needs");
+    defer tmp.deinit();
     const main = tmp.file(arena.allocator(), "main.bsl");
-    io.write_file(io.blocking(), main,
+    try io.write_file(io.blocking(), main,
         \\// async fn f() void, fuzz "text", #hash(data)
         \\pub fn main() void { _ = "async stack"; }
         \\
-    ) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    );
     var p = Program.init(a);
-    defer arena.deinit();
-    defer tmp.deinit();
     defer p.deinit();
     p.tests = true;
     p.hosted_runtime = true;
@@ -1953,53 +1949,53 @@ import std.core.testing;
 test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标签的那份，模块名去掉标签；pub 声明对不上报 B006" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
-    var tmp = io.TempDir.create(a, "basalt-variants-test") catch |cause| { arena.deinit(); return cause; };
+    var tmp = try io.TempDir.create(a, "basalt-variants-test");
+    defer tmp.deinit();
     const blk = io.blocking();
-    io.write_file(blk, tmp.file(al, "package.jsonc"), "{ \"name\": \"vt\" }\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "main.bsl"), "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.windows.bsl"), "pub fn name() []const u8 {\n    return \"iocp\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name() []const u8 {\n    return \"uring\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.bsl"), "pub fn name() []const u8 {\n    return \"none\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    try io.write_file(blk, tmp.file(al, "package.jsonc"), "{ \"name\": \"vt\" }\n");
+    try io.write_file(blk, tmp.file(al, "main.bsl"), "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.windows.bsl"), "pub fn name() []const u8 {\n    return \"iocp\";\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name() []const u8 {\n    return \"uring\";\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.bsl"), "pub fn name() []const u8 {\n    return \"none\";\n}\n");
     const main = tmp.file(al, "main.bsl");
     const targets = [_][]const u8{ "x86_64-windows", "aarch64-linux", "aarch64-macos", "thumbv7m-none" };
     const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
     for t, i in targets, [0..) {
         var p = Program.init(a);
+        defer p.deinit();
         p.target = platform.parse(t).!;
-        #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
+        try #expect(p.load(main) and p.diags.items.len == 0);
         var backends: usize = 0;
         for u in p.units.items {
             if (!io.path.file_name(u.path).starts_with("backend")) continue;
             backends += 1;
-            #expect(io.path.file_name(u.path) == picked[i] and u.prefix == "vt.backend") catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
+            try #expect(io.path.file_name(u.path) == picked[i] and u.prefix == "vt.backend");
         }
-        #expect(backends == 1) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
-        p.deinit();
+        try #expect(backends == 1);
     }
     // LSP 打开的文件按哪个目标查：变体照标签；被变体盖住的默认那份换一个用它的目标（只有 .windows 时是 Linux，.windows、.posix 都有时是裸机）
-    io.write_file(blk, tmp.file(al, "roots.bsl"), "pub const n: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "roots.windows.bsl"), "pub const n: u32 = 2;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    try io.write_file(blk, tmp.file(al, "roots.bsl"), "pub const n: u32 = 1;\n");
+    try io.write_file(blk, tmp.file(al, "roots.windows.bsl"), "pub const n: u32 = 2;\n");
     const win = platform.parse("x86_64-windows").!;
     const lin = platform.parse("x86_64-linux").!;
     const roots = target_of_file(al, tmp.file(al, "roots.bsl"), win);
-    #expect(roots.os == .linux and roots.arch == .x86_64) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "roots.bsl"), lin).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "backend.bsl"), win).os == .none) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl"), win).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl"), lin).os == .windows) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, main, win).os == .windows) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    try #expect(roots.os == .linux and roots.arch == .x86_64);
+    try #expect(target_of_file(al, tmp.file(al, "roots.bsl"), lin).os == .linux);
+    try #expect(target_of_file(al, tmp.file(al, "backend.bsl"), win).os == .none);
+    try #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl"), win).os == .linux);
+    try #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl"), lin).os == .windows);
+    try #expect(target_of_file(al, main, win).os == .windows);
     // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
-    io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    try io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n");
     var p = Program.init(a);
+    defer p.deinit();
     p.target = platform.parse("x86_64-windows").!;
     _ = p.load(main);
     var b006: usize = 0;
     for d in p.diags.items {
         if (d.code == "B006") b006 += 1;
     }
-    #expect(b006 == 2) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
-    p.deinit();
-    tmp.deinit();
-    arena.deinit();
+    try #expect(b006 == 2);
 }

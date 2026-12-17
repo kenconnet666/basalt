@@ -133,23 +133,21 @@ pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
     if (posix.darwin) {
         var size: u32 = 4096;
         const buf = mem.alloc(a, u8, 4096);
+        defer mem.free(a, buf);
         if (_NSGetExecutablePath(buf.ptr, &size) != 0) {
-            mem.free(a, buf);
             return null;
         }
         var n: usize = 0;
         while (n < buf.len and buf[n] != 0) n += 1;
         const result = mem.dupe(a, u8, buf[0..n]);
-        mem.free(a, buf);
         return result;
     }
     const path = mem.alloc(a, u8, 4096);
+    defer mem.free(a, path);
     const n = readlink("/proc/self/exe", path.ptr, 4095);
     if (n <= 0) {
-        mem.free(a, path);
         return null;
     }
     const copy = mem.dupe(a, u8, path[0 .. n as usize]);
-    mem.free(a, path);
     return copy;
 }

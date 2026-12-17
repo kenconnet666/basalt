@@ -131,13 +131,13 @@ pub const Tools = struct {
     // definition：声明的位置和它的说法、声明那一行、文档；references：声明（标出来）和每一处用到的地方
     fn lookup(self: *Tools, a: mem.Allocator, definition: bool, args: NameArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
+        defer o.deinit();
         const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) ?? { o.deinit(); return; };
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) ?? return;
         if (definition) {
             const decl = queries.decl_at(an, o.unit, at);
             if (decl == null) {
                 out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
-                o.deinit();
                 return;
             }
             const r = queries.ref_at(an, o.unit, at);
@@ -161,7 +161,6 @@ pub const Tools = struct {
             const decl = queries.decl_at(an, o.unit, at);
             if (decl == null) {
                 out.fail($"error: '{args.name}' there isn't a name the checker resolved");
-                o.deinit();
                 return;
             }
             out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
@@ -169,17 +168,16 @@ pub const Tools = struct {
             for x in uses { out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}"); }
             if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
         }
-        o.deinit();
     }
 
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
     // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
+        defer o.deinit();
         const an = o.an;
         if (args.query.len == 0) {
             out.fail($"error: give 'query' (a name or part of one)");
-            o.deinit();
             return;
         }
         var hits = List(Hit).init(a);
@@ -200,7 +198,6 @@ pub const Tools = struct {
         if (hits.items.len == 0) out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
         seen.deinit(a);
         hits.deinit();
-        o.deinit();
     }
 
     // 这个文件用到的、声明在别的模块里的名字（同 gopls 的 go_file_context）：按声明所在的文件分组，写出那是怎么看得见的——
@@ -246,9 +243,9 @@ pub const Tools = struct {
             return;
         }
         var p = load.Program.init(a);
+        defer p.deinit();
         if (!p.load(path) or p.units.items.len == 0) {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
-            p.deinit();
             return;
         }
         var rest = docgen.module_outline(a, &p.units.items[0]).trim_end();
@@ -257,7 +254,6 @@ pub const Tools = struct {
             out.add($"{rest[0..cut_at]}");
             rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
         }
-        p.deinit();
     }
 
     // 模块名 / 路径 → 文件：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 在 std 的根下找 a/b.bsl，没有再找 a/b/index.bsl
@@ -293,11 +289,11 @@ pub const Tools = struct {
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
     fn types(self: *Tools, a: mem.Allocator, args: TypesArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
+        defer o.deinit();
         const an = o.an;
         const lines = o.lines.count() as i64;
         if (args.line < 1 or args.line > lines) {
             out.fail($"error: 'line' is outside the file");
-            o.deinit();
             return;
         }
         const last = #min(#min(args.end_line ?? args.line, lines), args.line + 99);
@@ -317,7 +313,6 @@ pub const Tools = struct {
             }
             if (names.text.items.len > 0) out.add($"    {names.text.items}");
         }
-        o.deinit();
     }
 
     // 改名：一个名字和用到它的地方都改成 new_name（一个文件一段，列出每一处），写回文件；dry_run 只列出来
@@ -352,37 +347,33 @@ pub const Tools = struct {
     // 段是 line[:column] 到 end_line[:end_column]（不写列：整行）；抽成常量要正好选中一个表达式
     fn actions(self: *Tools, a: mem.Allocator, args: ActionArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
+        defer o.deinit();
         const an = o.an;
         const last = args.end_line ?? args.line;
         const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1));
         if (begin == null) {
             out.fail($"error: line {args.line} isn't in {self.shown(a, o.path)}");
-            o.deinit();
             return;
         }
         const end = (if (args.end_column) |c| offset_at(&o.lines, last, c) else line_end(&o.lines, last));
         if (end == null) {
             out.fail($"error: line {last} isn't in {self.shown(a, o.path)}");
-            o.deinit();
             return;
         }
         if (end < begin) {
             out.fail($"error: the range ends before it begins");
-            o.deinit();
             return;
         }
         const list = queries.changes(an, a, o.unit, begin, end);
         if (args.apply) |k| {
             if (k < 1 or k > (list.len as i64)) {
                 out.fail($"error: there are {list.len} action(s) here: apply one of 1..{list.len}");
-                o.deinit();
                 return;
             }
             const c = list[(k - 1) as usize];
             for e in c.edits { out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}"); }
             self.apply_edits(a, an, c.edits, out);
             if (!out.failed) out.add($"applied: {c.title}");
-            o.deinit();
             return;
         }
         for c, i in list, [1..) {
@@ -390,7 +381,6 @@ pub const Tools = struct {
             for e in c.edits { out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}"); }
         }
         if (list.len == 0) out.add($"(no fixes or refactorings here)");
-        o.deinit();
     }
 
     // 光标处能写的名字（同编辑器的补全）：一行一个「名字  种类  说明」
@@ -445,13 +435,13 @@ pub const Tools = struct {
 
     fn delegate(self: *Tools, a: mem.Allocator, n: []const u8, args: RunArgs, out: *Lines) void {
         var argv = List([]const u8).init(a);
+        defer argv.deinit();
         argv.push(self.exe);
         if (n == "explain") {
             argv.push("explain");
             const code = args.code;
             if (code == null) {
                 out.fail($"error: give 'code'");
-                argv.deinit();
                 return;
             }
             argv.push(code);
@@ -459,7 +449,6 @@ pub const Tools = struct {
             const file = args.file;
             if (file == null) {
                 out.fail($"error: give 'file'");
-                argv.deinit();
                 return;
             }
             argv.push(if (n == "format") "fmt" else n);
@@ -487,7 +476,6 @@ pub const Tools = struct {
         }
         var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) }) catch |e| {
             out.fail($"error: can't start {self.exe}: {#error_name(e)}");
-            argv.deinit();
             return;
         };
         out.raw(r.stdout);
@@ -501,7 +489,6 @@ pub const Tools = struct {
         // run 的退出码是程序自己的（结果的一部分）；别的不是 0 就是没做成
         out.failed = r.timed_out or (r.code != 0 and n != "run" and !(n == "format" and args.check));
         r.deinit(a);
-        argv.deinit();
     }
 
     // ------------------------------------------------------------ 路径和分析
@@ -515,16 +502,15 @@ pub const Tools = struct {
         };
         const lines = LineIndex.init(a, text);
         var s = analysis.Session.init(self.a);
+        defer s.deinit();
         const an = s.analyze(path);
         const unit = an.unit_of(a, path);
         if (unit == null) {
             an.destroy();
             out.fail($"error: can't load {self.shown(a, path)}");
-            s.deinit();
             return null;
         }
         const outcome: ?Opened = .{ .path, .text, .lines, .an, .unit };
-        s.deinit();
         return outcome;
     }
 

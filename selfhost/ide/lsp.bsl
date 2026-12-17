@@ -533,16 +533,14 @@ pub const Server = struct {
     // path 没打开（没有自己的分析）时借一个把它当模块查过的：悬停里点开 std 的类型，插件按那个文件问悬停，这个文件多半没打开
     fn acquire_including(self: *Server, a: mem.Allocator, path: []const u8) ?*Entry {
         var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
         var it = self.analyses.iter();
         while (it.next()) |kv| {
             const e = kv.value;
             if (e.an.unit_of(a, path) == null) continue;
             _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
-            const outcome: ?*Entry = e;
-            g.deinit();
-            return outcome;
+            return e;
         }
-        g.deinit();
         return null;
     }
 

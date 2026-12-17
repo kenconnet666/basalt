@@ -10,21 +10,19 @@ extern fn bs_stop_in_debugger() void;
 pub fn main() !void {
     const a = mem.c_allocator();
     var args = try process.args(a);
+    defer args.deinit(a);
     if (args.list.len == 2 and args.list[1] == "debugging") {
         const present = bs_debugger_present();
         bs_stop_in_debugger();
         if (present) process.exit(42);
-        args.deinit(a);
         return;
     }
     if (args.list.len == 2 and args.list[1] == "wait") {
         io.println("ready");
-        io.stdout().flush() catch |err| { args.deinit(a); return err; };
+        try io.stdout().flush();
         for _ in [0..300) { thread.sleep(.from_ms(100)); }
-        args.deinit(a);
         return;
     }
     if (args.list.len == 6 and args.list[1] == "" and args.list[2] == "a b" and args.list[3] == "x\"y" and args.list[4] == "end \\" and args.list[5] == "中文") process.exit(37);
     process.exit(2);
-    args.deinit(a);
 }

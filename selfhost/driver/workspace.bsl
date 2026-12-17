@@ -68,6 +68,7 @@ pub fn free(a: mem.Allocator, ms: [][]const u8) void {
 pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options) u8 {
     if (ms.len == 0) return 1;
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     if (what == "build") { // 一个个来：有 main.bsl 编它，没有就是测试构建
         var rc: u8 = 0;
@@ -82,14 +83,11 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
             if (!r.ok) rc = 1;
             build.free_result(a, r);
         }
-        const exit_value = rc;
-        arena.deinit();
-        return exit_value;
+        return rc;
     }
     const self = (process.exe_path(al) catch null);
     if (self == null) {
         io.eprintln("error: can't find this program's path");
-        arena.deinit();
         return 1;
     }
     const per = #max(1, thread.cpu_count() / ms.len);
@@ -129,7 +127,6 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
     const exit_value = rc;
     threads.deinit();
     jobs.deinit(al);
-    arena.deinit();
     return exit_value;
 }
 

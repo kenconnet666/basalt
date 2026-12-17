@@ -299,17 +299,17 @@ import std.io.process;
 // 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）
 pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var s = Session.init(a);
+    defer s.deinit();
     const an = s.analyze(path);
+    defer an.destroy();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
     for d in an.prog.diags.items { io.println($"! {d.file}: {d.code} {d.message}"); }
     const unit = an.unit_of(al, path);
     if (unit == null) {
         io.println($"{path} isn't a module of the analysis");
-        arena.deinit();
-        an.destroy();
-        s.deinit();
         return 1;
     }
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
@@ -325,8 +325,5 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     for h in an.index.hints.items {
         if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
     }
-    arena.deinit();
-    an.destroy();
-    s.deinit();
     return 0;
 }

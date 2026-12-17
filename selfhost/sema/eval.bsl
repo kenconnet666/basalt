@@ -57,18 +57,17 @@ pub const Hooks = struct {
 // quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     var arena = mem.Arena.init(w.a);
+    defer arena.deinit();
     var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
     ip.frames.push(ip.a, .{}); // 最外面：comptime 表达式自己的隐藏变量放这里
     const v = ip.eval(e);
-    if (ip.failed) { arena.deinit(); return null; };
+    if (ip.failed) return null;
     if (ip.flow != .normal) {
         ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
-        arena.deinit();
         return null;
     }
     const r = ip.to_hir(v, e.ty, at);
     const outcome: ?*hir.Expr = if (ip.failed) null else r;
-    arena.deinit();
     return outcome;
 }
 

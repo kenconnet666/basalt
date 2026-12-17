@@ -2526,6 +2526,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     } else {
         // 长度：每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
         var lens = List(*hir.Expr).init(b.al());
+        defer lens.deinit();
         for s in srcs.items {
             if (s.seq) |seq| {
                 lens.push(mk_at(b, tt.usize_t(), seq.span, .{ .len = seq }));
@@ -2541,7 +2542,6 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         if (lens.items.len == 0) {
             if (!broken) rep(b, "S002", n.span, $"an unbounded range (lo..) needs a slice or array beside it for the length");
             shadow_loop(b, f.body, f.captures); // LSP：序列不对（占位的类型）也试查体，里面的名字要着色、能跳
-            lens.deinit();
             return null;
         }
         for *s in srcs.items {
@@ -2558,7 +2558,6 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         loop.cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, len_local, n.span) } });
         loop.cont = st(b, n.span, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, n.span), .rhs = usize_const(b, 1, n.span) } });
         outer.stmts.push(b.al(), st(b, n.span, .{ .while_ = loop }));
-        lens.deinit();
     }
     // 体：先绑上捕获
     const body = new_block(b, f.body.span);

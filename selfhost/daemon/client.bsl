@@ -152,14 +152,13 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
 // 不经常驻进程：起 basalt-core 跑这条命令（标准流跟着终端）
 fn local(a: mem.Allocator, core: []const u8, argv: []const []const u8) u8 {
     var cmd = List([]const u8).init(a);
+    defer cmd.deinit();
     cmd.push(core);
     cmd.append_slice(argv[1..]);
     var child = process.spawn(io.blocking(), .{ .argv = cmd.items }) catch {
         io.eprintln($"basalt: can't run {core}");
-        cmd.deinit();
         return 1;
     };
     const outcome: u8 = #trunc(u8, child.wait(io.blocking()));
-    cmd.deinit();
     return outcome;
 }
