@@ -190,7 +190,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | D/D | D/D | `core.testing` → `diag.runtime.test_alloc`，按测试记账，核对释放与处理异常回收 |
 | 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co` → `sys.pages`，按页检查大小、保护和复用，`sys.startup` 的信号备用栈绕过缓存 |
-| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch` | U/U | U/U | `core.co` → C 和汇编，布局按 ABI，切换过程不分配 |
+| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch`、`bs_ctx_stack_limit` | U/U | U/U | `core.co` → C 和汇编，布局按 ABI，切换过程不分配。Windows 上帧里带 TEB 的栈范围和保证量，协程做完时从最后的帧取回提交到哪（按需提交的栈缓存用） |
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | C → `core.co`，没有协程时由 C 的弱定义兜底，测试接住 panic 后清理协程状态 |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
