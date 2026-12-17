@@ -1767,8 +1767,9 @@ pub const Emitter = struct {
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
         self.fast = f.fast_math ?? false;
-        // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
-        for p, i in f.params, [0..) {
+        // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址。
+        // 裸函数没有栈帧：参数留在约定的寄存器里由汇编读（体里引用不到，sema 查）
+        if (!f.naked) for p, i in f.params, [0..) {
             const k = info.first[i];
             const slot: ?*llvm.Value = switch (self.cat(p.ty)) {
                 .scalar => self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }),
@@ -2937,6 +2938,43 @@ test "生成：@naked（没有序言尾声、导出的名字就是它自己、�
     try #expect(ir.index_of("@naked_answer()") != null and ir.index_of("naked_answer.impl") == null); // 没有 .impl 和转接函数
     try #expect(ir.index_of(" naked ") != null and ir.index_of(" noinline ") != null);
     try #expect(ir.index_of("unreachable") != null);
+}
+
+@tag(.serial)
+test "生成：@naked 带参数（不建参数的栈槽），汇编按 C 的约定从寄存器读" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    // 两个 u32 相加放进返回值的寄存器：Win64 在 ecx、edx，System V 在 edi、esi，aarch64 在 w0、w1
+    const src = if (builtin.arch != "x86_64")
+        \\@naked
+        \\export fn naked_add(x: u32, y: u32) void {
+        \\    #asm("add w0, w0, w1");
+        \\    #asm("ret");
+        \\}
+        \\
+    else if (builtin.os == .windows)
+        \\@naked
+        \\export fn naked_add(x: u32, y: u32) void {
+        \\    #asm("leal (%rcx,%rdx), %eax");
+        \\    #asm("ret");
+        \\}
+        \\
+    else
+        \\@naked
+        \\export fn naked_add(x: u32, y: u32) void {
+        \\    #asm("leal (%rdi,%rsi), %eax");
+        \\    #asm("ret");
+        \\}
+        \\
+    ;
+    const f = #ptr_from_int(*fn (u32, u32) u32, (try j.compile(a, "naked_add", src)) as usize);
+    try #expect(f(40, 2) == 42);
+    const ir = j.ir.!;
+    const at = ir.index_of("@naked_add(") ?? return error.missing;
+    const body = ir[at..][0 .. ir[at..].index_of("\n}") ?? return error.missing];
+    try #expect(body.index_of("alloca") == null and body.index_of("store") == null); // 参数没有栈槽
 }
 
 @tag(.serial)

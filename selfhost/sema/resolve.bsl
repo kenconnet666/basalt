@@ -2473,12 +2473,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             if (attr_section(x, a)) |s| func.section = s;
         } else if (n == "naked") { // @naked（syntax.md 第 19.3 节）：没有序言、尾声；体只能是 #asm（check_body 查），参数、返回值由汇编按约定自己处理
             if (a.args.len != 0) report(x, "S025", a.span, $"'@naked' takes no arguments");
-            if (f.params.len != 0) {
-                report(x, "S025", a.span, $"a '@naked' function takes no parameters: its '#asm' reads the registers the calling convention put them in");
-            } else {
-                func.naked = true;
-                func.inline_never = true; // 贴进别处就没有“裸”了（同 clang：naked 带 noinline）
-            }
+            func.naked = true;
+            func.inline_never = true; // 贴进别处就没有“裸”了（同 clang：naked 带 noinline）
         } else if (n == "interrupt") { // @interrupt(.SysTick)（syntax.md 第 19.3 节）：导出成异常的名字，链接脚本里它代替默认的处理
             const name: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
             if (!platform.cortex_m_exceptions[0..].contains(name) and (name.len == 0 or !x.c.w.prog.interrupts.items.contains(name))) {

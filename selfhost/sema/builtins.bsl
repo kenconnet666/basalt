@@ -71,7 +71,16 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                     var a = check(b, pair.v, null);
                     if (is_err(a.ty)) return error_expr(b, s);
                     // 函数当输入（"X"：模板里 bl {0}）：按 C 的函数指针 *fn 给，同普通函数能直接给 *fn（@naked 的汇编调别的函数，LTO 看得见这个引用）
-                    if (a.ty.data == .closure) a = expr(b, pair.v, tt.pointer(a.ty.data.closure, false, false, false));
+                    const callee = a.ty.data == .closure;
+                    if (callee) a = expr(b, pair.v, tt.pointer(a.ty.data.closure, false, false, false));
+                    // 裸函数没有栈帧：参数还在调用约定放的寄存器里，输入只能是函数或者常量（同 clang 的 naked 不许引用参数）
+                    if (!callee and b.func != null and b.func.!.naked) {
+                        const k = ct_known(a);
+                        if (k.data != .int and k.data != .float and k.data != .bool_) {
+                            rep(b, "S025", pair.v.span, $"a '@naked' function's '#asm' inputs are functions or constants: its parameters are still in the registers the calling convention put them in");
+                            return error_expr(b, s);
+                        }
+                    }
                     if (a.ty.is_untyped()) {
                         rep(b, "S026", pair.v.span, $"an '#asm' input needs a typed value: write '3 as u32'");
                         return error_expr(b, s);
