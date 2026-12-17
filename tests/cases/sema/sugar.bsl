@@ -100,6 +100,6 @@ fn sugar_15(xs: []const u32, k: u32) void {
     _ = arr[^3]; // #error(S007): before the start
     _ = xs[^1];
     const p: P = .{ .x, .y = 1 }; // #error(S001): unknown name
-    _ = k.!; // #error(S002): '.!' needs an error union
+    _ = k.!; // #error(S002): '.!' needs an error union or an optional
     _ = .{ small, v, p };
 }
