@@ -29,11 +29,18 @@ extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
 extern fn bs_flush_stdout() void;
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
 
-// 启动时 Windows 已将 0 号描述符设为二进制。直接读入，避免 stdio 预读下一条协议消息。
-extern fn _read(fd: i32, ptr: [*]u8, len: u32) i32;
+// 直接读入（Windows 读标准输入的句柄，字节），不经 stdio：免得它预读下一条协议消息。读到头是 0，出错是 -1
+extern fn GetStdHandle(which: u32) ?*anyopaque;
+extern fn ReadFile(h: *anyopaque, p: [*]u8, n: u32, got: *u32, overlapped: ?*anyopaque) i32;
+extern fn GetLastError() u32;
 
 export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
-    if (builtin.os == .windows) return _read(0, ptr, #min(len, 0x40000000) as u32) as isize;
+    if (builtin.os == .windows) {
+        const h = GetStdHandle(0xfffffff6) ?? return -1; // STD_INPUT_HANDLE
+        var got: u32 = 0;
+        if (ReadFile(h, ptr, #min(len, 0x40000000) as u32, &got, null) == 0) return if (GetLastError() == 109) 0 else -1; // ERROR_BROKEN_PIPE：写的一头关了
+        return got as isize;
+    }
     return sys.posix.read_retry(0, ptr, len);
 }
 

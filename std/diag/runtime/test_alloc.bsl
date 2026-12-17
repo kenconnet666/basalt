@@ -8,8 +8,6 @@ extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_sys_free(ptr: ?[*]u8, size: usize, align: usize) void;
 extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
 extern fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn;
-extern fn realloc(ptr: ?[*]u8, size: usize) ?[*]u8;
-extern fn free(ptr: ?[*]u8) void;
 extern fn SwitchToThread() i32;
 extern fn sched_yield() i32;
 
@@ -83,7 +81,7 @@ const Ledger = struct {
             const cap = if (self.capacity == 0) 64 else #checked_mul(self.capacity, 2) ?? return false;
             const len = #checked_mul(cap, #size_of(Block)) ?? return false;
             const raw: ?[*]u8 = if (self.items) |p| p as [*]u8 else null;
-            const grown = realloc(raw, len) ?? return false;
+            const grown = streams.resize(raw, self.count * #size_of(Block), len) ?? return false;
             self.items = grown as [*]Block;
             self.capacity = cap;
         }
@@ -96,7 +94,7 @@ const Ledger = struct {
     // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时可能跳过清理，只回收。
     fn finish(self: *const Ledger, quiet: bool) bool {
         const items = self.items ?? return false;
-        defer free(items as [*]u8);
+        defer streams.release(items as [*]u8);
         const report = !quiet and self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {

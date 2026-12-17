@@ -1,22 +1,24 @@
-// 宿主标准输出和测试捕获。这里只依赖 libc，不经过标准库的分配器、锁、格式化或错误处理。
-// 平台的 FILE 由 C 库持有，继续与 C 的缓冲、换行模式、正常退出时的刷新共用。
+// 宿主标准输出和测试捕获。不经过标准库的分配器、锁、格式化或错误处理。
+// Windows 直接写标准句柄（WriteFile，不缓冲；toolchain.md 第 3 节的 ④：不链 C 库）；别的系统照旧用 C 库的 FILE，
+// 和 C 的缓冲、正常退出时的刷新共用。
 import builtin;
 
 extern var stdout: *anyopaque;
 extern var stderr: *anyopaque;
 extern var __stdoutp: *anyopaque;
 extern var __stderrp: *anyopaque;
-extern fn __acrt_iob_func(index: u32) *anyopaque;
 extern fn fwrite(p: [*]const u8, size: usize, count: usize, file: *anyopaque) usize;
 extern fn fflush(file: ?*anyopaque) i32;
-extern fn realloc(p: ?[*]u8, size: usize) ?[*]u8;
-extern fn free(p: ?[*]u8) void;
-extern fn memcpy(dst: [*]u8, src: [*]const u8, size: usize) [*]u8;
+extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
+extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
+extern fn GetStdHandle(which: u32) ?*anyopaque;
+extern fn WriteFile(h: *anyopaque, p: [*]const u8, n: u32, written: *u32, overlapped: ?*anyopaque) i32;
 
-pub fn stream(fd: u32) *anyopaque {
-    if (builtin.os == .windows) {
-        return __acrt_iob_func(fd);
-    } else if (builtin.os == .macos) {
+const windows = builtin.os == .windows;
+
+// C 库的 FILE（Windows 不用）
+fn stream(fd: u32) *anyopaque {
+    if (builtin.os == .macos) {
         return if (fd == 1) __stdoutp else __stderrp;
     } else {
         return if (fd == 1) stdout else stderr;
@@ -38,10 +40,11 @@ const Capture = struct {
         if (need > self.capacity) {
             // 要不到内存就保留已经收下的内容。不能在 panic 或测试输出路径上再报错。
             const cap = #max(need, #max(4096, #min(max, self.capacity * 2)));
-            self.data = realloc(self.data, cap) ?? return;
+            self.data = resize(self.data, self.len, cap) ?? return;
             self.capacity = cap;
         }
-        _ = memcpy(self.data.! + self.len, p, n);
+        const dst = self.data.! + self.len;
+        for i in [0..n) { dst[i] = p[i]; }
         self.len = need;
     }
 };
@@ -53,6 +56,7 @@ export fn bs_capture_begin() void {
     capture.len = 0;
 }
 
+// 交出的缓冲照 bs_capture_free 的约定放：前一个字里记着整块的容量（放的时候要大小）
 export fn bs_capture_end(len: *usize) ?[*]u8 {
     const data = capture.data;
     len.* = capture.len;
@@ -61,7 +65,28 @@ export fn bs_capture_end(len: *usize) ?[*]u8 {
 }
 
 export fn bs_capture_free(p: ?[*]u8) void {
-    free(p);
+    release(p);
+}
+
+// 运行时自己的变长缓冲（捕获的输出、测试分配器的账）：经系统分配，前面多留一个字记容量，放的时候不用调用方记着大小
+const header = 2 * #size_of(usize); // 保持 16 对齐
+
+// 换一块能放 want 字节的，前 used 字节拷过去、旧的放掉；要不到是 null（旧的不动）
+pub fn resize(old: ?[*]u8, used: usize, want: usize) ?[*]u8 {
+    const block = bs_sys_alloc(want + header, header) ?? return null;
+    #ptr_from_int(*usize, #int_from_ptr(block)).* = want;
+    const fresh = block + header;
+    if (old) |o| {
+        for i in [0..used) { fresh[i] = o[i]; }
+        release(o);
+    }
+    return fresh;
+}
+
+pub fn release(p: ?[*]u8) void {
+    const q = p ?? return;
+    const block = q - header;
+    bs_sys_free(block, #ptr_from_int(*const usize, #int_from_ptr(block)).* + header, header);
 }
 
 const Sink = *fn (?*anyopaque, i32, [*]const u8, usize) void;
@@ -74,7 +99,7 @@ var generation: u32 = 0;
 var publishing: u32 = 0;
 
 export fn bs_set_output_sink(sink: ?Sink, ctx: ?*anyopaque) void {
-    _ = fflush(stream(1));
+    if (!windows) _ = fflush(stream(1));
     while (#atomic_cmpxchg(&publishing, 0, 1, .acquire, .relaxed) != null) {}
     const next = #atomic_load(&generation, .seq_cst) +% 1;
     const slot = &slots[next & 1];
@@ -110,8 +135,23 @@ fn write(fd: u32, ptr: [*]const u8, len: usize) void {
         sink(ctx, fd as i32, ptr, len);
         return;
     }
+    if (windows) {
+        write_handle(fd, ptr, len);
+        return;
+    }
     if (fd == 2) _ = fflush(stream(1));
     _ = fwrite(ptr, 1, len, stream(fd));
+}
+
+// 写满为止（管道、文件、控制台都是字节；控制台的代码页启动时设成 UTF-8）。写不进去（句柄关了）就丢掉
+fn write_handle(fd: u32, ptr: [*]const u8, len: usize) void {
+    const h = GetStdHandle(if (fd == 2) 0xfffffff4 else 0xfffffff5) ?? return; // STD_ERROR_HANDLE、STD_OUTPUT_HANDLE
+    var at: usize = 0;
+    while (at < len) {
+        var done: u32 = 0;
+        if (WriteFile(h, ptr + at, #min(len - at, 0x40000000) as u32, &done, null) == 0 or done == 0) return;
+        at += done;
+    }
 }
 
 pub const write_stdout = bs_write_stdout;
@@ -128,23 +168,23 @@ export fn bs_write_stderr(ptr: [*]const u8, len: usize) void {
 }
 
 export fn bs_flush_stdout() void {
-    if (!bs_output_redirected()) _ = fflush(stream(1));
+    if (!windows and !bs_output_redirected()) _ = fflush(stream(1));
 }
 
 export fn bs_flush_stderr() void {
-    if (!bs_output_redirected()) _ = fflush(stream(2));
+    if (!windows and !bs_output_redirected()) _ = fflush(stream(2));
 }
 
 // 标准输出不缓冲（消毒器的构建、热重载的开发档：中止前、改代码前写的都马上出去）
 pub fn unbuffer_stdout() void {
-    _ = setvbuf(stream(1), null, if (builtin.os == .windows) 4 else 2, 0); // _IONBF
+    if (!windows) _ = setvbuf(stream(1), null, 2, 0); // _IONBF；Windows 本来就不缓冲
 }
 
 extern fn setvbuf(file: *anyopaque, buf: ?[*]u8, mode: i32, size: usize) i32;
 
-// 退出前写出 C 所有的流（C 库写的也在里面）
+// 退出前写出 C 所有的流（C 库写的也在里面）；Windows 上 basalt 自己不缓冲，包里的 C 代码的 FILE 由它自己的 C 库管
 pub fn flush_all() void {
-    _ = fflush(null);
+    if (!windows) _ = fflush(null);
 }
 
 // 这个线程攒着的直接写出去、不再攒（要结束进程了：崩溃、测试外的 panic）。不走输出口的回调，不放缓冲（崩溃时不碰堆）
@@ -156,6 +196,10 @@ pub fn dump_capture() void {
     if (!capture.active) return;
     var len: usize = 0;
     const bytes = bs_capture_end(&len) ?? return;
+    if (windows) {
+        write_handle(1, bytes, len);
+        return;
+    }
     const out = stream(1);
     _ = fflush(out);
     if (len != 0) _ = fwrite(bytes, 1, len, out);
