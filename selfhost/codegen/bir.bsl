@@ -35,6 +35,10 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     const order = verify.verify(&f, &culprit) catch |err| {
         const at = if (culprit) |id| fmt.alloc_print(a, $" at %{id} ({#tag_name(f.values.items[id].op)})") else "";
         e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}{at}: {#error_name(err)}"));
+        if (e.opts.bir_dump) { // 校验不过的也打出来（--bir）：看得到是哪条
+            var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
+            print.dump(w.writer(), &f);
+        }
         return true;
     };
     if (e.opts.bir_dump) {

@@ -299,6 +299,7 @@ const Builder = struct {
                 .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast),
                 .reinterpret => {
                     if (c.value.ty.data == .error_set and x.ty.is_int()) return self.emit_op(x, .{ .error_number = try self.expr(c.value) });
+                    if (ir.bit_castable(c.value.ty, x.ty)) return self.emit_op(x, .{ .bit_cast = try self.expr(c.value) }); // decimal / fixed ⇄ 同宽的整数
                     return error.cast;
                 },
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = try self.expr(c.value) }),

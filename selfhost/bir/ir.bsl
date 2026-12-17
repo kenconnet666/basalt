@@ -226,6 +226,8 @@ pub fn bit_castable(from: *Type, to: *Type) bool {
 
 fn bit_width(t: *Type) u32 {
     if (t.data == .float and t.data.float != .f80) return t.data.float.bits();
+    if (t.data == .decimal) return t.data.decimal.bits();
+    if (t.data == .fixed) return bit_width(t.data.fixed.int);
     if (integer(t) and t.data.int.bits % 8 == 0) return t.data.int.bits;
     return 0;
 }
@@ -290,8 +292,9 @@ pub fn vector_intrinsic(op: hir.Intr) bool {
     };
 }
 
+// decimal（d64…）、fixed 的值是同宽的整数（运算在 std 里按位模式做）
 pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
+    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed;
 }
 
 pub fn passable(t: *Type) bool {

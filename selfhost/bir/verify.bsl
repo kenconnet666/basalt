@@ -336,7 +336,12 @@ const Check = struct {
         switch (v.op) {
             .param => return error.parameter,
             .int => |x| {
-                const t = int_repr(v.ty) ?? return error.type;
+                if (v.ty.data == .decimal) { // 位模式：有符号、无符号的写法都收
+                    const bits = v.ty.data.decimal.bits();
+                    if (bits < 512 and (x < -(1 as i512 << (bits - 1)) or x >= (1 as i512 << bits))) return error.range; // d512：i512 就装得下
+                    return;
+                }
+                const t = int_repr(if (v.ty.data == .fixed) v.ty.data.fixed.int else v.ty) ?? return error.type;
                 if (!fits(x, t)) return error.range;
             },
             .float_bits => |bits| {
