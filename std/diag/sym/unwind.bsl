@@ -143,7 +143,9 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
             switch (op) {
                 0 => { // UWOP_PUSH_NONVOL
                     if (executed) {
-                        regs.r[info] = m.u64_at(regs.r[4]) orelse return false;
+                        const found_r = m.u64_at(regs.r[4]);
+                        if (found_r == null) return false;
+                        regs.r[info] = found_r;
                         regs.r[4] += 8;
                     }
                 },
@@ -185,8 +187,12 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
                 9 => i += 2, // UWOP_SAVE_XMM128_FAR
                 10 => { // UWOP_PUSH_MACHFRAME：中断 / 异常的帧
                     const base = regs.r[4] + (if (info != 0) 8 else 0) as u64;
-                    regs.rip = m.u64_at(base) orelse return false;
-                    regs.r[4] = m.u64_at(base + 24) orelse return false;
+                    const found_rip = m.u64_at(base);
+                    if (found_rip == null) return false;
+                    regs.rip = found_rip;
+                    const found_r2 = m.u64_at(base + 24);
+                    if (found_r2 == null) return false;
+                    regs.r[4] = found_r2;
                     return regs.rip != 0;
                 },
                 else => {},

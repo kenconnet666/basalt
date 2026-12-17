@@ -787,7 +787,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         var base = rbp;
         if (v.frame_cfa) {
             if (cfa == null) cfa = locals_cfa(d, pc_now, rsp, rbp);
-            base = cfa orelse continue;
+            const found_base = cfa;
+            if (found_base == null) continue;
+            base = found_base;
         } else if (v.reg orelse v.base_reg) |code| {
             if (code >= indices.len) continue;
             if (code == 6) {

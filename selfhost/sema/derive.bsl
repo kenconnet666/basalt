@@ -335,7 +335,9 @@ fn derive_format(b: *Body, t: *Type) void {
     const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(err.!, tt.void_t));
     nd.methods.put(b.al(), "format", f).!; // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
-    var c = open_chain(b, param_ref(b, f, 1), span, span) orelse return;
+    const found_c = open_chain(b, param_ref(b, f, 1), span, span);
+    if (found_c == null) return;
+    var c = found_c;
     const si = t.data.struct_;
     chain_text(b, &c, fmt.alloc_print(b.al(), $"{nd.display}{if (si.fields.items.len == 0) "{}" else "{ "}").!, span);
     for fd, i in si.fields.items, [0..) {

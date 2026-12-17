@@ -181,7 +181,9 @@ fn error_names(c: *Checker, ret: ?*ast.Node) ?[]ast.NameSpan {
         for d in c.src().module.decls {
             if (d.data == .var_decl and d.data.var_decl.name == name) found = d.data.var_decl.value;
         }
-        set = found orelse return null;
+        const found_set = found;
+        if (found_set == null) return null;
+        set = found_set;
     }
     return if (set.data == .error_set_type) set.data.error_set_type else null;
 }

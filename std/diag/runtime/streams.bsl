@@ -39,7 +39,9 @@ const Capture = struct {
         if (need > self.capacity) {
             // 要不到内存就保留已经收下的内容。不能在 panic 或测试输出路径上再报错。
             const cap = #max(need, #max(4096, #min(max, self.capacity * 2)));
-            self.data = realloc(self.data, cap) orelse return;
+            const found_data = realloc(self.data, cap);
+            if (found_data == null) return;
+            self.data = found_data;
             self.capacity = cap;
         }
         _ = memcpy(self.data.! + self.len, p, n);

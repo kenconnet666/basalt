@@ -137,7 +137,9 @@ pub fn exits(e: *Emitter) u32 {
 
 // 函数生成完：按区域算哈希（改了代码对不上旧的计数；0 留给没生成的函数），填进插的计数里，记下这个函数
 pub fn end(e: *Emitter) void {
-    var st = e.cov orelse return;
+    const found_st = e.cov;
+    if (found_st == null) return;
+    var st = found_st;
     e.cov = null;
     const release: Fn() void = || => {
         st.ids.deinit(e.a);

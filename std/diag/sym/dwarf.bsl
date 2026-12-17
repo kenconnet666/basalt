@@ -886,12 +886,16 @@ pub const Dwarf = struct {
                     if (range.tag == 0) break;
                     if (range.tag != 0x21 or range.children or range.lower != 0) return 0;
                     const n = range.count orelse (#checked_add(range.upper orelse return 0, 1) orelse return 0);
-                    count = #checked_mul(count, n) orelse return 0;
+                    const found_count = #checked_mul(count, n);
+                    if (found_count == null) return 0;
+                    count = found_count;
                     dims += 1;
                 }
                 if (dims == 0) return 0;
             } else if (ty.tag != 0x16 and ty.tag != 0x26 and ty.tag != 0x35) return 0;
-            at = ty.type_ref orelse return 0;
+            const found_at = ty.type_ref;
+            if (found_at == null) return 0;
+            at = found_at;
         }
         return 0;
     }
@@ -908,7 +912,9 @@ pub const Dwarf = struct {
             if (cur.bad) return error.bad_dwarf;
             switch (d.tag) {
                 0x16, 0x26, 0x35 => { // typedef、const、volatile
-                    at = d.type_ref orelse return .{ .name = "void", .size = 0, .kind = .other };
+                    const found_at2 = d.type_ref;
+                    if (found_at2 == null) return .{ .name = "void", .size = 0, .kind = .other };
+                    at = found_at2;
                     continue;
                 },
                 0x24 => { // base_type：DW_ATE_*
@@ -948,7 +954,9 @@ pub const Dwarf = struct {
                 const d = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
                 if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
-                    at = d.type_ref orelse break;
+                    const found_at3 = d.type_ref;
+                    if (found_at3 == null) break;
+                    at = found_at3;
                     continue;
                 }
                 if (d.tag != 0x13 and d.tag != 0x02 and d.tag != 0x17) break;
@@ -1352,17 +1360,25 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
         switch (kind) {
             0 => return fallback,
             1 => { // DW_LLE_base_addressx
-                base = indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "";
+                const found_base = indexed_addr(addresses, addr_base, cur.uleb(), width, order);
+                if (found_base == null) return "";
+                base = found_base;
                 if (cur.bad) return "";
                 continue;
             },
             2, 3 => { // DW_LLE_startx_endx、DW_LLE_startx_length
-                lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "";
+                const found_lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order);
+                if (found_lo == null) return "";
+                lo = found_lo;
                 hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "" else #checked_add(lo, cur.uleb()) orelse return "";
             },
             4 => { // DW_LLE_offset_pair
-                lo = #checked_add(base, cur.uleb()) orelse return "";
-                hi = #checked_add(base, cur.uleb()) orelse return "";
+                const found_lo2 = #checked_add(base, cur.uleb());
+                if (found_lo2 == null) return "";
+                lo = found_lo2;
+                const found_hi = #checked_add(base, cur.uleb());
+                if (found_hi == null) return "";
+                hi = found_hi;
             },
             5 => {}, // DW_LLE_default_location
             6 => {

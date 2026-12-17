@@ -219,10 +219,12 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
             ok = false;
             break;
         }
-        v = #checked_add(m, d) orelse {
+        const found_v = #checked_add(m, d);
+        if (found_v == null) {
             ok = false;
             break;
-        };
+        }
+        v = found_v;
     }
     if (!ok) {
         rep(b, "S007", n.span, $"the integer literal is too large (more than 511 bits)");
@@ -404,7 +406,9 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
 
 // 声明字面量找的类型：期望的类型（?T / E!T 看 T）
 pub fn decl_target(expected: ?*Type) ?*Type {
-    var t = expected orelse return null;
+    const found_t = expected;
+    if (found_t == null) return null;
+    var t = found_t;
     if (t.data == .optional) t = t.data.optional;
     if (t.data == .error_union) t = t.data.error_union.payload;
     return if (t.named() != null) t else null;
@@ -556,7 +560,9 @@ fn pow_checked(x: i512, y: i512) ?i512 {
         if (k & 1 != 0) r = #checked_mul(r, p) orelse return null;
         k >>= 1;
         if (k == 0) return r;
-        p = #checked_mul(p, p) orelse return null;
+        const found_p = #checked_mul(p, p);
+        if (found_p == null) return null;
+        p = found_p;
     }
 }
 

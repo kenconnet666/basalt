@@ -74,7 +74,9 @@ pub const Head = struct {
 
     // 叫 name 的头字段（逗号分开的一串，Connection: keep-alive, Upgrade）里有 token（都不分大小写）
     pub fn has_token(self: *const Head, name: []const u8, token: []const u8) bool {
-        var it = self.get(name) orelse return false;
+        const found_it = self.get(name);
+        if (found_it == null) return false;
+        var it = found_it;
         while (it.len > 0) {
             const comma = it.index_of_byte(',');
             const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");

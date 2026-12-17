@@ -59,7 +59,9 @@ pub const DecimalBig = struct {
         if (!any) return null;
         var exp: i64 = 0;
         if (i < s.len) {
-            exp = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+            const found_exp = fmt.parse_exponent(s[i + 1 ..], true);
+            if (found_exp == null) return null;
+            exp = found_exp;
             if (exp > 1_000_000_000 or exp < -1_000_000_000) return null;
         }
         const c = IntBig.parse(arena, digits_buf.items()).!;

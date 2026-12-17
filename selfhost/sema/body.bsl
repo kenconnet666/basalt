@@ -977,7 +977,9 @@ fn trace_origin(v: *hir.Expr) ?bool {
     }
     var code = v;
     if (v.data == .union_init and v.ty.data == .union_ and v.ty.data.union_.choice) {
-        code = v.data.union_init.payload orelse return null;
+        const found_code = v.data.union_init.payload;
+        if (found_code == null) return null;
+        code = found_code;
     }
     if (code.ty.error_base == null) return null;
     if (code.data == .int) return true;
@@ -1803,7 +1805,9 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 const name = u.variants.items[i].name;
                 what = if (u.choice) name else fmt.alloc_print(b.al(), $"'.{name}'").!;
             } else {
-                v = switch_const(b, item, sty) orelse continue;
+                const found_v = switch_const(b, item, sty);
+                if (found_v == null) continue;
+                v = found_v;
                 what = if (item.data == .enum_lit) fmt.alloc_print(b.al(), $"'.{item.data.enum_lit}'").! else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(b.al(), $"{v}").!;
             }
             if (!mark_seen(b, &seen, v, v, item.span, what, guarded)) continue;
@@ -2589,10 +2593,12 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
     const done = st(b, s, .{ .block = outer });
     if (!base.named().!.methods.contains("next")) {
         if (!is_place(src) and src.ty.data != .pointer) src = hoist(b, src, outer, "__src");
-        src = method_call(b, src, "iter", &.{}, s) orelse {
+        const found_src = method_call(b, src, "iter", &.{}, s);
+        if (found_src == null) {
             shadow_loop(b, f.body, f.captures);
             return done;
-        };
+        }
+        src = found_src;
     }
     var owns_iterator = false;
     var recv = src; // 调 next 的接收者
@@ -3296,11 +3302,13 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
     for f, k in c.fields, [0..) {
         var i = k;
         if (!c.positional) {
-            i = info.field_index(f.name) orelse {
+            const found_i = info.field_index(f.name);
+            if (found_i == null) {
                 rep(b, "S012", f.span, $"'{tname(b, t)}' has no field '{f.name}'");
                 if (f.sub) |sub| declare_failed(b, sub) else _ = declare_local(b, f.name, f.span, b.tt().error_t, mut);
                 continue;
-            };
+            }
+            i = found_i;
         }
         const fv = mk(b, info.fields.items[i].ty, f.span, .{ .field = .{ .base, .index = i as u32 } });
         if (!c.positional) member_use(b, f.span, t, f.name, f.sub == null); // .x：字段，也是绑的同名变量
@@ -3358,10 +3366,12 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         var i = k;
         if (!positional) { // .lo（赋给同名的变量）、.lo = x
             const name = if (it.name.len == 0) target.data.enum_lit else it.name;
-            i = info.field_index(name) orelse {
+            const found_i2 = info.field_index(name);
+            if (found_i2 == null) {
                 rep(b, "S012", target.span, $"'{tname(b, t)}' has no field '{name}'");
                 continue;
-            };
+            }
+            i = found_i2;
             if (it.name.len == 0) {
                 const l = b.find_local(name);
                 if (l == null) {

@@ -94,7 +94,9 @@ pub const Tools = struct {
     // ------------------------------------------------------------ 查分析的
 
     fn check(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o = self.open(a, out, args.file);
+        if (found_o == null) return;
+        var o = found_o;
         const an = o.an;
         var count: usize = 0;
         var errors: usize = 0;
@@ -130,7 +132,9 @@ pub const Tools = struct {
 
     // definition：声明的位置和它的说法、声明那一行、文档；references：声明（标出来）和每一处用到的地方
     fn lookup(self: *Tools, a: mem.Allocator, definition: bool, args: NameArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o2 = self.open(a, out, args.file);
+        if (found_o2 == null) return;
+        var o = found_o2;
         const an = o.an;
         const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
         if (at == null) { o.deinit(); return; }
@@ -176,7 +180,9 @@ pub const Tools = struct {
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
     // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o3 = self.open(a, out, args.file);
+        if (found_o3 == null) return;
+        var o = found_o3;
         const an = o.an;
         if (args.query.len == 0) {
             out.fail($"error: give 'query' (a name or part of one)");
@@ -209,7 +215,9 @@ pub const Tools = struct {
     // import 的、同文件夹（basalt 里同文件夹别的文件 pub 的不用 import，光看这个文件看不出来）、auto import 的；每个名字一行
     // （声明的那一行）。默认只列同一个包里的（别的包、std 看 api）；all 连它们一起列
     fn context(self: *Tools, a: mem.Allocator, args: ContextArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o4 = self.open(a, out, args.file);
+        if (found_o4 == null) return;
+        var o = found_o4;
         const an = o.an;
         const me = &an.prog.units.items[o.unit];
         var seen: Set(u64) = .{};
@@ -287,14 +295,18 @@ pub const Tools = struct {
     }
 
     fn symbols(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o5 = self.open(a, out, args.file);
+        if (found_o5 == null) return;
+        var o = found_o5;
         walk_symbols(out, queries.document_symbols(o.an, a, o.unit, .utf16), 0);
         o.deinit();
     }
 
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
     fn types(self: *Tools, a: mem.Allocator, args: TypesArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o6 = self.open(a, out, args.file);
+        if (found_o6 == null) return;
+        var o = found_o6;
         const an = o.an;
         const lines = o.lines.count() as i64;
         if (args.line < 1 or args.line > lines) {
@@ -324,7 +336,9 @@ pub const Tools = struct {
 
     // 改名：一个名字和用到它的地方都改成 new_name（一个文件一段，列出每一处），写回文件；dry_run 只列出来
     fn rename(self: *Tools, a: mem.Allocator, args: RenameArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o7 = self.open(a, out, args.file);
+        if (found_o7 == null) return;
+        var o = found_o7;
         const an = o.an;
         const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
         if (at == null) { o.deinit(); return; }
@@ -354,7 +368,9 @@ pub const Tools = struct {
     // 快速修复和重构（同编辑器的灯泡）：一段上能做的，编号、种类、标题，下面一行一处改动；apply 给编号时套上、写回文件。
     // 段是 line[:column] 到 end_line[:end_column]（不写列：整行）；抽成常量要正好选中一个表达式
     fn actions(self: *Tools, a: mem.Allocator, args: ActionArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) orelse return;
+        const found_o8 = self.open(a, out, args.file);
+        if (found_o8 == null) return;
+        var o = found_o8;
         const an = o.an;
         const last = args.end_line orelse args.line;
         const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1));
@@ -1060,10 +1076,12 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             } else if (x == "--all") {
                 all = true;
             } else if (x.starts_with("--apply=")) {
-                apply = number(x["--apply=".len..]) orelse {
+                const found_apply = number(x["--apply=".len..]);
+                if (found_apply == null) {
                     io.eprint(cli_usage);
                     return 2;
-                };
+                }
+                apply = found_apply;
             } else {
                 pos.push(al, x).!;
             }

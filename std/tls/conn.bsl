@@ -854,7 +854,9 @@ const Handshake = struct {
             if (!reneg_ok) return error.handshake_failure;
             h.retry = false;
             h.v12 = true;
-            h.suite = suite12(suite_id, &h.rsa_auth) orelse return error.illegal_parameter;
+            const found_suite = suite12(suite_id, &h.rsa_auth);
+            if (found_suite == null) return error.illegal_parameter;
+            h.suite = found_suite;
             return h;
         }
         if (version != 0x0304) return error.protocol_version;

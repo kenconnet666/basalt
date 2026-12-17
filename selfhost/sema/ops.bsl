@@ -219,7 +219,9 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
         var x: *hir.Expr = undefined;
         const owner = f.owner;
         if (ptr_to(p, a.ty) or (owner != null and ptr_to(p, owner.!) and a.ty.data == .pointer)) {
-            x = self_value(b, a, p, owner orelse a.ty, n_span(b, a), f.display) orelse return error_expr(b, span);
+            const found_x = self_value(b, a, p, owner orelse a.ty, n_span(b, a), f.display);
+            if (found_x == null) return error_expr(b, span);
+            x = found_x;
         } else {
             x = coerce(b, a, p);
         }
@@ -468,12 +470,14 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
     const y = hoist(b, y0, pre, "__eq");
     const si = t.data.struct_;
     var bad: ?usize = null;
-    var r = fields_eq(b, t, x, y, span, &bad) orelse {
+    const found_r = fields_eq(b, t, x, y, span, &bad);
+    if (found_r == null) {
         const i = bad.!;
         const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}").! else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'").!;
         rep(b, "S002", op_span, $"{which} ({tname(b, si.fields.items[i].ty)}) has no ==");
         return error_expr(b, span);
-    };
+    }
+    var r = found_r;
     if (k == .bang_eq) r = mk(b, b.tt().bool_t, span, .{ .unary = .{ .op = .not, .operand = r } });
     return with_pre(b, pre, r, span);
 }

@@ -231,7 +231,9 @@ const Check = struct {
             },
             .value => |base_id| {
                 const base = try self.use(base_id, at);
-                elem = ir.element(base) orelse return error.address;
+                const found_elem = ir.element(base);
+                if (found_elem == null) return error.address;
+                elem = found_elem;
                 if (a.index) |i| {
                     if (base.data == .pointer and !base.data.pointer.many) return error.address;
                     if (!ir.is_usize(try self.use(i, at))) return error.index;

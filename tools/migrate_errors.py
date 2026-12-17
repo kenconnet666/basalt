@@ -100,6 +100,88 @@ def leaves(src, all_nodes, i):
     return bool(kids) and bool(LEAVE.match(src[all_nodes[kids[-1]][2]:all_nodes[kids[-1]][3]]))
 
 
+def spread(src, start, parts):
+    """几条语句代替一条：原来独占行首的就分行写"""
+    line = src.rfind(b"\n", 0, start) + 1
+    sep = (b"\n" + src[line:start]) if not src[line:start].strip() else b" "
+    if b"\r\n" in src:
+        sep = sep.replace(b"\n", b"\r\n")
+    return sep.join(parts)
+
+
+def fresh(src, base, taken):
+    name, n = b"found_" + base, 2
+    while name in taken or re.search(rb"\b" + name + rb"\b", src):
+        name, n = b"found_%s%d" % (base, n), n + 1
+    taken.add(name)
+    return name
+
+
+def rewrite_orelse_bound(src, tree):
+    """var x = e orelse 离开; 和 t = e orelse 离开;：先取到 found_x 里判空"""
+    all_nodes = nodes(tree)
+    edits, taken = [], set()
+    for i, (_, words, start, end, rest) in enumerate(all_nodes):
+        line = src.rfind(b"\n", 0, start) + 1
+        if words[0] != b"stmt" or src[line:start].strip():
+            continue
+        kids = {all_nodes[j][1][0]: j for j in children(all_nodes, i)}
+        if words[-1] == b"var_decl" and not rest.endswith(b" const"):
+            v = kids.get(b"value")
+            m = re.match(rb'"(\w+)" (\d+)-(\d+)', rest)
+        elif words[-1] == b"assign":
+            v, lhs = kids.get(b"rhs"), kids.get(b"lhs")
+            m = None
+            if lhs is None or src[all_nodes[lhs][3]:all_nodes[v][2] if v else 0].strip() != b"=":
+                continue
+        else:
+            continue
+        if v is None or b"kw_orelse" not in all_nodes[v][4]:
+            continue
+        sides = {all_nodes[j][1][0]: j for j in children(all_nodes, v)}
+        a, b = sides.get(b"lhs"), sides.get(b"rhs")
+        if a is None or b is None or not leaves(src, all_nodes, b):
+            continue
+        left = src[all_nodes[v][2]:all_nodes[b][2]]
+        left = left[:left.rindex(b"orelse")].rstrip()
+        leave = src[all_nodes[b][2]:all_nodes[b][3]]
+        if all_nodes[b][1][-1] != b"block":
+            leave += b";"
+        if words[-1] == b"var_decl":
+            if not m or m.group(1) == b"_":
+                continue
+            found = fresh(src, m.group(1), taken)
+            annot = b""
+            if b"type" in kids:
+                ty = all_nodes[kids[b"type"]]
+                text = src[ty[2]:ty[3]]
+                if text.startswith((b"?", b"!")):
+                    continue
+                annot = b": ?" + text
+            head = src[start:all_nodes[v][2]]
+            parts = [b"const " + found + annot + b" = " + left + b";",
+                     b"if (" + found + b" == null) " + leave,
+                     head + found + b";"]
+        else:
+            target = src[all_nodes[lhs][2]:all_nodes[lhs][3]]
+            names = re.findall(rb"[A-Za-z_]\w*", re.sub(rb"\[.*\]", b"", target))
+            if not names or target == b"_":
+                continue
+            found = fresh(src, names[-1], taken)
+            parts = [b"const " + found + b" = " + left + b";",
+                     b"if (" + found + b" == null) " + leave,
+                     target + b" = " + found + (b"" if src[end:end + 1] == b";" else b";")]
+        edits.append((start, end, spread(src, start, parts)))
+    edits.sort(reverse=True)
+    out, floor, count = bytearray(src), len(src) + 1, 0
+    for start, end, new in edits:
+        if end > floor:
+            continue
+        out[start:end] = new
+        floor, count = start, count + 1
+    return bytes(out), count
+
+
 def rewrite_orelse(src, tree):
     all_nodes = nodes(tree)
     edits = []
@@ -148,7 +230,7 @@ def one(compiler, path, write, mode):
     total = 0
     for _ in range(6):
         src = path.read_bytes()
-        if mode is rewrite_orelse and b"orelse" not in src:
+        if mode is not rewrite and b"orelse" not in src:
             break
         if mode is rewrite and b".?" not in src and b"catch |" not in src and not re.search(rb"[A-Za-z_\]]!", src):
             break
@@ -169,12 +251,13 @@ def main():
     ap.add_argument("--compiler", required=True)
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--orelse", action="store_true", help="改语句级的 orelse")
+    ap.add_argument("--bound", action="store_true", help="改 var 声明和赋值里的 orelse")
     ap.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     args.compiler = os.path.abspath(args.compiler)
     files = sorted({f for p in args.paths for f in (p.rglob("*.bsl") if p.is_dir() else [p]) if "basalt-out" not in f.parts})
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda f: one(args.compiler, f, args.write, rewrite_orelse if args.orelse else rewrite), files))
+        results = list(pool.map(lambda f: one(args.compiler, f, args.write, rewrite_orelse_bound if args.bound else rewrite_orelse if args.orelse else rewrite), files))
     bad = [(p, e) for p, _, e in results if e]
     print(f"{sum(n for _, n, _ in results)} sites in {sum(1 for _, n, _ in results if n)} files; {len(bad)} unreadable")
     for p, e in bad[:5]:

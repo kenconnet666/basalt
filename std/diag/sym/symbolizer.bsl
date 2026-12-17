@@ -72,7 +72,9 @@ const ElfImage = struct {
                 mem.free(a, bytes);
                 return false;
             }
-        self.dw = self.read_dwarf(a, &debug) orelse { mem.free(a, bytes); return false; };
+        const found_dw = self.read_dwarf(a, &debug);
+        if (found_dw == null) { mem.free(a, bytes); return false; }
+        self.dw = found_dw;
         self.separate = bytes;
         return true;
     }
@@ -211,7 +213,9 @@ pub const Symbolizer = struct {
         if (builtin.os == .windows or posix.darwin) return false;
         // 诊断可能运行在很小的协程栈上，路径缓冲放在堆上。
         const buf = mem.alloc(self.a, u8, 4096) catch return false;
-        var mapped = os_shared_image(at, buf) orelse { mem.free(self.a, buf); return false; };
+        const found_mapped = os_shared_image(at, buf);
+        if (found_mapped == null) { mem.free(self.a, buf); return false; }
+        var mapped = found_mapped;
         if (self.shared) |*cached| {
             if (cached.mapping.same(mapped)) {
                 mem.free(self.a, buf);
@@ -252,7 +256,9 @@ pub const Symbolizer = struct {
         } else {
             const bias = os_main_base();
             if (bias == null) return error.no_image;
-            self.elf_img = ElfImage.open(self.a, exe, bias, null) orelse return error.no_image;
+            const found_elf_img = ElfImage.open(self.a, exe, bias, null);
+            if (found_elf_img == null) return error.no_image;
+            self.elf_img = found_elf_img;
         }
     }
 

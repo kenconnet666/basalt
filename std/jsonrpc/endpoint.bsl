@@ -603,7 +603,9 @@ const QueueReader = struct {
             if (self.cur.len > 0) mem.free(self.a, self.cur);
             self.cur = &.{};
             self.at = 0;
-            self.cur = self.q.get(self.fs) orelse return 0;
+            const found_cur = self.q.get(self.fs);
+            if (found_cur == null) return 0;
+            self.cur = found_cur;
         }
         const n = #min(buf.len, self.cur.len - self.at);
         mem.copy(buf[0..n], self.cur[self.at .. self.at + n]);

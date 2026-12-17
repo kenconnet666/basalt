@@ -1047,10 +1047,12 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
 
 // boxed：#fn_box 列出来的局部变量——上下文按值放它们（类型交给 box_ctx），结果的 make_closure 不带上下文，由 #fn_box 接上
 fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed: ?[]const *hir.Local, box_ctx: ?**Type) *hir.Expr {
-    var expected = expected0 orelse {
+    const found_expected = expected0;
+    if (found_expected == null) {
         rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
         return error_expr(b, n.span);
-    };
+    }
+    var expected = found_expected;
     if (is_err(expected)) return error_expr(b, n.span);
     if (expected.data == .optional) expected = expected.data.optional; // ?Fn(…)：按 Fn 查、调用方再包上
     const tt = b.tt();

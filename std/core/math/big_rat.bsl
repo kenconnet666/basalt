@@ -129,7 +129,9 @@ pub const RatBig = struct {
         if (chunk_len > 0) mant = push_digits(arena, mant, digits[0..chunk_len], base);
         var exp: i64 = 0;
         if (i < s.len) { // 指数
-            exp = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+            const found_exp = fmt.parse_exponent(s[i + 1 ..], true);
+            if (found_exp == null) return null;
+            exp = found_exp;
             if (exp > 100_000 or exp < -100_000) return null;
         } else if (hex and seen_point) {
             return null; // 十六进制浮点要有 p 指数（同 C）

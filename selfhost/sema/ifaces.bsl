@@ -699,7 +699,9 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     }
     const w = check(b, bc.args[0], null);
     if (is_err(w.ty)) return error_expr(b, n.span);
-    var c = open_chain(b, w, bc.args[0].span, n.span) orelse return error_expr(b, n.span);
+    const found_c = open_chain(b, w, bc.args[0].span, n.span);
+    if (found_c == null) return error_expr(b, n.span);
+    var c = found_c;
     const id = if (bc.args[1].data == .ident) bc.args[1].data.ident else "";
     const pf = b.paste;
     const ia = if (pf != null and id.len != 0) find_interp(pf.!, id) else null;

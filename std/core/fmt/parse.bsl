@@ -40,8 +40,12 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) T | !ParseError {
         const d: u8 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'z') c - 'a' + 10 else if (c >= 'A' and c <= 'Z') c - 'A' + 10 else 36;
         if (d >= base or (negative and unsigned and d != 0)) return error.invalid_number;
         // 负数往下累加：最小值（-128）也装得下
-        v = #checked_mul(v, base as T) orelse return error.overflow;
-        v = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T)) orelse return error.overflow;
+        const found_v = #checked_mul(v, base as T);
+        if (found_v == null) return error.overflow;
+        v = found_v;
+        const found_v2 = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T));
+        if (found_v2 == null) return error.overflow;
+        v = found_v2;
     }
     return v;
 }

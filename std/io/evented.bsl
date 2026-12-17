@@ -596,7 +596,9 @@ fn pool_worker(ev: *Evented) void {
         var job: *EvOp = undefined;
         var take_guard = ev.pool_lock.lock();
         if (ev.pool_stop) { take_guard.deinit(); return; };
-        job = ev.pool_jobs.pop_front() orelse { take_guard.deinit(); continue; };
+        const found_job = ev.pool_jobs.pop_front();
+        if (found_job == null) { take_guard.deinit(); continue; }
+        job = found_job;
         ev.pool_busy += 1;
         take_guard.deinit();
         job.op.res = do_blocking(job.op.req);

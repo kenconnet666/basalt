@@ -84,7 +84,9 @@ pub const Server = struct {
 
     // msg：带 textDocument.uri 的记上它（编辑器给的原样：盘符的大小写、转义都看得出来）
     fn trace_line(self: *Server, msg: *const jsonrpc.Message, id: []const u8, took: ?time.Duration) void {
-        var w = self.trace orelse return;
+        const found_w = self.trace;
+        if (found_w == null) return;
+        var w = found_w;
         var buf: [1024]u8 = undefined;
         const at = self.trace_start.!.elapsed().ms();
         const uri = if (msg.params(TraceUri)) |p| (if (p.text_document) |d| d.uri else "") else |_| "";

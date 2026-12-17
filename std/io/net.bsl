@@ -179,7 +179,9 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
 pub fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
     const b = sa;
     if (b == null) return null;
-    var addr = sockaddr_address(b) orelse return null;
+    const found_addr = sockaddr_address(b);
+    if (found_addr == null) return null;
+    var addr = found_addr;
     addr.port = port;
     return addr;
 }

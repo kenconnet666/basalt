@@ -1097,10 +1097,12 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
             got = bv.!.int.v;
         } else {
             const r = type_int(x, b.args[i], x.tt().usize_t());
-            got = r.v orelse {
+            const found_got = r.v;
+            if (found_got == null) {
                 if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
                 return x.error_t();
-            };
+            }
+            got = found_got;
         }
         const v: i128 = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
         if (v <= 0 or v > max_lanes) {
@@ -1295,7 +1297,9 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
             if (is_type_kw(p.ty)) {
                 b = .{ .ty = resolve_type(x, dv) };
             } else {
-                b = comptime_value(x, dv, if (p.ty != null and !has_infer(p.ty)) resolve_type(x, p.ty) else null) orelse return tt.error_t;
+                const found_b = comptime_value(x, dv, if (p.ty != null and !has_infer(p.ty)) resolve_type(x, p.ty) else null);
+                if (found_b == null) return tt.error_t;
+                b = found_b;
             }
             given.push(m.al(), b).!;
         }

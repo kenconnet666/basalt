@@ -421,7 +421,9 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
         },
         else => {},
     }
-    var s = found orelse { c.w.rewind(mark); return; };
+    const found_s = found;
+    if (found_s == null) { c.w.rewind(mark); return; }
+    var s = found_s;
     if (s.kind == .alias) s = s.target orelse { c.w.rewind(mark); return; };
     if (s.kind != .fn_) { c.w.rewind(mark); return; };
     const d = s.decl;
@@ -546,7 +548,9 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     var s = s0;
     if (s.kind == .alias) {
         resolve.resolve(c, s);
-        s = s.target orelse return;
+        const found_s2 = s.target;
+        if (found_s2 == null) return;
+        s = found_s2;
     }
     switch (s.kind) {
         .type => probe_add(c, name, if (s.ty) |t| kind_of_type(t) else .type, if (s.ty) |t| tname(c, t) else "", s.span),
@@ -648,7 +652,9 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     const p = c.w.opts.probe.!;
     p.hit = true;
     p.member = true;
-    var t = t0 orelse return;
+    const found_t = t0;
+    if (found_t == null) return;
+    var t = found_t;
     if (on_type) { // .探针：?E、E!T 上的落到里面
         if (t.data == .optional) t = t.data.optional;
         if (t.data == .error_union) t = t.data.error_union.payload;

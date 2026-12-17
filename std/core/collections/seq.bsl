@@ -249,7 +249,9 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn min(self: Self) ?T {
         var s = self;
-        var out = s.next() orelse { s.deinit(); return null; };
+        const found_out = s.next();
+        if (found_out == null) { s.deinit(); return null; }
+        var out = found_out;
         _ = drive(&s.inner, |x| => {
             if (x < out) out = x;
             return true;
@@ -263,7 +265,9 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn max(self: Self) ?T {
         var s = self;
-        var out = s.next() orelse { s.deinit(); return null; };
+        const found_out2 = s.next();
+        if (found_out2 == null) { s.deinit(); return null; }
+        var out = found_out2;
         _ = drive(&s.inner, |x| => {
             if (out < x) out = x;
             return true;

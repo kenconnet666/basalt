@@ -127,13 +127,17 @@ pub const Ranges = struct {
                 },
                 12 => {
                     length = v;
-                    advance = r.number() orelse return null;
+                    const found_advance = r.number();
+                    if (found_advance == null) return null;
+                    advance = found_advance;
                 },
                 else => return null, // 分离代码段等不能套用当前函数的基址
             }
             const low = self.offset;
             const previous = self.active;
-            self.offset = #checked_add(low, advance) orelse return null;
+            const found_offset = #checked_add(low, advance);
+            if (found_offset == null) return null;
+            self.offset = found_offset;
             if (self.line < 0 or self.line > 0xffffffff) return null;
             const pos = Position{ .file = self.file, .line = self.line as u32 };
             self.active = if (op == 4 or length != null) null else pos;

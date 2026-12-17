@@ -113,7 +113,9 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
             var it_v = src;
             if (!nd.!.methods.contains("next")) {
                 if (!is_place(src)) src = hoist(b, src, out, "__src");
-                it_v = method_call(b, src, "iter", &.{}, s) orelse return false;
+                const found_it_v = method_call(b, src, "iter", &.{}, s);
+                if (found_it_v == null) return false;
+                it_v = found_it_v;
             }
             const it = hidden_local(b, "__it", it_v.ty, s);
             it.is_mut = true;

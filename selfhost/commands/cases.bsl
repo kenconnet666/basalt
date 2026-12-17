@@ -47,13 +47,15 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         } else if (x == "--no-run") {
             cfg.no_run = true;
         } else if (x.starts_with("--target=")) {
-            cfg.target = platform.parse(x["--target=".len..]) orelse {
+            const found_target = platform.parse(x["--target=".len..]);
+            if (found_target == null) {
                 io.eprintln($"test-cases: unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux)");
                 filters.deinit(al);
                 by_tag.deinit(al);
                 arena.deinit();
                 return 2;
-            };
+            }
+            cfg.target = found_target;
         } else {
             filters.push(al, x).!;
         }

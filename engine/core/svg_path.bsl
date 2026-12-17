@@ -305,7 +305,9 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 try out.push(a, move(cur));
             },
             'L' => {
-                cur = t.point(base) orelse return bad(problem, t.i);
+                const found_cur = t.point(base);
+                if (found_cur == null) return bad(problem, t.i);
+                cur = found_cur;
                 try out.push(a, line(cur));
             },
             'H', 'V' => {

@@ -2623,9 +2623,13 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     var vt: *Type = undefined;
     var val: ?*hir.Expr = null;
     if (load) {
-        vt = vec_type(b, name, args[0], 0) orelse return error_expr(b, s);
+        const found_vt = vec_type(b, name, args[0], 0);
+        if (found_vt == null) return error_expr(b, s);
+        vt = found_vt;
     } else {
-        val = vec_arg(b, name, args[if (scattered) 2 else 1], 0) orelse return error_expr(b, s);
+        const found_val = vec_arg(b, name, args[if (scattered) 2 else 1], 0);
+        if (found_val == null) return error_expr(b, s);
+        val = found_val;
         vt = val.!.ty;
     }
     const elem = vt.data.vector.elem;
@@ -2638,7 +2642,9 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     var idx: ?*hir.Expr = null;
     if (scattered) {
         const at: usize = if (load) 2 else 1;
-        idx = vec_arg(b, name, args[at], 0) orelse return error_expr(b, s);
+        const found_idx = vec_arg(b, name, args[at], 0);
+        if (found_idx == null) return error_expr(b, s);
+        idx = found_idx;
         const iv = idx.!.ty.data.vector;
         if (!iv.elem.is_int() or iv.len != vt.data.vector.len) {
             rep(b, "S002", args[at].span, $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.!.ty)}");

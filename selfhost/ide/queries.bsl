@@ -573,7 +573,9 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
             break;
         }
     }
-    var e = open orelse return null;
+    const found_e = open;
+    if (found_e == null) return null;
+    var e = found_e;
     while (e > 0 and cur[e - 1] == ' ') e -= 1;
     var b = e;
     while (b > 0 and ascii.is_ident(cur[b - 1])) b -= 1;

@@ -266,7 +266,9 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     if (local) {
         if (!b.socks.contains(l.handle)) return .pool;
     } else {
-        v6 = b.socks.get(l.handle) orelse return .here;
+        const found_v6 = b.socks.get(l.handle);
+        if (found_v6 == null) return .here;
+        v6 = found_v6;
     }
     if (b.accept_ex == 0) b.accept_ex = load_ext(l, &wsaid_acceptex);
     if (b.accept_ex == 0) return if (local) .pool else .here;

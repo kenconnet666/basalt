@@ -483,7 +483,9 @@ const TzParser = struct {
         }
         if (self.peek() == '/') {
             self.i += 1;
-            r.time = self.hms() orelse return null;
+            const found_time = self.hms();
+            if (found_time == null) return null;
+            r.time = found_time;
         }
         return r;
     }
@@ -506,10 +508,14 @@ pub fn posix_tz(s: []const u8) ?Rule {
     }
     if (p.peek() != ',') return null;
     p.i += 1;
-    r.start = p.day() orelse return null;
+    const found_start = p.day();
+    if (found_start == null) return null;
+    r.start = found_start;
     if (p.peek() != ',') return null;
     p.i += 1;
-    r.end = p.day() orelse return null;
+    const found_end = p.day();
+    if (found_end == null) return null;
+    r.end = found_end;
     if (!p.done()) return null;
     return r;
 }

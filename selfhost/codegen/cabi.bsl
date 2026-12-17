@@ -909,7 +909,9 @@ fn single_elem(e: *Emitter, t: *Type) ?*Type {
                     if (found != null) return null;
                     found = f.ty;
                 }
-                cur = found orelse return null;
+                const found_cur = found;
+                if (found_cur == null) return null;
+                cur = found_cur;
             },
             .array => |a| {
                 if (a.len != 1) return null;
@@ -1007,7 +1009,9 @@ fn z_single(t: *Type) *Type {
             if (found != null) return cur;
             found = f.ty;
         }
-        cur = found orelse return cur;
+        const found_cur2 = found;
+        if (found_cur2 == null) return cur;
+        cur = found_cur2;
     }
     return cur;
 }

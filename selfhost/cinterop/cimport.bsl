@@ -990,7 +990,9 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
     const tc = toolchain.find(a, dir);
     if (tc == null) { arena.deinit(); return error.not_found; }
-    var cl = clang.Clang.open(a, tc.root) orelse { arena.deinit(); return error.not_found; };
+    const found_cl = clang.Clang.open(a, tc.root);
+    if (found_cl == null) { arena.deinit(); return error.not_found; }
+    var cl = found_cl;
     const run_checks: Fn() !void = || => {
         const root = load_root(tc.runtime);
         const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;

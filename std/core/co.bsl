@@ -373,7 +373,9 @@ pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64);
     if (overhead == null) return error.out_of_memory;
-    var size = #checked_add(opts.stack_size, overhead) orelse return error.out_of_memory;
+    const found_size = #checked_add(opts.stack_size, overhead);
+    if (found_size == null) return error.out_of_memory;
+    var size = found_size;
     const lo = bs_stack_alloc(&size);
     if (lo == null) return error.out_of_memory;
     // 交接的一块放在最上面（按 64 对齐），下面是栈

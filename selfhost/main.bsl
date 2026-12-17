@@ -386,12 +386,14 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         } else if (x.starts_with("--cpu=")) { // CPU 档（x86-64-v4、apple-m1、znver4、native……）
             opts.cpu = x["--cpu=".len..];
         } else if (x.starts_with("--target=")) {
-            opts.target = platform.parse(x["--target=".len..]) orelse {
+            const found_target = platform.parse(x["--target=".len..]);
+            if (found_target == null) {
                 log.err($"unknown target '{x["--target=".len..]}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
                 fuzz_args.deinit(a);
                 pass.deinit(a);
                 return 2;
-            };
+            }
+            opts.target = found_target;
             opts.package_target = false; // 写明的优先于 package.jsonc 的 "target"
         } else if (x.starts_with("--out-dir=")) {
             opts.out_dir = x[10..];

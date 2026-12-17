@@ -292,7 +292,9 @@ const Builder = struct {
     fn prepare(self: *Builder) bool {
         self.fuzzing = self.opts.fuzz != null;
         if (self.fuzzing) self.opts.sanitize = 1; // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）
-        self.cpu = resolve_cpu(self.a, self.opts) orelse return false;
+        const found_cpu = resolve_cpu(self.a, self.opts);
+        if (found_cpu == null) return false;
+        self.cpu = found_cpu;
         if (self.opts.time_trace) self.trace_lib = emit.Llvm.open(self.a) catch |err| {
             io.eprintln($"error: --time-trace needs LLVM: {emit.failure_text(self.a, err)}");
             return false;
@@ -436,7 +438,9 @@ const Builder = struct {
             }
         }
         if (opts.compile_only or opts.dump_ir or opts.objects_to.len != 0 or opts.target.is_gpu()) return true;
-        self.tc = link_toolchain(al, opts) orelse return false;
+        const found_tc = link_toolchain(al, opts);
+        if (found_tc == null) return false;
+        self.tc = found_tc;
         if (opts.patch.len != 0) return true;
         // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
         const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
@@ -2107,23 +2111,29 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     }
     var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };
     if (opts.target.is_musl()) {
-        tc.musl = toolchain.musl(al, opts.target, cc.path) orelse {
+        const found_musl = toolchain.musl(al, opts.target, cc.path);
+        if (found_musl == null) {
             io.eprintln($"error: no musl C library for {opts.target.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");
             return null;
-        };
+        }
+        tc.musl = found_musl;
     }
     if ((!opts.target.is_bare() and opts.patch.len == 0) or opts.profile) {
-        tc.runtime = toolchain.runtime_dir(al, dir, "basalt_rt.c") orelse {
+        const found_runtime = toolchain.runtime_dir(al, dir, "basalt_rt.c");
+        if (found_runtime == null) {
             io.eprintln("error: linking a hosted program needs runtime/basalt_rt.c (set BASALT_HOME)");
             return null;
-        };
+        }
+        tc.runtime = found_runtime;
     }
     if (opts.target.os == .android) {
         // NDK 的 clang 提供 Bionic 的 sysroot 和 compiler-rt，位码仍用配套的 ld.lld 链。
-        tc.clang = android_clang(al) orelse {
+        const found_clang = android_clang(al);
+        if (found_clang == null) {
             io.eprintln("error: linking for Android needs the Android NDK (set ANDROID_NDK_HOME)");
             return null;
-        };
+        }
+        tc.clang = found_clang;
         tc.lld = io.path.sibling(al, cc.path, fmt.alloc_print(al, $"ld.lld{io.path.exe_suffix}").!).!;
     }
     return tc;

@@ -314,7 +314,9 @@ pub const Fns = struct {
     pub fn load(lib: *const sys.Library) ?Fns {
         var f: Fns = undefined;
         for fd, i in #fields(Fns), [0..) {
-            #field(f, fd.name) = lib.symbol(fd.type, names[i]) orelse return null;
+            const found_name = lib.symbol(fd.type, names[i]);
+            if (found_name == null) return null;
+            #field(f, fd.name) = found_name;
         }
         return f;
     }
