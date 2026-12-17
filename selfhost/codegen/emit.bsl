@@ -163,7 +163,8 @@ fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
     const run_find_lib: Fn() !sys.Library = || => {
         const bases = [_]?[]u8{ near, self };
         for base in bases {
-            const bp = base orelse continue;
+            const bp = base;
+            if (bp == null) continue;
             const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
             if (sys.Library.open(path)) |lib| { const exit_value = lib; mem.free(a, path); return exit_value; } else |_| note_failure(path);
             mem.free(a, path);
@@ -1027,7 +1028,8 @@ pub const Emitter = struct {
         var rows: List(?*llvm.Value) = .{};
         const none = self.null_ptr();
         for f in self.w.functions.items {
-            const t = f.test_decl orelse continue;
+            const t = f.test_decl;
+            if (t == null) continue;
             if (t.is_bench != self.opts.benches) continue;
             const func = self.declare(f).func;
             const plain = t.table == null and !t.is_fuzz;
@@ -1510,7 +1512,8 @@ pub const Emitter = struct {
     }
 
     pub fn terminated(self: *Emitter) bool {
-        const bb = self.api.get_insert_block(self.b) orelse return true;
+        const bb = self.api.get_insert_block(self.b);
+        if (bb == null) return true;
         return self.api.get_basic_block_terminator(bb) != null;
     }
 
@@ -2055,7 +2058,8 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const run_attach_runtime: Fn() !void = || => {
         const al = arena.allocator();
         var blk = io.blocking();
-        const tc = toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found;
+        const tc = toolchain.find(al, toolchain.install_dir(al));
+        if (tc == null) return error.not_found;
         const rt_dir = tc.runtime;
         const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
         const tmp = try process.temp_dir(al);
@@ -2765,8 +2769,10 @@ fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8
 
 // clang 打的一行 declare 写成 render 的样子；返回（名字, 那一行）
 fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
-    const at = line.index_of("@") orelse return null;
-    const open = line[at..].index_of("(") orelse return null;
+    const at = line.index_of("@");
+    if (at == null) return null;
+    const open = line[at..].index_of("(");
+    if (open == null) return null;
     const name = line[at + 1 .. at + open];
     var out: List(u8) = .{};
     var words = line[0..at].split(" ");
@@ -2779,7 +2785,8 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     }
     out.append_slice(a, " (").!;
     // 参数：按顶层的逗号分开；每个取类型（<…>、{…} 整个）和 signext / zeroext / sret / byval
-    const close = line.last_index_of(")") orelse return null;
+    const close = line.last_index_of(")");
+    if (close == null) return null;
     const ps = line[at + open + 1 .. close];
     var depth: i32 = 0;
     var start: usize = 0;
@@ -2880,12 +2887,13 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                     }
                 }
                 var mine: List(u8) = .{};
-                const low = cabi.lower(&e, f.ty.!, f.variadic) orelse {
+                const low = cabi.lower(&e, f.ty.!, f.variadic);
+                if (low == null) {
                     io.println($"{t.name()} {f.symbol}: no C plan");
                     bad += 1;
                     mine.deinit(e.names.allocator());
                     continue;
-                };
+                }
                 render(&e, low, f.variadic, &mine);
                 const want = theirs.get(f.symbol) orelse "(clang didn't declare it)";
                 if (want != mine.items) {
@@ -3041,7 +3049,8 @@ test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值�
         const ir = j.ir.!;
         try #expect(ir.index_of("store volatile i32 1") != null);
         try #expect(ir.index_of("load volatile i32") != null);
-        const whole = ir.index_of("i64 12, i1 true)") orelse return error.not_found; // 整个结构体：volatile 的 memcpy
+        const whole = ir.index_of("i64 12, i1 true)");
+        if (whole == null) return error.not_found; // 整个结构体：volatile 的 memcpy
         try #expect(ir[whole + 1 ..].index_of("i64 12, i1 true)") != null); // 整个读一次、整个写一次
     };
     const result = run_checks();

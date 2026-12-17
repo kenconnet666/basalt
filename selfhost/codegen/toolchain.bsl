@@ -31,7 +31,8 @@ pub const Tool = struct { path: []const u8, root: []const u8 };
 
 pub fn install_dir(a: mem.Allocator) []const u8 {
     if (compiler_dir(a)) |d| return d;
-    const exe = (process.exe_path(a) catch null) orelse return "";
+    const exe = (process.exe_path(a) catch null);
+    if (exe == null) return "";
     return io.path.parent(exe);
 }
 
@@ -42,7 +43,8 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
     if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
     for b in bases {
-        const base = b orelse continue;
+        const base = b;
+        if (base == null) continue;
         if (base.len == 0) continue;
         const path = fmt.alloc_print(a, $"{base}/{name}/bin/{tool}{io.path.exe_suffix}").!;
         if (io.exists(io.blocking(), path)) return .{ .path, .root = base };
@@ -52,8 +54,10 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
 
 // JIT 运行时和完整工具链测试需要两部分。
 pub fn find(a: mem.Allocator, dir: []const u8) ?Toolchain {
-    const cc = binary(a, dir, "clang") orelse return null;
-    const runtime = runtime_dir(a, dir, "basalt_rt.c") orelse return null;
+    const cc = binary(a, dir, "clang");
+    if (cc == null) return null;
+    const runtime = runtime_dir(a, dir, "basalt_rt.c");
+    if (runtime == null) return null;
     return .{ .clang = cc.path, .root = cc.root, .runtime };
 }
 
@@ -68,7 +72,8 @@ pub fn cache_home(a: mem.Allocator) ?[]const u8 {
 
 // 编译器所在的目录：测试、selfhost 的外壳里按 BASALT_LIB（编译器的库，basalt 跑程序前设好）
 pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
-    const lib = (process.env_var(a, "BASALT_LIB") catch null) orelse return null;
+    const lib = (process.env_var(a, "BASALT_LIB") catch null);
+    if (lib == null) return null;
     return io.path.parent(lib);
 }
 
@@ -98,7 +103,8 @@ pub fn lldb(a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
             if (res.code == 0 and res.stdout.trim().len != 0) return res.stdout.trim();
         } else |_| {}
     }
-    const found = binary(a, dir, name) orelse return null;
+    const found = binary(a, dir, name);
+    if (found == null) return null;
     return found.path;
 }
 
@@ -178,7 +184,8 @@ test "工具链：找得到 clang 和运行时" {
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
         const al = arena.allocator();
-        const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
+        const dir = compiler_dir(al);
+        if (dir == null) return; // 不经 basalt 跑时没有
         const tc = find(al, dir).!;
         try #expect(io.exists(io.blocking(), tc.clang));
         try #expect(tc.runtime.ends_with("runtime"));

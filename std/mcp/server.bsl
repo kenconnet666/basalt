@@ -170,7 +170,8 @@ pub const Server = struct {
         } else if (m == "resources/list") {
             req.reply(protocol.ListResourcesResult{ .resources = self.h.!.resources() }) catch {};
         } else if (m == "resources/read") {
-            const p = req.params_or_fail(protocol.ReadResourceParams) orelse return;
+            const p = req.params_or_fail(protocol.ReadResourceParams);
+            if (p == null) return;
             self.h.!.read_resource(req, p.uri);
         } else if (m == "prompts/list") {
             req.reply(protocol.ListPromptsResult{ .prompts = self.h.!.prompts() }) catch {};
@@ -182,7 +183,8 @@ pub const Server = struct {
     }
 
     fn initialize(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params_or_fail(protocol.InitializeParams) orelse return;
+        const p = req.params_or_fail(protocol.InitializeParams);
+        if (p == null) return;
         var version = protocol.versions[1]; // 不认的：回最新的旧版，客户端决定要不要接着用
         for v in protocol.versions[1..] {
             if (v == p.protocol_version) version = v;
@@ -209,7 +211,8 @@ pub const Server = struct {
     }
 
     fn call_tool(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params_or_fail(protocol.CallToolParams) orelse return;
+        const p = req.params_or_fail(protocol.CallToolParams);
+        if (p == null) return;
         for t in self.h.!.tools() {
             if (t.name == p.name) {
                 var call = Call{ .req, .name = p.name, .arguments = p.arguments };
@@ -221,7 +224,8 @@ pub const Server = struct {
     }
 
     fn get_prompt(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params_or_fail(protocol.GetPromptParams) orelse return;
+        const p = req.params_or_fail(protocol.GetPromptParams);
+        if (p == null) return;
         for pr in self.h.!.prompts() {
             if (pr.name == p.name) {
                 self.h.!.get_prompt(req, p);
@@ -255,7 +259,8 @@ const Tools = struct {
             call.fail("it broke");
             return;
         }
-        const a = call.args(EchoArgs) orelse return;
+        const a = call.args(EchoArgs);
+        if (a == null) return;
         call.text(a.text);
     }
 

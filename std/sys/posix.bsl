@@ -164,7 +164,8 @@ export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
     if (darwin or linux) {
         // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
         descriptors.errno_ptr().* = 0;
-        const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir)) orelse return null;
+        const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir));
+        if (entry == null) return null;
         // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
         // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
         const kind: usize = if (darwin) 20 else 18;

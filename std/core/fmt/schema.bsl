@@ -330,7 +330,8 @@ fn looks_like_email(v: []const u8) bool {
             at = i;
         }
     }
-    const a = at orelse return false;
+    const a = at;
+    if (a == null) return false;
     if (a == 0) return false;
     const host = v[a + 1 ..];
     for c, i in host, [0..) { if (c == '.' and i > 0 and i + 1 < host.len) return true; }

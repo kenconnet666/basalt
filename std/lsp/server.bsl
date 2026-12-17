@@ -170,7 +170,8 @@ pub const Server = struct {
             req.fail(jsonrpc.invalid_request, "initialize was already called") catch {};
             return;
         }
-        const p = req.params_or_fail(protocol.InitializeParams) orelse return;
+        const p = req.params_or_fail(protocol.InitializeParams);
+        if (p == null) return;
         var enc = Encoding.utf16;
         if (p.capabilities.general) |g| {
             if (g.position_encodings) |names| {
@@ -213,7 +214,8 @@ const Echo = struct {
             return;
         }
         const p = req.params(protocol.TextDocumentIdentifier) catch return;
-        const d = (srv.docs.get(req.arena.allocator(), p.uri) catch return) orelse return;
+        const d = (srv.docs.get(req.arena.allocator(), p.uri) catch return);
+        if (d == null) return;
         req.reply(d.text.bytes) catch {};
     }
 

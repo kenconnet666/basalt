@@ -18,8 +18,10 @@ pub fn main() !void {
     const android = builtin.os == .android; // bionic：libc.so（不带版本号），64 位的在 /system/lib64
     const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else if (macos) "libSystem.dylib" else if (android) "libc.so" else "libc.so.6";
     var lib = try sys.Library.open(libc);
-    const abs = lib.symbol(*fn (i32) i32, "abs") orelse { lib.deinit(); return error.no_abs; };
-    const strlen = lib.symbol(*fn ([*:0]const u8) usize, "strlen") orelse { lib.deinit(); return error.no_strlen; };
+    const abs = lib.symbol(*fn (i32) i32, "abs");
+    if (abs == null) { lib.deinit(); return error.no_abs; }
+    const strlen = lib.symbol(*fn ([*:0]const u8) usize, "strlen");
+    if (strlen == null) { lib.deinit(); return error.no_strlen; }
     io.println($"abs {abs(-7)}, strlen {strlen("hello")}");
     const none = lib.symbol(*fn () void, "basalt_no_such_symbol");
     io.println($"missing symbol {if (none == null) "null" else "found"}");

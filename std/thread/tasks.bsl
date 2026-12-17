@@ -285,7 +285,8 @@ pub const Pool = struct {
 
     // 干一个任务（等的时候调）；没有可干的返回 false
     fn help(self: *Pool) bool {
-        const t = self.find() orelse return false;
+        const t = self.find();
+        if (t == null) return false;
         self.execute(t);
         return true;
     }

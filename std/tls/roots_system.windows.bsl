@@ -2,11 +2,13 @@
 
 pub fn add_system(roots: *RootStore) !void {
     const name = [_]u16{ 'R', 'O', 'O', 'T', 0 };
-    const store = CertOpenSystemStoreW(0, &name) orelse return;
+    const store = CertOpenSystemStoreW(0, &name);
+    if (store == null) return;
     var ctx: ?*const CertContext = null;
     while (true) {
         ctx = CertEnumCertificatesInStore(store, ctx);
-        const c = ctx orelse break;
+        const c = ctx;
+        if (c == null) break;
         if (c.encoding & 1 == 0) continue; // X509_ASN_ENCODING
         _ = roots.add_der(c.encoded[0..c.len]) catch |err| { _ = CertCloseStore(store, 0); return err; };
     }

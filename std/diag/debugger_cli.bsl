@@ -229,10 +229,11 @@ pub const Cli = struct {
             self.putf("error: cannot read the stack frame");
             return;
         }
-        const loc = frames[self.frame].loc orelse {
+        const loc = frames[self.frame].loc;
+        if (loc == null) {
             self.putf("error: no source location");
             return;
-        };
+        }
         if (loc.line == 0 or loc.file.len == 0) {
             self.putf("error: no source location");
             return;

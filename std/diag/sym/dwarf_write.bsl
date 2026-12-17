@@ -290,7 +290,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     var hi: u64 = 0;
     for f in u.funcs {
         lo = #min(lo, f.low);
-        const end = #checked_add(f.low, f.size) orelse { abbrev.deinit(a); return error.invalid_range; };
+        const end = #checked_add(f.low, f.size);
+        if (end == null) { abbrev.deinit(a); return error.invalid_range; }
         hi = #max(hi, end);
     }
     if (u.funcs.len == 0) lo = 0;

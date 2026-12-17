@@ -342,7 +342,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     var lines = text.lines();
     while (lines.next()) |raw| {
         const ln = raw.trim();
-        const at = ln.index_of("// #") orelse continue;
+        const at = ln.index_of("// #");
+        if (at == null) continue;
         const d = ln[at + 4 ..];
         if (d.starts_with("output:")) {
             sp.outputs.push(al, d[7..].trim()).!;
@@ -537,16 +538,18 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
     }
     var ok = true;
     for name in sp.targets.items {
-        const t = platform.parse(name) orelse {
+        const t = platform.parse(name);
+        if (t == null) {
             why.append_slice(al, fmt.alloc_print(al, $"  unknown target '{name}'\n").!).!;
             ok = false;
             continue;
-        };
-        const board = qemu_board(t) orelse {
+        }
+        const board = qemu_board(t);
+        if (board == null) {
             why.append_slice(al, fmt.alloc_print(al, $"  no qemu board for {name}\n").!).!;
             ok = false;
             continue;
-        };
+        }
         for release in ([_]bool{ false, true }) {
             if (release and !sp.release) continue;
             const kind = fmt.alloc_print(al, $"{name} {if (release) "release" else "debug"}").!;
@@ -726,8 +729,10 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    const dir = toolchain.compiler_dir(al) orelse { arena.deinit(); return; }; // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir) orelse { arena.deinit(); return error.not_found; };
+    const dir = toolchain.compiler_dir(al);
+    if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
+    const tc = toolchain.find(al, dir);
+    if (tc == null) { arena.deinit(); return error.not_found; }
     const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;

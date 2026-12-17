@@ -17,8 +17,10 @@ pub fn explain(a: mem.Allocator, code: []const u8) ?[]u8 {
     if (code.len != 4) return null;
     var up: [4]u8 = undefined;
     for ch, i in code, [0..) { up[i] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch; }
-    const body = find(up[0..]) orelse return null;
-    const kind = checker.warning_kind(up[0..]) orelse return fmt.alloc_print(a, $"{body}\n").!;
+    const body = find(up[0..]);
+    if (body == null) return null;
+    const kind = checker.warning_kind(up[0..]);
+    if (kind == null) return fmt.alloc_print(a, $"{body}\n").!;
     const k = checker.warning_kinds[kind];
     // 警告：都能就地消掉、按包改级别（build.md 第 4.5 节）
     return fmt.alloc_print(a, $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n").!;
@@ -31,7 +33,8 @@ fn find(code: []const u8) ?[]const u8 {
         const start = at + rel;
         at = start + 3;
         if (start != 0 and all[start - 1] != '\n') continue; // 只认行首的
-        const line_end = all[start..].index_of("\n") orelse return null;
+        const line_end = all[start..].index_of("\n");
+        if (line_end == null) return null;
         if (all[start + 3 .. start + line_end].trim() != code) continue;
         const body = start + line_end + 1;
         var stop = all.len;

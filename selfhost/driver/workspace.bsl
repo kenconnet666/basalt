@@ -30,10 +30,11 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
             bad("it isn't valid JSONC");
             return &.{};
         };
-        const ms = (if (j == .object) j.get("members") else null) orelse {
+        const ms = (if (j == .object) j.get("members") else null);
+        if (ms == null) {
             bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
             return &.{};
-        };
+        }
         if (!(ms == .array) or ms.array.len == 0) {
             bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
             return &.{};
@@ -89,11 +90,12 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         arena.deinit();
         return exit_value;
     }
-    const self = (process.exe_path(al) catch null) orelse {
+    const self = (process.exe_path(al) catch null);
+    if (self == null) {
         io.eprintln("error: can't find this program's path");
         arena.deinit();
         return 1;
-    };
+    }
     const per = #max(1, thread.cpu_count() / ms.len);
     var jobs: List(Member) = .{};
     for m in ms {

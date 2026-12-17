@@ -426,7 +426,8 @@ pub fn parse_bits(U: type, text: []const u8) ?U {
     }
     var exp: i32 = 0;
     if (i < s.len) {
-        const e = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+        const e = fmt.parse_exponent(s[i + 1 ..], true);
+        if (e == null) return null;
         if (e > 1000 or e < -1000) return null;
         exp = e as i32;
     }
@@ -470,25 +471,29 @@ pub fn rem(a: $T, b: T) T {
 
 pub fn checked_add(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_add_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    const r = checked_add_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_sub(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_sub_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    const r = checked_sub_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_mul(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_mul_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    const r = checked_mul_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_div(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_div_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    const r = checked_div_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
@@ -526,7 +531,8 @@ pub fn from_int(T: type, v: $I) T {
 }
 
 pub fn checked_from_int(T: type, v: $I) ?T {
-    const r = checked_from_int_bits(#Int(.unsigned, #bits(T)), v) orelse return null;
+    const r = checked_from_int_bits(#Int(.unsigned, #bits(T)), v);
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
@@ -547,7 +553,8 @@ pub fn resize(V: type, x: $T) V {
 
 pub fn checked_resize(V: type, x: $T) ?V {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x)) orelse return null;
+    const r = checked_resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x));
+    if (r == null) return null;
     return #bit_cast(V, r);
 }
 
@@ -556,7 +563,8 @@ pub fn from_f64(T: type, v: f64) T {
 }
 
 pub fn checked_from_f64(T: type, v: f64) ?T {
-    const r = checked_from_f64_bits(#Int(.unsigned, #bits(T)), v) orelse return null;
+    const r = checked_from_f64_bits(#Int(.unsigned, #bits(T)), v);
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 
@@ -572,7 +580,8 @@ pub fn write(w: io.Writer, x: $T, spec: fmt.Spec) !void {
 }
 
 pub fn parse(T: type, text: []const u8) ?T {
-    const r = parse_bits(#Int(.unsigned, #bits(T)), text) orelse return null;
+    const r = parse_bits(#Int(.unsigned, #bits(T)), text);
+    if (r == null) return null;
     return #bit_cast(T, r);
 }
 

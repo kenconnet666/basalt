@@ -32,7 +32,8 @@ const Capture = struct {
 
     fn append(self: *Capture, p: [*]const u8, n: usize) void {
         if (n == 0) return;
-        const need = #checked_add(self.len, n) orelse return;
+        const need = #checked_add(self.len, n);
+        if (need == null) return;
         const max = ~(0 as usize) >> 1;
         if (need > max) return;
         if (need > self.capacity) {

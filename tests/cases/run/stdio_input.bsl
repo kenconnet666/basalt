@@ -47,7 +47,8 @@ pub fn main() !void {
     try io.process.set_env(name, "A=B");
     var snapshot = try io.process.environ(a);
     io.process.set_env(name, "") catch |err| { snapshot.deinit(a); return err; };
-    const empty = (io.process.env_var(a, name) catch |err| { snapshot.deinit(a); return err; }) orelse { snapshot.deinit(a); return error.missing_empty; };
+    const empty = (io.process.env_var(a, name) catch |err| { snapshot.deinit(a); return err; });
+    if (empty == null) { snapshot.deinit(a); return error.missing_empty; }
     #expect(empty.len == 0) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     io.process.set_env(name, null) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     #expect((io.process.env_var(a, name) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; }) == null) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
@@ -58,7 +59,8 @@ pub fn main() !void {
     var long: [320]u8 = undefined;
     mem.set(&long, 'X');
     io.process.set_env(&long, "long") catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
-    const value = (io.process.env_var(a, &long) catch |err| { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return err; }) orelse { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return error.missing_long; };
+    const value = (io.process.env_var(a, &long) catch |err| { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return err; });
+    if (value == null) { io.process.set_env(&long, null) catch {}; mem.free(a, empty); snapshot.deinit(a); return error.missing_long; }
     const run_main: Fn() !void = || => {
         try #expect(value == "long");
         try #expect_error(error.invalid_argument, io.process.set_env("", "bad"));

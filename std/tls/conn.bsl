@@ -1196,11 +1196,14 @@ pub const ServerKey = union(enum) {
     // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519、RSA）、SEC 1 的 "EC PRIVATE KEY"、PKCS#1 的 "RSA PRIVATE KEY"
     pub fn from_pem(pem: []const u8) !ServerKey {
         var der_buf: [4096]u8 = undefined;
-        const begin = pem.index_of("-----BEGIN ") orelse return error.decode_error;
-        const label_end = pem[begin + 11 ..].index_of("-----") orelse return error.decode_error;
+        const begin = pem.index_of("-----BEGIN ");
+        if (begin == null) return error.decode_error;
+        const label_end = pem[begin + 11 ..].index_of("-----");
+        if (label_end == null) return error.decode_error;
         const label = pem[begin + 11 .. begin + 11 + label_end];
         const body_start = begin + 11 + label_end + 5;
-        const end = pem[body_start..].index_of("-----END") orelse return error.decode_error;
+        const end = pem[body_start..].index_of("-----END");
+        if (end == null) return error.decode_error;
         const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
         const der = der_buf[0..n];
         if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
@@ -1238,7 +1241,8 @@ fn ec_private_key(der: []const u8, curve_outer: ?[]const u8) !ServerKey {
         var cd = x509.Der{ .s = c };
         curve = cd.expect(0x06) catch return error.decode_error;
     }
-    const oid = curve orelse return error.decode_error;
+    const oid = curve;
+    if (oid == null) return error.decode_error;
     if (oid == "\x2a\x86\x48\xce\x3d\x03\x01\x07" and secret.len == 32) {
         var s32: [32]u8 = undefined;
         mem.copy(&s32, secret);

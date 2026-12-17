@@ -22,14 +22,17 @@ pub fn main() void {
 fn run() u8 {
     const a = mem.c_allocator();
     var args = process.args(a) catch return 1;
-    const core = core_path(a) orelse {
+    const core = core_path(a);
+    if (core == null) {
         io.eprintln("basalt: can't find basalt-core next to this program");
         args.deinit(a);
         return 1;
-    };
+    }
     if (!use_daemon(a, args.list)) { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
-    const path = protocol.socket_path(a, core) orelse { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
-    const s = connect(a, path, core) orelse { const exit_value: u8 = local(a, core, args.list); mem.free(a, path); mem.free(a, core); args.deinit(a); return exit_value; };
+    const path = protocol.socket_path(a, core);
+    if (path == null) { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; }
+    const s = connect(a, path, core);
+    if (s == null) { const exit_value: u8 = local(a, core, args.list); mem.free(a, path); mem.free(a, core); args.deinit(a); return exit_value; }
     const run_run: Fn() u8 = || => {
         var ran: ?u8 = null;
         if (remote(a, s, args.list, &ran)) |code| return code;
@@ -47,7 +50,8 @@ fn run() u8 {
 
 // 旁边的 basalt-core（同一个文件夹，编译器本体）
 fn core_path(a: mem.Allocator) ?[]u8 {
-    const self = (process.exe_path(a) catch null) orelse return null;
+    const self = (process.exe_path(a) catch null);
+    if (self == null) return null;
     const dir = io.path.parent(self);
     if (dir.len == 0) { mem.free(a, self); return null; };
     const outcome: ?[]u8 = fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}") catch null;
@@ -106,7 +110,8 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
         if (!ok) return null;
         var reader = protocol.Reader{ .s };
         while (true) {
-            const f = reader.next(a) orelse return null;
+            const f = reader.next(a);
+            if (f == null) return null;
             switch (f.kind) {
                 protocol.stdout => io.stdout().write(f.data) catch {},
                 protocol.stderr => io.stderr().write(f.data) catch {},
@@ -143,7 +148,8 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
             if (f.kind == protocol.go) break;
             if (f.kind == protocol.arg) argv.push(al, f.data).!;
             if (f.kind == protocol.env) {
-                const eq = f.data.index_of("=") orelse continue;
+                const eq = f.data.index_of("=");
+                if (eq == null) continue;
                 process.set_env(f.data[0..eq], f.data[eq + 1 ..]) catch {};
             }
         }

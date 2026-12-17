@@ -17,7 +17,8 @@ test "关闭的测试状态不会被复用" for round in rounds {
         try #expect(old != state);
         try #expect(bs_test_alloc(old, 7, 8) == null);
     }
-    const p = bs_test_alloc(state, 7, 8) orelse return error.out_of_memory;
+    const p = bs_test_alloc(state, 7, 8);
+    if (p == null) return error.out_of_memory;
     bs_test_free(state, p, 7, 8);
     previous = state;
 }

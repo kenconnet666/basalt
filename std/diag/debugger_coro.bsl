@@ -31,13 +31,17 @@ pub const Suspension = struct {
         if (self.entry < s.base) return null;
         const relative = self.entry - s.base;
         if (s.dwarf) |*dw| {
-            const at = (dw.coro_site(relative, label) catch return null) orelse return null;
+            const at = (dw.coro_site(relative, label) catch return null);
+            if (at == null) return null;
             return #checked_add(s.base, at);
         }
         if (s.image == null or s.pdb == null or relative > 0xffffffff) return null;
-        const start = s.image.!.locate(relative as u32) orelse return null;
-        const spot = (s.pdb.!.coro_site(start.isect, start.off, label) catch return null) orelse return null;
-        const rva = s.image.!.rva_of(spot.isect, spot.off) orelse return null;
+        const start = s.image.!.locate(relative as u32);
+        if (start == null) return null;
+        const spot = (s.pdb.!.coro_site(start.isect, start.off, label) catch return null);
+        if (spot == null) return null;
+        const rva = s.image.!.rva_of(spot.isect, spot.off);
+        if (rva == null) return null;
         return #checked_add(s.base, rva as u64);
     }
 
@@ -45,8 +49,10 @@ pub const Suspension = struct {
         // 已完成时只能用销毁入口和初始标记确认身份，不能重新暴露已结束的局部变量。
         const state = if (self.done) 0 else self.state;
         const marker = fmt.alloc_print(out, $"{coro_marker}{state}") catch return null;
-        const pc = self.location(s, marker) orelse return null;
-        const where = d.locate(out, if (state == 0) self.entry else pc) orelse return null;
+        const pc = self.location(s, marker);
+        if (pc == null) return null;
+        const where = d.locate(out, if (state == 0) self.entry else pc);
+        if (where == null) return null;
         const status = if (self.done) "completed" else if (state == 0) "initial" else fmt.alloc_print(out, $"state {state} at {where.file}:{where.line}") catch return null;
         const text = fmt.alloc_print(out, $"{where.func} ({status})") catch return null;
         return .{
@@ -59,9 +65,11 @@ pub const Suspension = struct {
 
 // 只取跨挂起点存放在帧里的值。恢复函数栈上的临时量和寄存器在这里都已失效。
 fn append(d: *Debugger, out: mem.Allocator, vars: *List(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) !void {
-    const delta = indirect orelse return;
+    const delta = indirect;
+    if (delta == null) return;
     if ((parent.initial and !param) or delta < (#size_of(CoroHeader) as i64)) return;
-    const address = #checked_add(parent.address, delta as u64) orelse return;
+    const address = #checked_add(parent.address, delta as u64);
+    if (address == null) return;
     const ti = os_type_info(parent.symbols, out, ty) catch return;
     vars.push(out, read_value(d, parent.symbols, out, name, param, address, ti, ty)) catch return error.out_of_memory;
 }
@@ -76,8 +84,10 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) ![]L
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
             for v in vars { (try append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect)); }
         } else if (s.pdb != null and s.image != null and pc <= 0xffffffff) {
-            const spot = s.image.!.locate(pc as u32) orelse return error.not_found;
-            const vars = (s.pdb.!.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+            const spot = s.image.!.locate(pc as u32);
+            if (spot == null) return error.not_found;
+            const vars = (s.pdb.!.locals_at(out, spot.isect, spot.off) catch return error.no_symbols);
+            if (vars == null) return error.not_found;
             for v in vars.items { (try append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect)); }
         }
         return result.to_owned_slice(out) catch return error.out_of_memory;

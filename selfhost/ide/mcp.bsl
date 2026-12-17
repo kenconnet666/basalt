@@ -132,13 +132,15 @@ pub const Tools = struct {
     fn lookup(self: *Tools, a: mem.Allocator, definition: bool, args: NameArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
         const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse { o.deinit(); return; };
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
+        if (at == null) { o.deinit(); return; }
         if (definition) {
-            const decl = queries.decl_at(an, o.unit, at) orelse {
+            const decl = queries.decl_at(an, o.unit, at);
+            if (decl == null) {
                 out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
                 o.deinit();
                 return;
-            };
+            }
             const r = queries.ref_at(an, o.unit, at);
             var detail: []const u8 = if (r) |x| x.detail else "";
             for x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
@@ -157,11 +159,12 @@ pub const Tools = struct {
                 rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
             }
         } else {
-            const decl = queries.decl_at(an, o.unit, at) orelse {
+            const decl = queries.decl_at(an, o.unit, at);
+            if (decl == null) {
                 out.fail($"error: '{args.name}' there isn't a name the checker resolved");
                 o.deinit();
                 return;
-            };
+            }
             out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
             const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
             for x in uses { out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}"); }
@@ -187,7 +190,8 @@ pub const Tools = struct {
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
             if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin).!) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
-            const rank = match_rank(name, args.query) orelse continue;
+            const rank = match_rank(name, args.query);
+            if (rank == null) continue;
             hits.push(a, .{ .rank, .len = name.len, .d }).!;
         }
         hits.items.sort_by(Hit.less);
@@ -238,10 +242,11 @@ pub const Tools = struct {
     // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
     // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/commands/docgen.bsl 的 module_outline）
     fn api(self: *Tools, a: mem.Allocator, args: ApiArgs, out: *Lines) void {
-        const path = self.module_path(a, args.module) orelse {
+        const path = self.module_path(a, args.module);
+        if (path == null) {
             out.fail($"error: can't find module '{args.module}' (give a std module name like std.io or std.core.collections.list, or the path of a .bsl file or a folder)");
             return;
-        };
+        }
         var p = load.Program.init(a);
         if (!p.load(path) or p.units.items.len == 0) {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}").! else ""}");
@@ -321,7 +326,8 @@ pub const Tools = struct {
     fn rename(self: *Tools, a: mem.Allocator, args: RenameArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
         const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse { o.deinit(); return; };
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
+        if (at == null) { o.deinit(); return; }
         const edits = switch (queries.rename_edits(an, a, o.unit, at, args.new_name)) {
             .why => |why| {
                 out.fail($"error: can't rename: {why}");
@@ -351,16 +357,18 @@ pub const Tools = struct {
         var o = self.open(a, out, args.file) orelse return;
         const an = o.an;
         const last = args.end_line orelse args.line;
-        const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1)) orelse {
+        const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1));
+        if (begin == null) {
             out.fail($"error: line {args.line} isn't in {self.shown(a, o.path)}");
             o.deinit();
             return;
-        };
-        const end = (if (args.end_column) |c| offset_at(&o.lines, last, c) else line_end(&o.lines, last)) orelse {
+        }
+        const end = (if (args.end_column) |c| offset_at(&o.lines, last, c) else line_end(&o.lines, last));
+        if (end == null) {
             out.fail($"error: line {last} isn't in {self.shown(a, o.path)}");
             o.deinit();
             return;
-        };
+        }
         if (end < begin) {
             out.fail($"error: the range ends before it begins");
             o.deinit();
@@ -396,10 +404,11 @@ pub const Tools = struct {
             return;
         };
         const lines = LineIndex.init(a, text) catch return;
-        const at = offset_at(&lines, args.line, args.column) orelse {
+        const at = offset_at(&lines, args.line, args.column);
+        if (at == null) {
             out.fail($"error: line {args.line} isn't in {self.shown(a, path)}");
             return;
-        };
+        }
         var s = analysis.Session.init(self.a);
         const list = completion.completion(&s, a, path, text, at) catch {
             out.fail($"error: out of memory");
@@ -446,18 +455,20 @@ pub const Tools = struct {
         argv.push(a, self.exe) catch { argv.deinit(a); return; };
         if (n == "explain") {
             argv.push(a, "explain") catch { argv.deinit(a); return; };
-            const code = args.code orelse {
+            const code = args.code;
+            if (code == null) {
                 out.fail($"error: give 'code'");
                 argv.deinit(a);
                 return;
-            };
+            }
             argv.push(a, code) catch { argv.deinit(a); return; };
         } else {
-            const file = args.file orelse {
+            const file = args.file;
+            if (file == null) {
                 out.fail($"error: give 'file'");
                 argv.deinit(a);
                 return;
-            };
+            }
             argv.push(a, if (n == "format") "fmt" else n) catch { argv.deinit(a); return; };
             if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push(a, "--check") catch { argv.deinit(a); return; };
             argv.push(a, self.shown(a, file)) catch { argv.deinit(a); return; }; // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
@@ -519,12 +530,13 @@ pub const Tools = struct {
             s.deinit();
             return null;
         };
-        const unit = an.unit_of(a, path) orelse {
+        const unit = an.unit_of(a, path);
+        if (unit == null) {
             an.destroy();
             out.fail($"error: can't load {self.shown(a, path)}");
             s.deinit();
             return null;
-        };
+        }
         const outcome: ?Opened = .{ .path, .text, .lines, .an, .unit };
         s.deinit();
         return outcome;
@@ -873,17 +885,19 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
         if (l[i .. i + name.len] != name) continue;
         const whole = (i == 0 or !ascii.is_ident(l[i - 1])) and (i + name.len == l.len or !ascii.is_ident(l[i + name.len]));
         if (!whole) continue;
-        const col = column orelse {
+        const col = column;
+        if (col == null) {
             best = i;
             break;
-        };
+        }
         if (best) |b| {
             if (abs_diff(ix.col_of(ix.line_start(line) + (i as u32)), col) < abs_diff(ix.col_of(ix.line_start(line) + (b as u32)), col)) best = i;
         } else {
             best = i;
         }
     }
-    const b = best orelse return null;
+    const b = best;
+    if (b == null) return null;
     return ix.line_start(line) + (b as u32);
 }
 
@@ -1005,8 +1019,10 @@ fn parse_place(s: []const u8) ?Place {
             end_column = r.column;
         }
     }
-    const c1 = head.last_index_of(":") orelse return null;
-    const n1 = number(head[c1 + 1 ..]) orelse return null;
+    const c1 = head.last_index_of(":");
+    if (c1 == null) return null;
+    const n1 = number(head[c1 + 1 ..]);
+    if (n1 == null) return null;
     const before = head[0..c1];
     if (before.last_index_of(":")) |c0| {
         if (number(before[c0 + 1 ..])) |n0| return .{ .file = before[0..c0], .line = n0, .column = n1, .end_line, .end_column };
@@ -1067,10 +1083,11 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         } else if (cmd == "api") {
             tools.api(al, .{ .module = pos.items[0] }, &out);
         } else {
-            const p = parse_place(pos.items[0]) orelse {
+            const p = parse_place(pos.items[0]);
+            if (p == null) {
                 io.eprintln($"error: write the place as FILE:LINE[:COLUMN] (got '{pos.items[0]}')");
                 return 2;
-            };
+            }
             if (cmd == "types") {
                 tools.types(al, .{ .file = p.file, .line = p.line, .end_line = p.end_line }, &out);
             } else if (cmd == "def" or cmd == "refs") {
@@ -1080,10 +1097,11 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             } else if (cmd == "actions") {
                 tools.actions(al, .{ .file = p.file, .line = p.line, .column = p.column, .end_line = p.end_line, .end_column = p.end_column, .apply }, &out);
             } else {
-                const column = p.column orelse {
+                const column = p.column;
+                if (column == null) {
                     io.eprintln($"error: complete needs FILE:LINE:COLUMN");
                     return 2;
-                };
+                }
                 tools.complete(al, .{ .file = p.file, .line = p.line, .column }, &out);
             }
         }

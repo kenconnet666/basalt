@@ -188,7 +188,8 @@ pub const Split = struct {
     sep: []const u8,
 
     pub fn next(self: *Split) ?[]const u8 {
-        const s = self.rest orelse return null;
+        const s = self.rest;
+        if (s == null) return null;
         if (index_of(s, self.sep)) |i| {
             self.rest = s[i + self.sep.len ..];
             return s[0..i];
@@ -234,7 +235,8 @@ pub const Pair = struct { head: []const u8, tail: []const u8 };
 
 // 在第一个分隔符处切成两段；没有分隔符给 null
 pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
-    const at = index_of(s, sep) orelse return null;
+    const at = index_of(s, sep);
+    if (at == null) return null;
     return .{ .head = s[0..at], .tail = s[at + sep.len ..] };
 }
 

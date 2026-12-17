@@ -112,7 +112,8 @@ const Context = struct {
         const sig = (f.ty orelse return error.unsupported).data.function;
         const stmts = (f.body orelse return error.unsupported).stmts.items;
         if (stmts.len == 0 or stmts[^1].data != .return_ or stmts[^1].span.unit != f.unit) return error.unsupported;
-        const ret = stmts[^1].data.return_.value orelse return error.unsupported;
+        const ret = stmts[^1].data.return_.value;
+        if (ret == null) return error.unsupported;
         if (ret.ty != sig.ret or f.params.len != sig.params.len) return error.unsupported;
         const body = stmts[0..^1];
         if (self.locals.len() + f.params.len + body.len > 65535) return error.unsupported;
@@ -129,7 +130,8 @@ const Context = struct {
         }
         for s, i in body, [0..) {
             if (s.data != .var_ or s.span.unit != f.unit) return error.unsupported;
-            const init = s.data.var_.init orelse return error.unsupported;
+            const init = s.data.var_.init;
+            if (init == null) return error.unsupported;
             if (init.data != .call or init.ty != s.data.var_.local.ty) return error.unsupported;
             const call = init.data.call;
             const callee = call.callee;

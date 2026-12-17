@@ -39,7 +39,8 @@ pub const Arena = struct {
 
     // 全部收回，留着最新（最大）的那块
     pub fn reset(self: *Arena) void {
-        const keep = self.chunks orelse return;
+        const keep = self.chunks;
+        if (keep == null) return;
         var it = keep.next;
         while (it) |chunk| {
             it = chunk.next;
@@ -85,7 +86,8 @@ pub const Arena = struct {
         } else if (want < first_chunk) {
             want = first_chunk;
         }
-        const p = self.backing.alloc(want, 16) orelse return null;
+        const p = self.backing.alloc(want, 16);
+        if (p == null) return null;
         const chunk = p as *Chunk;
         chunk.* = .{ .next = self.chunks, .size = want };
         self.chunks = chunk;
@@ -95,7 +97,8 @@ pub const Arena = struct {
 
     pub fn resize(self: *Arena, p: [*]u8, old: usize, new: usize, align: usize) bool {
         _ = align;
-        const chunk = self.chunks orelse return false;
+        const chunk = self.chunks;
+        if (chunk == null) return false;
         if (!self.is_last(p, old)) return new <= old; // 中间的块：变小就当变了（多出来的不收回）
         const start = self.end - old;
         if (chunk.size - start < new) return false;
@@ -109,7 +112,8 @@ pub const Arena = struct {
     }
 
     fn is_last(self: *const Arena, p: [*]u8, size: usize) bool {
-        const chunk = self.chunks orelse return false;
+        const chunk = self.chunks;
+        if (chunk == null) return false;
         return size <= self.end and p == (chunk as [*]u8) + (self.end - size);
     }
 };

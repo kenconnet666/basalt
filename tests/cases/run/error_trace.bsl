@@ -91,8 +91,10 @@ pub fn main() !void {
     io.redirect_output(null, null);
     const log = buf[0..used];
     if (builtin.mode == .debug) {
-        const origin = log.index_of("  read_item\n") orelse #panic("missing origin");
-        const caller = log.index_of("  forward_item\n") orelse #panic("missing caller");
+        const origin = log.index_of("  read_item\n");
+        if (origin == null) #panic("missing origin");
+        const caller = log.index_of("  forward_item\n");
+        if (caller == null) #panic("missing caller");
         if (caller <= origin or log.index_of("previous.bsl") != null) #panic("wrong trace");
     } else if (log.index_of("read_item") != null or log.index_of("forward_item") != null) #panic("release trace");
     io.println("trace ok");

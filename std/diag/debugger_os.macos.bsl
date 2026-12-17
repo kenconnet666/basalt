@@ -91,10 +91,11 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         _ = try handshake(s, a, "qLaunchSuccess");
         _ = try handshake(s, a, "qSupported:");
         const info = try handshake(s, a, "qProcessInfo");
-        const pid = remote_protocol.field(info, "pid") orelse {
+        const pid = remote_protocol.field(info, "pid");
+        if (pid == null) {
             io.eprintln("error: debugserver qProcessInfo returned no process id");
             return error.launch_failed;
-        };
+        }
         d.pid = fmt.parse_int(u32, pid, 16) catch {
             io.eprintln("error: debugserver qProcessInfo returned an invalid process id");
             return error.launch_failed;
@@ -103,7 +104,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         try threads_at_stop(d, a, stop);
         d.main_tid = d.tid;
         const loaded = try loaded_images(s, a);
-        const exe_image = remote_protocol.executable(loaded) orelse return error.no_symbols;
+        const exe_image = remote_protocol.executable(loaded);
+        if (exe_image == null) return error.no_symbols;
         try relocate_macho(&d.primary, exe_image);
         refresh_macho(d, loaded);
     };
@@ -123,7 +125,8 @@ pub fn os_close(d: *Debugger) void {
 
 pub fn os_refresh(d: *Debugger) void {
     if (d.done or d.eh_loaded) return;
-    const s = d.remote orelse return;
+    const s = d.remote;
+    if (s == null) return;
     var arena = mem.Arena.init(mem.c_allocator());
     const loaded = loaded_images(s, arena.allocator()) catch { arena.deinit(); return; };
     refresh_macho(d, loaded);
@@ -156,7 +159,8 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     var i: usize = 0;
     while (i < buf.len) {
         const n = #min(1024, buf.len - i);
-        const at = #checked_add(addr, i as u64) orelse { arena.deinit(); return false; };
+        const at = #checked_add(addr, i as u64);
+        if (at == null) { arena.deinit(); return false; }
         const cmd = fmt.alloc_print(a, $"m{at:x},{n:x}") catch { arena.deinit(); return false; };
         const reply = d.remote.!.request(a, cmd) catch { arena.deinit(); return false; };
         remote_protocol.decode(reply, buf[i .. i + n]) catch { arena.deinit(); return false; };
@@ -279,7 +283,8 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
     if (d.pending_exception) {
         // 等继续时再改 PC，检查堆栈时仍能看到真正的停点。read_reg 选择事件线程。
         const pc = try read_reg(d, 32);
-        const next = #checked_add(pc, 4) orelse return error.bad_state;
+        const next = #checked_add(pc, 4);
+        if (next == null) return error.bad_state;
         d.remote.!.write_pc(d.a, 32, next) catch return error.system_error;
         d.pending_exception = false;
     }
@@ -325,7 +330,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         if (v.reg) |code| {
             if (!current) continue;
             const bits = read_reg(d, code) catch continue;
-            const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) orelse continue;
+            const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits);
+            if (value == null) continue;
             vals.push(out, value) catch { vals.deinit(out); return error.out_of_memory; };
         } else {
             // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
@@ -338,7 +344,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                     base = read_reg(d, reg) catch continue;
                 }
             }
-            const addr = local_address(d, base, v.fbreg, v.indirect) orelse continue;
+            const addr = local_address(d, base, v.fbreg, v.indirect);
+            if (addr == null) continue;
             vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch { vals.deinit(out); return error.out_of_memory; };
         }
     }
@@ -354,13 +361,15 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
 
 pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.!.find_function(name) catch return error.no_symbols) orelse return null;
+    const at = (d.dwarf.!.find_function(name) catch return error.no_symbols);
+    if (at == null) return null;
     return at + d.base;
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
+    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols);
+    if (at == null) return null;
     for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
@@ -379,7 +388,8 @@ pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
-    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
+    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; });
+    if (at == null) { arena.deinit(); return null; }
     const outcome: !?u64 = at + d.base;
     arena.deinit();
     return outcome;

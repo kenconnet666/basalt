@@ -51,13 +51,15 @@ test "泄漏报告只列十项" {
 
 test "错误大小" {
     const a = testing.allocator();
-    const p = a.alloc(9, 8) orelse return error.out_of_memory;
+    const p = a.alloc(9, 8);
+    if (p == null) return error.out_of_memory;
     a.free(p, 7, 8);
 }
 
 test "重复释放" {
     const a = testing.allocator();
-    const p = a.alloc(9, 8) orelse return error.out_of_memory;
+    const p = a.alloc(9, 8);
+    if (p == null) return error.out_of_memory;
     a.free(p, 9, 8);
     a.free(p, 9, 8);
 }

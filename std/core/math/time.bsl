@@ -291,12 +291,14 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     var at: usize = 0;
     var size: usize = 4; // 时刻几个字节
     if (d[4] >= '2') { // 跳过第 1 版的那段
-        const n1 = tzif_body_len(d, 0, 4) orelse return error.bad_data;
+        const n1 = tzif_body_len(d, 0, 4);
+        if (n1 == null) return error.bad_data;
         at = 44 + n1;
         if (d.len < at + 44 or d[at .. at + 4] != "TZif") return error.bad_data;
         size = 8;
     }
-    const body = tzif_body_len(d, at, size) orelse return error.bad_data;
+    const body = tzif_body_len(d, at, size);
+    if (body == null) return error.bad_data;
     const timecnt = be32(d, at + 32) as usize;
     const typecnt = be32(d, at + 36) as usize;
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;

@@ -161,7 +161,8 @@ pub const SumTree(T: type) = struct {
     // 按单调谓词切成两棵（消耗这棵，之后它是空的）：goes_left(到这一项为止的前缀摘要) 为真的项（一段前缀）去左边，其余去右边。O(log² n)
     @releases
     pub fn split(self: *Self, a: mem.Allocator, goes_left: Fn(*const T.Summary) bool) Halves {
-        const r = self.root orelse return .{ .left = .{}, .right = .{} };
+        const r = self.root;
+        if (r == null) return .{ .left = .{}, .right = .{} };
         self.* = .{};
         var acc: T.Summary = .{};
         const p = split_node(a, r, &acc, goes_left);
@@ -309,7 +310,8 @@ pub const SumTree(T: type) = struct {
     @return 没改（plan 给 null、换完不合规）是 false，调用方走切开拼接
     *//
     pub fn replace_in_leaf(self: *Self, a: mem.Allocator, stop: Fn(*const T.Summary) bool, plan: Fn(*const T.Summary, []const T.Item) ?LeafEdit) bool {
-        const root = self.root orelse return false;
+        const root = self.root;
+        if (root == null) return false;
         var index: [max_depth]usize = undefined;
         var depth: usize = 0;
         var acc: T.Summary = .{}; // 结点 n 之前的前缀摘要
@@ -334,7 +336,8 @@ pub const SumTree(T: type) = struct {
             n = inr.kids[k];
         }
         const l = leaf_of(n);
-        const e = plan(&acc, l.items[0..count_of(n)]) orelse return false;
+        const e = plan(&acc, l.items[0..count_of(n)]);
+        if (e == null) return false;
         if (e.begin > e.end or e.end > count_of(n)) #panic("sum_tree: bad leaf edit");
         const count = count_of(n) - (e.end - e.begin) + e.with.len;
         if (count > leaf_cap or count < (if (depth == 0) 1 else leaf_min)) return false;
@@ -376,7 +379,8 @@ pub const SumTree(T: type) = struct {
 
     // 检查结构（测试用）：叶子同深、非根结点过半、不超容量、摘要和孩子一致。eq(a, b) 比较两个摘要
     pub fn check(self: *const Self, eq: Fn(*const T.Summary, *const T.Summary) bool) bool {
-        const r = self.root orelse return true;
+        const r = self.root;
+        if (r == null) return true;
         var leaf_depth: i32 = -1;
         var s: T.Summary = .{};
         if (!check_node(r, 0, true, &leaf_depth, &s, eq)) return false;
@@ -457,7 +461,8 @@ pub const SumTree(T: type) = struct {
     }
 
     fn release(a: mem.Allocator, n: ?*Node) void {
-        const x = n orelse return;
+        const x = n;
+        if (x == null) return;
         if (#atomic_rmw(&x.refs, .sub, 1, .acq_rel) != 1) return;
         if (x.height > 0) {
             for k in inner_of(x).kids[0..count_of(x)] { release(a, k); }
@@ -619,11 +624,14 @@ pub const SumTree(T: type) = struct {
 
     // 两棵树的根（都可空，各持有一份引用）拼起来，返回新根
     fn join_nodes(a: mem.Allocator, l0: ?*Node, r0: ?*Node) ?*Node {
-        const l = l0 orelse return r0;
-        const r = r0 orelse return l0;
+        const l = l0;
+        if (l == null) return r0;
+        const r = r0;
+        if (r == null) return l0;
         const p = if (l.height >= r.height) push_right(a, l, r) else push_left(a, l, r);
         const pa = p.a.!;
-        const pb = p.b orelse return collapse(a, pa);
+        const pb = p.b;
+        if (pb == null) return collapse(a, pa);
         const root = new_inner(a, pa.height + 1);
         push_kid(root, pa);
         push_kid(root, pb);

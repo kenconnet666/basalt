@@ -9,7 +9,8 @@ extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
 
 fn check(a: mem.Allocator, size: usize, align: usize) !void {
-    const p = a.alloc(size, align) orelse return error.out_of_memory;
+    const p = a.alloc(size, align);
+    if (p == null) return error.out_of_memory;
     if (#int_from_ptr(p) % align != 0) { a.free(p, size, align); return error.bad_alignment; };
     if (size != 0) {
         p[0] = 1;

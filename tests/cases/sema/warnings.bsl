@@ -51,7 +51,8 @@ fn first_none(xs: []const ?u32) u32 {
     var sum: u32 = 0;
     while (true) : (i += 1) {
         if (i >= xs.len) return sum;
-        const x = xs[i] orelse break;
+        const x = xs[i];
+        if (x == null) break;
         sum += x;
     }
     return sum;

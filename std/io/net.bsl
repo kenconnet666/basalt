@@ -48,7 +48,8 @@ pub const Address = struct {
             var close: usize = 1;
             while (close < s.len and s[close] != ']') close += 1;
             if (close >= s.len or close + 1 >= s.len or s[close + 1] != ':') return null;
-            const port = parse_port(s[close + 2 ..]) orelse return null;
+            const port = parse_port(s[close + 2 ..]);
+            if (port == null) return null;
             var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
             if (!parse_ip6(s[1..close], &a.ip)) return null;
             return a;
@@ -59,7 +60,8 @@ pub const Address = struct {
             if (s[colon] == ':') break;
         }
         if (colon == 0 or s[colon] != ':') return null;
-        const port = parse_port(s[colon + 1 ..]) orelse return null;
+        const port = parse_port(s[colon + 1 ..]);
+        if (port == null) return null;
         var a = Address{ .v6 = false, .ip = #zero([16]u8), .port };
         var part: usize = 0;
         var value: u32 = 0;
@@ -175,7 +177,8 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
 
 // sockaddr_in / sockaddr_in6 → Address，端口换成 port（别的地址族是 null）
 pub fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
-    const b = sa orelse return null;
+    const b = sa;
+    if (b == null) return null;
     var addr = sockaddr_address(b) orelse return null;
     addr.port = port;
     return addr;

@@ -132,8 +132,10 @@ const Tokens = struct {
 
     // 一对坐标，加上 base（相对命令是当前点）
     fn point(self: *Tokens, base: Vec2d) ?Vec2d {
-        const x = self.number() orelse return null;
-        const y = self.number() orelse return null;
+        const x = self.number();
+        if (x == null) return null;
+        const y = self.number();
+        if (y == null) return null;
         return v2(base.x + x, base.y + y);
     }
 };
@@ -229,7 +231,8 @@ fn attr(el: []const u8, name: []const u8) ?[]const u8 {
         const i = at + name.len;
         if (at == 0 or !is_space(el[at - 1])) continue;
         if (i + 1 >= el.len or el[i] != '=' or el[i + 1] != '"') continue;
-        const end = el[i + 2 ..].index_of_byte('"') orelse return null;
+        const end = el[i + 2 ..].index_of_byte('"');
+        if (end == null) return null;
         return el[i + 2 .. i + 2 + end];
     }
     return null;
@@ -295,7 +298,8 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
         var quad: ?Vec2d = null;
         switch (cmd & ~(0x20 as u8)) {
             'M' => {
-                const p = t.point(base) orelse return bad(problem, t.i);
+                const p = t.point(base);
+                if (p == null) return bad(problem, t.i);
                 cur = p;
                 start = p;
                 try out.push(a, move(cur));
@@ -305,42 +309,55 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
                 try out.push(a, line(cur));
             },
             'H', 'V' => {
-                const v = t.number() orelse return bad(problem, t.i);
+                const v = t.number();
+                if (v == null) return bad(problem, t.i);
                 const axis = if (cmd & ~(0x20 as u8) == 'H') &cur.x else &cur.y;
                 axis.* = if (rel) axis.* + v else v;
                 try out.push(a, line(cur));
             },
             'C' => {
-                const c1 = t.point(base) orelse return bad(problem, t.i);
-                const c2 = t.point(base) orelse return bad(problem, t.i);
-                const p = t.point(base) orelse return bad(problem, t.i);
+                const c1 = t.point(base);
+                if (c1 == null) return bad(problem, t.i);
+                const c2 = t.point(base);
+                if (c2 == null) return bad(problem, t.i);
+                const p = t.point(base);
+                if (p == null) return bad(problem, t.i);
                 try out.push(a, cubic(c1, c2, p));
                 ctrl = c2;
                 cur = p;
             },
             'S' => {
                 const c1 = if (last_ctrl) |lc| cur * 2.0 - lc else cur;
-                const c2 = t.point(base) orelse return bad(problem, t.i);
-                const p = t.point(base) orelse return bad(problem, t.i);
+                const c2 = t.point(base);
+                if (c2 == null) return bad(problem, t.i);
+                const p = t.point(base);
+                if (p == null) return bad(problem, t.i);
                 try out.push(a, cubic(c1, c2, p));
                 ctrl = c2;
                 cur = p;
             },
             'Q', 'T' => {
                 const q = if (cmd & ~(0x20 as u8) == 'Q') (t.point(base) orelse return bad(problem, t.i)) else if (last_quad) |lq| cur * 2.0 - lq else cur;
-                const p = t.point(base) orelse return bad(problem, t.i);
+                const p = t.point(base);
+                if (p == null) return bad(problem, t.i);
                 // 二次升三次：控制点各取 2/3
                 try out.push(a, cubic(cur + (q - cur) * (2.0 / 3.0), p + (q - p) * (2.0 / 3.0), p));
                 quad = q;
                 cur = p;
             },
             'A' => {
-                const rx = t.number() orelse return bad(problem, t.i);
-                const ry = t.number() orelse return bad(problem, t.i);
-                const rot = t.number() orelse return bad(problem, t.i);
-                const large = t.flag() orelse return bad(problem, t.i);
-                const sweep = t.flag() orelse return bad(problem, t.i);
-                const p = t.point(base) orelse return bad(problem, t.i);
+                const rx = t.number();
+                if (rx == null) return bad(problem, t.i);
+                const ry = t.number();
+                if (ry == null) return bad(problem, t.i);
+                const rot = t.number();
+                if (rot == null) return bad(problem, t.i);
+                const large = t.flag();
+                if (large == null) return bad(problem, t.i);
+                const sweep = t.flag();
+                if (sweep == null) return bad(problem, t.i);
+                const p = t.point(base);
+                if (p == null) return bad(problem, t.i);
                 try arc(a, out, cur, rx, ry, rot, large, sweep, p);
                 cur = p;
             },
@@ -382,14 +399,16 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem:
             try out.push(a, move(v2(number_attr(el, "x1") orelse 0, number_attr(el, "y1") orelse 0)));
             try out.push(a, line(v2(number_attr(el, "x2") orelse 0, number_attr(el, "y2") orelse 0)));
         } else if (tag == "polyline" or tag == "polygon") {
-            const points = attr(el, "points") orelse continue;
+            const points = attr(el, "points");
+            if (points == null) continue;
             var t = Tokens{ .s = points };
             var first = true;
             while (t.number()) |x| {
-                const y = t.number() orelse {
+                const y = t.number();
+                if (y == null) {
                     if (problem) |p| p.at = t.i;
                     return error.odd_points;
-                };
+                }
                 try out.push(a, if (first) move(v2(x, y)) else line(v2(x, y)));
                 first = false;
             }

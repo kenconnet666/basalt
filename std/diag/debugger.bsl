@@ -611,8 +611,10 @@ pub const Debugger = struct {
                     if (!over) {
                         if (self.locate(t, pc_after)) |entry| {
                             if (entry.file.len != 0) {
-                                const body = (try os_body_addr(self.symbols(pc_after), pc_after)) orelse return ev;
-                                const loc = self.locate(t, body) orelse return ev;
+                                const body = (try os_body_addr(self.symbols(pc_after), pc_after));
+                                if (body == null) return ev;
+                                const loc = self.locate(t, body);
+                                if (loc == null) return ev;
                                 if (body <= pc_after or loc.func != entry.func) return ev;
                                 return self.run_to(body);
                             }
@@ -621,7 +623,8 @@ pub const Debugger = struct {
                     const back = try self.run_to(ret);
                     if (back != .stepped) return back;
                 }
-                const now = self.locate(t, try self.pc()) orelse continue;
+                const now = self.locate(t, try self.pc());
+                if (now == null) continue;
                 if (now.line == 0) continue;
                 if (start == null or now.line != start.!.line or now.func != start.!.func or now.file != start.!.file) return ev;
             }
@@ -786,7 +789,8 @@ const ValuePath = struct {
         self.depth += 1;
         if (self.depth > 1) {
             if (self.rest[0] == '[') {
-                const close = self.rest.index_of_byte(']') orelse return error.bad_state;
+                const close = self.rest.index_of_byte(']');
+                if (close == null) return error.bad_state;
                 const digits = self.rest[1..close];
                 if (digits.len == 0) return error.bad_state;
                 for c in digits { if (c < '0' or c > '9') return error.bad_state; }
@@ -836,8 +840,10 @@ const Indexed = struct {
     ty: TypeInfo,
 
     fn read(self: Indexed, d: *Debugger, out: mem.Allocator, symbols: *Symbols, index: usize) !LocalValue {
-        const offset = #checked_mul(index as u64, self.ty.size as u64) orelse return error.bad_state;
-        const addr = #checked_add(self.address, offset) orelse return error.bad_state;
+        const offset = #checked_mul(index as u64, self.ty.size as u64);
+        if (offset == null) return error.bad_state;
+        const addr = #checked_add(self.address, offset);
+        if (addr == null) return error.bad_state;
         const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
         return read_value(d, symbols, out, name, false, addr, self.ty, self.element);
     }
@@ -857,7 +863,8 @@ fn slice_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, index: u32, b
     if (ptr.kind != .pointer or ptr.size != 8 or ptr.target == 0 or len.kind != .unsigned or len.size != 8) return null;
     const elem = os_type_info(symbols, out, ptr.target) catch return null;
     if (elem.size == 0) return null;
-    const width = #checked_mul(count, elem.size as u64) orelse return null;
+    const width = #checked_mul(count, elem.size as u64);
+    if (width == null) return null;
     _ = #checked_add(address, width - 1) orelse return null;
     return .{ .address, .element = ptr.target, .ty = elem };
 }
@@ -874,8 +881,10 @@ fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
 // DWARF 的 deref + plus_uconst 和 CodeView 的寄存器间接位置共用此路径。
 // 读的是被调试进程的指针。指针不可读、为空或偏移越界时，不把槽地址当成变量值。
 pub fn local_address(d: *Debugger, base: u64, offset: i64, indirect: ?i64) ?u64 {
-    const slot = offset_address(base, offset) orelse return null;
-    const delta = indirect orelse return slot;
+    const slot = offset_address(base, offset);
+    if (slot == null) return null;
+    const delta = indirect;
+    if (delta == null) return slot;
     var bytes: [8]u8 = undefined;
     if (!os_mem_read(d, slot, &bytes)) return null;
     const ptr = mem.read(u64, &bytes, .little);
@@ -1195,7 +1204,8 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
         for _ in [0..10) {
             _ = try d.next_line(a);
-            const at = d.location(a) orelse return error.no_symbols;
+            const at = d.location(a);
+            if (at == null) return error.no_symbols;
             try #expect(at.func.contains("debuggee_marker"));
             var ready = false;
             for v in (try d.locals(a)) {

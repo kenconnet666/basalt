@@ -48,10 +48,11 @@ fn ok(x: i32, o: ?i32) i32 {
         #branch_hint(.cold);
         return -1;
     };
-    const w = o orelse {
+    const w = o;
+    if (w == null) {
         #branch_hint(.unlikely);
         return -2;
-    };
+    }
     return r + v + w + (if (#unpredictable(x < w)) x else w);
 }
 

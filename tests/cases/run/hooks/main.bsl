@@ -19,7 +19,8 @@ const Counting = struct {
     live: usize = 0,
 
     pub fn alloc(self: *Counting, size: usize, align: usize) ?[*]u8 {
-        const p = heap.gpa().alloc(size, align) orelse return null;
+        const p = heap.gpa().alloc(size, align);
+        if (p == null) return null;
         self.allocs += 1;
         self.live += size;
         return p;

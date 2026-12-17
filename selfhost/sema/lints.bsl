@@ -107,7 +107,8 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
         .fn_decl => |f| check_doc(c, lines, n.span.begin, f.params, true, f.ret),
         .var_decl => |v| {
             check_doc(c, lines, n.span.begin, v.params, false, null);
-            const val = v.value orelse return;
+            const val = v.value;
+            if (val == null) return;
             switch (val.data) {
                 .container_type => |ct| {
                     for fd in ct.fields { check_doc(c, lines, fd.span.begin, &.{}, false, null); }
@@ -125,7 +126,8 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
 }
 
 fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, is_fn: bool, ret: ?*ast.Node) void {
-    const d = doc.doc_before(c.al(), lines, begin) orelse return;
+    const d = doc.doc_before(c.al(), lines, begin);
+    if (d == null) return;
     var seen: List([]const u8) = .{};
     for t in d.tags {
         const at = c.at(t.span);
@@ -169,7 +171,8 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
 
 // 写明了的错误集的名字；拼起来的、别的模块的给 null（不查）
 fn error_names(c: *Checker, ret: ?*ast.Node) ?[]ast.NameSpan {
-    const r = ret orelse return null;
+    const r = ret;
+    if (r == null) return null;
     if (r.data != .error_union_type) return null;
     var set = r.data.error_union_type.set;
     if (set.data == .ident) {
@@ -232,7 +235,8 @@ pub fn deprecated_in(attrs: []ast.Attr) ?[]const u8 {
 
 // 声明（函数、全局变量、类型）上的 @deprecated
 pub fn decl_deprecated(n: ?*ast.Node) ?[]const u8 {
-    const d = n orelse return null;
+    const d = n;
+    if (d == null) return null;
     return switch (d.data) {
         .fn_decl => |f| deprecated_in(f.attrs),
         .var_decl => |v| deprecated_in(v.attrs),
@@ -242,7 +246,8 @@ pub fn decl_deprecated(n: ?*ast.Node) ?[]const u8 {
 
 // 用到了 @deprecated 的声明：警告 S105
 pub fn deprecated_use(c: *Checker, why: ?[]const u8, name: []const u8, at: Span) void {
-    const w = why orelse return;
+    const w = why;
+    if (w == null) return;
     const tail = if (w.len == 0) "" else fmt.alloc_print(c.al(), $": {w}").!;
     c.warn("S105", at, fmt.alloc_print(c.al(), $"'{name}' is deprecated{tail}").!);
 }

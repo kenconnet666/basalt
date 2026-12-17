@@ -40,7 +40,8 @@ fn run() !void {
         var w = io.FixedWriter.init(buf[0..]);
         try json.write(w.writer(), all);
         io.print($"back: {w.written()}\n");
-        const k = all.array[6].get("k") orelse return error.missing;
+        const k = all.array[6].get("k");
+        if (k == null) return error.missing;
         io.print($"get k = {k.string}\n");
     };
     const result = run_run();

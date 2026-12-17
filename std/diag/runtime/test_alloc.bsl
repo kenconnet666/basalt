@@ -78,12 +78,15 @@ const Ledger = struct {
     bytes: usize = 0,
 
     fn add(self: *Ledger, b: *const Block) bool {
-        const total = #checked_add(self.bytes, b.size) orelse return false;
+        const total = #checked_add(self.bytes, b.size);
+        if (total == null) return false;
         if (self.count == self.capacity) {
             const cap = if (self.capacity == 0) 64 else #checked_mul(self.capacity, 2) orelse return false;
-            const len = #checked_mul(cap, #size_of(Block)) orelse return false;
+            const len = #checked_mul(cap, #size_of(Block));
+            if (len == null) return false;
             const raw: ?[*]u8 = if (self.items) |p| p as [*]u8 else null;
-            const grown = realloc(raw, len) orelse return false;
+            const grown = realloc(raw, len);
+            if (grown == null) return false;
             self.items = grown as [*]Block;
             self.capacity = cap;
         }
@@ -95,7 +98,8 @@ const Ledger = struct {
 
     // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时可能跳过清理，只回收。
     fn finish(self: *const Ledger, quiet: bool) bool {
-        const items = self.items orelse return false;
+        const items = self.items;
+        if (items == null) return false;
         const report = !quiet and self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {
@@ -155,7 +159,8 @@ threadlocal var current: ?*State = null;
 fn fresh_state() *State {
     pool_lock.enter();
     if (used == slots_per_slab) {
-        const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab)) orelse { const outcome: *State = &unavailable; pool_lock.leave(); return outcome; };
+        const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab));
+        if (raw == null) { const outcome: *State = &unavailable; pool_lock.leave(); return outcome; }
         const slab = raw as *Slab;
         slab.prev = slabs;
         slabs = slab;
@@ -174,7 +179,8 @@ pub fn begin() void {
 }
 
 pub fn finish_test(panicked: bool) bool {
-    const state = current orelse return false;
+    const state = current;
+    if (state == null) return false;
     current = null;
     if (state == &pending or state == &unavailable) return false;
     return state.finish(panicked, true);
@@ -185,7 +191,8 @@ pub fn finish_input() bool {
 }
 
 export fn bs_test_alloc_state() *anyopaque {
-    const state = current orelse return &outside;
+    const state = current;
+    if (state == null) return &outside;
     if (state != &pending) return state;
     const saved = fresh_state();
     current = saved;
@@ -194,7 +201,8 @@ export fn bs_test_alloc_state() *anyopaque {
 
 export fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8 {
     const d = state as *State;
-    const p = bs_sys_alloc(size, align) orelse return null;
+    const p = bs_sys_alloc(size, align);
+    if (p == null) return null;
     var b = Block{ .ptr = p, .size, .alignment = align };
     b.depth = bs_capture_stack(&b.pcs, b.pcs.len as u32, 1);
     d.lock.enter();

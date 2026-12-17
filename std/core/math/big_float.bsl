@@ -33,7 +33,8 @@ pub const FloatBig = struct {
 
     // f64（或别的浮点）的精确值，舍入到 prec 位
     pub fn from_float(arena: *mem.Arena, v: f64, prec: u32) FloatBig {
-        const r = RatBig.init(arena, v) orelse #panic("FloatBig: NaN or infinity");
+        const r = RatBig.init(arena, v);
+        if (r == null) #panic("FloatBig: NaN or infinity");
         return FloatBig.from_rat(r, prec);
     }
 
@@ -54,7 +55,8 @@ pub const FloatBig = struct {
 
     // "3.14159"、"1e-30"、"0x1.8p3"、"1/3"：精确的值舍入到 prec 位
     pub fn parse(arena: *mem.Arena, text: []const u8, prec: u32) ?FloatBig {
-        const r = RatBig.parse(arena, text) orelse return null;
+        const r = RatBig.parse(arena, text);
+        if (r == null) return null;
         return FloatBig.from_rat(r, prec);
     }
 

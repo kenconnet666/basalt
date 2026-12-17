@@ -103,7 +103,8 @@ pub const BufferedReader = struct {
 
     // 一行（\n 结束，去掉行尾的 \r）；读完了是 null
     pub fn read_line(self: *BufferedReader, out: []u8) !?[]u8 {
-        const line = (try self.read_until('\n', out)) orelse return null;
+        const line = (try self.read_until('\n', out));
+        if (line == null) return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
         return line;
     }

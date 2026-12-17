@@ -62,7 +62,8 @@ pub const Store(C: type) = struct {
 
     // 最后一个挪到删掉的位置上；没有是 false
     pub fn remove(self: *Self, e: u32) bool {
-        const k = self.pos(e) orelse return false;
+        const k = self.pos(e);
+        if (k == null) return false;
         _ = self.entities.swap_remove(k);
         _ = self.data.swap_remove(k);
         if (k < self.entities.items.len) self.sparse.items[self.entities.items[k]] = (k + 1) as u32;
@@ -166,7 +167,8 @@ pub const World(comptime components: $T) = struct {
     pub fn get(self: *Self, e: Entity, C: type) ?*C {
         if (!self.alive(e)) return null;
         const s = self.store(C);
-        const k = s.pos(e.index) orelse return null;
+        const k = s.pos(e.index);
+        if (k == null) return null;
         return &s.data.items[k];
     }
 

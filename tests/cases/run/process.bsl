@@ -163,12 +163,14 @@ test "找不到的程序" {
 
 test "环境变量、程序自己的路径" {
     const a = testing.allocator();
-    const path = (try io.process.env_var(a, "PATH")) orelse return error.no_path;
+    const path = (try io.process.env_var(a, "PATH"));
+    if (path == null) return error.no_path;
     #expect(path.len > 0) catch |cause| { mem.free(a, path); return cause; };
     #expect((io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
     #expect((io.process.env_var(a, "") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
     // 这个程序自己的全路径（找放在旁边的库、配置用）
-    const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; }) orelse { mem.free(a, path); return error.no_exe_path; };
+    const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; });
+    if (self == null) { mem.free(a, path); return error.no_exe_path; }
     const run_checks: Fn() !void = || => {
         const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
         try #expect(self.len > 0 and sep);

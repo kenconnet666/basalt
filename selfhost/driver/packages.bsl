@@ -27,7 +27,8 @@ pub fn store_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
         if (v.len > 0) return v;
     }
-    const d = io.path.app_dir(a, .data, "basalt").! orelse return "basalt-pkgs";
+    const d = io.path.app_dir(a, .data, "basalt").!;
+    if (d == null) return "basalt-pkgs";
     return io.path.join(a, d, "pkgs").!;
 }
 
@@ -205,10 +206,11 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         var why: []const u8 = "";
         const store = store_dir(al);
         io.blocking().make_path(store) catch {};
-        const hash = fetch(al, store, url, "", &why) orelse {
+        const hash = fetch(al, store, url, "", &why);
+        if (hash == null) {
             io.eprintln($"error: {why}");
             return 1;
-        };
+        }
         var pkg_dir = hash_dir(al, store, hash);
         if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub).!;
         const pkg_file = io.path.join(al, pkg_dir, "package.jsonc").!;
@@ -367,7 +369,8 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
         const store = io.path.join(al, tmp, "store").!;
         try blk.make_path(store);
         const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}").! else fmt.alloc_print(al, $"file:///{archive}").!;
-        const hash = fetch(al, store, url, "", &why) orelse return error.fetch_failed;
+        const hash = fetch(al, store, url, "", &why);
+        if (hash == null) return error.fetch_failed;
         try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
         const dir = hash_dir(al, store, hash);
         try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了

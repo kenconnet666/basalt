@@ -38,7 +38,8 @@ const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
 const UdpScratch = struct { wb: WsaBuf, flags: u32, from_len: i32, from: [28]u8, sa: SockAddr };
 
 pub fn ev_init(a: mem.Allocator) !Backend {
-    const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
+    const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1);
+    if (port == null) return error.system_resources;
     return .{ .a, .port, .files = .{}, .socks = .{}, .accept_ex = 0, .connect_ex = 0, .entries = undefined, .count = 0, .at = 0 };
 }
 
@@ -147,7 +148,8 @@ pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
     var c = try spawn_child(cmd, true);
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for end in ends {
-        const f = end orelse continue;
+        const f = end;
+        if (f == null) continue;
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ok = CreateIoCompletionPort(h, b.port, 0, 0) != null;
         if (ok) b.files.put(b.a, f.handle, .{ .pos = 0, .append = false }) catch {
@@ -195,7 +197,8 @@ fn failed(e: *EvOp, err: anyerror) Start {
 pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offset: u64, is_write: bool) Start {
     var off = offset;
     if (offset == no_offset) {
-        const at = b.files.get(f.handle) orelse return .here;
+        const at = b.files.get(f.handle);
+        if (at == null) return .here;
         off = if (is_write and at.append) 0xFFFFFFFFFFFFFFFF else at.pos; // 两半都是 0xFFFFFFFF：接在末尾
     } else if (!b.files.contains(f.handle)) {
         return .here;

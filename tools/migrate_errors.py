@@ -4,6 +4,7 @@
   x catch |e| return e   ->  try x
   x.?                    ->  x.!
   E!T、anyerror!T        ->  !T
+  const x = e orelse 离开;  ->  const x = e; if (x == null) 离开;（--orelse 时）
 """
 import argparse
 import os
@@ -87,17 +88,75 @@ def rewrite(src, tree):
     return bytes(out), count
 
 
-def one(compiler, path, write):
+LEAVE = re.compile(rb"^(return\b|continue\b|break\b|#unreachable\b|#panic\()")
+
+
+def leaves(src, all_nodes, i):
+    """orelse 右边是不是一定离开"""
+    words, start, end = all_nodes[i][1], all_nodes[i][2], all_nodes[i][3]
+    if words[-1] != b"block":
+        return bool(LEAVE.match(src[start:end]))
+    kids = list(children(all_nodes, i))
+    return bool(kids) and bool(LEAVE.match(src[all_nodes[kids[-1]][2]:all_nodes[kids[-1]][3]]))
+
+
+def rewrite_orelse(src, tree):
+    all_nodes = nodes(tree)
+    edits = []
+    for i, (_, words, start, end, rest) in enumerate(all_nodes):
+        if words[:2] != [b"stmt", b"var_decl"] or not rest.endswith(b" const"):
+            continue
+        kids = {all_nodes[j][1][0]: j for j in children(all_nodes, i)}
+        v = kids.get(b"value")
+        if v is None or b"kw_orelse" not in all_nodes[v][4]:
+            continue
+        sides = {all_nodes[j][1][0]: j for j in children(all_nodes, v)}
+        lhs, rhs = sides.get(b"lhs"), sides.get(b"rhs")
+        if lhs is None or rhs is None or not leaves(src, all_nodes, rhs):
+            continue
+        m = re.match(rb'"(\w+)" (\d+)-(\d+)', rest)
+        if not m or m.group(1) == b"_":
+            continue
+        name = m.group(1)
+        head = src[start:all_nodes[v][2]]
+        if b"type" in kids:
+            ty = all_nodes[kids[b"type"]]
+            if src[ty[2]:ty[2] + 1] == b"?":
+                continue
+            head = src[start:ty[2]] + b"?" + src[ty[2]:all_nodes[v][2]]
+        left = src[all_nodes[v][2]:all_nodes[rhs][2]]
+        left = left[:left.rindex(b"orelse")].rstrip()
+        leave = src[all_nodes[rhs][2]:all_nodes[rhs][3]]
+        if all_nodes[rhs][1][-1] != b"block":
+            leave += b";"
+        line = src.rfind(b"\n", 0, start) + 1
+        sep = (b"\n" + src[line:start]) if not src[line:start].strip() else b" "
+        if b"\r\n" in src:
+            sep = sep.replace(b"\n", b"\r\n")
+        edits.append((start, end, head + left + b";" + sep + b"if (" + name + b" == null) " + leave))
+    edits.sort(reverse=True)
+    out, floor, count = bytearray(src), len(src) + 1, 0
+    for start, end, new in edits:
+        if end > floor:
+            continue
+        out[start:end] = new
+        floor, count = start, count + 1
+    return bytes(out), count
+
+
+def one(compiler, path, write, mode):
     total = 0
     for _ in range(6):
         src = path.read_bytes()
-        if b".?" not in src and b"catch |" not in src and not re.search(rb"[A-Za-z_\]]!", src):
+        if mode is rewrite_orelse and b"orelse" not in src:
+            break
+        if mode is rewrite and b".?" not in src and b"catch |" not in src and not re.search(rb"[A-Za-z_\]]!", src):
             break
         r = subprocess.run([compiler, "dump", "ast", str(path)], capture_output=True, timeout=120,
                            env={**os.environ, "BASALT_DAEMON": "0"})
         if r.returncode:
             return path, total, r.stderr.decode(errors="replace")[:200]
-        new, n = rewrite(src, r.stdout)
+        new, n = mode(src, r.stdout)
         total += n
         if not n or not write:
             break
@@ -109,12 +168,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--compiler", required=True)
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--orelse", action="store_true", help="改语句级的 orelse")
     ap.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     args.compiler = os.path.abspath(args.compiler)
     files = sorted({f for p in args.paths for f in (p.rglob("*.bsl") if p.is_dir() else [p]) if "basalt-out" not in f.parts})
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda f: one(args.compiler, f, args.write), files))
+        results = list(pool.map(lambda f: one(args.compiler, f, args.write, rewrite_orelse if args.orelse else rewrite), files))
     bad = [(p, e) for p, _, e in results if e]
     print(f"{sum(n for _, n, _ in results)} sites in {sum(1 for _, n, _ in results if n)} files; {len(bad)} unreadable")
     for p, e in bad[:5]:

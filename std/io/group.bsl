@@ -83,7 +83,8 @@ pub const Group = struct {
 
     // 有句柄的（事件版）：还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）；记不下就取消不了它，照样跑。给出格子的下标（票）
     fn record(self: *Group, unit: ?*anyopaque, slot: *usize) ?usize {
-        const u = unit orelse return null;
+        const u = unit;
+        if (u == null) return null;
         var recorded = true;
         self.units.push(self.a, u) catch {
             recorded = false;

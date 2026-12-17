@@ -53,7 +53,8 @@ pub const Session = struct {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
         }
-        const t = text orelse { arena.deinit(); return; };
+        const t = text;
+        if (t == null) { arena.deinit(); return; }
         const k = mem.dupe(self.a, u8, key) catch |err| { arena.deinit(); return err; };
         const v = mem.dupe(self.a, u8, t) catch |err| { mem.free(self.a, k); arena.deinit(); return err; };
         self.overlay.put(self.a, k, v) catch |err| { mem.free(self.a, v); mem.free(self.a, k); arena.deinit(); return err; };
@@ -308,13 +309,14 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     const al = arena.allocator();
     io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
     for d in an.prog.diags.items { io.println($"! {d.file}: {d.code} {d.message}"); }
-    const unit = an.unit_of(al, path) orelse {
+    const unit = an.unit_of(al, path);
+    if (unit == null) {
         io.println($"{path} isn't a module of the analysis");
         arena.deinit();
         an.destroy();
         s.deinit();
         return 1;
-    };
+    }
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
     for r in an.index.refs.items {
         if (r.use.unit != unit) continue;

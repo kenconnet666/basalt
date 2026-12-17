@@ -22,7 +22,8 @@ import ..codegen.toolchain;
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
     var found: List(*hir.Function) = .{};
     for f in w.functions.items {
-        const t = f.test_decl orelse continue;
+        const t = f.test_decl;
+        if (t == null) continue;
         if (t.is_fuzz and t.name.index_of(part) != null) found.push(al, f).!;
     }
     if (found.items.len == 1) { const exit_value: ?*hir.Function = found.items[0]; found.deinit(al); return exit_value; };

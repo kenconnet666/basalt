@@ -44,7 +44,8 @@ fn first_even(xs: []const i32) i32 {
 }
 
 fn index_or_zero(xs: []const i32, want: i32) usize {
-    const at = find(xs, want) orelse return 0;
+    const at = find(xs, want);
+    if (at == null) return 0;
     return at;
 }
 

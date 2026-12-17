@@ -24,7 +24,8 @@ const Target = struct { name: []const u8, func: *hir.Function };
 pub fn delegates(x: Ctx, t: *Type) void {
     if (t.data != .struct_) return;
     const nd = t.named().!;
-    const decl = nd.decl orelse return;
+    const decl = nd.decl;
+    if (decl == null) return;
     if (decl.data != .container_type) return;
     const info = t.data.struct_;
     const w = x.c.w;
@@ -34,13 +35,15 @@ pub fn delegates(x: Ctx, t: *Type) void {
     for fd in decl.data.container_type.fields {
         for *a in fd.attrs {
             if (a.name != "delegate") continue;
-            const fi = info.field_index(fd.name) orelse continue;
+            const fi = info.field_index(fd.name);
+            if (fi == null) continue;
             var ft = info.fields.items[fi].ty;
             if (ft.data == .pointer and !ft.data.pointer.many) ft = ft.data.pointer.elem;
-            const fnd = ft.named() orelse {
+            const fnd = ft.named();
+            if (fnd == null) {
                 if (!is_err(ft)) rep(&b, "S025", a.span, $"'@delegate' delegates to a field whose type is a struct, union or enum, found {tname(&b, info.fields.items[fi].ty)}");
                 continue;
-            };
+            }
             named_ready(w, ft);
             var names: List(Target) = .{};
             const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
@@ -265,8 +268,10 @@ fn derive_deinit(b: *Body, t: *Type) void {
         i -= 1;
         const ft = si.fields.items[i].ty;
         if (ft.named() == null) continue;
-        const df = method_of(b.x.c.w, ft, "deinit") orelse continue;
-        const sig = df.ty orelse continue;
+        const df = method_of(b.x.c.w, ft, "deinit");
+        if (df == null) continue;
+        const sig = df.ty;
+        if (sig == null) continue;
         if (sig.data.function.params.len == 0) continue;
         owned.push(b.al(), i).!;
         dfs.push(b.al(), df).!;

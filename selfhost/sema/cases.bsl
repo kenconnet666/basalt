@@ -56,7 +56,8 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
     var line: u32 = 0;
     while (it.next()) |l| {
         line += 1;
-        const d = directive(l) orelse continue;
+        const d = directive(l);
+        if (d == null) continue;
         if (!d.starts_with("error")) continue;
         var rest = d[5..];
         var code: []const u8 = "";
@@ -231,7 +232,8 @@ fn marked_test(a: mem.Allocator, path: []const u8) bool {
 
 // 一行里第一个 `// #` 后面的指令（去掉两头的空白）
 fn directive(l: []const u8) ?[]const u8 {
-    const at = l.index_of("// #") orelse return null;
+    const at = l.index_of("// #");
+    if (at == null) return null;
     return l[at + 4 ..].trim();
 }
 

@@ -111,7 +111,8 @@ fn read_codeview(data: []const u8, dirs: usize, out: *Pe) !void {
         if (dir_rva != 0) {
             var i: usize = 0;
             while (i + 28 <= dir_size) : (i += 28) {
-                const fo = file_offset(out.sections, dir_rva) orelse break;
+                const fo = file_offset(out.sections, dir_rva);
+                if (fo == null) break;
                 const e = fo + i;
                 if (e + 28 > data.len) break;
                 if ((try u32_at(data, e + 12)) != 2) continue;

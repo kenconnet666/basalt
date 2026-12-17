@@ -76,7 +76,8 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File
     }
     var flags: u32 = 0x80 | 0x02000000; // NORMAL | BACKUP_SEMANTICS（目录也能开）
     if (overlapped) flags |= 0x40000000; // FILE_FLAG_OVERLAPPED
-    const h = CreateFileW(w, access, 7, null, disposition, flags, null) orelse return win_error(); // 共享读写删
+    const h = CreateFileW(w, access, 7, null, disposition, flags, null);
+    if (h == null) return win_error(); // 共享读写删
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error(); // INVALID_HANDLE_VALUE
     return File{ .handle = #int_from_ptr(h) as i64 };
 }
@@ -94,7 +95,8 @@ pub fn os_touch_path(path: []const u8) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
-    const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) orelse return win_error();
+    const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null);
+    if (h == null) return win_error();
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
     var now: u64 = 0;
     GetSystemTimeAsFileTime(&now);
@@ -134,7 +136,8 @@ pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
     const w = try wide_path(path, &wide);
     var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
     if (overlapped) flags |= 0x40000000;
-    const h = CreateFileW(w, 1, 7, null, 3, flags, null) orelse return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
+    const h = CreateFileW(w, 1, 7, null, 3, flags, null);
+    if (h == null) return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
     return #int_from_ptr(h) as i64;
 }
@@ -165,7 +168,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var wide: WidePath = undefined;
     const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd) orelse { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const h = FindFirstFileW(w, &fd);
+    if (h == null) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; }
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     while (true) {
         var name: [1040]u8 = undefined;

@@ -30,7 +30,8 @@ pub fn main() !void {
         }
     }
     var count: i32 = 0;
-    const args = bs_rt_args(&count) orelse return error.no_args;
+    const args = bs_rt_args(&count);
+    if (args == null) return error.no_args;
     if (count != 2 or c.span(args[1]) != "basalt") return error.wrong_args;
     const first = bs_hash_seed;
     try verify(first, c.span(args[1]));

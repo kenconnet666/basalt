@@ -86,7 +86,8 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     const run_handle: Fn() void = || => {
         argv.push(al, "basalt").!;
         while (true) {
-            const f = reader.next(al) orelse return; // 客户端走了
+            const f = reader.next(al);
+            if (f == null) return; // 客户端走了
             switch (f.kind) {
                 protocol.cwd => dir = f.data,
                 protocol.env => vars.push(al, f.data).!,
@@ -122,11 +123,13 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
 fn use_env(al: mem.Allocator, vars: []const []const u8) void {
     var mine = process.environ(al) catch return;
     for x in mine.list {
-        const eq = x.index_of("=") orelse continue;
+        const eq = x.index_of("=");
+        if (eq == null) continue;
         process.set_env(x[0..eq], null) catch {};
     }
     for x in vars {
-        const eq = x.index_of("=") orelse continue;
+        const eq = x.index_of("=");
+        if (eq == null) continue;
         process.set_env(x[0..eq], x[eq + 1 ..]) catch {};
     }
     mine.deinit(al);

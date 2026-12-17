@@ -122,7 +122,8 @@ fn change(items: []u32, i: usize) void {
 
 @inline(.never)
 fn or_return(value: ?u32) u32 {
-    const x = value orelse return 41;
+    const x = value;
+    if (x == null) return 41;
     return x + 1;
 }
 

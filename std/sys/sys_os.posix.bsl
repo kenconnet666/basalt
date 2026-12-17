@@ -34,7 +34,8 @@ pub fn os_lib_open(path: []const u8) !*anyopaque {
 // 上一次载失败的原因：dlerror 的说明（缺哪个依赖的库、哪个符号）
 pub fn os_lib_error(buf: []u8) []const u8 {
     _ = buf;
-    const e = dlerror() orelse return "";
+    const e = dlerror();
+    if (e == null) return "";
     return c.span(e);
 }
 

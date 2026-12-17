@@ -84,7 +84,8 @@ fn decode_with(out: []u8, text: []const u8, url: bool) !usize {
             continue;
         }
         if (pads > 0) return error.invalid_base64; // = 后面不能再有字符
-        const v = value(c, url) orelse return error.invalid_base64;
+        const v = value(c, url);
+        if (v == null) return error.invalid_base64;
         acc = acc << 6 | v;
         bits += 6;
         count += 1;

@@ -103,7 +103,8 @@ fn drive(h: *anyopaque) u32 {
     #coro_resume(h);
     var steps: u32 = 0;
     while (!#coro_done(h)) {
-        const p = parked orelse #panic("suspended without parking");
+        const p = parked;
+        if (p == null) #panic("suspended without parking");
         parked = null;
         steps += 1;
         #coro_resume(p);

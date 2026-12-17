@@ -182,7 +182,8 @@ fn report(al: mem.Allocator, r: *const Result, old: ?*const Result, against: []c
     }
     const outl = if (r.outliers == 0) "" else fmt.alloc_print(al, $", {r.outliers} outlier{if (r.outliers == 1) "" else "s"}").!;
     io.println($"{r.name}: {dur(al, r.median)} ±{pct(al, r.mad / r.median)} (mean {dur(al, r.mean)}, min {dur(al, r.min)}; {r.samples} samples × {r.runs} runs{outl})");
-    const o = old orelse return;
+    const o = old;
+    if (o == null) return;
     const change = (r.median - o.median) / o.median;
     const noise = #max(0.02, r.mad / r.median + o.mad / o.median);
     if (#abs(change) <= noise) {

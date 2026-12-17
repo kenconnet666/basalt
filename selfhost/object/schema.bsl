@@ -61,7 +61,8 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) ![]const Layout {
     for def, i in defs, [0..) {
         if (def == .array) {
             const elem = try def.array.element.layout(types[0..i]);
-            const bytes = #checked_mul(elem.bytes, def.array.count) orelse return error.invalid_object;
+            const bytes = #checked_mul(elem.bytes, def.array.count);
+            if (bytes == null) return error.invalid_object;
             if (bytes == 0) return error.invalid_object;
             types[i] = .{ .size = .{ .bytes, .alignment = elem.alignment } };
             continue;
@@ -77,7 +78,8 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) ![]const Layout {
             const part = try field.ty.layout(types[0..i]);
             const at = if (def == .overlay) 0 else try aligned(size.bytes, part.alignment);
             offsets[j] = at;
-            const end = #checked_add(at, part.bytes) orelse return error.invalid_object;
+            const end = #checked_add(at, part.bytes);
+            if (end == null) return error.invalid_object;
             size.bytes = #max(size.bytes, end);
             size.alignment = #max(size.alignment, part.alignment);
         }

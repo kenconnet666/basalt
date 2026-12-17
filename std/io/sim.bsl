@@ -187,7 +187,8 @@ pub const SimIo = struct {
                 self.run_ready(r, main);
             }
             if (main.is_done()) return;
-            const first = self.timers.peek() orelse #panic("io.SimIo: everything is waiting and no timer can wake it (a deadlock)");
+            const first = self.timers.peek();
+            if (first == null) #panic("io.SimIo: everything is waiting and no timer can wake it (a deadlock)");
             if (first.deadline > self.now_ns) self.now_ns = first.deadline;
             while (self.timers.peek()) |t| {
                 if (t.deadline > self.now_ns) break;
@@ -219,7 +220,8 @@ pub const SimIo = struct {
     }
 
     fn on_sim(self: *SimIo) bool {
-        const cur = running orelse return false;
+        const cur = running;
+        if (cur == null) return false;
         return cur == self;
     }
 
@@ -265,7 +267,8 @@ pub const SimIo = struct {
     // 一个文件现在的内容（没有、是目录是 null）：测试看写了什么
     pub fn file_data(self: *SimIo, path: []const u8) ?[]const u8 {
         const key = norm(self.a, path);
-        const n = self.nodes.get(key) orelse { mem.free(self.a, key); return null; };
+        const n = self.nodes.get(key);
+        if (n == null) { mem.free(self.a, key); return null; }
         if (n.is_dir) { mem.free(self.a, key); return null; };
         const outcome: ?[]const u8 = n.data.items;
         mem.free(self.a, key);
@@ -283,7 +286,8 @@ pub const SimIo = struct {
     fn parent_ok(self: *SimIo, key: []const u8) !void {
         const p = parent(key);
         if (is_root(p)) return;
-        const n = self.nodes.get(p) orelse return error.not_found;
+        const n = self.nodes.get(p);
+        if (n == null) return error.not_found;
         if (!n.is_dir) return error.not_dir;
     }
 
@@ -300,7 +304,8 @@ pub const SimIo = struct {
     }
 
     fn path_of(self: *SimIo, f: File) []const u8 {
-        const h = self.handle(f) orelse return "";
+        const h = self.handle(f);
+        if (h == null) return "";
         return h.path;
     }
 
@@ -366,10 +371,11 @@ pub const SimIo = struct {
     }
 
     pub fn close(self: *SimIo, f: File) void {
-        const h = self.handle(f) orelse { // 不是这里开的（子进程的管道）
+        const h = self.handle(f);
+        if (h == null) { // 不是这里开的（子进程的管道）
             close_file(f);
             return;
-        };
+        }
         if (h.lock != null) self.unlock_file(f);
         const n = h.node;
         mem.free(self.a, h.path);
@@ -396,7 +402,8 @@ pub const SimIo = struct {
         if (self.fault(.stat, path)) |e| return e;
         const key = norm(self.a, path);
         if (is_root(key)) { const outcome: !Stat = .{ .size = 0, .is_dir = true, .modified_ns = 0 }; mem.free(self.a, key); return outcome; };
-        const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
+        const n = self.nodes.get(key);
+        if (n == null) { mem.free(self.a, key); return error.not_found; }
         const outcome: !Stat = .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
         mem.free(self.a, key);
         return outcome;
@@ -406,7 +413,8 @@ pub const SimIo = struct {
         if (self.fault(.delete, path)) |e| return e;
         const key = norm(self.a, path);
         if (is_root(key)) { mem.free(self.a, key); return error.access_denied; };
-        const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
+        const n = self.nodes.get(key);
+        if (n == null) { mem.free(self.a, key); return error.not_found; }
         if (n.is_dir and self.has_children(key)) { mem.free(self.a, key); return error.not_empty; };
         const e = self.nodes.remove_entry(key).!;
         mem.free(self.a, e.key);
@@ -420,7 +428,8 @@ pub const SimIo = struct {
 
     pub fn touch(self: *SimIo, path: []const u8) !void {
         const key = norm(self.a, path);
-        const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
+        const n = self.nodes.get(key);
+        if (n == null) { mem.free(self.a, key); return error.not_found; }
         n.modified_ns = self.stamp();
         mem.free(self.a, key);
     }
@@ -431,7 +440,8 @@ pub const SimIo = struct {
         const a = self.a;
         const src = norm(a, from);
         const dst = norm(a, to);
-        const n = self.nodes.get(src) orelse { mem.free(a, dst); mem.free(a, src); return error.not_found; };
+        const n = self.nodes.get(src);
+        if (n == null) { mem.free(a, dst); mem.free(a, src); return error.not_found; }
         if (src == dst) { mem.free(a, dst); mem.free(a, src); return; };
         self.parent_ok(dst) catch |cause| { mem.free(a, dst); mem.free(a, src); return cause; };
         if (self.nodes.get(dst)) |old| {
@@ -471,7 +481,8 @@ pub const SimIo = struct {
         if (self.fault(.read_dir, path)) |e| return e;
         const key = norm(self.a, path);
         if (!is_root(key)) {
-            const n = self.nodes.get(key) orelse { mem.free(self.a, key); return error.not_found; };
+            const n = self.nodes.get(key);
+            if (n == null) { mem.free(self.a, key); return error.not_found; }
             if (!n.is_dir) { mem.free(self.a, key); return error.not_dir; };
         }
         var out: List(DirEntry) = .{};
@@ -500,7 +511,8 @@ pub const SimIo = struct {
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
     pub fn lock_file(self: *SimIo, f: File, kind: LockKind, wait: bool) bool {
-        const h = self.handle(f) orelse return if (wait) blocking().lock_file(f, kind, true) else blocking().lock_file(f, kind, false);
+        const h = self.handle(f);
+        if (h == null) return if (wait) blocking().lock_file(f, kind, true) else blocking().lock_file(f, kind, false);
         if (self.fault(.lock, h.path) != null) return false;
         if (h.lock) |k| {
             if (k == kind) return true;
@@ -520,11 +532,13 @@ pub const SimIo = struct {
     }
 
     pub fn unlock_file(self: *SimIo, f: File) void {
-        const h = self.handle(f) orelse {
+        const h = self.handle(f);
+        if (h == null) {
             blocking().unlock_file(f);
             return;
-        };
-        const k = h.lock orelse return;
+        }
+        const k = h.lock;
+        if (k == null) return;
         if (k == .exclusive) h.node.exclusive = false else h.node.shared -= 1;
         h.lock = null;
         h.node.lock_seq +%= 1;
@@ -659,18 +673,20 @@ pub const SimIo = struct {
                 return true;
             },
             .read => |r| {
-                const h = self.handle(r.f) orelse {
+                const h = self.handle(r.f);
+                if (h == null) {
                     op.res = do_blocking(op.req); // 不是这里开的（子进程的管道）
                     return false;
-                };
+                }
                 op.res = if (self.fault(.read, h.path)) |err| .{ .n = err } else .{ .n = self.mem_read(h, r.buf, r.offset) };
                 return false;
             },
             .write => |w| {
-                const h = self.handle(w.f) orelse {
+                const h = self.handle(w.f);
+                if (h == null) {
                     op.res = do_blocking(op.req);
                     return false;
-                };
+                }
                 op.res = if (self.fault(.write, h.path)) |err| .{ .n = err } else .{ .n = self.mem_write(h, w.data, w.offset) };
                 return false;
             },

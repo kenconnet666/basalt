@@ -99,7 +99,8 @@ pub const Watcher = struct {
 
     // 从 buf 里取一个事件（跳过的返回 null）：按系统解析（watch_events.*.bsl 填好 path、给出哪种变化），这里去重
     fn take(self: *Watcher) !?Change {
-        const kind = (try watch_take(self)) orelse return null;
+        const kind = (try watch_take(self));
+        if (kind == null) return null;
         if (kind == .overflow) return Change{ .kind = .overflow, .path = "" };
         return self.emit(kind);
     }

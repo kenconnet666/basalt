@@ -348,7 +348,8 @@ pub fn temp_dir(a: mem.Allocator) ![]u8 {
 // 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
-    const all = (try env_var(a, "PATH")) orelse return null;
+    const all = (try env_var(a, "PATH"));
+    if (all == null) return null;
     var dirs = all.split(list_sep);
     while (dirs.next()) |d| {
         if (d.len == 0) continue;

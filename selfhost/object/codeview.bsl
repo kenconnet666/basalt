@@ -191,12 +191,14 @@ fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) !void {
     var addr: u32 = 0; // 相对实体函数入口，嵌套调用也不改变基址
     for row in rows {
         if (row.offset < addr or row.offset >= end) return error.invalid_object;
-        const step = Annotation.row(row.offset - addr, line, row.line) orelse return error.invalid_object;
+        const step = Annotation.row(row.offset - addr, line, row.line);
+        if (step == null) return error.invalid_object;
         try out.add(step.bytes[0..step.len]);
         addr = row.offset;
         line = row.line;
     }
-    const last = Annotation.finish(end - addr) orelse return error.invalid_object;
+    const last = Annotation.finish(end - addr);
+    if (last == null) return error.invalid_object;
     try out.add(last.bytes[0..last.len]);
 }
 

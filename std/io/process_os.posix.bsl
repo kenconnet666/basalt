@@ -83,7 +83,8 @@ fn exit_code(status: i32) u32 {
 // main 拿到的 argv（运行时记下的）
 pub fn os_args(a: mem.Allocator) !Args {
     var argc: i32 = 0;
-    const argv = bs_rt_args(&argc) orelse return .{ .list = &.{}, .bytes = &.{} };
+    const argv = bs_rt_args(&argc);
+    if (argv == null) return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
     for i in [0 .. argc as usize) { total += span(argv[i]).len; }
     const bytes = try mem.alloc(a, u8, total);
@@ -101,7 +102,8 @@ pub fn os_args(a: mem.Allocator) !Args {
 
 pub fn os_cwd(a: mem.Allocator) ![]u8 {
     var buf: [4096]u8 = undefined;
-    const p = getcwd(&buf, buf.len) orelse return mem.dupe(a, u8, ".");
+    const p = getcwd(&buf, buf.len);
+    if (p == null) return mem.dupe(a, u8, ".");
     return mem.dupe(a, u8, span(p));
 }
 
@@ -144,7 +146,8 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     const z = if (name.len < local.len) local[0 .. name.len + 1] else try mem.alloc(a, u8, name.len + 1);
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
-    const v = getenv(z.ptr) orelse { if (name.len >= local.len) mem.free(a, z); return null; };
+    const v = getenv(z.ptr);
+    if (v == null) { if (name.len >= local.len) mem.free(a, z); return null; }
     const outcome: !?[]u8 = mem.dupe(a, u8, span(v)) catch |err| { if (name.len >= local.len) mem.free(a, z); return err; };
     if (name.len >= local.len) mem.free(a, z);
     return outcome;
@@ -165,7 +168,8 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ
 pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
-    const env = posix.environment() orelse return;
+    const env = posix.environment();
+    if (env == null) return;
     var k: usize = 0;
     while (env[k]) |s| : (k += 1) {
         try ends.push(a, bytes.items.len);

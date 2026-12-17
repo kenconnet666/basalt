@@ -35,13 +35,15 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
         if (comptime #has_method(V, "deinit")) #compile_error($"ArrayHashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
-        const i = self.index.get(k) orelse return null;
+        const i = self.index.get(k);
+        if (i == null) return null;
         return self.entries.items[i].value;
     }
 
     // 值的指针（能改）；没有是 null。增删以后不能再用
     pub fn get_ptr(self: *const Self, k: K) ?*V {
-        const i = self.index.get(k) orelse return null;
+        const i = self.index.get(k);
+        if (i == null) return null;
         return &self.entries.items[i].value;
     }
 
@@ -61,7 +63,8 @@ pub const ArrayHashMap(K: type, V: type) = struct {
 
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null
     pub fn remove(self: *Self, k: K) ?V {
-        const i = self.index.remove(k) orelse return null;
+        const i = self.index.remove(k);
+        if (i == null) return null;
         const e = self.entries.remove(i);
         for *moved in self.entries.items[i..] { self.index.get_ptr(moved.key).!.* -= 1; }
         return e.value;
@@ -69,7 +72,8 @@ pub const ArrayHashMap(K: type, V: type) = struct {
 
     // 拿掉，最后一个填过来（不保序，O(1)）；返回它的值，没有是 null
     pub fn swap_remove(self: *Self, k: K) ?V {
-        const i = self.index.remove(k) orelse return null;
+        const i = self.index.remove(k);
+        if (i == null) return null;
         const e = self.entries.swap_remove(i);
         if (i < self.entries.items.len) self.index.get_ptr(self.entries.items[i].key).!.* = i;
         return e.value;

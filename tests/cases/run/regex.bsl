@@ -29,7 +29,8 @@ pub fn main() !void {
 
     var email = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
     const text = "mail: bob@example.com!";
-    const m = email.find(text) orelse { email.deinit(); return error.no_match; };
+    const m = email.find(text);
+    if (m == null) { email.deinit(); return error.no_match; }
     io.println($"email {m.group(text, 1) orelse "?"} {m.group(text, 2) orelse "?"}");
 
     var full = regex.compile(a, "a|ab") catch |err| { email.deinit(); return err; };
@@ -70,7 +71,8 @@ pub fn main() !void {
     var opt = regex.compile(a, "colou?r") catch |err| { alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return err; };
     var neg = regex.compile(a, "[^ ]+$") catch |err| { opt.deinit(); alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return err; };
     const end = "the end1234";
-    const nm = neg.find(end) orelse { neg.deinit(); opt.deinit(); alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return error.no_match; };
+    const nm = neg.find(end);
+    if (nm == null) { neg.deinit(); opt.deinit(); alt.deinit(); word.deinit(); date.deinit(); rep.deinit(); num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return error.no_match; }
     io.println($"opt {show(opt.find("colour"), "colour")} {show(opt.find("color"), "color")} {nm.end - nm.start}");
 
     io.println($"errors {err_name("(ab")} {err_name("*a")} {err_name("[z-a]")}");

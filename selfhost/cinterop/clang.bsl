@@ -258,7 +258,8 @@ pub const Api = struct {
 
     // CXString → 从 a 分配的一份（libclang 的那份放掉）
     pub fn take(self: *const Api, a: mem.Allocator, s: String) []const u8 {
-        const p = self.get_c_string(s) orelse { const outcome: []const u8 = ""; self.dispose_string(s); return outcome; };
+        const p = self.get_c_string(s);
+        if (p == null) { const outcome: []const u8 = ""; self.dispose_string(s); return outcome; }
         const outcome: []const u8 = mem.dupe(a, u8, c.span(p)).!;
         self.dispose_string(s);
         return outcome;

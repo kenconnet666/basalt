@@ -57,7 +57,8 @@ pub const RootStore = struct {
         var buf: List(u8) = .{};
         while (rest.index_of(begin)) |b| {
             const body_start = b + begin.len;
-            const e = rest[body_start..].index_of(end) orelse break;
+            const e = rest[body_start..].index_of(end);
+            if (e == null) break;
             const body = rest[body_start .. body_start + e];
             rest = rest[body_start + e + end.len ..];
             buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| { buf.deinit(self.a); return err; };

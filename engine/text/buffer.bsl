@@ -154,10 +154,11 @@ pub const Buffer = struct {
                 const v = c.text();
                 var pos: usize = 0;
                 while (pos < v.len) {
-                    const nl = v[pos..].index_of_byte('\n') orelse {
+                    const nl = v[pos..].index_of_byte('\n');
+                    if (nl == null) {
                         try out.append_slice(a, v[pos..]);
                         break;
-                    };
+                    }
                     try out.append_slice(a, v[pos .. pos + nl]);
                     try out.append_slice(a, "\r\n");
                     pos += nl + 1;

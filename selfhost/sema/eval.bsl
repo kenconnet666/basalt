@@ -362,10 +362,11 @@ const Interp = struct {
                     return null;
                 }
                 if (self.globals.get(g)) |c| return c;
-                const init = g.init orelse {
+                const init = g.init;
+                if (init == null) {
                     self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time").!);
                     return null;
-                };
+                }
                 const v = self.copy(self.eval(init));
                 if (self.stop()) return null;
                 const c = self.cell(v);
@@ -373,7 +374,8 @@ const Interp = struct {
                 return c;
             },
             .field => |f| {
-                const b = self.place(f.base) orelse return null;
+                const b = self.place(f.base);
+                if (b == null) return null;
                 if (!self.need(b.* == .agg, b.*, e.span)) return null;
                 return &b.agg[f.index];
             },
@@ -382,7 +384,8 @@ const Interp = struct {
                 var len: u64 = 0;
                 var bounded = true;
                 if (x.base.ty.data == .array) {
-                    const b = self.place(x.base) orelse return null;
+                    const b = self.place(x.base);
+                    if (b == null) return null;
                     if (!self.need(b.* == .agg, b.*, e.span)) return null;
                     base = b.agg.ptr;
                     len = b.agg.len;
@@ -411,23 +414,26 @@ const Interp = struct {
                     self.failf(e.span, fmt.alloc_print(self.a, $"index {i.int} is out of bounds (length {len})").!);
                     return null;
                 }
-                const p = base orelse {
+                const p = base;
+                if (p == null) {
                     self.fail(e.span, "it indexes a null pointer");
                     return null;
-                };
+                }
                 return &p[i.int as usize];
             },
             .deref => |ptr| {
                 const p = self.eval(ptr);
                 if (self.stop() or !self.need(p == .ptr, p, e.span)) return null;
-                const at = p.ptr.at orelse {
+                const at = p.ptr.at;
+                if (at == null) {
                     self.fail(e.span, "it dereferences a null pointer");
                     return null;
-                };
+                }
                 return &at[0];
             },
             .payload => |pr| {
-                const b = self.place(pr.base) orelse return null;
+                const b = self.place(pr.base);
+                if (b == null) return null;
                 if (!self.need(b.* == .agg, b.*, e.span)) return null;
                 const ut = pr.base.ty.data.union_;
                 if (pr.checked and b.agg[0] == .int) {
@@ -442,7 +448,8 @@ const Interp = struct {
             },
             .opt_value => |ov| {
                 if (!pointer_like(ov.opt.ty.data.optional)) {
-                    const b = self.place(ov.opt) orelse return null;
+                    const b = self.place(ov.opt);
+                    if (b == null) return null;
                     if (!self.need(b.* == .agg, b.*, e.span)) return null;
                     if (ov.checked and !(b.agg[0] == .bool_ and b.agg[0].bool_)) {
                         self.fail(e.span, "it unwraps an empty optional ('.!')");
@@ -452,7 +459,8 @@ const Interp = struct {
                 }
             },
             .err_value => |eu| {
-                const b = self.place(eu) orelse return null;
+                const b = self.place(eu);
+                if (b == null) return null;
                 if (!self.need(b.* == .agg, b.*, e.span)) return null;
                 return &b.agg[1];
             },
@@ -463,7 +471,8 @@ const Interp = struct {
                     self.flow = f;
                     return null;
                 }
-                const v = x.value orelse return self.cell(.void_);
+                const v = x.value;
+                if (v == null) return self.cell(.void_);
                 return self.place(v);
             },
             else => {},
@@ -490,7 +499,8 @@ const Interp = struct {
             .str => |s| return self.str(s),
             .undef => return if (e.ty.data == .void_ or e.ty.data == .noreturn) .void_ else self.undef_of(e.ty),
             .local, .global, .field, .index, .deref, .payload, .err_value => {
-                const p = self.place(e) orelse return .undef;
+                const p = self.place(e);
+                if (p == null) return .undef;
                 return p.*;
             },
             .opt_value => |ov| {
@@ -499,7 +509,8 @@ const Interp = struct {
                     if (!self.stop() and ov.checked and p == .ptr and p.ptr.at == null) self.fail(e.span, "it unwraps a null pointer ('.!')");
                     return p;
                 }
-                const p = self.place(e) orelse return .undef;
+                const p = self.place(e);
+                if (p == null) return .undef;
                 return p.*;
             },
             .slice => |s| return self.slice_of(s, e.span),
@@ -511,7 +522,8 @@ const Interp = struct {
                 return .{ .int = v.slice.len as i512 };
             },
             .addr_of => |p| {
-                const c = self.place(p) orelse return .undef;
+                const c = self.place(p);
+                if (c == null) return .undef;
                 return .{ .ptr = .{ .at = c as [*]Val, .len = 1 } };
             },
             .call => |c| return self.call(c, e.span),
@@ -571,7 +583,8 @@ const Interp = struct {
                 return self.eval(if (c.bool_) i.then else i.otherwise);
             },
             .tag_of => |b| {
-                const p = self.place(b) orelse return .undef;
+                const p = self.place(b);
+                if (p == null) return .undef;
                 if (!self.need(p.* == .agg, p.*, e.span)) return .undef;
                 return p.agg[0];
             },
@@ -704,7 +717,8 @@ const Interp = struct {
                     var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
                     for f, i in items, [0..) {
                         if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "field", &seen, span) orelse return .undef;
+                        const nm = self.made_name(f, "field", &seen, span);
+                        if (nm == null) return .undef;
                         if (f.agg[1] != .ty) {
                             self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type").!);
                             return .undef;
@@ -734,7 +748,8 @@ const Interp = struct {
                     var hi: i128 = 0;
                     for f in items {
                         if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "member", &seen, span) orelse return .undef;
+                        const nm = self.made_name(f, "member", &seen, span);
+                        if (nm == null) return .undef;
                         if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
                         const v = f.agg[1].int as i128;
                         for x in et.members.items {
@@ -770,7 +785,8 @@ const Interp = struct {
                     const ut = t.data.union_;
                     for f, i in items, [0..) {
                         if (!self.need(f == .agg, f, span)) return .undef;
-                        const nm = self.made_name(f, "variant", &seen, span) orelse return .undef;
+                        const nm = self.made_name(f, "variant", &seen, span);
+                        if (nm == null) return .undef;
                         const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
                         ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at }).!;
                         tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at }).!;
@@ -806,7 +822,8 @@ const Interp = struct {
         var before: u64 = 0;
         var room: u64 = 0; // 底子从 base 起还有几个
         if (s.base.ty.data == .array) {
-            const b = self.place(s.base) orelse return .undef;
+            const b = self.place(s.base);
+            if (b == null) return .undef;
             if (!self.need(b.* == .agg, b.*, span)) return .undef;
             base = b.agg.ptr;
             len = b.agg.len;
@@ -1155,7 +1172,8 @@ const Interp = struct {
             },
             .array_ptr_to_slice => {
                 if (!self.need(v == .ptr, v, s)) return .undef;
-                const at = v.ptr.at orelse return .{ .slice = .{ .room = 0 } };
+                const at = v.ptr.at;
+                if (at == null) return .{ .slice = .{ .room = 0 } };
                 if (at[0] != .agg) return .{ .slice = .{ .room = 0 } };
                 return .{ .slice = .{ .at = at[0].agg.ptr, .len = at[0].agg.len, .room = at[0].agg.len } };
             },
@@ -1452,7 +1470,8 @@ const Interp = struct {
                     return .undef;
                 }
                 if (rt.is_float()) {
-                    const f = types.float_from_bits(#trunc(u128, raw), kind_of(rt)) orelse return self.wide_float(rt, s);
+                    const f = types.float_from_bits(#trunc(u128, raw), kind_of(rt));
+                    if (f == null) return self.wide_float(rt, s);
                     return .{ .float = f };
                 }
                 return .{ .int = fit(raw, rt) };
@@ -1552,12 +1571,14 @@ const Interp = struct {
             .assign => |a| {
                 const r = self.eval(a.rhs);
                 if (self.stop()) return self.take_flow();
-                const p = self.place(a.lhs) orelse return self.take_flow();
+                const p = self.place(a.lhs);
+                if (p == null) return self.take_flow();
                 p.* = self.copy(r);
                 return .normal;
             },
             .compound_assign => |a| {
-                const p = self.place(a.lhs) orelse return self.take_flow();
+                const p = self.place(a.lhs);
+                if (p == null) return self.take_flow();
                 const r = self.eval(a.rhs);
                 if (self.stop()) return self.take_flow();
                 const z = self.binop(a.op, a.lhs.ty, p.*, r, s.span);
@@ -1727,7 +1748,8 @@ const Interp = struct {
                 }
                 // 元素做成常量数组，切片指着它（生成时是一个私有的常量全局）
                 const elem = t.data.slice.elem;
-                const arr = self.array_of(items, elem, self.w.types.array(elem, items.len), s) orelse return null;
+                const arr = self.array_of(items, elem, self.w.types.array(elem, items.len), s);
+                if (arr == null) return null;
                 return self.mk(t, s, .{ .const_slice = arr });
             },
             .ptr => |r| {

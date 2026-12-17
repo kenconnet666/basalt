@@ -164,7 +164,8 @@ pub fn submit(W: type, e: *W, task: ?*Task(W), start: Fn(*W) bool, here: Fn(*W) 
 // 在循环的有栈协程 fib 里等 e：取消了、操作响应取消的直接给 canceled；不然发起，要等的让出（做完时叫醒）。
 // 不在协程里（fib 是 null）给 false：由循环阻塞地做
 pub fn park(W: type, e: *W, fib: ?*co.Fiber, start: Fn(*W) bool) bool {
-    const f = fib orelse return false;
+    const f = fib;
+    if (f == null) return false;
     const op = e.op;
     if (f.canceled and cancelable(op.req)) {
         op.res = canceled_res(op.req);

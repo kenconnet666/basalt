@@ -102,9 +102,11 @@ pub const Ranges = struct {
         }
         const r = &self.reader;
         while (r.at < r.data.len) {
-            const op = r.number() orelse return null;
+            const op = r.number();
+            if (op == null) return null;
             if (op == 0) break;
-            const v = r.number() orelse return null;
+            const v = r.number();
+            if (v == null) return null;
             var length: ?u32 = null;
             var advance: u32 = 0;
             switch (op) {
@@ -136,7 +138,8 @@ pub const Ranges = struct {
             const pos = Position{ .file = self.file, .line = self.line as u32 };
             self.active = if (op == 4 or length != null) null else pos;
             if (length) |n| {
-                const high = #checked_add(self.offset, n) orelse return null;
+                const high = #checked_add(self.offset, n);
+                if (high == null) return null;
                 if (n != 0) self.pending = .{ .low = self.offset, .high, .pos };
             }
             if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous.! };

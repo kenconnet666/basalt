@@ -202,7 +202,8 @@ pub const Parser = struct {
 
     // 路径加一段：.键 / .字段名（照 case 写成 JSON 的键）/ [下标]；给出加之前的长度（pop 回去用）
     fn push_key(self: *Parser, key: []const u8) usize {
-        const d = self.diag orelse return 0;
+        const d = self.diag;
+        if (d == null) return 0;
         const n = d.len;
         d.append(".");
         d.append(key);
@@ -210,7 +211,8 @@ pub const Parser = struct {
     }
 
     fn push_field(self: *Parser, name: []const u8) usize {
-        const d = self.diag orelse return 0;
+        const d = self.diag;
+        if (d == null) return 0;
         const n = d.len;
         d.append(".");
         const k = json_key(name);
@@ -232,7 +234,8 @@ pub const Parser = struct {
     }
 
     fn push_index(self: *Parser, idx: usize) usize {
-        const d = self.diag orelse return 0;
+        const d = self.diag;
+        if (d == null) return 0;
         const n = d.len;
         var digits: [20]u8 = undefined;
         var k = digits.len;
@@ -273,10 +276,11 @@ pub const Parser = struct {
             if (d == '/') {
                 self.i = self.s.line_end(self.i);
             } else if (d == '*') {
-                const end = self.s[self.i + 2 ..].index_of("*/") orelse {
+                const end = self.s[self.i + 2 ..].index_of("*/");
+                if (end == null) {
                     self.i = self.s.len;
                     return;
-                };
+                }
                 self.i += 2 + end + 2;
             } else {
                 return;
@@ -683,10 +687,11 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
                 break;
             }
         }
-        const tag = name orelse {
+        const tag = name;
+        if (tag == null) {
             _ = p.push_key(key);
             return p.fail(error.missing_field);
-        };
+        }
         p.reset(m);
         for f in #fields(T) {
             if (tag == f.name) {

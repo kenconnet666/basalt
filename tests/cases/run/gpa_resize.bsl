@@ -9,7 +9,8 @@ import std.io;
 pub fn main() !void {
     const a = heap.gpa();
     const limit: usize = 8192;
-    const p = a.alloc(limit + 1, 1) orelse return error.out_of_memory;
+    const p = a.alloc(limit + 1, 1);
+    if (p == null) return error.out_of_memory;
     const shrunk = a.resize(p, limit + 1, limit, 1);
     if (shrunk and builtin.sanitize == .none) #panic("system block became a page block");
     a.free(p, if (shrunk) limit else limit + 1, 1);

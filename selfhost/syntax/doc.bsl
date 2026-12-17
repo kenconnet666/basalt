@@ -364,7 +364,8 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var l: u32 = line - 1;
     while (l >= 1) {
         if (block_mark(f.text, f.starts[l - 1]) == .close) {
-            const open = block_open(f, l) orelse break;
+            const open = block_open(f, l);
+            if (open == null) break;
             var p: List(DocLine) = .{};
             block_lines(a, f, open, l, &p);
             parts.push(a, p).!;
@@ -418,7 +419,8 @@ pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
         if (b == t.len) {
             l += 1;
         } else if (block_mark(f.text, f.starts[l - 1]) == .open) {
-            const end = block_comment_end(f.text, f.starts[l - 1]) orelse return null;
+            const end = block_comment_end(f.text, f.starts[l - 1]);
+            if (end == null) return null;
             if (last == 0 or begin != last + 1) before = last;
             last = f.line_of(end - 1);
             l = last + 1;
@@ -480,10 +482,11 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
 // ---------------------------------------------------------------- 转储
 
 fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) !void {
-    const doc = d orelse {
+    const doc = d;
+    if (doc == null) {
         try out.append_slice(a, "  none\n");
         return;
-    };
+    }
     try out.append_slice(a, "  span ");
     try ast.put_span(a, out, doc.span);
     try out.append_slice(a, "\n  summary ");

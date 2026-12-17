@@ -126,7 +126,8 @@ fn sig_algo(alg: []const u8) !SigAlgo {
     if (oid == oid_rsa_pss) {
         // RSASSA-PSS-params ::= SEQUENCE { [0] hashAlgorithm, [1] maskGenAlgorithm, [2] saltLength, … }：只看哈希
         var params = Der{ .s = try d.expect(0x30) };
-        const h0 = (try params.optional(0xa0)) orelse return error.unsupported_certificate;
+        const h0 = (try params.optional(0xa0));
+        if (h0 == null) return error.unsupported_certificate;
         var hd = Der{ .s = h0 };
         var hseq = Der{ .s = try hd.expect(0x30) };
         const hoid = try hseq.expect(0x06);
@@ -254,7 +255,8 @@ pub const Certificate = struct {
 
     // 主机名对得上 subjectAltName 里的 DNS 名字（*.example.com 只配最左边的一段）或者 IP
     pub fn verify_hostname(self: *const Certificate, host: []const u8) !void {
-        const san = self.san orelse return error.hostname_mismatch;
+        const san = self.san;
+        if (san == null) return error.hostname_mismatch;
         var ip: [16]u8 = undefined;
         const ip_len = parse_ip(host, &ip);
         var names = Der{ .s = san };
@@ -320,7 +322,8 @@ fn dns_match(pattern_in: []const u8, host_in: []const u8) bool {
     if (pattern.starts_with("*.")) {
         const suffix = pattern[1..]; // .example.com
         if (suffix[1..].index_of_byte('.') == null) return false;
-        const dot = host.index_of_byte('.') orelse return false;
+        const dot = host.index_of_byte('.');
+        if (dot == null) return false;
         if (dot == 0) return false;
         return eql_ascii_nocase(host[dot..], suffix);
     }
@@ -347,7 +350,8 @@ fn parse_ip(s: []const u8, out: *[16]u8) usize {
         tmp[1 + s.len] = ']';
         tmp[2 + s.len] = ':';
         tmp[3 + s.len] = '1';
-        const a = std_addr(tmp[0 .. s.len + 4]) orelse return 0;
+        const a = std_addr(tmp[0 .. s.len + 4]);
+        if (a == null) return 0;
         out.* = a.ip;
         return 16;
     }
@@ -479,7 +483,8 @@ pub fn verify_chain(chain: []const Certificate, roots: *const Roots, host: []con
                 break;
             } else |_| {}
         }
-        const next = issuer orelse return error.unknown_issuer;
+        const next = issuer;
+        if (next == null) return error.unknown_issuer;
         if (!next.is_ca) return error.not_a_ca;
         if (next.key_usage) |u| {
             if (u & (1 << 5) == 0) return error.not_a_ca; // keyCertSign

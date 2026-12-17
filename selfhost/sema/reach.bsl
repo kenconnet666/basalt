@@ -272,14 +272,16 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
 // 给同一个地方赋了不是局部地址的值就撤掉
 pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) void {
     const w = b.x.c.w;
-    const func = b.func orelse return;
+    const func = b.func;
+    if (func == null) return;
     if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return; // 贴进来的照 fn 自己的定义查过
     var key: []const u8 = "";
     if (target) |t| {
         key = escape_key(b, t);
         if (key.len == 0) return;
     }
-    const l = escaping_local(v) orelse {
+    const l = escaping_local(v);
+    if (l == null) {
         if (key.len == 0) return;
         var kept: usize = 0;
         for e in w.escapes.items {
@@ -289,7 +291,7 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
         }
         w.escapes.items = w.escapes.items[0..kept];
         return;
-    };
+    }
     const kind = if (l.is_param) "parameter" else "local variable";
     const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function").!;
     const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)" else ", so it can't be returned (it's gone when the function returns)";

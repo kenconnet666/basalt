@@ -460,9 +460,11 @@ pub const Dwarf = struct {
     fn name_of(self: *const Dwarf, u: *const Unit, d: Die, depth: u32) []const u8 {
         if (d.linkage.len != 0) return d.linkage;
         if (d.name.len != 0) return d.name;
-        const o = d.origin orelse return "";
+        const o = d.origin;
+        if (o == null) return "";
         if (depth >= 4) return "";
-        const ou = self.unit_of(o) orelse return "";
+        const ou = self.unit_of(o);
+        if (ou == null) return "";
         var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = o };
         const od = self.read_die(ou, &c);
         _ = u;
@@ -563,7 +565,8 @@ pub const Dwarf = struct {
 
     // 单元的行号程序头：版本、各个常数、目录和文件表（字符串指回段里；表是从 out 分配的）
     fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) !?LineHeader {
-        const off = u.stmt_list orelse return null;
+        const off = u.stmt_list;
+        if (off == null) return null;
         const sec = self.s.line;
         if (off as usize >= sec.len) return null;
         var c = Cursor{ .order = self.s.order, .b = sec, .at = off as usize };
@@ -768,8 +771,10 @@ pub const Dwarf = struct {
         var d = entry;
         for _ in [0..5) {
             if (d.type_ref) |ref| return ref;
-            const off = d.origin orelse return null;
-            const u = self.unit_of(off) orelse return null;
+            const off = d.origin;
+            if (off == null) return null;
+            const u = self.unit_of(off);
+            if (u == null) return null;
             var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = off };
             d = self.read_die(u, &c);
             if (c.bad) return null;
@@ -862,13 +867,15 @@ pub const Dwarf = struct {
         var at = off;
         var count: u64 = 1;
         for _ in [0..32) {
-            const unit = self.unit_of(at) orelse return 0;
+            const unit = self.unit_of(at);
+            if (unit == null) return 0;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const ty = self.read_die(unit, &cur);
             if (cur.bad) return error.bad_dwarf;
             if (ty.byte_size != 0 or ty.tag == 0x0f) {
                 const size = if (ty.byte_size != 0) ty.byte_size else unit.addr_size as u64;
-                const bytes = #checked_mul(count, size) orelse return 0;
+                const bytes = #checked_mul(count, size);
+                if (bytes == null) return 0;
                 return if (bytes <= 0xffffffff) bytes as u32 else 0;
             }
             if (ty.tag == 0x01 and ty.children) {
@@ -894,7 +901,8 @@ pub const Dwarf = struct {
         var at = off as usize;
         var hops: u32 = 0;
         while (hops < 16) : (hops += 1) {
-            const u = self.unit_of(at) orelse break;
+            const u = self.unit_of(at);
+            if (u == null) break;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const d = self.read_die(u, &cur);
             if (cur.bad) return error.bad_dwarf;
@@ -934,7 +942,8 @@ pub const Dwarf = struct {
             var hops: u32 = 0;
             // 先跟 typedef / const 到结构体本身
             while (hops < 16) : (hops += 1) {
-                const u = self.unit_of(at) orelse break;
+                const u = self.unit_of(at);
+                if (u == null) break;
                 var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
                 const d = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
@@ -980,8 +989,10 @@ pub const Dwarf = struct {
                 }
             }
             if (cur.bad) return error.bad_dwarf;
-            const proc = owner orelse continue;
-            const h = (try self.line_header(out, u)) orelse continue;
+            const proc = owner;
+            if (proc == null) continue;
+            const h = (try self.line_header(out, u));
+            if (h == null) continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var best: ?u64 = null;
@@ -1083,7 +1094,8 @@ pub const Dwarf = struct {
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
         for *u in self.units {
-            const h = (try self.line_header(out, u)) orelse continue;
+            const h = (try self.line_header(out, u));
+            if (h == null) continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）

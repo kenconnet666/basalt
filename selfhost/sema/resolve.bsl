@@ -72,7 +72,8 @@ fn is_error(t: *const Type) bool {
 // ---------------------------------------------------------------- 名字的查找（build.md 第 1 节）
 
 pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
-    const i = c.syms.get(name) orelse return null;
+    const i = c.syms.get(name);
+    if (i == null) return null;
     return &c.symbols.items[i];
 }
 
@@ -93,7 +94,8 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (c.globs.items.len == 0) return null;
     var units: List(u32) = .{};
     for g in c.globs.items { units.push(c.al(), g.unit).!; }
-    const s = pick_exported(c, units.items, name, at, "export") orelse { units.deinit(c.al()); return null; };
+    const s = pick_exported(c, units.items, name, at, "export");
+    if (s == null) { units.deinit(c.al()); return null; }
     for *g in c.globs.items {
         if (g.unit == no_unit) continue;
         if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
@@ -111,7 +113,8 @@ fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, ve
     var hit_unit: u32 = no_unit;
     for u in units {
         if (u == no_unit) continue;
-        const s = export_symbol(&c.w.mods[u], name, at, true, "") orelse continue;
+        const s = export_symbol(&c.w.mods[u], name, at, true, "");
+        if (s == null) continue;
         if (hit) |h| {
             if (h == s) continue;
             if (!c.ambiguous.put(c.al(), name).!) {
@@ -136,11 +139,12 @@ fn display_of(w: *World, unit: u32) []const u8 {
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
-    const s = own_symbol(m, name) orelse {
+    const s = own_symbol(m, name);
+    if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'").!);
         return null;
-    };
+    }
     if (!s.is_pub) {
         if (!quiet) {
             m.err("S017", at, fmt.alloc_print(m.al(), $"'{name}' is not pub in module '{mod}'").!);
@@ -169,7 +173,8 @@ fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
 
 // m（index.bsl）的 auto import
 fn auto_symbol(m: *Checker, name: []const u8) ?*Symbol {
-    const i = m.auto_syms.get(name) orelse return null;
+    const i = m.auto_syms.get(name);
+    if (i == null) return null;
     const s = &m.symbols.items[i];
     if (s.kind != .alias) return s;
     resolve(m, s);
@@ -179,7 +184,8 @@ fn auto_symbol(m: *Checker, name: []const u8) ?*Symbol {
 // 名字（或者模块的成员路径 app.shapes）是不是一个模块
 // 函数体里这个名字是局部变量（自己的或者 lambda 外层的）
 fn is_local(x: Ctx, name: []const u8) bool {
-    const sb = x.scope orelse return false;
+    const sb = x.scope;
+    if (sb == null) return false;
     return sb.find_local(name) != null or has_outer(sb, name);
 }
 
@@ -187,14 +193,17 @@ pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
     switch (n.data) {
         .ident => |name| {
             if (is_local(x, name)) return null;
-            const s = lookup(x.c, name, x.c.at(n.span)) orelse return null;
+            const s = lookup(x.c, name, x.c.at(n.span));
+            if (s == null) return null;
             if (s.kind != .module) return null;
             code_index.index_module_use(x.c, x.c.at(n.span), name, s); // 着色；跳到那个模块的文件
             return s;
         },
         .field => |f| {
-            const m = module_named(x, f.base) orelse return null;
-            const s = module_member(x, m, f.base, f.name, f.name_span, true) orelse return null;
+            const m = module_named(x, f.base);
+            if (m == null) return null;
+            const s = module_member(x, m, f.base, f.name, f.name_span, true);
+            if (s == null) return null;
             if (s.kind != .module) return null;
             code_index.index_module_use(x.c, x.c.at(f.name_span), f.name, s); // text.ascii 的 ascii：着色、跳到它的文件
             return s;
@@ -215,7 +224,8 @@ pub fn is_builtin_module(x: Ctx, n: *ast.Node) bool {
         .ident => |s| s,
         else => return false,
     };
-    const s = lookup(x.c, name, x.c.at(n.span)) orelse return false;
+    const s = lookup(x.c, name, x.c.at(n.span));
+    if (s == null) return false;
     return s.kind == .builtin_module and s.module == "builtin";
 }
 
@@ -229,7 +239,8 @@ fn builtin_type(x: Ctx, name: []const u8) ?*Type {
 
 // 泛型实例里绑的名字
 pub fn bound(x: Ctx, name: []const u8) ?*hir.Value {
-    const e = x.env orelse return null;
+    const e = x.env;
+    if (e == null) return null;
     return e.get_ptr(name);
 }
 
@@ -241,10 +252,12 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
         if (type_member(x.c.w, cur, name)) |m| return m;
         t = cur.named().!.outer;
     }
-    const it = x.iface orelse return null;
+    const it = x.iface;
+    if (it == null) return null;
     for a in it.assoc.items {
         if (a == name) {
-            const st = x.self_t orelse return null;
+            const st = x.self_t;
+            if (st == null) return null;
             return if (st.named() != null) type_member(x.c.w, st, name) else null;
         }
     }
@@ -428,7 +441,8 @@ fn prefixed(c: *Checker, name: []const u8) []const u8 {
 
 // 泛型的实例起了别名（const IntList = List(i32);）：导出给 C 时叫这个名字
 fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
-    const nd = t.named() orelse return;
+    const nd = t.named();
+    if (nd == null) return;
     if (nd.alias.len != 0 or nd.name.index_of_byte('(') == null) return;
     const prefix = c.src().prefix;
     if (!nd.name.starts_with(prefix) or nd.name.len <= prefix.len or nd.name[prefix.len] != '.') return;
@@ -437,7 +451,8 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
 
 // 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给 null（不报错）
 fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
-    const n = n0 orelse return null;
+    const n = n0;
+    if (n == null) return null;
     switch (n.data) {
         .unary => |op| {
             if (op.op != .bang or alias_type(x, op.operand) == null) return null;
@@ -459,7 +474,8 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             };
             if (x.tt().builtin(name)) |t| return t;
             if (member_here(x, name)) |m| return if (m.kind == .type) m.ty else null;
-            const s = lookup(x.c, name, x.c.at(n.span)) orelse return null;
+            const s = lookup(x.c, name, x.c.at(n.span));
+            if (s == null) return null;
             if (s.kind == .global) resolve(x.c, s);
             return if (s.kind == .type) resolve_type(x, n) else null;
         },
@@ -492,7 +508,8 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
                 code_index.index_type_use(x.c, x.c.at(n.span), m);
                 return m.ty;
             }
-            const s = lookup(x.c, name, x.c.at(n.span)) orelse return x.tt().builtin(name);
+            const s = lookup(x.c, name, x.c.at(n.span));
+            if (s == null) return x.tt().builtin(name);
             if (s.kind == .global) resolve(x.c, s);
             if (s.kind != .type) return null;
             resolve(x.c, s);
@@ -506,7 +523,8 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             } else if (as_type_name(x, f.base)) |bt| {
                 if (bt.named() != null) s = type_member(x.c.w, bt, f.name);
             }
-            const m = s orelse return null;
+            const m = s;
+            if (m == null) return null;
             if (m.kind != .type) return null;
             code_index.index_type_use(x.c, x.c.at(f.name_span), m);
             return m.ty;
@@ -523,7 +541,8 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
 
 // List / geo.List：类型构造器（不是给 null，不报错）
 pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
-    const s = callee_symbol(x, n) orelse return null;
+    const s = callee_symbol(x, n);
+    if (s == null) return null;
     if (s.kind != .ctor) return null;
     const name: ?ast.Span = switch (n.data) {
         .ident => n.span,
@@ -542,7 +561,8 @@ fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
 }
 
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
-    const s = callee_symbol(x, n) orelse return null;
+    const s = callee_symbol(x, n);
+    if (s == null) return null;
     if (s.kind != .fn_ or !s.generic) return null;
     const f = s.decl.!.data.fn_decl;
     if (!is_type_kw(f.ret)) return null;
@@ -565,7 +585,8 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
             return lookup(x.c, name, x.c.at(n.span));
         },
         .field => |f| {
-            const m = module_named(x, f.base) orelse return null;
+            const m = module_named(x, f.base);
+            if (m == null) return null;
             return module_member(x, m, f.base, f.name, f.name_span, true);
         },
         else => return null,
@@ -577,7 +598,8 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
 pub fn type_fn_named(x: Ctx, name: []const u8) bool {
     var tp = x.owner;
     while (tp) |t| {
-        const nd = t.named() orelse break;
+        const nd = t.named();
+        if (nd == null) break;
         if (nd.methods.get(name)) |f| {
             if (!takes_self(f.decl)) return true;
         }
@@ -602,15 +624,18 @@ const FnAlias = struct {
 fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
     switch (n.data) {
         .ident => |name| {
-            const s = lookup(x.c, name, x.c.at(n.span)) orelse return .{};
+            const s = lookup(x.c, name, x.c.at(n.span));
+            if (s == null) return .{};
             return if (s.kind == .fn_) .{ .sym = s } else .{};
         },
         .field => |f| {
             if (module_named(x, f.base)) |m| { // geo.area
-                const s = module_member(x, m, f.base, f.name, f.name_span, true) orelse return .{};
+                const s = module_member(x, m, f.base, f.name, f.name_span, true);
+                if (s == null) return .{};
                 return if (s.kind == .fn_) .{ .sym = s } else .{};
             }
-            const t = alias_type(x, f.base) orelse return .{}; // F.dot：类型里的函数
+            const t = alias_type(x, f.base);
+            if (t == null) return .{}; // F.dot：类型里的函数
             if (t.named() == null) return .{};
             return .{ .func = method_of(x.c.w, t, f.name) };
         },
@@ -620,9 +645,11 @@ fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
 
 // 类型上的函数（没有是 null）；泛型类型实例的还没定签名的这时定。取方法都经这里
 pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
-    const nd = t.named() orelse return null;
+    const nd = t.named();
+    if (nd == null) return null;
     named_ready(w, t); // 当泛型实参只建了对象的类型：方法这时才登记（settle_pending 之前就有人要）
-    const func = nd.methods.get(name) orelse return null;
+    const func = nd.methods.get(name);
+    if (func == null) return null;
     if (func.sig_pending) {
         func.sig_pending = false;
         resolve_signature(w, func);
@@ -634,7 +661,8 @@ pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
 // ---------------------------------------------------------------- 类型表达式
 
 pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
-    const n = n0 orelse return x.error_t();
+    const n = n0;
+    if (n == null) return x.error_t();
     switch (n.data) {
         .ident => |name| {
             if (code_index.probing(x.c, name)) code_index.probe_names(x, x.scope, true); // x: 探针
@@ -660,10 +688,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return m.ty orelse x.error_t();
                 }
             }
-            const s = lookup(x.c, name, x.c.at(n.span)) orelse {
+            const s = lookup(x.c, name, x.c.at(n.span));
+            if (s == null) {
                 report(x, "S001", n.span, $"unknown type '{name}'");
                 return x.error_t();
-            };
+            }
             if (s.kind == .global) resolve(x.c, s); // 可能是类型的别名
             switch (s.kind) {
                 .type => {
@@ -733,10 +762,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 return x.error_t();
             }
             const r = type_int(x, a.len, x.tt().usize_t());
-            const v = r.v orelse {
+            const v = r.v;
+            if (v == null) {
                 if (!r.failed) report(x, "S019", a.len.span, $"an array length must be a compile-time constant");
                 return x.error_t();
-            };
+            }
             return x.tt().array(elem, v as u64);
         },
         .optional_type => |inner| {
@@ -807,7 +837,8 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     }
     if (module_named(x, f.base)) |m| {
         if (code_index.probing(x.c, name)) code_index.probe_module(x.c, m, true); // x: geo.探针
-        const s = module_member(x, m, f.base, name, f.name_span, false) orelse return x.error_t();
+        const s = module_member(x, m, f.base, name, f.name_span, false);
+        if (s == null) return x.error_t();
         if (s.kind == .type) {
             if (s.ty) |t| {
                 code_index.index_type_use(x.c, x.c.at(f.name_span), s);
@@ -845,11 +876,12 @@ const Alternatives = struct {
     nullable: bool = false,
 
     fn add(self: *Alternatives, x: Ctx, t: ?*Type, at: ast.Span) bool {
-        const ty = t orelse {
+        const ty = t;
+        if (ty == null) {
             if (self.nullable) return false;
             self.nullable = true;
             return true;
-        };
+        }
         if (ty.data == .union_ and ty.data.union_.choice) {
             for v in ty.data.union_.variants.items {
                 if (!self.add(x, if (v.name == "null") null else v.payload, at)) return false;
@@ -981,10 +1013,11 @@ fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     // 位数能写常量的名字、#bits(T) 这类编译期的式子（同数组的长度）
     const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
-    const got = r.v orelse {
+    const got = r.v;
+    if (got == null) {
         if (!r.failed) report(x, "S019", b.args[1].span, $"the bit count of '#Int' must be a compile-time constant");
         return x.error_t();
-    };
+    }
     const v: i128 = if (got >= 0 and got <= types.max_int_bits) got as i128 else -1; // 越界的照下面报
     const signed = which == "signed";
     const min: i128 = if (signed) 2 else 1;
@@ -1008,10 +1041,11 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
-    const got = r.v orelse {
+    const got = r.v;
+    if (got == null) {
         if (!r.failed) report(x, "S019", b.args[1].span, $"the fraction bits of '#Fixed' must be a compile-time constant");
         return x.error_t();
-    };
+    }
     const f: i128 = if (got >= 0 and got <= 1 << 20) got as i128 else -1;
     const top: i128 = it.data.int.bits - (if (it.data.int.is_signed) 1 else 0);
     if (f < 0 or f > top) {
@@ -1103,19 +1137,23 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
         .int_lit => |s| return parse_int(s),
         .char_lit => |ch| return ch as i128,
         .ident => |name| {
-            const b = bound(x, name) orelse return null;
+            const b = bound(x, name);
+            if (b == null) return null;
             return switch (b.*) {
                 .int => |iv| iv.v,
                 else => null,
             };
         },
         .unary => |u| {
-            const v = const_int(x, u.operand, depth + 1) orelse return null;
+            const v = const_int(x, u.operand, depth + 1);
+            if (v == null) return null;
             return if (u.op == .minus) -v else if (u.op == .tilde) ~v else null;
         },
         .binary => |b| {
-            const l = const_int(x, b.lhs, depth + 1) orelse return null;
-            const r = const_int(x, b.rhs, depth + 1) orelse return null;
+            const l = const_int(x, b.lhs, depth + 1);
+            if (l == null) return null;
+            const r = const_int(x, b.rhs, depth + 1);
+            if (r == null) return null;
             const big: i128 = 1 << 100; // 超出的不算（留给表达式那一步：溢出要按类型报）
             if (l > big or l < -big or r > big or r < -big) return null;
             const lim: i128 = 1 << 60;
@@ -1185,7 +1223,8 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
                 const t = resolve_type(decl_ctx, p.ty);
                 if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
             }
-            const val = comptime_value(x, arg, want) orelse { const outcome: *Type = x.error_t(); given.deinit(x.al()); return outcome; };
+            const val = comptime_value(x, arg, want);
+            if (val == null) { const outcome: *Type = x.error_t(); given.deinit(x.al()); return outcome; }
             given.push(x.al(), val).!;
             env.put(x.al(), p.name, val).!;
         }
@@ -1234,7 +1273,8 @@ const max_instance_key = 16384;
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
 pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span) *Type {
     const tt = m.w.types;
-    const decl = v.value orelse return tt.error_t;
+    const decl = v.value;
+    if (decl == null) return tt.error_t;
     if (decl.data != .container_type) {
         m.err("S005", m.at(v.name_span), "a type constructor makes a struct, a union or an enum: 'const List(T: type) = struct { … };' (type functions come with comptime)");
         return tt.error_t;
@@ -1247,10 +1287,11 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
         if (i < given.items.len) {
             b = given.items[i];
         } else {
-            const dv = p.value orelse {
+            const dv = p.value;
+            if (dv == null) {
                 m.err("S010", at, fmt.alloc_print(m.al(), $"'{v.name}' takes {v.params.len} parameters, got {given.items.len}").!);
                 return tt.error_t;
-            };
+            }
             if (is_type_kw(p.ty)) {
                 b = .{ .ty = resolve_type(x, dv) };
             } else {
@@ -1338,7 +1379,8 @@ pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
         .error_const => |n| return fmt.alloc_print(a, $"error.{n}").!,
         .fn_ref => |f| return fmt.alloc_print(a, $"fn:{f.symbol}").!,
         .opt_wrap, .const_slice => |x| {
-            const k = const_key(a, x) orelse return null;
+            const k = const_key(a, x);
+            if (k == null) return null;
             return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})").!;
         },
         .struct_init, .array_init => |xs| {
@@ -1382,7 +1424,8 @@ fn new_named(c: *Checker, decl: *ast.Node, display: []const u8, name_span: ast.S
 // 先定字段 / 成员 / 变体，再定方法的签名（方法里可能用到这个类型自己）
 // 具名类型先解析完（它的 @derive 生成的方法用到前要有）
 pub fn named_ready(w: *World, t: *Type) void {
-    const nd = t.named() orelse return;
+    const nd = t.named();
+    if (nd == null) return;
     if (nd.state == .unresolved) resolve_named(&w.mods[nd.unit], t);
 }
 
@@ -1581,7 +1624,8 @@ fn member_declared(t: *Type, name: []const u8) bool {
 
 // 类型里的常量、变量、类型别名：在类型所在的模块里、带着实例的绑定解析；没有是 null
 pub fn type_member(w: *World, t: *Type, name: []const u8) ?*Symbol {
-    const nd = t.named() orelse return null;
+    const nd = t.named();
+    if (nd == null) return null;
     named_ready(w, t); // 同 method_of：T.Summary 的 T 可能还只是对象
     for *s in nd.members.items {
         if (s.name == name) {
@@ -1661,7 +1705,8 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
     for f, i in decl.fields, [0..) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
-        const dv = f.value orelse continue;
+        const dv = f.value;
+        if (dv == null) continue;
         if (i >= st.fields.items.len) break;
         field_default(x, &st.fields.items[i], dv);
     }
@@ -1676,7 +1721,8 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
 
 // packed struct(u8)：字段从低位往高位排、一位不差，位数加起来等于底下整数的位数（syntax.md 第 5 节）
 fn packed_layout(x: Ctx, t: *Type, st: *types.StructInfo) void {
-    const tag = container(t).tag orelse return;
+    const tag = container(t).tag;
+    if (tag == null) return;
     const bt = resolve_type(x, tag);
     if (!bt.is_int()) {
         if (!is_error(bt)) report(x, "S002", tag.span, $"a packed struct's backing type is an integer: 'packed struct(u8)', found {x.name(bt)}");
@@ -1881,10 +1927,11 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         other_attr(x.c, a, site);
         return null;
     }
-    const t = attr_type(x, a) orelse {
+    const t = attr_type(x, a);
+    if (t == null) {
         report(x, "S025", a.span, $"unknown attribute '@{a.name}' (a library-defined attribute is a struct type in scope)");
         return null;
-    };
+    }
     if (is_error(t)) return null;
     if (t.data != .struct_) {
         report(x, "S025", a.span, $"'@{a.name}' is {x.name(t)}: a library-defined attribute is a struct type");
@@ -1907,7 +1954,8 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
 // 属性名指的类型：名字一段段照类型的写法找（ui.Range 是 ui 这个模块里的 Range）；第一段找不到是 null（不认识的属性）
 fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
     var parts = a.name.split(".");
-    const first = parts.next() orelse return null;
+    const first = parts.next();
+    if (first == null) return null;
     if (lookup(x.c, first, x.c.at(a.span)) == null and member_here(x, first) == null) return null;
     // 每段是它自己的位置（@ 后面一个字起）：LSP 的引用按段记，@ui.Label 的 Label 跳到结构体、ui 跳到模块（以前都用整个 @ui.Label）
     var at = a.span.begin + 1;
@@ -2076,7 +2124,8 @@ fn op_import(x: Ctx, s: *Symbol) void {
 }
 
 fn op_target(w: *World, m: *Checker, name: []const u8, depth: u32) ?*Symbol {
-    const list = m.ops.get_ptr(name) orelse return null;
+    const list = m.ops.get_ptr(name);
+    if (list == null) return null;
     for i in list.items {
         const s = &m.symbols.items[i];
         if (!s.is_pub) continue;
@@ -2101,7 +2150,8 @@ fn name_module_ops(c: *Checker) void {
         for i in e.value.items {
             const s = &c.symbols.items[i];
             if (s.kind != .fn_) continue;
-            const func = s.func orelse continue;
+            const func = s.func;
+            if (func == null) continue;
             var k: List(u8) = .{};
             for p, j in func.ty.!.data.function.params, [0..) {
                 if (j != 0) k.push(c.al(), ',').!;
@@ -2168,14 +2218,15 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
     const nd = t.named().!;
     const op = f.name[8..];
     const np = f.params.len;
-    const word = op_word(op, np) orelse {
+    const word = op_word(op, np);
+    if (word == null) {
         if (op == "|>") {
             report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be overloaded");
         } else {
             report(x, "S005", f.name_span, $"'{f.name}' can't be overloaded (only arithmetic, bitwise, comparison, '[]', '[..]', compound assignment and the symbol operators such as '⊗' '∪' '**'); write a method");
         }
         return;
-    };
+    }
     const want: usize = if (op == "~") 1 else if (op == "[..]") 3 else 2;
     const count_ok = if (op == "-") np == 1 or np == 2 else if (op == "[]") np >= 2 else np == want;
     if (!count_ok) {
@@ -2333,7 +2384,8 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
         home_of_type(c, e, best, depth + 1);
         return;
     }
-    const n = t.named() orelse return;
+    const n = t.named();
+    if (n == null) return;
     if (n.unit < c.w.prog.units.items.len and !c.w.prog.is_std(c.w.prog.units.items[n.unit].package)) {
         if (best.* == null or n.unit < best.*.!) best.* = n.unit;
     }
@@ -2510,7 +2562,8 @@ fn attr_string(x: Ctx, a: ast.Attr) ?[]const u8 {
 
 // @section 的名字：Mach-O 的要写成“段,节”（LLVM 遇到别的写法直接 fatal error，整个编译器就没了：先在这里报）
 fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
-    const s = attr_string(x, a) orelse return null;
+    const s = attr_string(x, a);
+    if (s == null) return null;
     if (x.c.w.opts.target.os == .macos and s.index_of(",") == null) {
         report(x, "S025", a.span, $"a Mach-O section is written 'segment,section' ('__DATA,__mine', '__TEXT,__mine'), not '{s}': pick it by target with '@section(if (builtin.os == .macos) \"__DATA,__mine\" else \".mine\")'");
         return null;
@@ -2579,7 +2632,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 }
                 const v = item.value;
                 var b = Body{ .x };
-                const text = ct_string(&b, v, "a version's CPU features") orelse continue;
+                const text = ct_string(&b, v, "a version's CPU features");
+                if (text == null) continue;
                 var checks: List([]const u8) = .{};
                 var it = text.split(",");
                 while (it.next()) |part| {
@@ -2640,10 +2694,11 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     var sizes = [3]u32{ 1, 1, 1 };
     for d, i in a.args, [0..) {
         const r = const_int_of(x, d, x.tt().int_t(32, false, false));
-        const v = r.v orelse {
+        const v = r.v;
+        if (v == null) {
             if (!r.failed) report(x, "S019", d.span, $"the workgroup size must be a compile-time constant");
             return;
-        };
+        }
         if (v < 1 or v > 1024) {
             report(x, "S007", d.span, $"a workgroup dimension is from 1 to 1024");
             return;
@@ -2656,10 +2711,11 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     for p, i in sig.params, [0..) {
         if (p.data == .gpu_buffer) continue;
         const at = if (i < f.params.len) f.params[i].span else f.name_span;
-        const size = push_size(p) orelse {
+        const size = push_size(p);
+        if (size == null) {
             report(x, "S025", at, $"a kernel parameter is a gpu.Buffer / gpu.RwBuffer, or a 32- or 64-bit number (a push constant), not {x.name(p)}");
             continue;
-        };
+        }
         push = push.next_multiple_of(size) + size;
     }
     if (push > 128) report(x, "S025", f.name_span, $"a kernel's numbers (push constants) take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}");
@@ -2735,7 +2791,8 @@ fn compact_defaults(x: Ctx, f: *ast.FnDecl, all: []?*hir.Expr) []?*hir.Expr {
 
 // std.core.fmt.Interp：插值字符串的类型
 pub fn is_interp(t: *Type) bool {
-    const nd = t.named() orelse return false;
+    const nd = t.named();
+    if (nd == null) return false;
     return nd.name == "std.core.fmt.Interp";
 }
 
@@ -2765,11 +2822,12 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         return;
     }
     global_attrs(x, g, v); // 先于初值：= undefined 的（@shared var tile: [64]f32 = undefined、@section 的缓冲区）也要它们
-    const val = v.value orelse {
+    const val = v.value;
+    if (val == null) {
         report(x, "S019", v.name_span, $"a global needs an initial value (write '= undefined' to leave it zeroed)");
         g.ty = t orelse x.error_t();
         return;
-    };
+    }
     if (val.data == .undefined_lit) {
         if (t == null) report(x, "S006", val.span, $"'undefined' needs a type: write 'var x: T = undefined;'");
         g.ty = t orelse x.error_t();

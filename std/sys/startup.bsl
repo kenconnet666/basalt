@@ -86,7 +86,8 @@ export fn bs_thread_init() void {
         // 尊重现有的大栈。Bionic 等宿主已有的小栈只在注册期间借位，不能在其上执行时更换。
         if (enabled and (current.size >= stack_bytes or (current.flags & 1) != 0)) return;
         var bytes = stack_bytes;
-        const p = pages.reserve_stack(&bytes) orelse return;
+        const p = pages.reserve_stack(&bytes);
+        if (p == null) return;
         const next = SignalStack{ .sp = p, .size = bytes };
         if (sigaltstack(&next, null) != 0) {
             pages.release_stack(p, bytes);
@@ -102,7 +103,8 @@ export fn bs_thread_init() void {
 export fn bs_thread_exit() void {
     pages.stack_thread_exit();
     if (alternate) {
-        const p = owned_stack.sp orelse return;
+        const p = owned_stack.sp;
+        if (p == null) return;
         var current: SignalStack = .{};
         if (sigaltstack(null, &current) != 0) return;
         // 外部库可能已经换过栈。只撤销自己登记的那一块，撤销失败时不能释放仍在使用的内存。

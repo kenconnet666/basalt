@@ -445,7 +445,8 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
     var g = self.mu.lock();
     var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
-        const row = Row.parse(line) orelse continue;
+        const row = Row.parse(line);
+        if (row == null) continue;
         if (row.kind == "fn") {
             self.base.put(self.al, mem.dupe(self.al, u8, row.name).!, mem.dupe(self.al, u8, row.value).!).!;
         } else {
@@ -480,7 +481,8 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     var g = self.mu.lock();
     var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
-        const row = Row.parse(line) orelse continue;
+        const row = Row.parse(line);
+        if (row == null) continue;
         if (row.kind == "fn") {
             const was = self.base.get(row.name);
             if (was != null and was.! == row.value) continue;
@@ -521,9 +523,11 @@ const Row = struct {
     value: []const u8,
 
     fn parse(line: []const u8) ?Row {
-        const t1 = line.index_of("\t") orelse return null;
+        const t1 = line.index_of("\t");
+        if (t1 == null) return null;
         const rest = line[t1 + 1 ..];
-        const t2 = rest.index_of("\t") orelse return null;
+        const t2 = rest.index_of("\t");
+        if (t2 == null) return null;
         return .{ .kind = line[0..t1], .name = rest[0..t2], .value = rest[t2 + 1 ..] };
     }
 };

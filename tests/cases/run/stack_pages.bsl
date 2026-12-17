@@ -26,10 +26,12 @@ pub fn main() !void {
     } else |e| (try #expect(e == error.out_of_memory));
 
     var page: usize = 1;
-    const first = bs_stack_alloc(&page) orelse return error.no_page;
+    const first = bs_stack_alloc(&page);
+    if (first == null) return error.no_page;
     #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| { bs_stack_free(first, page); return err; };
     var size = page + 1;
-    const p = bs_stack_alloc(&size) orelse { bs_stack_free(first, page); return error.no_stack; };
+    const p = bs_stack_alloc(&size);
+    if (p == null) { bs_stack_free(first, page); return error.no_stack; }
     const run_main: Fn() !void = || => {
         try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
         p[0] = 17;

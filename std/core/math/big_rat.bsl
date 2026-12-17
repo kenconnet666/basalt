@@ -75,8 +75,10 @@ pub const RatBig = struct {
     // 写错的给 null。指数大得离谱（|指数| 超过 100000）的也给 null（自己定的：10^100000 已经有 4 万多字节）
     pub fn parse(arena: *mem.Arena, text: []const u8) ?RatBig {
         if (text.index_of("/")) |slash| {
-            const n = IntBig.parse(arena, text[0..slash]) orelse return null;
-            const d = IntBig.parse(arena, text[slash + 1 ..]) orelse return null;
+            const n = IntBig.parse(arena, text[0..slash]);
+            if (n == null) return null;
+            const d = IntBig.parse(arena, text[slash + 1 ..]);
+            if (d == null) return null;
             if (d.is_zero()) return null;
             return RatBig.from_ints(n, d);
         }
@@ -88,7 +90,8 @@ pub const RatBig = struct {
         }
         const hex = s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'X');
         if (!hex and s.len > 2 and s[0] == '0' and (s[1] == 'o' or s[1] == 'O' or s[1] == 'b' or s[1] == 'B')) {
-            const n = IntBig.parse(arena, s) orelse return null;
+            const n = IntBig.parse(arena, s);
+            if (n == null) return null;
             return .{ .num = if (neg) n.negate() else n, .den = IntBig.init(arena, 1 as i64) };
         }
         if (hex) s = s[2..];

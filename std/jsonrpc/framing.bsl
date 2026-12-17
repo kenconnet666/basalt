@@ -35,7 +35,8 @@ pub const Reader = struct {
         self.compact(a) catch return error.out_of_memory;
         if (framing == .newline) {
             while (true) {
-                const line = (try self.line(a)) orelse return null;
+                const line = (try self.line(a));
+                if (line == null) return null;
                 if (line.len > 0) return line;
             }
         }
@@ -58,7 +59,8 @@ pub const Reader = struct {
                 length = n;
             }
         }
-        const n = length orelse return error.bad_header;
+        const n = length;
+        if (n == null) return error.bad_header;
         if (n > self.max) return error.too_big;
         while (self.buf.items.len - self.start < n) {
             if (!(try self.fill(a))) return error.end_of_stream;
@@ -166,9 +168,11 @@ test "content_length：两条、别的头跳过、头的名字不分大小写、
     var src = io.BytesReader.init("Content-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}content-length:2\r\n\r\n[]");
     var r = Reader{ .r = src.reader() };
     const run_checks: Fn() !void = || => {
-        const one = (try r.next(a, .content_length)) orelse return error.missing;
+        const one = (try r.next(a, .content_length));
+        if (one == null) return error.missing;
         try #expect(one == "{\"a\":1}");
-        const two = (try r.next(a, .content_length)) orelse return error.missing;
+        const two = (try r.next(a, .content_length));
+        if (two == null) return error.missing;
         try #expect(two == "[]");
         try #expect((try r.next(a, .content_length)) == null);
     };

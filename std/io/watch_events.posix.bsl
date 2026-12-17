@@ -21,7 +21,8 @@ pub fn watch_take(w: *Watcher) !?ChangeKind {
     if (mask & 0x4000 != 0) return .overflow; // IN_Q_OVERFLOW
     var name_len: usize = 0;
     while (name_len < len and p[16 + name_len] != 0) name_len += 1;
-    const dir = w.dirs.get(wd) orelse return null; // 已经撤掉的监视（IN_IGNORED 之类）
+    const dir = w.dirs.get(wd);
+    if (dir == null) return null; // 已经撤掉的监视（IN_IGNORED 之类）
     w.path.clear();
     w.path.append_slice(w.a, dir) catch return error.out_of_memory;
     if (name_len > 0) {

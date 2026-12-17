@@ -195,7 +195,8 @@ pub const FileCache = struct {
     }
 
     fn now(self: *FileCache, path: []const u8) Seen {
-        const r = self.root_of(path) orelse return .{ .root = null, .gen = 0 };
+        const r = self.root_of(path);
+        if (r == null) return .{ .root = null, .gen = 0 };
         return .{ .root = r, .gen = #atomic_load(&r.gen, .acquire) };
     }
 
@@ -210,7 +211,8 @@ pub const FileCache = struct {
 
 // 记下以后监视的目录里没来过变化
 fn fresh(s: FileCache.Seen) bool {
-    const r = s.root orelse return false;
+    const r = s.root;
+    if (r == null) return false;
     return #atomic_load(&r.alive, .acquire) and #atomic_load(&r.gen, .acquire) == s.gen;
 }
 

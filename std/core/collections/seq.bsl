@@ -349,7 +349,8 @@ pub const Map(I: type, R: type) = struct {
     f: Fn(Item(I)) R,
 
     pub fn next(self: *Self) ?R {
-        const x = self.src.next() orelse return null;
+        const x = self.src.next();
+        if (x == null) return null;
         return self.f(x);
     }
 
@@ -424,7 +425,8 @@ pub const TakeWhile(I: type) = struct {
 
     pub fn next(self: *Self) ?Item(I) {
         if (self.done) return null;
-        const x = self.src.next() orelse return null;
+        const x = self.src.next();
+        if (x == null) return null;
         if (self.f(x)) return x;
         self.done = true;
         return null;
@@ -492,7 +494,8 @@ pub const Enumerate(I: type) = struct {
     i: usize = 0,
 
     pub fn next(self: *Self) ?Indexed(Item(I)) {
-        const x = self.src.next() orelse return null;
+        const x = self.src.next();
+        if (x == null) return null;
         const exit_value: ?Indexed(Item(I)) = .{ .index = self.i, .value = x };
         self.i += 1;
         return exit_value;
@@ -522,8 +525,10 @@ pub const Zip(I: type, J: type) = struct {
     b: J,
 
     pub fn next(self: *Self) ?Pair(Item(I), Item(J)) {
-        const x = self.a.next() orelse return null;
-        const y = self.b.next() orelse return null;
+        const x = self.a.next();
+        if (x == null) return null;
+        const y = self.b.next();
+        if (y == null) return null;
         return .{ .a = x, .b = y };
     }
 

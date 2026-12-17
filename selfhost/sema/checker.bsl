@@ -237,9 +237,11 @@ fn main_result(t: *types.Type) bool {
 
 fn find_main(c: *Checker) void {
     if (c.w.opts.tests) return;
-    const s = own_symbol(c, "main") orelse return;
+    const s = own_symbol(c, "main");
+    if (s == null) return;
     if (s.kind != .fn_) return;
-    const f = s.func orelse return;
+    const f = s.func;
+    if (f == null) return;
     const t = (f.ty orelse return).data.function;
     const ok_ret = switch (t.ret.data) {
         .void_, .noreturn, .error_ => true,
@@ -473,7 +475,8 @@ pub const World = struct {
 
     // 给刚报的那条加一个改法（刚报的被 @allow 消掉了就不加）
     pub fn fix(self: *World, title: []const u8, edits: []const Edit) void {
-        const i = self.last orelse return;
+        const i = self.last;
+        if (i == null) return;
         self.diags.items[i].fixes.push(self.a, .{ .title, .edits = mem.dupe(self.a, Edit, edits).! }).!;
     }
 
@@ -483,7 +486,8 @@ pub const World = struct {
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
-        const i = self.last orelse return;
+        const i = self.last;
+        if (i == null) return;
         self.diags.items[i].notes.push(self.a, .{ .span, .message }).!;
     }
 
@@ -565,7 +569,8 @@ pub const World = struct {
 
     // 这条警告在不在哪个 @allow 管的范围里
     pub fn allowed(self: *const World, code: []const u8, span: Span) bool {
-        const k = warning_kind(code) orelse return false;
+        const k = warning_kind(code);
+        if (k == null) return false;
         if (span.unit == no_unit) return false;
         for x in self.allows[span.unit].items {
             if ((x.kinds >> (k as u5)) & 1 != 0 and x.begin <= span.begin and span.begin < x.end) return true;

@@ -184,7 +184,8 @@ pub const Endpoint = struct {
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) !void {
         while (#atomic_load(&self.stopping, .acquire) == 0) {
-            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; }) orelse break;
+            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; });
+            if (body == null) break;
             self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
         }
         self.group.wait();
@@ -324,10 +325,11 @@ pub const Endpoint = struct {
             }
             return;
         }
-        const id = env.id orelse { if (!handed) {
+        const id = env.id;
+        if (id == null) { if (!handed) {
             arena.deinit();
             mem.destroy(self.a, arena);
-        } return; }; // 没有 id 也没有方法：不认识的，不回
+        } return; } // 没有 id 也没有方法：不认识的，不回
         const n = fmt.parse_int(i64, id.text, 10) catch { if (!handed) {
             arena.deinit();
             mem.destroy(self.a, arena);
@@ -336,10 +338,11 @@ pub const Endpoint = struct {
         var g = self.state_lock.lock(self.fs);
         waiter = self.pending.remove(n);
         g.deinit();
-        const wt = waiter orelse { if (!handed) {
+        const wt = waiter;
+        if (wt == null) { if (!handed) {
             arena.deinit();
             mem.destroy(self.a, arena);
-        } return; };
+        } return; }
         if (env.error_) |eo| {
             wt.code = eo.code;
             wt.message = mem.dupe(self.a, u8, eo.message) catch &.{};
@@ -357,9 +360,11 @@ pub const Endpoint = struct {
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
     fn cancel_from(self: *Endpoint, msg: *const Message) !void {
         const p = msg.params(CancelParams) catch return;
-        const target = p.id orelse p.request_id orelse return;
+        const target = p.id orelse p.request_id;
+        if (target == null) return;
         var g = self.state_lock.lock(self.fs);
-        const req = self.running.get(target.text) orelse { g.deinit(); return; };
+        const req = self.running.get(target.text);
+        if (req == null) { g.deinit(); return; }
         req.canceled = true;
         if (req.ticket) |t| self.group.cancel_unit(t);
         g.deinit();
@@ -556,7 +561,8 @@ const Echo = struct {
         self.pending.append_slice(self.a, bytes) catch return error.out_of_memory;
         var src = io.BytesReader.init(self.pending.items);
         var r = framing.Reader{ .r = src.reader() };
-        const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; }) orelse { r.deinit(self.a); return; }; // 一条还没写完
+        const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; });
+        if (body == null) { r.deinit(self.a); return; } // 一条还没写完
         var arena = mem.Arena.init(self.a);
         const run_write: Fn() !void = || => {
             const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;

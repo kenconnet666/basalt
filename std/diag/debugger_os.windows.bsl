@@ -70,7 +70,8 @@ fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
 }
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    const w = wide(a, path) orelse return null;
+    const w = wide(a, path);
+    if (w == null) return null;
     const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
     if (h == -1) { mem.free(a, w); return null; };
     const run_os_read_file: Fn() ?[]u8 = || => {
@@ -107,7 +108,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         cmd.push(a, ' ') catch { cmd.deinit(a); return error.out_of_memory; };
         cmd.append_slice(a, args) catch { cmd.deinit(a); return error.out_of_memory; };
     }
-    const wcmd = wide(a, cmd.items) orelse { cmd.deinit(a); return error.launch_failed; };
+    const wcmd = wide(a, cmd.items);
+    if (wcmd == null) { cmd.deinit(a); return error.launch_failed; }
     var si: [112]u8 = undefined; // STARTUPINFOEXW
     for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
@@ -518,11 +520,13 @@ fn unload_dll(d: *Debugger, base: u64) void {
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     const a = d.a;
-    const bytes = os_read_file(a, exe) orelse return error.launch_failed;
+    const bytes = os_read_file(a, exe);
+    if (bytes == null) return error.launch_failed;
     d.files.push(a, bytes) catch return error.out_of_memory;
     d.image = pe.parse(a, bytes) catch return error.launch_failed;
     if (!d.image.!.has_pdb) return error.no_symbols;
-    const pdb_bytes = os_read_file(a, d.image.!.pdb_path) orelse return error.no_symbols;
+    const pdb_bytes = os_read_file(a, d.image.!.pdb_path);
+    if (pdb_bytes == null) return error.no_symbols;
     d.files.push(a, pdb_bytes) catch return error.out_of_memory;
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
@@ -535,26 +539,30 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
     const img = &d.image.!;
     const db = &d.pdb.!;
     if (addr < d.base or addr - d.base > 0xffffffff) return false;
-    const spot = img.locate(#trunc(u32, addr - d.base)) orelse return false;
+    const spot = img.locate(#trunc(u32, addr - d.base));
+    if (spot == null) return false;
     return db.lookup_frames(out, spot.isect, spot.off, frames) catch false;
 }
 
 fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     if (d.image == null) return null;
-    const rva = d.image.!.rva_of(isect, off) orelse return null;
+    const rva = d.image.!.rva_of(isect, off);
+    if (rva == null) return null;
     return d.base + rva;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (d.pdb == null) return error.no_symbols;
-    const spot = (d.pdb.!.find_function(name) catch return error.no_symbols) orelse return null;
+    const spot = (d.pdb.!.find_function(name) catch return error.no_symbols);
+    if (spot == null) return null;
     return addr_of(d, spot.isect, spot.off);
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: List(Spot) = .{};
-    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) orelse { spots.deinit(a); return null; };
+    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; });
+    if (spot == null) { spots.deinit(a); return null; }
     for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch { spots.deinit(a); return error.out_of_memory; };
     }
@@ -602,9 +610,11 @@ fn cv_register(code: u16) ?usize {
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
-    const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
+    const spot = s.image.!.locate(#trunc(u32, pc_now - s.base));
+    if (spot == null) return error.not_found;
     const db = &s.pdb.!;
-    const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) orelse return error.not_found;
+    const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols);
+    if (found == null) return error.not_found;
     var vals: List(LocalValue) = .{};
     var regs: ?unwind.Regs = null;
     for l in found.items {
@@ -615,7 +625,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         const ti = if (ref) db.type_info(out, index) catch return error.no_symbols else info;
         if (l.reg) |code| {
             if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
-            const ri = cv_register(code) orelse continue;
+            const ri = cv_register(code);
+            if (ri == null) continue;
             if (regs == null) regs = try os_regs(d);
             const bits = regs.!.r[ri];
             if (ref and bits == 0) continue;
@@ -626,7 +637,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         var base: u64 = 0;
         if (l.base_reg) |code| {
             if (code < 328 or code >= 344) continue; // 地址只接受 64 位通用寄存器
-            const ri = cv_register(code) orelse continue;
+            const ri = cv_register(code);
+            if (ri == null) continue;
             if (ri == 4) {
                 base = rsp;
             } else if (ri == 5) {
@@ -644,7 +656,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 else => continue,
             };
         }
-        const slot = local_address(d, base, l.offset, l.indirect) orelse continue;
+        const slot = local_address(d, base, l.offset, l.indirect);
+        if (slot == null) continue;
         const addr = if (ref) local_address(d, slot, 0, 0) orelse continue else slot;
         vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, index)) catch return error.out_of_memory;
     }
@@ -665,8 +678,10 @@ pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
 pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;
     if (entry < d.base) return null;
-    const spot = d.image.!.locate(#trunc(u32, entry - d.base)) orelse return null;
-    const off = (d.pdb.!.next_row_after(spot.isect, spot.off) catch return error.no_symbols) orelse return null;
+    const spot = d.image.!.locate(#trunc(u32, entry - d.base));
+    if (spot == null) return null;
+    const off = (d.pdb.!.next_row_after(spot.isect, spot.off) catch return error.no_symbols);
+    if (off == null) return null;
     return addr_of(d, spot.isect, off);
 }
 

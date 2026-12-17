@@ -159,7 +159,8 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
 pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
-    const block = GetEnvironmentStringsW() orelse return;
+    const block = GetEnvironmentStringsW();
+    if (block == null) return;
     var i: usize = 0;
     while (block[i] != 0) {
         var n: usize = 0;
@@ -306,7 +307,8 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
 
 // 空的、INVALID_HANDLE_VALUE 都算没有
 fn no_handle(h: ?*anyopaque) bool {
-    const p = h orelse return true;
+    const p = h;
+    if (p == null) return true;
     return #int_from_ptr(p) == ~(0 as usize);
 }
 

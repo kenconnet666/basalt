@@ -41,7 +41,8 @@ fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
         const command = (input.read_line(&line) catch |e| {
             log.err($"reading debugger input: {#error_name(e)}");
             return 1;
-        }) orelse return 0;
+        });
+        if (command == null) return 0;
         const result = cli.execute(command) catch |e| {
             log.err($"debugger: {#error_name(e)}");
             return 1;
@@ -58,11 +59,12 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     const dir = toolchain.install_dir(al);
-    const lldb = toolchain.lldb(al, dir, false) orelse {
+    const lldb = toolchain.lldb(al, dir, false);
+    if (lldb == null) {
         log.err("can't find lldb in the toolchain");
         arena.deinit();
         return 1;
-    };
+    }
     var argv: List([]const u8) = .{};
     argv.push(al, lldb).!;
     if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| {

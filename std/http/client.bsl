@@ -36,7 +36,8 @@ pub const Url = struct {
 
 // scheme://[用户@]主机[:端口][/路径][?查询][#片段]；端口默认 http 80、https 443
 pub fn parse_url(s: []const u8) !Url {
-    const sep = s.index_of("://") orelse return error.bad_url;
+    const sep = s.index_of("://");
+    if (sep == null) return error.bad_url;
     const scheme = s[0..sep];
     if (scheme.len == 0) return error.bad_url;
     var rest = s[sep + 3 ..];
@@ -49,7 +50,8 @@ pub fn parse_url(s: []const u8) !Url {
     var url = Url{ .scheme, .host = authority, .port = 0, .target };
     var port_text: []const u8 = "";
     if (authority.len > 0 and authority[0] == '[') {
-        const close = authority.index_of_byte(']') orelse return error.bad_url;
+        const close = authority.index_of_byte(']');
+        if (close == null) return error.bad_url;
         url.host = authority[1..close];
         url.ipv6 = true;
         if (close + 1 < authority.len) {
@@ -205,7 +207,8 @@ pub const Client = struct {
             sock = io.TcpStream.connect(self.io, addr) catch continue;
             break;
         }
-        const s = sock orelse { mem.free(self.a, addrs); return error.connect_failed; };
+        const s = sock;
+        if (s == null) { mem.free(self.a, addrs); return error.connect_failed; }
         const resp = mem.create(self.a, Response) catch {
             s.close(self.io);
             mem.free(self.a, addrs);
@@ -280,7 +283,8 @@ pub const Client = struct {
         cw.flush() catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {
-            const head_text = (try resp.input.read_head()) orelse return error.truncated;
+            const head_text = (try resp.input.read_head());
+            if (head_text == null) return error.truncated;
             resp.stale = false;
             try parse_response(head_text, &resp.head);
             if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;

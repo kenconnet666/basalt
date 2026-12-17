@@ -56,7 +56,8 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ").!}").!);
     const idx = api.create_index(0, 0);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
-    const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure) orelse { const exit_value = out; api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; }; // 不跳过函数体：static inline 要看得到定义
+    const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure);
+    if (tu == null) { const exit_value = out; api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; } // 不跳过函数体：static inline 要看得到定义
     if (out.failure != null) { const exit_value = out; api.dispose_translation_unit(tu); api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; };
     var heads = Heads{ .a, .api };
     api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
@@ -453,15 +454,18 @@ const Tr = struct {
                     why.* = "a function pointer without a prototype";
                     return null;
                 }
-                const e = self.ty(pe, why) orelse return null;
+                const e = self.ty(pe, why);
+                if (e == null) return null;
                 return fmt.alloc_print(a, $"?*{cq}{e}").!;
             },
             T.constant_array => {
-                const e = self.ty(api.get_array_element_type(t), why) orelse return null;
+                const e = self.ty(api.get_array_element_type(t), why);
+                if (e == null) return null;
                 return fmt.alloc_print(a, $"[{api.get_array_size(t)}]{e}").!;
             },
             T.incomplete_array => {
-                const e = self.ty(api.get_array_element_type(t), why) orelse return null;
+                const e = self.ty(api.get_array_element_type(t), why);
+                if (e == null) return null;
                 return fmt.alloc_print(a, $"?[*]{e}").!;
             },
             T.record => return self.record(api.get_type_declaration(t)),
@@ -494,11 +498,13 @@ const Tr = struct {
         s.append_slice(self.a, "?*fn (").!;
         const n = api.get_num_arg_types(fp);
         for i in [0..non_neg(n)) {
-            const p = self.ty(api.get_arg_type(fp, i as u32), why) orelse return null;
+            const p = self.ty(api.get_arg_type(fp, i as u32), why);
+            if (p == null) return null;
             if (i != 0) s.append_slice(self.a, ", ").!;
             s.append_slice(self.a, p).!;
         }
-        const r = self.ty(api.get_result_type(fp), why) orelse return null;
+        const r = self.ty(api.get_result_type(fp), why);
+        if (r == null) return null;
         s.append_slice(self.a, fmt.alloc_print(self.a, $") {r}").!).!;
         return s.to_owned_slice(self.a).!;
     }
@@ -653,10 +659,11 @@ const Tr = struct {
             return "";
         }
         var why: []const u8 = "";
-        const t = self.ty(u, &why) orelse {
+        const t = self.ty(u, &why);
+        if (t == null) {
             self.skip(cn, why);
             return "";
-        };
+        }
         if (t == name) {
             self.typedefs.put(a, k, name).!;
             return name;
@@ -744,21 +751,23 @@ const Tr = struct {
         }
         var why: []const u8 = "";
         const rt = api.get_result_type(ft);
-        const ret = self.ty(rt, &why) orelse {
+        const ret = self.ty(rt, &why);
+        if (ret == null) {
             self.skip(cname, why);
             return;
-        };
+        }
         var ps: List(Param) = .{};
         var pnames: Set([]const u8) = .{};
         const np = api.get_num_arg_types(ft);
         for i in [0..non_neg(np)) {
             const pt = api.get_arg_type(ft, i as u32);
-            const t = self.ty(pt, &why) orelse {
+            const t = self.ty(pt, &why);
+            if (t == null) {
                 self.skip(cname, why);
                 pnames.deinit(a);
                 ps.deinit(a);
                 return;
-            };
+            }
             var pn = if (i < non_neg(api.cursor_get_num_arguments(fd))) self.spelling(api.cursor_get_argument(fd, i as u32)) else "";
             if (pn.len == 0) pn = fmt.alloc_print(a, $"p{i}").!;
             if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_").!;
@@ -872,10 +881,11 @@ const Tr = struct {
             return;
         }
         var why: []const u8 = "";
-        const t = self.ty(api.get_cursor_type(vd), &why) orelse {
+        const t = self.ty(api.get_cursor_type(vd), &why);
+        if (t == null) {
             self.skip(cn, why);
             return;
-        };
+        }
         const name = self.name_of(cn);
         if (!self.claim(name)) {
             self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken").!);
@@ -950,11 +960,12 @@ const Tr = struct {
                     }
                 }
             }
-            const l = line orelse {
+            const l = line;
+            if (l == null) {
                 self.skip(cn, "a macro that isn't a number or a string");
                 if (r != null) api.eval_result_dispose(r);
                 continue;
-            };
+            }
             _ = self.claim(name);
             self.emit(l);
             if (r != null) api.eval_result_dispose(r);
@@ -975,8 +986,10 @@ import ..platform;
 test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    const dir = toolchain.compiler_dir(a) orelse { arena.deinit(); return; }; // 不经 basalt 跑时没有
-    const tc = toolchain.find(a, dir) orelse { arena.deinit(); return error.not_found; };
+    const dir = toolchain.compiler_dir(a);
+    if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
+    const tc = toolchain.find(a, dir);
+    if (tc == null) { arena.deinit(); return error.not_found; }
     var cl = clang.Clang.open(a, tc.root) orelse { arena.deinit(); return error.not_found; };
     const run_checks: Fn() !void = || => {
         const root = load_root(tc.runtime);

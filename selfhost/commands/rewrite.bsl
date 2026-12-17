@@ -26,7 +26,8 @@ fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
     if (paths.items.len > 1) return;
     const dir: []const u8 = if (paths.items.len == 0) "." else paths.items[0];
     if (paths.items.len == 0) paths.push(al, dir).!;
-    const ms = workspace.members(al, dir) orelse return;
+    const ms = workspace.members(al, dir);
+    if (ms == null) return;
     paths.clear();
     for m in ms { paths.push(al, io.path.join(al, dir, m).!).!; }
 }
@@ -52,11 +53,12 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             failed += 1;
             continue;
         };
-        const r = (format.format(al, text) catch null) orelse {
+        const r = (format.format(al, text) catch null);
+        if (r == null) {
             io.eprintln($"error: {f} has syntax errors (basalt build shows them); left as it is");
             failed += 1;
             continue;
-        };
+        }
         if (r == text) continue;
         changed += 1;
         if (check) {
@@ -177,13 +179,15 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const self = ctx as *Fixes;
     const mine: Fn(u32) bool = |unit| => unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
     for d in p.diags.items { // 语法报的（缺的 ';'）
-        const f = d.fix orelse continue;
+        const f = d.fix;
+        if (f == null) continue;
         if (!self.wants(d.code)) continue;
         for u in p.units.items {
             if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external) self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
         }
     }
-    const world = w orelse return;
+    const world = w;
+    if (world == null) return;
     for d in world.diags.items {
         if (!self.wants(d.code)) continue;
         for f in d.fixes.items {

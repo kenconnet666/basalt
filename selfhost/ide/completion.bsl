@@ -54,7 +54,8 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
         while (ls < bol) {
             const m = lexer.block_mark(text, ls);
             if (m == .open) depth += 1 else if (m == .close and depth > 0) depth -= 1;
-            const eol = text[ls..].index_of("\n") orelse break;
+            const eol = text[ls..].index_of("\n");
+            if (eol == null) break;
             ls += eol as u32 + 1;
         }
         if (depth > 0) return .none;
@@ -90,7 +91,8 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
     for d in m.decls {
         if (d.data != .fn_decl or start < d.span.begin or start > d.span.end) continue;
         const fd = d.data.fn_decl;
-        const body = fd.body orelse continue;
+        const body = fd.body;
+        if (body == null) continue;
         var nodes: List(*ast.Node) = .{};
         ast.walk(a, body, &nodes).!;
         var i = nodes.items.len;

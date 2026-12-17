@@ -145,10 +145,11 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) !Thread(#return_t
     mem.copy(b.name[0..b.name_len], opts.name[0..b.name_len]);
     b.name[b.name_len] = 0;
     const stack = if (opts.stack_size > 0) opts.stack_size else default_stack_size;
-    const handle = os_spawn(Block(F, A, #return_type(F)), b, stack) orelse {
+    const handle = os_spawn(Block(F, A, #return_type(F)), b, stack);
+    if (handle == null) {
         mem.destroy(a, b);
         return error.system_resources;
-    };
+    }
     return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
 }
 

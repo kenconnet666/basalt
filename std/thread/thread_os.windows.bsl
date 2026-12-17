@@ -3,7 +3,8 @@
 // 起一个线程跑 B.win_entry(b)；stack 是保留的栈（STACK_SIZE_PARAM_IS_A_RESERVATION：不整块提交）。返回 HANDLE，起不了是 null
 pub fn os_spawn(B: type, b: *B, stack: usize) ?usize {
     const entry: *fn (?*anyopaque) u32 = B.win_entry;
-    const h = CreateThread(null, stack, entry, b, 0x10000, null) orelse return null;
+    const h = CreateThread(null, stack, entry, b, 0x10000, null);
+    if (h == null) return null;
     return #int_from_ptr(h);
 }
 

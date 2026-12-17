@@ -235,7 +235,8 @@ pub const Evented = struct {
     }
 
     fn on_loop(self: *Evented) bool {
-        const cur = current_loop orelse return false;
+        const cur = current_loop;
+        if (cur == null) return false;
         return cur == self;
     }
 

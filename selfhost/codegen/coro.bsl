@@ -92,7 +92,8 @@ fn current_slot(e: *Emitter) ?*llvm.Value {
 }
 
 fn set_current(e: *Emitter, frame: ?*llvm.Value) void {
-    const g = current_slot(e) orelse return;
+    const g = current_slot(e);
+    if (g == null) return;
     _ = e.api.build_store(e.b, frame orelse e.null_ptr(), g);
 }
 
@@ -204,7 +205,8 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
     _ = api.build_store(e.b, e.i32_const(#trunc(u32, waiter_off)), at(e, frame, waiter_at_at));
     if (f.promise) |t| _ = api.build_store(e.b, e.null_ptr(), api.build_struct_gep2(e.b, e.struct_type(t), at(e, frame, promise_offset(e, pt)), e.field_slot(t, 1), "")); // 还没人等它
     for p, i in f.params, [0..) {
-        const off = slots[i] orelse continue;
+        const off = slots[i];
+        if (off == null) continue;
         const k = info.first[i];
         const v: Val = switch (e.cat(p.ty)) {
             .scalar, .aggregate => .{ .a = api.get_param(info.func, k) }, // 结构体、数组：调用方给的地址，拷进帧
@@ -411,8 +413,10 @@ fn call_slot(e: *Emitter, h: *llvm.Value, off: u64, mode: u32) void {
 
 // 协程里的 return：值写进 promise 的第 0 个字段（任务、流）；生成器没有返回值
 pub fn result_slot(e: *Emitter) ?*llvm.Value {
-    const c = e.coro orelse return e.sret;
-    const t = c.task orelse return null;
+    const c = e.coro;
+    if (c == null) return e.sret;
+    const t = c.task;
+    if (t == null) return null;
     return e.api.build_struct_gep2(e.b, e.struct_type(t), c.promise, e.field_slot(t, 0), "");
 }
 
@@ -527,7 +531,8 @@ const Crossing = struct {
             pred[i] = .{};
         }
         for b, i in blocks.items, [0..) {
-            const t = api.get_basic_block_terminator(b) orelse continue;
+            const t = api.get_basic_block_terminator(b);
+            if (t == null) continue;
             for k in [0 .. api.get_num_successors(t) as usize) {
                 const j = x.index.get(api.get_successor(t, k as u32)).!;
                 succ[i].push(al, j).!;

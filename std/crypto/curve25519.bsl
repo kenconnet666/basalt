@@ -447,7 +447,8 @@ pub const Ed25519 = struct {
         var s: [4]u64 = undefined;
         limbs_le(&s, sig[32..64]);
         if (!less(&s, &ell)) return error.bad_encoding;
-        const a = pt_decode(&public_key) orelse return error.bad_encoding;
+        const a = pt_decode(&public_key);
+        if (a == null) return error.bad_encoding;
         var rbytes: [32]u8 = undefined;
         for i in [0..32) { rbytes[i] = sig[i]; }
         _ = pt_decode(&rbytes) orelse return error.bad_encoding;

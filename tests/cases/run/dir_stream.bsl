@@ -11,19 +11,22 @@ extern fn dup2(old: i32, new_fd: i32) i32;
 extern fn close(fd: i32) i32;
 
 pub fn main() void {
-    const d = posix.dir_open(".") orelse #panic("open directory");
+    const d = posix.dir_open(".");
+    if (d == null) #panic("open directory");
     var flag: i32 = 0;
     var dots: usize = 0;
     while (true) {
         if (posix.touch_path("") == 0 or posix.errno() == 0) #panic("missing error");
-        const name = posix.dir_next(d, &flag) orelse break;
+        const name = posix.dir_next(d, &flag);
+        if (name == null) break;
         const s = c.span(name);
         if (s == "." or s == "..") dots += 1;
     }
     if (posix.errno() != 0 or dots != 2) #panic("end of directory");
 
     // 用非目录替换刚打开的流的描述符，让首次读取稳定返回 ENOTDIR。
-    const bad = posix.dir_open(".") orelse #panic("open second directory");
+    const bad = posix.dir_open(".");
+    if (bad == null) #panic("open second directory");
     const fd = posix.open("/dev/null", 0, 0);
     if (fd < 0) #panic("open null");
     if (dup2(fd, dirfd(bad)) < 0) #panic("dup2");

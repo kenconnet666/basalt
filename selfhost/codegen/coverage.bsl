@@ -56,7 +56,8 @@ fn on(e: *Emitter, unit: u32) bool {
 
 // 函数开头：插计数的文件里、体也在这个文件里的（贴进来的另算）
 pub fn begin(e: *Emitter, f: *hir.Function) void {
-    const body = f.body orelse return;
+    const body = f.body;
+    if (body == null) return;
     if (!on(e, f.unit) or body.span.unit != f.unit) return;
     const a = e.names.allocator();
     var len: usize = 0;
@@ -120,7 +121,8 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
 
 // 条件是 #unpredictable(c)（或者分支体里 #branch_hint(.unpredictable) 换算来的）：跳转标 !unpredictable
 fn hint(e: *Emitter, br: *llvm.Value, cond: ?*hir.Expr) void {
-    const x = cond orelse return;
+    const x = cond;
+    if (x == null) return;
     if (x.data == .intrinsic and x.data.intrinsic.op == .unpredictable) e.mark_unpredictable(br);
 }
 

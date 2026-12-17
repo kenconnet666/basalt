@@ -542,7 +542,8 @@ const Control = struct {
         var g = self.gate.lock();
         while (true) {
             while (self.pending == null and !self.closing) self.ready.wait(&g);
-            const body = self.pending orelse break;
+            const body = self.pending;
+            if (body == null) break;
             self.pending = null;
             self.ready.signal();
             var scratch = mem.Arena.init(mem.c_allocator());
@@ -570,7 +571,8 @@ pub fn run(a: mem.Allocator) u8 {
     const run_run: Fn() u8 = || => {
         while (true) {
             var scratch = mem.Arena.init(a);
-            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) orelse { scratch.deinit(); break; };
+            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; });
+            if (body == null) { scratch.deinit(); break; }
             const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
             if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
             scratch.deinit();

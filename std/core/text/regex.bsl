@@ -422,7 +422,8 @@ const Vec(T: type) = struct {
     }
 
     fn grow(self: *Self, need: usize) !void {
-        const a = self.a orelse return error.too_big;
+        const a = self.a;
+        if (a == null) return error.too_big;
         var cap = if (self.cap < 16) 16 else self.cap * 2;
         if (cap < need) cap = need;
         const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
@@ -432,7 +433,8 @@ const Vec(T: type) = struct {
 
     // 交出装着的（按长度重新分配）；之后是空的
     fn to_owned(self: *Self) ![]T {
-        const a = self.a orelse return error.too_big;
+        const a = self.a;
+        if (a == null) return error.too_big;
         const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
         self.cap = 0;
@@ -797,7 +799,8 @@ const Parser = struct {
         } else if (text.ascii.eql_ignore_case(name, "any")) {
             try self.set.push(.{ .lo = 0, .hi = max_cp });
         } else {
-            const id = text.script_id(name) orelse return error.syntax;
+            const id = text.script_id(name);
+            if (id == null) return error.syntax;
             var it = text.script_table();
             while (it.next()) |r| {
                 if (r.value == id) (try add_merged(&self.set, r.lo, r.hi));

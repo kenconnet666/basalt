@@ -402,7 +402,8 @@ fn fp_at(e: *Emitter, ir: *llvm.Type, ir_off: u64) ?*llvm.Type {
 fn sse_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *llvm.Type {
     const api = e.api;
     const dbl = api.double_type_in_context(e.ctx);
-    const t0 = fp_at(e, ir, ir_off) orelse return dbl;
+    const t0 = fp_at(e, ir, ir_off);
+    if (t0 == null) return dbl;
     if (t0 == dbl) return dbl;
     const rest = e.size_of(src) - at;
     const t0_size = e.alloc_size(t0);
@@ -454,7 +455,8 @@ fn promotable(t: *Type) ?bool {
 }
 
 fn extend_arg(t: *Type, ct: *llvm.Type) ?Arg {
-    const sg = promotable(t) orelse return null;
+    const sg = promotable(t);
+    if (sg == null) return null;
     return .{ .kind = .extend, .coerce = ct, .sext = sg, .zext = !sg };
 }
 
@@ -1195,7 +1197,8 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
             var fs: List(Field) = .{};
             if (!fields(e, t, &fs)) { fs.deinit(e.a); return false; };
             for f in fs.items {
-                const ft = f.ty orelse { fs.deinit(e.a); return false; };
+                const ft = f.ty;
+                if (ft == null) { fs.deinit(e.a); return false; }
                 if (!fp_pair(e, ft, off + f.off, fp)) { fs.deinit(e.a); return false; };
             }
             fs.deinit(e.a);
@@ -1516,7 +1519,8 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
             res = if (dst != null and e.cat(ret_type) == .aggregate) dst.! else e.new_slot(ret_type, "cret");
             c_store(e, l.ret.coerce.!, false, false, &.{ci}, res.!, ret_type);
         }
-        const r = res orelse return .{};
+        const r = res;
+        if (r == null) return .{};
         if (e.cat(ret_type) == .aggregate) {
             if (dst) |d| {
                 if (d != r) e.store(d, ret_type, .{ .a = r });
@@ -1620,7 +1624,8 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern) return e.declare(f).func;
-    const l = lower(e, sig, false) orelse return e.declare(f).func;
+    const l = lower(e, sig, false);
+    if (l == null) return e.declare(f).func;
     // 两边传法一样（每个参数、返回值都直接传、不是要扩展的小整数，IR 的原型也一样）：不用转接，直接给函数本身——
     // 经 *fn 的 #tail 一路尾调用下去要这样（转接函数里的那次调用不是尾调用）。只比原型不够：SysV 按值压栈的结构体在 IR 里也是 ptr
     const impl = e.declare(f);

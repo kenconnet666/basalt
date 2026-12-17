@@ -13,7 +13,8 @@ const Budget = struct {
             return null;
         }
         self.available -= 1;
-        const p = mem.c_allocator().alloc(size, align) orelse return null;
+        const p = mem.c_allocator().alloc(size, align);
+        if (p == null) return null;
         self.outstanding += 1;
         return p;
     }

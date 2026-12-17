@@ -613,7 +613,8 @@ const Dumper = struct {
     }
 
     fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) !void {
-        const cp = c orelse return;
+        const cp = c;
+        if (cp == null) return;
         try self.begin(d, role);
         try self.name_at(cp.name, cp.span);
         try self.flag(cp.by_ref, "ref");

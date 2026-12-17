@@ -142,7 +142,8 @@ pub fn main() !void {
     for i in [0..65536) {
         const bits = i as u16;
         const x = #bit_cast(bf16, bits);
-        const y = roundtrip(x) orelse return error.lost;
+        const y = roundtrip(x);
+        if (y == null) return error.lost;
         const actual = #bit_cast(u16, y);
         if ((bits & 0x7fff) > 0x7f80) {
             if ((actual & 0x7fff) <= 0x7f80) return error.lost_nan;

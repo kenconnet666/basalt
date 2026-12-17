@@ -897,7 +897,8 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
         var it = chars(s);
         while (true) {
             const start = it.pos;
-            const cp = it.next() orelse break;
+            const cp = it.next();
+            if (cp == null) break;
             if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
                 try push_utf8(a, &out, 0x3C2);
                 continue;
@@ -1021,7 +1022,8 @@ const Folded = struct {
             }
             self.seq = null;
         }
-        const cp = self.it.next() orelse return null;
+        const cp = self.it.next();
+        if (cp == null) return null;
         if (cp < 0x80) return if (cp >= 'A' and cp <= 'Z') cp + 32 else cp;
         if (map_lookup(fold_table, cp)) |seq| {
             self.seq = seq;

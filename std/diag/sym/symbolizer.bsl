@@ -63,7 +63,8 @@ const ElfImage = struct {
 
     // 只接受和映像相符的独立文件，调试段借用的字节一直保留到 deinit。
     fn try_debug(self: *ElfImage, a: mem.Allocator, file: []const u8, checksum: ?u32, id: []const u8) bool {
-        const bytes = os_read_file(a, file) orelse return false;
+        const bytes = os_read_file(a, file);
+        if (bytes == null) return false;
         const orig = &self.image.!;
         const debug = elf.parse(bytes) catch { mem.free(a, bytes); return false; };
         if (debug.machine != orig.machine or debug.is64 != orig.is64 or debug.order != orig.order or
@@ -105,7 +106,8 @@ const ElfImage = struct {
         const id = img.build_id();
         if (id.len == 0) return;
         var path_buf: [160]u8 = undefined;
-        const debug_path = elf.debug_path(&path_buf, id) orelse return;
+        const debug_path = elf.debug_path(&path_buf, id);
+        if (debug_path == null) return;
         _ = self.try_debug(a, debug_path, null, id);
     }
 
@@ -131,8 +133,10 @@ const ElfImage = struct {
         }
         // 压缩的 DWARF 仍交给平台后备，避免只返回函数名而遮住它能恢复的源码行。
         if (self.compressed) return false;
-        const img = self.image orelse return false;
-        const name = img.function_at(relative) orelse return false;
+        const img = self.image;
+        if (img == null) return false;
+        const name = img.function_at(relative);
+        if (name == null) return false;
         const owned = mem.dupe(out, u8, name) catch return false;
         frames.push(out, .{ .func = owned }) catch {
             mem.free(out, owned);
@@ -193,7 +197,8 @@ pub const Symbolizer = struct {
             const w = &self.win.!;
             if (at < w.base or at - w.base > 0xffffffff) return false; // 映像外面的地址（系统库、栈、堆）
             const rva = #trunc(u32, at - w.base);
-            const spot = w.image.locate(rva) orelse return false;
+            const spot = w.image.locate(rva);
+            if (spot == null) return false;
             return w.pdb.lookup_frames(out, spot.isect, spot.off, frames) catch false;
         }
         if (self.elf_img) |*img| {
@@ -216,12 +221,14 @@ pub const Symbolizer = struct {
         const path = mem.dupe(self.a, u8, mapped.path) catch { mem.free(self.a, buf); return false; };
         mem.free(self.a, buf);
         mapped.path = path;
-        const bytes = os_read_file(self.a, path) orelse { mem.free(self.a, path); return false; };
-        const loaded = ElfImage.open(self.a, bytes, mapped.bias, path) orelse {
+        const bytes = os_read_file(self.a, path);
+        if (bytes == null) { mem.free(self.a, path); return false; }
+        const loaded = ElfImage.open(self.a, bytes, mapped.bias, path);
+        if (loaded == null) {
             mem.free(self.a, bytes);
             mem.free(self.a, path);
             return false;
-        };
+        }
         if (self.shared) |*cached| cached.deinit(self.a);
         self.shared = .{ .mapping = mapped, .bytes, .loaded };
         return self.shared.!.loaded.lookup(out, at, frames);
@@ -229,18 +236,22 @@ pub const Symbolizer = struct {
 
     fn load(self: *Symbolizer) !void {
         if (posix.darwin) return self.load_macho(); // macOS：Mach-O，调试信息在 dsymutil 收进的 .dSYM 里
-        const exe = os_read_exe(self.a) orelse return error.no_image;
+        const exe = os_read_exe(self.a);
+        if (exe == null) return error.no_image;
         self.files.push(self.a, exe) catch { mem.free(self.a, exe); return error.out_of_memory; };
         if (builtin.os == .windows) {
             var image = pe.parse(self.a, exe) catch return error.no_image;
             if (!image.has_pdb) { image.deinit(self.a); return error.no_debug_info; };
-            const bytes = os_read_file(self.a, image.pdb_path) orelse { image.deinit(self.a); return error.no_debug_info; };
+            const bytes = os_read_file(self.a, image.pdb_path);
+            if (bytes == null) { image.deinit(self.a); return error.no_debug_info; }
             self.files.push(self.a, bytes) catch { mem.free(self.a, bytes); image.deinit(self.a); return error.out_of_memory; };
-            const base = os_main_base() orelse { image.deinit(self.a); return error.no_image; };
+            const base = os_main_base();
+            if (base == null) { image.deinit(self.a); return error.no_image; }
             const db = Pdb.open(self.a, bytes) catch { image.deinit(self.a); return error.no_debug_info; };
             self.win = .{ .base, .image, .pdb = db };
         } else {
-            const bias = os_main_base() orelse return error.no_image;
+            const bias = os_main_base();
+            if (bias == null) return error.no_image;
             self.elf_img = ElfImage.open(self.a, exe, bias, null) orelse return error.no_image;
         }
     }
@@ -248,7 +259,8 @@ pub const Symbolizer = struct {
     // macOS：可执行文件旁边的 <名字>.dSYM/Contents/Resources/DWARF/<名字>（Mach-O，DWARF 在 __DWARF 段里）；地址是链接时的，运行时加 dyld 给的 slide
     fn load_macho(self: *Symbolizer) !void {
         if (!posix.darwin) return error.no_image;
-        const path = os_exe_path(self.a) orelse return error.no_image;
+        const path = os_exe_path(self.a);
+        if (path == null) return error.no_image;
         self.files.push(self.a, path) catch { mem.free(self.a, path); return error.out_of_memory; };
         var base: usize = path.len;
         while (base > 0 and path[base - 1] != '/') base -= 1;
@@ -266,7 +278,8 @@ pub const Symbolizer = struct {
             dsym[n] = c;
             n += 1;
         }
-        const bytes = os_read_file(self.a, dsym[0..n]) orelse { mem.free(self.a, dsym); return error.no_debug_info; };
+        const bytes = os_read_file(self.a, dsym[0..n]);
+        if (bytes == null) { mem.free(self.a, dsym); return error.no_debug_info; }
         self.files.push(self.a, bytes) catch { mem.free(self.a, bytes); mem.free(self.a, dsym); return error.out_of_memory; };
         var img = macho.parse(self.a, bytes) catch { mem.free(self.a, dsym); return error.no_debug_info; };
         const run_load_macho: Fn() !void = || => {

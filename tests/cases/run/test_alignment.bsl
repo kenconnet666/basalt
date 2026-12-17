@@ -11,7 +11,8 @@
 import std.core.testing;
 
 fn block() ![*]u8 {
-    const p = testing.allocator().alloc(33, 64) orelse return error.out_of_memory;
+    const p = testing.allocator().alloc(33, 64);
+    if (p == null) return error.out_of_memory;
     try #expect(#int_from_ptr(p) % 64 == 0);
     return p;
 }

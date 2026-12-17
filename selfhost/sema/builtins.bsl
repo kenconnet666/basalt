@@ -50,7 +50,8 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         for it in args[1].data.anon_init {
             const v = it.value;
             if (it.name == "out") { // .{ "=r", u32 }
-                const pair = asm_pair(b, v, usage) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                const pair = asm_pair(b, v, usage);
+                if (pair == null) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; }
                 if (!pair.c.starts_with("=")) {
                     rep(b, "S010", pair.c_span, $"an output's constraint starts with '=': '=r', '={{r0}}'");
                     const outcome: *hir.Expr = error_expr(b, s);
@@ -77,7 +78,8 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                     return outcome;
                 }
                 for x in v.data.anon_init {
-                    const pair = asm_pair(b, x.value, usage) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+                    const pair = asm_pair(b, x.value, usage);
+                    if (pair == null) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; }
                     var a = check(b, pair.v, null);
                     if (is_err(a.ty)) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
                     // 函数当输入（"X"：模板里 bl {0}）：按 C 的函数指针 *fn 给，同普通函数能直接给 *fn（@naked 的汇编调别的函数，LTO 看得见这个引用）
@@ -145,7 +147,8 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         return outcome;
     }
     const operands = ins.items.len + (if (out.data == .void_) 0 else 1);
-    const template = asm_template(b, t.data.str, operands, args[0].span) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
+    const template = asm_template(b, t.data.str, operands, args[0].span);
+    if (template == null) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; }
     for c in clobbers.items { cons.push(b.al(), c).!; }
     const constraints = cons.items.join(b.al(), ",").!;
     const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()).!, .side_effects = !no_effects } });
@@ -191,10 +194,11 @@ fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]c
             out.push(b.al(), '}').!;
             i += 2;
         } else if (ch == '{') {
-            const rel = src[i..].index_of_byte('}') orelse {
+            const rel = src[i..].index_of_byte('}');
+            if (rel == null) {
                 rep(b, "S010", span, $"'#asm': '{{' without '}}' in the template (write '{{{{' for a brace)");
                 return null;
-            };
+            }
             const close = i + rel;
             const inside = src[i + 1 .. close];
             const colon = inside.index_of_byte(':');
@@ -350,7 +354,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         }
         if ((a.ty.is_fixed() or c.ty.is_fixed()) and floats) return fixed_minmax(b, name == "min", a, c, s); // 定点：raw 比大小
         if (a.ty.is_decimal() or c.ty.is_decimal()) { // 十进制：调 std.core.decimal 的同名函数（#checked_* 给 ?T）
-            const xy = decimal_pair(b, a, c, s) orelse return error_expr(b, s);
+            const xy = decimal_pair(b, a, c, s);
+            if (xy == null) return error_expr(b, s);
             return decimal_call(b, name, &.{}, &.{ xy[0], xy[1] }, b.at(s));
         }
         if (!unify(b, &a, &c, s)) return error_expr(b, s);
@@ -379,7 +384,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     if (name == "ctz" or name == "clz" or name == "pop_count") { // 结果是 u32
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const a = int_arg(b, name, args[0]);
+        if (a == null) return error_expr(b, s);
         const op: hir.Intr = if (name == "ctz") .ctz else if (name == "clz") .clz else .pop_count;
         return intrinsic(b, tt.int_t(32, false, false), s, op, &.{a});
     }
@@ -403,7 +409,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     if (name == "trunc" and args.len == 1) return float_math(b, n, name, args, .trunc, 1);
     if (name == "bit_reverse" or name == "byte_swap") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const a = int_arg(b, name, args[0]);
+        if (a == null) return error_expr(b, s);
         const bits = a.ty.data.int.bits;
         if (name == "byte_swap" and (bits % 8 != 0 or bits < 16)) {
             rep(b, "S002", args[0].span, $"'#byte_swap' takes whole bytes (16, 32, 64 bits …), found {tname(b, a.ty)}");
@@ -414,7 +421,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     if (name == "deposit_bits" or name == "extract_bits" or name == "clmul") {
         // #deposit_bits(x, mask)：x 的低位依次放进 mask 置位的地方（pdep）；#extract_bits 反过来（pext）；#clmul(a, b)：无进位乘的低位
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const a = int_arg(b, name, args[0]);
+        if (a == null) return error_expr(b, s);
         const it = a.ty.data.int;
         if (name == "clmul" and it.is_signed) {
             rep(b, "S002", args[0].span, $"'#clmul' takes unsigned integers, found {tname(b, a.ty)}");
@@ -460,7 +468,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     if (name == "rotl" or name == "rotr") { // 位数按 x 的位宽取模
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const a = int_arg(b, name, args[0]);
+        if (a == null) return error_expr(b, s);
         var c = check(b, args[1], null);
         if (c.ty.is_untyped()) {
             c = coerce(b, c, a.ty);
@@ -502,11 +511,13 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S004", args[0].span, $"cannot read '{path}'");
             return error_expr(b, s);
         }
-        const hook = b.x.c.w.opts.gpu_build orelse return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // LSP 的分析：不编（计算核的文件自己按包的 "target" 查）
-        const spv = hook.f(hook.ctx, path, b.x.c.w.a) orelse {
+        const hook = b.x.c.w.opts.gpu_build;
+        if (hook == null) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // LSP 的分析：不编（计算核的文件自己按包的 "target" 查）
+        const spv = hook.f(hook.ctx, path, b.x.c.w.a);
+        if (spv == null) {
             rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
             return error_expr(b, s);
-        };
+        }
         b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }).!; // 计算核改了，宿主跟着重新生成（同 #embed_file）
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = spv });
     }
@@ -793,58 +804,69 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     if (name == "spin_hint") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .spin_hint, &.{}) else error_expr(b, s);
     if (name == "fence") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const o = order_of(b, args[0], name) orelse return error_expr(b, s);
+        const o = order_of(b, args[0], name);
+        if (o == null) return error_expr(b, s);
         if (o == 0) return bad_order(b, name, args[0], "can't be .relaxed (it would order nothing)");
         return intrinsic(b, tt.void_t, s, .fence, &.{mk(b, u8_t, s, .{ .int = o })});
     }
     if (name == "atomic_load") {
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const p = atomic_target(b, name, args[0], false) orelse return error_expr(b, s);
-        const o = order_of(b, args[1], name) orelse return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], false);
+        if (p == null) return error_expr(b, s);
+        const o = order_of(b, args[1], name);
+        if (o == null) return error_expr(b, s);
         if (o == 2 or o == 3) return bad_order(b, name, args[1], "can't be .release or .acq_rel (a load only acquires)");
         return intrinsic(b, p.ty.data.pointer.elem, s, .atomic_load, &.{ p, mk(b, u8_t, s, .{ .int = o }) });
     }
     if (name == "atomic_store") {
         if (!takes(b, n, name, args.len, 3)) return error_expr(b, s);
-        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true);
+        if (p == null) return error_expr(b, s);
         const v = expr(b, args[1], p.ty.data.pointer.elem);
         if (is_err(v.ty)) return error_expr(b, s);
-        const o = order_of(b, args[2], name) orelse return error_expr(b, s);
+        const o = order_of(b, args[2], name);
+        if (o == null) return error_expr(b, s);
         if (o == 1 or o == 3) return bad_order(b, name, args[2], "can't be .acquire or .acq_rel (a store only releases)");
         return intrinsic(b, tt.void_t, s, .atomic_store, &.{ p, v, mk(b, u8_t, s, .{ .int = o }) });
     }
     if (name == "atomic_rmw") {
         if (!takes(b, n, name, args.len, 4)) return error_expr(b, s);
-        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true);
+        if (p == null) return error_expr(b, s);
         const t = p.ty.data.pointer.elem;
         const opn = member_name(b, args[1], name);
         var op: ?u8 = null;
         for field, i in #fields(hir.Rmw), [0..) {
             if (field.name == opn) op = i as u8;
         }
-        const k = op orelse {
+        const k = op;
+        if (k == null) {
             rep(b, "S002", args[1].span, $"the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max");
             return error_expr(b, s);
-        };
+        }
         if (!hir.atomic_rmw_valid(k as hir.Rmw, t)) {
             const hint: []const u8 = if (k >= 3 and k <= 6) " (bit operations take integers and bool)" else "";
             return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{opn} a {tname(b, t)}{hint}").!);
         }
         const v = expr(b, args[2], t);
         if (is_err(v.ty)) return error_expr(b, s);
-        const o = order_of(b, args[3], name) orelse return error_expr(b, s);
+        const o = order_of(b, args[3], name);
+        if (o == null) return error_expr(b, s);
         return intrinsic(b, t, s, .atomic_rmw, &.{ p, v, mk(b, u8_t, s, .{ .int = k }), mk(b, u8_t, s, .{ .int = o }) });
     }
     if (name == "atomic_cmpxchg" or name == "atomic_cmpxchg_weak") {
         if (!takes(b, n, name, args.len, 5)) return error_expr(b, s);
-        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true);
+        if (p == null) return error_expr(b, s);
         const t = p.ty.data.pointer.elem;
         if (t.is_float()) return bad_order(b, name, args[0], "compares bits: use an integer of the same size (#bit_cast) for floats");
         const e = expr(b, args[1], t);
         const nv = expr(b, args[2], t);
         if (is_err(e.ty) or is_err(nv.ty)) return error_expr(b, s);
-        const o1 = order_of(b, args[3], name) orelse return error_expr(b, s);
-        const o2 = order_of(b, args[4], name) orelse return error_expr(b, s);
+        const o1 = order_of(b, args[3], name);
+        if (o1 == null) return error_expr(b, s);
+        const o2 = order_of(b, args[4], name);
+        if (o2 == null) return error_expr(b, s);
         if (o2 == 2 or o2 == 3) return bad_order(b, name, args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
         const weak = mk(b, tt.bool_t, s, .{ .bool_ = name == "atomic_cmpxchg_weak" });
         return intrinsic(b, tt.optional(t), s, .cmpxchg, &.{ p, e, nv, mk(b, u8_t, s, .{ .int = o1 }), mk(b, u8_t, s, .{ .int = o2 }), weak });
@@ -875,10 +897,11 @@ pub fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
 pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
     var out: List(u8) = .{};
     for part in parts {
-        const hole = part.expr orelse {
+        const hole = part.expr;
+        if (hole == null) {
             out.append_slice(b.al(), part.text).!;
             continue;
-        };
+        }
         const e = ct_value(b, check(b, hole, null));
         if (is_err(e.ty)) return null;
         switch (e.data) {
@@ -942,10 +965,11 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
         if (t.data == .function) sig = t;
         if (t.data == .closure) sig = t.data.closure;
         if (t.data == .pointer and t.data.pointer.elem.data == .function) sig = t.data.pointer.elem;
-        const f = sig orelse {
+        const f = sig;
+        if (f == null) {
             rep(b, "S002", s, $"#return_type takes a function type ('Fn(…) R' or '*fn (…) R'), found {tname(b, t)}");
             return error_expr(b, s);
-        };
+        }
         return type_value(b, f.data.function.ret, s);
     }
     if (name == "bits") {
@@ -966,10 +990,11 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
         }
         return mk(b, tt.untyped_int_t, s, .{ .int = bits });
     }
-    const it = types.int_repr(t) orelse { // is_signed
+    const it = types.int_repr(t);
+    if (it == null) { // is_signed
         rep(b, "S002", s, $"#is_signed takes an integer, found {tname(b, t)}");
         return error_expr(b, s);
-    };
+    }
     return mk(b, tt.bool_t, s, .{ .bool_ = it.data.int.is_signed });
 }
 
@@ -1105,7 +1130,8 @@ fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) bool
 // 向量寄存器几位：CPU 档的（x86-64-v3 的 AVX2 是 256、v4 是 512、aarch64 的 NEON 是 128）；函数的特性里有 avx512f 是 512
 fn vector_bits(b: *Body) u32 {
     const base = cpu_level(b).vector_bits;
-    const f = b.func orelse return base;
+    const f = b.func;
+    if (f == null) return base;
     return if (f.target_features.index_of("+avx512f") != null) 512 else base;
 }
 
@@ -1217,10 +1243,11 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return error_expr(b, s);
         }
         const pre = new_block(b, s);
-        const h = hash_of(b, x, s, pre) orelse {
+        const h = hash_of(b, x, s, pre);
+        if (h == null) {
             rep(b, "S002", args[0].span, $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')");
             return error_expr(b, s);
-        };
+        }
         return with_pre(b, pre, h, s);
     }
     if (name == "TypeOf") { // #TypeOf(e)：e 的类型（不求值）；没有自己类型的字面量是错
@@ -1240,7 +1267,8 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const want = resolve_type(b.ctx(), args[1]);
         if (is_err(want)) return error_expr(b, s);
-        const list = udas_of(b, args[0]) orelse return error_expr(b, s);
+        const list = udas_of(b, args[0]);
+        if (list == null) return error_expr(b, s);
         var hits: List(*hir.Expr) = .{};
         for v in list {
             if (v.ty == want) hits.push(b.al(), v).!;
@@ -1265,23 +1293,27 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "has_default") { // #has_default(T, 名字)：结构体的这个字段写了默认值没有（编译期常量）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
-        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the name");
+        if (nm == null) return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         const i = if (t.data == .struct_) t.data.struct_.field_index(nm) else null;
-        const k = i orelse {
+        const k = i;
+        if (k == null) {
             rep(b, "S012", args[1].span, $"{tname(b, t)} has no field '{nm}'");
             return error_expr(b, s);
-        };
+        }
         return mk(b, tt.bool_t, s, .{ .bool_ = t.data.struct_.fields.items[k].default != null });
     }
     if (name == "field") { // #field(v, 名字)：v.名字，能读能写；v 是类型、模块时是 T.名字（里面的常量、函数、类型……，#decls 给的名字用它取）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         if (module_named(b.ctx(), args[0])) |m| {
-            const mn = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+            const mn = ct_string(b, args[1], "the name");
+            if (mn == null) return error_expr(b, s);
             return module_member_value(b, m, args[0], mn, s, args[1].span, null);
         }
         const base = check(b, args[0], null);
-        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the name");
+        if (nm == null) return error_expr(b, s);
         if (base.data == .type_value) return type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
         return member_of(b, base, nm, s, args[1].span);
     }
@@ -1300,7 +1332,8 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "has_field") { // #has_field(T, 名字)：结构体的字段、联合的变体
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
-        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the name");
+        if (nm == null) return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         var has = false;
         switch (t.data) {
@@ -1313,7 +1346,8 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
-        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the name");
+        if (nm == null) return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         var has = false;
         if (t.named()) |nd| {
@@ -1327,17 +1361,19 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return error_expr(b, s);
         }
         const t = resolve_type(b.ctx(), args[0]);
-        const nm = ct_string(b, args[1], "the variant's name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the variant's name");
+        if (nm == null) return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         if (t.data != .union_ or t.data.union_.tag == null) {
             rep(b, "S002", args[0].span, $"#union_init takes a tagged union type, found {tname(b, t)}");
             return error_expr(b, s);
         }
         const ut = t.data.union_;
-        const vi = ut.variant_index(nm) orelse {
+        const vi = ut.variant_index(nm);
+        if (vi == null) {
             rep(b, "S012", args[1].span, $"{tname(b, t)} has no variant '{nm}'");
             return error_expr(b, s);
-        };
+        }
         const pt = ut.variants.items[vi].payload;
         const empty = pt.data == .void_;
         if (empty != (args.len == 2)) {
@@ -1354,13 +1390,15 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "offset_of") { // #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
-        const nm = ct_string(b, args[1], "the field name") orelse return error_expr(b, s);
+        const nm = ct_string(b, args[1], "the field name");
+        if (nm == null) return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
-        const k = i orelse {
+        const k = i;
+        if (k == null) {
             rep(b, "S012", s, $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')");
             return error_expr(b, s);
-        };
+        }
         return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(&b.tt().layout, t.data.struct_, k) as i512 });
     }
     if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（按目标的基线：AVX2 256 位、NEON 128 位；多版本的函数按各自的特性）
@@ -1516,7 +1554,8 @@ fn udas_of(b: *Body, n: *ast.Node) ?[]*hir.Expr {
     if (is_err(e.ty)) return null;
     switch (e.data) {
         .type_value => |t| {
-            const nd = t.named() orelse return &.{};
+            const nd = t.named();
+            if (nd == null) return &.{};
             types_ready(b, t);
             return nd.udas;
         },
@@ -1615,7 +1654,8 @@ fn str_value(b: *Body, text: []const u8, s: ast.Span) *hir.Expr {
 
 // 声明前面紧挨着的文档注释（第一段和正文，不带 @param 这些标签；没有是 ""）：unit 是声明所在的模块，begin 是声明里的一个位置
 fn doc_text(b: *Body, unit: u32, begin: u32) []const u8 {
-    const d = doc_comment(b, unit, begin) orelse return "";
+    const d = doc_comment(b, unit, begin);
+    if (d == null) return "";
     return if (d.body.len == 0) d.summary else fmt.alloc_print(b.al(), $"{d.summary}\n\n{d.body}").!;
 }
 
@@ -1643,7 +1683,8 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
         const own = ms.unit == b.x.c.unit;
         for *sym in m.symbols.items {
             if (!own and !sym.is_pub) continue;
-            const node = sym.decl orelse continue;
+            const node = sym.decl;
+            if (node == null) continue;
             var udas: []*hir.Expr = &.{};
             const kind: u8 = switch (sym.kind) {
                 .fn_ => 0,
@@ -1666,12 +1707,14 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
     }
     const t = resolve_type(b.ctx(), arg);
     if (is_err(t)) return error_expr(b, s);
-    const nd = t.named() orelse {
+    const nd = t.named();
+    if (nd == null) {
         rep(b, "S002", arg.span, $"#decls takes a struct, an enum or a union type, or a module, found {tname(b, t)}");
         return error_expr(b, s);
-    };
+    }
     named_ready(w, t);
-    const decl = nd.decl orelse return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
+    const decl = nd.decl;
+    if (decl == null) return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
     if (decl.data != .container_type) return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
     for node in decl.data.container_type.decls {
         switch (node.data) {
@@ -1721,7 +1764,8 @@ fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
             return error_expr(b, s);
         },
     };
-    const sig = f.ty orelse return error_expr(b, s);
+    const sig = f.ty;
+    if (sig == null) return error_expr(b, s);
     const ps = sig.data.function.params;
     // 函数当值时拿到的可能是转接函数（Fn 的前面多一个上下文参数）：按声明的参数从后面对齐
     const off = if (ps.len > f.decl.params.len) ps.len - f.decl.params.len else 0;
@@ -1745,7 +1789,8 @@ fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     const tt = b.tt();
     switch (e.data) {
         .type_value => |t| {
-            const nd = t.named() orelse return str_value(b, "", s);
+            const nd = t.named();
+            if (nd == null) return str_value(b, "", s);
             return str_value(b, doc_text(b, nd.unit, nd.name_span.begin), s);
         },
         .fn_ref => |f| return str_value(b, doc_text(b, f.unit, f.decl.name_span.begin), s),
@@ -1987,10 +2032,13 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     }
     if (t.named() != null) {
         named_ready(b.x.c.w, t); // 它的 @derive(.hash) 先生成
-        const hf = method_of(b.x.c.w, t, "hash") orelse return null;
-        const sig = hf.ty orelse return null;
+        const hf = method_of(b.x.c.w, t, "hash");
+        if (hf == null) return null;
+        const sig = hf.ty;
+        if (sig == null) return null;
         if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
-        const self = self_value(b, x, sig.data.function.params[0], t, span, "hash") orelse return null;
+        const self = self_value(b, x, sig.data.function.params[0], t, span, "hash");
+        if (self == null) return null;
         const args = mem.alloc(b.al(), *hir.Expr, 1).!;
         args[0] = self;
         return mk(b, u64_t, span, .{ .call = .{ .callee = hf, .args } });
@@ -2003,10 +2051,11 @@ pub fn fields_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, pre: *hir.B
     const u64_t = b.tt().int_t(64, false, false);
     var h: ?*hir.Expr = null;
     for fd, i in t.data.struct_.fields.items, [0..) {
-        const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base = x, .index = i as u32 } }), span, pre) orelse {
+        const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base = x, .index = i as u32 } }), span, pre);
+        if (fh == null) {
             if (bad.* == null) bad.* = i;
             continue;
-        };
+        }
         h = if (h) |prev| mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = prev, .b = fh } }) else fh;
     }
     if (bad.* != null) return null;
@@ -2028,10 +2077,11 @@ fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     } else if (f.ty.data == .pointer and f.ty.data.pointer.elem.data == .function) {
         sig = f.ty.data.pointer.elem;
     }
-    const fs = sig orelse {
+    const fs = sig;
+    if (fs == null) {
         rep(b, "S011", args[0].span, $"'#call' calls a function value ('Fn(…) R' or '*fn (…) R'), found {tname(b, f.ty)}");
         return error_expr(b, s);
-    };
+    }
     const params = fs.data.function.params;
     if (t.ty.data != .struct_ or t.ty.data.struct_.fields.items.len != params.len) {
         const plural = if (params.len == 1) "" else "s";
@@ -2067,7 +2117,8 @@ fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
         } else {
             m = expr(b, args[0], str_t);
         }
-        const msg = m orelse return error_expr(b, s);
+        const msg = m;
+        if (msg == null) return error_expr(b, s);
         return intrinsic(b, b.tt().noreturn_t, s, .compile_error, &.{msg});
     }
     var where = b.at(s);
@@ -2387,7 +2438,8 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     const tt = b.tt();
     if (name == "bitmask") { // #bitmask(m)：bool 向量的每个分量一位，第 i 个分量是第 i 位
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const m = vec_arg(b, name, args[0], 0) orelse return error_expr(b, s);
+        const m = vec_arg(b, name, args[0], 0);
+        if (m == null) return error_expr(b, s);
         const mv = m.ty.data.vector;
         if (mv.elem.data != .bool_) {
             rep(b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
@@ -2397,15 +2449,18 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     }
     if (name == "splat") { // #splat(V, x)：x 落到分量的类型上
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const vt = vec_type(b, name, args[0], -1) orelse return error_expr(b, s);
+        const vt = vec_type(b, name, args[0], -1);
+        if (vt == null) return error_expr(b, s);
         const x = expr(b, args[1], vt.data.vector.elem);
         if (is_err(x.ty)) return error_expr(b, s);
         return splat_value(b, x, vt, s);
     }
     if (name == "load" or name == "load_aligned") { // #load(V, xs[i..])、#load(M, xs, .{ .stride = n })
         if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
-        const vt = vec_type(b, name, args[0], -1) orelse return error_expr(b, s);
-        const src = memory(b, args[1], vt.data.vector.elem, false) orelse return error_expr(b, s);
+        const vt = vec_type(b, name, args[0], -1);
+        if (vt == null) return error_expr(b, s);
+        const src = memory(b, args[1], vt.data.vector.elem, false);
+        if (src == null) return error_expr(b, s);
         var xs: List(*hir.Expr) = .{};
         xs.push(b.al(), src).!;
         xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 })).!;
@@ -2414,9 +2469,11 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     }
     if (name == "store" or name == "store_aligned") { // #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
         if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
-        const v = vec_arg(b, name, args[1], -1) orelse return error_expr(b, s);
+        const v = vec_arg(b, name, args[1], -1);
+        if (v == null) return error_expr(b, s);
         const vt = v.ty;
-        const dst = memory(b, args[0], vt.data.vector.elem, true) orelse return error_expr(b, s);
+        const dst = memory(b, args[0], vt.data.vector.elem, true);
+        if (dst == null) return error_expr(b, s);
         // 向量的 .{ .nontemporal = true }：非时序存储，标志放在 aligned 那个常量的第 1 位
         var flags: i512 = if (name == "store_aligned") 1 else 0;
         if (args.len == 3 and !is_matrix(vt)) {
@@ -2441,7 +2498,8 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     if (name == "select") return select(b, n, args);
     if (reduce_op(name)) |op| { // 所有分量合成一个：add / mul / min / max（数），and / or / xor（整数、bool：全部、任一）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const v = vec_arg(b, name, args[0], -1) orelse return error_expr(b, s);
+        const v = vec_arg(b, name, args[0], -1);
+        if (v == null) return error_expr(b, s);
         const e = v.ty.data.vector.elem;
         const bits = op == .reduce_and or op == .reduce_or or op == .reduce_xor;
         if (if (bits) !(e.is_int() or e.data == .bool_) else !e.is_numeric()) {
@@ -2453,13 +2511,15 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     }
     if (name == "transpose") { // #transpose(m)：R × C → C × R
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const m = vec_arg(b, name, args[0], 1) orelse return error_expr(b, s);
+        const m = vec_arg(b, name, args[0], 1);
+        if (m == null) return error_expr(b, s);
         const mv = m.ty.data.vector;
         return intrinsic(b, tt.vector(mv.elem, mv.len, cols_of(mv)), s, .transpose, &.{m});
     }
     if (name == "identity") { // #identity(M)：方阵的单位矩阵（常量）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const mt = vec_type(b, name, args[0], 1) orelse return error_expr(b, s);
+        const mt = vec_type(b, name, args[0], 1);
+        if (mt == null) return error_expr(b, s);
         const mv = mt.data.vector;
         if (mv.rows != cols_of(mv)) {
             rep(b, "S002", args[0].span, $"'#identity' takes a square matrix, found {tname(b, mt)}");
@@ -2573,7 +2633,8 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
         rep(b, "S002", s, $"'#{name}' takes vectors of floats or whole-byte integers, found {tname(b, vt)}");
         return error_expr(b, s);
     }
-    const mem_e = memory(b, args[if (load) 1 else 0], elem, !load) orelse return error_expr(b, s);
+    const mem_e = memory(b, args[if (load) 1 else 0], elem, !load);
+    if (mem_e == null) return error_expr(b, s);
     var idx: ?*hir.Expr = null;
     if (scattered) {
         const at: usize = if (load) 2 else 1;
@@ -2603,7 +2664,8 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
     if (args.len < 2 or args.len > 3) return wrong_count(b, n, "shuffle", args.len, "2 or 3");
-    const a = vec_arg(b, "shuffle", args[0], 0) orelse return error_expr(b, s);
+    const a = vec_arg(b, "shuffle", args[0], 0);
+    if (a == null) return error_expr(b, s);
     const vt = a.ty;
     var xs: List(*hir.Expr) = .{};
     xs.push(b.al(), a).!;
@@ -2631,12 +2693,13 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     for e in parts.items {
         const at = if (mn.data == .anon_init) n_span(b, e) else mn.span;
-        const v = const_int(ct_value(b, e)) orelse {
+        const v = const_int(ct_value(b, e));
+        if (v == null) {
             rep(b, "S007", at, $"the indices of '#shuffle' are constants");
             const outcome: *hir.Expr = error_expr(b, s);
             parts.deinit(b.al());
             return outcome;
-        };
+        }
         if (v < 0 or v >= limit) {
             rep(b, "S007", at, $"shuffle index {v} is out of range (0..{limit - 1})");
             const outcome: *hir.Expr = error_expr(b, s);
@@ -2663,7 +2726,8 @@ fn select(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
     if (!takes(b, n, "select", args.len, 3)) return error_expr(b, s);
-    const m = vec_arg(b, "select", args[0], 0) orelse return error_expr(b, s);
+    const m = vec_arg(b, "select", args[0], 0);
+    if (m == null) return error_expr(b, s);
     const mv = m.ty.data.vector;
     if (mv.elem.data != .bool_) {
         rep(b, "S002", args[0].span, $"the mask of '#select' is a bool vector (a comparison of vectors), found {tname(b, m.ty)}");

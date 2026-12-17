@@ -34,7 +34,8 @@ pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
     var blk = io.blocking();
     const st = blk.stat(core) catch return null;
     const key = hash.rapidhash(fmt.alloc_print(a, $"{core}|{st.size}|{st.modified_ns}|{version}") catch return null, 0);
-    const dir = daemon_dir(a) orelse return null;
+    const dir = daemon_dir(a);
+    if (dir == null) return null;
     blk.make_path(dir) catch return null;
     const p = fmt.alloc_print(a, $"{dir}/{key:016x}.sock") catch return null;
     if (p.len >= 100) return null;
@@ -42,7 +43,8 @@ pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
 }
 
 fn daemon_dir(a: mem.Allocator) ?[]u8 {
-    const base = (io.path.app_dir(a, .runtime, "basalt") catch return null) orelse return null;
+    const base = (io.path.app_dir(a, .runtime, "basalt") catch return null);
+    if (base == null) return null;
     return fmt.alloc_print(a, $"{base}/daemon") catch null;
 }
 
@@ -131,7 +133,8 @@ pub const Remote = struct {
             return null;
         }
         g.deinit();
-        const f = self.reader.next(a) orelse { vars.deinit(a); return null; };
+        const f = self.reader.next(a);
+        if (f == null) { vars.deinit(a); return null; }
         if (f.kind != exit) { mem.free(a, f.data); vars.deinit(a); return null; };
         const outcome = fmt.parse_int(u8, f.data, 10);
         mem.free(a, f.data);

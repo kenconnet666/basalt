@@ -304,7 +304,8 @@ test "slice、append、按行和按块遍历" {
     }
     #expect(row == r.line_count()) catch |err| { lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     var from3 = r.lines(3);
-    const l3 = from3.next(a) orelse { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return error.no_line; };
+    const l3 = from3.next(a);
+    if (l3 == null) { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return error.no_line; }
     const s3 = r.line_start(3);
     #expect(l3 == text[s3..r.line_end(3)]) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
     #expect(from3.last_row() == 3) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };

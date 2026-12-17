@@ -63,7 +63,8 @@ fn unlock() void {
 
 // 向系统要一个区（拿着锁调）：保留 arena_size 的地址、按页对齐，第 0 页（这个记录）提交上（按系统：vm.windows.bsl、vm.bsl）
 fn new_arena() ?*Arena {
-    const base = vm_reserve(arena_size, page_size) orelse return null;
+    const base = vm_reserve(arena_size, page_size);
+    if (base == null) return null;
     if (!vm_commit(base, #size_of(Arena))) return null;
     const ar = #ptr_from_int(*Arena, base);
     ar.* = .{ .base, .used = #zero([arena_words]u64), .committed = #zero([arena_words]u64), .next = arenas };
@@ -114,7 +115,8 @@ fn page_acquire() ?*Page {
             it = ar.next;
         }
     }
-    const ar = new_arena() orelse { unlock(); return null; };
+    const ar = new_arena();
+    if (ar == null) { unlock(); return null; }
     const outcome: ?*Page = claim_page(ar, 1);
     unlock();
     return outcome; // 新区：第 0 页是区的记录，第 1 页空着
@@ -193,7 +195,8 @@ fn class_of(size: usize) usize {
 
 fn heap() ?*Heap {
     if (local_heap) |h| return h;
-    const raw = c_allocator().alloc(#size_of(Heap), 64) orelse return null;
+    const raw = c_allocator().alloc(#size_of(Heap), 64);
+    if (raw == null) return null;
     const h = raw as *Heap;
     h.pages = #zero([classes]?*Page);
     local_heap = h;
@@ -219,7 +222,8 @@ fn unlink_page(list: *?*Page, pg: *Page) void {
 }
 
 fn new_page(h: *Heap, c: usize) ?*Page {
-    const pg = page_acquire() orelse return null;
+    const pg = page_acquire();
+    if (pg == null) return null;
     pg.free = null;
     pg.thread_free = null;
     #atomic_store(&pg.heap, h, .relaxed);
@@ -241,7 +245,8 @@ fn adopt(h: *Heap, c: usize) ?*Page {
         #atomic_store(&abandoned_count, abandoned_count - 1, .relaxed);
     }
     unlock();
-    const pg = got orelse return null;
+    const pg = got;
+    if (pg == null) return null;
     #atomic_store(&pg.heap, h, .relaxed);
     push_page(&h.pages[c], pg);
     return pg;
@@ -279,7 +284,8 @@ fn take(pg: *Page) ?[*]u8 {
 }
 
 fn alloc_small(size: usize) ?[*]u8 {
-    const h = heap() orelse return null;
+    const h = heap();
+    if (h == null) return null;
     const c = class_of(size);
     var it = h.pages[c];
     while (it) |pg| {
@@ -304,7 +310,8 @@ fn alloc_from_new_page(h: *Heap, c: usize) ?[*]u8 {
     while (adopt(h, c)) |pg| {
         if (take(pg)) |b| return b;
     }
-    const pg = new_page(h, c) orelse return null;
+    const pg = new_page(h, c);
+    if (pg == null) return null;
     return take(pg);
 }
 
@@ -399,7 +406,8 @@ pub fn gpa() Allocator {
 std.core.thread 起的线程、经钩子 bs_thread_leave 的 C 线程自己会调；之后这个线程再分配会建新的堆
 *//
 pub fn gpa_thread_exit() void {
-    const h = local_heap orelse return;
+    const h = local_heap;
+    if (h == null) return;
     local_heap = null;
     for c in [0..classes) {
         var it = h.pages[c];
@@ -474,7 +482,8 @@ pub fn frame_free(p: *anyopaque, size: usize) void {
 
 fn gpa_alloc(size: usize) *anyopaque {
     var g: Gpa = .{};
-    const p = g.alloc(size, 16) orelse #panic("out of memory for a coroutine frame");
+    const p = g.alloc(size, 16);
+    if (p == null) #panic("out of memory for a coroutine frame");
     return p as *anyopaque;
 }
 

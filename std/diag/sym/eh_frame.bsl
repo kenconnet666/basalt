@@ -250,7 +250,8 @@ fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
 }
 
 fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules) void {
-    const i = init_rules orelse return;
+    const i = init_rules;
+    if (i == null) return;
     if (reg == 6) {
         r.rbp_saved = i.rbp_saved;
         r.rbp_off = i.rbp_off;
@@ -291,7 +292,8 @@ fn rules_at(s: Section, pc: u64) ?Rules {
             chdr = 12;
         }
         const cie_body = cie_at + chdr + 4; // 跳过长度和 CIE 的 id
-        const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize) orelse return null;
+        const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize);
+        if (cie == null) return null;
         const enc = cie.fde_enc;
         const pc_begin = c.encoded(enc, s.addr + c.at as u64);
         const pc_range = c.encoded(enc & 0x0f, 0);
@@ -325,16 +327,20 @@ fn canonical(rules: *const Rules, regs: *const Regs) ?u64 {
 
 // 局部变量只需要 CFA，不必读取调用者的返回地址。
 pub fn frame_address(s: Section, regs: Regs) ?u64 {
-    const rules = rules_at(s, regs.rip) orelse return null;
+    const rules = rules_at(s, regs.rip);
+    if (rules == null) return null;
     return canonical(&rules, &regs);
 }
 
 pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
     if (regs.rip == 0) return false;
-    const rules = rules_at(s, if (is_return_addr) regs.rip - 1 else regs.rip) orelse return false;
-    const cfa = canonical(&rules, regs) orelse return false;
+    const rules = rules_at(s, if (is_return_addr) regs.rip - 1 else regs.rip);
+    if (rules == null) return false;
+    const cfa = canonical(&rules, regs);
+    if (cfa == null) return false;
     if (!rules.ra_saved) return false;
-    const ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) orelse return false;
+    const ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off));
+    if (ra == null) return false;
     var nrbp = regs.rbp;
     if (rules.rbp_saved) nrbp = read64(m, cfa +% #bit_cast(u64, rules.rbp_off)) orelse return false;
     regs.rip = ra;

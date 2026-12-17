@@ -50,7 +50,8 @@ pub const LoadedImage = struct {
     uuid: []const u8 = "",
 
     pub fn library(self: *const LoadedImage) bool {
-        const h = self.mach_header orelse return false;
+        const h = self.mach_header;
+        if (h == null) return false;
         return (h.filetype == 6 or h.filetype == 8) and self.pathname.starts_with("/") and self.load_address != 0;
     }
 
@@ -286,7 +287,8 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     if (builtin.os != .linux and !posix.darwin) return;
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; }) orelse { arena.deinit(); return; };
+    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; });
+    if (server == null) { arena.deinit(); return; }
     const path = (process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
     var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| { arena.deinit(); return err; };
     const run_checks: Fn() !void = || => {

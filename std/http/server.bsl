@@ -65,10 +65,11 @@ pub const Server = struct {
             if (e == error.read_failed) return e;
             return null;
         };
-        const head_text = text_opt orelse {
+        const head_text = text_opt;
+        if (head_text == null) {
             self.closed = true;
             return null;
-        };
+        }
         parse_request(head_text, &self.head) catch |e| {
             self.closed = true;
             try self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400);

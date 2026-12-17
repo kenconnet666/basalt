@@ -59,10 +59,11 @@ pub const Device = struct {
     pub fn init(a: mem.Allocator) !Device {
         const name = if (builtin.os == .windows) "vulkan-1.dll" else if (builtin.os == .macos) "libvulkan.1.dylib" else "libvulkan.so.1";
         var lib = sys.Library.open(name) catch return error.no_vulkan;
-        const f = vk.Fns.load(&lib) orelse {
+        const f = vk.Fns.load(&lib);
+        if (f == null) {
             lib.deinit();
             return error.no_vulkan;
-        };
+        }
         var d = Device{ .a, .lib, .f };
         const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
         const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
@@ -128,7 +129,8 @@ pub const Device = struct {
             var req = vk.MemoryRequirements{};
             f.get_buffer_memory_requirements(self.device, b.handle, &req);
             const want = vk.memory_host_visible | vk.memory_host_coherent;
-            const kind = self.memory_type(req.memory_type_bits, want) orelse return error.out_of_memory;
+            const kind = self.memory_type(req.memory_type_bits, want);
+            if (kind == null) return error.out_of_memory;
             try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
             try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
             var mapped: ?*anyopaque = null;

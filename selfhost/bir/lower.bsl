@@ -78,7 +78,8 @@ const Builder = struct {
             if (side) |expr| {
                 self.restore(before);
                 self.bb = if (i == 0) left else right;
-                const result = (try self.evaluate(expr)) orelse continue;
+                const result = (try self.evaluate(expr));
+                if (result == null) continue;
                 exits[count] = .{ .block = self.bb, .values = self.snapshot(), .result };
             } else {
                 exits[count] = .{ .block = origin, .values = before, .result = cond, .short = i == 0 };
@@ -381,7 +382,8 @@ const Builder = struct {
                 if (hir.numeric_arity(i.op) != 0) {
                     return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = try self.arguments(i.args) } });
                 }
-                const op = hir.checked_op(i.op) orelse return error.intrinsic;
+                const op = hir.checked_op(i.op);
+                if (op == null) return error.intrinsic;
                 const lhs = try self.expr(i.args[0]);
                 return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
             },
@@ -459,7 +461,8 @@ const Builder = struct {
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
-            const value = (try self.evaluate(x)) orelse return;
+            const value = (try self.evaluate(x));
+            if (value == null) return;
             if (x.ty.data != .void_) result = value;
         }
         try self.cleanup(0, r.errors);
@@ -584,7 +587,8 @@ const Builder = struct {
 
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
         if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
-        const body = w.body orelse return error.loop;
+        const body = w.body;
+        if (body == null) return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
         // 字符串和带守卫的 switch 只有出口，没有回边。

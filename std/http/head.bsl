@@ -104,7 +104,8 @@ fn is_token(s: []const u8) bool {
 // 下一行（不含行尾；CRLF 和单独的 LF 都算行尾）；pos 前进到下一行开头
 fn next_line(s: []const u8, pos: *usize) ![]const u8 {
     const start = pos.*;
-    const nl = s[start..].index_of_byte('\n') orelse return error.bad_header;
+    const nl = s[start..].index_of_byte('\n');
+    if (nl == null) return error.bad_header;
     var end = start + nl;
     pos.* = end + 1;
     if (end > start and s[end - 1] == '\r') end -= 1;
@@ -142,9 +143,11 @@ pub fn parse_request(text_in: []const u8, head: *Head) !void {
     // 请求行前面的空行忽略（RFC 9112 第 2.2 节）
     var line = try next_line(text_in, &pos);
     while (line.len == 0) line = try next_line(text_in, &pos);
-    const sp1 = line.index_of_byte(' ') orelse return error.bad_request_line;
+    const sp1 = line.index_of_byte(' ');
+    if (sp1 == null) return error.bad_request_line;
     const rest = line[sp1 + 1 ..];
-    const sp2 = rest.index_of_byte(' ') orelse return error.bad_request_line;
+    const sp2 = rest.index_of_byte(' ');
+    if (sp2 == null) return error.bad_request_line;
     head.method_text = line[0..sp1];
     head.target = rest[0..sp2];
     if (!is_token(head.method_text) or head.target.len == 0) return error.bad_request_line;
@@ -182,7 +185,8 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
         const line = try next_line(s, pos);
         if (line.len == 0) break;
         if (line[0] == ' ' or line[0] == '\t') return error.bad_header; // 折行
-        const colon = line.index_of_byte(':') orelse return error.bad_header;
+        const colon = line.index_of_byte(':');
+        if (colon == null) return error.bad_header;
         const name = line[0..colon];
         if (!is_token(name)) return error.bad_header; // 名字后面不能有空白
         const value = line[colon + 1 ..].trim_chars(" \t");
@@ -198,7 +202,8 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
             while (true) {
                 const comma = it.index_of_byte(',');
                 const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-                const n = parse_length(one) orelse return error.bad_content_length;
+                const n = parse_length(one);
+                if (n == null) return error.bad_content_length;
                 if (head.content_length) |old| {
                     if (old != n) return error.bad_content_length;
                 }

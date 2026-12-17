@@ -63,11 +63,13 @@ pub fn main() !void {
     var child = thread.spawn(mem.c_allocator(), .{}, send, .{}) catch |err| { io.redirect_output(null, null); return err; };
     child.join();
     var n: usize = 0;
-    const data = bs_capture_end(&n) orelse { io.redirect_output(null, null); return error.no_capture; };
+    const data = bs_capture_end(&n);
+    if (data == null) { io.redirect_output(null, null); return error.no_capture; }
     #expect(calls == 4 and n == 8197) catch |err| { bs_capture_free(data); io.redirect_output(null, null); return err; };
     bs_capture_begin();
     io.print("other");
-    const other = bs_capture_end(&n) orelse { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; };
+    const other = bs_capture_end(&n);
+    if (other == null) { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; }
     const run_main: Fn() !void = || => {
         try #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]);
         bs_capture_begin();

@@ -116,7 +116,8 @@ fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) !void {
 
 // 单独的 .名字（同名字段的简写，或者枚举字面量）
 fn is_enum_lit(n: ?*const Node) bool {
-    const x = n orelse return false;
+    const x = n;
+    if (x == null) return false;
     return x.data == .enum_lit;
 }
 
@@ -129,7 +130,8 @@ fn is_close(k: Tok) bool {
 }
 
 fn infix(n: ?*const Node) bool {
-    const x = n orelse return false;
+    const x = n;
+    if (x == null) return false;
     return x.data == .binary or x.data == .as_expr or x.data == .catch_expr or x.data == .in_expr;
 }
 
@@ -285,7 +287,8 @@ const Formatter = struct {
 
     // 捕获的 span 只是名字（或 .{ … }）：往前跳过 *，前面就是 |
     fn mark_capture(self: *Formatter, c: ?*const Capture) void {
-        const cp = c orelse return;
+        const cp = c;
+        if (cp == null) return;
         const i = self.at(cp.span.begin);
         if (i == npos or i == 0) return;
         var o = i - 1;

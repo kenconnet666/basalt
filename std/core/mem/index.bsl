@@ -59,9 +59,11 @@ fn empty(T: type) [*]T {
 
 // n 个 T（没初始化）；用完 free
 pub fn alloc(a: Allocator, T: type, n: usize) ![]T {
-    const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
+    const size = #checked_mul(n, #size_of(T));
+    if (size == null) return error.out_of_memory;
     if (size == 0) return empty(T)[0..n];
-    const p = a.alloc(size, #align_of(T)) orelse return error.out_of_memory;
+    const p = a.alloc(size, #align_of(T));
+    if (p == null) return error.out_of_memory;
     return (p as [*]T)[0..n];
 }
 
@@ -89,7 +91,8 @@ pub fn free(a: Allocator, s: []const $T) void {
 // 一个 T（没初始化）；用完 destroy
 pub fn create(a: Allocator, T: type) !*T {
     if (#size_of(T) == 0) return #ptr_from_int(*T, #align_of(T));
-    const p = a.alloc(#size_of(T), #align_of(T)) orelse return error.out_of_memory;
+    const p = a.alloc(#size_of(T), #align_of(T));
+    if (p == null) return error.out_of_memory;
     return p as *T;
 }
 
@@ -113,7 +116,8 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) ![]T {
         free(a, s);
         return empty(T)[0..0];
     }
-    const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
+    const size = #checked_mul(n, #size_of(T));
+    if (size == null) return error.out_of_memory;
     if (a.resize(s.ptr as [*]u8, s.len * #size_of(T), size, #align_of(T))) return s.ptr[0..n];
     const out = try alloc(a, T, n);
     const keep = if (n < s.len) n else s.len;

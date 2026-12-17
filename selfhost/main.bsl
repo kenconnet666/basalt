@@ -113,10 +113,11 @@ fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
             return 2;
         }
     }
-    const p = path orelse {
+    const p = path;
+    if (p == null) {
         log.err("daemon: which socket? (--socket=path)");
         return 2;
-    };
+    }
     return daemon_server.serve(a, p, idle, run_command);
 }
 
@@ -171,10 +172,11 @@ fn usage(self_name: []const u8) u8 {
 }
 
 fn explain_cmd(a: mem.Allocator, code: []const u8) u8 {
-    const text = explain.explain(a, code) orelse {
+    const text = explain.explain(a, code);
+    if (text == null) {
         log.err($"no error code '{code}' (codes look like S021, L004, P001, B002, C001)");
         return 1;
-    };
+    }
     io.print(text);
     mem.free(a, text);
     return 0;
@@ -489,7 +491,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     if (what == "bench") argv.push(a, bench_dir).!;
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
-    const code = protocol.run_program(a, argv.items) orelse {
+    const code = protocol.run_program(a, argv.items);
+    if (code == null) {
         log.err($"can't run {r.exe}");
         mem.free(a, bench_dir);
         argv.deinit(a);
@@ -497,7 +500,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         fuzz_args.deinit(a);
         pass.deinit(a);
         return 1;
-    };
+    }
     if (opts.coverage) {
         const report = build.coverage_report(a, r);
         io.eprint(report);
