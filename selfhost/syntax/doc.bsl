@@ -468,8 +468,8 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
         const begin = s.items.len as u32;
         const last = p.value orelse p.ty;
         if (p.is_comptime) put(a, &s, "comptime ");
-        collapsed(a, text[p.span.begin..(if (last) |x| x.span.end else p.span.end)], &s);
-        if (params) |ps| ps.push(a, .{ begin, s.items.len as u32 }).!;
+        collapsed(a, text[p.span.begin..(if (last != null) last.span.end else p.span.end)], &s);
+        if (params != null) params.push(a, .{ begin, s.items.len as u32 }).!;
     }
     put(a, &s, ")");
     if (fd.ret) |r| {

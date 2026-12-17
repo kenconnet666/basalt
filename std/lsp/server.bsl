@@ -90,8 +90,8 @@ pub const Server = struct {
         var buf: [1024]u8 = undefined;
         const at = self.trace_start.!.elapsed().ms();
         const uri = if (msg.params(TraceUri)) |p| (if (p.text_document) |d| d.uri else "") else |_| "";
-        const line = if (took) |d|
-            fmt.buf_print(&buf, $"{at:>8} {msg.method} #{id} {d.ns / 1000}us {uri}\n") catch return
+        const line = if (took != null)
+            fmt.buf_print(&buf, $"{at:>8} {msg.method} #{id} {took.ns / 1000}us {uri}\n") catch return
         else
             fmt.buf_print(&buf, $"{at:>8} {msg.method} {uri}\n") catch return;
         w.write(line) catch {};

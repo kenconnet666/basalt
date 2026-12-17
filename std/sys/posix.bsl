@@ -344,12 +344,12 @@ pub const KernelTimespec = struct {
 pub fn wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     if (darwin) {
         var us: u32 = 0;
-        if (timeout_ns) |t| us = #max(1, #min(t / 1000, 0xFFFFFFFF)) as u32;
+        if (timeout_ns != null) us = #max(1, #min(timeout_ns / 1000, 0xFFFFFFFF)) as u32;
         const r = __ulock_wait(1, addr, expect as u64, us);
         return !(r < 0 and errno() == etimedout);
     } else if (linux) {
-        if (timeout_ns) |t| {
-            var ts = KernelTimespec.from_ns(t);
+        if (timeout_ns != null) {
+            var ts = KernelTimespec.from_ns(timeout_ns);
             return syscall(sys_futex, addr, 128, expect, &ts, 0, 0) == 0; // 超时是 -1（ETIMEDOUT）
         }
         _ = syscall(sys_futex, addr, 128, expect, 0, 0, 0);

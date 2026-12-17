@@ -301,9 +301,9 @@ fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) !void {
     const ctx = ctx_buf(arena.allocator()) catch |err| { arena.deinit(); return err; };
     get_ctx(d, h, ctx) catch |err| { arena.deinit(); return err; };
     wr64(ctx, 0xf8, rip);
-    if (trap) |t| {
+    if (trap != null) {
         const fl = rd32(ctx, 0x44);
-        wr32(ctx, 0x44, if (t) fl | 0x100 else fl & ~(0x100 as u32));
+        wr32(ctx, 0x44, if (trap) fl | 0x100 else fl & ~(0x100 as u32));
     }
     if (SetThreadContext(h, ctx.ptr) == 0) { arena.deinit(); return error.system_error; };
     arena.deinit();

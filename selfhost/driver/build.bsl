@@ -810,7 +810,7 @@ pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     for f, i in r.cov_files, [0..) { files[i] = c.dupe_z(al, f).!.ptr; }
     var why: ?[*:0]u8 = null;
     const text = l.ext.coverage_report(c.dupe_z(al, r.exe).!.ptr, c.dupe_z(al, r.profraw).!.ptr, files.ptr, files.len, &why);
-    if (text) |t| { const outcome: []u8 = mem.dupe(a, u8, c.span(t)).!; l.ext.free(why); l.ext.free(text); arena.deinit(); l.deinit(); return outcome; };
+    if (text != null) { const outcome: []u8 = mem.dupe(a, u8, c.span(text)).!; l.ext.free(why); l.ext.free(text); arena.deinit(); l.deinit(); return outcome; };
     const outcome: []u8 = fmt.alloc_print(a, $"coverage report failed: {if (why) |w| c.span(w) else "?"}\n").!;
     l.ext.free(why);
     l.ext.free(text);
@@ -1617,8 +1617,8 @@ fn split_quoted(al: mem.Allocator, line: []const u8) [][]const u8 {
 // 起 lld：占位的换成目标文件，参数写进响应文件（大程序一百多个目标文件，Windows 的命令行最长 32767）。
 // Windows 上 lld 按 Windows 的切法读响应文件（反斜杠只在引号前算数）：路径里的 \ 一律换成 /；别的系统按 GNU 的切法，\ 和 " 前面加 \
 fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8, ext: ?*const emit.Ext) bool {
-    if (ext) |x| {
-        if (lld_in_process(al, x, cmd, placeholder, objs)) |ok| return ok;
+    if (ext != null) {
+        if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
     }
     var text: List(u8) = .{};
     for x in cmd[1..] {
@@ -1855,7 +1855,7 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
 // 起 lld 以前替身换回真的路径
 fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext) bool {
     const shared = io.path.app_dir(al, .cache, "basalt") catch null;
-    const cmd_dir = if (shared) |d| fmt.alloc_print(al, $"{d}/link").! else fmt.alloc_print(al, $"{cache_root}/link").!;
+    const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link").! else fmt.alloc_print(al, $"{cache_root}/link").!;
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o").!;
     const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else if (exe.ends_with(io.path.dll_suffix)) io.path.dll_suffix else ""; // -o 给的可能不带 .exe；热重载的补丁是 .dll（不带后缀给 clang 它会补 .exe：补丁装不上，装补丁报 126）
     const real_stem = exe[0 .. exe.len - sfx.len];

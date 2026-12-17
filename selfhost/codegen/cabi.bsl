@@ -1480,17 +1480,17 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         for i in [0..count) {
             const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
             if (i >= l.args.len) {
-                args.push(e.a, if (x) |arg| exprs.value(e, arg).a else input.values[i].a).!;
+                args.push(e.a, if (x != null) exprs.value(e, x).a else input.values[i].a).!;
                 continue;
             }
             const ca = l.args[i];
-            const ty = if (x) |arg| arg.ty else ft.params[i];
+            const ty = if (x != null) x.ty else ft.params[i];
             if (e.cat(ty) == .none) {
-                if (x) |arg| _ = exprs.emit(e, arg);
+                if (x != null) _ = exprs.emit(e, x);
                 continue;
             }
             const tmp = e.new_slot(ty, "carg");
-            if (x) |arg| exprs.emit_into(e, arg, tmp) else e.store(tmp, ty, input.values[i]);
+            if (x != null) exprs.emit_into(e, x, tmp) else e.store(tmp, ty, input.values[i]);
             switch (ca.kind) {
                 .direct, .extend => {
                     vals.clear();
@@ -1526,8 +1526,8 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         const r = res;
         if (r == null) return .{};
         if (e.cat(ret_type) == .aggregate) {
-            if (dst) |d| {
-                if (d != r) e.store(d, ret_type, .{ .a = r });
+            if (dst != null) {
+                if (dst != r) e.store(dst, ret_type, .{ .a = r });
             }
             return .{ .a = r };
         }
@@ -1618,7 +1618,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     api.instruction_erase_from_parent(e.alloca_point.!);
     e.alloca_point = outer_point;
     e.func = outer_fn;
-    if (outer_block) |bb| e.at_end(bb);
+    if (outer_block != null) e.at_end(outer_block);
     const exit_value = cf;
     vals.deinit(e.a);
     args.deinit(e.a);

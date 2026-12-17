@@ -29,12 +29,12 @@ pub const Task(W: type) = struct {
     pub fn create(a: mem.Allocator, root: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque, parent: ?*Self) !*Self {
         const t = try mem.create(a, Self);
         t.* = .{ .root, .done, .ctx };
-        if (parent) |p| {
-            t.parent = p;
-            t.next = p.first_child;
-            if (p.first_child) |c| c.prev = t;
-            p.first_child = t;
-            t.canceled = p.canceled;
+        if (parent != null) {
+            t.parent = parent;
+            t.next = parent.first_child;
+            if (parent.first_child) |c| c.prev = t;
+            parent.first_child = t;
+            t.canceled = parent.canceled;
         }
         return t;
     }
@@ -145,15 +145,15 @@ pub fn woken(W: type, e: *W) Ready(W) {
 pub fn submit(W: type, e: *W, task: ?*Task(W), start: Fn(*W) bool, here: Fn(*W) void) bool {
     const op = e.op;
     if (op.frame) |h| {
-        if (task) |t| {
-            if (t.canceled and cancelable(op.req)) {
+        if (task != null) {
+            if (task.canceled and cancelable(op.req)) {
                 op.res = canceled_res(op.req);
                 return false;
             }
             e.frame = h;
-            e.task = t;
+            e.task = task;
             if (!start(e)) return false;
-            t.wait = e;
+            task.wait = e;
             return true;
         }
     }

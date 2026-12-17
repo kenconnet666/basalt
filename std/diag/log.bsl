@@ -52,9 +52,9 @@ pub fn set_scope_level(name: []const u8, lv: Level) void {
 }
 
 fn level_of(scope: ?[]const u8) Level {
-    if (scope) |name| {
+    if (scope != null) {
         for s in scope_levels[0..scope_count] {
-            if (s.name == name) return s.level;
+            if (s.name == scope) return s.level;
         }
     }
     return level;
@@ -155,16 +155,16 @@ const Entry = struct {
             w.write("{\"level\":\"") catch {};
             w.write(names[lv as usize]) catch {};
             w.write("\"") catch {};
-            if (scope) |sc| {
+            if (scope != null) {
                 w.write(",\"scope\":") catch {};
-                json.write_string(w, sc) catch {};
+                json.write_string(w, scope) catch {};
             }
             w.write(",\"msg\":\"") catch {};
         } else {
             w.write(names[lv as usize]) catch {};
-            if (scope) |sc| {
+            if (scope != null) {
                 w.write("(") catch {};
-                w.write(sc) catch {};
+                w.write(scope) catch {};
                 w.write(")") catch {};
             }
             w.write(": ") catch {};

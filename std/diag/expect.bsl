@@ -70,7 +70,7 @@ fn value(out: *Buffer, x: $T) void {
     } else if (T == Window) {
         quote(out, x);
     } else if (T == ?*const anyopaque) {
-        pointer(out, if (x) |p| #int_from_ptr(p) else 0);
+        pointer(out, if (x != null) #int_from_ptr(x) else 0);
     } else {
         #compile_error("unsupported assertion operand");
     }

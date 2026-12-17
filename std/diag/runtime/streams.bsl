@@ -81,8 +81,8 @@ export fn bs_set_output_sink(sink: ?Sink, ctx: ?*anyopaque) void {
     while (#atomic_cmpxchg(&publishing, 0, 1, .acquire, .relaxed) != null) {}
     const next = #atomic_load(&generation, .seq_cst) +% 1;
     const slot = &slots[next & 1];
-    #atomic_store(&slot.context, if (ctx) |p| #int_from_ptr(p) else 0, .seq_cst);
-    #atomic_store(&slot.entry, if (sink) |f| #int_from_ptr(f) else 0, .seq_cst);
+    #atomic_store(&slot.context, if (ctx != null) #int_from_ptr(ctx) else 0, .seq_cst);
+    #atomic_store(&slot.entry, if (sink != null) #int_from_ptr(sink) else 0, .seq_cst);
     #atomic_store(&generation, next, .seq_cst);
     #atomic_store(&publishing, 0, .release);
 }

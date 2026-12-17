@@ -182,6 +182,68 @@ def rewrite_orelse_bound(src, tree):
     return bytes(out), count
 
 
+def rewrite_capture(src, tree):
+    """if (x) |v| …（x 是形参或局部常量）->  if (x != null) …，分支里直接用 x"""
+    all_nodes = nodes(tree)
+    fn_nodes = [i for i, n in enumerate(all_nodes) if b"fn_decl" in n[1]]
+    groups = []
+    for i, (depth, words, start, end, rest) in enumerate(all_nodes):
+        if words[-1] != b"if_expr":
+            continue
+        kids = list(children(all_nodes, i))
+        caps = [j for j in kids if all_nodes[j][1][0] == b"capture"]
+        cond = next((j for j in kids if all_nodes[j][1][0] == b"cond"), None)
+        then = next((j for j in kids if all_nodes[j][1][0] == b"then"), None)
+        # else 上的 |e| 说明条件是错误联合，不归这里
+        if len(caps) != 1 or cond is None or then is None or all_nodes[cond][1][-1] != b"ident":
+            continue
+        if re.search(rb"\belse\s*\|", src[all_nodes[then][3]:end]):
+            continue
+        cap, c = all_nodes[caps[0]], all_nodes[cond]
+        name, x = src[cap[2]:cap[3]], src[c[2]:c[3]]
+        if not re.fullmatch(rb"\w+", name) or name == b"_":
+            continue
+        owner = max((j for j in fn_nodes if j < i and all_nodes[j][2] <= start and all_nodes[j][3] >= end), default=None)
+        if owner is None:
+            continue
+        j, decls = owner + 1, []
+        while j < len(all_nodes) and all_nodes[j][0] > all_nodes[owner][0]:
+            _, w, s, e, r = all_nodes[j]
+            if w[0] == b"param" and (r.startswith(b'"' + x + b'"') or src[s:e] == x):
+                decls.append(True)
+            elif w[-1] == b"var_decl" and r.startswith(b'"' + x + b'"'):
+                decls.append(r.endswith(b" const"))
+            j += 1
+        if len(decls) != 1 or not decls[0]:
+            continue
+        # |v| 连同两边的竖线和它前面的空格一起删；|*v|、|.{…}| 不动
+        bar_l, bar_r = src.rfind(b"|", 0, cap[2]), src.find(b"|", cap[3])
+        if src[bar_l + 1:cap[2]].strip() or src[cap[3]:bar_r].strip():
+            continue
+        cut = bar_l
+        while src[cut - 1:cut] == b" ":
+            cut -= 1
+        group = [(c[2], c[3], x + b" != null"), (cut, bar_r + 1, b"")]
+        k = then
+        while k < len(all_nodes) and (k == then or all_nodes[k][0] > all_nodes[then][0]):
+            _, w, s, e, _ = all_nodes[k]
+            if w[-1] == b"ident" and src[s:e] == name:
+                group.append((s, e, x))
+            k += 1
+        groups.append(group)
+    done, flat = [], []
+    for group in groups:
+        lo, hi = group[0][0], max(e for _, e, _ in group)
+        if any(lo < h and hi > l for l, h in done):
+            continue  # 嵌套的下一轮再改
+        done.append((lo, hi))
+        flat += group
+    out = bytearray(src)
+    for s, e, new in sorted(set(flat), reverse=True):
+        out[s:e] = new
+    return bytes(out), len(done)
+
+
 def rewrite_orelse(src, tree):
     all_nodes = nodes(tree)
     edits = []
@@ -230,7 +292,9 @@ def one(compiler, path, write, mode):
     total = 0
     for _ in range(6):
         src = path.read_bytes()
-        if mode is not rewrite and b"orelse" not in src:
+        if mode is rewrite_capture and b"|" not in src:
+            break
+        if mode in (rewrite_orelse, rewrite_orelse_bound) and b"orelse" not in src:
             break
         if mode is rewrite and b".?" not in src and b"catch |" not in src and not re.search(rb"[A-Za-z_\]]!", src):
             break
@@ -252,12 +316,13 @@ def main():
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--orelse", action="store_true", help="改语句级的 orelse")
     ap.add_argument("--bound", action="store_true", help="改 var 声明和赋值里的 orelse")
+    ap.add_argument("--capture", action="store_true", help="改条件是局部常量的 if 捕获")
     ap.add_argument("paths", nargs="+", type=Path)
     args = ap.parse_args()
     args.compiler = os.path.abspath(args.compiler)
     files = sorted({f for p in args.paths for f in (p.rglob("*.bsl") if p.is_dir() else [p]) if "basalt-out" not in f.parts})
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda f: one(args.compiler, f, args.write, rewrite_orelse_bound if args.bound else rewrite_orelse if args.orelse else rewrite), files))
+        results = list(pool.map(lambda f: one(args.compiler, f, args.write, rewrite_capture if args.capture else rewrite_orelse_bound if args.bound else rewrite_orelse if args.orelse else rewrite), files))
     bad = [(p, e) for p, _, e in results if e]
     print(f"{sum(n for _, n, _ in results)} sites in {sum(1 for _, n, _ in results if n)} files; {len(bad)} unreadable")
     for p, e in bad[:5]:

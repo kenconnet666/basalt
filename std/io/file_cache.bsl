@@ -113,21 +113,21 @@ pub const FileCache = struct {
     // 整个文件（归缓存：别放、别改）
     pub fn read(self: *FileCache, io: Io, path: []const u8) ![]const u8 {
         const old = self.texts.get_ptr(path);
-        if (old) |e| {
-            if (fresh(e.seen)) return e.text;
+        if (old != null) {
+            if (fresh(old.seen)) return old.text;
         }
         const seen = self.now(path); // 先记代数再 stat：中途来了变化，下次就重新看
         const st = try io.stat(path);
-        if (old) |e| {
-            if (e.size == st.size and e.modified_ns == st.modified_ns) {
-                e.seen = seen;
-                return e.text;
+        if (old != null) {
+            if (old.size == st.size and old.modified_ns == st.modified_ns) {
+                old.seen = seen;
+                return old.text;
             }
         }
         const text = try read_file(io, self.a, path);
-        if (old) |e| {
-            self.retired.push(self.a, e.text) catch return error.out_of_memory;
-            e.* = .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen };
+        if (old != null) {
+            self.retired.push(self.a, old.text) catch return error.out_of_memory;
+            old.* = .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen };
         } else {
             const key = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
             self.texts.put(self.a, key, .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen }) catch return error.out_of_memory;
@@ -171,14 +171,14 @@ pub const FileCache = struct {
     // 目录里的条目（归缓存：别放、别改）
     pub fn read_dir(self: *FileCache, io: Io, dir: []const u8) ![]const DirEntry {
         const old = self.listings.get_ptr(dir);
-        if (old) |l| {
-            if (fresh(l.seen)) return l.entries;
+        if (old != null) {
+            if (fresh(old.seen)) return old.entries;
         }
         const seen = self.now(dir);
         const entries = try io.read_dir(self.a, dir);
-        if (old) |l| {
-            self.retired_dirs.push(self.a, l.entries) catch return error.out_of_memory;
-            l.* = .{ .entries, .seen };
+        if (old != null) {
+            self.retired_dirs.push(self.a, old.entries) catch return error.out_of_memory;
+            old.* = .{ .entries, .seen };
         } else {
             const key = mem.dupe(self.a, u8, dir) catch return error.out_of_memory;
             self.listings.put(self.a, key, .{ .entries, .seen }) catch return error.out_of_memory;

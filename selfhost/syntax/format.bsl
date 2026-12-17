@@ -515,10 +515,10 @@ const Formatter = struct {
         cont.* = false;
         const n = self.stack.items.len;
         const top: ?Open = if (n > 0) self.stack.items[n - 1] else null;
-        if (is_close(self.kind(i))) return if (top) |t| t.indent else 0;
-        const base: u32 = if (top) |t| t.indent + 4 else 0;
+        if (is_close(self.kind(i))) return if (top != null) top.indent else 0;
+        const base: u32 = if (top != null) top.indent + 4 else 0;
         // 续行：上一行没把语句写完、最里面的括号不是上一行开的，并且写的人把它缩进了（或者接着上一个续行）
-        const opened_here = if (top) |t| t.code_line == self.code_line else false;
+        const opened_here = if (top != null) top.code_line == self.code_line else false;
         if (self.last != npos and !self.ends_line(self.last) and !opened_here) {
             const orig = self.orig_indent_at(self.t[i].begin);
             cont.* = orig > self.orig_indent or (self.cont and orig >= self.orig_indent);

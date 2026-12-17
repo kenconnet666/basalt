@@ -492,7 +492,7 @@ fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     // 名字在位置的开头（参数 x: T）或结尾（捕获 |*x|）
     const text = b.x.c.span_text(l.span);
     const at: ?u32 = if (text.starts_with(l.name)) l.span.begin else if (text.ends_with(l.name)) l.span.end - l.name.len as u32 else null;
-    if (at) |k| b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'").!, .{ .unit = l.span.unit, .begin = k, .end = k }, "_");
+    if (at != null) b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'").!, .{ .unit = l.span.unit, .begin = at, .end = at }, "_");
 }
 
 fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: bool) *hir.Local {
@@ -673,9 +673,9 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 // 走到的那支走不下去时后面的不查（push_stmts）
                 const yes = k.data.bool_;
                 const other: ?*ast.Node = if (yes) i.otherwise else i.then;
-                if (other) |o| skip_node(b, o); // 不查的那支（别的平台的代码）里用到的不算没用过
+                if (other != null) skip_node(b, other); // 不查的那支（别的平台的代码）里用到的不算没用过
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
-                const s = if (taken) |t| branch(b, t) else null;
+                const s = if (taken != null) branch(b, taken) else null;
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
                 return st(b, n.span, .{ .if_ = .{ .cond = always, .then = s orelse st(b, n.span, .{ .block = new_block(b, n.span) }), .otherwise = null } });
             }
@@ -787,8 +787,8 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
         const subject = if (w.cond.data == .binary and w.cond.data.binary.op == .kw_is) is_binding(b, w.cond, cap, body, &payload) else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload);
-        if (subject) |has| {
-            const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = has } });
+        if (subject != null) {
+            const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = subject } });
             body.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = no, .then = st(b, n.span, .{ .break_ = .{ .target = s } }), .otherwise = null } })).!;
         }
         const inner = new_block(b, w.body.span);
@@ -884,7 +884,7 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
     const func = b.func.!;
     if (func.yields != null) { // 生成器、流：return; 是结束（值都是 yield 出来的）
-        if (value) |v| rep(b, "S002", v.span, $"a generator gives its values with 'yield'; 'return;' (no value) ends it");
+        if (value != null) rep(b, "S002", value.span, $"a generator gives its values with 'yield'; 'return;' (no value) ends it");
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
     const ret = fn_body_ret(func);
@@ -932,8 +932,8 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     }
     if (b.x.c.w.opts.target.arch == .powerpc64le) {
         const why: ?[]const u8 = if (is_cv and !b.x.c.w.opts.target.indirect_musttail()) "through a '*fn'" else if (is_call and hir.emit_unit(e.data.call.callee) != hir.emit_unit(func)) "to a function in another module" else null;
-        if (why) |w| {
-            rep(b, "S033", bn.span, $"'#tail' {w} isn't possible on powerpc64le: the caller has to restore its TOC (r2) after such a call, so it can't become a jump");
+        if (why != null) {
+            rep(b, "S033", bn.span, $"'#tail' {why} isn't possible on powerpc64le: the caller has to restore its TOC (r2) after such a call, so it can't become a jump");
             return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
         }
     }
@@ -1074,7 +1074,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         } else if (v.is_const and t == null and is_type_decl_node(value)) {
             // const Local = struct { … };：函数里声明的类型，同局部的类型别名（不生成变量，当类型、当值用都是它）
             const f = b.func;
-            const symbol = if (f) |func| fmt.alloc_print(b.al(), $"{func.symbol}.{v.name}").! else v.name;
+            const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}").! else v.name;
             const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span);
             const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span)).!;
@@ -1709,7 +1709,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         outer.stmts.push(b.al(), var_stmt(b, sw.operand.span, tmp, subj)).!;
         subj = local_ref(b, tmp, sw.operand.span);
     }
-    const key_t = if (ut) |u| u.tag.! else sty;
+    const key_t = if (ut != null) ut.tag.! else sty;
     const key = if (ut != null) mk_at(b, key_t, subj.span, .{ .tag_of = subj }) else subj;
     const facts = Subject{ .subj, .sty, .ut, .usable, .tup };
     const chain = guarded_any or is_str or tup;
@@ -1752,14 +1752,14 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 match = any_of(b, match, m);
                 continue;
             }
-            if (es) |e| { // error.name：按名字记，编号生成时查
+            if (es != null) { // error.name：按名字记，编号生成时查
                 if (item.data != .error_lit) {
                     rep(b, "S002", item.span, $"a prong on an error names it: 'error.name'");
                     continue;
                 }
                 const name = item.data.error_lit;
                 b.x.c.w.note_error(name);
-                if (!e.has(name)) {
+                if (!es.has(name)) {
                     rep(b, "S002", item.span, $"error.{name} is not in {tname(b, sty)}");
                     continue;
                 }
@@ -1800,26 +1800,26 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             }
             var v: i512 = 0;
             var what: []const u8 = "";
-            if (ut) |u| {
+            if (ut != null) {
                 var i: usize = undefined;
-                if (xp.variant) |known| i = known else if (u.choice) i = choice_index(b, u, item) orelse continue else {
+                if (xp.variant) |known| i = known else if (ut.choice) i = choice_index(b, ut, item) orelse continue else {
                     if (item.data != .enum_lit) {
                         rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
                         continue;
                     }
                     const name = item.data.enum_lit;
-                    const found = u.variant_index(name);
+                    const found = ut.variant_index(name);
                     if (found == null) {
-                        rep(b, "S012", item.span, $"'{u.named.display}' has no variant '{name}'");
+                        rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
                         continue;
                     }
                     member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, sty, name, false);
                     i = found;
                 }
                 variants.push(b.al(), i as u32).!;
-                v = u.tag.!.data.enum_.members.items[i].value as i512;
-                const name = u.variants.items[i].name;
-                what = if (u.choice) name else fmt.alloc_print(b.al(), $"'.{name}'").!;
+                v = ut.tag.!.data.enum_.members.items[i].value as i512;
+                const name = ut.variants.items[i].name;
+                what = if (ut.choice) name else fmt.alloc_print(b.al(), $"'.{name}'").!;
             } else {
                 const found_v = switch_const(b, item, sty);
                 if (found_v == null) continue;
@@ -1847,7 +1847,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         const guard = pb.guard;
         if (chain) {
             inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } })).!;
-            if (guard) |g| body.stmts.push(b.al(), st(b, pr.guard.!.span, .{ .if_ = .{ .cond = g, .then = st(b, body_span, .{ .block = inner }), .otherwise = null } })).!;
+            if (guard != null) body.stmts.push(b.al(), st(b, pr.guard.!.span, .{ .if_ = .{ .cond = guard, .then = st(b, body_span, .{ .block = inner }), .otherwise = null } })).!;
             if (pr.is_else) {
                 else_block = body; // else 放到最后
             } else if (match) |m| {
@@ -1864,8 +1864,8 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         variants.deinit(b.al());
     }
     const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, facts, result, &typed) else null;
-    if (result) |res| {
-        if (!typed) res.ty = tt.noreturn_t; // 每个分支都走不到后面
+    if (result != null) {
+        if (!typed) result.ty = tt.noreturn_t; // 每个分支都走不到后面
     }
     // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；错误集的每个错误；字符串要有 else
     if (usable and !has_else) {
@@ -1873,12 +1873,12 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             if (!tuple_all) rep(b, "S021", n.span, $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
         } else if (is_str) {
             rep(b, "S021", n.span, $"a switch on strings needs an 'else' prong");
-        } else if (es) |e| {
-            if (e.any) {
+        } else if (es != null) {
+            if (es.any) {
                 rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
             } else {
                 var missing: List(u8) = .{};
-                for name in e.names {
+                for name in es.names {
                     if (seen_names.items.contains(name)) continue;
                     if (missing.items.len != 0) missing.append_slice(b.al(), ", ").!;
                     missing.append_slice(b.al(), "error.").!;
@@ -1888,7 +1888,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 missing.deinit(b.al());
             }
         } else if (ut != null or et != null) {
-            const members = if (ut) |u| u.tag.!.data.enum_.members.items else et.!.members.items;
+            const members = if (ut != null) ut.tag.!.data.enum_.members.items else et.!.members.items;
             var missing: List(u8) = .{};
             for m in members {
                 var hit = false;
@@ -2002,7 +2002,7 @@ fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
             if (other.is_else or other.guard != null) continue;
             for item in other.items {
                 const idx = if (u.choice) choice_index(b, u, item) else if (item.data == .enum_lit) u.variant_index(item.data.enum_lit) else null;
-                if (idx) |k| covered[k] = true;
+                if (idx != null) covered[idx] = true;
             }
         }
         const start = out.items.len;
@@ -2217,7 +2217,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             const lo = ct_value(b, check(b, start, null));
             const hi: ?*hir.Expr = if (r.hi) |h| ct_value(b, check(b, h, null)) else null;
             const a = const_int(lo);
-            const z: ?i512 = if (hi) |h| const_int(h) else null;
+            const z: ?i512 = if (hi != null) const_int(hi) else null;
             if (a == null or (hi != null and z == null)) {
                 if (!is_err(lo.ty) and (hi == null or !is_err(hi.!.ty))) rep(b, "S019", op.span, $"the range must be known at compile time");
                 ok = false;
@@ -3049,7 +3049,7 @@ fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.Stmt 
     if (w.errors == errs and !is_err(old.ty)) {
         const pre = new_block(b, n.span);
         pre.stmts.push(b.al(), var_stmt(b, n.span, l, old)).!;
-        if (s) |x| pre.stmts.push(b.al(), x).!;
+        if (s != null) pre.stmts.push(b.al(), s).!;
         now = ct_eval(b, stmt_expr(b, l.ty, n.span, pre, local_ref(b, l, n.span)), b.at(n.span), false);
     }
     b.ct_values.put(b.al(), l, now orelse old).!;
@@ -3135,8 +3135,8 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
     c.w.functions.push(c.w.a, func).!;
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
-    const release_value: Fn() void = || => { if (site) |s| {
-        if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, s, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here").!);
+    const release_value: Fn() void = || => { if (site != null) {
+        if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, site, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here").!);
     } };;
     var b = Body{ .x, .func, .ct_block_depth = 1 };
     b.push_scope();
@@ -3219,22 +3219,22 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
         if (else_c == null) rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
         const tmp = hidden_local(b, "__res", o.ty, cond.span);
         pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o)).!;
-        if (c) |cap| {
-            if (cap.by_ref) {
-                rep(b, "S002", cap.span, $"'|*x|' isn't supported on an error union; write '|x|'");
-                if (b.x.c.text_before(b.at(cap.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
+        if (c != null) {
+            if (c.by_ref) {
+                rep(b, "S002", c.span, $"'|*x|' isn't supported on an error union; write '|x|'");
+                if (b.x.c.text_before(b.at(c.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
             } else if (eu.payload.data != .void_) {
-                payload.* = mk(b, eu.payload, cap.span, .{ .err_value = local_ref(b, tmp, cond.span) });
-            } else if (!cap.destructure and cap.name != "_") {
-                rep(b, "S002", cap.span, $"{tname(b, o.ty)} carries no value to capture");
+                payload.* = mk(b, eu.payload, c.span, .{ .err_value = local_ref(b, tmp, cond.span) });
+            } else if (!c.destructure and c.name != "_") {
+                rep(b, "S002", c.span, $"{tname(b, o.ty)} carries no value to capture");
             }
         }
         err.* = mk(b, eu.set, cond.span, .{ .err_code = local_ref(b, tmp, cond.span) });
         const is_e = mk(b, tt.bool_t, cond.span, .{ .err_is_err = local_ref(b, tmp, cond.span) });
         return mk(b, tt.bool_t, cond.span, .{ .unary = .{ .op = .not, .operand = is_e } });
     }
-    if (else_c) |ec| {
-        if (!is_err(o.ty)) rep(b, "S002", ec.span, $"'else |e|' needs an error union, found {tname(b, o.ty)}");
+    if (else_c != null) {
+        if (!is_err(o.ty)) rep(b, "S002", else_c.span, $"'else |e|' needs an error union, found {tname(b, o.ty)}");
     }
     const cap = c;
     if (cap == null) return if (o.ty.data == .bool_) o else null;
@@ -3442,7 +3442,7 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     if (i.otherwise) |o| {
         otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
     }
-    const cond = if (has) |h| hinted(b, h, then_hint, else_hint, i.cond.span) else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span) else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } })).!;
     const exit_value: *hir.Stmt = st(b, n.span, .{ .block = outer });
     b.runtime_depth -= 1;

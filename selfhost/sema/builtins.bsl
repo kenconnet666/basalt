@@ -202,7 +202,7 @@ fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]c
             const close = i + rel;
             const inside = src[i + 1 .. close];
             const colon = inside.index_of_byte(':');
-            const num = if (colon) |k| inside[0..k] else inside;
+            const num = if (colon != null) inside[0..colon] else inside;
             const k = fmt.parse_int(usize, num, 10) catch {
                 rep(b, "S010", span, $"'#asm': '{{{inside}}}' in the template isn't an operand: '{{0}}', '{{1:w}}'");
                 return null;
@@ -1444,7 +1444,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "black_box") { // 值原样给回，但优化器不知道它是什么
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         // 要的类型知道时字面量按它定（const n: u32 = #black_box(97)）；不知道时要自己有类型
-        const a = if (expected) |t| (if (t.is_untyped()) check(b, args[0], null) else expr(b, args[0], t)) else check(b, args[0], null);
+        const a = if (expected != null) (if (expected.is_untyped()) check(b, args[0], null) else expr(b, args[0], expected)) else check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         if (a.ty.is_untyped()) {
             rep(b, "S026", args[0].span, $"'#black_box' needs a typed value: write '3 as i32', or give the result a type ('const n: u32 = #black_box(3)')");
@@ -1778,7 +1778,7 @@ fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
         xs[0] = str_value(b, p.name, s);
         xs[1] = type_value(b, ps[i + off], s);
         xs[2] = if (i < f.defaults.len and f.defaults[i] != null) f.defaults[i].! else mk(b, tt.anyval_t, s, .undef);
-        xs[3] = str_value(b, if (dc) |d| (if (d.param(p.name)) |tag| tag.text else "") else "", s);
+        xs[3] = str_value(b, if (dc != null) (if (dc.param(p.name)) |tag| tag.text else "") else "", s);
         items.push(b.al(), mk(b, pt, s, .{ .struct_init = xs })).!;
     }
     return mk(b, tt.array(pt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });

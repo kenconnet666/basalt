@@ -88,7 +88,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
                 const value = v.value;
                 out.append_slice(al, fmt.alloc_print(al, $"## {kind_of(v)} {v.name}\n\n{code(al, var_head(al, text, v))}").!).!;
                 append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
-                if (value) |x| switch (x.data) {
+                if (value != null) switch (value.data) {
                     .container_type => |c| container(al, &out, text, &lines, v, &c),
                     .interface_type => |i| {
                         for mn in i.methods {
@@ -134,7 +134,7 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
                     .container_type => |c| {
                         for f in c.fields {
                             const last = f.value orelse f.ty;
-                            const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
+                            const shown = collapsed(al, text[f.span.begin..if (last != null) last.span.end else f.span.end]);
                             out.append_slice(al, fmt.alloc_print(al, $"    {shown}{dash(al, one_line(al, doc.doc_before(al, &lines, f.span.begin)))}\n").!).!;
                         }
                         for dn in c.decls { member_line(al, &out, text, &lines, dn, false); }
@@ -179,7 +179,7 @@ fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const 
         out.append_slice(al, fmt.alloc_print(al, $"**{what}**\n\n").!).!;
         for f in c.fields {
             const last = f.value orelse f.ty;
-            const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
+            const shown = collapsed(al, text[f.span.begin..if (last != null) last.span.end else f.span.end]);
             const d = one_line(al, doc.doc_before(al, lines, f.span.begin));
             out.append_slice(al, fmt.alloc_print(al, $"- `{shown}`{if (d.len == 0) "" else fmt.alloc_print(al, $" — {d}").!}\n").!).!;
         }

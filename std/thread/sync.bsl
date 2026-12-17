@@ -168,8 +168,8 @@ pub const Mutex = struct {
             #spin_hint();
         }
         while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) {
-            if (deadline) |dl| {
-                const left = remaining(dl);
+            if (deadline != null) {
+                const left = remaining(deadline);
                 if (left == 0) return false;
                 _ = futex_wait(&self.state, contended, left);
             } else {
@@ -375,11 +375,11 @@ fn park(T: type, word: *const T, seen: T, deadline: ?time.Instant) bool {
 fn wait_in_bucket(T: type, word: *const T, seen: T, deadline: ?time.Instant, b: *ParkBucket) bool {
     const seq = #atomic_load(&b.seq, .seq_cst);
     if (#atomic_load(word, .seq_cst) != seen) return true;
-    if (deadline) |dl| {
-        const left = remaining(dl);
+    if (deadline != null) {
+        const left = remaining(deadline);
         if (left == 0) return false;
         _ = futex_wait(&b.seq, seq, left);
-        return remaining(dl) > 0;
+        return remaining(deadline) > 0;
     }
     _ = futex_wait(&b.seq, seq, null);
     return true;

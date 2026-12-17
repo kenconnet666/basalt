@@ -134,10 +134,10 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
 // 起子进程等它结束（program 给了时起它、argv[0] 只是名字）：capture 给了时收下标准输出和标准错误，不然接着用这个进程的
 fn run_child(al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, cwd: ?[]const u8, capture: ?*List(u8)) i32 {
     const blk = io.blocking();
-    if (capture) |into| {
+    if (capture != null) {
         var res = process.run(blk, al, .{ .argv, .program, .cwd, .stdout = .pipe, .stderr = .pipe }) catch return -1;
-        into.append_slice(al, res.stdout).!;
-        into.append_slice(al, res.stderr).!;
+        capture.append_slice(al, res.stdout).!;
+        capture.append_slice(al, res.stderr).!;
         const exit_value: i32 = res.code as i32;
         res.deinit(al);
         return exit_value;
@@ -147,8 +147,8 @@ fn run_child(al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, 
 }
 
 fn note(al: mem.Allocator, capture: ?*List(u8), text: []const u8) void {
-    if (capture) |into| {
-        into.append_slice(al, text).!;
+    if (capture != null) {
+        capture.append_slice(al, text).!;
     } else {
         io.eprint(text);
     }

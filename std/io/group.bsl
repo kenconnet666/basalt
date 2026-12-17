@@ -427,8 +427,8 @@ fn start_joined(j: *JoinState, index: usize, task: $T) bool {
     const slot = &j.slots[index];
     slot.* = .{ .join = j, .index, .frame = task.handle, .unit = null };
     const unit = j.io.spawn_task(task.handle, JoinDone(co.TaskOutput(T)).done, slot) catch #panic("io: can't start a joined task (out of memory)");
-    if (unit) |handle| {
-        slot.unit = handle;
+    if (unit != null) {
+        slot.unit = unit;
         return true;
     }
     return false;

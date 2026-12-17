@@ -412,7 +412,7 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
         return error_expr(b, n.span);
     }
     var out: List(*hir.Expr) = .{};
-    if (self_arg) |s| out.push(b.al(), s).!;
+    if (self_arg != null) out.push(b.al(), self_arg).!;
     for a, i in args, [0..) {
         if (first + i >= params.len) { // extern fn 的 ... 部分
             out.push(b.al(), c_vararg(b, a)).!;
@@ -441,9 +441,9 @@ fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
     if (t.data == .bool_) return mk(b, tt.int_t(32, true, false), n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
     if (t.data == .float) return if (t.data.float.widens_to(.f64) and t.data.float != .f64) mk(b, tt.f64_t(), n.span, .{ .cast = .{ .kind = .float_resize, .value = e } }) else e;
     const it: ?*Type = if (t.is_int()) t else if (t.data == .enum_) t.data.enum_.tag else null;
-    if (it) |x| {
-        const bits = x.data.int.bits;
-        if (bits < 32) return mk(b, tt.int_t(32, x.data.int.is_signed, false), n.span, .{ .cast = .{ .kind = .int_resize, .value = e } });
+    if (it != null) {
+        const bits = it.data.int.bits;
+        if (bits < 32) return mk(b, tt.int_t(32, it.data.int.is_signed, false), n.span, .{ .cast = .{ .kind = .int_resize, .value = e } });
         if (bits == 32 or bits == 64) return e;
     }
     if (t.data == .pointer or (t.data == .optional and t.data.optional.data == .pointer)) return e;
@@ -580,8 +580,8 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     // &.{ … } 照它查）
     const tpl_env = mem.create(b.al(), hir.Env).!;
     tpl_env.* = .{};
-    if (owner) |o| {
-        if (o.named().!.env) |te| {
+    if (owner != null) {
+        if (owner.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| tpl_env.put(b.al(), e.key, e.value).!;
         }
@@ -598,7 +598,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         lams[i] = null;
         recheck[i] = false;
     }
-    if (self_arg) |s| checked[0] = s;
+    if (self_arg != null) checked[0] = self_arg;
     for a, k in c.args, [0..) {
         const i = k + first;
         const p = f.params[i];
@@ -807,8 +807,8 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     const a = b.al();
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
-    if (owner) |o| {
-        if (o.named().!.env) |te| {
+    if (owner != null) {
+        if (owner.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| env.put(a, e.key, e.value).!;
         }
@@ -938,7 +938,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     const shown = args_text(a, key_args.items, false);
     const key_text = args_text(a, key_args.items, true);
     const fp: u64 = #int_from_ptr(f);
-    const op: u64 = if (owner) |o| #int_from_ptr(o) else 0;
+    const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}").!;
     if (m.fn_instances.get(key)) |fn_| { const outcome: ?*hir.Function = fn_; key_args.deinit(a); vars.deinit(a); return outcome; };
     const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
@@ -1098,8 +1098,8 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         params.push(b.al(), ctx).!;
         ps.push(b.al(), ctx.ty).!;
         frame = .{ .ctx, .ctx_type = ctx_t, .boxed = boxed != null };
-        if (boxed) |keep| {
-            for l in keep {
+        if (boxed != null) {
+            for l in boxed {
                 frame.captured.push(b.al(), l).!;
                 ctx_t.data.struct_.fields.push(b.al(), .{ .name = l.name, .ty = l.ty, .span = .{} }).!;
             }
@@ -1148,8 +1148,8 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     func.nullable_context = !c_ptr and frame.captured.items.len == 0;
     c.w.functions.push(c.w.a, func).!;
     if (c_ptr) { const outcome: *hir.Expr = mk(b, expected, n.span, .{ .fn_ref = func }); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; };
-    if (box_ctx) |out| {
-        out.* = frame.ctx_type.!;
+    if (box_ctx != null) {
+        box_ctx.* = frame.ctx_type.!;
         const outcome: *hir.Expr = mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
         patterns.deinit(b.al());
         ps.deinit(b.al());
@@ -1212,9 +1212,9 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
         return error_expr(b, s);
     }
     var ct: ?*Type = null;
-    if (expected) |t| {
-        if (t.data == .closure) ct = t;
-        if (t.data == .error_union and t.data.error_union.payload.data == .closure) ct = t.data.error_union.payload;
+    if (expected != null) {
+        if (expected.data == .closure) ct = expected;
+        if (expected.data == .error_union and expected.data.error_union.payload.data == .closure) ct = expected.data.error_union.payload;
     }
     const w = b.x.c.w;
     const tt = b.tt();
@@ -1573,10 +1573,10 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
             var v: *hir.Expr = undefined;
             if (i < self_n) {
                 v = coerce(b, self_arg.!, pt);
-            } else if (given) |g| {
-                v = coerce(b, g, pt);
-            } else if (arg) |x| {
-                v = expr(b, x, pt);
+            } else if (given != null) {
+                v = coerce(b, given, pt);
+            } else if (arg != null) {
+                v = expr(b, arg, pt);
             } else { // 没给：默认值（#src() 是调用处）
                 const d = call_default(b, func, i, rdecl.items[i], n.span);
                 if (d == null) return error_expr(b, n.span); // 默认值报过错
@@ -1671,11 +1671,11 @@ pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.
     const blk = new_block(b, n.span);
     const ret = pf.func.ty.!.data.function.ret;
     var v: ?*hir.Expr = null;
-    if (value) |x| {
+    if (value != null) {
         if (ret.data == .void_) {
-            rep(b, "S002", x.span, $"'{pf.func.display}' returns void; remove the value");
+            rep(b, "S002", value.span, $"'{pf.func.display}' returns void; remove the value");
         } else {
-            v = expr(b, x, ret);
+            v = expr(b, value, ret);
         }
     } else if (empty_return(b, ret, n.span)) |ok| {
         v = ok;

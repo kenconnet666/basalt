@@ -208,7 +208,7 @@ fn only_param(t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
 fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, i: usize) *hir.Expr {
     const needs_type = n.data == .anon_init or n.data == .enum_lit or n.data == .null_lit;
     const want = if (needs_type) only_param(t, name, nargs, i) else null;
-    return if (want) |w| expr(b, n, w) else check(b, n, null);
+    return if (want != null) expr(b, n, want) else check(b, n, null);
 }
 
 fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) *hir.Expr {
@@ -249,14 +249,14 @@ fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) 
 // 先查两边的类型和显式导入，保留原有 DSL 对数学符号的定义。
 fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) ?*hir.Expr {
     const lt = op_type(x.ty, &.{name});
-    if (lt) |t| {
-        if (pick_op(b, t, name, &.{ x, y })) |f| return call_op(b, f, &.{ x, y }, span);
+    if (lt != null) {
+        if (pick_op(b, lt, name, &.{ x, y })) |f| return call_op(b, f, &.{ x, y }, span);
     }
     const rt = op_type(y.ty, &.{name});
-    if (rt) |t| {
-        if (pick_op(b, t, name, &.{ x, y })) |f| {
+    if (rt != null) {
+        if (pick_op(b, rt, name, &.{ x, y })) |f| {
             const p1 = f.ty.!.data.function.params[1];
-            if (p1 == t or ptr_to(p1, t)) return call_op(b, f, &.{ x, y }, span);
+            if (p1 == rt or ptr_to(p1, rt)) return call_op(b, f, &.{ x, y }, span);
         }
     }
     if (free_op(b, name, &.{ x, y }, op_span)) |f| return call_op(b, f, &.{ x, y }, span);
@@ -267,12 +267,12 @@ fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, spa
 // y 为空时按左边的重载查右边
 pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const lt = op_type(x.ty, &.{name});
-    const y = y0 orelse (if (lt) |t| op_operand(b, rhs.!, t, name, 2, 1) else check(b, rhs.!, null));
+    const y = y0 orelse (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
     if (is_err(y.ty)) return error_expr(b, span);
     if (overloaded_binary(b, name, x, y, span, op_span)) |result| return result;
     if (flags_enum(x.ty) and x.ty == y.ty) {
         const op: ?hir.BinOp = if (name == "operator∪") .bor else if (name == "operator∩") .band else if (name == "operator⊕") .bxor else null;
-        if (op) |k| return mk(b, x.ty, span, .{ .binary = .{ .op = k, .lhs = x, .rhs = y } });
+        if (op != null) return mk(b, x.ty, span, .{ .binary = .{ .op = op, .lhs = x, .rhs = y } });
     }
     if (name == "operator∈" or name == "operator∉") {
         return symbol_membership(b, x, y, name == "operator∉", span, op_span);

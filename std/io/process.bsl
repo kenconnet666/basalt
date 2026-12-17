@@ -389,8 +389,8 @@ fn valid_env_name(name: []const u8) bool {
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;
-    if (value) |v| {
-        if (v.index_of_byte(0) != null) return error.invalid_argument;
+    if (value != null) {
+        if (value.index_of_byte(0) != null) return error.invalid_argument;
     }
     return os_set_env(name, value);
 }

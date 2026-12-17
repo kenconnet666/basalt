@@ -287,10 +287,10 @@ const Parser = struct {
         const expected = if (what.len > 0) what else fmt.alloc_print(self.a, $"'{tok_text(k)}'").!;
         const d = self.error_expected(expected);
         // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
-        if (d) |i| {
+        if (d != null) {
             if (k == .semicolon and self.pos > 0 and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)) {
                 const at = self.t[self.pos - 1].end;
-                self.diags.list.items[i].fix = Fix{ .title = "add the missing ';'", .begin = at, .end = at, .text = ";" };
+                self.diags.list.items[d].fix = Fix{ .title = "add the missing ';'", .begin = at, .end = at, .text = ";" };
             }
         }
         return false;
@@ -334,7 +334,7 @@ const Parser = struct {
 
     fn expect_ident(self: *Parser, span: ?*Span) []const u8 {
         if (self.cur() == .identifier) {
-            if (span) |s| s.* = self.cur_span();
+            if (span != null) span.* = self.cur_span();
             var name = self.cur_text();
             _ = self.advance();
             if (name.len >= 2 and name[0] == '`') name = name[1..^1]; // `error` 这种带反引号的名字
@@ -434,8 +434,8 @@ const Parser = struct {
                 _ = self.advance();
             }
             const d = if (self.cur() == .kw_fn) self.fn_decl(start, false, at) else self.var_decl(start, false, at, true);
-            if (d) |n| {
-                switch (n.data) {
+            if (d != null) {
+                switch (d.data) {
                     .var_decl => |v| v.is_test = true,
                     .fn_decl => |f| f.is_test = true,
                     else => {},
@@ -660,7 +660,7 @@ const Parser = struct {
             }
             if (self.cur() == .dot3) { // 变参：调用方报不支持
                 while (self.cur() != .r_paren and self.cur() != .eof) _ = self.advance();
-                if (variadic) |v| v.* = true;
+                if (variadic != null) variadic.* = true;
                 break;
             }
             p.attrs = self.attrs();
@@ -827,8 +827,8 @@ const Parser = struct {
                 if (k1 == .kw_var or k1 == .kw_const) { // comptime var / comptime const
                     _ = self.advance();
                     const d = self.var_decl(start, false, &.{}, false);
-                    if (d) |n| {
-                        switch (n.data) {
+                    if (d != null) {
+                        switch (d.data) {
                             .var_decl => |v| v.is_comptime = true,
                             else => {},
                         }

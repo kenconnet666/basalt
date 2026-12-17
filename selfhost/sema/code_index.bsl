@@ -580,12 +580,12 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     const p = c.w.opts.probe.!;
     p.hit = true;
     p.types_only = types_only;
-    if (b) |bd| {
-        var i = bd.names.items.len;
+    if (b != null) {
+        var i = b.names.items.len;
         while (i > 0) {
             i -= 1;
-            const l = bd.names.items[i].local;
-            if (!l.hidden) probe_add(c, bd.names.items[i].name, if (l.is_param) .param else .local, tname(c, l.ty), l.span);
+            const l = b.names.items[i].local;
+            if (!l.hidden) probe_add(c, b.names.items[i].name, if (l.is_param) .param else .local, tname(c, l.ty), l.span);
         }
     }
     if (x.env) |env| {
@@ -606,8 +606,8 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
         if (g.unit != checker.no_unit) probe_table(c, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false);
     }
     // 普通声明优先；只有能挂起的函数才补全这些调用。
-    if (b) |bd| {
-        if (!types_only and bd.func != null and bd.func.!.promise != null and bd.ct_block_depth == 0 and bd.paste == null) {
+    if (b != null) {
+        if (!types_only and b.func != null and b.func.!.promise != null and b.ct_block_depth == 0 and b.paste == null) {
             for form in calls.wait_forms { probe_add(c, form.name, .function, form.signature, .{}); }
         }
     }
@@ -769,8 +769,8 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const a = m.al();
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
-    if (owner) |o| {
-        if (o.named().!.env) |te| {
+    if (owner != null) {
+        if (owner.named().!.env) |te| {
             var it = te.iter();
             while (it.next()) |e| env.put(a, e.key, e.value).!;
         }
@@ -786,7 +786,7 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
         if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) }).!;
     }
     const fp: u64 = #int_from_ptr(f);
-    const op: u64 = if (owner) |o| #int_from_ptr(o) else 0;
+    const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>").!;
     if (m.fn_instances.contains(key)) { vars.deinit(a); return; };
     const func = resolve.new_function(x, f, owner, true);

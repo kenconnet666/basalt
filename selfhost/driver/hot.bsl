@@ -56,8 +56,8 @@ const Stamp = struct {
 
     fn refresh(self: *Stamp) bool {
         const st = io.blocking().stat(self.path) catch null;
-        const size = if (st) |s| s.size else 0;
-        const modified = if (st) |s| s.modified_ns else 0;
+        const size = if (st != null) st.size else 0;
+        const modified = if (st != null) st.modified_ns else 0;
         const changed = self.notified or self.exists != (st != null) or self.size != size or self.modified != modified;
         self.* = .{ .path = self.path, .is_c = self.is_c, .exists = st != null, .size, .modified };
         return changed;
@@ -399,19 +399,19 @@ fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
 
 // 同名函数在补丁里新增后，旧的函数指针也可以一直存活。新签名只在安装成功时记入会话。
 fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) bool {
-    const al = if (patch) |p| p.al else session.al;
+    const al = if (patch != null) patch.al else session.al;
     for f in world.functions.items {
         if (f.ty == null or f.comptime_only or f.body_pending or (f.body == null and f.versions.items.len == 0)) continue;
         const key = signature(al, f);
         if (session.signatures.get(f.symbol)) |old| {
-            if (patch) |p| {
+            if (patch != null) {
                 if (key != old) {
-                    p.restart.push(al, fmt.alloc_print(al, $"changed the signature of {f.symbol}").!).!;
+                    patch.restart.push(al, fmt.alloc_print(al, $"changed the signature of {f.symbol}").!).!;
                     return false;
                 }
             }
-        } else if (patch) |p| {
-            p.added.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
+        } else if (patch != null) {
+            patch.added.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
         } else {
             session.signatures.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
         }

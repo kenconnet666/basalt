@@ -181,7 +181,7 @@ fn call_c(f: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 export fn bs_thread_spawn(name: ?[*:0]const u8, f: *fn (?*anyopaque) void, ctx: ?*anyopaque) ?*anyopaque {
     const a = heap.gpa();
     const t = mem.create(a, thread.Thread(void)) catch return null;
-    const n: []const u8 = if (name) |z| c.span(z) else "";
+    const n: []const u8 = if (name != null) c.span(name) else "";
     if (thread.spawn(a, .{ .name = n }, call_c, .{ f, ctx })) |th| {
         t.* = th;
         return t;
@@ -202,7 +202,7 @@ export fn bs_thread_join(h: *anyopaque) void {
 // （Linux 上处理栈溢出用的备用栈、调试器和 Tracy 里的名字）；同一个线程调几次没事
 export fn bs_thread_attach(name: ?[*:0]const u8) void {
     bs_thread_init();
-    if (name) |n| thread.set_current_name(c.span(n));
+    if (name != null) thread.set_current_name(c.span(name));
 }
 
 // 那样的线程结束前调：放掉 attach 装的，通用分配器里这个线程的页交出去
@@ -318,5 +318,5 @@ export fn bs_tasks_parallel_for(pool: *anyopaque, n: usize, grain: usize, f: *fn
 // 低于 log.level 的不写；module 可以是 null
 export fn bs_log(level: u8, module: ?[*:0]const u8, msg: [*:0]const u8) void {
     const lv = #min(level, 3) as log.Level;
-    log.raw(lv, if (module) |m| c.span(m) else null, c.span(msg));
+    log.raw(lv, if (module != null) c.span(module) else null, c.span(msg));
 }

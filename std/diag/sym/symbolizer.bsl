@@ -82,9 +82,9 @@ const ElfImage = struct {
     fn load_debug(self: *ElfImage, a: mem.Allocator, path: ?[]const u8) void {
         const img = &self.image.!;
         const link = img.debug_link();
-        if (link) |d| {
+        if (link != null) {
             const owned: ?[]u8 = if (path == null) os_exe_path(a) else null;
-            const filename: []const u8 = if (owned) |p| p else path orelse "";
+            const filename: []const u8 = if (owned != null) owned else path orelse "";
             var start = filename.len;
             while (start > 0 and filename[start - 1] != '/') start -= 1;
             const dir = filename[0..start];
@@ -98,11 +98,11 @@ const ElfImage = struct {
                 }
                 candidate.append_slice(a, dir) catch break;
                 if (prefix == ".debug/") candidate.append_slice(a, prefix) catch break;
-                candidate.append_slice(a, d.name) catch break;
-                if (self.try_debug(a, candidate.items, d.crc, "")) break;
+                candidate.append_slice(a, link.name) catch break;
+                if (self.try_debug(a, candidate.items, link.crc, "")) break;
             }
             candidate.deinit(a);
-            if (owned) |p| mem.free(a, p);
+            if (owned != null) mem.free(a, owned);
             if (self.dw != null) return;
         }
         const id = img.build_id();

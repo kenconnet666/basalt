@@ -83,14 +83,14 @@ pub fn ev_wait(b: *Backend, timeout: ?u64) void {
         b.cq_tail = #atomic_load(b.ring.word(b.ring.cq_off.tail), .acquire);
     } else if (b.wake_fd >= 0) {
         var p = PollFd{ .fd = b.wake_fd, .events = 1, .revents = 0 }; // POLLIN
-        const ms: i32 = if (timeout) |t| #min((t + 999999) / 1000000, 0x7FFFFFFF) as i32 else -1;
+        const ms: i32 = if (timeout != null) #min((timeout + 999999) / 1000000, 0x7FFFFFFF) as i32 else -1;
         if (poll(&p, 1, ms) > 0 and p.revents & 1 != 0) {
             var count: u64 = 0;
             _ = read(b.wake_fd, &count, 8); // 清掉计数
             b.notified = true;
         }
-    } else if (timeout) |t| {
-        sleep_thread(.{ .ns = t });
+    } else if (timeout != null) {
+        sleep_thread(.{ .ns = timeout });
     }
 }
 
@@ -484,8 +484,8 @@ const Uring = struct {
     fn enter(self: *Uring, timeout: ?u64) void {
         var ts: posix.KernelTimespec = undefined;
         var arg = GetEventsArg{ .sigmask = 0, .sigmask_sz = 8, .pad = 0, .ts = 0 };
-        if (timeout) |t| {
-            ts = posix.KernelTimespec.from_ns(t);
+        if (timeout != null) {
+            ts = posix.KernelTimespec.from_ns(timeout);
             arg.ts = #int_from_ptr(&ts) as u64;
         }
         const r = syscall(426, self.fd, self.unsubmitted, 1 as u32, (1 | 8) as u32, &arg, 24 as usize); // GETEVENTS | EXT_ARG

@@ -304,7 +304,7 @@ pub const Pool = struct {
         } else {
             t.run(data);
         }
-        if (finish) |f| f(data);
+        if (finish != null) finish(data);
     }
 };
 

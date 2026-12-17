@@ -203,8 +203,8 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
     for u in [0..an.unit_count()) { (try files.push(a, .{ .path = an.path_of(u as u32) })); } // C 头文件翻出来的模块没有路径（是空的）：不发
     for d in an.prog.diags.items {
         const unit = unit_by_display(an, d.file);
-        if (unit) |u| {
-            try files.items[u].items.push(a, .{ .range = an.range(.{ .unit = u, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
+        if (unit != null) {
+            try files.items[unit].items.push(a, .{ .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
         } else { // 不是模块的文件（package.jsonc）：从磁盘读来换算位置
             const text = io.read_file(io.blocking(), a, d.file) catch "";
             const t = try Text.init(a, text);

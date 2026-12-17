@@ -146,7 +146,7 @@ pub const Tools = struct {
                 return;
             }
             const r = queries.ref_at(an, o.unit, at);
-            var detail: []const u8 = if (r) |x| x.detail else "";
+            var detail: []const u8 = if (r != null) r.detail else "";
             for x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
                 if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = x.detail;
             }
@@ -156,7 +156,7 @@ pub const Tools = struct {
             while (e < o.text.len and ascii.is_ident(o.text[e])) e += 1;
             out.add($"{self.where(a, an, decl)}: {detail}");
             out.add($"    {trimmed_line(an, decl)}");
-            var rest = queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]).trim_end();
+            var rest = queries.doc_of(an, a, decl, if (r != null) r.kind else .function, o.text[b..e]).trim_end();
             while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
                 const cut_at = rest.index_of("\n") orelse rest.len;
                 out.add($"    | {rest[0..cut_at]}");

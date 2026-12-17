@@ -157,9 +157,9 @@ pub fn failure_text(a: mem.Allocator, err: anyerror) []const u8 {
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
-    const release_value: Fn() void = || => { if (near) |p| mem.free(a, p); };
+    const release_value: Fn() void = || => { if (near != null) mem.free(a, near); };
     const self = process.exe_path(a) catch { release_value(); return error.out_of_memory; };
-    const release_value_next: Fn() void = || => { if (self) |p| mem.free(a, p); };
+    const release_value_next: Fn() void = || => { if (self != null) mem.free(a, self); };
     const run_find_lib: Fn() !sys.Library = || => {
         const bases = [_]?[]u8{ near, self };
         for base in bases {
@@ -1285,7 +1285,7 @@ pub const Emitter = struct {
         self.api.position_builder_before(self.b, self.alloca_point.!);
         const slot = self.api.build_alloca(self.b, lt, self.z(name));
         self.api.set_alignment(slot, al);
-        if (here) |bb| self.api.position_builder_at_end(self.b, bb);
+        if (here != null) self.api.position_builder_at_end(self.b, here);
         if (loc != null) self.api.set_current_debug_location2(self.b, loc);
         return slot;
     }
@@ -1745,7 +1745,7 @@ pub const Emitter = struct {
             .none => {},
         }
         for pt in ft.params {
-            if (first) |fs| fs.push(self.names.allocator(), params.items.len as u32).!;
+            if (first != null) first.push(self.names.allocator(), params.items.len as u32).!;
             switch (self.cat(pt)) {
                 .scalar => params.push(self.a, self.value_type(pt)).!,
                 .pair => {
@@ -1854,9 +1854,9 @@ pub const Emitter = struct {
                 .aggregate => self.api.get_param(info.func, k),
                 .none => null,
             };
-            if (slot) |s| {
-                self.locals.put(self.a, p, s).!;
-                debug.variable(self, p, s, (i + 1) as u32);
+            if (slot != null) {
+                self.locals.put(self.a, p, slot).!;
+                debug.variable(self, p, slot, (i + 1) as u32);
             }
         }
         if (f.captured.len != 0) debug.captured_vars(self, f); // lambda 抓到的变量按原名看

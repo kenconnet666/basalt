@@ -35,9 +35,9 @@ export fn bs_crash_header(what: [*:0]const u8, test_name: ?[*:0]const u8) void {
     out.text("crash: ");
     out.string(what);
     out.byte('\n');
-    if (test_name) |name| {
+    if (test_name != null) {
         out.text("    in test \"");
-        out.string(name);
+        out.string(test_name);
         out.text("\"\n");
     }
     out.flush();
@@ -54,7 +54,7 @@ export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
 
 // 崩溃处理只在帧还活着时传入指针，热重载和没有挂起任务的线程传 null。
 export fn bs_print_async_stack(cur: ?[*]const u8) void {
-    if (cur) |frame| coro.print(frame);
+    if (cur != null) coro.print(cur);
 }
 
 export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {

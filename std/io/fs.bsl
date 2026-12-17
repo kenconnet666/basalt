@@ -622,8 +622,8 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
 fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) !void {
     for e in entries {
         const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
-        if (skip) |f| {
-            if (f(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
+        if (skip != null) {
+            if (skip(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
                 mem.free(a, path);
                 continue;
             }

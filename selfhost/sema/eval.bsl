@@ -981,14 +981,14 @@ const Interp = struct {
                     .sub, .sub_sat => y < 0,
                     else => (x < 0) == (y < 0),
                 };
-                if (exact) |v| {
-                    z = v;
-                    ov = v < lo or v > hi;
+                if (exact != null) {
+                    z = exact;
+                    ov = exact < lo or exact > hi;
                 } else {
                     ov = true;
                 }
                 if (ov and (op == .add_sat or op == .sub_sat or op == .mul_sat)) {
-                    z = if (exact) |v| (if (v > hi) hi else lo) else (if (up) hi else lo);
+                    z = if (exact != null) (if (exact > hi) hi else lo) else (if (up) hi else lo);
                     ov = false;
                 }
             },
@@ -1204,7 +1204,7 @@ const Interp = struct {
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;
         if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
             const vt = rt.data.vector;
-            const e0 = if (t0) |t| types.scalar_of(t) else null;
+            const e0 = if (t0 != null) types.scalar_of(t0) else null;
             return self.lanes(vt.len, |i| => {
                 const one = self.cells(vs.len);
                 for v, k in vs, [0..) { one[k] = lane(v, i); }
@@ -1348,8 +1348,8 @@ const Interp = struct {
                     .checked_sub => #checked_sub(a, b),
                     else => #checked_mul(a, b),
                 };
-                if (exact) |z| {
-                    if (z >= lo_of(bits, sg) and z <= hi_of(bits, sg)) return self.agg2(.{ .bool_ = true }, .{ .int = z });
+                if (exact != null) {
+                    if (exact >= lo_of(bits, sg) and exact <= hi_of(bits, sg)) return self.agg2(.{ .bool_ = true }, .{ .int = exact });
                 }
                 return self.agg2(.{ .bool_ = false }, .undef);
             },

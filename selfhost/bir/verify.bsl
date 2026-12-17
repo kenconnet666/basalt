@@ -326,8 +326,8 @@ const Check = struct {
             },
         }
         const ft = c.sig.data.function;
-        if (result) |t| {
-            if (t != ft.ret or ft.ret.data == .noreturn) return error.return_type;
+        if (result != null) {
+            if (result != ft.ret or ft.ret.data == .noreturn) return error.return_type;
         } else if (ft.ret.data != .noreturn) return error.return_type;
         const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
         if (c.args.len != params.len) return error.arity;

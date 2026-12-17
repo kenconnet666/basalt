@@ -142,7 +142,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     append_wide(a, name, &wname, true) catch |err| { wname.deinit(a); return err; };
     var wval: List(u16) = .{};
     const run_os_set_env: Fn() !void = || => {
-        if (value) |v| (try append_wide(a, v, &wval, true));
+        if (value != null) (try append_wide(a, value, &wval, true));
         if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
             const e = GetLastError();
             if (e == 203 and value == null) return; // 已经不存在，与 unsetenv 一致
@@ -247,7 +247,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     }
     // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
     const job = if (detached) null else CreateJobObjectW(null, null) orelse { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
-    const rollback_next: Fn() void = || => { if (job) |j| _ = CloseHandle(j); };
+    const rollback_next: Fn() void = || => { if (job != null) _ = CloseHandle(job); };
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);

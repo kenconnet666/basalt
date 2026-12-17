@@ -31,13 +31,13 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
     if (history.printing) return;
     history.printing = true;
     var out: Buffer = .{};
-    if (e) |code| {
-        if (names) |ns| {
+    if (e != null) {
+        if (names != null) {
             out.text("error.");
-            out.string(ns[code]);
+            out.string(names[e]);
         } else {
             out.text("error #");
-            out.number(code);
+            out.number(e);
         }
         out.text("\n");
         out.flush();

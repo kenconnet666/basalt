@@ -208,7 +208,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
         stmt_scoped(e, cs);
         if (!e.terminated()) {
             const back = e.api.build_br(e.b, cond);
-            if (md) |x| set_loop(e, back, x);
+            if (md != null) set_loop(e, back, md);
         }
     }
     _ = e.loops.pop();
@@ -260,7 +260,7 @@ fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
 // !{!"名字"} 或 !{!"名字", 值}
 fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
     var ops = [_]?*llvm.Metadata{ e.api.md_string_in_context2(e.ctx, name.ptr, name.len), null };
-    if (v) |x| ops[1] = e.api.value_as_metadata(x);
+    if (v != null) ops[1] = e.api.value_as_metadata(v);
     return e.api.md_node_in_context2(e.ctx, &ops, if (v != null) 2 else 1);
 }
 

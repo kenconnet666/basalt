@@ -388,9 +388,9 @@ pub const Buffer = struct {
                 const ns = ((e.start as i64) + delta) as usize;
                 try out.push(a, .{ .old_start = e.start, .old_end = e.end, .new_start = ns, .new_end = ns + e.text.len });
                 delta += (e.text.len as i64) - ((e.end - e.start) as i64);
-                if (record) |r| {
-                    try r.removed.push(a, self.rope.text(a, e.start, e.end));
-                    try r.inserted.push(a, try mem.dupe(a, u8, e.text));
+                if (record != null) {
+                    try record.removed.push(a, self.rope.text(a, e.start, e.end));
+                    try record.inserted.push(a, try mem.dupe(a, u8, e.text));
                 }
             }
             var i = edits.len;
@@ -398,7 +398,7 @@ pub const Buffer = struct {
                 i -= 1;
                 self.rope.replace(a, edits[i].start, edits[i].end, edits[i].text);
             }
-            if (record) |r| r.edits = try out.clone(a);
+            if (record != null) record.edits = try out.clone(a);
             try self.history.append_slice(a, out.items);
             try self.starts.push(a, self.history.items.len);
             self.version += 1;

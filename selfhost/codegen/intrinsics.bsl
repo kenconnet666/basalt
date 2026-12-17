@@ -385,7 +385,7 @@ fn add_target_feature(e: *Emitter, feat: []const u8) void {
     if (e.api.get_string_attribute_at_index(e.func.!, fn_index, key.ptr, key.len as u32)) |at| {
         var n: u32 = 0;
         const s = e.api.get_string_attribute_value(at, &n);
-        if (s) |p| cur = p[0..n];
+        if (s != null) cur = s[0..n];
     }
     if (cur.index_of(feat) != null) return;
     const all = if (cur.len == 0) feat else fmt.alloc_print(e.names.allocator(), $"{cur},{feat}").!;

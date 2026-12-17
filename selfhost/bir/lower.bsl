@@ -488,7 +488,7 @@ const Builder = struct {
     fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *List(Exit)) !void {
         self.restore(before);
         self.bb = entry;
-        if (s) |body| (try self.scoped(body));
+        if (s != null) (try self.scoped(s));
         if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() }).!;
     }
 
@@ -701,8 +701,8 @@ const Builder = struct {
                 if (!l.hidden and l.name != "_") self.f.enter(l.span);
                 if (l.needs_storage) {
                     b.id = self.f.put(self.bb, l.ty, s.span, .{ .slot = .{ .local = l, .init } });
-                } else if (init) |id| {
-                    self.bind(&b, id, true, s.span);
+                } else if (init != null) {
+                    self.bind(&b, init, true, s.span);
                 } else if (!l.hidden) return error.undefined_local;
                 self.locals.push(self.f.a, b).!;
                 if (l.step_capture) {

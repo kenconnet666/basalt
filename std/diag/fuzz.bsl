@@ -21,8 +21,8 @@ export fn bs_fuzz_one(run: *fn ([*]const u8, usize) u16, data: [*]const u8, size
     const err = run(data, size);
     const leaked = test_alloc.finish_input();
     if (err != 0) {
-        if (names) |table| {
-            if (c.span(table[err]) != "expect_failed") _ = runtime.report_error(err, table);
+        if (names != null) {
+            if (c.span(names[err]) != "expect_failed") _ = runtime.report_error(err, names);
         }
     }
     if (err != 0 or leaked) {

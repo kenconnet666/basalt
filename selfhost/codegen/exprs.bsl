@@ -598,7 +598,7 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 
 pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span) Val {
     if (e.opts.checks) {
-        const ok = if (len) |n| e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, n, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
+        const ok = if (len != null) e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, len, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
         e.require(ok, || => {
             const u = e.usize_t();
             const f = e.runtime("bs_panic_slice", e.void_t(), &.{ u, u, u, e.ptr_t(), e.int_t(32) }, true);
@@ -657,7 +657,7 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
         sret = dst orelse e.new_slot(ret_type, "ret");
         args.push(e.a, sret).!;
     }
-    if (leading) |l| args.push(e.a, l).!;
+    if (leading != null) args.push(e.a, leading).!;
     for a in call_args {
         switch (e.cat(a.ty)) {
             .scalar => args.push(e.a, value(e, a).a).!,
@@ -694,8 +694,8 @@ pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *
         .scalar => return .{ .a = ci },
         .pair => return .{ .a = e.api.build_extract_value(e.b, ci, 0, ""), .b = e.api.build_extract_value(e.b, ci, 1, "") },
         .aggregate => {
-            if (dst) |d| {
-                if (d != sret.!) e.store(d, ret_type, .{ .a = sret });
+            if (dst != null) {
+                if (dst != sret.!) e.store(dst, ret_type, .{ .a = sret });
             }
             return .{ .a = sret };
         },

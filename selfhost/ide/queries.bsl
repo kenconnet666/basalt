@@ -448,7 +448,7 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     const max = 40;
     var out: List(u8) = .{};
     const lay = layout_of(an, a, decl); // 大小、对齐、字段的偏移（同 rust-analyzer 的悬停）
-    if (lay) |l| out.append_slice(a, fmt.alloc_print(a, $"// {l.head}\n").!).!;
+    if (lay != null) out.append_slice(a, fmt.alloc_print(a, $"// {lay.head}\n").!).!;
     out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
     for l, i in lines.items[0..#min(lines.items.len, max)], [0..) {
         const note: []const u8 = if (lay != null and i < lay.!.fields.len and lay.!.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.!.fields[i]}").! else "";
@@ -583,11 +583,11 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     const name = cur[b..e];
     // 被调的函数：最近一次分析里这个位置的引用；编辑着位置变了的话按名字找（先找这个文件里的）
     var node: ?*ast.Node = null;
-    if (analyzed) |u| {
-        if (an.text_of(u).bytes == cur) {
-            if (ref_at(an, u, b)) |r| node = fn_named_at(an, a, r.decl);
+    if (analyzed != null) {
+        if (an.text_of(analyzed).bytes == cur) {
+            if (ref_at(an, analyzed, b)) |r| node = fn_named_at(an, a, r.decl);
         }
-        if (node == null) node = fn_named(an, a, u, name);
+        if (node == null) node = fn_named(an, a, analyzed, name);
     }
     var k: u32 = 0;
     while (node == null and k < an.unit_count()) : (k += 1) node = fn_named(an, a, k, name);
@@ -602,19 +602,19 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     var params: List(protocol.ParameterInformation) = .{};
     for p, j in fd.params, [0..) {
         var info = protocol.ParameterInformation{ .label = .{ .value1 = .{ enc.count(label[0..ranges.items[j][0]]), enc.count(label[0..ranges.items[j][1]]) } } };
-        if (d) |dc| {
-            if (dc.param(p.name)) |t| info.documentation = .{ .markup_content = .{ .kind = "markdown", .value = t.text } };
+        if (d != null) {
+            if (d.param(p.name)) |t| info.documentation = .{ .markup_content = .{ .kind = "markdown", .value = t.text } };
         }
         params.push(a, info).!;
     }
     var active = commas;
     if (b > 0 and cur[b - 1] == '.' and fd.params.len != 0 and fd.params[0].name == "self") active += 1; // x.f(…)：self 已经给了
     var sig = protocol.SignatureInformation{ .label, .parameters = params.to_owned_slice(a).! };
-    if (d) |dc| {
+    if (d != null) {
         var md: List(u8) = .{};
-        md.append_slice(a, dc.summary).!;
-        if (dc.body.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n\n{dc.body}").!).!;
-        if (dc.first("return")) |r| md.append_slice(a, fmt.alloc_print(a, $"\n\n**Returns** {r.text}").!).!;
+        md.append_slice(a, d.summary).!;
+        if (d.body.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n\n{d.body}").!).!;
+        if (d.first("return")) |r| md.append_slice(a, fmt.alloc_print(a, $"\n\n**Returns** {r.text}").!).!;
         sig.documentation = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } };
     }
     const sigs = mem.alloc(a, protocol.SignatureInformation, 1).!;

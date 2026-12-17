@@ -526,9 +526,9 @@ pub const Dwarf = struct {
             const lh = try self.line_header(out, u);
             var loc_file: []const u8 = "";
             var loc_line: u32 = 0;
-            if (lh) |h| {
-                if (try self.line_row(h, addr)) |r| {
-                    loc_file = try h.path(out, u, r.file);
+            if (lh != null) {
+                if (try self.line_row(lh, addr)) |r| {
+                    loc_file = try lh.path(out, u, r.file);
                     loc_line = r.line;
                 }
             }
@@ -550,7 +550,7 @@ pub const Dwarf = struct {
                     .inlined = m.die.tag == tag_inlined_subroutine,
                 }) catch return error.out_of_memory;
                 if (m.die.tag == tag_inlined_subroutine) {
-                    loc_file = if (lh) |h| (try h.path(out, u, m.die.call_file)) else "";
+                    loc_file = if (lh != null) (try lh.path(out, u, m.die.call_file)) else "";
                     loc_line = m.die.call_line as u32;
                 }
             }
@@ -1098,7 +1098,7 @@ pub const Dwarf = struct {
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
     pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) !?u64 {
-        if (all) |items| items.clear();
+        if (all != null) all.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
         for *u in self.units {
@@ -1107,7 +1107,7 @@ pub const Dwarf = struct {
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
-            var start = if (all) |items| items.items.len else 0;
+            var start = if (all != null) all.items.len else 0;
             while (next_row(h, &c, &st)) |e| {
                 if (e.end_seq or !e.is_stmt or e.line <= 0) continue;
                 const ln = e.line as u32;
@@ -1118,19 +1118,19 @@ pub const Dwarf = struct {
                     matches.items[e.file as usize] = path_ends_with(path, file_suffix);
                 }
                 if (!matches.items[e.file as usize].!) continue;
-                if (all) |items| {
+                if (all != null) {
                     if (ln < best_line) {
-                        items.clear();
+                        all.clear();
                         start = 0;
                     }
-                    items.push(out, e.address) catch { matches.deinit(out); return error.out_of_memory; };
+                    all.push(out, e.address) catch { matches.deinit(out); return error.out_of_memory; };
                 }
                 if (ln < best_line or (best != null and e.address < best.!)) {
                     best_line = ln;
                     best = e.address;
                 }
             }
-            if (all) |items| (self.group_line(out, u, items, start) catch |err| { matches.deinit(out); return err; });
+            if (all != null) (self.group_line(out, u, all, start) catch |err| { matches.deinit(out); return err; });
             matches.deinit(out);
         }
         return best;
@@ -1231,8 +1231,8 @@ fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*
             if (fmts[i].name == 1) name = v.str; // DW_LNCT_path
             if (fmts[i].name == 2) dir = v.num; // DW_LNCT_directory_index
         }
-        if (dirs) |d| d.push(out, name) catch return error.out_of_memory;
-        if (files) |f| f.push(out, .{ .name, .dir }) catch return error.out_of_memory;
+        if (dirs != null) dirs.push(out, name) catch return error.out_of_memory;
+        if (files != null) files.push(out, .{ .name, .dir }) catch return error.out_of_memory;
     }
 }
 

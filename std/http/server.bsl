@@ -199,9 +199,9 @@ pub const Request = struct {
         const accept = accept_key(&acc, key);
         const w = self.srv.out;
         w.print($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n") catch return error.write_failed;
-        if (protocol) |p| {
-            try check_header(.{ .name = "Sec-WebSocket-Protocol", .value = p });
-            w.print($"Sec-WebSocket-Protocol: {p}\r\n") catch return error.write_failed;
+        if (protocol != null) {
+            try check_header(.{ .name = "Sec-WebSocket-Protocol", .value = protocol });
+            w.print($"Sec-WebSocket-Protocol: {protocol}\r\n") catch return error.write_failed;
         }
         w.write("\r\n") catch return error.write_failed;
         w.flush() catch return error.write_failed;

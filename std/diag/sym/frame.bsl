@@ -69,9 +69,9 @@ pub const Scopes = struct {
 
     // 每次只发一个事件。到达变量所属的块时返回 null，末尾传 null 收齐各层的结束记录。
     pub fn next(self: *Scopes, target: ?u32) error{invalid_range}!?Event {
-        if (target) |id| {
-            if (id < self.seen or id > self.blocks.len) return error.invalid_range;
-            if (id == self.seen) return null;
+        if (target != null) {
+            if (target < self.seen or target > self.blocks.len) return error.invalid_range;
+            if (target == self.seen) return null;
             const block = self.blocks[self.seen];
             if (self.active == block.parent) {
                 self.seen += 1;

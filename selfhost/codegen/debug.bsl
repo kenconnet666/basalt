@@ -265,12 +265,12 @@ pub fn coro_state(e: *Emitter, state: u32, store: ?*llvm.Value) void {
     if (e.opts.platform.is_windows()) {
         var block = origin;
         var at_loc = loc;
-        if (store) |inst| {
+        if (store != null) {
             const column = api.di_location_get_column(loc);
             block = api.di_builder_create_lexical_block(d.di, origin, src, line, column);
             at_loc = api.di_builder_create_debug_location(e.ctx, line, column, block, d.inlined_at);
             // 同一条 yield 的取值、状态写入和返回要共用位置，避免 LLDB 产生额外断点。
-            var scan: ?*llvm.Value = inst;
+            var scan: ?*llvm.Value = store;
             while (scan) |instruction| : (scan = api.get_previous_instruction(instruction)) {
                 if (api.instruction_get_debug_loc(instruction) != loc) break;
                 api.instruction_set_debug_loc(instruction, at_loc);
@@ -281,8 +281,8 @@ pub fn coro_state(e: *Emitter, state: u32, store: ?*llvm.Value) void {
         d.states.push(e.a, .{ .store, .variable = v, .loc = at_loc }).!;
     } else {
         const label = api.di_builder_create_label(d.di, origin, name.ptr, name.len, src, line, 1);
-        if (store) |inst| {
-            _ = api.di_builder_insert_label_before(d.di, label, loc, inst);
+        if (store != null) {
+            _ = api.di_builder_insert_label_before(d.di, label, loc, store);
         } else {
             _ = api.di_builder_insert_label_at_end(d.di, label, loc, api.get_insert_block(e.b));
         }

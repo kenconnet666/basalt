@@ -150,7 +150,7 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     const o = api.create_pass_builder_options();
     if (api.run_passes(m, pipeline.ptr as [*:0]const u8, tm, o)) |err| {
         const msg = api.get_error_message(err);
-        if (msg) |x| api.dispose_error_message(x);
+        if (msg != null) api.dispose_error_message(msg);
         api.dispose_pass_builder_options(o);
         return error.passes_failed;
     }

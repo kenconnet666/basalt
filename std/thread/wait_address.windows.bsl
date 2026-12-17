@@ -4,7 +4,7 @@
 pub fn os_wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     var e = expect;
     var ms: u32 = 0xFFFFFFFF; // INFINITE
-    if (timeout_ns) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
+    if (timeout_ns != null) ms = #min((timeout_ns + 999999) / 1000000, 0xFFFFFFFE) as u32;
     return WaitOnAddress(addr, &e, 4, ms) != 0;
 }
 

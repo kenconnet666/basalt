@@ -431,17 +431,17 @@ pub const ParseCache = struct {
     // key 这个文件、文字是 text 的解析结果：同一块文字解析过就给上次的
     fn get(self: *ParseCache, key: []const u8, text: []const u8) *Parsed {
         const slot = self.entries.get_ptr(key);
-        if (slot) |s| {
-            if (s.*.text.ptr == text.ptr and s.*.text.len == text.len) return s.*;
+        if (slot != null) {
+            if (slot.*.text.ptr == text.ptr and slot.*.text.len == text.len) return slot.*;
         }
         const p = mem.create(self.a, Parsed).!;
         p.* = .{ .arena = mem.Arena.init(self.a), .text, .module = undefined, .diags = undefined };
         const al = p.arena.allocator();
         p.diags = Diags{ .a = al };
         p.module = parser.parse(al, text, &p.diags);
-        if (slot) |s| {
-            self.retired.push(self.a, s.*).!;
-            s.* = p;
+        if (slot != null) {
+            self.retired.push(self.a, slot.*).!;
+            slot.* = p;
         } else {
             self.entries.put(self.a, mem.dupe(self.a, u8, key).!, p).!;
         }
@@ -668,18 +668,18 @@ pub const Program = struct {
         const pk = &self.packages.items[id];
         const name = j.get("name");
         const prefix = j.get("prefix");
-        const name_ok = if (name) |v| (v == .string and good_package_name(v.string)) else false;
+        const name_ok = if (name != null) (name == .string and good_package_name(name.string)) else false;
         if (!name_ok) {
             self.err("B001", shown, 0, 0, "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
         } else {
             pk.name = name.!.string;
             pk.prefix = name.!.string;
         }
-        if (prefix) |v| {
-            if (!(v == .string) or !good_name(v.string)) {
+        if (prefix != null) {
+            if (!(prefix == .string) or !good_name(prefix.string)) {
                 self.err("B001", shown, 0, 0, "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
             } else {
-                pk.prefix = v.string;
+                pk.prefix = prefix.string;
             }
         }
         for q, k in self.packages.items, [0..) { // 符号名靠前缀分开：两个包撞了就撞名
@@ -715,7 +715,7 @@ pub const Program = struct {
         }
         for m in deps.object {
             const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
-            const d = if (ov) |spec| self.dep(id, m.key, spec, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
+            const d = if (ov != null) self.dep(id, m.key, ov, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
             if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d }).!;
         }
     }
@@ -854,7 +854,7 @@ pub const Program = struct {
         const url = spec.get("url");
         const hash = spec.get("hash");
         const sub = spec.get("dir");
-        const shape_ok = spec == .object and (p != null) != (url != null) and (if (p) |v| v == .string else true) and (if (url) |v| v == .string else true);
+        const shape_ok = spec == .object and (p != null) != (url != null) and (if (p != null) p == .string else true) and (if (url != null) url == .string else true);
         if (!shape_ok) {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"").!);
             return no_unit;
@@ -863,14 +863,14 @@ pub const Program = struct {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)").!);
             return no_unit;
         }
-        if (sub) |s| {
-            if (url == null or !(s == .string) or !good_subdir(s.string)) {
+        if (sub != null) {
+            if (url == null or !(sub == .string) or !good_subdir(sub.string)) {
                 self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)").!);
                 return no_unit;
             }
         }
-        const source: []const u8 = if (url) |u| (if (sub) |s| fmt.alloc_print(a, $"{u.string}#{s.string}").! else u.string) else "";
-        var ddir: []const u8 = if (p) |v| io.path.absolute(a, io.path.join(a, base, v.string).!).! else "";
+        const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}").! else url.string) else "";
+        var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string).!).! else "";
         for q in self.packages.items {
             for qd in q.deps.items {
                 const d = &self.packages.items[qd.index];
@@ -881,20 +881,20 @@ pub const Program = struct {
                 return qd.index;
             }
         }
-        if (url) |u| {
+        if (url != null) {
             ddir = packages.hash_dir(a, self.store, hash.!.string);
             if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
-                io.eprintln($"basalt: fetching '{dname}' from {u.string}");
+                io.eprintln($"basalt: fetching '{dname}' from {url.string}");
                 io.blocking().make_path(self.store) catch {};
                 var why: []const u8 = "";
-                const got = packages.fetch(a, self.store, u.string, hash.!.string, &why);
+                const got = packages.fetch(a, self.store, url.string, hash.!.string, &why);
                 if (got == null) {
                     self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': {why}").!);
                     return no_unit;
                 }
                 ddir = packages.hash_dir(a, self.store, got);
             }
-            if (sub) |s| ddir = io.path.join(a, ddir, s.string).!;
+            if (sub != null) ddir = io.path.join(a, ddir, sub.string).!;
         }
         const d = self.load_package(ddir, false, .{ .file });
         if (d != no_unit and url != null) {
@@ -1212,7 +1212,7 @@ pub const Program = struct {
         if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
         const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
-        const text = if (unsaved) |t| t else (read_source(a, file) catch |e| {
+        const text = if (unsaved != null) unsaved else (read_source(a, file) catch |e| {
             if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file).!}: {#error_name(e)}").!);
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}").!;
             return no_unit;

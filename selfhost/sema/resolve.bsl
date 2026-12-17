@@ -549,7 +549,7 @@ pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         .field => |f| f.name_span,
         else => null,
     };
-    if (name) |at| code_index.index_type_use(x.c, x.c.at(at), s);
+    if (name != null) code_index.index_type_use(x.c, x.c.at(name), s);
     return s;
 }
 
@@ -572,7 +572,7 @@ fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         else => null,
     };
     if (x.c.w.opts.index != null) { // LSP：跳到类型函数
-        if (name) |at| code_index.index_builtin(x.c, x.c.at(at), fmt.alloc_print(x.al(), $"fn {f.name} (type function)").!, .function, s.span);
+        if (name != null) code_index.index_builtin(x.c, x.c.at(name), fmt.alloc_print(x.al(), $"fn {f.name} (type function)").!, .function, s.span);
     }
     return s;
 }
@@ -1664,10 +1664,10 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         resolve_named(x.c, nt);
     } else {
         const alias: ?*Type = if (v.is_const and v.ty == null) alias_type(x, v.value) else null;
-        if (alias) |at| {
+        if (alias != null) {
             s.kind = .type;
-            s.ty = at;
-            code_index.index_decl(x.c, x.c.at(v.name_span), v.name, code_index.kind_of_type(at), false);
+            s.ty = alias;
+            code_index.index_decl(x.c, x.c.at(v.name_span), v.name, code_index.kind_of_type(alias), false);
         } else {
             resolve_global(x, s, t);
         }
@@ -2346,7 +2346,7 @@ fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
 // ---------------------------------------------------------------- 函数和全局变量
 
 fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
-    if (owner) |t| return fmt.alloc_print(c.al(), $"{t.named().!.name}.{name}").!;
+    if (owner != null) return fmt.alloc_print(c.al(), $"{owner.named().!.name}.{name}").!;
     return prefixed(c, name);
 }
 
@@ -2363,13 +2363,13 @@ fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
 // release 档改入口模块要等它重跑 ThinLTO 的后端（20 s）
 fn instance_home(c: *Checker, owner: ?*Type, env: ?*hir.Env) ?u32 {
     var best: ?u32 = null;
-    if (env) |e| {
-        var it = e.iter();
+    if (env != null) {
+        var it = env.iter();
         while (it.next()) |kv| {
             if (kv.value == .ty) home_of_type(c, kv.value.ty, &best, 0);
         }
     }
-    if (owner) |t| home_of_type(c, t, &best, 0);
+    if (owner != null) home_of_type(c, owner, &best, 0);
     return best;
 }
 
@@ -2384,8 +2384,8 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
         .error_union => |eu| eu.payload,
         else => null,
     };
-    if (inner) |e| {
-        home_of_type(c, e, best, depth + 1);
+    if (inner != null) {
+        home_of_type(c, inner, best, depth + 1);
         return;
     }
     const n = t.named();
@@ -2407,7 +2407,7 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
     func.* = .{
         .decl = f,
         .owner,
-        .display = if (owner) |t| fmt.alloc_print(c.al(), $"{t.named().!.display}.{f.name}").! else f.name,
+        .display = if (owner != null) fmt.alloc_print(c.al(), $"{owner.named().!.display}.{f.name}").! else f.name,
         .symbol = if (f.is_extern or f.is_export) f.name else symbol_name(c, f.name, owner),
         .unit = c.unit,
         .env = x.env,
@@ -2415,7 +2415,7 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
         .is_export = f.is_export,
         .variadic = f.is_variadic,
         .releases = has_attr(f.attrs, "releases"),
-        .site = if (owner) |o| (if (o.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
+        .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
     if (!f.is_extern and !f.is_export and !is_operator_name(f.name)) { // 类型函数（返回 type）和类型一样用 PascalCase
         const type_fn = is_type_kw(f.ret);

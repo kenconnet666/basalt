@@ -273,13 +273,13 @@ pub const Client = struct {
             w.write(if (resp.pool != null) "\r\n" else "\r\nConnection: close\r\n") catch return error.bad_url;
             if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate, zstd\r\n") catch return error.bad_url;
         }
-        if (body) |b| w.print($"Content-Length: {b.len}\r\n") catch return error.bad_url;
+        if (body != null) w.print($"Content-Length: {body.len}\r\n") catch return error.bad_url;
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
         resp.stale = true; // 写失败、一个字节都没回之前算对面关了
         cw.write(hw.written()) catch return error.write_failed;
         for h in opts.headers { cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed; }
         cw.write("\r\n") catch return error.write_failed;
-        if (body) |b| cw.write(b) catch return error.write_failed;
+        if (body != null) cw.write(body) catch return error.write_failed;
         cw.flush() catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {

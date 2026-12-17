@@ -79,9 +79,9 @@ pub const Head = struct {
         var it = found_it;
         while (it.len > 0) {
             const comma = it.index_of_byte(',');
-            const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
+            const one = (if (comma != null) it[0..comma] else it).trim_chars(" \t");
             if (text.ascii.eql_ignore_case(one, token)) return true;
-            it = if (comma) |c| it[c + 1 ..] else "";
+            it = if (comma != null) it[comma + 1 ..] else "";
         }
         return false;
     }

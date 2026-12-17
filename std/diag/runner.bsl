@@ -52,7 +52,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) !vo
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt").!;
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
-    const release_value: Fn() void = || => { if (old) |o| mem.free(a, o); };
+    const release_value: Fn() void = || => { if (old != null) mem.free(a, old); };
     const run_expect_snapshot: Fn() !void = || => {
         if (old != null and old.! == text) return;
         if (bless) {
@@ -286,10 +286,10 @@ fn event(kind: []const u8, name: []const u8, t: ?*const Test, ms: f64) void {
     const w = io.stdout();
     w.print($"{{\"type\":\"test\",\"event\":\"{kind}\",\"name\":") catch {};
     json.write_string(w, name) catch {};
-    if (t) |tt| {
+    if (t != null) {
         w.write(",\"file\":") catch {};
-        json.write_string(w, c.span(tt.file)) catch {};
-        w.print($",\"line\":{tt.line}") catch {};
+        json.write_string(w, c.span(t.file)) catch {};
+        w.print($",\"line\":{t.line}") catch {};
     }
     if (ms >= 0) w.print($",\"ms\":{ms:.3}") catch {};
     w.write("}\n") catch {};

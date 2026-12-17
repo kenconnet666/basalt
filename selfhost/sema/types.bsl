@@ -830,9 +830,9 @@ pub const TypeTable = struct {
     fn addr_key(self: *TypeTable, types: []const *Type, extra: ?*Type) []const u8 {
         var k: List(u8) = .{};
         for t in types { put_addr(self.al(), &k, t); }
-        if (extra) |t| {
+        if (extra != null) {
             k.push(self.al(), '>').!;
-            put_addr(self.al(), &k, t);
+            put_addr(self.al(), &k, extra);
         }
         return k.to_owned_slice(self.al()).!;
     }

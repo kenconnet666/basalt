@@ -381,7 +381,7 @@ pub const Checker = struct {
         if (s.unit != self.unit) return null;
         const t = self.src().text;
         const nl = t[s.end as usize ..].index_of("\n");
-        const at = if (nl) |k| s.end as usize + k + 1 else t.len;
+        const at = if (nl != null) s.end as usize + nl + 1 else t.len;
         var bol = s.begin as usize;
         while (bol > 0 and t[bol - 1] != '\n') bol -= 1;
         var e = bol;

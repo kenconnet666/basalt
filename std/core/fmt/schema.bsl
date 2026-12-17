@@ -157,7 +157,7 @@ pub const Optional(S: type) = struct {
     pub const Out = ?S.Out;
 
     pub fn reason(self: *const Self, v: ?S.Out) ?[]const u8 {
-        if (v) |x| return self.inner.reason(x);
+        if (v != null) return self.inner.reason(v);
         return null;
     }
 };

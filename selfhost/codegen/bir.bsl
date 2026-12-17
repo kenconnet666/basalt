@@ -106,8 +106,8 @@ const Output = struct {
             args[0] = dst;
             n += 1;
         }
-        if (context) |ptr| {
-            args[n] = ptr;
+        if (context != null) {
+            args[n] = context;
             n += 1;
         }
         const explicit = if (context != null) ft.params[1..] else ft.params;
@@ -223,17 +223,17 @@ const Output = struct {
     // 同一条 BIR 构造指令可以产生空指针、寄存器对或完整的内存值。失败和空值不能遗留上次循环的载荷。
     fn wrap(self: *Output, t: *Type, item: ?ir.Id, tag: *llvm.Value, result: ?*llvm.Value) Val {
         const e = self.e;
-        const val: ?Val = if (item) |id| self.values[id] else null;
+        const val: ?Val = if (item != null) self.values[item] else null;
         switch (e.cat(t)) {
             .scalar => {
                 if (t.data == .error_union) return .{ .a = tag };
                 return val orelse .{ .a = e.null_ptr() };
             },
-            .pair => return .{ .a = if (val) |v| v.a else e.api.const_null(e.pair_parts(t)[0].val), .b = tag },
+            .pair => return .{ .a = if (val != null) val.a else e.api.const_null(e.pair_parts(t)[0].val), .b = tag },
             .aggregate => {
                 const dst = result orelse e.new_slot(t, "wrapped");
-                if (item) |id| {
-                    e.store(e.part_addr(t, dst, 0), self.f.values.items[id].ty, self.values[id]);
+                if (item != null) {
+                    e.store(e.part_addr(t, dst, 0), self.f.values.items[item].ty, self.values[item]);
                 } else e.fill(dst, 0, t);
                 e.write_status(t, dst, tag);
                 return .{ .a = dst };

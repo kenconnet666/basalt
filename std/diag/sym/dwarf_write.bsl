@@ -301,14 +301,14 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     u16le(&info, a, 5) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 版本
     b(&info, a, 1) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // DW_UT_compile
     b(&info, a, 8) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 地址宽度
-    if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     u32le(&info, a, 0) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 缩写表的偏移
     uleb(&info, a, 1) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     cstr(&info, a, u.producer) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     u16le(&info, a, 0x1d) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
     cstr(&info, a, u.name) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     cstr(&info, a, u.comp_dir) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
-    if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .line }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .line }) catch { info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     u32le(&info, a, 0) catch |err| { info.deinit(a); abbrev.deinit(a); return err; }; // 行号表在 .debug_line 的开头
     address(&info, a, fixups, .info, lo) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
     u64le(&info, a, hi - lo) catch |err| { info.deinit(a); abbrev.deinit(a); return err; };
@@ -415,7 +415,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
                     b(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
                     u32le(&lists, a, 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_FORM_sec_offset 直接指向列表，不另建索引
                 }
-                if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len }) catch { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+                if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len }) catch { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
                 u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
                 b(&lists, a, 4) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // DW_LLE_offset_pair 相对编译单元的 low_pc
                 uleb(&lists, a, f.low - lo + span.begin) catch |err| { loc.deinit(a); mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
@@ -512,8 +512,8 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
 }
 
 fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) !void {
-    if (fixups) |list| {
-        list.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
+    if (fixups != null) {
+        fixups.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
         try u64le(o, a, 0);
     } else try u64le(o, a, value);
 }

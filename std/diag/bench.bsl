@@ -176,7 +176,7 @@ fn report(al: mem.Allocator, r: *const Result, old: ?*const Result, against: []c
         w.write("{\"type\":\"bench\",\"name\":") catch {};
         json.write_string(w, r.name) catch {};
         w.print($",\"median_ns\":{r.median:.3},\"mad_ns\":{r.mad:.3},\"mean_ns\":{r.mean:.3},\"min_ns\":{r.min:.3},\"samples\":{r.samples},\"runs\":{r.runs},\"outliers\":{r.outliers}") catch {};
-        if (old) |o| w.print($",\"baseline\":\"{against}\",\"baseline_median_ns\":{o.median:.3}") catch {};
+        if (old != null) w.print($",\"baseline\":\"{against}\",\"baseline_median_ns\":{old.median:.3}") catch {};
         w.write("}\n") catch {};
         return;
     }

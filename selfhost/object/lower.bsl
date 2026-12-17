@@ -293,9 +293,9 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             const fun = try lowered;
             const win = target.os == .windows;
             const bytes = if (win) (try coff.encode(al, &fun)) else try elf.encode(al, &fun);
-            if (dir) |dest| {
+            if (dir != null) {
                 const ext = if (win) "obj" else "o";
-                try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}"), bytes);
+                try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dir}/{fun.name}.{ext}"), bytes);
             }
         }
         const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5, .generator => 1, .reject_generators => 5 };

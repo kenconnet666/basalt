@@ -210,7 +210,7 @@ fn removed_forms(c: *Checker) void {
             if (!p.is_comptime or !is_type_kw(p.ty)) continue;
             const kw = word_before(c, p.span, "comptime");
             c.err("S115", c.at(kw orelse p.span), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'").!);
-            if (kw) |k| c.fix("drop 'comptime'", c.at(.{ .begin = k.begin, .end = p.span.begin }), "");
+            if (kw != null) c.fix("drop 'comptime'", c.at(.{ .begin = kw.begin, .end = p.span.begin }), "");
         }
     }
     nodes.deinit(c.al());

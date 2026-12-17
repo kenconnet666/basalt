@@ -96,7 +96,7 @@ pub fn count_at(e: *Emitter, key: *const anyopaque, s: Span) void {
 // 条件跳转：开了覆盖率时真、假两条边各放一个小块插计数，映射里记分支区域。返回两条边最后跳出的块（汇合处的 phi 按它们记来处）
 pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock, cond: ?*hir.Expr) [2]*llvm.BasicBlock {
     const st = if (e.cov) |*s| s else null;
-    const span = if (cond) |x| x.span else Span{};
+    const span = if (cond != null) cond.span else Span{};
     if (st == null or !on(e, span.unit)) {
         hint(e, e.cond_br(c, yes, no), cond);
         const bb = e.api.get_insert_block(e.b).!;

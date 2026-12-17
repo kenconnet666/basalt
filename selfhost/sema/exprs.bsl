@@ -81,27 +81,27 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .bool_lit => |v| return mk(b, tt.bool_t, n.span, .{ .bool_ = v }),
         .null_lit => {
-            if (expected) |t| {
-                if (t.data == .union_ and t.data.union_.choice) {
-                    if (t.data.union_.variant_index("null")) |i| return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
-                    rep(b, "S002", n.span, $"'{tname(b, t)}' does not include null");
+            if (expected != null) {
+                if (expected.data == .union_ and expected.data.union_.choice) {
+                    if (expected.data.union_.variant_index("null")) |i| return mk(b, expected, n.span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
+                    rep(b, "S002", n.span, $"'{tname(b, expected)}' does not include null");
                     return error_expr(b, n.span);
                 }
-                if (t.data == .optional) return mk(b, t, n.span, .opt_none);
-                if (is_err(t)) return error_expr(b, n.span);
-                if (t.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
-                if (t.data == .error_union and t.data.error_union.payload.data == .optional) { // E!?T：没错、是 null
-                    return mk(b, t, n.span, .{ .err_wrap_ok = mk(b, t.data.error_union.payload, n.span, .opt_none) });
+                if (expected.data == .optional) return mk(b, expected, n.span, .opt_none);
+                if (is_err(expected)) return error_expr(b, n.span);
+                if (expected.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
+                if (expected.data == .error_union and expected.data.error_union.payload.data == .optional) { // E!?T：没错、是 null
+                    return mk(b, expected, n.span, .{ .err_wrap_ok = mk(b, expected.data.error_union.payload, n.span, .opt_none) });
                 }
-                rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, t)} is expected");
+                rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, expected)} is expected");
             } else {
                 rep(b, "S006", n.span, $"'null' needs a type to land on: give the variable an optional type ('?T')");
             }
             return error_expr(b, n.span);
         },
         .undefined_lit => {
-            if (expected) |t| {
-                if (!is_err(t) and !t.is_untyped()) return mk(b, t, n.span, .undef);
+            if (expected != null) {
+                if (!is_err(expected) and !expected.is_untyped()) return mk(b, expected, n.span, .undef);
             }
             rep(b, "S002", n.span, $"'undefined' needs a type to land on: a variable's initial value, a field, or an argument");
             return error_expr(b, n.span);
@@ -627,7 +627,7 @@ fn powi_exponent(t: *Type) bool {
 fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     const name = "operator**";
-    const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or (t.data == .vector and types.scalar_of(t).is_float())) t else null) else null;
+    const hint: ?*Type = if (expected != null) (if (expected.is_int() or expected.is_float() or (expected.data == .vector and types.scalar_of(expected).is_float())) expected else null) else null;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (is_err(x.ty)) {
         mark_used_in(b, bin.rhs);
@@ -797,7 +797,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .star_star) return power(b, n, bin, expected);
     const op = arith_op(k);
     if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、orelse 上面都处理了，剩下的是算术和新符号
-    const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
+    const hint: ?*Type = if (expected != null) (if (expected.is_int() or expected.is_float() or flags_enum(expected)) expected else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
@@ -1068,7 +1068,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
 fn if_branch(b: *Body, cond: *hir.Expr, yes: bool, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block, want: ?*Type) *hir.Expr {
     b.push_scope();
     b.assume_choice(cond, yes);
-    if (cap) |c| bind_capture(b, c, v, into);
+    if (cap != null) bind_capture(b, cap, v, into);
     const e = check(b, node, want);
     b.pop_scope();
     return e;
@@ -1504,8 +1504,8 @@ fn packed_value(b: *Body, t: *Type, fields: []*hir.Expr, s: ast.Span) *hir.Expr 
         const off = si.bit_offset.items[i];
         const n = packed_bits(si.fields.items[i].ty);
         const c: ?i512 = if (f.data == .bool_) (if (f.data.bool_) 1 else 0) else const_int(f);
-        if (c) |v| {
-            folded |= (v & low_bits(n)) << (off as u9);
+        if (c != null) {
+            folded |= (c & low_bits(n)) << (off as u9);
         } else {
             all_const = false;
         }
@@ -1614,7 +1614,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         if (b.x.c.w.opts.index != null) {
             // builtin 跳到它的 import（import builtin as b 时是 b）
             const imported = if (f.base.data == .ident) lookup(b.x.c, f.base.data.ident, b.at(f.base.span)) else null;
-            index_builtin(b.x.c, b.at(f.base.span), builtin_detail, .module, if (imported) |s| s.span else .{});
+            index_builtin(b.x.c, b.at(f.base.span), builtin_detail, .module, if (imported != null) imported.span else .{});
             if (!is_err(v.ty) and v.data != .type_value) index_builtin(b.x.c, b.at(f.name_span), fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}").!, .constant, .{});
         }
         return v;
@@ -2347,8 +2347,8 @@ pub fn tag_matches(b: *Body, value: *hir.Expr, i: usize) *hir.Expr {
 fn select_result(b: *Body, value: *hir.Expr, to: *Type, errors: ?bool) ?*hir.Expr {
     var result: ?*hir.Expr = null;
     for v, i in value.ty.data.union_.variants.items, [0..) {
-        if (errors) |wanted| {
-            if ((v.payload.error_base != null) != wanted) continue;
+        if (errors != null) {
+            if ((v.payload.error_base != null) != errors) continue;
         }
         const payload = if (v.payload.data == .void_) mk_at(b, v.payload, value.span, .undef)
             else mk_at(b, v.payload, value.span, .{ .payload = .{ .base = value, .variant = i as u32, .checked = false } });
@@ -2556,20 +2556,20 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 
 // error.x 先按上下文匹配标记的枚举，保持枚举身份。只有旧错误集使用全局错误编号。
 fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    if (expected) |t| {
-        if (t.has_error_branch()) {
-            if (probing(b.x.c, name)) probe_errors(b.x.c, t);
-            const selected = t.error_member(name);
+    if (expected != null) {
+        if (expected.has_error_branch()) {
+            if (probing(b.x.c, name)) probe_errors(b.x.c, expected);
+            const selected = expected.error_member(name);
             if (selected == .ambiguous) {
-                rep(b, "S002", n.span, $"ambiguous error.{name} in {tname(b, t)}; qualify the enum member or use 'as !Enum'");
+                rep(b, "S002", n.span, $"ambiguous error.{name} in {tname(b, expected)}; qualify the enum member or use 'as !Enum'");
                 return error_expr(b, n.span);
             }
             if (selected == .found) return enum_member(b, selected.found, name, n.span);
-            rep(b, "S012", n.span, $"no error alternative of {tname(b, t)} declares '{name}'");
+            rep(b, "S012", n.span, $"no error alternative of {tname(b, expected)} declares '{name}'");
             return error_expr(b, n.span);
         }
-        if (t.data == .enum_ or (t.data == .union_ and t.data.union_.choice)) {
-            rep(b, "S002", n.span, $"'error.{name}' requires an error enum in {tname(b, t)}; mark the error alternative with '!' or write 'EnumName.{name}'");
+        if (expected.data == .enum_ or (expected.data == .union_ and expected.data.union_.choice)) {
+            rep(b, "S002", n.span, $"'error.{name}' requires an error enum in {tname(b, expected)}; mark the error alternative with '!' or write 'EnumName.{name}'");
             return error_expr(b, n.span);
         }
     }
@@ -2652,7 +2652,7 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}{hint}").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
-    if (v) |f| return mk_at(b, to, e.span, .{ .float = f });
+    if (v != null) return mk_at(b, to, e.span, .{ .float = v });
     return mk_at(b, to, e.span, .{ .float_bits = bits });
 }
 

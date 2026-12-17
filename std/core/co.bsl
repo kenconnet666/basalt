@@ -236,7 +236,7 @@ fn switch_in(f: *Fiber) void {
         prof.fiber_enter(f.prof_name.!);
     }
     const release: Fn() void = || => { if (builtin.profile) {
-        if (outer) |o| prof.fiber_enter(o.prof_name.!) else prof.fiber_leave();
+        if (outer != null) prof.fiber_enter(outer.prof_name.!) else prof.fiber_leave();
     } };;
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;

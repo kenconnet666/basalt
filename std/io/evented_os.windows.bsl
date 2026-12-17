@@ -69,7 +69,7 @@ pub fn ev_wait(b: *Backend, timeout: ?u64) void {
     b.count = 0;
     b.at = 0;
     var ms: u32 = 0xFFFFFFFF; // INFINITE
-    if (timeout) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
+    if (timeout != null) ms = #min((timeout + 999999) / 1000000, 0xFFFFFFFE) as u32;
     var n: u32 = 0;
     if (GetQueuedCompletionStatusEx(b.port, &b.entries, 64, &n, ms, 0) == 0) {
         if (GetLastError() == 258) return; // WAIT_TIMEOUT

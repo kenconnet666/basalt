@@ -28,7 +28,7 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
         const found_hi = #checked_add(img.text_vmaddr, img.text_size);
         if (found_hi == null) return error.no_symbols;
         d.hi = found_hi;
-        if (loaded) |image| (try relocate_macho(d, image));
+        if (loaded != null) (try relocate_macho(d, loaded));
         d.dwarf = Dwarf.open(a, dsym.dwarf_sections()) catch return error.no_symbols;
     };
     const result = run_load_macho();

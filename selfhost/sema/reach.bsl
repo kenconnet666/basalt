@@ -276,8 +276,8 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     if (func == null) return;
     if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return; // 贴进来的照 fn 自己的定义查过
     var key: []const u8 = "";
-    if (target) |t| {
-        key = escape_key(b, t);
+    if (target != null) {
+        key = escape_key(b, target);
         if (key.len == 0) return;
     }
     const l = escaping_local(v);

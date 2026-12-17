@@ -97,9 +97,9 @@ pub const SumTree(T: type) = struct {
         if (count == 0) return .{};
         const leaves = (count + leaf_cap - 1) / leaf_cap;
         var level = mem.alloc(a, *Node, leaves).!;
-        if (pool) |p| {
+        if (pool != null) {
             if (leaves >= 256) {
-                tasks.parallel_for(p, leaves, .{ .min_range = 64 }, |r| => build_leaves(a, count, level, make, r.start, r.end));
+                tasks.parallel_for(pool, leaves, .{ .min_range = 64 }, |r| => build_leaves(a, count, level, make, r.start, r.end));
             } else {
                 build_leaves(a, count, level, make, 0, leaves);
             }
@@ -145,7 +145,7 @@ pub const SumTree(T: type) = struct {
     }
 
     fn from_root(r: ?*Node) Self {
-        if (r) |n| return .{ .root = n, .total = node_summary(n) };
+        if (r != null) return .{ .root = r, .total = node_summary(r) };
         return .{};
     }
 
@@ -298,7 +298,7 @@ pub const SumTree(T: type) = struct {
             }
             it = inner_of(n).kids[k];
         }
-        if (before) |b| b.* = acc;
+        if (before != null) before.* = acc;
         return c;
     }
 
@@ -457,7 +457,7 @@ pub const SumTree(T: type) = struct {
     }
 
     fn retain(n: ?*Node) void {
-        if (n) |x| _ = #atomic_rmw(&x.refs, .add, 1, .relaxed);
+        if (n != null) _ = #atomic_rmw(&n.refs, .add, 1, .relaxed);
     }
 
     fn release(a: mem.Allocator, n: ?*Node) void {

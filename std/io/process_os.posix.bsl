@@ -156,8 +156,8 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
 pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     const a = heap.gpa();
     const zname = try dupe_z(a, name);
-    if (value) |v| {
-        const zval = dupe_z(a, v) catch |err| { free_z(a, zname); return err; };
+    if (value != null) {
+        const zval = dupe_z(a, value) catch |err| { free_z(a, zname); return err; };
         if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: !void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
         free_z(a, zval);
     } else {

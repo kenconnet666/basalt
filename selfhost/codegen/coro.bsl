@@ -237,9 +237,9 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
     if (last) _ = api.build_store(e.b, e.null_ptr(), at(e, c.frame, resume_at));
     const resume = if (last) null else e.new_block("coro.resume");
     var next: ?*llvm.Value = null;
-    if (via) |w| {
+    if (via != null) {
         var args = [_]?*llvm.Value{ awaiter, c.frame };
-        const r = api.build_call2(e.b, w.ty, w.func, &args, 2, "");
+        const r = api.build_call2(e.b, via.ty, via.func, &args, 2, "");
         if (may_skip) {
             const real = e.new_block("coro.suspend");
             _ = e.cond_br(r, real, resume.!);
@@ -272,7 +272,7 @@ pub fn final(e: *Emitter) void {
         e.at_end(bb);
         const c = e.coro.!;
         if (c.task) |t| suspend(e, true, wrapper(e, t, true), c.promise, false) else suspend(e, true, null, null, false);
-        if (here) |h| e.at_end(h);
+        if (here != null) e.at_end(here);
     }
     e.br(e.coro.!.final_bb.!);
 }
@@ -310,7 +310,7 @@ fn wrapper(e: *Emitter, pt: *Type, is_final: bool) Callee {
             _ = api.build_ret(e.b, api.build_select(e.b, api.build_is_not_null(e.b, waiter, ""), waiter, noop_frame(e), ""));
         }
     }
-    if (here) |h| e.at_end(h);
+    if (here != null) e.at_end(here);
     if (loc != null) api.set_current_debug_location2(e.b, loc);
     return .{ .func = f, .ty = fty };
 }
@@ -325,7 +325,7 @@ fn noop_frame(e: *Emitter) *llvm.Value {
     const here = api.get_insert_block(e.b);
     e.at_end(api.append_basic_block_in_context(e.ctx, fnv, "entry"));
     ret_none(e);
-    if (here) |h| e.at_end(h);
+    if (here != null) e.at_end(here);
     const pad = api.array_type2(e.int_t(8), 8 - api.pointer_size(e.dl)); // 64 位上是 [0 x i8]
     var fields = [_]?*llvm.Type{ e.ptr_t(), pad, e.ptr_t(), pad, e.int_t(64) };
     const ty = api.struct_type_in_context(e.ctx, &fields, 5, 0);

@@ -196,9 +196,9 @@ pub const Server = struct {
     // 请求带的协议版本：认的、或者走过 initialize 的给 true；不然回错误给 false
     fn version_ok(self: *Server, req: *jsonrpc.Request) bool {
         const meta = (req.params(protocol.RequestMeta) catch protocol.RequestMeta{})._meta;
-        const v = if (meta) |m| m.get(protocol.meta_version) else null;
-        if (v) |value| {
-            const want = if (value == .string) value.string else "";
+        const v = if (meta != null) meta.get(protocol.meta_version) else null;
+        if (v != null) {
+            const want = if (v == .string) v.string else "";
             for known in protocol.versions {
                 if (known == want) return true;
             }

@@ -150,7 +150,7 @@ pub const Pdb = struct {
         for i in [0..16) { guid[i] = info[12 + i]; }
         const age = u32_at(info, 8) catch |err| { mem.free(a, info); msf.deinit(a); return err; };
         const names_idx = named_stream(info, "/names") catch |err| { mem.free(a, info); msf.deinit(a); return err; };
-        const names = if (names_idx) |ni| (msf.stream(a, ni) catch |err| { mem.free(a, info); msf.deinit(a); return err; }) else mem.alloc(a, u8, 0) catch { mem.free(a, info); msf.deinit(a); return error.out_of_memory; };
+        const names = if (names_idx != null) (msf.stream(a, names_idx) catch |err| { mem.free(a, info); msf.deinit(a); return err; }) else mem.alloc(a, u8, 0) catch { mem.free(a, info); msf.deinit(a); return error.out_of_memory; };
 
         const dbi = msf.stream(a, 3) catch |err| { mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; };
         if (dbi.len < 64) { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
@@ -813,7 +813,7 @@ pub const Pdb = struct {
     // 一个源码行可被内联进多个不同位置，保留最接近的可执行行的全部起点。
     pub fn line_spots(self: *const Pdb, file_suffix: []const u8, line: u32, a: mem.Allocator, all: ?*List(Spot)) !?Spot {
         var best = LineMatch{ .a, .all };
-        if (all) |items| items.clear();
+        if (all != null) all.clear();
         for m in self.modules {
             if (m.stream == 0xffff or m.c13_bytes == 0) continue;
             const ms = try self.cached_stream(m.stream);

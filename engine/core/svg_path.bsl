@@ -375,7 +375,7 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *List(Cmd), problem: ?*P
 }
 
 fn bad(problem: ?*Problem, at: usize) !void {
-    if (problem) |p| p.at = at;
+    if (problem != null) problem.at = at;
     return error.bad_path;
 }
 
@@ -408,7 +408,7 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem:
             while (t.number()) |x| {
                 const y = t.number();
                 if (y == null) {
-                    if (problem) |p| p.at = t.i;
+                    if (problem != null) problem.at = t.i;
                     return error.odd_points;
                 }
                 try out.push(a, if (first) move(v2(x, y)) else line(v2(x, y)));

@@ -240,8 +240,8 @@ fn adopt(h: *Heap, c: usize) ?*Page {
     if (#atomic_load(&abandoned_count, .relaxed) == 0) return null;
     lock();
     const got = abandoned[c];
-    if (got) |pg| {
-        unlink_page(&abandoned[c], pg);
+    if (got != null) {
+        unlink_page(&abandoned[c], got);
         #atomic_store(&abandoned_count, abandoned_count - 1, .relaxed);
     }
     unlock();
@@ -373,7 +373,7 @@ pub const Gpa = struct {
         _ = self;
         const p = if (small(size, align)) alloc_small(size) else c_allocator().alloc(size, align);
         if (builtin.profile) { // --profile：分配报给 Tracy
-            if (p) |q| prof.alloc(q, size);
+            if (p != null) prof.alloc(p, size);
         }
         return p;
     }

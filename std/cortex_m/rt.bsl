@@ -152,7 +152,7 @@ export fn bs_panic_same_len(a: usize, b: usize, file: [*:0]const u8, line: i32) 
 // main 返回了错误：打出错误名，退出码 1（错误返回追踪在裸机上先不记，见 bs_err_trace）
 export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
     semihosting.eprint("error.");
-    if (names) |ns| semihosting.eprint(c.span(ns[e])) else eprint_dec(e);
+    if (names != null) semihosting.eprint(c.span(names[e])) else eprint_dec(e);
     semihosting.eprint("\n");
     return 1;
 }

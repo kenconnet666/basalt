@@ -156,7 +156,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         if (#elem(T) != u8) for x in v { free(#elem(T), a, x); }
         mem.free(a, v);
     } else if (#type_kind(T) == .optional) {
-        if (v) |x| free(#elem(T), a, x);
+        if (v != null) free(#elem(T), a, v);
     } else if (#type_kind(T) == .pointer) {
         free(#elem(T), a, v.*);
         mem.destroy(a, v);
@@ -755,7 +755,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (#type_kind(T) == .int or #type_kind(T) == .float) {
         return w.print($"{v}");
     } else if (#type_kind(T) == .optional) {
-        if (v) |x| return write_with(w, x, opts);
+        if (v != null) return write_with(w, v, opts);
         return w.write("null");
     } else if (#type_kind(T) == .pointer) {
         return write_with(w, v.*, opts);

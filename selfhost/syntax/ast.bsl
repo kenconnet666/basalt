@@ -482,7 +482,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
 }
 
 fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) !void {
-    if (n) |x| (try out.push(a, x));
+    if (n != null) (try out.push(a, n));
 }
 
 fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) !void {
@@ -668,7 +668,7 @@ const Dumper = struct {
     }
 
     fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) !void {
-        if (n) |x| (try self.node(d, role, x));
+        if (n != null) (try self.node(d, role, n));
     }
 
     // 一行只有角色和一段文字（lparam、key、where……）

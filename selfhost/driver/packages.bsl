@@ -232,8 +232,8 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             }
         }
         const deps = top.get("deps");
-        if (deps) |d| {
-            if (d.get(dname) != null) {
+        if (deps != null) {
+            if (deps.get(dname) != null) {
                 io.eprintln($"error: {shown} already has a dependency named '{dname}' (remove it first to replace it)");
                 return 1;
             }

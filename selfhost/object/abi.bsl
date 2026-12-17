@@ -184,8 +184,8 @@ pub fn receive(out: *Bytes, place: Place, slot: u32) !void {
 // 被调用方返回聚合。间接返回还要把调用者提供的地址送回 rax。
 pub fn send_result(out: *Bytes, slot: u32, size: u32, hidden_slot: ?u32) !void {
     const src = -(slot as i32);
-    if (hidden_slot) |hidden| {
-        try load(out, rax, rbp, -(hidden as i32), 8, false);
+    if (hidden_slot != null) {
+        try load(out, rax, rbp, -(hidden_slot as i32), 8, false);
         try copy(out, rax, 0, rbp, src, size);
     } else {
         try pack(out, rax, src, #min(size, 8), false);

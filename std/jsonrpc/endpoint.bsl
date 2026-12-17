@@ -444,7 +444,7 @@ fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) !void
 // 请求（id 不空）或通知
 fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) !void {
     try w.write("{\"jsonrpc\":\"2.0\",");
-    if (id) |n| (try w.print($"\"id\":{n},"));
+    if (id != null) (try w.print($"\"id\":{id},"));
     try w.write("\"method\":");
     try json.write_string(w, method);
     try w.write(",\"params\":");

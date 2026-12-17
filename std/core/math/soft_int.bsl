@@ -150,7 +150,7 @@ fn small_divisor(n: u128, d: u64, rem: ?*u128) u128 {
             .clobber = .{ "rdx", "cc" },
             .pure = true,
         });
-        if (rem) |r| r.* = lo -% low *% d;
+        if (rem != null) rem.* = lo -% low *% d;
         return ((top as u128) << 64) | low;
     } else {
         unreachable;
@@ -162,7 +162,7 @@ fn small_divisor(n: u128, d: u64, rem: ?*u128) u128 {
 pub fn udivmod(T: type, n: T, d: T, rem: ?*T) T {
     if (d == 0) #trap();
     if (n < d) {
-        if (rem) |r| r.* = n;
+        if (rem != null) rem.* = n;
         return 0;
     }
     if (T == u128 and builtin.arch == "x86_64") {
@@ -184,7 +184,7 @@ pub fn udivmod(T: type, n: T, d: T, rem: ?*T) T {
         if (left == 0) break;
         dd >>= 1;
     }
-    if (rem) |r| r.* = nn;
+    if (rem != null) rem.* = nn;
     return q;
 }
 
@@ -195,7 +195,7 @@ pub fn sdivmod(T: type, n: T, d: T, rem: ?*T) T {
     const ud = if (d < 0) 0 -% #bit_cast(U, d) else #bit_cast(U, d);
     var r: U = 0;
     const q = udivmod(U, un, ud, &r);
-    if (rem) |p| p.* = if (n < 0) 0 -% #bit_cast(T, r) else #bit_cast(T, r);
+    if (rem != null) rem.* = if (n < 0) 0 -% #bit_cast(T, r) else #bit_cast(T, r);
     return if ((n < 0) != (d < 0)) 0 -% #bit_cast(T, q) else #bit_cast(T, q);
 }
 

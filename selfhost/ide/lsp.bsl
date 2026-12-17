@@ -580,9 +580,9 @@ pub const Server = struct {
     fn replace(self: *Server, path: []const u8, e: ?*Entry) !void {
         var g = self.table_lock.lock(self.fs);
         const old = self.analyses.remove(path);
-        if (e) |n| (self.analyses.put(self.a, n.path, n) catch |cause| { g.deinit(); return cause; });
-        if (old) |o| {
-            if (#atomic_rmw(&o.refs, .sub, 1, .acq_rel) == 1) self.free_entry(o);
+        if (e != null) (self.analyses.put(self.a, e.path, e) catch |cause| { g.deinit(); return cause; });
+        if (old != null) {
+            if (#atomic_rmw(&old.refs, .sub, 1, .acq_rel) == 1) self.free_entry(old);
         }
         g.deinit();
     }
