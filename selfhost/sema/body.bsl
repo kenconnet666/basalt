@@ -105,7 +105,11 @@ pub const Body = struct {
         if (cmp.lhs.data == .opt_has and cmp.rhs.data == .bool_ and !cmp.rhs.data.bool_) { // x == null / x != null
             const o = cmp.lhs.data.opt_has;
             const has = yes == (cmp.op == .ne);
-            if (has and o.data == .local and !o.data.local.is_mut) self.facts.push(self.al(), .{ .local = o.data.local, .variant = 1, .matches = true }).!;
+            var l: ?*hir.Local = self.captured_source(o);
+            if (o.data == .local) l = o.data.local;
+            if (has and l != null) {
+                if (!l.!.is_mut) self.facts.push(self.al(), .{ .local = l.!, .variant = 1, .matches = true }).!;
+            }
             return;
         }
         if ((cmp.op != .eq and cmp.op != .ne) or cmp.lhs.data != .tag_of or cmp.rhs.data != .int) return;
@@ -124,7 +128,7 @@ pub const Body = struct {
             if (found == null) p = p.!.parent;
         }
         if (found == null) return false;
-        var q = self.parent;
+        var q: ?*Body = self;
         while (q != null) {
             for f in q.!.facts.items {
                 if (f.local == found and f.matches) return true;
@@ -132,6 +136,18 @@ pub const Body = struct {
             q = q.!.parent;
         }
         return false;
+    }
+
+    // o 是经闭包上下文读的外层变量时，它是哪一个
+    fn captured_source(self: *Body, o: *hir.Expr) ?*hir.Local {
+        if (self.frame == null) return null;
+        const fr = self.frame.!;
+        const read = if (o.data == .deref) o.data.deref else o;
+        if (read.data != .field) return null;
+        const base = read.data.field.base;
+        const ctx = if (base.data == .deref) base.data.deref else base;
+        if (ctx.data != .local or ctx.data.local != fr.ctx) return null;
+        return fr.captured.items[read.data.field.index];
     }
 
     pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
