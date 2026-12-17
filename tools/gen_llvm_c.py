@@ -292,7 +292,7 @@ def main():
     out.append("    const p = lib.symbol(T, name);")
     out.append("    if (p == null) {")
     out.append("        if (missing_symbol.len == 0) missing_symbol = name;")
-    out.append("        throw error.missing_symbol;")
+    out.append("        return error.missing_symbol;")
     out.append("    }")
     out.append("    return p;")
     out.append("}\n")

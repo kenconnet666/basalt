@@ -975,11 +975,6 @@ const Parser = struct {
                 const v = self.expr(flags);
                 return self.make(self.since(start), .{ .yield_expr = v });
             },
-            .kw_throw => { // throw e
-                _ = self.advance();
-                const e = self.expr(0);
-                return self.make(self.since(start), .{ .throw_expr = e });
-            },
             .kw_try => { // try x
                 _ = self.advance();
                 const e = self.prefix(flags);

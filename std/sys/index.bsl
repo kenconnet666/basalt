@@ -81,7 +81,7 @@ pub const Library = struct {
     // 必须有的函数：库里没有就是 missing_symbol
     pub fn require(self: *const Library, T: type, name: [:0]const u8) !T {
         const p = self.symbol(T, name);
-        if (p == null) throw error.missing_symbol;
+        if (p == null) return error.missing_symbol;
         return p;
     }
 

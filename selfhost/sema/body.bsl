@@ -742,7 +742,6 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         },
         .while_loop => |w| return while_loop(b, n, w),
         .return_expr => |value| return return_stmt(b, n, value),
-        .throw_expr => |value| return throw_stmt(b, n, value),
         .break_expr => |label| {
             const l = find_loop(b, label, n.span, true) ?? return null;
             l.used_break = true;
@@ -905,21 +904,6 @@ fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
 
 fn can_fail(ret: *Type) bool {
     return ret.data == .error_union or ret.has_error_branch() or is_err(ret);
-}
-
-// throw e：同 return，但值必须是错误（error.名字，或者接住的错误原样再抛）
-fn throw_stmt(b: *Body, n: *ast.Node, value: *ast.Node) ?*hir.Stmt {
-    const s = return_stmt(b, n, value) ?? return null;
-    if (b.func != null and can_fail(fn_body_ret(b.func.!)) and !is_error_return(s)) rep(b, "S002", value.span, $"'throw' needs an error, like 'throw error.name'; use 'return' for a value");
-    return s;
-}
-
-fn is_error_return(s: *hir.Stmt) bool {
-    return switch (s.data) {
-        .return_ => |r| r.errors == .yes,
-        .block => |blk| blk.stmts.items.len > 0 and is_error_return(blk.stmts.items[^1]),
-        else => false,
-    };
 }
 
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
@@ -1481,7 +1465,7 @@ fn close_release(b: *Body, action: *ast.Node, name: []const u8) ?*ast.Node {
 fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
     switch (n.data) {
         .lambda => return false,
-        .return_expr, .throw_expr, .try_expr => return true,
+        .return_expr, .try_expr => return true,
         .block => |blk| {
             for s in blk.stmts {
                 if (deinit_call(s, name) != null) return false;
@@ -2198,7 +2182,7 @@ fn mark_name(b: *Body, seen: *List([]const u8), name: []const u8, span: ast.Span
 
 fn ends_flow(n: *const ast.Node) bool {
     return switch (n.data) {
-        .return_expr, .throw_expr, .break_expr, .continue_expr, .unreachable_lit => true,
+        .return_expr, .break_expr, .continue_expr, .unreachable_lit => true,
         else => false,
     };
 }

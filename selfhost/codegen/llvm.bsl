@@ -13,7 +13,7 @@ pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) !T {
     const p = lib.symbol(T, name);
     if (p == null) {
         if (missing_symbol.len == 0) missing_symbol = name;
-        throw error.missing_symbol;
+        return error.missing_symbol;
     }
     return p;
 }

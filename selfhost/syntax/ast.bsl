@@ -250,7 +250,6 @@ pub const Data = union(enum) {
     null_lit,
     defer_stmt: Defer,
     try_expr: *Node, // try x：出错就把错误交给调用方
-    throw_expr: *Node, // throw e：带着错误离开函数
     undefined_lit,
     unreachable_lit,
     self_type,
@@ -361,7 +360,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
             try out.push(a, x.lo);
             try add(a, out, x.hi);
         },
-        .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .try_expr, .throw_expr, .optional_type, .error_enum_type, .use_decl => |b| (try out.push(a, b)),
+        .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .try_expr, .optional_type, .error_enum_type, .use_decl => |b| (try out.push(a, b)),
         .defer_stmt => |x| (try out.push(a, x.body)),
         .catch_expr => |x| {
             try out.push(a, x.lhs);
@@ -764,7 +763,7 @@ const Dumper = struct {
                 try self.end();
                 try self.node(c, "base", b);
             },
-            .comptime_expr, .yield_expr, .await_expr, .try_expr, .throw_expr => |v| {
+            .comptime_expr, .yield_expr, .await_expr, .try_expr => |v| {
                 try self.end();
                 try self.node(c, "value", v);
             },
