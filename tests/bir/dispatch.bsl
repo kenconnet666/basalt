@@ -52,6 +52,7 @@ fn status(e: anyerror) u32 {
     return switch (e) {
         error.absent, error.busy => 11,
         error.late => 12,
+        else => 0, // 任意错误：要有兜底的分支
     };
 }
 
