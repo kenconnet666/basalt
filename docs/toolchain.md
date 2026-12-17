@@ -229,7 +229,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | `diag.runtime.streams` 判断刷新是否直达系统 stdio，保留 C 查询入口 |
 | 标准输入 | `bs_read_stdin` | D/D | D/D | `io`，Windows 通过 `_read` 按二进制读，POSIX 复用 `read_retry` 处理信号中断 |
-| 目标能力 | `bs_cpu_has_arm` | —/— | —/— | ARM 特性内建 → C，x86_64 自举不能覆盖 ARM 目标的分派 |
+| 目标能力 | `bs_cpu_has_arm` | —/— | —/— | aarch64 的 `#cpu_supports` → `sys.cpu`（宿主运行时的一部分）：Linux / 安卓读 `AT_HWCAP`、macOS 问 `sysctlbyname`、Windows 问 `IsProcessorFeaturePresent`；x86_64 自举不覆盖，ARM 目标的分派在 CI 验证 |
 | 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | `diag.fuzz`：初始化进程、panic 交给 libFuzzer（abort），逐份输入重置错误状态、检查泄漏 |
 | 调试会话 | `bs_debugger_present`、`bs_stop_in_debugger` | D/D | D/D | `diag.runner`、`diag.expect` 和 C panic → `sys.debugging` 与 `diag.runtime`，调试时串行执行测试，断言或 panic 触发停点 |
 | 断言 | `bs_expect`、`bs_expect_i64`、`bs_expect_u64`、`bs_expect_f64`、`bs_expect_bool`、`bs_expect_str`、`bs_expect_ptr`、`bs_expect_error_cmp`、`bs_expect_error` | —/— | D/D | 生成的断言 → `diag.expect`，当前编译器额外定义，输出和错误号共用同一 ABI |

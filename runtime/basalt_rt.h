@@ -106,7 +106,7 @@ bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8
 const char *bs_current_test(void); // 这个线程上正在跑的测试（运行器登记给 std.diag.runtime 的；不在测试里是 null）
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
-// aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）
+// aarch64：这台机器有没有第 id 个特性（std.sys.cpu；#cpu_supports，编号同 selfhost/sema/builtins.bsl 的 arm_features）
 int32_t bs_cpu_has_arm(int32_t id);
 bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主线程上跑
 // 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打

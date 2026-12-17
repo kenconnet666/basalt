@@ -1060,7 +1060,7 @@ pub const Program = struct {
                 abi.requested = false;
             }
             // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
-            for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl" }) {
+            for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl", "cpu.bsl" }) {
                 if (!self.runtime_leaf("sys", file)) return false;
             }
             const u = self.std_module("diag", "runtime/index.bsl");

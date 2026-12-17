@@ -1109,7 +1109,7 @@ const cortex_m_features = [_][]const u8{ "thumb2", "dsp", "vfp4", "fp-armv8", "v
 pub const mips_features = [_][]const u8{ "mips64r2", "mips64r5", "mips64r6", "msa", "fp64", "dsp", "dspr2", "dspr3", "crc", "virt", "ginv", "eva", "mt" };
 pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "lasx", "lbt", "lvz", "frecipe", "lam-bh", "lamcas", "ld-seq-sa", "div32", "scq" };
 
-// aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
+// aarch64 的特性在运行时的表里是第几个（std/sys/cpu.bsl 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
 pub fn arm_feature_index(name: []const u8) ?u32 {
     for f, i in arm_features, [0..) {
         if (f == name) return i as u32;

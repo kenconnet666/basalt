@@ -1,6 +1,5 @@
 // basalt 的运行时里还是 C 的部分（接口在 basalt_rt.h；别的都在 std 里，docs/toolchain.md 第 3 节的清单）：
-// 认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化、aarch64 的 CPU 特性、
-// x86_64 以外的有栈协程切换、热重载（BS_HOT）。进程内的 clang 编好（按内容缓存）、和程序一起链。
+// 认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化、x86_64 以外的有栈协程切换、热重载（BS_HOT）。进程内的 clang 编好（按内容缓存）、和程序一起链。
 #ifndef _WIN32
 #define _GNU_SOURCE // dladdr、getauxval 这些（要在所有系统头文件之前）
 #define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（64 位系统和 musl 默认如此）
@@ -106,51 +105,6 @@ uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
     return 1;
 }
 #endif
-
-// ---------------------------------------------------------------- CPU 特性
-// aarch64 的 CPU 特性（#cpu_supports、simd.has、@target 的版本挑选）：编号是 selfhost/sema/builtins.bsl 的 arm_features 的下标，次序要一样
-#if defined(__aarch64__) && defined(__APPLE__)
-#include <sys/sysctl.h>
-static const char *const bs_arm_sysctl[] = {
-    "hw.optional.floatingpoint", "hw.optional.AdvSIMD", "hw.optional.arm.FEAT_AES", "hw.optional.arm.FEAT_PMULL", "hw.optional.arm.FEAT_SHA1",
-    "hw.optional.arm.FEAT_SHA256", "hw.optional.armv8_crc32", "hw.optional.arm.FEAT_LSE", "hw.optional.arm.FEAT_FP16", "hw.optional.arm.FEAT_RDM",
-    "hw.optional.arm.FEAT_JSCVT", "hw.optional.arm.FEAT_FCMA", "hw.optional.arm.FEAT_LRCPC", "hw.optional.arm.FEAT_SHA3", "",
-    "hw.optional.arm.FEAT_DotProd", "", "hw.optional.arm.FEAT_DIT", "hw.optional.arm.FEAT_SB", "", "hw.optional.arm.FEAT_I8MM",
-    "hw.optional.arm.FEAT_BF16", "", "hw.optional.arm.FEAT_BTI", "", "hw.optional.arm.FEAT_SME",
-};
-int32_t bs_cpu_has_arm(int32_t id) {
-    if (id < 0 || id >= (int32_t)(sizeof bs_arm_sysctl / sizeof *bs_arm_sysctl) || !bs_arm_sysctl[id][0]) return 0;
-    int v = 0;
-    size_t len = sizeof v;
-    return sysctlbyname(bs_arm_sysctl[id], &v, &len, nullptr, 0) == 0 && v;
-}
-#elif defined(__aarch64__) && defined(_WIN32)
-// Windows 的 IsProcessorFeaturePresent（winnt.h 的 PF_ARM_*）；0 是 Windows 不报的特性（rdm、fcma、sm4、dit、sb、rng、bti、mte），当没有
-static const uint8_t bs_arm_pf[] = {29, 19, 30, 30, 30, 30, 31, 34, 67, 0, 44, 0, 45, 64, 0, 43, 46, 0, 0, 47, 66, 68, 0, 0, 0, 70};
-int32_t bs_cpu_has_arm(int32_t id) {
-    if (id < 0 || id >= (int32_t)sizeof bs_arm_pf || !bs_arm_pf[id]) return 0;
-    return IsProcessorFeaturePresent(bs_arm_pf[id]) ? 1 : 0;
-}
-#elif defined(__aarch64__) && defined(__linux__)
-#include <sys/auxv.h>
-// 内核的 arch/arm64/include/uapi/asm/hwcap.h（安卓同）：{ 1 是 AT_HWCAP、2 是 AT_HWCAP2，第几位 }
-static const uint8_t bs_arm_hwcap[][2] = {
-    {1, 0}, {1, 1}, {1, 3}, {1, 4}, {1, 5}, {1, 6}, {1, 7}, {1, 8}, {1, 9}, {1, 12}, {1, 13}, {1, 14}, {1, 15}, {1, 17}, {1, 19},
-    {1, 20}, {1, 22}, {1, 24}, {1, 29}, {2, 1}, {2, 13}, {2, 14}, {2, 16}, {2, 17}, {2, 18}, {2, 23},
-};
-int32_t bs_cpu_has_arm(int32_t id) {
-    if (id < 0 || id >= (int32_t)(sizeof bs_arm_hwcap / sizeof *bs_arm_hwcap)) return 0;
-    const unsigned long w = getauxval(bs_arm_hwcap[id][0] == 2 ? AT_HWCAP2 : AT_HWCAP);
-    return (int32_t)((w >> bs_arm_hwcap[id][1]) & 1);
-}
-#elif defined(__aarch64__)
-// 别的系统（FreeBSD……）还没接：都当没有，走默认的版本
-int32_t bs_cpu_has_arm(int32_t id) {
-    (void)id;
-    return 0;
-}
-#endif
-
 
 // ---------------------------------------------------------------- 有栈协程的栈和切换（std.co.Coroutine，std.md 第 3.2 节）
 // 自己写，参考 minicoro、boost.context：切换把被调用方保存的寄存器压在当前的栈上、只换 rsp（Win64 另外存 xmm6～15、
