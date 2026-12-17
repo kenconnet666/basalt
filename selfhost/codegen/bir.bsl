@@ -18,17 +18,18 @@ import .exprs;
 import .intrinsics;
 import .stmts;
 
-pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
+pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8, note: []const u8 = "") void {
     var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
-    w.writer().print($"llvm fn {src.symbol} ({reason})\n").!;
+    if (note.len == 0) w.writer().print($"llvm fn {src.symbol} ({reason})\n").! else w.writer().print($"llvm fn {src.symbol} ({reason}) [{note}]\n").!;
 }
 
 pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
     defer arena.deinit();
     const a = arena.allocator();
-    const f = lower.lower(a, src, e.w.types, e.opts.checks) catch |err| {
-        fallback(e, src, #error_name(err));
+    var note: []const u8 = "";
+    const f = lower.lower(a, src, e.w.types, e.opts.checks, &note) catch |err| {
+        fallback(e, src, #error_name(err), note);
         return false;
     };
     var culprit: ?ir.Id = null;
@@ -278,14 +279,14 @@ const Output = struct {
                 for id, i in n.args, [0..) { args[i] = self.values[id]; }
                 return intrinsics.emit_numeric(e, n.op, self.f.values.items[n.args[0]].ty, args[0..n.args.len]);
             },
-            .vector => |vec| {
-                const vals = mem.alloc(e.names.allocator(), Val, vec.args.len);
-                const tys = mem.alloc(e.names.allocator(), *Type, vec.args.len);
-                for id, i in vec.args, [0..) {
+            .intrinsic => |it| {
+                const vals = mem.alloc(e.names.allocator(), Val, it.args.len);
+                const tys = mem.alloc(e.names.allocator(), *Type, it.args.len);
+                for id, i in it.args, [0..) {
                     vals[i] = self.values[id];
                     tys[i] = self.f.values.items[id].ty;
                 }
-                return intrinsics.vector_op(e, .{ .op = vec.op, .ty = v.ty, .args = tys, .flags = vec.flags, .mask = vec.mask, .span = v.span }, vals);
+                return intrinsics.emit(e, .{ .op = it.op, .ty = v.ty, .args = tys, .consts = it.consts, .mask = it.mask, .text = it.text, .span = v.span }, vals);
             },
             .atomic => |a| {
                 var args: [3]Val = undefined;
@@ -539,6 +540,11 @@ const Output = struct {
                 stmts.switch_dispatch(e, self.values[sw.subject].a.!, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },
             .call_exit => |c| _ = self.call(c),
+            .tail => |c| {
+                e.last_call = null;
+                _ = self.call(c);
+                stmts.finish_tail(e);
+            },
             .trap => intrinsics.trap(e),
             .panic => |id| intrinsics.stop(e, self.values[id], false, b.span),
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),

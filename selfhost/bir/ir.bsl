@@ -18,7 +18,8 @@ pub const Target = union(enum) {
     method: struct { receiver: Id, slot: u32 },
     closure: Id,
 };
-pub const Call = struct { target: Target, sig: *Type, args: []const Id };
+// variadic：C 的变参函数，sig 之外多给的实参检查时按 C 的默认提升做好了
+pub const Call = struct { target: Target, sig: *Type, args: []const Id, variadic: bool = false };
 // 普通、回绕、饱和沿用 HIR 运算符。只有三个检查内建产生 ?T。
 pub const Binary = struct {
     op: hir.BinOp,
@@ -69,9 +70,9 @@ pub const Address = struct {
 pub const Slice = struct { base: Id, lo: Id, hi: ?Id };
 pub const Checked = struct { value: Id, checked: bool };
 pub const Atomic = struct { op: hir.AtomicOp, args: []const Id };
-// 向量 / 矩阵的内建（#splat、#shuffle、#select、#reduce_*、#load / #store、#gather……）：实参按 HIR 的先后，
-// #load / #store 的标志那一格是常量（也照样是实参），flags 记它的值；#shuffle 的掩码不当实参，记在 mask
-pub const Vector = struct { op: hir.Intr, args: []const Id, flags: i512 = 0, mask: []const u32 = &.{} };
+// 别的内建（向量、定点、#prefetch、#black_box、#clmul……；生成同 intrinsics.emit）：实参按 HIR 的先后、只有要算的那些
+// （hir.evaluated_arg），consts 和它们一一对应（整数常量的值），mask 是 #shuffle 的掩码，text 是 #cpu_supports 的特性名
+pub const Intrinsic = struct { op: hir.Intr, args: []const Id, consts: []const ?i512, mask: []const u32 = &.{}, text: []const u8 = "" };
 pub const Op = union(enum) {
     param,
     int: i512,
@@ -86,7 +87,7 @@ pub const Op = union(enum) {
     load: Id,
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
-    vector: Vector,
+    intrinsic: Intrinsic,
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
     len: Id,
@@ -167,7 +168,8 @@ pub const Case = struct {
     hint: hir.Hint = .none,
 };
 pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, panic: Id, panic_error: Id, trap };
+// tail：return #tail f(…)，强制尾调用（musttail）后原样返回它的结果
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, tail: Call, panic: Id, panic_error: Id, trap };
 
 pub const Block = struct {
     params: RawList(Id) = .{},
@@ -219,9 +221,18 @@ pub fn integer(t: *Type) bool {
 }
 
 // 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
+// packed struct 和它底下的整数（或者同宽的另一个 packed struct）值就是同一个 iN，宽度不必是整字节
 pub fn bit_castable(from: *Type, to: *Type) bool {
+    if (packed_struct(from) or packed_struct(to)) return value_bits(from) != 0 and value_bits(from) == value_bits(to);
     const width = bit_width(from);
     return width != 0 and width == bit_width(to);
+}
+
+// 整数样子的值有几位（整数、枚举、packed struct；别的是 0）
+fn value_bits(t: *Type) u32 {
+    if (packed_struct(t)) return t.data.struct_.backing.!.data.int.bits;
+    if (int_repr(t)) |r| return r.data.int.bits;
+    return 0;
 }
 
 fn bit_width(t: *Type) u32 {
@@ -283,24 +294,19 @@ pub fn same_shape(a: *Type, b: *Type) bool {
     return a.data.vector.len == b.data.vector.len and a.data.vector.rows == b.data.vector.rows;
 }
 
-// 走 Vector 那条指令的内建
-pub fn vector_intrinsic(op: hir.Intr) bool {
-    return switch (op) {
-        .splat, .vec_load, .vec_store, .masked_load, .masked_store, .gather, .scatter, .shuffle, .select,
-        .reduce_add, .reduce_mul, .reduce_min, .reduce_max, .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => true,
-        else => false,
-    };
+// decimal（d64…）、fixed、packed struct 的值是同宽的整数（运算在 std 里按位模式做；packed 的字段读写检查器拆成了位运算）
+pub fn scalar(t: *Type) bool {
+    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed or packed_struct(t);
 }
 
-// decimal（d64…）、fixed 的值是同宽的整数（运算在 std 里按位模式做）
-pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set or t.data == .decimal or t.data == .fixed;
+pub fn packed_struct(t: *Type) bool {
+    return t.data == .struct_ and t.data.struct_.backing != null;
 }
 
 pub fn passable(t: *Type) bool {
     return switch (t.data) {
         .array => true,
-        .struct_ => |s| s.backing == null,
+        .struct_ => true, // packed 的（有 backing）是标量
         .union_ => |u| u.tag != null and enumeration(u.tag.!) and u.variants.items.len == u.tag.!.data.enum_.members.items.len,
         .slice, .interface_, .closure => true,
         .optional => |inner| passable(inner),

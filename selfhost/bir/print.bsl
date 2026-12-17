@@ -91,15 +91,15 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"numeric.{#tag_name(n.op)}(").!;
                     arguments(w, n.args);
                 },
-                .vector => |vec| {
-                    w.print($"vector.{#tag_name(vec.op)}").!;
-                    if (vec.flags != 0) w.print($".flags{vec.flags}").!;
-                    if (vec.mask.len != 0) {
+                .intrinsic => |it| {
+                    w.print($"intrinsic.{#tag_name(it.op)}").!;
+                    if (it.text.len != 0) w.print($" \"{it.text}\"").!;
+                    if (it.mask.len != 0) {
                         w.write(" mask").!;
-                        for m in vec.mask { w.print($" {m}").!; }
+                        for m in it.mask { w.print($" {m}").!; }
                     }
                     w.write("(").!;
-                    arguments(w, vec.args);
+                    arguments(w, it.args);
                 },
                 .atomic => |a| {
                     w.print($"atomic.{#tag_name(a.op)}").!;
@@ -226,6 +226,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
             },
             .call_exit => |c| {
                 w.write("  noreturn ").!;
+                call(w, c);
+            },
+            .tail => |c| {
+                w.write("  tail ").!;
                 call(w, c);
             },
             .trap => w.write("  trap").!,

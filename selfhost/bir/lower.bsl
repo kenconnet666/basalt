@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List, RawList};
 import ..sema.hir;
-import ..sema.types.{Type, TypeTable, float_bits};
+import ..sema.types.{Type, TypeTable, float_bits, type_key};
 import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
@@ -38,6 +38,12 @@ const Builder = struct {
     cleanups: RawList(Cleanup) = .{},
     locals: RawList(Binding) = .{},
     loops: RawList(Loop) = .{},
+    note: []const u8 = "", // 退回老路径时补充说明（哪个类型、哪个内建），--bir 打出来
+
+    // 记下是哪个类型不收
+    fn unsupported(self: *Builder, t: *Type) void {
+        self.note = type_key(self.f.a, t);
+    }
 
     fn find(self: *Builder, l: *hir.Local) !*Binding {
         for *b in self.locals.items { if (b.local == l) return b; }
@@ -186,6 +192,32 @@ const Builder = struct {
         return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
     }
 
+    // 交给 intrinsics.emit 的内建：要算的实参（按先后）、它们是不是整数常量、#shuffle 的掩码、#cpu_supports 的名字
+    fn intrinsic(self: *Builder, i: hir.Intrinsic) !ir.Intrinsic {
+        var n: usize = 0;
+        for k in [0..i.args.len) {
+            if (hir.evaluated_arg(i.op, k, i.args.len)) n += 1;
+        }
+        const args = mem.alloc(self.f.a, Id, n);
+        const consts = mem.alloc(self.f.a, ?i512, n);
+        var j: usize = 0;
+        for arg, k in i.args, [0..) {
+            if (!hir.evaluated_arg(i.op, k, i.args.len)) continue;
+            consts[j] = if (arg.data == .int) arg.data.int else null;
+            args[j] = try self.expr(arg);
+            j += 1;
+        }
+        var out = ir.Intrinsic{ .op = i.op, .args, .consts };
+        if (i.op == .shuffle) {
+            const lanes = i.args[^1].data.array_init;
+            const mask = mem.alloc(self.f.a, u32, lanes.len);
+            for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
+            out.mask = mask;
+        }
+        if (i.op == .cpu_supports) out.text = i.args[0].data.str;
+        return out;
+    }
+
     fn call(self: *Builder, x: *hir.Expr) !ir.Call {
         switch (x.data) {
             .iface_call => |c| {
@@ -196,11 +228,17 @@ const Builder = struct {
             },
             .call => |c| {
                 const sig = c.callee.ty.!;
-                if (c.tail or c.callee.variadic or !ir.callable(sig)) return error.call;
-                return .{ .target = .{ .direct = c.callee }, .sig, .args = try self.arguments(c.args) };
+                if (!ir.callable(sig)) return error.call;
+                if (c.callee.variadic) { // C 的变参：多给的实参是提升过的标量
+                    if (!c.callee.is_extern) return error.call;
+                    for arg in c.args[sig.data.function.params.len..] {
+                        if (!ir.scalar(arg.ty)) return error.call;
+                    }
+                }
+                return .{ .target = .{ .direct = c.callee }, .sig, .args = try self.arguments(c.args), .variadic = c.callee.variadic };
             },
             .call_value => |c| {
-                if (c.tail or !ir.callable(c.lowered)) return error.callback;
+                if (!ir.callable(c.lowered)) return error.callback;
                 const id = try self.expr(c.callee);
                 const target: ir.Target = if (c.closure) .{ .closure = id } else .{ .indirect = id };
                 return .{ .target, .sig = c.lowered, .args = try self.arguments(c.args) };
@@ -232,7 +270,10 @@ const Builder = struct {
     }
 
     fn expr(self: *Builder, x: *hir.Expr) !Id {
-        if (!ir.result(x.ty)) return error.type;
+        if (!ir.result(x.ty)) {
+            self.unsupported(x.ty);
+            return error.type;
+        }
         switch (x.data) {
             .local => |l| {
                 if (l.needs_storage) return self.emit_op(x, .{ .load = try self.address(x) });
@@ -266,7 +307,13 @@ const Builder = struct {
                 return self.emit_op(x, .{ .array_item = .{ .base, .index, .checked = ix.checked } });
             },
             .array_init => |items| return self.emit_op(x, .{ .array = try self.arguments(items, true) }),
-            .struct_init => |fields| return self.emit_op(x, .{ .record = try self.arguments(fields, true) }),
+            .struct_init => |fields| {
+                if (ir.packed_struct(x.ty)) { // packed 的字面量检查器拼成了整数，走不到这里
+                    self.unsupported(x.ty);
+                    return error.type;
+                }
+                return self.emit_op(x, .{ .record = try self.arguments(fields, true) });
+            },
             .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
                 if (stored(field.base)) return self.emit_op(x, .{ .load = try self.address(x) });
@@ -300,6 +347,7 @@ const Builder = struct {
                 .reinterpret => {
                     if (c.value.ty.data == .error_set and x.ty.is_int()) return self.emit_op(x, .{ .error_number = try self.expr(c.value) });
                     if (ir.bit_castable(c.value.ty, x.ty)) return self.emit_op(x, .{ .bit_cast = try self.expr(c.value) }); // decimal / fixed ⇄ 同宽的整数
+                    self.unsupported(c.value.ty);
                     return error.cast;
                 },
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = try self.expr(c.value) }),
@@ -313,7 +361,10 @@ const Builder = struct {
                     return self.emit_op(x, .{ .freeze = id });
                 },
                 .error_set => return self.emit_op(x, .{ .widen_error = try self.expr(c.value) }),
-                else => return error.cast,
+                else => {
+                    self.note = #tag_name(c.kind);
+                    return error.cast;
+                },
             },
             .opt_none => return self.emit_op(x, .none),
             .opt_wrap => |src| return self.emit_op(x, .{ .some = try self.expr(src) }),
@@ -374,25 +425,15 @@ const Builder = struct {
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     return self.emit_op(x, .{ .expect = .{ .cond = try self.expr(i.args[0]), .likely = i.args[1].data.bool_ } });
                 }
-                if (ir.vector_intrinsic(i.op)) {
-                    // #shuffle 的掩码是常量：不当实参
-                    const n = if (i.op == .shuffle) i.args.len - 1 else i.args.len;
-                    var vec = ir.Vector{ .op = i.op, .args = try self.arguments(i.args[0..n]) };
-                    if (i.op == .vec_load or i.op == .vec_store) vec.flags = i.args[if (i.op == .vec_load) 1 else 2].data.int;
-                    if (i.op == .shuffle) {
-                        const lanes = i.args[^1].data.array_init;
-                        const mask = mem.alloc(self.f.a, u32, lanes.len);
-                        for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
-                        vec.mask = mask;
-                    }
-                    return self.emit_op(x, .{ .vector = vec });
-                }
                 if (hir.numeric_arity(i.op) != 0) {
                     return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = try self.arguments(i.args) } });
                 }
-                const op = hir.checked_op(i.op) ?? return error.intrinsic;
-                const lhs = try self.expr(i.args[0]);
-                return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
+                if (hir.checked_op(i.op)) |op| {
+                    const lhs = try self.expr(i.args[0]);
+                    return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
+                }
+                if (i.op == .trap or i.op == .panic or i.op == .panic_error) return error.intrinsic; // 终止的在 evaluate 里
+                return self.emit_op(x, .{ .intrinsic = try self.intrinsic(i) });
             },
             .const_slice => |arr| {
                 if (x.ty.data != .slice or x.ty.data.slice.zero_end or arr.data != .array_init) return error.constant_slice;
@@ -460,6 +501,18 @@ const Builder = struct {
         self.f.scope = scope;
     }
     fn return_stmt(self: *Builder, span: Span, r: hir.Return) !void {
+        if (r.value) |x| {
+            // return #tail f(…)：调用就是最后一件事（检查器查过：签名一样、没有要跑的清理）
+            const tail = switch (x.data) {
+                .call => |c| c.tail,
+                .call_value => |c| c.tail,
+                else => false,
+            };
+            if (tail) {
+                self.f.finish(self.bb, span, .{ .tail = try self.call(x) });
+                return;
+            }
+        }
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
@@ -691,7 +744,10 @@ const Builder = struct {
             .unreachable_ => self.f.finish(self.bb, s.span, .unreachable_),
             .var_ => |v| {
                 const l = v.local;
-                if (!ir.passable(l.ty)) return error.local;
+                if (!ir.passable(l.ty)) {
+                    self.unsupported(l.ty);
+                    return error.local;
+                }
                 const init: ?Id = if (v.init) |x| try self.expr(x) else null;
                 var b = Binding{ .local = l, .id = init ?? unbound };
                 // 初值表达式中的调用尚不能看见接收变量。隐藏的分支结果保持未绑定，直到各支赋值。
@@ -732,13 +788,18 @@ const Builder = struct {
     }
 };
 
-pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) !ir.Function {
+// note：退回时补充说明（哪个类型、哪个内建）
+pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool, note: ?*[]const u8 = null) !ir.Function {
     const sig = src.ty.!.data.function;
     if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math ?? false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
+    errdefer if (note) |n| { n.* = builder.note; };
     for p in src.params {
-        if (!ir.passable(p.ty)) return error.parameter;
+        if (!ir.passable(p.ty)) {
+            builder.unsupported(p.ty);
+            return error.parameter;
+        }
         const id = f.put(0, p.ty, p.span, .param);
         const binding = if (p.needs_storage) f.put(0, p.ty, p.span, .{ .slot = .{ .local = p, .init = id } }) else id;
         builder.locals.push(a, .{ .local = p, .id = binding });

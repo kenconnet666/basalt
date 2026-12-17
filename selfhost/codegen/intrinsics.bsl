@@ -71,6 +71,24 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
     }
 }
 
+// 一次内建：两条生成路径（HIR 的、BIR 的）都给算好的实参和这些。args 是要算的各实参的类型（#shuffle 的掩码、#cpu_supports 的名字不算），
+// consts 和 args 一一对应：那一格是整数常量时是它的值（#load / #store 的标志、#prefetch 的读写和局部性、定点的小数位数……），
+// mask 是 #shuffle 的掩码，text 是 #cpu_supports 的特性名
+pub const Call = struct {
+    op: hir.Intr,
+    ty: *Type,
+    args: []const *Type,
+    consts: []const ?i512 = &.{},
+    mask: []const u32 = &.{},
+    text: []const u8 = "",
+    span: Span,
+
+    fn int(self: Call, i: usize) i512 {
+        return self.consts[i].!;
+    }
+};
+
+// HIR 路径：拼 Call、算实参（结构体的实参是地址），交给 emit
 pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     if (it.atomic_op()) |op| {
         var args: [3]Val = undefined;
@@ -78,37 +96,64 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         for arg, i in it.args[0..n], [0..) { args[i] = exprs.emit(e, arg); }
         return emit_atomic(e, x.span, x.ty, if (n == 0) null else it.args[0].ty, op, args[0..n]);
     }
-    switch (it.op) {
-        .cpu_supports => return .{ .a = cpu_supports(e, it.args[0].data.str) }, // 名字是常量，不生成
+    const a = e.names.allocator();
+    var c = Call{ .op = it.op, .ty = x.ty, .args = &.{}, .span = x.span };
+    var n: usize = 0;
+    for i in [0..it.args.len) {
+        if (hir.evaluated_arg(it.op, i, it.args.len)) n += 1;
+    }
+    const args = mem.alloc(a, *Type, n);
+    const consts = mem.alloc(a, ?i512, n);
+    var vs: [6]Val = undefined;
+    var k: usize = 0;
+    for arg, i in it.args, [0..) {
+        if (!hir.evaluated_arg(it.op, i, it.args.len)) continue;
+        args[k] = arg.ty;
+        consts[k] = if (arg.data == .int) arg.data.int else null;
+        vs[k] = exprs.emit(e, arg);
+        k += 1;
+    }
+    c.args = args;
+    c.consts = consts;
+    if (it.op == .shuffle) {
+        const lanes = it.args[^1].data.array_init;
+        const mask = mem.alloc(a, u32, lanes.len);
+        for l, i in lanes, [0..) { mask[i] = #trunc(u32, l.data.int); }
+        c.mask = mask;
+    }
+    if (it.op == .cpu_supports) c.text = it.args[0].data.str;
+    return emit(e, c, vs[0..n]);
+}
+
+// 生成一次内建（实参都算好了）
+pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
+    switch (c.op) {
+        .cpu_supports => return .{ .a = cpu_supports(e, c.text) }, // 名字是常量，不生成
         .compile_error, .eval_quota => return .{}, // 只在编译期
         else => {},
     }
-    // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码是常量，直接拿来用、不生成
-    var vs: [6]Val = undefined;
-    for a, i in it.args, [0..) { vs[i] = if (it.op == .shuffle and i == it.args.len - 1) .{} else exprs.emit(e, a); }
-    const v = vs[0..it.args.len];
-    if (hir.numeric_arity(it.op) != 0) return emit_numeric(e, it.op, it.args[0].ty, v);
+    if (hir.numeric_arity(c.op) != 0) return emit_numeric(e, c.op, c.args[0], v);
     const api = e.api;
-    const sg = it.args.len > 0 and signed_int(types.scalar_of(it.args[0].ty));
+    const sg = c.args.len > 0 and signed_int(types.scalar_of(c.args[0]));
     const a0 = if (v.len > 0) v[0].a else null;
-    switch (it.op) {
-        .checked_add, .checked_sub, .checked_mul => return checked_result(e, x.ty, hir.checked_op(it.op).!, a0.!, v[1].a.!),
+    switch (c.op) {
+        .checked_add, .checked_sub, .checked_mul => return checked_result(e, c.ty, hir.checked_op(c.op).!, a0.!, v[1].a.!),
         .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同 LLVM 在 x86-64 上的展开）；debug 档用两倍宽的整数查溢出、除以 0
             const ty = api.type_of(a0);
-            const scale: u32 = #trunc(u32, it.args[2].data.int);
+            const scale: u32 = #trunc(u32, c.int(2));
             const n = api.get_int_type_width(ty);
             const b1 = v[1].a.!;
-            if (e.opts.checks and it.op != .mul_fix_sat) {
-                if (it.op == .div_fix) {
+            if (e.opts.checks and c.op != .mul_fix_sat) {
+                if (c.op == .div_fix) {
                     e.require(api.build_i_cmp(e.b, .ne, b1, api.const_null(ty), ""), || => {
-                        e.panic("division by zero", x.span);
+                        e.panic("division by zero", c.span);
                     });
                 }
                 const wt = e.int_t(2 * n + scale + 1);
                 const wa = widen(e, a0.!, wt, sg);
                 const wb = widen(e, b1, wt, sg);
                 var exact: ?*llvm.Value = undefined;
-                if (it.op == .mul_fix) {
+                if (c.op == .mul_fix) {
                     const p = api.build_mul(e.b, wa, wb, "");
                     exact = if (sg) api.build_a_shr(e.b, p, api.const_int(wt, scale, 0), "") else api.build_l_shr(e.b, p, api.const_int(wt, scale, 0), "");
                 } else {
@@ -117,11 +162,11 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                 }
                 const back = widen(e, api.build_trunc(e.b, exact, ty, ""), wt, sg);
                 e.require(api.build_i_cmp(e.b, .eq, back, exact, ""), || => {
-                    e.panic("fixed-point overflow", x.span);
+                    e.panic("fixed-point overflow", c.span);
                 });
             }
-            if (it.op == .div_fix and e.opts.platform.arch == .loongarch64) return .{ .a = div_fix_expanded(e, a0.!, b1, scale, sg) };
-            const name = switch (it.op) {
+            if (c.op == .div_fix and e.opts.platform.arch == .loongarch64) return .{ .a = div_fix_expanded(e, a0.!, b1, scale, sg) };
+            const name = switch (c.op) {
                 .mul_fix => if (sg) "llvm.smul.fix" else "llvm.umul.fix",
                 .div_fix => if (sg) "llvm.sdiv.fix" else "llvm.udiv.fix",
                 else => if (sg) "llvm.smul.fix.sat" else "llvm.umul.fix.sat",
@@ -129,14 +174,14 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             return .{ .a = e.call_intrinsic(name, &.{ty}, &.{ a0, b1, e.i32_const(scale) }) };
         },
         .splat, .vec_load, .vec_store, .shuffle, .select, .masked_load, .masked_store, .gather, .scatter, .reduce_add, .reduce_mul, .reduce_min, .reduce_max,
-        .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_op(e, vec_call(e, x, it), v),
+        .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_op(e, c, v),
         .bounds => {
-            if (e.opts.checks) exprs.bounds(e, a0.!, v[1].a.!, x.span);
+            if (e.opts.checks) exprs.bounds(e, a0.!, v[1].a.!, c.span);
             return v[0];
         },
         .prefetch => { // 第四个参数 1：数据缓存
-            const rw = it.args[1].data.int;
-            const loc = it.args[2].data.int;
+            const rw = c.int(1);
+            const loc = c.int(2);
             _ = e.call_intrinsic("llvm.prefetch", &.{e.ptr_t()}, &.{ a0, e.i32_const(#trunc(u32, rw)), e.i32_const(#trunc(u32, loc)), e.i32_const(1) });
             return .{};
         },
@@ -145,7 +190,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                 e.not_on_target("the GPU's thread ids (#gpu_id, std.gpu) exist only in a GPU module (--target=spirv-vulkan)");
                 return .{ .a = api.get_poison(api.vector_type(e.int_t(32), 3)) };
             }
-            const name = switch (it.op) {
+            const name = switch (c.op) {
                 .gpu_global_id => "llvm.spv.thread.id",
                 .gpu_local_id => "llvm.spv.thread.id.in.group",
                 .gpu_group_id => "llvm.spv.group.id",
@@ -153,8 +198,8 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             };
             var vec = api.get_poison(api.vector_type(e.int_t(32), 3));
             for d in [0..3) {
-                const c = e.call_intrinsic(name, &.{e.int_t(32)}, &.{e.i32_const(d as u32)});
-                vec = api.build_insert_element(e.b, vec, c, e.i32_const(d as u32), "");
+                const id = e.call_intrinsic(name, &.{e.int_t(32)}, &.{e.i32_const(d as u32)});
+                vec = api.build_insert_element(e.b, vec, id, e.i32_const(d as u32), "");
             }
             return .{ .a = vec };
         },
@@ -176,8 +221,8 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => {
             add_target_feature(e, "+aes");
-            if (e.opts.platform.arch == .aarch64) return .{ .a = arm_aes(e, it.op, a0.!, if (v.len > 1) v[1].a else null) };
-            return .{ .a = switch (it.op) {
+            if (e.opts.platform.arch == .aarch64) return .{ .a = arm_aes(e, c.op, a0.!, if (v.len > 1) v[1].a else null) };
+            return .{ .a = switch (c.op) {
                 .aes_round => e.call_intrinsic("llvm.x86.aesni.aesenc", &.{}, &.{ a0, v[1].a }),
                 .aes_last_round => e.call_intrinsic("llvm.x86.aesni.aesenclast", &.{}, &.{ a0, v[1].a }),
                 .aes_inv_round => e.call_intrinsic("llvm.x86.aesni.aesdec", &.{}, &.{ a0, v[1].a }),
@@ -187,45 +232,42 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             } };
         },
         // LLVM 23 通用的 llvm.pdep / pext（x86-64-v3 上选成 BMI2 的 pdep / pext）
-        .deposit_bits, .extract_bits => return .{ .a = e.call_intrinsic(if (it.op == .deposit_bits) "llvm.pdep" else "llvm.pext", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
+        .deposit_bits, .extract_bits => return .{ .a = e.call_intrinsic(if (c.op == .deposit_bits) "llvm.pdep" else "llvm.pext", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .unpredictable => return .{ .a = a0 }, // 当条件时跳转上的 !unpredictable 由 coverage.cond_br 标
         .expect => {
-            if (it.args.len == 3) {
-                const p = e.api.const_real(e.api.double_type_in_context(e.ctx), it.args[2].data.float);
-                return .{ .a = e.call_intrinsic("llvm.expect.with.probability", &.{api.type_of(a0)}, &.{ a0, v[1].a, p }) };
-            }
+            if (v.len == 3) return .{ .a = e.call_intrinsic("llvm.expect.with.probability", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) }; // 概率是 f64 的常量
             return .{ .a = e.call_intrinsic("llvm.expect", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
         .int_from_ptr => return .{ .a = api.build_ptr_to_int(e.b, a0, e.usize_t(), "") },
         .ptr_from_int => return .{ .a = api.build_int_to_ptr(e.b, a0, e.ptr_t(), "") },
         .bit_cast => {
             // 经一格临时的内存：按原来的类型写、按新的类型读（大小一样，检查过；LLVM 会把标量、向量之间的折成 bitcast）
-            const from = it.args[0].ty;
-            const big = if (e.align_of(from) >= e.align_of(x.ty)) from else x.ty;
+            const from = c.args[0];
+            const big = if (e.align_of(from) >= e.align_of(c.ty)) from else c.ty;
             const slot = e.new_slot(big, "bits");
             e.store(slot, from, v[0]);
-            if (e.cat(x.ty) == .aggregate) return .{ .a = slot };
-            return e.load(slot, x.ty);
+            if (e.cat(c.ty) == .aggregate) return .{ .a = slot };
+            return e.load(slot, c.ty);
         },
         .black_box => { // 存进一格、把地址交给空的内联汇编（有副作用、会改内存）、再读回来：优化器只能当它是任何值
-            const slot = e.new_slot(x.ty, "black_box");
-            e.store(slot, x.ty, v[0]);
+            const slot = e.new_slot(c.ty, "black_box");
+            e.store(slot, c.ty, v[0]);
             var ps = [_]?*llvm.Type{e.ptr_t()};
             const fty = api.function_type(e.void_t(), &ps, 1, 0);
             const constraints = "r,~{memory}";
             const inline_asm = api.get_inline_asm(fty, "", 0, constraints.ptr, constraints.len, 1, 0, .att, 0);
             var args = [_]?*llvm.Value{slot};
             _ = api.build_call2(e.b, fty, inline_asm, &args, 1, "");
-            return e.load(slot, x.ty);
+            return e.load(slot, c.ty);
         },
         .read_mxcsr => {
-            const slot = e.new_slot(x.ty, "mxcsr");
+            const slot = e.new_slot(c.ty, "mxcsr");
             _ = e.call_intrinsic("llvm.x86.sse.stmxcsr", &.{}, &.{slot});
-            return e.load(slot, x.ty);
+            return e.load(slot, c.ty);
         },
         .write_mxcsr => {
-            const slot = e.new_slot(it.args[0].ty, "mxcsr");
-            e.store(slot, it.args[0].ty, v[0]);
+            const slot = e.new_slot(c.args[0], "mxcsr");
+            e.store(slot, c.args[0], v[0]);
             _ = e.call_intrinsic("llvm.x86.sse.ldmxcsr", &.{}, &.{slot});
             return .{};
         },
@@ -237,18 +279,18 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .assume => {
             if (e.opts.checks) {
                 e.require(a0.!, || => {
-                    e.panic("an '#assume' doesn't hold", x.span);
+                    e.panic("an '#assume' doesn't hold", c.span);
                 });
             }
             _ = e.call_intrinsic("llvm.assume", &.{}, &.{a0});
             return .{};
         },
         .assume_aligned => { // debug 档查地址；都发 llvm.assume 的 align 绑定
-            const n = #trunc(u64, it.args[1].data.int);
+            const n = #trunc(u64, c.int(1));
             if (e.opts.checks) {
                 const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.usize_const(n - 1), "");
                 e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), ""), || => {
-                    e.panic("the pointer isn't aligned as '#assume_aligned' says", x.span);
+                    e.panic("the pointer isn't aligned as '#assume_aligned' says", c.span);
                 });
             }
             // llvm.assume(true) ["align"(p, n)]（同 IRBuilder 的 CreateAlignmentAssumption）
@@ -274,7 +316,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .return_address => return .{ .a = api.build_ptr_to_int(e.b, e.call_intrinsic("llvm.returnaddress", &.{}, &.{e.i32_const(0)}), e.usize_t(), "") },
         .frame_address => return .{ .a = api.build_ptr_to_int(e.b, e.call_intrinsic("llvm.frameaddress", &.{e.ptr_t()}, &.{e.i32_const(0)}), e.usize_t(), "") },
         .panic, .panic_error => {
-            stop(e, v[0], it.op == .panic_error, x.span);
+            stop(e, v[0], c.op == .panic_error, c.span);
             e.dead_block();
             return .{};
         },
@@ -557,18 +599,7 @@ fn extern_global(e: *Emitter, t: *llvm.Type, name: []const u8) *llvm.Value {
 
 // ---------------------------------------------------------------- 向量 / 矩阵（C++ check/vectors.cpp 查的那些）
 
-// 一次向量 / 矩阵的内建：两条生成路径（HIR 的、BIR 的）都给算好的实参和这些。args 是各实参的类型（#shuffle 的掩码不算），
-// flags 是 #load / #store 的标志（1 aligned、2 nontemporal；它那一格的实参是常量，也在 args 里），mask 是 #shuffle 的掩码
-pub const VecCall = struct {
-    op: hir.Intr,
-    ty: *Type,
-    args: []const *Type,
-    flags: i512 = 0,
-    mask: []const u32 = &.{},
-    span: Span,
-};
-
-pub fn vector_op(e: *Emitter, c: VecCall, v: []Val) Val {
+fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
     const api = e.api;
     switch (c.op) {
         .splat => return .{ .a = e.splat(v[0].a.!, c.ty.data.vector.len) },
@@ -637,23 +668,6 @@ pub fn vector_op(e: *Emitter, c: VecCall, v: []Val) Val {
     return .{ .a = e.call_intrinsic(name, &.{vt}, &.{a}) };
 }
 
-// 原路径的一次向量内建：实参的类型、#load / #store 的标志、#shuffle 的掩码都从 HIR 取
-fn vec_call(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) VecCall {
-    const a = e.names.allocator();
-    const n = if (it.op == .shuffle) it.args.len - 1 else it.args.len;
-    const args = mem.alloc(a, *Type, n);
-    for *t, i in args, [0..) { t.* = it.args[i].ty; }
-    var c = VecCall{ .op = it.op, .ty = x.ty, .args, .span = x.span };
-    if (it.op == .vec_load or it.op == .vec_store) c.flags = it.args[if (it.op == .vec_load) 1 else 2].data.int;
-    if (it.op == .shuffle) {
-        const lanes = it.args[^1].data.array_init;
-        const mask = mem.alloc(a, u32, lanes.len);
-        for l, i in lanes, [0..) { mask[i] = #trunc(u32, l.data.int); }
-        c.mask = mask;
-    }
-    return c;
-}
-
 const allow_reassoc: u32 = 1; // LLVMFastMathAllowReassoc
 
 fn pow2_ceil(n: u64) u32 {
@@ -664,13 +678,13 @@ fn pow2_ceil(n: u64) u32 {
 
 // #load / #store（和 _aligned）：切片 debug 档查长度够不够；按分量的对齐读写（不要求按向量对齐），_aligned 的按向量的大小取 2 的幂
 // （debug 档查地址）；.nontemporal 的写标 !nontemporal；矩阵带步长的走 strided
-fn load_store(e: *Emitter, c: VecCall, v: []Val) Val {
+fn load_store(e: *Emitter, c: Call, v: []Val) Val {
     const api = e.api;
     const load = c.op == .vec_load;
     const vt = if (load) c.ty else c.args[1];
     const vi = vt.data.vector;
-    const at: usize = if (load) 1 else 2; // 标志在这一格（常量），后面可能跟着矩阵的 stride
-    const flags = c.flags;
+    const at: usize = if (load) 1 else 2; // 标志在这一格（常量：1 aligned、2 nontemporal），后面可能跟着矩阵的 stride
+    const flags = c.int(at);
     const aligned = flags & 1 != 0;
     const p = v[0].a.!;
     if (c.args.len > at + 1) return strided(e, c, vt, v, v[at + 1].a.!, load, aligned);
@@ -704,7 +718,7 @@ fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, at: Span
 
 // 矩阵带步长的读写：一列 rows 个连着、列和列隔 stride 个分量。经一块按列主序连着放的临时内存逐列拷（SROA 会把它折掉）；
 // debug 档查 stride ≥ rows、切片够长（最后一列的末尾），_aligned 的查每一列的起点按列对齐
-fn strided(e: *Emitter, c: VecCall, vt: *Type, v: []Val, stride: *llvm.Value, load: bool, aligned: bool) Val {
+fn strided(e: *Emitter, c: Call, vt: *Type, v: []Val, stride: *llvm.Value, load: bool, aligned: bool) Val {
     const api = e.api;
     const vi = vt.data.vector;
     const rows: u64 = vi.rows;
@@ -740,7 +754,7 @@ fn strided(e: *Emitter, c: VecCall, vt: *Type, v: []Val, stride: *llvm.Value, lo
 }
 
 // #masked_load / #masked_store / #gather / #scatter：LLVM 23 的 llvm.masked.* 不带对齐的参数，对齐标在指针参数的 align 上
-fn masked(e: *Emitter, c: VecCall, v: []Val) Val {
+fn masked(e: *Emitter, c: Call, v: []Val) Val {
     const api = e.api;
     const load = c.op == .masked_load or c.op == .gather;
     const scattered = c.op == .gather or c.op == .scatter;

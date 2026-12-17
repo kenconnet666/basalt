@@ -316,6 +316,11 @@ pub fn return_value(e: *Emitter, rt: *types.Type, v: Val) void {
 fn tail_return(e: *Emitter, x: *hir.Expr) void {
     e.last_call = null;
     _ = exprs.emit(e, x);
+    finish_tail(e);
+}
+
+// 刚生成的调用（e.last_call）标 musttail，后面紧跟 ret 它的结果（HIR、BIR 两条路径共用）
+pub fn finish_tail(e: *Emitter) void {
     const ci = e.last_call.!;
     e.api.set_tail_call_kind(ci, .must_tail);
     const bb = e.api.get_instruction_parent(ci).!;

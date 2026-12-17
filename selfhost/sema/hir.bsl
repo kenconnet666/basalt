@@ -341,6 +341,15 @@ pub fn checked_op(op: Intr) ?BinOp {
     };
 }
 
+// 生成时要不要算内建的第 i 个实参（共 n 个）：#shuffle 的掩码、#cpu_supports 的名字、只在编译期的那几个直接拿来用、不算
+pub fn evaluated_arg(op: Intr, i: usize, n: usize) bool {
+    return switch (op) {
+        .shuffle => i != n - 1,
+        .cpu_supports, .compile_error, .eval_quota => false,
+        else => true,
+    };
+}
+
 // #asm（syntax.md 第 19.3 节）：模板、约束串已经是 LLVM 的写法（$0、${1:w}；"=r,r,~{memory}"）；args 是输入，输出（有的话）是这个表达式的值
 pub const Asm = struct { template: []const u8, constraints: []const u8, args: []*Expr, side_effects: bool };
 
