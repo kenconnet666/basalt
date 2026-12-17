@@ -1559,7 +1559,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
         const fbody = f.body.!;
         const inner = new_block(&ib, fbody.span);
         push_stmts(&ib, inner, fbody.data.block.stmts);
-        // anyerror!void 走到末尾：结果是没错
+        // !void 走到末尾：结果是没错
         const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
         if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
             inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.!, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } })).!;

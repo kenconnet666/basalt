@@ -138,7 +138,7 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             if (!e.terminated()) e.br(end);
             e.at_end(end);
         },
-        .cast => |c| emit_into(e, c.value, dst), // 放在内存里的值换个类型（E![]u8 → E![]const u8、E1!T → E2!T……）：表示一样，照写进去
+        .cast => |c| emit_into(e, c.value, dst), // 放在内存里的值换个类型（![]u8 → ![]const u8、!T → !T……）：表示一样，照写进去
         .undef => {}, // 不写：内存里是什么就是什么
         .intrinsic => |it| e.store(dst, x.ty, intrinsic(e, x, it)), // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
         // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
@@ -279,7 +279,7 @@ pub fn bounds(e: *Emitter, i: *llvm.Value, len: *llvm.Value, s: Span) void {
     });
 }
 
-// E!T 的错误编号（0 是没错）
+// !T 的错误编号（0 是没错）
 fn err_code_of(e: *Emitter, eu: *hir.Expr) *llvm.Value {
     return switch (e.cat(eu.ty)) {
         .scalar => value(e, eu).a.!,

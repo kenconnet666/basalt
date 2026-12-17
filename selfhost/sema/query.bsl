@@ -465,7 +465,7 @@ fn zero_of(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
     return if (t.data == .float) mk(b, t, s, .{ .float = 0 }) else mk(b, t, s, .{ .int = 0 });
 }
 
-// 出错就跳出整个查询：算 call，错误记进 res（Set.put 是 E!bool，只看错）
+// 出错就跳出整个查询：算 call，错误记进 res（Set.put 是 !bool，只看错）
 fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, res: *hir.Local, all: *hir.While, s: ast.Span) void {
     const c = call ?? return;
     if (is_err(c.ty) or c.ty.data != .error_union) return;

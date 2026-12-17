@@ -3,7 +3,7 @@
 编译单元一个模块一个；函数一个 DISubprogram，参数、局部变量各一个变量（栈槽上 dbg_declare），块是词法块；
 贴进来的 fn 记成内联（作用域换成它自己的 DISubprogram、位置带 inlinedAt）；
 位置不在这一层的文件里的（调用方写的实参、插值的洞）记在内联栈里同一个文件的那一层。
-类型：结构体、联合（{ tag, payload: union }）、?T（{ value, has }，?*T 包一层叫 ?*T 的结构体）、E!T（err 是错误集的枚举：调试器直接显示 error.名字）、
+类型：结构体、联合（{ tag, payload: union }）、?T（{ value, has }，?*T 包一层叫 ?*T 的结构体）、!T（err 是 anyerror 的枚举：调试器直接显示 error.名字）、
 切片（{ ptr, len }）、接口值 / Fn（两个指针）、向量、矩阵（[C][R] 的数组）、packed struct（位域）。
 *//
 

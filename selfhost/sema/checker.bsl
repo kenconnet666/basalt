@@ -72,7 +72,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
     .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
     .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
-    .{ .code = "S114", .kind = 8 },
+    .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null

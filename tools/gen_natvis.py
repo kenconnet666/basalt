@@ -3,7 +3,7 @@
 2026-12-15 用真的 WinDbg 引擎（NuGet 的 Microsoft.Debugging.Platform.DbgEng 做宿主，打开自写 minidump，.nvload + dx）验证过，结论：
   - natvis 的类型名只认能当 C++ 类型名读的写法，而且通配（*）对 basalt 的名字不起作用（std.core.collections.list.List(*) 登记不报错、但匹配不上），
     只有**一模一样的名字**（std.core.collections.list.List(u32)）能匹配上；
-  - 切片 []T、可选 ?T、错误联合 E!T 的名字以 [ ? 开头或带 !，登记就失败（Failed to register NatVis for type）——natvis 表达不了。
+  - 切片 []T、可选 ?T、错误联合 !T 的名字以 [ ? 开头或带 !，登记就失败（Failed to register NatVis for type）——natvis 表达不了。
     WinDbg 的 dx 直接显示它们的字段（ptr / len、value / has、err 带着 error.名字），已经能读；想让这几种也能用 natvis，
     要让 Windows 的 CodeView 类型名改成 C++ 风格（slice<u32> 之类），那会动 LLDB 的识别规则，没做。
 所以 natvis 做成“按程序生成”：从程序的 PDB 里读出具体实例化出来的容器类型的名字（runtime/basalt_lldb.py 的 CONTAINERS 里认的那几种），

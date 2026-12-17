@@ -54,7 +54,7 @@ $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
 # 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/unlock_exe.cmake）
 foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake') }
-cmake "-DSEED=$Seed" "-DOUT=$Stage1" -P (Join-Path $PSScriptRoot 'tools\seed_stage.cmake')
+& $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
 if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
 # basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加

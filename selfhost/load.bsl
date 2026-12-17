@@ -1923,8 +1923,8 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
             "fn hint(x: bool) bool { return #expect(x, true); }",
             "test \"case\" { #expect(true) catch |err| return err; }",
             "test \"case\" { #expect(true) catch |err| return err; }",
-            "fn f() anyerror!void { #expect(true) catch |err| return err; }",
-            "fn f() anyerror!void { #expect_error(error.bad, g()) catch |err| return err; }",
+            "fn f() !void { #expect(true) catch |err| return err; }",
+            "fn f() !void { #expect_error(error.bad, g()) catch |err| return err; }",
         };
         for src, i in sources, [0..) {
             try io.write_file(io.blocking(), main, src);

@@ -344,6 +344,7 @@ const Formatter = struct {
                 }
             },
             .in_expr => |x| self.set(self.lower_bound(x.op_span.end) - 1, .membership),
+            .binary => |x| if (x.op == .kw_is) self.set(self.lower_bound(x.op_span.end) - 1, .membership), // x is .circle r：is 后面的 . 不是取字段
             .range => |r| {
                 if (!infix(r.lo) and !infix(r.hi)) return;
                 if (r.lo) |lo| self.set(self.next_is(lo.span.end, if (r.inclusive and !r.math) .dot2_eq else .dot2), .spaced_range);
@@ -696,7 +697,8 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "fn h()u32{outer:while(c){break :outer;}return switch(c){.red=>1,else=>0};}", "fn h() u32 { outer: while (c) { break :outer; } return switch (c) { .red => 1, else => 0 }; }\n" },
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },
         .{ "\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n", "// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n" },
-        .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" }, // 上下文关键字当函数名：不当 switch 分支的守卫
+        .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" },
+        .{ "fn f()void{if(v is .circle r)g(r);}", "fn f() void { if (v is .circle r) g(r); }\n" }, // is 后面的 .名字：留空格 // 上下文关键字当函数名：不当 switch 分支的守卫
         .{ "fn f(p:**u8,q:?**const T)u32{return 2**3+x|>g()+a∪b;}", "fn f(p: **u8, q: ?**const T) u32 { return 2 ** 3 + x |> g() + a ∪ b; }\n" }, // 类型里的 ** 是前缀，运算符的两边空格
         .{ "import m.{operator∪,  f};", "import m.{operator∪, f};\n" },
         .{ "", "" },

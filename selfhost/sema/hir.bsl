@@ -389,7 +389,7 @@ pub const ExprData = union(enum) {
     opt_has: *Expr,
     opt_value: OptValue,
     error_const: []const u8,
-    err_wrap_ok: ?*Expr, // E!void 时没有值
+    err_wrap_ok: ?*Expr, // !void 时没有值
     err_wrap_err: *Expr,
     err_is_err: *Expr,
     err_code: *Expr,

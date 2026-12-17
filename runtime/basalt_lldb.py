@@ -3,8 +3,8 @@
 #   切片 []T / [:0]T：{ ptr, len }——[]u8 显示成字符串，别的按元素展开（最多 10000 个）
 #   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 在调试信息里是叫 ?*T 的 { ptr }（指针类型按名字认不出来），
 #     空的显示 null，不空的展开它指着的
-#   错误联合 E!T：{ value, err }——出错显示 error.名字（错误集在调试信息里是枚举，直接读枚举名；读不到时查程序里的
-#     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；E!void 就是错误的编号
+#   错误联合 !T：{ value, err }——出错显示 error.名字（错误值在调试信息里是枚举，直接读枚举名；读不到时查程序里的
+#     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；!void 就是错误的编号
 #   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
 #   d64 … d512（十进制）：调试信息里是叫 d64 的 { w0, w1, … }（64 位一段），解开成系数、小数位数、符号（同 std/core/math/decimal.bsl）
 #   #Fixed(i32, 16)（二进制定点）：{ raw }，值是 raw / 2^16（小数的位数在类型名里）
@@ -187,7 +187,7 @@ def _enum_error_name(v):
 def error_union_summary(valobj, _dict):
     v = _raw(valobj)
     err = v.GetChildMemberWithName("err")
-    if not err.IsValid():  # E!void：就是错误编号
+    if not err.IsValid():  # !void：就是错误编号
         code = v.GetValueAsUnsigned(0)
         return "ok" if code == 0 else (_enum_error_name(v) or _error_name(v, code))
     code = err.GetValueAsUnsigned(0)

@@ -4,7 +4,7 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 
 照 clang -O0 的样子生成（docs/llvm.md 第 7 节）：局部变量都在入口块的栈槽里（SROA / mem2reg 收拾），不造聚合类型的值（结构体、数组按地址处理，
 切片是两个标量），bool 和不整字节的整数在内存里扩成整字节。basalt 之间的调用约定（compiler.md 第 4 节）：标量直接传；成对的（切片、
-标量的 ?T / E!T、接口值、Fn）拆成两个参数；结构体、数组、联合、内存里的 ?T 传调用方拷贝的地址；返回值标量直接返回，成对的返回两个值的
+标量的 ?T / !T、接口值、Fn）拆成两个参数；结构体、数组、联合、内存里的 ?T 传调用方拷贝的地址；返回值标量直接返回，成对的返回两个值的
 结构体，放在内存里的写进调用方给的 sret。debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic。
 
 这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；语句在 stmts.bsl，表达式在 exprs.bsl。
@@ -476,7 +476,7 @@ pub const Emitter = struct {
             .void_, .noreturn, .error_ => .none,
             .slice, .interface_, .closure => .pair, // 接口值：（上下文, 函数表）；Fn：（函数, 上下文）
             .optional => |e| if (e.data == .pointer) .scalar else if (self.cat(e) == .scalar) .pair else .aggregate, // ?*T 是可以为空的指针
-            .error_union => |u| if (u.payload.data == .void_) .scalar else if (self.cat(u.payload) == .scalar) .pair else .aggregate, // anyerror!void 就是错误编号
+            .error_union => |u| if (u.payload.data == .void_) .scalar else if (self.cat(u.payload) == .scalar) .pair else .aggregate, // !void 就是错误编号
             .struct_ => |s| if (s.backing != null) .scalar else .aggregate, // packed struct：就是它底下的整数
             .array, .union_ => .aggregate,
             else => .scalar,
@@ -569,7 +569,7 @@ pub const Emitter = struct {
         return self.api.struct_type_in_context(self.ctx, &xs, 2, 0);
     }
 
-    // 切片是（指针, 长度），标量的 ?T 是（值, 有没有），标量的 E!T 是（值, 错误编号），接口值和 Fn 是两个指针
+    // 切片是（指针, 长度），标量的 ?T 是（值, 有没有），标量的 !T 是（值, 错误编号），接口值和 Fn 是两个指针
     pub fn pair_parts(self: *Emitter, t: *Type) [2]Part {
         const p = self.ptr_t();
         return switch (t.data) {
@@ -2351,7 +2351,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
             \\    return x / 2;
             \\}
             \\
-            \\fn check(x: i32) anyerror!i32 {
+            \\fn check(x: i32) !i32 {
             \\    if (x < 0) return error.negative;
             \\    return x + 1;
             \\}
@@ -2527,7 +2527,6 @@ const abi_bsl =
     \\const Small = union(Kind) { num: i32, text: f32, empty };
     \\const Color = enum(i16) { red, green };
     \\const BE = struct { a: bool, b: Kind, c: u16 };
-    \\const E = error{bad};
     \\
     \\extern fn c_ints(a: bool, b: i8, c: u16, d: i16, e: u32, f: i64) u8;
     \\extern fn c_i128(a: i128, b: u128) i128;
@@ -2556,8 +2555,8 @@ const abi_bsl =
     \\extern fn c_slice(a: []const u8) []const u8;
     \\extern fn c_opt(a: ?i32) ?i32;
     \\extern fn c_optp(a: ?*u8) ?*u8;
-    \\extern fn c_eu(a: E!i32) E!i32;
-    \\extern fn c_ev(a: E!void, b: E) E!void;
+    \\extern fn c_eu(a: !i32) !i32;
+    \\extern fn c_ev(a: !void, b: anyerror) !void;
     \\extern fn c_vec2(a: #Vector(2, f32)) #Vector(2, f32);
     \\extern fn c_vec4(a: F4) F4;
     \\extern fn c_vec8(a: #Vector(8, f32)) #Vector(8, f32);
@@ -3090,14 +3089,13 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
     const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         _ = try j.compile(a, "main",
-            \\const E = error{bad};
             \\
-            \\fn work(x: i32) E!i32 {
+            \\fn work(x: i32) !i32 {
             \\    if (x < 0) return error.bad;
             \\    return x;
             \\}
             \\
-            \\pub fn main() anyerror!void {
+            \\pub fn main() !void {
             \\    _ = work(1) catch |err| return err;
             \\}
             \\
@@ -3176,9 +3174,8 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
     const run_checks: Fn() !void = || => {
         j.keep_ir = true;
         const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "hints",
-            \\const E = error{bad};
             \\
-            \\fn half(x: i32) E!i32 {
+            \\fn half(x: i32) !i32 {
             \\    if (x < 0) {
             \\        #branch_hint(.cold);
             \\        return error.bad;
@@ -3186,7 +3183,7 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
             \\    return x / 2;
             \\}
             \\
-            \\fn twice(x: i32) E!i32 {
+            \\fn twice(x: i32) !i32 {
             \\    const h = half(x) catch |err| return err;
             \\    return h * 2;
             \\}

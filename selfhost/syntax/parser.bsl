@@ -315,7 +315,7 @@ const Parser = struct {
         return self.diags.list.items.len - 1;
     }
 
-    // E!T：错误集删了；报错以后当 !T 接着解析
+    // !T：错误集删了；报错以后当 !T 接着解析
     fn no_error_set(self: *Parser, start: usize) *Node {
         _ = self.advance();
         const payload = self.type_expr();
@@ -890,7 +890,7 @@ const Parser = struct {
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
         var lhs = self.as_expr(flags);
-        if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // E!T 当值
+        if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // !T 当值
         while (true) {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
@@ -1016,7 +1016,7 @@ const Parser = struct {
             else => {
                 const start = self.pos;
                 const t = self.postfix(self.primary(no_init), no_init);
-                if (self.cur() == .bang and !self.newline_before()) return self.no_error_set(start); // E!T
+                if (self.cur() == .bang and !self.newline_before()) return self.no_error_set(start); // !T
                 return t;
             },
         }

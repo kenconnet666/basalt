@@ -53,7 +53,7 @@ def trace(output):
     expected = {"plain", "unsigned_plain", "wrapped", "saturated", "checked",
                 "unsigned_checked", "unsigned_sat", "accumulate", "early", "product", "main"}
     require(set(functions) == expected and len(functions) == len(expected), output)
-    for needle in ("mul.plain ", "bir fn integers.main -> anyerror!void",
+    for needle in ("mul.plain ", "bir fn integers.main -> !void",
                    "add.plain ", "add.wrap ", "add.sat ", "add.checked ", "branch ", "jump "):
         require(needle in output, output)
     return output[output.index("bir fn integers."):output.index("bir fn integers.main ")]

@@ -2,7 +2,7 @@
 C 的调用约定（syntax.md 第 17 节）：extern / export 的函数、*fn 按 C 的约定传参。C++ 版是把签名翻成 C 原型交给进程里的 clang 算；
 这里照 clang 的 X86_64ABIInfo（SysV）和 WinX86_64ABIInfo（Win64）用 basalt 写（docs/plan.md 的自举一行，参考 Zig 的 x86_64/abi.zig），
 目标是 x86-64-v3（AVX2：256 位的向量放寄存器）。basalt 的类型照 C++ 的 cinterop/abi.cpp 对到 C：切片、接口值、Fn 是两个字段的结构体，
-?T 是 { T, u8 }、E!T 是 { T, u16 }、联合是 { 标签, union { 各变体 } }；C 里没有的（数组当参数、bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）
+?T 是 { T, u8 }、!T 是 { T, u16 }、联合是 { 标签, union { 各变体 } }；C 里没有的（数组当参数、bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）
 plan 给 null（*fn 照 basalt 之间的约定，extern / export 记进 Emitter.unsupported）。
 
 分类（SysV）按 basalt 的类型走（联合按各变体合并，同 clang 按 C 的字段）；coerce 成什么类型照 clang 的 GetINTEGERTypeAtOffset /
@@ -113,7 +113,7 @@ pub fn sig_ok(ft: types.FnInfo) bool {
 
 // ---------------------------------------------------------------- 字段：按 C 的样子看一个类型
 
-// 记录（结构体、联合、两个字段的那些）里的一个字段：ty 为空时是 bytes 个字节的整数（切片的长度、?T 的 has、E!T 的错误编号）
+// 记录（结构体、联合、两个字段的那些）里的一个字段：ty 为空时是 bytes 个字节的整数（切片的长度、?T 的 has、!T 的错误编号）
 const Field = struct { ty: ?*Type, bytes: u32 = 0, off: u64 };
 
 // t 当 C 的记录时的字段（偏移照 LLVM 的布局）；不是记录的给空
@@ -438,7 +438,7 @@ fn pair_type(e: *Emitter, lo0: *llvm.Type, hi: *llvm.Type) *llvm.Type {
     return e.pair2(lo, hi);
 }
 
-// C 里会提升的小整数（bool、8 / 16 位、错误编号、E!void、packed struct(u16)）：SysV 上标 signext / zeroext；给的是有没有符号
+// C 里会提升的小整数（bool、8 / 16 位、错误编号、!void、packed struct(u16)）：SysV 上标 signext / zeroext；给的是有没有符号
 fn promotable(t: *Type) ?bool {
     switch (t.data) {
         .bool_, .error_set => return false,
@@ -824,7 +824,7 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
 fn rv_extend(t: *Type, ct: *llvm.Type) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
-        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // E!void 就是错误编号
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| rv_extend(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).!.data.int;
@@ -883,7 +883,7 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
 fn widen64(t: *Type, ct: *llvm.Type) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
-        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // E!void 就是错误编号
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| widen64(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).!.data.int;

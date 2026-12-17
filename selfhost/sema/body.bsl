@@ -254,7 +254,7 @@ pub fn rep(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), s).!);
 }
 
-fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
+pub fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.warn(code, b.at(span), fmt.alloc_print(b.al(), s).!);
 }
 
@@ -338,7 +338,7 @@ pub fn check_bodies(c: *Checker) void {
     }
 }
 
-// test "名字" { … } / 表测试 / fuzz 块：一个返回 anyerror!void 的函数（表测试多一个第几组的参数，fuzz 多一个输入）
+// test "名字" { … } / 表测试 / fuzz 块：一个返回 !void 的函数（表测试多一个第几组的参数，fuzz 多一个输入）
 pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
     const a = c.al();
     const tt = c.w.types;
@@ -506,7 +506,7 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     }
 }
 
-// 函数体查完：anyerror!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
+// 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
     const blk = func.body.!;
     const ret = fn_body_ret(func);
@@ -869,7 +869,12 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         s.cont = stmt(b, c);
         b.pop_scope();
     }
+    // 条件每一轮都重新判：体里到给它赋值之前都算判过（赋值处 forget_assigned 让它失效）；
+    // 步进语句在体后面跑、体里可能已经赋过，所以它不算
+    b.push_scope();
+    b.assume_choice(cond, true);
     s.body = branch(b, w.body);
+    b.pop_scope();
     _ = b.loops.pop();
     const outcome: ?*hir.Stmt = st(b, n.span, .{ .while_ = s });
     b.runtime_depth -= 1;
@@ -992,7 +997,7 @@ fn tail_fail(b: *Body, bn: *ast.Node, span: ast.Span, why: []const u8) *hir.Stmt
     return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
 }
 
-// 放在内存里传的：结构体（packed struct 是整数）、数组、联合、里面不是标量的 ?T / E!T
+// 放在内存里传的：结构体（packed struct 是整数）、数组、联合、里面不是标量的 ?T / !T
 fn in_memory(t: *Type) bool {
     return switch (t.data) {
         .struct_ => |s| s.backing == null,

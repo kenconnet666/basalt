@@ -259,7 +259,7 @@ pub const Data = union(enum) {
     index: IndexExpr,
     slice: SliceExpr,
     deref: *Node,
-    unwrap_error: *Node, // x.!：取 E!T 的值，出错就 panic
+    unwrap_error: *Node, // x.!：取 !T 的值，出错就 panic
     error_lit: []const u8,
     catch_expr: Catch,
     call: Call,

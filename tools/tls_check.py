@@ -34,7 +34,7 @@ import std.core.fmt;
 import std.io.process;
 import std.tls;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = process.args(a) catch |err| return err;
@@ -43,7 +43,7 @@ pub fn main() anyerror!void {
     return result;
 }
 
-fn run(a: mem.Allocator, fs: io.Io, args: *process.Args) anyerror!void {
+fn run(a: mem.Allocator, fs: io.Io, args: *process.Args) !void {
     if (args.list[1] == "serve") return serve(a, fs, args.list[2], args.list[3]);
     var port: u16 = 0;
     for d in args.list[1] { port = port * 10 + (d - '0'); }
@@ -54,7 +54,7 @@ fn run(a: mem.Allocator, fs: io.Io, args: *process.Args) anyerror!void {
     return result;
 }
 
-fn request(a: mem.Allocator, fs: io.Io, store: *tls.RootStore, args: [][]const u8, host: []const u8, port: u16) anyerror!void {
+fn request(a: mem.Allocator, fs: io.Io, store: *tls.RootStore, args: [][]const u8, host: []const u8, port: u16) !void {
     if (args[3] != "system") {
         const pem = io.read_file(fs, a, args[3]) catch |err| return err;
         const added = store.add_pem(pem);
@@ -71,7 +71,7 @@ fn request(a: mem.Allocator, fs: io.Io, store: *tls.RootStore, args: [][]const u
     return result;
 }
 
-fn exchange(a: mem.Allocator, fs: io.Io, s: io.TcpStream, roots: *const tls.x509.Roots, host: []const u8) anyerror!void {
+fn exchange(a: mem.Allocator, fs: io.Io, s: io.TcpStream, roots: *const tls.x509.Roots, host: []const u8) !void {
     var conn = io.stream(s, fs);
     var diag = tls.Diagnostics{};
     var t = tls.Conn.connect(a, conn.reader(), conn.writer(), .{ .host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
@@ -88,7 +88,7 @@ fn exchange(a: mem.Allocator, fs: io.Io, s: io.TcpStream, roots: *const tls.x509
     return result;
 }
 
-fn send_request(t: *tls.Conn, host: []const u8) anyerror!void {
+fn send_request(t: *tls.Conn, host: []const u8) !void {
     var req: [256]u8 = undefined;
     const line = fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") catch |err| return err;
     t.writer().write(line) catch |err| return err;
@@ -106,7 +106,7 @@ fn send_request(t: *tls.Conn, host: []const u8) anyerror!void {
 }
 
 // 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
-fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) anyerror!void {
+fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) !void {
     const cert = io.read_file(fs, a, cert_path) catch |err| return err;
     const pem = io.read_file(fs, a, key_path) catch |err| return err;
     const key = tls.ServerKey.from_pem(pem) catch |err| return err;
@@ -122,7 +122,7 @@ fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u
     return result;
 }
 
-fn respond(a: mem.Allocator, fs: io.Io, s: io.TcpStream, cert: []const u8, key: tls.ServerKey) anyerror!void {
+fn respond(a: mem.Allocator, fs: io.Io, s: io.TcpStream, cert: []const u8, key: tls.ServerKey) !void {
     var conn = io.stream(s, fs);
     const chain = [1][]const u8{cert};
     var diag = tls.Diagnostics{};
@@ -135,7 +135,7 @@ fn respond(a: mem.Allocator, fs: io.Io, s: io.TcpStream, cert: []const u8, key: 
     return result;
 }
 
-fn reply(t: *tls.Conn) anyerror!void {
+fn reply(t: *tls.Conn) !void {
     var buf: [4096]u8 = undefined;
     var got: usize = 0;
     while (buf[0..got].index_of( "\r\n\r\n") == null) {

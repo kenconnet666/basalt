@@ -30,7 +30,7 @@ import std.core.mem;
 import std.io.process;
 import std.crypto;
 
-fn unhex(a: mem.Allocator, s: []const u8) anyerror![]u8 {
+fn unhex(a: mem.Allocator, s: []const u8) ![]u8 {
     const out = mem.alloc(a, u8, s.len / 2) catch |err| return err;
     for i in [0..out.len) { out[i] = nibble(s[2 * i]) << 4 | nibble(s[2 * i + 1]); }
     return out;
@@ -46,7 +46,7 @@ fn arr(comptime N: usize, s: []const u8) [N]u8 {
     return out;
 }
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     var args = process.args(a) catch |err| return err;
     const result = run(a, args.list[1]);
@@ -54,7 +54,7 @@ pub fn main() anyerror!void {
     return result;
 }
 
-fn run(a: mem.Allocator, path: []const u8) anyerror!void {
+fn run(a: mem.Allocator, path: []const u8) !void {
     const list = io.read_file(io.blocking(), a, path) catch |err| return err;
     var start: usize = 0;
     var out: [8192]u8 = undefined;

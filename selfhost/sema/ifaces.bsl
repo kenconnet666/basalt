@@ -419,7 +419,7 @@ pub const WriteChain = struct {
     slot: u32 = 0,
     wfn: ?*hir.Function = null, // 写到有 write 方法的值（经指针）
     sig: *Type,
-    eu: *Type, // write 返回的 E!void
+    eu: *Type, // write 返回的 !void
     w_span: ast.Span,
     at: ast.Span,
     pre: *hir.Block,
@@ -465,7 +465,7 @@ pub fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?Writ
     }
     const ok = sig != null and sig.!.data.function.ret.data == .error_union and sig.!.data.function.ret.data.error_union.payload.data == .void_;
     if (!ok) {
-        rep(b, "S002", w_span, $"#write writes into an interface value or a pointer (to something with 'fn write(self, bytes: []const u8) E!void'), found {tname(b, w0.ty)}");
+        rep(b, "S002", w_span, $"#write writes into an interface value or a pointer (to something with 'fn write(self, bytes: []const u8) !void'), found {tname(b, w0.ty)}");
         return null;
     }
     const eu = sig.!.data.function.ret;

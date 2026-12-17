@@ -89,7 +89,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 if (expected.data == .optional) return mk(b, expected, n.span, .opt_none);
                 if (is_err(expected)) return error_expr(b, n.span);
                 if (expected.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
-                if (expected.data == .error_union and expected.data.error_union.payload.data == .optional) { // E!?T：没错、是 null
+                if (expected.data == .error_union and expected.data.error_union.payload.data == .optional) { // !?T：没错、是 null
                     return mk(b, expected, n.span, .{ .err_wrap_ok = mk(b, expected.data.error_union.payload, n.span, .opt_none) });
                 }
                 rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, expected)} is expected");
@@ -373,7 +373,7 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
         .optional => |inner| { // ?E 上的 .red：落到 E 再包成可选（同 Zig）
             if (inner.data != .optional) return coerce(b, enum_lit(b, n, name, inner), t);
         },
-        .error_union => |eu| return coerce(b, enum_lit(b, n, name, eu.payload), t), // E!T 上的 .red：落到 T 再包
+        .error_union => |eu| return coerce(b, enum_lit(b, n, name, eu.payload), t), // !T 上的 .red：落到 T 再包
         .enum_ => |et| {
             if (et.member_index(name) == null and type_member(b.x.c.w, t, name) != null) return decl_const(b, t, n, name);
             return enum_member(b, t, name, n.span);
@@ -397,7 +397,7 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
     return error_expr(b, n.span);
 }
 
-// 声明字面量找的类型：期望的类型（?T / E!T 看 T）
+// 声明字面量找的类型：期望的类型（?T / !T 看 T）
 pub fn decl_target(expected: ?*Type) ?*Type {
     var t = expected ?? return null;
     if (t.data == .optional) t = t.data.optional;
@@ -425,7 +425,7 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
     return f;
 }
 
-// 返回（或者就是）这个类型：T、?T、E!T
+// 返回（或者就是）这个类型：T、?T、!T
 fn yields(r: *Type, t: *Type) bool {
     if (r == t) return true;
     if (r.data == .optional) return r.data.optional == t;
@@ -1166,7 +1166,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
         },
         .amp => { // &x：取地址
             if (u.operand.data == .anon_init) {
-                // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、E![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）
+                // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）
                 var want = expected;
                 if (want != null and want.!.data == .error_union) want = want.!.data.error_union.payload;
                 if (want != null and want.!.data == .optional) want = want.!.data.optional;
@@ -2010,7 +2010,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
             const v = it.value;
             return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = expr(b, v, pt) } });
         },
-        .optional => |elem| { // 期望 ?T / E!T：按 T 查再包上
+        .optional => |elem| { // 期望 ?T / !T：按 T 查再包上
             if (elem.data == .pointer) {
                 rep(b, "S002", n.span, $"'.{{ … }}' is a value, and {tname(b, t)} wants a pointer: write '&.{{ … }}' (a temporary) or point at a variable");
                 return error_expr(b, n.span);
@@ -2286,7 +2286,13 @@ pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
 // x.!：!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
 fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
-    if (a.ty.data == .optional) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 同 .?：可当左值，两档都查
+    if (a.ty.data == .optional) {
+        if (a.data == .local and b.narrowed(a.data.local, base.span) != null) { // 判过空了：.! 多余
+            warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");
+            fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
+        }
+        return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 可当左值，两档都查
+    }
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", n.span, $"'.!' needs an error union or an optional, found {tname(b, a.ty)}");
         return error_expr(b, n.span);
@@ -2628,7 +2634,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
                 return mismatch(b, e, to);
             }
             if (from.data == .error_set) return mk_at(b, to, e.span, .{ .err_wrap_err = e }); // return error.x
-            const inner = coerce(b, e, tu.payload); // T → E!T
+            const inner = coerce(b, e, tu.payload); // T → !T
             if (is_err(inner.ty)) return inner;
             return mk_at(b, to, e.span, .{ .err_wrap_ok = inner });
         },

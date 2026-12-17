@@ -29,7 +29,7 @@ import std.core.fmt;
 import std.io.process;
 import std.compress;
 
-pub fn main() anyerror!void {
+pub fn main() !void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = process.args(a) catch |err| return err;
@@ -38,7 +38,7 @@ pub fn main() anyerror!void {
     return result;
 }
 
-fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
+fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) !void {
     const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
     for ch, i in list, [0..) {

@@ -299,6 +299,15 @@ basalt build --release --remarks prints every vectorization decision.
 @@ S114
 Retired style warning. Explicit field names, type names, indices and ordinary calls are allowed.
 
+@@ S116
+Warning: '.!' on a variable that was already checked for null (and not reassigned since): it can't fail, so drop it.
+'basalt fix' does that.
+
+    while (p != null) {
+        n += p.value;          // not 'p.!.value'
+        p = p.parent;
+    }
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 
