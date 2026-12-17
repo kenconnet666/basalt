@@ -91,6 +91,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"numeric.{#tag_name(n.op)}(").!;
                     arguments(w, n.args);
                 },
+                .asm => |a| {
+                    w.print($"asm \"{a.template}\" \"{a.constraints}\"(").!;
+                    arguments(w, a.args);
+                },
                 .intrinsic => |it| {
                     w.print($"intrinsic.{#tag_name(it.op)}").!;
                     if (it.text.len != 0) w.print($" \"{it.text}\"").!;
@@ -124,10 +128,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .error_number => |id0| w.print($"error_number %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
-                .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,
+                .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .array_vector, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,
                 .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,
                 .none => w.write("none").!,
-                .unit, .uninitialized => w.write(#tag_name(v.op)).!,
+                .unit, .uninitialized, .poison => w.write(#tag_name(v.op)).!,
                 .error_text => |src| w.print($"error_text %{src}").!,
                 .error_name => |name| w.print($"error.{name}").!,
                 .success => |x| {

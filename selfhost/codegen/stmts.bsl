@@ -212,13 +212,13 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     e.fast = outer_fast;
 }
 
-fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
+pub fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
     const kind = "llvm.loop";
     e.api.set_metadata(br, e.api.get_md_kind_id_in_context(e.ctx, kind.ptr, kind.len as u32), e.api.metadata_as_value(e.ctx, md));
 }
 
 // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。第 0 个操作数指回自己（先放一个临时的，造好再换）
-fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
+pub fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
     if (w.unroll == 0 and w.vectorize < 0) return null;
     const api = e.api;
     var ops: [5]?*llvm.Metadata = undefined;

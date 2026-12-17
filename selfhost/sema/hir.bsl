@@ -504,6 +504,7 @@ pub const Block = struct {
     // 调试信息保留调用处展开的函数和调用点。
     inlined: ?*Function = null,
     call_site: Span = .{},
+    flat: bool = false, // 解构声明拆成的几条：里面声明的变量属于外面那层（块结束后照样能用）
 };
 
 // while (cond) : (cont) body；只执行一遍的分派用 once 表示
