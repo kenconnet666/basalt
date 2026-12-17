@@ -323,7 +323,7 @@ const Builder = struct {
         self.tt_ok = true;
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
-        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .target = opts.target, .cpu = self.cpu } };
+        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
         if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;

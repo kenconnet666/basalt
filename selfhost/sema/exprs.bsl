@@ -1752,6 +1752,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });
     if (name == "profile") return mk(b, tt.bool_t, span, .{ .bool_ = opts.profile });
+    if (name == "hot") return mk(b, tt.bool_t, span, .{ .bool_ = opts.hot });
     if (name == "Src") return type_value(b, tt.src_t(), span);
     if (name == "Os") return type_value(b, tt.os_t(), span);
     if (name == "Mode") return type_value(b, tt.mode_t(), span);
