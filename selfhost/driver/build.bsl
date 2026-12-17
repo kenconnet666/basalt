@@ -1407,7 +1407,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
         if (hot) argv.push(al, "-DBS_HOT=1"); // 热重载的线程
         if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
-            var h = headers;
+        var h = headers;
         for x in argv.items {
             h.update(x);
             h.update("\x00");
