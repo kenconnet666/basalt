@@ -863,9 +863,30 @@ fn literal_tree(n: *ast.Node) bool {
     };
 }
 
+// 带标签的联合上的 .名字：是哪个变体、它的标签值；不是这种写法或没有这个变体返回 null（报过了）
+pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir.Expr {
+    const ut = ty.data.union_;
+    const name = item.data.enum_lit;
+    const i = ut.variant_index(name);
+    if (i == null) {
+        rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
+        return null;
+    }
+    member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, ty, name, false);
+    variant.* = i as u32;
+    const tag_t = ut.tag.!;
+    return mk(b, tag_t, item.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
+}
+
 fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
+    if (value.ty.data == .union_ and !value.ty.data.union_.choice and value.ty.data.union_.tag != null and item.data == .enum_lit) {
+        var at: u32 = 0;
+        const v = tagged_variant(b, value.ty, item, &at) ?? return error_expr(b, n.span);
+        const tag = mk_at(b, value.ty.data.union_.tag.!, value.span, .{ .tag_of = value });
+        return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
+    }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
-        if (!is_err(value.ty)) rep(b, "S002", n.span, $"'is' needs a union of alternatives, found {tname(b, value.ty)}");
+        if (!is_err(value.ty)) rep(b, "S002", n.span, $"'is' needs a union, found {tname(b, value.ty)}");
         return error_expr(b, n.span);
     }
     const u = value.ty.data.union_;

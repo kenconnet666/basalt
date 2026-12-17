@@ -3212,6 +3212,22 @@ fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, paylo
         if (want != value.ty.data.optional and !is_err(want)) rep(b, "S002", bin.rhs.span, $"this is {tname(b, value.ty)}: 'is' can only ask for {tname(b, value.ty.data.optional)}");
         return capture_subject(b, value, bin.lhs, c, pre, payload);
     }
+    if (value.ty.data == .union_ and !value.ty.data.union_.choice and value.ty.data.union_.tag != null and bin.rhs.data == .enum_lit) {
+        // union(enum)：v is .名字 x，x 是那个变体带的值
+        var at: u32 = 0;
+        const which = tagged_variant(b, value.ty, bin.rhs, &at) ?? return null;
+        const u = value.ty.data.union_;
+        const payload_t = u.variants.items[at].payload;
+        if (payload_t.data == .void_) {
+            rep(b, "S002", c.span, $"'.{bin.rhs.data.enum_lit}' carries no value to bind");
+            return null;
+        }
+        const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
+        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value)).!;
+        payload.* = mk(b, payload_t, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = at, .checked = false } });
+        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
+        return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
+    }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
         if (!is_err(value.ty)) rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
         return null;
