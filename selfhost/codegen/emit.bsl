@@ -545,21 +545,24 @@ pub const Emitter = struct {
     pub fn abi_cat(self: *Emitter, t: *Type) Cat {
         const k = self.cat(t);
         if (k == .scalar and self.by_ref(t)) return .aggregate;
-        if (k == .pair) { // ?i512、!i512：{ 载荷, 标志 } 同样按聚合传
+        if (k == .pair) { // ?u128、!i512：{ 载荷, 标志 } 按聚合传（载荷自己占两个寄存器时，三个格的传法各个约定不一样）
             const payload: ?*Type = switch (t.data) {
                 .optional => |o| o,
                 .error_union => |u| u.payload,
                 else => null,
             };
-            if (payload) |p| if (self.by_ref(p)) return .aggregate;
+            if (payload) |p| if (types.int_repr(p)) |r| if (r.data == .int and r.data.int.bits >= 128) return .aggregate;
         }
         return k;
     }
 
+    // basalt 之间按地址传的整数：比 128 位宽的（各个目标），Windows 上 128 位的也是（LLVM 在 Win64 上把 i128 传地址、
+    // 返回在 xmm0，SysV 上是一对寄存器：两边不一样，自己定成一种，自己的后端照它）
     pub fn by_ref(self: *Emitter, t: *Type) bool {
-        _ = self;
         const r = types.int_repr(t) ?? return false;
-        return r.data == .int and r.data.int.bits > 128;
+        if (r.data != .int) return false;
+        const bits = r.data.int.bits;
+        return bits > 128 or (bits == 128 and self.opts.platform.os == .windows);
     }
 
     pub fn ptr_t(self: *Emitter) *llvm.Type {

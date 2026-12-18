@@ -23,7 +23,7 @@ export fn __modti3(n: i128, d: i128) i128 {
 }
 
 // ---------------------------------------------------------------- 比 128 位宽的整数（自己的后端调）
-// 值按 64 位一段的小端数组（n 段，至多 16 段即 1024 位）。只用 u64 / u128 的运算，不用宽整数本身（不然自己调自己）；
+// 值按 64 位一段的小端数组（n 段，至多 16 段即 1024 位）。只用 u64 的运算（Windows 上 u128 也走这些函数，不然自己调自己）；
 // debug 档用的教科书写法：乘按段 O(n²)、除按位移减。
 // shape 的低 8 位是段数 n，第 8 位是有符号，第 9、10 位是各自的选项（除法：取余；移位：0 左移、1 逻辑右移、2 算术右移）——
 // 收成一个参数是为了 Windows 上 4 个参数都在寄存器里
@@ -55,10 +55,15 @@ export fn bs_wide_mul(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u32)
     for i in [0 .. 2 * n) { full[i] = 0; }
     for i in [0..n) {
         var carry: u64 = 0;
-        for j in [0..n) {
-            const p = (ua[i] as u128) * (ub[j] as u128) + (full[i + j] as u128) + (carry as u128);
-            full[i + j] = #trunc(u64, p);
-            carry = #trunc(u64, p >> 64);
+        for j in [0..n) { // 积 + 这一段 + 进位不超过 128 位：高半不会溢出
+            var hi: u64 = 0;
+            const lo = mul_64(ua[i], ub[j], &hi);
+            const s1 = lo +% full[i + j];
+            if (s1 < lo) hi += 1;
+            const s2 = s1 +% carry;
+            if (s2 < s1) hi += 1;
+            full[i + j] = s2;
+            carry = hi;
         }
         full[i + n] = carry;
     }
@@ -148,12 +153,27 @@ export fn bs_wide_shift(dst: [*]u64, a: [*]const u64, amount: u64, shape: u32) v
     for i in [0..n) { dst[i] = out[i]; }
 }
 
+// a * b 的低 64 位，高 64 位写进 hi（拆成 32 位的两半乘）
+fn mul_64(a: u64, b: u64, hi: *u64) u64 {
+    const a0 = a & 0xffffffff;
+    const a1 = a >> 32;
+    const b0 = b & 0xffffffff;
+    const b1 = b >> 32;
+    const p00 = a0 * b0;
+    const p01 = a0 * b1;
+    const p10 = a1 * b0;
+    const mid = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff);
+    hi.* = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return (mid << 32) | (p00 & 0xffffffff);
+}
+
+// x = -x（取反加一）
 fn negate(x: *[max_limbs]u64, n: usize) void {
     var carry: u64 = 1;
     for i in [0..n) {
-        const v = (~x[i] as u128) + (carry as u128);
-        x[i] = #trunc(u64, v);
-        carry = #trunc(u64, v >> 64);
+        const v = ~x[i] +% carry;
+        carry = if (carry == 1 and v == 0) 1 else 0;
+        x[i] = v;
     }
 }
 
@@ -169,8 +189,9 @@ fn less(x: *const [max_limbs]u64, y: *const [max_limbs]u64, n: usize) bool {
 fn subtract(x: *[max_limbs]u64, y: *const [max_limbs]u64, n: usize) void {
     var borrow: u64 = 0;
     for i in [0..n) {
-        const v = (x[i] as u128) -% (y[i] as u128) -% (borrow as u128);
-        x[i] = #trunc(u64, v);
-        borrow = #trunc(u64, v >> 64) & 1;
+        const d = x[i] -% y[i];
+        const v = d -% borrow;
+        borrow = if (x[i] < y[i] or d < borrow) 1 else 0;
+        x[i] = v;
     }
 }

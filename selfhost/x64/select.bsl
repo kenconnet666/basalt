@@ -178,7 +178,7 @@ const Sel = struct {
                 // 载荷收得了才行；载荷是浮点、128 位整数的在 emit.cat 里是成对的（{ 载荷, i1 }，按寄存器传、返回），不是聚合
                 switch (try self.kind_of(e)) {
                     .float => return self.no("optional float"),
-                    .pair => if (types.int_repr(e) != null) return self.no("optional of a 128-bit integer"),
+                    .pair => if (types.int_repr(e) != null) return self.agg_kind(t), // ?u128：按聚合（同 emit.abi_cat）
                     else => {},
                 }
                 return self.agg_kind(t);
@@ -188,7 +188,7 @@ const Sel = struct {
                 if (self.int_kind(u.payload)) |k| return .{ .pair = .{ .a = k, .b = .{ .bits = 16, .signed = false }, .a_ty = u.payload, .b_ty = t } } else |_| {}
                 switch (try self.kind_of(u.payload)) {
                     .float => return self.no("error union of a float"),
-                    .pair => if (types.int_repr(u.payload) != null) return self.no("error union of a 128-bit integer"),
+                    .pair => if (types.int_repr(u.payload) != null) return self.agg_kind(t),
                     else => {},
                 }
                 return self.agg_kind(t);
@@ -200,8 +200,7 @@ const Sel = struct {
             },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
-                if (info.bits > 128) return self.agg_kind(t); // 比 128 位宽的：值在一块存储里（见 huge_of）
-                if (info.bits == 128 and self.env.windows) return self.no("128-bit integer on Windows"); // Win64 传地址、返回在 xmm0
+                if (self.huge_of(t) != null) return self.agg_kind(t); // 值在一块存储里（见 huge_of）
                 if (info.bits == 128) return .{ .pair = .{ .a = .{ .bits = 64, .signed = false }, .b = .{ .bits = 64, .signed = info.is_signed }, .a_ty = t, .b_ty = t } };
                 return .{ .int = try self.int_kind(t) };
             },
@@ -1447,8 +1446,7 @@ const Sel = struct {
                     if (signed) self.mul_wide_signed(bad) else self.mul_wide(bad);
                 }
             },
-            .div, .rem => { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）
-                if (self.env.windows) return self.no("128-bit division on Windows");
+            .div, .rem => { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）。Windows 上的 128 位走 binary_huge
                 self.a.mov_rr(.q, .r9, .rcx);
                 self.a.alu_rr(.or_, .q, .r9, .r8);
                 self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
@@ -1630,15 +1628,14 @@ const Sel = struct {
         self.put(id, .rax);
     }
 
-    // ------------------------------------------------------------ 比 128 位宽的整数（i256、i512 这些）：值在一块存储里（kind 是 agg），
+    // ------------------------------------------------------------ 比 128 位宽的整数（i256、i512 这些；Windows 上 128 位的也是，同 emit.by_ref）：值在一块存储里（kind 是 agg），
     // 64 位一段、小端，最高段按自己的符号扩展（同 LLVM 的 iN 在内存里）。加减、按位、比较逐段展开（进位、借位接着走），
     // 乘、除、移位调 std.core.math.soft_int_abi 的 bs_wide_*（不够 64 位整数倍的，算完再规整最高段）
 
     fn huge_of(self: *Sel, t: *Type) ?Huge {
         if (t.data != .int and t.data != .enum_) return null;
         const info = types.int_repr(t).!.data.int;
-        if (info.bits <= 128) return null;
-        _ = self;
+        if (info.bits < 128 or (info.bits == 128 and !self.env.windows)) return null;
         return .{ .bits = info.bits, .signed = info.is_signed, .limbs = (info.bits + 63) / 64 };
     }
 
@@ -1744,6 +1741,7 @@ const Sel = struct {
                 const rhs = self.storage(x.rhs);
                 self.a.load(.q, .rax, self.limb(rhs, 0));
                 for i in [1..h.limbs) { self.a.alu_rm(.or_, .q, .rax, self.limb(rhs, i as u32)); }
+                self.a.test_rr(.q, .rax, .rax);
                 self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
                 self.wide_call("bs_wide_divmod", dst, x.lhs, .{ .addr = x.rhs }, h, if (x.op == .rem) 1 else 0);
                 self.huge_top(dst, h, null);
@@ -1756,6 +1754,7 @@ const Sel = struct {
                     const rhs = self.storage(x.rhs);
                     self.a.load(.q, .rax, self.limb(rhs, 1));
                     for i in [2..rh.limbs) { self.a.alu_rm(.or_, .q, .rax, self.limb(rhs, i as u32)); }
+                    self.a.test_rr(.q, .rax, .rax); // 只有两段时上面一条 or 都没有：load 不动标志位
                     self.a.jcc(.ne, self.panic_label(.plain, too_large, span));
                     self.a.load(.q, .rax, self.limb(rhs, 0));
                 } else if (self.wide(x.rhs) != null) {

@@ -121,9 +121,12 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     }
 }
 
-fn wide_int(t: *types.Type) bool {
+// 自己的后端按段算、乘除移位调 bs_wide_* 的整数：比 128 位宽的，Windows 上 128 位的也是（同 emit.by_ref）
+fn wide_int(w: *World, t: *types.Type) bool {
     const s = types.scalar_of(t);
-    return s.is_int() and s.data.int.bits > 128;
+    if (!s.is_int()) return false;
+    const bits = s.data.int.bits;
+    return bits > 128 or (bits == 128 and w.opts.target.os == .windows);
 }
 
 // 看操作数的实际类型，涵盖别名、#Int、向量和泛型。移位量在非二次幂位宽上可能先取模。
@@ -132,11 +135,11 @@ fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) voi
     const t = types.scalar_of(lhs);
     if (!t.is_int()) return;
     const bits = t.data.int.bits;
-    if (bits > 128 and (op == .mul or op == .mul_wrap)) w.wide_div_needed = true; // 自己的后端：bs_wide_mul
+    if (wide_int(w, t) and (op == .mul or op == .mul_wrap)) w.wide_div_needed = true; // 自己的后端：bs_wide_mul
     if (op != .div and op != .rem and op != .shl and op != .shr) return;
     if (op == .div or op == .rem) {
         if (bits > 64) w.wide_div_needed = true;
-    } else if (bits > 128) {
+    } else if (wide_int(w, t)) {
         w.wide_div_needed = true; // 自己的后端：bs_wide_shift
     } else if (w.opts.release and bits & (bits - 1) != 0) {
         const count = types.scalar_of(rhs);
@@ -149,7 +152,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .binary => |b| wide_binary(k.w, b.op, b.lhs.ty, b.rhs.ty),
         .intrinsic => |it| {
             if (it.op == .div_fix) k.w.wide_div_needed = true;
-            if (it.op == .checked_mul and e.ty.data == .optional and wide_int(e.ty.data.optional)) k.w.wide_div_needed = true; // 自己的后端：bs_wide_mul
+            if (it.op == .checked_mul and e.ty.data == .optional and wide_int(k.w, e.ty.data.optional)) k.w.wide_div_needed = true; // 自己的后端：bs_wide_mul
         },
         .addr_of => |p| mark_storage(p),
         .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),
