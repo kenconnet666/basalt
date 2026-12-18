@@ -248,6 +248,23 @@ fn x64_error_table(ctx: *anyopaque) []const u8 {
     return "bs.error_slices";
 }
 
+// 按编号的 C 字符串表（bs_expect_error 这些打错误名用，内容同 error_names）：另起一份大家共用的（weak_odr + COMDAT）。
+// 不改 bs.error_names 本身的链接属性：它是模块内部的，测试表、main 的初值都指着它，改成共用的以后 lld 挑走别的模块那份时这些指针就悬空了
+fn x64_error_cstrings(ctx: *anyopaque) []const u8 {
+    const e = ctx as *Emitter;
+    const name: [*:0]const u8 = "bs.error_cstrings";
+    if (e.api.get_named_global(e.m, name) == null) {
+        const init = e.api.get_initializer(e.error_names()).!;
+        const g = e.api.add_global(e.m, e.api.type_of(init), name);
+        e.api.set_initializer(g, init);
+        e.api.set_global_constant(g, 1);
+        e.api.set_linkage(g, .weak_odr);
+        e.own_symbol(g);
+        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, name));
+    }
+    return "bs.error_cstrings";
+}
+
 fn x64_error_names(ctx: *anyopaque) []const []const u8 {
     return (ctx as *Emitter).error_list;
 }
@@ -1917,7 +1934,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .c_lower = x64_c_lower };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .c_lower = x64_c_lower, .error_cstrings = x64_error_cstrings };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(f, why);

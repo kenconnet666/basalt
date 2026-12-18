@@ -36,6 +36,7 @@ pub const Env = struct {
     where: *fn (*anyopaque, Span) Where,
     error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
     c_lower: *fn (*anyopaque, *Type, bool) ?*const cabi.Lower, // C 的调用约定的分类（签名，带不带变参）：只看 ret / args，不碰 LLVM 的类型
+    error_cstrings: *fn (*anyopaque) []const u8, // 按编号的错误名（C 字符串）的表的符号名（#expect 比错误时打名字）
 };
 
 pub const Where = struct { file: []const u8, line: u32 };
@@ -51,7 +52,8 @@ const Kind = union(enum) {
 };
 
 const Int = struct { bits: u32, signed: bool };
-const Pair = struct { a: Int, b: Int, a_ty: *Type, b_ty: *Type }; // 两个格各自在内存里的类型（读写内存时按它们的布局）
+// 两个格各自在内存里的类型（读写内存时按它们的布局）；fa：第一个格是浮点（?f64、!f32 的载荷，格里是位模式；double 与否），按约定进出 xmm
+const Pair = struct { a: Int, b: Int, a_ty: *Type, b_ty: *Type, fa: ?bool = null };
 const Frame = struct { size: u32, alignment: u32 };
 const Fl = struct { double: bool };
 
@@ -177,7 +179,7 @@ const Sel = struct {
                 if (self.int_kind(e)) |k| return .{ .pair = .{ .a = k, .b = .{ .bits = 1, .signed = false }, .a_ty = e, .b_ty = t } } else |_| {}
                 // 载荷收得了才行；载荷是浮点、128 位整数的在 emit.cat 里是成对的（{ 载荷, i1 }，按寄存器传、返回），不是聚合
                 switch (try self.kind_of(e)) {
-                    .float => return self.no("optional float"),
+                    .float => |fl| return .{ .pair = .{ .a = .{ .bits = 64, .signed = false }, .b = .{ .bits = 1, .signed = false }, .a_ty = e, .b_ty = t, .fa = fl.double } },
                     .pair => if (types.int_repr(e) != null) return self.no("optional of a 128-bit integer"),
                     else => {},
                 }
@@ -187,7 +189,7 @@ const Sel = struct {
                 if (u.payload.data == .void_) return .{ .int = .{ .bits = 16, .signed = false } };
                 if (self.int_kind(u.payload)) |k| return .{ .pair = .{ .a = k, .b = .{ .bits = 16, .signed = false }, .a_ty = u.payload, .b_ty = t } } else |_| {}
                 switch (try self.kind_of(u.payload)) {
-                    .float => return self.no("error union of a float"),
+                    .float => |fl| return .{ .pair = .{ .a = .{ .bits = 64, .signed = false }, .b = .{ .bits = 16, .signed = false }, .a_ty = u.payload, .b_ty = t, .fa = fl.double } },
                     .pair => if (types.int_repr(u.payload) != null) return self.no("error union of a 128-bit integer"),
                     else => {},
                 }
@@ -321,6 +323,7 @@ const Sel = struct {
         var outgoing: u32 = if (self.env.windows) 48 else 0; // Windows：bs_panic_slice 的第 5 个参数在影子区后面
         for v in f.values.items {
             if (v.op == .call) outgoing = #max(outgoing, shadow + self.call_stack(v.op.call));
+            if (v.op == .assertion) outgoing = #max(outgoing, shadow + 48); // bs_expect_str 有 10 个参数
         }
         for b in f.blocks.items {
             if (b.end == .call_exit) outgoing = #max(outgoing, shadow + self.call_stack(b.end.call_exit));
@@ -349,17 +352,10 @@ const Sel = struct {
             switch (self.kinds[id]) {
                 .none => {},
                 .int => |k| self.receive(&arg, id, 0, k),
-                .float => switch (arg.next_float()) { // xmm 的或者栈上的
-                    .xmm => |x| self.a.fstore(true, self.cell(id, 0), x),
-                    .stack => |i| {
-                        self.a.load(.q, .rax, Mem.at(.rbp, 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32));
-                        self.put(id, .rax);
-                    },
-                    .reg => unreachable,
-                },
+                .float => self.receive_float(&arg, id),
                 .pair => |p| {
                     if (self.wide(id) != null and !arg.two_left()) return self.no("128-bit argument on the stack");
-                    self.receive(&arg, id, 0, p.a);
+                    if (p.fa != null) self.receive_float(&arg, id) else self.receive(&arg, id, 0, p.a);
                     self.receive(&arg, id, 1, p.b);
                 },
                 .agg => { // 传的是地址：先存下来，所有参数寄存器都收完再拷（大的调 memcpy，会冲掉还没收的参数寄存器）
@@ -573,7 +569,7 @@ const Sel = struct {
                 self.slots[i] = -(top as i32);
                 return top;
             },
-            .store, .count, .assertion, .same_len, .trace => {
+            .store, .count, .same_len, .trace => { // 没有值（#expect 的值是错误编号，照类型分槽）
                 self.kinds[i] = .none;
                 return top;
             },
@@ -650,6 +646,18 @@ const Sel = struct {
         self.receive_raw(arg, .rax);
         self.extend(.rax, k.bits, k.signed);
         self.put_cell(id, cell, .rax);
+    }
+
+    // 收一个浮点（或者成对的值里浮点的那格）：xmm 的或者栈上的，位模式放进第一个格
+    fn receive_float(self: *Sel, arg: *ArgCursor, id: ir.Id) void {
+        switch (arg.next_float()) {
+            .xmm => |x| self.a.fstore(true, self.cell(id, 0), x),
+            .stack => |i| {
+                self.a.load(.q, .rax, Mem.at(.rbp, 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32));
+                self.put(id, .rax);
+            },
+            .reg => unreachable,
+        }
     }
 
     fn receive_raw(self: *Sel, arg: *ArgCursor, dst: Reg) void {
@@ -907,10 +915,14 @@ const Sel = struct {
                 if (from.float.double != to.float.double) self.a.float_resize(to.float.double, .xmm0, .xmm0);
                 self.a.fstore(to.float.double, self.cell(id, 0), .xmm0);
             },
-            .bit_cast => |x| { // 同样大小的整数 / 浮点之间：位模式原样（结果是整数时按它的符号规整）
+            .bit_cast => |x| { // 同样大小的值之间：位模式原样（结果是整数时按它的符号规整）
                 const fk = self.kinds[x];
                 const tk = self.kinds[id];
-                if (cells(fk) != 1 or cells(tk) != 1) return self.no("bit cast kind");
+                if (cells(fk) != 1 or cells(tk) != 1) { // 有一边是聚合（[8]u8 ⇄ u64、结构体 ⇄ 整数这些）：按内存里的样子拷
+                    self.copy_bytes(try self.c_image(id), try self.c_image(x), self.size_of(v.ty));
+                    self.c_normalize(id);
+                    return;
+                }
                 self.get(.rax, x);
                 if (tk == .int) self.extend(.rax, tk.int.bits, tk.int.signed);
                 self.put(id, .rax);
@@ -1196,6 +1208,7 @@ const Sel = struct {
                 if (x.checked and self.env.checks) try self.check_enum(x.value, v.ty, v.span);
                 try self.resize(id, x.value, false, v.span);
             },
+            .assertion => |x| try self.assertion(id, x.ok, x.kind, x.text, v.span),
             .same_len => |x| { // for 走几个序列：长度要一样（同 bir.same_len）
                 self.get(.r10, x.first);
                 self.get(.r11, x.other);
@@ -2325,7 +2338,10 @@ const Sel = struct {
                 continue;
             }
             if (self.wide(arg) != null and !cur.two_left()) return self.no("128-bit argument on the stack");
-            for i in [0..cells(k)) { places.push(.{ .id = arg, .cell = i as u32, .at = cur.next() }); }
+            for i in [0..cells(k)) {
+                const float = i == 0 and k == .pair and k.pair.fa != null;
+                places.push(.{ .id = arg, .cell = i as u32, .at = if (float) cur.next_float() else cur.next() });
+            }
         }
         const shadow: i32 = if (self.env.windows) 32 else 0;
         for p in places.items() {
@@ -2336,7 +2352,7 @@ const Sel = struct {
         }
         for p in places.items() {
             if (p.at == .reg) self.place(p.at.reg, p);
-            if (p.at == .xmm) self.a.fload(true, p.at.xmm, self.cell(p.id, 0));
+            if (p.at == .xmm) self.a.fload(true, p.at.xmm, self.cell(p.id, p.cell));
         }
         return #min(cur.used_xmm, 8);
     }
@@ -2355,7 +2371,13 @@ const Sel = struct {
                 self.put(id, .rax);
             },
             .float => self.a.fstore(true, self.cell(id, 0), .xmm0),
-            .pair => |p| { // { a, b } 在 rax、rdx（LLVM 把两个整数类的返回值放 rax、rdx 那一组）
+            .pair => |p| { // { a, b } 在 rax、rdx（LLVM 把两个整数类的返回值放 rax、rdx 那一组）；浮点的载荷在 xmm0、另一格在 rax
+                if (p.fa != null) {
+                    self.a.fstore(true, self.cell(id, 0), .xmm0);
+                    self.extend(.rax, p.b.bits, p.b.signed);
+                    self.put_cell(id, 1, .rax);
+                    return;
+                }
                 self.extend(.rax, p.a.bits, p.a.signed);
                 self.put_cell(id, 0, .rax);
                 self.extend(.rdx, p.b.bits, p.b.signed);
@@ -2645,6 +2667,113 @@ const Sel = struct {
                 self.a.shift_ri(.shr, .q, r, 8);
             },
         }
+    }
+
+    // #expect：调 bs_expect*(ok, error.expect_failed, 源码, [左边, 比较, 右边,] 文件, 行)，结果是错误编号（同 ops.emit_assertion）
+    fn assertion(self: *Sel, id: ir.Id, ok: ir.Id, kind: hir.ExpectKind, text: []const u8, span: Span) !void {
+        const m = self.env.module;
+        const w = self.env.where (self.env.ctx, span);
+        var args = self.arena.list(RtArg);
+        args.push(.{ .cell = .{ .id = ok } });
+        args.push(.{ .imm = self.env.error_code(self.env.ctx, "expect_failed") as i64 });
+        args.push(.{ .addr = Mem.global(m.string(text), 0) });
+        var name: []const u8 = "bs_expect";
+        if (kind != .plain) {
+            const cmp = self.f.values.items[ok].op.cmp;
+            const op = Mem.global(m.string(switch (cmp.op) {
+                .eq => "==",
+                .ne => "!=",
+                .lt => "<",
+                .le => "<=",
+                .gt => ">",
+                .ge => ">=",
+            }), 0);
+            const l = cmp.lhs;
+            const r = cmp.rhs;
+            switch (kind) {
+                .plain => {},
+                .i64_, .u64_, .bool_, .ptr => {
+                    _ = try self.int_of(l);
+                    _ = try self.int_of(r);
+                    name = switch (kind) {
+                        .i64_ => "bs_expect_i64",
+                        .u64_ => "bs_expect_u64",
+                        .bool_ => "bs_expect_bool",
+                        else => "bs_expect_ptr",
+                    };
+                    args.append_slice(&.{ .{ .cell = .{ .id = l } }, .{ .addr = op }, .{ .cell = .{ .id = r } } });
+                },
+                .f64_ => {
+                    if (self.kinds[l] != .float or self.kinds[r] != .float) return self.no("float assertion kind");
+                    name = "bs_expect_f64";
+                    args.append_slice(&.{ .{ .double = l }, .{ .addr = op }, .{ .double = r } });
+                },
+                .str => {
+                    if (self.kinds[l] != .pair or self.kinds[r] != .pair) return self.no("string assertion kind");
+                    name = "bs_expect_str";
+                    args.append_slice(&.{ .{ .cell = .{ .id = l } }, .{ .cell = .{ .id = l, .cell = 1 } }, .{ .addr = op }, .{ .cell = .{ .id = r } }, .{ .cell = .{ .id = r, .cell = 1 } } });
+                },
+                .error_ => {
+                    name = "bs_expect_error_cmp";
+                    args.append_slice(&.{ .{ .cell = .{ .id = l } }, .{ .addr = op }, .{ .cell = .{ .id = r } }, .{ .addr = self.error_cstrings() } });
+                },
+                .error_union => {
+                    name = "bs_expect_error";
+                    args.append_slice(&.{ .{ .cell = .{ .id = l } }, .{ .cell = .{ .id = r } }, .{ .addr = self.error_cstrings() } });
+                },
+            }
+        }
+        args.append_slice(&.{ .{ .addr = Mem.global(m.string(w.file), 0) }, .{ .imm = w.line as i64 } });
+        self.rt_call(name, args.items());
+        self.extend(.rax, 16, false);
+        self.put(id, .rax);
+    }
+
+    fn error_cstrings(self: *Sel) Mem {
+        return Mem.global(self.env.module.symbol(self.env.error_cstrings(self.env.ctx)), 0);
+    }
+
+    // 调运行时的函数（C 的约定，参数都是一个格的）：整数的格、浮点（按 double 传）、立即数、全局的地址；多的放栈上（先放，经 rax / xmm0）
+    fn rt_call(self: *Sel, name: []const u8, args: []const RtArg) void {
+        var cur = ArgCursor{ .windows = self.env.windows };
+        var at = self.arena.list(At);
+        for a in args { at.push(if (a == .double) cur.next_float() else cur.next()); }
+        const shadow: i32 = if (self.env.windows) 32 else 0;
+        for a, w in args, at.items() {
+            if (w != .stack) continue;
+            const dst = Mem.at(.rsp, shadow + (w.stack * 8) as i32);
+            if (a is .double d) {
+                self.load_double(.xmm0, d);
+                self.a.fstore(true, dst, .xmm0);
+            } else {
+                self.rt_value(.rax, a);
+                self.a.store(.q, dst, .rax);
+            }
+        }
+        for a, w in args, at.items() {
+            switch (w) {
+                .reg => |r| self.rt_value(r, a),
+                .xmm => |xr| self.load_double(xr, a.double),
+                .stack => {},
+            }
+        }
+        self.a.call(self.env.module.symbol(name));
+    }
+
+    fn rt_value(self: *Sel, r: Reg, a: RtArg) void {
+        switch (a) {
+            .cell => |c| self.get_cell(r, c.id, c.cell),
+            .imm => |v| self.a.mov_ri(.q, r, v),
+            .addr => |m| self.a.lea(r, m),
+            .double => unreachable,
+        }
+    }
+
+    // 浮点的值读进 xmm，f32 的转成 double
+    fn load_double(self: *Sel, x: Xmm, id: ir.Id) void {
+        const fl = self.kinds[id].float;
+        self.a.fload(fl.double, x, self.cell(id, 0));
+        if (!fl.double) self.a.float_resize(true, x, x);
     }
 
     // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)（同 bir.err_trace）
@@ -3041,9 +3170,14 @@ const Sel = struct {
                 switch (self.kinds[v]) {
                     .int => self.get(.rax, v),
                     .float => self.a.fload(true, .xmm0, self.cell(v, 0)),
-                    .pair => {
-                        self.get_cell(.rax, v, 0);
-                        self.get_cell(.rdx, v, 1);
+                    .pair => |p| {
+                        if (p.fa != null) {
+                            self.a.fload(true, .xmm0, self.cell(v, 0));
+                            self.get_cell(.rax, v, 1);
+                        } else {
+                            self.get_cell(.rax, v, 0);
+                            self.get_cell(.rdx, v, 1);
+                        }
                     },
                     .agg => |g| { // 写进调用方给的地址，rax 照约定是这个地址
                         self.a.load(.q, .r11, Mem.at(.rbp, self.sret_slot));
@@ -3092,6 +3226,8 @@ const CPart = struct { off: u32, size: u32, align: u32, float: ?bool = null };
 // dup：Win64 变参的浮点在整数寄存器里也放一份
 const CItem = struct { src: Mem, addr: bool = false, size: u32 = 8, float: ?bool = null, at: At, block: u32 = 0, dup: ?Reg = null };
 const CNeeds = struct { stack: u32, scratch: u32 };
+// 调运行时的函数的一个参数（rt_call）
+const RtArg = union(enum) { cell: struct { id: ir.Id, cell: u32 = 0 }, double: ir.Id, imm: i64, addr: Mem };
 
 // 调的是不是按 C 的约定（extern 的函数、函数指针）
 fn c_target(x: ir.Call) bool {
