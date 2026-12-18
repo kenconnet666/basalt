@@ -67,7 +67,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File
     if (opts.truncate) flags |= posix.o_trunc;
     if (opts.append) flags |= posix.o_append;
     while (true) {
-        const fd = posix.open(p, flags, 0o666);
+        const fd = posix.open(p, flags, if (opts.executable) 0o777 else 0o666);
         if (fd >= 0) return File{ .handle = fd as i64 };
         const e = errno();
         if (e != 4) return posix_error(e); // EINTR：重试

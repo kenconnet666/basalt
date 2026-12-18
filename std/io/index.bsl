@@ -10,7 +10,7 @@ import std.core.fmt;
 import std.sys;
 
 pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, read_file, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
+pub import .fs.{Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, read_file, write_file, write_atomic, write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
 pub import .fs.{Op, Req, Res, no_offset};
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};
