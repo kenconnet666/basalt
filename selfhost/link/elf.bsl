@@ -1,11 +1,13 @@
-// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序——几个 ELF 的可重定位目标文件（LLVM 出的、
-// 自己的后端出的）链成静态的可执行文件，同 lld 的 `-static -no-pie --eh-frame-hdr`（参考 lld/ELF、mold）。
-// 做的事：读目标文件；COMDAT 组按名字只留第一个；全局符号强的优先、重复的强定义报错、没定义的弱符号是 0；
-// 按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；RELRO：.tdata / .tbss、.data.rel.ro、.got；可写：.data、.bss），
-// 调试信息的节接在后面、不进内存；做重定位（GOT 是静态的一张表）；生成 .eh_frame_hdr；写节表和符号表（调试器、栈回溯用）。
-// 给了共享库（Options.libs）时出动态的可执行文件（dynamic.bsl：导入、PLT、COPY、合成的 _start）。
-// 不认的（归档、别的重定位、.init_array 这些）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义、放不下）是 error.link_failed，
-// 说明在 why 里。
+// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上的程序——几个 ELF 的可重定位目标文件（LLVM 出的、自己的后端出的、
+// clang 编的 C / C++）链成可执行文件，同 lld 的 `-no-pie --eh-frame-hdr`（参考 lld/ELF、mold）。
+// 做的事：读目标文件；静态库（.a）按符号表按需取成员（pull_archives）；COMDAT 组按名字只留第一个；全局符号强的优先、
+// 重复的强定义报错、没定义的弱符号是 0；按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；
+// RELRO：.tdata / .tbss、.data.rel.ro、.got；可写：.data、.bss），调试信息的节接在后面、不进内存；做重定位（GOT 是静态的一张表；
+// C / C++ 的 TLS 的 general-dynamic、local-dynamic、initial-exec 改写成 local-exec，同 lld 的 relaxTls*ToLe）；
+// 生成 .eh_frame_hdr；写节表和符号表（调试器、栈回溯用）。
+// 给了共享库（Options.libs）时出动态的可执行文件（dynamic.bsl：导入、PLT、COPY、合成的 _start、.init_array / .fini_array）。
+// 不认的（别的重定位、共享库里的线程局部变量、静态链接时的 .init_array 这些）报 error.unsupported，构建退回 lld；
+// 真的错（找不到符号、重复定义、放不下）是 error.link_failed，说明在 why 里。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
@@ -16,7 +18,8 @@ import .eh_frame;
 import .dynamic;
 
 // libs：链的共享库（非空时出动态的可执行文件，interp 是加载器）；libc_start：合成调 __libc_start_main 的 _start（dynamic.start_obj）
-pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
+// libs：动态链的共享库；archives：静态库（.a），按需取成员（pull_archives）
+pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, archives: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
 
 const page: u64 = 0x1000;
 pub const none: u32 = 0xffffffff;
@@ -103,6 +106,75 @@ pub const Linker = struct {
     pub fn unsupported(self: *Linker, msg: []const u8) anyerror {
         self.why.* = mem.dupe(self.a, u8, msg);
         return error.unsupported;
+    }
+
+    // ------------------------------------------------------------ 静态库
+
+    // 静态库（.a，GNU 的 ar）：符号表（第一个成员 "/"：大端的个数、各成员的偏移、一串 NUL 结尾的名字）里找目标文件没定义、
+    // 共享库也没给的全局符号（弱的不算，同 ld），把定义它的成员当目标文件读进来；读进来的又有没定义的，接着找，直到不再有新的
+    // （几个库之间互相引用也找得到，同 --start-group）
+    fn pull_archives(self: *Linker, paths: []const []const u8) !void {
+        const al = self.arena.allocator();
+        const Arch = struct { path: []const u8, data: []const u8, index: ArenaMap([]const u8, u32), loaded: ArenaMap(u32, bool) };
+        var archs = self.arena.list(Arch);
+        for path in paths {
+            const data = io.read_file(io.blocking(), al, path) catch return self.fail(fmt.alloc_print(al, $"can't read {path}"));
+            if (data.len < 8 or data[0..8] != "!<arch>\n") return self.unsupported(fmt.alloc_print(al, $"{path}: not an ar archive"));
+            var index = self.arena.map([]const u8, u32);
+            if (data.len >= 68 and data[8] == '/' and data[9] == ' ') { // 符号表（没有的库没有可取的成员）
+                const size = ar_size(data[8..68]) ?? return self.unsupported(fmt.alloc_print(al, $"{path}: bad archive header"));
+                if (68 + size > data.len or size < 4) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
+                const tab = data[68 .. 68 + size];
+                const n = mem.read(u32, tab.ptr, .big) as usize;
+                if (4 + 4 * n > tab.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
+                var at = 4 + 4 * n;
+                for i in [0..n) {
+                    const name = mem.cstr_at(tab, at);
+                    at += name.len + 1;
+                    if (!index.contains(name)) index.put(name, mem.read(u32, tab.ptr + 4 + 4 * i, .big));
+                }
+            }
+            archs.push(.{ .path, .data, .index, .loaded = self.arena.map(u32, bool) });
+        }
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var defined = self.arena.map([]const u8, bool);
+            for o in self.objs.items() {
+                for s in o.syms {
+                    if (s.bind != stb_local and s.shndx != shn_undef) defined.put(s.name, true);
+                }
+            }
+            var wanted = self.arena.list([]const u8);
+            for o in self.objs.items() {
+                for s in o.syms {
+                    if (s.bind != 1 or s.shndx != shn_undef or s.name.len == 0 or defined.contains(s.name)) continue; // 只要强的没定义的
+                    if (self.dyn) |d| if (dynamic.exported(d, s.name)) continue;
+                    wanted.push(s.name);
+                }
+            }
+            for name in wanted.items() {
+                if (defined.contains(name)) continue;
+                for *ar in archs.items() {
+                    const off = ar.index.get(name) ?? continue;
+                    if (ar.loaded.contains(off)) continue;
+                    ar.loaded.put(off, true);
+                    if (off as usize + 60 > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member offset"));
+                    const size = ar_size(ar.data[off as usize .. off as usize + 60]) ?? return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member header"));
+                    const start = off as usize + 60;
+                    if (start + size > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: member is outside the file"));
+                    const before = self.objs.len();
+                    try self.read(fmt.alloc_print(al, $"{ar.path}({off})"), ar.data[start .. start + size]);
+                    for o in self.objs.items()[before..] {
+                        for s in o.syms {
+                            if (s.bind != stb_local and s.shndx != shn_undef) defined.put(s.name, true);
+                        }
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ 读目标文件
@@ -254,6 +326,7 @@ pub const Linker = struct {
         if (n == ".bss" or n.starts_with(".bss.")) return ".bss";
         // 构造函数表：动态链接时 libc 按 DT_INIT_ARRAY 调（dynamic.bsl）；静态的没有调它的启动代码
         if (s.kind == 14 and self.dyn != null) return ".init_array";
+        if (s.kind == 15 and self.dyn != null) return ".fini_array"; // 析构函数表：libc 在 exit 时按 DT_FINI_ARRAY 调
         // 别的（@section 写的名字）：自成一节，按标志放进可执行 / 可写 / 只读的段；线程局部的、要启动代码跑的（.init_array 这些）不认
         if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16) return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
         return n;
@@ -399,6 +472,7 @@ pub const Linker = struct {
                 const out = self.outs.items()[s.out];
                 const debug = out.seg == .debug;
                 var k: usize = 0;
+                var skip_call = false; // 上一条是改写过的 TLSGD / TLSLD：它后面调 __tls_get_addr 的那条不要了
                 while (k + 24 <= s.rela.len) : (k += 24) {
                     const r_off = mem.read(u64, s.rela.ptr + k, .little);
                     const info = mem.read(u64, s.rela.ptr + k + 8, .little);
@@ -406,6 +480,13 @@ pub const Linker = struct {
                     const t = #trunc(u32, info);
                     const si = #trunc(u32, info >> 32);
                     if (t == 0) continue;
+                    if (skip_call) {
+                        skip_call = false;
+                        if (si < o.syms.len and o.syms[si].name == "__tls_get_addr") {
+                            if (t != 4 and t != 2) return self.unsupported(fmt.alloc_print(al, $"{o.path}: __tls_get_addr called through relocation type {t}"));
+                            continue;
+                        }
+                    }
                     if (r_off >= s.size) continue; // .eh_frame 去掉的结束记录那段
                     const loc = (out.offset + s.off + r_off) as usize;
                     const p = out.addr + s.off + r_off;
@@ -414,7 +495,17 @@ pub const Linker = struct {
                             write_tomb(buf, loc, t);
                             continue;
                         }
-                        return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
+                        // .eh_frame 里丢掉的函数（重复的 COMDAT，C++ 的内联函数常见）的 FDE：起点指到绝对地址 0，永远对不上
+                        // 真的函数，展开器、.eh_frame_hdr 都不受影响（lld 是把这样的 FDE 去掉）
+                        if (s.name == ".eh_frame" and si < o.syms.len and o.syms[si].kind == 3) {
+                            switch (t) {
+                                2, 24 => try self.put32s(buf, loc, 0 -% p, o, si),
+                                1 => mem.write(u64, buf.ptr + loc, 0, .little),
+                                else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: .eh_frame relocation type {t} against a discarded section")),
+                            }
+                            continue;
+                        }
+                        return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, kind {o.syms[si].kind}, type {t})"));
                     }
                     const sv = self.addr_of(oi as u32, si) ?? continue;
                     const a = #bit_cast(u64, addend);
@@ -429,7 +520,47 @@ pub const Linker = struct {
                         },
                         11 => try self.put32s(buf, loc, sv +% a, o, si), // 32S
                         23 => try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a, o, si), // TPOFF32（local-exec）
-                        21 => try self.put32s(buf, loc, sv -% self.tls_start +% a, o, si), // DTPOFF32
+                        // DTPOFF32：调试信息里是相对模块 TLS 块的开头；机器码里跟着改写成 local-exec 的 TLSLD（rax 是线程指针），是 TPOFF
+                        21 => try self.put32s(buf, loc, if (debug) sv -% self.tls_start +% a else (sv -% self.tls_start) -% self.tls_size +% a, o, si),
+                        // C / C++ 的目标文件（-fPIC 的静态库）里别的 TLS 模型：可执行文件里改写成 local-exec（同 lld 的 relaxTls*ToLe）
+                        19 => { // TLSGD：66 48 8d 3d <x@tlsgd>; 66 66 48 e8 <__tls_get_addr> → mov %fs:0,%rax; lea x@tpoff(%rax),%rax
+                            if (loc < 4 or loc + 12 > buf.len or buf[loc - 4] != 0x66 or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSGD sequence"));
+                            const seq = [_]u8{ 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80, 0, 0, 0, 0 };
+                            mem.copy(buf[loc - 4 .. loc + 12], &seq);
+                            try self.put32s(buf, loc + 8, (sv -% self.tls_start) -% self.tls_size +% a +% 4, o, si); // 原来是相对 rip 的：补回加数里的 -4
+                            skip_call = true;
+                        },
+                        20 => { // TLSLD：48 8d 3d <x@tlsld>; e8 <__tls_get_addr> → 66 66 66 mov %fs:0,%rax
+                            if (loc < 3 or loc + 9 > buf.len or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSLD sequence"));
+                            const seq = [_]u8{ 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0 };
+                            mem.copy(buf[loc - 3 .. loc + 9], &seq);
+                            skip_call = true;
+                        },
+                        22 => { // GOTTPOFF：mov / add x@gottpoff(%rip),%reg → mov $tpoff,%reg / lea tpoff(%reg),%reg
+                            if (loc < 3) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            const rex = buf[loc - 3];
+                            const opc = buf[loc - 2];
+                            const reg = (buf[loc - 1] >> 3) & 7;
+                            if ((rex != 0x48 and rex != 0x4c) or buf[loc - 1] & 0xc7 != 0x05) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            if (opc == 0x8b) { // mov：mov $imm32, %reg（REX.B 跟着原来的 REX.R）
+                                buf[loc - 3] = if (rex == 0x4c) 0x49 else 0x48;
+                                buf[loc - 2] = 0xc7;
+                                buf[loc - 1] = 0xc0 | reg;
+                            } else if (opc == 0x03) { // add：lea imm32(%reg),%reg；rsp、r12 要 SIB 装不下，改成 add $imm32
+                                if (reg == 4) {
+                                    buf[loc - 3] = if (rex == 0x4c) 0x49 else 0x48;
+                                    buf[loc - 2] = 0x81;
+                                    buf[loc - 1] = 0xc4;
+                                } else {
+                                    buf[loc - 3] = if (rex == 0x4c) 0x4d else 0x48;
+                                    buf[loc - 2] = 0x8d;
+                                    buf[loc - 1] = 0x80 | (reg << 3) | reg;
+                                }
+                            } else return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF instruction"));
+                            try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a +% 4, o, si);
+                        },
                         17 => mem.write(u64, buf.ptr + loc, sv -% self.tls_start +% a, .little), // DTPOFF64（调试信息里的线程局部变量）
                         9, 41, 42 => { // GOTPCREL、GOTPCRELX、REX_GOTPCRELX：静态的 GOT
                             const slot = self.got.get(self.sym_key(oi as u32, si)).!;
@@ -700,6 +831,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         for path, i in opts.libs, [0..) { datas[i] = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}")); }
         l.dyn = try dynamic.start(&l, opts.libs, datas, opts.interp, opts.libc_start);
     }
+    if (opts.archives.len != 0) try l.pull_archives(opts.archives);
     step("read");
     try l.resolve_globals();
     if (l.dyn) |d| try dynamic.resolve(&l, d);
@@ -711,4 +843,18 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     step("layout, relocate");
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
     step("write");
+}
+
+// ar 的成员头（60 个字节）里的大小（第 48～57 个字节，十进制、右边补空格）
+fn ar_size(h: []const u8) ?usize {
+    if (h.len < 60 or h[58] != '`' or h[59] != '\n') return null;
+    var n: usize = 0;
+    var digits: usize = 0;
+    for c in h[48..58] {
+        if (c == ' ') break;
+        if (c < '0' or c > '9') return null;
+        n = n * 10 + (c - '0');
+        digits += 1;
+    }
+    return if (digits == 0) null else n;
 }

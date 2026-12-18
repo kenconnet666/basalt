@@ -281,6 +281,14 @@ fn add_import(l: *Linker, d: *Dyn, name: []const u8) ?u32 {
     return null;
 }
 
+// 哪个共享库导出了 name（静态库按需取成员时：共享库给了的不从静态库取）
+pub fn exported(d: *const Dyn, name: []const u8) bool {
+    for dso in d.dsos.items() {
+        if (dso.exports.contains(name)) return true;
+    }
+    return false;
+}
+
 // 导入的地址（elf.Linker.addr_of 找不到定义时问它）：函数是 PLT 的那格，数据是拷进 .dynbss 的那份；只经 GOT 用的是 0（加载器填 GOT）
 pub fn import_addr(l: *Linker, d: *Dyn, name: []const u8) ?u64 {
     const i = d.by_name.get(name) ?? return null;
@@ -308,6 +316,7 @@ pub fn add_outs(l: *Linker) void {
     _ = l.out_of(".plt", sht_progbits, shf_alloc | shf_exec, .x);
     _ = l.out_of(".dynamic", sht_dynamic, shf_alloc | shf_write, .relro);
     _ = l.out_of(".init_array", 14, shf_alloc | shf_write, .relro); // 构造函数表（DT_INIT_ARRAY）
+    _ = l.out_of(".fini_array", 15, shf_alloc | shf_write, .relro); // 析构函数表（DT_FINI_ARRAY：C++ 的静态对象）
     _ = l.out_of(".dynbss", sht_nobits, shf_alloc | shf_write, .rw);
 }
 
@@ -346,8 +355,8 @@ pub fn size(l: *Linker, d: *Dyn) void {
     var copies: u64 = 0;
     for imp in d.imports.items() { if (imp.copy and imp.alias_of == none) copies += 1; }
     // DT_NEEDED……，再是 HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1（11 项）、INIT_ARRAY、INIT_ARRAYSZ、
-    // VERSYM、VERNEED、VERNEEDNUM、NULL（6 项）：同 emit 写的（少算了会盖到后面的 .init_array）
-    d.dynamic_count = (d.dsos.len() + 17) as u32;
+    // FINI_ARRAY、FINI_ARRAYSZ、VERSYM、VERNEED、VERNEEDNUM、NULL（8 项）：同 emit 写的（少算了会盖到后面的 .init_array）
+    d.dynamic_count = (d.dsos.len() + 19) as u32;
     // 名字（导入、版本）要在算 .dynstr 的大小以前放好：emit 照同样的先后找
     for imp in d.imports.items() {
         str.append_slice(imp.name);
@@ -367,6 +376,7 @@ pub fn size(l: *Linker, d: *Dyn) void {
     link(out(l, ".rela.dyn"), ".dynsym", 0, 24);
     link(out(l, ".dynamic"), ".dynstr", 0, 16);
     link(out(l, ".init_array"), "", 0, 8);
+    link(out(l, ".fini_array"), "", 0, 8);
     set(out(l, ".dynstr"), str.len(), 1);
     set(out(l, ".hash"), (4 * (2 + 2 * nsyms)) as usize, 4);
     set(out(l, ".gnu.version"), (2 * nsyms) as usize, 2);
@@ -546,6 +556,11 @@ pub fn emit(l: *Linker, d: *Dyn, buf: []u8) void {
     if (ia.size != 0) {
         put(25, ia.addr); // DT_INIT_ARRAY
         put(27, ia.size); // DT_INIT_ARRAYSZ
+    }
+    const fa = out(l, ".fini_array").*;
+    if (fa.size != 0) {
+        put(26, fa.addr); // DT_FINI_ARRAY
+        put(28, fa.size); // DT_FINI_ARRAYSZ
     }
     put(0x6ffffff0, vers.addr); // DT_VERSYM
     if (groups != 0) {
