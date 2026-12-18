@@ -34,6 +34,7 @@ pub const OpenOptions = struct {
     truncate: bool = false, // 打开时清空
     append: bool = false, // 写都接在末尾
     exclusive: bool = false, // 配 create：已经有了就是 already_exists
+    executable: bool = false, // 配 create：新建的文件能执行（POSIX 的 0o777，照旧减掉 umask；Windows 上不管）
 };
 
 pub const LockKind = enum { shared, exclusive };
@@ -433,7 +434,11 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
 
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
-    const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
+    return write_whole(io, path, data, false);
+}
+
+fn write_whole(io: Io, path: []const u8, data: []const u8, executable: bool) !void {
+    const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true, .executable });
     defer io.close(f);
     return f.write_all(io, data);
 }
@@ -530,6 +535,15 @@ fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
 var tmp_serial: u64 = 0;
 
 pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) !void {
+    return write_replacing(io, a, path, data, false);
+}
+
+// 写一个可执行文件（链接器的产物）：同 write_atomic，先写临时文件再换上去——正在跑的程序不能就地改写（Linux 报 ETXTBSY）
+pub fn write_executable(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) !void {
+    return write_replacing(io, a, path, data, true);
+}
+
+fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, executable: bool) !void {
     // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
@@ -538,11 +552,11 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
     for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
-    return replace_file(io, tmp, path, data);
+    return replace_file(io, tmp, path, data, executable);
 }
 
-fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) !void {
-    try write_file(io, tmp_path, data);
+fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8, executable: bool) !void {
+    try write_whole(io, tmp_path, data, executable);
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
         return e;

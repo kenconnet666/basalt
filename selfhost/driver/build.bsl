@@ -35,6 +35,7 @@ import ..cinterop.cheader;
 import ..sema.hir;
 import ..bir.ir.{cache_version};
 import ..x64.object as x64object;
+import ..link.elf as elf_link;
 import std.core.collections.{HashMap};
 import .fuzz;
 import .bare;
@@ -64,6 +65,8 @@ pub const Options = struct {
     // --backend=llvm 关掉。x64_report（--backend=x64）：打出收了多少、退回 LLVM 的原因
     x64: bool = true,
     x64_report: bool = false,
+    // 自己的链接器（selfhost/link，toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序默认用它，碰到不认的退回 lld；--linker=lld 只用 lld
+    lld_only: bool = false,
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -571,7 +574,14 @@ const Builder = struct {
             self.objs.insert(al, 0, stub);
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}"));
         }
-        const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, link_args.items, exe);
+        // 自己的链接器：x86_64 Linux、不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序
+        const own_link = !opts.lld_only and opts.target.os == .linux and opts.target.arch == .x86_64 and !opts.target.is_musl() and self.p.nocrt and
+            link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
+        var stamp_args: RawList([]const u8) = .{};
+        defer stamp_args.deinit(al);
+        stamp_args.append_slice(al, link_args.items);
+        if (own_link) stamp_args.push(al, "<basalt-link>"); // 换了链接器要重链
+        const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, stamp_args.items, exe);
         var linked = same_link(al, exe, stamp);
         if (!linked and self.reused) {
             for o in self.objs.items {
@@ -590,7 +600,19 @@ const Builder = struct {
             if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
             // Linux：静态链接，入口是 std/sys/nocrt/crt.linux.bsl 的 _start，C 库的那几样也是它给的
             if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
-            linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
+            var tried = false;
+            if (own_link) {
+                var why: []const u8 = "";
+                if (elf_link.link(al, self.objs.items, exe, .{}, &why)) |_| {
+                    linked = true;
+                } else |e| {
+                    if (e != error.unsupported) {
+                        io.eprintln($"error: linking failed: {why}");
+                        tried = true;
+                    } else if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
+                }
+            }
+            if (!linked and !tried) linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);
         }

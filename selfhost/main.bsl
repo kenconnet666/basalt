@@ -366,6 +366,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.x64_report = true;
         } else if (x == "--backend=llvm") { // debug 档也全走 LLVM
             opts.x64 = false;
+        } else if (x == "--linker=lld") { // 不用自己的链接器
+            opts.lld_only = true;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
         } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法
