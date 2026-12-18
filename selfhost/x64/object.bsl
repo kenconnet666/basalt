@@ -442,7 +442,12 @@ pub const Module = struct {
                 at_pos = last;
                 for s in f.prologue.saves {
                     eh.byte(0x80 | (s.reg as u8)); // DW_CFA_offset
-                    eh.byte(#trunc(u8, (16 + s.off) / 8)); // ULEB128：帧不大于 1 KB 的存储区时一个字节
+                    var v = (16 + s.off) / 8; // ULEB128（大帧里离 rbp 超过 1 KB 的要几个字节：以前只写一个，后面的 CFI 全乱，libgcc 的展开崩）
+                    while (v >= 0x80) {
+                        eh.byte(#trunc(u8, v) | 0x80);
+                        v >>= 7;
+                    }
+                    eh.byte(#trunc(u8, v));
                 }
             }
             // 尾声：leave（1 字节）以后 CFA = rsp + 8
@@ -619,16 +624,24 @@ pub const Module = struct {
     fn unwind_info(self: *Module, x: *Buf, f: Fn) void {
         _ = self;
         const p = f.prologue;
-        var codes: [16]u16 = undefined;
+        var codes: [24]u16 = undefined; // 存 5 个寄存器（各至多 3 格）+ 分配（至多 3 格）
         var count: usize = 0;
         // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
         var k = p.saves.len;
         while (k > 0) {
             k -= 1;
             const s = p.saves[k];
-            codes[count] = (s.end as u16) | ((4 | (((s.reg as u8) as u16) << 4)) << 8);
-            codes[count + 1] = ((p.stack - s.off) / 8) as u16;
-            count += 2;
+            const off = p.stack - s.off; // 相对分配以后的 rsp
+            if (off / 8 <= 0xffff) { // UWOP_SAVE_NONVOL：下一格是偏移 / 8
+                codes[count] = (s.end as u16) | ((4 | (((s.reg as u8) as u16) << 4)) << 8);
+                codes[count + 1] = (off / 8) as u16;
+                count += 2;
+            } else { // UWOP_SAVE_NONVOL_FAR：后两格是不缩放的 32 位偏移（512 KB 以上的帧）
+                codes[count] = (s.end as u16) | ((5 | (((s.reg as u8) as u16) << 4)) << 8);
+                codes[count + 1] = #trunc(u16, off);
+                codes[count + 2] = #trunc(u16, off >> 16);
+                count += 3;
+            }
         }
         if (p.stack != 0) {
             if (p.stack <= 128) {
