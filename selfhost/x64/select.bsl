@@ -942,6 +942,10 @@ pub const Sel = struct {
             self.get_cell(d, src, 0);
             return;
         };
+        if (cells(self.kinds[dst]) == 1 and self.kinds[dst] == .int and self.slots[dst] != 0) if (self.imm32(src)) |v| { // 常量写进槽：直接写立即数
+            self.a.store_imm(.q, self.cell(dst, 0), v);
+            return;
+        };
         for i in [0..cells(self.kinds[dst])) {
             self.get_cell(.rax, src, i as u32);
             self.put_cell(dst, i as u32, .rax);
@@ -3250,55 +3254,112 @@ pub const Sel = struct {
         self.edge(no);
     }
 
+    // 跳到 e.target，实参拷进它的块参数（平行复制）：去掉源、目标同一处的；目标没有别的待拷的还要读的先拷（直接 copy：
+    // 寄存器的直接读进去、常量直接写）；剩下的是环（循环里交换），经临时区：先都拷进去再拷出来
     fn edge(self: *Sel, e: ir.Edge) void {
         const params = self.f.blocks.items[e.target].params.items;
-        if (params.len == 1 and e.args.len == 1) { // 一个参数：直接搬（两个以上要平行复制：分到的寄存器可能和别的实参共用）
-            const k = self.kinds[e.args[0]];
-            if (k == .agg) {
-                self.copy_bytes(self.storage(params[0]), self.storage(e.args[0]), k.agg.size);
-            } else {
-                for i in [0..cells(k)) {
-                    self.get_cell(.rax, e.args[0], i as u32);
-                    self.put_cell(params[0], i as u32, .rax);
-                }
-            }
-            if (e.target != self.next_block) self.a.jmp(self.blocks[e.target]);
-            return;
-        }
         if (e.args.len == 0) {
             const t = self.thread(e.target);
             if (t != self.next_block) self.a.jmp(self.blocks[t]);
             return;
         }
-        // 平行复制：先都拷进临时区，再拷进目标块的参数槽（参数可能互相引用：循环里交换）
-        var at: i32 = self.temp;
-        for arg in e.args {
-            const k = self.kinds[arg];
-            if (k == .agg) {
-                self.copy_bytes(self.frame_at(at), self.storage(arg), k.agg.size);
-            } else {
-                for i in [0..cells(k)) {
-                    self.get_cell(.rax, arg, i as u32);
-                    self.a.store(.q, self.frame_at(at + (i * 8) as i32), .rax);
+        var pending: [64]usize = undefined; // 待拷的（下标）；更多的参数一律经临时区
+        var n: usize = 0;
+        const count = #min(params.len, e.args.len);
+        if (count <= pending.len) {
+            for j in [0..count) {
+                if (!self.same_place(params[j], e.args[j])) {
+                    pending[n] = j;
+                    n += 1;
                 }
             }
-            at += bytes(k) as i32;
+            var progress = true;
+            while (n != 0 and progress) {
+                progress = false;
+                var i: usize = 0;
+                while (i < n) {
+                    const j = pending[i];
+                    var read = false;
+                    for x in pending[0..n] {
+                        if (x != j and self.overlaps(params[j], e.args[x])) read = true;
+                    }
+                    if (read) {
+                        i += 1;
+                        continue;
+                    }
+                    self.copy(params[j], e.args[j]);
+                    n -= 1;
+                    pending[i] = pending[n];
+                    progress = true;
+                }
+            }
         }
-        at = self.temp;
-        for p, j in params, [0..) {
-            if (j >= e.args.len) break;
-            const k = self.kinds[e.args[j]];
-            if (k == .agg) {
-                self.copy_bytes(self.storage(p), self.frame_at(at), k.agg.size);
-            } else {
-                for i in [0..cells(k)) {
-                    self.a.load(.q, .rax, self.frame_at(at + (i * 8) as i32));
-                    self.put_cell(p, i as u32, .rax);
+        if (n != 0 or count > pending.len) { // 参数超过 64 个的整个经临时区
+            const all = count > pending.len;
+            const m = if (all) count else n;
+            var at: i32 = self.temp;
+            for q in [0..m) {
+                const arg = e.args[if (all) q else pending[q]];
+                const k = self.kinds[arg];
+                if (k == .agg) {
+                    self.copy_bytes(self.frame_at(at), self.storage(arg), k.agg.size);
+                } else {
+                    for i in [0..cells(k)) {
+                        self.get_cell(.rax, arg, i as u32);
+                        self.a.store(.q, self.frame_at(at + (i * 8) as i32), .rax);
+                    }
                 }
+                at += bytes(k) as i32;
             }
-            at += bytes(k) as i32;
+            at = self.temp;
+            for q in [0..m) {
+                const j = if (all) q else pending[q];
+                const k = self.kinds[e.args[j]];
+                if (k == .agg) {
+                    self.copy_bytes(self.storage(params[j]), self.frame_at(at), k.agg.size);
+                } else {
+                    for i in [0..cells(k)) {
+                        self.a.load(.q, .rax, self.frame_at(at + (i * 8) as i32));
+                        self.put_cell(params[j], i as u32, .rax);
+                    }
+                }
+                at += bytes(k) as i32;
+            }
         }
         if (e.target != self.next_block) self.a.jmp(self.blocks[e.target]);
+    }
+
+    // 一个值放在哪：分到的寄存器，或者槽里的一段字节；常量、局部变量的存储（值是地址，现算）不占地方
+    const Place2 = union(enum) { none, reg: Reg, mem: struct { at: i32, len: i32 } };
+
+    fn place_of(self: *Sel, id: ir.Id) Place2 {
+        if (self.reg_of(id)) |r| return .{ .reg = r };
+        if (self.const_of(id) != null or self.kinds[id] == .frame or self.slots[id] == 0) return .none;
+        const k = self.kinds[id];
+        const len: i32 = if (k == .agg) #max(k.agg.size, 1) as i32 else (bytes(k) as i32);
+        return .{ .mem = .{ .at = self.slots[id], .len } };
+    }
+
+    // 写 dst 会不会改到 src 所在的地方
+    fn overlaps(self: *Sel, dst: ir.Id, src: ir.Id) bool {
+        const a = self.place_of(dst);
+        const b = self.place_of(src);
+        return switch (a) {
+            .reg => |r| b == .reg and b.reg == r,
+            .mem => |m| b == .mem and m.at < b.mem.at + b.mem.len and b.mem.at < m.at + m.len,
+            .none => false,
+        };
+    }
+
+    // 源和目标就是同一处（同一个寄存器、同一段槽）：不用拷
+    fn same_place(self: *Sel, dst: ir.Id, src: ir.Id) bool {
+        const a = self.place_of(dst);
+        const b = self.place_of(src);
+        return switch (a) {
+            .reg => |r| b == .reg and b.reg == r,
+            .mem => |m| b == .mem and b.mem.at == m.at and b.mem.len == m.len,
+            .none => false,
+        };
     }
 
     fn term(self: *Sel, t: ir.Term) !void {
