@@ -1,0 +1,88 @@
+// #asm 进函数体（x86_64；别的架构走等价的 basalt 写法，输出一样）：指定寄存器、和输出同一个的输入（"0"）、"r" 挑的寄存器、
+// 改了 rbx 的 cpuid（前后活着的值不能坏）、数字的局部标签和往后跳的名字标签、经指针写内存
+// #output: div 3 7
+// #output: loop 15 true
+// #output: cpuid true 42 43 44 45 46
+// #output: store 77
+import std.io;
+import builtin;
+
+// (hi:lo) / d，hi < d（同 soft_int.small_divisor）
+fn div128(hi: u64, lo: u64, d: u64) u64 {
+    if (builtin.arch == "x86_64") {
+        return #asm("movq {2}, %rdx\n\tdivq {3}", .{
+            .out = .{ "={rax}", u64 },
+            .in = .{ .{ "0", lo }, .{ "r", hi }, .{ "r", d } },
+            .clobber = .{ "rdx", "cc" },
+            .pure = true,
+        });
+    }
+    return #trunc(u64, (((hi as u128) << 64) | (lo as u128)) / (d as u128));
+}
+
+// 1 + 2 + … + n：循环在汇编里（1: … jnz 1b），n 是 0 时跳到后面的名字标签
+fn sum_to(n: u64) u64 {
+    if (builtin.arch == "x86_64") {
+        return #asm(
+            \\xorl %eax, %eax
+            \\testq {1}, {1}
+            \\jz done
+            \\1:
+            \\addq {1}, %rax
+            \\decq {1}
+            \\jnz 1b
+            \\done:
+        , .{ .out = .{ "={rax}", u64 }, .in = .{.{ "r", n }}, .clobber = .{"cc"} });
+    }
+    var s: u64 = 0;
+    for i in [1 .. n + 1) { s += i; }
+    return s;
+}
+
+// cpuid 第 0 页：厂商名的 12 个字节（ebx、edx、ecx）写进 out
+fn vendor(out: *[3]u32) void {
+    if (builtin.arch == "x86_64") {
+        #asm(
+            \\xorl %eax, %eax
+            \\xorl %ecx, %ecx
+            \\cpuid
+            \\movl %ebx, ({0})
+            \\movl %edx, 4({0})
+            \\movl %ecx, 8({0})
+        , .{ .in = .{.{ "r", out }}, .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" } });
+        return;
+    }
+    out.* = .{ 1, 2, 3 };
+}
+
+fn put(p: *u64, v: u64) void {
+    if (builtin.arch == "x86_64") {
+        #asm("movq {1}, ({0})", .{ .in = .{ .{ "r", p }, .{ "r", v } }, .clobber = .{"memory"} });
+        return;
+    }
+    p.* = v;
+}
+
+pub fn main() void {
+    io.println($"div {div128(1, 5, 0x5555555555555556)} {div128(0, 21, 3)}");
+    io.println($"loop {sum_to(5)} {sum_to(0) == 0}");
+    // 跨 cpuid 活着的几个值（寄存器分配可能放在 rbx）：前后一样
+    var a: u64 = 42;
+    var b: u64 = a + 1;
+    var c: u64 = b + 1;
+    var d: u64 = c + 1;
+    var e: u64 = d + 1;
+    var v1: [3]u32 = undefined;
+    var v2: [3]u32 = undefined;
+    vendor(&v1);
+    vendor(&v2);
+    io.println($"cpuid {v1[0] == v2[0] and v1[1] == v2[1] and v1[2] == v2[2]} {a} {b} {c} {d} {e}");
+    var x: u64 = 0;
+    put(&x, 77);
+    io.println($"store {x}");
+    a += 0;
+    b += 0;
+    c += 0;
+    d += 0;
+    e += 0;
+}
