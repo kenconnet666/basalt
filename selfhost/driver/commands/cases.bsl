@@ -342,7 +342,7 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
         if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
     } else if (category == "bare") {
-        if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n") };
+        if (!cfg.no_run) if (missing_runner(al, &sp)) |prog| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no {prog} on PATH\n") };
         ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
     } else {
         ok = false;
@@ -591,8 +591,9 @@ fn expect_output(al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []c
     return ok;
 }
 
-// bare/ 的用例（syntax.md 第 19.3 节）：有 package.jsonc（写 "memory"）的目录，// #targets: 列的每个裸机目标各编一遍，
-// 在 qemu-system-arm 上那个目标的板子上跑：输出、退出码经 semihosting 出来，比法同 run/（#output、#exit、#release）
+// bare/ 的用例（syntax.md 第 19.3 节）：有 package.jsonc 的目录（Cortex-M 的写 "memory"），// #targets: 列的每个裸机目标各编一遍，
+// 经那个目标的宿主跑（bare_argv：Cortex-M 在 qemu-system-arm 的板子上、输出和退出码经 semihosting；裸的 wasm 在 Node 里、经宿主的导入），
+// 比法同 run/（#output、#exit、#release）
 fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, cfg: *const Config, out_dir: []const u8, why: *RawList(u8)) bool {
     if (sp.targets.items.len == 0) {
         why.append_slice(al, "  a bare case lists its targets: // #targets: thumbv7em-none, thumbv6m-none\n");
@@ -606,9 +607,8 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
             ok = false;
             continue;
         }
-        const board = qemu_board(t);
-        if (board == null) {
-            why.append_slice(al, fmt.alloc_print(al, $"  no qemu board for {name}\n"));
+        if (bare_argv(al, t, "") == null) {
+            why.append_slice(al, fmt.alloc_print(al, $"  no way to run {name}\n"));
             ok = false;
             continue;
         }
@@ -622,9 +622,9 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
                 continue;
             }
             if (cfg.no_run) { build.free_result(a, r); continue; };
-            const argv = [_][]const u8{ "qemu-system-arm", "-machine", board, "-nographic", "-semihosting-config", "enable=on,target=native", "-kernel", r.exe };
-            var res = process.run_with(io.blocking(), al, .{ .argv = &argv, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(30) }) catch {
-                why.append_slice(al, fmt.alloc_print(al, $"  can't run qemu-system-arm ({kind})\n"));
+            const argv = bare_argv(al, t, r.exe).!;
+            var res = process.run_with(io.blocking(), al, .{ .argv = argv, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(30) }) catch {
+                why.append_slice(al, fmt.alloc_print(al, $"  can't run {argv[0]} ({kind})\n"));
                 ok = false;
                 build.free_result(a, r);
                 continue;
@@ -635,6 +635,24 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
         }
     }
     return ok;
+}
+
+// 跑裸机目标的程序的命令：Cortex-M 在 qemu-system-arm 的板子上（semihosting），裸的 wasm 在 Node 里（tools/ci/wasm_run.mjs 给宿主的导入；
+// 用例从仓库的根跑，路径照仓库里的写）
+fn bare_argv(al: mem.Allocator, t: platform.Target, exe: []const u8) ?[]const []const u8 {
+    if (t.is_wasm()) return mem.dupe(al, []const u8, &.{ "node", "tools/ci/wasm_run.mjs", exe });
+    const board = qemu_board(t) ?? return null;
+    return mem.dupe(al, []const u8, &.{ "qemu-system-arm", "-machine", board, "-nographic", "-semihosting-config", "enable=on,target=native", "-kernel", exe });
+}
+
+// 用例的目标里有跑不起来的（宿主的程序不在 PATH 里）：给出缺的那个
+fn missing_runner(al: mem.Allocator, sp: *const Spec) ?[]const u8 {
+    for name in sp.targets.items {
+        const t = platform.parse(name) ?? continue;
+        const prog = (bare_argv(al, t, "") ?? continue)[0];
+        if (!on_path(al, prog)) return prog;
+    }
+    return null;
 }
 
 // 裸机的目标在 qemu 上用哪块板子（每档一块：内存的布局见 tests/cases/bare/ 的 package.jsonc）

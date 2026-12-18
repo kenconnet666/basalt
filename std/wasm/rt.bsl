@@ -1,0 +1,101 @@
+//*
+裸的 wasm 上代替 C 运行时的：目标是 wasm64-none 时编译器总把这个文件读进来（selfhost/front/load.bsl 的 bare_runtime），不用 import。
+入口 _start（链接时 --entry=_start）调编译器生成的 bs_main、带它的退出码经宿主退出；生成的代码要调的 panic 和错误报告经宿主打到标准错误
+（消息的写法同宿主的 std.diag.runtime、std.cortex_m 的 rt.bsl）。
+*//
+
+import std.core.c;
+import .host;
+
+extern fn bs_main() i32; // 编译器生成：调用户的 main，返回退出码（main 返回错误时先经 bs_report_error 打出来）
+
+@export("_start")
+fn start() void {
+    host.exit(bs_main());
+}
+
+// ---------------------------------------------------------------- 生成的代码要调的
+
+fn eprint_dec(n0: usize) void {
+    var buf: [20]u8 = undefined;
+    var at: usize = buf.len;
+    var n = n0;
+    while (true) {
+        at -= 1;
+        buf[at] = '0' + #trunc(u8, n % 10);
+        n /= 10;
+        if (n == 0) break;
+    }
+    host.eprint(buf[at..]);
+}
+
+// panic 的后半：位置、退出（同宿主上 panic 的退出码 101）
+fn panic_at(file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("\n    at ");
+    host.eprint(c.span(file));
+    host.eprint(":");
+    eprint_dec(#bit_cast(u32, line));
+    host.eprint("\n");
+    host.exit(101);
+}
+
+export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: ");
+    host.eprint(c.span(msg));
+    panic_at(file, line);
+}
+
+export fn bs_panic_bytes(ptr: [*]const u8, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: ");
+    host.eprint(ptr[0..len]);
+    panic_at(file, line);
+}
+
+export fn bs_panic_unwrap(name: [*]const u8, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: '.!' got error.");
+    host.eprint(name[0..len]);
+    panic_at(file, line);
+}
+
+export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: index ");
+    eprint_dec(i);
+    host.eprint(" is out of bounds for length ");
+    eprint_dec(len);
+    panic_at(file, line);
+}
+
+export fn bs_panic_slice(lo: usize, hi: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: slice [");
+    eprint_dec(lo);
+    host.eprint("..");
+    eprint_dec(hi);
+    host.eprint("] is out of bounds for length ");
+    eprint_dec(len);
+    panic_at(file, line);
+}
+
+export fn bs_panic_same_len(a: usize, b: usize, file: [*:0]const u8, line: i32) noreturn {
+    host.eprint("panic: the sequences of the loop have different lengths (");
+    eprint_dec(a);
+    host.eprint(" and ");
+    eprint_dec(b);
+    host.eprint(")");
+    panic_at(file, line);
+}
+
+// main 返回了错误：打出错误名，退出码 1（错误返回追踪在裸的 wasm 上先不记，见 bs_err_trace）
+export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
+    host.eprint("error.");
+    if (names != null) host.eprint(c.span(names[e])) else eprint_dec(e);
+    host.eprint("\n");
+    return 1;
+}
+
+// debug 档每次交出错误时记一笔（宿主上是错误返回追踪的环形缓冲）；裸的 wasm 上先不记
+export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]const u8) void {
+    _ = begin;
+    _ = file;
+    _ = line;
+    _ = func;
+}

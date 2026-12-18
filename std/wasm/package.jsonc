@@ -1,0 +1,5 @@
+// std.wasm（docs/std.md 第 0.3 节）：裸的 WebAssembly（wasm64-none）上代替 C 运行时的（入口、panic 和错误的报告、LLVM 要的内存函数）
+// 和宿主给的输出、退出；目标是 wasm64-none 时编译器总读进它的 rt.bsl、builtins.bsl。只依赖 std.core
+{
+  "name": "std.wasm",
+}

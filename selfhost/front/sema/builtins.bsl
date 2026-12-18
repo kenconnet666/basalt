@@ -1034,7 +1034,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .aarch64 => "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …",
                 .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
                 .amdgcn => "(none: the GPU's features come from --cpu=gfx…)",
-                .wasm32 => "simd128, relaxed-simd, bulk-memory, sign-ext, nontrapping-fptoint, multivalue, reference-types, tail-call …",
+                .wasm32, .wasm64 => "simd128, relaxed-simd, bulk-memory, sign-ext, nontrapping-fptoint, multivalue, reference-types, tail-call …",
                 .loongarch64 => "f, d, lsx, lasx, lbt, lvz, ual, frecipe …",
                 .powerpc64le => "altivec, vsx, power8-vector, crypto, power9-vector, power10-vector, mma …",
                 .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
@@ -1099,7 +1099,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .s390x => s390x_features[0..].contains(name),
         .mips64el => mips_features[0..].contains(name),
         .armv7 => armv7_features[0..].contains(name),
-        .wasm32 => wasm_features[0..].contains(name),
+        .wasm32, .wasm64 => wasm_features[0..].contains(name),
         .spirv, .amdgcn => false,
         .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => cortex_m_features[0..].contains(name),
     };
