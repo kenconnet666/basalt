@@ -102,7 +102,7 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
     var ret_at: ?Mem = null;
     if (l.ret.kind == .indirect) {
         const r = result ?? return self.no("C result without a value");
-        var dst = Mem.at(.rbp, scratch);
+        var dst = self.frame_at(scratch);
         if (self.kinds[r] == .agg) {
             dst = self.storage(r);
         } else {
@@ -134,7 +134,7 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
                     const slot = cur.block(size, #max(a.align, 8));
                     items.push(.{ .src, .at = .{ .stack = slot }, .block = size });
                 } else { // Win64：调用方拷一份，传副本的地址
-                    const copy = Mem.at(.rbp, scratch);
+                    const copy = self.frame_at(scratch);
                     self.copy_bytes(copy, src, size);
                     scratch += mem.align_forward(size, 16) as i32;
                     items.push(.{ .src = copy, .addr = true, .at = cur.next() });

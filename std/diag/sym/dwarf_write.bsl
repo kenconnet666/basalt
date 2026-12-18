@@ -17,9 +17,9 @@ pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
 // 类型：基本类型（name、size、encoding）、指针（target）、结构体（name、size、members）、数组（target 是元素、count 个）；target / type_index 是 Unit.types 的下标
 pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0, enumerators: []const Enumerator = &.{} };
 pub const BaseType = Type;
-// 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
+// 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移；给了 reg 就相对那个寄存器，DW_OP_bregN）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
-pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, indirect: ?u32 = null, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
+pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, reg: ?u8 = null, indirect: ?u32 = null, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
 pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result_type: u32 };
 pub const Label = struct { name: []const u8, offset: u32 };
 pub const Func = struct { labels: []const Label = &.{}, inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
@@ -387,9 +387,9 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
             cstr(&info, a, v.name);
             if (v.type_index >= type_at.items.len) return error.invalid_type;
             put(&info, a, u32, type_at.items[v.type_index]);
-            var loc: RawList(u8) = .{}; // DW_OP_fbreg 偏移
+            var loc: RawList(u8) = .{}; // DW_OP_fbreg 偏移（或 DW_OP_bregN 偏移）
             defer loc.deinit(a);
-            b(&loc, a, 0x91);
+            b(&loc, a, if (v.reg) |r| 0x70 + r else 0x91);
             sleb(&loc, a, v.frame_offset);
             if (v.indirect) |offset| {
                 b(&loc, a, 0x06); // DW_OP_deref
