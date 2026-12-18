@@ -1916,9 +1916,14 @@ const Sel = struct {
             self.a.alu_rr(.cmp, .q, .rax, .rcx);
             self.a.jcc(.ne, bad);
         }
-        // 段都对得上时，有符号转无符号的源不能是负数，无符号转有符号的结果不能是负数
-        if (src.signed != to.signed) {
-            if (src.signed) try self.get_limb(.rax, from, src.limbs - 1) else try self.get_limb(.rax, id, to.limbs - 1);
+        // 变宽、一样宽时还要看符号（同 ops.resize）：有符号转无符号的源不能是负数，一样宽的无符号转有符号的结果不能是负数。
+        // 变窄的只看上面截完扩回来是不是原样（(0 -% t) as i64 这种回绕出来的负数照样收）
+        if (to.bits >= src.bits and src.signed != to.signed) {
+            if (src.signed) {
+                try self.get_limb(.rax, from, src.limbs - 1);
+            } else if (to.bits == src.bits) {
+                try self.get_limb(.rax, id, to.limbs - 1);
+            } else return;
             self.a.test_rr(.q, .rax, .rax);
             self.a.jcc(.s, bad);
         }

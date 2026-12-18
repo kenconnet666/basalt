@@ -130,17 +130,17 @@ fn wide_int(w: *World, t: *types.Type) bool {
 }
 
 // 看操作数的实际类型，涵盖别名、#Int、向量和泛型。移位量在非二次幂位宽上可能先取模。
+// 两组分开要：LLVM 的宽除法（__udivti3 这些，wide_div_needed），自己的后端按段算的乘除移位（bs_wide_*，wide_ops_needed）
 fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) void {
-    if (w.wide_div_needed) return;
+    if (w.wide_div_needed and w.wide_ops_needed) return;
     const t = types.scalar_of(lhs);
     if (!t.is_int()) return;
     const bits = t.data.int.bits;
-    if (wide_int(w, t) and (op == .mul or op == .mul_wrap)) w.wide_div_needed = true; // 自己的后端：bs_wide_mul
-    if (op != .div and op != .rem and op != .shl and op != .shr) return;
+    if (op != .mul and op != .mul_wrap and op != .div and op != .rem and op != .shl and op != .shr) return;
+    if (wide_int(w, t)) w.wide_ops_needed = true;
+    if (op == .mul or op == .mul_wrap) return;
     if (op == .div or op == .rem) {
         if (bits > 64) w.wide_div_needed = true;
-    } else if (wide_int(w, t)) {
-        w.wide_div_needed = true; // 自己的后端：bs_wide_shift
     } else if (w.opts.release and bits & (bits - 1) != 0) {
         const count = types.scalar_of(rhs);
         if (bits > 64 or (count.is_int() and count.data.int.bits > 64)) w.wide_div_needed = true;
@@ -152,7 +152,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .binary => |b| wide_binary(k.w, b.op, b.lhs.ty, b.rhs.ty),
         .intrinsic => |it| {
             if (it.op == .div_fix) k.w.wide_div_needed = true;
-            if (it.op == .checked_mul and e.ty.data == .optional and wide_int(k.w, e.ty.data.optional)) k.w.wide_div_needed = true; // 自己的后端：bs_wide_mul
+            if (it.op == .checked_mul and e.ty.data == .optional and wide_int(k.w, e.ty.data.optional)) k.w.wide_ops_needed = true; // 自己的后端：bs_wide_mul
         },
         .addr_of => |p| mark_storage(p),
         .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),

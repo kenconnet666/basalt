@@ -230,6 +230,11 @@ pub fn align_forward(n: usize, align: usize) usize {
     return (n + align - 1) & ~(align - 1);
 }
 
+// 同 align_forward，按 T 算（目标文件、链接器的偏移和地址是 u64：32 位的目标上 usize 装不下；同 Zig 的 alignForward(T, …)）
+pub fn align_to(T: type, n: T, align: T) T {
+    return (n + align - 1) & ~(align - 1);
+}
+
 // ---------------------------------------------------------------- 测试
 
 test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的" {
