@@ -5,6 +5,7 @@
 // 和导入表）、.data、.bss、.pdata、.tls、.reloc），名字带 $ 的按名字排；做重定位；.pdata 按函数的起始地址排；ADDR64 记进 .reloc（保留 ASLR）；
 // 填导入、异常、TLS、重定位、IAT 的数据目录。
 // 还没做：PDB（调试信息的节先丢掉），做好以前构建只在设了 BASALT_PE_LINK 时用它（临时，plan.md 记着）。
+// mingw 的 .refptr.X（引用外部数据时经的一格，放 X 的地址）没人定义时同 lld 现生成：X 是 DLL 导入的就直接是它的 IAT 那格，不然在 .rdata 里给一格。
 // 不认的（导入库里真的目标文件、弱外部符号、COMMON、别的重定位）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
 import std.core.mem;
 import std.core.fmt;
@@ -115,6 +116,9 @@ const Linker = struct {
     dlls: ArenaList(Dll),
     dll_by_name: ArenaMap([]const u8, u32),
     thunks: u32 = 0,
+    refptrs: ArenaList([]const u8), // 要现生成的 .refptr.X 的 X（不是导入的）
+    refptr_by_name: ArenaMap([]const u8, u32), // .refptr.X → 第几格
+    refptr_off: u64 = 0, // 这几格在 .rdata 里从哪开始
     thunk_off: u64 = 0, // 跳转在 .text 里从哪开始
     idata_off: u64 = 0, // 导入表在 .rdata 里从哪开始
     idata_size: u64 = 0,
@@ -234,7 +238,16 @@ const Linker = struct {
         for o in self.objs.items() {
             for s in o.syms {
                 if (s.aux or s.cls != cls_external or s.sec != 0) continue;
-                if (self.globals.contains(s.name) or s.name == "__ImageBase") continue;
+                if (self.globals.contains(s.name) or s.name == "__ImageBase" or self.refptr_by_name.contains(s.name)) continue;
+                if (s.name.starts_with(".refptr.")) {
+                    const target = s.name[".refptr.".len..];
+                    if (!self.globals.contains(target)) _ = self.imp_by_name.get(target) ?? (try self.find_import(target, o.path)); // 导入的：直接用 IAT 那格
+                    if (self.globals.contains(target)) {
+                        self.refptr_by_name.put(s.name, self.refptrs.len() as u32);
+                        self.refptrs.push(target);
+                    }
+                    continue;
+                }
                 const direct = !s.name.starts_with("__imp_");
                 const base = if (direct) s.name else s.name["__imp_".len..];
                 const ix = self.imp_by_name.get(base) ?? (try self.find_import(base, o.path));
@@ -289,6 +302,11 @@ const Linker = struct {
     fn global_va(self: *Linker, name: []const u8) ?u64 {
         if (self.globals.get(name)) |d| return self.local_va(d.obj, self.objs.items()[d.obj].syms[d.sym]);
         if (name == "__ImageBase") return self.base;
+        if (name.starts_with(".refptr.")) {
+            if (self.refptr_by_name.get(name)) |k| return self.base + self.outs.items()[self.out_by_name.get(".rdata").!].rva + self.refptr_off + 8 * (k as u64);
+            const ix = self.imp_by_name.get(name[".refptr.".len..]) ?? return null;
+            return self.base + self.imps.items()[ix].iat;
+        }
         if (name.starts_with("__imp_")) {
             const ix = self.imp_by_name.get(name["__imp_".len..]) ?? return null;
             return self.base + self.imps.items()[ix].iat;
@@ -357,6 +375,8 @@ const Linker = struct {
         self.thunk_off = mem.align_to(u64, text.size, 8);
         text.size = self.thunk_off + 8 * (self.thunks as u64);
         const rdata = &self.outs.items()[self.out_by_name.get(".rdata").!];
+        self.refptr_off = mem.align_to(u64, rdata.size, 8);
+        rdata.size = self.refptr_off + 8 * (self.refptrs.len() as u64);
         self.idata_off = mem.align_to(u64, rdata.size, 8);
         self.idata_size = self.idata_bytes();
         rdata.size = self.idata_off + self.idata_size;
@@ -448,9 +468,15 @@ const Linker = struct {
             buf[at + 6] = 0xcc;
             buf[at + 7] = 0xcc;
         }
+        // 现生成的 .refptr.X：X 的地址（ADDR64，记进基址重定位）
+        const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
+        for target, k in self.refptrs.items(), [0..) {
+            const at = rdata.rva + self.refptr_off + 8 * (k as u64);
+            mem.write(u64, buf[(rdata.offset + at - rdata.rva) as usize ..].ptr, self.global_va(target).!, .little);
+            self.reloc_rvas.push(#trunc(u32, at));
+        }
         // 导入表
         if (self.dlls.len() == 0) return;
-        const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
         const file_of: Fn(u64) usize = |rva| => (rdata.offset + rva - rdata.rva) as usize;
         var idt = rdata.rva + self.idata_off;
         for d in self.dlls.items() {
@@ -750,6 +776,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32),
         .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .imps = arena.list(Imp),
         .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32), .reloc_rvas = arena.list(u32),
+        .refptrs = arena.list([]const u8), .refptr_by_name = arena.map([]const u8, u32),
     };
     // BASALT_LINK_VERBOSE：打出各步用了多久
     const verbose = (process.env_var(al, "BASALT_LINK_VERBOSE") catch null) != null;
