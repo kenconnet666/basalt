@@ -92,6 +92,60 @@ pub const Module = struct {
         self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue, .epilogue });
     }
 
+    // 定下哪些函数要（emit.finish_x64）：roots 是外面要的（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
+    // 要的里面 roots 是全局符号、别的是本地的；不要的（只在别的平台的分支里调的这些）也是本地的，指向外部符号的重定位去掉——
+    // 那段机器码没人调，链接时不该因为它找不到 Windows 的函数（同 LLVM 删掉没用的内部函数）
+    pub fn finish(self: *Module, roots: []const bool) void {
+        const a = self.arena.allocator();
+        const n = self.fns.len();
+        const live = mem.alloc(a, bool, n);
+        var todo = self.arena.list(u32);
+        for r, i in roots, [0..) {
+            live[i] = r;
+            if (r) todo.push(i as u32);
+        }
+        var by_symbol = self.arena.map(u32, u32);
+        for f, i in self.fns.items(), [0..) { by_symbol.put(f.symbol, i as u32); }
+        while (todo.pop()) |i| {
+            const f = self.fns.items()[i];
+            for r in self.relocs.items() {
+                if (r.offset < f.start or r.offset >= f.start + f.size) continue;
+                const j = by_symbol.get(r.symbol) ?? continue;
+                if (!live[j]) {
+                    live[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        for f, i in self.fns.items(), [0..) { self.symbols.items()[f.symbol].global = roots[i]; }
+        var kept = self.arena.list(Reloc);
+        for r in self.relocs.items() {
+            const sym = self.symbols.items()[r.symbol];
+            var dead = false;
+            if (!sym.defined) {
+                for f, i in self.fns.items(), [0..) {
+                    if (!live[i] and r.offset >= f.start and r.offset < f.start + f.size) dead = true;
+                }
+            }
+            if (!dead) kept.push(r);
+        }
+        self.relocs = kept;
+    }
+
+    // 自己定义的函数的符号号（emit 记下，finish 的 roots 按它的顺序）
+    pub fn function_count(self: *const Module) usize {
+        return self.fns.len();
+    }
+
+    // 引用了、自己没定义的符号的名字（LLVM 那边内部的函数要改成外部可见）
+    pub fn undefined_names(self: *Module) []const []const u8 {
+        var out = self.arena.list([]const u8);
+        for s in self.symbols.items() {
+            if (!s.defined and s.name.len != 0) out.push(s.name);
+        }
+        return out.items();
+    }
+
     pub fn write(self: *Module) []u8 {
         return if (self.windows) self.write_coff() else self.write_elf();
     }

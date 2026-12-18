@@ -986,11 +986,12 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     var xarena = mem.Arena.init(a);
     defer xarena.deinit();
     var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .all_external = work.x64 });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
+    if (work.x64) e.finish_x64(&xmod);
     if (work.x64) {
         work.x64_counts[unit] = e.x64_count;
         const reasons = mem.alloc(a, []const u8, e.x64_reasons.items.len);

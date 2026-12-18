@@ -190,6 +190,8 @@ pub const FnInfo = struct {
     c: ?*cabi.Lower = null, // extern 的 C 函数：按 C 的约定调
 };
 
+const X64Fn = struct { func: *llvm.Value, external: bool };
+
 // 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
 fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
     const e = ctx as *Emitter;
@@ -235,6 +237,7 @@ pub const Emitter = struct {
     slots: HashMap(*Type, []u32) = .{}, // 有 @align 的结构体：字段 → IR 里的元素下标
     x64_count: u32 = 0, // --backend=x64：自己的后端收了的函数
     x64_reasons: RawList([]const u8) = .{}, // 退回 LLVM 的原因（每个函数一条）
+    x64_fns: RawList(X64Fn) = .{}, // 自己的后端收了的函数（顺序同 x64object.Module 里的）
     globals: HashMap(*hir.Global, *llvm.Value) = .{},
     strings: HashMap([]const u8, *llvm.Value) = .{},
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
@@ -1846,8 +1849,28 @@ pub const Emitter = struct {
             return false;
         };
         self.x64_count += 1;
-        self.api.set_linkage(info.func, .external); // 体在自己的目标文件里
+        self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
+        self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
         return true;
+    }
+
+    // 一个模块生成完：自己的后端调了的 LLVM 那边的内部函数改成外部可见（hidden）；自己的函数里哪些要全局、哪些死了（object.finish）
+    pub fn finish_x64(self: *Emitter, xm: *x64object.Module) void {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        for name in xm.undefined_names() {
+            const z = self.z(name);
+            const v = self.api.get_named_function(self.m, z) ?? self.api.get_named_global(self.m, z) ?? continue;
+            if (self.api.is_declaration(v) != 0) continue;
+            const l = self.api.get_linkage(v);
+            if (l == .internal or l == .private) {
+                self.api.set_linkage(v, .external);
+                self.own_symbol(v);
+            }
+        }
+        const roots = mem.alloc(arena.allocator(), bool, self.x64_fns.items.len);
+        for x, i in self.x64_fns.items, [0..) { roots[i] = x.external or self.api.get_first_use(x.func) != null; }
+        xm.finish(roots);
     }
 
     fn x64_fallback(self: *Emitter, why: []const u8) void {
