@@ -30,7 +30,7 @@ const page_size: usize = 64 * 1024;
 const small_max: usize = 8192; // 再大的直接找系统
 const classes: usize = 32;
 const header: usize = 128; // 页头占的地方（块从这里开始）
-const arena_size: usize = if (builtin.arch == "wasm32") 16 * 1024 * 1024 else 256 * 1024 * 1024; // wasm：保留就是真的长线性内存（vm.wasm32.bsl），一个区小一些
+const arena_size: usize = if (builtin.arch == "wasm32") 16 * 1024 * 1024 else 256 * 1024 * 1024; // wasm：保留就是真的长线性内存（vm.bsl 的 wasm 那支），一个区小一些
 const arena_words: usize = arena_size / page_size / 64; // 位图的字数
 const keep_committed: usize = 64; // 还回来的页最多留这么多提交着的（4 MB），再多的把物理内存还给系统
 const freed_byte: u8 = 0xDD; // debug 档放回的块填的
