@@ -34,6 +34,8 @@ import std.core.time;
 import ..cinterop.cheader;
 import ..sema.hir;
 import ..bir.ir.{cache_version};
+import ..x64.object as x64object;
+import std.core.collections.{HashMap};
 import .fuzz;
 import .bare;
 
@@ -58,6 +60,7 @@ pub const Options = struct {
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
+    x64: bool = false, // --backend=x64：debug 档、x86_64 的 Linux 上按函数先试自己的后端（selfhost/x64），收不了的照旧走 LLVM
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -471,7 +474,9 @@ const Builder = struct {
             return false;
         };
         api.dispose_target_machine(probe);
-        var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
+        // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
+        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and opts.target.os == .linux and !opts.hot and !opts.coverage and opts.sanitize == 0;
+        var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64 };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
         }
@@ -831,6 +836,10 @@ const Work = struct {
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
     bir_logs: []RawList(u8) = &.{},
+    x64: bool = false, // 自己的后端（Options.x64，且是 debug 档、x86_64 的 Linux）
+    x64_objs: []?[]const u8 = &.{}, // 每个模块自己的后端出的目标文件（没有收得了的函数时是 null）
+    x64_counts: []u32 = &.{}, // 每个模块自己的后端收了的函数
+    x64_reasons: [][]const []const u8 = &.{}, // 每个模块退回 LLVM 的函数的原因（从 a 分配）
 };
 
 fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool {
@@ -839,6 +848,12 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     const results = mem.alloc(al, ?[]const u8, n);
     for *r in results { r.* = null; }
     work.results = results;
+    work.x64_objs = mem.alloc(al, ?[]const u8, n);
+    for *r in work.x64_objs { r.* = null; }
+    work.x64_counts = mem.alloc(al, u32, n);
+    for *r in work.x64_counts { r.* = 0; }
+    work.x64_reasons = mem.alloc(al, []const []const u8, n);
+    for *r in work.x64_reasons { r.* = &.{}; }
     if (work.opts.bir) {
         work.bir_logs = mem.alloc(al, RawList(u8), n);
         for *log in work.bir_logs { log.* = .{}; }
@@ -864,7 +879,41 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     for r in results {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
     }
+    for r in work.x64_objs {
+        if (r) |x| objs.push(al, x);
+    }
+    if (work.x64) x64_summary(work, al);
     return true;
+}
+
+// --backend=x64：收了几个函数、退回 LLVM 的几个，最常见的原因
+const Reason = struct { why: []const u8, n: u32 };
+
+fn x64_summary(work: *Work, al: mem.Allocator) void {
+    var counts = HashMap([]const u8, u32){};
+    defer counts.deinit(al);
+    var taken: u32 = 0;
+    var fallback: u32 = 0;
+    for k in work.x64_counts { taken += k; }
+    for rs in work.x64_reasons {
+        for r in rs {
+            fallback += 1;
+            const n = counts.get(r) ?? 0;
+            counts.put(al, r, n + 1);
+        }
+    }
+    var top = List(Reason).init(al);
+    defer top.deinit();
+    var it = counts.iter();
+    while (it.next()) |e| top.push(.{ .why = e.key, .n = e.value });
+    top.items.sort_by(|x, y| => x.n > y.n);
+    var text = List(u8).init(al);
+    defer text.deinit();
+    for e, i in top.items, [0..) {
+        if (i == 8) break;
+        text.append_slice(fmt.alloc_print(al, $" {e.why} ×{e.n};"));
+    }
+    io.eprintln($"x64: {taken} functions by the own backend, {fallback} by LLVM;{text.items}");
 }
 
 // 领模块的先后：一个线程时照模块的顺序；几个线程时按要生成的函数体（源码的长度，泛型实例各算一份）从大到小，一样大的照模块的顺序
@@ -933,11 +982,29 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    // 自己的后端：收得了的函数机器码进 xmod，LLVM 那边只留声明（emit.define）
+    var xarena = mem.Arena.init(a);
+    defer xarena.deinit();
+    var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .all_external = work.x64 });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
+    if (work.x64) {
+        work.x64_counts[unit] = e.x64_count;
+        const reasons = mem.alloc(a, []const u8, e.x64_reasons.items.len);
+        for r, i in e.x64_reasons.items, [0..) { reasons[i] = mem.dupe(a, u8, r); }
+        work.x64_reasons[unit] = reasons;
+        if (!xmod.empty()) {
+            const xo = fmt.alloc_print(a, $"{work.obj_dir}/{w.prog.units.items[unit].prefix}.x64.o");
+            io.write_atomic(io.blocking(), al, xo, xmod.write()) catch {
+                io.eprintln($"error: can't write {xo}");
+                return null;
+            };
+            work.x64_objs[unit] = xo;
+        }
+    }
     if (e.off_target.items.len != 0 or e.unsupported.items.len != 0) {
         for u in e.off_target.items { io.eprintln($"error[S033]: {path}: {u} (the target is {opts.target.name()})"); }
         for u in e.unsupported.items { io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}"); }
@@ -1430,6 +1497,7 @@ fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u
     if (cmd.len == 0 or !cmd.contains(placeholder)) return null;
     var text = List(u8).init(al);
     defer text.deinit();
+    defer text.deinit();
     for x in cmd {
         text.append_slice(x);
         text.push('\n');
@@ -1577,6 +1645,7 @@ fn reuse_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: *
 
 fn save_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: []const []const u8) void {
     var text = List(u8).init(al);
+    defer text.deinit();
     text.append_slice(fp);
     for o in objs {
         text.push('\n');
