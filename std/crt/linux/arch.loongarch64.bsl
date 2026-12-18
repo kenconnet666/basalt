@@ -96,30 +96,3 @@ export fn _Unwind_Backtrace(callback: ?*anyopaque, data: ?*anyopaque) void { // 
         \\b bs_fp_backtrace
     );
 }
-
-// ---------------------------------------------------------------- memcpy 这几个
-// 这个模块的函数带 "no-builtins"（运行时的模块）：循环不会被换成调它们自己
-
-export fn memcpy(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
-    for i in [0..n) { dst[i] = src[i]; }
-    return dst;
-}
-
-export fn memmove(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
-    if (#int_from_ptr(dst) <= #int_from_ptr(src)) {
-        for i in [0..n) { dst[i] = src[i]; }
-    } else {
-        var i = n;
-        while (i > 0) {
-            i -= 1;
-            dst[i] = src[i];
-        }
-    }
-    return dst;
-}
-
-export fn memset(dst: [*]u8, byte: i32, n: usize) [*]u8 {
-    const b = #trunc(u8, byte);
-    for i in [0..n) { dst[i] = b; }
-    return dst;
-}

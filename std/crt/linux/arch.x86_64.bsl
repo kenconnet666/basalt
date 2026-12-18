@@ -1,5 +1,5 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（x86_64）：系统调用号和陷入、线程指针、TLS 的布局、clone、进程入口、信号返回、
-//! memcpy 这几个。别的架构各一份（arch.<架构>.bsl），pub 的声明一样。参考 musl 的 arch/x86_64/、src/thread/x86_64/。
+//! 不链 C 库的 Linux 程序里和架构有关的（x86_64）：系统调用号和陷入、线程指针、TLS 的布局、clone、进程入口、信号返回。
+//! 别的架构各一份（arch.<架构>.bsl），pub 的声明一样。参考 musl 的 arch/x86_64/、src/thread/x86_64/。
 //! 系统调用号在 syscalls.x86_64.bsl
 
 import .syscalls.{Sys};
@@ -100,52 +100,3 @@ pub const fp_ra: i64 = 8;
 
 // vDSO 里的 clock_gettime
 pub const vdso_clock_gettime: []const u8 = "__vdso_clock_gettime";
-
-// ---------------------------------------------------------------- memcpy 这几个
-// System V 的调用约定：rdi、rsi、rdx，返回值在 rax。rep movsb / stosb：有 ERMS 的 CPU 上大块快，小块也过得去；
-// LLVM 把定长的小拷贝自己展开，调到这里的多是变长的
-
-@naked
-export fn memcpy(dst: [*]u8, src: [*]const u8, n: usize) void { // C 的原型返回 dst：汇编把它放进 rax
-    #asm(
-        \\movq %rdi, %rax
-        \\movq %rdx, %rcx
-        \\rep movsb
-        \\retq
-    );
-}
-
-// 重叠时：目标在源的后面就从后往前拷（方向标志拷完复位）
-@naked
-export fn memmove(dst: [*]u8, src: [*]const u8, n: usize) void { // 返回 dst（rax）
-    #asm(
-        \\movq %rdi, %rax
-        \\movq %rdx, %rcx
-        \\cmpq %rsi, %rdi
-        \\jbe 1f
-        \\leaq (%rsi,%rcx), %r8
-        \\cmpq %r8, %rdi
-        \\jae 1f
-        \\leaq -1(%rsi,%rcx), %rsi
-        \\leaq -1(%rdi,%rcx), %rdi
-        \\std
-        \\rep movsb
-        \\cld
-        \\retq
-        \\1:
-        \\rep movsb
-        \\retq
-    );
-}
-
-@naked
-export fn memset(dst: [*]u8, byte: i32, n: usize) void { // 返回 dst（rax）
-    #asm(
-        \\movq %rdi, %r8
-        \\movl %esi, %eax
-        \\movq %rdx, %rcx
-        \\rep stosb
-        \\movq %r8, %rax
-        \\retq
-    );
-}

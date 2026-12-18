@@ -1,4 +1,4 @@
-//! C 库的字符串函数。memcpy、memmove、memset 按架构在 arch.<架构>.bsl（x86_64 用 rep movsb）。
+//! C 库的字符串函数。memcpy、memmove、memset 在 memory.bsl（x86_64 用 rep movsb：memory.x86_64.bsl）。
 
 export fn strcmp(a: [*:0]const u8, b: [*:0]const u8) i32 {
     var i: usize = 0;
