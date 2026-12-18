@@ -2,7 +2,8 @@
 # 在 Linux（WSL 的 Debian 13）里构建 basalt、跑测试（同 build.ps1；docs/compiler.md 第 3 节）：
 #   bash build.sh [debug|release] [--test] [--slow] [--pgo] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试；
 #   --slow：另外跑慢的自查（test-cases --o2-again；用户 2026-12-17 定平时不跑）；
-#   --pgo：编译器本体按 PGO 编（docs/build.md 第 4.6 节），打发布的包、换种子以前用
+#   --pgo：编译器本体按 PGO 编（docs/build.md 第 4.6 节），打发布的包、换种子以前用；
+#   --llvm：编译器本体用 LLVM 的 release 档编（快，见下；--pgo 也走 LLVM）
 # 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/toolchain/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
 # 第一级再编自己出 build/<预设>/basalt-core（编得出来、能编自己才算数）和小客户端 build/<预设>/basalt。
 # 工具链是 tools/toolchain/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
@@ -12,6 +13,7 @@ config=debug
 test=0
 pgo=0
 slow=0
+llvm_core=0
 filter=""
 for a in "$@"; do
     case "$a" in
@@ -19,6 +21,7 @@ for a in "$@"; do
         --test) test=1 ;;
         --pgo) pgo=1 ;;
         --slow) slow=1 ;;
+        --llvm) llvm_core=1 ;;
         *) filter=$a ;;
     esac
 done
@@ -51,9 +54,12 @@ if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据
     use_pgo=("--pgo-use=$out/pgo")
     step "PGO: build with counters, train"
 fi
-# 正式的编译器照旧用 LLVM 的 release 档（--backend=llvm）：自己的后端编出的慢约六成；只靠自己的工具链也编得出，由 tools/check/bootstrap.py 看着
-"./build/$preset/basalt-stage1" build selfhost/main.bsl --release --backend=llvm -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
-"./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release --backend=llvm -o "build/$preset/basalt"
+# 编译器本体默认由自己的工具链编（release 档默认走自己的后端和链接器，toolchain.md 第 3 节的 ⑧）；--llvm、--pgo 用 LLVM 的
+# release 档（2026-12-18 量过：check selfhost 约 1.25 s，自己的后端编的约 2.2 s）
+backend=()
+if [ "$llvm_core" = 1 ] || [ "$pgo" = 1 ]; then backend=(--backend=llvm); fi
+"./build/$preset/basalt-stage1" build selfhost/main.bsl --release ${backend[@]+"${backend[@]}"} -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
+"./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release ${backend[@]+"${backend[@]}"} -o "build/$preset/basalt"
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then
     failed=0

@@ -323,7 +323,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 
 - 自己的后端收不了的函数照旧交给 LLVM（按函数混用）；release 档要求向量化的循环（`@vectorize(.require)`）、PGO、插桩的（覆盖率、消毒器、模糊测试）、热重载、“再过一遍 O2”的自查整个走 LLVM。
   不链 C 库的程序由自己的链接器链（ELF、PE 和 PDB），别的照旧 lld（toolchain.md 第 3 节的 ⑤⑥⑧）。
-  release 档改成默认走自己的后端是 2026-12-18（⑧）：自己的后端编出的编译器 `check selfhost` 2.4 s，LLVM 的 1.5 s；构建脚本编正式的编译器写明 `--backend=llvm`。
+  release 档改成默认走自己的后端是 2026-12-18（⑧），构建脚本编的编译器本体也默认由自己的后端和链接器编（`build.ps1 -Llvm` / `build.sh --llvm` 换回 LLVM，`-Pgo` 也走 LLVM）；同一天量过：自己的后端编出的编译器 `check selfhost` 约 2.2 s，LLVM 的约 1.25 s。
 
 - 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
 - LLVM 的 release 档的 ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
@@ -467,7 +467,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
     官方的 lldb 要 Python 3.14 的 libpython，配一份现成的 CPython 3.14（python-build-standalone），同 llvm-mingw 带着 `libpython3.14.dll`；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
   - 运行时的接口头文件（`basalt_rt.h`）、Tracy、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
-  - 编译器自己（Windows）用 mimalloc 换掉整个进程的 ucrt `malloc`（用户 2026-12-13 定换 LLVM 用的分配器）：`CMakeLists.txt` 按 v3.7.2 的源码包（钉了 SHA-256）编 `mimalloc.dll`、带上它自己的 `mimalloc-redirect.dll`，`build.ps1` 编 `basalt.exe` 时 `--preload=libmimalloc.dll.a:mi_version` 让它排在导入表的第一个（redirect 只接进程启动时就载上的，晚了不接；lld 按库的成员被拉进来的先后排导入表，`--preload` 在最前面放一个只引用那个符号的小目标文件、紧跟着导入库）。量过：selfhost 不用缓存的 debug 构建墙上 4.1 s → 3.4 s、CPU 少两成；release 档 CPU 少一成（release 档的大头是 lld 进程里的 ThinLTO，那边还没换）。
+  - LLVM 编的编译器（Windows，`-Llvm` / `-Pgo`）用 mimalloc 换掉整个进程的 ucrt `malloc`（用户 2026-12-13 定换 LLVM 用的分配器；basalt 自己的代码用进程堆，`check` 时量不出差别，自己的工具链编的编译器不预载）：`CMakeLists.txt` 按 v3.7.2 的源码包（钉了 SHA-256）编 `mimalloc.dll`、带上它自己的 `mimalloc-redirect.dll`，`build.ps1` 编 `basalt.exe` 时 `--preload=libmimalloc.dll.a:mi_version` 让它排在导入表的第一个（redirect 只接进程启动时就载上的，晚了不接；lld 按库的成员被拉进来的先后排导入表，`--preload` 在最前面放一个只引用那个符号的小目标文件、紧跟着导入库）。量过：selfhost 不用缓存的 debug 构建墙上 4.1 s → 3.4 s、CPU 少两成；release 档 CPU 少一成（release 档的大头是 lld 进程里的 ThinLTO，那边还没换）。
 - **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
   fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
 - 和 MSVC 编的东西在同一个进程里（别人的 DLL）：只经 C 接口 / COM 接口交互（这两种的调用约定和虚表布局两边一样）；内存谁分配谁释放，C++ 异常不跨边界。
