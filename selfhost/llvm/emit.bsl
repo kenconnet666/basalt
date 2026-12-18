@@ -247,6 +247,7 @@ pub const Options = struct {
     bir: ?*RawList(u8) = null, // --bir：本模块的 BIR 打在这里，所有工作线程结束后按模块顺序打印
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
+    export_all: bool = false, // release 档走自己的后端时退回 LLVM 的模块：函数、全局变量都外部可见（hidden；别的模块内联进去的代码会调到它们）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
     cpu: ?platform.Cpu = null, // --cpu= 的档：函数的 target-cpu（空的是目标的默认档）
     debug_info: bool = false, // 调试信息（debug.bsl）
@@ -1178,7 +1179,7 @@ pub const Emitter = struct {
             if (self.api.type_of(init) != self.api.global_get_value_type(gv)) gv = self.retype_global(g, gv, self.api.type_of(init));
             self.api.set_initializer(gv, init);
         }
-        if (!g.is_export and !g.used_outside and !self.opts.all_external and !self.opts.hot) self.api.set_linkage(gv, .internal);
+        if (!g.is_export and !g.used_outside and !self.opts.all_external and !self.opts.export_all and !self.opts.hot) self.api.set_linkage(gv, .internal);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
         // Windows LLJIT 用模拟 TLS，CodeView 的全局变量记录仍会引用原来的 TLS 符号。
         // 只排除这条路径上运行时内部的 TLS 记录，用户源码、AOT 的调试信息照旧。
@@ -1799,7 +1800,7 @@ pub const Emitter = struct {
     }
 
     fn external(self: *Emitter, f: *hir.Function) bool {
-        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
+        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external or self.opts.export_all;
     }
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {

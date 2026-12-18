@@ -39,6 +39,7 @@ pub const Env = struct {
     error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
     cconv: cconv.Cx, // C 的调用约定的分类（abi/cconv.bsl，不碰 LLVM）：照它放寄存器、栈
     cpu_features: []const []const u8 = &.{}, // 目标 CPU 档一定有的特性（platform.Cpu：fma 这些能直接用指令）
+    inline_body: ?*fn (*anyopaque, *hir.Function) ?*const ir.Function = null, // release 档：被调的能抄进来时给它的 BIR（unit.bsl），null 是不内联
 };
 
 pub const Where = struct { file: []const u8, line: u32 };
