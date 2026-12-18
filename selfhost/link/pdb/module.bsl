@@ -58,7 +58,15 @@ pub fn add_debug_s(m: *Module, a: mem.Allocator, data: []const u8, map: []const 
         const body = data[at + 8 .. at + 8 + len];
         switch (kind) {
             0xf1 => if (!add_symbols(m, a, body, map, why)) return false,
-            0xf2, 0xf6 => append_sub(&m.c13, a, kind, body),
+            0xf2 => append_sub(&m.c13, a, kind, body),
+            0xf6 => { // 内联的行号：每项开头是被内联的函数的 ID（IPI），也按对照表换
+                const start = m.c13.items.len + 8;
+                append_sub(&m.c13, a, kind, body);
+                if (!remap_inlinees(m.c13.items[start .. start + body.len], map)) {
+                    why.* = "bad inlinee lines";
+                    return false;
+                }
+            },
             0xf4 => { // 文件校验和：名字换成 /names 里的偏移
                 const start = m.c13.items.len + 8;
                 append_sub(&m.c13, a, kind, body);
@@ -123,6 +131,22 @@ fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32,
             mem.write(u32, m.symbols.items[open + 8 ..].ptr, here, .little); // 开头那条的 pEnd
         }
         at += 2 + len;
+    }
+    return true;
+}
+
+// 内联的行号表：签名（0 普通、1 带额外的文件），每项：函数的 ID、文件、行号（带额外文件的再跟个数和那么多个文件）
+fn remap_inlinees(body: []u8, map: []const u32) bool {
+    if (body.len < 4) return false;
+    const ex = mem.int_at(u32, body, 0, .little) == 1;
+    var at: usize = 4;
+    while (at + 12 <= body.len) {
+        if (!fix(body, at, map)) return false;
+        at += 12;
+        if (ex) {
+            if (at + 4 > body.len) return false;
+            at += 4 + 4 * mem.int_at(u32, body, at, .little) as usize;
+        }
     }
     return true;
 }
