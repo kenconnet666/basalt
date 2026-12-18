@@ -212,6 +212,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     }
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };
     defer b.deinit();
+    // 读 C 头文件翻好的缓存（cinterop/reader.bsl）：和目标文件的缓存放一起
+    b.reader.cache_dir = fmt.alloc_print(b.al(), $"{if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(b.al(), $"{opts.out_dir}/cache")}/cimport");
+    b.reader.stamp = compiler_stamp(b.al());
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
     if (!b.plan() or !b.generate()) return .{ .ok = false };

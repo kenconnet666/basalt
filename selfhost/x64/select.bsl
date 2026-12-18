@@ -1272,9 +1272,14 @@ pub const Sel = struct {
                 const d0 = self.cell_reg(id, 0) ?? Reg.rax;
                 self.a.lea(d0, Mem.global(self.env.module.string(s), 0));
                 self.put_cell(id, 0, d0);
-                const d1 = self.cell_reg(id, 1) ?? Reg.rax;
-                self.a.mov_ri(.q, d1, s.len as i64);
-                self.put_cell(id, 1, d1);
+                if (self.cell_reg(id, 1)) |d1| {
+                    self.a.mov_ri(.q, d1, s.len as i64);
+                } else if (self.slots[id] != 0 and s.len <= 0x7fffffff) {
+                    self.a.store_imm(.q, self.cell(id, 1), s.len as i32); // 长度直接写立即数
+                } else {
+                    self.a.mov_ri(.q, .rax, s.len as i64);
+                    self.put_cell(id, 1, .rax);
+                }
             },
             .fn_ref => |fd| {
                 const sig = ir.callback(v.ty) ?? return self.no("fn_ref type");
@@ -2094,7 +2099,13 @@ pub const Sel = struct {
                 self.get(.rax, src);
                 self.a.store(if (fl.double) .q else .d, m, .rax);
             },
-            .int => try self.store_int(m, t, self.in_reg(src, .rax)), // 分到寄存器的直接写出去
+            .int => { // 常量直接写立即数，分到寄存器的直接写出去
+                if (self.imm32(src)) |v| {
+                    self.a.store_imm(try self.mem_width(t), m, v);
+                    return;
+                }
+                try self.store_int(m, t, self.in_reg(src, .rax));
+            },
             .pair => |p| {
                 const parts = try self.pair_parts(t, p);
                 try self.store_int(m, parts.a_ty, self.cell_in_reg(src, 0, .rax));
