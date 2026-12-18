@@ -70,7 +70,10 @@ fn inlined(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
     if (!birinline.run(&bf, |c| => body(env.ctx, c), .{})) return false;
     var culprit: ?ir.Id = null;
-    const order = birverify.verify(&bf, &culprit) catch return false;
+    const order = birverify.verify(&bf, &culprit) catch |e| {
+        if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-unverified: {f.symbol}: {#error_name(e)} at {culprit ?? 0}"));
+        return false;
+    };
     bircse.run(&bf, order); // 校验以后（只看走得到的块）：抄进来的和调用方的之间也有重复的
     function(arena, env, &bf, f, order, name, true, &why) catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-failed: {f.symbol}: {why}"));
