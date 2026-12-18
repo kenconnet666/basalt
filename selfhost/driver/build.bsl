@@ -1098,9 +1098,9 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
 
 // 自己的后端（toolchain.md 第 3 节的 ⑤⑧）：x86_64 的 Linux、Windows 上 debug、release 档都默认走它（release 档在 BIR 上内联、
 // 跳转穿透、公共子表达式消除；--backend=llvm 换成 LLVM 的 O2 + ThinLTO，留作对拍和性能的参照）；
-// 插桩的（覆盖率、消毒器、模糊测试、PGO）、热重载、再过一遍 O2 的自查、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
+// 插桩的（覆盖率、消毒器、模糊测试、PGO）、热重载、再过一遍 O2 的自查、要 LLVM 的优化备注的（--remarks、LSP 的提示）、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
 fn own_backend(opts: Options) bool {
-    return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
+    return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
