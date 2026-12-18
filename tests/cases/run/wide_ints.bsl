@@ -42,7 +42,30 @@ fn narrow_u(a: u128) u64 { return a as u64; }
 fn narrow_i(a: i128) i64 { return a as i64; }
 fn to_signed(a: u128) i128 { return a as i128; }
 
+// 载荷是 128 位整数的可选值、错误联合（LLVM 那边是成对的 { i128, i1 }，按寄存器返回）
+fn maybe_div(a: u128, b: u128) ?u128 {
+    if (b == 0) return null;
+    return a / b;
+}
+
+fn must_div(a: u128, b: u128) !u128 {
+    if (b == 0) return error.DivideByZero;
+    return a / b;
+}
+
+fn use_maybe(a: u128, b: u128) u128 {
+    return maybe_div(a, b) ?? 7;
+}
+
+fn use_must(a: u128, b: u128) u128 {
+    return must_div(a, b) catch 9;
+}
+
 test "算得对" {
+    try #expect(use_maybe(0x30000000000000000, 3) == 0x10000000000000000);
+    try #expect(use_maybe(5, 0) == 7);
+    try #expect(use_must(0x30000000000000000, 0x10000000000000000) == 3);
+    try #expect(use_must(5, 0) == 9);
     try #expect(add_u(1512366075204170947332355369683137040, 79228162514264337589248983041) == 1512366154432333461596692958932120081);
     try #expect(sub_u(1512366075204170947332355369683137040, 79228162514264337589248983041) == 1512365995976008433068017780434153999);
     try #expect(sub_u(79228162514264337589248983041, 79228162514264337589248983041) == 0);

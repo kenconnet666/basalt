@@ -129,17 +129,17 @@ const Sel = struct {
             },
             .optional => |e| {
                 if (e.data == .pointer) return ptr_int;
-                return self.no("type");
+                return self.no("optional as an integer");
             },
             .error_union => |u| {
                 if (u.payload.data == .void_) return .{ .bits = 16, .signed = false };
-                return self.no("type");
+                return self.no("error union as an integer");
             },
             .struct_ => |s| {
                 const bt = s.backing ?? return self.no("struct");
                 return self.int_kind(bt);
             },
-            else => return self.no("type"),
+            else => return self.no(fmt.alloc_print(self.arena.allocator(), $"type {#tag_name(t.data)}")),
         }
     }
 
@@ -151,13 +151,22 @@ const Sel = struct {
             .optional => |e| {
                 if (e.data == .pointer) return .{ .int = ptr_int };
                 if (self.int_kind(e)) |k| return .{ .pair = .{ .a = k, .b = .{ .bits = 1, .signed = false }, .a_ty = e, .b_ty = t } } else |_| {}
-                if ((try self.kind_of(e)) == .float) return self.no("optional float"); // 载荷收得了才行；浮点的是成对的（emit.cat）
+                // 载荷收得了才行；载荷是浮点、128 位整数的在 emit.cat 里是成对的（{ 载荷, i1 }，按寄存器传、返回），不是聚合
+                switch (try self.kind_of(e)) {
+                    .float => return self.no("optional float"),
+                    .pair => if (types.int_repr(e) != null) return self.no("optional of a 128-bit integer"),
+                    else => {},
+                }
                 return self.agg_kind(t);
             },
             .error_union => |u| {
                 if (u.payload.data == .void_) return .{ .int = .{ .bits = 16, .signed = false } };
                 if (self.int_kind(u.payload)) |k| return .{ .pair = .{ .a = k, .b = .{ .bits = 16, .signed = false }, .a_ty = u.payload, .b_ty = t } } else |_| {}
-                if ((try self.kind_of(u.payload)) == .float) return self.no("error union of a float");
+                switch (try self.kind_of(u.payload)) {
+                    .float => return self.no("error union of a float"),
+                    .pair => if (types.int_repr(u.payload) != null) return self.no("error union of a 128-bit integer"),
+                    else => {},
+                }
                 return self.agg_kind(t);
             },
             .float => |fk| {
@@ -2093,12 +2102,28 @@ const Sel = struct {
         }
     }
 
-    // C 的调用约定：一个格的标量和 basalt 的一样传；成对的、结构体这些不一样（cabi），先不收
+    // C 的调用约定（cabi）：一个格的标量和 basalt 的一样传。切片、接口、Fn 在 C 里是两个指针宽的记录：SysV 上两个整数寄存器都够时
+    // 放两个寄存器、返回在 rax、rdx，和 basalt 的一样；只剩一个寄存器时 C 整个放栈上（那个寄存器留给后面的），basalt 的拆开放，不一样，不收。
+    // Win64 上超过 8 字节的记录按地址传；别的成对的（可选值、错误联合）、结构体的布局也不一样，先不收
     fn c_scalars(self: *Sel, ft: types.FnInfo) !void {
+        var used: usize = 0;
         for p in ft.params {
-            if (cells(try self.kind_of(p)) != 1) return self.no("C call with a pair argument");
+            const k = try self.kind_of(p);
+            if (k == .float) continue;
+            if (cells(k) == 1) {
+                used += 1;
+                continue;
+            }
+            if (!self.c_record_pair(p)) return self.no("C call with a pair argument");
+            if (used + 2 <= sysv_args.len) used += 2 else if (used + 1 == sysv_args.len) return self.no("C call with a pair argument split across registers");
         }
-        if (ft.ret.data != .void_ and ft.ret.data != .noreturn and cells(try self.kind_of(ft.ret)) != 1) return self.no("C call with a pair result");
+        if (ft.ret.data == .void_ or ft.ret.data == .noreturn) return;
+        const rk = try self.kind_of(ft.ret);
+        if (cells(rk) != 1 and !self.c_record_pair(ft.ret)) return self.no("C call with a pair result");
+    }
+
+    fn c_record_pair(self: *Sel, t: *Type) bool {
+        return !self.env.windows and (t.data == .slice or t.data == .interface_ or t.data == .closure);
     }
 
     // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)（同 bir.err_trace）
