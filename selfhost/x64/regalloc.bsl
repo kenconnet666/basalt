@@ -1,16 +1,16 @@
 // 寄存器分配（toolchain.md 第 3 节的 ⑤，plan.md 记着做法）：BIR 的临时值分到被调用方保存的寄存器（跨调用不用溢出，不和选指令用的临时寄存器打架），
 // 分不到的照旧用槽。做法：按生成的先后把块排成一列、每个值和每个块的结尾编号；数据流算每个块进出时活着的值；一个值的区间是
 // 它的定义、各处使用、它活着进出的块的整段的外包（没有空洞，保守但对）；按区间的开头排、线性扫描，寄存器不够时让结尾最远的那个回到槽里。
-// 只分 select 说可以的值（单个格的整数、没有地址被拿走的这些，由 can 决定）。
+// 只分 select 说可以的值（cells：0 不分；1 是单个格的整数；2 是成对的值（切片、可选值……），要两个寄存器，一起分、一起放）。
 import std.core.mem;
 import std.core.collections.{List, RawList};
 import basalt.bir.ir;
 import .encode.{Reg};
 
-// 每个值分到的寄存器（null 是用槽）
-pub const Result = struct { regs: []?Reg, used: []const Reg };
+// 每个值分到的寄存器（null 是用槽）；成对的值第二格的在 regs2
+pub const Result = struct { regs: []?Reg, regs2: []?Reg, used: []const Reg };
 
-pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const Reg, can: Fn(ir.Id) bool) Result {
+pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const Reg, cells: Fn(ir.Id) u32) Result {
     const n = f.values.items.len;
     const nb = f.blocks.items.len;
     const words = (n + 63) / 64;
@@ -102,12 +102,21 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
     }
     // 线性扫描
     const regs = mem.alloc(a, ?Reg, n);
+    const regs2 = mem.alloc(a, ?Reg, n);
     for *r in regs { r.* = null; }
+    for *r in regs2 { r.* = null; }
+    const width = mem.alloc(a, u32, n);
     var cand = List(ir.Id).init(a);
     defer cand.deinit();
     for b in order {
-        for p in f.blocks.items[b].params.items { if (can(p)) cand.push(p); }
-        for id in f.blocks.items[b].body.items { if (can(id)) cand.push(id); }
+        for p in f.blocks.items[b].params.items {
+            width[p] = cells(p);
+            if (width[p] != 0) cand.push(p);
+        }
+        for id in f.blocks.items[b].body.items {
+            width[id] = cells(id);
+            if (width[id] != 0) cand.push(id);
+        }
     }
     var active = List(ir.Id).init(a); // 按结尾排
     defer active.deinit();
@@ -126,11 +135,13 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
             const x = active.items[j];
             if (last[x] < first[v]) {
                 free.push(regs[x].!);
+                if (regs2[x]) |r2| free.push(r2);
                 _ = active.remove(j);
             } else j += 1;
         }
+        if (width[v] == 2) continue; // 成对的在单格的分完以后再分（pair_pass）
         // 拷贝一类的值（同样的一个格）优先要源的寄存器：源正好死在这里就直接接过来，空着就从空的里拿——拷贝成了同一个寄存器，选指令时省掉 mov
-        if (copy_of(f, v)) |h| if (can(h)) if (regs[h]) |r| {
+        if (copy_of(f, v)) |h| if (width[h] == 1) if (regs[h]) |r| {
             if (last[h] <= first[v] and active.items.contains(h)) {
                 _ = active.remove(index_of(active.items, h));
                 regs[v] = r;
@@ -148,15 +159,16 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
             regs[v] = r;
             if (!used.items.contains(r)) used.push(r);
             insert_by_end(&active, v, last);
-        } else if (active.items.len != 0 and last[active.items[active.items.len - 1]] > last[v]) {
-            // 结尾最远的那个让出来（回到槽里）
+        } else if (active.items.len != 0 and last[active.items[active.items.len - 1]] > last[v] and width[active.items[active.items.len - 1]] == 1) {
+            // 结尾最远的那个（一个格的）让出来（回到槽里）
             const spill = active.pop().!;
             regs[v] = regs[spill];
             regs[spill] = null;
             insert_by_end(&active, v, last);
         }
     }
-    return .{ .regs, .used = used.to_owned_slice() };
+    pair_pass(a, cand.items, width, first, last, pool, regs, regs2, &used);
+    return .{ .regs, .regs2, .used = used.to_owned_slice() };
 }
 
 // 只是把一个值换个类型、换个名字的指令：给出源（同 select 里 copy 的那些；select 也拿它让 pair、agg 和源共用槽）
@@ -174,6 +186,45 @@ fn index_of(xs: []const $T, x: T) usize {
         if (y == x) return i;
     }
     return xs.len;
+}
+
+// 成对的值（要两个寄存器）排在单格的后面：先分单格的（量过：一起线性扫描时成对的先占了寄存器，没分到的整数多了三倍，指令反而多）。
+// 每个寄存器记下占着它的区间，按开头的先后给每个成对的值找两个在它整个区间里都空着的
+fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: []const u32, last: []const u32, pool: []const Reg, regs: []?Reg, regs2: []?Reg, used: *List(Reg)) void {
+    const Span = struct { lo: u32, hi: u32 };
+    const busy = mem.alloc(a, RawList(Span), pool.len);
+    for *b in busy { b.* = .{}; }
+    for v in cand {
+        if (width[v] != 1) continue;
+        const r = regs[v] ?? continue;
+        busy[index_of(pool, r)].push(a, .{ .lo = first[v], .hi = last[v] });
+    }
+    for v in cand {
+        if (width[v] != 2) continue;
+        var got: [2]usize = undefined;
+        var n: usize = 0;
+        for k in [0..pool.len) {
+            if (n == 2) break;
+            var clear = true;
+            for s in busy[k].items {
+                if (!(s.hi < first[v] or last[v] < s.lo)) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) {
+                got[n] = k;
+                n += 1;
+            }
+        }
+        if (n < 2) continue;
+        regs[v] = pool[got[0]];
+        regs2[v] = pool[got[1]];
+        for k in got {
+            busy[k].push(a, .{ .lo = first[v], .hi = last[v] });
+            if (!used.items.contains(pool[k])) used.push(pool[k]);
+        }
+    }
 }
 
 fn insert_by_end(active: *List(ir.Id), v: ir.Id, last: []const u32) void {

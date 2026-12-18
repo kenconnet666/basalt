@@ -113,6 +113,7 @@ pub const Sel = struct {
     sret_slot: i32 = 0, // 返回聚合时调用方给的地址存在这
     prologue: Prologue = undefined,
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
+    regs2: []?Reg = &.{}, // 成对的值第二格分到的寄存器
     current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
     c_sig: ?cconv.Sig = null, // 给 C 调的转接函数（centry.bsl）：入口、返回照 C 的约定
@@ -332,16 +333,19 @@ pub const Sel = struct {
         for v in f.values.items {
             if (v.op == .call and c_target(v.op.call)) copies = #max(copies, c_needs(self, v.op.call).scratch);
         }
-        // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
+        // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数，成对的值（pair_in_regs 说可以的）两格各一个；
+        // 用到的被调用方保存的寄存器在帧里各占一格
         self.count_uses(al);
         if (regs_enabled()) {
             const taken = self.address_taken();
             const kinds = self.kinds;
             const consts = self.consts;
+            const pairs = self.pairs_in_regs(taken);
             // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
-            const ra = regalloc.allocate(al, f, order, pool, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
+            const ra = regalloc.allocate(al, f, order, pool, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
+            self.regs2 = ra.regs2;
             if (stats_on()) self.print_stats(taken);
             self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
@@ -837,7 +841,7 @@ pub const Sel = struct {
             self.a.mov_ri(.q, r, v);
             return;
         };
-        if (self.reg_of(id)) |home| {
+        if (self.cell_reg(id, i)) |home| {
             if (r == home) return;
             if (self.mirror_pos == self.a.pos() and self.a.bound_at != self.a.pos() and self.mirror_home == home and self.mirror_src == r) return;
             self.a.mov_rr(.q, r, home);
@@ -861,7 +865,7 @@ pub const Sel = struct {
     }
 
     pub fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
-        if (self.reg_of(id)) |home| {
+        if (self.cell_reg(id, i)) |home| {
             if (r != home) {
                 self.a.mov_rr(.q, home, r);
                 self.mirror_pos = self.a.pos();
@@ -878,10 +882,23 @@ pub const Sel = struct {
         self.held_disp = m.disp;
     }
 
-    // 分到寄存器的值的寄存器
+    // 分到寄存器的值的寄存器（一个格的值；成对的值的第一格）
     pub fn reg_of(self: *const Sel, id: ir.Id) ?Reg {
         if (self.regs.len == 0) return null;
         return self.regs[id];
+    }
+
+    // 值的第 i 格分到的寄存器（成对的值两格各一个，regalloc 一起分）
+    pub fn cell_reg(self: *const Sel, id: ir.Id, i: u32) ?Reg {
+        if (self.regs.len == 0) return null;
+        return if (i == 0) self.regs[id] else self.regs2[id];
+    }
+
+    // 分到寄存器的成对的值写回它的两格（直接拿槽当内存用的地方：C 的实参、按字节的 bit_cast）
+    pub fn sync_pair(self: *Sel, id: ir.Id) void {
+        for i in [0..2) {
+            if (self.cell_reg(id, i as u32)) |r| self.a.store(.q, self.cell(id, i as u32), r);
+        }
     }
 
     // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
@@ -908,6 +925,25 @@ pub const Sel = struct {
                 .slot, .array, .optional => |b| out[b] = true,
                 .variant => |vb| out[vb.parent] = true,
                 else => {},
+            }
+        }
+        return out;
+    }
+
+    // 能分寄存器的成对的值：两格都是整数（第一格是浮点的走 xmm，不分）、不是 128 位的整数（按段算，直接读写槽）、没被取地址、
+    // 槽没和别的值共用（share_slots：共用的拷贝不生成，分了寄存器就对不上了）
+    fn pairs_in_regs(self: *Sel, taken: []const bool) []bool {
+        const n = self.f.values.items.len;
+        const out = mem.alloc(self.arena.allocator(), bool, n);
+        for i in [0..n) {
+            const k = self.kinds[i];
+            out[i] = k == .pair and k.pair.fa == null and wide(self, i) == null and !taken[i] and self.slots[i] != 0;
+        }
+        for i in [0..n) {
+            const from = regalloc.copy_of(self.f, i) ?? continue;
+            if (self.kinds[i] == .pair and self.kinds[from] == .pair and self.slots[i] == self.slots[from]) {
+                out[i] = false;
+                out[from] = false;
             }
         }
         return out;
@@ -952,7 +988,7 @@ pub const Sel = struct {
 
     // 整个值从一个槽拷到另一个（同样的形状）；共用一块槽的（share_slots）什么都不用做
     fn copy(self: *Sel, dst: ir.Id, src: ir.Id) void {
-        if ((self.kinds[dst] == .agg or self.kinds[dst] == .pair) and self.slots[dst] != 0 and self.slots[dst] == self.slots[src]) return;
+        if ((self.kinds[dst] == .agg or self.kinds[dst] == .pair) and self.slots[dst] != 0 and self.slots[dst] == self.slots[src] and self.cell_reg(dst, 0) == null and self.cell_reg(src, 0) == null) return;
         if (self.kinds[dst] == .agg) {
             self.copy_bytes(self.storage(dst), self.storage(src), self.kinds[dst].agg.size);
             return;
@@ -965,6 +1001,20 @@ pub const Sel = struct {
             self.a.store_imm(.q, self.cell(dst, 0), v);
             return;
         };
+        if (cells(self.kinds[dst]) == 2) {
+            // 目标在寄存器里、源的第二格不在目标的第一个寄存器里：直接读进去（先写的那个不会盖掉还没读的）
+            if (self.cell_reg(dst, 0)) |d0| if (self.cell_reg(dst, 1)) |d1| if (self.cell_reg(src, 1) == null or self.cell_reg(src, 1).! != d0) {
+                self.get_cell(d0, src, 0);
+                self.get_cell(d1, src, 1);
+                return;
+            };
+            // 不然两格都读出来再写：块参数的两个寄存器可能正好是实参的那两个对调
+            self.get_cell(.rax, src, 0);
+            self.get_cell(.rcx, src, 1);
+            self.put_cell(dst, 0, .rax);
+            self.put_cell(dst, 1, .rcx);
+            return;
+        }
         for i in [0..cells(self.kinds[dst])) {
             self.get_cell(.rax, src, i as u32);
             self.put_cell(dst, i as u32, .rax);
@@ -1969,12 +2019,12 @@ pub const Sel = struct {
                 try self.load_int(d, t, k, m);
                 self.put(id, d);
             },
-            .pair => |p| {
+            .pair => |p| { // 两格都读出来再写：m 的基址可能就是结果分到的寄存器（地址并进来时指针的区间在地址那里就结束了）
                 const parts = try self.pair_parts(t, p);
                 try self.load_int(.rax, parts.a_ty, p.a, m);
+                try self.load_int(.rcx, parts.b_ty, p.b, .{ .base = m.base, .disp = m.disp + parts.b_at });
                 self.put_cell(id, 0, .rax);
-                try self.load_int(.rax, parts.b_ty, p.b, .{ .base = m.base, .disp = m.disp + parts.b_at });
-                self.put_cell(id, 1, .rax);
+                self.put_cell(id, 1, .rcx);
             },
             else => return self.no("load of an aggregate"),
         }
@@ -3349,10 +3399,10 @@ pub const Sel = struct {
     }
 
     // 一个值放在哪：分到的寄存器，或者槽里的一段字节；常量、局部变量的存储（值是地址，现算）不占地方
-    const Place2 = union(enum) { none, reg: Reg, mem: struct { at: i32, len: i32 } };
+    const Place2 = union(enum) { none, reg: Reg, regs: [2]Reg, mem: struct { at: i32, len: i32 } };
 
     fn place_of(self: *Sel, id: ir.Id) Place2 {
-        if (self.reg_of(id)) |r| return .{ .reg = r };
+        if (self.reg_of(id)) |r| return if (self.regs2[id]) |r2| .{ .regs = .{ r, r2 } } else .{ .reg = r };
         if (self.const_of(id) != null or self.kinds[id] == .frame or self.slots[id] == 0) return .none;
         const k = self.kinds[id];
         const len: i32 = if (k == .agg) #max(k.agg.size, 1) as i32 else (bytes(k) as i32);
@@ -3364,9 +3414,19 @@ pub const Sel = struct {
         const a = self.place_of(dst);
         const b = self.place_of(src);
         return switch (a) {
-            .reg => |r| b == .reg and b.reg == r,
+            .reg => |r| holds(b, r),
+            .regs => |rs| holds(b, rs[0]) or holds(b, rs[1]),
             .mem => |m| b == .mem and m.at < b.mem.at + b.mem.len and b.mem.at < m.at + m.len,
             .none => false,
+        };
+    }
+
+    // p 占着寄存器 r
+    fn holds(p: Place2, r: Reg) bool {
+        return switch (p) {
+            .reg => |x| x == r,
+            .regs => |xs| xs[0] == r or xs[1] == r,
+            else => false,
         };
     }
 
@@ -3376,6 +3436,7 @@ pub const Sel = struct {
         const b = self.place_of(src);
         return switch (a) {
             .reg => |r| b == .reg and b.reg == r,
+            .regs => |rs| b == .regs and b.regs[0] == rs[0] and b.regs[1] == rs[1],
             .mem => |m| b == .mem and b.mem.at == m.at and b.mem.len == m.len,
             .none => false,
         };
