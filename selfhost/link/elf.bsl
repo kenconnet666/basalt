@@ -1,11 +1,13 @@
-// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序——几个 ELF 的可重定位目标文件（LLVM 出的、
-// 自己的后端出的）链成静态的可执行文件，同 lld 的 `-static -no-pie --eh-frame-hdr`（参考 lld/ELF、mold）。
-// 做的事：读目标文件；COMDAT 组按名字只留第一个；全局符号强的优先、重复的强定义报错、没定义的弱符号是 0；
-// 按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；RELRO：.tdata / .tbss、.data.rel.ro、.got；可写：.data、.bss），
-// 调试信息的节接在后面、不进内存；做重定位（GOT 是静态的一张表）；生成 .eh_frame_hdr；写节表和符号表（调试器、栈回溯用）。
-// 给了共享库（Options.libs）时出动态的可执行文件（dynamic.bsl：导入、PLT、COPY、合成的 _start）。
-// 不认的（归档、别的重定位、.init_array 这些）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义、放不下）是 error.link_failed，
-// 说明在 why 里。
+// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上的程序——几个 ELF 的可重定位目标文件（LLVM 出的、自己的后端出的、
+// clang 编的 C / C++）链成可执行文件，同 lld 的 `-no-pie --eh-frame-hdr`（参考 lld/ELF、mold）。
+// 做的事：读目标文件；静态库（.a）按符号表按需取成员（pull_archives）；COMDAT 组按名字只留第一个；全局符号强的优先、
+// 重复的强定义报错、没定义的弱符号是 0；按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；
+// RELRO：.tdata / .tbss、.data.rel.ro、.got；可写：.data、.bss），调试信息的节接在后面、不进内存；做重定位（GOT 是静态的一张表；
+// C / C++ 的 TLS 的 general-dynamic、local-dynamic、initial-exec 改写成 local-exec，同 lld 的 relaxTls*ToLe）；
+// 生成 .eh_frame_hdr；写节表和符号表（调试器、栈回溯用）。
+// 给了共享库（Options.libs）时出动态的可执行文件（dynamic.bsl：导入、PLT、COPY、合成的 _start、.init_array / .fini_array）。
+// 不认的（别的重定位、共享库里的线程局部变量、静态链接时的 .init_array 这些）报 error.unsupported，构建退回 lld；
+// 真的错（找不到符号、重复定义、放不下）是 error.link_failed，说明在 why 里。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
@@ -324,6 +326,7 @@ pub const Linker = struct {
         if (n == ".bss" or n.starts_with(".bss.")) return ".bss";
         // 构造函数表：动态链接时 libc 按 DT_INIT_ARRAY 调（dynamic.bsl）；静态的没有调它的启动代码
         if (s.kind == 14 and self.dyn != null) return ".init_array";
+        if (s.kind == 15 and self.dyn != null) return ".fini_array"; // 析构函数表：libc 在 exit 时按 DT_FINI_ARRAY 调
         // 别的（@section 写的名字）：自成一节，按标志放进可执行 / 可写 / 只读的段；线程局部的、要启动代码跑的（.init_array 这些）不认
         if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16) return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
         return n;
@@ -469,6 +472,7 @@ pub const Linker = struct {
                 const out = self.outs.items()[s.out];
                 const debug = out.seg == .debug;
                 var k: usize = 0;
+                var skip_call = false; // 上一条是改写过的 TLSGD / TLSLD：它后面调 __tls_get_addr 的那条不要了
                 while (k + 24 <= s.rela.len) : (k += 24) {
                     const r_off = mem.read(u64, s.rela.ptr + k, .little);
                     const info = mem.read(u64, s.rela.ptr + k + 8, .little);
@@ -476,6 +480,13 @@ pub const Linker = struct {
                     const t = #trunc(u32, info);
                     const si = #trunc(u32, info >> 32);
                     if (t == 0) continue;
+                    if (skip_call) {
+                        skip_call = false;
+                        if (si < o.syms.len and o.syms[si].name == "__tls_get_addr") {
+                            if (t != 4 and t != 2) return self.unsupported(fmt.alloc_print(al, $"{o.path}: __tls_get_addr called through relocation type {t}"));
+                            continue;
+                        }
+                    }
                     if (r_off >= s.size) continue; // .eh_frame 去掉的结束记录那段
                     const loc = (out.offset + s.off + r_off) as usize;
                     const p = out.addr + s.off + r_off;
@@ -499,7 +510,47 @@ pub const Linker = struct {
                         },
                         11 => try self.put32s(buf, loc, sv +% a, o, si), // 32S
                         23 => try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a, o, si), // TPOFF32（local-exec）
-                        21 => try self.put32s(buf, loc, sv -% self.tls_start +% a, o, si), // DTPOFF32
+                        // DTPOFF32：调试信息里是相对模块 TLS 块的开头；机器码里跟着改写成 local-exec 的 TLSLD（rax 是线程指针），是 TPOFF
+                        21 => try self.put32s(buf, loc, if (debug) sv -% self.tls_start +% a else (sv -% self.tls_start) -% self.tls_size +% a, o, si),
+                        // C / C++ 的目标文件（-fPIC 的静态库）里别的 TLS 模型：可执行文件里改写成 local-exec（同 lld 的 relaxTls*ToLe）
+                        19 => { // TLSGD：66 48 8d 3d <x@tlsgd>; 66 66 48 e8 <__tls_get_addr> → mov %fs:0,%rax; lea x@tpoff(%rax),%rax
+                            if (loc < 4 or loc + 12 > buf.len or buf[loc - 4] != 0x66 or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSGD sequence"));
+                            const seq = [_]u8{ 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80, 0, 0, 0, 0 };
+                            mem.copy(buf[loc - 4 .. loc + 12], &seq);
+                            try self.put32s(buf, loc + 8, (sv -% self.tls_start) -% self.tls_size +% a +% 4, o, si); // 原来是相对 rip 的：补回加数里的 -4
+                            skip_call = true;
+                        },
+                        20 => { // TLSLD：48 8d 3d <x@tlsld>; e8 <__tls_get_addr> → 66 66 66 mov %fs:0,%rax
+                            if (loc < 3 or loc + 9 > buf.len or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSLD sequence"));
+                            const seq = [_]u8{ 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0 };
+                            mem.copy(buf[loc - 3 .. loc + 9], &seq);
+                            skip_call = true;
+                        },
+                        22 => { // GOTTPOFF：mov / add x@gottpoff(%rip),%reg → mov $tpoff,%reg / lea tpoff(%reg),%reg
+                            if (loc < 3) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            const rex = buf[loc - 3];
+                            const opc = buf[loc - 2];
+                            const reg = (buf[loc - 1] >> 3) & 7;
+                            if ((rex != 0x48 and rex != 0x4c) or buf[loc - 1] & 0xc7 != 0x05) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            if (opc == 0x8b) { // mov：mov $imm32, %reg（REX.B 跟着原来的 REX.R）
+                                buf[loc - 3] = if (rex == 0x4c) 0x49 else 0x48;
+                                buf[loc - 2] = 0xc7;
+                                buf[loc - 1] = 0xc0 | reg;
+                            } else if (opc == 0x03) { // add：lea imm32(%reg),%reg；rsp、r12 要 SIB 装不下，改成 add $imm32
+                                if (reg == 4) {
+                                    buf[loc - 3] = if (rex == 0x4c) 0x49 else 0x48;
+                                    buf[loc - 2] = 0x81;
+                                    buf[loc - 1] = 0xc4;
+                                } else {
+                                    buf[loc - 3] = if (rex == 0x4c) 0x4d else 0x48;
+                                    buf[loc - 2] = 0x8d;
+                                    buf[loc - 1] = 0x80 | (reg << 3) | reg;
+                                }
+                            } else return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF instruction"));
+                            try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a +% 4, o, si);
+                        },
                         17 => mem.write(u64, buf.ptr + loc, sv -% self.tls_start +% a, .little), // DTPOFF64（调试信息里的线程局部变量）
                         9, 41, 42 => { // GOTPCREL、GOTPCRELX、REX_GOTPCRELX：静态的 GOT
                             const slot = self.got.get(self.sym_key(oi as u32, si)).!;
