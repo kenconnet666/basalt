@@ -716,7 +716,7 @@ pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u
 
 import std.core.testing;
 
-// tools/compress_fixtures.py 用 zlib 压的：解出来的长度和 CRC32
+// tools/gen/compress_fixtures.py 用 zlib 压的：解出来的长度和 CRC32
 const Fixture = struct {
     data: []const u8,
     container: Container,

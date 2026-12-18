@@ -1,8 +1,8 @@
 //*
 libclang 的 C 接口（读 C 头文件用，cimport.bsl）：只绑用到的几十个，运行时按名字从库里取（同 llvm/llvm.bsl 载 libLLVM）。
 布局、值照 clang-c/Index.h（LLVM 23.1.7）；libclang 的 C 接口是稳定的 ABI，升级 LLVM 时对一遍这里用到的。
-库在哪：Windows 是工具链里的 llvm-sdk-<版本>/bin/libclang.dll（官方包里的，tools/toolchain.ps1 -Sdk 解出来：llvm-mingw 只带 C++ 接口的
-libclang-cpp），Linux 是官方包的 lib/libclang.so（tools/toolchain.sh 装的那个）。
+库在哪：Windows 是工具链里的 llvm-sdk-<版本>/bin/libclang.dll（官方包里的，tools/toolchain/toolchain.ps1 -Sdk 解出来：llvm-mingw 只带 C++ 接口的
+libclang-cpp），Linux 是官方包的 lib/libclang.so（tools/toolchain/toolchain.sh 装的那个）。
 C 的枚举翻成整数和常量（libclang 会给出这里没列的值）。
 *//
 
@@ -13,7 +13,7 @@ import std.sys;
 import std.core.mem;
 import std.core.fmt;
 
-pub const version = "23.1.7"; // 和工具链里的 LLVM 一样（tools/toolchain.ps1）
+pub const version = "23.1.7"; // 和工具链里的 LLVM 一样（tools/toolchain/toolchain.ps1）
 
 pub const TranslationUnit = struct {};
 

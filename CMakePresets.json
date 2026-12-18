@@ -36,7 +36,7 @@
     },
     {
       "name": "linux-debug",
-      "displayName": "Linux debug（LLVM 23.1.7 官方包，tools/toolchain.sh）",
+      "displayName": "Linux debug（LLVM 23.1.7 官方包，tools/toolchain/toolchain.sh）",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux-debug",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
@@ -48,7 +48,7 @@
     },
     {
       "name": "macos-debug",
-      "displayName": "macOS debug（Apple Silicon；LLVM 23.1.5 官方包，tools/toolchain.sh）",
+      "displayName": "macOS debug（Apple Silicon；LLVM 23.1.5 官方包，tools/toolchain/toolchain.sh）",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/macos-debug",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },

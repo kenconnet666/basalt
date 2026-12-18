@@ -1,5 +1,5 @@
 //*
-HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写，不逐行照搬）。LLVM 经它的 C 接口：llvm.bsl 是 tools/gen_llvm_c.py
+HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写，不逐行照搬）。LLVM 经它的 C 接口：llvm.bsl 是 tools/gen/llvm_c.py
 照 SDK 的头文件生成的绑定，运行时从库里按名字取函数（同下面载 basalt.dll 的 Ext）。
 
 照 clang -O0 的样子生成（docs/llvm.md 第 7 节）：局部变量都在入口块的栈槽里（SROA / mem2reg 收拾），不造聚合类型的值（结构体、数组按地址处理，
@@ -82,7 +82,7 @@ pub const Llvm = struct {
     }
 };
 
-// C++ 的薄层（include/basalt.h 的“LLVM 的补充”，native/）：llvm-c 没有的几样
+// C++ 的薄层（native/basalt.h 的“LLVM 的补充”，native/）：llvm-c 没有的几样
 pub const Ext = struct {
     thin_bitcode: *fn (*llvm.Module) ?*llvm.MemoryBuffer, // ThinLTO 的“目标文件”：带摘要的 bitcode
     fuzzer_coverage: *fn (*llvm.Module) void, // libFuzzer 要的 SanitizerCoverage
@@ -98,9 +98,9 @@ pub const Ext = struct {
     hot_prepare: *fn (*llvm.Module) void,
     hot_fingerprints: *fn (*llvm.Module) ?[*:0]u8,
     hot_make_patch: *fn (*llvm.Module, [*:0]const u8) void,
-    // 模块的 context 上的诊断处理：收优化备注（remark）、LLVM 报的错和警告（error，后端、内联汇编）；都为 null 时换回默认的（include/basalt.h）
+    // 模块的 context 上的诊断处理：收优化备注（remark）、LLVM 报的错和警告（error，后端、内联汇编）；都为 null 时换回默认的（native/basalt.h）
     diagnostics: *fn (*llvm.Module, ?RemarkSink, ?ErrorSink, ?*anyopaque) void,
-    // --time-trace（LLVM 的 time trace；include/basalt.h）：每个线程 begin（1：这个线程是这次开始记的）、成对的 scope、线程退出前 thread_end、主线程 write
+    // --time-trace（LLVM 的 time trace；native/basalt.h）：每个线程 begin（1：这个线程是这次开始记的）、成对的 scope、线程退出前 thread_end、主线程 write
     time_trace_begin: *fn (u32, [*:0]const u8) i32,
     time_trace_scope_begin: *fn ([*:0]const u8, ?[*:0]const u8) void,
     time_trace_scope_end: *fn () void,

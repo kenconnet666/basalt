@@ -1,5 +1,5 @@
 //*
-LLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。
+LLVM 的 C 接口（llvm-c）的绑定，tools/gen/llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。
 运行时按名字从 libLLVM 取函数（Api.load），同 emit.bsl 载 basalt.dll 的 Ext。
 LLVM 的头文件和它的许可：Apache License v2.0 with LLVM Exceptions（https://llvm.org/LICENSE.txt）。
 *//

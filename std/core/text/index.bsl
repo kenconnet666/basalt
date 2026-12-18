@@ -15,7 +15,7 @@
     const w = text.width(s);                     // 终端里占几列
     if (text.category(cp) == .lu) { … }          // 一般类别；text.script(cp) 是文字的名字（"Greek"、"Han"……）
 
-表从 Unicode 17.0 的字符数据库生成（tools/gen_ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
+表从 Unicode 17.0 的字符数据库生成（tools/gen/ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射的上下文只看希腊文词尾的 Σ（Final_Sigma），
 按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点不做（用得到的极少）。
 *//
@@ -136,7 +136,7 @@ fn push_utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
     out.append_slice(a, buf[0..n]);
 }
 
-// ---------------------------------------------------------------- 表（tools/gen_ucd.py 的格式）
+// ---------------------------------------------------------------- 表（tools/gen/ucd.py 的格式）
 
 const gcb_table = #embed_file("gcb.bin");
 const wb_table = #embed_file("wb.bin");
