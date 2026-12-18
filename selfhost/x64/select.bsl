@@ -645,7 +645,7 @@ pub const Sel = struct {
                 const v = &f.values.items[id];
                 if (v.op == .slot) out[id] = true; // 局部变量的存储：可能有指针指着
                 ops.clear();
-                ir.operands(v.op, &ops, al);
+                ir.value_operands(f, id, &ops, al); // 断言借比较读的两边也算（它们得活到断言那里）
                 for o in ops.items {
                     if (home[o] != bb) out[o] = true;
                 }

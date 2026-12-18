@@ -49,7 +49,7 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
         for p in blk.params.items { set(defs[b], p); }
         for id in blk.body.items {
             ops.clear();
-            ir.operands(f.values.items[id].op, &ops, a);
+            ir.value_operands(f, id, &ops, a);
             for o in ops.items {
                 if (!has(defs[b], o)) set(uses[b], o);
                 last[o] = #max(last[o], def_pos[id]);
