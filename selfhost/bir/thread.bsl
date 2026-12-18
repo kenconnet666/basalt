@@ -1,13 +1,13 @@
-// 跳转穿透（release 档，自己的后端在内联以后做；同 LLVM 的 SimplifyCFG / JumpThreading 里按已知的条件直接跳那几条）：
-// 跳到一个空块（没有指令）、它只按自己的参数分支的边——
-// - 带进来的是常量：直接跳到那一边（实参里空块的参数换成这条边带进来的）；
-// - 不是常量、原来的块只有这一个跳转：原来的块自己按它分支。
-// `a or b`、`a and b` 这类短路求值的结果不再先变成 0 / 1、到汇合的块里再判一次。
-// 先去掉 bind（调试器看的变量位置：release 档不出变量），不然只有 bind 的块不算空。
-// 空块里没有定义值，它的结尾用到的（参数以外）都支配着它，也就支配着跳进来的块：接过去不破坏支配关系。
-// 循环的回边（带 latch）不动。改完 remap.compact 去掉走不到的块、重新编号。
-// 只是跳转的空块不穿（量过：release 的编译器 exe 小 2.6 MB，但 check selfhost 慢了 0.3 s 多：
-// 汇合的块的实参改到了分支的两边上，两边都要拷）
+// 跳转穿透（release 档，自己的后端在内联、常量折叠以后做；同 LLVM 的 SimplifyCFG / JumpThreading）：跳到一个空块（没有指令）的边
+// 直接接到它的去处——
+// - 空块的结尾是跳转：接到跳转的目标（实参里空块的参数换成这条边带进来的）；
+// - 空块的结尾按条件分支：条件（顺着 bind 找）是它的参数时换成这条边带进来的值。是常量的直接跳到那一边；不是的话，
+//   原来只有这一个跳转的块自己按它分支（`a or b` 这类短路求值的结果不再先变成 0 / 1、到汇合的块里再判一次）。
+// 先去掉 bind（调试器看的变量位置：release 档不出变量），不然只有 bind 的块不算空。空块的参数只在它自己的结尾用到才穿
+// （它支配的块里也用它的话，穿过去以后那条路上没有这个值）；空块里没有别的定义，它的结尾用到的（参数以外）都支配着它，
+// 也就支配着跳进来的块。循环的回边（带 latch）不动。改完 remap.compact 去掉走不到的块、重新编号。
+// 2026-12-18 量过：只是跳转的空块也穿，release 的编译器 check selfhost 2.25 → 2.19 s（以前量的“变慢”是那时穿透的两处错让
+// 不少函数校验不过、退回不优化）
 import std.core.mem;
 import std.core.collections.{RawList};
 import .ir;
@@ -100,6 +100,10 @@ const Thread = struct {
     fn through(self: Thread, p: Id, e: Edge) ?Term {
         const blk = self.passable(p, e) ?? return null;
         switch (blk.end) {
+            .jump => |x| {
+                if (x.latch != null or x.target == e.target) return null;
+                return .{ .jump = self.subst(blk, e, x) };
+            },
             .branch => |br| {
                 if (br.yes.latch != null or br.no.latch != null) return null;
                 const c = arg_of(blk, e, self.alias[br.cond]); // 先顺着 bind 找：条件可能是参数的 bind
@@ -114,6 +118,10 @@ const Thread = struct {
     fn forward(self: Thread, p: Id, e: Edge) ?Edge {
         const blk = self.passable(p, e) ?? return null;
         switch (blk.end) {
+            .jump => |x| {
+                if (x.latch != null or x.target == e.target) return null;
+                return self.subst(blk, e, x);
+            },
             .branch => |br| {
                 if (br.yes.latch != null or br.no.latch != null) return null;
                 const v = self.known(arg_of(blk, e, self.alias[br.cond])) ?? return null;
