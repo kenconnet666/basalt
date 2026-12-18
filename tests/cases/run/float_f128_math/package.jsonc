@@ -1,0 +1,5 @@
+// f128 的数学函数调 glibc 的 sinf128 这类：链系统的 C 库（不走 std.crt）
+{
+  "name": "float_f128_math",
+  "c": { "libc": true }
+}

@@ -312,6 +312,8 @@ pub const Emitter = struct {
         }
         const abi: []const u8 = c.span(self.opts.platform.abi());
         if (abi.len != 0) api.add_module_flag(self.m, .error_, "target-abi", 10, api.md_string_in_context2(self.ctx, abi.ptr, abi.len));
+        // 不链 C 库的 Linux 程序静态链成一个可执行文件：线程局部变量按 local-exec 访问（同 clang 的 -fPIE），不经 __tls_get_addr
+        if (self.w.prog.nocrt and self.opts.platform.os == .linux) api.add_module_flag(self.m, .error_, "PIE Level", 9, api.value_as_metadata(self.i32_const(2)));
     }
 
     // 入口模块（0）：C 的 main（测试构建的入口表是下一步）、debug 档的调试表

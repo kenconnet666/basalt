@@ -1,0 +1,239 @@
+//! 文件、目录、描述符、内存映射：一个函数一个系统调用，照 C 库的返回值（出错 -1、设 errno）。
+
+import .sys.{call, call6, int, s, p};
+import .mem.{malloc, free};
+
+const at_fdcwd: i64 = -100;
+
+pub export fn read(fd: i32, buf: [*]u8, n: usize) isize {
+    return call(.read, s(fd), #int_from_ptr(buf), n);
+}
+
+export fn write(fd: i32, buf: [*]const u8, n: usize) isize {
+    return call(.write, s(fd), #int_from_ptr(buf), n);
+}
+
+pub export fn close(fd: i32) i32 {
+    return int(call(.close, s(fd), 0, 0));
+}
+
+// C 的 open(path, flags, ...)：模式是可变参数，在 x86_64 上和第三个定长参数在同一个寄存器
+pub export fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
+    return int(call6(.openat, s(at_fdcwd), #int_from_ptr(path), s(flags), mode, 0, 0));
+}
+
+export fn openat(dir: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
+    return int(call6(.openat, s(dir), #int_from_ptr(path), s(flags), mode, 0, 0));
+}
+
+export fn lseek(fd: i32, off: i64, whence: i32) i64 {
+    return call(.lseek, s(fd), s(off), s(whence));
+}
+
+export fn lseek64(fd: i32, off: i64, whence: i32) i64 {
+    return lseek(fd, off, whence);
+}
+
+export fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
+    return call6(.pread64, s(fd), #int_from_ptr(buf), n, s(off), 0, 0);
+}
+
+export fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
+    return pread(fd, buf, n, off);
+}
+
+export fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
+    return call6(.pwrite64, s(fd), #int_from_ptr(data), n, s(off), 0, 0);
+}
+
+export fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
+    return pwrite(fd, data, n, off);
+}
+
+// 结构是内核的 struct stat（x86_64 上和 glibc 的一样）
+export fn fstatat(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
+    return int(call6(.newfstatat, s(fd), #int_from_ptr(path), #int_from_ptr(st), s(flags), 0, 0));
+}
+
+export fn fstatat64(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
+    return fstatat(fd, path, st, flags);
+}
+
+export fn fstat(fd: i32, st: *anyopaque) i32 {
+    return fstatat(fd, "", st, 0x1000); // AT_EMPTY_PATH
+}
+
+export fn stat(path: [*:0]const u8, st: *anyopaque) i32 {
+    return fstatat(#trunc(i32, at_fdcwd), path, st, 0);
+}
+
+export fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32 {
+    return int(call6(.utimensat, s(fd), #int_from_ptr(path), p(times), s(flags), 0, 0));
+}
+
+export fn unlink(path: [*:0]const u8) i32 {
+    return int(call(.unlink, #int_from_ptr(path), 0, 0));
+}
+
+export fn rmdir(path: [*:0]const u8) i32 {
+    return int(call(.rmdir, #int_from_ptr(path), 0, 0));
+}
+
+export fn mkdir(path: [*:0]const u8, mode: u32) i32 {
+    return int(call(.mkdir, #int_from_ptr(path), mode, 0));
+}
+
+export fn rename(from: [*:0]const u8, to: [*:0]const u8) i32 {
+    return int(call6(.renameat, s(at_fdcwd), #int_from_ptr(from), s(at_fdcwd), #int_from_ptr(to), 0, 0));
+}
+
+export fn chdir(path: [*:0]const u8) i32 {
+    return int(call(.chdir, #int_from_ptr(path), 0, 0));
+}
+
+// 内核返回的是长度（含结尾的 0）；C 库返回 buf
+export fn getcwd(buf: [*]u8, size: usize) ?[*]u8 {
+    if (call(.getcwd, #int_from_ptr(buf), size, 0) < 0) return null;
+    return buf;
+}
+
+export fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize {
+    return call(.readlink, #int_from_ptr(path), #int_from_ptr(buf), size);
+}
+
+// 照 musl：按路径开一个 O_PATH 的描述符，读 /proc/self/fd/N 的链接（内核已经把 .、..、链接都解开了）。resolved 至少 4096 字节
+export fn realpath(path: [*:0]const u8, resolved: [*]u8) ?[*:0]u8 {
+    const fd = open(path, 0x200000 | 0x80000, 0); // O_PATH | O_CLOEXEC
+    if (fd < 0) return null;
+    defer _ = close(fd);
+    var link: [32]u8 = undefined;
+    const prefix = "/proc/self/fd/";
+    for i in [0..prefix.len) { link[i] = prefix[i]; }
+    var n = prefix.len;
+    var digits: [12]u8 = undefined;
+    var k: usize = 0;
+    var v = fd as u32;
+    while (true) {
+        digits[k] = '0' + #trunc(u8, v % 10);
+        k += 1;
+        v /= 10;
+        if (v == 0) break;
+    }
+    while (k > 0) {
+        k -= 1;
+        link[n] = digits[k];
+        n += 1;
+    }
+    link[n] = 0;
+    const len = readlink(#ptr_from_int([*:0]const u8, #int_from_ptr(&link)), resolved, 4095);
+    if (len < 0) return null;
+    resolved[len as usize] = 0;
+    return #ptr_from_int([*:0]u8, #int_from_ptr(resolved));
+}
+
+// fcntl(fd, cmd, ...)：参数同 open 的模式，在第三个寄存器
+export fn fcntl(fd: i32, cmd: i32, arg: usize) i32 {
+    return int(call(.fcntl, s(fd), s(cmd), arg));
+}
+
+export fn flock(fd: i32, op: i32) i32 {
+    return int(call(.flock, s(fd), s(op), 0));
+}
+
+export fn pipe2(fds: *[2]i32, flags: i32) i32 {
+    return int(call(.pipe2, #int_from_ptr(fds), s(flags), 0));
+}
+
+export fn pipe(fds: *[2]i32) i32 {
+    return pipe2(fds, 0);
+}
+
+export fn dup2(fd: i32, target: i32) i32 {
+    return int(call(.dup2, s(fd), s(target), 0));
+}
+
+export fn poll(fds: *anyopaque, n: usize, timeout: i32) i32 {
+    return int(call(.poll, #int_from_ptr(fds), n, s(timeout)));
+}
+
+export fn eventfd(initval: u32, flags: i32) i32 {
+    return int(call(.eventfd2, initval, s(flags), 0));
+}
+
+export fn inotify_init1(flags: i32) i32 {
+    return int(call(.inotify_init1, s(flags), 0, 0));
+}
+
+export fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32 {
+    return int(call(.inotify_add_watch, s(fd), #int_from_ptr(path), mask));
+}
+
+// ---------------------------------------------------------------- 内存映射
+
+export fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize { // 失败是 MAP_FAILED（-1）
+    return #bit_cast(usize, call6(.mmap, p(addr), len, s(prot), s(flags), s(fd), s(off)));
+}
+
+export fn mmap64(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize {
+    return mmap(addr, len, prot, flags, fd, off);
+}
+
+export fn munmap(addr: usize, len: usize) i32 {
+    return int(call(.munmap, addr, len, 0));
+}
+
+export fn mprotect(addr: *anyopaque, len: usize, prot: i32) i32 {
+    return int(call(.mprotect, #int_from_ptr(addr), len, s(prot)));
+}
+
+export fn madvise(addr: *anyopaque, len: usize, advice: i32) i32 {
+    return int(call(.madvise, #int_from_ptr(addr), len, s(advice)));
+}
+
+// ---------------------------------------------------------------- 目录流（getdents64 的记录就是 glibc 的 struct dirent64）
+
+const Dir = struct { pos: usize = 0, len: usize = 0, fd: i32, pad: u32 = 0, buf: [8192]u8 = undefined }; // buf 在第 24 字节：记录里的 u64 按 8 对齐
+
+export fn opendir(path: [*:0]const u8) ?*Dir {
+    const fd = open(path, 0x10000 | 0x80000, 0); // O_DIRECTORY | O_CLOEXEC
+    if (fd < 0) return null;
+    const block = malloc(#size_of(Dir)) ?? {
+        _ = close(fd);
+        return null;
+    };
+    const d = #ptr_from_int(*Dir, #int_from_ptr(block));
+    d.fd = fd;
+    d.pos = 0;
+    d.len = 0;
+    return d;
+}
+
+export fn readdir(d: *Dir) ?[*]u8 {
+    if (d.pos >= d.len) {
+        const n = call(.getdents64, s(d.fd), #int_from_ptr(&d.buf), d.buf.len);
+        if (n <= 0) return null; // 读完了（0）或出错（errno 已设）
+        d.pos = 0;
+        d.len = n as usize;
+    }
+    const entry: [*]u8 = #ptr_from_int([*]u8, #int_from_ptr(&d.buf) + d.pos);
+    d.pos += (entry[16] as usize) | (entry[17] as usize) << 8; // d_reclen
+    return entry;
+}
+
+export fn readdir64(d: *Dir) ?[*]u8 {
+    return readdir(d);
+}
+
+export fn closedir(d: *Dir) i32 {
+    const fd = d.fd;
+    free(#ptr_from_int([*]u8, #int_from_ptr(d)));
+    return close(fd);
+}
+
+export fn getpagesize() i32 {
+    return 4096;
+}
+
+export fn dirfd(d: *Dir) i32 {
+    return d.fd;
+}

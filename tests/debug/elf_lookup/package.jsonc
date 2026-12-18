@@ -1,0 +1,5 @@
+// 载 probe.so（sys.Library）查它的符号：Linux 的动态加载器在 C 库里，这个包要链它（不走 std.crt）
+{
+  "name": "elf_lookup",
+  "c": { "dlopen": true }
+}

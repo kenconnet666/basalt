@@ -17,6 +17,17 @@ export fn tan(x: f64) f64 {
     return tan64(x);
 }
 
+// LLVM 在 Linux 上把同一个数的 sin、cos 合成 sincos（GNU 的扩展）
+export fn sincos(x: f64, s: *f64, c: *f64) void {
+    s.* = sin(x);
+    c.* = cos(x);
+}
+
+export fn sincosf(x: f32, s: *f32, c: *f32) void {
+    s.* = sinf(x);
+    c.* = cosf(x);
+}
+
 export fn sinf(x: f32) f32 {
     return sin32(x);
 }

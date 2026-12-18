@@ -66,6 +66,7 @@
 | `std.io` | 标准输出 / 错误 / 输入、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
 | `std.diag` | `log`、宿主错误追踪、异步调用栈、panic 和断言输出、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
 | `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
+| `std.crt` | 宿主目标上不链 C 库（toolchain.md 第 3 节的 ④）时代替它的：进程入口、TLS、`memcpy` 这些、`__cpu_model`；Linux 的 `linux/` 是系统调用写的一个小 C 库（导出 std 用到的 C 函数，语义和结构照 glibc）。只在这样的构建里由编译器读进来（同 `std.cortex_m` 之于裸机），用户代码不 import | core、diag（栈回溯用 `std.diag.sym` 的 `.eh_frame`） |
 | `std.gpu` | GPU 的计算核用的（存储缓冲、线程号、屏障，syntax.md 第 19.2 节）；以后加宿主那边（载 Vulkan、建管线、下发） | core（宿主那边 sys） |
 
 - 名字的对照：`std.core.thread` → `std.thread`，`std.core.sync` / `tasks` → `std.thread.sync` / `tasks`，`std.core.log` → `std.diag.log`，`std.core.posix` → `std.sys.posix`，

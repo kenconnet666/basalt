@@ -115,7 +115,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   "c": {                                            // C / C++ 的部分，见 syntax.md 第 17.1 节
     "sources": ["vendor/sqlite3.c"],
     "modules": { "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] } },
-    "libs": ["z"], "lib_dirs": ["vendor/lib"]       // 链接的库（-l）和找它们的目录（-L，相对包的目录；第十三批加的 lib_dirs）
+    "libs": ["z"], "lib_dirs": ["vendor/lib"],      // 链接的库（-l）和找它们的目录（-L，相对包的目录；第十三批加的 lib_dirs）
+    "libc": true,                                   // 直接用系统的 C 库（调它的函数、f80 / f128 的数学函数）：链它，不走 std.crt
+    "dlopen": true                                  // 运行时载动态库（std.sys.Library）：Linux 的动态加载器在 C 库里，那里链 C 库；Windows 不受影响
   }
 }
 ```

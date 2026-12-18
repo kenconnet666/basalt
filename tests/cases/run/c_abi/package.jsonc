@@ -1,0 +1,5 @@
+// 直接调 C 库的函数（div、lldiv、snprintf、strlen）：链系统的 C 库（不走 std.crt）
+{
+  "name": "c_abi",
+  "c": { "libc": true }
+}
