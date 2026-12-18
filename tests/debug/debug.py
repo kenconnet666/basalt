@@ -240,7 +240,7 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
               r'0x4: CFA=RBP\+16:.*CFA=RSP\+8:')
 
     baseline = os.path.join(dest, 'aggregate-llvm')
-    subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline],
+    subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline, '--backend=llvm'],  # 对照：全走 LLVM
                    cwd=ROOT, check=True, timeout=90)
     assert sorted(os.listdir(baseline)) == ['000.o', '001.o'], os.listdir(baseline)
     exe = os.path.join(dest, 'aggregate.exe' if windows else 'aggregate')
@@ -328,7 +328,7 @@ def object_files(basalt, clang, tool):
         source = 'tests/debug/object.bsl'
         missing = subprocess.run([basalt, 'build', source, '-o', control], cwd=ROOT, capture_output=True, timeout=60)
         assert missing.returncode != 0 and b"has no 'pub fn main()" in missing.stderr, missing
-        subprocess.run([basalt, 'build', source, '--objects=' + baseline], cwd=ROOT, check=True, timeout=90)
+        subprocess.run([basalt, 'build', source, '--objects=' + baseline, '--backend=llvm'], cwd=ROOT, check=True, timeout=90)  # 对照：全走 LLVM
         assert os.listdir(baseline) == ['000.o'], os.listdir(baseline)
         link(control, [os.path.join(baseline, '000.o')])
         result = subprocess.check_output([exe], cwd=ROOT, timeout=15)

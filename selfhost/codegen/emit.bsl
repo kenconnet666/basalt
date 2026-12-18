@@ -333,6 +333,8 @@ pub const Emitter = struct {
 
     pub fn deinit(self: *Emitter) void {
         self.api.dispose_builder(self.b);
+        self.x64_fns.deinit(self.a);
+        self.x64_reasons.deinit(self.a); // 原因的字符串在 names 里
         self.cov_fns.deinit(self.a);
         self.fns.deinit(self.a);
         self.named.deinit(self.a);

@@ -480,8 +480,8 @@ const Builder = struct {
         };
         api.dispose_target_machine(probe);
         // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
-        // 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 IR 的（--emit-llvm）都要 LLVM 生成全部的函数
-        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm;
+        // 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
+        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
         var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
@@ -880,13 +880,21 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
         for r in results {
             if (r) |x| mem.free(a, x);
         }
+        // 自己的后端：各模块的目标文件的路径、退回 LLVM 的原因（compile_module 从 a 分配）
+        for r in work.x64_objs {
+            if (r) |x| mem.free(a, x);
+        }
+        for rs in work.x64_reasons {
+            for r in rs { mem.free(a, r); }
+            if (rs.len != 0) mem.free(a, rs);
+        }
     }
     for *log in work.bir_logs { io.print(log.items); }
     if (#atomic_load(&work.failed, .acquire)) return false;
     // 自己的后端出的目标文件紧跟在同一个模块的后面：链接的顺序和全走 LLVM 时一样（调试器按名字找函数时先找到排在前面的模块里的）
     for r, unit in results, [0..) {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
-        if (unit < work.x64_objs.len) if (work.x64_objs[unit]) |x| objs.push(al, x);
+        if (unit < work.x64_objs.len) if (work.x64_objs[unit]) |x| objs.push(al, mem.dupe(al, u8, x));
     }
     if (work.x64 and work.x64_report) x64_summary(work, al);
     return true;

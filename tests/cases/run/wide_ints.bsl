@@ -49,7 +49,7 @@ fn maybe_div(a: u128, b: u128) ?u128 {
 }
 
 fn must_div(a: u128, b: u128) !u128 {
-    if (b == 0) return error.DivideByZero;
+    if (b == 0) return error.divide_by_zero;
     return a / b;
 }
 
