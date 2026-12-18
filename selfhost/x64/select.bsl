@@ -922,20 +922,38 @@ pub const Sel = struct {
     // 拷贝一类的 pair、agg（regalloc.copy_of：换个类型、换个名字）和源共用一块槽，不再一格格地拷：SSA 的值定义以后不变
     // （块参数每次跳进来重写，但按支配关系，块里拷出来的值到下一次跳进来时已经死了）。槽会被别的块复用的只有块内的临时值：
     // 结果在别的块里也用（专用的）时源也得是专用的。按块的顺序走，源（支配着结果）先定好
+    // 反过来：结果是专用的、源是块内的临时值（多半是调用的结果、刚搭好的聚合）时，源直接用结果的槽——调用、sret 直接写到最后的地方。
+    // 专用的槽只有结果的定义写；循环里源再定义时，按支配关系上一轮的结果已经死了。先做这一遍，再让拷贝的结果共用源的
     fn share_slots(self: *Sel, order: []const ir.Id, dedicated: []const bool) void {
+        const al = self.arena.allocator();
+        const moved = mem.alloc(al, bool, self.f.values.items.len); // 已经挪到别的结果的槽里的源
+        for *m in moved { m.* = false; }
         for bb in order {
             for id in self.f.blocks.items[bb].body.items {
                 const from = regalloc.copy_of(self.f, id) ?? continue;
-                const k = self.kinds[id];
-                const same = switch (k) {
-                    .pair => self.kinds[from] == .pair,
-                    .agg => |g| self.kinds[from] == .agg and self.kinds[from].agg.size == g.size,
-                    else => false,
-                };
-                if (!same or self.slots[from] == 0 or (dedicated[id] and !dedicated[from])) continue;
+                if (!self.same_shape(id, from) or self.slots[id] == 0 or self.slots[from] == 0) continue;
+                if (dedicated[id] and !dedicated[from] and !moved[from]) {
+                    self.slots[from] = self.slots[id];
+                    moved[from] = true;
+                }
+            }
+        }
+        for bb in order {
+            for id in self.f.blocks.items[bb].body.items {
+                const from = regalloc.copy_of(self.f, id) ?? continue;
+                if (!self.same_shape(id, from) or self.slots[from] == 0 or (dedicated[id] and !dedicated[from])) continue;
                 self.slots[id] = self.slots[from];
             }
         }
+    }
+
+    // 两个 pair，或者一样大的两个 agg：槽可以共用
+    fn same_shape(self: *Sel, a: ir.Id, b: ir.Id) bool {
+        return switch (self.kinds[a]) {
+            .pair => self.kinds[b] == .pair,
+            .agg => |g| self.kinds[b] == .agg and self.kinds[b].agg.size == g.size,
+            else => false,
+        };
     }
 
     // 整个值从一个槽拷到另一个（同样的形状）；共用一块槽的（share_slots）什么都不用做
