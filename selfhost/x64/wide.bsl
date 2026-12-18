@@ -96,10 +96,10 @@ fn fast_128(self: *Sel, x: ir.Binary, signed: bool) bool {
     if (signed) return false;
     switch (x.op) {
         .mul, .mul_wrap => {
-            const a = zext64(self, x.lhs) ?? return false;
-            const b = zext64(self, x.rhs) ?? return false;
-            self.get(.rax, a);
-            self.get(.rcx, b);
+            // 读两边（扩好的 128 位值）的低半：扩之前的源这时可能已经死了（它的寄存器分给了别的值）
+            if (!zext64(self, x.lhs) or !zext64(self, x.rhs)) return false;
+            half(self, .rax, x.lhs, 0);
+            half(self, .rcx, x.rhs, 0);
             self.a.unary(.mul, .q, .{ .reg = 1 }); // rdx:rax = rax * rcx
             return true;
         },
@@ -115,11 +115,10 @@ fn fast_128(self: *Sel, x: ir.Binary, signed: bool) bool {
     }
 }
 
-// 从 64 位以内的无符号整数零扩展来的：给出源
-fn zext64(self: *Sel, id: ir.Id) ?ir.Id {
-    const r = if (self.f.values.items[id].op is .resize r) r else return null;
-    if (self.kinds[r.value] != .int or self.kinds[r.value].int.signed) return null;
-    return r.value;
+// 是从 64 位以内的无符号整数零扩展来的（高半是 0）
+fn zext64(self: *Sel, id: ir.Id) bool {
+    const r = if (self.f.values.items[id].op is .resize r) r else return false;
+    return self.kinds[r.value] == .int and !self.kinds[r.value].int.signed;
 }
 
 // 128 位的值的第 i 个 64 位读进 r（Linux 上是成对的两格，Windows 上在内存里）
