@@ -793,8 +793,9 @@ pub const Sel = struct {
         switch (arg.next_float()) {
             .xmm => |x| self.a.fstore(true, self.cell(id, 0), x),
             .stack => |i| {
-                self.a.load(.q, .rax, self.incoming(i));
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.load(.q, d, self.incoming(i));
+                self.put(id, d);
             },
             .reg => unreachable,
         }
@@ -1215,8 +1216,9 @@ pub const Sel = struct {
                     return;
                 }
                 if (self.consts[id]) return; // 一个格的常量：用到的地方直接是立即数（get_cell），不写槽
-                self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))));
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.mov_ri(.q, d, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))));
+                self.put(id, d);
                 if (wide(self, id) != null) {
                     self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x) >> 64)));
                     self.put_cell(id, 1, .rax);
@@ -1241,12 +1243,14 @@ pub const Sel = struct {
             .bool_ => |b| {
                 if (self.consts[id]) return; // 同 .int 的常量
                 const one: i64 = if (b) 1 else 0;
-                self.a.mov_ri(.d, .rax, one);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.mov_ri(.d, d, one);
+                self.put(id, d);
             },
             .error_name => |name| {
-                self.a.mov_ri(.d, .rax, self.env.error_code(self.env.ctx, name) as i64);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.mov_ri(.d, d, self.env.error_code(self.env.ctx, name) as i64);
+                self.put(id, d);
             },
             .bytes => |s| {
                 self.a.lea(.rax, Mem.global(self.env.module.string(s), 0));
@@ -1256,22 +1260,26 @@ pub const Sel = struct {
             },
             .fn_ref => |fd| {
                 const sig = ir.callback(v.ty) ?? return self.no("fn_ref type");
-                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0));
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.lea(d, Mem.global(self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0));
+                self.put(id, d);
             },
             .len, .closure_ctx => |x| {
-                self.get_cell(.rax, x, 1);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.get_cell(d, x, 1);
+                self.put(id, d);
             },
             .ptr => |x| {
-                self.get_cell(.rax, x, 0);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.get_cell(d, x, 0);
+                self.put(id, d);
             },
             .layout => |q| { // 没有值的类型（void）是 0（同 ops.layout_value）
                 const empty = q.of.data == .void_ or q.of.data == .noreturn;
                 const n: u32 = if (empty) 0 else if (q.align) self.align_of(q.of) else self.size_of(q.of);
-                self.a.mov_ri(.q, .rax, n as i64);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.a.mov_ri(.q, d, n as i64);
+                self.put(id, d);
             },
             .some => |x| {
                 if (self.kinds[id] == .agg) {
@@ -1294,6 +1302,10 @@ pub const Sel = struct {
                 }
             },
             .has => |x| {
+                if (self.fusable(id)) { // 只给本块的分支用：分支直接测
+                    self.fused = id;
+                    return;
+                }
                 if (self.kinds[x] == .agg) {
                     const t = self.f.values.items[x].ty;
                     self.a.movzx(.q, .b, .rax, .{ .mem = self.at(self.storage(x), self.size_of(t.data.optional)) });
@@ -1316,13 +1328,14 @@ pub const Sel = struct {
                     return;
                 }
                 const pair = self.kinds[u.value] == .pair;
-                self.get_cell(.rax, u.value, if (pair) 1 else 0);
                 if (u.checked) {
-                    self.a.test_rr(.q, .rax, .rax);
+                    const r = self.cell_in_reg(u.value, if (pair) 1 else 0, .rax);
+                    self.a.test_rr(.q, r, r);
                     self.a.jcc(.e, self.panic_label(.plain, if (pair) "unwrapped an empty optional ('.!')" else "unwrapped a null pointer ('.!')", v.span));
                 }
-                self.get_cell(.rax, u.value, 0);
-                self.put(id, .rax);
+                const d = self.dst(id);
+                self.get_cell(d, u.value, 0);
+                self.put(id, d);
             },
             .success => |item| {
                 if (self.kinds[id] == .agg) {
@@ -1524,7 +1537,7 @@ pub const Sel = struct {
             },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
-            .cmp => |x| if (self.fusable(id, x)) {
+            .cmp => |x| if (self.fusable(id)) {
                 self.fused = id;
             } else try self.compare(id, x),
             .call => |x| try self.call(id, x),
@@ -2032,10 +2045,23 @@ pub const Sel = struct {
                 try self.load_int(d, t, k, m);
                 self.put(id, d);
             },
-            .pair => |p| { // 两格都读出来再写：m 的基址可能就是结果分到的寄存器（地址并进来时指针的区间在地址那里就结束了）
+            .pair => |p| {
                 const parts = try self.pair_parts(t, p);
+                const m1 = self.at(m, parts.b_at as u32);
+                // 两格都分到了寄存器：直接读进去，m 的基址（或下标）正是其中一个的那格放后面读（地址并进来时指针的区间在地址那里就结束了）
+                if (self.cell_reg(id, 0)) |d0| if (self.cell_reg(id, 1)) |d1| if (!(uses_reg(m, d0) and uses_reg(m, d1))) {
+                    if (uses_reg(m, d0)) {
+                        try self.load_int(d1, parts.b_ty, p.b, m1);
+                        try self.load_int(d0, parts.a_ty, p.a, m);
+                    } else {
+                        try self.load_int(d0, parts.a_ty, p.a, m);
+                        try self.load_int(d1, parts.b_ty, p.b, m1);
+                    }
+                    return;
+                };
+                // 不然两格都读出来再写
                 try self.load_int(.rax, parts.a_ty, p.a, m);
-                try self.load_int(.rcx, parts.b_ty, p.b, .{ .base = m.base, .disp = m.disp + parts.b_at });
+                try self.load_int(.rcx, parts.b_ty, p.b, m1);
                 self.put_cell(id, 0, .rax);
                 self.put_cell(id, 1, .rcx);
             },
@@ -2050,16 +2076,11 @@ pub const Sel = struct {
                 self.get(.rax, src);
                 self.a.store(if (fl.double) .q else .d, m, .rax);
             },
-            .int => {
-                self.get(.rax, src);
-                try self.store_int(m, t, .rax);
-            },
+            .int => try self.store_int(m, t, self.in_reg(src, .rax)), // 分到寄存器的直接写出去
             .pair => |p| {
                 const parts = try self.pair_parts(t, p);
-                self.get_cell(.rax, src, 0);
-                try self.store_int(m, parts.a_ty, .rax);
-                self.get_cell(.rax, src, 1);
-                try self.store_int(.{ .base = m.base, .disp = m.disp + parts.b_at }, parts.b_ty, .rax);
+                try self.store_int(m, parts.a_ty, self.cell_in_reg(src, 0, .rax));
+                try self.store_int(self.at(m, parts.b_at as u32), parts.b_ty, self.cell_in_reg(src, 1, .rax));
             },
             else => return self.no("store of an aggregate"),
         }
@@ -2104,30 +2125,32 @@ pub const Sel = struct {
     }
 
     // 地址：基址（栈上的存储、全局变量、指针或切片的值）+ 下标 * 元素的大小 + 字段的偏移
+    // 直接算进结果分到的寄存器 d（没分到是 rax）：d 可能正是基址、下标这次最后一次用的寄存器，先读下标、再写 d
     fn address(self: *Sel, id: ir.Id, loc: ir.Address, span: Span) !void {
         var elem: *Type = undefined;
+        var d = self.dst(id);
         switch (loc.base) {
             .slot => |s| {
                 elem = self.f.values.items[s].ty;
-                self.a.lea(.rax, self.frame_at(self.slots[s]));
+                self.a.lea(d, self.frame_at(self.slots[s]));
             },
             .global => |g| {
                 elem = g.ty.!;
                 const sym = self.env.module.symbol(self.env.global_name(self.env.ctx, g));
                 if (g.is_threadlocal) {
+                    d = .rax;
                     if (self.env.windows) {
                         self.a.tls_windows(.rax, .r11, self.env.module.symbol("_tls_index"), sym);
                     } else { // 程序静态链接：local-exec（同 LLVM 的 PIE Level 2）
                         self.a.thread_pointer(.rax);
                         self.a.lea_tpoff(.rax, .rax, sym);
                     }
-                } else self.a.lea(.rax, Mem.global(sym, 0));
+                } else self.a.lea(d, Mem.global(sym, 0));
             },
             .value => |b| {
                 const t = self.f.values.items[b].ty;
                 elem = ir.element(t) ?? return self.no("address base");
                 if (t.data == .gpu_buffer) return self.no("gpu buffer");
-                self.get_cell(.rax, b, 0);
                 if (loc.index) |index| {
                     self.get(.rcx, index);
                     if (loc.checked and self.env.checks and t.data == .slice) {
@@ -2141,8 +2164,9 @@ pub const Sel = struct {
                         self.a.bind(ok);
                     }
                     self.scale(.rcx, self.size_of(elem));
-                    self.a.alu_rr(.add, .q, .rax, .rcx);
-                }
+                    self.get_cell(d, b, 0);
+                    self.a.alu_rr(.add, .q, d, .rcx);
+                } else self.get_cell(d, b, 0);
             },
             .variant => |vb| { // 联合（的存储）里第 index 个变体的载荷：debug 档查它是不是现在的（同 ops.variant_addr）
                 const t = self.f.values.items[vb.parent].ty;
@@ -2150,27 +2174,27 @@ pub const Sel = struct {
                 elem = t.data.union_.variants.items[vb.index].payload;
                 self.get(.rdx, vb.parent);
                 if (loc.checked and self.env.checks) try self.check_variant(t, vb.index, span);
-                self.a.lea(.rax, Mem.at(.rdx, self.payload_at(t) as i32));
+                self.a.lea(d, Mem.at(.rdx, self.payload_at(t) as i32));
             },
             .array => |b| { // 数组（的存储）里的第 i 个（同 ops.array_element：debug 档查下标）
                 const t = self.f.values.items[b].ty;
                 const es = elems_of(t) ?? return self.no("element address of a non-array");
                 elem = es.elem;
                 const index = loc.index ?? return self.no("array base without index");
-                self.get(.rax, b);
                 self.get(.rcx, index);
                 if (loc.checked and self.env.checks) self.bounds(.rcx, es.len, span);
                 self.scale(.rcx, self.size_of(elem));
-                self.a.alu_rr(.add, .q, .rax, .rcx);
+                self.get(d, b);
+                self.a.alu_rr(.add, .q, d, .rcx);
             },
             .optional => |b| { // 可选值（的存储）里的载荷：checked 时两档都查有没有（同 ops.optional_addr）
                 const t = self.f.values.items[b].ty;
                 const payload = t.data.optional;
                 if (payload.data == .pointer) return self.no("optional pointer base");
                 elem = payload;
-                self.get(.rax, b);
+                self.get(d, b);
                 if (loc.checked) {
-                    self.a.movzx(.d, .b, .rcx, .{ .mem = Mem.at(.rax, self.size_of(payload) as i32) });
+                    self.a.movzx(.d, .b, .rcx, .{ .mem = Mem.at(d, self.size_of(payload) as i32) });
                     self.a.test_rr(.d, .rcx, .rcx);
                     self.a.jcc(.e, self.panic_label(.plain, "unwrapped an empty optional ('.!')", span));
                 }
@@ -2182,10 +2206,10 @@ pub const Sel = struct {
             const s = elem.data.struct_;
             if (s.backing != null) return self.no("packed struct field");
             const off = types.field_offset(self.env.layout, s, n);
-            if (off != 0) self.a.alu_ri(.add, .q, .rax, off as i32);
+            if (off != 0) self.a.alu_ri(.add, .q, d, off as i32);
             elem = s.fields.items[n].ty;
         }
-        self.put(id, .rax);
+        self.put(id, d);
     }
 
     // a[lo..hi]：debug 档查 lo <= hi <= len（同 ops.slice_value，len 没有的只查 lo <= hi）
@@ -2666,26 +2690,56 @@ pub const Sel = struct {
         return Mem.at(.rdx, 0);
     }
 
-    // 比较合成进分支：只给本块的分支用一次、是块里最后一个值、一个格的整数比的
-    fn fusable(self: *Sel, id: ir.Id, x: ir.Compare) bool {
+    // 合成进分支：只给本块的分支用一次、是块里最后一个值的（一个格的整数比较、不在内存里的可选值的 has）
+    fn fusable(self: *Sel, id: ir.Id) bool {
         const b = &self.f.blocks.items[self.cur_block];
         if (self.uses[id] != 1 or b.end != .branch or b.end.branch.cond != id) return false;
         if (b.body.items.len == 0 or b.body.items[b.body.items.len - 1] != id) return false;
-        return self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null;
+        return switch (self.f.values.items[id].op) {
+            .cmp => |x| self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null,
+            .has => |x| self.kinds[x] == .int or self.kinds[x] == .pair,
+            else => false,
+        };
     }
 
-    // 一个格的整数比较：比完的标志位，给出“成立”的条件码（右边是装得进 32 位的常量时直接比立即数）
+    // 合成进分支的 has：测可选值的指针（或成对的第二格），有值是 ne
+    fn has_flags(self: *Sel, x: ir.Id) Cond {
+        const r = self.cell_in_reg(x, if (self.kinds[x] == .pair) 1 else 0, .rax);
+        self.a.test_rr(.q, r, r);
+        return .ne;
+    }
+
+    // 一个格的结果直接算进哪个寄存器：分到的那个，没分到是 rax（再由 put 写回槽）
+    fn dst(self: *const Sel, id: ir.Id) Reg {
+        return self.reg_of(id) ?? .rax;
+    }
+
+    // 一个格的值所在的寄存器：分到寄存器的就是它，不然读进 r
+    fn in_reg(self: *Sel, id: ir.Id, r: Reg) Reg {
+        return self.cell_in_reg(id, 0, r);
+    }
+
+    // 值的第 i 格所在的寄存器：分到寄存器的就是它，不然读进 r
+    fn cell_in_reg(self: *Sel, id: ir.Id, i: u32, r: Reg) Reg {
+        if (self.cell_reg(id, i)) |home| return home;
+        self.get_cell(r, id, i);
+        return r;
+    }
+
+    // 一个格的整数比较：比完的标志位，给出“成立”的条件码（右边是装得进 32 位的常量时直接比立即数）。
+    // 格里的值都按类型扩到了 64 位：分到寄存器的直接拿寄存器比，右边在槽里的直接比内存（不先搬进 rax、rcx）
     fn int_compare(self: *Sel, x: ir.Compare) !Cond {
         const k = try self.int_of(x.lhs);
-        self.get(.rax, x.lhs);
-        if (self.const_of(x.rhs)) |v| if (v >= -0x80000000 and v <= 0x7fffffff) {
-            self.a.alu_ri(.cmp, .q, .rax, v as i32);
+        const l = self.in_reg(x.lhs, .rax);
+        if (self.imm32(x.rhs)) |v| {
+            self.a.alu_ri(.cmp, .q, l, v);
+        } else if (self.reg_of(x.rhs)) |r| {
+            self.a.alu_rr(.cmp, .q, l, r);
+        } else if (self.const_of(x.rhs) == null and self.slots[x.rhs] != 0) {
+            self.a.alu_rm(.cmp, .q, l, self.cell(x.rhs, 0));
         } else {
             self.get(.rcx, x.rhs);
-            self.a.alu_rr(.cmp, .q, .rax, .rcx);
-        } else {
-            self.get(.rcx, x.rhs);
-            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+            self.a.alu_rr(.cmp, .q, l, .rcx);
         }
         return switch (x.op) {
             .eq => .e,
@@ -3461,12 +3515,16 @@ pub const Sel = struct {
         switch (t) {
             .jump => |e| self.edge(e),
             .branch => |b| {
-                if (self.fused != null and self.fused.! == b.cond) { // 比较合成进来：直接按它的标志位跳
+                if (self.fused != null and self.fused.! == b.cond) { // 比较、has 合成进来：直接按它的标志位跳
                     self.fused = null;
-                    self.branch_to(try self.int_compare(self.f.values.items[b.cond].op.cmp), b.yes, b.no);
+                    const cc = switch (self.f.values.items[b.cond].op) {
+                        .has => |x| self.has_flags(x),
+                        else => try self.int_compare(self.f.values.items[b.cond].op.cmp),
+                    };
+                    self.branch_to(cc, b.yes, b.no);
                 } else {
-                    self.get(.rax, b.cond);
-                    self.a.test_rr(.q, .rax, .rax);
+                    const r = self.in_reg(b.cond, .rax);
+                    self.a.test_rr(.q, r, r);
                     self.branch_to(.ne, b.yes, b.no);
                 }
             },
@@ -3637,4 +3695,9 @@ fn regs_enabled() bool {
         regs_mode = if (on) 2 else 1;
     }
     return regs_mode == 2;
+}
+
+// 地址 m 用到了寄存器 r（基址或下标）
+fn uses_reg(m: Mem, r: Reg) bool {
+    return (m.base != null and m.base.! == r) or (m.index != null and m.index.! == r);
 }
