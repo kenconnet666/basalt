@@ -9,7 +9,7 @@
 import std.core.mem;
 import std.core.collections.{RawList};
 import .strings.{Names};
-import .types.{first_index};
+import .types.{first_index, Stream};
 
 pub const Module = struct {
     symbols: RawList(u8) = .{}, // 开头的签名 4 也算在里面
@@ -31,8 +31,9 @@ const s_end: u16 = 0x0006;
 const s_proc_id_end: u16 = 0x114f;
 const s_inlinesite_end: u16 = 0x114e;
 
-// 加一节 .debug$S（已经按重定位改好）；map 是这个文件的类型对照表。坏的给 false，why 里是说明
-pub fn add_debug_s(m: *Module, a: mem.Allocator, data: []const u8, map: []const u32, names: *Names, why: *[]const u8) bool {
+// 加一节 .debug$S（已经按重定位改好）；map 是这个文件的类型对照表，ipi 是合并好的 IPI（过程的函数 ID 换成函数的类型要查它）。
+// 坏的给 false，why 里是说明
+pub fn add_debug_s(m: *Module, a: mem.Allocator, data: []const u8, map: []const u32, ipi: *const Stream, names: *Names, why: *[]const u8) bool {
     if (data.len < 4 or mem.int_at(u32, data, 0, .little) != 4) {
         why.* = "bad .debug$S signature";
         return false;
@@ -57,7 +58,7 @@ pub fn add_debug_s(m: *Module, a: mem.Allocator, data: []const u8, map: []const 
         const len = mem.int_at(u32, data, at + 4, .little) as usize;
         const body = data[at + 8 .. at + 8 + len];
         switch (kind) {
-            0xf1 => if (!add_symbols(m, a, body, map, why)) return false,
+            0xf1 => if (!add_symbols(m, a, body, map, ipi, why)) return false,
             0xf2 => append_sub(&m.c13, a, kind, body),
             0xf6 => { // 内联的行号：每项开头是被内联的函数的 ID（IPI），也按对照表换
                 const start = m.c13.items.len + 8;
@@ -93,7 +94,7 @@ fn append_sub(out: *RawList(u8), a: mem.Allocator, kind: u32, body: []const u8) 
 }
 
 // 一串符号记录：类型的下标换掉，作用域的 parent / end 填上，按 4 对齐（模块流里的符号要 4 对齐）
-fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32, why: *[]const u8) bool {
+fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32, ipi: *const Stream, why: *[]const u8) bool {
     var scopes: RawList(u32) = .{}; // 开着的作用域：开头的记录在模块流里的位置
     defer scopes.deinit(a);
     var at: usize = 0;
@@ -114,6 +115,13 @@ fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32,
         if (!remap_symbol(rec, kind, map)) {
             why.* = "a symbol record with a type index the linker can't place";
             return false;
+        }
+        // 同 lld：模块流里的过程不带 _ID（S_GPROC32_ID → S_GPROC32，函数 ID 换成它的类型），结束的 S_PROC_ID_END → S_END；lldb 只认这样的
+        if (kind == 0x1147 or kind == 0x1146) {
+            mem.write(u16, rec[2..].ptr, if (kind == 0x1147) 0x1110 else 0x110f, .little);
+            mem.write(u32, rec[4 + 24 ..].ptr, func_type(ipi, mem.int_at(u32, rec, 4 + 24, .little)), .little);
+        } else if (kind == s_proc_id_end) {
+            mem.write(u16, rec[2..].ptr, s_end, .little);
         }
         const parent: u32 = if (scopes.items.len == 0) 0 else scopes.items[scopes.items.len - 1];
         if (opens_scope(kind)) {
@@ -149,6 +157,17 @@ fn remap_inlinees(body: []u8, map: []const u32) bool {
         }
     }
     return true;
+}
+
+// 函数 ID（IPI 里的 LF_FUNC_ID / LF_MFUNC_ID）的函数类型（TPI）；不是这两种的给 0（没有类型）
+fn func_type(ipi: *const Stream, id: u32) u32 {
+    if (id < first_index) return 0;
+    const i = (id - first_index) as usize;
+    if (i >= ipi.offsets.items.len) return 0;
+    const at = ipi.offsets.items[i] as usize;
+    const kind = mem.int_at(u16, ipi.records.items, at + 2, .little);
+    if (kind != 0x1601 and kind != 0x1602) return 0;
+    return mem.int_at(u32, ipi.records.items, at + 8, .little); // 范围 / 所属的类，再是类型
 }
 
 // 开作用域的：过程、块、内联点、thunk、分开的代码
@@ -231,13 +250,16 @@ test "模块流：符号的作用域填上 parent / end、类型下标换掉，�
     append_sub(&s, a, 0xf4, &sums);
     var why: []const u8 = "";
     const map = [_]u32{ 0x1234, 0x1555 };
-    try #expect(add_debug_s(&m, a, s.items, &map, &names, &why));
+    var ipi = Stream{};
+    defer ipi.deinit(a);
+    try #expect(add_debug_s(&m, a, s.items, &map, &ipi, &names, &why));
     const st = m.symbols.items;
     try #expect(mem.int_at(u32, st, 0, .little) == 4);
-    try #expect(mem.int_at(u32, st, 4 + 4 + 24, .little) == 0x1234); // 过程的类型换了
+    try #expect(mem.int_at(u16, st, 4 + 2, .little) == 0x1110); // S_GPROC32_ID 换成 S_GPROC32
+    try #expect(mem.int_at(u32, st, 4 + 4 + 24, .little) == 0); // 函数 ID 0x1234 在 IPI 里查不到：没有类型
     try #expect(m.procs.items.len == 1 and m.procs.items[0].name == "f" and m.procs.items[0].global);
     const end_at = mem.int_at(u32, st, 4 + 8, .little); // 过程的 pEnd 指向结束的那条
-    try #expect(mem.int_at(u16, st, end_at as usize + 2, .little) == s_proc_id_end);
+    try #expect(mem.int_at(u16, st, end_at as usize + 2, .little) == s_end); // S_PROC_ID_END 换成 S_END
     try #expect(m.files.items.len == 1 and m.files.items[0] == "main.bsl");
     var out: RawList(u8) = .{};
     defer out.deinit(a);

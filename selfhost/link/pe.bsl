@@ -768,7 +768,7 @@ fn write_pdb(l: *Linker, why: *[]const u8) !void {
             if (s.discarded or s.name != ".debug$S") continue;
             const copy = mem.dupe(al, u8, s.data);
             try l.apply(oi as u32, s, copy, 0, true);
-            if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
+            if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.merger.ipi, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
         }
     }
     // 公开符号：每个外部定义（按目标文件、符号表的先后：结果稳定）
