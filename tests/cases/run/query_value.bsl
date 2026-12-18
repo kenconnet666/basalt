@@ -61,3 +61,4 @@ pub fn main() void {
     lz.deinit();
     g.deinit();
 }
+// #not: wasm32（wasm 不能切栈（有栈协程）；放在最后：上面的行号不变）

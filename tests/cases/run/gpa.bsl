@@ -75,3 +75,4 @@ pub fn main() !void {
     mem.free(a, p);
     io.println($"resize {same} {other}");
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

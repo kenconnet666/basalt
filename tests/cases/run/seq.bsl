@@ -125,3 +125,4 @@ pub fn main() !void {
     io.print($"each {e1} {e2} {e3} {e4} {e5}");
     io.print($" | gen {seq.of(gen_multiples(5)).take(4).sum()} | dropped {dropped}\n");
 }
+// #not: wasm32（wasm 不能切栈（有栈协程）；放在最后：上面的行号不变）

@@ -40,3 +40,4 @@ pub fn main() !void {
     f2.unlock(fs);
     io.println($"shared twice {s1} {s2}, exclusive while shared {blocked}");
 }
+// #not: wasm32（WASI 没有文件锁；放在最后：上面的行号不变）

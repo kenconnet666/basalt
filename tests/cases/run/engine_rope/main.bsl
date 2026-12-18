@@ -356,3 +356,4 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
         try #expect(r.utf16_to_offset(r.offset_to_utf16(o)) == o);
     }
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

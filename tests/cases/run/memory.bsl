@@ -119,3 +119,4 @@ test "自己写的分配器" {
     mem.free(a, s);
     try #expect(counting.count == 1);
 }
+// #not: wasm32（wasm 上没有调用栈（泄漏报告里没有分配的位置）；放在最后：上面的行号不变）

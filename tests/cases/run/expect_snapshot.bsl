@@ -13,3 +13,4 @@ test "表格" {
     try #expect_snapshot(s);
     try #expect_snapshot(42 * 2);
 }
+// #not: wasm32（WASI 的沙箱只看得到 --dir 给的目录：宿主的绝对路径、往上的 .. 出不去；放在最后：上面的行号不变）

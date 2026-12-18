@@ -35,3 +35,4 @@ test "高对齐正常释放" {
     const p = try block();
     testing.allocator().free(p, 33, 64);
 }
+// #not: wasm32（wasm 上测试里的 panic 接不住：要切栈，以后用 wasm 的异常处理；放在最后：上面的行号不变）

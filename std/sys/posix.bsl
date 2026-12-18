@@ -15,6 +15,9 @@ import std.core.c;
 pub const darwin = descriptors.darwin;
 pub const bionic = descriptors.bionic;
 const linux = descriptors.linux;
+pub const wasi = descriptors.wasi;
+// 经 C 库的 POSIX 接口调的系统：文件、目录、时钟这些（WASI 没有进程、信号、管道、mmap、futex）
+const libc_posix = darwin or linux or wasi;
 pub const errno = descriptors.errno;
 
 // MIPS 的 Linux：很多常量照 IRIX 的数（errno 的后一半、open 的标志、mmap 的标志、套接字的类型和选项、几个信号），和别的架构的不一样
@@ -26,39 +29,44 @@ pub const map_private_anon = pages.no_reserve;
 // MAP_SHARED | MAP_POPULATE（io_uring 的环，只有 Linux）
 pub const map_shared_populate: i32 = if (mips) 0x10001 else 0x8001;
 
-pub const eperm: i32 = 1;
-pub const enoent: i32 = 2;
+// WASI 的 errno 是自己的一套（wasi-libc 的 __errno_values.h，按名字的字母序编号）
+pub const eperm: i32 = if (wasi) 63 else 1;
+pub const enoent: i32 = if (wasi) 44 else 2;
 pub const eintr = descriptors.eintr;
-pub const enomem: i32 = 12;
-pub const eacces: i32 = 13;
-pub const eexist: i32 = 17;
-pub const enotdir: i32 = 20;
-pub const eisdir: i32 = 21;
-pub const einval: i32 = 22;
-pub const enfile: i32 = 23;
-pub const emfile: i32 = 24;
-pub const enospc: i32 = 28;
-pub const epipe: i32 = 32;
-pub const eagain: i32 = if (darwin) 35 else 11;
-pub const enametoolong: i32 = if (darwin) 63 else if (mips) 78 else 36;
-pub const enotempty: i32 = if (darwin) 66 else if (mips) 93 else 39;
-pub const eaddrinuse: i32 = if (darwin) 48 else if (mips) 125 else 98;
-pub const eaddrnotavail: i32 = if (darwin) 49 else if (mips) 126 else 99;
-pub const enetunreach: i32 = if (darwin) 51 else if (mips) 128 else 101;
-pub const econnaborted: i32 = if (darwin) 53 else if (mips) 130 else 103;
-pub const econnreset: i32 = if (darwin) 54 else if (mips) 131 else 104;
-pub const enobufs: i32 = if (darwin) 55 else if (mips) 132 else 105;
-pub const etimedout: i32 = if (darwin) 60 else if (mips) 145 else 110;
-pub const econnrefused: i32 = if (darwin) 61 else if (mips) 146 else 111;
-pub const ehostunreach: i32 = if (darwin) 65 else if (mips) 148 else 113;
-pub const einprogress: i32 = if (darwin) 36 else if (mips) 150 else 115;
+pub const enomem: i32 = if (wasi) 48 else 12;
+pub const eacces: i32 = if (wasi) 2 else 13;
+pub const eexist: i32 = if (wasi) 20 else 17;
+pub const enotdir: i32 = if (wasi) 54 else 20;
+pub const eisdir: i32 = if (wasi) 31 else 21;
+pub const einval: i32 = if (wasi) 28 else 22;
+pub const enfile: i32 = if (wasi) 41 else 23;
+pub const emfile: i32 = if (wasi) 33 else 24;
+pub const enospc: i32 = if (wasi) 51 else 28;
+pub const epipe: i32 = if (wasi) 64 else 32;
+pub const eagain: i32 = if (darwin) 35 else if (wasi) 6 else 11;
+pub const enametoolong: i32 = if (darwin) 63 else if (mips) 78 else if (wasi) 37 else 36;
+pub const enotempty: i32 = if (darwin) 66 else if (mips) 93 else if (wasi) 55 else 39;
+pub const eaddrinuse: i32 = if (darwin) 48 else if (mips) 125 else if (wasi) 3 else 98;
+pub const eaddrnotavail: i32 = if (darwin) 49 else if (mips) 126 else if (wasi) 4 else 99;
+pub const enetunreach: i32 = if (darwin) 51 else if (mips) 128 else if (wasi) 40 else 101;
+pub const econnaborted: i32 = if (darwin) 53 else if (mips) 130 else if (wasi) 13 else 103;
+pub const econnreset: i32 = if (darwin) 54 else if (mips) 131 else if (wasi) 15 else 104;
+pub const enobufs: i32 = if (darwin) 55 else if (mips) 132 else if (wasi) 42 else 105;
+pub const etimedout: i32 = if (darwin) 60 else if (mips) 145 else if (wasi) 73 else 110;
+pub const econnrefused: i32 = if (darwin) 61 else if (mips) 146 else if (wasi) 14 else 111;
+pub const ehostunreach: i32 = if (darwin) 65 else if (mips) 148 else if (wasi) 23 else 113;
+pub const einprogress: i32 = if (darwin) 36 else if (mips) 150 else if (wasi) 26 else 115;
 
 // ---------------------------------------------------------------- 文件
 
-pub const o_creat: i32 = if (darwin) 0x200 else if (mips) 0x100 else 0x40;
-pub const o_excl: i32 = if (darwin) 0x800 else if (mips) 0x400 else 0x80;
-pub const o_trunc: i32 = if (darwin) 0x400 else 0x200;
-pub const o_append: i32 = if (darwin or mips) 0x8 else 0x400;
+// 读写的方式：Linux、macOS 是 0 / 1 / 2；WASI 的只读、只写是两个位（都不带是 EINVAL）
+pub const o_rdonly: i32 = if (wasi) 0x4000000 else 0;
+pub const o_wronly: i32 = if (wasi) 0x10000000 else 1;
+pub const o_rdwr: i32 = if (wasi) o_rdonly | o_wronly else 2;
+pub const o_creat: i32 = if (darwin) 0x200 else if (mips) 0x100 else if (wasi) 0x1000 else 0x40;
+pub const o_excl: i32 = if (darwin) 0x800 else if (mips) 0x400 else if (wasi) 0x4000 else 0x80;
+pub const o_trunc: i32 = if (darwin) 0x400 else if (wasi) 0x8000 else 0x200;
+pub const o_append: i32 = if (darwin or mips) 0x8 else if (wasi) 0x1 else 0x400;
 pub const o_cloexec = descriptors.o_cloexec;
 
 // 标准库的文件偏移一律 64 位。32 位 glibc 要用同一组大文件接口（尤其是打开时要有 O_LARGEFILE）。
@@ -66,7 +74,7 @@ pub const o_cloexec = descriptors.o_cloexec;
 // 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
 const glibc32 = pages.glibc32;
 
-const at_fdcwd: i32 = if (darwin) -2 else -100;
+const at_fdcwd: i32 = if (darwin or wasi) -2 else -100;
 const darwin_inode64 = darwin and builtin.arch == "x86_64";
 // MIPS n64 的 glibc 虽然 off_t 已经是 64 位，但 fstatat / fstatat64 的 st_size 分别在 72 / 80。
 const mips_stat64 = if (mips and linux) builtin.libc == "glibc" else false;
@@ -99,6 +107,7 @@ const DarwinStat = struct {
 
 fn StatType() type {
     if (darwin) return DarwinStat;
+    if (wasi) return LinuxStat(24, 48, 88, 144); // wasi-libc 的 struct stat：dev、ino、nlink 各 8 字节，mode 在 24，size 在 48，mtim 在 88
     if (!linux) return anyopaque;
     if (builtin.arch == "i686") return if (glibc32) LinuxStat(16, 40, 76, 108) else LinuxStat(16, 44, 112, 144);
     if (builtin.arch == "armv7") return if (glibc32) LinuxStat(16, 40, 80, 112) else LinuxStat(16, 48, 120, 152);
@@ -112,9 +121,10 @@ fn StatType() type {
 const NativeStat = StatType();
 
 export fn bs_stat_path(path: [*:0]const u8, out: *Stat) i32 {
-    if (darwin or linux) {
+    if (libc_posix) {
         var st: NativeStat = undefined;
-        const rc = if (darwin_inode64) fstatat_inode64(at_fdcwd, path, &st, 0)
+        const rc = if (wasi) fstatat(at_fdcwd, path, &st, 0)
+            else if (darwin_inode64) fstatat_inode64(at_fdcwd, path, &st, 0)
             else if (mips_stat64) fstatat64(at_fdcwd, path, &st, 0)
             else if (glibc32) __fstatat64_time64(at_fdcwd, path, &st, 0)
             else if (#size_of(usize) == 4) __fstatat_time64(at_fdcwd, path, &st, 0)
@@ -156,31 +166,32 @@ pub const touch_path = bs_touch_path;
 
 export fn bs_dir_open(path: [*:0]const u8) ?*anyopaque {
     if (darwin_inode64) return opendir_inode64(path);
-    if (darwin or linux) return opendir(path);
+    if (libc_posix) return opendir(path);
     return null;
 }
 
 export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
-    if (darwin or linux) {
+    if (libc_posix) {
         // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
         descriptors.errno_ptr().* = 0;
         const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir)) ?? return null;
         // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
         // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
-        const kind: usize = if (darwin) 20 else 18;
-        is_dir.* = if (entry[kind] == 4) 1 else 0; // DT_DIR，不跟随符号链接
+        // WASI 的目录项只有 64 位的 inode、d_type 和名字（DT_DIR 是 3）
+        const kind: usize = if (darwin) 20 else if (wasi) 8 else 18;
+        is_dir.* = if (entry[kind] == (if (wasi) 3 else 4)) 1 else 0; // DT_DIR，不跟随符号链接
         return (entry + kind + 1) as [*:0]const u8;
     }
     return null;
 }
 
 export fn bs_dir_close(dir: *anyopaque) void {
-    if (darwin or linux) _ = closedir(dir);
+    if (libc_posix) _ = closedir(dir);
 }
 
 export fn bs_touch_path(path: [*:0]const u8) i32 {
-    if (darwin or linux) {
-        if (#size_of(usize) == 8) return utimensat(at_fdcwd, path, null, 0);
+    if (libc_posix) {
+        if (#size_of(usize) == 8 or wasi) return utimensat(at_fdcwd, path, null, 0); // WASI 的 time_t 本来就是 64 位
         if (glibc32) return __utimensat64(at_fdcwd, path, null, 0);
         return __utimensat_time64(at_fdcwd, path, null, 0);
     }
@@ -202,7 +213,7 @@ pub const open = descriptors.open;
 pub const environment = startup.environment;
 
 pub fn lseek(fd: i32, off: i64, whence: i32) i64 {
-    if (darwin or linux) {
+    if (libc_posix) {
         if (glibc32) return lseek64(fd, off, whence);
         return native_lseek(fd, off, whence);
     }
@@ -214,7 +225,7 @@ pub const pread = bs_pread;
 pub const pwrite = bs_pwrite;
 
 export fn bs_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
-    if (darwin or linux) {
+    if (libc_posix) {
         if (glibc32) return pread64(fd, buf, n, off);
         return native_pread(fd, buf, n, off);
     }
@@ -222,7 +233,7 @@ export fn bs_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
 }
 
 export fn bs_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
-    if (darwin or linux) {
+    if (libc_posix) {
         if (glibc32) return pwrite64(fd, data, n, off);
         return native_pwrite(fd, data, n, off);
     }
@@ -308,11 +319,11 @@ pub const sc_nprocessors_onln: i32 = if (darwin) 58 else 84;
 pub const sleep_ns = bs_sleep_ns;
 
 export fn bs_sleep_ns(ns: u64) void {
-    if (darwin or linux) {
+    if (libc_posix) {
         var request = c.Timespec{ .sec = (ns / 1000000000) as i64, .nsec = (ns % 1000000000) as isize };
         while (true) {
             var remaining: c.Timespec = .{};
-            const rc = if (#size_of(usize) == 8) nanosleep(&request, &remaining) else if (glibc32) __nanosleep64(&request, &remaining) else __nanosleep_time64(&request, &remaining);
+            const rc = if (#size_of(usize) == 8 or wasi) nanosleep(&request, &remaining) else if (glibc32) __nanosleep64(&request, &remaining) else __nanosleep_time64(&request, &remaining);
             if (rc == 0 or errno() != eintr) return;
             request = remaining;
         }

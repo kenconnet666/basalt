@@ -168,3 +168,4 @@ test "文件锁：等的协程在拿着的放掉时醒（虚拟的 5 ms）" {
     sim.put_file("lock.txt", "x");
     try #expect((try sim.run(locks, .{ sim.io(), a })) == 5_000_000);
 }
+// #not: wasm32（wasm 不能切栈（有栈协程）；放在最后：上面的行号不变）
