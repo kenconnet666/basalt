@@ -492,6 +492,16 @@ pub const Asm = struct {
         self.op_ext(.d, &.{0xFF}, 4, .{ .reg = r as u8 }, 0);
     }
 
+    // shld dst, src, cl：dst 左移、空出的低位从 src 的高位补（128 位的移位用）
+    pub fn shld_cl(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, &.{ 0x0F, 0xA5 }, src as u8, .{ .reg = dst as u8 }, 0);
+    }
+
+    // shrd dst, src, cl：dst 右移、空出的高位从 src 的低位补
+    pub fn shrd_cl(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, &.{ 0x0F, 0xAD }, src as u8, .{ .reg = dst as u8 }, 0);
+    }
+
     // ------------------------------------------------------------ 原子操作
 
     // lock xadd [m], src：src 拿到旧值
@@ -849,6 +859,22 @@ test "x64 编码：算术" {
     at = a.pos();
     a.bswap(.d, .r10);
     try #expect(same(&a, at, &.{ 0x41, 0x0f, 0xca })); // bswap r10d
+}
+
+test "x64 编码：双精度移位" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.shld_cl(.q, .rdx, .rax);
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0xa5, 0xc2 })); // shld rdx, rax, cl
+    at = a.pos();
+    a.shrd_cl(.q, .rax, .rdx);
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0xad, 0xd0 })); // shrd rax, rdx, cl
+    at = a.pos();
+    a.shld_cl(.q, .r9, .r10);
+    try #expect(same(&a, at, &.{ 0x4d, 0x0f, 0xa5, 0xd1 })); // shld r9, r10, cl
 }
 
 test "x64 编码：原子操作" {
