@@ -66,50 +66,53 @@ pub fn resize_wide(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span
 }
 
 pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span) !void {
-    const checks = self.env.checks;
-    const over = "integer overflow";
     // 左边 rax:rdx，右边 rcx:r8
     get_wide(self, .rax, .rdx, x.lhs);
     get_wide(self, .rcx, .r8, x.rhs);
-    switch (x.op) {
+    if (x.op == .div or x.op == .rem) { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）。Windows 上的 128 位走 binary_huge
+        self.a.mov_rr(.q, .r9, .rcx);
+        self.a.alu_rr(.or_, .q, .r9, .r8);
+        self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
+        self.a.mov_rr(.q, .rdi, .rax);
+        self.a.mov_rr(.q, .rsi, .rdx);
+        self.a.mov_rr(.q, .rdx, .rcx);
+        self.a.mov_rr(.q, .rcx, .r8);
+        const f = if (x.op == .div) (if (signed) "__divti3" else "__udivti3") else (if (signed) "__modti3" else "__umodti3");
+        self.a.call(self.env.module.symbol(f));
+    } else {
+        const checked = (x.op == .add or x.op == .sub or x.op == .mul) and self.env.checks;
+        try op_128(self, x.op, signed, if (checked) self.panic_label(.plain, "integer overflow", span) else null, span);
+    }
+    put_wide(self, id, .rax, .rdx);
+}
+
+// 128 位的加减、位运算、乘、移位：左边 rax:rdx，右边 rcx:r8（移位量：rcx 是低半、r8 是高半），结果放回 rax:rdx。
+// over 不是 null 时加、减、乘溢出跳过去（不然回绕）；debug 档移位量 >= 128 panic，不然取模 128（同 ops.binop）。
+// Linux 上的成对两格（binary_wide）和 Windows 上在内存里的（binary_huge）都用它
+fn op_128(self: *Sel, op: hir.BinOp, signed: bool, over: ?Label, span: Span) !void {
+    switch (op) {
         .add, .sub, .add_wrap, .sub_wrap => {
-            const sub = x.op == .sub or x.op == .sub_wrap;
+            const sub = op == .sub or op == .sub_wrap;
             self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
             self.a.alu_rr(if (sub) .sbb else .adc, .q, .rdx, .r8);
-            if ((x.op == .add or x.op == .sub) and checks) self.a.jcc(if (signed) .o else .b, self.panic_label(.plain, over, span));
+            if (over) |l| self.a.jcc(if (signed) .o else .b, l);
         },
         .band, .bor, .bxor => {
-            const op: Asm.Alu = switch (x.op) {
+            const alu: Asm.Alu = switch (op) {
                 .band => .and_,
                 .bor => .or_,
                 else => .xor,
             };
-            self.a.alu_rr(op, .q, .rax, .rcx);
-            self.a.alu_rr(op, .q, .rdx, .r8);
+            self.a.alu_rr(alu, .q, .rax, .rcx);
+            self.a.alu_rr(alu, .q, .rdx, .r8);
         },
-        .mul_wrap => mul_wide(self, null),
-        .mul => {
-            if (!checks) {
-                mul_wide(self, null);
-            } else {
-                const bad = self.panic_label(.plain, over, span);
-                if (signed) mul_wide_signed(self, bad) else mul_wide(self, bad);
-            }
-        },
-        .div, .rem => { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）。Windows 上的 128 位走 binary_huge
-            self.a.mov_rr(.q, .r9, .rcx);
-            self.a.alu_rr(.or_, .q, .r9, .r8);
-            self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
-            self.a.mov_rr(.q, .rdi, .rax);
-            self.a.mov_rr(.q, .rsi, .rdx);
-            self.a.mov_rr(.q, .rdx, .rcx);
-            self.a.mov_rr(.q, .rcx, .r8);
-            const f = if (x.op == .div) (if (signed) "__divti3" else "__udivti3") else (if (signed) "__modti3" else "__umodti3");
-            self.a.call(self.env.module.symbol(f));
+        .mul, .mul_wrap => {
+            if (over) |l| {
+                if (signed) mul_wide_signed(self, l) else mul_wide(self, l);
+            } else mul_wide(self, null);
         },
         .shl, .shr => {
-            // 移位量按无符号看：debug 档 >= 128 panic，不然取模 128（同 ops.binop）
-            if (checks) {
+            if (self.env.checks) {
                 self.a.test_rr(.q, .r8, .r8);
                 self.a.jcc(.ne, self.panic_label(.plain, "shift amount is too large", span));
                 self.a.alu_ri(.cmp, .q, .rcx, 128);
@@ -117,7 +120,7 @@ pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span
             }
             // shld / shrd 和 shl / shr 只认 cl 的低 6 位：移 64 位以上时再把一半挪过去
             const done = self.a.label();
-            if (x.op == .shl) {
+            if (op == .shl) {
                 self.a.shld_cl(.q, .rdx, .rax);
                 self.a.shift_cl(.shl, .q, .rax);
                 self.a.alu_ri(.and_, .d, .rcx, 64);
@@ -134,9 +137,8 @@ pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span
             }
             self.a.bind(done);
         },
-        else => return self.no_op(x.name()),
+        else => return self.no_op(#tag_name(op)),
     }
-    put_wide(self, id, .rax, .rdx);
 }
 
 // 128 位的 #checked_add / sub / mul（Linux 上成对的两格；Windows 上的在内存里，走 binary_huge）：结果 ?T 是聚合——
@@ -367,6 +369,24 @@ pub fn huge_top(self: *Sel, dst: Mem, h: Huge, over: ?Label) void {
 pub fn binary_huge(self: *Sel, dst: Mem, x: ir.Binary, h: Huge, over: ?Label, span: Span) !void {
     if (h.limbs > 16) return self.no("integer wider than 1024 bits");
     const lhs = self.storage(x.lhs);
+    // 正好 128 位的（Windows 上在内存里：basalt 之间按地址传）：读进寄存器，同 Linux 的成对两格一样算（op_128），不调 bs_wide_*——
+    // std 的哈希（rapidhash 的 u128 乘）以前在 Windows 上每次都调 bs_wide_mul、bs_wide_shift
+    if (h.bits == 128 and x.op != .div and x.op != .rem) {
+        self.a.load(.q, .rax, limb(self, lhs, 0));
+        self.a.load(.q, .rdx, limb(self, lhs, 1));
+        if (huge(self, x.rhs) != null) {
+            const rhs = self.storage(x.rhs);
+            self.a.load(.q, .rcx, limb(self, rhs, 0));
+            self.a.load(.q, .r8, limb(self, rhs, 1));
+        } else if ((x.op == .shl or x.op == .shr) and self.kinds[x.rhs] == .int) {
+            self.get(.rcx, x.rhs);
+            self.a.alu_rr(.xor, .d, .r8, .r8);
+        } else return self.no("operand kind");
+        try op_128(self, x.op, h.signed, over, span);
+        self.a.store(.q, limb(self, dst, 0), .rax);
+        self.a.store(.q, limb(self, dst, 1), .rdx);
+        return;
+    }
     switch (x.op) {
         .add, .sub, .add_wrap, .sub_wrap => {
             if (huge(self, x.rhs) == null) return self.no("operand kind");

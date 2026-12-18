@@ -98,7 +98,8 @@ export fn __fixsfti(a: f32) i128 {
 }
 // ---------------------------------------------------------------- 比 128 位宽的整数（自己的后端调）
 // 值按 64 位一段的小端数组（n 段，至多 16 段即 1024 位）。只用 u64 的运算（Windows 上 u128 也走这些函数，不然自己调自己）；
-// debug 档用的教科书写法：乘按段 O(n²)、除按位移减。
+// 教科书写法：乘按段 O(n²)、除按位移减；都只算到两边真有的段（高处全 0 的段跳过）——编译器的常量是 i512、值多半很小，
+// 以前整 8 段地乘、整 512 位地除，release 档的编译器有一半时间在这里（2026-12-18 量过）。
 // shape 的低 8 位是段数 n，第 8 位是有符号，第 9、10 位是各自的选项（除法：取余；移位：0 左移、1 逻辑右移、2 算术右移）——
 // 收成一个参数是为了 Windows 上 4 个参数都在寄存器里
 
@@ -125,11 +126,13 @@ export fn bs_wide_mul(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u32)
             neg = !neg;
         }
     }
+    const la = used(&ua, n);
+    const lb = used(&ub, n);
     var full: [2 * max_limbs]u64 = undefined;
     for i in [0 .. 2 * n) { full[i] = 0; }
-    for i in [0..n) {
+    for i in [0..la) {
         var carry: u64 = 0;
-        for j in [0..n) { // 积 + 这一段 + 进位不超过 128 位：高半不会溢出
+        for j in [0..lb) { // 积 + 这一段 + 进位不超过 128 位：高半不会溢出
             var hi: u64 = 0;
             const lo = mul_64(ua[i], ub[j], &hi);
             const s1 = lo +% full[i + j];
@@ -139,7 +142,7 @@ export fn bs_wide_mul(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u32)
             full[i + j] = s2;
             carry = hi;
         }
-        full[i + n] = carry;
+        full[i + lb] = carry;
     }
     var over = false;
     for i in [n .. 2 * n) { over = over or full[i] != 0; }
@@ -183,7 +186,12 @@ export fn bs_wide_divmod(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u
         q[i] = 0;
         r[i] = 0;
     }
-    var bit = n * 64;
+    const la = used(&ua, n);
+    if (la <= 1 and used(&ub, n) <= 1) { // 两边都装得进一段：直接除
+        q[0] = ua[0] / ub[0];
+        r[0] = ua[0] % ub[0];
+    }
+    var bit: usize = if (la <= 1 and used(&ub, n) <= 1) 0 else la * 64; // 被除数高处全 0 的位不用走
     while (bit > 0) {
         bit -= 1;
         // r = r << 1 | a 的这一位
@@ -362,8 +370,19 @@ export fn bs_wide_from_float(dst: [*]u64, _a: [*]const u64, bits: u64, shape: u3
     }
 }
 
-// a * b 的低 64 位，高 64 位写进 hi（拆成 32 位的两半乘）
+// x 的低 n 段里真有的段数（最高的不是 0 的段 + 1；全是 0 是 0）
+fn used(x: *const [max_limbs]u64, n: usize) usize {
+    var k = n;
+    while (k > 0 and x[k - 1] == 0) k -= 1;
+    return k;
+}
+
+// a * b 的低 64 位，高 64 位写进 hi（拆成 32 位的两半乘；两边都装得进 32 位时直接乘）
 fn mul_64(a: u64, b: u64, hi: *u64) u64 {
+    if ((a | b) >> 32 == 0) {
+        hi.* = 0;
+        return a * b;
+    }
     const a0 = a & 0xffffffff;
     const a1 = a >> 32;
     const b0 = b & 0xffffffff;
