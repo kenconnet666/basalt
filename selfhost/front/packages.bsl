@@ -2,11 +2,13 @@
 外部包的仓库（同 C++ 版 package.cpp 的那部分）：链接 + 哈希就是钉死的版本，下载一次解进全机器一份的 pkgs/<哈希>/，之后离线也能编（用户定的）。
 自己定的（同 C++ 版）：
 - 哈希算解开后的文件（相对路径 + 内容），不算压缩包；只有一个顶层目录时去掉它（GitHub 的源码包是 仓库-版本/ 一层）；
-- 下载用 curl、解压用 tar（Windows 用 System32 里自带的；Linux 上 .zip 用 unzip），下载和构建都不执行包里的代码；
+- 下载经 std.http（https 经 std.tls、系统的根证书，跟着跳转），解开经 std.compress（.tar.gz / .tar / .zip，按内容的魔数认），
+  不调系统的 curl / tar（2026-12-17 起：只剩机器码和系统接口的目标）；包里的路径要是相对的、不带 ..；下载和构建都不执行包里的代码；
 - 镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/ 这个前缀，私有仓库的令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址。
 
 装模块（load.bsl）读依赖时缺的就下载（fetch）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
-"deps"（别的文字、注释照原样）。
+"deps"（别的文字、注释照原样）；basalt pack [文件夹] 把包打成发布用的 .tar.gz（GitHub release 的产物），打出内容哈希和贴进别人 deps 的一段；
+basalt update [名字] 把 GitHub release 的依赖换成最新的 release；basalt deps 打依赖树；basalt pkgs [list | gc] 看、清全机器的仓库。
 *//
 
 import builtin;
@@ -18,6 +20,10 @@ import std.core.time;
 import std.core.collections.{List};
 import std.core.json;
 import std.crypto;
+import std.compress;
+import std.compress.tar;
+import std.compress.zip;
+import std.http;
 import .load;
 
 const hash_prefix = "sha256-";
@@ -43,9 +49,15 @@ pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u
 // 目录树的内容哈希：文件按相对路径（/ 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容；空目录不算
 pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
     const rel = io.walk(io.blocking(), al, dir, null) catch &.{}; // 相对路径、按字节排好
+    const texts = mem.alloc(al, []const u8, rel.len);
+    for r, i in rel, [0..) { texts[i] = io.read_file(io.blocking(), al, io.path.join(al, dir, r)) catch ""; }
+    return files_hash(al, rel, texts);
+}
+
+// 一组文件的内容哈希（rel 按字节序排好、/ 分隔，texts 和它一一对应）：同 tree_hash，basalt pack 对要打进去的文件直接算
+pub fn files_hash(al: mem.Allocator, rel: []const $S, texts: []const []const u8) []const u8 {
     var h = crypto.Sha256.init();
-    for r in rel {
-        const text = io.read_file(io.blocking(), al, io.path.join(al, dir, r)) catch "";
+    for r, text in rel, texts {
         var head: [9]u8 = #zero([9]u8);
         for k in [0..8) { head[1 + k] = #trunc(u8, (text.len as u64) >> (8 * k as u6)); }
         h.update(r);
@@ -68,15 +80,23 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
             why.* = fmt.alloc_print(al, $"'{want}' is not a package hash (sha256- and 64 hex digits)");
             return null;
         }
-        if (io.is_dir(io.blocking(), dest)) return want;
+        if (io.is_dir(io.blocking(), dest)) {
+            mark_used(al, store, want);
+            return want;
+        }
     }
     const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}"));
     const unpacked = io.path.join(al, tmp, "x");
     io.blocking().make_path(unpacked) catch {};
-    const base = url[0 .. url.index_of("?") ?? url.len];
-    const name = io.path.file_name(base);
-    const archive = io.path.join(al, tmp, if (name.len == 0) "package.tar.gz" else name);
-    if (!download(al, url, archive, why) or !extract(al, archive, unpacked, why)) { io.blocking().delete_tree(al, tmp) catch {}; return null; };
+    const bytes = download(al, url, why) ?? {
+        io.blocking().delete_tree(al, tmp) catch {};
+        return null;
+    };
+    if (!unpack(al, bytes, unpacked, why)) {
+        why.* = fmt.alloc_print(al, $"unpacking {url}: {why.*}");
+        io.blocking().delete_tree(al, tmp) catch {};
+        return null;
+    }
     // 只有一个顶层目录（没有文件）时去掉它
     var root: []const u8 = unpacked;
     var dirs: usize = 0;
@@ -107,30 +127,12 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     }
     const outcome: ?[]const u8 = got;
     io.blocking().delete_tree(al, tmp) catch {};
+    mark_used(al, store, got);
     return outcome;
 }
 
-// Windows：系统自带的 curl / tar（System32 里的：Git 带的 GNU tar 不认盘符、不解 zip）；Linux：PATH 里的
-fn tool(al: mem.Allocator, name: []const u8) []const u8 {
-    if (builtin.os == .windows) {
-        if (process.env_var(al, "SystemRoot") catch null) |root| return fmt.alloc_print(al, $"{root}\\System32\\{name}.exe");
-    }
-    return name;
-}
-
-// 跑一个工具（只防卡死：大包慢慢下）；失败时 why 是它的标准错误
-fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8, why: *[]const u8) bool {
-    var res = process.run_with(io.blocking(), al, .{ .argv, .stdout = .ignore }, .{ .timeout = time.Duration.from_secs(600) }) catch {
-        why.* = fmt.alloc_print(al, $"{what}: can't run '{argv[0]}'");
-        return false;
-    };
-    defer res.deinit(al);
-    if (res.code == 0) return true;
-    why.* = fmt.alloc_print(al, $"{what} failed: {res.stderr.trim()}");
-    return false;
-}
-
-fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const u8) bool {
+// 下载（file:// 直接读本地文件：测试、离线的镜像）；镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/，令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址
+fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
     var url = url0;
     const gh = "https://github.com/";
     if (process.env_var(al, "BASALT_PACKAGE_MIRROR") catch null) |m| {
@@ -138,19 +140,436 @@ fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const
         while (mirror.len != 0 and mirror[^1] == '/') mirror = mirror[0..^1];
         if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}");
     }
-    var argv = List([]const u8).init(al);
-    defer argv.deinit();
-    argv.append_slice(&.{ tool(al, "curl"), "-fsSL", "-o", file });
-    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
-        if (t.len != 0 and url.index_of("github") != null) argv.append_slice(&.{ "-H", fmt.alloc_print(al, $"Authorization: Bearer {t}") });
+    if (url.starts_with("file://")) {
+        var path = url["file://".len..];
+        if (builtin.os == .windows and path.len > 2 and path[0] == '/' and path[2] == ':') path = path[1..]; // file:///C:/…
+        return io.read_file(io.blocking(), al, path) catch |e| {
+            why.* = fmt.alloc_print(al, $"downloading {url0}: can't read {path}: {#error_name(e)}");
+            return null;
+        };
     }
-    argv.push(url);
-    return run_tool(al, argv.items, "downloading the package", why);
+    var headers = List(http.Header).init(al);
+    defer headers.deinit();
+    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
+        if (t.len != 0 and url.index_of("github") != null) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
+    }
+    const client = http.Client{ .io = io.blocking(), .a = al };
+    const res = client.fetch(url, .{ .headers = headers.items, .decompress = false, .max_redirects = 10 }) catch |e| {
+        why.* = fmt.alloc_print(al, $"downloading {url}: {#error_name(e)}");
+        return null;
+    };
+    defer res.deinit();
+    if (res.head.status != 200) {
+        why.* = fmt.alloc_print(al, $"downloading {url}: the server answered {res.head.status} {res.head.reason}");
+        return null;
+    }
+    return res.read_all(al, 1 << 31) catch |e| {
+        why.* = fmt.alloc_print(al, $"downloading {url}: {#error_name(e)}");
+        return null;
+    };
 }
 
-fn extract(al: mem.Allocator, archive: []const u8, dir: []const u8, why: *[]const u8) bool {
-    if (builtin.os != .windows and archive.ends_with(".zip")) return run_tool(al, &.{ "unzip", "-q", archive, "-d", dir }, "unpacking the package (unzip)", why);
-    return run_tool(al, &.{ tool(al, "tar"), "-xf", archive, "-C", dir }, "unpacking the package (tar)", why);
+// 解开进 dir：按内容的魔数认 zip（PK\x03\x04）、gzip（1f 8b，里面是 tar）、tar（257 处的 ustar）；路径要是相对的、不带 ..
+fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u8) bool {
+    const entries = read_archive(al, bytes) catch |e| {
+        why.* = if (e == error.unknown_format) "it isn't a .tar.gz, .tar or .zip archive" else #error_name(e);
+        return false;
+    };
+    var blk = io.blocking();
+    for e in entries {
+        if (!load.good_subdir(e.path)) {
+            why.* = fmt.alloc_print(al, $"the archive has an unsafe path '{e.path}' (absolute, or with ..)");
+            return false;
+        }
+        const p = io.path.join(al, dir, e.path);
+        if (e.kind == .dir) {
+            blk.make_path(p) catch {};
+            continue;
+        }
+        blk.make_path(io.path.parent(p)) catch {};
+        const wrote = if (e.executable) io.write_executable(blk, al, p, e.data) else io.write_file(blk, p, e.data);
+        wrote catch |err| {
+            why.* = fmt.alloc_print(al, $"can't write {p}: {#error_name(err)}");
+            return false;
+        };
+    }
+    return true;
+}
+
+fn read_archive(al: mem.Allocator, bytes: []const u8) ![]tar.Entry {
+    if (bytes.len >= 4 and bytes[0..4] == "PK\x03\x04") return zip.read(al, bytes);
+    if (bytes.len >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b) return tar.read(al, try compress.decompress(al, bytes, .gzip));
+    if (bytes.len >= 262 and bytes[257..262] == "ustar") return tar.read(al, bytes);
+    return error.unknown_format;
+}
+
+// ---------------------------------------------------------------- basalt pack
+
+// 包里要发布的文件（相对包的目录、/ 分隔、按字节序排好）：不含 basalt-out、. 开头的（.git 这些）、里面另有 package.jsonc 的子包
+pub fn publish_files(al: mem.Allocator, dir: []const u8) [][]const u8 {
+    const all = io.walk(io.blocking(), al, dir, skip_unpublished) catch &.{};
+    var out = List([]const u8).init(al);
+    for r in all {
+        if (in_sub_package(al, dir, r)) continue;
+        out.push(r);
+    }
+    return out.to_owned_slice();
+}
+
+fn skip_unpublished(e: io.WalkEntry) bool {
+    return e.name.starts_with(".") or (e.is_dir and e.name == "basalt-out");
+}
+
+fn in_sub_package(al: mem.Allocator, dir: []const u8, rel: []const u8) bool {
+    var p = io.path.parent(rel);
+    while (p.len != 0) : (p = io.path.parent(p)) {
+        if (io.is_file(io.blocking(), io.path.join(al, io.path.join(al, dir, p), "package.jsonc"))) return true;
+    }
+    return false;
+}
+
+// 打成 .tar.gz：一层顶层目录（包名），下面是要发布的文件；时间、属主都是 0，同样的内容打出同样的字节。给内容哈希（解开、去掉顶层目录以后算的就是它）
+pub const Packed = struct { archive: []const u8, hash: []const u8, files: usize };
+
+pub fn pack(al: mem.Allocator, dir: []const u8, name: []const u8) !Packed {
+    const rel = publish_files(al, dir);
+    const texts = mem.alloc(al, []const u8, rel.len);
+    const entries = mem.alloc(al, tar.Entry, rel.len);
+    for r, i in rel, [0..) {
+        texts[i] = try io.read_file(io.blocking(), al, io.path.join(al, dir, r));
+        entries[i] = .{ .path = fmt.alloc_print(al, $"{name}/{r}"), .data = texts[i] };
+    }
+    const archive = try compress.compress(al, tar.write(al, entries), .{ .level = 9, .container = .gzip });
+    return .{ .archive, .hash = files_hash(al, rel, texts), .files = rel.len };
+}
+
+pub fn pack_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const usage = "usage: basalt pack [folder] [--out=folder] [--url=https://github.com/<owner>/<repo>/releases/download/<tag>]";
+    var start: []const u8 = ".";
+    var out_dir: []const u8 = "";
+    var url_prefix: []const u8 = "";
+    var named = false;
+    for x in args {
+        if (x.starts_with("--out=")) {
+            out_dir = x[6..];
+        } else if (x.starts_with("--url=")) {
+            url_prefix = x[6..];
+        } else if (!named and !x.starts_with("-")) {
+            start = x;
+            named = true;
+        } else {
+            io.eprintln(usage);
+            return 2;
+        }
+    }
+    const dir = load.package_dir_of(al, start);
+    if (dir.len == 0) {
+        io.eprintln("error: basalt pack runs in a package (a folder with package.jsonc, or below one)");
+        return 1;
+    }
+    const file = io.path.join(al, dir, "package.jsonc");
+    const shown = io.path.display(al, file);
+    const text = io.read_file(io.blocking(), al, file) catch {
+        io.eprintln($"error: {shown}: can't read it");
+        return 1;
+    };
+    const top = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+        io.eprintln($"error: {shown}: it isn't valid JSONC");
+        return 1;
+    };
+    const name_v: json.Value = (if (top == .object) top.get("name") else null) ?? .nil;
+    if (!(name_v == .string) or name_v.string.len == 0) {
+        io.eprintln($"error: {shown}: a published package needs a \"name\"");
+        return 1;
+    }
+    const name = name_v.string;
+    const p = pack(al, dir, name) catch |e| {
+        io.eprintln($"error: packing {io.path.display(al, dir)} failed: {#error_name(e)}");
+        return 1;
+    };
+    if (out_dir.len == 0) out_dir = io.path.join(al, dir, "basalt-out/pack");
+    io.blocking().make_path(out_dir) catch {};
+    const file_name = fmt.alloc_print(al, $"{name}.tar.gz");
+    const dest = io.path.join(al, out_dir, file_name);
+    io.write_file(io.blocking(), dest, p.archive) catch {
+        io.eprintln($"error: can't write {io.path.display(al, dest)}");
+        return 1;
+    };
+    var prefix = url_prefix;
+    while (prefix.len != 0 and prefix[^1] == '/') prefix = prefix[0..^1];
+    if (prefix.len == 0) prefix = "https://github.com/<owner>/<repo>/releases/download/<tag>";
+    io.println($"{io.path.display(al, dest)}  ({p.files} files, {p.archive.len} bytes)");
+    io.println($"hash: {p.hash}");
+    io.println("upload it as a release asset; others add it to their package.jsonc's \"deps\":");
+    io.println($"    \"{name}\": {{ \"url\": \"{prefix}/{file_name}\", \"hash\": \"{p.hash}\" }}");
+    return 0;
+}
+
+// ---------------------------------------------------------------- basalt pkgs：全机器的仓库
+
+// 仓库里的包最后一次被用到：<仓库>/used/<哈希> 的修改时间（不放进包的目录里：那里的内容就是哈希）
+fn mark_used(al: mem.Allocator, store: []const u8, hash: []const u8) void {
+    const used = io.path.join(al, store, "used");
+    var blk = io.blocking();
+    blk.make_path(used) catch return;
+    const f = io.path.join(al, used, hash[hash_prefix.len..]);
+    blk.touch(f) catch {
+        io.write_file(blk, f, "") catch {};
+    };
+}
+
+const Stored = struct { hex: []const u8, dir: []const u8, bytes: u64, idle_days: i64, name: []const u8 };
+
+// 仓库里的包（名字是 64 位十六进制的目录）：大小、几天没用了、包名
+fn stored(al: mem.Allocator, store: []const u8) []Stored {
+    var blk = io.blocking();
+    var out = List(Stored).init(al);
+    const now = time.DateTime.now_utc().to_unix();
+    for e in (blk.read_dir(al, store) catch &.{}) {
+        if (!e.is_dir or e.name.len != 64 or hash_dir(al, store, fmt.alloc_print(al, $"{hash_prefix}{e.name}")).len == 0) continue;
+        const dir = io.path.join(al, store, e.name);
+        var bytes: u64 = 0;
+        for r in (io.walk(blk, al, dir, null) catch &.{}) { bytes += (blk.stat(io.path.join(al, dir, r)) catch continue).size; }
+        const marker = io.path.join(al, io.path.join(al, store, "used"), e.name);
+        const st = blk.stat(marker) catch (blk.stat(dir) catch no_stat);
+        var name: []const u8 = "";
+        if (io.read_file(blk, al, io.path.join(al, dir, "package.jsonc")) catch null) |text| {
+            if (json.parse(json.Value, al, text, .{ .jsonc = true }) catch null) |j| {
+                if (j == .object) if (j.get("name")) |n| if (n == .string) name = n.string;
+            }
+        }
+        out.push(.{ .hex = e.name, .dir, .bytes, .idle_days = #max(0, now - (st.modified_ns as i64) / 1_000_000_000) / 86400, .name });
+    }
+    return out.to_owned_slice();
+}
+
+const no_stat = io.Stat{ .size = 0, .is_dir = false, .modified_ns = 0 };
+
+pub fn pkgs_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const usage = "usage: basalt pkgs [list]  |  basalt pkgs gc [--days=30]";
+    var sub_cmd: []const u8 = "list";
+    var days: i64 = 30;
+    for x in args {
+        if (x == "list" or x == "gc") {
+            sub_cmd = x;
+        } else if (x.starts_with("--days=")) {
+            days = fmt.parse_int(i64, x[7..], 10) catch {
+                io.eprintln(usage);
+                return 2;
+            };
+        } else {
+            io.eprintln(usage);
+            return 2;
+        }
+    }
+    const store = store_dir(al);
+    const list = stored(al, store);
+    if (sub_cmd == "list") {
+        var total: u64 = 0;
+        for x in list {
+            total += x.bytes;
+            io.println($"{x.hex[0..12]}  {mb(al, x.bytes)}  unused {x.idle_days} d  {x.name}");
+        }
+        io.println($"{list.len} packages, {mb(al, total)} in {io.path.display(al, store)}");
+        return 0;
+    }
+    var freed: u64 = 0;
+    var removed: usize = 0;
+    var blk = io.blocking();
+    for x in list {
+        if (x.idle_days < days) continue;
+        blk.delete_tree(al, x.dir) catch continue;
+        blk.delete(io.path.join(al, io.path.join(al, store, "used"), x.hex)) catch {};
+        freed += x.bytes;
+        removed += 1;
+    }
+    // 下载、解开到一半没了的（tmp-时间）
+    for e in (blk.read_dir(al, store) catch &.{}) {
+        if (e.is_dir and e.name.starts_with("tmp-")) blk.delete_tree(al, io.path.join(al, store, e.name)) catch {};
+    }
+    io.println($"removed {removed} packages unused for {days} days or more, {mb(al, freed)} freed");
+    return 0;
+}
+
+fn mb(al: mem.Allocator, bytes: u64) []const u8 {
+    const tenths = bytes * 10 / (1024 * 1024);
+    return fmt.alloc_print(al, $"{tenths / 10}.{tenths % 10} MB");
+}
+
+// ---------------------------------------------------------------- basalt deps：依赖树
+
+pub fn deps_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = load.package_dir_of(al, if (args.len > 0) args[0] else ".");
+    if (dir.len == 0) {
+        io.eprintln("error: basalt deps runs in a package (a folder with package.jsonc, or below one)");
+        return 1;
+    }
+    var seen = List([]const u8).init(al);
+    defer seen.deinit();
+    tree(al, dir, "", 0, store_dir(al), &seen);
+    return 0;
+}
+
+// 一个包和它的依赖：本地的写相对的路径，下载的写链接和哈希的前几位（还没下载的标出来），出现过的不再展开
+fn tree(al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, store: []const u8, seen: *List([]const u8)) void {
+    const dir: []const u8 = io.path.absolute(al, dir0) catch dir0; // 同一个包从不同的路过来写法不一样（../sys、../../std/sys）：规整了再认
+    var pad = List(u8).init(al);
+    defer pad.deinit();
+    for _ in [0..depth) { pad.append_slice("  "); }
+    const text = io.read_file(io.blocking(), al, io.path.join(al, dir, "package.jsonc")) catch {
+        io.println($"{pad.items}{how}  (no package.jsonc in {io.path.display(al, dir)})");
+        return;
+    };
+    const j: json.Value = json.parse(json.Value, al, text, .{ .jsonc = true }) catch .nil;
+    const name = if (j == .object and j.get("name") != null and j.get("name").! == .string) j.get("name").!.string else io.path.file_name(dir);
+    const again = seen.items.contains(dir);
+    io.println($"{pad.items}{name}{if (how.len == 0) "" else fmt.alloc_print(al, $"  {how}")}{if (again) "  (see above)" else ""}");
+    if (again or !(j == .object)) return;
+    seen.push(dir);
+    const deps = j.get("deps") ?? return;
+    if (!(deps == .object)) return;
+    for m in deps.object {
+        const v = m.value;
+        if (!(v == .object)) continue;
+        if (v.get("path")) |p| if (p == .string) {
+            tree(al, io.path.join(al, dir, p.string), fmt.alloc_print(al, $"path {p.string}"), depth + 1, store, seen);
+            continue;
+        };
+        const url = if (v.get("url")) |u| (if (u == .string) u.string else "") else "";
+        const hash = if (v.get("hash")) |h| (if (h == .string) h.string else "") else "";
+        const sub = if (v.get("dir")) |d| (if (d == .string) d.string else "") else "";
+        const at = hash_dir(al, store, hash);
+        const short = if (hash.len > hash_prefix.len + 12) hash[0 .. hash_prefix.len + 12] else hash;
+        if (at.len == 0 or !io.is_dir(io.blocking(), at)) {
+            io.println($"{pad.items}  {m.key}  {url} {short}  (not downloaded yet)");
+            continue;
+        }
+        tree(al, if (sub.len == 0) at else io.path.join(al, at, sub), fmt.alloc_print(al, $"{url} {short}"), depth + 1, store, seen);
+    }
+}
+
+// ---------------------------------------------------------------- basalt update：GitHub release 的依赖换成最新的
+
+// https://github.com/<主>/<仓库>/releases/download/<标签>/<文件>
+const ReleaseUrl = struct { owner: []const u8, repo: []const u8, tag: []const u8, file: []const u8 };
+
+pub fn release_url(url: []const u8) ?ReleaseUrl {
+    const gh = "https://github.com/";
+    if (!url.starts_with(gh)) return null;
+    var parts = List([]const u8).init(mem.c_allocator());
+    defer parts.deinit();
+    var it = url[gh.len..].split("/");
+    while (it.next()) |x| parts.push(x);
+    if (parts.items.len != 6 or parts.items[2] != "releases" or parts.items[3] != "download") return null;
+    return .{ .owner = parts.items[0], .repo = parts.items[1], .tag = parts.items[4], .file = parts.items[5] };
+}
+
+pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const only: []const u8 = if (args.len > 0) args[0] else "";
+    const dir = load.package_dir_of(al, ".");
+    if (dir.len == 0) {
+        io.eprintln("error: basalt update runs in a package (a folder with package.jsonc, or below one)");
+        return 1;
+    }
+    const file = io.path.join(al, dir, "package.jsonc");
+    var text = io.read_file(io.blocking(), al, file) catch {
+        io.eprintln($"error: can't read {io.path.display(al, file)}");
+        return 1;
+    };
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+        io.eprintln($"error: {io.path.display(al, file)}: it isn't valid JSONC");
+        return 1;
+    };
+    const deps = (if (j == .object) j.get("deps") else null) ?? {
+        io.println("no deps");
+        return 0;
+    };
+    if (!(deps == .object)) return 0;
+    const store = store_dir(al);
+    io.blocking().make_path(store) catch {};
+    var changed = false;
+    var failed = false;
+    for m in deps.object {
+        if (only.len != 0 and m.key != only) continue;
+        const v = m.value;
+        if (!(v == .object)) continue;
+        const url = if (v.get("url")) |u| (if (u == .string) u.string else "") else "";
+        const old_hash = if (v.get("hash")) |h| (if (h == .string) h.string else "") else "";
+        if (url.len == 0) continue; // 本地的 path
+        const r = release_url(url) ?? {
+            io.println($"{m.key}: not a GitHub release asset, can't tell what's newer ({url})");
+            continue;
+        };
+        const tag = latest_tag(al, r) catch |e| {
+            io.eprintln($"{m.key}: asking GitHub for the latest release of {r.owner}/{r.repo} failed: {#error_name(e)}");
+            failed = true;
+            continue;
+        };
+        if (tag == r.tag) {
+            io.println($"{m.key}: {tag} is the latest");
+            continue;
+        }
+        const new_url = fmt.alloc_print(al, $"https://github.com/{r.owner}/{r.repo}/releases/download/{tag}/{r.file}");
+        var why: []const u8 = "";
+        const new_hash = fetch(al, store, new_url, "", &why) ?? {
+            io.eprintln($"{m.key}: {why}");
+            failed = true;
+            continue;
+        };
+        // 只换这两个字符串（别的文字、注释照原样）
+        text = replace_once(al, text, fmt.alloc_print(al, $"\"{url}\""), fmt.alloc_print(al, $"\"{new_url}\""));
+        if (old_hash.len != 0) text = replace_once(al, text, fmt.alloc_print(al, $"\"{old_hash}\""), fmt.alloc_print(al, $"\"{new_hash}\""));
+        io.println($"{m.key}: {r.tag} -> {tag}");
+        changed = true;
+    }
+    if (changed) {
+        io.write_file(io.blocking(), file, text) catch {
+            io.eprintln($"error: can't write {io.path.display(al, file)}");
+            return 1;
+        };
+    }
+    return if (failed) 1 else 0;
+}
+
+fn replace_once(al: mem.Allocator, text: []const u8, old: []const u8, new: []const u8) []u8 {
+    const at = text.index_of(old) ?? return mem.dupe(al, u8, text);
+    var out = List(u8).init(al);
+    out.append_slice(text[0..at]);
+    out.append_slice(new);
+    out.append_slice(text[at + old.len ..]);
+    return out.to_owned_slice();
+}
+
+// 最新的 release 的标签：GitHub 的 API（要 User-Agent；有 BASALT_GITHUB_TOKEN 就带上，私有仓库、限流）
+fn latest_tag(al: mem.Allocator, r: ReleaseUrl) ![]const u8 {
+    var headers = List(http.Header).init(al);
+    defer headers.deinit();
+    headers.push(.{ .name = "User-Agent", .value = "basalt" });
+    headers.push(.{ .name = "Accept", .value = "application/vnd.github+json" });
+    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
+        if (t.len != 0) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
+    }
+    const client = http.Client{ .io = io.blocking(), .a = al };
+    const res = try client.fetch(fmt.alloc_print(al, $"https://api.github.com/repos/{r.owner}/{r.repo}/releases/latest"), .{ .headers = headers.items });
+    defer res.deinit();
+    if (res.head.status != 200) return error.not_found;
+    const body = try res.read_all(al, 4 << 20);
+    const j = try json.parse(json.Value, al, body, .{});
+    const tag = (if (j == .object) j.get("tag_name") else null) ?? return error.not_found;
+    if (!(tag == .string)) return error.not_found;
+    return tag.string;
 }
 
 // ---------------------------------------------------------------- basalt add
@@ -360,7 +779,8 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
     var why: []const u8 = "";
     const archive = io.path.join(al, src, "geo.tar.gz");
-    try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
+    const tarred = tar.write(al, &.{ .{ .path = "geo-1.0/package.jsonc", .data = "{ \"name\": \"geo\" }\n" }, .{ .path = "geo-1.0/index.bsl", .data = "pub fn two() i32 { return 2; }\n" } });
+    try io.write_file(blk, archive, try compress.compress(al, tarred, .{ .container = .gzip }));
     const store = io.path.join(al, tmp, "store");
     try blk.make_path(store);
     const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
@@ -374,6 +794,40 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
 }
 
+test "basalt pack：打出来的包下载回来哈希对得上（不含 basalt-out、. 开头的、子包），同样的内容打出同样的字节" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var blk = io.blocking();
+    const cwd = try process.cwd(al);
+    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pack-test-{time.Instant.now().ns}"));
+    defer blk.delete_tree(al, tmp) catch {};
+    const src = io.path.join(al, tmp, "geo");
+    const dirs = [_][]const u8{ "src", "basalt-out", ".git", "kernels" };
+    for d in dirs { try blk.make_path(io.path.join(al, src, d)); }
+    try io.write_file(blk, io.path.join(al, src, "package.jsonc"), "{ \"name\": \"geo\" }\n");
+    try io.write_file(blk, io.path.join(al, src, "index.bsl"), "pub fn two() i32 { return 2; }\n");
+    try io.write_file(blk, io.path.join(al, src, "src/vec.bsl"), "pub const zero = 0;\n");
+    try io.write_file(blk, io.path.join(al, src, "basalt-out/cache.o"), "junk");
+    try io.write_file(blk, io.path.join(al, src, ".git/HEAD"), "ref");
+    try io.write_file(blk, io.path.join(al, src, "kernels/package.jsonc"), "{ \"name\": \"k\" }\n");
+    try io.write_file(blk, io.path.join(al, src, "kernels/k.bsl"), "");
+    const files = publish_files(al, src);
+    try #expect(files.len == 3 and files[0] == "index.bsl" and files[1] == "package.jsonc" and files[2] == "src/vec.bsl");
+    const p = try pack(al, src, "geo");
+    const again = try pack(al, src, "geo");
+    try #expect(p.archive == again.archive and p.files == 3);
+    const archive = io.path.join(al, tmp, "geo.tar.gz");
+    try io.write_file(blk, archive, p.archive);
+    const store = io.path.join(al, tmp, "store");
+    try blk.make_path(store);
+    var why: []const u8 = "";
+    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
+    const got = fetch(al, store, url, p.hash, &why) ?? return error.fetch_failed;
+    try #expect(got == p.hash and io.is_file(blk, io.path.join(al, hash_dir(al, store, got), "src/vec.bsl")));
+}
+
 test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值的后面（注释、字符串里的括号和引号不算）" {
     const t1 = "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n";
     const at = top_key_object(t1, "deps").!;
@@ -384,4 +838,34 @@ test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值�
     try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
     const t3 = "{ \"a\": [1, 2] /* ] */ }";
     try #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]"));
+}
+
+test "外部包：解开 zip、tar（不压缩的）也认，按内容认格式；带 .. 的路径不解" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var blk = io.blocking();
+    const cwd = try process.cwd(al);
+    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/unpack-test-{time.Instant.now().ns}"));
+    defer blk.delete_tree(al, tmp) catch {};
+    var why: []const u8 = "";
+    const plain = tar.write(al, &.{.{ .path = "p/a.bsl", .data = "x" }});
+    try #expect(unpack(al, plain, io.path.join(al, tmp, "t"), &why) and io.is_file(blk, io.path.join(al, tmp, "t/p/a.bsl")));
+    const zipped = #embed_file("../../std/compress/testdata/sample.zip");
+    try #expect(unpack(al, zipped, io.path.join(al, tmp, "z"), &why) and io.is_file(blk, io.path.join(al, tmp, "z/pkg/中文.txt")));
+    const evil = tar.write(al, &.{.{ .path = "../escape.txt", .data = "x" }});
+    try #expect(!unpack(al, evil, io.path.join(al, tmp, "e"), &why) and why.index_of("unsafe path") != null);
+    try #expect(!unpack(al, "not an archive at all", io.path.join(al, tmp, "n"), &why));
+}
+
+test "basalt update：认 GitHub release 的链接（主、仓库、标签、文件），别的不认；只换一处" {
+    const r = release_url("https://github.com/someone/json/releases/download/v1.2.0/json.tar.gz").!;
+    try #expect(r.owner == "someone" and r.repo == "json" and r.tag == "v1.2.0" and r.file == "json.tar.gz");
+    try #expect(release_url("https://github.com/someone/mono/archive/v2.0.tar.gz") == null);
+    try #expect(release_url("https://example.com/x.tar.gz") == null);
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    try #expect(replace_once(al, "a \"x\" b \"x\"", "\"x\"", "\"y\"") == "a \"y\" b \"x\"");
 }

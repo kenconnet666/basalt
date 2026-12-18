@@ -125,6 +125,26 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 
 - **外部包**（用户 2026-12-07 定）：没有官方仓库，依赖写 GitHub release 产物的链接 + 哈希，链接 + 哈希就是钉死的版本，不做版本求解、不要锁文件（同 Zig 的 `build.zig.zon`）。
   - `basalt add <链接> [名字] [--dir=子目录]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
+  - `basalt pack [文件夹] [--out=文件夹] [--url=前缀]`（自己定的，2026-12-17，用户要求照推荐完善包管理）：把包打成发布用的 `包名.tar.gz`（放在包的 `basalt-out/pack/`），
+    打出内容哈希和一行可以直接贴进别人 `deps` 的 `"包名": { "url": …, "hash": … }`；
+    打进去的是包里的文件，不含 `basalt-out`、`.` 开头的（`.git` 这些）、里面另有 `package.jsonc` 的子包；一层顶层目录是包名，
+    时间、属主都写 0，同样的内容打出同样的字节；哈希和下载、解开以后算的是同一个（`std.compress.tar` 写、`std.compress` 压）。
+    别的仓库发布时照这个模板（`.github/workflows/release.yml`：打 `v*` 的 tag 就打包、上传成 release 的产物；`<种子的标签>` 换成 `tools/seed.txt` 里最新的，带 `pack` 的从 2026-12-17 以后的种子起）：
+
+    ```yaml
+    on: { push: { tags: ["v*"] } }
+    permissions: { contents: write }
+    jobs:
+      release:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - run: mkdir -p "$RUNNER_TEMP/basalt" && curl -fsSL https://github.com/kenconnet666/basalt/releases/download/<种子的标签>/basalt-seed-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP/basalt"
+          - run: |
+              "$RUNNER_TEMP/basalt/basalt" pack --url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" | tee pack.txt
+              gh release create "$GITHUB_REF_NAME" basalt-out/pack/*.tar.gz --notes-file pack.txt
+            env: { GH_TOKEN: "${{ github.token }}" }
+    ```
   - `"dir"`（第十三批）：包在压缩包里的哪个子目录（相对路径，不许 `..`），外面的项目能直接引用 monorepo 里的一个包；同一个压缩包按哈希只下载一份，
     几个子目录是几个包（认的是“链接#子目录”）；
   - 哈希算解开后的文件（相对路径 + 内容，`sha256-` 开头），不算压缩包（压缩方式变了不影响）；只有一个顶层目录时去掉它（GitHub 的源码包是 `仓库-版本/` 一层）；
