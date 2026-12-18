@@ -2,6 +2,7 @@
 // 从 select.bsl 拆出来的一组 Sel 的操作：收 self: *Sel 的函数，同一个文件夹里 pub 的直接看得见
 
 import basalt.bir.ir;
+import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
@@ -547,4 +548,98 @@ pub fn resize_huge(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span
         self.a.test_rr(.q, .rax, .rax);
         self.a.jcc(.s, bad);
     }
+}
+
+// ---------------------------------------------------------------- 128 位的 #ctz、#clz、#pop_count、#byte_swap、#min、#max
+
+// 128 位的值读进 lo、hi（Linux 上是成对的两格，Windows 上在内存里：emit.by_ref）；给出有没有符号，不是 128 位的整数给 null
+pub fn load_128(self: *Sel, lo: Reg, hi: Reg, id: ir.Id) ?bool {
+    if (wide(self, id)) |signed| {
+        get_wide(self, lo, hi, id);
+        return signed;
+    }
+    const h = huge(self, id) ?? return null;
+    if (h.limbs != 2) return null;
+    const m = self.storage(id);
+    self.a.load(.q, lo, limb(self, m, 0));
+    self.a.load(.q, hi, limb(self, m, 1));
+    return h.signed;
+}
+
+pub fn store_128(self: *Sel, id: ir.Id, lo: Reg, hi: Reg) void {
+    if (self.kinds[id] == .pair) {
+        put_wide(self, id, lo, hi);
+        return;
+    }
+    const m = self.storage(id);
+    self.a.store(.q, limb(self, m, 0), lo);
+    self.a.store(.q, limb(self, m, 1), hi);
+}
+
+// 操作数是 128 位的整数时：位数的结果是 u32（个数、位置）；byte_swap 换两段再各自倒；min / max 按两段带借位比
+pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bool {
+    const signed = load_128(self, .rax, .rdx, args[0]) ?? return false;
+    switch (op) {
+        .ctz => { // 低段不是 0：它的；不然 64 + 高段的（高段也是 0 时 128）
+            const done = self.a.label();
+            const low_zero = self.a.label();
+            self.a.test_rr(.q, .rax, .rax);
+            self.a.jcc(.e, low_zero);
+            self.a.bsf(.q, .rax, .rax);
+            self.a.jmp(done);
+            self.a.bind(low_zero);
+            self.a.mov_ri(.q, .rcx, 64);
+            self.a.bsf(.q, .rax, .rdx);
+            self.a.cmov(.e, .q, .rax, .rcx);
+            self.a.alu_ri(.add, .q, .rax, 64);
+            self.a.bind(done);
+            self.put(id, .rax);
+        },
+        .clz => { // 高段不是 0：63 - 它的最高位；不然 64 + 低段的（低段也是 0 时 128）
+            const done = self.a.label();
+            const high_zero = self.a.label();
+            self.a.test_rr(.q, .rdx, .rdx);
+            self.a.jcc(.e, high_zero);
+            self.a.bsr(.q, .rcx, .rdx);
+            self.a.mov_ri(.q, .rax, 63);
+            self.a.alu_rr(.sub, .q, .rax, .rcx);
+            self.a.jmp(done);
+            self.a.bind(high_zero);
+            self.a.mov_ri(.q, .rcx, -1);
+            self.a.bsr(.q, .rax, .rax);
+            self.a.cmov(.e, .q, .rax, .rcx);
+            self.a.mov_ri(.q, .rcx, 127);
+            self.a.alu_rr(.sub, .q, .rcx, .rax);
+            self.a.mov_rr(.q, .rax, .rcx);
+            self.a.bind(done);
+            self.put(id, .rax);
+        },
+        .pop_count => { // 两段的个数加起来（popcount 用 rax、rcx、rdx 以外的：先把高段挪开）
+            self.a.mov_rr(.q, .r11, .rdx);
+            self.popcount();
+            self.a.mov_rr(.q, .r10, .rax);
+            self.a.mov_rr(.q, .rax, .r11);
+            self.popcount();
+            self.a.alu_rr(.add, .q, .rax, .r10);
+            self.put(id, .rax);
+        },
+        .byte_swap => { // 高段倒过来放低处，低段倒过来放高处
+            self.a.bswap(.q, .rax);
+            self.a.bswap(.q, .rdx);
+            store_128(self, id, .rdx, .rax);
+        },
+        .min, .max => { // 两段带借位减：标志是整个 128 位比的结果
+            _ = load_128(self, .r10, .r11, args[1]) ?? return false;
+            self.a.mov_rr(.q, .rcx, .rax);
+            self.a.alu_rr(.cmp, .q, .rcx, .r10);
+            self.a.mov_rr(.q, .rcx, .rdx);
+            self.a.alu_rr(.sbb, .q, .rcx, .r11);
+            const take_other: Cond = if (op == .min) (if (signed) .ge else .ae) else if (signed) .l else .b; // min：x >= y 时要 y
+            self.a.cmov(take_other, .q, .rax, .r10);
+            self.a.cmov(take_other, .q, .rdx, .r11);
+            store_128(self, id, .rax, .rdx);
+        },
+        else => return false,
+    }
+    return true;
 }
