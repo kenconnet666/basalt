@@ -9,6 +9,8 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
 import std.io;
+import std.io.process;
+import std.core.time;
 import .eh_frame;
 
 pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000 };
@@ -493,7 +495,7 @@ const Linker = struct {
         const shnum = shown.len() + 4;
         off += 64 * (shnum as u64);
         const buf = mem.alloc(al, u8, off as usize);
-        for *b in buf { b.* = 0; }
+        mem.set(buf, 0);
         // 各节的内容
         for o, oi in self.objs.items(), [0..) {
             _ = oi;
@@ -664,13 +666,26 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     defer arena.deinit();
     const al = arena.allocator();
     var l = Linker{ .arena = &arena, .a, .why, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32), .globals = arena.map([]const u8, Def), .got = arena.map([]const u8, u32), .got_keys = arena.list(SymRef) };
+    // BASALT_LINK_VERBOSE：打出各步用了多久
+    const verbose = (process.env_var(al, "BASALT_LINK_VERBOSE") catch null) != null;
+    var t = time.Instant.now();
+    const step: Fn([]const u8) void = |name| => {
+        if (!verbose) return;
+        const now = time.Instant.now();
+        io.eprintln($"link: {name} {(now.ns - t.ns) / 1000} us");
+        t = now;
+    };
     for path in objs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
         try l.read(path, data);
     }
+    step("read");
     try l.resolve_globals();
     try l.collect();
     l.collect_got();
+    step("resolve");
     const buf = try l.write(opts);
+    step("layout, relocate");
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
+    step("write");
 }
