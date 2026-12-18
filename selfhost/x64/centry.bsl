@@ -2,12 +2,13 @@
 // 编的时候入口按 C 的约定收参数（cconv 的分类：寄存器里的几段、栈上的一格、Win64 按地址传的副本、SysV 按值压栈的整块），
 // 返回按 C 的约定放（rax / rdx、xmm0 / xmm1，或者写进调用方给的地址、rax 是这个地址）——正好是 ccall.bsl 的 C 调用反过来。
 // 收不了的签名（成对的可选值、错误联合这些 C 里写不出的）返回 error.unsupported，照旧由 LLVM 那边的 cabi.c_thunk 建
+// 还有程序的入口：C 的 main（c_main）
 import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.checker.{Span};
 import basalt.abi.cconv;
-import .encode.{Asm, Mem, Xmm};
+import .encode.{Asm, Mem, Reg, Xmm};
 import .object.{Line, Var};
 
 // 转接函数编进 env.module，符号名 name（export 的名字，或者 *fn 用的 名字.cfn）
@@ -25,6 +26,98 @@ pub fn c_thunk(arena: *mem.Arena, env0: Env, f: *hir.Function, name: []const u8,
     const decl = env.where (env.ctx, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
     env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
     if (global) env.module.pin_last(); // export 的名字：不管 roots 怎么定都是全局的
+}
+
+// C 的入口（main）的帧：push rbp；mov rbp, rsp；sub rsp, stack（16 的倍数：Windows 的影子区、栈上的参数、rbp 下面存的东西）。
+// 尾声同 Sel.run：Windows 的展开器只认 add rsp, n；pop；ret
+const Entry = struct {
+    a: Asm,
+    stack: u32,
+    push_end: u8 = 0,
+    frame_end: u8 = 0,
+    alloc_end: u8 = 0,
+
+    fn begin(arena: *mem.Arena, stack: u32) Entry {
+        var e = Entry{ .a = Asm.init(arena), .stack };
+        e.a.push(.rbp);
+        e.push_end = e.a.pos() as u8;
+        e.a.mov_rr(.q, .rbp, .rsp);
+        e.frame_end = e.a.pos() as u8;
+        e.a.alu_ri(.sub, .q, .rsp, stack as i32);
+        e.alloc_end = e.a.pos() as u8;
+        return e;
+    }
+
+    // 结果已经在 eax：尾声、编进模块（全局的 main），行号都记在 where 那一行
+    fn end(self: *Entry, env: *const Env, where: Where) !void {
+        const epilogue = self.a.pos();
+        if (env.windows) {
+            self.a.alu_ri(.add, .q, .rsp, self.stack as i32);
+            self.a.pop(.rbp);
+        } else self.a.code.push(0xC9); // leave
+        const restore = self.a.pos();
+        self.a.ret();
+        try self.a.finish();
+        const rows = [_]Line{.{ .offset = 0, .file = where.file, .line = where.line }};
+        env.module.add("main", true, &self.a, .{ .push_end = self.push_end, .frame_end = self.frame_end, .alloc_end = self.alloc_end, .stack = self.stack, .restore }, epilogue, .{ .file = where.file, .line = where.line, .rows = &rows });
+        env.module.pin_last();
+    }
+};
+
+fn arg_regs(env: *const Env) []const Reg {
+    return if (env.windows) &win_args else &sysv_args;
+}
+
+// C 的 main（同 emit.main_wrapper）：bs_rt_init(argc, argv)（两个参数还在 C 约定的寄存器里，原样交过去）、调 main；
+// main 返回了错误时退出码是 bs_report_error(编号, 按编号的错误名) 的结果，否则 0
+pub fn c_main(cx: Cx, main: *hir.Function) !void {
+    const env = cx.env;
+    const m = env.module;
+    var e = Entry.begin(cx.arena, 32);
+    const a = &e.a;
+    a.call(m.symbol("bs_rt_init"));
+    a.call(m.symbol(env.callee_name(env.ctx, main)));
+    const done = a.label();
+    if (main.ty.!.data.function.ret.data == .error_union) { // !void 的结果是 u16 的错误编号（0 是没出错），在 ax
+        const arg = arg_regs(env);
+        const ok = a.label();
+        a.movzx(.d, .w, arg[0], .{ .reg = Reg.rax as u8 });
+        a.test_rr(.d, arg[0], arg[0]);
+        a.jcc(.e, ok);
+        a.lea(arg[1], Mem.global(error_cstrings(cx), 0));
+        a.call(m.symbol("bs_report_error"));
+        a.jmp(done);
+        a.bind(ok);
+    }
+    a.alu_rr(.xor, .d, .rax, .rax);
+    a.bind(done);
+    try e.end(env, env.where (env.ctx, .{ .unit = main.unit, .begin = main.decl.name_span.begin, .end = main.decl.name_span.end }));
+}
+
+// 测试构建的 C main（同 emit.test_main）：bs_rt_init(argc, argv)，再把测试表交给 bs_test_main / bs_bench_main
+// （表、行数、argc、argv、按编号的错误名），它的结果就是退出码。argc、argv 先存在 rbp 下面（调 bs_rt_init 会冲掉参数寄存器）
+pub fn c_test_main(cx: Cx, rows: []const TestRow, bench: bool, where: Where) !void {
+    const env = cx.env;
+    const m = env.module;
+    const arg = arg_regs(env);
+    var e = Entry.begin(cx.arena, 64); // 影子区 32、Windows 的第 5 个参数 8、存的 argc / argv 16
+    const a = &e.a;
+    const argc = Mem.at(.rbp, -8);
+    const argv = Mem.at(.rbp, -16);
+    a.store(.q, argc, arg[0]);
+    a.store(.q, argv, arg[1]);
+    a.call(m.symbol("bs_rt_init"));
+    const names = Mem.global(error_cstrings(cx), 0);
+    if (env.windows) {
+        a.lea(.rax, names);
+        a.store(.q, Mem.at(.rsp, 32), .rax);
+    } else a.lea(arg[4], names);
+    a.lea(arg[0], Mem.global(test_table(cx, rows), 0));
+    a.mov_ri(.d, arg[1], rows.len as i64);
+    a.load(.d, arg[2], argc);
+    a.load(.q, arg[3], argv);
+    a.call(m.symbol(if (bench) "bs_bench_main" else "bs_test_main"));
+    try e.end(env, where);
 }
 
 // 转接函数的 BIR：参数照原样交给 f（basalt 之间的约定；f 是 export 的，调的是 名字.impl），返回它的结果

@@ -97,6 +97,43 @@ pub fn error_slices(cx: Cx) u32 {
     return m.define_data(name, false, readonly_section(cx, &b), b.bytes.items(), b.bytes.len() as u64, 8, b.relocs.items());
 }
 
+// 测试表的一行（运行时的 BsTest，同 emit.test_main）：名字、普通测试的函数、文件、行、表测试的函数、组数、模糊测试块的函数、
+// 语料文件夹、标签（逗号分开）。函数是 basalt 之间的约定的入口（callee_name）
+pub const TestRow = struct { name: []const u8, plain: ?*hir.Function = null, file: []const u8, line: u32, table: ?*hir.Function = null, cases: u32 = 0, fuzz: ?*hir.Function = null, corpus: ?[]const u8 = null, tags: []const u8 };
+const test_row_size = 72; // 9 个 8 字节的格（两个 i32 后面补齐）
+
+pub fn test_table(cx: Cx, rows: []const TestRow) u32 {
+    const m = cx.env.module;
+    var b = blob(cx);
+    for r, i in rows, [0..) {
+        const at = (i * test_row_size) as u64;
+        b.addr(at, m.string(r.name), 0);
+        if (r.plain) |f| b.addr(at + 8, fn_symbol(cx, f), 0);
+        b.addr(at + 16, m.string(r.file), 0);
+        b.put(at + 24, r.line as u512, 4);
+        if (r.table) |f| b.addr(at + 32, fn_symbol(cx, f), 0);
+        b.put(at + 40, r.cases as u512, 4);
+        if (r.fuzz) |f| b.addr(at + 48, fn_symbol(cx, f), 0);
+        if (r.corpus) |c| b.addr(at + 56, m.string(c), 0);
+        b.addr(at + 64, m.string(r.tags), 0);
+    }
+    const size = #max(rows.len * test_row_size, 8) as u64; // 没有测试时也放一格：符号要有地方
+    b.grow(size);
+    return define_rodata(cx, &b, size, 8);
+}
+
+fn fn_symbol(cx: Cx, f: *hir.Function) u32 {
+    return cx.env.module.symbol(cx.env.callee_name(cx.env.ctx, f));
+}
+
+// 调试器用的（runtime/basalt_lldb.py 按名字找，同 emit.debug_tables）：错误名表的地址；全局、没人引用也留着
+pub fn debug_tables(cx: Cx) void {
+    const m = cx.env.module;
+    var b = blob(cx);
+    b.addr(0, error_cstrings(cx), 0);
+    _ = m.define_data("bs_debug_error_names", true, readonly_section(cx, &b), b.bytes.items(), 8, 8, b.relocs.items());
+}
+
 fn readonly_section(cx: Cx, b: *const Blob) u32 {
     const m = cx.env.module;
     return if (b.relocs.len() != 0) m.data_section(.relro, ".data.rel.ro.x64", null) else m.data_section(.rodata, ".rodata.x64", null);

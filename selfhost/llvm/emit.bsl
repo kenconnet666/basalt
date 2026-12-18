@@ -288,8 +288,7 @@ fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
 
 fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
     const e = ctx as *Emitter;
-    const file = if (s.unit < e.w.prog.units.items.len) e.w.prog.units.items[s.unit].path else "?";
-    return .{ .file, .line = e.line(s) };
+    return .{ .file = e.path_of(s), .line = e.line(s) };
 }
 
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
@@ -439,7 +438,7 @@ pub const Emitter = struct {
         } else if (self.w.opts.tests) {
             self.test_main();
         } else if (self.w.main) |m| {
-            self.main_wrapper(m);
+            if (!self.main_x64(m)) self.main_wrapper(m);
         }
         if (self.opts.debug_info and self.opts.checks and !self.w.prog.object_library) self.debug_tables();
     }
@@ -1093,42 +1092,25 @@ pub const Emitter = struct {
         mem.free(self.a, slots);
     }
 
-    // 一个标签接到逗号分开的表后面
-    fn add_tag(a: mem.Allocator, tags: *RawList(u8), name: []const u8) void {
-        if (tags.items.len > 0) tags.push(a, ',');
-        tags.append_slice(a, name);
-    }
-
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、模糊测试块的函数、
     // 语料文件夹、标签）交给 bs_test_main（std.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
     // 或 bs_bench_main（std.core.diag.bench：采样、统计、和基线比）
     fn test_main(self: *Emitter) void {
+        const rows = self.test_rows();
+        if (self.tests_x64(rows)) return;
         const api = self.api;
         const p = self.ptr_t();
         const i32_t = self.int_t(32);
         var fields = [_]?*llvm.Type{ p, p, p, i32_t, p, i32_t, p, p, p };
         const row_t = api.struct_type_in_context(self.ctx, &fields, 9, 0);
-        var rows = List(?*llvm.Value).init(self.a);
+        var vals = List(?*llvm.Value).init(self.a);
+        defer vals.deinit();
         const none = self.null_ptr();
-        for f in self.w.functions.items {
-            const t = f.test_decl ?? continue;
-            if (t.is_bench != self.opts.benches) continue;
-            const func = self.declare(f).func;
-            const plain = t.table == null and !t.is_fuzz;
-            var tags: RawList(u8) = .{}; // @tag 的名字，逗号分开
-            for at in t.attrs {
-                if (at.name != "tag") continue;
-                for x in at.args {
-                    if (x.data == .enum_lit) add_tag(self.a, &tags, x.data.enum_lit);
-                }
-            }
-            const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
-            const corpus = if (t.is_fuzz) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
-            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.is_fuzz) func else none, corpus, self.string_global(tags.items) };
-            rows.push(api.const_struct_in_context(self.ctx, &vals, 9, 0));
-            tags.deinit(self.a);
+        for r in rows {
+            var row = [_]?*llvm.Value{ self.string_global(r.name), self.fn_or_null(r.plain), self.string_global(r.file), self.i32_const(r.line), self.fn_or_null(r.table), self.i32_const(r.cases), self.fn_or_null(r.fuzz), if (r.corpus) |dir| self.string_global(dir) else none, self.string_global(r.tags) };
+            vals.push(api.const_struct_in_context(self.ctx, &row, 9, 0));
         }
-        const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
+        const init = api.const_array2(row_t, vals.items.ptr, vals.items.len);
         const table = api.add_global(self.m, api.type_of(init), "bs.tests");
         api.set_initializer(table, init);
         api.set_global_constant(table, 1);
@@ -1142,9 +1124,35 @@ pub const Emitter = struct {
         const init_rt = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, p }, false);
         _ = self.call_rt(init_rt, &.{ api.get_param(f, 0), api.get_param(f, 1) });
         const run = self.runtime(if (self.opts.benches) "bs_bench_main" else "bs_test_main", i32_t, &.{ p, i32_t, i32_t, p, p }, false);
-        _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.items.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
+        _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
         self.func = null;
-        rows.deinit();
+    }
+
+    // 测试表的行（两个后端共用）：这一档（测试 / 基准）的测试块，按出现的先后
+    fn test_rows(self: *Emitter) []const x64data.TestRow {
+        var rows = self.names.list(x64data.TestRow); // 跟着 Emitter 的 arena 走
+        for f in self.w.functions.items {
+            const t = f.test_decl ?? continue;
+            if (t.is_bench != self.opts.benches) continue;
+            _ = self.declare(f);
+            const plain = t.table == null and !t.is_fuzz;
+            var tags = self.names.list(u8); // @tag 的名字，逗号分开
+            for at in t.attrs {
+                if (at.name != "tag") continue;
+                for x in at.args {
+                    if (x.data != .enum_lit) continue;
+                    if (tags.len() > 0) tags.push(',');
+                    tags.append_slice(x.data.enum_lit);
+                }
+            }
+            const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
+            rows.push(.{ .name = t.name, .plain = if (plain) f else null, .file = self.path_of(span), .line = self.line(span), .table = if (t.table != null) f else null, .cases = f.test_cases, .fuzz = if (t.is_fuzz) f else null, .corpus = if (t.is_fuzz) self.corpus_dir(f.unit, t.name) else null, .tags = tags.items() });
+        }
+        return rows.items();
+    }
+
+    fn fn_or_null(self: *Emitter, f: ?*hir.Function) *llvm.Value {
+        return if (f) |g| self.declare(g).func else self.null_ptr();
     }
 
     fn corpus_dir(self: *Emitter, unit: u32, name: []const u8) []const u8 {
@@ -1180,6 +1188,13 @@ pub const Emitter = struct {
     // 调试器用的（runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；debug 档、入口模块一份，
     // 没人引用也留着（llvm.used）
     fn debug_tables(self: *Emitter) void {
+        if (self.opts.x64) |xm| {
+            var arena = mem.Arena.init(self.a);
+            defer arena.deinit();
+            const env = self.x64_env(xm);
+            x64data.debug_tables(.{ .env = &env, .arena = &arena });
+            return;
+        }
         const api = self.api;
         const g = api.add_global(self.m, self.ptr_t(), "bs_debug_error_names");
         api.set_initializer(g, self.error_names());
@@ -1791,8 +1806,12 @@ pub const Emitter = struct {
     }
 
     pub fn file_name(self: *Emitter, s: Span) *llvm.Value {
-        if (s.unit >= self.w.prog.units.items.len) return self.string_global("?");
-        return self.string_global(self.w.prog.units.items[s.unit].path);
+        return self.string_global(self.path_of(s));
+    }
+
+    // 源码位置所在的文件（不在任何文件里的是 ?）
+    fn path_of(self: *Emitter, s: Span) []const u8 {
+        return if (s.unit < self.w.prog.units.items.len) self.w.prog.units.items[s.unit].path else "?";
     }
 
     pub fn line(self: *Emitter, s: Span) u32 {
@@ -2104,6 +2123,27 @@ pub const Emitter = struct {
         defer arena.deinit();
         const env = self.x64_env(xm);
         return x64data.define_global(.{ .env = &env, .arena = &arena }, g, true); // 全局（hidden）：这个模块 LLVM 那边的代码、初值也可能引用（名字带模块前缀，不会撞）
+    }
+
+    // C 的 main 先给自己的后端（x64/centry.bsl 的 c_main）；裸机的（bs_main、中断向量表）照旧 LLVM
+    fn main_x64(self: *Emitter, main: *hir.Function) bool {
+        const xm = self.opts.x64 ?? return false;
+        if (self.opts.platform.is_bare()) return false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const env = self.x64_env(xm);
+        x64centry.c_main(.{ .env = &env, .arena = &arena }, main) catch return false;
+        return true;
+    }
+
+    // 测试构建的 C main 先给自己的后端（x64/centry.bsl 的 c_test_main）
+    fn tests_x64(self: *Emitter, rows: []const x64data.TestRow) bool {
+        const xm = self.opts.x64 ?? return false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const env = self.x64_env(xm);
+        x64centry.c_test_main(.{ .env = &env, .arena = &arena }, rows, self.opts.benches, x64_where(self, .{ .unit = 0 })) catch return false;
+        return true;
     }
 
     // 给 C 调的转接函数（export 的名字、*fn 的 名字.cfn）先试自己的后端（x64/centry.bsl）；收不了的给 false，照旧 cabi.c_thunk
