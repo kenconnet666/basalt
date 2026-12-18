@@ -16,7 +16,8 @@ import .eh_frame;
 import .dynamic;
 
 // libs：链的共享库（非空时出动态的可执行文件，interp 是加载器）；libc_start：合成调 __libc_start_main 的 _start（dynamic.start_obj）
-pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
+// libs：动态链的共享库；archives：静态库（.a），按需取成员（pull_archives）
+pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, archives: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
 
 const page: u64 = 0x1000;
 pub const none: u32 = 0xffffffff;
@@ -103,6 +104,75 @@ pub const Linker = struct {
     pub fn unsupported(self: *Linker, msg: []const u8) anyerror {
         self.why.* = mem.dupe(self.a, u8, msg);
         return error.unsupported;
+    }
+
+    // ------------------------------------------------------------ 静态库
+
+    // 静态库（.a，GNU 的 ar）：符号表（第一个成员 "/"：大端的个数、各成员的偏移、一串 NUL 结尾的名字）里找目标文件没定义、
+    // 共享库也没给的全局符号（弱的不算，同 ld），把定义它的成员当目标文件读进来；读进来的又有没定义的，接着找，直到不再有新的
+    // （几个库之间互相引用也找得到，同 --start-group）
+    fn pull_archives(self: *Linker, paths: []const []const u8) !void {
+        const al = self.arena.allocator();
+        const Arch = struct { path: []const u8, data: []const u8, index: ArenaMap([]const u8, u32), loaded: ArenaMap(u32, bool) };
+        var archs = self.arena.list(Arch);
+        for path in paths {
+            const data = io.read_file(io.blocking(), al, path) catch return self.fail(fmt.alloc_print(al, $"can't read {path}"));
+            if (data.len < 8 or data[0..8] != "!<arch>\n") return self.unsupported(fmt.alloc_print(al, $"{path}: not an ar archive"));
+            var index = self.arena.map([]const u8, u32);
+            if (data.len >= 68 and data[8] == '/' and data[9] == ' ') { // 符号表（没有的库没有可取的成员）
+                const size = ar_size(data[8..68]) ?? return self.unsupported(fmt.alloc_print(al, $"{path}: bad archive header"));
+                if (68 + size > data.len or size < 4) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
+                const tab = data[68 .. 68 + size];
+                const n = mem.read(u32, tab.ptr, .big) as usize;
+                if (4 + 4 * n > tab.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
+                var at = 4 + 4 * n;
+                for i in [0..n) {
+                    const name = mem.cstr_at(tab, at);
+                    at += name.len + 1;
+                    if (!index.contains(name)) index.put(name, mem.read(u32, tab.ptr + 4 + 4 * i, .big));
+                }
+            }
+            archs.push(.{ .path, .data, .index, .loaded = self.arena.map(u32, bool) });
+        }
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var defined = self.arena.map([]const u8, bool);
+            for o in self.objs.items() {
+                for s in o.syms {
+                    if (s.bind != stb_local and s.shndx != shn_undef) defined.put(s.name, true);
+                }
+            }
+            var wanted = self.arena.list([]const u8);
+            for o in self.objs.items() {
+                for s in o.syms {
+                    if (s.bind != 1 or s.shndx != shn_undef or s.name.len == 0 or defined.contains(s.name)) continue; // 只要强的没定义的
+                    if (self.dyn) |d| if (dynamic.exported(d, s.name)) continue;
+                    wanted.push(s.name);
+                }
+            }
+            for name in wanted.items() {
+                if (defined.contains(name)) continue;
+                for *ar in archs.items() {
+                    const off = ar.index.get(name) ?? continue;
+                    if (ar.loaded.contains(off)) continue;
+                    ar.loaded.put(off, true);
+                    if (off as usize + 60 > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member offset"));
+                    const size = ar_size(ar.data[off as usize .. off as usize + 60]) ?? return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member header"));
+                    const start = off as usize + 60;
+                    if (start + size > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: member is outside the file"));
+                    const before = self.objs.len();
+                    try self.read(fmt.alloc_print(al, $"{ar.path}({off})"), ar.data[start .. start + size]);
+                    for o in self.objs.items()[before..] {
+                        for s in o.syms {
+                            if (s.bind != stb_local and s.shndx != shn_undef) defined.put(s.name, true);
+                        }
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ 读目标文件
@@ -700,6 +770,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         for path, i in opts.libs, [0..) { datas[i] = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}")); }
         l.dyn = try dynamic.start(&l, opts.libs, datas, opts.interp, opts.libc_start);
     }
+    if (opts.archives.len != 0) try l.pull_archives(opts.archives);
     step("read");
     try l.resolve_globals();
     if (l.dyn) |d| try dynamic.resolve(&l, d);
@@ -711,4 +782,18 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     step("layout, relocate");
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
     step("write");
+}
+
+// ar 的成员头（60 个字节）里的大小（第 48～57 个字节，十进制、右边补空格）
+fn ar_size(h: []const u8) ?usize {
+    if (h.len < 60 or h[58] != '`' or h[59] != '\n') return null;
+    var n: usize = 0;
+    var digits: usize = 0;
+    for c in h[48..58] {
+        if (c == ' ') break;
+        if (c < '0' or c > '9') return null;
+        n = n * 10 + (c - '0');
+        digits += 1;
+    }
+    return if (digits == 0) null else n;
 }

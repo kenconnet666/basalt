@@ -595,7 +595,7 @@ const Builder = struct {
         // 链 C 库的（直接调 C 库的、载动态库的、带 C 源码的）：自己的链接器动态链这台机器上的 libc.so.6、libm.so.6（不要开发包），
         // 包的 "libs"（-l）找得到共享库的一起链；别的链接参数（C++ 的运行时、静态库、ThinLTO……）照旧 lld。
         // C 的目标文件里有自己的链接器不认的（重定位、节）时它退回 lld
-        const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items) else null;
+        const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items, self.tc.clang) else null;
         const own_link = own_elf or own_pe or glibc != null;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
@@ -626,7 +626,7 @@ const Builder = struct {
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
                 const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
                 const dlls = if (own_pe) system_dlls(al) else &.{};
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, if (glibc) |libs| .{ .libs, .libc_start = true } else .{}, &why);
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, if (glibc) |g| .{ .libs = g.libs, .archives = g.archives, .libc_start = true } else .{}, &why);
                 if (result) |_| {
                     linked = true;
                 } else |e| {
@@ -1914,35 +1914,60 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
 const lib_dirs = [_][]const u8{ "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/usr/local/lib" };
 
-// 自己的链接器动态链的共享库：glibc 的（glibc_libs），加上链接参数里 -l 的（-L 的目录和系统的目录里找 lib<名字>.so；
-// glibc 自己的那几个——m、c、pthread、dl、rt、util——已经在里面）。参数里有别的、或者有找不到共享库的：null（照旧 lld）
-fn glibc_dynamic(al: mem.Allocator, args: []const []const u8) ?[]const []const u8 {
+const Libs = struct { libs: []const []const u8, archives: []const []const u8 };
+
+// 自己的链接器链的库：glibc 的共享库（glibc_libs），加上链接参数里 -l 的——-L 的目录和系统的目录里找 lib<名字>.so（动态链），
+// 没有共享库的找 lib<名字>.a（静态库，按需取成员）；glibc 自己的那几个（m、c、pthread、dl、rt、util）已经在里面。
+// C++ 的（cxx_link_args：--driver-mode=g++、-static-libstdc++、-static-libgcc）链工具链里的 libc++、libc++abi、libunwind 的静态库。
+// 参数里有别的、或者有找不到的：null（照旧 lld）
+fn glibc_dynamic(al: mem.Allocator, args: []const []const u8, clang: []const u8) ?Libs {
     const base = glibc_libs(al) ?? return null;
     var libs = List([]const u8).init(al);
     defer libs.deinit();
     libs.append_slice(base);
+    var archives = List([]const u8).init(al);
+    defer archives.deinit();
     var dirs = List([]const u8).init(al);
     defer dirs.deinit();
     for a in args {
         if (a.starts_with("-L") and a.len > 2) dirs.push(a[2..]);
     }
     dirs.append_slice(&lib_dirs);
+    var cxx = false;
     for a in args {
         if (a.starts_with("-L")) continue;
+        if (a == "--driver-mode=g++" or a == "-static-libstdc++" or a == "-static-libgcc") {
+            cxx = true;
+            continue;
+        }
         if (!a.starts_with("-l") or a.len <= 2) return null;
         const name = a[2..];
         if (name == "m" or name == "c" or name == "pthread" or name == "dl" or name == "rt" or name == "util") continue;
-        var found: ?[]const u8 = null;
-        for d in dirs.items {
-            const path = fmt.alloc_print(al, $"{d}/lib{name}.so");
-            if (io.exists(io.blocking(), path)) {
-                found = path;
-                break;
-            }
+        const so = find_in(al, dirs.items, fmt.alloc_print(al, $"lib{name}.so"));
+        if (so) |x| {
+            libs.push(x);
+            continue;
         }
-        libs.push(found ?? return null);
+        archives.push(find_in(al, dirs.items, fmt.alloc_print(al, $"lib{name}.a")) ?? return null);
     }
-    return mem.dupe(al, []const u8, libs.items);
+    if (cxx) { // C++ 的运行时：工具链的 lib/x86_64-unknown-linux-gnu/ 里的静态库
+        if (clang.len == 0) return null;
+        const dir = fmt.alloc_print(al, $"{io.path.parent(io.path.parent(clang))}/lib/x86_64-unknown-linux-gnu");
+        for name in ([_][]const u8{ "libc++.a", "libc++abi.a", "libunwind.a" }) {
+            const path = fmt.alloc_print(al, $"{dir}/{name}");
+            if (!io.exists(io.blocking(), path)) return null;
+            archives.push(path);
+        }
+    }
+    return .{ .libs = mem.dupe(al, []const u8, libs.items), .archives = mem.dupe(al, []const u8, archives.items) };
+}
+
+fn find_in(al: mem.Allocator, dirs: []const []const u8, file: []const u8) ?[]const u8 {
+    for d in dirs {
+        const path = fmt.alloc_print(al, $"{d}/{file}");
+        if (io.exists(io.blocking(), path)) return path;
+    }
+    return null;
 }
 
 // 这台机器上 glibc 的共享库（运行时的那份，不要开发包）：libc.so.6、libm.so.6，和 gcc 的 libgcc_s.so.1（std 的栈回溯调 _Unwind_Backtrace；

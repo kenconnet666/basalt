@@ -281,6 +281,14 @@ fn add_import(l: *Linker, d: *Dyn, name: []const u8) ?u32 {
     return null;
 }
 
+// 哪个共享库导出了 name（静态库按需取成员时：共享库给了的不从静态库取）
+pub fn exported(d: *const Dyn, name: []const u8) bool {
+    for dso in d.dsos.items() {
+        if (dso.exports.contains(name)) return true;
+    }
+    return false;
+}
+
 // 导入的地址（elf.Linker.addr_of 找不到定义时问它）：函数是 PLT 的那格，数据是拷进 .dynbss 的那份；只经 GOT 用的是 0（加载器填 GOT）
 pub fn import_addr(l: *Linker, d: *Dyn, name: []const u8) ?u64 {
     const i = d.by_name.get(name) ?? return null;
