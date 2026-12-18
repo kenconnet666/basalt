@@ -56,14 +56,13 @@ const Writer = struct {
     }
 
     fn u16_(self: *Writer, v: u16) void {
-        self.out.push(#trunc(u8, v));
-        self.out.push(#trunc(u8, v >> 8));
+        const raw = mem.bytes_of(u16, v, .little);
+        self.out.append_slice(&raw);
     }
 
     fn u32_(self: *Writer, v: u32) void {
-        var b: [4]u8 = undefined;
-        mem.write(u32, &b, v, .little);
-        self.out.append_slice(&b);
+        const raw = mem.bytes_of(u32, v, .little);
+        self.out.append_slice(&raw);
     }
 
     fn name(self: *Writer, s: []const u8) void {

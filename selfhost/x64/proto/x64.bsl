@@ -316,21 +316,18 @@ pub const Bytes = struct {
     }
 
     pub fn word(self: *Bytes, v: u16) !void {
-        var b: [2]u8 = undefined;
-        mem.write(u16, &b, v, .little);
-        try self.add(&b);
+        const raw = mem.bytes_of(u16, v, .little);
+        try self.add(&raw);
     }
 
     pub fn dword(self: *Bytes, v: u32) !void {
-        var b: [4]u8 = undefined;
-        mem.write(u32, &b, v, .little);
-        try self.add(&b);
+        const raw = mem.bytes_of(u32, v, .little);
+        try self.add(&raw);
     }
 
     pub fn quad(self: *Bytes, v: u64) !void {
-        var b: [8]u8 = undefined;
-        mem.write(u64, &b, v, .little);
-        try self.add(&b);
+        const raw = mem.bytes_of(u64, v, .little);
+        try self.add(&raw);
     }
 
     pub fn jne_back(self: *Bytes, target: u32) !void {

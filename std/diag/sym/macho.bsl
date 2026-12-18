@@ -168,12 +168,13 @@ import std.core.testing;
 import std.core.collections.{List, RawList};
 
 fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) void {
-    for i in [0..4) { o.push(a, #trunc(u8, v >> #trunc(u5, i * 8))); }
+    const raw = mem.bytes_of(u32, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) void {
-    put32(o, a, #trunc(u32, v));
-    put32(o, a, #trunc(u32, v >> 32));
+    const raw = mem.bytes_of(u64, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {

@@ -6,6 +6,7 @@ import std.core.collections.{List, RawList};
 import ..sym.unwind;
 import ..sym.pe;
 import ..sym.pdb.{Pdb, Spot};
+import ..sym.symbolizer_os.{os_read_file};
 
 extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
 extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
@@ -54,11 +55,11 @@ fn rd64(b: []const u8, at: usize) u64 {
 }
 
 fn wr32(b: []u8, at: usize, v: u32) void {
-    for i in [0..4) { b[at + i] = #trunc(u8, v >> #trunc(u5, i * 8)); }
+    mem.write(u32, b[at..].ptr, v, .little);
 }
 
 fn wr64(b: []u8, at: usize, v: u64) void {
-    for i in [0..8) { b[at + i] = #trunc(u8, v >> #trunc(u6, i * 8)); }
+    mem.write(u64, b[at..].ptr, v, .little);
 }
 
 fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
@@ -67,29 +68,6 @@ fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
     if (n < 0) return null;
     w[n as usize] = 0;
     return w[0 .. (n as usize) + 1];
-}
-
-pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    const w = wide(a, path) ?? return null;
-    defer mem.free(a, w);
-    const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
-    if (h == -1) return null;
-    defer _ = CloseHandle(h);
-    var size: i64 = 0;
-    if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
-    const total = size as usize;
-    const out = mem.alloc(a, u8, total);
-    var at: usize = 0;
-    while (at < total) {
-        var got: u32 = 0;
-        const want = #min(total - at, 1 << 30) as u32;
-        if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
-            mem.free(a, out);
-            return null;
-        }
-        at += got as usize;
-    }
-    return out;
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数

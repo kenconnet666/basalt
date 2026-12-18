@@ -181,6 +181,15 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     }
 }
 
+// x 按 order 排成的 #bits(T) / 8 个字节：往字节列表里追加整数 'const raw = mem.bytes_of(u32, v, .little); out.append_slice(&raw);'
+// （目标文件、调试信息、转储的写出都用它，不再各自写 put32 / dword）
+@inline(.always)
+pub fn bytes_of(T: type, x: T, comptime order: Endian) [#bits(T) / 8]u8 {
+    var b: [#bits(T) / 8]u8 = undefined;
+    write(T, &b, x, order);
+    return b;
+}
+
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
 pub fn copy(dest: []u8, src: []const u8) void {
     _ = dest[0..src.len];
@@ -236,6 +245,14 @@ pub fn align_to(T: type, n: T, align: T) T {
 }
 
 // ---------------------------------------------------------------- 测试
+
+test "mem.bytes_of：按字节序排、宽度跟着类型" {
+    const little = bytes_of(u32, 0x11223344, .little);
+    try #expect(little.len == 4 and little[0] == 0x44 and little[3] == 0x11);
+    const be2 = bytes_of(u16, 0x1122, .big);
+    try #expect(be2.len == 2 and be2[0] == 0x11 and be2[1] == 0x22);
+    try #expect(bytes_of(i64, -1, .little)[7] == 0xff);
+}
 
 test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的" {
     var buf = [_]u8{ 0xAA, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xBB };
