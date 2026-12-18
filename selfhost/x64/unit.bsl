@@ -11,6 +11,7 @@ import std.io.process;
 import basalt.bir.ir;
 import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
+import basalt.bir.inline as birinline;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
@@ -25,6 +26,7 @@ pub const Options = struct {
     platform: platform.Target,
     cpu: ?platform.Cpu = null,
     benches: bool = false, // 测试构建跑的是基准
+    optimize: bool = false, // release 档：内联（bir/inline.bsl）；函数都是全局符号（别的模块抄进去的代码会调到这个模块里本来是内部的函数）
 };
 
 // 调一个函数用的符号名：export 的体是 名字.impl（名字本身是给 C 调的转接函数），裸函数、C 的函数就是名字
@@ -33,22 +35,46 @@ pub fn callee_symbol(a: mem.Allocator, f: *hir.Function) []const u8 {
     return f.symbol;
 }
 
-// 一个函数：HIR → BIR → 机器码，编进 env.module（emit.define_x64 也用）。收不了的给 error.unsupported，原因在 why
+// 一个函数：HIR → BIR →（release 档内联）→ 机器码，编进 env.module（emit.define_x64 也用）。收不了的给 error.unsupported，原因在 why
 pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, why: *[]const u8) !void {
     const al = arena.allocator();
-    var note: []const u8 = "";
-    const bf = birlower.lower(al, f, w.types, env.checks, &note, cover) catch {
-        why.* = "BIR";
-        return error.unsupported;
-    };
-    var culprit: ?ir.Id = null;
-    const order = birverify.verify(&bf, &culprit) catch {
-        why.* = "BIR";
-        return error.unsupported;
-    };
-    try function(arena, env, &bf, f, order, callee_symbol(al, f), true, why);
+    const name = callee_symbol(al, f);
+    if (!inlined(arena, env, w, f, cover, name)) { // 内联以后收不了的（抄进来的里面有收不了的指令）不内联再来
+        var bf = try lowered(al, env, w, f, cover, why);
+        var culprit: ?ir.Id = null;
+        const order = birverify.verify(&bf, &culprit) catch {
+            why.* = "BIR";
+            return error.unsupported;
+        };
+        try function(arena, env, &bf, f, order, name, true, why);
+    }
     // BASALT_X64_LIST=1：收了的打出来（先拼好再整行写：几个线程同时打时不交错）
     if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64: {f.symbol}"));
+}
+
+fn lowered(al: mem.Allocator, env: Env, w: *World, f: *hir.Function, cover: bool, why: *[]const u8) !ir.Function {
+    var note: []const u8 = "";
+    return birlower.lower(al, f, w.types, env.checks, &note, cover) catch {
+        why.* = "BIR";
+        return error.unsupported;
+    };
+}
+
+// release 档：小的直接调用抄进来再选指令；没开、没有能抄的、抄完收不了的给 false
+fn inlined(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, name: []const u8) bool {
+    const body = env.inline_body ?? return false;
+    const al = arena.allocator();
+    var why: []const u8 = "";
+    var bf = lowered(al, env, w, f, cover, &why) catch return false;
+    if (!birinline.run(&bf, |c| => body(env.ctx, c), .{})) return false;
+    var culprit: ?ir.Id = null;
+    const order = birverify.verify(&bf, &culprit) catch return false;
+    function(arena, env, &bf, f, order, name, true, &why) catch {
+        if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-failed: {f.symbol}: {why}"));
+        return false;
+    };
+    if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inlined: {f.symbol}"));
+    return true;
 }
 
 // @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，自己的汇编器编（assembler.bsl 的整段汇编：.seh_*、.cfi_undefined、.pushsection 这些伪指令），
@@ -165,6 +191,8 @@ const Unit = struct {
     errors: []const []const u8,
     codes: ArenaMap([]const u8, u16),
     lines: ArenaMap(u32, LineIndex),
+    bodies: ArenaMap(*hir.Function, *ir.Function), // 内联：被调的 BIR（抄不了的记在 rejected）
+    rejected: ArenaMap(*hir.Function, bool),
     env: Env = undefined,
     failed: ?[]const u8 = null, // 收不了的原因（第一个）
 
@@ -181,6 +209,32 @@ const Unit = struct {
         return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null;
     }
 };
+
+// 内联：被调的 BIR（抄得了的才给；按被调缓存）。别的模块的函数也行：release 档的函数都是全局符号
+fn unit_inline_body(ctx: *anyopaque, c: *hir.Function) ?*const ir.Function {
+    const u = ctx as *Unit;
+    if (u.bodies.get(c)) |g| return g;
+    if (u.rejected.contains(c)) return null;
+    const g = inline_candidate(u, c);
+    if (g) |x| u.bodies.put(c, x) else u.rejected.put(c, true);
+    return g;
+}
+
+fn inline_candidate(u: *Unit, c: *hir.Function) ?*ir.Function {
+    if (c.body == null or c.is_extern or c.naked or c.comptime_only or c.body_pending or c.has_errors or c.variadic or c.kernel != null or c.versions.items.len != 0) return null;
+    const al = u.arena.allocator();
+    var note: []const u8 = "";
+    var g = birlower.lower(al, c, u.w.types, u.opts.checks, &note, false) catch return null;
+    var culprit: ?ir.Id = null;
+    _ = birverify.verify(&g, &culprit) catch return null;
+    if (birinline.why_not(&g, .{})) |why| {
+        if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-reject: {why}: {c.symbol}"));
+        return null;
+    }
+    const p = mem.create(al, ir.Function);
+    p.* = g;
+    return p;
+}
 
 fn unit_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
     return callee_symbol((ctx as *Unit).arena.allocator(), f);
@@ -235,11 +289,12 @@ fn unit_todo(ctx: *anyopaque, what: []const u8) void {
 // 生成模块 unit：收不了的给 error.unsupported，原因在 why（驱动打出来，照旧走 LLVM）。count：收了的函数
 pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, count: *u32, why: *[]const u8) !void {
     const al = arena.allocator();
-    var u = Unit{ .arena, .w, .unit, .opts, .errors = w.numbered_errors(al), .codes = arena.map([]const u8, u16), .lines = arena.map(u32, LineIndex) };
+    var u = Unit{ .arena, .w, .unit, .opts, .errors = w.numbered_errors(al), .codes = arena.map([]const u8, u16), .lines = arena.map(u32, LineIndex), .bodies = arena.map(*hir.Function, *ir.Function), .rejected = arena.map(*hir.Function, bool) };
     for n, i in u.errors, [0..) {
         if (i != 0) u.codes.put(n, i as u16);
     }
     u.env = Env{ .module = m, .windows = opts.platform.os == .windows, .checks = opts.checks, .debug = opts.debug, .layout = &w.types.layout, .ctx = &u, .callee_name = unit_callee, .global_name = unit_global, .error_code = unit_error_code, .const_array = unit_const_array, .fn_pointer = unit_fn_pointer, .where = unit_where, .error_names = unit_error_names, .cconv = .{ .a = al, .keep = al, .platform = opts.platform, .cpu = opts.cpu, .ctx = &u, .on_todo = unit_todo }, .cpu_features = (opts.cpu ?? platform.default_cpu(opts.platform)).features };
+    if (opts.optimize) u.env.inline_body = unit_inline_body;
     // 全局变量：这个模块定义的（没写类型的数常量不生成变量：读到的地方直接是它的值）
     for g in w.globals.items {
         if (g.unit != unit or g.is_extern or g.ty == null or g.ty.!.is_untyped()) continue;
@@ -262,7 +317,7 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
         }
         if (f.naked) try naked(arena, u.env, f, why) else try define(arena, u.env, w, f, false, why);
         count.* += 1;
-        if (u.external(f)) roots.push(m.symbol(callee_symbol(al, f)));
+        if (opts.optimize or u.external(f)) roots.push(m.symbol(callee_symbol(al, f)));
         if (f.is_export and !f.naked) try c_thunk(arena, u.env, f, f.symbol, true, why); // 导出的名字：按 C 约定的转接函数
         if (u.failed) |x| {
             why.* = x;
