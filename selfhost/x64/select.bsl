@@ -1279,14 +1279,14 @@ pub const Sel = struct {
             .iface => |it| { // 接口值：（上下文, 函数表）
                 self.get(.rax, it.context);
                 self.put_cell(id, 0, .rax);
-                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.iface_table(self.env.ctx, it.table, it.slots)), 0));
+                self.a.lea(.rax, Mem.global(iface_table(self, it.table, it.slots), 0));
                 self.put_cell(id, 1, .rax);
             },
             .enum_name => |x| try self.enum_name(id, x),
             .error_text => |x| { // 错误名：表里第 code 项（同 ops.error_text）
                 self.get(.rcx, x);
                 self.a.shift_ri(.shl, .q, .rcx, 4);
-                self.a.lea(.rdx, Mem.global(self.env.module.symbol(self.env.error_table(self.env.ctx)), 0));
+                self.a.lea(.rdx, Mem.global(error_slices(self), 0));
                 self.a.alu_rr(.add, .q, .rdx, .rcx);
                 self.a.load(.q, .rax, Mem.at(.rdx, 0));
                 self.put_cell(id, 0, .rax);
@@ -1331,7 +1331,7 @@ pub const Sel = struct {
                 }
             },
             .static_slice => |arr| {
-                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.const_array(self.env.ctx, arr)), 0));
+                self.a.lea(.rax, Mem.global(const_array(self, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr)), 0)); // 收不了的常量请 LLVM 那边建（data.bsl）
                 self.put_cell(id, 0, .rax);
                 self.a.mov_ri(.q, .rax, arr.ty.data.array.len as i64);
                 self.put_cell(id, 1, .rax);
@@ -1814,7 +1814,7 @@ pub const Sel = struct {
     }
 
     // 联合的载荷在哪：标签后面按变体里最严的对齐（同 emit.union_type）
-    fn payload_at(self: *Sel, t: *Type) u32 {
+    pub fn payload_at(self: *Sel, t: *Type) u32 {
         const ut = t.data.union_;
         var alignment: u32 = 1;
         for v in ut.variants.items {
@@ -2573,7 +2573,7 @@ pub const Sel = struct {
     }
 
     fn error_cstrings(self: *Sel) Mem {
-        return Mem.global(self.env.module.symbol(self.env.error_cstrings(self.env.ctx)), 0);
+        return Mem.global(error_cstrings(self), 0);
     }
 
     // 调运行时的函数（C 的约定，参数都是一个格的）：整数的格、浮点（按 double 传）、立即数、全局的地址；多的放栈上（先放，经 rax / xmm0）
