@@ -413,7 +413,7 @@ const Builder = struct {
         };
         // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-        self.thin = opts.release and !own_backend(opts) and opts.target.arch != .wasm32 and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
+        self.thin = opts.release and !own_backend(opts) and !opts.target.is_wasm() and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
@@ -536,7 +536,7 @@ const Builder = struct {
             io.eprintln($"error: package.jsonc's \"interrupts\" has {self.p.interrupts.items.len} entries; {opts.target.name()} (ARMv6-M) has at most 32");
             return .failed;
         }
-        if (opts.target.is_bare()) { // 裸机：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
+        if (opts.target.is_cortex_m()) { // Cortex-M：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
             if (self.p.memory.items.len == 0) {
                 io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
                 return .failed;
@@ -624,8 +624,8 @@ const Builder = struct {
                     } else if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
                 }
             }
-            if (opts.target.os == .wasi) { // wasm：wasm-ld 链 wasi-libc（不经 clang 的驱动：llvm-mingw 的 clang 没编进 WebAssembly）
-                linked = link_wasm(al, self.tc, self.objs.items, exe);
+            if (opts.target.is_wasm()) { // wasm：wasm-ld 链（不经 clang 的驱动：llvm-mingw 的 clang 没编进 WebAssembly）
+                linked = link_wasm(al, self.tc, opts.target, self.objs.items, exe, self.obj_dir);
                 tried = true;
             }
             if (!linked and !tried) linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
@@ -1899,25 +1899,39 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
-// wasm32-wasi：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld）链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；
-// 栈 1 MiB（同 Rust 的 wasm32-wasip1）
-fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, exe: []const u8) bool {
-    const sysroot = wasi_sysroot(al) ?? {
-        io.eprintln("error: linking for wasm32-wasi needs the WASI sysroot (wasi-sdk's wasi-sysroot: set BASALT_WASI_SYSROOT, or put it at <toolchain>/wasi-sysroot)");
-        return false;
-    };
+// wasm：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld），栈 1 MiB（同 Rust 的 wasm 目标）。
+// wasm32-wasi 链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；wasm64 是裸的：入口是 std.wasm 的 _start，
+// 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
+fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8, obj_dir: []const u8) bool {
     if (tc.clang.len == 0) {
-        io.eprintln($"error: linking for wasm32-wasi needs {no_clang}");
+        io.eprintln($"error: linking for {t.name()} needs {no_clang}");
         return false;
     }
-    const lib = fmt.alloc_print(al, $"{sysroot}/lib/wasm32-wasip1");
     var argv = List([]const u8).init(al);
     defer argv.deinit();
     argv.append_slice(&.{ fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm" });
     argv.append_slice(objs);
-    argv.append_slice(&.{ fmt.alloc_print(al, $"{lib}/crt1-command.o"), fmt.alloc_print(al, $"-L{lib}"), "-lc", "-z", "stack-size=1048576", "-o", exe });
+    argv.append_slice(&.{ "-z", "stack-size=1048576", "-o", exe });
+    if (t.os == .wasi) {
+        const sysroot = wasi_sysroot(al) ?? {
+            io.eprintln("error: linking for wasm32-wasi needs the WASI sysroot (wasi-sdk's wasi-sysroot: set BASALT_WASI_SYSROOT, or put it at <toolchain>/wasi-sysroot)");
+            return false;
+        };
+        const lib = fmt.alloc_print(al, $"{sysroot}/lib/wasm32-wasip1");
+        argv.append_slice(&.{ fmt.alloc_print(al, $"{lib}/crt1-command.o"), fmt.alloc_print(al, $"-L{lib}"), "-lc" });
+    } else {
+        const imports = fmt.alloc_print(al, $"{obj_dir}/wasm-imports.txt");
+        io.write_file(io.blocking(), imports, wasm_host_imports) catch {
+            io.eprintln($"error: can't write {imports}");
+            return false;
+        };
+        argv.append_slice(&.{ "-mwasm64", "--entry=_start", fmt.alloc_print(al, $"--allow-undefined-file={imports}") });
+    }
     return run_tool(al, argv.items, "linking (wasm-ld)");
 }
+
+// 裸的 wasm 从宿主导入的函数（std/wasm/host.bsl；tools/ci/wasm_run.mjs 给）：一行一个
+const wasm_host_imports = "basalt_write\nbasalt_exit\n";
 
 // wasi-sdk 的 sysroot：BASALT_WASI_SYSROOT，不然工具链目录里的 wasi-sysroot
 fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {

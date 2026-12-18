@@ -235,6 +235,13 @@ jobs:
       - name: 用例按 wasm32-wasi 编、经 wasmtime 跑
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=wasm32-wasi "--runner=$WASMTIME run --dir=." | grep -v '^ok '
+      # 裸的 wasm64（memory64）：Node 22 起才默认认 memory64，运行器自带的是 20
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: 裸的 wasm64 的用例（经 tools/ci/wasm_run.mjs 在 Node 里跑）
+        shell: bash
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare/wasm64 | grep -v '^ok '
 
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
   bare:

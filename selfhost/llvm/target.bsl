@@ -101,7 +101,7 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     api.target_machine_options_set_abi(o, t.abi());
     // wasm 的 debug 档按 O1 选指令：O0 的快速选指令（FastISel）在带 SIMD 的函数里出不合法的 wasm（std.core.text.str.index_of：
     // wasmtime 报 expected i32, found v128；同一份 IR 按 release 选就对）
-    const debug_level: llvm.CodeGenOptLevel = if (t.arch == .wasm32) .less else .none;
+    const debug_level: llvm.CodeGenOptLevel = if (t.is_wasm()) .less else .none;
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else debug_level);
     api.target_machine_options_set_reloc_mode(o, .pic);
     return api.create_target_machine_with_options(lt, norm, o);

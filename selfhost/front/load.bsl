@@ -1118,6 +1118,7 @@ pub const Program = struct {
                 }
                 self.units.items[u].runtime = true;
             }
+            if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 builtins.bsl 自己给 64 位的；wasm 的 128 位走 std 的
         }
         if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
@@ -1131,20 +1132,9 @@ pub const Program = struct {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             if ((self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) or self.target.no_ti_builtins()) {
-                if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
-                if (self.target.arch == .wasm32 and !self.runtime_leaf("core", "math/soft_ti.bsl")) return false;
-                if (self.target.arch == .wasm32 and !self.runtime_leaf("crt", "wasi.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩 // 128 位的乘、移位的库函数（wasi 的 sysroot 不带 compiler-rt）
-                self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
-                if (self.wide_div == no_unit) {
-                    self.failure = "can't read std's wide integer runtime (std.core.math.soft_int_abi)";
-                    return false;
-                }
-                const abi = &self.units.items[self.wide_div];
-                abi.runtime = true;
-                abi.standalone = true;
-                abi.lazy = true;
-                abi.requested = false;
+                if (!self.wide_int_runtime()) return false;
             }
+            if (self.target.os == .wasi and !self.runtime_leaf("crt", "wasi.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩
             // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
             for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl", "cpu.bsl" }) {
                 if (!self.runtime_leaf("sys", file)) return false;
@@ -1633,6 +1623,24 @@ pub const Program = struct {
     fn native_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
         if (!self.runtime_leaf(pkg, file)) return false;
         self.units.items[self.std_module(pkg, file)].native = true; // 已经读进来的，std_module 给原来的那个
+        return true;
+    }
+
+    // 宽整数的运行时：128 位的除法、和浮点互转（soft_int_abi：用到才生成）、soft_int；wasm 上还有 128 位的乘、移位（soft_ti：
+    // wasi 的 sysroot 不带 compiler-rt，裸的更没有）
+    fn wide_int_runtime(self: *Program) bool {
+        if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
+        if (self.target.is_wasm() and !self.runtime_leaf("core", "math/soft_ti.bsl")) return false;
+        self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
+        if (self.wide_div == no_unit) {
+            self.failure = "can't read std's wide integer runtime (std.core.math.soft_int_abi)";
+            return false;
+        }
+        const abi = &self.units.items[self.wide_div];
+        abi.runtime = true;
+        abi.standalone = true;
+        abi.lazy = true;
+        abi.requested = false;
         return true;
     }
 

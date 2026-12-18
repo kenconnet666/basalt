@@ -2837,6 +2837,8 @@ fn tick() void { … }
 - 分几步做：① `*volatile`、`#asm`（做了）；② 目标、链接脚本、`std.cortex_m`、qemu 上的用例（做了）；
   ③ `@naked`、编译器要的内建（做了，`bare/builtins` 在三档上跑）、外设中断（IRQ）的那段向量表（做了，`"interrupts"`）；④ GitHub 的 CI 装 qemu 跑 bare/；
   之后 rv32imac、AVR、MSP430。
+- 裸的 WebAssembly（`wasm64-none`，memory64；自己定的 2026-12-18）走同一条路：`bare_runtime` 是 `std.wasm`（入口 `_start`、panic 和错误的报告、
+  `memcpy` 这几个），没有链接脚本（线性内存由 wasm-ld 排），输出、退出经宿主的导入（`wasm.print`、`wasm.exit`；用例经 `tools/ci/wasm_run.mjs` 在 Node 里跑）。
 
 ## 20. 热重载：按函数打补丁
 

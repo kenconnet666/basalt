@@ -68,6 +68,7 @@
 | `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
 | `std.crt` | 宿主目标上不链 C 库（toolchain.md 第 3 节的 ④）时代替它的：进程入口、TLS、`memcpy` 这些、`__cpu_model`；Linux 的 `linux/` 是系统调用写的一个小 C 库（导出 std 用到的 C 函数，语义和结构照 glibc）；`libm/` 是数学函数（`sin`、`exp`、`pow`……，照 musl / fdlibm，`#sin` 这些调它们）。只在这样的构建里由编译器读进来（同 `std.cortex_m` 之于裸机），用户代码不 import | core、diag（栈回溯用 `std.diag.sym` 的 `.eh_frame`） |
 | `std.gpu` | GPU 的计算核用的（存储缓冲、线程号、屏障，syntax.md 第 19.2 节）；以后加宿主那边（载 Vulkan、建管线、下发） | core（宿主那边 sys） |
+| `std.cortex_m`、`std.wasm` | 裸机的目标上代替 C 运行时的（syntax.md 第 19.3 节）：入口、panic 和错误的报告、LLVM 要调的 `memcpy` 这些（`rt.bsl`、`builtins.bsl` 由编译器总读进来，按 `platform.Target.bare_runtime`）；写程序用的输出、退出——Cortex-M 经 semihosting，裸的 wasm（`wasm64-none`）经宿主给的导入（`tools/ci/wasm_run.mjs`） | core |
 
 - 名字的对照：`std.core.thread` → `std.thread`，`std.core.sync` / `tasks` → `std.thread.sync` / `tasks`，`std.core.log` → `std.diag.log`，`std.core.posix` → `std.sys.posix`，
   `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。

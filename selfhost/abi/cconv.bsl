@@ -117,7 +117,7 @@ pub fn abi_of(t: platform.Target) Target {
         .i686 => .i386,
         .armv7 => .aapcs32,
         .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => if (t.hard_float()) .aapcs32 else .aapcs32_soft,
-        .wasm32 => .wasm,
+        .wasm32, .wasm64 => .wasm,
         .spirv, .amdgcn => .sysv, // GPU 的模块里没有 C 的函数（检查时报），走不到
     };
 }
