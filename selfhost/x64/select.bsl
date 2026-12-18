@@ -1491,6 +1491,11 @@ pub const Sel = struct {
                 if (t.data != .union_) return self.no("tag of a non-union");
                 try self.load_from(id, t.data.union_.tag.!, self.storage(x));
             },
+            .tag_at => |x| { // 按地址读联合的标签（在开头）：地址的值就是指针
+                const t = self.f.values.items[x].ty;
+                if (t.data != .union_) return self.no("tag of a non-union");
+                try self.load_from(id, t.data.union_.tag.!, Mem.at(self.in_reg(x, .rdx), 0));
+            },
             .project => |pj| {
                 const t = self.f.values.items[pj.base].ty;
                 if (t.data != .union_ or self.kinds[pj.base] != .agg) return self.no("project of a non-union");
@@ -2825,7 +2830,7 @@ pub const Sel = struct {
         return switch (op) {
             .param, .int, .bool_, .bytes, .unit, .poison, .uninitialized, .bind, .ref, .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int,
             .bool_to_int, .widen_error, .error_number, .assume_zero_end, .expect, .resize, .address, .load, .store, .len, .ptr, .some, .none, .has,
-            .unwrap, .field, .slice, .layout, .error_name, .fn_ref, .offset, .closure_ctx, .is_error, .error_code, .payload, .success, .failure => true,
+            .unwrap, .field, .slice, .layout, .error_name, .fn_ref, .offset, .closure_ctx, .is_error, .error_code, .payload, .success, .failure, .tag_at => true,
             .binary => |b| self.kinds[id] == .int and switch (b.op) {
                 .add, .sub, .mul, .div, .rem, .add_wrap, .sub_wrap, .mul_wrap, .band, .bor, .bxor, .shl, .shr => true,
                 else => false,

@@ -30,7 +30,7 @@ pub fn op(a: mem.Allocator, op0: Op, m: []const Id) Op {
         .param, .int, .float_bits, .bool_, .bytes, .static_slice, .layout, .count, .none, .unit, .uninitialized, .poison, .error_name, .trace, .fn_ref => {},
         .ref, .load, .len, .array_len, .ptr, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .closure_ctx, .freeze, .assume_zero_end,
         .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .array_vector, .bool_to_int, .error_number, .enum_name, .some, .has, .has_at,
-        .array_view, .tag, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |*x| x.* = m[x.*],
+        .array_view, .tag, .tag_at, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |*x| x.* = m[x.*],
         .slot => |*x| if (x.init) |v| {
             x.init = m[v];
         },

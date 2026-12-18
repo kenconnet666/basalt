@@ -162,6 +162,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .some => |src| w.print($"some %{src}").!,
                 .has => |src| w.print($"has %{src}").!,
                 .has_at => |src| w.print($"has_at %{src}").!,
+                .tag_at => |src| w.print($"tag_at %{src}").!,
                 .widen_error => |src| w.print($"widen_error %{src}").!,
                 .failure => |src| w.print($"failure %{src}").!,
                 .is_error => |src| w.print($"is_error %{src}").!,
