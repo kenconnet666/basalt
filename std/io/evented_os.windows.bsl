@@ -179,12 +179,6 @@ pub fn ev_after_pool(b: *Backend, e: *EvOp) void {
 
 // ---------------------------------------------------------------- 等的操作
 
-// 交上去就失败了的套接字操作：结果填好，马上返回
-fn failed(e: *EvOp, err: anyerror) Start {
-    e.op.res = .{ .sock = err };
-    return .done;
-}
-
 // 文件的读写：overlapped 的 ReadFile / WriteFile 交给完成端口（同步做完的也照样有完成包），顺序读写的位置记在这里；
 // 不是循环打开的文件就地做
 pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offset: u64, is_write: bool) Start {

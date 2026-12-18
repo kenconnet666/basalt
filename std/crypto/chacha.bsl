@@ -7,18 +7,12 @@ Poly1305 照 poly1305-donna 的 64 位写法：130 位的数拆成 44 + 44 + 42 
     try ChaCha20Poly1305.decrypt(pt, ct, tag, ad, nonce, key);   // 标签不对是 error.authentication_failed
 *//
 
+import std.core.mem;
 import .kdf.{timing_safe_eql};
 
-fn le32(b: []const u8) u32 {
-    return (b[0] as u32) | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
-}
-
-fn le64(b: []const u8) u64 {
-    return (le32(b[0..4]) as u64) | (le32(b[4..8]) as u64) << 32;
-}
-
-fn put_le64(out: []u8, v: u64) void {
-    for i in [0..8) { out[i] = #trunc(u8, v >> ((8 * i) as u6)); }
+// 小端的一个 T（从 b 的开头）
+fn le(T: type, b: []const u8) T {
+    return mem.int_at(T, b, 0, .little);
 }
 
 // 一个 64 字节的密钥流块
@@ -28,9 +22,9 @@ fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [1
     s[1] = 0x3320646e;
     s[2] = 0x79622d32;
     s[3] = 0x6b206574;
-    for i in [0..8) { s[4 + i] = le32(key[4 * i .. 4 * i + 4]); }
+    for i in [0..8) { s[4 + i] = le(u32, key[4 * i .. 4 * i + 4]); }
     s[12] = counter;
-    for i in [0..3) { s[13 + i] = le32(nonce[4 * i .. 4 * i + 4]); }
+    for i in [0..3) { s[13 + i] = le(u32, nonce[4 * i .. 4 * i + 4]); }
     var x = s;
     for _ in [0..10) {
         quarter(&x, 0, 4, 8, 12);
@@ -84,11 +78,11 @@ pub const Poly1305 = struct {
     buf_len: usize = 0,
 
     pub fn init(key: *const [32]u8) Poly1305 {
-        const t0 = le64(key[0..8]);
-        const t1 = le64(key[8..16]);
+        const t0 = le(u64, key[0..8]);
+        const t1 = le(u64, key[8..16]);
         return .{
             .r = .{ t0 & 0xffc0fffffff, ((t0 >> 44) | (t1 << 20)) & 0xfffffc0ffff, (t1 >> 24) & 0x00ffffffc0f },
-            .pad = .{ le64(key[16..24]), le64(key[24..32]) },
+            .pad = .{ le(u64, key[16..24]), le(u64, key[24..32]) },
         };
     }
 
@@ -99,8 +93,8 @@ pub const Poly1305 = struct {
         const r2 = self.r[2] as u128;
         const s1 = r1 * (5 << 2);
         const s2 = r2 * (5 << 2);
-        const t0 = le64(m[0..8]);
-        const t1 = le64(m[8..16]);
+        const t0 = le(u64, m[0..8]);
+        const t1 = le(u64, m[8..16]);
         var h0 = self.h[0] + (t0 & 0xfffffffffff);
         var h1 = self.h[1] + (((t0 >> 44) | (t1 << 20)) & 0xfffffffffff);
         var h2 = self.h[2] + (((t1 >> 24) & 0x3ffffffffff) | (hibit << 40));
@@ -205,8 +199,8 @@ pub const Poly1305 = struct {
         h2 += ((t1 >> 24) & 0x3ffffffffff) + c;
         h2 &= 0x3ffffffffff;
         var out: [16]u8 = undefined;
-        put_le64(out[0..8], h0 | (h1 << 44));
-        put_le64(out[8..16], (h1 >> 20) | (h2 << 24));
+        mem.write(u64, out[0..8].ptr, h0 | (h1 << 44), .little);
+        mem.write(u64, out[8..16].ptr, (h1 >> 20) | (h2 << 24), .little);
         return out;
     }
 
@@ -233,8 +227,8 @@ pub const ChaCha20Poly1305 = struct {
         mac.update(ct);
         mac.pad16();
         var lens: [16]u8 = undefined;
-        put_le64(lens[0..8], ad.len);
-        put_le64(lens[8..16], ct.len);
+        mem.write(u64, lens[0..8].ptr, ad.len, .little);
+        mem.write(u64, lens[8..16].ptr, ct.len, .little);
         mac.update(&lens);
         return mac.final();
     }

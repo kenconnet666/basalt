@@ -155,7 +155,7 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
             },
             'g' => continue, // 整个包的 pax 属性：不用
             'L' => {
-                long_name = c_string(body);
+                long_name = mem.cstr_at(body, 0);
                 continue;
             },
             '0', 0, '7', '5' => {},
@@ -215,15 +215,11 @@ fn number(f: []const u8) !usize {
     return v;
 }
 
-fn c_string(f: []const u8) []const u8 {
-    return f[0 .. f.index_of("\x00") ?? f.len];
-}
-
 // ustar 的前缀 + 名字
 fn full_name(a: mem.Allocator, h: []const u8) []const u8 {
-    const name = c_string(h[0..100]);
+    const name = mem.cstr_at(h[0..100], 0);
     if (h[257..262] != "ustar") return name;
-    const prefix = c_string(h[345..500]);
+    const prefix = mem.cstr_at(h[345..500], 0);
     if (prefix.len == 0) return name;
     const s = mem.alloc(a, u8, prefix.len + 1 + name.len);
     mem.copy(s, prefix);

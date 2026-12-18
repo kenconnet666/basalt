@@ -7,6 +7,7 @@
 // #output: stack: 3 2 1 empty
 // #output: members: 2 1 4 9 4
 // #output: defaults: 5 12
+// #output: comptime defaults: 2 4 4 10
 // #output: generic methods: 12 2.5 3 [u8] kinds=int,bool short=ok
 import std.io;
 
@@ -79,6 +80,16 @@ fn bump(x: $T, by: T = 1) T {
     return x + by;
 }
 
+// 编译期参数的默认值：在调用处按实例的绑定算（能用前面推出来的 T）
+fn width(x: $T, comptime n: usize = #size_of(T) * 2) usize {
+    _ = x;
+    return n;
+}
+
+fn twice(comptime n: u32 = 2) u32 {
+    return n * 2;
+}
+
 pub fn main() void {
     io.print($"max: {max(3 as i32, 7)} {max(2.5 as f64, 1.0)} {max(9 as u8, 4)} ");
     io.print($"{max(-4 as i32, -9)}"); // 同一个实例（max_i32）
@@ -118,6 +129,7 @@ pub fn main() void {
     io.println($"members: {Pool(u8).made} {Pool(f32).made} {Pool(u8).capacity} {item} {#size_of(Pool(f32).Item)}");
 
     io.println($"defaults: {bump(4 as i32)} {bump(10 as u8, 2)}");
+    io.println($"comptime defaults: {width(1 as u8)} {width(1 as u16)} {twice()} {twice(5)}");
 
     // 泛型的方法：参数里有 $T / comptime / T: type 的方法调用时造实例（普通类型和泛型类型的都行）
     var sc = Scale{ .k = 3 };

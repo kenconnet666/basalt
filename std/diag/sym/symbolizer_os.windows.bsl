@@ -1,10 +1,10 @@
 // 符号化的系统部分（symbolizer.bsl 用）：Windows。只用 kernel32，不靠 std.io（panic 的路径上越少依赖越好）
 
 import std.core.mem;
+import std.sys.win32;
 
 extern fn GetModuleHandleW(name: ?*anyopaque) ?*anyopaque;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
 extern fn CloseHandle(h: isize) i32;
@@ -59,12 +59,10 @@ pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
 
 // 一个文件（UTF-8 的路径）的全部字节
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    const w = mem.alloc(a, u16, 32768);
+    const w = mem.alloc(a, u16, path.len + 1);
     defer mem.free(a, w);
-    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
-    if (n <= 0) return null;
-    w[n as usize] = 0;
-    return read_all(a, w.ptr);
+    const z = win32.wide_z(w, path) ?? return null;
+    return read_all(a, z.ptr);
 }
 
 // 可执行文件的路径（UTF-8）：只有 macOS 的符号化要它（找 .dSYM）；Windows 上用不到

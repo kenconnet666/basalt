@@ -9,13 +9,18 @@ import std.sys;
 // 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）
 pub var missing_symbol: []const u8 = "";
 
+// 按类型的壳内联到调用处，本体 need_address 只有一份（以前每个函数指针类型展开一份，载 LLVM 的 500 多个函数就是 500 多份）
+@inline(.always)
 pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) !T {
-    const p = lib.symbol(T, name);
-    if (p == null) {
+    return (try need_address(lib, name)) as T;
+}
+
+@inline(.never)
+fn need_address(lib: *const sys.Library, name: [:0]const u8) !*anyopaque {
+    return lib.symbol(*anyopaque, name) ?? {
         if (missing_symbol.len == 0) missing_symbol = name;
         return error.missing_symbol;
-    }
-    return p;
+    };
 }
 
 // 生成时 SDK 的 LLVM 大版本（Windows 的库名 libLLVM-<它>.dll）

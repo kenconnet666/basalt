@@ -239,8 +239,8 @@ fn round_to(neg: bool, mag0: IntBig, exp0: i64, sticky: bool, prec: u32) FloatBi
     return .{ .mant = if (neg) mag.negate() else mag, .exp, .prec };
 }
 
-// n 和 d × 2^e 比大小
-fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
+// n 和 d × 2^e 比大小（e 可以是负的：那时是 n × 2^-e 和 d 比；big_rat 也用）
+pub fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
     if (e >= 0) return n.cmp(d.shl(e as u64));
     return n.shl((-e) as u64).cmp(d);
 }

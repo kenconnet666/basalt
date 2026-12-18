@@ -25,18 +25,18 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
     var at = dir.offset;
     for _ in [0..dir.count) {
         if (at + 46 > data.len) return error.truncated;
-        if (u32_at(data, at) != sig_central) return error.bad_archive;
-        const made_by = u16_at(data, at + 4);
-        const flags = u16_at(data, at + 8);
-        const method = u16_at(data, at + 10);
-        const crc = u32_at(data, at + 16);
-        var packed_size: u64 = u32_at(data, at + 20);
-        var size: u64 = u32_at(data, at + 24);
-        const name_len = u16_at(data, at + 28);
-        const extra_len = u16_at(data, at + 30);
-        const comment_len = u16_at(data, at + 32);
-        const attrs = u32_at(data, at + 38);
-        var local: u64 = u32_at(data, at + 42);
+        if (le(u32, data, at) != sig_central) return error.bad_archive;
+        const made_by = (le(u16, data, at + 4) as usize);
+        const flags = (le(u16, data, at + 8) as usize);
+        const method = (le(u16, data, at + 10) as usize);
+        const crc = le(u32, data, at + 16);
+        var packed_size: u64 = le(u32, data, at + 20);
+        var size: u64 = le(u32, data, at + 24);
+        const name_len = (le(u16, data, at + 28) as usize);
+        const extra_len = (le(u16, data, at + 30) as usize);
+        const comment_len = (le(u16, data, at + 32) as usize);
+        const attrs = le(u32, data, at + 38);
+        var local: u64 = le(u32, data, at + 42);
         const name_at = at + 46;
         const extra_at = name_at + name_len;
         const next = extra_at + extra_len + comment_len;
@@ -44,8 +44,8 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         // zip64 的扩展（id 1）：按顺序只放 32 位里放不下的那几个
         var x = extra_at;
         while (x + 4 <= extra_at + extra_len) {
-            const id = u16_at(data, x);
-            const len = u16_at(data, x + 2);
+            const id = (le(u16, data, x) as usize);
+            const len = (le(u16, data, x + 2) as usize);
             if (id == 1) {
                 var f = x + 4;
                 if (size == 0xffffffff) { size = u64_at(data, f); f += 8; }
@@ -66,8 +66,8 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         // 本地头：名字、扩展的长度可能和中央目录的不一样，按它自己的算数据从哪起
         const l = local as usize;
         if (l + 30 > data.len) return error.truncated;
-        if (u32_at(data, l) != sig_local) return error.bad_archive;
-        const body_at = l + 30 + u16_at(data, l + 26) + u16_at(data, l + 28);
+        if (le(u32, data, l) != sig_local) return error.bad_archive;
+        const body_at = l + 30 + (le(u16, data, l + 26) as usize) + (le(u16, data, l + 28) as usize);
         if (packed_size > (data.len - #min(body_at, data.len)) as u64) return error.truncated;
         const body = data[body_at .. body_at + (packed_size as usize)];
         const content: []const u8 = switch (method) {
@@ -92,16 +92,16 @@ fn find_directory(data: []const u8) !Directory {
     if (data.len < 22) return error.truncated;
     var at = data.len - 22;
     const stop = if (data.len > 22 + 0xffff) data.len - 22 - 0xffff else 0;
-    while (u32_at(data, at) != sig_end) {
+    while (le(u32, data, at) != sig_end) {
         if (at == stop) return error.bad_archive;
         at -= 1;
     }
-    if (u16_at(data, at + 4) != 0 or u16_at(data, at + 6) != 0) return error.unsupported; // 分卷的
-    var count: u64 = u16_at(data, at + 10);
-    var offset: u64 = u32_at(data, at + 16);
-    if ((count == 0xffff or offset == 0xffffffff) and at >= 20 and u32_at(data, at - 20) == sig_locator64) {
+    if ((le(u16, data, at + 4) as usize) != 0 or (le(u16, data, at + 6) as usize) != 0) return error.unsupported; // 分卷的
+    var count: u64 = (le(u16, data, at + 10) as usize);
+    var offset: u64 = le(u32, data, at + 16);
+    if ((count == 0xffff or offset == 0xffffffff) and at >= 20 and le(u32, data, at - 20) == sig_locator64) {
         const end64 = u64_at(data, at - 20 + 8) as usize;
-        if (end64 + 56 > data.len or u32_at(data, end64) != sig_end64) return error.bad_archive;
+        if (end64 + 56 > data.len or le(u32, data, end64) != sig_end64) return error.bad_archive;
         count = u64_at(data, end64 + 32);
         offset = u64_at(data, end64 + 48);
     }
@@ -109,12 +109,9 @@ fn find_directory(data: []const u8) !Directory {
     return .{ .offset = offset as usize, .count };
 }
 
-fn u16_at(d: []const u8, at: usize) usize {
-    return mem.read(u16, d[at..].ptr, .little) as usize;
-}
-
-fn u32_at(d: []const u8, at: usize) u32 {
-    return mem.read(u32, d[at..].ptr, .little);
+// 小端的一个 T（宽度跟着类型）
+fn le(T: type, b: []const u8, at: usize) T {
+    return mem.int_at(T, b, at, .little);
 }
 
 fn u64_at(d: []const u8, at: usize) u64 {

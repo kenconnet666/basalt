@@ -357,12 +357,6 @@ fn float_bits(v: $T) u128 {
     }
 }
 
-// n 和 d × 2^e 比大小（e 可以是负的：那时是 n × 2^-e 和 d 比）
-fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
-    if (e >= 0) return n.cmp(d.shl(e as u64));
-    return n.shl((-e) as u64).cmp(d);
-}
-
 // acc × base^len + 这几位数字
 fn push_digits(arena: *mem.Arena, acc: IntBig, ds: []const u8, base: u64) IntBig {
     var v: u64 = 0;

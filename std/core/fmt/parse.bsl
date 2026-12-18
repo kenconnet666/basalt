@@ -45,30 +45,31 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) !T {
     return v;
 }
 
-// 浮点：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数
-pub fn parse_f64(s: []const u8) !f64 {
-    if (special(s)) |v| return v;
+// 浮点（T 是 f32 或 f64，同 parse_int(T, …) 按类型给）：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；
+// 最近的那个，一样近取偶数；f32 直接舍入到 f32（不经 f64，免得舍入两次）
+pub fn parse_float(T: type, s: []const u8) !T {
+    if (#bits(T) != 32 and #bits(T) != 64) #compile_error("fmt.parse_float takes f32 or f64");
+    if (special(s)) |v| return v as T;
     const d = scan(s) ?? return error.invalid_number;
-    if (!d.truncated and d.w <= (one << 53) and d.q >= -22 and d.q <= 22) { // w 和 10^|q| 都是精确的 f64：一次乘除就是正确舍入
-        const w = d.w as f64;
-        const v = if (d.q < 0) w / pow10_f64[(-d.q) as usize] else w * pow10_f64[d.q as usize];
+    // w 和 10^|q| 都是精确的 T（尾数装得下 w、10 的幂在表里）：一次乘除就是正确舍入
+    const exact: i64 = if (#bits(T) == 64) 22 else 10;
+    const mant: u64 = if (#bits(T) == 64) one << 53 else one << 24;
+    if (!d.truncated and d.w <= mant and d.q >= -exact and d.q <= exact) {
+        const w = d.w as T;
+        const v = if (d.q < 0) w / pow10(T, (-d.q) as usize) else w * pow10(T, d.q as usize);
         return if (d.negative) -v else v;
     }
-    const a = eisel_lemire(64, d, s);
-    return #bit_cast(f64, pack(64, a, d.negative));
+    return float_bits(T, pack(#bits(T), eisel_lemire(#bits(T), d, s), d.negative));
 }
 
-// 同 parse_f64，直接舍入到 f32
-pub fn parse_f32(s: []const u8) !f32 {
-    if (special(s)) |v| return v as f32;
-    const d = scan(s) ?? return error.invalid_number;
-    if (!d.truncated and d.w <= (1 << 24) and d.q >= -10 and d.q <= 10) {
-        const w = d.w as f32;
-        const v = if (d.q < 0) w / pow10_f32[(-d.q) as usize] else w * pow10_f32[d.q as usize];
-        return if (d.negative) -v else v;
-    }
-    const a = eisel_lemire(32, d, s);
-    return #bit_cast(f32, #trunc(u32, pack(32, a, d.negative)));
+fn pow10(T: type, i: usize) T {
+    if (#bits(T) == 64) return pow10_f64[i];
+    return pow10_f32[i];
+}
+
+fn float_bits(T: type, bits: u64) T {
+    if (#bits(T) == 64) return #bit_cast(f64, bits);
+    return #bit_cast(f32, #trunc(u32, bits));
 }
 
 const one: u64 = 1;

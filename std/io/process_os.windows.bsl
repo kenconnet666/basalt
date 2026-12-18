@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.heap;
 import std.core.collections.{RawList};
+import std.sys.win32;
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -126,9 +127,7 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
     var local: [256]u16 = undefined;
     const wname = if (name.len < local.len) local[0..] else mem.alloc(a, u16, name.len + 1);
     defer if (name.len >= local.len) mem.free(a, wname);
-    const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
-    if (n <= 0) return null;
-    wname[n as usize] = 0;
+    _ = win32.wide_z(wname, name) ?? return null;
     var wval: [32768]u16 = undefined;
     // 空值与变量不存在都返回 0。前者要给空切片，后者才是 null。
     SetLastError(0);
@@ -393,12 +392,9 @@ fn command_line(a: mem.Allocator, argv: []const []const u8, out: *RawList(u16)) 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
 fn append_wide(a: mem.Allocator, s: []const u8, out: *RawList(u16), zero: bool) !void {
     if (s.len > 0) {
-        const n = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, null, 0);
-        if (n <= 0) return error.invalid_argument;
-        const tmp = mem.alloc(a, u16, n as usize);
-        _ = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, tmp.ptr, n);
-        out.append_slice(a, tmp);
-        mem.free(a, tmp);
+        const tmp = mem.alloc(a, u16, s.len + 1);
+        defer mem.free(a, tmp);
+        out.append_slice(a, win32.wide_z(tmp, s) ?? return error.invalid_argument);
     }
     if (zero) out.push(a, 0);
 }
@@ -421,7 +417,6 @@ extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*Securit
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;
 extern fn SetLastError(code: u32) void;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: ?[*]u16, cap: i32) i32;
 extern fn SetCurrentDirectoryW(path: [*]const u16) i32;
 extern fn GetEnvironmentStringsW() ?[*]u16;
 extern fn FreeEnvironmentStringsW(block: [*]u16) i32;

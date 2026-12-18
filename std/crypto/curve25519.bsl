@@ -11,23 +11,18 @@ Edwards 曲线的点用扩展坐标 (X:Y:Z:T)；标量模 L 走 mont.bsl。碰�
     try Ed25519.verify(sig, msg, kp.public_key);              // 不对是 error.signature_verification_failed
 *//
 
+import std.core.mem;
 import .sha2.{Sha512};
 import .mont.{Modulus, limbs_le, bytes_le, less};
 
 const Fe = [5]u64;
 const mask51: u64 = (1 << 51) - 1;
 
-fn le64(b: []const u8) u64 {
-    var x: u64 = 0;
-    for j in [0..8) { x |= (b[j] as u64) << ((8 * j) as u6); }
-    return x;
-}
-
 fn fe_from_bytes(b: *const [32]u8) Fe {
-    const x0 = le64(b[0..8]);
-    const x1 = le64(b[8..16]);
-    const x2 = le64(b[16..24]);
-    const x3 = le64(b[24..32]);
+    const x0 = mem.int_at(u64, b, 0, .little);
+    const x1 = mem.int_at(u64, b, 8, .little);
+    const x2 = mem.int_at(u64, b, 16, .little);
+    const x3 = mem.int_at(u64, b, 24, .little);
     return .{ x0 & mask51, (x0 >> 51 | x1 << 13) & mask51, (x1 >> 38 | x2 << 26) & mask51, (x2 >> 25 | x3 << 39) & mask51, (x3 >> 12) & mask51 };
 }
 

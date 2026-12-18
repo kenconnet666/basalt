@@ -144,6 +144,9 @@ pub const InterfaceInfo = struct {
     span: ast.Span = .{},
     methods: RawList(InterfaceMethod) = .{},
     assoc: RawList([]const u8) = .{},
+    // 绑了关联类型的接口（Iterator(.{ .Item = u32 })）：关联类型的绑定，方法的签名里照它解析；原来的接口在 bound 里记着各个绑法（同样的绑法是同一个类型）
+    env: ?*hir.Env = null,
+    bound: HashMap([]const u8, *Type) = .{},
     resolving: bool = false,
     resolved: bool = false,
 
