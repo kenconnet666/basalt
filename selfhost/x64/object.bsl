@@ -34,10 +34,12 @@ pub const Debug = struct { file: []const u8, line: u32, rows: []const Line, vars
 // live_begin、live_end：在函数里哪段看得到（相对函数开头，左闭右开；都是 0 是整个函数）
 pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool, deref: bool = false, live_begin: u32 = 0, live_end: u32 = 0 };
 
-// 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声 leave 的位置
-pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{} };
+// 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声的开头，
+// restore 是尾声里弹回 rbp 的那条（leave / pop rbp）结束的位置（CFA 从这里起按 rsp 算）。
+// realign 不是 0：帧重新对齐过（select.realigned_prologue）：存的寄存器是 push 的，Windows 上 rbp 是帧寄存器，变量按 rsp 算
+pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{}, realign: u32 = 0, restore: u32 = 0 };
 
-// 序言里存的被调用方保存的寄存器（寄存器分配用到的）：存在 rbp - off，那条 mov 在 end 结束
+// 序言里存的被调用方保存的寄存器（寄存器分配用到的）：存在 rbp - off（Windows 上重新对齐的帧在 push 的位置），那条指令在 end 结束
 pub const Save = struct { reg: Reg, off: u32, end: u8 };
 
 pub const Module = struct {
@@ -384,11 +386,12 @@ pub const Module = struct {
         var rows = self.arena.list(dw.Row);
         for f in self.fns.items() {
             const file = file_id(&files, &file_ids, f.debug.file);
-            // 变量相对 CFA（= rbp + 16）
+            // 变量相对 CFA（= rbp + 16）；重新对齐的帧相对 rsp（DW_OP_breg7）
             var vars = self.arena.list(dw.Var);
+            const by_rsp = f.prologue.realign != 0;
             for v in f.debug.vars {
                 const live: ?dw.Lifetime = if (v.live_end != 0) .{ .begin = v.live_begin, .end = v.live_end } else null;
-                vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (v.offset - 16) as i64, .is_param = v.param, .indirect = if (v.deref) 0 else null, .live });
+                vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (if (by_rsp) v.offset else v.offset - 16) as i64, .reg = if (by_rsp) 7 else null, .is_param = v.param, .indirect = if (v.deref) 0 else null, .live });
             }
             funcs.push(.{ .name = self.symbols.items()[f.symbol].name, .low = f.start as u64, .size = f.size as u64, .file = file, .line = f.debug.line, .result_type = f.debug.ret, .vars = vars.items() });
             rows.push(.{ .addr = f.start as u64, .file = file, .line = f.debug.line });
@@ -450,8 +453,8 @@ pub const Module = struct {
                     eh.byte(#trunc(u8, v));
                 }
             }
-            // 尾声：leave（1 字节）以后 CFA = rsp + 8
-            advance(eh, f.epilogue + 1 - at_pos);
+            // 尾声：弹回 rbp（leave / pop rbp）以后 CFA = rsp + 8
+            advance(eh, f.prologue.restore - at_pos);
             eh.add(&.{ 0x0c, 7, 8 });
             eh.pad(8);
             eh.set32(at, eh.pos() - at - 4);
@@ -624,6 +627,7 @@ pub const Module = struct {
     fn unwind_info(self: *Module, x: *Buf, f: Fn) void {
         _ = self;
         const p = f.prologue;
+        if (p.realign != 0) return realigned_unwind(x, p);
         var codes: [24]u16 = undefined; // 存 5 个寄存器（各至多 3 格）+ 分配（至多 3 格）
         var count: usize = 0;
         // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
@@ -667,6 +671,42 @@ pub const Module = struct {
         for c in codes[0..count] { x.word(c); }
         x.word((p.push_end as u16) | ((0 | (5 << 4)) << 8)); // UWOP_PUSH_NONVOL rbp
         if (slots % 2 != 0) x.word(0); // 展开码的格数补成偶数
+    }
+
+    // 重新对齐的帧（select.realigned_prologue）：push rbp；push 存的；sub rsp, N；mov rbp, rsp。展开码倒着：UWOP_SET_FPREG（帧寄存器 rbp、
+    // 偏移 0：体里展开时 rsp = rbp，后面的 and 不用管）、分配、push 存的、push rbp
+    fn realigned_unwind(x: *Buf, p: Prologue) void {
+        var codes: [16]u16 = undefined;
+        var count: usize = 0;
+        codes[count] = (p.frame_end as u16) | (3 << 8); // UWOP_SET_FPREG
+        count += 1;
+        if (p.stack <= 128) {
+            codes[count] = (p.alloc_end as u16) | ((2 | (((p.stack / 8 - 1) as u16) << 4)) << 8); // UWOP_ALLOC_SMALL
+            count += 1;
+        } else if (p.stack <= 512 * 1024 - 8) {
+            codes[count] = (p.alloc_end as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
+            codes[count + 1] = (p.stack / 8) as u16;
+            count += 2;
+        } else {
+            codes[count] = (p.alloc_end as u16) | ((1 | (1 << 4)) << 8);
+            codes[count + 1] = #trunc(u16, p.stack);
+            codes[count + 2] = #trunc(u16, p.stack >> 16);
+            count += 3;
+        }
+        var k = p.saves.len;
+        while (k > 0) {
+            k -= 1;
+            codes[count] = (p.saves[k].end as u16) | ((0 | (((p.saves[k].reg as u8) as u16) << 4)) << 8); // UWOP_PUSH_NONVOL
+            count += 1;
+        }
+        codes[count] = (p.push_end as u16) | ((0 | (5 << 4)) << 8); // UWOP_PUSH_NONVOL rbp
+        count += 1;
+        x.byte(1); // 版本 1、没有处理函数
+        x.byte(p.frame_end); // 序言到设好帧寄存器为止
+        x.byte(count as u8);
+        x.byte(5); // 帧寄存器 rbp，偏移 0
+        for c in codes[0..count] { x.word(c); }
+        if (count % 2 != 0) x.word(0);
     }
 
     // .debug$S（CodeView C13）：每个函数一个 S_GPROC32（类型 0）和 S_END；每个函数一段行号（按文件分块）；文件的校验和表（不带校验和）、字符串表。
@@ -726,7 +766,7 @@ pub const Module = struct {
                     const n = #min(until - from, 0xF000);
                     o.word(18); // 长度：种类和后面的 16 个字节
                     o.word(0x1145);
-                    o.word(334); // CV_AMD64_RBP
+                    o.word(if (f.prologue.realign != 0) 335 else 334); // CV_AMD64_RSP（重新对齐的帧）、CV_AMD64_RBP
                     o.word(0);
                     o.dword(#bit_cast(u32, v.offset));
                     cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);

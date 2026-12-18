@@ -2,7 +2,7 @@
 // 错误联合、接口、Fn）两个 8 字节的格，格里是按类型的符号零扩展 / 符号扩展到 64 位的值；局部变量的存储（BIR 的 slot）按类型的布局另占一块。
 // 一条指令把操作数搬进 rax、rcx、rdx 这几个调用方保存的寄存器算完再写回槽。整数运算都按 64 位做，窄的再看装不装得下
 // （debug 档的检查，消息和运行时的调用同 llvm/ops.bsl：溢出、除以零、移位量调 bs_panic，下标、切片调 bs_panic_index / bs_panic_slice）。
-// 帧：push rbp；mov rbp, rsp；sub rsp, N。槽在 rbp 下面，出参区在栈底（Windows 另有 32 字节的影子区）；panic 的那几段放在函数末尾、
+// 帧：push rbp；mov rbp, rsp；sub rsp, N。槽在 rbp 下面，出参区在栈底（Windows 另有 32 字节的影子区）；有超过 16 字节对齐的槽时帧重新对齐（realigned_prologue），槽按 rsp 算；panic 的那几段放在函数末尾、
 // 尾声之前（展开信息只要描述一种帧，object.bsl）。调用约定照 emit.lower_fn：标量一个参数、成对的两个、返回的成对的在 rax、rdx。
 // 收不了的（还没做的类型、运算）返回 error.unsupported，原因写进 why：这个函数照旧走 LLVM（emit.define_x64）。
 import std.core.mem;
@@ -102,6 +102,10 @@ pub const Sel = struct {
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
     current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
+    // 有超过 16 字节对齐的槽（向量、@align 的局部变量）时帧重新对齐到这么多（0 是不用）：槽都按 rsp 算（见 frame_at），
+    // 被调用方保存的寄存器改成 push（见 run 的序言）
+    realign: u32 = 0,
+    stack: u32 = 0, // 序言减掉的字节
     epilogue: u32 = 0,
     exit: Label = 0,
     rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
@@ -226,9 +230,8 @@ pub const Sel = struct {
         }
     }
 
-    fn agg_kind(self: *Sel, t: *Type) !Kind {
+    fn agg_kind(self: *Sel, t: *Type) Kind {
         const alignment = #max(self.align_of(t), 1);
-        if (alignment > 16) return self.no("over-aligned aggregate");
         return .{ .agg = .{ .size = self.size_of(t), .alignment } };
     }
 
@@ -324,8 +327,13 @@ pub const Sel = struct {
             const kinds = self.kinds;
             const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id]);
             self.regs = ra.regs;
+            self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
             for r, i in ra.used, [0..) {
+                if (self.realign != 0) { // push 进去的：不占槽（Linux 上在 rbp - off，见序言）
+                    self.saves[i] = .{ .reg = r, .off = (i as u32 + 1) * 8, .end = 0 };
+                    continue;
+                }
                 top = mem.align_forward(top + 8, 8) as u32;
                 self.saves[i] = .{ .reg = r, .off = top, .end = 0 };
             }
@@ -348,20 +356,29 @@ pub const Sel = struct {
             if (b.end == .call_exit) outgoing = #max(outgoing, shadow + self.call_stack(b.end.call_exit));
         }
         self.outgoing = outgoing;
-        const stack = mem.align_forward(self.frame + self.outgoing, 16) as u32;
-        // 序言
-        self.a.push(.rbp);
-        const push_end = self.a.pos() as u8;
-        self.a.mov_rr(.q, .rbp, .rsp);
-        const frame_end = self.a.pos() as u8;
-        if (self.env.windows and stack >= 4096) self.probe_stack(stack);
-        if (stack != 0) self.a.alu_ri(.sub, .q, .rsp, stack as i32);
-        const alloc_end = self.a.pos() as u8;
-        for *s in self.saves {
-            self.a.store(.q, Mem.at(.rbp, -(s.off as i32)), s.reg);
-            s.end = self.a.pos() as u8;
+        if (self.realign == 0) self.realign = self.frame_alignment(); // 没开寄存器分配时在这里定
+        // 槽从 rsp + stack 往下排（没重新对齐时那里就是 rbp）：重新对齐的帧 stack 是对齐的倍数，槽的对齐就对了
+        const stack = mem.align_forward(self.frame + self.outgoing, #max(self.realign, 16)) as u32;
+        self.stack = stack;
+        if (self.realign != 0) {
+            self.realigned_prologue(stack);
+        } else {
+            self.a.push(.rbp);
+            const push_end = self.a.pos() as u8;
+            self.a.mov_rr(.q, .rbp, .rsp);
+            const frame_end = self.a.pos() as u8;
+            if (self.env.windows and stack >= 4096) self.probe_stack(stack);
+            if (stack != 0) self.a.alu_ri(.sub, .q, .rsp, stack as i32);
+            const alloc_end = self.a.pos() as u8;
+            for *s in self.saves {
+                self.a.store(.q, Mem.at(.rbp, -(s.off as i32)), s.reg);
+                s.end = self.a.pos() as u8;
+            }
+            self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves };
         }
-        self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves };
+        if (self.realign != 0) { // 调试信息的变量：按 rsp 算（object.bsl 看 prologue.realign）
+            for *v in self.vars.items() { v.offset += stack as i32; }
+        }
         // 参数：从约定的寄存器 / 栈拿进第一个块的参数槽（窄的规整一下：LLVM 不保证高位）
         const entry = &f.blocks.items[0];
         if (entry.params.items.len != src.params.len) return self.no("parameter count");
@@ -370,7 +387,7 @@ pub const Sel = struct {
         const ret_ty = src.ty.!.data.function.ret;
         if (ret_ty.data != .void_ and ret_ty.data != .noreturn and (try self.kind_of(ret_ty)) == .agg) {
             self.receive_raw(&arg, .rax); // sret：第一个参数是放结果的地址
-            self.a.store(.q, Mem.at(.rbp, self.sret_slot), .rax);
+            self.a.store(.q, self.frame_at(self.sret_slot), .rax);
         }
         for id in entry.params.items {
             switch (self.kinds[id]) {
@@ -384,7 +401,7 @@ pub const Sel = struct {
                 },
                 .agg => { // 传的是地址：先存下来，所有参数寄存器都收完再拷（大的调 memcpy，会冲掉还没收的参数寄存器）
                     self.receive_raw(&arg, .rax);
-                    self.a.store(.q, Mem.at(.rbp, self.temp + (agg_params * 8) as i32), .rax); // 临时区这时还没用：一个参数一格
+                    self.a.store(.q, self.frame_at(self.temp + (agg_params * 8) as i32), .rax); // 临时区这时还没用：一个参数一格
                     agg_params += 1;
                 },
                 .frame => return self.no("aggregate parameter"),
@@ -394,14 +411,14 @@ pub const Sel = struct {
         var k: u32 = 0;
         for id in entry.params.items {
             if (self.kinds[id] != .agg) continue;
-            self.a.load(.q, .r11, Mem.at(.rbp, self.temp + (k * 8) as i32));
+            self.a.load(.q, .r11, self.frame_at(self.temp + (k * 8) as i32));
             self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
             canon(self, id);
             k += 1;
         }
         // 没有存储的形参：值存进它的家
         for p, i in src.params, [0..) {
-            if (self.homes.get(p)) |h| try self.store_value(Mem.at(.rbp, h), p.ty, entry.params.items[i]);
+            if (self.homes.get(p)) |h| try self.store_value(self.frame_at(h), p.ty, entry.params.items[i]);
         }
         // lambda 抓到的外层变量：它的地址存进它的家（上下文的字段是地址就拿出来，#fn_box 的字段就是值就取字段的地址；同 debug.captured_vars）
         if (self.captured_context(src)) |ct| {
@@ -410,7 +427,7 @@ pub const Sel = struct {
                 const h = self.homes.get(l) ?? continue;
                 const off = types.field_offset(self.env.layout, ct.data.struct_, j) as i32;
                 if (src.captured_by_value) self.a.lea(.rax, Mem.at(.r11, off)) else self.a.load(.q, .rax, Mem.at(.r11, off));
-                self.a.store(.q, Mem.at(.rbp, h), .rax);
+                self.a.store(.q, self.frame_at(h), .rax);
             }
         }
         self.blocks = mem.alloc(al, Label, f.blocks.items.len);
@@ -440,12 +457,26 @@ pub const Sel = struct {
             self.panic_call(p);
         }
         self.a.bind(self.exit);
-        for s in self.saves { self.a.load(.q, s.reg, Mem.at(.rbp, -(s.off as i32))); }
-        self.epilogue = self.a.pos();
-        if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
-            if (self.prologue.stack != 0) self.a.alu_ri(.add, .q, .rsp, self.prologue.stack as i32);
+        if (self.realign != 0) { // rsp 从 rbp 算回来（Windows 的展开器认 lea rsp, [rbp + n]；pop；ret 这样的尾声）
+            self.epilogue = self.a.pos();
+            const ns = self.saves.len as i32;
+            self.a.lea(.rsp, Mem.at(.rbp, if (self.env.windows) stack as i32 else -8 * ns));
+            var j = self.saves.len;
+            while (j > 0) {
+                j -= 1;
+                self.a.pop(self.saves[j].reg);
+            }
             self.a.pop(.rbp);
-        } else self.a.code.push(0xC9); // leave
+            self.prologue.restore = self.a.pos();
+        } else {
+            for s in self.saves { self.a.load(.q, s.reg, Mem.at(.rbp, -(s.off as i32))); }
+            self.epilogue = self.a.pos();
+            if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
+                if (self.prologue.stack != 0) self.a.alu_ri(.add, .q, .rsp, self.prologue.stack as i32);
+                self.a.pop(.rbp);
+            } else self.a.code.push(0xC9); // leave
+            self.prologue.restore = self.a.pos();
+        }
         self.a.ret();
         try self.a.finish();
         if (self.env.debug) self.live_ranges();
@@ -569,6 +600,59 @@ pub const Sel = struct {
         self.vars = kept;
     }
 
+    // 帧要的对齐：超过 16 字节对齐的槽（局部变量的存储、聚合的值）里最大的，没有是 0
+    fn frame_alignment(self: *const Sel) u32 {
+        var most: u32 = 0;
+        for k in self.kinds {
+            const a: u32 = switch (k) {
+                .frame, .agg => |g| g.alignment,
+                else => 0,
+            };
+            if (a > 16) most = #max(most, a);
+        }
+        return most;
+    }
+
+    // 重新对齐的帧的序言（同 LLVM 的做法）：被调用方保存的寄存器 push，rsp 对齐到 realign、在体里不动，槽按 rsp 算。
+    // Linux：push rbp；mov rbp, rsp；push 存的；sub rsp, N；and rsp, -A（CFA 一直按 rbp 算，存的在 rbp - 8k）。
+    // Windows：push rbp；push 存的；sub rsp, N；mov rbp, rsp；and rsp, -A——帧寄存器在分配以后才设（展开码 UWOP_SET_FPREG，
+    // lldb 的 PE 展开也只认这个顺序），体里展开时 rsp 从 rbp 算回来，and 不用记
+    fn realigned_prologue(self: *Sel, stack: u32) void {
+        const win = self.env.windows;
+        self.a.push(.rbp);
+        const push_end = self.a.pos() as u8;
+        var frame_end: u8 = 0;
+        if (!win) {
+            self.a.mov_rr(.q, .rbp, .rsp);
+            frame_end = self.a.pos() as u8;
+        }
+        for *s in self.saves {
+            self.a.push(s.reg);
+            s.end = self.a.pos() as u8;
+        }
+        if (win and stack >= 4096) self.probe_stack(stack);
+        self.a.alu_ri(.sub, .q, .rsp, stack as i32);
+        const alloc_end = self.a.pos() as u8;
+        if (win) {
+            self.a.mov_rr(.q, .rbp, .rsp);
+            frame_end = self.a.pos() as u8;
+        }
+        self.a.alu_ri(.and_, .q, .rsp, -(self.realign as i32));
+        self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves, .realign = self.realign };
+    }
+
+    // 帧里的位置：off 相对帧的基址（rsp + stack；没重新对齐的帧那里就是 rbp）
+    pub fn frame_at(self: *const Sel, off: i32) Mem {
+        return if (self.realign != 0) Mem.at(.rsp, (self.stack as i32) + off) else Mem.at(.rbp, off);
+    }
+
+    // 栈上传进来的第 i 个参数（Windows 的在影子区后面；重新对齐的 Windows 帧 rbp 在分配以后，要加上分配的和 push 的）
+    fn incoming(self: *const Sel, i: u32) Mem {
+        var base: i32 = 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32;
+        if (self.realign != 0 and self.env.windows) base += (self.stack as i32) + 8 * (self.saves.len as i32);
+        return Mem.at(.rbp, base);
+    }
+
     // Windows 的栈一次只提交一页（下面是保护页）：帧超过一页时从上往下每页碰一下（同 __chkstk，不动 rsp），再一次减掉。
     // 这时参数还在寄存器里：只用 rax、r10、r11
     fn probe_stack(self: *Sel, stack: u32) void {
@@ -589,7 +673,6 @@ pub const Sel = struct {
             .slot => { // 局部变量的存储：按类型的大小、对齐另占一块
                 const size = #max(self.size_of(v.ty), 1);
                 const alignment = #max(self.align_of(v.ty), 1);
-                if (alignment > 16) return self.no("over-aligned local");
                 top = mem.align_forward(top + size, alignment) as u32;
                 self.kinds[i] = .{ .frame = .{ .size, .alignment } };
                 self.slots[i] = -(top as i32);
@@ -679,7 +762,7 @@ pub const Sel = struct {
         switch (arg.next_float()) {
             .xmm => |x| self.a.fstore(true, self.cell(id, 0), x),
             .stack => |i| {
-                self.a.load(.q, .rax, Mem.at(.rbp, 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32));
+                self.a.load(.q, .rax, self.incoming(i));
                 self.put(id, .rax);
             },
             .reg => unreachable,
@@ -689,7 +772,7 @@ pub const Sel = struct {
     fn receive_raw(self: *Sel, arg: *ArgCursor, dst: Reg) void {
         switch (arg.next()) {
             .reg => |r| self.a.mov_rr(.q, dst, r),
-            .stack => |i| self.a.load(.q, dst, Mem.at(.rbp, 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32)),
+            .stack => |i| self.a.load(.q, dst, self.incoming(i)),
             .xmm => unreachable,
         }
     }
@@ -710,7 +793,7 @@ pub const Sel = struct {
     // ------------------------------------------------------------ 槽
 
     pub fn cell(self: *Sel, id: ir.Id, i: u32) Mem {
-        return Mem.at(.rbp, self.slots[id] + (i * 8) as i32);
+        return self.frame_at(self.slots[id] + (i * 8) as i32);
     }
 
     pub fn get(self: *Sel, r: Reg, id: ir.Id) void {
@@ -719,7 +802,7 @@ pub const Sel = struct {
 
     // 聚合的值所在的存储
     pub fn storage(self: *Sel, id: ir.Id) Mem {
-        return Mem.at(.rbp, self.slots[id]);
+        return self.frame_at(self.slots[id]);
     }
 
     pub fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
@@ -728,7 +811,7 @@ pub const Sel = struct {
             return;
         }
         if (self.kinds[id] == .frame or self.kinds[id] == .agg) { // 存储的地址
-            self.a.lea(r, Mem.at(.rbp, self.slots[id]));
+            self.a.lea(r, self.frame_at(self.slots[id]));
             return;
         }
         const m = self.cell(id, i);
@@ -949,7 +1032,7 @@ pub const Sel = struct {
             .param, .unit, .poison, .uninitialized => {},
             .bind => |b| { // 变量的绑定本身也是值（块参数、调用拿它）；调试信息里变量在它的家
                 self.copy(id, b.value);
-                if (self.homes.get(b.local)) |h| try self.store_value(Mem.at(.rbp, h), v.ty, id);
+                if (self.homes.get(b.local)) |h| try self.store_value(self.frame_at(h), v.ty, id);
             },
             .ref => |x| self.copy(id, x),
             .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| self.copy(id, x),
@@ -1233,12 +1316,11 @@ pub const Sel = struct {
             },
             .slot => |s| {
                 // 形参的存储里是传进来的值（同 bir：形参沿用序言建的槽）；debug 档没初值的填 0xAA（同 bir 的 fill）
-                if (s.local.align > 16) return self.no("over-aligned local");
                 const init: ?ir.Id = if (s.local.is_param) self.param_value(s.local) else s.init;
                 if (init) |src| {
-                    try self.store_value(Mem.at(.rbp, self.slots[id]), v.ty, src);
+                    try self.store_value(self.frame_at(self.slots[id]), v.ty, src);
                 } else if (self.env.checks) {
-                    self.fill_bytes(Mem.at(.rbp, self.slots[id]), self.kinds[id].frame.size, 0xAA);
+                    self.fill_bytes(self.frame_at(self.slots[id]), self.kinds[id].frame.size, 0xAA);
                 }
             },
             .static_slice => |arr| {
@@ -1700,7 +1782,7 @@ pub const Sel = struct {
         switch (loc.base) {
             .slot => |s| {
                 elem = self.f.values.items[s].ty;
-                self.a.lea(.rax, Mem.at(.rbp, self.slots[s]));
+                self.a.lea(.rax, self.frame_at(self.slots[s]));
             },
             .global => |g| {
                 elem = g.ty.!;
@@ -2175,7 +2257,7 @@ pub const Sel = struct {
                 continue;
             }
             if (k == .agg) {
-                self.copy_bytes(Mem.at(.rbp, copy_at), self.storage(arg), k.agg.size);
+                self.copy_bytes(self.frame_at(copy_at), self.storage(arg), k.agg.size);
                 places.push(.{ .id = arg, .cell = 0, .at = cur.next(), .copy = copy_at });
                 copy_at += bytes(k) as i32;
                 continue;
@@ -2201,7 +2283,7 @@ pub const Sel = struct {
     }
 
     fn place(self: *Sel, r: Reg, p: Place) void {
-        if (p.copy) |at| self.a.lea(r, Mem.at(.rbp, at)) else self.get_cell(r, p.id, p.cell);
+        if (p.copy) |at| self.a.lea(r, self.frame_at(at)) else self.get_cell(r, p.id, p.cell);
     }
 
     fn call(self: *Sel, id: ir.Id, x: ir.Call) !void {
@@ -2711,11 +2793,11 @@ pub const Sel = struct {
         for arg in e.args {
             const k = self.kinds[arg];
             if (k == .agg) {
-                self.copy_bytes(Mem.at(.rbp, at), self.storage(arg), k.agg.size);
+                self.copy_bytes(self.frame_at(at), self.storage(arg), k.agg.size);
             } else {
                 for i in [0..cells(k)) {
                     self.get_cell(.rax, arg, i as u32);
-                    self.a.store(.q, Mem.at(.rbp, at + (i * 8) as i32), .rax);
+                    self.a.store(.q, self.frame_at(at + (i * 8) as i32), .rax);
                 }
             }
             at += bytes(k) as i32;
@@ -2725,10 +2807,10 @@ pub const Sel = struct {
             if (j >= e.args.len) break;
             const k = self.kinds[e.args[j]];
             if (k == .agg) {
-                self.copy_bytes(self.storage(p), Mem.at(.rbp, at), k.agg.size);
+                self.copy_bytes(self.storage(p), self.frame_at(at), k.agg.size);
             } else {
                 for i in [0..cells(k)) {
-                    self.a.load(.q, .rax, Mem.at(.rbp, at + (i * 8) as i32));
+                    self.a.load(.q, .rax, self.frame_at(at + (i * 8) as i32));
                     self.put_cell(p, i as u32, .rax);
                 }
             }
@@ -2783,9 +2865,9 @@ pub const Sel = struct {
                         }
                     },
                     .agg => |g| { // 写进调用方给的地址，rax 照约定是这个地址
-                        self.a.load(.q, .r11, Mem.at(.rbp, self.sret_slot));
+                        self.a.load(.q, .r11, self.frame_at(self.sret_slot));
                         self.copy_bytes(Mem.at(.r11, 0), self.storage(v), g.size);
-                        self.a.load(.q, .rax, Mem.at(.rbp, self.sret_slot));
+                        self.a.load(.q, .rax, self.frame_at(self.sret_slot));
                     },
                     .frame => return self.no("aggregate return"),
                     .none => {},
