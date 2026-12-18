@@ -73,7 +73,7 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 逐项增加数组、联合、函数类型、词法块、内联帧、变量位置区间和协程帧。构建时的类型、源码行与机器码范围要能反向定位。
 用自研读取器回读，并用 `llvm-readobj`、`llvm-dwarfdump --verify`、`llvm-pdbutil`、LLDB 和实际 IDE 交叉验证。能解析自己写的文件仅是第一道检查。
 
-首个对象测试用 [同一份函数描述](../selfhost/x64/) 传入正文指令、调用位置、符号和栈槽。每份对象一个函数。x64 目前接受 8、16、32、64 位有符号和无符号整数，参数按声明顺序保存。Windows 使用 RCX、RDX、R8、R9 和调用区后的栈槽，Linux 使用 RDI、RSI、RDX、RCX、R8、R9 和其余栈槽。输入参数以外的局部变量由上层指定位置。正文的指令样例放在[测试](../selfhost/x64/)，调试记录和展开表依据实际发出的入口、保存指令和尾声计算地址。
+首个对象测试用 [同一份函数描述](../selfhost/x64/proto/) 传入正文指令、调用位置、符号和栈槽。每份对象一个函数。x64 目前接受 8、16、32、64 位有符号和无符号整数，参数按声明顺序保存。Windows 使用 RCX、RDX、R8、R9 和调用区后的栈槽，Linux 使用 RDI、RSI、RDX、RCX、R8、R9 和其余栈槽。输入参数以外的局部变量由上层指定位置。正文的指令样例放在[测试](../selfhost/x64/proto/)，调试记录和展开表依据实际发出的入口、保存指令和尾声计算地址。
 
 自己定的对象写出器单帧上限为 1 MiB，限制栈槽校验的内存用量，含局部变量、隐藏返回指针、按最大调用复用的传出区及对齐填充。Windows 的传出区含至少 32 字节的寄存器预留空间。实际可用栈由宿主线程决定。指令按实际距离选用短或长位移，Windows 超过 128 字节用 `UWOP_ALLOC_LARGE`，超过 240 字节按固定 RSP 展开，RBP 仍用于寻址局部变量。Linux 的 CFA 跟随实际序言和尾声变动。
 
@@ -81,11 +81,11 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
 
-聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/x64/) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
+聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/x64/proto/) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
 
-[按值互调](../selfhost/x64/) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
+[按值互调](../selfhost/x64/proto/) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
 
-[内部测试入口](../selfhost/x64/) 直接读取语义检查过的 [十二个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一程序中已完成语义检查的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
+[内部测试入口](../selfhost/x64/proto/) 直接读取语义检查过的 [十二个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一程序中已完成语义检查的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
 
 读取内联栈时，`Debugger.stack` 保留实际的寄存器快照，`source_stack` 按最内层在前展开源码帧。函数体断点优先使用 DWARF 的 `prologue_end`，优化后的叶函数可以直接停在入口。没有标记时按函数范围过滤行记录。DWARF 5 位置列表按编译单元的 `loclists_base`、地址表基址及实际 PC 解析，地址落在空洞或位置表达式不支持时不猜测变量值。CLI、DAP 用源码帧编号选中变量和源码行，仍按实体帧判断是否需要回退返回地址以及能否读取当前寄存器。内联层用 DWARF 的 DIE 偏移或 PDB 模块符号流中的调用点偏移区分。PDB 由 IPI 提供函数名，C13 的内联行表提供初始位置，[CodeView 标注解码](../std/diag/sym/codeview.bsl) 同时用于地址查行和行断点。分离代码段的基址变更还未实现，遇到未知标注时停止解释。LLVM 路径中，只要初始化表达式包含直接、间接或接口调用，接收变量就限定在初始化结束后的词法范围内，防止在被调用者中停下时看到尚未写入的栈槽。
 

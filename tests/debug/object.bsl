@@ -1,4 +1,4 @@
-// 双 ABI 的目标文件样例（早先对照验证用的写出器 selfhost/object/ 的测试，2026-12-17 删了）。两个编译单元用不同的函数验证合并后的地址。
+// 双 ABI 的目标文件样例（对照 selfhost/x64/proto/test.bsl：早先验证目标文件写出的原型）。两个编译单元用不同的函数验证合并后的地址。
 extern fn object_external(value: i32) i32;
 
 export fn object_branch(x: i32) i32 {
