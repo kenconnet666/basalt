@@ -119,6 +119,7 @@ pub const Op = union(enum) {
     none,
     has: Id,
     has_at: Id, // 只读原存储的标记，不提前读取可能为 volatile 的载荷
+    tag_at: Id, // 按地址读联合的标签（不先把整个联合读出来：bir/narrow.bsl 换的；同 has_at）
     unwrap: Checked,
     // 聚合值的构造和投影不产生可写地址，标签编号是类型内的变体下标，不是枚举值。
     record: []const Id,
@@ -172,7 +173,7 @@ pub fn operands(op: Op, out: *RawList(Id), a: mem.Allocator) void {
         .param, .int, .float_bits, .bool_, .bytes, .static_slice, .layout, .count, .none, .unit, .uninitialized, .poison, .error_name, .trace, .fn_ref => {},
         .ref, .load, .len, .array_len, .ptr, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .closure_ctx, .freeze, .assume_zero_end,
         .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .array_vector, .bool_to_int, .error_number, .enum_name, .some, .has, .has_at,
-        .array_view, .tag, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |x| out.push(a, x),
+        .array_view, .tag, .tag_at, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |x| out.push(a, x),
         .slot => |x| if (x.init) |i| out.push(a, i),
         .address => |x| {
             switch (x.base) {

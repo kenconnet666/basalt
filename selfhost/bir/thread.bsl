@@ -9,6 +9,7 @@
 // 只是跳转的空块不穿（量过：release 的编译器 exe 小 2.6 MB，但 check selfhost 慢了 0.3 s 多：
 // 汇合的块的实参改到了分支的两边上，两边都要拷）
 import std.core.mem;
+import std.core.collections.{RawList};
 import .ir;
 import .ir.{Id, Edge, Term};
 import .remap;
@@ -39,7 +40,26 @@ pub fn run(f: *ir.Function) bool {
             blk.body.items = blk.body.items[0..n];
         }
     }
-    const t = Thread{ .f = f, .alias = alias };
+    // 空块的参数只在它自己的结尾用到时才穿得过去（它支配的块里也可能用它：穿过去以后那条路上就没有这个值了）
+    const outside = mem.alloc(a, bool, f.values.items.len); // 在块的指令里、或者别的块的结尾用到过
+    for *x in outside { x.* = false; }
+    var ops = RawList(Id){};
+    defer ops.deinit(a);
+    for blk in f.blocks.items {
+        for x in blk.body.items {
+            ops.clear();
+            ir.operands(f.values.items[x].op, &ops, a);
+            for o in ops.items { outside[alias[o]] = true; }
+        }
+    }
+    for blk in f.blocks.items {
+        ops.clear();
+        ir.term_operands(blk.end, &ops, a);
+        for o in ops.items {
+            if (!blk.params.items.contains(alias[o])) outside[alias[o]] = true;
+        }
+    }
+    const t = Thread{ .f = f, .alias = alias, .outside = outside };
     var round: u32 = 0;
     while (round < rounds) : (round += 1) {
         var any = false;
@@ -74,6 +94,7 @@ pub fn run(f: *ir.Function) bool {
 const Thread = struct {
     f: *ir.Function,
     alias: []const Id,
+    outside: []const bool, // 值在定义它的块的结尾以外用到过
 
     // 块 p 唯一的跳转 e 穿过空块以后的结尾
     fn through(self: Thread, p: Id, e: Edge) ?Term {
@@ -81,7 +102,7 @@ const Thread = struct {
         switch (blk.end) {
             .branch => |br| {
                 if (br.yes.latch != null or br.no.latch != null) return null;
-                const c = arg_of(blk, e, br.cond);
+                const c = arg_of(blk, e, self.alias[br.cond]); // 先顺着 bind 找：条件可能是参数的 bind
                 if (self.known(c)) |v| return .{ .jump = self.subst(blk, e, if (v) br.yes else br.no) };
                 return .{ .branch = .{ .cond = c, .yes = self.subst(blk, e, br.yes), .no = self.subst(blk, e, br.no), .cover = br.cover } };
             },
@@ -95,25 +116,28 @@ const Thread = struct {
         switch (blk.end) {
             .branch => |br| {
                 if (br.yes.latch != null or br.no.latch != null) return null;
-                const v = self.known(arg_of(blk, e, br.cond)) ?? return null;
+                const v = self.known(arg_of(blk, e, self.alias[br.cond])) ?? return null;
                 return self.subst(blk, e, if (v) br.yes else br.no);
             },
             else => return null,
         }
     }
 
-    // e 跳到的块能穿过去时给它：不是入口、不是 p 自己、没有指令，e 不是回边
+    // e 跳到的块能穿过去时给它：不是入口、不是 p 自己、没有指令，e 不是回边，参数只在它自己的结尾用到
     fn passable(self: Thread, p: Id, e: Edge) ?*const ir.Block {
         if (e.target == 0 or e.target == p or e.latch != null) return null;
         const blk = &self.f.blocks.items[e.target];
         if (blk.body.items.len != 0) return null;
+        for x in blk.params.items {
+            if (self.outside[x]) return null;
+        }
         return blk;
     }
 
     // 空块 blk 的出边 x 改成从 e 的来处直接跳：实参里 blk 的参数换成 e 带进来的
     fn subst(self: Thread, blk: *const ir.Block, e: Edge, x: Edge) Edge {
         const args = mem.alloc(self.f.a, Id, x.args.len);
-        for v, i in x.args, [0..) { args[i] = arg_of(blk, e, v); }
+        for v, i in x.args, [0..) { args[i] = arg_of(blk, e, self.alias[v]); }
         return .{ .target = x.target, .args = args };
     }
 

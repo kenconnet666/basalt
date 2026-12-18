@@ -649,6 +649,10 @@ const Check = struct {
                 const base = try self.use(src, at);
                 if (base.data != .union_ or base.data.union_.tag != v.ty) return error.type;
             },
+            .tag_at => |src| {
+                const t = try self.access(src, at, false);
+                if (t.data != .union_ or t.data.union_.tag != v.ty) return error.type;
+            },
             .project => |p| {
                 const base = try self.use(p.base, at);
                 if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;

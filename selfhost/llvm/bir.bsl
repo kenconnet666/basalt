@@ -393,6 +393,7 @@ const Output = struct {
                 return .{ .a = dst };
             },
             .tag => |id| return ops.union_tag(e, self.f.values.items[id].ty, self.values[id].a.!),
+            .tag_at => |id| return ops.union_tag(e, self.f.values.items[id].ty, self.values[id].a.!), // 地址的值就是指针
             .project => |p| {
                 const base = self.f.values.items[p.base].ty;
                 return e.load(ops.variant_addr(e, base, self.values[p.base].a.!, p.index, p.checked, v.span), v.ty);
