@@ -1616,7 +1616,14 @@ pub const Sel = struct {
         } else {
             self.a.movzx(.q, w, r, .{ .mem = m });
         }
-        self.extend(r, k.bits, k.signed); // 内存里多出来的位（u3 这种）不保证是干净的
+        // 内存里多出来的位（u3 这种）不保证是干净的；位数正好是读的宽度时 movzx / movsx / movl 已经扩好了
+        const wb: u32 = switch (w) {
+            .b => 8,
+            .w => 16,
+            .d => 32,
+            .q => 64,
+        };
+        if (k.bits != wb) self.extend(r, k.bits, k.signed);
     }
 
     fn store_int(self: *Sel, m: Mem, t: *Type, r: Reg) !void {
@@ -2106,20 +2113,25 @@ pub const Sel = struct {
         if (wide(self, id) != null or wide(self, from) != null) return resize_wide(self, id, from, checked, span);
         const fk = try self.int_of(from);
         const tk = try self.int_of(id);
-        self.get(.rax, from);
-        if (checked and self.env.checks) {
+        const check = checked and self.env.checks;
+        // 规整的值（按自己的位数扩到 64 位）变宽、符号不变或者从无符号来：64 位的样子不变，就是拷贝
+        const same = tk.bits >= fk.bits and (!fk.signed or tk.signed);
+        if (same and !(check and fk.signed != tk.signed and tk.bits == fk.bits)) return self.copy(id, from);
+        const d = self.reg_of(id) ?? Reg.rax;
+        self.get(d, from);
+        if (check) {
             // 截断的看截完扩回来是不是原值；符号不同的看是不是负数（同 ops.resize）
             if (tk.bits < fk.bits) {
-                self.check_fits(.rax, tk.bits, tk.signed, "integer cast doesn't fit", span);
+                self.check_fits(d, tk.bits, tk.signed, "integer cast doesn't fit", span);
             } else if (fk.signed and !tk.signed) {
-                self.a.test_rr(.q, .rax, .rax);
+                self.a.test_rr(.q, d, d);
                 self.a.jcc(.s, self.panic_label(.plain, "integer cast doesn't fit", span));
             } else if (!fk.signed and tk.signed and tk.bits == fk.bits) {
-                self.check_fits(.rax, tk.bits, true, "integer cast doesn't fit", span);
+                self.check_fits(d, tk.bits, true, "integer cast doesn't fit", span);
             }
         }
-        self.extend(.rax, tk.bits, tk.signed);
-        self.put(id, .rax);
+        self.extend(d, tk.bits, tk.signed);
+        self.put(id, d);
     }
 
     // 加减、位运算：直接在结果的寄存器里算（没分到寄存器的在 rax）：mov 结果, 左; op 结果, 右（右边是立即数或者先放进 rcx——
@@ -2127,7 +2139,13 @@ pub const Sel = struct {
     fn simple_binary(self: *Sel, id: ir.Id, x: ir.Binary, k: Int, span: Span) void {
         const d = self.reg_of(id) ?? Reg.rax;
         const imm = self.imm32(x.rhs);
-        if (imm == null) self.get(.rcx, x.rhs);
+        // 右边已经在别的寄存器里：直接用（和结果同一个寄存器的要先挪进 rcx：mov 结果, 左 会盖掉它）
+        var rhs: Reg = .rcx;
+        if (imm == null) {
+            if (self.reg_of(x.rhs)) |r| (if (r != d) {
+                rhs = r;
+            } else self.get(.rcx, x.rhs)) else self.get(.rcx, x.rhs);
+        }
         self.get(d, x.lhs);
         const op: Asm.Alu = switch (x.op) {
             .add, .add_wrap => .add,
@@ -2136,8 +2154,15 @@ pub const Sel = struct {
             .bor => .or_,
             else => .xor,
         };
-        if (imm) |v| self.a.alu_ri(op, .q, d, v) else self.a.alu_rr(op, .q, d, .rcx);
-        if (x.op == .add or x.op == .sub or x.op == .add_wrap or x.op == .sub_wrap) { // 位运算的结果本来就是规整的
+        const arith = x.op == .add or x.op == .sub or x.op == .add_wrap or x.op == .sub_wrap;
+        // 无符号 32 位的加减：32 位的指令本来就把高 32 位清零（结果是规整的），溢出就是进位 / 借位
+        if (arith and k.bits == 32 and !k.signed) {
+            if (imm) |v| self.a.alu_ri(op, .d, d, v) else self.a.alu_rr(op, .d, d, rhs);
+            if ((x.op == .add or x.op == .sub) and self.env.checks) self.a.jcc(.b, self.panic_label(.plain, "integer overflow", span));
+            return self.put(id, d);
+        }
+        if (imm) |v| self.a.alu_ri(op, .q, d, v) else self.a.alu_rr(op, .q, d, rhs);
+        if (arith) { // 位运算的结果本来就是规整的
             if ((x.op == .add or x.op == .sub) and self.env.checks) {
                 if (k.bits == 64) {
                     self.a.jcc(if (k.signed) .o else .b, self.panic_label(.plain, "integer overflow", span));
