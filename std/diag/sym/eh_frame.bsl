@@ -2,8 +2,9 @@
 x86-64 Linux 的栈展开：读映像里的 `.eh_frame`（DWARF 的调用帧信息，CFI），算出调用者的 rsp / rbp / 返回地址。
 用户 2026-12-15 定的“调试工具换成 basalt”：调试器的调用栈要能穿过没有帧指针的 libc。参考：raddebugger 的 eh_frame/、gimli 的 read/unwind.rs、LLVM 的 DWARFDebugFrame。
 做了：CIE / FDE 的解析（增强串 z、R、L、P、S；指针编码 pcrel / absptr / udata / sdata 的各种宽度）、CFA 程序（advance_loc、offset、restore、remember / restore_state、def_cfa、def_cfa_register、def_cfa_offset、
-def_cfa_sf、offset_extended(_sf)、undefined、same_value、register、GNU_args_size）；CFA 只认 rsp / rbp + 偏移，返回地址和 rbp 的保存位置认 offset(N)。
-没做：CFA 或寄存器规则用表达式的（PLT 的帧、对齐栈的函数里的 DW_CFA_def_cfa_expression）——遇到就停；.eh_frame_hdr 的二分查找（现在线性扫，每次展开扫一遍 FDE）；除 rsp / rbp / rip 以外的寄存器。
+def_cfa_sf、offset_extended(_sf)、undefined、same_value、register、GNU_args_size）；CFA 只认 rsp / rbp + 偏移，返回地址和 rbp 的保存位置认 offset(N)；
+给了 .eh_frame_hdr 的查找表（Section.index）时按它二分找 FDE，不然线性扫（std.crt 的栈回溯每次分配都抓栈：线性扫太慢）。
+没做：CFA 或寄存器规则用表达式的（PLT 的帧、对齐栈的函数里的 DW_CFA_def_cfa_expression）——遇到就停；除 rsp / rbp / rip 以外的寄存器。
 *//
 
 import std.core.mem;
@@ -12,8 +13,9 @@ import .unwind.{Mem};
 
 pub const Regs = struct { rip: u64, rsp: u64, rbp: u64 };
 
-// 一个映像的 .eh_frame：内容、它运行时的地址（没加偏移）、映像的加载偏移
-pub const Section = struct { data: []const u8, addr: u64, bias: u64 };
+// 一个映像的 .eh_frame：内容、它运行时的地址（没加偏移）、映像的加载偏移；
+// index 是 .eh_frame_hdr 的查找表（每项两个 4 字节的有符号数：函数的起点、FDE 的地址，都相对 index_base——.eh_frame_hdr 运行时的地址；按起点排好），空的时候线性扫
+pub const Section = struct { data: []const u8, addr: u64, bias: u64, index: []const u8 = "", index_base: u64 = 0 };
 
 const Cie = struct { code_align: u64 = 1, data_align: i64 = 1, ra_reg: u64 = 16, fde_enc: u8 = 0, has_z: bool = false, signal: bool = false, init: []const u8 = "" };
 
@@ -263,54 +265,82 @@ fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules) void {
 // 查找覆盖给定 PC 的 CFI，供调用栈和 DW_OP_call_frame_cfa 共用。
 fn rules_at(s: Section, pc: u64) ?Rules {
     const pc_rel = pc -% s.bias;
+    if (s.index.len >= 8) {
+        // 二分找最后一个起点 <= pc 的
+        const target = #bit_cast(i64, pc -% s.index_base);
+        if (table_i32(s.index, 0) > target) return null;
+        var lo: usize = 0;
+        var hi: usize = s.index.len / 8;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (table_i32(s.index, mid * 8) <= target) lo = mid else hi = mid;
+        }
+        const fde = #bit_cast(u64, #bit_cast(i64, s.index_base) + table_i32(s.index, lo * 8 + 4));
+        const start = s.addr +% s.bias;
+        if (fde < start or fde - start >= s.data.len) return null;
+        return entry_at(s, (fde - start) as usize, pc_rel).rules;
+    }
     var at: usize = 0;
     while (at + 4 <= s.data.len) {
-        var c = Cursor{ .b = s.data, .at };
-        var len = c.uint(4);
-        if (len == 0) break;
-        var hdr: usize = 4;
-        if (len == 0xffffffff) { // 64 位长度
-            len = c.uint(8);
-            hdr = 12;
-        }
-        const body = at + hdr;
-        const end = body + len as usize;
-        if (end > s.data.len) return null;
-        const id_at = c.at;
-        const id = c.uint(4);
-        at = end;
-        if (id == 0) continue; // CIE
-        // FDE：id 是回到 CIE 的字节数（从 id 字段起往回）
-        if (id as usize > id_at) return null;
-        const cie_at = id_at - id as usize;
-        var cc = Cursor{ .b = s.data, .at = cie_at };
-        var clen = cc.uint(4);
-        var chdr: usize = 4;
-        if (clen == 0xffffffff) {
-            clen = cc.uint(8);
-            chdr = 12;
-        }
-        const cie_body = cie_at + chdr + 4; // 跳过长度和 CIE 的 id
-        const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize) ?? return null;
-        const enc = cie.fde_enc;
-        const pc_begin = c.encoded(enc, s.addr + c.at as u64);
-        const pc_range = c.encoded(enc & 0x0f, 0);
-        if (c.bad) return null;
-        if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) continue;
-        if (cie.has_z) {
-            const alen = c.uleb() as usize;
-            c.at += alen;
-        }
-        if (c.bad or c.at > end) return null;
-        // 先跑 CIE 的初始指令，再跑 FDE 的到 pc
-        var rules = Rules{};
-        run_program(cie.init, cie, pc_begin, pc_begin, &rules, null);
-        const init_rules = rules;
-        run_program(s.data[c.at..end], cie, pc_begin, pc_rel, &rules, &init_rules);
-        if (!rules.ok) return null;
-        return rules;
+        const e = entry_at(s, at, pc_rel);
+        if (e.rules) |r| return r;
+        if (e.end == 0) return null;
+        at = e.end;
     }
     return null;
+}
+
+fn table_i32(b: []const u8, at: usize) i64 {
+    return #bit_cast(i32, mem.read(u32, b.ptr + at, .little)) as i64;
+}
+
+// .eh_frame 里 at 开始的一项：end 是下一项的开头（0：读坏了、要停），覆盖 pc_rel 的 FDE 带着那里的规则
+const Entry = struct { end: usize = 0, rules: ?Rules = null };
+
+fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
+    if (at + 4 > s.data.len) return .{};
+    var c = Cursor{ .b = s.data, .at };
+    var len = c.uint(4);
+    if (len == 0) return .{};
+    var hdr: usize = 4;
+    if (len == 0xffffffff) { // 64 位长度
+        len = c.uint(8);
+        hdr = 12;
+    }
+    const end = at + hdr + len as usize;
+    if (end > s.data.len) return .{};
+    const id_at = c.at;
+    const id = c.uint(4);
+    if (id == 0) return .{ .end }; // CIE
+    // FDE：id 是回到 CIE 的字节数（从 id 字段起往回）
+    if (id as usize > id_at) return .{};
+    const cie_at = id_at - id as usize;
+    var cc = Cursor{ .b = s.data, .at = cie_at };
+    var clen = cc.uint(4);
+    var chdr: usize = 4;
+    if (clen == 0xffffffff) {
+        clen = cc.uint(8);
+        chdr = 12;
+    }
+    const cie_body = cie_at + chdr + 4; // 跳过长度和 CIE 的 id
+    const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize) ?? return .{};
+    const enc = cie.fde_enc;
+    const pc_begin = c.encoded(enc, s.addr + c.at as u64);
+    const pc_range = c.encoded(enc & 0x0f, 0);
+    if (c.bad) return .{};
+    if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) return .{ .end };
+    if (cie.has_z) {
+        const alen = c.uleb() as usize;
+        c.at += alen;
+    }
+    if (c.bad or c.at > end) return .{};
+    // 先跑 CIE 的初始指令，再跑 FDE 的到 pc
+    var rules = Rules{};
+    run_program(cie.init, cie, pc_begin, pc_begin, &rules, null);
+    const init_rules = rules;
+    run_program(s.data[c.at..end], cie, pc_begin, pc_rel, &rules, &init_rules);
+    if (!rules.ok) return .{};
+    return .{ .end, .rules = rules };
 }
 
 fn canonical(rules: *const Rules, regs: *const Regs) ?u64 {

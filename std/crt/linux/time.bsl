@@ -1,15 +1,76 @@
 //! 时间：clock_gettime、time、nanosleep，本地时间（localtime_r：读 TZif，RFC 8536；TZ 没设读 /etc/localtime，
 //! 设了读 /usr/share/zoneinfo/<TZ>，都读不了按 UTC）。最后一个跳变以后用最后那个时区（文件结尾的 POSIX TZ 规则还没做：
 //! 只带到某年的“瘦”数据在那以后的夏令时会差一小时，plan.md 记着）。
-//! clock_gettime 临时直接系统调用（vDSO 的快一个数量级，以后照 auxv 的 AT_SYSINFO_EHDR 找）。
+//! clock_gettime 走 vDSO 的 __vdso_clock_gettime（不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
 
-import .sys.{Lock, call, int, s, p};
+import .sys.{Lock, Phdr, call, int, s, p, set_errno};
 import .file.{open, close, read};
 import .mem.{malloc};
 import .process.{getenv};
 
 export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
+    if (vdso_clock_gettime != 0) {
+        const f = #ptr_from_int(*fn (i32, *[2]i64) i32, vdso_clock_gettime);
+        const r = f(id, ts);
+        if (r == 0) return 0;
+        set_errno(-r); // vDSO 返回 -errno
+        return -1;
+    }
     return int(call(.clock_gettime, s(id), #int_from_ptr(ts), 0));
+}
+
+// ---------------------------------------------------------------- vDSO（照 musl 的 vdso.c：程序头找 PT_LOAD 的偏移和 PT_DYNAMIC，
+// 动态段里的 DT_HASH / DT_SYMTAB / DT_STRTAB，按名字找；不查符号版本：x86_64 的内核只有 LINUX_2.6 这一版）
+
+var vdso_clock_gettime: usize = 0;
+
+const Ehdr = struct { ident: [16]u8, kind: u16, machine: u16, version: u32, entry: u64, phoff: u64, shoff: u64, flags: u32, ehsize: u16, phentsize: u16, phnum: u16, shentsize: u16, shnum: u16, shstrndx: u16 };
+const Sym = struct { name: u32, info: u8, other: u8, shndx: u16, value: u64, size: u64 };
+
+pub fn init_vdso(base: usize) void {
+    if (base == 0) return;
+    const eh = #ptr_from_int(*const Ehdr, base);
+    const ph: [*]const Phdr = #ptr_from_int([*]const Phdr, base + eh.phoff as usize);
+    var bias: usize = 0;
+    var dynamic: usize = 0;
+    var have_load = false;
+    for i in [0..(eh.phnum as usize)) {
+        if (ph[i].kind == 1 and !have_load) { // PT_LOAD：映射的地址 - 链接地址
+            bias = base + ph[i].offset as usize - ph[i].vaddr as usize;
+            have_load = true;
+        }
+        if (ph[i].kind == 2) dynamic = ph[i].offset as usize; // PT_DYNAMIC
+    }
+    if (!have_load or dynamic == 0) return;
+    var hash: usize = 0;
+    var symtab: usize = 0;
+    var strtab: usize = 0;
+    const dyn: [*]const [2]u64 = #ptr_from_int([*]const [2]u64, base + dynamic);
+    var i: usize = 0;
+    while (dyn[i][0] != 0) : (i += 1) {
+        const at = bias + dyn[i][1] as usize;
+        switch (dyn[i][0]) {
+            4 => hash = at, // DT_HASH
+            5 => strtab = at, // DT_STRTAB
+            6 => symtab = at, // DT_SYMTAB
+            else => {},
+        }
+    }
+    if (hash == 0 or symtab == 0 or strtab == 0) return;
+    const count = #ptr_from_int(*const u32, hash + 4).* as usize; // nchain：符号的个数
+    const syms: [*]const Sym = #ptr_from_int([*]const Sym, symtab);
+    const want = "__vdso_clock_gettime";
+    for k in [0..count) {
+        const sym = syms[k];
+        if (sym.shndx == 0 or (sym.info & 0xf) != 2) continue; // 定义了的函数（STT_FUNC）
+        const name: [*]const u8 = #ptr_from_int([*]const u8, strtab + sym.name as usize);
+        var j: usize = 0;
+        while (j < want.len and name[j] == want[j]) j += 1;
+        if (j == want.len and name[j] == 0) {
+            vdso_clock_gettime = bias + sym.value as usize;
+            return;
+        }
+    }
 }
 
 export fn time(out: ?*i64) i64 {

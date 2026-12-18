@@ -6,6 +6,7 @@ import .libc; // 单独读进来的运行时模块：同一个文件夹的名字
 import .linux.sys;
 import .linux.thread;
 import .linux.stdio;
+import .linux.time;
 
 extern fn main(argc: i32, argv: ?[*]?[*:0]u8) i32; // 编译器生成的 C 的 main（调 bs_rt_init、程序的 main）
 
@@ -26,6 +27,7 @@ var environment: ?[*]?[*:0]u8 = null;
 
 const at_phdr: usize = 3;
 const at_phnum: usize = 5;
+const at_sysinfo_ehdr: usize = 33; // vDSO 的 ELF 头
 
 export fn bs_linux_start(sp: [*]usize) noreturn {
     const argc = sp[0];
@@ -37,14 +39,17 @@ export fn bs_linux_start(sp: [*]usize) noreturn {
     const aux: [*]usize = #ptr_from_int([*]usize, #int_from_ptr(envp + (n + 1)));
     var phdr: usize = 0;
     var phnum: usize = 0;
+    var vdso: usize = 0;
     var i: usize = 0;
     while (aux[i] != 0) : (i += 2) {
         if (aux[i] == at_phdr) phdr = aux[i + 1];
         if (aux[i] == at_phnum) phnum = aux[i + 1];
+        if (aux[i] == at_sysinfo_ehdr) vdso = aux[i + 1];
     }
     sys.tls_init(phdr, phnum);
     stdio.init();
     thread.init_main();
+    time.init_vdso(vdso);
     libc.detect_cpu();
     exit(main(argc as i32, argv));
 }

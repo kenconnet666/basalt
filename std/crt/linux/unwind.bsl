@@ -29,8 +29,19 @@ fn i32_at(at: usize) i64 {
     return #bit_cast(i32, u32_at(at)) as i64;
 }
 
-// 程序的 .eh_frame：起点从 .eh_frame_hdr 读（编码是常见的 pcrel / datarel 的 sdata4），终点是表里最后一个 FDE 的末尾
+// 程序的 .eh_frame：起点从 .eh_frame_hdr 读（编码是常见的 pcrel / datarel 的 sdata4），终点是表里最后一个 FDE 的末尾；
+// 只算一次（程序是静态链接的，不会再载别的映像）
+var cached: ?eh_frame.Section = null;
+var cached_ready: u32 = 0; // 0 还没算、1 算好了（几个线程同时第一次算也没关系：结果一样）
+
 fn section() ?eh_frame.Section {
+    if (#atomic_load(&cached_ready, .acquire) == 1) return cached;
+    cached = find_section();
+    #atomic_store(&cached_ready, 1, .release);
+    return cached;
+}
+
+fn find_section() ?eh_frame.Section {
     const ph: [*]const Phdr = #ptr_from_int([*]const Phdr, phdrs);
     var hdr: usize = 0;
     for i in [0..phdr_count) {
@@ -48,7 +59,13 @@ fn section() ?eh_frame.Section {
         if (len == 0xffffffff) return null;
         end = #max(end, fde + 4 + len);
     }
-    return .{ .data = #ptr_from_int([*]const u8, start)[0..(end - start)], .addr = (start - load_bias) as u64, .bias = load_bias as u64 };
+    return .{
+        .data = #ptr_from_int([*]const u8, start)[0..(end - start)],
+        .addr = (start - load_bias) as u64,
+        .bias = load_bias as u64,
+        .index = #ptr_from_int([*]const u8, hdr + 12)[0..(count * 8)], // 二分查找表（每次分配都抓栈：不能线性扫）
+        .index_base = hdr as u64,
+    };
 }
 
 const mcontext: usize = 40; // ucontext 里 uc_flags、uc_link、uc_stack 以后
