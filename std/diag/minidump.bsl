@@ -70,18 +70,18 @@ pub const Dump = struct {
 };
 
 fn put16(o: *RawList(u8), a: mem.Allocator, v: u16) void {
-    o.push(a, #trunc(u8, v));
-    o.push(a, #trunc(u8, v >> 8));
+    const raw = mem.bytes_of(u16, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) void {
-    put16(o, a, #trunc(u16, v));
-    put16(o, a, #trunc(u16, v >> 16));
+    const raw = mem.bytes_of(u32, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) void {
-    put32(o, a, #trunc(u32, v));
-    put32(o, a, #trunc(u32, v >> 32));
+    const raw = mem.bytes_of(u64, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn zeros(o: *RawList(u8), a: mem.Allocator, n: usize) void {

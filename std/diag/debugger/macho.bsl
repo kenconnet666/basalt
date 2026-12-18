@@ -82,6 +82,7 @@ pub fn refresh_macho(d: *Debugger, loaded: []const remote_protocol.LoadedImage) 
 }
 
 import std.core.testing;
+import ..sym.symbolizer_os.{os_read_file};
 
 test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换库的旧断点" {
     const a = testing.allocator();

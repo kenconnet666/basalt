@@ -10,10 +10,6 @@ import .debugserver as remote_protocol;
 import ..sym.frame.{Frame, TypeInfo, Field};
 import ..sym.unwind;
 
-pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    return io.read_file(io.blocking(), a, path) catch null;
-}
-
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     load_macho(d, exe, null) catch |e| {
         io.eprintln($"error: reading Mach-O and dSYM for {exe}: {#error_name(e)}");

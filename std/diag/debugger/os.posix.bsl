@@ -12,6 +12,7 @@ import ..sym.unwind;
 import ..sym.elf;
 import ..sym.eh_frame;
 import ..sym.dwarf.{Dwarf};
+import ..sym.symbolizer_os.{os_read_file};
 
 extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
@@ -55,49 +56,6 @@ const r_rdi = 14;
 const r_rip = 16;
 const r_eflags = 18;
 const r_rsp = 19;
-
-pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    if (posix.darwin) return null;
-    const z = mem.alloc(a, u8, path.len + 1);
-    for c, i in path, [0..) { z[i] = c; }
-    z[path.len] = 0;
-    defer mem.free(a, z);
-    const fd = posix.open(z.ptr as [*:0]const u8, 0, 0);
-    if (fd < 0) return null;
-    defer _ = close(fd);
-    const size = posix.lseek(fd, 0, 2); // SEEK_END：普通文件一次分配、直接读进去；/proc 下问不出大小的按块追加
-    if (size > 0 and size < (1 << 31)) {
-        _ = posix.lseek(fd, 0, 0);
-        const total = size as usize;
-        const out = mem.alloc(a, u8, total);
-        var at: usize = 0;
-        while (at < total) {
-            const n = read(fd, out[at..].ptr, total - at);
-            if (n <= 0) break;
-            at += n as usize;
-        }
-        if (at == total) return out;
-        mem.free(a, out);
-    }
-    _ = posix.lseek(fd, 0, 0);
-    const buf = mem.alloc(a, u8, 65536);
-    defer mem.free(a, buf);
-    return read_to_end(a, fd, buf);
-}
-
-fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
-    var out = List(u8).init(a);
-    while (true) {
-        const n = read(fd, buf.ptr, 65536);
-        if (n < 0) {
-            out.deinit();
-            return null;
-        }
-        if (n == 0) break;
-        out.append_slice(buf[0 .. n as usize]);
-    }
-    return out.to_owned_slice();
-}
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     if (posix.darwin) return error.unsupported;

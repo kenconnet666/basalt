@@ -87,18 +87,18 @@ fn b(o: *RawList(u8), a: mem.Allocator, v: u8) void {
 }
 
 fn u16le(o: *RawList(u8), a: mem.Allocator, v: u16) void {
-    b(o, a, #trunc(u8, v));
-    b(o, a, #trunc(u8, v >> 8));
+    const raw = mem.bytes_of(u16, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn u32le(o: *RawList(u8), a: mem.Allocator, v: u32) void {
-    u16le(o, a, #trunc(u16, v));
-    u16le(o, a, #trunc(u16, v >> 16));
+    const raw = mem.bytes_of(u32, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn u64le(o: *RawList(u8), a: mem.Allocator, v: u64) void {
-    u32le(o, a, #trunc(u32, v));
-    u32le(o, a, #trunc(u32, v >> 32));
+    const raw = mem.bytes_of(u64, v, .little);
+    o.append_slice(a, &raw);
 }
 
 fn uleb(o: *RawList(u8), a: mem.Allocator, v: u64) void {
