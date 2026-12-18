@@ -7,8 +7,8 @@ import std.io;
 import std.io.process;
 import std.sys.posix;
 import .debugserver as remote_protocol;
-import .sym.frame.{Frame, TypeInfo, Field};
-import .sym.unwind;
+import ..sym.frame.{Frame, TypeInfo, Field};
+import ..sym.unwind;
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     return io.read_file(io.blocking(), a, path) catch null;

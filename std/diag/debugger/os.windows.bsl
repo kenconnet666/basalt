@@ -1,11 +1,11 @@
 // 调试器的系统部分：Windows（x64）。Win32 的调试 API；读写别的进程的内存用 ReadProcessMemory / WriteProcessMemory
 
 import std.core.mem;
-import .sym.frame.{Frame, TypeInfo, Field};
+import ..sym.frame.{Frame, TypeInfo, Field};
 import std.core.collections.{List, RawList};
-import .sym.unwind;
-import .sym.pe;
-import .sym.pdb.{Pdb, Spot};
+import ..sym.unwind;
+import ..sym.pe;
+import ..sym.pdb.{Pdb, Spot};
 
 extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
 extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;

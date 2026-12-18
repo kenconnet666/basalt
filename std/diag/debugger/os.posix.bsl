@@ -7,11 +7,11 @@ import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
 import std.sys.posix;
-import .sym.frame.{Frame, TypeInfo, Field};
-import .sym.unwind;
-import .sym.elf;
-import .sym.eh_frame;
-import .sym.dwarf.{Dwarf};
+import ..sym.frame.{Frame, TypeInfo, Field};
+import ..sym.unwind;
+import ..sym.elf;
+import ..sym.eh_frame;
+import ..sym.dwarf.{Dwarf};
 
 extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;

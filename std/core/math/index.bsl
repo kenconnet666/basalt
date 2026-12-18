@@ -18,11 +18,11 @@ f64 的在 math.F64 里（math.F64.Vec3、math.F64.dot……）。
 *//
 
 // 任意精度的数（绑在一块 arena 上、带运算符；std.md 第 4 节）
-pub import .big_int.{IntBig};
-pub import .big_rat.{RatBig, Format, f16_format, bf16_format, f32_format, f64_format, f80_format, f128_format};
+pub import .big.big_int.{IntBig};
+pub import .big.big_rat.{RatBig, Format, f16_format, bf16_format, f32_format, f64_format, f80_format, f128_format};
 pub import .complex.{Complex}; // 复数（complex.bsl）
-pub import .big_decimal.{DecimalBig}; // 任意精度的十进制（big_decimal.bsl）
-pub import .big_float.{FloatBig}; // 任意精度的二进制浮点（big_float.bsl）
+pub import .big.big_decimal.{DecimalBig}; // 任意精度的十进制（big_decimal.bsl）
+pub import .big.big_float.{FloatBig}; // 任意精度的二进制浮点（big_float.bsl）
 // 没有这些指令的目标上的软件实现：浮点（Soft(f32) / Soft(f64) / Soft(f128)，soft_float.bsl）、整数的除法和位运算（soft_int.bsl）；
 // f128 的 __addtf3 这些（soft_f128_abi.bsl）、Cortex-M 的 __aeabi_* 这些（std.cortex_m 的 builtins.bsl）用它们
 pub import .soft_float;

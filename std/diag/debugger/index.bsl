@@ -12,14 +12,14 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
-import .sym.frame.{Frame, TypeInfo, offset_address};
-import .sym.pe;
-import .sym.elf;
-import .sym.macho;
-import .sym.pdb.{Pdb};
-import .sym.dwarf.{Dwarf};
-import .sym.unwind;
-import .sym.eh_frame;
+import ..sym.frame.{Frame, TypeInfo, offset_address};
+import ..sym.pe;
+import ..sym.elf;
+import ..sym.macho;
+import ..sym.pdb.{Pdb};
+import ..sym.dwarf.{Dwarf};
+import ..sym.unwind;
+import ..sym.eh_frame;
 import .debugserver;
 
 // 一个映像的地址范围和它的 .eh_frame
@@ -1132,7 +1132,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     try #expect(ev.breakpoint == id);
     const here = d.location(a).!;
     try #expect(here.func.contains("debuggee_marker"));
-    try #expect(here.file.ends_with("debugger.bsl"));
+    try #expect(here.file.ends_with("debugger/index.bsl") or here.file.ends_with("debugger\\index.bsl")); // 路径照编译时给的写，Windows 上可能是反斜杠
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
     try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
@@ -1184,7 +1184,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         }
     }
     // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
-    const rid = try d.break_line("debugger.bsl", l2);
+    const rid = try d.break_line("debugger/index.bsl", l2);
     try #expect(d.locate(a, d.break_addr(rid).!).!.line == l2);
     d.clear_break(rid);
     // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
