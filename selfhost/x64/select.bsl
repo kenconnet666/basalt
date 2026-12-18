@@ -317,7 +317,7 @@ pub const Sel = struct {
             }
             copies = #max(copies, c);
         }
-        // 寄存器分配（BASALT_X64_REGS 设了时；默认打开以前的开关）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
+        // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
         if (regs_enabled()) {
             const taken = self.address_taken();
             const kinds = self.kinds;
@@ -2856,14 +2856,15 @@ pub const ArgCursor = struct {
     }
 };
 
-// 寄存器分配开没开（BASALT_X64_REGS：默认打开以前的开关，plan.md 记着；只读一次）
+// 寄存器分配开没开（默认开；BASALT_X64_REGS=0 关，查后端的错时对照；只读一次）
 var regs_mode: u8 = 0; // 0 没读、1 关、2 开
 
 fn regs_enabled() bool {
     if (regs_mode == 0) {
         var buf: [64]u8 = undefined;
         var fa = mem.FixedBuffer.init(&buf);
-        const on = (process.env_var(fa.allocator(), "BASALT_X64_REGS") catch null) != null;
+        const v = process.env_var(fa.allocator(), "BASALT_X64_REGS") catch null;
+        const on = v == null or v.! != "0";
         regs_mode = if (on) 2 else 1;
     }
     return regs_mode == 2;
