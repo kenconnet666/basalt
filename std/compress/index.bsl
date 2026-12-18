@@ -14,3 +14,4 @@ pub import .format.{Container};
 pub import .inflate.{Decompressor, decompress};
 pub import .deflate.{Compressor, Options, compress};
 pub import .zstd;
+pub import .tar; // 归档（ustar / pax）：打发布用的包、解开下载的包

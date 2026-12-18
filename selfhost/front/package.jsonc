@@ -2,6 +2,7 @@
 {
   "name": "basalt.front",
   "deps": {
+    "std.compress": { "path": "../../std/compress" }, // basalt pack 打 .tar.gz
     "std.crypto": { "path": "../../std/crypto" },
     "std.diag": { "path": "../../std/diag" },
     "std.io": { "path": "../../std/io" },

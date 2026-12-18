@@ -74,6 +74,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "fix") return rewrite.fix_cmd(a, argv[2..]);
     if (what == "doc") return docgen.doc_cmd(a, argv[2..]);
     if (what == "add") return packages.add_cmd(a, argv[2..]);
+    if (what == "pack") return packages.pack_cmd(a, argv[2..]);
     if (what == "test-cases") return test_cases.test_cases_cmd(a, argv[2..]);
     if (what == "daemon") return daemon_cmd(a, argv[2..]);
     if (mcp_server.is_command(what)) return mcp_server.cli(a, what, argv[2..]); // 给代理的：同 MCP 的工具
@@ -147,6 +148,7 @@ fn usage(self_name: []const u8) u8 {
         \\  fix [--check] [--only=S102,…] [path…]       apply the fixes the diagnostics carry (--check lists them; --only: just these codes)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
+        \\  pack [folder] [--out=folder] [--url=prefix]  pack a package as a release .tar.gz, print its hash and a "deps" line
         \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
