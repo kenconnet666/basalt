@@ -890,10 +890,17 @@ pub const Sel = struct {
         return self.regs[id];
     }
 
-    // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里
+    // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
+    // 这时才写：按两个 32 位的立即数，不动寄存器（这时参数寄存器可能已经装好了）
     pub fn synced_cell(self: *Sel, id: ir.Id) Mem {
-        if (self.reg_of(id)) |home| self.a.store(.q, self.cell(id, 0), home);
-        return self.cell(id, 0);
+        const m = self.cell(id, 0);
+        if (self.reg_of(id)) |home| self.a.store(.q, m, home);
+        if (self.const_of(id)) |v| {
+            const bits = #bit_cast(u64, v);
+            self.a.store_imm(.d, m, #bit_cast(i32, #trunc(u32, bits)));
+            self.a.store_imm(.d, .{ .base = m.base, .index = m.index, .scale = m.scale, .disp = m.disp + 4, .symbol = m.symbol }, #bit_cast(i32, #trunc(u32, bits >> 32)));
+        }
+        return m;
     }
 
     // 存储被取了地址的值（address 的基址是槽、数组、可选、变体的）：得在内存里，不分寄存器。
@@ -1126,6 +1133,7 @@ pub const Sel = struct {
                     }
                     return;
                 }
+                if (self.consts[id]) return; // 一个格的常量：用到的地方直接是立即数（get_cell），不写槽
                 self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))));
                 self.put(id, .rax);
                 if (wide(self, id) != null) {
@@ -1150,6 +1158,7 @@ pub const Sel = struct {
             },
             .bit_cast => |x| try self.bit_cast(id, x),
             .bool_ => |b| {
+                if (self.consts[id]) return; // 同 .int 的常量
                 const one: i64 = if (b) 1 else 0;
                 self.a.mov_ri(.d, .rax, one);
                 self.put(id, .rax);
