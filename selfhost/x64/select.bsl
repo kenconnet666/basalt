@@ -860,6 +860,25 @@ pub const Sel = struct {
         self.a.load(.q, r, m);
     }
 
+    // r 里算好的整数（高处可能没扩）放进 id：分到寄存器的、宽度正好是 8 / 16 / 32 的，一条 movzx / movsx / movl 直接扩进去
+    // （以前先在 r 里扩、再 mov 过去：两条）；别的照旧先扩再放
+    pub fn put_int(self: *Sel, id: ir.Id, r: Reg, bits: u32, signed: bool) void {
+        if (self.reg_of(id)) |d| if (d != r and (bits == 8 or bits == 16 or bits == 32)) {
+            const w: Width = if (bits == 8) .b else if (bits == 16) .w else .d;
+            if (signed) {
+                self.a.movsx(.q, w, d, .{ .reg = r as u8 });
+            } else if (bits == 32) {
+                self.a.mov_rr(.d, d, r); // 写 32 位的寄存器把高 32 位清零
+            } else {
+                self.a.movzx(.d, w, d, .{ .reg = r as u8 });
+            }
+            self.mirror_pos = 0xffffffff; // d 和 r 不一样了（r 没扩）
+            return;
+        };
+        self.extend(r, bits, signed);
+        self.put(id, r);
+    }
+
     pub fn put(self: *Sel, id: ir.Id, r: Reg) void {
         self.put_cell(id, 0, r);
     }
@@ -1282,9 +1301,8 @@ pub const Sel = struct {
                     self.get(.rax, x);
                     self.a.test_rr(.q, .rax, .rax);
                     self.a.setcc(.ne, .rax);
-                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
                 } else self.get_cell(.rax, x, 1);
-                self.put(id, .rax);
+                self.put_int(id, .rax, 8, false); // setcc 只写了 al：一条 movzx 扩进结果
             },
             .unwrap => |u| {
                 if (self.kinds[u.value] == .agg) {
@@ -1338,9 +1356,8 @@ pub const Sel = struct {
                 if (v.op == .is_error) {
                     self.a.test_rr(.q, .rax, .rax);
                     self.a.setcc(.ne, .rax);
-                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-                }
-                self.put(id, .rax);
+                    self.put_int(id, .rax, 8, false); // setcc 只写了 al
+                } else self.put(id, .rax); // 错误编号（u16）照原样
             },
             .payload => |x| {
                 if (self.kinds[x] == .agg) {
@@ -1538,8 +1555,7 @@ pub const Sel = struct {
             self.a.pclmulqdq(.xmm0, .xmm1, 0);
             self.a.xmm_to_gpr(.q, .rax, .xmm0);
             const k = self.kinds[id].int;
-            self.extend(.rax, k.bits, k.signed);
-            self.put(id, .rax);
+            self.put_int(id, .rax, k.bits, k.signed);
             return;
         }
         if (!exactly_128(self, id)) return self.no("clmul width");
@@ -1573,8 +1589,7 @@ pub const Sel = struct {
             return;
         }
         self.get(.rax, x);
-        if (tk == .int) self.extend(.rax, tk.int.bits, tk.int.signed);
-        self.put(id, .rax);
+        if (tk == .int) self.put_int(id, .rax, tk.int.bits, tk.int.signed) else self.put(id, .rax);
     }
 
     // 别的内建（同 intrinsics.emit）：标量的 #select（向量的由 scalarize.bsl 拆成按分量的）、#load / #store、#bit_cast、
@@ -1625,8 +1640,7 @@ pub const Sel = struct {
                 self.a.alu_rr(.and_, .d, .rax, .rcx);
                 self.a.alu_rr(.cmp, .d, .rax, .rcx);
                 self.a.setcc(.e, .rax);
-                self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-                self.put(id, .rax);
+                self.put_int(id, .rax, 8, false);
             },
             .read_mxcsr => { // 经临时区（块参数的平行复制才用它，这时空着）
                 self.a.stmxcsr(self.frame_at(self.temp));
@@ -1929,8 +1943,7 @@ pub const Sel = struct {
                         self.a.bind(done);
                     },
                 }
-                self.extend(.rax, k.bits, k.signed);
-                self.put(id, .rax);
+                self.put_int(id, .rax, k.bits, k.signed);
             },
             .cmpxchg => { // 结果是可选值：失败时是内存里的旧值，成功时是空
                 self.get(.rax, x.args[1]);
@@ -2774,8 +2787,7 @@ pub const Sel = struct {
             .none => {},
             .agg => canon(self, id), // 聚合的结果被调的直接写进了 id 的存储（sret）
             .int => |k| {
-                self.extend(.rax, k.bits, k.signed);
-                self.put(id, .rax);
+                self.put_int(id, .rax, k.bits, k.signed);
             },
             .float => self.a.fstore(true, self.cell(id, 0), .xmm0),
             .pair => |p| { // { a, b } 在 rax、rdx（LLVM 把两个整数类的返回值放 rax、rdx 那一组）；浮点的载荷在 xmm0、另一格在 rax
@@ -2880,8 +2892,7 @@ pub const Sel = struct {
         }
         args.append_slice(&.{ .{ .addr = Mem.global(m.string(w.file), 0) }, .{ .imm = w.line as i64 } });
         self.rt_call(name, args.items());
-        self.extend(.rax, 16, false);
-        self.put(id, .rax);
+        self.put_int(id, .rax, 16, false);
     }
 
     fn error_cstrings(self: *Sel) Mem {
@@ -3247,8 +3258,7 @@ pub const Sel = struct {
             self.a.alu_rr(.xor, .d, .rax, .rax);
         }
         self.a.bind(done);
-        self.extend(.rax, k.bits, k.signed);
-        self.put(id, .rax);
+        self.put_int(id, .rax, k.bits, k.signed);
     }
 
     // rax 里 1 的个数（不用 popcnt：x86-64 的基础档没有它）：两位、四位、八位一组加起来，再乘 0x0101… 把各字节加到最高字节
