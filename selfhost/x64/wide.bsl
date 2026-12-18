@@ -705,6 +705,21 @@ fn numeric_huge(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id, h: Hug
     return true;
 }
 
+// 浮点转 128 位和更宽的整数（同 as：截断、饱和、NaN 是 0）：f64 的位交给 std 的 bs_wide_from_float，写进结果的存储
+// （Linux 上 128 位的成对两格在内存里挨着，一样写）；位数不是 64 的倍数的退回 LLVM
+pub fn float_to_wide(self: *Sel, id: ir.Id, x: ir.Id) !void {
+    const t = self.f.values.items[id].ty;
+    if (t.data != .int and t.data != .enum_) return self.no("float to a wide non-integer");
+    const info = types.int_repr(t).!.data.int;
+    if (info.bits % 64 != 0) return self.no("float to wide int width");
+    const d = self.kinds[x].float.double;
+    self.a.fload(d, .xmm0, self.cell(x, 0));
+    if (!d) self.a.float_resize(true, .xmm0, .xmm0);
+    self.a.xmm_to_gpr(.q, .rax, .xmm0);
+    const dst = if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0);
+    wide_call(self, "bs_wide_from_float", dst, x, .amount, .{ .bits = info.bits, .signed = info.is_signed, .limbs = info.bits / 64 }, 0);
+}
+
 // rax:rdx 是负数时取反（neg 低段、带进位加到高段、再 neg 高段）；flag 给了就在那里记 1（原来是负的），不然记 0
 fn negate_if_negative(self: *Sel, flag: ?Reg) void {
     const keep = self.a.label();

@@ -325,6 +325,43 @@ export fn bs_wide_to_float(_dst: [*]u64, a: [*]const u64, _b: u64, shape: u32) u
     return #bit_cast(u64, if (neg) -f else f);
 }
 
+// 浮点（f64 的位，f32 的先转成 f64）转 n 段的整数（同 as：向零截断，越界饱和，NaN 是 0）
+export fn bs_wide_from_float(dst: [*]u64, _a: [*]const u64, bits: u64, shape: u32) void {
+    const n = (shape & 0xff) as usize;
+    const signed = shape & 0x100 != 0;
+    for i in [0..n) { dst[i] = 0; }
+    const e = ((bits >> 52) & 0x7ff) as u32;
+    if (e == 0x7ff and bits & ((1 << 52) - 1) != 0) return; // NaN
+    if (e < 1023) return; // 绝对值小于 1
+    const neg = bits >> 63 != 0;
+    if (neg and !signed) return; // 负的饱和到 0
+    const total = 64 * (n as u32);
+    const exp = e - 1023; // 值在 [2^exp, 2^(exp + 1)) 里
+    if (exp >= (if (signed) total - 1 else total)) { // 越界（含无穷）：有符号的饱和到最小 / 最大，无符号的全是 1
+        for i in [0..n) { dst[i] = if (signed and neg) 0 else 0xffffffffffffffff; }
+        if (signed) dst[n - 1] = if (neg) 1 << 63 else 0x7fffffffffffffff;
+        return;
+    }
+    const m = (bits & ((1 << 52) - 1)) | (1 << 52);
+    if (exp < 52) {
+        dst[0] = m >> #trunc(u6, 52 - exp);
+    } else {
+        const shift = exp - 52;
+        const word = (shift / 64) as usize;
+        const b = #trunc(u6, shift % 64);
+        dst[word] = m << b;
+        if (b != 0 and word + 1 < n) dst[word + 1] = m >> #trunc(u6, 64 - (b as u32));
+    }
+    if (neg) { // 取反加一
+        var carry: u64 = 1;
+        for i in [0..n) {
+            const v = ~dst[i] +% carry;
+            carry = if (carry == 1 and v == 0) 1 else 0;
+            dst[i] = v;
+        }
+    }
+}
+
 // a * b 的低 64 位，高 64 位写进 hi（拆成 32 位的两半乘）
 fn mul_64(a: u64, b: u64, hi: *u64) u64 {
     const a0 = a & 0xffffffff;
