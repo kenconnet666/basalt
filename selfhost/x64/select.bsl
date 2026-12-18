@@ -316,7 +316,7 @@ pub const Sel = struct {
             top = self.place_homes(src, top);
             self.signature(src);
         }
-        // 块参数平行复制的临时区、调用时聚合实参的副本（basalt 的参数是 noalias 的：各传一份副本，同 bir.native_call）
+        // 块参数平行复制的临时区、C 调用的临时区
         var most: u32 = 0;
         for b, bi in f.blocks.items, [0..) {
             var c: u32 = 0;
@@ -328,26 +328,9 @@ pub const Sel = struct {
             }
             most = #max(most, c);
         }
-        var copies: u32 = 0;
+        var copies: u32 = 0; // C 调用要的临时区（c_needs：按 C 的约定摆的实参、结果）；basalt 之间的聚合实参直接传自己的存储
         for v in f.values.items {
-            if (v.op != .call) continue;
-            if (c_target(v.op.call)) {
-                copies = #max(copies, c_needs(self, v.op.call).scratch);
-                continue;
-            }
-            var c: u32 = 0;
-            for arg in v.op.call.args {
-                if (self.kinds[arg] == .agg) c += bytes(self.kinds[arg]);
-            }
-            copies = #max(copies, c);
-        }
-        for b in f.blocks.items {
-            if (b.end != .call_exit) continue;
-            var c: u32 = 0;
-            for arg in b.end.call_exit.args {
-                if (self.kinds[arg] == .agg) c += bytes(self.kinds[arg]);
-            }
-            copies = #max(copies, c);
+            if (v.op == .call and c_target(v.op.call)) copies = #max(copies, c_needs(self, v.op.call).scratch);
         }
         // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
         self.count_uses(al);
@@ -2691,14 +2674,14 @@ pub const Sel = struct {
 
     // 实参的格按约定放寄存器、多的放栈底的出参区（先放栈上的：用 rax 中转，参数寄存器里不放别的）
     // sret：结果的存储（返回聚合时）；context：接口的接收者 / Fn 的环境（同 bir.native_call：sret、上下文、实参）。
-    // 聚合的实参先各拷一份进副本区，传副本的地址
+    // 聚合的实参直接传它自己的存储的地址：SSA 的值定义以后不变，被调的不会写它（自己的后端收参数时拷进自己的存储，
+    // LLVM 那边这个参数是 noalias readonly captures(none)），以前先各拷一份进副本区是多拷的
     // 返回用了几个 xmm 寄存器（SysV 的变参调用放进 al）
     fn pass_args(self: *Sel, c: ir.Call, sret: ?ir.Id, context: ?Place) !usize {
         var cur = ArgCursor{ .windows = self.env.windows };
         var places = self.arena.list(Place);
         if (sret) |r| places.push(.{ .id = r, .cell = 0, .at = cur.next() }); // 结果的存储的地址（get_cell 给 lea）
         if (context) |ctx| places.push(.{ .id = ctx.id, .cell = ctx.cell, .at = cur.next() });
-        var copy_at = self.copies;
         for arg in c.args {
             const k = self.kinds[arg];
             if (k == .frame) return self.no("aggregate argument");
@@ -2707,9 +2690,7 @@ pub const Sel = struct {
                 continue;
             }
             if (k == .agg) {
-                self.copy_bytes(self.frame_at(copy_at), self.storage(arg), k.agg.size);
-                places.push(.{ .id = arg, .cell = 0, .at = cur.next(), .copy = copy_at });
-                copy_at += bytes(k) as i32;
+                places.push(.{ .id = arg, .cell = 0, .at = cur.next() }); // get_cell 给 lea
                 continue;
             }
             if (wide(self, arg) != null and !cur.two_left()) return self.no("128-bit argument on the stack");
@@ -2733,7 +2714,7 @@ pub const Sel = struct {
     }
 
     fn place(self: *Sel, r: Reg, p: Place) void {
-        if (p.copy) |at| self.a.lea(r, self.frame_at(at)) else self.get_cell(r, p.id, p.cell);
+        self.get_cell(r, p.id, p.cell);
     }
 
     fn call(self: *Sel, id: ir.Id, x: ir.Call) !void {
@@ -3499,7 +3480,7 @@ const Parts = struct { a_ty: *Type, b_ty: *Type, b_at: i32 };
 
 // 实参 / 形参的格一个个排：寄存器用完了排栈（SysV 6 个、Win64 4 个；每格 8 字节）
 const At = union(enum) { reg: Reg, xmm: Xmm, stack: u32 };
-const Place = struct { id: ir.Id, cell: u32, at: At, copy: ?i32 = null }; // copy：聚合实参的副本（传它的地址）
+const Place = struct { id: ir.Id, cell: u32, at: At };
 
 // C 的调用：一个参数 / 返回值按分类拆出来的一段（在值的样子里的偏移、几个字节；浮点的放 xmm：double 与否）
 // half：f16 / bf16（xmm 的低 16 位）；vec：16 个字节都在 xmm 里（Win64 返回的 i128，<2 x i64>）
