@@ -71,8 +71,16 @@ def check(core, root):
     source("cheader/package.jsonc", '{"name":"sample","c":{"modules":{"probe":{"headers":["probe.h"]}}}}')
     source("cheader/probe.h", "int from_header(int x);\n")
     source("cheader/main.bsl", "import probe;\npub fn main() void { _ = probe.from_header(1); }\n")
-    run("check", "cheader/main.bsl", expected=1, contains="C001")
-    run("dump", "c-import", "cheader/main.bsl", expected=1, contains="reading C headers needs the clang toolchain")
+    # 常用声明子集自己读（cinterop/cdecl.bsl）：没有 libclang 也行
+    run("check", "cheader/main.bsl")
+    run("dump", "c-import", "cheader/main.bsl", contains="from_header")
+    # static inline 要 C 包装：还要 libclang
+    (root / "cinline").mkdir()
+    source("cinline/package.jsonc", '{"name":"sample","c":{"modules":{"probe":{"headers":["probe.h"]}}}}')
+    source("cinline/probe.h", "static inline int twice(int x) { return x * 2; }\n")
+    source("cinline/main.bsl", "import probe;\npub fn main() void { _ = probe.twice(1); }\n")
+    run("check", "cinline/main.bsl", expected=1, contains="C001")
+    run("dump", "c-import", "cinline/main.bsl", expected=1, contains="reading C headers needs the clang toolchain")
 
     # 从实际安装中只恢复指定能力。原仓库的 runtime/ 不在临时安装目录及其祖先里。
     clang_root = Path(full["clang"]).resolve().parents[2]
@@ -85,7 +93,7 @@ def check(core, root):
     # 运行时都在 std 里，不再要 runtime/：只有 clang 时缺的是生成代码要的 LLVM 库（这个临时安装里没有；自己的后端用不到）
     if not own:
         run("build", "simple.bsl", expected=1, contains="can't load LLVM", changes=with_clang)
-    run("check", "cheader/main.bsl", "--target=aarch64-android", expected=1,
+    run("check", "cinline/main.bsl", "--target=aarch64-android", expected=1,
         contains="ANDROID_NDK_HOME", changes=with_clang)
     if sys.platform != "darwin" and "dap" not in info:
         raise RuntimeError("native DAP path is missing")
