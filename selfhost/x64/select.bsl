@@ -19,6 +19,7 @@ import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import .object.{Module, Prologue, Line, Var, Save};
 import .regalloc;
 import .scalarize;
+import .combine;
 import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
 import std.io;
@@ -136,6 +137,10 @@ pub const Sel = struct {
     consts: []bool = &.{}, // 一个格的整数常量（.int、.bool_）：get_cell 直接 mov 立即数，不进寄存器分配
     uses: []u32 = &.{}, // 每个值被用了几次（值的操作数、块的结尾）
     fused: ?ir.Id = null, // 合成进分支的比较：值本身不生成，分支直接按比较的标志位跳
+    // 按字节拼的读并成一条（release 档，combine.bsl）：根记着基址和起始的下标，中间的值不生成；merge_pos 是扫描时块里的位置
+    merged: []?combine.Merge = &.{},
+    skip: []bool = &.{},
+    merge_pos: []u32 = &.{},
     folded: ?ir.Id = null, // 并进下一条读写的地址（fold_address）：值本身不生成，读写直接用 [指针 + folded_off]
     folded_off: i32 = 0,
     next_id: ?ir.Id = null, // 块里的下一个值（选当前这个时看）
@@ -428,11 +433,13 @@ pub const Sel = struct {
         for *e in self.val_end { e.* = 0; }
         self.block_end = mem.alloc(al, u32, f.blocks.items.len);
         for *e in self.block_end { e.* = 0; }
+        if (self.env.inline_body != null) combine.init(self);
         for bb, oi in order, [0..) {
             self.cur_block = bb;
             self.next_block = if (oi + 1 < order.len) order[oi + 1] else 0xffffffff;
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
+            combine.scan(self, b);
             for id, k in b.body.items, [0..) {
                 self.mark(f.values.items[id].span);
                 self.next_id = if (k + 1 < b.body.items.len) b.body.items[k + 1] else null;
@@ -1198,6 +1205,10 @@ pub const Sel = struct {
     fn value(self: *Sel, id: ir.Id) !void {
         const v = &self.f.values.items[id];
         self.current = id;
+        if (self.merged.len != 0) { // 并成一条读的（combine.bsl）：中间的值不生成，根读一次
+            if (self.skip[id]) return;
+            if (self.merged[id]) |m| return combine.emit(self, id, m);
+        }
         switch (v.op) {
             .param, .unit, .poison, .uninitialized => {},
             .bind => |b| { // 变量的绑定本身也是值（块参数、调用拿它）；调试信息里变量在它的家
@@ -1734,7 +1745,7 @@ pub const Sel = struct {
         };
     }
 
-    fn load_int(self: *Sel, r: Reg, t: *Type, k: Int, m: Mem) !void {
+    pub fn load_int(self: *Sel, r: Reg, t: *Type, k: Int, m: Mem) !void {
         const w = try self.mem_width(t);
         if (w == .q) {
             self.a.load(.q, r, m);
@@ -2714,12 +2725,12 @@ pub const Sel = struct {
     }
 
     // 一个格的结果直接算进哪个寄存器：分到的那个，没分到是 rax（再由 put 写回槽）
-    fn dst(self: *const Sel, id: ir.Id) Reg {
+    pub fn dst(self: *const Sel, id: ir.Id) Reg {
         return self.reg_of(id) ?? .rax;
     }
 
     // 一个格的值所在的寄存器：分到寄存器的就是它，不然读进 r
-    fn in_reg(self: *Sel, id: ir.Id, r: Reg) Reg {
+    pub fn in_reg(self: *Sel, id: ir.Id, r: Reg) Reg {
         return self.cell_in_reg(id, 0, r);
     }
 

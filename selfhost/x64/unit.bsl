@@ -13,6 +13,7 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.bir.inline as birinline;
 import basalt.bir.cse as bircse;
+import basalt.bir.fold as birfold;
 import basalt.bir.thread as birthread;
 import basalt.front.hir;
 import basalt.front.types.{Type};
@@ -63,7 +64,7 @@ fn lowered(al: mem.Allocator, env: Env, w: *World, f: *hir.Function, cover: bool
     };
 }
 
-// release 档：小的直接调用抄进来（bir/inline.bsl）、跳转穿过空块（bir/thread.bsl）再选指令；没开、什么都没改、改完收不了的给 false
+// release 档：小的直接调用抄进来（bir/inline.bsl）、常量折叠（bir/fold.bsl）、跳转穿透（bir/thread.bsl）再选指令；没开、什么都没改、改完收不了的给 false
 fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, name: []const u8) bool {
     const body = env.inline_body ?? return false;
     const al = arena.allocator();
@@ -71,8 +72,9 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
     note_refs(env, &bf, f);
     const inlined = birinline.run(&bf, |c| => body(env.ctx, c), .{});
+    const folded = birfold.run(&bf);
     const threaded = birthread.run(&bf);
-    if (!inlined and !threaded) return false;
+    if (!inlined and !folded and !threaded) return false;
     var culprit: ?ir.Id = null;
     const order = birverify.verify(&bf, &culprit) catch |e| {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-unverified: {f.symbol}: {#error_name(e)} at {culprit ?? 0}"));
