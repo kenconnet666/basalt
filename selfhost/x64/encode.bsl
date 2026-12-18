@@ -550,6 +550,15 @@ pub const Asm = struct {
         self.code.append_slice(&.{ 0x0F, 0x0B });
     }
 
+    // stmxcsr / ldmxcsr m32：MXCSR 写进内存、从内存读回来
+    pub fn stmxcsr(self: *Asm, m: Mem) void {
+        self.op_rm(.d, 0, &.{ 0x0F, 0xAE }, 3, .{ .mem = m }, 0);
+    }
+
+    pub fn ldmxcsr(self: *Asm, m: Mem) void {
+        self.op_rm(.d, 0, &.{ 0x0F, 0xAE }, 2, .{ .mem = m }, 0);
+    }
+
     pub fn int3(self: *Asm) void {
         self.byte(0xCC);
     }

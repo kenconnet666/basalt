@@ -569,7 +569,10 @@ pub const Emitter = struct {
                 .error_union => |u| u.payload,
                 else => null,
             };
-            if (payload) |p| if (types.int_repr(p)) |r| if (r.data == .int and r.data.int.bits >= 128) return .aggregate;
+            if (payload) |p| {
+                if (self.by_ref(p)) return .aggregate; // ?f128、?#Vector：载荷自己就按地址传（自己的后端当聚合）
+                if (types.int_repr(p)) |r| if (r.data == .int and r.data.int.bits >= 128) return .aggregate;
+            }
         }
         return k;
     }
@@ -577,9 +580,10 @@ pub const Emitter = struct {
     // basalt 之间按地址传的：比 128 位宽的整数（各个目标），Windows 上 128 位的也是（LLVM 在 Win64 上把 i128 传地址、
     // 返回在 xmm0，SysV 上是一对寄存器：两边不一样，自己定成一种，自己的后端照它）；f16 / bf16 / f80 / f128 也是
     // （2026-12-18 自己定的：各平台的 C 约定不一样——half 在 xmm、fp128 在 SysV 的 xmm 和 Win64 的内存、x87 的 f80——用得少，
-    // 定成一种传地址，自己的后端当成内存里的聚合；导出给 C 的照旧按 C 的约定，由转接函数换）
+    // 定成一种传地址，自己的后端当成内存里的聚合；导出给 C 的照旧按 C 的约定，由转接函数换）；向量和矩阵也是（同一天自己定的，理由同上）
     pub fn by_ref(self: *Emitter, t: *Type) bool {
         if (t.data == .float and t.data.float != .f32 and t.data.float != .f64) return true;
+        if (t.data == .vector) return true; // 向量、矩阵：各平台按 xmm / ymm / 内存传的规矩不一样（看 CPU 特性），自己的后端当内存里的聚合
         const r = types.int_repr(t) ?? return false;
         if (r.data != .int) return false;
         const bits = r.data.int.bits;
