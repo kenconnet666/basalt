@@ -19,6 +19,7 @@ import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import .object.{Module, Prologue, Line, Var, Save};
 import .regalloc;
 import .scalarize;
+import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
@@ -1470,6 +1471,22 @@ pub const Sel = struct {
                 self.a.movdqu_store(self.storage(id), .xmm0);
             },
             .clmul => try self.clmul(id, c.args),
+            .cpu_supports => { // 读 compiler-rt 启动时填的 __cpu_model / __cpu_features2（同 intrinsics.cpu_supports；CPU 档一定有的检查时折成 true 了）
+                const bit = cpu_feature_bit(c.text) ?? {
+                    self.a.alu_rr(.xor, .d, .rax, .rax);
+                    self.put(id, .rax);
+                    return;
+                };
+                const word = bit / 32;
+                const at = if (word == 0) Mem.global(self.env.module.symbol("__cpu_model"), 12) else Mem.global(self.env.module.symbol("__cpu_features2"), ((word - 1) * 4) as i32);
+                self.a.load(.d, .rax, at);
+                self.a.mov_ri(.d, .rcx, ((1 as u64) << ((bit % 32) as u6)) as i64);
+                self.a.alu_rr(.and_, .d, .rax, .rcx);
+                self.a.alu_rr(.cmp, .d, .rax, .rcx);
+                self.a.setcc(.e, .rax);
+                self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+                self.put(id, .rax);
+            },
             .read_mxcsr => { // 经临时区（块参数的平行复制才用它，这时空着）
                 self.a.stmxcsr(self.frame_at(self.temp));
                 self.a.load(.d, .rax, self.frame_at(self.temp));
@@ -2854,6 +2871,7 @@ pub const Sel = struct {
 
     // 浮点转整数：向零截断，越界饱和，NaN 是 0（同 ops 的 llvm.fpto*i.sat）。先都转成 f64 比上下界
     fn float_to_int(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        if (self.kinds[x] == .float and (self.kinds[id] == .pair or self.kinds[id] == .agg)) return float_to_wide(self, id, x);
         const k = try self.int_of(id);
         if (self.kinds[x] != .float or self.kinds[id] != .int) return self.no("float to int kind");
         if (k.bits > 64) return self.no("float to wide int");
