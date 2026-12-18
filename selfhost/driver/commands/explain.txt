@@ -398,3 +398,10 @@ platform forgot is reported on any platform:
 Also B006: two variants fit the target equally well (backend.linux.bsl and backend.x86_64.bsl on
 x86_64-linux: name one linux-x86_64), and building a variant directly for a target it doesn't fit.
 Code only one platform shares goes in a module that has only that variant (win32.windows.bsl).
+
+@@ B007
+The package needs a newer toolchain: its package.jsonc says "basalt": "0.2" (the lowest version it
+was written for) and this basalt is older. Update the toolchain (basalt version prints yours), or use
+an older release of the package.
+
+    { "name": "geo", "basalt": "0.2" }
