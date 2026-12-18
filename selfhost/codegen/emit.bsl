@@ -205,6 +205,28 @@ fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
     return g.symbol;
 }
 
+// 常量数组：LLVM 那边建一个（同 const_array），起个这个模块里唯一的名字给自己的后端引用（finish_x64 再改成外部可见）
+fn x64_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
+    const e = ctx as *Emitter;
+    const g = e.const_array(cs);
+    var n: usize = 0;
+    const old = e.api.get_value_name2(g, &n);
+    const prefix = e.w.prog.units.items[e.unit].prefix;
+    if (old != null and n != 0 and c.span(old).starts_with(prefix)) return mem.dupe(e.names.allocator(), u8, c.span(old));
+    const name = fmt.alloc_print(e.names.allocator(), $"{prefix}.x64.const.{e.const_arrays.count}");
+    e.api.set_value_name2(g, name.ptr, name.len);
+    return name;
+}
+
+// 函数当 *fn 的值：同 bir 的 fn_ref（cabi.c_fn_ptr：两边传法一样给函数本身，不一样给 名字.cfn 的转接函数）
+fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
+    const e = ctx as *Emitter;
+    const v = cabi.c_fn_ptr(e, f, sig);
+    var n: usize = 0;
+    const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
+    return mem.dupe(e.names.allocator(), u8, name[0..n]);
+}
+
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
@@ -1840,8 +1862,11 @@ pub const Emitter = struct {
     fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
         if (f.naked or f.is_extern) return false;
         // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
-        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| {
-            if (f.symbol.index_of(only) == null) return false;
+        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| { // 逗号分开的几个：带哪个都行
+            var hit = false;
+            var it = only.split(",");
+            while (it.next()) |part| hit = hit or (part.len != 0 and f.symbol.index_of(part) != null) or only.len == 0;
+            if (!hit) return false;
         }
         if (process.env_var(self.names.allocator(), "BASALT_X64_SKIP") catch null) |skip| {
             if (f.symbol.index_of(skip) != null) return false;
@@ -1860,7 +1885,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);
