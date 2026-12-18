@@ -963,13 +963,20 @@ pub const Emitter = struct {
     // C 的 main：初始化运行时，调 basalt 的 main；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）。
     // 裸机（syntax.md 第 19.3 节）是 int bs_main(void)：没有命令行、没有 C 的运行时，std 的嵌入式包的复位处理拷好 .data、清好 .bss 以后调它，
     // bs_report_error 也是那个包给的
+    // 生成的 C 的入口（main / bs_main）：入口模块里已经有同名的声明时（测 std.crt 本身：crt.windows.bsl 的 extern fn main
+    // 正好在入口模块里）给那个声明补上函数体，不另加一个（LLVM 会把新的改名成 main.1，main 就没有定义了）
+    fn c_entry(self: *Emitter, name: [*:0]const u8, fty: *llvm.Type) *llvm.Value {
+        if (self.api.get_named_function(self.m, name)) |f| return f;
+        return self.api.add_function(self.m, name, fty);
+    }
+
     fn main_wrapper(self: *Emitter, main: *hir.Function) void {
         const api = self.api;
         const i32_t = self.int_t(32);
         const bare = self.opts.platform.is_bare();
         var ps = [_]?*llvm.Type{ i32_t, self.ptr_t() };
         const fty = api.function_type(i32_t, &ps, if (bare) 0 else 2, 0);
-        const f = api.add_function(self.m, if (bare) "bs_main" else "main", fty);
+        const f = self.c_entry(if (bare) "bs_main" else "main", fty);
         self.common_attrs(f);
         self.func = f;
         if (bare) self.interrupt_table();
@@ -1064,7 +1071,7 @@ pub const Emitter = struct {
         api.set_global_constant(table, 1);
         api.set_linkage(table, .internal);
         var ps = [_]?*llvm.Type{ i32_t, p };
-        const f = api.add_function(self.m, "main", api.function_type(i32_t, &ps, 2, 0));
+        const f = self.c_entry("main", api.function_type(i32_t, &ps, 2, 0));
         self.common_attrs(f);
         self.func = f;
         self.at_end(self.new_block("entry"));

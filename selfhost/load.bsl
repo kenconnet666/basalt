@@ -192,9 +192,14 @@ pub fn variant_tag(name: []const u8) ?[]const u8 {
 fn stem_tag(stem: []const u8) ?[]const u8 {
     const dot = stem.last_index_of(".") ?? return null;
     const tag = stem[dot + 1 ..];
-    if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return tag;
-    const dash = tag.index_of("-") ?? return null;
-    return if (os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null) tag else null;
+    return if (is_tag(tag)) tag else null;
+}
+
+// 是不是平台的标签（系统、架构、系统-架构、posix）：文件名里的（名字.标签.bsl），也是文件夹名（std/crt/linux/：整个文件夹只给这个目标）
+pub fn is_tag(tag: []const u8) bool {
+    if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return true;
+    const dash = tag.index_of("-") ?? return false;
+    return os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null;
 }
 
 // 标签对目标多贴切：对不上是 null；系统-架构 3，系统或者架构 2，posix 1（不带标签的那份算 0）
@@ -484,7 +489,7 @@ pub const Program = struct {
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
-    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std.crt（入口、TLS、memcpy、Linux 的小 C 库）和 std/core/math/libm/（数学函数）
+    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std.crt（入口、TLS、memcpy、Linux 的小 C 库、libm/ 的数学函数）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -606,10 +611,19 @@ pub const Program = struct {
     }
 
     // dir 里的包；同一个目录只读一次。from：要它的那个依赖
+    // 是不是同一个文件夹：规整成绝对路径再比，Windows 上不分大小写（测 std 里的包时，根包是命令行给的路径、
+    // 按 std 的根拼出来的是 BASALT_HOME 那边的写法：同一个包不认出来就会读两份，std.crt 的 memcpy 这些重复定义）
+    fn same_dir(a: mem.Allocator, x: []const u8, y: []const u8) bool {
+        if (x == y) return true;
+        const ax = io.path.absolute(a, x) catch return false;
+        const ay = io.path.absolute(a, y) catch return false;
+        return if (io.path.case_insensitive) ascii.eql_ignore_case(ax, ay) else ax == ay;
+    }
+
     fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32 {
         const a = self.al();
         for p, i in self.packages.items, [0..) {
-            if (p.implicit or !(p.dir == dir)) continue;
+            if (p.implicit or !same_dir(a, p.dir, dir)) continue;
             if (p.state == 1) {
                 self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir)})"));
                 return no_unit;
@@ -927,7 +941,8 @@ pub const Program = struct {
         return k;
     }
 
-    // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out）
+    // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out，也不进名字是别的目标的标签的文件夹：
+    // Windows 上测 std.crt 时不读 linux/ 那个小 C 库，不然它的 memcpy 和 crt.windows.bsl 的重复）
     fn package_files(self: *Program, dir: []const u8) [][]const u8 {
         const a = self.al();
         var out: RawList([]const u8) = .{};
@@ -939,7 +954,9 @@ pub const Program = struct {
             for n in here.bsl.items { out.push(a, io.path.join(a, d, n)); }
             for n in here.dirs.items {
                 const p = io.path.join(a, d, n);
-                if (!n.starts_with(".") and n != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc"))) todo.push(p);
+                if (n.starts_with(".") or n == "basalt-out" or is_file(io.path.join(a, p, "package.jsonc"))) continue;
+                if (is_tag(n) and tag_score(n, self.target) == null) continue;
+                todo.push(p);
             }
         }
         std_sort(a, out.items);
@@ -1532,7 +1549,7 @@ pub const Program = struct {
     }
 
     // 不链 C 库（std.crt）：包里有 C / C++（源码、库、C 头文件的模块、钩子）、直接用 C 库的（"libc"）、Linux 上运行时载动态库的（"dlopen"）
-    // 照旧链 C 运行时；不然读 std.crt 和 std.core.math.libm
+    // 照旧链 C 运行时；不然读 std.crt（连同 libm/）
     fn load_crt(self: *Program) bool {
         for pk in self.packages.items {
             if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks or pk.libc) self.nocrt = false;
@@ -1543,7 +1560,7 @@ pub const Program = struct {
         if (!self.native_leaf("crt", "libc.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
-            if (!self.native_leaf("core", fmt.alloc_print(self.al(), $"math/libm/{f}"))) return false;
+            if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
         return true;
     }
