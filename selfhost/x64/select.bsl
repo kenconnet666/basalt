@@ -143,6 +143,10 @@ pub const Sel = struct {
     held_pos: u32 = 0xffffffff,
     held_reg: Reg = .rax,
     held_disp: i32 = 0,
+    // 刚 mov 进分配到的寄存器（put_cell）：home 和 src 这时一样，紧接着读 home 进 src 不用 mov（同上面的 held_*）
+    mirror_pos: u32 = 0xffffffff,
+    mirror_home: Reg = .rax,
+    mirror_src: Reg = .rax,
     ret_type: ?u32 = null, // 签名（调试信息的类型表的下标）
     param_types: []const u32 = &.{},
     vars: ArenaList(Var),
@@ -851,7 +855,9 @@ pub const Sel = struct {
             return;
         };
         if (self.reg_of(id)) |home| {
-            if (r != home) self.a.mov_rr(.q, r, home);
+            if (r == home) return;
+            if (self.mirror_pos == self.a.pos() and self.a.bound_at != self.a.pos() and self.mirror_home == home and self.mirror_src == r) return;
+            self.a.mov_rr(.q, r, home);
             return;
         }
         if (self.kinds[id] == .frame or self.kinds[id] == .agg) { // 存储的地址
@@ -873,7 +879,12 @@ pub const Sel = struct {
 
     pub fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
         if (self.reg_of(id)) |home| {
-            if (r != home) self.a.mov_rr(.q, home, r);
+            if (r != home) {
+                self.a.mov_rr(.q, home, r);
+                self.mirror_pos = self.a.pos();
+                self.mirror_home = home;
+                self.mirror_src = r;
+            }
             return;
         }
         if (self.slots[id] == 0 or self.kinds[id] == .frame or self.kinds[id] == .agg) return;
