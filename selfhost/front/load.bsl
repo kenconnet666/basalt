@@ -1134,7 +1134,7 @@ pub const Program = struct {
             if ((self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) or self.target.no_ti_builtins()) {
                 if (!self.wide_int_runtime()) return false;
             }
-            if (self.target.os == .wasi and !self.runtime_leaf("crt", "wasi.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩
+            if (self.target.os == .wasi and !self.runtime_leaf("crt", "wasi/stubs.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩
             // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
             for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl", "cpu.bsl" }) {
                 if (!self.runtime_leaf("sys", file)) return false;
