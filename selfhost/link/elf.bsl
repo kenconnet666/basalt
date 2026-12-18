@@ -72,6 +72,9 @@ pub const Out = struct {
     addr: u64 = 0,
     offset: u64 = 0,
     inputs: ArenaList(Ref),
+    link: []const u8 = "", // 节表里 sh_link 指的节（名字）、sh_info、sh_entsize（动态链接的节：dynamic.size 给）
+    info: u32 = 0,
+    entsize: u64 = 0,
 };
 
 const Ref = struct { obj: u32, sec: u32 };
@@ -523,7 +526,8 @@ pub const Linker = struct {
         var h = shoff as usize + 64; // 0 号是空的
         for oi, k in shown.items(), [0..) {
             const o = self.outs.items()[oi];
-            put_shdr(buf, h, shstr_names[k], o.kind, o.flags, o.addr, o.offset, o.size, 0, 0, o.alignment, 0);
+            const link_to = if (o.link.len != 0) (if (self.out_by_name.get(o.link)) |li| sec_index[li] else 0) else 0;
+            put_shdr(buf, h, shstr_names[k], o.kind, o.flags, o.addr, o.offset, o.size, link_to, o.info, o.alignment, o.entsize);
             h += 64;
         }
         const first_global = self.first_global;

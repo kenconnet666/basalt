@@ -307,7 +307,9 @@ pub fn size(l: *Linker, d: *Dyn) void {
     }
     var copies: u64 = 0;
     for imp in d.imports.items() { if (imp.copy) copies += 1; }
-    d.dynamic_count = (d.dsos.len() + 16) as u32; // DT_NEEDED……、HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1、VERSYM、VERNEED、VERNEEDNUM、INIT_ARRAY、INIT_ARRAYSZ、NULL
+    // DT_NEEDED……，再是 HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1（11 项）、INIT_ARRAY、INIT_ARRAYSZ、
+    // VERSYM、VERNEED、VERNEEDNUM、NULL（6 项）：同 emit 写的（少算了会盖到后面的 .init_array）
+    d.dynamic_count = (d.dsos.len() + 17) as u32;
     // 名字（导入、版本）要在算 .dynstr 的大小以前放好：emit 照同样的先后找
     for imp in d.imports.items() {
         str.append_slice(imp.name);
@@ -319,6 +321,14 @@ pub fn size(l: *Linker, d: *Dyn) void {
     }
     set(out(l, ".interp"), d.interp.len + 1, 1);
     set(out(l, ".dynsym"), (24 * nsyms) as usize, 8);
+    // 节表的 sh_link / sh_info / sh_entsize（readelf、调试器按它们读；加载器只看 .dynamic）
+    link(out(l, ".dynsym"), ".dynstr", 1, 24);
+    link(out(l, ".hash"), ".dynsym", 0, 4);
+    link(out(l, ".gnu.version"), ".dynsym", 0, 2);
+    link(out(l, ".gnu.version_r"), ".dynstr", verneed_count(d) as u32, 0);
+    link(out(l, ".rela.dyn"), ".dynsym", 0, 24);
+    link(out(l, ".dynamic"), ".dynstr", 0, 16);
+    link(out(l, ".init_array"), "", 0, 8);
     set(out(l, ".dynstr"), str.len(), 1);
     set(out(l, ".hash"), (4 * (2 + 2 * nsyms)) as usize, 4);
     set(out(l, ".gnu.version"), (2 * nsyms) as usize, 2);
@@ -327,6 +337,12 @@ pub fn size(l: *Linker, d: *Dyn) void {
     set(out(l, ".plt"), 16 * d.plts as usize, 16);
     set(out(l, ".dynamic"), 16 * d.dynamic_count as usize, 8);
     set(out(l, ".dynbss"), dynbss as usize, dynbss_align);
+}
+
+fn link(o: *Out, to: []const u8, info: u32, entsize: u64) void {
+    o.link = to;
+    o.info = info;
+    o.entsize = entsize;
 }
 
 fn set(o: *Out, n: usize, alignment: u64) void {
