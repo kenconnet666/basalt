@@ -59,15 +59,15 @@ const Fl = struct { double: bool };
 
 const ptr_int = Int{ .bits = 64, .signed = false };
 const BitStep = struct { shift: u8, mask: u64 }; // #bit_reverse 的一步：按 mask 交换相距 shift 位的两组位
-const Huge = struct { bits: u32, signed: bool, limbs: u32 }; // 比 128 位宽的整数：64 位一段，limbs 段
-const WideArg = union(enum) { addr: ir.Id, amount }; // bs_wide_* 的第三个参数：另一个数的地址，或者移位量（在 rax 里）
+pub const Huge = struct { bits: u32, signed: bool, limbs: u32 }; // 比 128 位宽的整数：64 位一段，limbs 段
+pub const WideArg = union(enum) { addr: ir.Id, amount }; // bs_wide_* 的第三个参数：另一个数的地址，或者移位量（在 rax 里）
 
 // 调试器里看得到的变量（编译器造的、叫 _ 的不算）
 fn visible(l: *hir.Local) bool {
     return !l.hidden and l.name.len != 0 and l.name != "_";
 }
-const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
-const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
+pub const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
+pub const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
     var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
@@ -80,7 +80,7 @@ const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span
 // bs_panic；bs_panic_index(i, len)、bs_panic_slice(lo, hi, len)、bs_panic_same_len(a, b)：参数先放好在 r10、r11、rax
 const PanicKind = enum { plain, index, slice, same_len };
 
-const Sel = struct {
+pub const Sel = struct {
     arena: *mem.Arena,
     env: Env,
     f: *const ir.Function,
@@ -127,21 +127,21 @@ const Sel = struct {
         self.rows.push(.{ .offset = self.a.pos(), .file = w.file, .line = w.line });
     }
 
-    fn no(self: *Sel, what: []const u8) anyerror {
+    pub fn no(self: *Sel, what: []const u8) anyerror {
         self.why.* = what;
         return error.unsupported;
     }
 
-    fn no_op(self: *Sel, op: []const u8) anyerror {
+    pub fn no_op(self: *Sel, op: []const u8) anyerror {
         self.why.* = fmt.alloc_print(self.arena.allocator(), $"op {op}");
         return error.unsupported;
     }
 
-    fn size_of(self: *Sel, t: *Type) u32 {
+    pub fn size_of(self: *Sel, t: *Type) u32 {
         return types.type_size(self.env.layout, t) as u32;
     }
 
-    fn align_of(self: *Sel, t: *Type) u32 {
+    pub fn align_of(self: *Sel, t: *Type) u32 {
         return types.type_align(self.env.layout, t) as u32;
     }
 
@@ -171,7 +171,7 @@ const Sel = struct {
         }
     }
 
-    fn kind_of(self: *Sel, t: *Type) !Kind {
+    pub fn kind_of(self: *Sel, t: *Type) !Kind {
         switch (t.data) {
             .void_, .noreturn => return .none,
             .slice => return .{ .pair = .{ .a = ptr_int, .b = ptr_int, .a_ty = t, .b_ty = t } },
@@ -204,7 +204,7 @@ const Sel = struct {
             },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
-                if (self.huge_of(t) != null) return self.agg_kind(t); // 值在一块存储里（见 huge_of）
+                if (huge_of(self, t) != null) return self.agg_kind(t); // 值在一块存储里（见 huge_of）
                 if (info.bits == 128) return .{ .pair = .{ .a = .{ .bits = 64, .signed = false }, .b = .{ .bits = 64, .signed = info.is_signed }, .a_ty = t, .b_ty = t } };
                 return .{ .int = try self.int_kind(t) };
             },
@@ -237,7 +237,7 @@ const Sel = struct {
         };
     }
 
-    fn cells(k: Kind) u32 {
+    pub fn cells(k: Kind) u32 {
         return switch (k) {
             .int, .float => 1,
             .pair => 2,
@@ -296,7 +296,7 @@ const Sel = struct {
         for v in f.values.items {
             if (v.op != .call) continue;
             if (c_target(v.op.call)) {
-                copies = #max(copies, self.c_needs(v.op.call).scratch);
+                copies = #max(copies, c_needs(self, v.op.call).scratch);
                 continue;
             }
             var c: u32 = 0;
@@ -356,7 +356,7 @@ const Sel = struct {
                 .int => |k| self.receive(&arg, id, 0, k),
                 .float => self.receive_float(&arg, id),
                 .pair => |p| {
-                    if (self.wide(id) != null and !arg.two_left()) return self.no("128-bit argument on the stack");
+                    if (wide(self, id) != null and !arg.two_left()) return self.no("128-bit argument on the stack");
                     if (p.fa != null) self.receive_float(&arg, id) else self.receive(&arg, id, 0, p.a);
                     self.receive(&arg, id, 1, p.b);
                 },
@@ -374,7 +374,7 @@ const Sel = struct {
             if (self.kinds[id] != .agg) continue;
             self.a.load(.q, .r11, Mem.at(.rbp, self.temp + (k * 8) as i32));
             self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
-            self.canon(id);
+            canon(self, id);
             k += 1;
         }
         // 没有存储的形参：值存进它的家
@@ -673,7 +673,7 @@ const Sel = struct {
 
     // 调用在栈上要的字节（出参区，影子区不算）
     fn call_stack(self: *Sel, c: ir.Call) u32 {
-        if (c_target(c)) return self.c_needs(c).stack;
+        if (c_target(c)) return c_needs(self, c).stack;
         return self.stack_args(c) * 8;
     }
 
@@ -686,20 +686,20 @@ const Sel = struct {
 
     // ------------------------------------------------------------ 槽
 
-    fn cell(self: *Sel, id: ir.Id, i: u32) Mem {
+    pub fn cell(self: *Sel, id: ir.Id, i: u32) Mem {
         return Mem.at(.rbp, self.slots[id] + (i * 8) as i32);
     }
 
-    fn get(self: *Sel, r: Reg, id: ir.Id) void {
+    pub fn get(self: *Sel, r: Reg, id: ir.Id) void {
         self.get_cell(r, id, 0);
     }
 
     // 聚合的值所在的存储
-    fn storage(self: *Sel, id: ir.Id) Mem {
+    pub fn storage(self: *Sel, id: ir.Id) Mem {
         return Mem.at(.rbp, self.slots[id]);
     }
 
-    fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+    pub fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
         if (self.kinds[id] == .frame or self.kinds[id] == .agg) { // 存储的地址
             self.a.lea(r, Mem.at(.rbp, self.slots[id]));
             return;
@@ -713,11 +713,11 @@ const Sel = struct {
         self.a.load(.q, r, m);
     }
 
-    fn put(self: *Sel, id: ir.Id, r: Reg) void {
+    pub fn put(self: *Sel, id: ir.Id, r: Reg) void {
         self.put_cell(id, 0, r);
     }
 
-    fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
+    pub fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
         if (self.slots[id] == 0 or self.kinds[id] == .frame or self.kinds[id] == .agg) return;
         const m = self.cell(id, i);
         self.a.store(.q, m, r);
@@ -739,7 +739,7 @@ const Sel = struct {
     }
 
     // 拷 n 个字节：小的按 8、4、2、1 字节展开（经 rax），大的调 memcpy（经 r10、r11 先算好两个地址：基址可能就是参数寄存器）
-    fn copy_bytes(self: *Sel, dst: Mem, src: Mem, n: u32) void {
+    pub fn copy_bytes(self: *Sel, dst: Mem, src: Mem, n: u32) void {
         if (n <= 128) {
             var at: u32 = 0;
             while (at < n) {
@@ -799,7 +799,7 @@ const Sel = struct {
         self.a.call(self.env.module.symbol("memset"));
     }
 
-    fn int_of(self: *Sel, id: ir.Id) !Int {
+    pub fn int_of(self: *Sel, id: ir.Id) !Int {
         return switch (self.kinds[id]) {
             .int => |k| k,
             .frame => ptr_int,
@@ -809,7 +809,7 @@ const Sel = struct {
     }
 
     // 寄存器里是 64 位算出来的结果：规整成 bits 位（截掉高位，再按符号扩展回 64 位）
-    fn extend(self: *Sel, r: Reg, bits: u32, signed: bool) void {
+    pub fn extend(self: *Sel, r: Reg, bits: u32, signed: bool) void {
         if (bits >= 64) return;
         if (signed) {
             const n = #trunc(u8, 64 - bits);
@@ -835,7 +835,7 @@ const Sel = struct {
         self.a.jcc(.ne, self.panic_label(.plain, msg, span));
     }
 
-    fn panic_label(self: *Sel, kind: PanicKind, msg: []const u8, span: Span) Label {
+    pub fn panic_label(self: *Sel, kind: PanicKind, msg: []const u8, span: Span) Label {
         const l = self.a.label();
         self.panics.push(.{ .label = l, .kind, .msg, .span });
         return l;
@@ -896,18 +896,18 @@ const Sel = struct {
             .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| self.copy(id, x),
             .expect => |x| self.copy(id, x.cond),
             .int => |x| {
-                if (self.huge(id)) |h| {
+                if (huge(self, id)) |h| {
                     var rest = x; // 按段写，算术右移：超出 512 位的段是符号
                     for i in [0..h.limbs) {
                         self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, rest))));
-                        self.a.store(.q, self.limb(self.storage(id), i as u32), .rax);
+                        self.a.store(.q, limb(self, self.storage(id), i as u32), .rax);
                         rest >>= 64;
                     }
                     return;
                 }
                 self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))));
                 self.put(id, .rax);
-                if (self.wide(id) != null) {
+                if (wide(self, id) != null) {
                     self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x) >> 64)));
                     self.put_cell(id, 1, .rax);
                 }
@@ -931,8 +931,8 @@ const Sel = struct {
                 const fk = self.kinds[x];
                 const tk = self.kinds[id];
                 if (cells(fk) != 1 or cells(tk) != 1) { // 有一边是聚合（[8]u8 ⇄ u64、结构体 ⇄ 整数这些）：按内存里的样子拷
-                    self.copy_bytes(try self.c_image(id), try self.c_image(x), self.size_of(v.ty));
-                    self.c_normalize(id);
+                    self.copy_bytes(try c_image(self, id), try c_image(self, x), self.size_of(v.ty));
+                    c_normalize(self, id);
                     return;
                 }
                 self.get(.rax, x);
@@ -1279,7 +1279,7 @@ const Sel = struct {
     }
 
     // m 偏 n 个字节
-    fn at(self: *Sel, m: Mem, n: u32) Mem {
+    pub fn at(self: *Sel, m: Mem, n: u32) Mem {
         _ = self;
         return .{ .base = m.base, .index = m.index, .scale = m.scale, .disp = m.disp + n as i32, .symbol = m.symbol };
     }
@@ -1383,556 +1383,14 @@ const Sel = struct {
 
     // ------------------------------------------------------------ 128 位的整数：两格，低 64 位在前（同 LLVM 的 i128 在 x86_64 上：寄存器对、内存里小端）
 
-    // 是 128 位的整数时给出有没有符号
-    fn wide(self: *Sel, id: ir.Id) ?bool {
-        const t = self.f.values.items[id].ty;
-        if (self.kinds[id] != .pair or (t.data != .int and t.data != .enum_)) return null;
-        return self.kinds[id].pair.b.signed;
-    }
-
-    // 一个 128 位的值读进 lo、hi；只有 64 位的按自己的符号扩展
-    fn get_wide(self: *Sel, lo: Reg, hi: Reg, id: ir.Id) void {
-        self.get_cell(lo, id, 0);
-        if (self.kinds[id] == .pair) {
-            self.get_cell(hi, id, 1);
-        } else {
-            const k = self.kinds[id].int;
-            self.a.mov_rr(.q, hi, lo);
-            if (k.signed) self.a.shift_ri(.sar, .q, hi, 63) else self.a.alu_rr(.xor, .d, hi, hi);
-        }
-    }
-
-    fn put_wide(self: *Sel, id: ir.Id, lo: Reg, hi: Reg) void {
-        self.put_cell(id, 0, lo);
-        self.put_cell(id, 1, hi);
-    }
-
-    // 128 位和别的整数之间（同 ops.resize：截断的看扩回来是不是原值，符号不同的看是不是负数）
-    fn resize_wide(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
-        const msg = "integer cast doesn't fit";
-        const checks = checked and self.env.checks;
-        if (self.kinds[from] != .pair and self.kinds[from] != .int) return self.no("operand kind");
-        const fs = if (self.wide(from)) |s| s else self.kinds[from].int.signed;
-        self.get_wide(.rax, .rdx, from);
-        if (self.wide(id)) |ts| { // 扩到 128 位，或者 128 位之间换符号
-            if (checks and fs != ts) {
-                self.a.test_rr(.q, .rdx, .rdx);
-                self.a.jcc(.s, self.panic_label(.plain, msg, span));
-            }
-            self.put_wide(id, .rax, .rdx);
-            return;
-        }
-        const tk = try self.int_of(id);
-        if (checks) { // 截完再扩回 128 位要等于原值（按目标的符号扩）；源有符号、目标无符号时负数的高半不是 0，一样查得出
-            self.a.mov_rr(.q, .rcx, .rax);
-            self.extend(.rcx, tk.bits, tk.signed);
-            self.a.alu_rr(.cmp, .q, .rcx, .rax);
-            self.a.jcc(.ne, self.panic_label(.plain, msg, span));
-            if (tk.signed) self.a.shift_ri(.sar, .q, .rcx, 63) else self.a.alu_rr(.xor, .d, .rcx, .rcx);
-            self.a.alu_rr(.cmp, .q, .rcx, .rdx);
-            self.a.jcc(.ne, self.panic_label(.plain, msg, span));
-            if (fs and !tk.signed) { // 有符号的 -1 截成 u64：两半都是全 1，上面查不出
-                self.a.test_rr(.q, .rdx, .rdx);
-                self.a.jcc(.s, self.panic_label(.plain, msg, span));
-            }
-        }
-        self.extend(.rax, tk.bits, tk.signed);
-        self.put(id, .rax);
-    }
-
-    fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span) !void {
-        const checks = self.env.checks;
-        const over = "integer overflow";
-        // 左边 rax:rdx，右边 rcx:r8
-        self.get_wide(.rax, .rdx, x.lhs);
-        self.get_wide(.rcx, .r8, x.rhs);
-        switch (x.op) {
-            .add, .sub, .add_wrap, .sub_wrap => {
-                const sub = x.op == .sub or x.op == .sub_wrap;
-                self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
-                self.a.alu_rr(if (sub) .sbb else .adc, .q, .rdx, .r8);
-                if ((x.op == .add or x.op == .sub) and checks) self.a.jcc(if (signed) .o else .b, self.panic_label(.plain, over, span));
-            },
-            .band, .bor, .bxor => {
-                const op: Asm.Alu = switch (x.op) {
-                    .band => .and_,
-                    .bor => .or_,
-                    else => .xor,
-                };
-                self.a.alu_rr(op, .q, .rax, .rcx);
-                self.a.alu_rr(op, .q, .rdx, .r8);
-            },
-            .mul_wrap => self.mul_wide(null),
-            .mul => {
-                if (!checks) {
-                    self.mul_wide(null);
-                } else {
-                    const bad = self.panic_label(.plain, over, span);
-                    if (signed) self.mul_wide_signed(bad) else self.mul_wide(bad);
-                }
-            },
-            .div, .rem => { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）。Windows 上的 128 位走 binary_huge
-                self.a.mov_rr(.q, .r9, .rcx);
-                self.a.alu_rr(.or_, .q, .r9, .r8);
-                self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
-                self.a.mov_rr(.q, .rdi, .rax);
-                self.a.mov_rr(.q, .rsi, .rdx);
-                self.a.mov_rr(.q, .rdx, .rcx);
-                self.a.mov_rr(.q, .rcx, .r8);
-                const f = if (x.op == .div) (if (signed) "__divti3" else "__udivti3") else (if (signed) "__modti3" else "__umodti3");
-                self.a.call(self.env.module.symbol(f));
-            },
-            .shl, .shr => {
-                // 移位量按无符号看：debug 档 >= 128 panic，不然取模 128（同 ops.binop）
-                if (checks) {
-                    self.a.test_rr(.q, .r8, .r8);
-                    self.a.jcc(.ne, self.panic_label(.plain, "shift amount is too large", span));
-                    self.a.alu_ri(.cmp, .q, .rcx, 128);
-                    self.a.jcc(.ae, self.panic_label(.plain, "shift amount is too large", span));
-                }
-                // shld / shrd 和 shl / shr 只认 cl 的低 6 位：移 64 位以上时再把一半挪过去
-                const done = self.a.label();
-                if (x.op == .shl) {
-                    self.a.shld_cl(.q, .rdx, .rax);
-                    self.a.shift_cl(.shl, .q, .rax);
-                    self.a.alu_ri(.and_, .d, .rcx, 64);
-                    self.a.jcc(.e, done);
-                    self.a.mov_rr(.q, .rdx, .rax);
-                    self.a.alu_rr(.xor, .d, .rax, .rax);
-                } else {
-                    self.a.shrd_cl(.q, .rax, .rdx);
-                    self.a.shift_cl(if (signed) .sar else .shr, .q, .rdx);
-                    self.a.alu_ri(.and_, .d, .rcx, 64);
-                    self.a.jcc(.e, done);
-                    self.a.mov_rr(.q, .rax, .rdx);
-                    if (signed) self.a.shift_ri(.sar, .q, .rdx, 63) else self.a.alu_rr(.xor, .d, .rdx, .rdx);
-                }
-                self.a.bind(done);
-            },
-            else => return self.no_op(x.name()),
-        }
-        self.put_wide(id, .rax, .rdx);
-    }
-
-    // rax:rdx × rcx:r8 的低 128 位放回 rax:rdx。over 不是 null 时按无符号查溢出（两个高半都不是 0、交叉项或者进位出了 128 位就跳过去）
-    fn mul_wide(self: *Sel, over: ?Label) void {
-        self.a.mov_rr(.q, .r9, .rax); // a.lo
-        self.a.mov_rr(.q, .r10, .rdx); // a.hi
-        self.a.mov_rr(.q, .r11, .rcx); // b.lo
-        if (over) |bad| {
-            // 交叉项 a.hi * b.lo + a.lo * b.hi 只能有一个不是 0，而且不能超过 64 位
-            const a_low = self.a.label();
-            const cross = self.a.label();
-            self.a.alu_rr(.xor, .d, .rsi, .rsi);
-            self.a.test_rr(.q, .r10, .r10);
-            self.a.jcc(.e, a_low);
-            self.a.test_rr(.q, .r8, .r8);
-            self.a.jcc(.ne, bad);
-            self.a.mov_rr(.q, .rax, .r10);
-            self.a.unary(.mul, .q, .{ .reg = 11 });
-            self.a.jcc(.o, bad);
-            self.a.mov_rr(.q, .rsi, .rax);
-            self.a.jmp(cross);
-            self.a.bind(a_low);
-            self.a.test_rr(.q, .r8, .r8);
-            self.a.jcc(.e, cross);
-            self.a.mov_rr(.q, .rax, .r9);
-            self.a.unary(.mul, .q, .{ .reg = 8 });
-            self.a.jcc(.o, bad);
-            self.a.mov_rr(.q, .rsi, .rax);
-            self.a.bind(cross);
-            self.a.mov_rr(.q, .rax, .r9);
-            self.a.unary(.mul, .q, .{ .reg = 11 });
-            self.a.alu_rr(.add, .q, .rdx, .rsi);
-            self.a.jcc(.b, bad);
-            return;
-        }
-        self.a.mov_rr(.q, .rsi, .r9);
-        self.a.imul_rr(.q, .rsi, .r8); // a.lo * b.hi
-        self.a.imul_rr(.q, .r10, .r11); // a.hi * b.lo
-        self.a.alu_rr(.add, .q, .rsi, .r10);
-        self.a.mov_rr(.q, .rax, .r9);
-        self.a.unary(.mul, .q, .{ .reg = 11 });
-        self.a.alu_rr(.add, .q, .rdx, .rsi);
-    }
-
-    // 有符号的：两边取绝对值按无符号乘（查溢出），积的符号是两边符号的异或；负的积的绝对值最大 2^127，正的最大 2^127 - 1
-    fn mul_wide_signed(self: *Sel, bad: Label) void {
-        self.a.mov_rr(.q, .rdi, .rdx);
-        self.a.alu_rr(.xor, .q, .rdi, .r8); // 符号位是积的符号
-        self.abs_wide(.rax, .rdx);
-        self.abs_wide(.rcx, .r8);
-        self.mul_wide(bad);
-        const neg = self.a.label();
-        const done = self.a.label();
-        self.a.test_rr(.q, .rdi, .rdi);
-        self.a.jcc(.s, neg);
-        self.a.test_rr(.q, .rdx, .rdx);
-        self.a.jcc(.s, bad);
-        self.a.jmp(done);
-        self.a.bind(neg);
-        self.neg_wide(.rax, .rdx);
-        // 取负以后应当是负数或者 0：符号位是 0 又不是 0 的，是绝对值超过了 2^127
-        self.a.test_rr(.q, .rdx, .rdx);
-        self.a.jcc(.s, done);
-        self.a.mov_rr(.q, .r9, .rax);
-        self.a.alu_rr(.or_, .q, .r9, .rdx);
-        self.a.jcc(.ne, bad);
-        self.a.bind(done);
-    }
-
-    fn neg_wide(self: *Sel, lo: Reg, hi: Reg) void {
-        self.a.unary(.neg, .q, .{ .reg = lo as u8 });
-        self.a.alu_ri(.adc, .q, hi, 0);
-        self.a.unary(.neg, .q, .{ .reg = hi as u8 });
-    }
-
-    fn abs_wide(self: *Sel, lo: Reg, hi: Reg) void {
-        const done = self.a.label();
-        self.a.test_rr(.q, hi, hi);
-        self.a.jcc(.ns, done);
-        self.neg_wide(lo, hi);
-        self.a.bind(done);
-    }
-
-    fn unary_wide(self: *Sel, id: ir.Id, x: ir.Unary, signed: bool, span: Span) !void {
-        self.get_wide(.rax, .rdx, x.operand);
-        switch (x.op) {
-            .bnot => {
-                self.a.unary(.not, .q, .{ .reg = 0 });
-                self.a.unary(.not, .q, .{ .reg = 2 });
-            },
-            .neg, .neg_wrap => {
-                if (x.op == .neg and self.env.checks) { // 有符号的最小值取负溢出；无符号的只有 0 能取负
-                    if (!signed) return self.no("negating an unsigned 128-bit integer");
-                    const ok = self.a.label();
-                    self.a.mov_ri(.q, .rcx, #bit_cast(i64, 0x8000000000000000 as u64));
-                    self.a.alu_rr(.cmp, .q, .rdx, .rcx);
-                    self.a.jcc(.ne, ok);
-                    self.a.test_rr(.q, .rax, .rax);
-                    self.a.jcc(.e, self.panic_label(.plain, "integer overflow", span));
-                    self.a.bind(ok);
-                }
-                self.neg_wide(.rax, .rdx);
-            },
-            else => return self.no("128-bit unary"),
-        }
-        self.put_wide(id, .rax, .rdx);
-    }
-
-    // == / != 看两半异或以后是不是都是 0；< 是 lo 相减再带借位减 hi 以后的标志（> 换两边，<= / >= 是反过来的 <）
-    fn compare_wide(self: *Sel, id: ir.Id, x: ir.Compare, signed: bool) !void {
-        var lhs = x.lhs;
-        var rhs = x.rhs;
-        var cc: Cond = .e;
-        switch (x.op) {
-            .eq, .ne => {
-                self.get_wide(.rax, .rdx, lhs);
-                self.get_wide(.rcx, .r8, rhs);
-                self.a.alu_rr(.xor, .q, .rax, .rcx);
-                self.a.alu_rr(.xor, .q, .rdx, .r8);
-                self.a.alu_rr(.or_, .q, .rax, .rdx);
-                cc = if (x.op == .eq) .e else .ne;
-            },
-            .lt, .gt, .le, .ge => {
-                if (x.op == .gt or x.op == .le) {
-                    lhs = x.rhs;
-                    rhs = x.lhs;
-                }
-                const less = x.op == .lt or x.op == .gt;
-                cc = if (less) (if (signed) .l else .b) else (if (signed) .ge else .ae);
-                self.get_wide(.rax, .rdx, lhs);
-                self.get_wide(.rcx, .r8, rhs);
-                self.a.alu_rr(.cmp, .q, .rax, .rcx);
-                self.a.alu_rr(.sbb, .q, .rdx, .r8);
-            },
-            else => return self.no("128-bit comparison"),
-        }
-        self.a.setcc(cc, .rax);
-        self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-        self.put(id, .rax);
-    }
-
     // ------------------------------------------------------------ 比 128 位宽的整数（i256、i512 这些；Windows 上 128 位的也是，同 emit.by_ref）：值在一块存储里（kind 是 agg），
     // 64 位一段、小端，最高段按自己的符号扩展（同 LLVM 的 iN 在内存里）。加减、按位、比较逐段展开（进位、借位接着走），
     // 乘、除、移位调 std.core.math.soft_int_abi 的 bs_wide_*（不够 64 位整数倍的，算完再规整最高段）
 
-    fn huge_of(self: *Sel, t: *Type) ?Huge {
-        if (t.data != .int and t.data != .enum_) return null;
-        const info = types.int_repr(t).!.data.int;
-        if (info.bits < 128 or (info.bits == 128 and !self.env.windows)) return null;
-        return .{ .bits = info.bits, .signed = info.is_signed, .limbs = (info.bits + 63) / 64 };
-    }
-
-    fn huge(self: *Sel, id: ir.Id) ?Huge {
-        if (self.kinds[id] != .agg) return null;
-        return self.huge_of(self.f.values.items[id].ty);
-    }
-
-    fn limb(self: *Sel, m: Mem, i: u32) Mem {
-        return self.at(m, i * 8);
-    }
-
-    // x 的第 i 段读进 r（任何整数都行：段数不够的按自己的符号补）。会动标志位，不能放在进位链里
-    fn get_limb(self: *Sel, r: Reg, x: ir.Id, i: u32) !void {
-        if (self.huge(x)) |h| {
-            self.a.load(.q, r, self.limb(self.storage(x), #min(i, h.limbs - 1)));
-            if (i >= h.limbs) self.fill(r, h.signed);
-            return;
-        }
-        if (self.wide(x)) |signed| {
-            self.get_cell(r, x, #min(i, 1));
-            if (i >= 2) self.fill(r, signed);
-            return;
-        }
-        const k = try self.int_of(x);
-        self.get(r, x);
-        if (i >= 1) self.fill(r, k.signed);
-    }
-
-    // r 换成 r 的符号铺满（无符号的是 0）
-    fn fill(self: *Sel, r: Reg, signed: bool) void {
-        if (signed) self.a.shift_ri(.sar, .q, r, 63) else self.a.alu_rr(.xor, .d, r, r);
-    }
-
-    // 从别处来的值（读内存、收参数、调用的结果）：LLVM 写 iN 只写 N/8 向上取整个字节（i200 写 25 个），最高段多出来的字节是没定义的，
-    // 先规整（这边自己算出来的、写出去的都是规整的）
-    fn canon(self: *Sel, id: ir.Id) void {
-        if (self.huge(id)) |h| self.huge_top(self.storage(id), h, null);
-    }
-
-    // 最高段规整成 bits 位（不是 64 的整数倍时）：over 不是 null 时装不下就跳过去（不然按回绕截掉）
-    fn huge_top(self: *Sel, dst: Mem, h: Huge, over: ?Label) void {
-        const rest = h.bits % 64;
-        if (rest == 0) return;
-        const top = self.limb(dst, h.limbs - 1);
-        self.a.load(.q, .rax, top);
-        self.a.mov_rr(.q, .rcx, .rax);
-        self.extend(.rcx, rest, h.signed);
-        if (over) |l| {
-            self.a.alu_rr(.cmp, .q, .rcx, .rax);
-            self.a.jcc(.ne, l);
-        }
-        self.a.store(.q, top, .rcx);
-    }
-
-    // dst = lhs op rhs；over 不是 null 时查溢出（加、减、乘）
-    fn binary_huge(self: *Sel, dst: Mem, x: ir.Binary, h: Huge, over: ?Label, span: Span) !void {
-        if (h.limbs > 16) return self.no("integer wider than 1024 bits");
-        const lhs = self.storage(x.lhs);
-        switch (x.op) {
-            .add, .sub, .add_wrap, .sub_wrap => {
-                if (self.huge(x.rhs) == null) return self.no("operand kind");
-                const sub = x.op == .sub or x.op == .sub_wrap;
-                const rhs = self.storage(x.rhs);
-                for i in [0..h.limbs) {
-                    const at = i as u32;
-                    self.a.load(.q, .rax, self.limb(lhs, at));
-                    self.a.load(.q, .rcx, self.limb(rhs, at));
-                    const op: Asm.Alu = if (sub) (if (at == 0) .sub else .sbb) else (if (at == 0) .add else .adc);
-                    self.a.alu_rr(op, .q, .rax, .rcx);
-                    self.a.store(.q, self.limb(dst, at), .rax); // mov 不动标志位：进位接着传
-                }
-                if (over) |l| if (h.bits % 64 == 0) self.a.jcc(if (h.signed) .o else .b, l);
-                self.huge_top(dst, h, over);
-            },
-            .band, .bor, .bxor => { // 两边都是规整的，结果也是
-                if (self.huge(x.rhs) == null) return self.no("operand kind");
-                const op: Asm.Alu = switch (x.op) {
-                    .band => .and_,
-                    .bor => .or_,
-                    else => .xor,
-                };
-                const rhs = self.storage(x.rhs);
-                for i in [0..h.limbs) {
-                    self.a.load(.q, .rax, self.limb(lhs, i as u32));
-                    self.a.load(.q, .rcx, self.limb(rhs, i as u32));
-                    self.a.alu_rr(op, .q, .rax, .rcx);
-                    self.a.store(.q, self.limb(dst, i as u32), .rax);
-                }
-            },
-            .mul, .mul_wrap => {
-                if (self.huge(x.rhs) == null) return self.no("operand kind");
-                self.wide_call("bs_wide_mul", dst, x.lhs, .{ .addr = x.rhs }, h, 0);
-                if (over) |l| {
-                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-                    self.a.test_rr(.d, .rax, .rax);
-                    self.a.jcc(.ne, l);
-                }
-                self.huge_top(dst, h, over);
-            },
-            .div, .rem => { // 除以 0 所有档都查；有符号的 MIN / -1 按回绕（同 128 位的）
-                if (self.huge(x.rhs) == null) return self.no("operand kind");
-                const rhs = self.storage(x.rhs);
-                self.a.load(.q, .rax, self.limb(rhs, 0));
-                for i in [1..h.limbs) { self.a.alu_rm(.or_, .q, .rax, self.limb(rhs, i as u32)); }
-                self.a.test_rr(.q, .rax, .rax);
-                self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
-                self.wide_call("bs_wide_divmod", dst, x.lhs, .{ .addr = x.rhs }, h, if (x.op == .rem) 1 else 0);
-                self.huge_top(dst, h, null);
-            },
-            .shl, .shr => {
-                // 移位量按无符号看（同 ops.binop）：debug 档 >= 位宽 panic，不然取模
-                const too_large = "shift amount is too large";
-                if (self.huge(x.rhs)) |rh| {
-                    if (!self.env.checks) return self.no("unchecked shift by a wide integer");
-                    const rhs = self.storage(x.rhs);
-                    self.a.load(.q, .rax, self.limb(rhs, 1));
-                    for i in [2..rh.limbs) { self.a.alu_rm(.or_, .q, .rax, self.limb(rhs, i as u32)); }
-                    self.a.test_rr(.q, .rax, .rax); // 只有两段时上面一条 or 都没有：load 不动标志位
-                    self.a.jcc(.ne, self.panic_label(.plain, too_large, span));
-                    self.a.load(.q, .rax, self.limb(rhs, 0));
-                } else if (self.wide(x.rhs) != null) {
-                    if (!self.env.checks) return self.no("unchecked shift by a 128-bit integer");
-                    self.get_cell(.rax, x.rhs, 1);
-                    self.a.test_rr(.q, .rax, .rax);
-                    self.a.jcc(.ne, self.panic_label(.plain, too_large, span));
-                    self.get_cell(.rax, x.rhs, 0);
-                } else {
-                    const k = try self.int_of(x.rhs);
-                    self.get(.rax, x.rhs);
-                    if (k.signed) self.extend(.rax, k.bits, false);
-                }
-                if (self.env.checks) {
-                    self.a.alu_ri(.cmp, .q, .rax, h.bits as i32);
-                    self.a.jcc(.ae, self.panic_label(.plain, too_large, span));
-                } else {
-                    if (h.bits & (h.bits - 1) != 0) return self.no("unchecked shift of an odd-width integer");
-                    self.a.alu_ri(.and_, .q, .rax, (h.bits - 1) as i32);
-                }
-                const kind: u32 = if (x.op == .shl) 0 else if (h.signed) 2 else 1;
-                self.wide_call("bs_wide_shift", dst, x.lhs, .amount, h, kind);
-                self.huge_top(dst, h, null);
-            },
-            else => return self.no_op(x.name()),
-        }
-    }
-
-    // 调 bs_wide_*(dst, a, b 的地址或者移位量（在 rax 里）, shape)：shape 见 soft_int_abi
-    fn wide_call(self: *Sel, name: []const u8, dst: Mem, a: ir.Id, b: WideArg, h: Huge, option: u32) void {
-        const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
-        switch (b) {
-            .addr => |id| self.a.lea(regs[2], self.storage(id)),
-            .amount => self.a.mov_rr(.q, regs[2], .rax),
-        }
-        self.a.lea(regs[0], dst);
-        self.a.lea(regs[1], self.storage(a));
-        const shape = h.limbs | (if (h.signed) 0x100 else 0) | (option << 9);
-        self.a.mov_ri(.d, regs[3], shape as i64);
-        self.a.call(self.env.module.symbol(name));
-    }
-
-    fn unary_huge(self: *Sel, id: ir.Id, x: ir.Unary, h: Huge, span: Span) !void {
-        const src = self.storage(x.operand);
-        const dst = self.storage(id);
-        switch (x.op) {
-            .bnot => {
-                for i in [0..h.limbs) {
-                    self.a.load(.q, .rax, self.limb(src, i as u32));
-                    self.a.unary(.not, .q, .{ .reg = 0 });
-                    self.a.store(.q, self.limb(dst, i as u32), .rax);
-                }
-                self.huge_top(dst, h, null); // 无符号的：高出 bits 的位翻成了 1
-            },
-            .neg, .neg_wrap => { // ~x + 1，进位逐段传（not 不动标志位）
-                for i in [0..h.limbs) {
-                    self.a.load(.q, .rax, self.limb(src, i as u32));
-                    self.a.unary(.not, .q, .{ .reg = 0 });
-                    self.a.alu_ri(if (i == 0) .add else .adc, .q, .rax, if (i == 0) 1 else 0);
-                    self.a.store(.q, self.limb(dst, i as u32), .rax);
-                }
-                // 有符号的最小值取负溢出；无符号的只有 0 能取负（0 取负时最后一段有进位出来）
-                const over: ?Label = if (x.op == .neg and self.env.checks) self.panic_label(.plain, "integer overflow", span) else null;
-                if (over) |l| if (h.bits % 64 == 0) self.a.jcc(if (h.signed) .o else .ae, l);
-                self.huge_top(dst, h, over);
-            },
-            else => return self.no_op(#tag_name(x.op)),
-        }
-    }
-
-    // == / != 看逐段异或以后都是 0；< 是逐段带借位减以后的标志（同 128 位的）
-    fn compare_huge(self: *Sel, id: ir.Id, x: ir.Compare, h: Huge) !void {
-        if (self.huge(x.rhs) == null) return self.no("operand kind");
-        var lhs = self.storage(x.lhs);
-        var rhs = self.storage(x.rhs);
-        var cc: Cond = .e;
-        switch (x.op) {
-            .eq, .ne => {
-                self.a.alu_rr(.xor, .d, .rdx, .rdx);
-                for i in [0..h.limbs) {
-                    self.a.load(.q, .rax, self.limb(lhs, i as u32));
-                    self.a.alu_rm(.xor, .q, .rax, self.limb(rhs, i as u32));
-                    self.a.alu_rr(.or_, .q, .rdx, .rax);
-                }
-                cc = if (x.op == .eq) .e else .ne;
-            },
-            .lt, .gt, .le, .ge => {
-                if (x.op == .gt or x.op == .le) {
-                    const t = lhs;
-                    lhs = rhs;
-                    rhs = t;
-                }
-                const less = x.op == .lt or x.op == .gt;
-                cc = if (less) (if (h.signed) .l else .b) else (if (h.signed) .ge else .ae);
-                for i in [0..h.limbs) {
-                    self.a.load(.q, .rax, self.limb(lhs, i as u32));
-                    self.a.alu_rm(if (i == 0) .cmp else .sbb, .q, .rax, self.limb(rhs, i as u32));
-                }
-            },
-            else => return self.no_op(#tag_name(x.op)),
-        }
-        self.a.setcc(cc, .rax);
-        self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-        self.put(id, .rax);
-    }
-
-    // 有一边比 128 位宽的整数转换：低处照抄、不够的按源的符号补；checked 的看转完再扩回共同的宽度和原值一样、符号对得上（同 ops.resize）
-    fn resize_huge(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
-        const to = self.int_shape(id) ?? return self.no("operand kind");
-        const src = self.int_shape(from) ?? return self.no("operand kind");
-        if (to.limbs > 16 or src.limbs > 16) return self.no("integer wider than 1024 bits");
-        // 结果
-        if (self.huge(id)) |h| {
-            for i in [0..h.limbs) {
-                try self.get_limb(.rax, from, i as u32);
-                self.a.store(.q, self.limb(self.storage(id), i as u32), .rax);
-            }
-            self.huge_top(self.storage(id), h, null);
-        } else if (self.wide(id) != null) {
-            try self.get_limb(.rax, from, 0);
-            self.put_cell(id, 0, .rax);
-            try self.get_limb(.rax, from, 1);
-            self.put_cell(id, 1, .rax);
-        } else {
-            try self.get_limb(.rax, from, 0);
-            self.extend(.rax, to.bits, to.signed);
-            self.put(id, .rax);
-        }
-        if (!(checked and self.env.checks)) return;
-        const bad = self.panic_label(.plain, "integer cast doesn't fit", span);
-        for i in [0..#max(to.limbs, src.limbs)) {
-            try self.get_limb(.rax, from, i as u32);
-            try self.get_limb(.rcx, id, i as u32);
-            self.a.alu_rr(.cmp, .q, .rax, .rcx);
-            self.a.jcc(.ne, bad);
-        }
-        // 变宽、一样宽时还要看符号（同 ops.resize）：有符号转无符号的源不能是负数，一样宽的无符号转有符号的结果不能是负数。
-        // 变窄的只看上面截完扩回来是不是原样（(0 -% t) as i64 这种回绕出来的负数照样收）
-        if (to.bits >= src.bits and src.signed != to.signed) {
-            if (src.signed) {
-                try self.get_limb(.rax, from, src.limbs - 1);
-            } else if (to.bits == src.bits) {
-                try self.get_limb(.rax, id, to.limbs - 1);
-            } else return;
-            self.a.test_rr(.q, .rax, .rax);
-            self.a.jcc(.s, bad);
-        }
-    }
-
     // 整数值的样子（段数按 64 位一段）
-    fn int_shape(self: *Sel, id: ir.Id) ?Huge {
-        if (self.huge(id)) |h| return h;
-        if (self.wide(id)) |signed| return .{ .bits = 128, .signed, .limbs = 2 };
+    pub fn int_shape(self: *Sel, id: ir.Id) ?Huge {
+        if (huge(self, id)) |h| return h;
+        if (wide(self, id)) |signed| return .{ .bits = 128, .signed, .limbs = 2 };
         const k = self.int_of(id) catch return null;
         return .{ .bits = k.bits, .signed = k.signed, .limbs = 1 };
     }
@@ -2092,7 +1550,7 @@ const Sel = struct {
         switch (self.kinds[id]) {
             .agg => |g| {
                 self.copy_bytes(self.storage(id), m, g.size);
-                self.canon(id);
+                canon(self, id);
             },
             .float => |fl| {
                 self.a.load(if (fl.double) .q else .d, .rax, m);
@@ -2288,8 +1746,8 @@ const Sel = struct {
     // ------------------------------------------------------------ 算术
 
     fn resize(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
-        if (self.huge(id) != null or self.huge(from) != null) return self.resize_huge(id, from, checked, span);
-        if (self.wide(id) != null or self.wide(from) != null) return self.resize_wide(id, from, checked, span);
+        if (huge(self, id) != null or huge(self, from) != null) return resize_huge(self, id, from, checked, span);
+        if (wide(self, id) != null or wide(self, from) != null) return resize_wide(self, id, from, checked, span);
         const fk = try self.int_of(from);
         const tk = try self.int_of(id);
         self.get(.rax, from);
@@ -2310,12 +1768,12 @@ const Sel = struct {
 
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
         if (x.checked) return self.checked_op(id, x, span);
-        if (self.huge(id)) |h| {
+        if (huge(self, id)) |h| {
             const checked = self.env.checks and (x.op == .add or x.op == .sub or x.op == .mul);
             const over: ?Label = if (checked) self.panic_label(.plain, "integer overflow", span) else null;
-            return self.binary_huge(self.storage(id), x, h, over, span);
+            return binary_huge(self, self.storage(id), x, h, over, span);
         }
-        if (self.wide(id)) |signed| return self.binary_wide(id, x, signed, span);
+        if (wide(self, id)) |signed| return binary_wide(self, id, x, signed, span);
         const v = &self.f.values.items[id];
         if (self.kinds[id] == .float) { // 浮点只有加减乘除（同 ops.binop）
             const d = self.kinds[id].float.double;
@@ -2504,10 +1962,10 @@ const Sel = struct {
     // #checked_add / sub / mul：装得下是 some(结果)，溢出是 null（载荷清零）
     fn checked_op(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
         const payload = self.f.values.items[id].ty.data.optional;
-        if (self.huge_of(payload)) |h| { // #checked_add 这些：结果是可选值（载荷在前、有没有的标志在载荷后面）
+        if (huge_of(self, payload)) |h| { // #checked_add 这些：结果是可选值（载荷在前、有没有的标志在载荷后面）
             const over = self.a.label();
             const done = self.a.label();
-            try self.binary_huge(self.storage(id), x, h, over, span);
+            try binary_huge(self, self.storage(id), x, h, over, span);
             self.a.store_imm(.b, self.at(self.storage(id), self.size_of(payload)), 1);
             self.a.jmp(done);
             self.a.bind(over);
@@ -2556,7 +2014,7 @@ const Sel = struct {
     }
 
     fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {
-        if (self.huge(id)) |h| return self.unary_huge(id, x, h, span);
+        if (huge(self, id)) |h| return unary_huge(self, id, x, h, span);
         if (self.kinds[id] == .float) { // 取负：翻符号位（0 变 -0，同 fneg）
             if (x.op != .neg and x.op != .neg_wrap) return self.no("float unary");
             self.get(.rax, x.operand);
@@ -2564,7 +2022,7 @@ const Sel = struct {
             self.put(id, .rax);
             return;
         }
-        if (self.wide(id)) |signed| return self.unary_wide(id, x, signed, span);
+        if (wide(self, id)) |signed| return unary_wide(self, id, x, signed, span);
         const k = try self.int_of(id);
         self.get(.rax, x.operand);
         switch (x.op) {
@@ -2585,8 +2043,8 @@ const Sel = struct {
     }
 
     fn compare(self: *Sel, id: ir.Id, x: ir.Compare) !void {
-        if (self.huge(x.lhs)) |h| return self.compare_huge(id, x, h);
-        if (self.wide(x.lhs)) |signed| return self.compare_wide(id, x, signed);
+        if (huge(self, x.lhs)) |h| return compare_huge(self, id, x, h);
+        if (wide(self, x.lhs)) |signed| return compare_wide(self, id, x, signed);
         if (self.kinds[x.lhs] == .pair and self.f.values.items[x.lhs].ty.data == .slice) { // []const u8 的 == / !=：长度一样再按字节比（同 ops.str_equal）
             if (x.op != .eq and x.op != .ne) return self.no("slice ordering");
             const done = self.a.label();
@@ -2655,7 +2113,7 @@ const Sel = struct {
                 copy_at += bytes(k) as i32;
                 continue;
             }
-            if (self.wide(arg) != null and !cur.two_left()) return self.no("128-bit argument on the stack");
+            if (wide(self, arg) != null and !cur.two_left()) return self.no("128-bit argument on the stack");
             for i in [0..cells(k)) {
                 const float = i == 0 and k == .pair and k.pair.fa != null;
                 places.push(.{ .id = arg, .cell = i as u32, .at = if (float) cur.next_float() else cur.next() });
@@ -2680,11 +2138,11 @@ const Sel = struct {
     }
 
     fn call(self: *Sel, id: ir.Id, x: ir.Call) !void {
-        if (c_target(x)) return self.c_call(x, if (self.kinds[id] == .none) null else id);
+        if (c_target(x)) return c_call(self, x, if (self.kinds[id] == .none) null else id);
         try self.emit_call(x, if (self.kinds[id] == .agg) id else null);
         switch (self.kinds[id]) {
             .none => {},
-            .agg => self.canon(id), // 聚合的结果被调的直接写进了 id 的存储（sret）
+            .agg => canon(self, id), // 聚合的结果被调的直接写进了 id 的存储（sret）
             .int => |k| {
                 self.extend(.rax, k.bits, k.signed);
                 self.put(id, .rax);
@@ -2735,264 +2193,6 @@ const Sel = struct {
 
     // ------------------------------------------------------------ C 的调用约定：照 cconv 的分类放（同 LLVM 那边 bir.call 走的 cabi.c_call）。
     // 值按 C 的布局在内存里的样子（c_image）分段读进寄存器 / 压栈；按地址传的先拷一份进副本区；结果按段从 rax、rdx、xmm0、xmm1 写回去
-
-    // 实参、结果在 C 里的样子：聚合是它的存储；一个格的标量是它的格（小端：低处就是值）；切片、接口、Fn 的两个格正好是 C 的 { 指针, 指针 }
-    fn c_image(self: *Sel, id: ir.Id) !Mem {
-        switch (self.kinds[id]) {
-            .agg => return self.storage(id),
-            .int, .float => return self.cell(id, 0),
-            .pair => {
-                const t = self.f.values.items[id].ty;
-                if (t.data == .slice or t.data == .interface_ or t.data == .closure) return self.cell(id, 0);
-                return self.no("C value of a pair kind");
-            },
-            else => return self.no("C value kind"),
-        }
-    }
-
-    // 一个参数 / 返回值按 cabi 的分类拆成的几段（direct / extend 的；拆开传的记录一段一段的，别的就一段）
-    fn c_parts(self: *Sel, a: cconv.Arg, out: *ArenaList(CPart)) !void {
-        if (a.pad != null) return self.no("C argument padding");
-        const c = a.coerce ?? return self.no("C argument without a type");
-        switch (c) {
-            .one => |p| out.push(try self.c_part(p, 0)),
-            .record => |r| {
-                if (r.packed) return self.no("packed C record");
-                var off: u32 = 0;
-                for p in r.parts {
-                    if (cconv.is_padding(a.padded, p)) {
-                        off += p.pad as u32;
-                        continue;
-                    }
-                    var part = try self.c_part(p, 0);
-                    off = mem.align_forward(off, part.align) as u32;
-                    part.off = off;
-                    out.push(part);
-                    off += part.size;
-                }
-            },
-            .array => return self.no("C array coercion"),
-        }
-    }
-
-    fn c_part(self: *Sel, p: cconv.Part, off: u32) !CPart {
-        switch (p) {
-            .scalar => |s| switch (s) {
-                .ptr => return .{ .off, .size = 8, .align = 8 },
-                .int => |bits| {
-                    if (bits > 64) return self.no("C integer wider than 64 bits");
-                    const size = (bits + 7) / 8;
-                    var al: u32 = 1;
-                    while (al < size) al *= 2;
-                    return .{ .off, .size, .align = al };
-                },
-                .float => |k| return self.c_float(k, off),
-            },
-            .value, .mem => |t| {
-                if (t.data == .float) return self.c_float(t.data.float, off);
-                if (cells(try self.kind_of(t)) != 1) return self.no("C value part kind");
-                const size = self.size_of(t);
-                return .{ .off, .size, .align = #max(self.align_of(t), 1) };
-            },
-            else => return self.no("C part kind"),
-        }
-    }
-
-    fn c_float(self: *Sel, k: types.FloatKind, off: u32) !CPart {
-        return switch (k) {
-            .f32 => .{ .off, .size = 4, .align = 4, .float = false },
-            .f64 => .{ .off, .size = 8, .align = 8, .float = true },
-            else => self.no("C float kind"),
-        };
-    }
-
-    // 帧里要留的（宽松的上界）：出参区，按地址传的副本和放结果的临时区
-    fn c_needs(self: *Sel, c: ir.Call) CNeeds {
-        const ft = c.sig.data.function;
-        var stack: u32 = 8 * ((c.args.len as u32) + 1);
-        var scratch: u32 = 0;
-        for p in ft.params {
-            const n = mem.align_forward(self.size_of(p), 16) as u32;
-            stack += n;
-            scratch += n;
-        }
-        if (ft.ret.data != .void_ and ft.ret.data != .noreturn) scratch += mem.align_forward(self.size_of(ft.ret), 16) as u32;
-        return .{ .stack, .scratch };
-    }
-
-    fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
-        const ft = x.sig.data.function;
-        const l = cconv.classify_sig(&self.env.cconv, x.sig, x.variadic) ?? return self.no("C signature");
-        var cur = ArgCursor{ .windows = self.env.windows };
-        var items = self.arena.list(CItem);
-        var scratch = self.copies; // 副本区：按地址传的参数的副本，再后面是放结果的临时区
-        // 结果经 sret：聚合的直接写进它的存储，别的（切片这些）先写临时区再拷回去
-        var ret_at: ?Mem = null;
-        if (l.ret.kind == .indirect) {
-            const r = result ?? return self.no("C result without a value");
-            var dst = Mem.at(.rbp, scratch);
-            if (self.kinds[r] == .agg) {
-                dst = self.storage(r);
-            } else {
-                scratch += mem.align_forward(self.size_of(ft.ret), 16) as i32;
-            }
-            ret_at = dst;
-            items.push(.{ .src = dst, .addr = true, .at = cur.next() });
-        }
-        var parts = self.arena.list(CPart);
-        for arg, i in x.args, [0..) {
-            if (i >= ft.params.len) { // 变参多给的：检查时按 C 的默认提升做好了，一个格的照常传（Win64 上浮点在整数寄存器里也放一份）
-                const k = self.kinds[arg];
-                if (k == .float) {
-                    const at = cur.next_float();
-                    const dup: ?Reg = if (self.env.windows and at == .xmm) win_args[at.xmm as usize] else null;
-                    items.push(.{ .src = self.cell(arg, 0), .float = k.float.double, .at, .dup });
-                } else if (cells(k) == 1) {
-                    items.push(.{ .src = self.cell(arg, 0), .at = cur.next() });
-                } else return self.no("variadic argument kind");
-                continue;
-            }
-            const a = l.args[i];
-            switch (a.kind) {
-                .ignore => {},
-                .indirect => {
-                    const size = self.size_of(ft.params[i]);
-                    const src = try self.c_image(arg);
-                    if (a.byval) { // SysV：整个按值压栈（按它的对齐，至少 8）
-                        const slot = cur.block(size, #max(a.align, 8));
-                        items.push(.{ .src, .at = .{ .stack = slot }, .block = size });
-                    } else { // Win64：调用方拷一份，传副本的地址
-                        const copy = Mem.at(.rbp, scratch);
-                        self.copy_bytes(copy, src, size);
-                        scratch += mem.align_forward(size, 16) as i32;
-                        items.push(.{ .src = copy, .addr = true, .at = cur.next() });
-                    }
-                },
-                .direct, .extend => {
-                    const src = try self.c_image(arg);
-                    const whole = self.kinds[arg] == .int; // 一个格的整数：整格读（已按自己的符号扩展到 64 位，extend 的不用再扩）
-                    parts.clear();
-                    try self.c_parts(a, &parts);
-                    for p in parts.items() {
-                        const at = if (p.float != null) cur.next_float() else cur.next();
-                        items.push(.{ .src = self.at(src, p.off), .size = if (whole) 8 else p.size, .float = p.float, .at });
-                    }
-                },
-            }
-        }
-        // 先放栈上的（经 rax 中转；整块的拷，大的调 memcpy），再放寄存器：参数寄存器里不放别的
-        const shadow: i32 = if (self.env.windows) 32 else 0;
-        for it in items.items() {
-            if (it.at != .stack) continue;
-            const dst = Mem.at(.rsp, shadow + (it.at.stack * 8) as i32);
-            if (it.block != 0) {
-                self.copy_bytes(dst, it.src, it.block);
-            } else if (it.addr) {
-                self.a.lea(.rax, it.src);
-                self.a.store(.q, dst, .rax);
-            } else {
-                self.load_bytes(.rax, it.src, it.size);
-                self.a.store(.q, dst, .rax);
-            }
-        }
-        for it in items.items() {
-            switch (it.at) {
-                .reg => |r| if (it.addr) self.a.lea(r, it.src) else self.load_bytes(r, it.src, it.size),
-                .xmm => |xr| {
-                    self.a.fload(it.float.!, xr, it.src);
-                    if (it.dup) |r| self.a.load(.q, r, it.src);
-                },
-                .stack => {},
-            }
-        }
-        if (x.variadic and !self.env.windows) self.a.mov_ri(.d, .rax, #min(cur.used_xmm, 8) as i64); // al：用了几个 xmm 寄存器
-        switch (x.target) {
-            .direct => |callee| self.a.call(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee))),
-            .indirect => |fp| {
-                self.get(.r11, fp);
-                self.a.call_r(.r11);
-            },
-            else => return self.no("C call target"),
-        }
-        const r = result ?? return;
-        switch (l.ret.kind) {
-            .ignore => {},
-            .indirect => {
-                if (self.kinds[r] == .agg) {
-                    self.canon(r);
-                } else {
-                    self.copy_bytes(try self.c_image(r), ret_at.!, self.size_of(ft.ret));
-                    self.c_normalize(r);
-                }
-            },
-            .direct, .extend => {
-                const dst = try self.c_image(r);
-                parts.clear();
-                try self.c_parts(l.ret, &parts);
-                var ints: u32 = 0;
-                var sse: u32 = 0;
-                for p in parts.items() {
-                    if (p.float) |d| {
-                        self.a.fstore(d, self.at(dst, p.off), if (sse == 0) .xmm0 else .xmm1);
-                        sse += 1;
-                    } else {
-                        const src: Reg = if (ints == 0) .rax else .rdx;
-                        if (self.kinds[r] == .int) self.a.store(.q, dst, src) else self.store_bytes(self.at(dst, p.off), src, p.size);
-                        ints += 1;
-                    }
-                }
-                if (ints > 2 or sse > 2) return self.no("C result in more than two registers");
-                self.c_normalize(r);
-            },
-        }
-    }
-
-    // C 写回来的整数：高处没有定义（返回 bool 只管 al），按值的类型规整
-    fn c_normalize(self: *Sel, id: ir.Id) void {
-        switch (self.kinds[id]) {
-            .int => |k| {
-                self.a.load(.q, .rax, self.cell(id, 0));
-                self.extend(.rax, k.bits, k.signed);
-                self.put(id, .rax);
-            },
-            .agg => self.canon(id),
-            else => {},
-        }
-    }
-
-    // 从 m 读 size 个字节（零扩展）进 r：1、2、4、8 一条指令，别的从高到低一个字节一个字节拼（经 r11）
-    fn load_bytes(self: *Sel, r: Reg, m: Mem, size: u32) void {
-        switch (size) {
-            1 => self.a.movzx(.d, .b, r, .{ .mem = m }),
-            2 => self.a.movzx(.d, .w, r, .{ .mem = m }),
-            4 => self.a.load(.d, r, m),
-            8 => self.a.load(.q, r, m),
-            else => {
-                self.a.alu_rr(.xor, .d, r, r);
-                var i = size;
-                while (i > 0) {
-                    i -= 1;
-                    self.a.shift_ri(.shl, .q, r, 8);
-                    self.a.movzx(.d, .b, .r11, .{ .mem = self.at(m, i) });
-                    self.a.alu_rr(.or_, .q, r, .r11);
-                }
-            },
-        }
-    }
-
-    // r 的低 size 个字节写到 m（r 会被改掉）
-    fn store_bytes(self: *Sel, m: Mem, r: Reg, size: u32) void {
-        switch (size) {
-            1 => self.a.store(.b, m, r),
-            2 => self.a.store(.w, m, r),
-            4 => self.a.store(.d, m, r),
-            8 => self.a.store(.q, m, r),
-            else => for i in [0..size) {
-                self.a.store(.b, self.at(m, i as u32), r);
-                self.a.shift_ri(.shr, .q, r, 8);
-            },
-        }
-    }
 
     // #expect：调 bs_expect*(ok, error.expect_failed, 源码, [左边, 比较, 右边,] 文件, 行)，结果是错误编号（同 ops.emit_assertion）
     fn assertion(self: *Sel, id: ir.Id, ok: ir.Id, kind: hir.ExpectKind, text: []const u8, span: Span) !void {
@@ -3516,7 +2716,7 @@ const Sel = struct {
             },
             .ret_void => self.a.jmp(self.exit),
             .call_exit => |c| {
-                if (c_target(c)) try self.c_call(c, null) else try self.emit_call(c, null);
+                if (c_target(c)) try c_call(self, c, null) else try self.emit_call(c, null);
                 self.a.ud2();
             },
             .unreachable_, .trap => self.a.ud2(),
@@ -3546,31 +2746,22 @@ const At = union(enum) { reg: Reg, xmm: Xmm, stack: u32 };
 const Place = struct { id: ir.Id, cell: u32, at: At, copy: ?i32 = null }; // copy：聚合实参的副本（传它的地址）
 
 // C 的调用：一个参数 / 返回值按分类拆出来的一段（在值的样子里的偏移、几个字节；浮点的放 xmm：double 与否）
-const CPart = struct { off: u32, size: u32, align: u32, float: ?bool = null };
+pub const CPart = struct { off: u32, size: u32, align: u32, float: ?bool = null };
 // 放一段实参：从 src 读 size 个字节（addr：传 src 的地址），放进 at；block 不是 0 时整块拷到栈上（SysV 的按值压栈）；
 // dup：Win64 变参的浮点在整数寄存器里也放一份
-const CItem = struct { src: Mem, addr: bool = false, size: u32 = 8, float: ?bool = null, at: At, block: u32 = 0, dup: ?Reg = null };
-const CNeeds = struct { stack: u32, scratch: u32 };
+pub const CItem = struct { src: Mem, addr: bool = false, size: u32 = 8, float: ?bool = null, at: At, block: u32 = 0, dup: ?Reg = null };
+pub const CNeeds = struct { stack: u32, scratch: u32 };
 // 调运行时的函数的一个参数（rt_call）
 const RtArg = union(enum) { cell: struct { id: ir.Id, cell: u32 = 0 }, double: ir.Id, imm: i64, addr: Mem };
 
-// 调的是不是按 C 的约定（extern 的函数、函数指针）
-fn c_target(x: ir.Call) bool {
-    return switch (x.target) {
-        .direct => |callee| callee.is_extern,
-        .indirect => true,
-        else => false,
-    };
-}
-
 // SysV：整数类的、浮点的各数各的（6 个、8 个）；Win64 按位置（第 i 个参数用第 i 个寄存器，整数的或 xmm 的，共 4 个）
-const ArgCursor = struct {
+pub const ArgCursor = struct {
     windows: bool,
     used: usize = 0,
     used_xmm: usize = 0,
     stacked: u32 = 0,
 
-    fn next(self: *ArgCursor) At {
+    pub fn next(self: *ArgCursor) At {
         const regs: []const Reg = if (self.windows) &win_args else &sysv_args;
         if (self.used < regs.len) {
             self.used += 1;
@@ -3582,12 +2773,12 @@ const ArgCursor = struct {
     }
 
     // 还有两个整数寄存器（128 位的整数两半都放寄存器；Win64 按地址传，先不做）
-    fn two_left(self: *ArgCursor) bool {
+    pub fn two_left(self: *ArgCursor) bool {
         return !self.windows and self.used + 2 <= sysv_args.len;
     }
 
     // 整块压栈的（SysV 的按值传的聚合）：按 align 对齐的起点（第几格），占 size 向上取整到 8 的格
-    fn block(self: *ArgCursor, size: u32, align: u32) u32 {
+    pub fn block(self: *ArgCursor, size: u32, align: u32) u32 {
         const per = align / 8;
         if (per > 1) self.stacked = mem.align_forward(self.stacked, per) as u32;
         const at = self.stacked;
@@ -3595,7 +2786,7 @@ const ArgCursor = struct {
         return at;
     }
 
-    fn next_float(self: *ArgCursor) At {
+    pub fn next_float(self: *ArgCursor) At {
         const limit: usize = if (self.windows) 4 else 8;
         const i = if (self.windows) self.used else self.used_xmm;
         if (i < limit) {

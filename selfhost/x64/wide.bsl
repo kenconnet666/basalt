@@ -1,0 +1,550 @@
+// 宽整数：128 位（Windows 上）和更宽的整数按几个 64 位的 limb 放在栈上——读写、改宽度、运算、比较；乘除和移位调 std 的 bs_wide_*（soft_int_abi.bsl）。
+// 从 select.bsl 拆出来的一组 Sel 的操作：收 self: *Sel 的函数，同一个文件夹里 pub 的直接看得见
+
+import basalt.bir.ir;
+import basalt.front.types;
+import basalt.front.types.{Type};
+import basalt.front.checker.{Span};
+import .encode.{Asm, Reg, Mem, Cond, Label};
+
+// 是 128 位的整数时给出有没有符号
+pub fn wide(self: *Sel, id: ir.Id) ?bool {
+    const t = self.f.values.items[id].ty;
+    if (self.kinds[id] != .pair or (t.data != .int and t.data != .enum_)) return null;
+    return self.kinds[id].pair.b.signed;
+}
+
+// 一个 128 位的值读进 lo、hi；只有 64 位的按自己的符号扩展
+pub fn get_wide(self: *Sel, lo: Reg, hi: Reg, id: ir.Id) void {
+    self.get_cell(lo, id, 0);
+    if (self.kinds[id] == .pair) {
+        self.get_cell(hi, id, 1);
+    } else {
+        const k = self.kinds[id].int;
+        self.a.mov_rr(.q, hi, lo);
+        if (k.signed) self.a.shift_ri(.sar, .q, hi, 63) else self.a.alu_rr(.xor, .d, hi, hi);
+    }
+}
+
+pub fn put_wide(self: *Sel, id: ir.Id, lo: Reg, hi: Reg) void {
+    self.put_cell(id, 0, lo);
+    self.put_cell(id, 1, hi);
+}
+
+// 128 位和别的整数之间（同 ops.resize：截断的看扩回来是不是原值，符号不同的看是不是负数）
+pub fn resize_wide(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
+    const msg = "integer cast doesn't fit";
+    const checks = checked and self.env.checks;
+    if (self.kinds[from] != .pair and self.kinds[from] != .int) return self.no("operand kind");
+    const fs = if (wide(self, from)) |s| s else self.kinds[from].int.signed;
+    get_wide(self, .rax, .rdx, from);
+    if (wide(self, id)) |ts| { // 扩到 128 位，或者 128 位之间换符号
+        if (checks and fs != ts) {
+            self.a.test_rr(.q, .rdx, .rdx);
+            self.a.jcc(.s, self.panic_label(.plain, msg, span));
+        }
+        put_wide(self, id, .rax, .rdx);
+        return;
+    }
+    const tk = try self.int_of(id);
+    if (checks) { // 截完再扩回 128 位要等于原值（按目标的符号扩）；源有符号、目标无符号时负数的高半不是 0，一样查得出
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.extend(.rcx, tk.bits, tk.signed);
+        self.a.alu_rr(.cmp, .q, .rcx, .rax);
+        self.a.jcc(.ne, self.panic_label(.plain, msg, span));
+        if (tk.signed) self.a.shift_ri(.sar, .q, .rcx, 63) else self.a.alu_rr(.xor, .d, .rcx, .rcx);
+        self.a.alu_rr(.cmp, .q, .rcx, .rdx);
+        self.a.jcc(.ne, self.panic_label(.plain, msg, span));
+        if (fs and !tk.signed) { // 有符号的 -1 截成 u64：两半都是全 1，上面查不出
+            self.a.test_rr(.q, .rdx, .rdx);
+            self.a.jcc(.s, self.panic_label(.plain, msg, span));
+        }
+    }
+    self.extend(.rax, tk.bits, tk.signed);
+    self.put(id, .rax);
+}
+
+pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span) !void {
+    const checks = self.env.checks;
+    const over = "integer overflow";
+    // 左边 rax:rdx，右边 rcx:r8
+    get_wide(self, .rax, .rdx, x.lhs);
+    get_wide(self, .rcx, .r8, x.rhs);
+    switch (x.op) {
+        .add, .sub, .add_wrap, .sub_wrap => {
+            const sub = x.op == .sub or x.op == .sub_wrap;
+            self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
+            self.a.alu_rr(if (sub) .sbb else .adc, .q, .rdx, .r8);
+            if ((x.op == .add or x.op == .sub) and checks) self.a.jcc(if (signed) .o else .b, self.panic_label(.plain, over, span));
+        },
+        .band, .bor, .bxor => {
+            const op: Asm.Alu = switch (x.op) {
+                .band => .and_,
+                .bor => .or_,
+                else => .xor,
+            };
+            self.a.alu_rr(op, .q, .rax, .rcx);
+            self.a.alu_rr(op, .q, .rdx, .r8);
+        },
+        .mul_wrap => mul_wide(self, null),
+        .mul => {
+            if (!checks) {
+                mul_wide(self, null);
+            } else {
+                const bad = self.panic_label(.plain, over, span);
+                if (signed) mul_wide_signed(self, bad) else mul_wide(self, bad);
+            }
+        },
+        .div, .rem => { // 除以 0 所有档都查；调 __divti3 这几个（std.core.math.soft_int_abi；有符号的 MIN / -1 按回绕）。Windows 上的 128 位走 binary_huge
+            self.a.mov_rr(.q, .r9, .rcx);
+            self.a.alu_rr(.or_, .q, .r9, .r8);
+            self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
+            self.a.mov_rr(.q, .rdi, .rax);
+            self.a.mov_rr(.q, .rsi, .rdx);
+            self.a.mov_rr(.q, .rdx, .rcx);
+            self.a.mov_rr(.q, .rcx, .r8);
+            const f = if (x.op == .div) (if (signed) "__divti3" else "__udivti3") else (if (signed) "__modti3" else "__umodti3");
+            self.a.call(self.env.module.symbol(f));
+        },
+        .shl, .shr => {
+            // 移位量按无符号看：debug 档 >= 128 panic，不然取模 128（同 ops.binop）
+            if (checks) {
+                self.a.test_rr(.q, .r8, .r8);
+                self.a.jcc(.ne, self.panic_label(.plain, "shift amount is too large", span));
+                self.a.alu_ri(.cmp, .q, .rcx, 128);
+                self.a.jcc(.ae, self.panic_label(.plain, "shift amount is too large", span));
+            }
+            // shld / shrd 和 shl / shr 只认 cl 的低 6 位：移 64 位以上时再把一半挪过去
+            const done = self.a.label();
+            if (x.op == .shl) {
+                self.a.shld_cl(.q, .rdx, .rax);
+                self.a.shift_cl(.shl, .q, .rax);
+                self.a.alu_ri(.and_, .d, .rcx, 64);
+                self.a.jcc(.e, done);
+                self.a.mov_rr(.q, .rdx, .rax);
+                self.a.alu_rr(.xor, .d, .rax, .rax);
+            } else {
+                self.a.shrd_cl(.q, .rax, .rdx);
+                self.a.shift_cl(if (signed) .sar else .shr, .q, .rdx);
+                self.a.alu_ri(.and_, .d, .rcx, 64);
+                self.a.jcc(.e, done);
+                self.a.mov_rr(.q, .rax, .rdx);
+                if (signed) self.a.shift_ri(.sar, .q, .rdx, 63) else self.a.alu_rr(.xor, .d, .rdx, .rdx);
+            }
+            self.a.bind(done);
+        },
+        else => return self.no_op(x.name()),
+    }
+    put_wide(self, id, .rax, .rdx);
+}
+
+// rax:rdx × rcx:r8 的低 128 位放回 rax:rdx。over 不是 null 时按无符号查溢出（两个高半都不是 0、交叉项或者进位出了 128 位就跳过去）
+pub fn mul_wide(self: *Sel, over: ?Label) void {
+    self.a.mov_rr(.q, .r9, .rax); // a.lo
+    self.a.mov_rr(.q, .r10, .rdx); // a.hi
+    self.a.mov_rr(.q, .r11, .rcx); // b.lo
+    if (over) |bad| {
+        // 交叉项 a.hi * b.lo + a.lo * b.hi 只能有一个不是 0，而且不能超过 64 位
+        const a_low = self.a.label();
+        const cross = self.a.label();
+        self.a.alu_rr(.xor, .d, .rsi, .rsi);
+        self.a.test_rr(.q, .r10, .r10);
+        self.a.jcc(.e, a_low);
+        self.a.test_rr(.q, .r8, .r8);
+        self.a.jcc(.ne, bad);
+        self.a.mov_rr(.q, .rax, .r10);
+        self.a.unary(.mul, .q, .{ .reg = 11 });
+        self.a.jcc(.o, bad);
+        self.a.mov_rr(.q, .rsi, .rax);
+        self.a.jmp(cross);
+        self.a.bind(a_low);
+        self.a.test_rr(.q, .r8, .r8);
+        self.a.jcc(.e, cross);
+        self.a.mov_rr(.q, .rax, .r9);
+        self.a.unary(.mul, .q, .{ .reg = 8 });
+        self.a.jcc(.o, bad);
+        self.a.mov_rr(.q, .rsi, .rax);
+        self.a.bind(cross);
+        self.a.mov_rr(.q, .rax, .r9);
+        self.a.unary(.mul, .q, .{ .reg = 11 });
+        self.a.alu_rr(.add, .q, .rdx, .rsi);
+        self.a.jcc(.b, bad);
+        return;
+    }
+    self.a.mov_rr(.q, .rsi, .r9);
+    self.a.imul_rr(.q, .rsi, .r8); // a.lo * b.hi
+    self.a.imul_rr(.q, .r10, .r11); // a.hi * b.lo
+    self.a.alu_rr(.add, .q, .rsi, .r10);
+    self.a.mov_rr(.q, .rax, .r9);
+    self.a.unary(.mul, .q, .{ .reg = 11 });
+    self.a.alu_rr(.add, .q, .rdx, .rsi);
+}
+
+// 有符号的：两边取绝对值按无符号乘（查溢出），积的符号是两边符号的异或；负的积的绝对值最大 2^127，正的最大 2^127 - 1
+pub fn mul_wide_signed(self: *Sel, bad: Label) void {
+    self.a.mov_rr(.q, .rdi, .rdx);
+    self.a.alu_rr(.xor, .q, .rdi, .r8); // 符号位是积的符号
+    abs_wide(self, .rax, .rdx);
+    abs_wide(self, .rcx, .r8);
+    mul_wide(self, bad);
+    const neg = self.a.label();
+    const done = self.a.label();
+    self.a.test_rr(.q, .rdi, .rdi);
+    self.a.jcc(.s, neg);
+    self.a.test_rr(.q, .rdx, .rdx);
+    self.a.jcc(.s, bad);
+    self.a.jmp(done);
+    self.a.bind(neg);
+    neg_wide(self, .rax, .rdx);
+    // 取负以后应当是负数或者 0：符号位是 0 又不是 0 的，是绝对值超过了 2^127
+    self.a.test_rr(.q, .rdx, .rdx);
+    self.a.jcc(.s, done);
+    self.a.mov_rr(.q, .r9, .rax);
+    self.a.alu_rr(.or_, .q, .r9, .rdx);
+    self.a.jcc(.ne, bad);
+    self.a.bind(done);
+}
+
+pub fn neg_wide(self: *Sel, lo: Reg, hi: Reg) void {
+    self.a.unary(.neg, .q, .{ .reg = lo as u8 });
+    self.a.alu_ri(.adc, .q, hi, 0);
+    self.a.unary(.neg, .q, .{ .reg = hi as u8 });
+}
+
+pub fn abs_wide(self: *Sel, lo: Reg, hi: Reg) void {
+    const done = self.a.label();
+    self.a.test_rr(.q, hi, hi);
+    self.a.jcc(.ns, done);
+    neg_wide(self, lo, hi);
+    self.a.bind(done);
+}
+
+pub fn unary_wide(self: *Sel, id: ir.Id, x: ir.Unary, signed: bool, span: Span) !void {
+    get_wide(self, .rax, .rdx, x.operand);
+    switch (x.op) {
+        .bnot => {
+            self.a.unary(.not, .q, .{ .reg = 0 });
+            self.a.unary(.not, .q, .{ .reg = 2 });
+        },
+        .neg, .neg_wrap => {
+            if (x.op == .neg and self.env.checks) { // 有符号的最小值取负溢出；无符号的只有 0 能取负
+                if (!signed) return self.no("negating an unsigned 128-bit integer");
+                const ok = self.a.label();
+                self.a.mov_ri(.q, .rcx, #bit_cast(i64, 0x8000000000000000 as u64));
+                self.a.alu_rr(.cmp, .q, .rdx, .rcx);
+                self.a.jcc(.ne, ok);
+                self.a.test_rr(.q, .rax, .rax);
+                self.a.jcc(.e, self.panic_label(.plain, "integer overflow", span));
+                self.a.bind(ok);
+            }
+            neg_wide(self, .rax, .rdx);
+        },
+        else => return self.no("128-bit unary"),
+    }
+    put_wide(self, id, .rax, .rdx);
+}
+
+// == / != 看两半异或以后是不是都是 0；< 是 lo 相减再带借位减 hi 以后的标志（> 换两边，<= / >= 是反过来的 <）
+pub fn compare_wide(self: *Sel, id: ir.Id, x: ir.Compare, signed: bool) !void {
+    var lhs = x.lhs;
+    var rhs = x.rhs;
+    var cc: Cond = .e;
+    switch (x.op) {
+        .eq, .ne => {
+            get_wide(self, .rax, .rdx, lhs);
+            get_wide(self, .rcx, .r8, rhs);
+            self.a.alu_rr(.xor, .q, .rax, .rcx);
+            self.a.alu_rr(.xor, .q, .rdx, .r8);
+            self.a.alu_rr(.or_, .q, .rax, .rdx);
+            cc = if (x.op == .eq) .e else .ne;
+        },
+        .lt, .gt, .le, .ge => {
+            if (x.op == .gt or x.op == .le) {
+                lhs = x.rhs;
+                rhs = x.lhs;
+            }
+            const less = x.op == .lt or x.op == .gt;
+            cc = if (less) (if (signed) .l else .b) else (if (signed) .ge else .ae);
+            get_wide(self, .rax, .rdx, lhs);
+            get_wide(self, .rcx, .r8, rhs);
+            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+            self.a.alu_rr(.sbb, .q, .rdx, .r8);
+        },
+        else => return self.no("128-bit comparison"),
+    }
+    self.a.setcc(cc, .rax);
+    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+    self.put(id, .rax);
+}
+
+pub fn huge_of(self: *Sel, t: *Type) ?Huge {
+    if (t.data != .int and t.data != .enum_) return null;
+    const info = types.int_repr(t).!.data.int;
+    if (info.bits < 128 or (info.bits == 128 and !self.env.windows)) return null;
+    return .{ .bits = info.bits, .signed = info.is_signed, .limbs = (info.bits + 63) / 64 };
+}
+
+pub fn huge(self: *Sel, id: ir.Id) ?Huge {
+    if (self.kinds[id] != .agg) return null;
+    return huge_of(self, self.f.values.items[id].ty);
+}
+
+pub fn limb(self: *Sel, m: Mem, i: u32) Mem {
+    return self.at(m, i * 8);
+}
+
+// x 的第 i 段读进 r（任何整数都行：段数不够的按自己的符号补）。会动标志位，不能放在进位链里
+pub fn get_limb(self: *Sel, r: Reg, x: ir.Id, i: u32) !void {
+    if (huge(self, x)) |h| {
+        self.a.load(.q, r, limb(self, self.storage(x), #min(i, h.limbs - 1)));
+        if (i >= h.limbs) fill(self, r, h.signed);
+        return;
+    }
+    if (wide(self, x)) |signed| {
+        self.get_cell(r, x, #min(i, 1));
+        if (i >= 2) fill(self, r, signed);
+        return;
+    }
+    const k = try self.int_of(x);
+    self.get(r, x);
+    if (i >= 1) fill(self, r, k.signed);
+}
+
+// r 换成 r 的符号铺满（无符号的是 0）
+pub fn fill(self: *Sel, r: Reg, signed: bool) void {
+    if (signed) self.a.shift_ri(.sar, .q, r, 63) else self.a.alu_rr(.xor, .d, r, r);
+}
+
+// 从别处来的值（读内存、收参数、调用的结果）：LLVM 写 iN 只写 N/8 向上取整个字节（i200 写 25 个），最高段多出来的字节是没定义的，
+// 先规整（这边自己算出来的、写出去的都是规整的）
+pub fn canon(self: *Sel, id: ir.Id) void {
+    if (huge(self, id)) |h| huge_top(self, self.storage(id), h, null);
+}
+
+// 最高段规整成 bits 位（不是 64 的整数倍时）：over 不是 null 时装不下就跳过去（不然按回绕截掉）
+pub fn huge_top(self: *Sel, dst: Mem, h: Huge, over: ?Label) void {
+    const rest = h.bits % 64;
+    if (rest == 0) return;
+    const top = limb(self, dst, h.limbs - 1);
+    self.a.load(.q, .rax, top);
+    self.a.mov_rr(.q, .rcx, .rax);
+    self.extend(.rcx, rest, h.signed);
+    if (over) |l| {
+        self.a.alu_rr(.cmp, .q, .rcx, .rax);
+        self.a.jcc(.ne, l);
+    }
+    self.a.store(.q, top, .rcx);
+}
+
+// dst = lhs op rhs；over 不是 null 时查溢出（加、减、乘）
+pub fn binary_huge(self: *Sel, dst: Mem, x: ir.Binary, h: Huge, over: ?Label, span: Span) !void {
+    if (h.limbs > 16) return self.no("integer wider than 1024 bits");
+    const lhs = self.storage(x.lhs);
+    switch (x.op) {
+        .add, .sub, .add_wrap, .sub_wrap => {
+            if (huge(self, x.rhs) == null) return self.no("operand kind");
+            const sub = x.op == .sub or x.op == .sub_wrap;
+            const rhs = self.storage(x.rhs);
+            for i in [0..h.limbs) {
+                const at = i as u32;
+                self.a.load(.q, .rax, limb(self, lhs, at));
+                self.a.load(.q, .rcx, limb(self, rhs, at));
+                const op: Asm.Alu = if (sub) (if (at == 0) .sub else .sbb) else (if (at == 0) .add else .adc);
+                self.a.alu_rr(op, .q, .rax, .rcx);
+                self.a.store(.q, limb(self, dst, at), .rax); // mov 不动标志位：进位接着传
+            }
+            if (over) |l| if (h.bits % 64 == 0) self.a.jcc(if (h.signed) .o else .b, l);
+            huge_top(self, dst, h, over);
+        },
+        .band, .bor, .bxor => { // 两边都是规整的，结果也是
+            if (huge(self, x.rhs) == null) return self.no("operand kind");
+            const op: Asm.Alu = switch (x.op) {
+                .band => .and_,
+                .bor => .or_,
+                else => .xor,
+            };
+            const rhs = self.storage(x.rhs);
+            for i in [0..h.limbs) {
+                self.a.load(.q, .rax, limb(self, lhs, i as u32));
+                self.a.load(.q, .rcx, limb(self, rhs, i as u32));
+                self.a.alu_rr(op, .q, .rax, .rcx);
+                self.a.store(.q, limb(self, dst, i as u32), .rax);
+            }
+        },
+        .mul, .mul_wrap => {
+            if (huge(self, x.rhs) == null) return self.no("operand kind");
+            wide_call(self, "bs_wide_mul", dst, x.lhs, .{ .addr = x.rhs }, h, 0);
+            if (over) |l| {
+                self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+                self.a.test_rr(.d, .rax, .rax);
+                self.a.jcc(.ne, l);
+            }
+            huge_top(self, dst, h, over);
+        },
+        .div, .rem => { // 除以 0 所有档都查；有符号的 MIN / -1 按回绕（同 128 位的）
+            if (huge(self, x.rhs) == null) return self.no("operand kind");
+            const rhs = self.storage(x.rhs);
+            self.a.load(.q, .rax, limb(self, rhs, 0));
+            for i in [1..h.limbs) { self.a.alu_rm(.or_, .q, .rax, limb(self, rhs, i as u32)); }
+            self.a.test_rr(.q, .rax, .rax);
+            self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
+            wide_call(self, "bs_wide_divmod", dst, x.lhs, .{ .addr = x.rhs }, h, if (x.op == .rem) 1 else 0);
+            huge_top(self, dst, h, null);
+        },
+        .shl, .shr => {
+            // 移位量按无符号看（同 ops.binop）：debug 档 >= 位宽 panic，不然取模
+            const too_large = "shift amount is too large";
+            if (huge(self, x.rhs)) |rh| {
+                if (!self.env.checks) return self.no("unchecked shift by a wide integer");
+                const rhs = self.storage(x.rhs);
+                self.a.load(.q, .rax, limb(self, rhs, 1));
+                for i in [2..rh.limbs) { self.a.alu_rm(.or_, .q, .rax, limb(self, rhs, i as u32)); }
+                self.a.test_rr(.q, .rax, .rax); // 只有两段时上面一条 or 都没有：load 不动标志位
+                self.a.jcc(.ne, self.panic_label(.plain, too_large, span));
+                self.a.load(.q, .rax, limb(self, rhs, 0));
+            } else if (wide(self, x.rhs) != null) {
+                if (!self.env.checks) return self.no("unchecked shift by a 128-bit integer");
+                self.get_cell(.rax, x.rhs, 1);
+                self.a.test_rr(.q, .rax, .rax);
+                self.a.jcc(.ne, self.panic_label(.plain, too_large, span));
+                self.get_cell(.rax, x.rhs, 0);
+            } else {
+                const k = try self.int_of(x.rhs);
+                self.get(.rax, x.rhs);
+                if (k.signed) self.extend(.rax, k.bits, false);
+            }
+            if (self.env.checks) {
+                self.a.alu_ri(.cmp, .q, .rax, h.bits as i32);
+                self.a.jcc(.ae, self.panic_label(.plain, too_large, span));
+            } else {
+                if (h.bits & (h.bits - 1) != 0) return self.no("unchecked shift of an odd-width integer");
+                self.a.alu_ri(.and_, .q, .rax, (h.bits - 1) as i32);
+            }
+            const kind: u32 = if (x.op == .shl) 0 else if (h.signed) 2 else 1;
+            wide_call(self, "bs_wide_shift", dst, x.lhs, .amount, h, kind);
+            huge_top(self, dst, h, null);
+        },
+        else => return self.no_op(x.name()),
+    }
+}
+
+// 调 bs_wide_*(dst, a, b 的地址或者移位量（在 rax 里）, shape)：shape 见 soft_int_abi
+pub fn wide_call(self: *Sel, name: []const u8, dst: Mem, a: ir.Id, b: WideArg, h: Huge, option: u32) void {
+    const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+    switch (b) {
+        .addr => |id| self.a.lea(regs[2], self.storage(id)),
+        .amount => self.a.mov_rr(.q, regs[2], .rax),
+    }
+    self.a.lea(regs[0], dst);
+    self.a.lea(regs[1], self.storage(a));
+    const shape = h.limbs | (if (h.signed) 0x100 else 0) | (option << 9);
+    self.a.mov_ri(.d, regs[3], shape as i64);
+    self.a.call(self.env.module.symbol(name));
+}
+
+pub fn unary_huge(self: *Sel, id: ir.Id, x: ir.Unary, h: Huge, span: Span) !void {
+    const src = self.storage(x.operand);
+    const dst = self.storage(id);
+    switch (x.op) {
+        .bnot => {
+            for i in [0..h.limbs) {
+                self.a.load(.q, .rax, limb(self, src, i as u32));
+                self.a.unary(.not, .q, .{ .reg = 0 });
+                self.a.store(.q, limb(self, dst, i as u32), .rax);
+            }
+            huge_top(self, dst, h, null); // 无符号的：高出 bits 的位翻成了 1
+        },
+        .neg, .neg_wrap => { // ~x + 1，进位逐段传（not 不动标志位）
+            for i in [0..h.limbs) {
+                self.a.load(.q, .rax, limb(self, src, i as u32));
+                self.a.unary(.not, .q, .{ .reg = 0 });
+                self.a.alu_ri(if (i == 0) .add else .adc, .q, .rax, if (i == 0) 1 else 0);
+                self.a.store(.q, limb(self, dst, i as u32), .rax);
+            }
+            // 有符号的最小值取负溢出；无符号的只有 0 能取负（0 取负时最后一段有进位出来）
+            const over: ?Label = if (x.op == .neg and self.env.checks) self.panic_label(.plain, "integer overflow", span) else null;
+            if (over) |l| if (h.bits % 64 == 0) self.a.jcc(if (h.signed) .o else .ae, l);
+            huge_top(self, dst, h, over);
+        },
+        else => return self.no_op(#tag_name(x.op)),
+    }
+}
+
+// == / != 看逐段异或以后都是 0；< 是逐段带借位减以后的标志（同 128 位的）
+pub fn compare_huge(self: *Sel, id: ir.Id, x: ir.Compare, h: Huge) !void {
+    if (huge(self, x.rhs) == null) return self.no("operand kind");
+    var lhs = self.storage(x.lhs);
+    var rhs = self.storage(x.rhs);
+    var cc: Cond = .e;
+    switch (x.op) {
+        .eq, .ne => {
+            self.a.alu_rr(.xor, .d, .rdx, .rdx);
+            for i in [0..h.limbs) {
+                self.a.load(.q, .rax, limb(self, lhs, i as u32));
+                self.a.alu_rm(.xor, .q, .rax, limb(self, rhs, i as u32));
+                self.a.alu_rr(.or_, .q, .rdx, .rax);
+            }
+            cc = if (x.op == .eq) .e else .ne;
+        },
+        .lt, .gt, .le, .ge => {
+            if (x.op == .gt or x.op == .le) {
+                const t = lhs;
+                lhs = rhs;
+                rhs = t;
+            }
+            const less = x.op == .lt or x.op == .gt;
+            cc = if (less) (if (h.signed) .l else .b) else (if (h.signed) .ge else .ae);
+            for i in [0..h.limbs) {
+                self.a.load(.q, .rax, limb(self, lhs, i as u32));
+                self.a.alu_rm(if (i == 0) .cmp else .sbb, .q, .rax, limb(self, rhs, i as u32));
+            }
+        },
+        else => return self.no_op(#tag_name(x.op)),
+    }
+    self.a.setcc(cc, .rax);
+    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+    self.put(id, .rax);
+}
+
+// 有一边比 128 位宽的整数转换：低处照抄、不够的按源的符号补；checked 的看转完再扩回共同的宽度和原值一样、符号对得上（同 ops.resize）
+pub fn resize_huge(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
+    const to = self.int_shape(id) ?? return self.no("operand kind");
+    const src = self.int_shape(from) ?? return self.no("operand kind");
+    if (to.limbs > 16 or src.limbs > 16) return self.no("integer wider than 1024 bits");
+    // 结果
+    if (huge(self, id)) |h| {
+        for i in [0..h.limbs) {
+            try get_limb(self, .rax, from, i as u32);
+            self.a.store(.q, limb(self, self.storage(id), i as u32), .rax);
+        }
+        huge_top(self, self.storage(id), h, null);
+    } else if (wide(self, id) != null) {
+        try get_limb(self, .rax, from, 0);
+        self.put_cell(id, 0, .rax);
+        try get_limb(self, .rax, from, 1);
+        self.put_cell(id, 1, .rax);
+    } else {
+        try get_limb(self, .rax, from, 0);
+        self.extend(.rax, to.bits, to.signed);
+        self.put(id, .rax);
+    }
+    if (!(checked and self.env.checks)) return;
+    const bad = self.panic_label(.plain, "integer cast doesn't fit", span);
+    for i in [0..#max(to.limbs, src.limbs)) {
+        try get_limb(self, .rax, from, i as u32);
+        try get_limb(self, .rcx, id, i as u32);
+        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        self.a.jcc(.ne, bad);
+    }
+    // 变宽、一样宽时还要看符号（同 ops.resize）：有符号转无符号的源不能是负数，一样宽的无符号转有符号的结果不能是负数。
+    // 变窄的只看上面截完扩回来是不是原样（(0 -% t) as i64 这种回绕出来的负数照样收）
+    if (to.bits >= src.bits and src.signed != to.signed) {
+        if (src.signed) {
+            try get_limb(self, .rax, from, src.limbs - 1);
+        } else if (to.bits == src.bits) {
+            try get_limb(self, .rax, id, to.limbs - 1);
+        } else return;
+        self.a.test_rr(.q, .rax, .rax);
+        self.a.jcc(.s, bad);
+    }
+}
