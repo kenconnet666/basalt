@@ -64,21 +64,17 @@ var cpu_model: CpuModel = .{};
 @export("__cpu_features2")
 var cpu_features2: [3]u32 = .{ 0, 0, 0 };
 
-// cpuid(leaf, sub)：eax、ebx、ecx、edx（rbx 是被调用方保存的）
-@naked
+// cpuid(leaf, sub)：eax、ebx、ecx、edx。不写成 naked：参数按约束放进寄存器，两种调用约定（Win64、System V）都对
 fn cpuid(leaf: u32, sub: u32, out: *[4]u32) void {
     #asm(
-        \\movq %rbx, %r10
-        \\movl %ecx, %eax
-        \\movl %edx, %ecx
+        \\movl {0}, %eax
+        \\movl {1}, %ecx
         \\cpuid
-        \\movl %eax, (%r8)
-        \\movl %ebx, 4(%r8)
-        \\movl %ecx, 8(%r8)
-        \\movl %edx, 12(%r8)
-        \\movq %r10, %rbx
-        \\retq
-    );
+        \\movl %eax, ({2})
+        \\movl %ebx, 4({2})
+        \\movl %ecx, 8({2})
+        \\movl %edx, 12({2})
+    , .{ .in = .{ .{ "r", leaf }, .{ "r", sub }, .{ "r", out } }, .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" } });
 }
 
 fn set(f: *[4]u32, n: u32) void {
