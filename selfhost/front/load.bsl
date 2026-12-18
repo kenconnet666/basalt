@@ -172,6 +172,18 @@ const Variants = struct {
 
 // ---------------------------------------------------------------- 按目标挑的变体（build.md 第 1 节）
 
+// std 的模块的名字对不对得上（编译器写的 "std.diag.runner" 这种）：一样，或者在同一个 std 包里（前两段一样）、最后一段一样——
+// std 整理文件夹以后（std.diag.testing.runner）照旧认得，编译器和种子不用跟着改（自己定的，2026-12-17）
+pub fn std_named(prefix: []const u8, module: []const u8) bool {
+    if (prefix == module) return true;
+    const first = module.index_of(".") ?? return false;
+    const second = (module[first + 1 ..].index_of(".") ?? return false) + first + 1;
+    const pkg = module[0 .. second + 1]; // "std.diag."
+    const last = module[(module.last_index_of(".") ?? return false) + 1 ..];
+    if (!prefix.starts_with(pkg) or !prefix.ends_with(last) or prefix.len <= last.len) return false;
+    return prefix[prefix.len - last.len - 1] == '.';
+}
+
 // 文件名 名字.标签.bsl 里的标签：系统（windows、linux、macos、android、vulkan、none；posix 是 linux / macos / android）、
 // 架构（x86_64、aarch64……，platform.Arch 的名字）或者 系统-架构（linux-aarch64）。别的（a.b.bsl）不算标签
 pub fn variant_tag(name: []const u8) ?[]const u8 {
@@ -1584,7 +1596,27 @@ pub const Program = struct {
     fn std_module(self: *Program, pkg: []const u8, file: []const u8) u32 {
         const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit) else self.std_package_of(pkg, .{});
         if (id == no_unit) return no_unit;
-        return self.wanted(io.path.join(self.al(), self.packages.items[id].source, file), id);
+        var path: []const u8 = io.path.join(self.al(), self.packages.items[id].source, file);
+        if (!self.list_dir(io.path.parent(path)).bsl.items.contains(io.path.file_name(path))) {
+            if (self.moved_runtime(id, file)) |p| path = p;
+        }
+        return self.wanted(path, id);
+    }
+
+    // 编译器按路径要的 std 的模块，std 整理文件夹挪了位置时照文件名在包里找：同名的文件（runner.bsl），或者同名的文件夹的
+    // index.bsl（co.bsl → co/index.bsl）；只有一个才认（自己定的，2026-12-17：编译器写的路径不用跟着 std 改，种子也不用跟着换）
+    fn moved_runtime(self: *Program, pkg: u32, file: []const u8) ?[]const u8 {
+        const base = io.path.file_name(file);
+        const stem = base[0 .. base.len - 4];
+        var found: ?[]const u8 = null;
+        for f in self.package_files(self.packages.items[pkg].source) {
+            const name = io.path.file_name(f);
+            const hit = name == base or (name == "index.bsl" and io.path.file_name(io.path.parent(f)) == stem);
+            if (!hit) continue;
+            if (found != null) return null; // 有两个：不猜
+            found = f;
+        }
+        return found;
     }
 
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
@@ -1861,10 +1893,10 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     var startups: usize = 0;
     var mapping: usize = 0;
     for u in p.units.items {
-        if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
-        if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
-        if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
-        if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
+        if (std_named(u.prefix, "std.core.mem.system") and u.requested) allocators += 1;
+        if (std_named(u.prefix, "std.sys.startup") and u.requested) startups += 1;
+        if (std_named(u.prefix, "std.sys.pages") and u.requested) mapping += 1;
+        if (std_named(u.prefix, "std.sys.debugging") or std_named(u.prefix, "std.sys.descriptors")) {
             try #expect(u.requested and u.standalone and u.runtime);
         }
         try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
@@ -1908,7 +1940,7 @@ test "半精度转换运行时只在匹配目标和类型时加载一次" {
         try #expect(p.load(main) and p.diags.items.len == 0);
         var count: usize = 0;
         for u in p.units.items {
-            if (u.prefix == "std.core.math.soft_f16_abi") {
+            if (std_named(u.prefix, "std.core.math.soft_f16_abi")) {
                 try #expect(u.runtime);
                 count += 1;
             }
@@ -1936,8 +1968,8 @@ test "普通构建和基准不把测试运行器的导出当成根" {
         var runner = false;
         var bench = false;
         for u in p.units.items {
-            if (u.prefix == "std.diag.runner") runner = u.requested;
-            if (u.prefix == "std.diag.bench") bench = u.requested;
+            if (std_named(u.prefix, "std.diag.runner")) runner = u.requested;
+            if (std_named(u.prefix, "std.diag.bench")) bench = u.requested;
         }
         try #expect(runner == p.test_runner and bench == p.bench_runner);
     }
@@ -1962,7 +1994,7 @@ fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {
         const ok = p.load(path) and p.diags.items.len == 0;
         var runner = false;
         for u in p.units.items {
-            if (u.prefix == "std.diag.runner") runner = u.requested;
+            if (std_named(u.prefix, "std.diag.runner")) runner = u.requested;
         }
         p.deinit();
         try #expect(ok and runner == (mode == 2));
@@ -1991,7 +2023,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
         try #expect(p.load(main) and p.diags.items.len == 0);
         var requested = false;
         for u in p.units.items {
-            if (u.prefix == "std.diag.expect") requested = u.requested;
+            if (std_named(u.prefix, "std.diag.expect")) requested = u.requested;
         }
         try #expect(requested == (i >= 2));
     }
@@ -2094,4 +2126,13 @@ test "分析用的 std：从要查的文件往上找到那份仓库自己的 std
     try io.write_file(blk, tmp.file(al, "std/core/index.bsl"), "");
     const found = std_dir_for(al, tmp.file(al, "app/src/main.bsl"));
     try #expect(found == tmp.file(al, "std/core"));
+}
+
+test "std 的模块按名字认：一样的、同一个 std 包里挪进了子文件夹的；别的包、别的名字不认" {
+    try #expect(std_named("std.diag.runner", "std.diag.runner"));
+    try #expect(std_named("std.diag.testing.runner", "std.diag.runner"));
+    try #expect(std_named("std.core.math.soft.soft_f16_abi", "std.core.math.soft_f16_abi"));
+    try #expect(!std_named("std.io.runner", "std.diag.runner")); // 别的包
+    try #expect(!std_named("std.diag.testing.xrunner", "std.diag.runner")); // 最后一段要整段一样
+    try #expect(!std_named("std.diag", "std.diag.runner"));
 }
