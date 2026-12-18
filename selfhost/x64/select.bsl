@@ -794,6 +794,18 @@ pub const Sel = struct {
     // 收一个参数格：寄存器的或者栈上的（返回地址 + 保存的 rbp 以后；Windows 还有 32 字节的影子区）
     // 分到寄存器的直接收进它（分的都是被调方保存的，和传参的寄存器不重）
     fn receive(self: *Sel, arg: *ArgCursor, id: ir.Id, cell: u32, k: Int) void {
+        // 没分到寄存器的 64 位：从传参的寄存器直接存进槽（不经 rax）
+        if (self.cell_reg(id, cell) == null and k.bits == 64 and self.slots[id] != 0) {
+            switch (arg.next()) {
+                .reg => |r| self.a.store(.q, self.cell(id, cell), r),
+                .stack => |i| {
+                    self.a.load(.q, .rax, self.incoming(i));
+                    self.put_cell(id, cell, .rax);
+                },
+                .xmm => unreachable,
+            }
+            return;
+        }
         const d = self.cell_reg(id, cell) ?? Reg.rax;
         self.receive_raw(arg, d);
         self.extend(d, k.bits, k.signed);
