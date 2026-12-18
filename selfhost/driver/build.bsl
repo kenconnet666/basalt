@@ -615,7 +615,8 @@ const Builder = struct {
                 var why: []const u8 = "";
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
                 const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc), .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
+                const dlls = if (own_pe) system_dlls(al) else &.{};
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
                 if (result) |_| {
                     linked = true;
                 } else |e| {
@@ -1869,7 +1870,20 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+// 本机是 Windows 时自己的链接器直接读 System32 里这些 DLL 的导出表（干净的机器上只有系统、没有工具链带的导入库也能链；
+// WaitOnAddress 这些 libsynchronization 里的在 kernelbase、C 库的在 ucrtbase）；交叉链接、找不到时是空的，照旧用导入库
+fn system_dlls(al: mem.Allocator) []const []const u8 {
+    if (builtin.os != .windows) return &.{};
+    const root = (process.env_var(al, "SystemRoot") catch null) ?? return &.{};
+    const names = [_][]const u8{ "kernel32", "ntdll", "kernelbase", "advapi32", "user32", "ws2_32", "crypt32", "ucrtbase" };
+    const out = mem.alloc(al, []const u8, names.len);
+    for name, i in names, [0..) { out[i] = fmt.alloc_print(al, $"{root}/System32/{name}.dll"); }
+    if (!io.exists(io.blocking(), out[0])) return &.{};
+    return out;
+}
+
 fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const []const u8 {
+    if (tc.clang.len == 0) return &.{};
     const dir = fmt.alloc_print(al, $"{io.path.parent(io.path.parent(tc.clang))}/x86_64-w64-mingw32/lib");
     const names = [_][]const u8{ "kernel32", "ntdll", "advapi32", "user32", "synchronization", "ws2_32", "crypt32", "ucrt" };
     const out = mem.alloc(al, []const u8, names.len);
@@ -1878,6 +1892,10 @@ fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const []con
 }
 
 fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool) bool {
+    if (tc.clang.len == 0) { // 自己的链接器链不了的程序退回 lld，lld 经 clang 的驱动起
+        io.eprintln($"error: linking this program needs {no_clang}");
+        return false;
+    }
     const shared = io.path.app_dir(al, .cache, "basalt");
     const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link") else fmt.alloc_print(al, $"{cache_root}/link");
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o");
@@ -2039,6 +2057,10 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
 }
 
 fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {
+    if (argv[0].len == 0) { // 没装 clang（link_toolchain）
+        io.eprintln($"error: {what} needs {no_clang}");
+        return false;
+    }
     var res = process.run(io.blocking(), al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch |err| {
         io.eprintln($"error: {what}: can't run {argv[0]} ({err})");
         return false;
@@ -2111,14 +2133,20 @@ fn configure_headers(r: *c_reader_mod.Reader, al: mem.Allocator) ?[]const u8 {
     return null;
 }
 
+const no_clang = "the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain/toolchain.ps1 or tools/toolchain/toolchain.sh)";
+
 // 链接才需要驱动。裸机有自己的运行时，热补丁复用已运行程序的符号。
+// 没装 clang 也往下走（clang 是空的）：自己的后端和链接器就够的程序（debug 档、不链 C 库）照样编得出来（toolchain.md 的 ⑦）；
+// 真要起 clang 时（编包里的 C、退回 lld）run_tool、link 再报。musl、Android、macOS、--profile、模糊测试、消毒器离不开它，这里就报
 fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     const dir = toolchain.install_dir(al);
-    const cc = toolchain.binary(al, dir, "clang");
-    if (cc == null) {
-        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain/toolchain.ps1 or tools/toolchain/toolchain.sh)");
-        return null;
-    }
+    const cc = toolchain.binary(al, dir, "clang") ?? {
+        if (opts.target.is_musl() or opts.target.os == .android or opts.target.os == .macos or opts.profile or opts.fuzz != null or opts.sanitize != 0) {
+            io.eprintln($"error: linking for this target needs {no_clang}");
+            return null;
+        }
+        return .{ .clang = "", .root = "", .runtime = "" };
+    };
     var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };
     if (opts.target.is_musl()) {
         const found_musl = toolchain.musl(al, opts.target, cc.path);
