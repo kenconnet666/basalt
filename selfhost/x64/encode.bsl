@@ -332,14 +332,33 @@ pub const Asm = struct {
     }
 
     // dst = base + 符号相对线程指针的偏移（local-exec：R_X86_64_TPOFF32，链接器填 S + A - TP）
+    // Windows 的线程局部变量（同 LLVM 的 x86_64-windows：TEB 里的 ThreadLocalStoragePointer、按 _tls_index 取本模块的那块、
+    // 变量在 .tls 节里的偏移）：mov dst, gs:[0x58]；mov scratch32, [rip + _tls_index]；mov dst, [dst + scratch * 8]；lea dst, [dst + secrel32 变量]
+    pub fn tls_windows(self: *Asm, dst: Reg, scratch: Reg, tls_index: u32, symbol: u32) void {
+        self.byte(0x65);
+        self.rex(true, dst as u8, 0, 0, false);
+        self.byte(0x8B);
+        self.byte(0x04 | (dst.low() << 3));
+        self.byte(0x25);
+        self.dword(0x58);
+        self.load(.d, scratch, Mem.global(tls_index, 0));
+        self.load(.q, dst, .{ .base = dst, .index = scratch, .scale = 8 });
+        self.lea_reloc(dst, dst, symbol, .secrel32);
+    }
+
     pub fn lea_tpoff(self: *Asm, dst: Reg, base: Reg, symbol: u32) void {
+        self.lea_reloc(dst, base, symbol, .tpoff32);
+    }
+
+    // lea dst, [base + disp32]，disp32 按 kind 重定位到 symbol
+    fn lea_reloc(self: *Asm, dst: Reg, base: Reg, symbol: u32, kind: RelocKind) void {
         self.rex(true, dst as u8, 0, base as u8, false);
         self.byte(0x8D);
         if (base.low() == 4) {
             self.byte(0x84 | (dst.low() << 3));
             self.byte(0x24);
         } else self.byte(0x80 | (dst.low() << 3) | base.low());
-        self.relocs.push(.{ .offset = self.pos(), .symbol = symbol, .kind = .tpoff32, .addend = 0 });
+        self.relocs.push(.{ .offset = self.pos(), .symbol = symbol, .kind, .addend = 0 });
         self.dword(0);
     }
 
@@ -875,6 +894,22 @@ test "x64 编码：双精度移位" {
     at = a.pos();
     a.shld_cl(.q, .r9, .r10);
     try #expect(same(&a, at, &.{ 0x4d, 0x0f, 0xa5, 0xd1 })); // shld r9, r10, cl
+}
+
+test "x64 编码：Windows 的尾声和线程局部变量" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.lea(.rsp, Mem.at(.rbp, 0));
+    try #expect(same(&a, at, &.{ 0x48, 0x8d, 0x65, 0x00 })); // lea rsp, [rbp]
+    at = a.pos();
+    a.load(.q, .rax, .{ .base = .rax, .index = .r11, .scale = 8 });
+    try #expect(same(&a, at, &.{ 0x4a, 0x8b, 0x04, 0xd8 })); // mov rax, qword ptr [rax + 8*r11]
+    at = a.pos();
+    a.load(.d, .r11, .{ .base = .rcx, .index = .rdx, .scale = 4, .disp = 16 });
+    try #expect(same(&a, at, &.{ 0x44, 0x8b, 0x5c, 0x91, 0x10 })); // mov r11d, dword ptr [rcx + 4*rdx + 16]
 }
 
 test "x64 编码：原子操作" {

@@ -477,7 +477,7 @@ const Builder = struct {
         };
         api.dispose_target_machine(probe);
         // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
-        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and opts.target.os == .linux and !opts.hot and !opts.coverage and opts.sanitize == 0;
+        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0;
         var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64 };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }

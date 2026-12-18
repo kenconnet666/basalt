@@ -90,6 +90,11 @@ CASES = [
         ('shrd rax, rdx, cl', 'a.shrd_cl(.q, .rax, .rdx)'),
         ('shld r9, r10, cl', 'a.shld_cl(.q, .r9, .r10)'),
     ]),
+    ('Windows 的尾声和线程局部变量', [
+        ('lea rsp, [rbp]', 'a.lea(.rsp, Mem.at(.rbp, 0))'),
+        ('mov rax, qword ptr [rax + 8*r11]', 'a.load(.q, .rax, .{ .base = .rax, .index = .r11, .scale = 8 })'),
+        ('mov r11d, dword ptr [rcx + 4*rdx + 16]', 'a.load(.d, .r11, .{ .base = .rcx, .index = .rdx, .scale = 4, .disp = 16 })'),
+    ]),
     ('原子操作', [
         ('lock xadd qword ptr [rdx], rax', 'a.lock_xadd(.q, Mem.at(.rdx, 0), .rax)'),
         ('lock xadd dword ptr [rcx + 8], r9d', 'a.lock_xadd(.d, Mem.at(.rcx, 8), .r9)'),

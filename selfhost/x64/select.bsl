@@ -176,6 +176,7 @@ const Sel = struct {
             },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
+                if (info.bits == 128 and self.env.windows) return self.no("128-bit integer on Windows"); // Win64 传地址、返回在 xmm0
                 if (info.bits == 128) return .{ .pair = .{ .a = .{ .bits = 64, .signed = false }, .b = .{ .bits = 64, .signed = info.is_signed }, .a_ty = t, .b_ty = t } };
                 return .{ .int = try self.int_kind(t) };
             },
@@ -299,6 +300,7 @@ const Sel = struct {
         const push_end = self.a.pos() as u8;
         self.a.mov_rr(.q, .rbp, .rsp);
         const frame_end = self.a.pos() as u8;
+        if (self.env.windows and stack >= 4096) self.probe_stack(stack);
         if (stack != 0) self.a.alu_ri(.sub, .q, .rsp, stack as i32);
         self.prologue = .{ .push_end, .frame_end, .alloc_end = self.a.pos() as u8, .stack };
         // 参数：从约定的寄存器 / 栈拿进第一个块的参数槽（窄的规整一下：LLVM 不保证高位）
@@ -365,9 +367,25 @@ const Sel = struct {
         }
         self.a.bind(self.exit);
         self.epilogue = self.a.pos();
-        self.a.code.push(0xC9); // leave
+        if (self.env.windows) { // Windows 的展开器只认 lea rsp, [帧寄存器 + n]；pop；ret 这样的尾声（不认 leave）
+            self.a.lea(.rsp, Mem.at(.rbp, 0));
+            self.a.pop(.rbp);
+        } else self.a.code.push(0xC9); // leave
         self.a.ret();
         try self.a.finish();
+    }
+
+    // Windows 的栈一次只提交一页（下面是保护页）：帧超过一页时从上往下每页碰一下（同 __chkstk，不动 rsp），再一次减掉。
+    // 这时参数还在寄存器里：只用 rax、r10、r11
+    fn probe_stack(self: *Sel, stack: u32) void {
+        const again = self.a.label();
+        self.a.lea(.r11, Mem.at(.rsp, -(stack as i32)));
+        self.a.mov_rr(.q, .r10, .rsp);
+        self.a.bind(again);
+        self.a.alu_ri(.sub, .q, .r10, 4096);
+        self.a.load(.q, .rax, Mem.at(.r10, 0));
+        self.a.alu_rr(.cmp, .q, .r10, .r11);
+        self.a.jcc(.a, again);
     }
 
     // 给值 i 分槽，从 top 往下长；返回新的 top
@@ -1657,10 +1675,13 @@ const Sel = struct {
             .global => |g| {
                 elem = g.ty.!;
                 const sym = self.env.module.symbol(self.env.global_name(self.env.ctx, g));
-                if (g.is_threadlocal) { // 程序静态链接：local-exec（同 LLVM 的 PIE Level 2）
-                    if (self.env.windows) return self.no("thread-local global on Windows");
-                    self.a.thread_pointer(.rax);
-                    self.a.lea_tpoff(.rax, .rax, sym);
+                if (g.is_threadlocal) {
+                    if (self.env.windows) {
+                        self.a.tls_windows(.rax, .r11, self.env.module.symbol("_tls_index"), sym);
+                    } else { // 程序静态链接：local-exec（同 LLVM 的 PIE Level 2）
+                        self.a.thread_pointer(.rax);
+                        self.a.lea_tpoff(.rax, .rax, sym);
+                    }
                 } else self.a.lea(.rax, Mem.global(sym, 0));
             },
             .value => |b| {
