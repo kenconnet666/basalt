@@ -56,6 +56,8 @@ pub const Xmm = enum(u8) {
 };
 
 // 条件码（Jcc、SETcc、CMOVcc 的低 4 位）
+pub const AesOp = enum(u8) { imc = 0xDB, enc = 0xDC, enc_last = 0xDD, dec = 0xDE, dec_last = 0xDF };
+
 pub const Cond = enum(u8) {
     o = 0,
     no = 1,
@@ -550,6 +552,50 @@ pub const Asm = struct {
         self.code.append_slice(&.{ 0x0F, 0x0B });
     }
 
+    // movdqu：16 字节整块读写（不要求对齐）
+    pub fn movdqu_load(self: *Asm, dst: Xmm, m: Mem) void {
+        self.op_rm(.d, 0xF3, &.{ 0x0F, 0x6F }, dst as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn movdqu_store(self: *Asm, m: Mem, src: Xmm) void {
+        self.op_rm(.d, 0xF3, &.{ 0x0F, 0x7F }, src as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn pxor(self: *Asm, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, 0x66, &.{ 0x0F, 0xEF }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // pslldq：整个寄存器左移 n 个字节
+    pub fn pslldq(self: *Asm, r: Xmm, n: u8) void {
+        self.op_rm(.d, 0x66, &.{ 0x0F, 0x73 }, 7, .{ .reg = r as u8 }, 1);
+        self.byte(n);
+    }
+
+    // AES-NI（66 0F 38 DB…DF）：aesimc、aesenc、aesenclast、aesdec、aesdeclast
+    pub fn aes(self: *Asm, op: AesOp, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, 0x66, &.{ 0x0F, 0x38, op as u8 }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    pub fn aeskeygenassist(self: *Asm, dst: Xmm, src: Xmm, imm: u8) void {
+        self.op_rm(.d, 0x66, &.{ 0x0F, 0x3A, 0xDF }, dst as u8, .{ .reg = src as u8 }, 1);
+        self.byte(imm);
+    }
+
+    // pclmulqdq：imm 的第 0 位选 dst 的哪个 64 位、第 4 位选 src 的
+    pub fn pclmulqdq(self: *Asm, dst: Xmm, src: Xmm, imm: u8) void {
+        self.op_rm(.d, 0x66, &.{ 0x0F, 0x3A, 0x44 }, dst as u8, .{ .reg = src as u8 }, 1);
+        self.byte(imm);
+    }
+
+    // vfmadd213sd / ss dst, a, b：dst = a * dst + b（只舍入一次；VEX 三字节，只用 xmm0～xmm7）
+    pub fn vfmadd213(self: *Asm, double: bool, dst: Xmm, a: Xmm, b: Xmm) void {
+        self.byte(0xC4);
+        self.byte(0xE2); // R X B 取反都是 1，0F38 表
+        self.byte((if (double) 0x80 else 0) | ((~(a as u8) & 0xF) << 3) | 1); // W、vvvv（取反）、L = 0、pp = 66
+        self.byte(0xA9);
+        self.byte(0xC0 | ((dst as u8 & 7) << 3) | (b as u8 & 7));
+    }
+
     // stmxcsr / ldmxcsr m32：MXCSR 写进内存、从内存读回来
     pub fn stmxcsr(self: *Asm, m: Mem) void {
         self.op_rm(.d, 0, &.{ 0x0F, 0xAE }, 3, .{ .mem = m }, 0);
@@ -1027,4 +1073,47 @@ test "x64 编码：浮点" {
     at = a.pos();
     a.fand(false, .xmm2, .xmm2);
     try #expect(same(&a, at, &.{ 0x0f, 0x54, 0xd2 })); // andps xmm2, xmm2
+}
+
+test "x64 编码：AES-NI、pclmulqdq、FMA、MXCSR（字节对着 clang 汇编出来的）" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.movdqu_load(.xmm0, Mem.at(.rax, 0));
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x6f, 0x00 })); // movdqu xmm0, [rax]
+    at = a.pos();
+    a.movdqu_store(Mem.at(.rbp, -16), .xmm2);
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x7f, 0x55, 0xf0 })); // movdqu [rbp - 16], xmm2
+    at = a.pos();
+    a.aes(.enc, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdc, 0xc1 })); // aesenc xmm0, xmm1
+    at = a.pos();
+    a.aes(.imc, .xmm0, .xmm0);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdb, 0xc0 })); // aesimc xmm0, xmm0
+    at = a.pos();
+    a.aeskeygenassist(.xmm0, .xmm0, 1);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0xdf, 0xc0, 0x01 }));
+    at = a.pos();
+    a.pclmulqdq(.xmm3, .xmm1, 0x10);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0x44, 0xd9, 0x10 }));
+    at = a.pos();
+    a.pxor(.xmm3, .xmm0);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0xef, 0xd8 }));
+    at = a.pos();
+    a.pslldq(.xmm3, 8);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x73, 0xfb, 0x08 }));
+    at = a.pos();
+    a.vfmadd213(true, .xmm0, .xmm1, .xmm2);
+    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0xf1, 0xa9, 0xc2 })); // vfmadd213sd xmm0, xmm1, xmm2
+    at = a.pos();
+    a.vfmadd213(false, .xmm0, .xmm1, .xmm2);
+    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x71, 0xa9, 0xc2 })); // vfmadd213ss
+    at = a.pos();
+    a.stmxcsr(Mem.at(.rax, 0));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x18 }));
+    at = a.pos();
+    a.ldmxcsr(Mem.at(.rsp, 8));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 }));
 }

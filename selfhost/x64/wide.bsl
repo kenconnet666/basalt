@@ -577,7 +577,7 @@ pub fn store_128(self: *Sel, id: ir.Id, lo: Reg, hi: Reg) void {
 }
 
 // 正好 128 位的整数（u100 这类的高段扩了符号或补了 0，按位算的要另外截，不在这里做）
-fn exactly_128(self: *Sel, id: ir.Id) bool {
+pub fn exactly_128(self: *Sel, id: ir.Id) bool {
     const t = self.f.values.items[id].ty;
     if (t.data != .int and t.data != .enum_) return false;
     return types.int_repr(t).!.data.int.bits == 128;
