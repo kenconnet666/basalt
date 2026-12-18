@@ -1,7 +1,7 @@
 // 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上不链 C 运行时的程序——几个 COFF 目标文件（LLVM 出的、
-// 自己的后端出的）加系统 DLL 的导入库，链成 PE32+ 的可执行文件（参考 lld/COFF 的 Writer、DLL、Chunks）。
-// 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到导入库（archive.bsl 的短导入记录）
-// 里找是哪个 DLL 的，生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
+// 自己的后端出的）加系统 DLL 的导入库（或者 DLL 本身的导出表），链成 PE32+ 的可执行文件（参考 lld/COFF 的 Writer、DLL、Chunks）。
+// 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到导入库（archive.bsl 的短导入记录）、
+// 系统 DLL 的导出表里找是哪个 DLL 的，生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
 // 和导入表）、.data、.bss、.pdata、.tls、.reloc），名字带 $ 的按名字排；做重定位；.pdata 按函数的起始地址排；ADDR64 记进 .reloc（保留 ASLR）；
 // 填导入、异常、TLS、重定位、IAT 的数据目录。
 // 给了 pdb 的路径时写 PDB（pdb/：每个目标文件一个模块，.debug$T 合并进 TPI / IPI，.debug$S 按重定位改好变成模块流）、
@@ -13,6 +13,7 @@ import std.core.collections.{ArenaList, ArenaMap};
 import std.io;
 import std.io.process;
 import std.core.time;
+import std.core.hash;
 import .archive;
 import .pdb;
 
@@ -20,6 +21,7 @@ pub const Options = struct {
     entry: []const u8 = "mainCRTStartup",
     base: u64 = 0x140000000, // 同 lld 的 x64 可执行文件
     libs: []const []const u8 = &.{}, // 导入库（libkernel32.a 这些）的路径，按先后找
+    dlls: []const []const u8 = &.{}, // 导入库里没有的再到这些 DLL 的导出表里找（System32 的 kernel32.dll 这些），按先后、用到才读
     subsystem: u16 = 3, // 3 控制台、2 图形界面
     stack_reserve: u64 = 0x100000,
     stack_commit: u64 = 0x1000,
@@ -113,6 +115,8 @@ const Linker = struct {
     globals: ArenaMap([]const u8, Def),
     comdats: ArenaMap([]const u8, u32), // COMDAT 符号 → 第一个定义它的目标文件
     libs: ArenaList(archive.Archive),
+    dll_paths: []const []const u8 = &.{},
+    dlls_read: ArenaList(archive.Dll), // dll_paths 前面读过了的
     imps: ArenaList(Imp),
     imp_by_name: ArenaMap([]const u8, u32), // 导入的符号（不带 __imp_）→ 第几个
     dlls: ArenaList(Dll),
@@ -259,14 +263,27 @@ const Linker = struct {
         for lib in self.libs.items() {
             const m = lib.member(name) ?? lib.member(fmt.alloc_print(al, $"__imp_{name}")) ?? continue;
             const si = archive.short_import(m) ?? return self.unsupported(fmt.alloc_print(al, $"{name} comes from an object file in an import library"));
-            const dll = self.dll_index(si.dll);
-            const ix = self.imps.len() as u32;
-            self.imps.push(.{ .dll, .name = si.name, .hint = si.hint, .by_ordinal = si.by_ordinal, .code = si.code });
-            self.dlls.items()[dll].imps.push(ix);
-            self.imp_by_name.put(name, ix);
-            return ix;
+            return self.add_import(name, si);
+        }
+        var k: usize = 0;
+        while (k < self.dll_paths.len) : (k += 1) {
+            if (k == self.dlls_read.len()) { // 用到才读：多数程序只要前面几个
+                const path = self.dll_paths[k];
+                const data = io.read_file(io.blocking(), al, path) catch return self.unsupported(fmt.alloc_print(al, $"can't read {path}"));
+                self.dlls_read.push(archive.Dll.parse(self.arena, io.path.file_name(path).to_lower_ascii(al), data) ?? return self.unsupported(fmt.alloc_print(al, $"{path}: no export table")));
+            }
+            if (self.dlls_read.items()[k].find(name)) |si| return self.add_import(name, si);
         }
         return self.fail(fmt.alloc_print(al, $"undefined symbol {name} (referenced from {from})"));
+    }
+
+    fn add_import(self: *Linker, name: []const u8, si: archive.ShortImport) u32 {
+        const dll = self.dll_index(si.dll);
+        const ix = self.imps.len() as u32;
+        self.imps.push(.{ .dll, .name = si.name, .hint = si.hint, .by_ordinal = si.by_ordinal, .code = si.code });
+        self.dlls.items()[dll].imps.push(ix);
+        self.imp_by_name.put(name, ix);
+        return ix;
     }
 
     fn dll_index(self: *Linker, name: []const u8) u32 {
@@ -837,7 +854,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     const al = arena.allocator();
     var l = Linker{
         .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32),
-        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .imps = arena.list(Imp),
+        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .dll_paths = opts.dlls, .dlls_read = arena.list(archive.Dll), .imps = arena.list(Imp),
         .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32), .reloc_rvas = arena.list(u32),
     };
     // BASALT_LINK_VERBOSE：打出各步用了多久
@@ -854,8 +871,10 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     var h2: u64 = 0x2545f4914f6cdd1d;
     for path in objs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
-        h1 = #hash(.{ h1, data }); // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建）
-        h2 = #hash(.{ h2, h1, path });
+        // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
+        // 用固定的种子（#hash 的种子每个进程随机，以前每次链出来的 GUID 都不一样）
+        h1 = hash.rapidhash(data, h1);
+        h2 = hash.rapidhash(path, h2 ^ h1);
         try l.read(path, data);
     }
     mem.write(u64, l.guid[0..].ptr, h1, .little);

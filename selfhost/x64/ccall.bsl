@@ -16,6 +16,8 @@ pub fn c_image(self: *Sel, id: ir.Id) !Mem {
         .pair => {
             const t = self.f.values.items[id].ty;
             if (t.data == .slice or t.data == .interface_ or t.data == .closure) return self.cell(id, 0);
+            // 128 位的整数：低 64 位、高 64 位两个格挨着，正好是 C 的 __int128 在内存里的样子
+            if (types.int_repr(t)) |it| if (it.data.int.bits == 128) return self.cell(id, 0);
             return self.no("C value of a pair kind");
         },
         else => return self.no("C value kind"),
@@ -86,7 +88,8 @@ pub fn c_float(self: *Sel, k: types.FloatKind, off: u32) !CPart {
         .f32 => .{ .off, .size = 4, .align = 4, .float = false },
         .f64 => .{ .off, .size = 8, .align = 8, .float = true },
         .f16, .bf16 => .{ .off, .size = 2, .align = 2, .float = false, .half = true }, // xmm 的低 16 位
-        else => self.no("C float kind"),
+        .f128 => .{ .off, .size = 16, .align = 16, .float = true, .vec = true }, // SysV 的 _Float128：一个 xmm 的 16 个字节（Win64 按地址传，到不了这）
+        else => self.no("C float kind"), // f80：x87 的类，在栈上和 st(0) 里
     };
 }
 
@@ -168,6 +171,7 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
     const shadow: i32 = if (self.env.windows) 32 else 0;
     for it in items.items() {
         if (it.at != .stack) continue;
+        if (it.vec) return self.no("16-byte C argument on the stack"); // 栈上要按 16 对齐、占两格
         const dst = Mem.at(.rsp, shadow + (it.at.stack * 8) as i32);
         if (it.block != 0) {
             self.copy_bytes(dst, it.src, it.block);

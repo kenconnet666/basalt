@@ -218,6 +218,7 @@ pub fn receive_c(self: *Sel, entry: *const ir.Block, sig: cconv.Sig) !void {
                                 } else self.a.fstore(d, at, x);
                             },
                             .stack => |k| {
+                                if (p.vec) return self.no("16-byte C argument on the stack"); // 栈上要按 16 对齐、占两格
                                 self.a.load(.q, .rax, self.incoming(k));
                                 store_bytes(self, at, .rax, p.size);
                             },

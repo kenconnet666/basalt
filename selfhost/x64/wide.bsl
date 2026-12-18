@@ -139,6 +139,32 @@ pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span
     put_wide(self, id, .rax, .rdx);
 }
 
+// 128 位的 #checked_add / sub / mul（Linux 上成对的两格；Windows 上的在内存里，走 binary_huge）：结果 ?T 是聚合——
+// 载荷的 16 个字节、后面一个字节的有没有；装得下是 some(结果)，溢出是 null（载荷清零）。加减、乘同 binary_wide
+pub fn checked_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool) !void {
+    const over = self.a.label();
+    const done = self.a.label();
+    get_wide(self, .rax, .rdx, x.lhs);
+    get_wide(self, .rcx, .r8, x.rhs);
+    switch (x.op) {
+        .add, .sub => {
+            self.a.alu_rr(if (x.op == .sub) .sub else .add, .q, .rax, .rcx);
+            self.a.alu_rr(if (x.op == .sub) .sbb else .adc, .q, .rdx, .r8);
+            self.a.jcc(if (signed) .o else .b, over);
+        },
+        .mul => if (signed) mul_wide_signed(self, over) else mul_wide(self, over),
+        else => return self.no_op(x.name()),
+    }
+    const m = self.storage(id);
+    self.a.store(.q, limb(self, m, 0), .rax);
+    self.a.store(.q, limb(self, m, 1), .rdx);
+    self.a.store_imm(.b, self.at(m, 16), 1);
+    self.a.jmp(done);
+    self.a.bind(over);
+    self.zero_bytes(m, self.kinds[id].agg.size);
+    self.a.bind(done);
+}
+
 // rax:rdx × rcx:r8 的低 128 位放回 rax:rdx。over 不是 null 时按无符号查溢出（两个高半都不是 0、交叉项或者进位出了 128 位就跳过去）
 pub fn mul_wide(self: *Sel, over: ?Label) void {
     self.a.mov_rr(.q, .r9, .rax); // a.lo

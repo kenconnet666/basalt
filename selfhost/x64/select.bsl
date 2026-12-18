@@ -941,7 +941,7 @@ pub const Sel = struct {
         }
     }
 
-    fn zero_bytes(self: *Sel, dst: Mem, n: u32) void {
+    pub fn zero_bytes(self: *Sel, dst: Mem, n: u32) void {
         if (n <= 128) {
             var at: u32 = 0;
             while (at < n) {
@@ -2299,6 +2299,7 @@ pub const Sel = struct {
             self.a.bind(done);
             return;
         }
+        if (self.kinds[id] == .agg and wide(self, x.lhs) != null) return checked_wide(self, id, x, wide(self, x.lhs).!); // ?u128 / ?i128
         if (self.kinds[id] != .pair) return self.no("checked builtin kind");
         const k = self.kinds[id].pair.a;
         const over = self.a.label();
