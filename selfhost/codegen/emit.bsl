@@ -31,6 +31,7 @@ import .llvm;
 import .cabi;
 import .debug;
 import .bir;
+import .ops as codegen_ops;
 import ..bir.ir as birir;
 import ..bir.lower as birlower;
 import ..bir.verify as birverify;
@@ -225,6 +226,26 @@ fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     var n: usize = 0;
     const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
     return mem.dupe(e.names.allocator(), u8, name[0..n]);
+}
+
+// 接口的函数表：同 ops.iface_value（linkonce_odr，哪个模块用就放一份）
+fn x64_iface_table(ctx: *anyopaque, table: []const u8, slots: []const ?*hir.Function) []const u8 {
+    const e = ctx as *Emitter;
+    const g = codegen_ops.iface_value(e, null, table, slots).b.!;
+    e.api.set_linkage(g, .weak_odr); // linkonce_odr 的没人用（LLVM 那边）时会删掉；weak_odr 一样按 COMDAT 只留一份、不删
+    return table;
+}
+
+// 错误名的表：每个模块各有一份（内容一样），自己的后端引用时改成 weak_odr 的 hidden 符号，链接时只留一份
+fn x64_error_table(ctx: *anyopaque) []const u8 {
+    const e = ctx as *Emitter;
+    const g = e.error_slices();
+    if (e.api.get_linkage(g) != .weak_odr) {
+        e.api.set_linkage(g, .weak_odr); // 同上：LLVM 那边没人用时 linkonce_odr 的会删掉
+        e.own_symbol(g);
+        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, "bs.error_slices"));
+    }
+    return "bs.error_slices";
 }
 
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
@@ -1743,7 +1764,7 @@ pub const Emitter = struct {
     // 我们自己的、外部可见的符号（别的模块要用的，不是 C 的、不是 export 的名字）：hidden（同 -fvisibility=hidden）——LLVM 当它在这个产物里（dso_local），
     // 调用不经 PLT、取地址不经 GOT，ppc64le 上同模块的调用才共用 TOC（#tail）；编出的动态库也不再导出它们。热重载（补丁按名字链回来）、
     // 测试的 JIT（按名字取）照旧；Windows 不用（COFF 本来都当在本模块里）。链接改成本地的时候 LLVM 自己换回 default（本地的不能带可见性）
-    fn own_symbol(self: *Emitter, v: *llvm.Value) void {
+    pub fn own_symbol(self: *Emitter, v: *llvm.Value) void {
         if (self.opts.hot or self.opts.all_external or self.opts.platform.os == .windows) return;
         const l = self.api.get_linkage(v);
         if (l == .internal or l == .private) return;
@@ -1885,7 +1906,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);
