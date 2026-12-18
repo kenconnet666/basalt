@@ -576,11 +576,11 @@ const Builder = struct {
             self.objs.insert(al, 0, stub);
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}"));
         }
-        // 自己的链接器：x86_64 Linux、不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序；
-        // x86_64 Windows 的（pe.bsl）还不写 PDB：做好以前只在设了 BASALT_PE_LINK 时用（临时，plan.md 记着）
+        // 自己的链接器：x86_64 的 Linux（ELF）、Windows（PE 和 PDB）上不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序；
+        // 别的照旧 lld，--linker=lld 只用 lld
         const plain = !opts.lld_only and opts.target.arch == .x86_64 and self.p.nocrt and link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
         const own_elf = plain and opts.target.os == .linux and !opts.target.is_musl();
-        const own_pe = plain and opts.target.is_windows() and (process.env_var(al, "BASALT_PE_LINK") catch null) != null;
+        const own_pe = plain and opts.target.is_windows();
         const own_link = own_elf or own_pe;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
@@ -609,10 +609,10 @@ const Builder = struct {
             if (own_link) {
                 var why: []const u8 = "";
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc) }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
+                const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc), .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
                 if (result) |_| {
                     linked = true;
-                    if (own_pe) io.blocking().delete(fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch {}; // 还不写 PDB：旧的删掉
                 } else |e| {
                     if (e != error.unsupported) {
                         io.eprintln($"error: linking failed: {why}");

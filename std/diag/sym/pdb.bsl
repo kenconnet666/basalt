@@ -983,8 +983,8 @@ fn simple_type(ti: u32) Pdb.TypeInfo {
     };
 }
 
-// info 流（流 1）里的命名流表：名字 → 流号（"/names" 是文件名的字符串表）
-fn named_stream(info: []const u8, name: []const u8) !?usize {
+// info 流（流 1）里的命名流表：名字 → 流号（"/names" 是文件名的字符串表）；写 PDB 的测试也拿它对照
+pub fn named_stream(info: []const u8, name: []const u8) !?usize {
     var at: usize = 28;
     const buf_size = (try u32_at(info, at)) as usize;
     at += 4;
