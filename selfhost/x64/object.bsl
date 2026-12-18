@@ -117,7 +117,9 @@ pub const Module = struct {
         const rows = mem.dupe(self.arena.allocator(), Line, debug.rows);
         const vars = mem.dupe(self.arena.allocator(), Var, debug.vars);
         const params = mem.dupe(self.arena.allocator(), u32, debug.params);
-        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
+        var kept = prologue;
+        kept.saves = mem.dupe(self.arena.allocator(), Save, prologue.saves); // 存的寄存器表也跟着模块的 arena 走（展开信息在模块写完时才生成）
+        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue = kept, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
     }
 
     // 定下哪些函数要（emit.finish_x64）：roots 是外面要的（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
