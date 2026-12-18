@@ -1,5 +1,5 @@
 //*
-生成的（tools/gen_lang_docs.py 从 docs/syntax.md 抽的，别手改；文档改了重跑它，tools/check_docs.py 查是不是同步）：
+生成的（tools/gen/lang_docs.py 从 docs/syntax.md 抽的，别手改；文档改了重跑它，tools/check/docs.py 查是不是同步）：
 编译器自带的属性（@inline）、内建（#Vector）在文档里的出处和那一行——LSP 的悬停显示它、跳转到那一行（ide/queries.bsl）。
 *//
 

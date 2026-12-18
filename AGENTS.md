@@ -17,7 +17,7 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
 留下明显的地址逃逸检查（S031）和资源的几条检查（[docs/safety.md](docs/safety.md)，第十四批）。**用户 2026-12-13**：静态的所有权（不可复制的类型、参数的借用 / 拿走）不做，相关的讨论删了。
 
 **用户 2026-12-12**：自举做完以后**删掉 C++ 版的前端、检查器、后端，只留调 clang、lld 的薄层**（`native/`：llvm-c 没有的几样；删以前的最后一版是标签 `stage0-final`）；
-编译器是 basalt 写的 `selfhost/`，拿上一版编好的 basalt（种子，`tools/seed.ps1`）编自己（[docs/compiler.md](docs/compiler.md) 第 3 节）。之后改语言只在 basalt 这边做。
+编译器是 basalt 写的 `selfhost/`，拿上一版编好的 basalt（种子，`tools/toolchain/seed.ps1`）编自己（[docs/compiler.md](docs/compiler.md) 第 3 节）。之后改语言只在 basalt 这边做。
 
 **做到哪了、哪些是临时实现、接下来做什么，只记在 [docs/plan.md](docs/plan.md)**（做完一件就改那一行）。
 

@@ -40,7 +40,7 @@ pub const Reader = struct {
 
 fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult {
     const r = ctx as *Reader;
-    const lib_api = r.api(a) ?? return .{ .unavailable = true, .failure = r.failure ?? "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)" };
+    const lib_api = r.api(a) ?? return .{ .unavailable = true, .failure = r.failure ?? "reading C headers needs libclang from the toolchain (tools/toolchain/toolchain.ps1 -Sdk on Windows, tools/toolchain/toolchain.sh on Linux)" };
     var flags = List([]const u8).init(a);
     flags.append_slice(r.flags);
     flags.append_slice(req.flags);

@@ -23,7 +23,7 @@
 | 链接与装载 | [构建驱动](../selfhost/driver/build.bsl)、[lld 适配](../native/lld.cpp) | 符号解析、重定位、PE / ELF、静态库、导入导出、增量链接 | lld 对照与可选回退，系统动态加载器沿用 |
 | C 互通 | [cimport](../selfhost/cinterop/cimport.bsl)、[cheader](../selfhost/cinterop/cheader.bsl)、[std.hooks](../std/hooks/index.bsl) | 声明、类型布局、绑定缓存、常用宏和头文件子集 | 任意 C / C++ 源码仍可交给 clang，C++ 经 C 接口和钩子 |
 | 分析工具 | [覆盖率](../native/coverage.cpp)、[插桩](../native/passes.cpp)、[性能接口](../std/core/prof.bsl) | 自有计数器、采样、内存与任务事件、源码关联、LCOV | 兼容 Tracy、调试器和现有 PGO、消毒器 |
-| 发行、自举和组件选择 | [工具链发现](../selfhost/platform/toolchain.bsl)、[种子](../tools/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
+| 发行、自举和组件选择 | [工具链发现](../selfhost/platform/toolchain.bsl)、[种子](../tools/toolchain/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
 
 ### 关键依赖
 
@@ -197,7 +197,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 
 ### Basalt 运行时入口
 
-以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
+以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/toolchain/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
 
 每格左侧是 Windows x64，右侧是 Linux x86_64 glibc。D 表示目标文件中有定义，U 表示只有未解析的外部引用，— 表示这次自举没有出现。表中模块名省略 `std.` 前缀。Windows 上也可能发出 POSIX 兼容入口的空实现。调试器、测试、模糊测试、无标准库和其他目标要另测；单有链接名不能证明调用约定、布局和运行行为。
 
@@ -241,11 +241,11 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 哈希种子 | `bs_hash_seed`、`bs_test_init` | D/D | D/D | `core.hash.rapid` 和整数内建读取 `sys.startup` 的全局量，测试与模糊测试共用固定种子 |
 | 错误名 | `bs_debug_error_names` | D/D | D/D | 代码生成器给调试器的全局数据，平台的符号节类别可以不同 |
 
-对照方法见 [检查脚本](../tools/check_runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。
+对照方法见 [检查脚本](../tools/check/runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。
 
 ```text
-python tools/check_runtime_abi.py --target windows --seed build/runtime-abi/win-seed --current build/runtime-abi/win-local
-python3 tools/check_runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
+python tools/check/runtime_abi.py --target windows --seed build/runtime-abi/win-seed --current build/runtime-abi/win-local
+python3 tools/check/runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
 ```
 
 当前编译器会为普通辅助函数里的断言引入 `diag.expect`，例如 `selfhost/driver/commands/rewrite.bsl` 的 `run_fix`。由语法标记触发，发生在删除未调用的函数之前。测试块仍按测试构建过滤。不同阶段的定义差异由上表逐项保留，替换运行时入口要同时复核两列。

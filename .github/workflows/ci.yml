@@ -2,7 +2,7 @@
 # 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑。现在是当前的两个平台：x86_64 Linux（同本地的 `bash build.sh debug --test`）、
 # x86_64 Windows（同 `.\build.ps1 -Test`）。交叉编译的目标（qemu 用户态模拟的 aarch64 / riscv64 / loongarch64 / ppc64le / s390x / mips64el / armv7，
 # 本机跑的 i686、musl）、Cortex-M 的裸机（qemu-system-arm）各是一个并行的 job（用户 2026-12-14 要拆开并行）：编译器在 linux-build 里编一次、
-# 打成制品，它们下载来用，不各自重编；安卓、macOS 的种子也用它。编译器是 basalt 写的：构建脚本没有种子时按 tools/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
+# 打成制品，它们下载来用，不各自重编；安卓、macOS 的种子也用它。编译器是 basalt 写的：构建脚本没有种子时按 tools/toolchain/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
 # Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）也各是一个 job（公开仓库不收钱）。只在 basalt 这边做（C++ 只留 native/ 的薄层，用户同一天定）。
 name: ci
 
@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: 文档检查
-        run: python3 tools/check_docs.py
+        run: python3 tools/check/docs.py
 
   linux-x64:
     runs-on: ubuntu-24.04
@@ -49,11 +49,11 @@ jobs:
         # libvulkan1 + mesa-vulkan-drivers 是 Vulkan 的加载器和 Mesa 的 lavapipe（CPU 上的 Vulkan）：GPU 的用例（// #tags: gpu）靠它在没有显卡的机器上跑；
         # 不装 qemu-system-arm：裸机的用例在 bare 那个 job 里跑（这里没有它时用例自己跳过）
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers
-      - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
+      - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 构建、测试
         run: bash build.sh debug --test
 
@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 编出 basalt
         run: bash build.sh debug
       # 客户端 basalt、编译器 basalt-core、带着 LLVM 的 libbasalt.so（clang、lld 各 job 从工具链里来；std、运行时照 BASALT_HOME 读仓库里的）
@@ -126,7 +126,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 装目标的 C 库
         run: |
           sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
@@ -142,7 +142,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain.sh
+          bash tools/toolchain/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 用例按 ${{ matrix.target }} 编、跑
@@ -223,13 +223,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain.sh
+          bash tools/toolchain/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 裸机的用例
@@ -243,11 +243,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
-      - name: 缓存下载好的工具链包（按 tools/toolchain.ps1 里的版本）
+      - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
         uses: actions/cache@v6
         with:
           path: ~\AppData\Local\basalt\toolchain\downloads
-          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
+          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain/toolchain.ps1') }}
       - name: 构建、测试
         shell: pwsh
         run: .\build.ps1 -Test
@@ -266,11 +266,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
-      - name: 缓存下载好的工具链包（按 tools/toolchain.ps1 里的版本）
+      - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
         uses: actions/cache@v6
         with:
           path: ~\AppData\Local\basalt\toolchain\downloads
-          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
+          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain/toolchain.ps1') }}
       - name: 构建编译器（x64）
         shell: pwsh
         run: .\build.ps1
@@ -303,7 +303,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
@@ -312,7 +312,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain.sh
+          bash tools/toolchain/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 检查 macOS 符号化的条件编译分支
@@ -333,14 +333,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
         run: brew install ninja zstd
-      - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
+      - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
           path: ~/.local/share/basalt/toolchain/downloads
-          key: toolchain-macos-arm64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-macos-arm64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 编薄层
         run: |
-          bash tools/toolchain.sh
+          bash tools/toolchain/toolchain.sh
           cmake --preset macos-debug
           cmake --build --preset macos-debug
       - uses: actions/download-artifact@v8
@@ -349,14 +349,14 @@ jobs:
           path: mac-seed-objs
       - name: 链种子（用系统的 SDK）
         run: |
-          llvm=$(bash tools/toolchain.sh --print)
+          llvm=$(bash tools/toolchain/toolchain.sh --print)
           sdk=$(xcrun --show-sdk-path)
           flags=(--target=arm64-apple-macosx13.0 -isysroot "$sdk")
-          seed=$(bash tools/seed.sh --print)
+          seed=$(bash tools/toolchain/seed.sh --print)
           mkdir -p "$seed"
           "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o -o "$seed/basalt"
           cp build/macos-debug/libbasalt.dylib "$seed/"
-          awk '!/^#/ && $1 == "tag" { printf "%s", $2 }' tools/seed.txt > "$seed/tag" # 按当前源码现编的：算 seed.txt 那版（build.sh 不再去下 Linux 的）
+          awk '!/^#/ && $1 == "tag" { printf "%s", $2 }' tools/toolchain/seed.txt > "$seed/tag" # 按当前源码现编的：算 seed.txt 那版（build.sh 不再去下 Linux 的）
           BASALT_HOME="$PWD" "$seed/basalt" env
       - name: 允许调试器起进程（lldb 经系统的 debugserver 起被调试的程序要开发者工具的授权，没人点确认时一直卡着）
         run: |
@@ -382,10 +382,10 @@ jobs:
       # 被信号杀掉、自己没来得及打调用栈的（selfhost 的测试偶发 SIGILL）：打出系统的崩溃报告
       - name: 崩溃报告（失败时）
         if: failure()
-        run: python3 tools/mac_crash.py 120
+        run: python3 tools/ci/mac_crash.py 120
 
   # 安卓的探路（用户 2026-12-13 定）：Linux 内核 + Bionic；编 C、链接用 GitHub 的 Linux 机器上预装的 NDK（ANDROID_NDK_LATEST_HOME）。
-  # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/android_run.sh 经 adb 推上去）。移植中：不挡 CI
+  # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/ci/android_run.sh 经 adb 推上去）。移植中：不挡 CI
   android:
     needs: linux-build
     runs-on: ubuntu-24.04
@@ -405,7 +405,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
-          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
@@ -414,7 +414,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain.sh
+          bash tools/toolchain/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: aarch64 安卓：用例只编、只链
@@ -430,4 +430,4 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          script: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=x86_64-android --runner="bash tools/android_run.sh" | grep -v '^ok '
+          script: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=x86_64-android --runner="bash tools/ci/android_run.sh" | grep -v '^ok '

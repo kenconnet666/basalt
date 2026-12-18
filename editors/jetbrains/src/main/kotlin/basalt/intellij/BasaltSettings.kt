@@ -65,7 +65,7 @@ class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data(
     }
 
     /**
-     * 项目里的 basalt 正在重编：build/<预设>/ 里的 basalt / basalt-core 刚被 tools/unlock_exe.cmake 改名、还没链好（只剩 basalt.dll），
+     * 项目里的 basalt 正在重编：build/<预设>/ 里的 basalt / basalt-core 刚被 tools/toolchain/unlock_exe.cmake 改名、还没链好（只剩 basalt.dll），
      * 或者刚写完不到 3 秒、旁边还有刚改名的旧文件。这时不起、不重启服务——不然会退到另一个预设里很久没编的 basalt（2026-12-14 撞上过：
      * debug 正在链，起了三天前的 release，它不认得拆包以后的 std，整个文件没了语义着色）
      */

@@ -3,9 +3,9 @@
 #   bash build.sh [debug|release] [--test] [--slow] [--pgo] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试；
 #   --slow：另外跑慢的自查（test-cases --o2-again；用户 2026-12-17 定平时不跑）；
 #   --pgo：编译器本体按 PGO 编（docs/build.md 第 4.6 节），打发布的包、换种子以前用
-# 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
+# 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/toolchain/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
 # 第一级再编自己出 build/<预设>/basalt-core（编得出来、能编自己才算数）和小客户端 build/<预设>/basalt。
-# 工具链是 tools/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
+# 工具链是 tools/toolchain/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
 set -euo pipefail
 cd "$(dirname "$0")"
 config=debug
@@ -22,7 +22,7 @@ for a in "$@"; do
         *) filter=$a ;;
     esac
 done
-llvm=$(bash tools/toolchain.sh --print)
+llvm=$(bash tools/toolchain/toolchain.sh --print)
 if [ "$(uname -s)" = Darwin ]; then preset=macos-$config; else preset=linux-$config; fi
 # 每一步用了多久（CI 的日志里看哪一步慢）
 t0=$SECONDS
@@ -30,9 +30,9 @@ step() { echo "---- $1: $((SECONDS - t0)) s"; t0=$SECONDS; }
 cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
 step "build the thin layer"
-seed="${BASALT_SEED:-$(bash tools/seed.sh --print)}/basalt" # BASALT_SEED：用本地编的种子（还没发布时）
-if [ ! -x "$seed" ] || { [ -z "${BASALT_SEED:-}" ] && ! bash tools/seed.sh --current; }; then # 没有种子、或者不是 tools/seed.txt 写的那版：下载（GitHub Releases）
-    bash tools/seed.sh --download || { echo "没有种子 ${seed}，也下载不到（用编好的 basalt：tools/seed.sh --update <它的目录>）" >&2; exit 1; }
+seed="${BASALT_SEED:-$(bash tools/toolchain/seed.sh --print)}/basalt" # BASALT_SEED：用本地编的种子（还没发布时）
+if [ ! -x "$seed" ] || { [ -z "${BASALT_SEED:-}" ] && ! bash tools/toolchain/seed.sh --current; }; then # 没有种子、或者不是 tools/toolchain/seed.txt 写的那版：下载（GitHub Releases）
+    bash tools/toolchain/seed.sh --download || { echo "没有种子 ${seed}，也下载不到（用编好的 basalt：tools/toolchain/seed.sh --update <它的目录>）" >&2; exit 1; }
 fi
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 export BASALT_HOME="$PWD" BASALT_STD="$PWD/std/core"
@@ -65,12 +65,12 @@ if [ "$test" = 1 ]; then
         step "test-cases"
         "./build/$preset/basalt" check --deny-warnings || fail check $? # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
-        python3 tools/check_components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
+        python3 tools/check/components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
         step "check isolated components"
         python3 tests/bir/compare.py "./build/$preset/basalt" || fail "BIR differential tests" $?
         step "BIR differential tests"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
-            python3 tools/check_hot.py "./build/$preset/basalt" || fail "hot reload tests" $?
+            python3 tools/check/hot.py "./build/$preset/basalt" || fail "hot reload tests" $?
             step "hot reload tests"
         fi
         "./build/$preset/basalt" fmt --check || fail "fmt --check" $? # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）

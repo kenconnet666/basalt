@@ -133,7 +133,7 @@
 - **钩子**：basalt 把分配器、任务池、锁、日志、IO 导出成 C 函数和函数表（`basalt_std.h`），C++ 那边有只有头文件的适配器（`basalt_std.hpp`），
   直接调的库用自己留的钩子接上（[std.md](std.md) 第 9 节；核实过 Jolt、flecs、enkiTS、VMA、meshoptimizer、Recast、HarfBuzz、ozz、yyjson、PCRE2 的钩子）。
 
-钩子在 IR 里怎么标（2026-12-09 实测：`spikes/hooks/*.ll` 过 LLVM 23 的 `opt -passes='default<O2>'` 再 FileCheck，`bash spikes/run.sh hooks`；
+钩子在 IR 里怎么标（2026-12-09 实测：`spikes/hooks/*.ll` 过 LLVM 23 的 `opt -passes='default<O2>'` 再 FileCheck，`bash spikes/run.sh hooks`，验证程序 2026-12-17 删了，提交 8c1df662 里还有；
 不优化的 IR 过不了这些检查，说明检查有效）：
 
 | 钩子 | 怎么标 | 实测 |

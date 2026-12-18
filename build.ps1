@@ -1,5 +1,5 @@
 # 构建 basalt、跑测试（docs/compiler.md 第 3 节）：
-#   .\build.ps1                  debug 构建：先编 C++ 的薄层（native/ → build\win-debug\basalt.dll），再拿种子（tools\seed.ps1，上一次编好的 basalt）
+#   .\build.ps1                  debug 构建：先编 C++ 的薄层（native/ → build\win-debug\basalt.dll），再拿种子（tools\toolchain\seed.ps1，上一次编好的 basalt）
 #                                编 selfhost/ 出第一级、第一级再编自己出 build\win-debug\basalt-core.exe（编译器本体，release 档；编得出来、能编自己才算数）
 #                                和 basalt.exe（小客户端 selfhost/driver/daemon/client.bsl：一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
 #   .\build.ps1 release          薄层按 release 编
@@ -30,7 +30,7 @@ if ($Linux) {
     exit $LASTEXITCODE
 }
 
-& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Sdk | Out-Null # llvm-mingw 和开发用的头文件、导入库
+& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Sdk | Out-Null # llvm-mingw 和开发用的头文件、导入库
 $Preset = "win-$Config"
 # 每一步用了多久（CI 的日志里看哪一步慢）
 $Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -43,13 +43,13 @@ if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
 Step 'build the thin layer'
-$SeedDir = if ($env:BASALT_SEED) { $env:BASALT_SEED } else { & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print } # BASALT_SEED：用本地编的种子（还没发布时）
+$SeedDir = if ($env:BASALT_SEED) { $env:BASALT_SEED } else { & (Join-Path $PSScriptRoot 'tools\toolchain\seed.ps1') -Print } # BASALT_SEED：用本地编的种子（还没发布时）
 $Seed = Join-Path $SeedDir 'basalt.exe'
 $Fresh = [bool]$env:BASALT_SEED
-if (-not $Fresh) { & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Current; $Fresh = $LASTEXITCODE -eq 0 }
-if (-not (Test-Path $Seed) -or -not $Fresh) { # 没有种子、或者不是 tools/seed.txt 写的那版：下载（GitHub Releases）
-    & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Download
-    if ($LASTEXITCODE -or -not (Test-Path $Seed)) { throw "没有种子 $Seed，也下载不到（用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>）" }
+if (-not $Fresh) { & (Join-Path $PSScriptRoot 'tools\toolchain\seed.ps1') -Current; $Fresh = $LASTEXITCODE -eq 0 }
+if (-not (Test-Path $Seed) -or -not $Fresh) { # 没有种子、或者不是 tools/toolchain/seed.txt 写的那版：下载（GitHub Releases）
+    & (Join-Path $PSScriptRoot 'tools\toolchain\seed.ps1') -Download
+    if ($LASTEXITCODE -or -not (Test-Path $Seed)) { throw "没有种子 $Seed，也下载不到（用编好的 basalt：tools\toolchain\seed.ps1 -Update -From <它的目录>）" }
 }
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 $env:BASALT_HOME = $PSScriptRoot
@@ -57,8 +57,8 @@ $env:BASALT_STD = Join-Path $PSScriptRoot 'std\core'
 $Stage1 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage1.exe"
 $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
-# 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/unlock_exe.cmake）
-foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake') }
+# 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/toolchain/unlock_exe.cmake）
+foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\toolchain\unlock_exe.cmake') }
 & $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
 if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
@@ -98,14 +98,14 @@ if ($Test) {
         & $Exe check --deny-warnings
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check the workspace'
-        python (Join-Path $PSScriptRoot 'tools\check_components.py') $Core
+        python (Join-Path $PSScriptRoot 'tools\check\components.py') $Core
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check isolated components'
         python (Join-Path $PSScriptRoot 'tests\bir\compare.py') $Exe
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'BIR differential tests'
         if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'X64') {
-            python (Join-Path $PSScriptRoot 'tools\check_hot.py') $Exe
+            python (Join-Path $PSScriptRoot 'tools\check\hot.py') $Exe
             if ($LASTEXITCODE) { $Failed = 1 }
             Step 'hot reload tests'
         }
@@ -121,7 +121,7 @@ if ($Test) {
             if ($LASTEXITCODE) { $Failed = 1 }
             Step 'test-cases --o2-again'
         }
-        $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
+        $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'debug info tests'

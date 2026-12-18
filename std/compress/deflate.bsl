@@ -806,7 +806,7 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
             for data in inputs { _ = try round_trip(a, data, .{ .level = level as u8, .container = c }); }
         }
     }
-    // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
+    // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/gen/compress_fixtures.py）；随机的数据不变大多少
     const t2 = words(a, 24000, 1);
     defer mem.free(a, t2);
     try #expect((try round_trip(a, t2, .{ .level = 9 })) < 24000 / 3);

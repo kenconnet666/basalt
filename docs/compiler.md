@@ -15,9 +15,8 @@ basalt.workspace.jsonc              工作区：std/ 下的包和 selfhost/ 下�
 
 docs/          plan（进度）、syntax、llvm、build、std、daemon、safety、toolchain、compiler（这一篇）
 selfhost/      编译器（basalt）：分成几个包，按层往下依赖（第 1.1 节）；根包 basalt.cli 只有 main.bsl（basalt-core 的命令行）
-native/        C++ 的薄层：ext（C 入口，头文件 include/basalt.h）、passes（优化备注、libFuzzer 的插桩、ThinLTO 的 bitcode）、coverage（覆盖映射和报告）、
-               hot（热重载的补丁）；Linux 上露出的符号（basalt_lib.map 的版本脚本、tools/gen_llvm_c.py 写的 llvm_c_symbols.txt）
-include/       basalt.h（薄层的 C 接口）、basalt_std.h / .hpp（给直接调的 C / C++ 库的钩子，std.md 第 9 节）
+native/        C++ 的薄层：ext（C 入口，头文件 basalt.h）、passes（优化备注、libFuzzer 的插桩、ThinLTO 的 bitcode）、coverage（覆盖映射和报告）、
+               hot（热重载的补丁）；Linux 上露出的符号（basalt_lib.map 的版本脚本、tools/gen/llvm_c.py 写的 llvm_c_symbols.txt）
 runtime/       运行时的 C 接口（basalt_rt.h：C / C++ 的库和工具对照的声明；实现都在 std 里）和 --profile 带的第三方库（Tracy）
 std/           标准库（.bsl）：一个子目录一个包——底下几层 core、sys、heap、thread、io、diag、hooks（只能往下依赖，std.md 第 0.3 节），
                上面 jsonrpc、lsp、mcp、compress、http、crypto、tls（std.md 第 6 节）；用户代码 import std.xxx 不写 deps 也认
@@ -25,11 +24,10 @@ engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
-tools/         toolchain.ps1 / .sh（下载、校验固定版本的工具链）、seed.ps1 / .sh（种子）、check_docs.py（文档检查）、
-               check_runtime_abi.py（运行时链接清单、种子与自举目标文件对照，见 toolchain.md 第 6 节）、
-               lsp_coverage.py（LSP 每样功能的覆盖）、gen_llvm_c.py（llvm-c 的绑定）、gen_lsp.py（LSP 的协议类型）、
-               jetbrains_colors.py（插件的 Rider 配色）、unlock_exe.cmake（链接、复制前给占着的 exe / dll 改名）
-spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）
+tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，llvm-patches/）、
+               check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
+               gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、x64_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
+               ci/（android_run、mac_crash、x64_bisect）、bench/（coroutines：有栈协程的对照程序）
 editors/       VS Code 和 JetBrains 插件（第九批）
 ```
 
@@ -58,14 +56,14 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ## 2. 工具链
 
-- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
+- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
   basalt 运行时载它带的 `libLLVM-23.dll`（llvm-c）和 `libclang.dll`（读 C 头文件）；薄层编译要的头文件、导入库由 `toolchain.ps1 -Sdk` 补（同版本官方包的头文件、
   `gendef` + `llvm-dlltool` 生成导入库），`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
-- **Linux**：`tools/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
+- **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
   包里没有 `libLLVM.so`：薄层 `libbasalt.so` 静态链 LLVM 的库，露出 basalt 要的 llvm-c 函数。官方的 lldb 是按 Python 3.14 编的、包里不带 libpython：
   另下一份现成的 CPython 3.14（python-build-standalone），把 `libpython3.14.so.1.0` 链进 LLVM 的 `lib/`。`build.sh` 会自己调它；要 curl、zstd、cmake、ninja、python3。
 - cmake、ninja 用本机装的：只用来编薄层，用户的程序不经过它们。
-- basalt 找工具链的顺序：可执行文件旁边的 `toolchain/`（发布出去的布局）→ 本机缓存 → 报错并提示跑 `tools/toolchain.ps1`；运行时和 std 按 `BASALT_HOME`（没设时从可执行文件往上找）。
+- basalt 找工具链的顺序：可执行文件旁边的 `toolchain/`（发布出去的布局）→ 本机缓存 → 报错并提示跑 `tools/toolchain/toolchain.ps1`；运行时和 std 按 `BASALT_HOME`（没设时从可执行文件往上找）。
 
 ## 3. 构建和检查
 
@@ -83,9 +81,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   （Windows `%LOCALAPPDATA%\basalt\toolchain\seed`，Linux `~/.local/share/basalt/toolchain/seed`），本机的构建和 CI 的工作树共用。
   `build.ps1` / `build.sh` 设 `BASALT_HOME` 指到仓库（种子用仓库的运行时和 std），种子编出第一级，第一级再编自己出最终的 `basalt`——编得出来、能编自己才算数。
   （按内容的缓存键里有编译器自己的大小和修改时间，第二遍不会拿第一遍的目标文件凑数）。
-  **发布的种子在 GitHub Releases**（用户 2026-12-12 定，标签 `seed-日期`），版本和每个平台的包的 SHA-256 记在 `tools/seed.txt`：构建脚本没有种子时
-  按它下载、核对、换上（新机器、GitHub 的 CI）；`tools\seed.ps1 -Download` / `tools/seed.sh --download` 也能手动下。
-  换种子：CI 过了以后 `tools\seed.ps1 -Update`（Linux `tools/seed.sh --update`）把编好的拷成本机的种子；要发布时 `-Pack` / `--pack` 打包、发一个新的 release、改 `seed.txt`。
+  **发布的种子在 GitHub Releases**（用户 2026-12-12 定，标签 `seed-日期`），版本和每个平台的包的 SHA-256 记在 `tools/toolchain/seed.txt`：构建脚本没有种子时
+  按它下载、核对、换上（新机器、GitHub 的 CI）；`tools\toolchain\seed.ps1 -Download` / `tools/toolchain/seed.sh --download` 也能手动下。
+  换种子：CI 过了以后 `tools\toolchain\seed.ps1 -Update`（Linux `tools/toolchain/seed.sh --update`）把编好的拷成本机的种子；要发布时 `-Pack` / `--pack` 打包、发一个新的 release、改 `seed.txt`。
   **编译器要用种子还不认的写法时分两步**：先提交让编译器认得新写法、换种子（发布、改 `seed.txt`），再在 `selfhost/` 里用。
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08，打 slow 标签，build.md 第 3 节）。
 - IDE（CLion、clangd）看薄层用 `win-ide` 预设（构建目录 `build/win-ide`，和命令行的 `build/win-debug` 分开）。
@@ -93,7 +91,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   （`native/llvm_c_symbols.txt` 每个加 `--undefined`，版本脚本 `basalt_lib.map` 只露出 `bs_*` 和 `LLVM*`）。
   basalt 跑编出来的程序（run / test / test-cases）以前，库在可执行文件旁边就设环境变量 `BASALT_LIB` 指向它（测试按它找库）。
 - Windows 上编辑器开着 `basalt lsp` 时 `basalt.exe` 和它载着的 `basalt.dll` 被占着、链接器写不进去：build.ps1 编 exe 以前、CMake 链 dll 以前，
-  `tools/unlock_exe.cmake` 把它改个名（Windows 允许给正在跑的程序、载着的 DLL 改名），没人用着的当场删、删不掉的留到下次删；插件看到 exe 变了会重启服务。
+  `tools/toolchain/unlock_exe.cmake` 把它改个名（Windows 允许给正在跑的程序、载着的 DLL 改名），没人用着的当场删、删不掉的留到下次删；插件看到 exe 变了会重启服务。
 
 ## 4. 编码约定
 
@@ -103,7 +101,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   格式由 `basalt fmt` 定（CI 查 `fmt --check`）；工作区 `check --deny-warnings` 不许有警告；注释、测试名、文档用中文，标识符、文件名、运行时的报错和日志用英文（AGENTS.md）。
   编译器里大块的、按模块的数据放 arena（文件改了整块扔：LSP、热重载、增量编译都按这个粒度）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON）。
 - **C++ 的薄层**（`native/`）：C++23、clang 23，`-fno-rtti -fno-exceptions`（和 LLVM 一致）、`-Wall -Wextra -Werror`；只放 llvm-c 没有、basalt 够不着的东西，
-  能用 llvm-c 的不往这里加；入口都是 `include/basalt.h` 里的 C 函数（返回的字符串用 `bs_free` 放）。
+  能用 llvm-c 的不往这里加；入口都是 `native/basalt.h` 里的 C 函数（返回的字符串用 `bs_free` 放）。
 - **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。
 - **一个模块一个 LLVM 模块、一个目标文件**，线程并行生成（各自的 `LLVMContext` 和 `TargetMachine`，检查完的 World 只读）。链接：只有别的模块用到的（检查时标 `used_outside`）、
   `extern` / `export` 的是外部链接，其余 internal，优化器能内联、删掉没用到的；跨模块的内联靠 release 档的 ThinLTO。

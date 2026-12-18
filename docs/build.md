@@ -434,12 +434,12 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 | 链接程序 | 需 clang 驱动。宿主程序还要运行时源码，裸机用目标自己的启动代码，热补丁复用主程序符号 |
 | `debug --exe` | 自研调试器直接读取已有程序的符号，macOS 还用 Xcode debugserver。显式 `--lldb` 单独找 LLDB，有格式化脚本时才导入 |
 
-`tools/check_components.py` 在独立目录和空缓存中逐步提供这些组件，随完整本地 CI 执行。
+`tools/check/components.py` 在独立目录和空缓存中逐步提供这些组件，随完整本地 CI 执行。
 
 - 装一份 basalt 就能编（用户 2026-12-08 定的目标）；工具链都打包现成的发布版，不从源码编（用户 2026-12-09 定）：
   - **Windows 只用 llvm-mingw**（用户 2026-12-09 定，唯一的目标，不做 MSVC 目标）：clang、lld、libc++、mingw-w64 的头文件和 UCRT 的导入库，全部能再分发；
     `windows.h`、DirectX、C 标准库的头文件和系统 DLL 的导入库都在里面，不用装 Visual Studio 和 Windows SDK；
-  - **Linux**：LLVM 官方发布的包（clang、lld、lldb、compiler-rt，和 Windows 同一个 LLVM 版本，`tools/toolchain.sh` 下载校验），链系统的 glibc；
+  - **Linux**：LLVM 官方发布的包（clang、lld、lldb、compiler-rt，和 Windows 同一个 LLVM 版本，`tools/toolchain/toolchain.sh` 下载校验），链系统的 glibc；
     官方的 lldb 要 Python 3.14 的 libpython，配一份现成的 CPython 3.14（python-build-standalone），同 llvm-mingw 带着 `libpython3.14.dll`；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
   - 运行时的接口头文件（`basalt_rt.h`）、Tracy、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
@@ -516,7 +516,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - 全机器共享的目标文件缓存和它的清理策略；依赖的泛型实例按编译档挪到单独的文件；发布构建合成一个大文件编（只留 ThinLTO）。
 - 热重载里结构体布局变了按字段搬状态（布局一变就重新 `init`）、跨重载的函数表（`#fn_id`；旧版本不卸载以后也用不着）。
 - 同一个包几个版本并存（改成一个版本 + `overrides`）。
-- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；做了的是编 lld 的静态库和带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`，进程内链接、GPU 的后端；套了 `tools/llvm-patches/` 的补丁）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
+- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；做了的是编 lld 的静态库和带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`，进程内链接、GPU 的后端；套了 `tools/toolchain/llvm-patches/` 的补丁）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
   整编 LLVM / clang 暂不做（自己定的，用户同一天问过“按 CPU 档重编有没有意义”）：llvm-mingw 的发布版已经是 ThinLTO + PGO 编的；
   编译器是指针追逐、分支多的整数代码，按 x86-64-v3 重编公开的测量里只快 1～3%，自己重编丢了 PGO 反而更慢；小程序的时间在起进程、读包、链接上。
   真要榨工具链本身时的先后：用 basalt 的编译负载重做 PGO、Linux 上 BOLT（不支持 PE）、最后才是按 CPU 档——等常驻进程做完、大程序里 LLVM 成了大头再看。常驻进程照旧链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`。

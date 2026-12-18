@@ -15,7 +15,7 @@
 - `basalt fmt` 负责排版。`basalt fix` 按诊断提供迁移，不缩写显式字段、下标或类型。`std/diag` 的 CI 使用 `--deny-warnings`，注意 S106、S110 和 S102。
 - 含反斜杠的编辑用 Python 脚本或带引号的 heredoc；python heredoc 会吃掉一层转义。basalt 写法：`4 as u32`（没有 `@as`）、`#bit_cast`、`catch return error.x`、匿名结构体不能当返回类型、元组 `.{0} ** 15` 不行（写循环）。
 - 工具输出常常**晚一轮才到**：长命令放后台，用输出文件读结果，不要重复起同一条命令。
-- **自己的 x86_64 后端**（`selfhost/x64/`，debug 档默认走它）出错时：`--backend=llvm` 对照；`BASALT_X64_ONLY=子串,子串` / `BASALT_X64_SKIP=子串` 按符号名只收 / 不收，`BASALT_X64_LIST=1` 打出收了的和退回 LLVM 的函数（带原因）；常驻进程读这几个环境变量，换值前先停掉它。Linux 上 `tools/x64_bisect.sh 用例 期望的输出 [前缀]` 二分到生成错的函数（两个函数一起收才出错的——多半是调用约定对不上——也找得出另一个）。改了选指令跑 `test-cases`、`tests/debug/debug.py`、`tests/bir/compare.py` 三样。
+- **自己的 x86_64 后端**（`selfhost/x64/`，debug 档默认走它）出错时：`--backend=llvm` 对照；`BASALT_X64_ONLY=子串,子串` / `BASALT_X64_SKIP=子串` 按符号名只收 / 不收，`BASALT_X64_LIST=1` 打出收了的和退回 LLVM 的函数（带原因）；常驻进程读这几个环境变量，换值前先停掉它。Linux 上 `tools/ci/x64_bisect.sh 用例 期望的输出 [前缀]` 二分到生成错的函数（两个函数一起收才出错的——多半是调用约定对不上——也找得出另一个）。改了选指令跑 `test-cases`、`tests/debug/debug.py`、`tests/bir/compare.py` 三样。
 - **先取地址、再算会往同一个列表里加东西的下标**（`self.list.items()[self.add(...)]`）读到的是旧的缓冲：先把下标算进一个 `const`。
 - 参考实现在 `C:\code\refs`（见记忆 `debug-tooling-refs`）：`raddebugger`（最贴近）、`gimli`、`delve`、`microsoft-pdb`、`breakpad`、`zig`、`llvm-project`。
 

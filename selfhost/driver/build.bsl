@@ -2021,7 +2021,7 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     const dir = toolchain.install_dir(al);
     const cc = toolchain.binary(al, dir, "clang");
     if (cc == null) {
-        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain.ps1 or tools/toolchain.sh)");
+        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain/toolchain.ps1 or tools/toolchain/toolchain.sh)");
         return null;
     }
     var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };

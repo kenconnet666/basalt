@@ -1,4 +1,4 @@
-<!-- 生成的（tools/jetbrains_colors.py，别手改）：basalt 在「Rider Melon Light」配色方案里的颜色，照这个方案里 C++ / C# 对应的写法；
+<!-- 生成的（tools/gen/jetbrains_colors.py，别手改）：basalt 在「Rider Melon Light」配色方案里的颜色，照这个方案里 C++ / C# 对应的写法；
      别的跟着平台的默认配色。取自 JetBrains/rider-theme-pack 的 colorSchemes/RiderMelonLight.xml。 -->
 <list>
   <!-- 结构体（C++ 的 struct）：ReSharper.CPP_STRUCT_IDENTIFIER -->

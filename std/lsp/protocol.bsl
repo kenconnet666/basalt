@@ -1,5 +1,5 @@
 //*
-生成的（tools/gen_lsp.py，别手改）：LSP 3.18.0 的协议类型，取自 microsoft/vscode-languageserver-node 的 protocol/metaModel.json。
+生成的（tools/gen/lsp.py，别手改）：LSP 3.18.0 的协议类型，取自 microsoft/vscode-languageserver-node 的 protocol/metaModel.json。
 读写用 json 的 lsp.json_options（case = .camel、enums = .numbers、omit_null）；联合的 json_parse 按顺序试变体，读的时候用 Arena。
 *//
 
