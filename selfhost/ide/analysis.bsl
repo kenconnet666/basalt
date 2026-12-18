@@ -18,6 +18,7 @@ import std.core.collections.{List, HashMap, RawList};
 import std.core.text.{LineIndex, line_starts};
 import std.lsp;
 import std.lsp.{Encoding, Text};
+import ..cinterop.reader as c_reader_mod;
 import ..load;
 import ..sema.types;
 import ..sema.checker.{World, Span, Diag, check_world};
@@ -86,7 +87,7 @@ pub const Analysis = struct {
     tt: types.TypeTable,
     w: World,
     index: CodeIndex,
-    reader: load.CReader = undefined,
+    reader: c_reader_mod.Reader = undefined,
     path: []const u8, // 入口（调用的人给的写法）
     loaded: bool = false,
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
@@ -108,7 +109,7 @@ pub const Analysis = struct {
         p.std_near_entry = true; // 查工作树里的文件用那份工作树的 std
         p.target = target;
         p.overlay = overlay;
-        p.c_reader = &self.reader;
+        p.c_headers = self.reader.headers();
         self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target } };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读

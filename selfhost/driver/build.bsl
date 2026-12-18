@@ -18,6 +18,7 @@ import std.io;
 import std.io.process;
 import std.core.collections.{List, RawList, Set};
 import std.thread.sync;
+import ..cinterop.reader as c_reader_mod;
 import ..load;
 import ..platform;
 import ..sema.types;
@@ -239,7 +240,7 @@ const Builder = struct {
     fuzzing: bool = false,
     tc: toolchain.Toolchain = undefined,
     cpu: platform.Cpu = undefined,
-    reader: load.CReader,
+    reader: c_reader_mod.Reader,
     trace_lib: ?emit.Llvm = null, // --time-trace：记时间的是 LLVM（不放：同以前，载了就留着）
     tr: Trace = .{},
     // load_and_check
@@ -325,7 +326,7 @@ const Builder = struct {
         p.soft_f128 = (opts.target.soft_f128() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的 f128 运算
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
-        p.c_reader = &self.reader;
+        p.c_headers = self.reader.headers();
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
         self.tr.end();
@@ -1962,7 +1963,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
-    p.c_reader = &reader;
+    p.c_headers = reader.headers();
     const loaded = p.load(input);
     for d in p.diags.items { print_load_diag(al, d, false); }
     if (!loaded or p.diags.items.len != 0) {
@@ -1998,11 +1999,11 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
 }
 
 // 纯 Basalt 检查和编辑器分析只保存目标。遇到第一个实际的 C 模块时才找 clang 和 sysroot。
-pub fn c_reader(t: platform.Target) load.CReader {
+pub fn c_reader(t: platform.Target) c_reader_mod.Reader {
     return .{ .triple = c.span(t.triple()), .target = t, .configure = configure_headers };
 }
 
-fn configure_headers(r: *load.CReader, al: mem.Allocator) ?[]const u8 {
+fn configure_headers(r: *c_reader_mod.Reader, al: mem.Allocator) ?[]const u8 {
     const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
     r.root = cc.root;
     r.clang_exe = cc.path;

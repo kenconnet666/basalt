@@ -6,7 +6,7 @@
 
 和 C++ 版不同的（自己定的，记在 plan.md）：
 - 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
-- C 头文件模块要调用方给 libclang（c_reader，驱动给），没给时同 C++ 不带工具链时报 C001（外部包的仓库和下载在 packages.bsl）；
+- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时同 C++ 不带工具链时报 C001（外部包的仓库和下载在 packages.bsl）；
 - package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
 
     var p = Program.init(a);
@@ -27,8 +27,6 @@ import std.core.collections.{List, HashMap, RawList, Set};
 import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;
 import .syntax.parser;
-import .cinterop.clang;
-import .cinterop.cimport;
 
 pub const no_unit: u32 = ~(0 as u32);
 
@@ -65,31 +63,24 @@ pub const CConfig = struct {
     defines: [][]const u8 = &.{},
 };
 
-// 读 C 头文件要的（驱动给：工具链、目标）。libclang 第一次用到时才载（几十 MB，不读 C 头文件的程序不付这个代价）
-pub const CReader = struct {
-    target: platform.Target,
-    configure: *fn (*CReader, mem.Allocator) ?[]const u8,
+// 读 C 头文件模块：头文件翻成 basalt 源码。上层给（basalt.cinterop 的 Reader，要 libclang）：装模块这一层不依赖 libclang
+pub const CHeaders = struct {
+    ctx: *anyopaque,
+    translate: *fn (*anyopaque, mem.Allocator, CRequest) CResult,
+};
+
+pub const CRequest = struct {
+    headers: []const []const u8, // 模块写的头文件（和 #include 里的写法一样）
+    flags: []const []const u8, // 包给的 -I / -D
+    strip_prefix: []const []const u8,
+};
+
+pub const CResult = struct {
+    source: []const u8 = "", // basalt 源码
+    wrappers: []const u8 = "", // C 包装（static inline 的、字段读写的），和包里的 C 源文件一起编
+    flags: []const []const u8 = &.{}, // 实际用的全部参数（编包装时照用）
     failure: ?[]const u8 = null,
-    root: []const u8 = "", // 工具链的目录（libclang 在它下面）
-    clang_exe: []const u8 = "",
-    triple: []const u8,
-    flags: []const []const u8 = &.{}, // 每次读头文件都加的（安卓：--sysroot= NDK 的 sysroot）
-    lib: ?clang.Clang = null,
-    tried: bool = false,
-
-    pub fn api(self: *CReader, a: mem.Allocator) ?*const clang.Api {
-        if (!self.tried) {
-            self.tried = true;
-            self.failure = self.configure(self, a);
-            if (self.failure == null) self.lib = clang.Clang.open(a, self.root);
-        }
-        if (self.lib) |*l| return &l.api;
-        return null;
-    }
-
-    pub fn deinit(self: *CReader) void {
-        if (self.lib) |*l| l.deinit();
-    }
+    unavailable: bool = false, // 没有工具链 / libclang（failure 是原因），不是头文件本身的错
 };
 
 // C 头文件模块的 static inline / 字段读写的 C 包装：和包里的 C 源文件一起编
@@ -502,7 +493,7 @@ pub const Program = struct {
     bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: RawList(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
     interrupts: RawList([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
-    c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
+    c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: RawList(CWrap) = .{},
     c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
@@ -1355,25 +1346,19 @@ pub const Program = struct {
         const pk = self.packages.items[pkg];
         const key = fmt.alloc_print(a, $"<c>{pk.dir}/{m.name}");
         if (self.by_key.get(key)) |u| return u;
-        const r = self.c_reader;
-        if (r == null) {
+        const ch = self.c_headers ?? {
             self.err_at("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
             return no_unit;
-        }
-        const lib_api = r.api(a);
-        if (lib_api == null) {
-            self.err_at("C001", span, r.failure ?? "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
-            return no_unit;
-        }
+        };
         var flags = List([]const u8).init(a);
-        flags.append_slice(r.flags);
+        defer flags.deinit(); // translate 给的 flags 是自己的一份
         flags.push(fmt.alloc_print(a, $"-I{pk.dir}"));
         for x in pk.c.include { flags.push(fmt.alloc_print(a, $"-I{x}")); }
         for x in pk.c.defines { flags.push(fmt.alloc_print(a, $"-D{x}")); }
         for x in m.defines { flags.push(fmt.alloc_print(a, $"-D{x}")); }
-        const ci = cimport.import_module(a, lib_api, .{ .clang_exe = r.clang_exe, .triple = r.triple, .headers = m.headers, .flags = flags.items, .strip_prefix = m.strip_prefix });
+        const ci = ch.translate(ch.ctx, a, .{ .headers = m.headers, .flags = flags.items, .strip_prefix = m.strip_prefix });
         if (ci.failure) |why| {
-            self.err_at("C001", span, fmt.alloc_print(a, $"reading the headers of C module '{m.name}' failed:\n{why}"));
+            self.err_at("C001", span, if (ci.unavailable) why else fmt.alloc_print(a, $"reading the headers of C module '{m.name}' failed:\n{why}"));
             return no_unit;
         }
         const id = self.units.items.len as u32;
@@ -1389,7 +1374,7 @@ pub const Program = struct {
             var text = List(u8).init(a);
             for h in m.headers { text.append_slice(fmt.alloc_print(a, $"#include \"{h}\"\n")); }
             text.append_slice(ci.wrappers);
-            self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(), .flags = flags.to_owned_slice() });
+            self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(), .flags = mem.dupe(a, []const u8, ci.flags) });
         }
         diags.deinit();
         return id;

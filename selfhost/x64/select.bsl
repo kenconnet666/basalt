@@ -14,7 +14,7 @@ import ..sema.types;
 import ..sema.types.{Type};
 import ..sema.checker.{Span};
 import ..platform;
-import ..codegen.cabi;
+import ..abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
 import .object.{Module, Prologue, Line, Var};
 
@@ -32,10 +32,10 @@ pub const Env = struct {
     const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
     fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8,
     iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value）
-    error_table: *fn (*anyopaque) []const u8, // 错误名的表（{ 指针, 长度 }，按错误编号，同 emit.error_slices） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
+    error_table: *fn (*anyopaque) []const u8, // 错误名的表（{ 指针, 长度 }，按错误编号，同 emit.error_slices） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 LLVM 那边的 cabi.c_fn_ptr）
     where: *fn (*anyopaque, Span) Where,
     error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
-    c_lower: *fn (*anyopaque, *Type, bool) ?*const cabi.Lower, // C 的调用约定的分类（签名，带不带变参）：只看 ret / args，不碰 LLVM 的类型
+    cconv: cconv.Cx, // C 的调用约定的分类（abi/cconv.bsl，不碰 LLVM）：照它放寄存器、栈
     error_cstrings: *fn (*anyopaque) []const u8, // 按编号的错误名（C 字符串）的表的符号名（#expect 比错误时打名字）
 };
 
@@ -2728,7 +2728,7 @@ const Sel = struct {
         }
     }
 
-    // ------------------------------------------------------------ C 的调用约定：照 cabi.lower 的分类放（同 bir.call 走的 cabi.c_call）。
+    // ------------------------------------------------------------ C 的调用约定：照 cconv 的分类放（同 LLVM 那边 bir.call 走的 cabi.c_call）。
     // 值按 C 的布局在内存里的样子（c_image）分段读进寄存器 / 压栈；按地址传的先拷一份进副本区；结果按段从 rax、rdx、xmm0、xmm1 写回去
 
     // 实参、结果在 C 里的样子：聚合是它的存储；一个格的标量是它的格（小端：低处就是值）；切片、接口、Fn 的两个格正好是 C 的 { 指针, 指针 }
@@ -2746,7 +2746,7 @@ const Sel = struct {
     }
 
     // 一个参数 / 返回值按 cabi 的分类拆成的几段（direct / extend 的；拆开传的记录一段一段的，别的就一段）
-    fn c_parts(self: *Sel, a: cabi.Arg, out: *ArenaList(CPart)) !void {
+    fn c_parts(self: *Sel, a: cconv.Arg, out: *ArenaList(CPart)) !void {
         if (a.pad != null) return self.no("C argument padding");
         const c = a.coerce ?? return self.no("C argument without a type");
         switch (c) {
@@ -2755,7 +2755,7 @@ const Sel = struct {
                 if (r.packed) return self.no("packed C record");
                 var off: u32 = 0;
                 for p in r.parts {
-                    if (cabi.is_padding(a.padded, p)) {
+                    if (cconv.is_padding(a.padded, p)) {
                         off += p.pad as u32;
                         continue;
                     }
@@ -2770,7 +2770,7 @@ const Sel = struct {
         }
     }
 
-    fn c_part(self: *Sel, p: cabi.Part, off: u32) !CPart {
+    fn c_part(self: *Sel, p: cconv.Part, off: u32) !CPart {
         switch (p) {
             .scalar => |s| switch (s) {
                 .ptr => return .{ .off, .size = 8, .align = 8 },
@@ -2817,7 +2817,7 @@ const Sel = struct {
 
     fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
         const ft = x.sig.data.function;
-        const l = self.env.c_lower(self.env.ctx, x.sig, x.variadic) ?? return self.no("C signature");
+        const l = cconv.classify_sig(&self.env.cconv, x.sig, x.variadic) ?? return self.no("C signature");
         var cur = ArgCursor{ .windows = self.env.windows };
         var items = self.arena.list(CItem);
         var scratch = self.copies; // 副本区：按地址传的参数的副本，再后面是放结果的临时区

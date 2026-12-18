@@ -28,6 +28,7 @@ import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World, Span};
 import .llvm;
+import ..abi.cconv;
 import .cabi;
 import .debug;
 import .bir;
@@ -272,11 +273,6 @@ fn x64_error_names(ctx: *anyopaque) []const []const u8 {
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
-}
-
-// C 的调用约定的分类（cabi.lower，按签名缓存）：自己的后端照它放寄存器、栈
-fn x64_c_lower(ctx: *anyopaque, sig: *types.Type, variadic: bool) ?*const cabi.Lower {
-    return cabi.lower(ctx as *Emitter, sig, variadic);
 }
 
 fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
@@ -1966,7 +1962,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .c_lower = x64_c_lower, .error_cstrings = x64_error_cstrings };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .cconv = cabi.cx(self), .error_cstrings = x64_error_cstrings };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(f, why);
@@ -2810,10 +2806,10 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *RawList(u8)) 
         switch (x.kind) {
             .direct, .extend => {
                 const ct = cabi.to_llvm(e, x.coerce.!);
-                const pieces = cabi.pieces(x.coerce.!);
+                const pieces = cconv.pieces(x.coerce.!);
                 const parts = if (x.flatten) pieces.len else 1;
                 for j in [0..parts) {
-                    if (x.flatten and cabi.is_padding(x.padded, pieces[j])) continue;
+                    if (x.flatten and cconv.is_padding(x.padded, pieces[j])) continue;
                     if (n > 0) out.append_slice(al, ", ");
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);
