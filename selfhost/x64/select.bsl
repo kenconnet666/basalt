@@ -27,6 +27,7 @@ pub const Env = struct {
     callee_name: *fn (*anyopaque, *hir.Function) []const u8, // 调这个函数用的符号名（export 的体是 名字.impl）
     global_name: *fn (*anyopaque, *hir.Global) []const u8, // 全局变量的符号名（LLVM 那边按它定义）
     error_code: *fn (*anyopaque, []const u8) u16,
+    const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
     where: *fn (*anyopaque, Span) Where,
 };
 
@@ -417,6 +418,25 @@ const Sel = struct {
         self.a.call(self.env.module.symbol("memcpy"));
     }
 
+    // 形参 l 在第一个块里的参数值
+    fn param_value(self: *Sel, l: *hir.Local) ?ir.Id {
+        for p, i in self.src.params, [0..) {
+            if (p == l) return self.f.blocks.items[0].params.items[i];
+        }
+        return null;
+    }
+
+    fn fill_bytes(self: *Sel, dst: Mem, n: u32, byte: u8) void {
+        if (byte == 0) {
+            self.zero_bytes(dst, n);
+            return;
+        }
+        var at: u32 = 0;
+        while (at < n) : (at += 1) {
+            self.a.store_imm(.b, .{ .base = dst.base, .disp = dst.disp + at as i32 }, byte as i32);
+        }
+    }
+
     fn zero_bytes(self: *Sel, dst: Mem, n: u32) void {
         if (n <= 128) {
             var at: u32 = 0;
@@ -701,7 +721,29 @@ const Sel = struct {
                 self.put(id, .rax);
             },
             .slot => |s| {
-                if (s.init) |init| try self.store_value(Mem.at(.rbp, self.slots[id]), v.ty, init);
+                // 形参的存储里是传进来的值（同 bir：形参沿用序言建的槽）；debug 档没初值的填 0xAA（同 bir 的 fill）
+                if (s.local.align > 16) return self.no("over-aligned local");
+                const init: ?ir.Id = if (s.local.is_param) self.param_value(s.local) else s.init;
+                if (init) |src| {
+                    try self.store_value(Mem.at(.rbp, self.slots[id]), v.ty, src);
+                } else if (self.env.checks) {
+                    self.fill_bytes(Mem.at(.rbp, self.slots[id]), self.kinds[id].frame.size, 0xAA);
+                }
+            },
+            .static_slice => |arr| {
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.const_array(self.env.ctx, arr)), 0));
+                self.put_cell(id, 0, .rax);
+                self.a.mov_ri(.q, .rax, arr.ty.data.array.len as i64);
+                self.put_cell(id, 1, .rax);
+            },
+            .array_view => |x| { // 固定数组（的地址）当切片：（地址, 长度）
+                const bt = self.f.values.items[x].ty;
+                const t = if (bt.data == .pointer) bt.data.pointer.elem else bt;
+                if (t.data != .array) return self.no("array view");
+                self.get(.rax, x);
+                self.put_cell(id, 0, .rax);
+                self.a.mov_ri(.q, .rax, t.data.array.len as i64);
+                self.put_cell(id, 1, .rax);
             },
             .address => |loc| try self.address(id, loc, v.span),
             .load => |addr| {

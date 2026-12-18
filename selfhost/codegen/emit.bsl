@@ -205,6 +205,19 @@ fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
     return g.symbol;
 }
 
+// 常量数组：LLVM 那边建一个（同 const_array），起个这个模块里唯一的名字给自己的后端引用（finish_x64 再改成外部可见）
+fn x64_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
+    const e = ctx as *Emitter;
+    const g = e.const_array(cs);
+    var n: usize = 0;
+    const old = e.api.get_value_name2(g, &n);
+    const prefix = e.w.prog.units.items[e.unit].prefix;
+    if (old != null and n != 0 and c.span(old).starts_with(prefix)) return mem.dupe(e.names.allocator(), u8, c.span(old));
+    const name = fmt.alloc_print(e.names.allocator(), $"{prefix}.x64.const.{e.const_arrays.count}");
+    e.api.set_value_name2(g, name.ptr, name.len);
+    return name;
+}
+
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
@@ -1860,7 +1873,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);
