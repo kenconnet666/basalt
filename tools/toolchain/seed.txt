@@ -1,5 +1,6 @@
 # 发布的种子（GitHub Releases 的标签）和各平台的包的 SHA-256：build.ps1 / build.sh 没有种子时按它下载、核对（tools/toolchain/seed.ps1 / .sh）
-# 换种子：按 PGO 编好（build.ps1 -Pgo / build.sh --pgo）、CI 过了以后 tools/toolchain/seed.ps1 -Pack / tools/toolchain/seed.sh --pack 打包，发一个新的 release，改这里（docs/compiler.md 第 3 节）
-tag seed-2026-12-18b
-windows-x86_64 f3a1dafae988fd402f9c1c50927791a8badb3e922b749df11477a30644e01f11
-linux-x86_64 541d0fe2757d68672b6a54033c34e4e42d4b1e79531d68e4cd6ab81103fbfded
+# 换种子：build.ps1 / build.sh 编好（编译器本体默认由自己的工具链编；要快的种子用 -Pgo / --pgo 走 LLVM）、CI 过了以后
+# tools/toolchain/seed.ps1 -Pack / tools/toolchain/seed.sh --pack 打包，发一个新的 release，改这里（docs/compiler.md 第 3 节）
+tag seed-2026-12-18c
+windows-x86_64 becc41e174dbb2e5ad2cf514f50a955ef666262192a1bb8621abc7387ff98043
+linux-x86_64 74c3d8a91f9559ab4af9aaa69735352c8b402e8115fa996935260a4860787ae7
