@@ -1,5 +1,6 @@
-"""selfhost/x64/encode.bsl 的测试向量：每条指令用 clang 汇编（Intel 语法）、llvm-objdump 读出字节，
-生成 basalt 的测试块（一条指令一个比较，对不上时报是哪一条），替换 encode.bsl 结尾“测试”那一节。
+"""selfhost/x64/encode.bsl 和 assembler.bsl 的测试向量：每条指令用 clang 汇编、llvm-objcopy 取出字节，
+生成 basalt 的测试块（一条指令一个比较，对不上时报是哪一条），替换两个文件结尾“测试”那一节：
+encode.bsl 的是编码器的调用（Intel 语法的指令）、assembler.bsl 的是自己的汇编器（AT&T 语法的一行，同 #asm 的模板）。
 
     python tools/gen/x64_vectors.py          # 重新生成
 """
@@ -11,6 +12,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TARGET = os.path.join(ROOT, 'selfhost', 'x64', 'encode.bsl')
+ASM_TARGET = os.path.join(ROOT, 'selfhost', 'x64', 'assembler.bsl')
 MARK = '// ---------------------------------------------------------------- 测试（期望的字节'
 
 # （Intel 语法的指令，编码器的调用）。clang 对同一条指令有更短的写法时（rax 专用的 imm32、移 1 位的 D1）挑别的寄存器 / 位数，让两边一样
@@ -132,22 +134,64 @@ CASES = [
         ('xorpd xmm0, xmm1', 'a.fxor(true, .xmm0, .xmm1)'),
         ('andps xmm2, xmm2', 'a.fand(false, .xmm2, .xmm2)'),
     ]),
+    ('整块的 xmm、AES-NI、pclmulqdq、FMA、MXCSR', [
+        ('movdqu xmm0, xmmword ptr [rax]', 'a.movdqu_load(.xmm0, Mem.at(.rax, 0))'),
+        ('movdqu xmmword ptr [rbp - 16], xmm2', 'a.movdqu_store(Mem.at(.rbp, -16), .xmm2)'),
+        ('aesenc xmm0, xmm1', 'a.aes(.enc, .xmm0, .xmm1)'),
+        ('aesdeclast xmm3, xmm0', 'a.aes(.dec_last, .xmm3, .xmm0)'),
+        ('aesimc xmm0, xmm0', 'a.aes(.imc, .xmm0, .xmm0)'),
+        ('aeskeygenassist xmm0, xmm0, 1', 'a.aeskeygenassist(.xmm0, .xmm0, 1)'),
+        ('pclmulqdq xmm3, xmm1, 0x10', 'a.pclmulqdq(.xmm3, .xmm1, 0x10)'),
+        ('pxor xmm3, xmm0', 'a.pxor(.xmm3, .xmm0)'),
+        ('pslldq xmm3, 8', 'a.pslldq(.xmm3, 8)'),
+        ('vfmadd213sd xmm0, xmm1, xmm2', 'a.vfmadd213(true, .xmm0, .xmm1, .xmm2)'),
+        ('vfmadd213ss xmm0, xmm1, xmm2', 'a.vfmadd213(false, .xmm0, .xmm1, .xmm2)'),
+        ('stmxcsr dword ptr [rax]', 'a.stmxcsr(Mem.at(.rax, 0))'),
+        ('ldmxcsr dword ptr [rsp + 8]', 'a.ldmxcsr(Mem.at(.rsp, 8))'),
+    ]),
+]
+
+
+# 汇编器（AT&T 语法，同 #asm 的模板）：跳到标签的不在这里比（clang 挑短跳转，自己的都是 rel32），由用例跑出来对；
+# 同编码器的向量，clang 有更短的写法时（rax 专用的 imm32）挑别的寄存器
+ATT_CASES = [
+    ('传送和地址', [
+        'movq %rax, %rbx', 'movl %ecx, %r8d', 'movb %al, %sil', 'movw %dx, %r15w', 'movq -8(%rbp), %rax', 'movl 16(%rsp), %r12d',
+        'movq (%r13), %rdx', 'movq 0x1000(%rbx,%rcx,8), %rax', 'movq %r9, -400(%rbp)', 'movw %dx, 2(%rax)', 'movl $1, %eax',
+        'movl $-1, %edi', 'movabsq $0x123456789, %rcx', 'movq $-1, -16(%rbp)', 'movb $7, (%rsp)', 'movq %gs:0x20, %rax',
+        'movq %fs:0, %r9', 'leaq 24(%rsp), %rcx', 'leaq (%rsi,%rcx), %r11', 'leaq _tls_used(%rip), %rax', 'pushq %rbp', 'pushq %r12',
+        'popq %r15', 'movzbl %sil, %eax', 'movzwq -2(%rbp), %r9', 'movsbq %al, %rax', 'movslq %edx, %rcx', 'movq %xmm0, %rax',
+        'movq %rax, %xmm1', 'movd %xmm3, %ecx',
+    ]),
+    ('算术和位运算', [
+        'addq %rcx, %rax', 'subl %r11d, %r10d', 'cmpb %dil, %sil', 'xorl %eax, %eax', 'addq -8(%rbp), %rax', 'orq %rax, -8(%rbp)',
+        'andq $0xff, %rcx', 'cmpl $7, %edx', 'subq $40, %rsp', 'subq $0x1000, %rcx', 'orq $0, (%rcx)', 'cmpq %rsi, %rdi',
+        'testq %rax, %rax', 'testl $0x200, %ecx', 'shlq $3, %rax', 'sarl $1, %edx', 'shrq %cl, %r8', 'rolw $8, %ax', 'notq %rcx',
+        'negl %eax', 'mulq %rcx', 'divq %r8', 'idivl %r9d', 'imulq %rcx, %rax', 'imulq $24, %rdx, %rax', 'incl %eax', 'decq (%rdi)',
+        'bswapq %rax', 'bsfq %rcx, %rax', 'cmovneq %rcx, %rax', 'sete %al', 'setb %r10b', 'xchgq %rax, (%rdi)', 'adcq %rdx, %rax',
+        'sbbq $0, %rcx',
+    ]),
+    ('固定的和别的', [
+        'ret', 'ud2', 'int3', 'pause', 'cpuid', 'xgetbv', 'rdtsc', 'fninit', 'syscall', 'mfence', 'cqto', 'rep movsb', 'rep stosb',
+        'fnstcw 4(%rsp)', 'fldcw 4(%rsp)', 'stmxcsr (%rsp)', 'ldmxcsr 8(%rsp)', 'callq *%r12', 'jmpq *%rax', 'callq *8(%rax)',
+        'callq bs_linux_start', 'jmp memcpy',
+    ]),
 ]
 
 
 def toolchain():
-    out = subprocess.run(['powershell', '-NoProfile', '-File', os.path.join(ROOT, 'tools', 'toolchain.ps1'), '-Print'],
+    out = subprocess.run(['powershell', '-NoProfile', '-File', os.path.join(ROOT, 'tools', 'toolchain', 'toolchain.ps1'), '-Print'],
                          capture_output=True, text=True, check=True).stdout.strip()
     return os.path.join(out, 'bin')
 
 
-def encode(lines):
+def encode(lines, att=False):
     bin_dir = toolchain()
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, 'v.s')
         obj = os.path.join(d, 'v.o')
         with open(src, 'w') as f:
-            f.write('.intel_syntax noprefix\n.text\n')
+            f.write('.text\n' if att else '.intel_syntax noprefix\n.text\n')
             for i, line in enumerate(lines):
                 f.write(f'L{i}:\n  {line}\n')
             f.write(f'L{len(lines)}:\n')
@@ -191,6 +235,35 @@ def main():
     i = src.index(MARK)
     open(TARGET, 'w', encoding='utf-8', newline='\n').write(src[:i] + '\n'.join(text) + '\n')
     print(f'{sum(len(c) for _, c, _ in groups)} vectors')
+    att(sum(len(c) for _, c in ATT_CASES))
+
+
+# 汇编器的测试：一行交给 Assembler.text，比编出来的字节
+def att(n):
+    text = [MARK + '：同样的一行用 clang 汇编、llvm-objcopy 取出；tools/gen/x64_vectors.py 生成，别手改）', '']
+    text.append('fn assembles(line: []const u8, want: []const u8) bool {')
+    text.append('    var arena = mem.Arena.init(mem.c_allocator());')
+    text.append('    defer arena.deinit();')
+    text.append('    var a = Asm.init(&arena);')
+    text.append('    var s = Assembler.init(&arena, &a, |_| => 0);')
+    text.append('    s.text(line) catch return false;')
+    text.append('    return a.bytes() == want;')
+    text.append('}')
+    for title, lines in ATT_CASES:
+        encoded = encode(lines, att=True)
+        text.append('')
+        text.append(f'test "x64 汇编器：{title}" {{')
+        for line, b in zip(lines, encoded):
+            want = ', '.join(f'0x{x:02x}' for x in b)
+            text.append(f'    try #expect(assembles("{line}", &.{{ {want} }}));')
+        text.append('}')
+    src = open(ASM_TARGET, encoding='utf-8').read()
+    i = src.find(MARK)
+    if i < 0:
+        i = len(src)
+        src = src.rstrip('\n') + '\n\n'
+    open(ASM_TARGET, 'w', encoding='utf-8', newline='\n').write(src[:i] + '\n'.join(text) + '\n')
+    print(f'{n} assembler vectors')
 
 
 if __name__ == '__main__':

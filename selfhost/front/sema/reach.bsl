@@ -200,6 +200,7 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         .make_iface => |m| return escaping_local(m.ptr),
         .union_init => |u| return if (u.payload) |p| escaping_local(p) else null,
         .stmt_expr => |x| return if (x.value) |v| escaping_local(v) else null,
+        .if_expr => |x| return escaping_local(x.then) ?? escaping_local(x.otherwise), // 哪一支走到都悬空
         .struct_init, .array_init => |xs| {
             for x in xs {
                 if (escaping_local(x)) |l| return l;
@@ -303,9 +304,10 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
         if (k == key) return; // 作用域里的 defer 离开时会换成非局部的值
     }
     const kind = if (l.is_param) "parameter" else "local variable";
-    const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
+    const temp = l.hidden and (l.name == "__lit" or l.name == "__elems"); // &T{ … }、&.{ … } 放在栈上的临时值（exprs.typed_literal_addr 这些）
+    const what = if (temp) "this points at a temporary ('&T{ … }' is on this function's stack)" else if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
     const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)" else ", so it can't be returned (it's gone when the function returns)";
-    const fix = if (l.hidden) "; keep the values with '#fn_box'" else "";
+    const fix = if (temp) "; declare it as a 'const' outside the function (or write '&.{ … }' where a '[]const T' is expected: constant elements make constant data)" else if (l.hidden) "; keep the values with '#fn_box'" else "";
     w.escapes.push(w.a, .{ .func, .key, .at = b.at(at), .decl = if (l.hidden) null else l.span, .message = fmt.alloc_print(w.a, $"{what}{why}{fix}"), .name = l.name });
 }
 

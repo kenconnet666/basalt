@@ -105,6 +105,7 @@ pub const Mem = struct {
     scale: u8 = 1,
     disp: i32 = 0,
     symbol: ?u32 = null,
+    seg: u8 = 0, // 段前缀（0x64 fs、0x65 gs；0 是没有）：汇编器认 %gs:0x20 这样的写法
 
     pub fn at(base: Reg, disp: i32) Mem {
         return .{ .base = base, .disp };
@@ -195,6 +196,7 @@ pub const Asm = struct {
     // 指令的前缀和操作码：16 位操作数先 0x66；mandatory 是 SSE 的必选前缀（0x66 / 0xF2 / 0xF3，在 REX 之前）；
     // ext：reg 是操作码的扩展（/0 … /7），不是寄存器；byte_rm：rm 一侧是字节寄存器（movzx / movsx 的源）
     fn head(self: *Asm, w: Width, mandatory: u8, reg: u8, ext: bool, rm: Rm, op: []const u8, byte_rm: bool) void {
+        if (rm == .mem and rm.mem.seg != 0) self.byte(rm.mem.seg);
         if (w == .w) self.byte(0x66);
         if (mandatory != 0) self.byte(mandatory);
         const rm_low = rm == .reg and rm.reg >= 4 and rm.reg < 8;
@@ -390,6 +392,12 @@ pub const Asm = struct {
         self.alu_imm(op, w, .{ .reg = dst as u8 }, v);
     }
 
+    // 寄存器的值和内存运算、结果写回内存（add [m], r 这些）
+    pub fn alu_mr(self: *Asm, op: Alu, w: Width, m: Mem, src: Reg) void {
+        const code: u8 = ((op as u8) << 3) | (if (w == .b) 0 else 1);
+        self.op_rm(w, 0, &.{code}, src as u8, .{ .mem = m }, 0);
+    }
+
     pub fn alu_mi(self: *Asm, op: Alu, w: Width, m: Mem, v: i32) void {
         self.alu_imm(op, w, .{ .mem = m }, v);
     }
@@ -405,6 +413,41 @@ pub const Asm = struct {
             self.op_ext(w, &.{0x81}, op as u8, rm, if (w == .w) 2 else 4);
             self.imm(if (w == .w) .w else .d, v as i64);
         }
+    }
+
+    // test rm, imm（立即数按宽度：1、2、4 字节）
+    pub fn test_ri(self: *Asm, w: Width, rm: Rm, v: i32) void {
+        const n: u8 = if (w == .b) 1 else if (w == .w) 2 else 4;
+        self.op_ext(w, if (w == .b) &.{0xF6} else &.{0xF7}, 0, rm, n);
+        const u = #bit_cast(u32, v);
+        if (n == 1) self.byte(#trunc(u8, u)) else if (n == 2) self.code.append_slice(&.{ #trunc(u8, u), #trunc(u8, u >> 8) }) else self.dword(u);
+    }
+
+    // inc / dec rm
+    pub fn inc_dec(self: *Asm, dec: bool, w: Width, rm: Rm) void {
+        self.op_ext(w, if (w == .b) &.{0xFE} else &.{0xFF}, if (dec) 1 else 0, rm, 0);
+    }
+
+    // 移 1 位（D0 / D1，汇编器的 shl $1 / shl 一个操作数）
+    pub fn shift_1(self: *Asm, op: Shift, w: Width, rm: Rm) void {
+        self.op_ext(w, if (w == .b) &.{0xD0} else &.{0xD1}, op as u8, rm, 0);
+    }
+
+    // 只带操作码扩展、操作数是内存的那些（fnstcw D9 /7、fldcw D9 /5、call / jmp 经内存 FF /2、FF /4）
+    pub fn op_mem(self: *Asm, op: []const u8, ext: u8, m: Mem) void {
+        self.op_ext(.d, op, ext, .{ .mem = m }, 0);
+    }
+
+    // 原样的几个字节（汇编器的 cpuid、rep movsb 这些固定编码的指令）
+    pub fn raw(self: *Asm, bytes: []const u8) void {
+        self.code.append_slice(bytes);
+    }
+
+    // 跳到符号（rel32，重定位同 call）
+    pub fn jmp_symbol(self: *Asm, symbol: u32) void {
+        self.byte(0xE9);
+        self.relocs.push(.{ .offset = self.pos(), .symbol = symbol, .kind = .plt32, .addend = -4 });
+        self.dword(0);
     }
 
     pub fn test_rr(self: *Asm, w: Width, a: Reg, b: Reg) void {
@@ -1075,45 +1118,48 @@ test "x64 编码：浮点" {
     try #expect(same(&a, at, &.{ 0x0f, 0x54, 0xd2 })); // andps xmm2, xmm2
 }
 
-test "x64 编码：AES-NI、pclmulqdq、FMA、MXCSR（字节对着 clang 汇编出来的）" {
+test "x64 编码：整块的 xmm、AES-NI、pclmulqdq、FMA、MXCSR" {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     var a = Asm.init(&arena);
     var at: u32 = 0;
     at = a.pos();
     a.movdqu_load(.xmm0, Mem.at(.rax, 0));
-    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x6f, 0x00 })); // movdqu xmm0, [rax]
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x6f, 0x00 })); // movdqu xmm0, xmmword ptr [rax]
     at = a.pos();
     a.movdqu_store(Mem.at(.rbp, -16), .xmm2);
-    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x7f, 0x55, 0xf0 })); // movdqu [rbp - 16], xmm2
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x7f, 0x55, 0xf0 })); // movdqu xmmword ptr [rbp - 16], xmm2
     at = a.pos();
     a.aes(.enc, .xmm0, .xmm1);
     try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdc, 0xc1 })); // aesenc xmm0, xmm1
+    at = a.pos();
+    a.aes(.dec_last, .xmm3, .xmm0);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdf, 0xd8 })); // aesdeclast xmm3, xmm0
     at = a.pos();
     a.aes(.imc, .xmm0, .xmm0);
     try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdb, 0xc0 })); // aesimc xmm0, xmm0
     at = a.pos();
     a.aeskeygenassist(.xmm0, .xmm0, 1);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0xdf, 0xc0, 0x01 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0xdf, 0xc0, 0x01 })); // aeskeygenassist xmm0, xmm0, 1
     at = a.pos();
     a.pclmulqdq(.xmm3, .xmm1, 0x10);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0x44, 0xd9, 0x10 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0x44, 0xd9, 0x10 })); // pclmulqdq xmm3, xmm1, 0x10
     at = a.pos();
     a.pxor(.xmm3, .xmm0);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0xef, 0xd8 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0xef, 0xd8 })); // pxor xmm3, xmm0
     at = a.pos();
     a.pslldq(.xmm3, 8);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x73, 0xfb, 0x08 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x73, 0xfb, 0x08 })); // pslldq xmm3, 8
     at = a.pos();
     a.vfmadd213(true, .xmm0, .xmm1, .xmm2);
     try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0xf1, 0xa9, 0xc2 })); // vfmadd213sd xmm0, xmm1, xmm2
     at = a.pos();
     a.vfmadd213(false, .xmm0, .xmm1, .xmm2);
-    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x71, 0xa9, 0xc2 })); // vfmadd213ss
+    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x71, 0xa9, 0xc2 })); // vfmadd213ss xmm0, xmm1, xmm2
     at = a.pos();
     a.stmxcsr(Mem.at(.rax, 0));
-    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x18 }));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x18 })); // stmxcsr dword ptr [rax]
     at = a.pos();
     a.ldmxcsr(Mem.at(.rsp, 8));
-    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 }));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 })); // ldmxcsr dword ptr [rsp + 8]
 }

@@ -356,6 +356,9 @@ pub const Sel = struct {
         self.copies = -(top as i32);
         top = mem.align_forward(top + 8, 8) as u32;
         self.sret_slot = -(top as i32); // 返回聚合时调用方给的地址
+        for v in f.values.items { // #asm 存、取寄存器和放输出用临时区（inline_asm.bsl）
+            if (v.op == .asm) most = #max(most, scratch_bytes);
+        }
         top += most;
         top = mem.align_forward(top, 8) as u32;
         self.temp = -(top as i32);
@@ -1378,6 +1381,7 @@ pub const Sel = struct {
             .call => |x| try self.call(id, x),
             .trace => |begin| self.trace(begin, v.span),
             .numeric => |x| try self.numeric(id, x.op, x.args),
+            .asm => |x| try inline_asm(self, id, x.template, x.constraints, x.args),
             .intrinsic => |c| try self.intrinsic(id, c, v.span),
             else => return self.no_op(#tag_name(v.op)),
         }
