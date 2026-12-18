@@ -376,7 +376,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 .mips64el => 8, // EM_MIPS
                 .i686 => 3, // EM_386
                 .armv7 => 40, // EM_ARM
-                .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => 0, // 编译器不跑在 GPU、Cortex-M 上
+                .wasm32, .wasm64, .spirv, .amdgcn, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => 0, // 编译器不跑在 wasm、GPU、Cortex-M 上
             };
             const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
             const at = obj[18..20].ptr;

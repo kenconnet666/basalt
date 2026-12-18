@@ -224,7 +224,7 @@ jobs:
       - name: 下载 wasi-sysroot 和 wasmtime（核对 SHA-256）
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --retry-all-errors -o sysroot.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0.tar.gz
+          curl -fsSL --retry 3 --retry-all-errors -o sysroot.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz
           echo "44eae14c5093874a6f1166107a78ee07422dfd054ba9be3d13763852eab2b3e5  sysroot.tar.gz" | sha256sum -c -
           curl -fsSL --retry 3 --retry-all-errors -o wasmtime.tar.xz https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/wasmtime-v51.0.2-x86_64-linux.tar.xz
           echo "e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  wasmtime.tar.xz" | sha256sum -c -
