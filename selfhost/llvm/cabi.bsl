@@ -186,21 +186,10 @@ fn c_load(e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Valu
     if (flatten) {
         for part, j in pieces(c), [0..) {
             if (is_padding(padded, part)) continue;
-            const et = part_llvm(e, part);
-            const l = api.build_load2(e.b, et, api.build_struct_gep2(e.b, ct, addr, j as u32, ""), "");
-            api.set_alignment(l, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
-            out.push(e.a, l);
+            out.push(e.a, e.ld(part_llvm(e, part), api.build_struct_gep2(e.b, ct, addr, j as u32, ""), common_align(al, api.offset_of_element(e.dl, ct, j as u32))));
         }
-    } else if (api.get_type_kind(ct) == .b_float and e.opts.platform.soft_bf16()) {
-        // 这些目标上 bf16 按 i16 读再换成 bfloat：直接读 bfloat 时 LLVM 把读和后面的扩展并成“从 bf16 扩展的读”，
-        // ppc64le、s390x、mips64el 选不了指令（2026-12-18：export 的 __trunctfbf2 的结果按地址回来以后从内存读）
-        const raw = api.build_load2(e.b, e.int_t(16), addr, "");
-        api.set_alignment(raw, al);
-        out.push(e.a, api.build_bit_cast(e.b, raw, ct, ""));
     } else {
-        const l = api.build_load2(e.b, ct, addr, "");
-        api.set_alignment(l, al);
-        out.push(e.a, l);
+        out.push(e.a, e.ld(ct, addr, al)); // 经 emit.ld：软 bf16 的目标上的 bf16 按 i16 读
     }
 }
 

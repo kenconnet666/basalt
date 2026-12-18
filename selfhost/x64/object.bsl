@@ -165,7 +165,7 @@ pub const Module = struct {
         d.alignment = #max(d.alignment, alignment);
         var at: u64 = 0;
         if (d.zero()) {
-            d.size = mem.align_forward(d.size, alignment);
+            d.size = mem.align_forward(d.size as usize, alignment) as u64; // 32 位的编译器上 usize 是 32 位：全 0 的节不会那么大
             at = d.size;
             d.size += size;
         } else {
