@@ -972,6 +972,11 @@ pub const Emitter = struct {
     // bs_report_error 也是那个包给的
     // 生成的 C 的入口（main / bs_main）：入口模块里已经有同名的声明时（测 std.crt 本身：crt.windows.bsl 的 extern fn main
     // 正好在入口模块里）给那个声明补上函数体，不另加一个（LLVM 会把新的改名成 main.1，main 就没有定义了）
+    // C 的 main(argc, argv) 的符号名：wasm 上同 clang 叫 __main_argc_argv（wasi-libc 的 _start 调它；只叫 main 的是不带参数的那种）
+    fn main_symbol(self: *Emitter) [*:0]const u8 {
+        return if (self.opts.platform.os == .wasi) "__main_argc_argv" else "main";
+    }
+
     fn c_entry(self: *Emitter, name: [*:0]const u8, fty: *llvm.Type) *llvm.Value {
         if (self.api.get_named_function(self.m, name)) |f| return f;
         return self.api.add_function(self.m, name, fty);
@@ -983,7 +988,7 @@ pub const Emitter = struct {
         const bare = self.opts.platform.is_bare();
         var ps = [_]?*llvm.Type{ i32_t, self.ptr_t() };
         const fty = api.function_type(i32_t, &ps, if (bare) 0 else 2, 0);
-        const f = self.c_entry(if (bare) "bs_main" else "main", fty);
+        const f = self.c_entry(if (bare) "bs_main" else self.main_symbol(), fty);
         self.common_attrs(f);
         self.func = f;
         if (bare) self.interrupt_table();
@@ -1061,7 +1066,7 @@ pub const Emitter = struct {
         api.set_global_constant(table, 1);
         api.set_linkage(table, .internal);
         var ps = [_]?*llvm.Type{ i32_t, p };
-        const f = self.c_entry("main", api.function_type(i32_t, &ps, 2, 0));
+        const f = self.c_entry(self.main_symbol(), api.function_type(i32_t, &ps, 2, 0));
         self.common_attrs(f);
         self.func = f;
         self.at_end(self.new_block("entry"));

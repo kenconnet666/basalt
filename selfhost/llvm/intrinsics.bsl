@@ -178,7 +178,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64, .i686 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
+                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .wasm32, .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => {}, // wasm 没有无进位乘；Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -438,7 +438,7 @@ pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.
             .x86_64, .i686 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
             .armv7, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => _ = e.call_intrinsic("llvm.arm.hint", &.{}, &.{e.i32_const(1)}), // yield（ARMv6K、ARMv6-M 起；同 Rust 的 spin_loop）
-            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .spirv => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
+            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .wasm32, .spirv => {}, // wasm 没有让出的指令；pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
         }
         return .{};
     }

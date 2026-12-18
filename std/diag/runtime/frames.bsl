@@ -5,13 +5,15 @@ import .streams;
 pub const capture_stack = bs_capture_stack;
 pub const print_frames = bs_print_frames;
 
-// Windows 由系统抓返回地址。其他目标直接使用平台展开器，采集阶段不初始化符号库。
+// Windows 由系统抓返回地址。其他目标直接使用平台展开器，采集阶段不初始化符号库。wasm 上抓不到（栈在宿主手里）：没有帧。
 // C ABI 的转接层与 .impl 都禁止内联和相互尾调，跳过这两帧后才是调用者。
 @inline(.never)
 export fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32 {
     if (max == 0 or skip > 0xfffffffd) return 0;
     if (builtin.os == .windows) {
         return RtlCaptureStackBackTrace(skip + 2, max, pcs, null) as u32;
+    } else if (builtin.arch == "wasm32") { // builtin.os 的 .wasi：种子还不认，按架构
+        return 0;
     } else {
         var trace = Capture{ .pcs, .max, .skip = skip + 2 };
         _ = _Unwind_Backtrace(collect, &trace);
@@ -98,8 +100,20 @@ fn terminated(bytes: []const u8) []const u8 {
 
 extern fn bs_symbolize_frames(pc: *const anyopaque, out: *FrameInfo, max: u32) u32;
 
+// 一个地址的函数、文件、行（内联的展开成几帧）；没有符号化的目标（wasm）是 "?"
+fn symbolize(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
+    if (builtin.arch == "wasm32") {
+        out[0].func[0] = '?';
+        out[0].func[1] = 0;
+        out[0].file[0] = 0;
+        out[0].line = 0;
+        return 1;
+    }
+    return bs_symbolize_frames(pc, &out[0], max);
+}
+
 export fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void {
-    _ = bs_symbolize_frames(pc, out, 1);
+    _ = symbolize(pc, out as [*]FrameInfo, 1);
 }
 
 const Trace = struct {
@@ -135,7 +149,7 @@ const Trace = struct {
     fn panic_frames(self: *Trace, pcs: []const usize) void {
         var entries: [16]FrameInfo = undefined;
         for pc in pcs {
-            const n = bs_symbolize_frames(#ptr_from_int(*const anyopaque, pc), &entries[0], 16);
+            const n = symbolize(#ptr_from_int(*const anyopaque, pc), &entries, 16);
             for *frame in entries[0..n] {
                 const name = frame.function();
                 if (frame.runtime()) continue;

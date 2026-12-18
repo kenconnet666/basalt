@@ -893,7 +893,7 @@ pub const TypeTable = struct {
 
     pub fn os_t(self: *TypeTable) *Type {
         if (self.os) |t| return t;
-        self.os = self.builtin_enum("builtin.Os", &.{ "windows", "linux", "macos", "android", "vulkan", "none" }); // 次序同 selfhost/platform/target.bsl 的 Os
+        self.os = self.builtin_enum("builtin.Os", &.{ "windows", "linux", "macos", "android", "wasi", "vulkan", "none" }); // 次序同 selfhost/platform/target.bsl 的 Os
         return self.os.!;
     }
 

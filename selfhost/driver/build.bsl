@@ -624,6 +624,10 @@ const Builder = struct {
                     } else if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
                 }
             }
+            if (opts.target.os == .wasi) { // wasm：wasm-ld 链 wasi-libc（不经 clang 的驱动：llvm-mingw 的 clang 没编进 WebAssembly）
+                linked = link_wasm(al, self.tc, self.objs.items, exe);
+                tried = true;
+            }
             if (!linked and !tried) linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);
@@ -1874,6 +1878,33 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+// wasm32-wasi：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld）链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；
+// 栈 1 MiB（同 Rust 的 wasm32-wasip1）
+fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, exe: []const u8) bool {
+    const sysroot = wasi_sysroot(al) ?? {
+        io.eprintln("error: linking for wasm32-wasi needs the WASI sysroot (wasi-sdk's wasi-sysroot: set BASALT_WASI_SYSROOT, or put it at <toolchain>/wasi-sysroot)");
+        return false;
+    };
+    if (tc.clang.len == 0) {
+        io.eprintln($"error: linking for wasm32-wasi needs {no_clang}");
+        return false;
+    }
+    const lib = fmt.alloc_print(al, $"{sysroot}/lib/wasm32-wasip1");
+    var argv = List([]const u8).init(al);
+    defer argv.deinit();
+    argv.append_slice(&.{ fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm" });
+    argv.append_slice(objs);
+    argv.append_slice(&.{ fmt.alloc_print(al, $"{lib}/crt1-command.o"), fmt.alloc_print(al, $"-L{lib}"), "-lc", "-z", "stack-size=1048576", "-o", exe });
+    return run_tool(al, argv.items, "linking (wasm-ld)");
+}
+
+// wasi-sdk 的 sysroot：BASALT_WASI_SYSROOT，不然工具链目录里的 wasi-sysroot
+fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {
+    if (process.env_var(al, "BASALT_WASI_SYSROOT") catch null) |s| return s;
+    const d = fmt.alloc_print(al, $"{toolchain.install_dir(al)}/wasi-sysroot");
+    return if (io.exists(io.blocking(), fmt.alloc_print(al, $"{d}/lib/wasm32-wasip1/libc.a"))) d else null;
+}
+
 // 本机是 Windows 时自己的链接器直接读 System32 里这些 DLL 的导出表（干净的机器上只有系统、没有工具链带的导入库也能链；
 // WaitOnAddress 这些 libsynchronization 里的在 kernelbase、C 库的在 ucrtbase）；交叉链接、找不到时是空的，照旧用导入库
 fn system_dlls(al: mem.Allocator) []const []const u8 {

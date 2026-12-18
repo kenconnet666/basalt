@@ -1033,6 +1033,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .x86_64, .i686 => "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …",
                 .aarch64 => "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …",
                 .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
+                .wasm32 => "simd128, relaxed-simd, bulk-memory, sign-ext, nontrapping-fptoint, multivalue, reference-types, tail-call …",
                 .loongarch64 => "f, d, lsx, lasx, lbt, lvz, ual, frecipe …",
                 .powerpc64le => "altivec, vsx, power8-vector, crypto, power9-vector, power10-vector, mma …",
                 .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
@@ -1083,6 +1084,9 @@ pub fn cpu_level(b: *Body) platform.Cpu {
     return o.cpu ?? platform.default_cpu(o.target);
 }
 
+// wasm 的特性（LLVM 的 WebAssembly 后端认的名字；运行时 #cpu_supports 查不了：wasm 里没有 cpuid，按编的时候定）
+const wasm_features = [_][]const u8{ "simd128", "relaxed-simd", "bulk-memory", "sign-ext", "nontrapping-fptoint", "multivalue", "reference-types", "mutable-globals", "tail-call", "extended-const", "atomics", "exception-handling", "multimemory" };
+
 // #cpu_supports、@target(.{ … }) 认的特性名：按架构
 pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
     return switch (arch) {
@@ -1094,6 +1098,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .s390x => s390x_features[0..].contains(name),
         .mips64el => mips_features[0..].contains(name),
         .armv7 => armv7_features[0..].contains(name),
+        .wasm32 => wasm_features[0..].contains(name),
         .spirv => false,
         .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => cortex_m_features[0..].contains(name),
     };
