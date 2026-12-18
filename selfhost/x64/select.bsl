@@ -2864,7 +2864,7 @@ fn regs_enabled() bool {
         var buf: [64]u8 = undefined;
         var fa = mem.FixedBuffer.init(&buf);
         const v = process.env_var(fa.allocator(), "BASALT_X64_REGS") catch null;
-        const on = v == null or v.! != "0";
+        const on = v == null or v != "0";
         regs_mode = if (on) 2 else 1;
     }
     return regs_mode == 2;
