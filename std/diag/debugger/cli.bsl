@@ -358,7 +358,7 @@ fn rest(s: []const u8, pos: usize) []const u8 {
     return s[i..e];
 }
 
-// ---------------------------------------------------------------- 测试：脚本化的会话，被调试的目标是 debugger.bsl 里的测试（名字片段 debuggee target）
+// ---------------------------------------------------------------- 测试：脚本化的会话，被调试的目标是 debugger/index.bsl 里的测试（名字片段 debuggee target）
 
 import std.core.testing;
 import std.io;
@@ -391,7 +391,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     const stop = (cli.execute("continue")).text;
     try #expect(contains(stop, "breakpoint 1, "));
     try #expect(contains(stop, "debuggee_two"));
-    try #expect(contains(stop, "debugger.bsl:"));
+    try #expect(contains(stop, "debugger/index.bsl:"));
     // 形参、调用栈、线程
     try #expect(contains((cli.execute("locals")).text, "param x: u32 = 2"));
     try #expect(contains((cli.execute("p x")).text, "param x: u32 = 2"));
@@ -406,7 +406,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains((cli.execute("reg rip")).text, "rip = 0x"));
     // 按行单步：还在这个函数里
     const nx = (cli.execute("next")).text;
-    try #expect(contains(nx, "debugger.bsl:"));
+    try #expect(contains(nx, "debugger/index.bsl:"));
     // 跑到结束
     _ = cli.execute("delete 1");
     const end = (cli.execute("c")).text;

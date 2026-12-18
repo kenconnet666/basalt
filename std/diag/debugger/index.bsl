@@ -1132,7 +1132,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     try #expect(ev.breakpoint == id);
     const here = d.location(a).!;
     try #expect(here.func.contains("debuggee_marker"));
-    try #expect(here.file.ends_with("debugger.bsl"));
+    try #expect(here.file.ends_with("debugger/index.bsl"));
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
     try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
@@ -1184,7 +1184,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         }
     }
     // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
-    const rid = try d.break_line("debugger.bsl", l2);
+    const rid = try d.break_line("debugger/index.bsl", l2);
     try #expect(d.locate(a, d.break_addr(rid).!).!.line == l2);
     d.clear_break(rid);
     // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
