@@ -50,7 +50,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
 | `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |
 | `x64/` | 自己的 x86-64 后端：选指令（`select`，宽整数在 `wide`、C 调用在 `ccall`）、编码、目标文件（COFF / ELF）和调试信息（CodeView / DWARF）；`proto/` 是早先验证目标文件写出的原型（调试器的内联帧测试还用它） | bir、abi |
-| `link/` | 自己的链接器（ELF；PE / COFF 以后；退回 lld） | 只有 std |
+| `link/` | 自己的链接器（ELF；Windows 的 PE / COFF 和 PDB：`pdb/`；收不了的退回 lld） | 只有 std |
 | `llvm/` | LLVM 的后端（可选组件）：经 llvm-c 生成 IR 和调试信息、C 调用约定的生成（`cabi`）、目标机器和优化管线、覆盖率、SPIR-V | bir、abi、x64 |
 | `driver/` | 构建（`build`、`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
 | `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
