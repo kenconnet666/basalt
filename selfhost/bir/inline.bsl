@@ -17,7 +17,10 @@ pub const Limits = struct {
     rounds: u32 = 1, // 抄几层（抄进来的里面的调用再抄算第二层）
     growth: usize = 25, // 整个函数至多长到原来的 (100 + growth)% 再加 slack 个值（防代码膨胀）
     slack: usize = 50,
+    tiny: usize = 12, // 至多这么多个值的被调不管增长的限额、再多抄 tiny_rounds 层（抄进来和调用本身差不多大：Parser.cur 这类；
+    //                   抄进来的 accept、advance 里面还调着 cur）
 };
+const tiny_rounds: u32 = 3; // 小被调多抄的层数（递归的小函数也就多抄这么几份）
 
 // 被调的 BIR 能不能抄：不大；入口块没人跳回来（入口的形参换成了实参）；没有 #asm（模板里的标签抄两份会重名）。
 // 被调里的尾调用抄进来是普通的调用、带着结果跳到后半截；不回来的调用（call_exit）照抄
@@ -66,15 +69,16 @@ pub fn run(f: *ir.Function, body: Fn(*hir.Function) ?*const ir.Function, limits:
         work.push(a, b);
     }
     while (work.pop()) |b| {
-        if (depth.items[b] >= limits.rounds) continue;
+        if (depth.items[b] >= limits.rounds + tiny_rounds) continue;
         var i: usize = 0;
         while (i < f.blocks.items[b].body.items.len) : (i += 1) {
-            if (f.values.items.len > budget) return changed;
             const id = f.blocks.items[b].body.items[i];
             const v = f.values.items[id];
             if (v.op != .call or v.op.call.target != .direct) continue;
             const callee = v.op.call.target.direct;
             const g = body(callee) ?? continue;
+            const tiny = g.values.items.len <= limits.tiny;
+            if (!tiny and (f.values.items.len > budget or depth.items[b] >= limits.rounds)) continue;
             if (g.blocks.items[0].params.items.len != v.op.call.args.len) continue;
             const r = g.ret.data;
             if (r != .void_ and r != .noreturn and !ir.passable(g.ret)) continue; // 结果要当后半截的块参数

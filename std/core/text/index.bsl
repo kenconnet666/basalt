@@ -89,6 +89,10 @@ pub fn decode(s: []const u8) Decoded {
 pub fn first_invalid(s: []const u8) ?usize {
     var i: usize = 0;
     while (i < s.len) {
+        if (s[i] < 0x80) { // ASCII（源码里几乎全是）：不用解
+            i += 1;
+            continue;
+        }
         const d = decode(s[i..]);
         if (!d.ok) return i;
         i += d.len;
