@@ -278,7 +278,7 @@ const Linker = struct {
                 if (name == ".eh_frame") size = (eh_frame.content_size(s.data) ?? return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{o.path}: .eh_frame"))) as u64;
                 const out = &self.outs.items()[oid];
                 out.alignment = #max(out.alignment, s.alignment);
-                out.size = mem.align_forward(out.size, s.alignment) as u64;
+                out.size = mem.align_to(u64, out.size, s.alignment);
                 s.out = oid;
                 s.off = out.size;
                 s.size = size;
@@ -320,7 +320,7 @@ const Linker = struct {
         var off: u64 = 64 + 56 * (phnum as u64);
         var segs: [4]SegSpan = undefined;
         for seg, si in ([_]Seg{ .r, .x, .relro, .rw }), [0..) {
-            if (si != 0) off = mem.align_forward(off, page) as u64;
+            if (si != 0) off = mem.align_to(u64, off, page);
             const start = off;
             var mem_end = off;
             // 第一遍排有内容的（和紧跟 .tdata 的 .tbss），第二遍排 .bss 这类不占文件的：放在段的末尾，和有内容的不重叠
@@ -330,13 +330,13 @@ const Linker = struct {
                     if (o.seg != seg or late != (pass == 1)) continue;
                     if (o.kind == sht_nobits) {
                         // .tbss 不占地址（TLS 的初值模板之后，后面的节照常排）
-                        const at = mem.align_forward(if (o.name == ".tbss") off else mem_end, o.alignment) as u64;
+                        const at = mem.align_to(u64, if (o.name == ".tbss") off else mem_end, o.alignment);
                         o.offset = at;
                         o.addr = base + at;
                         if (o.name != ".tbss") mem_end = at + o.size;
                         continue;
                     }
-                    off = mem.align_forward(off, o.alignment) as u64;
+                    off = mem.align_to(u64, off, o.alignment);
                     o.offset = off;
                     o.addr = base + off;
                     off += o.size;
@@ -348,7 +348,7 @@ const Linker = struct {
         // 调试信息：不进内存，地址是 0（重定位按节里的偏移算）
         for *o in self.outs.items() {
             if (o.seg != .debug) continue;
-            off = mem.align_forward(off, o.alignment) as u64;
+            off = mem.align_to(u64, off, o.alignment);
             o.offset = off;
             o.addr = 0;
             off += o.size;
@@ -360,7 +360,7 @@ const Linker = struct {
             self.tls_start = if (td.size != 0) td.addr else tb.addr;
             self.tls_align = #max(td.alignment, tb.alignment);
             const end = if (tb.size != 0) tb.addr + tb.size else td.addr + td.size;
-            self.tls_size = mem.align_forward(end - self.tls_start, self.tls_align) as u64;
+            self.tls_size = mem.align_to(u64, end - self.tls_start, self.tls_align);
         }
         return .{ .segs, .file_end = off, .phnum };
     }
@@ -472,7 +472,7 @@ const Linker = struct {
             sec_index[i] = shown.len() as u32;
         }
         self.symbols(&symtab, &strtab, sec_index);
-        var off = mem.align_forward(lay.file_end, 8) as u64;
+        var off = mem.align_to(u64, lay.file_end, 8);
         const symtab_off = off;
         off += symtab.len() as u64;
         const strtab_off = off;
@@ -490,7 +490,7 @@ const Linker = struct {
         }
         const shstr_off = off;
         off += shstr.len() as u64;
-        off = mem.align_forward(off, 8) as u64;
+        off = mem.align_to(u64, off, 8);
         const shoff = off;
         const shnum = shown.len() + 4;
         off += 64 * (shnum as u64);
