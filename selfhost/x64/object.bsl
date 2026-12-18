@@ -31,7 +31,8 @@ pub const Line = struct { offset: u32, file: []const u8, line: u32 };
 // ret、params：函数的签名（类型表的下标，ret 是 null 时返回 void）
 pub const Debug = struct { file: []const u8, line: u32, rows: []const Line, vars: []const Var = &.{}, body: u32 = 0, ret: ?u32 = null, params: []const u32 = &.{} };
 // 变量：在帧里的位置（相对 rbp）、类型（Module.types 的下标）；deref：那里放的是变量的地址（lambda 抓到的外层变量）
-pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool, deref: bool = false };
+// live_begin、live_end：在函数里哪段看得到（相对函数开头，左闭右开；都是 0 是整个函数）
+pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool, deref: bool = false, live_begin: u32 = 0, live_end: u32 = 0 };
 
 // 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声 leave 的位置
 pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32 };
@@ -199,10 +200,12 @@ pub const Module = struct {
         var abbrev: u32 = 0;
         var info: u32 = 0;
         var line: u32 = 0;
+        var loclists: u32 = 0;
         if (dwarf) |d| {
             abbrev = add_section(&secs, .{ .name = ".debug_abbrev", .body = d.abbrev, .kind = 1 });
             info = add_section(&secs, .{ .name = ".debug_info", .body = d.info, .kind = 1 });
             line = add_section(&secs, .{ .name = ".debug_line", .body = d.line, .kind = 1 });
+            if (d.loclists.len != 0) loclists = add_section(&secs, .{ .name = ".debug_loclists", .body = d.loclists, .kind = 1 }); // 变量活着的那段
         }
         // 符号表：0 是空的；节符号（重定位按节写的那些：调试信息指 .text、.debug_abbrev、.debug_line）；本地的（字符串）；全局的
         const n = self.symbols.len();
@@ -212,13 +215,13 @@ pub const Module = struct {
         var symtab = Buf.init(self.arena);
         symtab.zeros(24);
         var next: u32 = 1;
-        const section_syms = [_]u32{ text, abbrev, line };
+        const section_syms = [_]u32{ text, abbrev, line, loclists };
         // 全局的从哪个下标开始（.symtab 的 sh_info）：空的、节符号、本地的以后
         var first_global: u32 = 1;
         for sec in section_syms { first_global += if (sec != 0) 1 else 0; }
         const keep = self.kept();
         for s, i in self.symbols.items(), [0..) { first_global += if (s.global or !keep[i]) 0 else 1; }
-        const section_index = mem.alloc(a, u32, 3);
+        const section_index = mem.alloc(a, u32, 4);
         for sec, k in section_syms, [0..) {
             section_index[k] = 0;
             if (sec == 0) continue;
@@ -281,7 +284,7 @@ pub const Module = struct {
                     .text => section_index[0],
                     .abbrev => section_index[1],
                     .line => section_index[2],
-                    .loclists => section_index[2], // 没有变量的位置表
+                    .loclists => section_index[3],
                 };
                 rela_entry(if (r.section == .info) &info_rel else &line_rel, r.offset as u64, sym, if (r.target == .text) 1 else 10, r.addend as i64);
             }
@@ -378,7 +381,10 @@ pub const Module = struct {
             const file = file_id(&files, &file_ids, f.debug.file);
             // 变量相对 CFA（= rbp + 16）
             var vars = self.arena.list(dw.Var);
-            for v in f.debug.vars { vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (v.offset - 16) as i64, .is_param = v.param, .indirect = if (v.deref) 0 else null }); }
+            for v in f.debug.vars {
+                const live: ?dw.Lifetime = if (v.live_end != 0) .{ .begin = v.live_begin, .end = v.live_end } else null;
+                vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (v.offset - 16) as i64, .is_param = v.param, .indirect = if (v.deref) 0 else null, .live });
+            }
             funcs.push(.{ .name = self.symbols.items()[f.symbol].name, .low = f.start as u64, .size = f.size as u64, .file = file, .line = f.debug.line, .result_type = f.debug.ret, .vars = vars.items() });
             rows.push(.{ .addr = f.start as u64, .file = file, .line = f.debug.line });
             for r in f.debug.rows {
@@ -677,9 +683,10 @@ pub const Module = struct {
                 o.byte(0);
                 o.pad(4);
                 mem.write(u16, o.data().ptr + ls, #trunc(u16, o.pos() - ls - 2), .little);
-                var from: u32 = 0;
-                while (from < f.size) {
-                    const n = #min(f.size - from, 0xF000);
+                var from: u32 = if (v.live_end != 0) v.live_begin else 0;
+                const until: u32 = if (v.live_end != 0) v.live_end else f.size;
+                while (from < until) {
+                    const n = #min(until - from, 0xF000);
                     o.word(18); // 长度：种类和后面的 16 个字节
                     o.word(0x1145);
                     o.word(334); // CV_AMD64_RBP

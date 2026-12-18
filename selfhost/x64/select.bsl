@@ -63,7 +63,7 @@ const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var) };
+    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
     env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
@@ -96,6 +96,9 @@ const Sel = struct {
     // 调试信息：没有存储的变量（绑定的、形参）各有一个固定的家，每次绑定时值也存一份过去（同 LLVM 那边 debug 档的做法），调试器在这里看
     homes: ArenaMap(*hir.Local, i32),
     body: u32 = 0, // 函数体（第一个块）的开头
+    val_end: []u32 = &.{}, // 每个值的机器码在哪结束（变量从哪开始有值、作用域到哪）
+    block_end: []u32 = &.{},
+    var_locals: ArenaList(?*hir.Local) = undefined, // 和 vars 一一对应：局部变量（形参、抓到的是 null，整个函数里都在）
     // 最后一次存进槽：存完的位置、用的寄存器、槽（相对 rbp）——紧接着读同一格时直接用寄存器
     held_pos: u32 = 0xffffffff,
     held_reg: Reg = .rax,
@@ -385,16 +388,22 @@ const Sel = struct {
         for i in [0..f.blocks.items.len) { self.blocks[i] = self.a.label(); }
         self.exit = self.a.label();
         self.body = self.a.pos();
+        self.val_end = mem.alloc(al, u32, f.values.items.len);
+        for *e in self.val_end { e.* = 0; }
+        self.block_end = mem.alloc(al, u32, f.blocks.items.len);
+        for *e in self.block_end { e.* = 0; }
         for bb in order {
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
             for id in b.body.items {
                 self.mark(f.values.items[id].span);
                 try self.value(id);
+                self.val_end[id] = self.a.pos();
             }
             self.mark(b.span);
             self.term_span = b.span;
             try self.term(b.end);
+            self.block_end[bb] = self.a.pos();
         }
         for p in self.panics.items() {
             self.a.bind(p.label);
@@ -409,6 +418,7 @@ const Sel = struct {
         } else self.a.code.push(0xC9); // leave
         self.a.ret();
         try self.a.finish();
+        if (self.env.debug) self.live_ranges();
     }
 
     // 调试信息里的变量：有存储的（局部变量的存储、要取地址的形参）就在存储里；别的（绑定的、形参）各分一个家。返回新的 top
@@ -474,11 +484,59 @@ const Sel = struct {
     fn add_captured(self: *Sel, l: *hir.Local, offset: i32) void {
         const ti = self.env.module.debug_types(self.env.layout, self.env.error_names(self.env.ctx)).of(l.ty);
         self.vars.push(.{ .name = l.name, .type_index = ti, .offset, .param = false, .deref = true });
+        self.var_locals.push(null);
     }
 
     fn add_var(self: *Sel, l: *hir.Local, offset: i32) void {
         const ti = self.env.module.debug_types(self.env.layout, self.env.error_names(self.env.ctx)).of(l.ty);
         self.vars.push(.{ .name = l.name, .type_index = ti, .offset, .param = l.is_param });
+        self.var_locals.push(if (l.is_param) null else l);
+    }
+
+    // 局部变量在哪段机器码里看得到（同 LLVM 那边：初始化完才显示、出了它的作用域就没了）：从第一次存进它的家 / 存储以后，
+    // 到它所在作用域（含里面的作用域）的最后一段机器码。代码按块的顺序排，作用域的代码大体连着，按最远的算
+    fn live_ranges(self: *Sel) void {
+        const f = self.f;
+        const n_scopes = f.scopes.items.len + 1;
+        const scope_end = mem.alloc(self.arena.allocator(), u32, n_scopes);
+        for *e in scope_end { e.* = 0; }
+        for v, i in f.values.items, [0..) { scope_end[v.scope] = #max(scope_end[v.scope], self.val_end[i]); }
+        for b, bb in f.blocks.items, [0..) { scope_end[b.scope] = #max(scope_end[b.scope], self.block_end[bb]); }
+        var k = n_scopes - 1;
+        while (k > 0) : (k -= 1) {
+            const parent = f.scopes.items[k - 1].parent;
+            scope_end[parent] = #max(scope_end[parent], scope_end[k]);
+        }
+        scope_end[0] = self.a.pos();
+        // 每个局部变量：最早一次存（绑定、存储的初始化）以后，作用域是那一次的
+        var begin = self.arena.map(*hir.Local, u32);
+        var scope = self.arena.map(*hir.Local, ir.Id);
+        for v, i in f.values.items, [0..) {
+            const l = switch (v.op) {
+                .bind => |b| b.local,
+                .slot => |s| s.local,
+                else => continue,
+            };
+            if (self.val_end[i] == 0) continue; // 没生成（走不到的块）
+            if (begin.get(l)) |b| {
+                if (b <= self.val_end[i]) continue;
+            }
+            begin.put(l, self.val_end[i]);
+            scope.put(l, v.scope);
+        }
+        var kept = self.arena.list(Var);
+        for v, j in self.vars.items(), [0..) {
+            var out = v;
+            if (self.var_locals.items()[j]) |l| {
+                const b = begin.get(l) ?? continue; // 从来没存过：看不到
+                const e = scope_end[scope.get(l).!];
+                if (b >= e) continue;
+                out.live_begin = b;
+                out.live_end = e;
+            }
+            kept.push(out);
+        }
+        self.vars = kept;
     }
 
     // Windows 的栈一次只提交一页（下面是保护页）：帧超过一页时从上往下每页碰一下（同 __chkstk，不动 rsp），再一次减掉。
