@@ -347,9 +347,10 @@ pub const Sel = struct {
             const consts = self.consts;
             const pairs = self.pairs_in_regs(taken);
             // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15。
-            // System V 上 rsi、rdi 给区间里不碰会写掉它们的指令的值（clobbers）
+            // 调用方保存的（System V 上的 rsi、rdi，两边的 r8、r9：选指令只在调用、原子、宽整数、#asm 里用它们）给区间里
+            // 不碰会写掉它们的指令的值（clobbers）
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
-            const caller_saved: []const Reg = if (self.env.windows) &.{} else &.{ .rsi, .rdi };
+            const caller_saved: []const Reg = if (self.env.windows) &.{ .r8, .r9 } else &.{ .rsi, .rdi, .r8, .r9 };
             const ra = regalloc.allocate(al, f, order, pool, caller_saved, self.clobbers(al), |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
