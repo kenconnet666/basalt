@@ -21,6 +21,7 @@ import .regalloc;
 import .scalarize;
 import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
+import std.io;
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
@@ -350,6 +351,7 @@ pub const Sel = struct {
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
             const ra = regalloc.allocate(al, f, order, pool, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
             self.regs = ra.regs;
+            if (stats_on()) self.print_stats(taken);
             self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
             for r, i in ra.used, [0..) {
@@ -889,14 +891,15 @@ pub const Sel = struct {
         return self.cell(id, 0);
     }
 
-    // 存储被取了地址的值（address 的基址是值、数组、可选、变体的）：得在内存里，不分寄存器
+    // 存储被取了地址的值（address 的基址是槽、数组、可选、变体的）：得在内存里，不分寄存器。
+    // 基址是 .value 的（指针、切片：地址是它指向的那块）只读它自己的格，可以在寄存器里
     fn address_taken(self: *Sel) []bool {
         const out = mem.alloc(self.arena.allocator(), bool, self.f.values.items.len);
         for *x in out { x.* = false; }
         for v in self.f.values.items {
             if (v.op != .address) continue;
             switch (v.op.address.base) {
-                .value, .slot, .array, .optional => |b| out[b] = true,
+                .slot, .array, .optional => |b| out[b] = true,
                 .variant => |vb| out[vb.parent] = true,
                 else => {},
             }
@@ -2432,6 +2435,29 @@ pub const Sel = struct {
     }
 
     // 值的用到次数、一个格的整数常量（run 开头算一次）
+    // BASALT_X64_STATS 的一行：int 在寄存器、int 取了地址、int 常量、int 没分到、pair、agg、float、frame、none、块参数的个数
+    fn print_stats(self: *Sel, taken: []const bool) void {
+        var c: [10]u64 = #zero([10]u64);
+        for k, id in self.kinds, [0..) {
+            const w = (self.uses[id] + 1) as u64;
+            switch (k) {
+                .int => {
+                    if (self.regs[id] != null) c[0] += w else if (taken[id]) c[1] += w else if (self.consts[id]) c[2] += w else c[3] += w;
+                },
+                .pair => c[4] += w,
+                .agg => c[5] += w,
+                .float => c[6] += w,
+                .frame => c[7] += w,
+                .none => c[8] += w,
+            }
+        }
+        for b in self.f.blocks.items { c[9] += b.params.items.len as u64; }
+        var buf: [256]u8 = undefined;
+        var fa = mem.FixedBuffer.init(&buf);
+        const line = fmt.alloc_print(fa.allocator(), $"x64stats {c[0]} {c[1]} {c[2]} {c[3]} {c[4]} {c[5]} {c[6]} {c[7]} {c[8]} {c[9]}\n");
+        io.eprint(line); // 一次写出：几个线程同时选指令
+    }
+
     fn count_uses(self: *Sel, al: mem.Allocator) void {
         const f = self.f;
         self.uses = mem.alloc(al, u32, f.values.items.len);
@@ -3344,6 +3370,18 @@ pub const ArgCursor = struct {
 };
 
 // 寄存器分配开没开（默认开；BASALT_X64_REGS=0 关，查后端的错时对照；只读一次）
+// BASALT_X64_STATS：每个函数打一行值的构成（种类、在不在寄存器，按用到的次数加权，定义算一次），找栈上的读写从哪来用
+var stats_mode: u8 = 0;
+fn stats_on() bool {
+    if (stats_mode == 0) {
+        var buf: [64]u8 = undefined;
+        var fa = mem.FixedBuffer.init(&buf);
+        const v = process.env_var(fa.allocator(), "BASALT_X64_STATS") catch null;
+        stats_mode = if (v != null) 2 else 1;
+    }
+    return stats_mode == 2;
+}
+
 var regs_mode: u8 = 0; // 0 没读、1 关、2 开
 
 fn regs_enabled() bool {
