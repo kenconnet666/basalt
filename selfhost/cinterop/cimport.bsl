@@ -174,7 +174,7 @@ fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, da
 }
 
 // basalt 的关键字和基本类型的名字：C 的名字撞上时后面加 _
-fn reserved(s: []const u8) bool {
+pub fn reserved(s: []const u8) bool {
     if (s.len == 0) return false;
     if (lexer.keyword_kind(s) != .identifier) return true;
     for w in ([_][]const u8{ "void", "noreturn", "bool", "usize", "isize", "f32", "f64", "type", "anyerror", "anyopaque", "_" }) {
@@ -190,7 +190,7 @@ fn reserved(s: []const u8) bool {
 }
 
 // 常见的 typedef（别的头文件里定义的）→ basalt 的类型
-fn known_typedef(n: []const u8) ?[]const u8 {
+pub fn known_typedef(n: []const u8) ?[]const u8 {
     const pairs = [_][2][]const u8{
         .{ "size_t", "usize" },  .{ "ssize_t", "isize" },  .{ "ptrdiff_t", "isize" }, .{ "intptr_t", "isize" }, .{ "uintptr_t", "usize" },
         .{ "int8_t", "i8" },     .{ "int16_t", "i16" },    .{ "int32_t", "i32" },     .{ "int64_t", "i64" },    .{ "uint8_t", "u8" },
@@ -203,7 +203,7 @@ fn known_typedef(n: []const u8) ?[]const u8 {
 }
 
 // 字符串常量写成 basalt 的字面量；有不好写的字节时给空（不翻这个宏）
-fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
+pub fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
     var out = List(u8).init(a);
     out.push('"');
     for ch in s {
@@ -225,7 +225,7 @@ fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
 }
 
 // C 的字符串字面量的源码（"a\n" "b"：相邻的拼起来）→ 内容；带 L / u / U 前缀的（宽字符）和解不了的转义给空
-fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
+pub fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
     var out = List(u8).init(a);
     var i: usize = 0;
     while (i < src.len) {
@@ -1028,7 +1028,7 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
 }
 
 // runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）
-fn load_root(runtime: []const u8) []const u8 {
+pub fn load_root(runtime: []const u8) []const u8 {
     var i = runtime.len - 1;
     while (i > 0 and runtime[i] != '/') i -= 1;
     return runtime[0 .. i + 1];
