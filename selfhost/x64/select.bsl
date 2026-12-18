@@ -29,7 +29,8 @@ pub const Env = struct {
     error_code: *fn (*anyopaque, []const u8) u16,
     const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
     fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8,
-    iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
+    iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value）
+    error_table: *fn (*anyopaque) []const u8, // 错误名的表（{ 指针, 长度 }，按错误编号，同 emit.error_slices） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
     where: *fn (*anyopaque, Span) Where,
 };
 
@@ -809,6 +810,22 @@ const Sel = struct {
                 self.put_cell(id, 1, .rax);
             },
             .enum_name => |x| try self.enum_name(id, x),
+            .error_text => |x| { // 错误名：表里第 code 项（同 ops.error_text）
+                self.get(.rcx, x);
+                self.a.shift_ri(.shl, .q, .rcx, 4);
+                self.a.lea(.rdx, Mem.global(self.env.module.symbol(self.env.error_table(self.env.ctx)), 0));
+                self.a.alu_rr(.add, .q, .rdx, .rcx);
+                self.a.load(.q, .rax, Mem.at(.rdx, 0));
+                self.put_cell(id, 0, .rax);
+                self.a.load(.q, .rax, Mem.at(.rdx, 8));
+                self.put_cell(id, 1, .rax);
+            },
+            .closure => |cl| { // Fn：（函数, 环境）；函数按 basalt 的约定（同 bir：declare 的那个）
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.callee_name(self.env.ctx, cl.func)), 0));
+                self.put_cell(id, 0, .rax);
+                if (cl.context) |c| self.get(.rax, c) else self.a.alu_rr(.xor, .d, .rax, .rax);
+                self.put_cell(id, 1, .rax);
+            },
             .has_at => |x| { // 按地址读可选值有没有（同 emit.read_status：?*T 看指针，别的看载荷后面那个字节）
                 const t = self.f.values.items[x].ty;
                 if (t.data != .optional) return self.no("has_at type");
@@ -2015,6 +2032,17 @@ const Sel = struct {
                 self.a.ud2();
             },
             .unreachable_, .trap => self.a.ud2(),
+            .panic, .panic_error => |msg| { // #panic(消息) / 没接住的错误：bs_panic_bytes / bs_panic_unwrap(指针, 长度, 文件, 行)（同 intrinsics.stop）
+                const w = self.env.where (self.env.ctx, self.term_span);
+                const m = self.env.module;
+                const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+                self.get_cell(regs[0], msg, 0);
+                self.get_cell(regs[1], msg, 1);
+                self.a.lea(regs[2], Mem.global(m.string(w.file), 0));
+                self.a.mov_ri(.d, regs[3], w.line as i64);
+                self.a.call(m.symbol(if (t == .panic_error) "bs_panic_unwrap" else "bs_panic_bytes"));
+                self.a.ud2();
+            },
             .missing_case => { // switch 拿到不认识的值（同 bir.missing_case）
                 if (self.env.checks) self.a.jmp(self.panic_label(.plain, "switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", self.term_span)) else self.a.ud2();
             },
