@@ -194,6 +194,48 @@ jobs:
           fi
           ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} "${args[@]}" | grep -v '^ok '
 
+  # WebAssembly（wasm32-wasi）：用例按 wasm32-wasi 编、经 wasmtime 跑（同 cross 经 QEMU）；wasm 上做不到的用例标着 #not: wasm32（docs/plan.md）
+  wasm:
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 缓存下载好的工具链包
+        uses: actions/cache/restore@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
+        run: |
+          bash tools/toolchain/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 下载 wasi-sysroot 和 wasmtime（核对 SHA-256）
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-all-errors -o sysroot.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0.tar.gz
+          echo "44eae14c5093874a6f1166107a78ee07422dfd054ba9be3d13763852eab2b3e5  sysroot.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 3 --retry-all-errors -o wasmtime.tar.xz https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/wasmtime-v51.0.2-x86_64-linux.tar.xz
+          echo "e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  wasmtime.tar.xz" | sha256sum -c -
+          tar -xzf sysroot.tar.gz
+          tar -xJf wasmtime.tar.xz
+          echo "BASALT_WASI_SYSROOT=$(ls -d "$RUNNER_TEMP"/wasi-sysroot-*)" >> "$GITHUB_ENV"
+          echo "WASMTIME=$(ls -d "$RUNNER_TEMP"/wasmtime-*-linux)/wasmtime" >> "$GITHUB_ENV"
+      - name: 用例按 wasm32-wasi 编、经 wasmtime 跑
+        shell: bash
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=wasm32-wasi "--runner=$WASMTIME run --dir=." | grep -v '^ok '
+
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
   bare:
     needs: linux-build
