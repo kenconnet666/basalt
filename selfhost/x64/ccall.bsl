@@ -6,7 +6,7 @@ import std.core.collections.{ArenaList};
 import basalt.bir.ir;
 import basalt.front.types;
 import basalt.abi.cconv;
-import .encode.{Reg, Mem};
+import .encode.{Reg, Mem, Xmm};
 
 // 实参、结果在 C 里的样子：聚合是它的存储；一个格的标量是它的格（小端：低处就是值）；切片、接口、Fn 的两个格正好是 C 的 { 指针, 指针 }
 pub fn c_image(self: *Sel, id: ir.Id) !Mem {
@@ -27,7 +27,18 @@ pub fn c_parts(self: *Sel, a: cconv.Arg, out: *ArenaList(CPart)) !void {
     if (a.pad != null) return self.no("C argument padding");
     const c = a.coerce ?? return self.no("C argument without a type");
     switch (c) {
-        .one => |p| out.push(try c_part(self, p, 0)),
+        .one => |p| {
+            if (p == .scalar and p.scalar == .int and p.scalar.int == 128) { // __int128（SysV）：低 64 位、高 64 位两个整数寄存器
+                out.push(.{ .off = 0, .size = 8, .align = 8 });
+                out.push(.{ .off = 8, .size = 8, .align = 8 });
+                return;
+            }
+            if (p == .vector and p.vector.len == 2 and p.vector.elem == .int and p.vector.elem.int == 64) { // Win64 返回的 i128：xmm0 的 16 个字节
+                out.push(.{ .off = 0, .size = 16, .align = 16, .float = true, .vec = true });
+                return;
+            }
+            out.push(try c_part(self, p, 0));
+        },
         .record => |r| {
             if (r.packed) return self.no("packed C record");
             var off: u32 = 0;
@@ -74,6 +85,7 @@ pub fn c_float(self: *Sel, k: types.FloatKind, off: u32) !CPart {
     return switch (k) {
         .f32 => .{ .off, .size = 4, .align = 4, .float = false },
         .f64 => .{ .off, .size = 8, .align = 8, .float = true },
+        .f16, .bf16 => .{ .off, .size = 2, .align = 2, .float = false, .half = true }, // xmm 的低 16 位
         else => self.no("C float kind"),
     };
 }
@@ -147,7 +159,7 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
                 try c_parts(self, a, &parts);
                 for p in parts.items() {
                     const at = if (p.float != null) cur.next_float() else cur.next();
-                    items.push(.{ .src = self.at(src, p.off), .size = if (whole) 8 else p.size, .float = p.float, .at });
+                    items.push(.{ .src = self.at(src, p.off), .size = if (whole) 8 else p.size, .float = p.float, .half = p.half, .vec = p.vec, .at });
                 }
             },
         }
@@ -171,7 +183,12 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
         switch (it.at) {
             .reg => |r| if (it.addr) self.a.lea(r, it.src) else load_bytes(self, r, it.src, it.size),
             .xmm => |xr| {
-                self.a.fload(it.float.!, xr, it.src);
+                if (it.half) {
+                    self.a.movzx(.d, .w, .rax, .{ .mem = it.src });
+                    self.a.gpr_to_xmm(.d, xr, .rax);
+                } else if (it.vec) {
+                    self.a.movdqu_load(xr, it.src);
+                } else self.a.fload(it.float.!, xr, it.src);
                 if (it.dup) |r| self.a.load(.q, r, it.src);
             },
             .stack => {},
@@ -205,7 +222,13 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
             var sse: u32 = 0;
             for p in parts.items() {
                 if (p.float) |d| {
-                    self.a.fstore(d, self.at(dst, p.off), if (sse == 0) .xmm0 else .xmm1);
+                    const xr: Xmm = if (sse == 0) .xmm0 else .xmm1;
+                    if (p.half) {
+                        self.a.xmm_to_gpr(.d, .rax, xr);
+                        self.a.store(.w, self.at(dst, p.off), .rax);
+                    } else if (p.vec) {
+                        self.a.movdqu_store(self.at(dst, p.off), xr);
+                    } else self.a.fstore(d, self.at(dst, p.off), xr);
                     sse += 1;
                 } else {
                     const src: Reg = if (ints == 0) .rax else .rdx;

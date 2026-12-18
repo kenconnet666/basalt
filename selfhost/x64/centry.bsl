@@ -7,7 +7,7 @@ import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.checker.{Span};
 import basalt.abi.cconv;
-import .encode.{Asm, Mem};
+import .encode.{Asm, Mem, Xmm};
 import .object.{Line, Var};
 
 // 转接函数编进 env.module，符号名 name（export 的名字，或者 *fn 用的 名字.cfn）
@@ -77,7 +77,14 @@ pub fn receive_c(self: *Sel, entry: *const ir.Block, sig: cconv.Sig) !void {
                     const at = self.at(dst, p.off);
                     if (p.float) |d| {
                         switch (cur.next_float()) {
-                            .xmm => |x| self.a.fstore(d, at, x),
+                            .xmm => |x| {
+                                if (p.half) {
+                                    self.a.xmm_to_gpr(.d, .rax, x);
+                                    self.a.store(.w, at, .rax);
+                                } else if (p.vec) {
+                                    self.a.movdqu_store(at, x);
+                                } else self.a.fstore(d, at, x);
+                            },
                             .stack => |k| {
                                 self.a.load(.q, .rax, self.incoming(k));
                                 store_bytes(self, at, .rax, p.size);
@@ -134,7 +141,13 @@ pub fn return_c(self: *Sel, v: ir.Id, sig: cconv.Sig) !void {
             for p in parts.items() {
                 if (p.float) |d| {
                     if (sse == 2) return self.no("C result in more than two xmm registers");
-                    self.a.fload(d, if (sse == 0) .xmm0 else .xmm1, self.at(src, p.off));
+                    const x: Xmm = if (sse == 0) .xmm0 else .xmm1;
+                    if (p.half) {
+                        self.a.movzx(.d, .w, .rax, .{ .mem = self.at(src, p.off) });
+                        self.a.gpr_to_xmm(.d, x, .rax);
+                    } else if (p.vec) {
+                        self.a.movdqu_load(x, self.at(src, p.off));
+                    } else self.a.fload(d, x, self.at(src, p.off));
                     sse += 1;
                 } else {
                     if (ints == 2) return self.no("C result in more than two registers");
