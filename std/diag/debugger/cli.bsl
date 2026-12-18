@@ -391,7 +391,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     const stop = (cli.execute("continue")).text;
     try #expect(contains(stop, "breakpoint 1, "));
     try #expect(contains(stop, "debuggee_two"));
-    try #expect(contains(stop, "debugger/index.bsl:"));
+    try #expect(contains(stop, "debugger/index.bsl:") or contains(stop, "debugger\\index.bsl:")); // 路径照编译时给的写，Windows 上可能是反斜杠
     // 形参、调用栈、线程
     try #expect(contains((cli.execute("locals")).text, "param x: u32 = 2"));
     try #expect(contains((cli.execute("p x")).text, "param x: u32 = 2"));
@@ -406,7 +406,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains((cli.execute("reg rip")).text, "rip = 0x"));
     // 按行单步：还在这个函数里
     const nx = (cli.execute("next")).text;
-    try #expect(contains(nx, "debugger/index.bsl:"));
+    try #expect(contains(nx, "debugger/index.bsl:") or contains(nx, "debugger\\index.bsl:"));
     // 跑到结束
     _ = cli.execute("delete 1");
     const end = (cli.execute("c")).text;

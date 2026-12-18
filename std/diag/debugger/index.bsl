@@ -1132,7 +1132,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     try #expect(ev.breakpoint == id);
     const here = d.location(a).!;
     try #expect(here.func.contains("debuggee_marker"));
-    try #expect(here.file.ends_with("debugger/index.bsl"));
+    try #expect(here.file.ends_with("debugger/index.bsl") or here.file.ends_with("debugger\\index.bsl")); // 路径照编译时给的写，Windows 上可能是反斜杠
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
     try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
