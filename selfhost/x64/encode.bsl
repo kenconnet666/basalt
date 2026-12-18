@@ -407,6 +407,21 @@ pub const Asm = struct {
         }
     }
 
+    // 最低 / 最高的 1 在第几位（源是 0 时目的不变、ZF = 1）
+    pub fn bsf(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, &.{ 0x0F, 0xBC }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    pub fn bsr(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, &.{ 0x0F, 0xBD }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // 字节倒过来（32、64 位）
+    pub fn bswap(self: *Asm, w: Width, r: Reg) void {
+        self.rex(w == .q, 0, 0, r as u8, false);
+        self.code.append_slice(&.{ 0x0F, 0xC8 + r.low() });
+    }
+
     pub fn setcc(self: *Asm, c: Cond, dst: Reg) void {
         self.op_ext(.b, &.{ 0x0F, 0x90 + (c as u8) }, 0, .{ .reg = dst as u8 }, 0);
     }
@@ -750,6 +765,18 @@ test "x64 编码：算术" {
     at = a.pos();
     a.cmov(.ne, .q, .rax, .rcx);
     try #expect(same(&a, at, &.{ 0x48, 0x0f, 0x45, 0xc1 })); // cmovne rax, rcx
+    at = a.pos();
+    a.bsf(.q, .rax, .rcx);
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0xbc, 0xc1 })); // bsf rax, rcx
+    at = a.pos();
+    a.bsr(.d, .r9, .rdx);
+    try #expect(same(&a, at, &.{ 0x44, 0x0f, 0xbd, 0xca })); // bsr r9d, edx
+    at = a.pos();
+    a.bswap(.q, .rax);
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0xc8 })); // bswap rax
+    at = a.pos();
+    a.bswap(.d, .r10);
+    try #expect(same(&a, at, &.{ 0x41, 0x0f, 0xca })); // bswap r10d
 }
 
 test "x64 编码：跳转和调用" {

@@ -49,7 +49,7 @@ const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .rows = arena.list(Line) };
+    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
     env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
@@ -62,6 +62,7 @@ const Sel = struct {
     arena: *mem.Arena,
     env: Env,
     f: *const ir.Function,
+    src: *hir.Function,
     a: Asm,
     why: *[]const u8,
     slots: []i32 = &.{}, // 值的槽（相对 rbp；0 是没有）；frame 的是存储的起点
@@ -535,6 +536,8 @@ const Sel = struct {
             .unary => |x| try self.unary(id, x, v.span),
             .cmp => |x| try self.compare(id, x),
             .call => |x| try self.call(id, x),
+            .trace => |begin| self.trace(begin, v.span),
+            .numeric => |x| try self.numeric(id, x.op, x.args),
             else => return self.no_op(#tag_name(v.op)),
         }
     }
@@ -886,9 +889,11 @@ const Sel = struct {
     // ------------------------------------------------------------ 调用
 
     // 实参的格按约定放寄存器、多的放栈底的出参区（先放栈上的：用 rax 中转，参数寄存器里不放别的）
-    fn pass_args(self: *Sel, c: ir.Call) !void {
+    // context：接口的接收者 / Fn 的环境，排在最前面（同 bir.native_call）
+    fn pass_args(self: *Sel, c: ir.Call, context: ?Place) !void {
         var cur = ArgCursor{ .windows = self.env.windows };
         var places = self.arena.list(Place);
+        if (context) |ctx| places.push(.{ .id = ctx.id, .cell = ctx.cell, .at = cur.next() });
         for arg in c.args {
             const k = self.kinds[arg];
             if (k == .frame) return self.no("aggregate argument");
@@ -926,21 +931,166 @@ const Sel = struct {
 
     fn emit_call(self: *Sel, x: ir.Call) !void {
         if (x.variadic) return self.no("variadic call");
-        const callee = switch (x.target) {
-            .direct => |fd| fd,
-            else => return self.no("indirect call"),
-        };
         const ft = x.sig.data.function;
         if (ft.ret.data != .void_ and ft.ret.data != .noreturn) _ = try self.kind_of(ft.ret);
-        if (callee.is_extern) {
-            // C 的函数：标量的参数和 basalt 的一样传；结构体这些不一样（cabi），先不收
-            for p in ft.params {
-                if (cells(try self.kind_of(p)) != 1) return self.no("C call with a pair argument");
-            }
-            if (ft.ret.data != .void_ and ft.ret.data != .noreturn and cells(try self.kind_of(ft.ret)) != 1) return self.no("C call with a pair result");
+        switch (x.target) {
+            .direct => |callee| {
+                if (callee.is_extern) try self.c_scalars(ft); // C 的函数
+                try self.pass_args(x, null);
+                self.a.call(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+            },
+            .indirect => |fp| { // 函数指针：按 C 的约定（同 bir.call 的 cabi）
+                try self.c_scalars(ft);
+                try self.pass_args(x, null);
+                self.get(.r11, fp);
+                self.a.call_r(.r11);
+            },
+            .method => |m| { // 接口：（上下文, 方法表），方法表里第 slot 个；上下文是第一个参数
+                try self.pass_args(x, .{ .id = m.receiver, .cell = 0, .at = .{ .stack = 0 } });
+                self.get_cell(.r11, m.receiver, 1);
+                self.a.load(.q, .r11, Mem.at(.r11, (m.slot * 8) as i32));
+                self.a.call_r(.r11);
+            },
+            .closure => |cb| { // Fn：（函数, 环境）；环境是第一个参数
+                try self.pass_args(x, .{ .id = cb, .cell = 1, .at = .{ .stack = 0 } });
+                self.get_cell(.r11, cb, 0);
+                self.a.call_r(.r11);
+            },
         }
-        try self.pass_args(x);
-        self.a.call(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+    }
+
+    // C 的调用约定：一个格的标量和 basalt 的一样传；成对的、结构体这些不一样（cabi），先不收
+    fn c_scalars(self: *Sel, ft: types.FnInfo) !void {
+        for p in ft.params {
+            if (cells(try self.kind_of(p)) != 1) return self.no("C call with a pair argument");
+        }
+        if (ft.ret.data != .void_ and ft.ret.data != .noreturn and cells(try self.kind_of(ft.ret)) != 1) return self.no("C call with a pair result");
+    }
+
+    // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)（同 bir.err_trace）
+    fn trace(self: *Sel, begin: bool, span: Span) void {
+        if (!self.env.checks) return;
+        const w = self.env.where (self.env.ctx, span);
+        const m = self.env.module;
+        const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+        self.a.mov_ri(.d, regs[0], if (begin) 1 else 0);
+        self.a.lea(regs[1], Mem.global(m.string(w.file), 0));
+        self.a.mov_ri(.d, regs[2], w.line as i64);
+        self.a.lea(regs[3], Mem.global(m.string(self.src.display), 0));
+        self.a.call(m.symbol("bs_err_trace"));
+    }
+
+    // 整数的 #ctz、#clz、#pop_count（结果 u32）、#min、#max、#abs、#rotl、#rotr、#byte_swap（同 intrinsics.emit_numeric）。
+    // 操作数是规整过的 64 位值：有符号的负数高位是 1，算位数的先截到 bits 位
+    fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
+        const k = try self.int_of(args[0]);
+        const bits = k.bits;
+        self.get(.rax, args[0]);
+        switch (op) {
+            .ctz, .clz, .pop_count => {
+                if (k.signed) self.extend(.rax, bits, false); // 只看 bits 位
+                switch (op) {
+                    .ctz => { // 0 的是 bits
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.bsf(.q, .rax, .rax);
+                        self.a.cmov(.e, .q, .rax, .rcx);
+                    },
+                    .clz => { // bits - 1 - 最高位的位置；0 的是 bits
+                        self.a.mov_ri(.q, .rcx, -1);
+                        self.a.bsr(.q, .rax, .rax);
+                        self.a.cmov(.e, .q, .rax, .rcx);
+                        self.a.mov_ri(.q, .rcx, (bits as i64) - 1);
+                        self.a.alu_rr(.sub, .q, .rcx, .rax);
+                        self.a.mov_rr(.q, .rax, .rcx);
+                    },
+                    else => self.popcount(),
+                }
+            },
+            .min, .max => {
+                self.get(.rcx, args[1]);
+                self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                const take_rcx: Cond = if (op == .min) (if (k.signed) .g else .a) else if (k.signed) .l else .b;
+                self.a.cmov(take_rcx, .q, .rax, .rcx);
+            },
+            .abs => {
+                if (k.signed) { // 最小值的绝对值回绕成它自己（规整时又扩回来）
+                    self.a.mov_rr(.q, .rcx, .rax);
+                    self.a.unary(.neg, .q, .{ .reg = 1 });
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.cmov(.s, .q, .rax, .rcx);
+                    self.extend(.rax, bits, true);
+                }
+            },
+            .rotl, .rotr => {
+                // 移位量按位数取模；8、16、32、64 位直接 rol / ror，别的宽度拼：(x << n) | (x >> (bits - n))
+                if (k.signed) self.extend(.rax, bits, false);
+                self.get(.rcx, args[1]);
+                if (bits == 8 or bits == 16 or bits == 32 or bits == 64) {
+                    self.a.shift_cl(if (op == .rotl) .rol else .ror, Width.of(bits / 8), .rax);
+                } else {
+                    self.a.mov_rr(.q, .r11, .rax);
+                    self.a.mov_rr(.q, .rax, .rcx);
+                    self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                    self.a.mov_ri(.q, .rcx, bits as i64);
+                    self.a.unary(.div, .q, .{ .reg = 1 }); // rdx = n % bits
+                    self.a.mov_rr(.q, .rax, .r11);
+                    if (op == .rotr) { // 右转 n 就是左转 bits - n
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.alu_rr(.sub, .q, .rcx, .rdx);
+                        self.a.mov_rr(.q, .rdx, .rcx);
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.alu_rr(.cmp, .q, .rdx, .rcx);
+                        const keep = self.a.label();
+                        self.a.jcc(.ne, keep);
+                        self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                        self.a.bind(keep);
+                    }
+                    self.a.mov_rr(.q, .r10, .rax); // x
+                    self.a.mov_rr(.q, .rcx, .rdx);
+                    self.a.shift_cl(.shl, .q, .rax); // x << n
+                    self.a.mov_ri(.q, .rcx, bits as i64);
+                    self.a.alu_rr(.sub, .q, .rcx, .rdx); // bits - n（n 是 0 时右移 bits 位：x86 按 64 取模，bits < 64 时得 0）
+                    self.a.shift_cl(.shr, .q, .r10);
+                    self.a.alu_rr(.or_, .q, .rax, .r10);
+                }
+                self.extend(.rax, bits, k.signed);
+            },
+            .byte_swap => {
+                if (bits % 8 != 0) return self.no("byte swap width");
+                if (bits == 16) {
+                    self.a.shift_ri(.rol, .w, .rax, 8);
+                } else if (bits > 8) {
+                    self.a.bswap(.q, .rax);
+                    if (bits < 64) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - bits));
+                }
+                self.extend(.rax, bits, k.signed);
+            },
+            else => return self.no_op(#tag_name(op)),
+        }
+        self.put(id, .rax); // #ctz 这些的结果是 u32：已经是非负的小数
+    }
+
+    // rax 里 1 的个数（不用 popcnt：x86-64 的基础档没有它）：两位、四位、八位一组加起来，再乘 0x0101… 把各字节加到最高字节
+    fn popcount(self: *Sel) void {
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.shift_ri(.shr, .q, .rcx, 1);
+        self.a.mov_ri(.q, .rdx, 0x5555555555555555);
+        self.a.alu_rr(.and_, .q, .rcx, .rdx);
+        self.a.alu_rr(.sub, .q, .rax, .rcx);
+        self.a.mov_ri(.q, .rdx, 0x3333333333333333);
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.alu_rr(.and_, .q, .rcx, .rdx);
+        self.a.shift_ri(.shr, .q, .rax, 2);
+        self.a.alu_rr(.and_, .q, .rax, .rdx);
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.shift_ri(.shr, .q, .rcx, 4);
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.a.mov_ri(.q, .rdx, 0x0f0f0f0f0f0f0f0f);
+        self.a.alu_rr(.and_, .q, .rax, .rdx);
+        self.a.mov_ri(.q, .rdx, 0x0101010101010101);
+        self.a.imul_rr(.q, .rax, .rdx);
+        self.a.shift_ri(.shr, .q, .rax, 56);
     }
 
     // ------------------------------------------------------------ 块的结尾

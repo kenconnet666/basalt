@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = os.path.join(ROOT, 'selfhost', 'x64', 'encode.bsl')
-MARK = '// ---------------------------------------------------------------- 测试'
+MARK = '// ---------------------------------------------------------------- 测试（期望的字节'
 
 # （Intel 语法的指令，编码器的调用）。clang 对同一条指令有更短的写法时（rax 专用的 imm32、移 1 位的 D1）挑别的寄存器 / 位数，让两边一样
 CASES = [
@@ -76,6 +76,10 @@ CASES = [
         ('setl sil', 'a.setcc(.l, .rsi)'),
         ('seta r9b', 'a.setcc(.a, .r9)'),
         ('cmovne rax, rcx', 'a.cmov(.ne, .q, .rax, .rcx)'),
+        ('bsf rax, rcx', 'a.bsf(.q, .rax, .rcx)'),
+        ('bsr r9d, edx', 'a.bsr(.d, .r9, .rdx)'),
+        ('bswap rax', 'a.bswap(.q, .rax)'),
+        ('bswap r10d', 'a.bswap(.d, .r10)'),
     ]),
     ('跳转和调用', [
         ('ret', 'a.ret()'),
@@ -142,7 +146,7 @@ def main():
     groups = []
     for title, cases in CASES:
         groups.append((title, cases, encode([c[0] for c in cases])))
-    text = [MARK + '（期望的字节：同样的指令用 clang 汇编、llvm-objdump 读出；tools/x64_vectors.py 生成，别手改）', '']
+    text = [MARK + '：同样的指令用 clang 汇编、llvm-objdump 读出；tools/x64_vectors.py 生成，别手改）', '']
     text.append('fn same(a: *const Asm, from: u32, want: []const u8) bool {')
     text.append('    return a.bytes()[from..] == want;')
     text.append('}')
