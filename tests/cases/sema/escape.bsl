@@ -23,6 +23,20 @@ const Sq = struct {
 
 var global_ptr: ?*const u32 = null;
 
+// &T{ … } 是栈上的临时值：直接返回、经 if 的一支返回都报（2026-12-18：经 if 的以前漏了，x64 的 inline_asm 返回过悬空的寄存器表）
+fn temp_literal() []const u32 {
+    return &[_]u32{ 1, 2 }; // #error(S031): points at a temporary
+}
+
+fn temp_literal_if(w: bool) []const u32 {
+    return if (w) &[_]u32{ 1, 2 } else &[_]u32{3}; // #error(S031): points at a temporary
+}
+
+// &.{ 常量 } 落在 []const T 上是常量数据：不报
+fn const_slice_if(w: bool) []const u32 {
+    return if (w) &.{ 1, 2 } else &.{3};
+}
+
 fn local_addr() *const u32 {
     const x: u32 = 1;
     return &x; // #error(S031): points into 'x', a local variable of this function, so it can't be returned
