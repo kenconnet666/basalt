@@ -12,6 +12,7 @@ import basalt.bir.ir;
 import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.bir.inline as birinline;
+import basalt.bir.cse as bircse;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
@@ -46,6 +47,7 @@ pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: b
             why.* = "BIR";
             return error.unsupported;
         };
+        if (env.inline_body != null) bircse.run(&bf, order); // release 档（才设 inline_body）：局部的公共子表达式消除
         try function(arena, env, &bf, f, order, name, true, why);
     }
     // BASALT_X64_LIST=1：收了的打出来（先拼好再整行写：几个线程同时打时不交错）
@@ -69,6 +71,7 @@ fn inlined(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool
     if (!birinline.run(&bf, |c| => body(env.ctx, c), .{})) return false;
     var culprit: ?ir.Id = null;
     const order = birverify.verify(&bf, &culprit) catch return false;
+    bircse.run(&bf, order); // 校验以后（只看走得到的块）：抄进来的和调用方的之间也有重复的
     function(arena, env, &bf, f, order, name, true, &why) catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-failed: {f.symbol}: {why}"));
         return false;
