@@ -9,18 +9,13 @@ import std.sys;
 // 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）
 pub var missing_symbol: []const u8 = "";
 
-// 按类型的壳内联到调用处，本体 need_address 只有一份（以前每个函数指针类型展开一份，载 LLVM 的 500 多个函数就是 500 多份）
-@inline(.always)
 pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) !T {
-    return (try need_address(lib, name)) as T;
-}
-
-@inline(.never)
-fn need_address(lib: *const sys.Library, name: [:0]const u8) !*anyopaque {
-    return lib.symbol(*anyopaque, name) ?? {
+    const p = lib.symbol(T, name);
+    if (p == null) {
         if (missing_symbol.len == 0) missing_symbol = name;
         return error.missing_symbol;
-    };
+    }
+    return p;
 }
 
 // 生成时 SDK 的 LLVM 大版本（Windows 的库名 libLLVM-<它>.dll）
@@ -660,7 +655,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（987 个）
+// ---------------------------------------------------------------- 函数（999 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1650,6 +1645,18 @@ pub const Api = struct {
     initialize_spirv_target: ?*fn () void,
     initialize_spirv_target_mc: ?*fn () void,
     initialize_spirv_asm_printer: ?*fn () void,
+    initialize_web_assembly_target_info: ?*fn () void,
+    initialize_web_assembly_target: ?*fn () void,
+    initialize_web_assembly_target_mc: ?*fn () void,
+    initialize_web_assembly_asm_printer: ?*fn () void,
+    initialize_web_assembly_asm_parser: ?*fn () void,
+    initialize_web_assembly_disassembler: ?*fn () void,
+    initialize_amdgpu_target_info: ?*fn () void,
+    initialize_amdgpu_target: ?*fn () void,
+    initialize_amdgpu_target_mc: ?*fn () void,
+    initialize_amdgpu_asm_printer: ?*fn () void,
+    initialize_amdgpu_asm_parser: ?*fn () void,
+    initialize_amdgpu_disassembler: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const sys.Library) !Api {
@@ -2641,6 +2648,18 @@ pub const Api = struct {
             .initialize_spirv_target = lib.symbol(*fn () void, "LLVMInitializeSPIRVTarget"),
             .initialize_spirv_target_mc = lib.symbol(*fn () void, "LLVMInitializeSPIRVTargetMC"),
             .initialize_spirv_asm_printer = lib.symbol(*fn () void, "LLVMInitializeSPIRVAsmPrinter"),
+            .initialize_web_assembly_target_info = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyTargetInfo"),
+            .initialize_web_assembly_target = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyTarget"),
+            .initialize_web_assembly_target_mc = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyTargetMC"),
+            .initialize_web_assembly_asm_printer = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyAsmPrinter"),
+            .initialize_web_assembly_asm_parser = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyAsmParser"),
+            .initialize_web_assembly_disassembler = lib.symbol(*fn () void, "LLVMInitializeWebAssemblyDisassembler"),
+            .initialize_amdgpu_target_info = lib.symbol(*fn () void, "LLVMInitializeAMDGPUTargetInfo"),
+            .initialize_amdgpu_target = lib.symbol(*fn () void, "LLVMInitializeAMDGPUTarget"),
+            .initialize_amdgpu_target_mc = lib.symbol(*fn () void, "LLVMInitializeAMDGPUTargetMC"),
+            .initialize_amdgpu_asm_printer = lib.symbol(*fn () void, "LLVMInitializeAMDGPUAsmPrinter"),
+            .initialize_amdgpu_asm_parser = lib.symbol(*fn () void, "LLVMInitializeAMDGPUAsmParser"),
+            .initialize_amdgpu_disassembler = lib.symbol(*fn () void, "LLVMInitializeAMDGPUDisassembler"),
         };
     }
 };

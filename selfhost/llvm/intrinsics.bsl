@@ -153,6 +153,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                 e.not_on_target("the GPU's thread ids (#gpu_id, std.gpu) exist only in a GPU module (--target=spirv-vulkan)");
                 return .{ .a = api.get_poison(api.vector_type(e.int_t(32), 3)) };
             }
+            if (e.opts.platform.arch == .amdgcn) return .{ .a = amd_ids(e, c.op) };
             const name = switch (c.op) {
                 .gpu_global_id => "llvm.spv.thread.id",
                 .gpu_local_id => "llvm.spv.thread.id.in.group",
@@ -171,6 +172,13 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                 e.not_on_target("the GPU's barrier (#gpu_barrier, std.gpu) exists only in a GPU module (--target=spirv-vulkan)");
                 return .{};
             }
+            if (e.opts.platform.arch == .amdgcn) { // 组里的内存先写出去、等齐、再读进来（同 HIP 的 __syncthreads）
+                const scope = api.get_sync_scope_id(e.ctx, "workgroup", 9);
+                _ = api.build_fence_sync_scope(e.b, .release, scope, "");
+                _ = e.call_intrinsic("llvm.amdgcn.s.barrier", &.{}, &.{});
+                _ = api.build_fence_sync_scope(e.b, .acquire, scope, "");
+                return .{};
+            }
             _ = e.call_intrinsic("llvm.spv.group.memory.barrier.with.group.sync", &.{}, &.{});
             return .{};
         },
@@ -178,7 +186,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64, .i686 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
+                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .wasm32, .spirv, .amdgcn, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => {}, // wasm、GPU 没有无进位乘；Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -396,7 +404,7 @@ fn gpu_order(e: *Emitter, o: llvm.AtomicOrdering, strong: llvm.AtomicOrdering) l
 // GPU 的模块里原子操作的范围是整个设备（syncscope("device")）：不写时是系统范围，SPIR-V 里是 CrossDevice，Vulkan 不认
 fn gpu_scope(e: *Emitter, inst: *llvm.Value) void {
     if (!e.opts.platform.is_gpu()) return;
-    const name = "device";
+    const name = if (e.opts.platform.arch == .amdgcn) "agent" else "device"; // 整张卡：SPIR-V 叫 device、AMDGPU 叫 agent
     e.api.set_atomic_sync_scope_id(inst, e.api.get_sync_scope_id(e.ctx, name.ptr, name.len));
 }
 
@@ -438,7 +446,7 @@ pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.
             .x86_64, .i686 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
             .armv7, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => _ = e.call_intrinsic("llvm.arm.hint", &.{}, &.{e.i32_const(1)}), // yield（ARMv6K、ARMv6-M 起；同 Rust 的 spin_loop）
-            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .spirv => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
+            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .wasm32, .spirv, .amdgcn => {}, // wasm、GPU 没有让出的指令；pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
         }
         return .{};
     }
@@ -828,4 +836,38 @@ fn arm_aes(e: *Emitter, op: hir.Intr, s: *llvm.Value, k: ?*llvm.Value) *llvm.Val
             return api.build_bit_cast(e.b, out, v2, "");
         },
     }
+}
+
+// AMD 的 GPU 的线程号（同 HIP 的 threadIdx / blockIdx / blockDim / gridDim）：组里的是 workitem.id、组的是 workgroup.id；
+// 组的大小、整个网格的大小在 HSA 的派发包里（hsa_kernel_dispatch_packet_t：workgroup_size_x 在 4（u16 三个）、grid_size_x 在 12（u32 三个））。
+// 全局的 = 组号 * 组的大小 + 组里的；组数 = 网格（总线程数）/ 组的大小（向上取整）
+fn amd_ids(e: *Emitter, op: hir.Intr) *llvm.Value {
+    const api = e.api;
+    const axes = [_][]const u8{ "x", "y", "z" };
+    var vec = api.get_poison(api.vector_type(e.int_t(32), 3));
+    const packet = if (op == .gpu_local_id) null else e.call_intrinsic("llvm.amdgcn.dispatch.ptr", &.{}, &.{});
+    for d in [0..3) {
+        const local = e.call_intrinsic(fmt.alloc_print(e.names.allocator(), $"llvm.amdgcn.workitem.id.{axes[d]}"), &.{}, &.{});
+        const group = e.call_intrinsic(fmt.alloc_print(e.names.allocator(), $"llvm.amdgcn.workgroup.id.{axes[d]}"), &.{}, &.{});
+        var v = local;
+        if (packet) |p| {
+            const size_at = api.build_gep2(e.b, e.int_t(8), p, &[_]?*llvm.Value{e.i32_const((4 + 2 * d) as u32)}, 1, "");
+            const size = api.build_z_ext(e.b, api.build_load2(e.b, e.int_t(16), size_at, ""), e.int_t(32), "");
+            v = switch (op) {
+                .gpu_global_id => api.build_add(e.b, api.build_mul(e.b, group, size, ""), local, ""),
+                .gpu_group_id => group,
+                else => amd_groups(e, p, size, d),
+            };
+        }
+        vec = api.build_insert_element(e.b, vec, v, e.i32_const(d as u32), "");
+    }
+    return vec;
+}
+
+// 第 d 维的组数：网格（总线程数，派发包的 grid_size 在 12 起）/ 组的大小，向上取整
+fn amd_groups(e: *Emitter, packet: *llvm.Value, size: *llvm.Value, d: usize) *llvm.Value {
+    const api = e.api;
+    const grid_at = api.build_gep2(e.b, e.int_t(8), packet, &[_]?*llvm.Value{e.i32_const((12 + 4 * d) as u32)}, 1, "");
+    const grid = api.build_load2(e.b, e.int_t(32), grid_at, "");
+    return api.build_u_div(e.b, api.build_add(e.b, grid, api.build_sub(e.b, size, e.i32_const(1), ""), ""), size, "");
 }

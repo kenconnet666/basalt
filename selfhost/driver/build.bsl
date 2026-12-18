@@ -506,7 +506,7 @@ const Builder = struct {
         const al = self.al();
         const opts = self.opts;
         const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
-        const spv = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}.spv");
+        const spv = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}{opts.target.exe_suffix()}"); // .spv、.hsaco
         if (self.llvm_lib == null) { // 目标文件是上次的（没载 LLVM）
             self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
                 io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
@@ -623,6 +623,10 @@ const Builder = struct {
                         tried = true;
                     } else if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
                 }
+            }
+            if (opts.target.os == .wasi) { // wasm：wasm-ld 链 wasi-libc（不经 clang 的驱动：llvm-mingw 的 clang 没编进 WebAssembly）
+                linked = link_wasm(al, self.tc, self.objs.items, exe);
+                tried = true;
             }
             if (!linked and !tried) linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
             self.tr.end();
@@ -1273,6 +1277,7 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     while (f) |fx| : (f = api.get_next_function(fx)) {
         if (api.is_declaration(fx) != 0) continue;
         if (api.get_string_attribute_at_index(fx, fn_index, "hlsl.shader", 11) != null) continue; // 入口
+        if (api.get_function_call_conv(fx) == 91) continue; // AMD 的入口（amdgpu_kernel）
         api.set_linkage(fx, .internal);
         api.remove_enum_attribute_at_index(fx, fn_index, noinline_kind);
         api.remove_enum_attribute_at_index(fx, fn_index, optnone_kind);
@@ -1282,7 +1287,9 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     while (g) |gx| : (g = api.get_next_global(gx)) {
         if (api.is_declaration(gx) == 0) api.set_linkage(gx, .internal);
     }
-    const tm = target.machine(api, opts.target, "", true) catch {
+    const amd = opts.target.arch == .amdgcn;
+    const cpu: [*:0]const u8 = if (amd and opts.cpu.len != 0) c.dupe_z(al, opts.cpu).ptr else if (amd) opts.target.cpu() else ""; // AMD：gfx 号
+    const tm = target.machine(api, opts.target, cpu, true) catch {
         io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-libs.yml)");
         return false;
     };
@@ -1300,10 +1307,11 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     if (bad) return false;
     if (opts.emit_llvm) write_ll(a, api, m, spv);
     const raw = target.emit_object(api, a, m, tm) catch {
-        io.eprintln($"error: emitting SPIR-V failed");
+        io.eprintln($"error: emitting the GPU code failed");
         return false;
     };
     defer mem.free(a, raw);
+    if (amd) return amd_code_object(al, raw, spv);
     const bytes = spirv.trim_interfaces(a, raw);
     defer mem.free(a, bytes);
     io.blocking().make_path(io.path.parent(spv)) catch {};
@@ -1312,6 +1320,23 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         return false;
     };
     return true;
+}
+
+// AMD 的 GPU：LLVM 出的是可重定位的 ELF，ld.lld -shared 链成 HSA 的代码对象（.hsaco：HIP 的 hipModuleLoad 认的，同 clang --offload-arch）
+fn amd_code_object(al: mem.Allocator, obj: []const u8, out: []const u8) bool {
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? {
+        io.eprintln($"error: linking the AMD GPU code object needs {no_clang}");
+        return false;
+    };
+    const tmp = fmt.alloc_print(al, $"{out}.o");
+    io.blocking().make_path(io.path.parent(out)) catch {};
+    io.write_atomic(io.blocking(), al, tmp, obj) catch {
+        io.eprintln($"error: can't write {tmp}");
+        return false;
+    };
+    defer io.blocking().delete(tmp) catch {};
+    const lld = fmt.alloc_print(al, $"{io.path.parent(cc.path)}/ld.lld{io.path.exe_suffix}");
+    return run_tool(al, &.{ lld, "-shared", "--no-undefined", "-o", out, tmp }, "linking the AMD GPU code object (ld.lld)");
 }
 
 // @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不出目标文件，只为收向量化的备注；
@@ -1874,6 +1899,33 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+// wasm32-wasi：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld）链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；
+// 栈 1 MiB（同 Rust 的 wasm32-wasip1）
+fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, exe: []const u8) bool {
+    const sysroot = wasi_sysroot(al) ?? {
+        io.eprintln("error: linking for wasm32-wasi needs the WASI sysroot (wasi-sdk's wasi-sysroot: set BASALT_WASI_SYSROOT, or put it at <toolchain>/wasi-sysroot)");
+        return false;
+    };
+    if (tc.clang.len == 0) {
+        io.eprintln($"error: linking for wasm32-wasi needs {no_clang}");
+        return false;
+    }
+    const lib = fmt.alloc_print(al, $"{sysroot}/lib/wasm32-wasip1");
+    var argv = List([]const u8).init(al);
+    defer argv.deinit();
+    argv.append_slice(&.{ fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm" });
+    argv.append_slice(objs);
+    argv.append_slice(&.{ fmt.alloc_print(al, $"{lib}/crt1-command.o"), fmt.alloc_print(al, $"-L{lib}"), "-lc", "-z", "stack-size=1048576", "-o", exe });
+    return run_tool(al, argv.items, "linking (wasm-ld)");
+}
+
+// wasi-sdk 的 sysroot：BASALT_WASI_SYSROOT，不然工具链目录里的 wasi-sysroot
+fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {
+    if (process.env_var(al, "BASALT_WASI_SYSROOT") catch null) |s| return s;
+    const d = fmt.alloc_print(al, $"{toolchain.install_dir(al)}/wasi-sysroot");
+    return if (io.exists(io.blocking(), fmt.alloc_print(al, $"{d}/lib/wasm32-wasip1/libc.a"))) d else null;
+}
+
 // 本机是 Windows 时自己的链接器直接读 System32 里这些 DLL 的导出表（干净的机器上只有系统、没有工具链带的导入库也能链；
 // WaitOnAddress 这些 libsynchronization 里的在 kernelbase、C 库的在 ucrtbase）；交叉链接、找不到时是空的，照旧用导入库
 fn system_dlls(al: mem.Allocator) []const []const u8 {

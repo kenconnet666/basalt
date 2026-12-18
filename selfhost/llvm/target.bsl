@@ -71,6 +71,16 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_spirv_target) |f| f();
     if (api.initialize_spirv_target_mc) |f| f();
     if (api.initialize_spirv_asm_printer) |f| f();
+    if (api.initialize_web_assembly_target_info) |f| f(); // WebAssembly（wasm32-wasi、wasm64）：同上
+    if (api.initialize_web_assembly_target) |f| f();
+    if (api.initialize_web_assembly_target_mc) |f| f();
+    if (api.initialize_web_assembly_asm_printer) |f| f();
+    if (api.initialize_web_assembly_asm_parser) |f| f();
+    if (api.initialize_amdgpu_target_info) |f| f(); // AMD 的 GPU（amdgcn-amd-amdhsa）：同上
+    if (api.initialize_amdgpu_target) |f| f();
+    if (api.initialize_amdgpu_target_mc) |f| f();
+    if (api.initialize_amdgpu_asm_printer) |f| f();
+    if (api.initialize_amdgpu_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令

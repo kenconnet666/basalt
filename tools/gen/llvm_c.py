@@ -21,7 +21,7 @@ KEYWORDS = set("and as break catch comptime const continue distinct else enum er
                "false fn for if import interface null opaque or orelse pub return struct switch threadlocal true "
                "undefined union unreachable var while type test".split())
 
-OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC", "SystemZ", "Mips", "ARM", "SPIRV")
+OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC", "SystemZ", "Mips", "ARM", "SPIRV", "WebAssembly", "AMDGPU")
 NO_ASM_TARGETS = ("SPIRV",)  # 没有汇编解析器、反汇编器（SPIR-V 是二进制的中间格式）
 optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
 

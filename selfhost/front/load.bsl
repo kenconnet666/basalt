@@ -208,7 +208,7 @@ pub fn is_tag(tag: []const u8) bool {
 
 // 标签对目标多贴切：对不上是 null；系统-架构 3，系统或者架构 2，posix 1（不带标签的那份算 0）
 pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
-    if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android) 1 else null;
+    if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android or t.os == .wasi) 1 else null; // wasi：wasi-libc 给 POSIX 的那些（没有的另写 名字.wasi.bsl）
     if (os_named(tag)) |o| return if (t.os == o) 2 else null;
     if (arch_named(tag)) |r| return if (t.arch == r) 2 else null;
     const dash = tag.index_of("-") ?? return null;
@@ -1132,6 +1132,7 @@ pub const Program = struct {
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             if ((self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) or self.target.no_ti_builtins()) {
                 if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
+                if (self.target.arch == .wasm32 and !self.runtime_leaf("core", "math/soft_ti.bsl")) return false; // 128 位的乘、移位的库函数（wasi 的 sysroot 不带 compiler-rt）
                 self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
                 if (self.wide_div == no_unit) {
                     self.failure = "can't read std's wide integer runtime (std.core.math.soft_int_abi)";
