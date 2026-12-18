@@ -227,6 +227,104 @@ export fn bs_wide_shift(dst: [*]u64, a: [*]const u64, amount: u64, shape: u32) v
     for i in [0..n) { dst[i] = out[i]; }
 }
 
+// 下面几个的参数和 bs_wide_mul 一样（dst、a、b、shape），用不着的不看；后端只在位数是 64 的倍数时调（高出 bits 的位不用另外截）
+
+// #pop_count、#ctz、#clz（选项 0、1、2）：给出个数；全是 0 的 ctz、clz 是 64n
+export fn bs_wide_count(_dst: [*]u64, a: [*]const u64, _b: u64, shape: u32) u64 {
+    const n = (shape & 0xff) as usize;
+    const op = (shape >> 9) & 3;
+    var r: u64 = 0;
+    if (op == 0) {
+        for i in [0..n) { r += #pop_count(a[i]) as u64; }
+        return r;
+    }
+    for k in [0..n) {
+        const i = if (op == 1) k else n - 1 - k; // ctz 从低段找，clz 从高段找
+        if (a[i] != 0) return r + (if (op == 1) #ctz(a[i]) else #clz(a[i])) as u64;
+        r += 64;
+    }
+    return r;
+}
+
+// #min、#max（选项 0、1）
+export fn bs_wide_minmax(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u32) void {
+    const n = (shape & 0xff) as usize;
+    const signed = shape & 0x100 != 0;
+    const want_max = (shape >> 9) & 1 != 0;
+    var order: i32 = 0; // a 比 b：-1、0、1
+    var i = n;
+    while (i > 0 and order == 0) {
+        i -= 1;
+        if (a[i] == b[i]) continue;
+        const lt = if (signed and i == n - 1) #bit_cast(i64, a[i]) < #bit_cast(i64, b[i]) else a[i] < b[i];
+        order = if (lt) -1 else 1;
+    }
+    const src = if ((want_max and order < 0) or (!want_max and order > 0)) b else a;
+    for k in [0..n) { dst[k] = src[k]; }
+}
+
+// #rotl、#rotr（选项 0、1）：转的量是 b 整个值按 64n 取模（负数按补码，同 LLVM 的 fshl / fshr）
+export fn bs_wide_rotate(dst: [*]u64, a: [*]const u64, b: [*]const u64, shape: u32) void {
+    const n = (shape & 0xff) as usize;
+    const total = 64 * (n as u64);
+    const step = (0xffffffffffffffff % total + 1) % total; // 2^64 按 total 取模
+    var r: u64 = 0;
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        r = (r * step + b[i] % total) % total; // r、step 都小于 total（至多 1024）：乘积放得下
+    }
+    if ((shape >> 9) & 1 != 0) r = (total - r) % total; // 右转 r 就是左转 64n - r
+    const words = (r / 64) as usize;
+    const bits = #trunc(u6, r % 64);
+    const back = #trunc(u6, (64 - (bits as u32)) % 64);
+    var out: [max_limbs]u64 = undefined;
+    for k in [0..n) {
+        const here = a[(k + n - words) % n];
+        const below = a[(k + 2 * n - words - 1) % n];
+        out[k] = if (bits == 0) here else (here << bits) | (below >> back);
+    }
+    for k in [0..n) { dst[k] = out[k]; }
+}
+
+// #abs：有符号的负数取反（最小值回绕成它自己），无符号的原样
+export fn bs_wide_abs(dst: [*]u64, a: [*]const u64, _b: u64, shape: u32) void {
+    const n = (shape & 0xff) as usize;
+    var x: [max_limbs]u64 = undefined;
+    for i in [0..n) { x[i] = a[i]; }
+    if (shape & 0x100 != 0 and x[n - 1] >> 63 != 0) negate(&x, n);
+    for i in [0..n) { dst[i] = x[i]; }
+}
+
+// 转浮点（选项 0 是 f64、1 是 f32），给出 f64 的位：同 __floattidf，最高位往下取 64 位、更低的不是 0 就记粘滞位，转完乘 2^s；
+// f32 的在这里就舍入到 24 位（后端再转成 f32 是准的，太大的成无穷）
+export fn bs_wide_to_float(_dst: [*]u64, a: [*]const u64, _b: u64, shape: u32) u64 {
+    const n = (shape & 0xff) as usize;
+    const single = (shape >> 9) & 1 != 0;
+    var x: [max_limbs]u64 = undefined;
+    for i in [0..n) { x[i] = a[i]; }
+    const neg = shape & 0x100 != 0 and x[n - 1] >> 63 != 0;
+    if (neg) negate(&x, n);
+    var top = n;
+    while (top > 0 and x[top - 1] == 0) top -= 1;
+    if (top == 0) return 0;
+    var v = x[0];
+    var s: u32 = 0;
+    if (top > 1) {
+        s = ((top - 1) * 64) as u32 - #clz(x[top - 1]) as u32 + 1; // 右移 s 位以后最高位在第 63 位
+        const words = (s / 64) as usize;
+        const bits = #trunc(u6, s % 64);
+        v = x[words] >> bits;
+        if (bits != 0 and words + 1 < n) v |= x[words + 1] << #trunc(u6, 64 - (bits as u32));
+        var lost = bits != 0 and x[words] << #trunc(u6, 64 - (bits as u32)) != 0;
+        for i in [0..words) { lost = lost or x[i] != 0; }
+        if (lost) v |= 1;
+    }
+    var f = if (single) (v as f32) as f64 else v as f64;
+    f *= pow2(s); // s 至多 1024 - 64：2^s 是准的；乘出来超过 f64 的成无穷
+    return #bit_cast(u64, if (neg) -f else f);
+}
+
 // a * b 的低 64 位，高 64 位写进 hi（拆成 32 位的两半乘）
 fn mul_64(a: u64, b: u64, hi: *u64) u64 {
     const a0 = a & 0xffffffff;
