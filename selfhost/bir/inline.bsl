@@ -4,14 +4,19 @@
 // 值的源码位置照旧是被调的，panic 报的位置不变）。被调里的 bind（调试器看的变量位置）不抄：内联进来的变量调试器看不到。
 // 抄完的函数要重新 verify 一遍拿块的顺序（不过就不内联，用原来的）
 import std.core.mem;
+import std.core.collections.{RawList};
 import basalt.front.hir;
 import .ir;
 import .ir.{Id, Op, Term, Edge, Case, Call};
 
+// 默认值量过（release 的编译器 check selfhost）：被调至多 96 个值、两层、不限增长时 24.9 MB、2.82 s；
+// 现在这组 16.7 MB、2.81 s；被调至多 16 个值时 15.6 MB 但 3.23 s（热的小函数也抄不进来了）
 pub const Limits = struct {
-    values: usize = 96, // 被调的 BIR 至多这么多个值（常量也算一个值）
+    values: usize = 32, // 被调的 BIR 至多这么多个值（常量也算一个值）
     blocks: usize = 12,
-    rounds: u32 = 2, // 抄进来的里面的调用再抄几轮
+    rounds: u32 = 1, // 抄几层（抄进来的里面的调用再抄算第二层）
+    growth: usize = 25, // 整个函数至多长到原来的 (100 + growth)% 再加 slack 个值（防代码膨胀）
+    slack: usize = 50,
 };
 
 // 被调的 BIR 能不能抄：不大；入口块没人跳回来（入口的形参换成了实参）；没有 #asm（模板里的标签抄两份会重名）。
@@ -44,30 +49,45 @@ pub fn why_not(g: *const ir.Function, limits: Limits) ?[]const u8 {
     return null;
 }
 
-// f 里 body 给得出 BIR 的直接调用都抄进来（抄进来的里面的再抄 limits.rounds 轮）；抄了给 true
+// f 里 body 给得出 BIR 的直接调用都抄进来（抄进来的里面的再抄，嵌套至多 limits.rounds 层）；抄了给 true。
+// 用工作表走块：抄完以后调用后面那半截（新块，和原来的同一层）接着看、照样抄，被调抄进来的块深一层
+// （以前一轮里一个块只抄第一个调用、后半截下一轮才看，两轮下来一个块里只抄得了一两个调用：量过，热的小函数大多没内联）。
+// 整个函数长到限额（原来的大小按 growth、slack 放大）以后不再抄
 pub fn run(f: *ir.Function, body: Fn(*hir.Function) ?*const ir.Function, limits: Limits) bool {
+    const a = f.a;
+    const budget = f.values.items.len + f.values.items.len * limits.growth / 100 + limits.slack;
     var changed = false;
-    var round: u32 = 0;
-    while (round < limits.rounds) : (round += 1) {
-        var any = false;
-        const blocks = f.blocks.items.len; // 这一轮只看原有的块：抄进来的下一轮再看
-        var b: usize = 0;
-        while (b < blocks) : (b += 1) {
-            var i: usize = 0;
-            while (i < f.blocks.items[b].body.items.len) : (i += 1) {
-                const id = f.blocks.items[b].body.items[i];
-                const v = f.values.items[id];
-                if (v.op != .call or v.op.call.target != .direct) continue;
-                const callee = v.op.call.target.direct;
-                const g = body(callee) ?? continue;
-                if (g.blocks.items[0].params.items.len != v.op.call.args.len) continue;
-                splice(f, b, i, id, callee, g);
-                any = true;
-                break; // 这个块的后半截成了新块（下一轮再看它里面的）
+    var depth = RawList(u32){};
+    defer depth.deinit(a);
+    var work = RawList(Id){};
+    defer work.deinit(a);
+    for b in [0..f.blocks.items.len) {
+        depth.push(a, 0);
+        work.push(a, b);
+    }
+    while (work.pop()) |b| {
+        if (depth.items[b] >= limits.rounds) continue;
+        var i: usize = 0;
+        while (i < f.blocks.items[b].body.items.len) : (i += 1) {
+            if (f.values.items.len > budget) return changed;
+            const id = f.blocks.items[b].body.items[i];
+            const v = f.values.items[id];
+            if (v.op != .call or v.op.call.target != .direct) continue;
+            const callee = v.op.call.target.direct;
+            const g = body(callee) ?? continue;
+            if (g.blocks.items[0].params.items.len != v.op.call.args.len) continue;
+            const r = g.ret.data;
+            if (r != .void_ and r != .noreturn and !ir.passable(g.ret)) continue; // 结果要当后半截的块参数
+            const before = f.blocks.items.len;
+            splice(f, b, i, id, callee, g);
+            changed = true;
+            // splice 先建后半截（before），再是被调的各块
+            for nb in [before..f.blocks.items.len) {
+                depth.push(a, if (nb == before) depth.items[b] else depth.items[b] + 1);
+                work.push(a, nb);
             }
+            break; // 这个块到调用处就断了：后半截在工作表里接着看
         }
-        if (!any) break;
-        changed = true;
     }
     return changed;
 }
@@ -84,12 +104,13 @@ fn splice(f: *ir.Function, b: Id, i: usize, id: Id, callee: *hir.Function, g: *c
     // 后半截：调用后面的值和原来的结尾；调用的值成了它的参数（被调不返回值时没有参数）
     const cont = f.block();
     const n = f.blocks.items[b].body.items.len;
+    const returns = g.ret.data != .void_ and g.ret.data != .noreturn;
+    if (!returns) f.blocks.items[cont].body.push(a, id); // 不返回值的调用成了 unit：也得在块里（不然校验说它没定义，整个退回不内联）
     for x in f.blocks.items[b].body.items[i + 1 .. n] { f.blocks.items[cont].body.push(a, x); }
     f.blocks.items[b].body.replace_range(a, i, n - i, &.{});
     f.blocks.items[cont].end = f.blocks.items[b].end;
     f.blocks.items[cont].span = f.blocks.items[b].span;
     f.blocks.items[cont].scope = f.blocks.items[b].scope;
-    const returns = g.ret.data != .void_ and g.ret.data != .noreturn;
     f.values.items[id].op = if (returns) .param else .unit;
     if (returns) f.blocks.items[cont].params.push(a, id);
     // 被调的块、值：先都编上新号（跳回来的边、循环要用到后面的值），再改操作数
@@ -98,7 +119,18 @@ fn splice(f: *ir.Function, b: Id, i: usize, id: Id, callee: *hir.Function, g: *c
     const none = ~(0 as Id);
     const m = mem.alloc(a, Id, g.values.items.len);
     for *x in m { x.* = none; }
-    for p, k in g.blocks.items[0].params.items, [0..) { m[p] = args[k]; }
+    // 入口的形参就是实参；类型不全一样的（*T 传给 *const T 这些，调用处隐式加了限定）先 freeze 成形参的类型，放在前半截的最后
+    for p, k in g.blocks.items[0].params.items, [0..) {
+        const pt = g.values.items[p].ty;
+        if (f.values.items[args[k]].ty == pt) {
+            m[p] = args[k];
+            continue;
+        }
+        const cv = f.values.items.len;
+        f.values.push(a, .{ .ty = pt, .span = call.span, .op = .{ .freeze = args[k] }, .scope = call.scope, .fast = call.fast });
+        f.blocks.items[b].body.push(a, cv);
+        m[p] = cv;
+    }
     const first = f.values.items.len;
     for blk, j in g.blocks.items, [0..) {
         if (j != 0) {
@@ -111,6 +143,23 @@ fn splice(f: *ir.Function, b: Id, i: usize, id: Id, callee: *hir.Function, g: *c
             if (g.values.items[x].op == .bind) continue;
             m[x] = copy(f, g.values.items[x], root);
             f.blocks.items[bm[j]].body.push(a, m[x]);
+            // 被调的形参槽（入口块里拿实参当初值的那种）抄进来就是普通的局部槽：换一份不是形参的 Local
+            if (f.values.items[m[x]].op is .slot s) if (s.local.is_param) {
+                const l = mem.create(a, hir.Local);
+                l.* = s.local.*;
+                l.is_param = false;
+                f.values.items[m[x]].op = .{ .slot = .{ .local = l, .init = s.init } };
+            }
+        }
+    }
+    // 没抄的 bind（调试器看的变量位置）也是值：用到它的地方换成它绑的那个（顺着 bind 链找）。以前留着空号，
+    // 抄完的函数校验不过、整个退回不内联：量过 selfhost 有六千多个函数这样，内联几乎没生效
+    for blk in g.blocks.items {
+        for x in blk.body.items {
+            if (g.values.items[x].op != .bind) continue;
+            var y = x;
+            while (g.values.items[y].op == .bind) y = g.values.items[y].op.bind.value;
+            m[x] = m[y];
         }
     }
     for k in [first..f.values.items.len) { f.values.items[k].op = remap(a, f.values.items[k].op, m); }

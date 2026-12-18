@@ -54,6 +54,17 @@ const Check = struct {
         self.sites[id] = .{ .block = bb, .index = pos };
     }
 
+    // 作用域 s 是不是内联进来的（它或外面哪一层是被调的作用域）
+    fn inlined(self: *Check, s: Id) bool {
+        var k = s;
+        while (k != 0 and k <= self.f.scopes.items.len) {
+            const sc = self.f.scopes.items[k - 1];
+            if (sc.callee != null) return true;
+            k = sc.parent;
+        }
+        return false;
+    }
+
     fn edge(self: *Check, from: Id, e: ir.Edge) !void {
         if (e.target == 0 or e.target >= self.nodes.len) return error.target;
         if (e.args.len != self.f.blocks.items[e.target].params.items.len) return error.arity;
@@ -661,7 +672,8 @@ const Check = struct {
                 const other = try self.use(lengths.other, at);
                 if (v.ty.data != .void_ or !ir.is_usize(first) or first != other) return error.type;
             },
-            .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
+            // 错误返回追踪只在返回错误的函数里；内联进来的（作用域挂在被调下面）照被调的算
+            .trace => if (v.ty.data != .void_ or (self.f.ret.data != .error_union and !self.inlined(v.scope))) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or (try self.use(hint.cond, at)) != v.ty) return error.type,
             .unary => |u| {
                 const whole = try self.use(u.operand, at);
