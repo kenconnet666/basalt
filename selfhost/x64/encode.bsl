@@ -378,6 +378,17 @@ pub const Asm = struct {
         self.op_rm(w, 0, &.{ 0x0F, 0xAF }, dst as u8, .{ .reg = src as u8 }, 0);
     }
 
+    // dst = src * 立即数（6B 带 8 位的、69 带 32 位的）
+    pub fn imul_rri(self: *Asm, w: Width, dst: Reg, src: Reg, v: i32) void {
+        if (v >= -128 and v <= 127) {
+            self.op_rm(w, 0, &.{0x6B}, dst as u8, .{ .reg = src as u8 }, 1);
+            self.byte(#trunc(u8, #bit_cast(u32, v)));
+        } else {
+            self.op_rm(w, 0, &.{0x69}, dst as u8, .{ .reg = src as u8 }, 4);
+            self.dword(#bit_cast(u32, v));
+        }
+    }
+
     // F7 那一组（8 位是 F6）：not、neg、mul（rdx:rax = rax * src）、imul（同、有符号）、div、idiv（rdx:rax / src）
     pub const Unary = enum(u8) { not = 2, neg = 3, mul = 4, imul = 5, div = 6, idiv = 7 };
 
@@ -720,6 +731,12 @@ test "x64 编码：算术" {
     at = a.pos();
     a.imul_rr(.q, .rax, .r8);
     try #expect(same(&a, at, &.{ 0x49, 0x0f, 0xaf, 0xc0 })); // imul rax, r8
+    at = a.pos();
+    a.imul_rri(.q, .rcx, .rcx, 24);
+    try #expect(same(&a, at, &.{ 0x48, 0x6b, 0xc9, 0x18 })); // imul rcx, rcx, 24
+    at = a.pos();
+    a.imul_rri(.q, .rax, .rdx, 1000);
+    try #expect(same(&a, at, &.{ 0x48, 0x69, 0xc2, 0xe8, 0x03, 0x00, 0x00 })); // imul rax, rdx, 1000
     at = a.pos();
     a.unary(.neg, .q, .{ .reg = 1 });
     try #expect(same(&a, at, &.{ 0x48, 0xf7, 0xd9 })); // neg rcx

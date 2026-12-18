@@ -61,6 +61,8 @@ CASES = [
         ('test rax, rax', 'a.test_rr(.q, .rax, .rax)'),
         ('test dil, dil', 'a.test_rr(.b, .rdi, .rdi)'),
         ('imul rax, r8', 'a.imul_rr(.q, .rax, .r8)'),
+        ('imul rcx, rcx, 24', 'a.imul_rri(.q, .rcx, .rcx, 24)'),
+        ('imul rax, rdx, 1000', 'a.imul_rri(.q, .rax, .rdx, 1000)'),
         ('neg rcx', 'a.unary(.neg, .q, .{ .reg = 1 })'),
         ('not r8d', 'a.unary(.not, .d, .{ .reg = 8 })'),
         ('idiv rbx', 'a.unary(.idiv, .q, .{ .reg = 3 })'),

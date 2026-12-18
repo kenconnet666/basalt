@@ -542,14 +542,13 @@ const Sel = struct {
         }
     }
 
-    // r *= n（元素大小）
+    // r *= n（元素大小）：不借别的寄存器（切片的时候 r10、r11 里放着上下界）
     fn scale(self: *Sel, r: Reg, n: u32) void {
         if (n == 1) return;
         if (n & (n - 1) == 0) {
             self.a.shift_ri(.shl, .q, r, #trunc(u8, #ctz(n)));
         } else {
-            self.a.mov_ri(.q, .r11, n as i64);
-            self.a.imul_rr(.q, r, .r11);
+            self.a.imul_rri(.q, r, r, n as i32);
         }
     }
 
