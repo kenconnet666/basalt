@@ -85,11 +85,11 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\pushq $0
         \\jmpq *%r12
         \\1:
-    , .{
-        .out = .{ "={rax}", isize },
-        .in = .{ .{ "{rax}", Sys.clone as usize }, .{ "{rdi}", flags }, .{ "{rsi}", stack }, .{ "{rdx}", ptid }, .{ "{r10}", ctid }, .{ "{r8}", tls }, .{ "{r9}", arg }, .{ "{r12}", entry } },
-        .clobber = .{ "rcx", "r11", "memory" },
-    });
+        , .{
+            .out = .{ "={rax}", isize },
+            .in = .{ .{ "{rax}", Sys.clone as usize }, .{ "{rdi}", flags }, .{ "{rsi}", stack }, .{ "{rdx}", ptid }, .{ "{r10}", ctid }, .{ "{r8}", tls }, .{ "{r9}", arg }, .{ "{r12}", entry } },
+            .clobber = .{ "rcx", "r11", "memory" },
+        });
 }
 
 fn thread_entry() usize {
@@ -117,7 +117,7 @@ fn unmap_and_exit(at: usize, len: usize) noreturn {
         \\movl $60, %eax
         \\syscall
         \\ud2
-    , .{ .in = .{ .{ "{rdi}", at }, .{ "{rsi}", len } }, .clobber = .{ "rax", "rcx", "r11", "memory" } });
+        , .{ .in = .{ .{ "{rdi}", at }, .{ "{rsi}", len } }, .clobber = .{ "rax", "rcx", "r11", "memory" } });
     unreachable;
 }
 
@@ -175,7 +175,7 @@ export fn sysconf(name: i32) isize {
         const n = raw(.sched_getaffinity, 0, mask.len, #int_from_ptr(&mask));
         if (n <= 0) return 1;
         var count: isize = 0;
-        for b in mask[0..(n as usize)] { count += #pop_count(b) as isize; }
+        for b in mask[0 .. (n as usize)] { count += #pop_count(b) as isize; }
         return #max(count, 1);
     }
     set_errno(22); // EINVAL

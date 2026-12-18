@@ -307,11 +307,9 @@ const Builder = struct {
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.hot = !opts.check_only and opts.hot;
-        // Windows x86_64 不链 C 运行时（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数都是 std 的。消毒器、覆盖率、PGO、
-        // --profile、热重载照旧链 C 运行时；包里有 C / C++ 的，load 读完包以后再关掉
-        // Linux 的那个小 C 库（std/sys/nocrt/crt.linux.bsl）还没做完：暂时要 BASALT_NOCRT=1 才走（临时，plan.md 的“剩下的顺序”一行记着）
-        const linux_nocrt = opts.target.os == .linux and (process.env_var(al, "BASALT_NOCRT") catch null) != null;
-        p.nocrt = p.hosted_runtime and (opts.target.os == .windows or linux_nocrt) and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
+        // Windows、Linux 的 x86_64 不链 C 库（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数、Linux 的系统调用都是 std.crt 的。
+        // 消毒器、覆盖率、PGO、--profile、热重载照旧链 C 运行时；包里有 C / C++ 的、写了 "libc" / "dlopen" 的，load 读完包以后再关掉
+        p.nocrt = p.hosted_runtime and (opts.target.os == .windows or opts.target.os == .linux) and opts.target.arch == .x86_64 and opts.sanitize == 0 and !opts.coverage and
             !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f16 = (opts.target.soft_f16() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的半精度转换

@@ -243,7 +243,7 @@ fn add(fa: *[10]u64, a: Action) i32 {
         const fresh = malloc(cap * #size_of(Action)) ?? return 12; // ENOMEM
         if (fa[0] != 0) {
             const old: [*]const u8 = #ptr_from_int([*]const u8, fa[0]);
-            for i in [0..(fa[1] * #size_of(Action))) { fresh[i] = old[i]; }
+            for i in [0 .. (fa[1] * #size_of(Action))) { fresh[i] = old[i]; }
             free(#ptr_from_int([*]u8, fa[0]));
         }
         fa[0] = #int_from_ptr(fresh);
@@ -258,7 +258,7 @@ fn dup_string(text: [*:0]const u8) ?[*:0]u8 {
     var n: usize = 0;
     while (text[n] != 0) n += 1;
     const out = malloc(n + 1) ?? return null;
-    for i in [0..(n + 1)) { out[i] = text[i]; }
+    for i in [0 .. (n + 1)) { out[i] = text[i]; }
     return #ptr_from_int([*:0]u8, #int_from_ptr(out));
 }
 

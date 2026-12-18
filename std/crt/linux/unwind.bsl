@@ -60,10 +60,10 @@ fn find_section() ?eh_frame.Section {
         end = #max(end, fde + 4 + len);
     }
     return .{
-        .data = #ptr_from_int([*]const u8, start)[0..(end - start)],
+        .data = #ptr_from_int([*]const u8, start)[0 .. (end - start)],
         .addr = (start - load_bias) as u64,
         .bias = load_bias as u64,
-        .index = #ptr_from_int([*]const u8, hdr + 12)[0..(count * 8)], // 二分查找表（每次分配都抓栈：不能线性扫）
+        .index = #ptr_from_int([*]const u8, hdr + 12)[0 .. (count * 8)], // 二分查找表（每次分配都抓栈：不能线性扫）
         .index_base = hdr as u64,
     };
 }

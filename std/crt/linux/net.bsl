@@ -138,7 +138,7 @@ fn parse_v6(text: []const u8, out: *[16]u8) bool {
             groups[7 - k] = groups[n - 1 - k];
             groups[n - 1 - k] = 0;
         }
-        for j in [g..(8 - tail)) { groups[j] = 0; }
+        for j in [g .. (8 - tail)) { groups[j] = 0; }
     } else if (n != 8) {
         return false;
     }

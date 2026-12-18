@@ -74,7 +74,7 @@ fn cpuid(leaf: u32, sub: u32, out: *[4]u32) void {
         \\movl %ebx, 4({2})
         \\movl %ecx, 8({2})
         \\movl %edx, 12({2})
-    , .{ .in = .{ .{ "r", leaf }, .{ "r", sub }, .{ "r", out } }, .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" } });
+        , .{ .in = .{ .{ "r", leaf }, .{ "r", sub }, .{ "r", out } }, .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" } });
 }
 
 fn set(f: *[4]u32, n: u32) void {

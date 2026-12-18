@@ -777,7 +777,7 @@ pub const Program = struct {
         if (!flash or !ram) self.err("B001", shown, 0, 0, "\"memory\" needs a \"FLASH\" region (code, constants) and a \"RAM\" region (variables, the stack)");
     }
 
-    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "modules": { … } }
+    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "libc": true, "dlopen": true, "modules": { … } }
     fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
         const a = self.al();
         if (!(c == .object)) {
@@ -1054,19 +1054,6 @@ pub const Program = struct {
             self.failure = "can't read std's bench runner (std.diag.bench)";
             return false;
         }
-        // 包里有 C / C++（源码、库、C 头文件的模块、钩子）的照旧链 C 运行时
-        for pk in self.packages.items {
-            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks or pk.libc) self.nocrt = false;
-            if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
-        }
-        if (self.nocrt) {
-            if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
-            if (!self.native_leaf("crt", "libc.bsl")) return false;
-            if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
-            for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
-                if (!self.native_leaf("core", fmt.alloc_print(a, $"math/libm/{f}"))) return false;
-            }
-        }
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
@@ -1107,86 +1094,93 @@ pub const Program = struct {
         var snapshots_loaded = self.test_runner;
         var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
-        // 一层层往下读：units 会变长，按下标走
+        // 一层层往下读：units 会变长，按下标走。读完以后包都知道了（只经 import 用到的 std 包也在里面），再定 std.crt 读不读；
+        // 读的话它的模块接着按同一个循环往下读
+        var crt_decided = !self.nocrt;
         var i: usize = 0;
-        while (i < self.units.items.len) : (i += 1) {
-            const decls = self.units.items[i].module.decls;
-            for n in decls {
-                switch (n.data) {
-                    .import_decl => |imp| {
-                        const t = self.resolve(i as u32, imp, self.units.items[i].path);
-                        if (t.unit != no_unit) self.units.items[t.unit].requested = true;
-                        self.units.items[i].imports.push(a, .{ .decl = imp, .target = t });
-                    },
-                    else => {},
+        while (true) {
+            while (i < self.units.items.len) : (i += 1) {
+                const decls = self.units.items[i].module.decls;
+                for n in decls {
+                    switch (n.data) {
+                        .import_decl => |imp| {
+                            const t = self.resolve(i as u32, imp, self.units.items[i].path);
+                            if (t.unit != no_unit) self.units.items[t.unit].requested = true;
+                            self.units.items[i].imports.push(a, .{ .decl = imp, .target = t });
+                        },
+                        else => {},
+                    }
+                }
+                const pkg = self.units.items[i].package;
+                if (!self.units.items[i].standalone and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+                const needs = self.units.items[i].module.needs;
+                const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
+                // check 和 LSP 要检查快照的实际函数签名，但不需要生成测试入口。
+                if (!snapshots_loaded and self.tests and !self.hosted_runtime and !self.units.items[i].lazy and needs.test_snapshots) {
+                    if (self.std_module("diag", "runner.bsl") == no_unit) {
+                        self.failure = "can't read std's snapshot support (std.diag.runner)";
+                        return false;
+                    }
+                    snapshots_loaded = true;
+                }
+                if (!assertions_loaded and (test_assertions or needs.assertions)) {
+                    assertions_loaded = true;
+                    if (self.std_module("diag", "expect.bsl") == no_unit) {
+                        self.failure = "can't read std's assertion runtime (std.diag.expect)";
+                        return false;
+                    }
+                }
+                // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice。
+                if (!contains_loaded and needs.contains) {
+                    contains_loaded = true;
+                    _ = self.std_module("core", "text/str.bsl");
+                }
+                if (self.math_ops == no_unit and self.std_package >= 0 and needs.math_ops) {
+                    self.math_ops = self.std_module("core", "math/operators.bsl");
+                }
+                // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
+                if (!hash_loaded and needs.hash) {
+                    hash_loaded = true;
+                    if (self.std_module("core", "hash/rapid.bsl") == no_unit) {
+                        self.failure = "can't read std's byte hash (std.core.hash.rapid)";
+                        return false;
+                    }
+                }
+                // 源码里有 d64 … d512：把 std.core.decimal 读进来（十进制的运算符换成调它，sema/decimals.bsl；没 import std 的也要）
+                if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
+                    self.decimals = true;
+                    const sp = &self.packages.items[self.std_package as usize];
+                    _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math"), "decimal.bsl"), self.std_package as u32);
+                }
+                if (!half_loaded and needs.half_float) {
+                    const u = self.std_module("core", "math/soft_f16_abi.bsl");
+                    if (u == no_unit) {
+                        self.failure = "can't read std's half-precision conversions (std.core.math.soft_f16_abi)";
+                        return false;
+                    }
+                    self.units.items[u].runtime = true;
+                    half_loaded = true;
+                }
+                // 目标要 f128 的软件运算、源码里有 f128：把 std.core.math.soft_f128_abi 读进来（导出 __addtf3 这些，LLVM 生成的调用找它）
+                if (self.soft_f128 and !self.soft_f128_read and self.std_package >= 0 and self.units.items[i].text.index_of("f128") != null) {
+                    self.soft_f128_read = true;
+                    const u = self.std_module("core", "math/soft_f128_abi.bsl");
+                    if (u != no_unit) self.units.items[u].runtime = true;
+                }
+                // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
+                if (self.tests and !self.fuzz_input and needs.fuzz_input) {
+                    self.fuzz_input = true;
+                    _ = self.std_module("diag", "fuzz.bsl");
+                }
+                // 作为值的惰性查询：把 std.core.co 读进来（它是有栈的生成器）
+                if (!self.generators and needs.generators) {
+                    self.generators = true;
+                    _ = self.std_module("core", "co.bsl");
                 }
             }
-            const pkg = self.units.items[i].package;
-            if (!self.units.items[i].standalone and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
-            const needs = self.units.items[i].module.needs;
-            const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
-            // check 和 LSP 要检查快照的实际函数签名，但不需要生成测试入口。
-            if (!snapshots_loaded and self.tests and !self.hosted_runtime and !self.units.items[i].lazy and needs.test_snapshots) {
-                if (self.std_module("diag", "runner.bsl") == no_unit) {
-                    self.failure = "can't read std's snapshot support (std.diag.runner)";
-                    return false;
-                }
-                snapshots_loaded = true;
-            }
-            if (!assertions_loaded and (test_assertions or needs.assertions)) {
-                assertions_loaded = true;
-                if (self.std_module("diag", "expect.bsl") == no_unit) {
-                    self.failure = "can't read std's assertion runtime (std.diag.expect)";
-                    return false;
-                }
-            }
-            // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice。
-            if (!contains_loaded and needs.contains) {
-                contains_loaded = true;
-                _ = self.std_module("core", "text/str.bsl");
-            }
-            if (self.math_ops == no_unit and self.std_package >= 0 and needs.math_ops) {
-                self.math_ops = self.std_module("core", "math/operators.bsl");
-            }
-            // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
-            if (!hash_loaded and needs.hash) {
-                hash_loaded = true;
-                if (self.std_module("core", "hash/rapid.bsl") == no_unit) {
-                    self.failure = "can't read std's byte hash (std.core.hash.rapid)";
-                    return false;
-                }
-            }
-            // 源码里有 d64 … d512：把 std.core.decimal 读进来（十进制的运算符换成调它，sema/decimals.bsl；没 import std 的也要）
-            if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
-                self.decimals = true;
-                const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math"), "decimal.bsl"), self.std_package as u32);
-            }
-            if (!half_loaded and needs.half_float) {
-                const u = self.std_module("core", "math/soft_f16_abi.bsl");
-                if (u == no_unit) {
-                    self.failure = "can't read std's half-precision conversions (std.core.math.soft_f16_abi)";
-                    return false;
-                }
-                self.units.items[u].runtime = true;
-                half_loaded = true;
-            }
-            // 目标要 f128 的软件运算、源码里有 f128：把 std.core.math.soft_f128_abi 读进来（导出 __addtf3 这些，LLVM 生成的调用找它）
-            if (self.soft_f128 and !self.soft_f128_read and self.std_package >= 0 and self.units.items[i].text.index_of("f128") != null) {
-                self.soft_f128_read = true;
-                const u = self.std_module("core", "math/soft_f128_abi.bsl");
-                if (u != no_unit) self.units.items[u].runtime = true;
-            }
-            // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
-            if (self.tests and !self.fuzz_input and needs.fuzz_input) {
-                self.fuzz_input = true;
-                _ = self.std_module("diag", "fuzz.bsl");
-            }
-            // 作为值的惰性查询：把 std.core.co 读进来（它是有栈的生成器）
-            if (!self.generators and needs.generators) {
-                self.generators = true;
-                _ = self.std_module("core", "co.bsl");
-            }
+            if (crt_decided) break;
+            crt_decided = true;
+            if (!self.load_crt()) return false;
         }
         self.check_variants();
         return true;
@@ -1537,7 +1531,23 @@ pub const Program = struct {
         return id;
     }
 
-    // 不链 C 运行时的模块（入口、TLS、memcpy、数学函数）：同 runtime_leaf，另外不进 ThinLTO
+    // 不链 C 库（std.crt）：包里有 C / C++（源码、库、C 头文件的模块、钩子）、直接用 C 库的（"libc"）、Linux 上运行时载动态库的（"dlopen"）
+    // 照旧链 C 运行时；不然读 std.crt 和 std.core.math.libm
+    fn load_crt(self: *Program) bool {
+        for pk in self.packages.items {
+            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks or pk.libc) self.nocrt = false;
+            if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
+        }
+        if (!self.nocrt) return true;
+        if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
+        if (!self.native_leaf("crt", "libc.bsl")) return false;
+        if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
+        for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
+            if (!self.native_leaf("core", fmt.alloc_print(self.al(), $"math/libm/{f}"))) return false;
+        }
+        return true;
+    }
+
     // 不链 C 库时按系统读的那个小 C 库：std/crt/<name>/ 下的全部文件（basalt 写的 read、mmap、pthread_create……）
     fn nocrt_folder(self: *Program, name: []const u8) bool {
         const a = self.al();
@@ -1550,6 +1560,7 @@ pub const Program = struct {
         return true;
     }
 
+    // 不链 C 运行时的模块（入口、TLS、memcpy、数学函数）：同 runtime_leaf，另外不进 ThinLTO
     fn native_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
         if (!self.runtime_leaf(pkg, file)) return false;
         self.units.items[self.std_module(pkg, file)].native = true; // 已经读进来的，std_module 给原来的那个

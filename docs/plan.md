@@ -240,13 +240,15 @@ C 库 / 编译器运行时的约 20 个：`malloc` 这一族、`fwrite` 这一�
 第三步 ✅ Windows x86_64：`std/crt/crt.windows.bsl`（std.crt 包，和 Linux 共用的在 `libc.bsl`）给入口、TLS 目录、`memcpy` 这几个、栈探测、`__main`、`exit` / `atexit`、`#cpu_supports` 的 `__cpu_model`（cpuid），
 这些模块出本机的目标文件（不进 ThinLTO），`-nostdlib` 链；编译器自己也这样链（导入表只有 KERNEL32、ADVAPI32、WS2_32 和同步的 API 集，另有构建时预载的 mimalloc）。
 程序自己调的 C 库函数按需从 UCRT、libmingwex 找；消毒器、覆盖率、PGO、模糊测试、`--profile`、热重载、带 C / C++ 源码的包照旧链 C 运行时。
-剩下：Windows ARM64（CI 上验证）、Linux、macOS（libSystem 是系统接口，留着）。
-Linux 的做法（自己定的，2026-12-17；分支 `nocrt/linux`）：同 Windows，`std/crt/crt.linux.bsl` 加 `std/crt/linux/`（系统调用写的一个小 C 库）——导出 std 用到的
-约 100 个 C 函数（`read`、`mmap`、`pthread_create`……），语义照 libc（返回 -1、设 `errno`），std 别处不用改；`builtin.libc` 在这样的构建里是 `"none"`。
-L1：系统调用（先 x86_64，别的架构在 CI 上）、`_start`（argv、environ、auxv）、主线程的静态 TLS（照 PT_TLS，模块标 PIE Level 让 LLVM 出 local-exec 的访问）、
-`-static -nostdlib -no-pie` 链；L2：`malloc` 这一族（std.sys 的系统分配直接按页要，小块自己分）、线程（`clone` + 每个线程的 TLS 块 + futex 等结束）；
-L3：子进程（`clone` + `execve`）、信号（`rt_sigaction` 带自己的 restorer）、栈回溯（用 std.diag.sym 的 .eh_frame 展开，代替 libgcc 的 `_Unwind_*`）、
-`dl_iterate_phdr`（只有程序自己）。`dlopen` 这类不支持（静态的程序没有动态加载器）：编译器自己在 Linux 上要载 LLVM，⑤⑥ 以前照旧链 libc。
+第四步 ✅ Linux x86_64（2026-12-17；自己定的做法）：`std/crt/crt.linux.bsl`（`_start`：argv、environ、auxv）加 `std/crt/linux/`——系统调用写的一个小 C 库，
+导出 std 用到的 C 函数，语义和结构照 glibc（出错 -1、设 `errno`），std 别处不用改；`builtin.libc` 在这样的构建里是 `"none"`。里面：系统调用和 futex 锁（`sys.bsl`）、
+主线程和每个线程的静态 TLS（照 PT_TLS，模块标 PIE Level 出 local-exec 的访问）、文件和目录流、stdout / stderr 的 FILE、`malloc` 这一族（按档的块 + 一把锁）、
+pthread（`clone` + 栈、TLS、Thread 一段映射，CHILD_CLEARTID 等结束）、`clock_gettime`（vDSO）和本地时间（TZif + POSIX 的 TZ 规则串）、`posix_spawn`（`clone(CLONE_VM | CLONE_VFORK)`）、
+信号（自己的 restorer）、套接字和 `getaddrinfo`（数字地址、localhost、/etc/hosts）、栈回溯（`_Unwind_Backtrace` 按 `.eh_frame_hdr` 二分，跨信号帧）、`dl_iterate_phdr`。
+`-static -nostdlib -no-pie --eh-frame-hdr` 链。包的 `"c"` 写 `"libc": true`（直接调 C 库、f80 / f128 的数学函数）或 `"dlopen": true`（运行时载动态库：Linux 的动态加载器在 C 库里）的照旧链 C 库；
+编译器自己（载 LLVM）和 std.gpu（载 Vulkan）写了 `dlopen`。不链 C 库时 f80 / f128 的数学函数编译时报错（提示 `"libc"`）。
+剩下：Windows ARM64、别的 Linux 架构（系统调用号、TLS 布局，CI 上验证）、macOS（libSystem 是系统接口，留着）；f80 / f128 的数学函数用 basalt 写（x87 的指令、四精度的 libm）；
+`getaddrinfo` 的 DNS 查询；`malloc` 按线程缓存（现在一把全局的锁）。
 临时：`runtime/basalt_rt.c` 留成空文件给旧种子（它们的驱动链接时要找到、编它），下一版种子发了以后删。顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |
