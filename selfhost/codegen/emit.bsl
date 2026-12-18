@@ -1853,8 +1853,11 @@ pub const Emitter = struct {
     fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
         if (f.naked or f.is_extern) return false;
         // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
-        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| {
-            if (f.symbol.index_of(only) == null) return false;
+        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| { // 逗号分开的几个：带哪个都行
+            var hit = false;
+            var it = only.split(",");
+            while (it.next()) |part| hit = hit or (part.len != 0 and f.symbol.index_of(part) != null) or only.len == 0;
+            if (!hit) return false;
         }
         if (process.env_var(self.names.allocator(), "BASALT_X64_SKIP") catch null) |skip| {
             if (f.symbol.index_of(skip) != null) return false;
