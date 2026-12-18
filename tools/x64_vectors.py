@@ -85,6 +85,16 @@ CASES = [
         ('bswap rax', 'a.bswap(.q, .rax)'),
         ('bswap r10d', 'a.bswap(.d, .r10)'),
     ]),
+    ('原子操作', [
+        ('lock xadd qword ptr [rdx], rax', 'a.lock_xadd(.q, Mem.at(.rdx, 0), .rax)'),
+        ('lock xadd dword ptr [rcx + 8], r9d', 'a.lock_xadd(.d, Mem.at(.rcx, 8), .r9)'),
+        ('lock cmpxchg qword ptr [rdx], rcx', 'a.lock_cmpxchg(.q, Mem.at(.rdx, 0), .rcx)'),
+        ('lock cmpxchg byte ptr [rdx], sil', 'a.lock_cmpxchg(.b, Mem.at(.rdx, 0), .rsi)'),
+        ('xchg qword ptr [rdx], rax', 'a.xchg(.q, Mem.at(.rdx, 0), .rax)'),
+        ('xchg word ptr [r8], cx', 'a.xchg(.w, Mem.at(.r8, 0), .rcx)'),
+        ('mfence', 'a.mfence()'),
+        ('pause', 'a.pause()'),
+    ]),
     ('跳转和调用', [
         ('ret', 'a.ret()'),
         ('ud2', 'a.ud2()'),

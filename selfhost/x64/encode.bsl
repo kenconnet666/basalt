@@ -492,6 +492,33 @@ pub const Asm = struct {
         self.op_ext(.d, &.{0xFF}, 4, .{ .reg = r as u8 }, 0);
     }
 
+    // ------------------------------------------------------------ 原子操作
+
+    // lock xadd [m], src：src 拿到旧值
+    pub fn lock_xadd(self: *Asm, w: Width, m: Mem, src: Reg) void {
+        self.byte(0xF0);
+        self.op_rm(w, 0, if (w == .b) &.{ 0x0F, 0xC0 } else &.{ 0x0F, 0xC1 }, src as u8, .{ .mem = m }, 0);
+    }
+
+    // lock cmpxchg [m], src：[m] 等于 rax 时写 src（ZF = 1），不然 rax 拿到 [m]
+    pub fn lock_cmpxchg(self: *Asm, w: Width, m: Mem, src: Reg) void {
+        self.byte(0xF0);
+        self.op_rm(w, 0, if (w == .b) &.{ 0x0F, 0xB0 } else &.{ 0x0F, 0xB1 }, src as u8, .{ .mem = m }, 0);
+    }
+
+    // xchg [m], src（带内存操作数时自带 lock）：src 拿到旧值
+    pub fn xchg(self: *Asm, w: Width, m: Mem, src: Reg) void {
+        self.op_rm(w, 0, if (w == .b) &.{0x86} else &.{0x87}, src as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn mfence(self: *Asm) void {
+        self.code.append_slice(&.{ 0x0F, 0xAE, 0xF0 });
+    }
+
+    pub fn pause(self: *Asm) void {
+        self.code.append_slice(&.{ 0xF3, 0x90 });
+    }
+
     pub fn ret(self: *Asm) void {
         self.byte(0xC3);
     }
@@ -822,6 +849,37 @@ test "x64 编码：算术" {
     at = a.pos();
     a.bswap(.d, .r10);
     try #expect(same(&a, at, &.{ 0x41, 0x0f, 0xca })); // bswap r10d
+}
+
+test "x64 编码：原子操作" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.lock_xadd(.q, Mem.at(.rdx, 0), .rax);
+    try #expect(same(&a, at, &.{ 0xf0, 0x48, 0x0f, 0xc1, 0x02 })); // lock xadd qword ptr [rdx], rax
+    at = a.pos();
+    a.lock_xadd(.d, Mem.at(.rcx, 8), .r9);
+    try #expect(same(&a, at, &.{ 0xf0, 0x44, 0x0f, 0xc1, 0x49, 0x08 })); // lock xadd dword ptr [rcx + 8], r9d
+    at = a.pos();
+    a.lock_cmpxchg(.q, Mem.at(.rdx, 0), .rcx);
+    try #expect(same(&a, at, &.{ 0xf0, 0x48, 0x0f, 0xb1, 0x0a })); // lock cmpxchg qword ptr [rdx], rcx
+    at = a.pos();
+    a.lock_cmpxchg(.b, Mem.at(.rdx, 0), .rsi);
+    try #expect(same(&a, at, &.{ 0xf0, 0x40, 0x0f, 0xb0, 0x32 })); // lock cmpxchg byte ptr [rdx], sil
+    at = a.pos();
+    a.xchg(.q, Mem.at(.rdx, 0), .rax);
+    try #expect(same(&a, at, &.{ 0x48, 0x87, 0x02 })); // xchg qword ptr [rdx], rax
+    at = a.pos();
+    a.xchg(.w, Mem.at(.r8, 0), .rcx);
+    try #expect(same(&a, at, &.{ 0x66, 0x41, 0x87, 0x08 })); // xchg word ptr [r8], cx
+    at = a.pos();
+    a.mfence();
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0xf0 })); // mfence
+    at = a.pos();
+    a.pause();
+    try #expect(same(&a, at, &.{ 0xf3, 0x90 })); // pause
 }
 
 test "x64 编码：跳转和调用" {

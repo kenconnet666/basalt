@@ -912,6 +912,7 @@ const Sel = struct {
                 self.put(id, .rax);
             },
             .hash => |h| try self.hash(id, h.kind, h.input, h.other),
+            .atomic => |x| try self.atomic(id, x),
             .array_len => |x| {
                 const t = self.f.values.items[x].ty;
                 if (t.data != .array) return self.no("array_len of a non-array");
@@ -1118,6 +1119,115 @@ const Sel = struct {
         self.a.mov_ri(.q, .rcx, #bit_cast(i64, k));
         self.a.unary(.mul, .q, .{ .reg = 1 });
         self.a.alu_rr(.xor, .q, .rax, .rdx);
+    }
+
+    // 原子操作（同 intrinsics.emit_atomic，照 LLVM 在 x86_64 上的映射）：对齐的读写本身是原子的，
+    // seq_cst 的写用 xchg、seq_cst 的栅栏用 mfence；加减用 lock xadd，交换用 xchg，别的读改写和 cmpxchg 用 lock cmpxchg（读改写是循环）
+    fn atomic(self: *Sel, id: ir.Id, x: ir.Atomic) !void {
+        switch (x.op) {
+            .fence => |o| {
+                if (o == .seq_cst) self.a.mfence();
+                return;
+            },
+            .spin_hint => {
+                self.a.pause();
+                return;
+            },
+            else => {},
+        }
+        const t = self.f.values.items[x.args[0]].ty.data.pointer.elem;
+        const size = self.size_of(t);
+        if (size != 1 and size != 2 and size != 4 and size != 8) return self.no("atomic size");
+        if (self.align_of(t) < size) return self.no("under-aligned atomic");
+        const k = switch (try self.kind_of(t)) {
+            .int => |k| k,
+            else => return self.no("atomic of a non-integer"),
+        };
+        const w: Width = switch (size) {
+            1 => .b,
+            2 => .w,
+            4 => .d,
+            else => .q,
+        };
+        const m = Mem.at(.rdx, 0);
+        self.get(.rdx, x.args[0]);
+        switch (x.op) {
+            .load => {
+                try self.load_int(.rax, t, k, m);
+                self.put(id, .rax);
+            },
+            .store => |o| {
+                self.get(.rax, x.args[1]);
+                if (o == .seq_cst) self.a.xchg(w, m, .rax) else try self.store_int(m, t, .rax);
+            },
+            .rmw => |r| {
+                self.get(.rcx, x.args[1]);
+                switch (r.op) {
+                    .add, .sub => {
+                        self.a.mov_rr(.q, .rax, .rcx);
+                        if (r.op == .sub) self.a.unary(.neg, .q, .{ .reg = 0 });
+                        self.a.lock_xadd(w, m, .rax);
+                    },
+                    .xchg => {
+                        self.a.mov_rr(.q, .rax, .rcx);
+                        self.a.xchg(w, m, .rax);
+                    },
+                    else => {
+                        if (t.data == .bool_ and r.op == .nand) return self.no("atomic nand of a bool");
+                        // rax = 旧值（扩展好的）；r8 = 新值；不相等时 rax 拿到内存里现在的值，扩展以后再来
+                        try self.load_int(.rax, t, k, m);
+                        const again = self.a.label();
+                        const done = self.a.label();
+                        self.a.bind(again);
+                        self.a.mov_rr(.q, .r8, .rax);
+                        switch (r.op) {
+                            .and_ => self.a.alu_rr(.and_, .q, .r8, .rcx),
+                            .or_ => self.a.alu_rr(.or_, .q, .r8, .rcx),
+                            .xor => self.a.alu_rr(.xor, .q, .r8, .rcx),
+                            .nand => {
+                                self.a.alu_rr(.and_, .q, .r8, .rcx);
+                                self.a.unary(.not, .q, .{ .reg = 8 });
+                            },
+                            .min, .max => {
+                                self.a.alu_rr(.cmp, .q, .rcx, .rax); // 两个都按自己的符号扩展到 64 位，按 64 位比
+                                const take: Cond = if (r.op == .min) (if (k.signed) .l else .b) else (if (k.signed) .g else .a);
+                                self.a.cmov(take, .q, .r8, .rcx);
+                            },
+                            else => unreachable,
+                        }
+                        self.a.lock_cmpxchg(w, m, .r8);
+                        self.a.jcc(.e, done);
+                        self.extend(.rax, k.bits, k.signed);
+                        self.a.jmp(again);
+                        self.a.bind(done);
+                    },
+                }
+                self.extend(.rax, k.bits, k.signed);
+                self.put(id, .rax);
+            },
+            .cmpxchg => { // 结果是可选值：失败时是内存里的旧值，成功时是空
+                self.get(.rax, x.args[1]);
+                self.get(.rcx, x.args[2]);
+                self.a.lock_cmpxchg(w, m, .rcx);
+                self.a.setcc(.ne, .r8);
+                self.a.movzx(.d, .b, .r8, .{ .reg = 8 });
+                self.extend(.rax, k.bits, k.signed);
+                switch (self.kinds[id]) {
+                    .int => { // ?*T：成功时是空指针
+                        self.a.alu_rr(.xor, .d, .rcx, .rcx);
+                        self.a.test_rr(.d, .r8, .r8);
+                        self.a.cmov(.e, .q, .rax, .rcx);
+                        self.put(id, .rax);
+                    },
+                    .pair => {
+                        self.put_cell(id, 0, .rax);
+                        self.put_cell(id, 1, .r8);
+                    },
+                    else => return self.no("cmpxchg result"),
+                }
+            },
+            .fence, .spin_hint => unreachable,
+        }
     }
 
     // 联合的载荷在哪：标签后面按变体里最严的对齐（同 emit.union_type）
