@@ -7,3 +7,4 @@ pub import .pe;
 pub import .pdb.msf;
 pub import .pdb.strings;
 pub import .pdb.types;
+pub import .pdb.module;
