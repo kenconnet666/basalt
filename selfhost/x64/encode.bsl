@@ -122,6 +122,7 @@ pub const Label = u32;
 const Fixup = struct { at: u32, label: Label }; // at：rel32 字段的位置（跳到 label 的相对位移，相对字段后面）
 
 pub const Asm = struct {
+    bound_at: u32 = 0xffffffff, // 最后一个标签绑在哪（跳进来的地方：选指令时“刚存进去的值还在寄存器里”到这里不成立）
     code: ArenaList(u8),
     labels: ArenaList(?u32),
     fixups: ArenaList(Fixup),
@@ -176,6 +177,7 @@ pub const Asm = struct {
 
     pub fn bind(self: *Asm, l: Label) void {
         self.labels.items()[l] = self.pos();
+        self.bound_at = self.pos();
     }
 
     // 所有标签都绑定以后回填跳转；有没绑定的是后端的错

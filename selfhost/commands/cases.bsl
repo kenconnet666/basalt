@@ -51,6 +51,9 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             cfg.no_run = true;
         } else if (x == "--backend=x64") {
             cfg.x64 = true;
+            cfg.x64_report = true;
+        } else if (x == "--backend=llvm") {
+            cfg.x64 = false;
         } else if (x.starts_with("--target=")) {
             const found_target = platform.parse(x["--target=".len..]);
             if (found_target == null) {
@@ -104,8 +107,9 @@ pub const Config = struct {
     run_timeout_s: u64 = default_run_timeout_s,
     // --no-run：run/ 的只编、只链，不跑（还没有能跑的机器的目标：先看编不编得过）
     no_run: bool = false,
-    // --backend=x64：run/ 的 debug 档按函数先走自己的后端（toolchain.md 第 3 节的 ⑤）
-    x64: bool = false,
+    // run/ 的 debug 档按函数先走自己的后端（toolchain.md 第 3 节的 ⑤；默认，--backend=llvm 关掉）；--backend=x64 另外打出各用例收了多少
+    x64: bool = true,
+    x64_report: bool = false,
 };
 
 // 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的；交叉编译的按目标的短名字
@@ -438,7 +442,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null, .x64 = cfg.x64 });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null, .x64 = cfg.x64, .x64_report = cfg.x64_report });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n"));
         return false;

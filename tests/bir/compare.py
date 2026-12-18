@@ -1025,8 +1025,9 @@ pub fn value(x: usize) usize {{
 
     def compile_to(label, cache, *flags):
         dest = root / label
+        # 按模块数的是 LLVM 的目标文件（debug 档默认还另出自己的后端的，见 toolchain.md 第 3 节的 ⑤）
         log = run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}",
-                  f"--objects={dest}", f"--cache-dir={cache}", *flags)
+                  f"--objects={dest}", f"--cache-dir={cache}", "--backend=llvm", *flags)
         objects = [p.read_bytes() for p in sorted(dest.glob("*.o"))]
         require(len(objects) == 3, log)
         return objects, log

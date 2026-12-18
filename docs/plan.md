@@ -250,7 +250,7 @@ pthread（`clone` + 栈、TLS、Thread 一段映射，CHILD_CLEARTID 等结束�
 `getaddrinfo` 的 DNS 查询；`malloc` 按线程缓存（现在一把全局的锁）。
 ⑤ 🟡（2026-12-17 起，分支 `backend/x64`；做法自己定的）：BIR 直接出 x86-64 机器码，代码在 `selfhost/x64/`——`encode.bsl` 指令编码 ✅（100 条向量对着 clang，`tools/x64_vectors.py` 生成）、
 `select.bsl` 选指令（值都放栈槽，运算时搬进固定的几个寄存器；在定义它的块里用完的值按块共用一块区域，块参数、局部变量的存储、跨块用的才专用——每个值都专用时大函数的帧太大，协程的栈不够；先这样做对，线性扫描的寄存器分配以后加）、`object.bsl` 一个模块的目标文件
-（函数、只读数据、符号、重定位、`.eh_frame` / `.pdata`，写成 ELF / COFF）。和 LLVM **按函数混用**：`--backend=x64`（debug 档、x86_64）时 `emit.define` 先试自己的后端，
+（函数、只读数据、符号、重定位、`.eh_frame` / `.pdata`，写成 ELF / COFF）。和 LLVM **按函数混用**：debug 档、x86_64 的 Linux 和 Windows 上（2026-12-17 起默认；`--backend=llvm` 关掉，`--backend=x64` 另外打出收了多少、退回的原因；插桩的、热重载、`--emit-llvm` 照旧全走 LLVM）`emit.define` 先试自己的后端，
 收得了的函数 LLVM 那边只留声明、链接时找自己的目标文件，收不了的照旧走 LLVM（同 BIR 的做法：用例统计退回的函数和原因，补齐到没有退回再改成默认）。
 调用约定照 `emit.lower_fn`（标量直接传、成对的拆成两个、聚合传地址、大的返回走 sret，按 LLVM 把这些类型降到 SysV / Win64 的规则）；debug 档的检查照 `ops.bsl`（溢出调 `bs_panic`）。
 做到（2026-12-17，先 Linux）：整数、bool、枚举、指针、成对的值（切片、标量的可选值和错误联合、接口、Fn）、聚合的值（结构体、数组、
@@ -259,9 +259,11 @@ pthread（`clone` + 栈、TLS、Thread 一段映射，CHILD_CLEARTID 等结束�
 浮点（f32 / f64，SSE）、带标签的联合、带检查的内建、线程局部变量（local-exec）、接口值和函数表、枚举的成员名、`#hash`、`#panic`、错误名、
 切片的 `==`、原子操作（照 LLVM 在 x86_64 上的映射）、128 位整数（成对的两格；除法调 `__divti3` 这几个）、C 调用传切片这类两个指针宽的记录。
 用例（`test-cases --backend=x64`）全过；编 selfhost 时约 93% 的函数走它（9351 比 706，回退最多的是 128 位整数、原子，这两样已补）。收的函数在 LLVM 那边只留声明，自己的后端调到的内部函数改成 hidden 的外部，没人要的自己的函数指向外部符号的重定位去掉（同 LLVM 删没用的内部函数）。
-查错：`BASALT_X64_ONLY=子串` / `BASALT_X64_SKIP=子串` 只收 / 不收符号名带它的函数（二分）、`BASALT_X64_LIST=1` 打出收了的函数；这三个和 `--backend=x64` 都算进缓存的盐。
+查错：`BASALT_X64_ONLY=子串` / `BASALT_X64_SKIP=子串` 只收 / 不收符号名带它的函数（二分）、`BASALT_X64_LIST=1` 打出收了的和退回 LLVM 的函数（带原因）；这三个和后端的选择都算进缓存的盐。
+量过（2026-12-17，Windows，编 selfhost）：冷编 2.6 s（全走 LLVM 3.2 s）；编出的编译器检查 selfhost 4.95 s（LLVM 的 debug 档 3.69 s；值都放栈槽，刚存的值紧接着读时直接用寄存器），机器码 23.5 MB（LLVM 10.8 MB）——寄存器分配以后做。
 Windows（2026-12-17）：COFF 目标文件（`.pdata` / `.xdata` 的展开信息、CodeView 的函数和行号，panic 的调用栈照样到 `.bsl` 的行）、Win64 的帧超过一页逐页探测、线程局部变量经 TEB 和 `_tls_index`、尾声照展开器认的样子写；符号表只留有人引用的外部符号（lld-link 对没人引用的也报找不到）。
-接着：变量的调试信息（DWARF 的位置和类型、CodeView 的 S_REGREL32 和类型记录）；Win64 的 128 位整数（传地址、返回在 xmm0）和变参；载荷是浮点 / 128 位整数的可选值和错误联合（LLVM 那边是成对的 `{ 载荷, i1 }`）、512 位等更宽的整数、f16 / f80 / f128、#asm、向量、`#expect` 的断言；用例和 selfhost 全收以后 debug 档默认走它。查错用 `tools/x64_bisect.sh 用例 期望的输出 [前缀]`（Linux 上）：二分到生成错的函数，两个一起收才出错（调用约定对不上）的也找得出另一个。
+变量的调试信息（2026-12-17）：没有存储的变量和形参各有一个家、每次绑定时值也存一份过去（同 LLVM 那边 debug 档），类型表 `x64/debug.bsl` 照 `codegen/debug.bsl` 的名字和形状，ELF 写成 DWARF、COFF 写成 CodeView（`x64/codeview.bsl` 的类型记录、S_LOCAL + S_DEFRANGE_REGISTER_REL、函数的 LF_PROCEDURE）；lambda 抓到的变量按原名看；`tests/debug` 在 `BASALT_DEBUG_BACKEND=x64` 时用自己的后端编被调试的程序，lldb 和自己的调试器都过（内联帧的几项先跳过：自己的后端还不内联）。Windows 的展开信息不记帧寄存器（lldb 当帧寄存器是分配完才设的）。
+接着：内联（`@inline(.always)`）和内联帧的调试信息；Win64 的 128 位整数（传地址、返回在 xmm0）和变参；载荷是浮点 / 128 位整数的可选值和错误联合（LLVM 那边是成对的 `{ 载荷, i1 }`）、512 位等更宽的整数、f16 / f80 / f128、#asm、向量、`#expect` 的断言；寄存器分配（debug 档的速度和大小，也是 release 档的前提）。查错用 `tools/x64_bisect.sh 用例 期望的输出 [前缀]`（Linux 上）：二分到生成错的函数，两个一起收才出错（调用约定对不上）的也找得出另一个。
 临时：`runtime/basalt_rt.c` 留成空文件给旧种子（它们的驱动链接时要找到、编它），下一版种子发了以后删。顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |

@@ -25,9 +25,14 @@ sys.stdout.reconfigure(errors='replace')
 old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
-def build(basalt, rel):
+# debug 档在 x86_64 上默认用自己的后端编（toolchain.md 第 3 节的 ⑤）；BASALT_DEBUG_BACKEND=llvm 时全走 LLVM，看 LLVM 出的调试信息
+BACKEND = ['--backend=' + os.environ['BASALT_DEBUG_BACKEND']] if os.environ.get('BASALT_DEBUG_BACKEND') else []
+
+
+def build(basalt, rel, backend=None):
     exe = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0] + ('.exe' if sys.platform == 'win32' else ''))
-    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe], capture_output=True, text=True, cwd=ROOT)
+    flags = ['--backend=' + backend] if backend else BACKEND
+    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe] + flags, capture_output=True, text=True, cwd=ROOT)
     if r.returncode:
         sys.exit(f'build of {rel} failed:\n{r.stderr}')
     return r.stdout.strip()
@@ -235,7 +240,7 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
               r'0x4: CFA=RBP\+16:.*CFA=RSP\+8:')
 
     baseline = os.path.join(dest, 'aggregate-llvm')
-    subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline],
+    subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline, '--backend=llvm'],  # 对照：全走 LLVM
                    cwd=ROOT, check=True, timeout=90)
     assert sorted(os.listdir(baseline)) == ['000.o', '001.o'], os.listdir(baseline)
     exe = os.path.join(dest, 'aggregate.exe' if windows else 'aggregate')
@@ -323,7 +328,7 @@ def object_files(basalt, clang, tool):
         source = 'tests/debug/object.bsl'
         missing = subprocess.run([basalt, 'build', source, '-o', control], cwd=ROOT, capture_output=True, timeout=60)
         assert missing.returncode != 0 and b"has no 'pub fn main()" in missing.stderr, missing
-        subprocess.run([basalt, 'build', source, '--objects=' + baseline], cwd=ROOT, check=True, timeout=90)
+        subprocess.run([basalt, 'build', source, '--objects=' + baseline, '--backend=llvm'], cwd=ROOT, check=True, timeout=90)  # 对照：全走 LLVM
         assert os.listdir(baseline) == ['000.o'], os.listdir(baseline)
         link(control, [os.path.join(baseline, '000.o')])
         result = subprocess.check_output([exe], cwd=ROOT, timeout=15)
@@ -417,7 +422,7 @@ def coroutine_debug(basalt, tool):
 
 def inline_source(basalt):
     """从内联体里的行号反查地址，调用结果只在赋值后可见。"""
-    exe = build(basalt, 'tests/debug/inline_stack.bsl')
+    exe = build(basalt, 'tests/debug/inline_stack.bsl', backend='llvm')  # 内联帧：自己的后端还不内联（@inline(.always) 只是请求）
     commands = ['b inline_stack.bsl:9', 'b inline_stack.bsl:20', 'c', 'bt', 'locals',
                 'frame 1', 'locals', 'frame 2', 'locals', 'c', 'locals', 'c']
     out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
