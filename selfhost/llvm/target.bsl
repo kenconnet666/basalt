@@ -134,17 +134,20 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
     if (p.instrument) |f| {
-        try run_pipeline(api, m, tm, base);
+        try run_pipeline(api, m, tm, base, p.release);
         f(m);
-        return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed);
+        return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed, false);
     }
-    return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed);
+    return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed, p.release);
 }
 
-fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8) !void {
+// merge：release 档合并机器码一样的函数（LLVM 的 MergeFunctions；泛型实例里只看元素大小的那些，自举的编译器里量过占 1～2%）。
+// 被合掉的留一个跳过去的入口、符号照旧；调用栈停在合并后的函数体里时显示留下的那个实例的名字（只在 release 档，debug 档不合）
+fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8, merge: bool) !void {
     var buf: [128]u8 = undefined;
     const pipeline = fmt.buf_print(&buf, $"{text}\x00") catch return error.passes_failed;
     const o = api.create_pass_builder_options();
+    if (merge) api.pass_builder_options_set_merge_functions(o, 1);
     if (api.run_passes(m, pipeline.ptr as [*:0]const u8, tm, o)) |err| {
         const msg = api.get_error_message(err);
         if (msg != null) api.dispose_error_message(msg);
@@ -161,7 +164,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
     const twice = api.clone_module(m);
     defer api.dispose_module(twice);
     var report = List(u8).init(a);
-    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch return report.to_owned_slice();
+    run_pipeline(api, twice, tm, "default<O2>,globaldce", false) catch return report.to_owned_slice();
     const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) ?? "";
     var f = api.get_first_function(m);
     while (f) |fv| : (f = api.get_next_function(fv)) {
