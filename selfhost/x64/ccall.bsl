@@ -15,6 +15,7 @@ pub fn c_image(self: *Sel, id: ir.Id) !Mem {
         .int, .float => return self.synced_cell(id), // 分到寄存器的先写回槽（实参从内存读；结果写进来以后 c_normalize 再 put）
         .pair => {
             const t = self.f.values.items[id].ty;
+            self.sync_pair(id); // 分到寄存器的先写回两格（C 那边从内存读；写结果的之后 c_normalize 再读回寄存器）
             if (t.data == .slice or t.data == .interface_ or t.data == .closure) return self.cell(id, 0);
             // 128 位的整数：低 64 位、高 64 位两个格挨着，正好是 C 的 __int128 在内存里的样子
             if (types.int_repr(t)) |it| if (it.data.int.bits == 128) return self.cell(id, 0);
@@ -255,6 +256,9 @@ pub fn c_normalize(self: *Sel, id: ir.Id) void {
             self.put(id, .rax);
         },
         .agg => canon(self, id),
+        .pair => for i in [0..2) { // 分到寄存器的从刚写好的两格读回去
+            if (self.cell_reg(id, i as u32)) |r| self.a.load(.q, r, self.cell(id, i as u32));
+        },
         else => {},
     }
 }
