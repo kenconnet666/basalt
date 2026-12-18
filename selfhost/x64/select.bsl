@@ -124,7 +124,7 @@ const Sel = struct {
             .error_set => return .{ .bits = 16, .signed = false },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
-                if (info.bits > 64) return self.no("integer wider than 64 bits");
+                if (info.bits > 64) return self.no(fmt.alloc_print(self.arena.allocator(), $"integer of {info.bits} bits"));
                 return .{ .bits = info.bits, .signed = info.is_signed };
             },
             .optional => |e| {
@@ -1858,6 +1858,7 @@ const Sel = struct {
                 }
                 self.extend(.rax, k.bits, k.signed);
             },
+            .add_sat, .sub_sat => self.saturate(x.op == .sub_sat, k), // +| -|：越界的取类型的最大 / 最小值（同 llvm.[su]{add,sub}.sat）
             .band => self.a.alu_rr(.and_, .q, .rax, .rcx),
             .bor => self.a.alu_rr(.or_, .q, .rax, .rcx),
             .bxor => self.a.alu_rr(.xor, .q, .rax, .rcx),
@@ -1888,6 +1889,34 @@ const Sel = struct {
             else => return self.no_op(x.name()),
         }
         self.put(id, .rax);
+    }
+
+    // rax ± rcx 饱和到 k 的范围（两边都已按自己的符号扩展到 64 位）
+    fn saturate(self: *Sel, sub: bool, k: Int) void {
+        if (k.bits < 64) { // 64 位里算得准：和或差再夹到 [最小, 最大]
+            self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
+            const lo: i64 = if (k.signed) -(1 as i64 << #trunc(u6, k.bits - 1)) else 0;
+            const hi: i64 = if (k.signed) (1 as i64 << #trunc(u6, k.bits - 1)) - 1 else (1 as i64 << #trunc(u6, k.bits)) - 1;
+            self.a.mov_ri(.q, .r11, hi);
+            self.a.alu_rr(.cmp, .q, .rax, .r11);
+            self.a.cmov(.g, .q, .rax, .r11);
+            self.a.mov_ri(.q, .r11, lo);
+            self.a.alu_rr(.cmp, .q, .rax, .r11);
+            self.a.cmov(.l, .q, .rax, .r11);
+            return;
+        }
+        if (k.signed) { // 溢出时和左边同号的那一端：左边负是最小值，不然最大值
+            self.a.mov_rr(.q, .r11, .rax);
+            self.a.shift_ri(.sar, .q, .r11, 63);
+            self.a.mov_ri(.q, .r10, #bit_cast(i64, 0x7fffffffffffffff as u64));
+            self.a.alu_rr(.xor, .q, .r11, .r10);
+            self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
+            self.a.cmov(.o, .q, .rax, .r11);
+        } else {
+            self.a.mov_ri(.q, .r11, if (sub) 0 else -1);
+            self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
+            self.a.cmov(.b, .q, .rax, .r11);
+        }
     }
 
     // #checked_add / sub / mul：装得下是 some(结果)，溢出是 null（载荷清零）
@@ -2010,7 +2039,8 @@ const Sel = struct {
     // 实参的格按约定放寄存器、多的放栈底的出参区（先放栈上的：用 rax 中转，参数寄存器里不放别的）
     // sret：结果的存储（返回聚合时）；context：接口的接收者 / Fn 的环境（同 bir.native_call：sret、上下文、实参）。
     // 聚合的实参先各拷一份进副本区，传副本的地址
-    fn pass_args(self: *Sel, c: ir.Call, sret: ?ir.Id, context: ?Place) !void {
+    // 返回用了几个 xmm 寄存器（SysV 的变参调用放进 al）
+    fn pass_args(self: *Sel, c: ir.Call, sret: ?ir.Id, context: ?Place) !usize {
         var cur = ArgCursor{ .windows = self.env.windows };
         var places = self.arena.list(Place);
         if (sret) |r| places.push(.{ .id = r, .cell = 0, .at = cur.next() }); // 结果的存储的地址（get_cell 给 lea）
@@ -2043,6 +2073,7 @@ const Sel = struct {
             if (p.at == .reg) self.place(p.at.reg, p);
             if (p.at == .xmm) self.a.fload(true, p.at.xmm, self.cell(p.id, 0));
         }
+        return #min(cur.used_xmm, 8);
     }
 
     fn place(self: *Sel, r: Reg, p: Place) void {
@@ -2070,7 +2101,13 @@ const Sel = struct {
 
     // sret：结果是聚合时放结果的值（它的存储的地址当第一个参数）；call_exit 调的是 noreturn 的，没有结果
     fn emit_call(self: *Sel, x: ir.Call, sret: ?ir.Id) !void {
-        if (x.variadic) return self.no("variadic call");
+        if (x.variadic) { // C 的变参（SysV）：多给的实参检查时已按 C 的默认提升做好，一个格的照常传；al 是用了几个 xmm 寄存器
+            if (self.env.windows) return self.no("variadic call on Windows"); // Win64 的变参浮点还要抄一份进整数寄存器
+            if (x.target != .direct) return self.no("variadic call through a pointer");
+            for arg in x.args[x.sig.data.function.params.len..] {
+                if (cells(self.kinds[arg]) != 1) return self.no("variadic argument kind");
+            }
+        }
         const ft = x.sig.data.function;
         if (ft.ret.data != .void_ and ft.ret.data != .noreturn) {
             const rk = try self.kind_of(ft.ret);
@@ -2079,23 +2116,24 @@ const Sel = struct {
         switch (x.target) {
             .direct => |callee| {
                 if (callee.is_extern) try self.c_scalars(ft); // C 的函数
-                try self.pass_args(x, sret, null);
+                const xmm = try self.pass_args(x, sret, null);
+                if (x.variadic) self.a.mov_ri(.d, .rax, xmm as i64);
                 self.a.call(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
             },
             .indirect => |fp| { // 函数指针：按 C 的约定（同 bir.call 的 cabi）
                 try self.c_scalars(ft);
-                try self.pass_args(x, sret, null);
+                _ = try self.pass_args(x, sret, null);
                 self.get(.r11, fp);
                 self.a.call_r(.r11);
             },
             .method => |m| { // 接口：（上下文, 方法表），方法表里第 slot 个；上下文是第一个参数
-                try self.pass_args(x, sret, .{ .id = m.receiver, .cell = 0, .at = .{ .stack = 0 } });
+                _ = try self.pass_args(x, sret, .{ .id = m.receiver, .cell = 0, .at = .{ .stack = 0 } });
                 self.get_cell(.r11, m.receiver, 1);
                 self.a.load(.q, .r11, Mem.at(.r11, (m.slot * 8) as i32));
                 self.a.call_r(.r11);
             },
             .closure => |cb| { // Fn：（函数, 环境）；环境是第一个参数
-                try self.pass_args(x, sret, .{ .id = cb, .cell = 1, .at = .{ .stack = 0 } });
+                _ = try self.pass_args(x, sret, .{ .id = cb, .cell = 1, .at = .{ .stack = 0 } });
                 self.get_cell(.r11, cb, 0);
                 self.a.call_r(.r11);
             },
