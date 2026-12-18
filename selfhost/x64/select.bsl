@@ -2377,6 +2377,7 @@ pub const Sel = struct {
     // 操作数是规整过的 64 位值：有符号的负数高位是 1，算位数的先截到 bits 位
     fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
         if (self.kinds[args[0]] == .float) return self.float_numeric(id, op, args);
+        if (self.kinds[args[0]] != .int and numeric_wide(self, id, op, args)) return; // 128 位的（wide.bsl）
         const k = try self.int_of(args[0]);
         const bits = k.bits;
         self.get(.rax, args[0]);
@@ -2661,7 +2662,7 @@ pub const Sel = struct {
     }
 
     // rax 里 1 的个数（不用 popcnt：x86-64 的基础档没有它）：两位、四位、八位一组加起来，再乘 0x0101… 把各字节加到最高字节
-    fn popcount(self: *Sel) void {
+    pub fn popcount(self: *Sel) void {
         self.a.mov_rr(.q, .rcx, .rax);
         self.a.shift_ri(.shr, .q, .rcx, 1);
         self.a.mov_ri(.q, .rdx, 0x5555555555555555);
