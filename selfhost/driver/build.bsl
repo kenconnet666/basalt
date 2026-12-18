@@ -37,6 +37,7 @@ import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
 import basalt.x64.object as x64object;
 import basalt.link.elf as elf_link;
+import basalt.link.pe as pe_link;
 import std.core.collections.{HashMap};
 import .fuzz;
 import .bare;
@@ -575,9 +576,12 @@ const Builder = struct {
             self.objs.insert(al, 0, stub);
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}"));
         }
-        // 自己的链接器：x86_64 Linux、不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序
-        const own_link = !opts.lld_only and opts.target.os == .linux and opts.target.arch == .x86_64 and !opts.target.is_musl() and self.p.nocrt and
-            link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
+        // 自己的链接器：x86_64 Linux、不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序；
+        // x86_64 Windows 的（pe.bsl）还不写 PDB：做好以前只在设了 BASALT_PE_LINK 时用（临时，plan.md 记着）
+        const plain = !opts.lld_only and opts.target.arch == .x86_64 and self.p.nocrt and link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
+        const own_elf = plain and opts.target.os == .linux and !opts.target.is_musl();
+        const own_pe = plain and opts.target.is_windows() and (process.env_var(al, "BASALT_PE_LINK") catch null) != null;
+        const own_link = own_elf or own_pe;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
         stamp_args.append_slice(al, link_args.items);
@@ -604,8 +608,11 @@ const Builder = struct {
             var tried = false;
             if (own_link) {
                 var why: []const u8 = "";
-                if (elf_link.link(al, self.objs.items, exe, .{}, &why)) |_| {
+                const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc) }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
+                if (result) |_| {
                     linked = true;
+                    if (own_pe) io.blocking().delete(fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch {}; // 还不写 PDB：旧的删掉
                 } else |e| {
                     if (e != error.unsupported) {
                         io.eprintln($"error: linking failed: {why}");
@@ -1782,6 +1789,16 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // test-cases 的每个用例共用一份（以前键里有 exe 的路径，换一个输出就要再跑一遍 clang -###；2026-12-14 量的：Windows 上 0.19 s、Linux 上 0.3 s），
 // 起 lld 以前替身换回真的路径
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
+// 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
+// 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const []const u8 {
+    const dir = fmt.alloc_print(al, $"{io.path.parent(io.path.parent(tc.clang))}/x86_64-w64-mingw32/lib");
+    const names = [_][]const u8{ "kernel32", "ntdll", "advapi32", "user32", "synchronization", "ws2_32", "crypt32", "ucrt" };
+    const out = mem.alloc(al, []const u8, names.len);
+    for name, i in names, [0..) { out[i] = fmt.alloc_print(al, $"{dir}/lib{name}.a"); }
+    return out;
+}
+
 fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool) bool {
     const shared = io.path.app_dir(al, .cache, "basalt");
     const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link") else fmt.alloc_print(al, $"{cache_root}/link");
