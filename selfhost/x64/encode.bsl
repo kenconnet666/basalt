@@ -1,0 +1,836 @@
+// x86-64 的指令编码（toolchain.md 第 3 节的 ⑤：自己的后端）。一段函数的机器码：字节、标签和跳转的回填、给目标文件的重定位。
+// 只做后端用到的那些：通用寄存器的传送、算术、比较、移位、乘除、条件设置和条件传送、跳转和调用，SSE 的标量浮点。
+// 编码照 Intel SDM 第 2 卷（REX、ModRM、SIB、位移）；测试的字节对着 clang 汇编、llvm-objdump 反汇编的结果。
+import std.core.mem;
+import std.core.collections.{ArenaList};
+
+pub const Reg = enum(u8) {
+    rax = 0,
+    rcx = 1,
+    rdx = 2,
+    rbx = 3,
+    rsp = 4,
+    rbp = 5,
+    rsi = 6,
+    rdi = 7,
+    r8 = 8,
+    r9 = 9,
+    r10 = 10,
+    r11 = 11,
+    r12 = 12,
+    r13 = 13,
+    r14 = 14,
+    r15 = 15,
+
+    fn low(self: Reg) u8 {
+        return (self as u8) & 7;
+    }
+
+    fn high(self: Reg) bool {
+        return (self as u8) >= 8;
+    }
+};
+
+// xmm0 … xmm15：编号同 Reg 的下标
+pub const Xmm = enum(u8) {
+    xmm0 = 0,
+    xmm1 = 1,
+    xmm2 = 2,
+    xmm3 = 3,
+    xmm4 = 4,
+    xmm5 = 5,
+    xmm6 = 6,
+    xmm7 = 7,
+    xmm8 = 8,
+    xmm9 = 9,
+    xmm10 = 10,
+    xmm11 = 11,
+    xmm12 = 12,
+    xmm13 = 13,
+    xmm14 = 14,
+    xmm15 = 15,
+
+    fn reg(self: Xmm) Reg {
+        return (self as u8) as Reg;
+    }
+};
+
+// 条件码（Jcc、SETcc、CMOVcc 的低 4 位）
+pub const Cond = enum(u8) {
+    o = 0,
+    no = 1,
+    b = 2, // 无符号小于（进位）
+    ae = 3,
+    e = 4,
+    ne = 5,
+    be = 6,
+    a = 7,
+    s = 8,
+    ns = 9,
+    p = 10,
+    np = 11,
+    l = 12, // 有符号小于
+    ge = 13,
+    le = 14,
+    g = 15,
+
+    pub fn invert(self: Cond) Cond {
+        return ((self as u8) ^ 1) as Cond;
+    }
+};
+
+// 操作数的宽度（字节）
+pub const Width = enum(u8) {
+    b = 1,
+    w = 2,
+    d = 4,
+    q = 8,
+
+    pub fn of(bytes: u32) Width {
+        return switch (bytes) {
+            1 => .b,
+            2 => .w,
+            4 => .d,
+            else => .q,
+        };
+    }
+};
+
+// 内存操作数：[base + index * scale + disp]，或者 [rip + 符号 + disp]（symbol 是重定位的符号号）
+pub const Mem = struct {
+    base: ?Reg = null,
+    index: ?Reg = null,
+    scale: u8 = 1,
+    disp: i32 = 0,
+    symbol: ?u32 = null,
+
+    pub fn at(base: Reg, disp: i32) Mem {
+        return .{ .base = base, .disp };
+    }
+
+    pub fn global(symbol: u32, disp: i32) Mem {
+        return .{ .symbol = symbol, .disp };
+    }
+};
+
+// 重定位：pc32 是 S + A - P（rip 相对的数据），plt32 同（调用），abs64 是 S + A（数据里的地址），
+// tpoff32 是 S + A - TP（Linux 的 local-exec 线程局部变量），secrel32 是相对节开头（Windows 的线程局部变量、调试信息）
+pub const RelocKind = enum { pc32, plt32, abs64, tpoff32, secrel32 };
+pub const Reloc = struct { offset: u32, symbol: u32, kind: RelocKind, addend: i64 };
+
+pub const Label = u32;
+const Fixup = struct { at: u32, label: Label }; // at：rel32 字段的位置（跳到 label 的相对位移，相对字段后面）
+
+pub const Asm = struct {
+    code: ArenaList(u8),
+    labels: ArenaList(?u32),
+    fixups: ArenaList(Fixup),
+    relocs: ArenaList(Reloc),
+
+    pub fn init(arena: *mem.Arena) Asm {
+        return .{ .code = arena.list(u8), .labels = arena.list(?u32), .fixups = arena.list(Fixup), .relocs = arena.list(Reloc) };
+    }
+
+    pub fn pos(self: *const Asm) u32 {
+        return self.code.len() as u32;
+    }
+
+    pub fn bytes(self: *const Asm) []u8 {
+        return self.code.items();
+    }
+
+    fn byte(self: *Asm, b: u8) void {
+        self.code.push(b);
+    }
+
+    fn dword(self: *Asm, v: u32) void {
+        var b: [4]u8 = undefined;
+        mem.write(u32, &b, v, .little);
+        self.code.append_slice(&b);
+    }
+
+    fn qword(self: *Asm, v: u64) void {
+        var b: [8]u8 = undefined;
+        mem.write(u64, &b, v, .little);
+        self.code.append_slice(&b);
+    }
+
+    fn imm(self: *Asm, w: Width, v: i64) void {
+        switch (w) {
+            .b => self.byte(#trunc(u8, #bit_cast(u64, v))),
+            .w => {
+                const u = #trunc(u16, #bit_cast(u64, v));
+                self.byte(#trunc(u8, u));
+                self.byte(#trunc(u8, u >> 8));
+            },
+            else => self.dword(#trunc(u32, #bit_cast(u64, v))),
+        }
+    }
+
+    // ------------------------------------------------------------ 标签
+
+    pub fn label(self: *Asm) Label {
+        self.labels.push(null);
+        return (self.labels.len() - 1) as u32;
+    }
+
+    pub fn bind(self: *Asm, l: Label) void {
+        self.labels.items()[l] = self.pos();
+    }
+
+    // 所有标签都绑定以后回填跳转；有没绑定的是后端的错
+    pub fn finish(self: *Asm) !void {
+        for f in self.fixups.items() {
+            const target = self.labels.items()[f.label] ?? return error.unbound_label;
+            const rel = (target as i64) - ((f.at as i64) + 4);
+            mem.write(u32, self.code.items().ptr + f.at, #trunc(u32, #bit_cast(u64, rel)), .little);
+        }
+    }
+
+    // ------------------------------------------------------------ 前缀、ModRM
+
+    // REX：w 64 位操作数；r、x、b 是 ModRM.reg、SIB.index、ModRM.rm / SIB.base 的第 4 位；byte_regs 时
+    // spl、bpl、sil、dil 要带一个空的 REX（不然编码成 ah、ch、dh、bh）
+    fn rex(self: *Asm, w: bool, r: u8, x: u8, b: u8, byte_regs: bool) void {
+        const v: u8 = (if (w) 8 else 0) | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3);
+        if (v != 0 or byte_regs) self.byte(0x40 | v);
+    }
+
+    // 指令的前缀和操作码：16 位操作数先 0x66；mandatory 是 SSE 的必选前缀（0x66 / 0xF2 / 0xF3，在 REX 之前）；
+    // ext：reg 是操作码的扩展（/0 … /7），不是寄存器；byte_rm：rm 一侧是字节寄存器（movzx / movsx 的源）
+    fn head(self: *Asm, w: Width, mandatory: u8, reg: u8, ext: bool, rm: Rm, op: []const u8, byte_rm: bool) void {
+        if (w == .w) self.byte(0x66);
+        if (mandatory != 0) self.byte(mandatory);
+        const rm_low = rm == .reg and rm.reg >= 4 and rm.reg < 8;
+        const reg_low = !ext and reg >= 4 and reg < 8;
+        const byte_regs = (w == .b and (reg_low or rm_low)) or (byte_rm and rm_low);
+        switch (rm) {
+            .reg => |r| self.rex(w == .q, reg, 0, r, byte_regs),
+            .mem => |m| self.rex(w == .q, reg, if (m.index) |i| i as u8 else 0, if (m.base) |bs| bs as u8 else 0, byte_regs),
+        }
+        self.code.append_slice(op);
+    }
+
+    // ModRM（和 SIB、位移）：trailing 是这条指令在位移后面还有几个字节的立即数（rip 相对的重定位要算进加数）
+    fn modrm(self: *Asm, reg: u8, rm: Rm, trailing: u8) void {
+        switch (rm) {
+            .reg => |r| self.byte(0xC0 | ((reg & 7) << 3) | (r & 7)),
+            .mem => |m| self.address(reg, m, trailing),
+        }
+    }
+
+    fn address(self: *Asm, reg: u8, m: Mem, trailing: u8) void {
+        const r = (reg & 7) << 3;
+        if (m.symbol) |sym| { // [rip + disp32]：重定位填符号的地址 - 下一条指令的地址
+            self.byte(0x05 | r);
+            self.relocs.push(.{ .offset = self.pos(), .symbol = sym, .kind = .pc32, .addend = (m.disp as i64) - 4 - (trailing as i64) });
+            self.dword(0);
+            return;
+        }
+        const disp = m.disp;
+        const short = disp >= -128 and disp <= 127;
+        if (m.base == null) { // [index * scale + disp32]（没有基址：SIB 的 base = 101、mod = 00）
+            self.byte(0x04 | r);
+            self.byte(sib(m.scale, m.index ?? .rsp, 5));
+            self.dword(#bit_cast(u32, disp));
+            return;
+        }
+        const base = m.base.!;
+        // mod：00 没有位移（rbp / r13 做基址时不行：那个编码是 rip 相对 / disp32）、01 disp8、10 disp32
+        const mode: u8 = if (disp == 0 and base.low() != 5) 0x00 else if (short) 0x40 else 0x80;
+        if (m.index != null or base.low() == 4) { // 要 SIB：有变址，或者基址是 rsp / r12
+            self.byte(mode | r | 4);
+            self.byte(sib(m.scale, m.index ?? .rsp, base.low())); // 变址是 100（rsp）表示没有
+        } else {
+            self.byte(mode | r | base.low());
+        }
+        if (mode == 0x40) self.byte(#trunc(u8, #bit_cast(u32, disp))) else if (mode == 0x80) self.dword(#bit_cast(u32, disp));
+    }
+
+    fn op_rm(self: *Asm, w: Width, mandatory: u8, op: []const u8, reg: u8, rm: Rm, trailing: u8) void {
+        self.head(w, mandatory, reg, false, rm, op, false);
+        self.modrm(reg, rm, trailing);
+    }
+
+    // ModRM.reg 放操作码扩展的那些（C7 /0、81 /7、F7 /3……）
+    fn op_ext(self: *Asm, w: Width, op: []const u8, ext: u8, rm: Rm, trailing: u8) void {
+        self.head(w, 0, ext, true, rm, op, false);
+        self.modrm(ext, rm, trailing);
+    }
+
+    // ------------------------------------------------------------ 传送
+
+    pub fn mov_rr(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, if (w == .b) &.{0x88} else &.{0x89}, src as u8, .{ .reg = dst as u8 }, 0);
+    }
+
+    pub fn load(self: *Asm, w: Width, dst: Reg, m: Mem) void {
+        self.op_rm(w, 0, if (w == .b) &.{0x8A} else &.{0x8B}, dst as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn store(self: *Asm, w: Width, m: Mem, src: Reg) void {
+        self.op_rm(w, 0, if (w == .b) &.{0x88} else &.{0x89}, src as u8, .{ .mem = m }, 0);
+    }
+
+    // 立即数送寄存器：64 位时装得进 i32 的用符号扩展的 C7，装得进 u32 的用 32 位的 mov（高半自动清零），不然 movabs
+    pub fn mov_ri(self: *Asm, w: Width, dst: Reg, v: i64) void {
+        if (w == .q) {
+            if (v >= -0x80000000 and v <= 0x7fffffff) {
+                self.op_ext(.q, &.{0xC7}, 0, .{ .reg = dst as u8 }, 4);
+                self.dword(#trunc(u32, #bit_cast(u64, v)));
+            } else if (v >= 0 and v <= 0xffffffff) {
+                self.rex(false, 0, 0, dst as u8, false);
+                self.byte(0xB8 + dst.low());
+                self.dword(#trunc(u32, #bit_cast(u64, v)));
+            } else {
+                self.rex(true, 0, 0, dst as u8, false);
+                self.byte(0xB8 + dst.low());
+                self.qword(#bit_cast(u64, v));
+            }
+            return;
+        }
+        if (w == .w) self.byte(0x66);
+        self.rex(false, 0, 0, dst as u8, w == .b and (dst as u8) >= 4 and (dst as u8) < 8);
+        self.byte((if (w == .b) 0xB0 else 0xB8) + dst.low());
+        self.imm(w, v);
+    }
+
+    // 立即数送内存（64 位是符号扩展的 32 位）
+    pub fn store_imm(self: *Asm, w: Width, m: Mem, v: i32) void {
+        const n: u8 = if (w == .b) 1 else if (w == .w) 2 else 4;
+        self.op_ext(w, if (w == .b) &.{0xC6} else &.{0xC7}, 0, .{ .mem = m }, n);
+        self.imm(if (w == .q) .d else w, v as i64);
+    }
+
+    // 零扩展 / 符号扩展：从 from 宽（1、2 字节；符号扩展还有 4 → 8）读进 to 宽（4、8）的寄存器
+    pub fn movzx(self: *Asm, to: Width, from: Width, dst: Reg, src: Rm) void {
+        if (from == .d) { // 32 → 64 的零扩展就是 32 位的 mov
+            if (src == .reg) self.mov_rr(.d, dst, src.reg as Reg) else self.load(.d, dst, src.mem);
+            return;
+        }
+        self.head(to, 0, dst as u8, false, src, if (from == .b) &.{ 0x0F, 0xB6 } else &.{ 0x0F, 0xB7 }, from == .b);
+        self.modrm(dst as u8, src, 0);
+    }
+
+    pub fn movsx(self: *Asm, to: Width, from: Width, dst: Reg, src: Rm) void {
+        if (from == .d) {
+            self.op_rm(.q, 0, &.{0x63}, dst as u8, src, 0);
+            return;
+        }
+        self.head(to, 0, dst as u8, false, src, if (from == .b) &.{ 0x0F, 0xBE } else &.{ 0x0F, 0xBF }, from == .b);
+        self.modrm(dst as u8, src, 0);
+    }
+
+    pub fn lea(self: *Asm, dst: Reg, m: Mem) void {
+        self.op_rm(.q, 0, &.{0x8D}, dst as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn push(self: *Asm, r: Reg) void {
+        self.rex(false, 0, 0, r as u8, false);
+        self.byte(0x50 + r.low());
+    }
+
+    pub fn pop(self: *Asm, r: Reg) void {
+        self.rex(false, 0, 0, r as u8, false);
+        self.byte(0x58 + r.low());
+    }
+
+    // ------------------------------------------------------------ 算术
+
+    pub const Alu = enum(u8) { add = 0, or_ = 1, adc = 2, sbb = 3, and_ = 4, sub = 5, xor = 6, cmp = 7 };
+
+    pub fn alu_rr(self: *Asm, op: Alu, w: Width, dst: Reg, src: Reg) void {
+        const code: u8 = ((op as u8) << 3) | (if (w == .b) 0 else 1);
+        self.op_rm(w, 0, &.{code}, src as u8, .{ .reg = dst as u8 }, 0);
+    }
+
+    pub fn alu_rm(self: *Asm, op: Alu, w: Width, dst: Reg, m: Mem) void {
+        const code: u8 = ((op as u8) << 3) | (if (w == .b) 2 else 3);
+        self.op_rm(w, 0, &.{code}, dst as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn alu_ri(self: *Asm, op: Alu, w: Width, dst: Reg, v: i32) void {
+        self.alu_imm(op, w, .{ .reg = dst as u8 }, v);
+    }
+
+    pub fn alu_mi(self: *Asm, op: Alu, w: Width, m: Mem, v: i32) void {
+        self.alu_imm(op, w, .{ .mem = m }, v);
+    }
+
+    fn alu_imm(self: *Asm, op: Alu, w: Width, rm: Rm, v: i32) void {
+        if (w == .b) {
+            self.op_ext(w, &.{0x80}, op as u8, rm, 1);
+            self.byte(#trunc(u8, #bit_cast(u32, v)));
+        } else if (v >= -128 and v <= 127) {
+            self.op_ext(w, &.{0x83}, op as u8, rm, 1);
+            self.byte(#trunc(u8, #bit_cast(u32, v)));
+        } else {
+            self.op_ext(w, &.{0x81}, op as u8, rm, if (w == .w) 2 else 4);
+            self.imm(if (w == .w) .w else .d, v as i64);
+        }
+    }
+
+    pub fn test_rr(self: *Asm, w: Width, a: Reg, b: Reg) void {
+        self.op_rm(w, 0, if (w == .b) &.{0x84} else &.{0x85}, b as u8, .{ .reg = a as u8 }, 0);
+    }
+
+    pub fn imul_rr(self: *Asm, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(w, 0, &.{ 0x0F, 0xAF }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // F7 那一组（8 位是 F6）：not、neg、mul（rdx:rax = rax * src）、imul（同、有符号）、div、idiv（rdx:rax / src）
+    pub const Unary = enum(u8) { not = 2, neg = 3, mul = 4, imul = 5, div = 6, idiv = 7 };
+
+    pub fn unary(self: *Asm, op: Unary, w: Width, rm: Rm) void {
+        self.op_ext(w, if (w == .b) &.{0xF6} else &.{0xF7}, op as u8, rm, 0);
+    }
+
+    pub const Shift = enum(u8) { rol = 0, ror = 1, shl = 4, shr = 5, sar = 7 };
+
+    // 按 cl 移位
+    pub fn shift_cl(self: *Asm, op: Shift, w: Width, dst: Reg) void {
+        self.op_ext(w, if (w == .b) &.{0xD2} else &.{0xD3}, op as u8, .{ .reg = dst as u8 }, 0);
+    }
+
+    pub fn shift_ri(self: *Asm, op: Shift, w: Width, dst: Reg, n: u8) void {
+        self.op_ext(w, if (w == .b) &.{0xC0} else &.{0xC1}, op as u8, .{ .reg = dst as u8 }, 1);
+        self.byte(n);
+    }
+
+    // rax 符号扩展进 rdx：cwd、cdq、cqo（有符号除法之前）
+    pub fn sign_extend_rdx(self: *Asm, w: Width) void {
+        switch (w) {
+            .w => self.code.append_slice(&.{ 0x66, 0x99 }),
+            .d => self.byte(0x99),
+            .q => self.code.append_slice(&.{ 0x48, 0x99 }),
+            .b => self.code.append_slice(&.{ 0x66, 0x98 }), // cbw：al → ax
+        }
+    }
+
+    pub fn setcc(self: *Asm, c: Cond, dst: Reg) void {
+        self.op_ext(.b, &.{ 0x0F, 0x90 + (c as u8) }, 0, .{ .reg = dst as u8 }, 0);
+    }
+
+    pub fn cmov(self: *Asm, c: Cond, w: Width, dst: Reg, src: Reg) void {
+        self.op_rm(if (w == .b) .d else w, 0, &.{ 0x0F, 0x40 + (c as u8) }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // ------------------------------------------------------------ 跳转、调用
+
+    pub fn jmp(self: *Asm, l: Label) void {
+        self.byte(0xE9);
+        self.fixups.push(.{ .at = self.pos(), .label = l });
+        self.dword(0);
+    }
+
+    pub fn jcc(self: *Asm, c: Cond, l: Label) void {
+        self.code.append_slice(&.{ 0x0F, 0x80 + (c as u8) });
+        self.fixups.push(.{ .at = self.pos(), .label = l });
+        self.dword(0);
+    }
+
+    // 调符号（rel32，重定位 plt32：静态链接时链接器直接填函数的地址）
+    pub fn call(self: *Asm, symbol: u32) void {
+        self.byte(0xE8);
+        self.relocs.push(.{ .offset = self.pos(), .symbol = symbol, .kind = .plt32, .addend = -4 });
+        self.dword(0);
+    }
+
+    pub fn call_r(self: *Asm, r: Reg) void {
+        self.op_ext(.d, &.{0xFF}, 2, .{ .reg = r as u8 }, 0);
+    }
+
+    pub fn jmp_r(self: *Asm, r: Reg) void {
+        self.op_ext(.d, &.{0xFF}, 4, .{ .reg = r as u8 }, 0);
+    }
+
+    pub fn ret(self: *Asm) void {
+        self.byte(0xC3);
+    }
+
+    pub fn ud2(self: *Asm) void {
+        self.code.append_slice(&.{ 0x0F, 0x0B });
+    }
+
+    pub fn int3(self: *Asm) void {
+        self.byte(0xCC);
+    }
+
+    // ------------------------------------------------------------ SSE 的标量浮点（f32 是 ss，f64 是 sd）
+
+    pub const Fop = enum(u8) { sqrt = 0x51, add = 0x58, mul = 0x59, sub = 0x5C, min = 0x5D, div = 0x5E, max = 0x5F };
+
+    fn fprefix(double: bool) u8 {
+        return if (double) 0xF2 else 0xF3;
+    }
+
+    pub fn fload(self: *Asm, double: bool, dst: Xmm, m: Mem) void {
+        self.op_rm(.d, fprefix(double), &.{ 0x0F, 0x10 }, dst as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn fstore(self: *Asm, double: bool, m: Mem, src: Xmm) void {
+        self.op_rm(.d, fprefix(double), &.{ 0x0F, 0x11 }, src as u8, .{ .mem = m }, 0);
+    }
+
+    pub fn fmov(self: *Asm, dst: Xmm, src: Xmm) void { // movaps：整个寄存器
+        self.op_rm(.d, 0, &.{ 0x0F, 0x28 }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    pub fn farith(self: *Asm, op: Fop, double: bool, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, fprefix(double), &.{ 0x0F, op as u8 }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // 比较，结果在标志里（无序时 ZF、PF、CF 都置 1）
+    pub fn ucomi(self: *Asm, double: bool, a: Xmm, b: Xmm) void {
+        self.op_rm(.d, if (double) 0x66 else 0, &.{ 0x0F, 0x2E }, a as u8, .{ .reg = b as u8 }, 0);
+    }
+
+    // 整数（w：4、8 字节）转浮点
+    pub fn int_to_float(self: *Asm, double: bool, w: Width, dst: Xmm, src: Reg) void {
+        self.op_rm(w, fprefix(double), &.{ 0x0F, 0x2A }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // 浮点向零截断成整数（越界是 0x80…0）
+    pub fn float_to_int(self: *Asm, double: bool, w: Width, dst: Reg, src: Xmm) void {
+        self.op_rm(w, fprefix(double), &.{ 0x0F, 0x2C }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // f64 → f32（cvtsd2ss）、f32 → f64（cvtss2sd）
+    pub fn float_resize(self: *Asm, to_double: bool, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, fprefix(!to_double), &.{ 0x0F, 0x5A }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    // 位模式在通用寄存器和 xmm 之间搬（movd / movq）
+    pub fn gpr_to_xmm(self: *Asm, w: Width, dst: Xmm, src: Reg) void {
+        self.op_rm(w, 0x66, &.{ 0x0F, 0x6E }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    pub fn xmm_to_gpr(self: *Asm, w: Width, dst: Reg, src: Xmm) void {
+        self.op_rm(w, 0x66, &.{ 0x0F, 0x7E }, src as u8, .{ .reg = dst as u8 }, 0);
+    }
+
+    // 按位：xorps / andps（f32）、xorpd / andpd（f64）；取负、绝对值用
+    pub fn fxor(self: *Asm, double: bool, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, if (double) 0x66 else 0, &.{ 0x0F, 0x57 }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+
+    pub fn fand(self: *Asm, double: bool, dst: Xmm, src: Xmm) void {
+        self.op_rm(.d, if (double) 0x66 else 0, &.{ 0x0F, 0x54 }, dst as u8, .{ .reg = src as u8 }, 0);
+    }
+};
+
+// ModRM 的 rm 一侧：寄存器（编号）或内存
+pub const Rm = union(enum) {
+    reg: u8,
+    mem: Mem,
+};
+
+fn sib(scale: u8, index: Reg, base: u8) u8 {
+    const ss: u8 = switch (scale) {
+        2 => 1,
+        4 => 2,
+        8 => 3,
+        else => 0,
+    };
+    return (ss << 6) | (index.low() << 3) | (base & 7);
+}
+
+// ---------------------------------------------------------------- 测试：标签和重定位（手写的）
+
+test "x64 编码：跳转回填到标签，调用和 rip 相对的访问留重定位（加数算上后面的立即数）" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    const top = a.label();
+    a.bind(top);
+    a.ret();
+    const end = a.label();
+    a.jcc(.e, end);
+    a.jmp(top);
+    a.bind(end);
+    a.call(3);
+    a.store_imm(.d, Mem.global(5, 8), 1);
+    try a.finish();
+    try #expect(a.bytes() == &.{ 0xc3, 0x0f, 0x84, 0x05, 0x00, 0x00, 0x00, 0xe9, 0xf4, 0xff, 0xff, 0xff, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xc7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 });
+    const r = a.relocs.items();
+    try #expect(r.len == 2);
+    try #expect(r[0].offset == 13 and r[0].symbol == 3 and r[0].kind == .plt32 and r[0].addend == -4);
+    try #expect(r[1].offset == 19 and r[1].symbol == 5 and r[1].kind == .pc32 and r[1].addend == 0);
+}
+
+// ---------------------------------------------------------------- 测试（期望的字节：同样的指令用 clang 汇编、llvm-objdump 读出；tools/x64_vectors.py 生成，别手改）
+
+fn same(a: *const Asm, from: u32, want: []const u8) bool {
+    return a.bytes()[from..] == want;
+}
+
+test "x64 编码：传送" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.mov_rr(.q, .rax, .rbx);
+    try #expect(same(&a, at, &.{ 0x48, 0x89, 0xd8 })); // mov rax, rbx
+    at = a.pos();
+    a.mov_rr(.d, .r8, .rsi);
+    try #expect(same(&a, at, &.{ 0x41, 0x89, 0xf0 })); // mov r8d, esi
+    at = a.pos();
+    a.mov_rr(.b, .rsi, .rax);
+    try #expect(same(&a, at, &.{ 0x40, 0x88, 0xc6 })); // mov sil, al
+    at = a.pos();
+    a.mov_rr(.w, .r15, .rcx);
+    try #expect(same(&a, at, &.{ 0x66, 0x41, 0x89, 0xcf })); // mov r15w, cx
+    at = a.pos();
+    a.load(.q, .rax, Mem.at(.rbp, -8));
+    try #expect(same(&a, at, &.{ 0x48, 0x8b, 0x45, 0xf8 })); // mov rax, qword ptr [rbp - 8]
+    at = a.pos();
+    a.load(.d, .r12, Mem.at(.rsp, 16));
+    try #expect(same(&a, at, &.{ 0x44, 0x8b, 0x64, 0x24, 0x10 })); // mov r12d, dword ptr [rsp + 16]
+    at = a.pos();
+    a.load(.q, .rdx, Mem.at(.r13, 0));
+    try #expect(same(&a, at, &.{ 0x49, 0x8b, 0x55, 0x00 })); // mov rdx, qword ptr [r13]
+    at = a.pos();
+    a.load(.b, .rdi, Mem.at(.r12, 0));
+    try #expect(same(&a, at, &.{ 0x41, 0x8a, 0x3c, 0x24 })); // mov dil, byte ptr [r12]
+    at = a.pos();
+    a.load(.q, .rax, .{ .base = .rbx, .index = .rcx, .scale = 8, .disp = 0x1000 });
+    try #expect(same(&a, at, &.{ 0x48, 0x8b, 0x84, 0xcb, 0x00, 0x10, 0x00, 0x00 })); // mov rax, qword ptr [rbx + 8*rcx + 0x1000]
+    at = a.pos();
+    a.store(.q, Mem.at(.rbp, -400), .r9);
+    try #expect(same(&a, at, &.{ 0x4c, 0x89, 0x8d, 0x70, 0xfe, 0xff, 0xff })); // mov qword ptr [rbp - 400], r9
+    at = a.pos();
+    a.store(.w, Mem.at(.rax, 2), .rdx);
+    try #expect(same(&a, at, &.{ 0x66, 0x89, 0x50, 0x02 })); // mov word ptr [rax + 2], dx
+    at = a.pos();
+    a.mov_ri(.q, .rax, 1);
+    try #expect(same(&a, at, &.{ 0x48, 0xc7, 0xc0, 0x01, 0x00, 0x00, 0x00 })); // mov rax, 1
+    at = a.pos();
+    a.mov_ri(.q, .r10, 0xffffffff);
+    try #expect(same(&a, at, &.{ 0x41, 0xba, 0xff, 0xff, 0xff, 0xff })); // mov r10d, 0xffffffff
+    at = a.pos();
+    a.mov_ri(.q, .rcx, 0x123456789);
+    try #expect(same(&a, at, &.{ 0x48, 0xb9, 0x89, 0x67, 0x45, 0x23, 0x01, 0x00, 0x00, 0x00 })); // movabs rcx, 0x123456789
+    at = a.pos();
+    a.mov_ri(.d, .rdi, -1);
+    try #expect(same(&a, at, &.{ 0xbf, 0xff, 0xff, 0xff, 0xff })); // mov edi, -1
+    at = a.pos();
+    a.mov_ri(.b, .rsi, 5);
+    try #expect(same(&a, at, &.{ 0x40, 0xb6, 0x05 })); // mov sil, 5
+    at = a.pos();
+    a.mov_ri(.w, .rax, 0x1234);
+    try #expect(same(&a, at, &.{ 0x66, 0xb8, 0x34, 0x12 })); // mov ax, 0x1234
+    at = a.pos();
+    a.store_imm(.q, Mem.at(.rbp, -16), -1);
+    try #expect(same(&a, at, &.{ 0x48, 0xc7, 0x45, 0xf0, 0xff, 0xff, 0xff, 0xff })); // mov qword ptr [rbp - 16], -1
+    at = a.pos();
+    a.store_imm(.b, Mem.at(.rsp, 0), 7);
+    try #expect(same(&a, at, &.{ 0xc6, 0x04, 0x24, 0x07 })); // mov byte ptr [rsp], 7
+    at = a.pos();
+    a.movzx(.d, .b, .rax, .{ .reg = 6 });
+    try #expect(same(&a, at, &.{ 0x40, 0x0f, 0xb6, 0xc6 })); // movzx eax, sil
+    at = a.pos();
+    a.movzx(.q, .w, .r9, .{ .mem = Mem.at(.rbp, -2) });
+    try #expect(same(&a, at, &.{ 0x4c, 0x0f, 0xb7, 0x4d, 0xfe })); // movzx r9, word ptr [rbp - 2]
+    at = a.pos();
+    a.movsx(.q, .b, .rax, .{ .reg = 0 });
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0xbe, 0xc0 })); // movsx rax, al
+    at = a.pos();
+    a.movsx(.q, .d, .rcx, .{ .reg = 2 });
+    try #expect(same(&a, at, &.{ 0x48, 0x63, 0xca })); // movsxd rcx, edx
+    at = a.pos();
+    a.movsx(.d, .w, .r8, .{ .mem = Mem.at(.rax, 0) });
+    try #expect(same(&a, at, &.{ 0x44, 0x0f, 0xbf, 0x00 })); // movsx r8d, word ptr [rax]
+    at = a.pos();
+    a.lea(.rax, Mem.at(.rbp, -32));
+    try #expect(same(&a, at, &.{ 0x48, 0x8d, 0x45, 0xe0 })); // lea rax, [rbp - 32]
+    at = a.pos();
+    a.lea(.r11, Mem.at(.rsp, 8));
+    try #expect(same(&a, at, &.{ 0x4c, 0x8d, 0x5c, 0x24, 0x08 })); // lea r11, [rsp + 8]
+    at = a.pos();
+    a.push(.rbp);
+    try #expect(same(&a, at, &.{0x55})); // push rbp
+    at = a.pos();
+    a.push(.r12);
+    try #expect(same(&a, at, &.{ 0x41, 0x54 })); // push r12
+    at = a.pos();
+    a.pop(.r15);
+    try #expect(same(&a, at, &.{ 0x41, 0x5f })); // pop r15
+}
+
+test "x64 编码：算术" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.alu_rr(.add, .q, .rax, .rcx);
+    try #expect(same(&a, at, &.{ 0x48, 0x01, 0xc8 })); // add rax, rcx
+    at = a.pos();
+    a.alu_rr(.sub, .d, .r10, .r11);
+    try #expect(same(&a, at, &.{ 0x45, 0x29, 0xda })); // sub r10d, r11d
+    at = a.pos();
+    a.alu_rr(.cmp, .b, .rsi, .rdi);
+    try #expect(same(&a, at, &.{ 0x40, 0x38, 0xfe })); // cmp sil, dil
+    at = a.pos();
+    a.alu_rr(.xor, .d, .rax, .rax);
+    try #expect(same(&a, at, &.{ 0x31, 0xc0 })); // xor eax, eax
+    at = a.pos();
+    a.alu_rm(.add, .q, .rax, Mem.at(.rbp, -8));
+    try #expect(same(&a, at, &.{ 0x48, 0x03, 0x45, 0xf8 })); // add rax, qword ptr [rbp - 8]
+    at = a.pos();
+    a.alu_ri(.and_, .q, .rcx, 0xff);
+    try #expect(same(&a, at, &.{ 0x48, 0x81, 0xe1, 0xff, 0x00, 0x00, 0x00 })); // and rcx, 0xff
+    at = a.pos();
+    a.alu_ri(.cmp, .d, .rdx, 7);
+    try #expect(same(&a, at, &.{ 0x83, 0xfa, 0x07 })); // cmp edx, 7
+    at = a.pos();
+    a.alu_ri(.sub, .q, .rsp, 40);
+    try #expect(same(&a, at, &.{ 0x48, 0x83, 0xec, 0x28 })); // sub rsp, 40
+    at = a.pos();
+    a.alu_ri(.add, .w, .rcx, 1000);
+    try #expect(same(&a, at, &.{ 0x66, 0x81, 0xc1, 0xe8, 0x03 })); // add cx, 1000
+    at = a.pos();
+    a.alu_ri(.cmp, .b, .rcx, 9);
+    try #expect(same(&a, at, &.{ 0x80, 0xf9, 0x09 })); // cmp cl, 9
+    at = a.pos();
+    a.alu_mi(.cmp, .q, Mem.at(.rbp, -8), 0);
+    try #expect(same(&a, at, &.{ 0x48, 0x83, 0x7d, 0xf8, 0x00 })); // cmp qword ptr [rbp - 8], 0
+    at = a.pos();
+    a.test_rr(.q, .rax, .rax);
+    try #expect(same(&a, at, &.{ 0x48, 0x85, 0xc0 })); // test rax, rax
+    at = a.pos();
+    a.test_rr(.b, .rdi, .rdi);
+    try #expect(same(&a, at, &.{ 0x40, 0x84, 0xff })); // test dil, dil
+    at = a.pos();
+    a.imul_rr(.q, .rax, .r8);
+    try #expect(same(&a, at, &.{ 0x49, 0x0f, 0xaf, 0xc0 })); // imul rax, r8
+    at = a.pos();
+    a.unary(.neg, .q, .{ .reg = 1 });
+    try #expect(same(&a, at, &.{ 0x48, 0xf7, 0xd9 })); // neg rcx
+    at = a.pos();
+    a.unary(.not, .d, .{ .reg = 8 });
+    try #expect(same(&a, at, &.{ 0x41, 0xf7, 0xd0 })); // not r8d
+    at = a.pos();
+    a.unary(.idiv, .q, .{ .reg = 3 });
+    try #expect(same(&a, at, &.{ 0x48, 0xf7, 0xfb })); // idiv rbx
+    at = a.pos();
+    a.unary(.div, .b, .{ .reg = 1 });
+    try #expect(same(&a, at, &.{ 0xf6, 0xf1 })); // div cl
+    at = a.pos();
+    a.unary(.mul, .q, .{ .mem = Mem.at(.rbp, -8) });
+    try #expect(same(&a, at, &.{ 0x48, 0xf7, 0x65, 0xf8 })); // mul qword ptr [rbp - 8]
+    at = a.pos();
+    a.shift_cl(.shl, .q, .rax);
+    try #expect(same(&a, at, &.{ 0x48, 0xd3, 0xe0 })); // shl rax, cl
+    at = a.pos();
+    a.shift_cl(.sar, .d, .r9);
+    try #expect(same(&a, at, &.{ 0x41, 0xd3, 0xf9 })); // sar r9d, cl
+    at = a.pos();
+    a.shift_ri(.shr, .q, .rdx, 3);
+    try #expect(same(&a, at, &.{ 0x48, 0xc1, 0xea, 0x03 })); // shr rdx, 3
+    at = a.pos();
+    a.shift_ri(.rol, .b, .rsi, 2);
+    try #expect(same(&a, at, &.{ 0x40, 0xc0, 0xc6, 0x02 })); // rol sil, 2
+    at = a.pos();
+    a.sign_extend_rdx(.q);
+    try #expect(same(&a, at, &.{ 0x48, 0x99 })); // cqo
+    at = a.pos();
+    a.sign_extend_rdx(.d);
+    try #expect(same(&a, at, &.{0x99})); // cdq
+    at = a.pos();
+    a.setcc(.e, .rax);
+    try #expect(same(&a, at, &.{ 0x0f, 0x94, 0xc0 })); // sete al
+    at = a.pos();
+    a.setcc(.l, .rsi);
+    try #expect(same(&a, at, &.{ 0x40, 0x0f, 0x9c, 0xc6 })); // setl sil
+    at = a.pos();
+    a.setcc(.a, .r9);
+    try #expect(same(&a, at, &.{ 0x41, 0x0f, 0x97, 0xc1 })); // seta r9b
+    at = a.pos();
+    a.cmov(.ne, .q, .rax, .rcx);
+    try #expect(same(&a, at, &.{ 0x48, 0x0f, 0x45, 0xc1 })); // cmovne rax, rcx
+}
+
+test "x64 编码：跳转和调用" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.ret();
+    try #expect(same(&a, at, &.{0xc3})); // ret
+    at = a.pos();
+    a.ud2();
+    try #expect(same(&a, at, &.{ 0x0f, 0x0b })); // ud2
+    at = a.pos();
+    a.int3();
+    try #expect(same(&a, at, &.{0xcc})); // int3
+    at = a.pos();
+    a.call_r(.rax);
+    try #expect(same(&a, at, &.{ 0xff, 0xd0 })); // call rax
+    at = a.pos();
+    a.call_r(.r11);
+    try #expect(same(&a, at, &.{ 0x41, 0xff, 0xd3 })); // call r11
+    at = a.pos();
+    a.jmp_r(.rcx);
+    try #expect(same(&a, at, &.{ 0xff, 0xe1 })); // jmp rcx
+}
+
+test "x64 编码：浮点" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.fload(true, .xmm0, Mem.at(.rbp, -8));
+    try #expect(same(&a, at, &.{ 0xf2, 0x0f, 0x10, 0x45, 0xf8 })); // movsd xmm0, qword ptr [rbp - 8]
+    at = a.pos();
+    a.fstore(false, Mem.at(.rsp, 4), .xmm9);
+    try #expect(same(&a, at, &.{ 0xf3, 0x44, 0x0f, 0x11, 0x4c, 0x24, 0x04 })); // movss dword ptr [rsp + 4], xmm9
+    at = a.pos();
+    a.fmov(.xmm1, .xmm10);
+    try #expect(same(&a, at, &.{ 0x41, 0x0f, 0x28, 0xca })); // movaps xmm1, xmm10
+    at = a.pos();
+    a.farith(.add, true, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0xf2, 0x0f, 0x58, 0xc1 })); // addsd xmm0, xmm1
+    at = a.pos();
+    a.farith(.div, false, .xmm8, .xmm2);
+    try #expect(same(&a, at, &.{ 0xf3, 0x44, 0x0f, 0x5e, 0xc2 })); // divss xmm8, xmm2
+    at = a.pos();
+    a.farith(.sqrt, true, .xmm3, .xmm3);
+    try #expect(same(&a, at, &.{ 0xf2, 0x0f, 0x51, 0xdb })); // sqrtsd xmm3, xmm3
+    at = a.pos();
+    a.ucomi(true, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x2e, 0xc1 })); // ucomisd xmm0, xmm1
+    at = a.pos();
+    a.ucomi(false, .xmm12, .xmm0);
+    try #expect(same(&a, at, &.{ 0x44, 0x0f, 0x2e, 0xe0 })); // ucomiss xmm12, xmm0
+    at = a.pos();
+    a.int_to_float(true, .q, .xmm0, .rax);
+    try #expect(same(&a, at, &.{ 0xf2, 0x48, 0x0f, 0x2a, 0xc0 })); // cvtsi2sd xmm0, rax
+    at = a.pos();
+    a.int_to_float(false, .d, .xmm2, .r9);
+    try #expect(same(&a, at, &.{ 0xf3, 0x41, 0x0f, 0x2a, 0xd1 })); // cvtsi2ss xmm2, r9d
+    at = a.pos();
+    a.float_to_int(true, .q, .rax, .xmm0);
+    try #expect(same(&a, at, &.{ 0xf2, 0x48, 0x0f, 0x2c, 0xc0 })); // cvttsd2si rax, xmm0
+    at = a.pos();
+    a.float_resize(false, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0xf2, 0x0f, 0x5a, 0xc1 })); // cvtsd2ss xmm0, xmm1
+    at = a.pos();
+    a.float_resize(true, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x5a, 0xc1 })); // cvtss2sd xmm0, xmm1
+    at = a.pos();
+    a.gpr_to_xmm(.q, .xmm0, .rax);
+    try #expect(same(&a, at, &.{ 0x66, 0x48, 0x0f, 0x6e, 0xc0 })); // movq xmm0, rax
+    at = a.pos();
+    a.xmm_to_gpr(.d, .rcx, .xmm3);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x7e, 0xd9 })); // movd ecx, xmm3
+    at = a.pos();
+    a.fxor(true, .xmm0, .xmm1);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x57, 0xc1 })); // xorpd xmm0, xmm1
+    at = a.pos();
+    a.fand(false, .xmm2, .xmm2);
+    try #expect(same(&a, at, &.{ 0x0f, 0x54, 0xd2 })); // andps xmm2, xmm2
+}
