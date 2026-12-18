@@ -199,6 +199,17 @@ fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
     return f.symbol;
 }
 
+fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
+    const e = ctx as *Emitter;
+    _ = e.global(g); // 定义它（模块的全局变量都先建好了；别的模块的给个声明）
+    return g.symbol;
+}
+
+fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
+    const e = ctx as *Emitter;
+    return e.error_code(name);
+}
+
 fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
     const e = ctx as *Emitter;
     const file = if (s.unit < e.w.prog.units.items.len) e.w.prog.units.items[s.unit].path else "?";
@@ -1842,7 +1853,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .ctx = self, .callee_name = x64_callee, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);
