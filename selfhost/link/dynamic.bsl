@@ -14,7 +14,7 @@ import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
 
 // 共享库导出的一个符号（默认版本的那个）
-const Export = struct { kind: u8, size: u64, version: []const u8 }; // version 是 "" 时没带版本
+const Export = struct { kind: u8, size: u64, version: []const u8, value: u64 }; // version 是 "" 时没带版本；value 是在库里的地址（认别名）
 
 const Dso = struct { path: []const u8, soname: []const u8, exports: ArenaMap([]const u8, Export) };
 
@@ -28,6 +28,7 @@ const Import = struct {
     plt: u32 = none, // 第几个 PLT 格
     copy: bool = false, // 经 COPY 重定位拷进 .dynbss
     copy_off: u64 = 0, // 在 .dynbss 里的偏移
+    alias_of: u32 = none, // 拷过来的数据在库里的别名（同一个地址的另一个名字）：和 alias_of 那个共用一份，不另发 COPY
     dynsym: u32 = 0, // 在 .dynsym 里的下标
 };
 
@@ -134,7 +135,7 @@ fn read_dso(l: *Linker, al: mem.Allocator, path: []const u8, data: []const u8) !
             if (vnames.get(v & 0x7fff)) |name| version = name;
         }
         const name = mem.cstr_at(strs, mem.read(u32, p, .little) as usize);
-        if (!exports.contains(name)) exports.put(name, .{ .kind, .size = mem.read(u64, p + 16, .little), .version });
+        if (!exports.contains(name)) exports.put(name, .{ .kind, .size = mem.read(u64, p + 16, .little), .version, .value = mem.read(u64, p + 8, .little) });
     }
     return .{ .path, .soname, .exports };
 }
@@ -232,6 +233,40 @@ pub fn resolve(l: *Linker, d: *Dyn) !void {
             }
         }
     }
+    copy_aliases(l, d);
+}
+
+// 拷过来的数据在库里的别名（environ 和 __environ、_environ 是同一个地址）也由可执行文件导出、指着同一份（同 ld、lld）：
+// 库自己经 GOT 用的是别名（glibc 启动时写 __environ），不导出的话库写的是它自己那份，可执行文件拷来的那份一直是空的
+fn copy_aliases(l: *Linker, d: *Dyn) void {
+    const n = d.imports.len();
+    for i in [0..n) {
+        const imp = d.imports.items()[i];
+        if (!imp.copy or imp.alias_of != none) continue;
+        const dso = d.dsos.items()[imp.dso];
+        const at = (dso.exports.get(imp.name) ?? continue).value;
+        // 按名字排好再加（表按哈希走，先后每个进程不一样：.dynsym 的顺序要定，第三级和第四级才一样）
+        var names = l.arena.list([]const u8);
+        var it = dso.exports.iter();
+        while (it.next()) |e| {
+            if (e.key != imp.name and e.value.kind == stt_object and e.value.value == at) names.push(e.key);
+        }
+        const sorted = names.items();
+        sorted.sort_by(|x, y| => mem.less(x.*, y.*));
+        for name in sorted {
+            const e = dso.exports.get(name).!;
+            if (d.by_name.get(name)) |j| { // 也用到了的别名：并进这一份
+                const x = &d.imports.items()[j];
+                if (x.dso == imp.dso) {
+                    x.copy = true;
+                    x.alias_of = i as u32;
+                }
+                continue;
+            }
+            d.by_name.put(name, d.imports.len() as u32);
+            d.imports.push(.{ .name, .dso = imp.dso, .kind = stt_object, .size = e.size, .version = e.version, .copy = true, .alias_of = i as u32 });
+        }
+    }
 }
 
 fn add_import(l: *Linker, d: *Dyn, name: []const u8) ?u32 {
@@ -290,7 +325,7 @@ pub fn size(l: *Linker, d: *Dyn) void {
     var dynbss_align: u64 = 1;
     for *imp, i in d.imports.items(), [0..) {
         imp.dynsym = (i + 1) as u32;
-        if (imp.copy) {
+        if (imp.copy and imp.alias_of == none) {
             const al = copy_align(imp.size);
             dynbss = mem.align_to(u64, dynbss, al);
             imp.copy_off = dynbss;
@@ -301,12 +336,15 @@ pub fn size(l: *Linker, d: *Dyn) void {
             d.versions.push(.{ .dso = imp.dso, .name = imp.version, .index = (d.versions.len() + 2) as u16 });
         }
     }
+    for *imp in d.imports.items() { // 别名和本名同一个地址
+        if (imp.alias_of != none) imp.copy_off = d.imports.items()[imp.alias_of].copy_off;
+    }
     const nsyms = (d.imports.len() + 1) as u64;
     for g in l.got_keys.items() {
         if (is_import(l, d, g)) d.glob_dat += 1;
     }
     var copies: u64 = 0;
-    for imp in d.imports.items() { if (imp.copy) copies += 1; }
+    for imp in d.imports.items() { if (imp.copy and imp.alias_of == none) copies += 1; }
     // DT_NEEDED……，再是 HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1（11 项）、INIT_ARRAY、INIT_ARRAYSZ、
     // VERSYM、VERNEED、VERNEEDNUM、NULL（6 项）：同 emit 写的（少算了会盖到后面的 .init_array）
     d.dynamic_count = (d.dsos.len() + 17) as u32;
@@ -479,7 +517,7 @@ pub fn emit(l: *Linker, d: *Dyn, buf: []u8) void {
         r += 24;
     }
     for imp in d.imports.items() {
-        if (!imp.copy) continue;
+        if (!imp.copy or imp.alias_of != none) continue; // 别名不另拷
         mem.write(u64, buf.ptr + r, dynbss.addr + imp.copy_off, .little);
         mem.write(u64, buf.ptr + r + 8, ((imp.dynsym as u64) << 32) | 5, .little); // R_X86_64_COPY
         r += 24;
