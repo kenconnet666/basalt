@@ -66,6 +66,10 @@ pub fn resize_wide(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span
 }
 
 pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span) !void {
+    if (fast_128(self, x, signed)) {
+        put_wide(self, id, .rax, .rdx);
+        return;
+    }
     // 左边 rax:rdx，右边 rcx:r8
     get_wide(self, .rax, .rdx, x.lhs);
     get_wide(self, .rcx, .r8, x.rhs);
@@ -84,6 +88,43 @@ pub fn binary_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool, span: Span
         try op_128(self, x.op, signed, if (checked) self.panic_label(.plain, "integer overflow", span) else null, span);
     }
     put_wide(self, id, .rax, .rdx);
+}
+
+// 128 位的两种常见写法直接出几条指令（rapidhash 的 mix 就是这两样）：两边都是从 64 位以内的无符号整数扩来的乘——一条 mul
+// （积不会超过 128 位，查溢出的也不用查）；无符号右移 64～127 位的常量——取高半再移。结果在 rax:rdx；不是这两种给 false
+fn fast_128(self: *Sel, x: ir.Binary, signed: bool) bool {
+    if (signed) return false;
+    switch (x.op) {
+        .mul, .mul_wrap => {
+            const a = zext64(self, x.lhs) ?? return false;
+            const b = zext64(self, x.rhs) ?? return false;
+            self.get(.rax, a);
+            self.get(.rcx, b);
+            self.a.unary(.mul, .q, .{ .reg = 1 }); // rdx:rax = rax * rcx
+            return true;
+        },
+        .shr => {
+            const c = if (self.f.values.items[x.rhs].op is .int v) v else return false;
+            if (c < 64 or c > 127) return false;
+            half(self, .rax, x.lhs, 1);
+            if (c > 64) self.a.shift_ri(.shr, .q, .rax, (c - 64) as u8);
+            self.a.alu_rr(.xor, .d, .rdx, .rdx);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+// 从 64 位以内的无符号整数零扩展来的：给出源
+fn zext64(self: *Sel, id: ir.Id) ?ir.Id {
+    const r = if (self.f.values.items[id].op is .resize r) r else return null;
+    if (self.kinds[r.value] != .int or self.kinds[r.value].int.signed) return null;
+    return r.value;
+}
+
+// 128 位的值的第 i 个 64 位读进 r（Linux 上是成对的两格，Windows 上在内存里）
+fn half(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+    if (self.kinds[id] == .pair) self.get_cell(r, id, i) else self.a.load(.q, r, limb(self, self.storage(id), i));
 }
 
 // 128 位的加减、位运算、乘、移位：左边 rax:rdx，右边 rcx:r8（移位量：rcx 是低半、r8 是高半），结果放回 rax:rdx。
@@ -379,6 +420,11 @@ pub fn binary_huge(self: *Sel, dst: Mem, x: ir.Binary, h: Huge, over: ?Label, sp
     // 正好 128 位的（Windows 上在内存里：basalt 之间按地址传）：读进寄存器，同 Linux 的成对两格一样算（op_128），不调 bs_wide_*——
     // std 的哈希（rapidhash 的 u128 乘）以前在 Windows 上每次都调 bs_wide_mul、bs_wide_shift
     if (h.bits == 128 and x.op != .div and x.op != .rem) {
+        if (fast_128(self, x, h.signed)) {
+            self.a.store(.q, limb(self, dst, 0), .rax);
+            self.a.store(.q, limb(self, dst, 1), .rdx);
+            return;
+        }
         self.a.load(.q, .rax, limb(self, lhs, 0));
         self.a.load(.q, .rdx, limb(self, lhs, 1));
         if (huge(self, x.rhs) != null) {
