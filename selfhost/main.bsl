@@ -482,7 +482,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench"); // 基线放在输出目录里（std.core.diag.bench）
     defer mem.free(a, bench_dir);
     if (what == "bench") argv.push(bench_dir);
-    const times_file = fmt.alloc_print(a, $"--times-file={opts.out_dir}/test-times.txt"); // 上次各测试的用时：慢的先派（std.diag.testing.runner）
+    const times_file = fmt.alloc_print(a, $"--times-file={r.exe}.times"); // 上次各测试的用时：慢的先派（std.diag.testing.runner）；跟着测试程序，各包一份
     defer mem.free(a, times_file);
     if (what == "test") argv.push(times_file);
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
