@@ -3,7 +3,7 @@ PDB 写出（自己的链接器 pe.bsl 用；参考 LLVM 的 PDBFileBuilder / Db
 raddebugger 的 pdb_builder.c）。流的编号：0 旧目录（空）、1 info、2 TPI、3 DBI、4 IPI，后面是 /names、各模块、全局符号（GSI）、
 公开符号（PSI）、符号记录、节头。
 - info：版本、签名、age、GUID（和可执行文件的调试目录里的 RSDS 一样）、命名流表、VC140 的特性码；
-- TPI / IPI：头（下标的范围、记录的字节数；不带哈希流）、合并好的记录（types.bsl）；
+- TPI / IPI：头（下标的范围、记录的字节数、哈希流）、合并好的记录（types.bsl）；各带一个哈希流（每条记录一个哈希，lldb 按名字找类型要）；
 - DBI：头、模块表（每个模块的流、符号 / C13 多大、第一段代码的节贡献）、节贡献、节映射、文件表、EC 名字表、可选的调试头（节头流）；
 - 符号记录：公开符号（S_PUB32：链接器知道的每个外部定义）和全局过程的引用（S_PROCREF）；GSI / PSI 是它们按名字的哈希（4096 个桶，
   桶里按名字排；PSI 再带一张按地址排的表）。
@@ -140,8 +140,12 @@ pub const Writer = struct {
             for _ in [0..3) { sh.append_int(a, u32, 0, .little); }
             sh.append_int(a, u32, s.chars, .little);
         }
-        self.write_tpi(a, f.stream(2), &self.merger.tpi);
-        self.write_tpi(a, f.stream(4), &self.merger.ipi);
+        const tpi_hash = f.add();
+        types.write_hashes(&self.merger.tpi, a, f.stream(tpi_hash));
+        const ipi_hash = f.add();
+        types.write_hashes(&self.merger.ipi, a, f.stream(ipi_hash));
+        self.write_tpi(a, f.stream(2), &self.merger.tpi, tpi_hash);
+        self.write_tpi(a, f.stream(4), &self.merger.ipi, ipi_hash);
         self.write_dbi(a, f.stream(3), mod_sn, gsi_sn as u16, psi_sn as u16, sym_sn as u16, sec_sn as u16);
         self.names.write(a, f.stream(names_sn));
         self.write_info(a, f.stream(1), names_sn);
@@ -161,18 +165,20 @@ pub const Writer = struct {
         s.append_int(a, u32, 20140508, .little); // 特性：VC140
     }
 
-    fn write_tpi(self: *Writer, a: mem.Allocator, s: *RawList(u8), t: *const types.Stream) void {
+    fn write_tpi(self: *Writer, a: mem.Allocator, s: *RawList(u8), t: *const types.Stream, hash_sn: u32) void {
         _ = self;
         s.append_int(a, u32, 20040203, .little); // V80
         s.append_int(a, u32, 56, .little);
         s.append_int(a, u32, types.first_index, .little);
         s.append_int(a, u32, types.first_index + t.count(), .little);
         s.append_int(a, u32, t.records.items.len as u32, .little);
-        s.append_int(a, u16, 0xffff, .little); // 哈希流：还没有
+        s.append_int(a, u16, #trunc(u16, hash_sn), .little); // 哈希流（每条记录的哈希）
         s.append_int(a, u16, 0xffff, .little);
         s.append_int(a, u32, 4, .little);
         s.append_int(a, u32, 0x3ffff, .little);
-        for _ in [0..6) { s.append_int(a, u32, 0, .little); } // 哈希值、下标偏移、调整：都没有
+        s.append_int(a, u32, 0, .little); // 哈希值在哈希流的开头
+        s.append_int(a, u32, 4 * t.count(), .little);
+        for _ in [0..4) { s.append_int(a, u32, 0, .little); } // 下标偏移、调整：没有
         s.append_slice(a, t.records.items);
     }
 

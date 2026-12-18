@@ -7,6 +7,7 @@ CodeView 的类型记录，下标从 0x1000 起、只在这个文件里有效。
 *//
 import std.core.mem;
 import std.core.collections.{List, RawList, HashMap};
+import .strings.{hash_v1};
 
 pub const first_index: u32 = 0x1000;
 
@@ -260,6 +261,61 @@ fn skip_name(rec: []const u8, at: usize) ?usize {
     return if (e < rec.len) e + 1 else null;
 }
 
+// ---------------------------------------------------------------- 哈希流（TPI / IPI 的头指向它；lldb 按名字找类型、从前向声明找完整定义都靠它）
+
+// 一条记录的哈希（同 LLVM 的 hashTypeRecord / microsoft-pdb 的 hashTypeRecord）：结构体、联合、枚举不是前向声明、不在作用域里、
+// 不是匿名的按名字（hash_v1），带唯一名的按唯一名，不然按整条记录；UDT_SRC_LINE 按它指的类型下标的 4 个字节；别的按整条记录的 CRC32
+pub fn hash_record(rec: []const u8) u32 {
+    const kind = mem.int_at(u16, rec, 2, .little);
+    const b: usize = 4;
+    switch (kind) {
+        lf_class, lf_structure, lf_union, lf_enum => {
+            const props = mem.int_at(u16, rec, b + 2, .little);
+            const name_at: ?usize = switch (kind) {
+                lf_class, lf_structure => skip_numeric(rec, b + 16),
+                lf_union => skip_numeric(rec, b + 8),
+                else => b + 12, // 枚举：个数、属性、底层的类型、字段表，再是名字
+            };
+            const at = name_at ?? return crc32(rec);
+            const name = mem.cstr_at(rec, at);
+            const unique = if (props & 0x200 != 0) mem.cstr_at(rec, at + name.len + 1) else "";
+            const forward = props & 0x80 != 0;
+            const scoped = props & 0x100 != 0;
+            const anon = is_anonymous(name);
+            if (!forward and !scoped and !anon) return hash_v1(name);
+            if (!forward and unique.len != 0 and !anon) return hash_v1(unique);
+            return crc32(rec);
+        },
+        lf_udt_src_line => return hash_v1(rec[b .. b + 4]),
+        else => return crc32(rec),
+    }
+}
+
+fn is_anonymous(name: []const u8) bool {
+    for x in ([_][]const u8{ "<unnamed-tag>", "__unnamed", "<anonymous-tag>" }) {
+        if (name == x or (name.ends_with(x) and name.len > x.len + 1 and name[name.len - x.len - 2 .. name.len - x.len] == "::")) return true;
+    }
+    return false;
+}
+
+// JamCRC：反射的 CRC32（多项式 0xedb88320），初值 0、结束不取反（同 LLVM 的 JamCRC(0)、microsoft-pdb 的 hashBufv8）
+fn crc32(data: []const u8) u32 {
+    var c: u32 = 0;
+    for byte in data {
+        c ^= byte as u32;
+        for _ in [0..8) { c = if (c & 1 != 0) (c >> 1) ^ 0xedb88320 else c >> 1; }
+    }
+    return c;
+}
+
+// 一个流的哈希流：每条记录一个 u32（哈希 % 桶数 0x3ffff）
+pub fn write_hashes(t: *const Stream, a: mem.Allocator, out: *RawList(u8)) void {
+    for off, i in t.offsets.items, [0..) {
+        const end = if (i + 1 < t.offsets.items.len) t.offsets.items[i + 1] as usize else t.records.items.len;
+        out.append_int(a, u32, hash_record(t.records.items[off as usize .. end]) % 0x3ffff, .little);
+    }
+}
+
 // ---------------------------------------------------------------- 测试
 
 fn record(a: mem.Allocator, out: *RawList(u8), kind: u16, body: []const u8) void {
@@ -270,6 +326,11 @@ fn record(a: mem.Allocator, out: *RawList(u8), kind: u16, body: []const u8) void
     out.append_int(a, u16, kind, .little);
     out.append_slice(a, body);
     for k in [0..pad) { out.push(a, #trunc(u8, 0xf0 + pad - k)); }
+}
+
+test "类型记录的哈希：CRC32（JamCRC）、按名字、匿名的不按名字" {
+    try #expect(crc32("123456789") == 0x2dfd2d88); // 初值 0、不取反（zlib 算的：~crc32(data, 0xffffffff)）
+    try #expect(is_anonymous("<unnamed-tag>") and is_anonymous("ns::<unnamed-tag>") and !is_anonymous("Point"));
 }
 
 test "类型合并：下标按文件换成合并以后的，一样的只留一份，函数的 ID 进 IPI" {
