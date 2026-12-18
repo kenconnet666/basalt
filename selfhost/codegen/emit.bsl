@@ -257,6 +257,11 @@ fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     return e.error_code(name);
 }
 
+// C 的调用约定的分类（cabi.lower，按签名缓存）：自己的后端照它放寄存器、栈
+fn x64_c_lower(ctx: *anyopaque, sig: *types.Type, variadic: bool) ?*const cabi.Lower {
+    return cabi.lower(ctx as *Emitter, sig, variadic);
+}
+
 fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
     const e = ctx as *Emitter;
     const file = if (s.unit < e.w.prog.units.items.len) e.w.prog.units.items[s.unit].path else "?";
@@ -1912,7 +1917,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .c_lower = x64_c_lower };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(f, why);
