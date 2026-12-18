@@ -1,7 +1,7 @@
 //*
 函数体的检查（第十三批“自举”的 ③）：查一段代码时的状态 `Body`（所在的模块、类型、泛型绑定、函数、作用域、循环），函数体、语句、
 switch、for、捕获，函数体以外的一段表达式（初值、默认值、长度）和编译期求值的接口。表达式在 exprs.bsl、调用在 calls.bsl、
-接口和插值字符串在 ifaces.bsl、内建和向量在 builtins.bsl。语义照 C++ 版的 compiler/sema/check/，写法是自己定的（用户 2026-12-12：
+接口和插值字符串在 ifaces.bsl，内建在 builtins.bsl（向量和矩阵的在 vectors.bsl、反射的在 reflect.bsl、测试断言在 expect.bsl）。语义照 C++ 版的 compiler/sema/check/，写法是自己定的（用户 2026-12-12：
 不必逐行照 C++）：C++ 版是 Checker 上存了又恢复的一堆字段，这里是显式的 `Body`。
 *//
 
