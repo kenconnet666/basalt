@@ -507,7 +507,7 @@ fn any(p: *Parser) !Value {
 }
 
 fn float_value(p: *Parser, tok: []const u8) !Value {
-    return .{ .float = fmt.parse_f64(tok) catch return p.fail(error.invalid_number) };
+    return .{ .float = fmt.parse_float(f64, tok) catch return p.fail(error.invalid_number) };
 }
 
 // 一个值按 T 解析（按类型分开写成 if / else if 的一串：条件编译期就知道，只查走得到的那支，最后的 else 是不支持的类型）
@@ -530,8 +530,7 @@ fn value(T: type, p: *Parser) !T {
         return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow else error.invalid_number);
     } else if (#type_kind(T) == .float) {
         const tok = try p.number();
-        if (#bits(T) == 32) return fmt.parse_f32(tok) catch return p.fail(error.invalid_number);
-        return fmt.parse_f64(tok) catch return p.fail(error.invalid_number);
+        return fmt.parse_float(T, tok) catch return p.fail(error.invalid_number);
     } else if (#type_kind(T) == .optional) {
         if (p.word("null")) return null;
         return try value(#elem(T), p);

@@ -325,12 +325,6 @@ pub fn ev_finish_process_wait(b: *Backend, e: *EvOp, c: *Child) u32 {
     return wait_blocking(c); // 已经结束了：waitpid 马上收掉
 }
 
-// 交上去就失败了的套接字操作：结果填好，马上返回
-fn failed(e: *EvOp, err: anyerror) Start {
-    e.op.res = .{ .sock = err };
-    return .done;
-}
-
 // ---------------------------------------------------------------- io_uring（直接用系统调用，不靠 liburing）
 
 // 挂在环里的 eventfd 的 READ 的 user_data（EvOp 的地址至少按 8 对齐，取消请求是 0）

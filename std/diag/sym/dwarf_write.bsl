@@ -86,19 +86,9 @@ fn b(o: *RawList(u8), a: mem.Allocator, v: u8) void {
     o.push(a, v);
 }
 
-fn u16le(o: *RawList(u8), a: mem.Allocator, v: u16) void {
-    const raw = mem.bytes_of(u16, v, .little);
-    o.append_slice(a, &raw);
-}
-
-fn u32le(o: *RawList(u8), a: mem.Allocator, v: u32) void {
-    const raw = mem.bytes_of(u32, v, .little);
-    o.append_slice(a, &raw);
-}
-
-fn u64le(o: *RawList(u8), a: mem.Allocator, v: u64) void {
-    const raw = mem.bytes_of(u64, v, .little);
-    o.append_slice(a, &raw);
+// 小端写一个 T（宽度跟着类型：put(o, a, u32, x)）
+fn put(o: *RawList(u8), a: mem.Allocator, T: type, v: T) void {
+    o.append_int(a, T, v, .little);
 }
 
 fn uleb(o: *RawList(u8), a: mem.Allocator, v: u64) void {
@@ -296,21 +286,21 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
 
     var info: RawList(u8) = .{};
     errdefer info.deinit(a);
-    u32le(&info, a, 0); // 单元长度（最后回填）
-    u16le(&info, a, 5); // 版本
+    put(&info, a, u32, 0); // 单元长度（最后回填）
+    put(&info, a, u16, 5); // 版本
     b(&info, a, 1); // DW_UT_compile
     b(&info, a, 8); // 地址宽度
     if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev });
-    u32le(&info, a, 0); // 缩写表的偏移
+    put(&info, a, u32, 0); // 缩写表的偏移
     uleb(&info, a, 1);
     cstr(&info, a, u.producer);
-    u16le(&info, a, 0x1d); // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
+    put(&info, a, u16, 0x1d); // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
     cstr(&info, a, u.name);
     cstr(&info, a, u.comp_dir);
     if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .line });
-    u32le(&info, a, 0); // 行号表在 .debug_line 的开头
+    put(&info, a, u32, 0); // 行号表在 .debug_line 的开头
     address(&info, a, fixups, .info, lo);
-    u64le(&info, a, hi - lo);
+    put(&info, a, u64, hi - lo);
     // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
     const unit_head = info.items.len as u32;
@@ -338,7 +328,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
             origins.push(info.items.len as u32);
             uleb(&info, a, 20);
             cstr(&info, a, origin.name);
-            u32le(&info, a, type_at.items[origin.result_type]);
+            put(&info, a, u32, type_at.items[origin.result_type]);
             if (origin.file >= #max(u.files.len, 1)) return error.invalid_range;
             uleb(&info, a, origin.file);
             uleb(&info, a, origin.line);
@@ -350,12 +340,12 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         cstr(&info, a, f.name);
         if (f.result_type) |idx| {
             if (idx >= type_at.items.len) return error.invalid_type;
-            u32le(&info, a, type_at.items[idx]);
+            put(&info, a, u32, type_at.items[idx]);
         }
         uleb(&info, a, f.file);
         uleb(&info, a, f.line);
         address(&info, a, fixups, .info, f.low);
-        u64le(&info, a, f.size);
+        put(&info, a, u64, f.size);
         if (!children) {
             if (f.blocks.len != 0) return error.invalid_range;
             continue;
@@ -381,13 +371,13 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
                         if (block.site) |site| {
                             if (site.origin >= origins.items.len) return error.invalid_range;
                             uleb(&info, a, 21);
-                            u32le(&info, a, origins.items[site.origin]);
+                            put(&info, a, u32, origins.items[site.origin]);
                             uleb(&info, a, scope_files[block.parent]);
                             uleb(&info, a, site.call_line);
                             scope_files[scopes.active] = f.inlinees[site.origin].file;
                         } else uleb(&info, a, 18);
                         address(&info, a, fixups, .info, f.low + block.begin);
-                        u64le(&info, a, block.end - block.begin);
+                        put(&info, a, u64, block.end - block.begin);
                     },
                     .leave => b(&info, a, 0),
                 }
@@ -396,7 +386,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
             uleb(&info, a, if (v.is_param) first else first + 1);
             cstr(&info, a, v.name);
             if (v.type_index >= type_at.items.len) return error.invalid_type;
-            u32le(&info, a, type_at.items[v.type_index]);
+            put(&info, a, u32, type_at.items[v.type_index]);
             var loc: RawList(u8) = .{}; // DW_OP_fbreg 偏移
             defer loc.deinit(a);
             b(&loc, a, 0x91);
@@ -413,14 +403,14 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
                     if (span.begin < block.begin or span.end > block.end) return error.invalid_range;
                 }
                 if (lists.items.len == 0) {
-                    u32le(&lists, a, 0);
-                    u16le(&lists, a, 5);
+                    put(&lists, a, u32, 0);
+                    put(&lists, a, u16, 5);
                     b(&lists, a, 8);
                     b(&lists, a, 0);
-                    u32le(&lists, a, 0); // DW_FORM_sec_offset 直接指向列表，不另建索引
+                    put(&lists, a, u32, 0); // DW_FORM_sec_offset 直接指向列表，不另建索引
                 }
                 if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len });
-                u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0);
+                put(&info, a, u32, if (fixups == null) lists.items.len as u32 else 0);
                 b(&lists, a, 4); // DW_LLE_offset_pair 相对编译单元的 low_pc
                 uleb(&lists, a, f.low - lo + span.begin);
                 uleb(&lists, a, f.low - lo + span.end);
@@ -460,7 +450,7 @@ fn write_type(o: *RawList(u8), a: mem.Allocator, ty: Type, refs: []const u32) !v
         .pointer => {
             uleb(o, a, 7);
             uleb(o, a, 8);
-            u32le(o, a, try type_ref(refs, ty.target));
+            put(o, a, u32, try type_ref(refs, ty.target));
         },
         .structure, .overlay => {
             uleb(o, a, if (ty.kind == .structure) 8 else 19);
@@ -470,7 +460,7 @@ fn write_type(o: *RawList(u8), a: mem.Allocator, ty: Type, refs: []const u32) !v
                 if (ty.kind == .overlay and m.offset != 0) return error.invalid_type;
                 uleb(o, a, 9);
                 cstr(o, a, m.name);
-                u32le(o, a, try type_ref(refs, m.type_index));
+                put(o, a, u32, try type_ref(refs, m.type_index));
                 uleb(o, a, m.offset);
             }
             b(o, a, 0);
@@ -479,7 +469,7 @@ fn write_type(o: *RawList(u8), a: mem.Allocator, ty: Type, refs: []const u32) !v
             uleb(o, a, 12);
             cstr(o, a, ty.name);
             uleb(o, a, ty.size);
-            u32le(o, a, try type_ref(refs, ty.target)); // 底层整数类型
+            put(o, a, u32, try type_ref(refs, ty.target)); // 底层整数类型
             for e in ty.enumerators {
                 uleb(o, a, 13);
                 cstr(o, a, e.name);
@@ -489,7 +479,7 @@ fn write_type(o: *RawList(u8), a: mem.Allocator, ty: Type, refs: []const u32) !v
         },
         .array => {
             uleb(o, a, 10);
-            u32le(o, a, try type_ref(refs, ty.target));
+            put(o, a, u32, try type_ref(refs, ty.target));
             uleb(o, a, 11);
             uleb(o, a, ty.count);
             b(o, a, 0);
@@ -507,17 +497,17 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
 fn address(o: *RawList(u8), a: mem.Allocator, fixups: ?*RawList(Fixup), section: Fixup.Section, value: u64) void {
     if (fixups != null) {
         fixups.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value });
-        u64le(o, a, 0);
-    } else u64le(o, a, value);
+        put(o, a, u64, 0);
+    } else put(o, a, u64, value);
 }
 
 // 行号程序（DWARF 5）：每个序列设一次地址，后续行和序列结束只记录增量。
 fn line_program(o: *RawList(u8), a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fixup)) void {
-    u32le(o, a, 0); // 单元长度（回填）
-    u16le(o, a, 5);
+    put(o, a, u32, 0); // 单元长度（回填）
+    put(o, a, u16, 5);
     b(o, a, 8); // 地址宽度
     b(o, a, 0); // 段选择符宽度
-    u32le(o, a, 0); // 头长度（回填）
+    put(o, a, u32, 0); // 头长度（回填）
     const hdr_start = o.items.len;
     b(o, a, 1); // 最小指令长度
     b(o, a, 1); // 每条指令的操作数
@@ -599,21 +589,21 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     errdefer out.deinit(a);
     // ELF 头（64 字节）
     for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (b(&out, a, x)); }
-    u64le(&out, a, 0);
-    u16le(&out, a, 1); // ET_REL
-    u16le(&out, a, 62); // EM_X86_64
-    u32le(&out, a, 1);
-    u64le(&out, a, 0); // 入口
-    u64le(&out, a, 0); // 程序头表
+    put(&out, a, u64, 0);
+    put(&out, a, u16, 1); // ET_REL
+    put(&out, a, u16, 62); // EM_X86_64
+    put(&out, a, u32, 1);
+    put(&out, a, u64, 0); // 入口
+    put(&out, a, u64, 0); // 程序头表
     const shoff_at = out.items.len;
-    u64le(&out, a, 0); // 节表的偏移（回填）
-    u32le(&out, a, 0);
-    u16le(&out, a, 64);
-    u16le(&out, a, 0);
-    u16le(&out, a, 0);
-    u16le(&out, a, 64);
-    u16le(&out, a, (bodies.len + 1) as u16);
-    u16le(&out, a, 4); // 节名表是第 4 节
+    put(&out, a, u64, 0); // 节表的偏移（回填）
+    put(&out, a, u32, 0);
+    put(&out, a, u16, 64);
+    put(&out, a, u16, 0);
+    put(&out, a, u16, 0);
+    put(&out, a, u16, 64);
+    put(&out, a, u16, (bodies.len + 1) as u16);
+    put(&out, a, u16, 4); // 节名表是第 4 节
     var offs: [5]u64 = undefined;
     for body, i in bodies, [0..) {
         offs[i] = out.items.len as u64;
@@ -625,16 +615,16 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     patch32(out.items, shoff_at, sh as u32);
     for _ in [0..64) { (b(&out, a, 0)); } // 第 0 节：空
     for body, i in bodies, [0..) {
-        u32le(&out, a, name_at[i]);
-        u32le(&out, a, if (i == 3) 3 else 1); // SHT_STRTAB / SHT_PROGBITS
-        u64le(&out, a, 0); // 标志（调试段不加载）
-        u64le(&out, a, 0);
-        u64le(&out, a, offs[i]);
-        u64le(&out, a, body.len as u64);
-        u32le(&out, a, 0);
-        u32le(&out, a, 0);
-        u64le(&out, a, 1);
-        u64le(&out, a, 0);
+        put(&out, a, u32, name_at[i]);
+        put(&out, a, u32, if (i == 3) 3 else 1); // SHT_STRTAB / SHT_PROGBITS
+        put(&out, a, u64, 0); // 标志（调试段不加载）
+        put(&out, a, u64, 0);
+        put(&out, a, u64, offs[i]);
+        put(&out, a, u64, body.len as u64);
+        put(&out, a, u32, 0);
+        put(&out, a, u32, 0);
+        put(&out, a, u64, 1);
+        put(&out, a, u64, 0);
     }
     return out.to_owned_slice(a);
 }

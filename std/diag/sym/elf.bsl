@@ -26,7 +26,7 @@ pub const Elf = struct {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = try self.u32_at(at);
-            if (cstr(self.names, name_off) != name) continue;
+            if (mem.cstr_at(self.names, name_off) != name) continue;
             const sh = try self.header_fields(at);
             return self.section_bytes(sh);
         }
@@ -38,7 +38,7 @@ pub const Elf = struct {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = try self.u32_at(at);
-            if (cstr(self.names, name_off) != name) continue;
+            if (mem.cstr_at(self.names, name_off) != name) continue;
             return if (self.is64) (try self.u64_at(at + 16)) else (try self.u32_at(at + 12)) as u64;
         }
         return null;
@@ -104,7 +104,7 @@ pub const Elf = struct {
             const base = try self.word(section_at + (if (self.is64) 16 else 12));
             if (value < base or addr - base >= section.size or size > section.size - (value - base)) continue;
             const name_off = try self.u32_at(entry);
-            const name = cstr(names, name_off);
+            const name = mem.cstr_at(names, name_off);
             if (name.len == 0 or name_off + name.len >= names.len) continue;
             if (best == null or value > start) {
                 start = value;
@@ -135,7 +135,7 @@ pub const Elf = struct {
     pub fn debug_link(self: *const Elf) ?DebugLink {
         const bytes = self.section(".gnu_debuglink") catch return null;
         if (bytes.len < 8 or bytes.len % 4 != 0) return null;
-        const name = cstr(bytes, 0);
+        const name = mem.cstr_at(bytes, 0);
         if (name.len == 0 or name.len >= bytes.len - 4 or name.len < bytes.len - 8) return null;
         if (name == "." or name == "..") return null;
         for c in name { if (c == '/' or c == '\\') return null; }
@@ -172,7 +172,7 @@ pub const Elf = struct {
     fn debug_section(self: *const Elf, a: mem.Allocator, name: []const u8, owned: *RawList([]u8)) ![]const u8 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            if (cstr(self.names, try self.u32_at(at)) != name) continue;
+            if (mem.cstr_at(self.names, try self.u32_at(at)) != name) continue;
             const sh = try self.header_fields(at);
             if (sh.flags & 0x800 == 0) return self.section_bytes(sh);
             return self.inflate(a, sh, owned);
@@ -264,13 +264,6 @@ pub fn debug_path(buf: []u8, id: []const u8) ?[]const u8 {
 }
 
 const Sh = struct { kind: u32, flags: u64, offset: usize, size: usize };
-
-fn cstr(b: []const u8, off: usize) []const u8 {
-    if (off >= b.len) return "";
-    var e = off;
-    while (e < b.len and b[e] != 0) e += 1;
-    return b[off..e];
-}
 
 pub fn parse(data: []const u8) !Elf {
     if (data.len < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F') return error.bad_elf;

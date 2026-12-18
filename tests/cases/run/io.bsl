@@ -1,4 +1,4 @@
-// 读写（std.md 第 3.3、5 节）：Reader / 带缓冲的读写 / 读写内存，fmt.buf_print / alloc_print / parse_int / parse_f64
+// 读写（std.md 第 3.3、5 节）：Reader / 带缓冲的读写 / 读写内存，fmt.buf_print / alloc_print / parse_int / parse_float
 // #test
 // #no-snapshot
 // #output: ok   buffered writer
@@ -6,7 +6,7 @@
 // #output: ok   read exact
 // #output: ok   buf_print and alloc_print
 // #output: ok   parse_int
-// #output: ok   parse_f64
+// #output: ok   parse_float
 // #output: 6 passed
 import std.io;
 import std.core.fmt;
@@ -82,12 +82,12 @@ test "parse_int" {
     try #expect_error(error.invalid_number, fmt.parse_int(i32, "0b2", 0));
 }
 
-test "parse_f64" {
-    try #expect((fmt.parse_f64("3.25") catch return error.invalid_number) == 3.25);
-    try #expect((fmt.parse_f64("-1e3") catch return error.invalid_number) == -1000);
-    try #expect((fmt.parse_f32("0.1") catch return error.invalid_number) == 0.1);
-    try #expect((fmt.parse_f64("inf") catch return error.invalid_number) > 1e308);
-    try #expect_error(error.invalid_number, fmt.parse_f64(" 1"));
-    try #expect_error(error.invalid_number, fmt.parse_f64("0x10"));
-    try #expect_error(error.invalid_number, fmt.parse_f64("1e"));
+test "parse_float" {
+    try #expect((fmt.parse_float(f64, "3.25") catch return error.invalid_number) == 3.25);
+    try #expect((fmt.parse_float(f64, "-1e3") catch return error.invalid_number) == -1000);
+    try #expect((fmt.parse_float(f32, "0.1") catch return error.invalid_number) == 0.1);
+    try #expect((fmt.parse_float(f64, "inf") catch return error.invalid_number) > 1e308);
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, " 1"));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, "0x10"));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, "1e"));
 }

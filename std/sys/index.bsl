@@ -6,6 +6,7 @@
 import std.core.fmt;
 
 pub import .posix;
+pub import .win32; // 只给 *.windows.bsl 用
 
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
 

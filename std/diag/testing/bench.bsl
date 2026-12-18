@@ -47,7 +47,7 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     defer arena.deinit();
     const al = arena.allocator();
     var budget_s: f64 = 0.5;
-    if (process.env_var(al, "BASALT_BENCH_TIME") catch null) |s| budget_s = fmt.parse_f64(s) catch budget_s;
+    if (process.env_var(al, "BASALT_BENCH_TIME") catch null) |s| budget_s = fmt.parse_float(f64, s) catch budget_s;
     var dir: []const u8 = "basalt-out/bench";
     var save: ?[]const u8 = null;
     var against: []const u8 = "last";
@@ -60,7 +60,7 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     defer options.deinit(al);
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg.starts_with("--time=")) {
-            budget_s = fmt.parse_f64(arg["--time=".len..]) catch budget_s;
+            budget_s = fmt.parse_float(f64, arg["--time=".len..]) catch budget_s;
         } else if (arg.starts_with("--bench-dir=")) {
             dir = arg["--bench-dir=".len..];
         } else if (arg.starts_with("--save=")) {

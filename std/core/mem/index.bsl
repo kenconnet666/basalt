@@ -173,6 +173,12 @@ pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
     return #bit_cast(T, v);
 }
 
+// b 里从 off 起的一个 T（按 order）：二进制格式按偏移读字段；越界在 debug 档停下（切片查），release 档不查
+@inline(.always)
+pub fn int_at(T: type, b: []const u8, off: usize, comptime order: Endian) T {
+    return read(T, b[off .. off + #bits(T) / 8].ptr, order);
+}
+
 // 文件头等输入决定字节序时，先按本机读一次，再按需交换。
 @inline(.always)
 pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
@@ -199,6 +205,14 @@ pub fn bytes_of(T: type, x: T, comptime order: Endian) [#bits(T) / 8]u8 {
     var b: [#bits(T) / 8]u8 = undefined;
     write(T, &b, x, order);
     return b;
+}
+
+// b 里从 off 起到第一个 0 之前的那段（没有 0 就到结尾，off 越过结尾是空的）：二进制格式（ELF、DWARF、PDB、Mach-O、tar）里以 0 结尾的名字
+pub fn cstr_at(b: []const u8, off: usize) []const u8 {
+    if (off >= b.len) return "";
+    var e = off;
+    while (e < b.len and b[e] != 0) e += 1;
+    return b[off..e];
 }
 
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）

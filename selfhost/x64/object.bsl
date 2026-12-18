@@ -879,18 +879,15 @@ const Buf = struct {
     }
 
     fn word(self: *Buf, v: u16) void {
-        const raw = mem.bytes_of(u16, v, .little);
-        self.list.append_slice(&raw);
+        self.list.append_int(u16, v, .little);
     }
 
     fn dword(self: *Buf, v: u32) void {
-        const raw = mem.bytes_of(u32, v, .little);
-        self.list.append_slice(&raw);
+        self.list.append_int(u32, v, .little);
     }
 
     fn qword(self: *Buf, v: u64) void {
-        const raw = mem.bytes_of(u64, v, .little);
-        self.list.append_slice(&raw);
+        self.list.append_int(u64, v, .little);
     }
 
     fn set32(self: *Buf, at: u32, v: u32) void {

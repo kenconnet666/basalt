@@ -32,7 +32,7 @@ pub const MachO = struct {
     // 段名 + 节名（"__DWARF" "__debug_info"）取内容；没有是空的
     pub fn section(self: *const MachO, segment: []const u8, name: []const u8) []const u8 {
         for s in self.sections {
-            if (cstr(&s.segment) != segment or cstr(&s.name) != name) continue;
+            if (mem.cstr_at(&s.segment, 0) != segment or mem.cstr_at(&s.name, 0) != name) continue;
             const off = s.offset as usize;
             if (off > self.data.len or s.size > (self.data.len - off) as u64) return "";
             return self.data[off .. off + s.size as usize];
@@ -62,12 +62,12 @@ pub const MachO = struct {
             const sect = self.data[at + 5] as usize;
             if (sect == 0 or sect > self.sections.len) continue;
             const s = &self.sections[sect - 1];
-            if (cstr(&s.segment) != "__TEXT") continue;
+            if (mem.cstr_at(&s.segment, 0) != "__TEXT") continue;
             const value = u64_at(self.data, at + 8) catch return null;
             if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start)) continue;
             const name_at = (u32_at(self.data, at) catch return null) as usize;
             if (name_at >= self.strsize) continue;
-            var name = cstr(self.data[strings + name_at .. strings + self.strsize as usize]);
+            var name = mem.cstr_at(self.data[strings + name_at .. strings + self.strsize as usize], 0);
             if (name.len == 0) continue;
             if (name[0] == '_') name = name[1..];
             start = value;
@@ -91,12 +91,6 @@ pub const MachO = struct {
         };
     }
 };
-
-fn cstr(b: []const u8) []const u8 {
-    var e: usize = 0;
-    while (e < b.len and b[e] != 0) e += 1;
-    return b[0..e];
-}
 
 fn u32_at(b: []const u8, off: usize) !u32 {
     if (off + 4 > b.len) return error.bad_macho;
@@ -132,7 +126,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
             for k in [0..16) { seg[k] = data[at + 8 + k]; }
             const vmaddr = try u64_at(data, at + 24);
             const nsects = (try u32_at(data, at + 64)) as usize;
-            if (cstr(&seg) == "__TEXT") {
+            if (mem.cstr_at(&seg, 0) == "__TEXT") {
                 out.text_vmaddr = vmaddr;
                 out.text_size = try u64_at(data, at + 32);
             }
@@ -167,14 +161,9 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
 import std.core.testing;
 import std.core.collections.{List, RawList};
 
-fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) void {
-    const raw = mem.bytes_of(u32, v, .little);
-    o.append_slice(a, &raw);
-}
-
-fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) void {
-    const raw = mem.bytes_of(u64, v, .little);
-    o.append_slice(a, &raw);
+// 小端写一个 T（宽度跟着类型：put(o, a, u32, x)）
+fn put(o: *RawList(u8), a: mem.Allocator, T: type, v: T) void {
+    o.append_int(a, T, v, .little);
 }
 
 fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {
@@ -183,12 +172,12 @@ fn put_name(o: *RawList(u8), a: mem.Allocator, s: []const u8) void {
 
 // nlist_64：名字在字符串表里的偏移、类型、所在的节（这里都是第一个节 __text）、n_desc、值
 fn put_sym(o: *RawList(u8), a: mem.Allocator, strx: u32, kind: u8, value: u64) void {
-    put32(o, a, strx);
+    put(o, a, u32, strx);
     o.push(a, kind);
     o.push(a, 1);
     o.push(a, 0);
     o.push(a, 0);
-    put64(o, a, value);
+    put(o, a, u64, value);
 }
 
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
@@ -198,69 +187,69 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     var f: RawList(u8) = .{};
     defer f.deinit(a);
     // 头：魔数、cputype（arm64）、subtype、filetype、ncmds、sizeofcmds、flags、保留
-    put32(&f, a, 0xfeedfacf);
-    put32(&f, a, 0x0100000c);
-    put32(&f, a, 0);
-    put32(&f, a, 2);
-    put32(&f, a, 4); // __TEXT、__DWARF 两个段 + UUID + 符号表
-    put32(&f, a, 72 + 80 + 72 + 80 + 24 + 24);
-    put32(&f, a, 0);
-    put32(&f, a, 0);
+    put(&f, a, u32, 0xfeedfacf);
+    put(&f, a, u32, 0x0100000c);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 2);
+    put(&f, a, u32, 4); // __TEXT、__DWARF 两个段 + UUID + 符号表
+    put(&f, a, u32, 72 + 80 + 72 + 80 + 24 + 24);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 0);
     // 内容放在最后：偏移先算好（头 32 + 命令 352 = 384）："ABCD"，然后 3 个 nlist_64，然后字符串表
     const body_at: u32 = 32 + 72 + 80 + 72 + 80 + 24 + 24;
     // __TEXT 段：一个节 __text
-    put32(&f, a, 0x19);
-    put32(&f, a, 72 + 80);
+    put(&f, a, u32, 0x19);
+    put(&f, a, u32, 72 + 80);
     put_name(&f, a, "__TEXT");
-    put64(&f, a, 0x100000000); // vmaddr
-    put64(&f, a, 0x4000);
-    put64(&f, a, 0);
-    put64(&f, a, 0x4000);
-    put32(&f, a, 5);
-    put32(&f, a, 5);
-    put32(&f, a, 1);
-    put32(&f, a, 0);
+    put(&f, a, u64, 0x100000000); // vmaddr
+    put(&f, a, u64, 0x4000);
+    put(&f, a, u64, 0);
+    put(&f, a, u64, 0x4000);
+    put(&f, a, u32, 5);
+    put(&f, a, u32, 5);
+    put(&f, a, u32, 1);
+    put(&f, a, u32, 0);
     put_name(&f, a, "__text");
     put_name(&f, a, "__TEXT");
-    put64(&f, a, 0x100000400);
-    put64(&f, a, 16);
-    put32(&f, a, 0x400);
-    put32(&f, a, 2);
-    put32(&f, a, 0);
-    put32(&f, a, 0);
-    put32(&f, a, 0x80000400);
-    put32(&f, a, 0);
-    put32(&f, a, 0);
-    put32(&f, a, 0);
+    put(&f, a, u64, 0x100000400);
+    put(&f, a, u64, 16);
+    put(&f, a, u32, 0x400);
+    put(&f, a, u32, 2);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 0x80000400);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 0);
+    put(&f, a, u32, 0);
     // __DWARF 段：一个节 __debug_info，内容 4 个字节 "ABCD"
-    put32(&f, a, 0x19);
-    put32(&f, a, 72 + 80);
+    put(&f, a, u32, 0x19);
+    put(&f, a, u32, 72 + 80);
     put_name(&f, a, "__DWARF");
-    put64(&f, a, 0x100010000);
-    put64(&f, a, 4);
-    put64(&f, a, body_at);
-    put64(&f, a, 4);
-    put32(&f, a, 7);
-    put32(&f, a, 3);
-    put32(&f, a, 1);
-    put32(&f, a, 0);
+    put(&f, a, u64, 0x100010000);
+    put(&f, a, u64, 4);
+    put(&f, a, u64, body_at);
+    put(&f, a, u64, 4);
+    put(&f, a, u32, 7);
+    put(&f, a, u32, 3);
+    put(&f, a, u32, 1);
+    put(&f, a, u32, 0);
     put_name(&f, a, "__debug_info");
     put_name(&f, a, "__DWARF");
-    put64(&f, a, 0x100010000);
-    put64(&f, a, 4);
-    put32(&f, a, body_at);
-    for _ in [0..7) { put32(&f, a, 0); }
+    put(&f, a, u64, 0x100010000);
+    put(&f, a, u64, 4);
+    put(&f, a, u32, body_at);
+    for _ in [0..7) { put(&f, a, u32, 0); }
     // UUID
-    put32(&f, a, 0x1b);
-    put32(&f, a, 24);
+    put(&f, a, u32, 0x1b);
+    put(&f, a, u32, 24);
     for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)); }
     // 符号表：__text 里的 _start（0x400）、_tramp（0x408），一条调试用的 stab
-    put32(&f, a, 0x2);
-    put32(&f, a, 24);
-    put32(&f, a, body_at + 4);
-    put32(&f, a, 3);
-    put32(&f, a, body_at + 4 + 48);
-    put32(&f, a, 20);
+    put(&f, a, u32, 0x2);
+    put(&f, a, u32, 24);
+    put(&f, a, u32, body_at + 4);
+    put(&f, a, u32, 3);
+    put(&f, a, u32, body_at + 4 + 48);
+    put(&f, a, u32, 20);
     for c in "ABCD" { f.push(a, c); }
     put_sym(&f, a, 1, 0x0f, 0x100000400);
     put_sym(&f, a, 8, 0x0f, 0x100000408);

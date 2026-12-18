@@ -37,6 +37,11 @@ pub const ArenaList(T: type) = struct {
         self.inner.append_slice(self.arena.allocator(), xs);
     }
 
+    // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
+    pub fn append_int(self: *Self, I: type, v: I, comptime order: mem.Endian) void {
+        self.inner.append_int(self.arena.allocator(), I, v, order);
+    }
+
     pub fn insert(self: *Self, i: usize, x: T) void {
         self.inner.insert(self.arena.allocator(), i, x);
     }

@@ -7,6 +7,7 @@ import ..sym.unwind;
 import ..sym.pe;
 import ..sym.pdb.{Pdb, Spot};
 import ..sym.symbolizer_os.{os_read_file};
+import std.sys.win32;
 
 extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
 extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
@@ -31,7 +32,6 @@ extern fn CloseHandle(h: isize) i32;
 extern fn GetFinalPathNameByHandleW(h: isize, out: [*]u16, n: u32, flags: u32) u32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*anyopaque) i32;
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
 extern fn DebugActiveProcessStop(pid: u32) i32;
@@ -62,12 +62,14 @@ fn wr64(b: []u8, at: usize, v: u64) void {
     mem.write(u64, b[at..].ptr, v, .little);
 }
 
+// UTF-16、以 0 结尾；给的是整段分配（mem.free 要原来的长度：以前给转换后的长度，路径里有非 ASCII 时放错长度）
 fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
     const w = mem.alloc(a, u16, s.len + 1);
-    const n = MultiByteToWideChar(65001, 0, s.ptr, s.len as i32, w.ptr, (s.len) as i32);
-    if (n < 0) return null;
-    w[n as usize] = 0;
-    return w[0 .. (n as usize) + 1];
+    _ = win32.wide_z(w, s) ?? {
+        mem.free(a, w);
+        return null;
+    };
+    return w;
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
