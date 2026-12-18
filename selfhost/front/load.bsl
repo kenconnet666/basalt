@@ -538,6 +538,12 @@ pub const Program = struct {
         return self.arena.allocator();
     }
 
+    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
+    pub fn corpus_dir(self: *const Program, a: mem.Allocator, unit: u32, name: []const u8) []const u8 {
+        const dir = self.packages.items[self.units.items[unit].package].dir;
+        return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name)}");
+    }
+
     fn err(self: *Program, code: []const u8, file: []const u8, begin: u32, end: u32, message: []const u8) void {
         self.diags.push(self.al(), .{ .code, .file, .begin, .end, .message });
     }

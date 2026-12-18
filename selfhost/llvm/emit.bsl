@@ -32,27 +32,16 @@ import basalt.abi.cconv;
 import .cabi;
 import .debug;
 import .bir;
-import .ops as codegen_ops;
-import basalt.bir.ir as birir;
-import basalt.bir.lower as birlower;
-import basalt.bir.verify as birverify;
 import basalt.x64.object as x64object;
 import basalt.x64.select as x64select;
 import basalt.x64.data as x64data;
-import basalt.x64.assembler as x64asm;
-import basalt.x64.encode as x64encode;
 import basalt.x64.centry as x64centry;
+import basalt.x64.unit as x64unit;
 import .intrinsics;
 import .coverage;
 import basalt.platform.target as platform;
 
 const Type = types.Type;
-
-// 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
-pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
-    const dir = prog.packages.items[prog.units.items[unit].package].dir;
-    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name)}");
-}
 
 // ---------------------------------------------------------------- 载库
 
@@ -200,9 +189,7 @@ const X64Fn = struct { func: *llvm.Value, external: bool };
 
 // 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
 fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
-    const e = ctx as *Emitter;
-    if (f.is_export and !f.naked and !f.is_extern) return fmt.alloc_print(e.names.allocator(), $"{f.symbol}.impl");
-    return f.symbol;
+    return x64unit.callee_symbol((ctx as *Emitter).names.allocator(), f);
 }
 
 fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
@@ -238,43 +225,6 @@ fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     var n: usize = 0;
     const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
     return mem.dupe(e.names.allocator(), u8, name[0..n]);
-}
-
-// 接口的函数表：同 ops.iface_value（linkonce_odr，哪个模块用就放一份）
-fn x64_iface_table(ctx: *anyopaque, table: []const u8, slots: []const ?*hir.Function) []const u8 {
-    const e = ctx as *Emitter;
-    const g = codegen_ops.iface_value(e, null, table, slots).b.!;
-    e.api.set_linkage(g, .weak_odr); // linkonce_odr 的没人用（LLVM 那边）时会删掉；weak_odr 一样按 COMDAT 只留一份、不删
-    return table;
-}
-
-// 错误名的表：每个模块各有一份（内容一样），自己的后端引用时改成 weak_odr 的 hidden 符号，链接时只留一份
-fn x64_error_table(ctx: *anyopaque) []const u8 {
-    const e = ctx as *Emitter;
-    const g = e.error_slices();
-    if (e.api.get_linkage(g) != .weak_odr) {
-        e.api.set_linkage(g, .weak_odr); // 同上：LLVM 那边没人用时 linkonce_odr 的会删掉
-        e.own_symbol(g);
-        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, "bs.error_slices"));
-    }
-    return "bs.error_slices";
-}
-
-// 按编号的 C 字符串表（bs_expect_error 这些打错误名用，内容同 error_names）：另起一份大家共用的（weak_odr + COMDAT）。
-// 不改 bs.error_names 本身的链接属性：它是模块内部的，测试表、main 的初值都指着它，改成共用的以后 lld 挑走别的模块那份时这些指针就悬空了
-fn x64_error_cstrings(ctx: *anyopaque) []const u8 {
-    const e = ctx as *Emitter;
-    const name: [*:0]const u8 = "bs.error_cstrings";
-    if (e.api.get_named_global(e.m, name) == null) {
-        const init = e.api.get_initializer(e.error_names()).!;
-        const g = e.api.add_global(e.m, e.api.type_of(init), name);
-        e.api.set_initializer(g, init);
-        e.api.set_global_constant(g, 1);
-        e.api.set_linkage(g, .weak_odr);
-        e.own_symbol(g);
-        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, name));
-    }
-    return "bs.error_cstrings";
 }
 
 fn x64_error_names(ctx: *anyopaque) []const []const u8 {
@@ -538,18 +488,12 @@ pub const Emitter = struct {
         return c.dupe_z(self.names.allocator(), s).ptr;
     }
 
-    // 错误的编号：整个程序用到的名字排好序从 1 起（同 C++ 的 Program::error_code；0 是没错）
+    // 错误的编号（World.numbered_errors：按名字排好序从 1 起，0 是没错）
     fn number_errors(self: *Emitter) void {
-        var names = List([]const u8).init(self.a);
-        var it = self.w.error_names.iter();
-        while (it.next()) |n| names.push(n);
-        names.items.sort_by(less_name);
-        for n, i in names.items, [0..) { self.error_codes.put(self.a, n, (i + 1) as u16); }
-        const list = mem.alloc(self.names.allocator(), []const u8, names.items.len + 1);
-        list[0] = "";
-        for n, i in names.items, [0..) { list[i + 1] = n; }
-        self.error_list = list;
-        names.deinit();
+        self.error_list = self.w.numbered_errors(self.names.allocator());
+        for n, i in self.error_list, [0..) {
+            if (i != 0) self.error_codes.put(self.a, n, i as u16);
+        }
     }
 
     pub fn error_code(self: *Emitter, name: []const u8) u16 {
@@ -1096,7 +1040,7 @@ pub const Emitter = struct {
     // 语料文件夹、标签）交给 bs_test_main（std.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
     // 或 bs_bench_main（std.core.diag.bench：采样、统计、和基线比）
     fn test_main(self: *Emitter) void {
-        const rows = self.test_rows();
+        const rows = x64unit.test_rows(&self.names, self.w, self.opts.benches, self, x64_where);
         if (self.tests_x64(rows)) return;
         const api = self.api;
         const p = self.ptr_t();
@@ -1128,35 +1072,12 @@ pub const Emitter = struct {
         self.func = null;
     }
 
-    // 测试表的行（两个后端共用）：这一档（测试 / 基准）的测试块，按出现的先后
-    fn test_rows(self: *Emitter) []const x64data.TestRow {
-        var rows = self.names.list(x64data.TestRow); // 跟着 Emitter 的 arena 走
-        for f in self.w.functions.items {
-            const t = f.test_decl ?? continue;
-            if (t.is_bench != self.opts.benches) continue;
-            _ = self.declare(f);
-            const plain = t.table == null and !t.is_fuzz;
-            var tags = self.names.list(u8); // @tag 的名字，逗号分开
-            for at in t.attrs {
-                if (at.name != "tag") continue;
-                for x in at.args {
-                    if (x.data != .enum_lit) continue;
-                    if (tags.len() > 0) tags.push(',');
-                    tags.append_slice(x.data.enum_lit);
-                }
-            }
-            const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
-            rows.push(.{ .name = t.name, .plain = if (plain) f else null, .file = self.path_of(span), .line = self.line(span), .table = if (t.table != null) f else null, .cases = f.test_cases, .fuzz = if (t.is_fuzz) f else null, .corpus = if (t.is_fuzz) self.corpus_dir(f.unit, t.name) else null, .tags = tags.items() });
-        }
-        return rows.items();
-    }
-
     fn fn_or_null(self: *Emitter, f: ?*hir.Function) *llvm.Value {
         return if (f) |g| self.declare(g).func else self.null_ptr();
     }
 
     fn corpus_dir(self: *Emitter, unit: u32, name: []const u8) []const u8 {
-        return corpus_of(self.names.allocator(), self.w.prog, unit, name);
+        return self.w.prog.corpus_dir(self.names.allocator(), unit, name);
     }
 
     // basalt fuzz：没有 main（libFuzzer 自己带），生成它要的两个函数（同 C++ 版）——
@@ -1985,7 +1906,6 @@ pub const Emitter = struct {
     // 自己的后端（toolchain.md 第 3 节的 ⑤）：HIR → BIR → x86-64 的机器码进 xm；收不了的记下原因、照旧走 LLVM
     fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
         if (f.is_extern) return false;
-        if (f.naked) return self.naked_x64(xm, f, info);
         // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
         if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| { // 逗号分开的几个：带哪个都行
             var hit = false;
@@ -1998,121 +1918,22 @@ pub const Emitter = struct {
         }
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const al = arena.allocator();
-        var note: []const u8 = "";
-        const bf = birlower.lower(al, f, self.w.types, self.opts.checks, &note, self.cov != null) catch {
-            self.x64_fallback(f, "BIR");
-            return false;
-        };
-        var culprit: ?birir.Id = null;
-        const order = birverify.verify(&bf, &culprit) catch {
-            self.x64_fallback(f, "BIR");
-            return false;
-        };
         var why: []const u8 = "";
         const env = self.x64_env(xm);
-        const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
-        x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
+        const done = if (f.naked) x64unit.naked(&arena, env, f, &why) else x64unit.define(&arena, env, self.w, f, self.cov != null, &why);
+        done catch {
             self.x64_fallback(f, why);
             return false;
         };
         self.x64_count += 1;
-        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64: {f.symbol}")); // 先拼好再整行写：几个线程同时打时不交错
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
-        self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
+        self.x64_fns.push(self.a, .{ .func = info.func, .external = f.naked or self.external(f) });
         return true;
-    }
-
-    // @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，自己的汇编器编（x64/assembler.bsl 的整段汇编：.seh_*、.cfi_undefined 这些伪指令），
-    // 没有序言尾声；操作数只认函数（{0:P} 打出它的符号名）。收不了的（.pushsection 的数据、别的伪指令）照旧走 LLVM
-    fn naked_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
-        var arena = mem.Arena.init(self.a);
-        defer arena.deinit();
-        const al = arena.allocator();
-        var code = x64encode.Asm.init(&arena);
-        var whole = x64asm.Whole.init(&arena);
-        var assembler = x64asm.Assembler.init(&arena, &code, |name| => xm.symbol(name));
-        assembler.whole = &whole;
-        const body = f.body ?? return false;
-        for st in body.stmts.items {
-            if (st.data != .expr or st.data.expr.data != .asm) {
-                self.x64_fallback(f, "naked: a statement that isn't #asm");
-                return false;
-            }
-            const a = st.data.expr.data.asm;
-            const text = self.naked_template(al, a) ?? {
-                self.x64_fallback(f, "naked: asm operand");
-                return false;
-            };
-            assembler.text(text) catch {
-                self.x64_fallback(f, assembler.reason);
-                return false;
-            };
-        }
-        code.finish() catch {
-            self.x64_fallback(f, "naked: label");
-            return false;
-        };
-        const decl = x64_where(self, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
-        // .pushsection 的数据块：照节名、标志定种类（.tls 开头的是线程局部的、带 w 的可写），标签定义成符号（.globl 的是全局的）
-        for b, k in whole.blocks.items(), [0..) {
-            const kind: x64object.DataKind = if (b.name.starts_with(".tls")) .tdata else if (b.flags.index_of_byte('w') != null) .data else if (b.addrs.len() != 0) .relro else .rodata;
-            const sec = xm.data_section(kind, b.name, null);
-            var relocs = arena.list(x64object.DataReloc);
-            for r in b.addrs.items() { relocs.push(.{ .offset = r.offset, .symbol = xm.symbol(r.name) }); }
-            const base_name = fmt.alloc_print(al, $"{f.symbol}.data.{k}");
-            const blk = xm.define_data(base_name, false, sec, b.bytes.items(), b.bytes.len() as u64, 8, relocs.items());
-            const base = xm.symbols.items()[blk].value;
-            for l in b.labels.items() { _ = xm.define_label(l.name, whole.globals.get(l.name) != null, sec, base + l.offset); }
-        }
-        var unwind = x64object.NakedUnwind{ .seh = whole.seh, .prolog_end = whole.prolog_end, .cfi_undefined_rip = whole.cfi_undefined_rip, .allocs = whole.allocs.items() };
-        if (whole.handler) |h| unwind.handler = xm.symbol(h);
-        xm.add_naked(f.symbol, true, &code, unwind, decl.file, decl.line);
-        self.x64_count += 1;
-        self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
-        self.x64_fns.push(self.a, .{ .func = info.func, .external = true });
-        return true;
-    }
-
-    // 裸函数的 #asm 模板：$$ 是 $；$N、${N:P} 换成第 N 个操作数（函数：它的符号名）
-    fn naked_template(self: *Emitter, al: mem.Allocator, a: hir.Asm) ?[]const u8 {
-        var out = RawList(u8){};
-        var i: usize = 0;
-        const t = a.template;
-        while (i < t.len) {
-            if (t[i] != '$') {
-                out.push(al, t[i]);
-                i += 1;
-                continue;
-            }
-            if (i + 1 < t.len and t[i + 1] == '$') {
-                out.push(al, '$');
-                i += 2;
-                continue;
-            }
-            var j = i + 1;
-            var num: []const u8 = "";
-            if (j < t.len and t[j] == '{') {
-                const close = t[j..].index_of_byte('}') ?? return null;
-                const inside = t[j + 1 .. j + close];
-                num = if (inside.index_of_byte(':')) |colon| inside[0..colon] else inside;
-                j += close + 1;
-            } else {
-                const start = j;
-                while (j < t.len and t[j] >= '0' and t[j] <= '9') j += 1;
-                num = t[start..j];
-            }
-            const k = fmt.parse_int(usize, num, 10) catch return null;
-            if (k >= a.args.len or a.args[k].data != .fn_ref) return null;
-            out.append_slice(al, x64_callee(self, a.args[k].data.fn_ref));
-            i = j;
-        }
-        return out.to_owned_slice(al);
     }
 
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
     fn x64_env(self: *Emitter, xm: *x64object.Module) x64select.Env {
-        return x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .cconv = cabi.cx(self), .error_cstrings = x64_error_cstrings, .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+        return x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
     }
 
     // 这个模块的全局变量先试自己的后端（x64/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
@@ -2201,10 +2022,6 @@ pub const RtFn = struct { func: *llvm.Value, ty: *llvm.Type };
 
 const attribute_function_index: u32 = ~(0 as u32); // LLVMAttributeFunctionIndex
 const fast_math_all: u32 = 0x7F; // LLVMFastMathAll（C 头文件里是没有名字的枚举，生成器不收）
-
-fn less_name(x: *const []const u8, y: *const []const u8) bool {
-    return mem.less(x.*, y.*);
-}
 
 // *fn 类型（或者 ?*fn）指着的签名：按 C 的约定调
 pub fn fn_sig(t: *Type) ?*Type {

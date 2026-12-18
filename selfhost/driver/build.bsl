@@ -36,6 +36,7 @@ import basalt.cinterop.cheader;
 import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
 import basalt.x64.object as x64object;
+import basalt.x64.unit as x64unit;
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
 import std.core.collections.{HashMap};
@@ -651,7 +652,7 @@ const Builder = struct {
         if (self.fuzz_target) |f| {
             const t = f.test_decl.!;
             r.fuzz_name = mem.dupe(a, u8, t.name);
-            r.fuzz_corpus = mem.dupe(a, u8, emit.corpus_of(self.al(), &self.p, f.unit, t.name));
+            r.fuzz_corpus = mem.dupe(a, u8, self.p.corpus_dir(self.al(), f.unit, t.name));
         }
         if (self.opts.hot) hot_info(a, &r, &self.p, &self.w, self.on_reload);
         if (self.opts.coverage) {
@@ -1008,6 +1009,41 @@ fn work_loop(work: *Work) void {
     if (own) work.tr.ext.!.time_trace_thread_end();
 }
 
+// debug 档的模块整个交给自己的后端（x64/unit.bsl），不建 LLVM 模块：要 LLVM 那边的东西（插桩、覆盖率、PGO、热重载、看 IR / BIR、模糊测试、
+// 二分查错的 BASALT_X64_ONLY / SKIP）时不走这条
+fn whole_x64(work: *const Work) bool {
+    const opts = work.opts;
+    if (!work.x64 or opts.emit_llvm or opts.bir or opts.coverage or opts.pgo_gen or c.span(work.pgo.data).len != 0 or opts.hot or opts.dump_ir or opts.o2_again) return false;
+    if (opts.on_module != null or work.remarks != null or work.fuzz_target != null or opts.sanitize != 0) return false;
+    const al = work.a;
+    return (process.env_var(al, "BASALT_X64_ONLY") catch null) == null and (process.env_var(al, "BASALT_X64_SKIP") catch null) == null;
+}
+
+// 自己的后端出整个模块的目标文件：收不了的（原因在 BASALT_X64_LIST=1 时打出来）给 null，照旧走 LLVM（按函数混用）
+fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
+    const opts = work.opts;
+    const path = work.w.prog.units.items[unit].path;
+    var xarena = mem.Arena.init(work.a);
+    defer xarena.deinit();
+    var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
+    var count: u32 = 0;
+    var why: []const u8 = "";
+    work.tr.begin(al, "emit x64", "");
+    const done = x64unit.emit(&xarena, work.w, unit, .{ .checks = true, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches }, &xmod, &count, &why);
+    work.tr.end();
+    done catch {
+        if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
+        return null;
+    };
+    work.x64_counts[unit] = count;
+    const xo = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[unit].prefix}.x64.o");
+    io.write_atomic(io.blocking(), al, xo, xmod.write()) catch {
+        io.eprintln($"error: can't write {xo}");
+        return null;
+    };
+    return xo;
+}
+
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
 // obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
 fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8) ?[]const u8 {
@@ -1015,6 +1051,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const api = &work.l.api;
     const w = work.w;
     const opts = work.opts;
+    if (whole_x64(work)) {
+        if (x64_module(work, al, unit)) |xo| return xo;
+    }
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;

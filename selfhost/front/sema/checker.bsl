@@ -414,7 +414,7 @@ pub const World = struct {
     functions: RawList(*hir.Function) = .{}, // 要生成的函数（定了签名的）
     globals: RawList(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
-    error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 llvm/emit.bsl 排；同 C++ 的 W.errors）
+    error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（numbered_errors；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
@@ -457,6 +457,19 @@ pub const World = struct {
     // 记下用到的错误名（error.x、错误集里列的、switch 的分支、#expect 的 expect_failed）
     pub fn note_error(self: *World, name: []const u8) void {
         _ = self.error_names.put(self.a, name);
+    }
+
+    // 按编号排的错误名：用到的名字排好序从 1 起（[0] 空着，0 是没错；同 C++ 的 Program::error_code）。两个后端生成时各取一份
+    pub fn numbered_errors(self: *const World, a: mem.Allocator) [][]const u8 {
+        var names = RawList([]const u8){};
+        defer names.deinit(a);
+        var it = self.error_names.iter();
+        while (it.next()) |n| names.push(a, n);
+        names.items.sort_by(|x, y| => mem.less(x.*, y.*));
+        const list = mem.alloc(a, []const u8, names.items.len + 1);
+        list[0] = "";
+        for n, i in names.items, [0..) { list[i + 1] = n; }
+        return list;
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
