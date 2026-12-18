@@ -1,6 +1,7 @@
 // 自己的后端出的一个模块的目标文件：函数的机器码都接在 .text 里，字符串常量在 .rodata，符号、重定位，
-// 写成 ELF（Linux：带 .eh_frame）或 COFF（Windows：带 .pdata / .xdata）。没有调试信息（以后接 selfhost/object 的 DWARF / CodeView）。
-// 函数的帧都是同一个样子（select.bsl）：push rbp；mov rbp, rsp；sub rsp, N …… 尾声 leave；ret，展开信息照它写。
+// 写成 ELF（Linux：带 .eh_frame、DWARF 5 的行号）或 COFF（Windows：带 .pdata / .xdata、CodeView 的行号）。
+// 函数的帧都是同一个样子（select.bsl）：push rbp；mov rbp, rsp；sub rsp, N …… 尾声 leave；ret（Windows 是 lea rsp, [rbp]；pop rbp；ret），
+// 展开信息照它写。
 import std.core.mem;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
 import std.diag.sym.dwarf_write as dw;
@@ -153,6 +154,15 @@ pub const Module = struct {
         return out.items();
     }
 
+    // 要写进符号表的：定义了的，和有重定位引用的外部符号（finish 去掉了死函数的重定位，它们引用的外部符号也不留：
+    // lld-link 对符号表里每个找不到的外部符号都报错，不管有没有人引用）
+    fn kept(self: *Module) []bool {
+        const out = mem.alloc(self.arena.allocator(), bool, self.symbols.len());
+        for sym, i in self.symbols.items(), [0..) { out[i] = sym.defined; }
+        for r in self.relocs.items() { out[r.symbol] = true; }
+        return out;
+    }
+
     pub fn write(self: *Module) []u8 {
         return if (self.windows) self.write_coff() else self.write_elf();
     }
@@ -190,7 +200,8 @@ pub const Module = struct {
         // 全局的从哪个下标开始（.symtab 的 sh_info）：空的、节符号、本地的以后
         var first_global: u32 = 1;
         for sec in section_syms { first_global += if (sec != 0) 1 else 0; }
-        for s in self.symbols.items() { first_global += if (s.global) 0 else 1; }
+        const keep = self.kept();
+        for s, i in self.symbols.items(), [0..) { first_global += if (s.global or !keep[i]) 0 else 1; }
         const section_index = mem.alloc(a, u32, 3);
         for sec, k in section_syms, [0..) {
             section_index[k] = 0;
@@ -206,7 +217,7 @@ pub const Module = struct {
         }
         for pass in [0..2) {
             for s, i in self.symbols.items(), [0..) {
-                if (s.global != (pass == 1)) continue;
+                if (s.global != (pass == 1) or !keep[i]) continue;
                 index[i] = next;
                 next += 1;
                 var name: u32 = 0;
@@ -402,13 +413,317 @@ pub const Module = struct {
         eh.dword(0); // 结尾
     }
 
-    // ------------------------------------------------------------ COFF（AMD64）：还没做（Windows 的函数先都走 LLVM）
+    // ------------------------------------------------------------ COFF（AMD64；同 LLVM 的 x86_64-windows 目标文件）
+    // 节：.text、.rdata（字符串）、.xdata（展开信息）、.pdata（每个函数一条：起止、展开信息）、.debug$S（CodeView：函数和行号）。
+    // COFF 的重定位不带加数，加数写在要改的位置上：REL32 是相对字段后面的（ELF 的 pc32 相对字段本身，差 4）。
 
     fn write_coff(self: *Module) []u8 {
+        const a = self.arena.allocator();
+        const fns = self.fns.items();
+        var text = mem.dupe(a, u8, self.text.items());
+        // 节号（从 1 起）和节的内容
+        var secs = self.arena.list(CoffSection);
+        secs.push(.{ .name = ".text", .body = text, .flags = 0x60500020 }); // 代码、可执行、可读、16 对齐
+        secs.push(.{ .name = ".rdata", .body = self.rodata.items(), .flags = 0x40100040 }); // 初始化的数据、可读、1 对齐
+        // 符号表：每个节一个节符号（带一条辅助记录），再是函数和外部的符号；字符串常量按 .rdata 的节符号加偏移引用
+        const n = self.symbols.len();
+        const index = mem.alloc(a, u32, n);
+        // .text 的重定位
+        var text_rel = Buf.init(self.arena);
+        var text_rel_n: u32 = 0;
+        // .xdata、.pdata
+        var xdata = Buf.init(self.arena);
+        var pdata = Buf.init(self.arena);
+        var pdata_rel = Buf.init(self.arena);
+        var pdata_rel_n: u32 = 0;
+        const xdata_at = 2 as u32; // 下标（0 起）：.text、.rdata、.xdata、.pdata
+        // 先排好符号的下标：节符号各占两格（本身和辅助记录）
+        const lines = self.has_lines();
+        const section_count: u32 = if (lines) 5 else 4;
+        var next: u32 = section_count * 2;
+        const keep = self.kept();
+        for sym, i in self.symbols.items(), [0..) {
+            if (!keep[i]) continue;
+            if (sym.section == .rodata and sym.defined) {
+                index[i] = 1 * 2; // .rdata 的节符号，偏移写进要改的位置
+                continue;
+            }
+            index[i] = next;
+            next += 1;
+        }
+        for r in self.relocs.items() {
+            const sym = self.symbols.items()[r.symbol];
+            var addend = r.addend;
+            if (sym.section == .rodata and sym.defined) addend += sym.value as i64;
+            const kind: u16 = switch (r.kind) {
+                .abs64 => 1, // ADDR64
+                .pc32, .plt32 => 4, // REL32
+                .secrel32 => 0xB, // SECREL
+                .tpoff32 => 0xB, // Windows 上不会有（线程局部变量走 tls_windows）
+            };
+            switch (r.kind) {
+                .abs64 => mem.write(u64, text.ptr + r.offset, #bit_cast(u64, addend), .little),
+                .pc32, .plt32 => mem.write(u32, text.ptr + r.offset, #trunc(u32, #bit_cast(u64, addend + 4)), .little),
+                else => mem.write(u32, text.ptr + r.offset, #trunc(u32, #bit_cast(u64, addend)), .little),
+            }
+            coff_reloc(&text_rel, r.offset, index[r.symbol], kind);
+            text_rel_n += 1;
+        }
+        for f in fns {
+            const at = xdata.pos();
+            self.unwind_info(&xdata, f);
+            // RUNTIME_FUNCTION：起点、终点（函数符号 + 大小）、展开信息（.xdata 的节符号 + 偏移）都是 RVA（ADDR32NB）
+            coff_reloc(&pdata_rel, pdata.pos(), index[f.symbol], 3);
+            pdata.dword(0);
+            coff_reloc(&pdata_rel, pdata.pos(), index[f.symbol], 3);
+            pdata.dword(f.size);
+            coff_reloc(&pdata_rel, pdata.pos(), xdata_at * 2, 3);
+            pdata.dword(at);
+            pdata_rel_n += 3;
+        }
+        secs.push(.{ .name = ".xdata", .body = xdata.data(), .flags = 0x40300040 }); // 4 对齐
+        secs.push(.{ .name = ".pdata", .body = pdata.data(), .flags = 0x40300040, .relocs = pdata_rel.data(), .reloc_count = pdata_rel_n });
+        secs.items()[0].relocs = text_rel.data();
+        secs.items()[0].reloc_count = text_rel_n;
+        if (lines) {
+            var dbg_rel = Buf.init(self.arena);
+            var dbg_rel_n: u32 = 0;
+            const dbg = self.codeview(index, &dbg_rel, &dbg_rel_n);
+            secs.push(.{ .name = ".debug$S", .body = dbg, .flags = 0x42100040, .relocs = dbg_rel.data(), .reloc_count = dbg_rel_n }); // 可丢弃、1 对齐
+        }
+        // 符号表和字符串表
+        var symtab = Buf.init(self.arena);
+        var strtab = Buf.init(self.arena);
+        strtab.dword(0); // 长度，最后填
+        for sec, k in secs.items(), [0..) {
+            coff_name(&symtab, &strtab, sec.name);
+            symtab.dword(0);
+            symtab.word((k + 1) as u16);
+            symtab.word(0);
+            symtab.byte(3); // IMAGE_SYM_CLASS_STATIC
+            symtab.byte(1);
+            // 节定义的辅助记录：长度、重定位数、行号数、校验和、（COMDAT 的）节号、选择
+            symtab.dword(sec.body.len as u32);
+            symtab.word(#trunc(u16, sec.reloc_count));
+            symtab.word(0);
+            symtab.dword(0);
+            symtab.word(0);
+            symtab.byte(0);
+            symtab.zeros(3);
+        }
+        for sym, i in self.symbols.items(), [0..) {
+            if ((sym.section == .rodata and sym.defined) or !keep[i]) continue;
+            coff_name(&symtab, &strtab, sym.name);
+            symtab.dword(if (sym.defined) sym.value as u32 else 0);
+            symtab.word(if (!sym.defined) 0 else if (sym.section == .text) 1 else 2);
+            symtab.word(if (sym.func and sym.defined) 0x20 else 0); // 函数
+            symtab.byte(if (sym.global or !sym.defined) 2 else 3); // EXTERNAL / STATIC
+            symtab.byte(0);
+        }
+        strtab.set32(0, strtab.pos());
+        // 文件：头（20）、节头（每个 40）、各节的内容和重定位、符号表、字符串表
+        var out = Buf.init(self.arena);
+        out.word(0x8664);
+        out.word(secs.len() as u16);
+        out.dword(0); // 时间戳：不写（可重复构建）
+        out.dword(0); // 符号表的位置，填
+        out.dword(next);
+        out.word(0);
+        out.word(0);
+        const headers = out.pos();
+        out.zeros(40 * secs.len());
+        for sec, k in secs.items(), [0..) {
+            out.pad(4);
+            const body_at = out.pos();
+            out.add(sec.body);
+            out.pad(2);
+            const rel_at = out.pos();
+            out.add(sec.relocs);
+            const h = headers + (k as u32) * 40;
+            for c, i in sec.name, [0..) { out.data()[h + i] = c; } // 节名最多 8 个字节（不够的补 0，节头已经清零）
+            out.set32(h + 16, sec.body.len as u32); // SizeOfRawData
+            out.set32(h + 20, if (sec.body.len == 0) 0 else body_at);
+            out.set32(h + 24, if (sec.reloc_count == 0) 0 else rel_at);
+            mem.write(u16, out.data().ptr + h + 32, #trunc(u16, sec.reloc_count), .little);
+            out.set32(h + 36, sec.flags);
+        }
+        out.pad(4);
+        out.set32(8, out.pos());
+        out.add(symtab.data());
+        out.add(strtab.data());
+        return out.data();
+    }
+
+    // UNWIND_INFO（版本 1）：序言的长度、展开码（倒着：sub rsp、mov rbp, rsp、push rbp）、帧寄存器 rbp（偏移 0）
+    fn unwind_info(self: *Module, x: *Buf, f: Fn) void {
         _ = self;
-        return &.{};
+        const p = f.prologue;
+        var codes: [4]u16 = undefined;
+        var count: usize = 0;
+        if (p.stack != 0) {
+            if (p.stack <= 128) {
+                codes[count] = (p.alloc_end as u16) | (((2 | (((p.stack / 8 - 1) as u16) << 4))) << 8); // UWOP_ALLOC_SMALL
+                count += 1;
+            } else if (p.stack <= 512 * 1024 - 8) {
+                codes[count] = (p.alloc_end as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
+                codes[count + 1] = (p.stack / 8) as u16;
+                // 下一格在数组里排在操作码后面：先记操作码再记大小（倒着写出时按这个顺序）
+                count += 2;
+            } else {
+                codes[count] = (p.alloc_end as u16) | ((1 | (1 << 4)) << 8); // 大小占两格
+                codes[count + 1] = #trunc(u16, p.stack);
+                codes[count + 2] = #trunc(u16, p.stack >> 16);
+                count += 3;
+            }
+        }
+        x.byte(1); // 版本 1、没有处理函数
+        x.byte(p.alloc_end);
+        const slots = count + 2;
+        x.byte(slots as u8);
+        x.byte(5); // 帧寄存器 rbp，偏移 0
+        for c in codes[0..count] { x.word(c); }
+        x.word((p.frame_end as u16) | (3 << 8)); // UWOP_SET_FPREG
+        x.word((p.push_end as u16) | ((0 | (5 << 4)) << 8)); // UWOP_PUSH_NONVOL rbp
+        if (slots % 2 != 0) x.word(0); // 展开码的格数补成偶数
+    }
+
+    // .debug$S（CodeView C13）：每个函数一个 S_GPROC32（类型 0）和 S_END；每个函数一段行号（按文件分块）；文件的校验和表（不带校验和）、字符串表。
+    // 函数的地址是 SECREL + SECTION 两个重定位
+    fn codeview(self: *Module, index: []const u32, rel: *Buf, rel_n: *u32) []u8 {
+        var o = Buf.init(self.arena);
+        o.dword(4); // CV_SIGNATURE_C13
+        // 字符串表和文件表
+        var strings = Buf.init(self.arena);
+        strings.byte(0);
+        var files = Buf.init(self.arena);
+        var file_at = self.arena.map([]const u8, u32);
+        for f in self.fns.items() {
+            _ = cv_file(&files, &strings, &file_at, f.debug.file);
+            for r in f.debug.rows { _ = cv_file(&files, &strings, &file_at, r.file); }
+        }
+        // 函数
+        const syms_at = cv_begin(&o, 0xF1);
+        for f in self.fns.items() {
+            const name = self.symbols.items()[f.symbol].name;
+            const start = o.pos();
+            o.word(0); // 长度，填
+            o.word(0x1110); // S_GPROC32
+            o.dword(0); // parent
+            o.dword(0); // end（链接器重算）
+            o.dword(0); // next
+            o.dword(f.size);
+            o.dword(f.prologue.alloc_end);
+            o.dword(f.epilogue);
+            o.dword(0); // 类型
+            cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);
+            o.dword(0);
+            cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xA);
+            o.word(0);
+            o.byte(0); // flags
+            o.add(name);
+            o.byte(0);
+            o.pad(4);
+            mem.write(u16, o.data().ptr + start, #trunc(u16, o.pos() - start - 2), .little);
+            o.word(2);
+            o.word(0x0006); // S_END
+        }
+        cv_end(&o, syms_at);
+        // 行号：每个函数一段
+        for f in self.fns.items() {
+            const at = cv_begin(&o, 0xF2);
+            cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);
+            o.dword(0);
+            cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xA);
+            o.word(0);
+            o.word(0); // flags
+            o.dword(f.size);
+            // 行（函数开头那行在前），按文件连续的分块
+            var rows = self.arena.list(Line);
+            rows.push(.{ .offset = 0, .file = f.debug.file, .line = f.debug.line });
+            for r in f.debug.rows {
+                if (r.offset == 0 and rows.len() == 1) {
+                    rows.items()[0] = r;
+                    continue;
+                }
+                rows.push(r);
+            }
+            var i: usize = 0;
+            const all = rows.items();
+            while (i < all.len) {
+                var j = i;
+                while (j < all.len and all[j].file.eql(all[i].file)) j += 1;
+                o.dword(file_at.get(all[i].file).!);
+                o.dword((j - i) as u32);
+                o.dword((12 + 8 * (j - i)) as u32);
+                for r in all[i..j] {
+                    o.dword(r.offset);
+                    o.dword(r.line | 0x80000000); // 是语句
+                }
+                i = j;
+            }
+            cv_end(&o, at);
+        }
+        const fa = cv_begin(&o, 0xF4);
+        o.add(files.data());
+        cv_end(&o, fa);
+        const sa = cv_begin(&o, 0xF3);
+        o.add(strings.data());
+        cv_end(&o, sa);
+        return o.data();
     }
 };
+
+const CoffSection = struct { name: []const u8, body: []const u8, flags: u32, relocs: []const u8 = "", reloc_count: u32 = 0 };
+
+fn coff_reloc(o: *Buf, at: u32, sym: u32, kind: u16) void {
+    o.dword(at);
+    o.dword(sym);
+    o.word(kind);
+}
+
+// 符号名：8 个字节以内的直接放，长的放字符串表、前 4 个字节是 0
+fn coff_name(symtab: *Buf, strtab: *Buf, name: []const u8) void {
+    if (name.len <= 8) {
+        symtab.add(name);
+        symtab.zeros(8 - name.len);
+        return;
+    }
+    symtab.dword(0);
+    symtab.dword(strtab.pos());
+    strtab.add(name);
+    strtab.byte(0);
+}
+
+// 一个 CodeView 子节：种类、长度（填），内容 4 对齐
+fn cv_begin(o: *Buf, kind: u32) u32 {
+    o.dword(kind);
+    o.dword(0);
+    return o.pos();
+}
+
+fn cv_end(o: *Buf, at: u32) void {
+    o.set32(at - 4, o.pos() - at);
+    o.pad(4);
+}
+
+fn cv_reloc(rel: *Buf, n: *u32, at: u32, sym: u32, kind: u16) void {
+    coff_reloc(rel, at, sym, kind);
+    n.* += 1;
+}
+
+// 文件表里的一项（字符串表里的名字、不带校验和、8 字节）；返回它在文件表里的偏移
+fn cv_file(files: *Buf, strings: *Buf, at: *ArenaMap([]const u8, u32), path: []const u8) u32 {
+    if (at.get(path)) |o| return o;
+    const o = files.pos();
+    files.dword(strings.pos());
+    files.byte(0);
+    files.byte(0);
+    files.word(0);
+    strings.add(path);
+    strings.byte(0);
+    at.put(path, o);
+    return o;
+}
 
 fn add_section(secs: *ArenaList(ElfSection), s: ElfSection) u32 {
     secs.push(s);

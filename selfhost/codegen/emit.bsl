@@ -1897,19 +1897,19 @@ pub const Emitter = struct {
         const al = arena.allocator();
         var note: []const u8 = "";
         const bf = birlower.lower(al, f, self.w.types, self.opts.checks, &note, self.cov != null) catch {
-            self.x64_fallback("BIR");
+            self.x64_fallback(f, "BIR");
             return false;
         };
         var culprit: ?birir.Id = null;
         const order = birverify.verify(&bf, &culprit) catch {
-            self.x64_fallback("BIR");
+            self.x64_fallback(f, "BIR");
             return false;
         };
         var why: []const u8 = "";
         const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
-            self.x64_fallback(why);
+            self.x64_fallback(f, why);
             return false;
         };
         self.x64_count += 1;
@@ -1938,8 +1938,9 @@ pub const Emitter = struct {
         xm.finish(roots);
     }
 
-    fn x64_fallback(self: *Emitter, why: []const u8) void {
+    fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
         self.x64_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64-llvm: {f.symbol}: {why}");
     }
 
     fn param_slot(self: *Emitter, p: *hir.Local, v: Val) *llvm.Value {
