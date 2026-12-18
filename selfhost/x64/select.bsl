@@ -33,14 +33,11 @@ pub const Env = struct {
     callee_name: *fn (*anyopaque, *hir.Function) []const u8, // 调这个函数用的符号名（export 的体是 名字.impl）
     global_name: *fn (*anyopaque, *hir.Global) []const u8, // 全局变量的符号名（LLVM 那边按它定义）
     error_code: *fn (*anyopaque, []const u8) u16,
-    const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
-    fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8,
-    iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value）
-    error_table: *fn (*anyopaque) []const u8, // 错误名的表（{ 指针, 长度 }，按错误编号，同 emit.error_slices） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 LLVM 那边的 cabi.c_fn_ptr）
+    const_array: *fn (*anyopaque, *hir.Expr) []const u8, // data.const_array 收不了的常量数组（BIR 的 static_slice）：混用时 LLVM 那边建好，给它的符号名
+    fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8, // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是转接函数 名字.cfn）
     where: *fn (*anyopaque, Span) Where,
     error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
     cconv: cconv.Cx, // C 的调用约定的分类（abi/cconv.bsl，不碰 LLVM）：照它放寄存器、栈
-    error_cstrings: *fn (*anyopaque) []const u8, // 按编号的错误名（C 字符串）的表的符号名（#expect 比错误时打名字）
     cpu_features: []const []const u8 = &.{}, // 目标 CPU 档一定有的特性（platform.Cpu：fma 这些能直接用指令）
 };
 

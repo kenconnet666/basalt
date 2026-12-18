@@ -36,6 +36,7 @@ import basalt.cinterop.cheader;
 import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
 import basalt.x64.object as x64object;
+import basalt.x64.unit as x64unit;
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
 import std.core.collections.{HashMap};
@@ -471,31 +472,35 @@ const Builder = struct {
         }
         self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) return true;
-        self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
-            io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
-            return false;
-        };
-        const l = &self.llvm_lib.!;
-        const api = &l.api;
-        target.init(api);
-        // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
-        const probe = target.machine(api, opts.target, self.cpu.name.ptr, opts.release) catch {
-            io.eprintln($"error: no {opts.target.name()} target (CPU '{self.cpu.name}') in LLVM");
-            return false;
-        };
-        api.dispose_target_machine(probe);
         // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
         // 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
         const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
-        var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
+        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
         }
-        if (!compile_all(&work, &self.objs, al)) return false;
+        if (!compile_all(&work, &self.objs, al, self)) return false;
         prune_cache(al, self.cache.dir);
         if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return false;
         if (self.plain) save_objects(al, self.fp_path, self.fp, self.objs.items);
         return true;
+    }
+
+    // 要 LLVM 生成的模块（不是整个由自己的后端出的）才载：llvm-c 和中间层，目标在不在先报清楚（生成的工作线程各自建自己的 TargetMachine）
+    fn load_llvm(self: *Builder) ?*const emit.Llvm {
+        if (self.llvm_lib) |*l| return l;
+        self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
+            io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
+            return null;
+        };
+        const api = &self.llvm_lib.!.api;
+        target.init(api);
+        const probe = target.machine(api, self.opts.target, self.cpu.name.ptr, self.opts.release) catch {
+            io.eprintln($"error: no {self.opts.target.name()} target (CPU '{self.cpu.name}') in LLVM");
+            return null;
+        };
+        api.dispose_target_machine(probe);
+        return &self.llvm_lib.!;
     }
 
     // GPU：各模块的 bitcode 链成一个、出 .spv（gpu_link）；没有运行时、C、链接器
@@ -651,7 +656,7 @@ const Builder = struct {
         if (self.fuzz_target) |f| {
             const t = f.test_decl.!;
             r.fuzz_name = mem.dupe(a, u8, t.name);
-            r.fuzz_corpus = mem.dupe(a, u8, emit.corpus_of(self.al(), &self.p, f.unit, t.name));
+            r.fuzz_corpus = mem.dupe(a, u8, self.p.corpus_dir(self.al(), f.unit, t.name));
         }
         if (self.opts.hot) hot_info(a, &r, &self.p, &self.w, self.on_reload);
         if (self.opts.coverage) {
@@ -854,7 +859,7 @@ fn compiler_stamp(al: mem.Allocator) []const u8 {
 // 结果按模块的顺序排（链接的顺序和串行时一样，和领的先后无关）
 const Work = struct {
     a: mem.Allocator,
-    l: *const emit.Llvm, // llvm-c 和中间层
+    l: ?*const emit.Llvm = null, // llvm-c 和中间层（有模块要 LLVM 生成时才载，Builder.load_llvm）
     w: *World,
     opts: Options,
     cpu: platform.Cpu, // --cpu= 的档（resolve_cpu 定好的）
@@ -879,7 +884,7 @@ const Work = struct {
     x64_reasons: [][]const []const u8 = &.{}, // 每个模块退回 LLVM 的函数的原因（从 a 分配）
 };
 
-fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool {
+fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *Builder) bool {
     const a = work.a;
     const n = work.w.prog.units.items.len;
     const results = mem.alloc(al, ?[]const u8, n);
@@ -898,14 +903,24 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     work.order = take_order(al, work.w, n, count > 1);
-    var threads = List(thread.Thread(void)).init(al);
-    defer threads.deinit();
-    for _ in [1..count) {
-        const t = thread.spawn(a, .{ .name = "codegen" }, work_loop, .{work}) catch break; // 起不了就少几个
-        threads.push(t);
+    // 先整个模块交给自己的后端（不载 LLVM）；收不了的模块再载 LLVM、照旧生成
+    if (whole_x64(work)) {
+        in_parallel(work, count, x64_loop);
+        const rest = mem.alloc(al, u32, work.order.len);
+        var left: usize = 0;
+        for k in work.order {
+            if (results[k] != null) continue;
+            rest[left] = k;
+            left += 1;
+        }
+        work.order = rest[0..left];
+        work.next = 0;
     }
-    work_loop(work); // 这个线程也干
-    for *t in threads.items { t.join(); }
+    if (work.order.len != 0 and !#atomic_load(&work.failed, .acquire)) {
+        work.l = b.load_llvm();
+        if (work.l == null) return false;
+        in_parallel(work, #min(count, work.order.len), work_loop);
+    }
     defer {
         for r in results {
             if (r) |x| mem.free(a, x);
@@ -979,18 +994,46 @@ fn take_order(al: mem.Allocator, w: *const World, n: usize, by_size: bool) []u32
     return order;
 }
 
+// 起 count - 1 个线程和这个线程一起跑 loop（起不了就少几个）
+fn in_parallel(work: *Work, count: usize, loop: *fn (*Work) void) void {
+    var threads = List(thread.Thread(void)).init(work.a);
+    defer threads.deinit();
+    for _ in [1..count) {
+        const t = thread.spawn(work.a, .{ .name = "codegen" }, loop, .{work}) catch break;
+        threads.push(t);
+    }
+    loop(work);
+    for *t in threads.items { t.join(); }
+}
+
+// 第一遍：每个模块整个交给自己的后端（x64_module），收了的记进 results
+fn x64_loop(work: *Work) void {
+    const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
+    while (true) {
+        const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
+        if (i >= work.order.len or #atomic_load(&work.failed, .acquire)) break;
+        const k = work.order[i];
+        var arena = mem.Arena.init(work.a);
+        const al = arena.allocator();
+        work.tr.begin(al, "module", work.w.prog.units.items[k].prefix);
+        if (x64_module(work, al, k)) |xo| work.results[k] = mem.dupe(work.a, u8, xo);
+        work.tr.end();
+        arena.deinit();
+    }
+    if (own) work.tr.ext.!.time_trace_thread_end();
+}
+
 fn work_loop(work: *Work) void {
     const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
-    const api = &work.l.api;
+    const api = &work.l.!.api;
     const tm = target.machine(api, work.opts.target, work.cpu.name.ptr, work.opts.release) catch {
         #atomic_store(&work.failed, true, .release);
         if (own) work.tr.ext.!.time_trace_thread_end();
         return;
     };
-    const n = work.w.prog.units.items.len as u32;
     while (true) {
         const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
-        if (i >= n or #atomic_load(&work.failed, .acquire)) break;
+        if (i >= work.order.len or #atomic_load(&work.failed, .acquire)) break;
         const k = work.order[i];
         var arena = mem.Arena.init(work.a);
         const al = arena.allocator();
@@ -1008,11 +1051,46 @@ fn work_loop(work: *Work) void {
     if (own) work.tr.ext.!.time_trace_thread_end();
 }
 
+// debug 档的模块整个交给自己的后端（x64/unit.bsl），不建 LLVM 模块：要 LLVM 那边的东西（插桩、覆盖率、PGO、热重载、看 IR / BIR、模糊测试、
+// 二分查错的 BASALT_X64_ONLY / SKIP）时不走这条
+fn whole_x64(work: *const Work) bool {
+    const opts = work.opts;
+    if (!work.x64 or opts.emit_llvm or opts.bir or opts.coverage or opts.pgo_gen or c.span(work.pgo.data).len != 0 or opts.hot or opts.dump_ir or opts.o2_again) return false;
+    if (opts.on_module != null or work.remarks != null or work.fuzz_target != null or opts.sanitize != 0) return false;
+    const al = work.a;
+    return (process.env_var(al, "BASALT_X64_ONLY") catch null) == null and (process.env_var(al, "BASALT_X64_SKIP") catch null) == null;
+}
+
+// 自己的后端出整个模块的目标文件：收不了的（原因在 BASALT_X64_LIST=1 时打出来）给 null，照旧走 LLVM（按函数混用）
+fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
+    const opts = work.opts;
+    const path = work.w.prog.units.items[unit].path;
+    var xarena = mem.Arena.init(work.a);
+    defer xarena.deinit();
+    var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
+    var count: u32 = 0;
+    var why: []const u8 = "";
+    work.tr.begin(al, "emit x64", "");
+    const done = x64unit.emit(&xarena, work.w, unit, .{ .checks = true, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches }, &xmod, &count, &why);
+    work.tr.end();
+    done catch {
+        if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
+        return null;
+    };
+    work.x64_counts[unit] = count;
+    const xo = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[unit].prefix}.x64.o");
+    io.write_atomic(io.blocking(), al, xo, xmod.write()) catch {
+        io.eprintln($"error: can't write {xo}");
+        return null;
+    };
+    return xo;
+}
+
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
 // obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
 fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8) ?[]const u8 {
     const a = work.a;
-    const api = &work.l.api;
+    const api = &work.l.!.api;
     const w = work.w;
     const opts = work.opts;
     const ctx = api.context_create();
@@ -1056,10 +1134,10 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     }
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
-    if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
+    if (opts.coverage) work.l.!.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
     // PGO：插计数、按数据标权重都在优化以前、同一份没优化的 IR 上（函数的 CFG 校验和两次对得上）；缓存的键在这以后算
-    if (opts.pgo_gen) work.l.ext.pgo_generate(m, work.pgo.raw);
-    if (c.span(work.pgo.data).len != 0) work.l.ext.pgo_use(m, work.pgo.data);
+    if (opts.pgo_gen) work.l.!.ext.pgo_generate(m, work.pgo.raw);
+    if (c.span(work.pgo.data).len != 0) work.l.!.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
@@ -1078,7 +1156,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
         return null;
     }
-    const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
+    const instrument = if (work.fuzz_target != null) work.l.!.ext.fuzzer_coverage else null;
     if (gpu) { // GPU：优化、出码在最后链成一个模块以后（gpu_link）；这里存没优化的 bitcode
         const bc = target.take_buffer(api, a, api.write_bitcode_to_memory_buffer(m)) catch {
             io.eprintln($"error: {path}: writing bitcode failed");
@@ -1094,8 +1172,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     // LLVM 报的错（后端、内联汇编）当这个模块的错：经 io 打出来（常驻进程转给客户端），这个模块不出目标文件
     var diag = LlvmDiag{ .path, .remarks = work.remarks };
-    work.l.ext.diagnostics(m, if (work.remarks != null) on_remark else null, on_llvm_error, &diag);
-    defer work.l.ext.diagnostics(m, null, null, null); // 不再引用 diag
+    work.l.!.ext.diagnostics(m, if (work.remarks != null) on_remark else null, on_llvm_error, &diag);
+    defer work.l.!.ext.diagnostics(m, null, null, null); // 不再引用 diag
     // 不进 ThinLTO 的模块（load.Unit.native）出本机的目标文件
     const thin = work.thin and !w.prog.units.items[unit].native;
     const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = thin, .sanitize = opts.sanitize, .instrument });
@@ -1121,7 +1199,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     if (opts.hot) target.expose_hot(api, m);
     if (opts.on_module) |h| {
-        if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
+        if (!h.f(h.ctx, unit, work.l.!, m)) return ""; // 这个模块不出目标文件
     }
     if (!thin and (opts.target.os == .linux or opts.target.os == .android)) {
         target.elf_init_arrays(api, m) catch {
@@ -1132,7 +1210,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");
-    const bytes = (if (thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
+    const bytes = (if (thin) target.take_buffer(api, a, work.l.!.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         work.tr.end();
         return null;
@@ -1244,7 +1322,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     for *log in vw.bir_logs { log.clear(); }
     vw.opts.on_module = null;
     vw.opts.emit_llvm = false;
-    const api = &work.l.api;
+    const api = &work.l.!.api;
     const tm = target.machine(api, work.opts.target, work.cpu.name.ptr, true) catch return false;
     defer api.dispose_target_machine(tm);
     var done_units = List(u32).init(al);

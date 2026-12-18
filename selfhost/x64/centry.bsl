@@ -7,6 +7,7 @@ import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.checker.{Span};
+import basalt.front.types.{Type};
 import basalt.abi.cconv;
 import .encode.{Asm, Mem, Reg, Xmm};
 import .object.{Line, Var};
@@ -118,6 +119,44 @@ pub fn c_test_main(cx: Cx, rows: []const TestRow, bench: bool, where: Where) !vo
     a.load(.q, arg[3], argv);
     a.call(m.symbol(if (bench) "bs_bench_main" else "bs_test_main"));
     try e.end(env, where);
+}
+
+// *fn 取 f 的地址要不要转接函数（同 llvm/cabi.needs_thunk）：C 的函数、裸函数不要；每个参数和返回值两边都是一个格、
+// C 那边直接传（不拆、不按地址、返回的不用扩展）且类型一样的不要——经 *fn 的 #tail 一路尾调用下去要这样
+pub fn needs_thunk(arena: *mem.Arena, env: Env, f: *hir.Function, sig: *Type) bool {
+    if (f.is_extern or f.naked) return false;
+    const c = cconv.classify_sig(&env.cconv, sig, false) ?? return false;
+    const ft = sig.data.function;
+    var why: []const u8 = "";
+    var g = ir.Function{ .a = arena.allocator(), .name = "", .args = &.{}, .ret = ft.ret };
+    var s = Sel{ .arena, .env, .f = &g, .src = f, .a = Asm.init(arena), .why = &why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
+    if (!same_cell(&s, c.ret, ft.ret, true)) return true;
+    for p, i in ft.params, [0..) {
+        if (!same_cell(&s, c.args[i], p, false)) return true;
+    }
+    return false;
+}
+
+fn same_cell(s: *Sel, a: cconv.Arg, t: *Type, ret: bool) bool {
+    if (t.data == .void_ or t.data == .noreturn) return ret and a.kind == .ignore;
+    if (a.flatten or a.pad != null or a.inreg) return false;
+    if (a.kind != .direct and (ret or a.kind != .extend)) return false;
+    if (ret and (a.sext or a.zext)) return false;
+    const k = s.kind_of(t) catch return false;
+    const part = switch (a.coerce ?? return false) {
+        .one => |p| p,
+        else => return false,
+    };
+    const pointer = t.data == .pointer or (t.data == .optional and t.data.optional.data == .pointer);
+    return switch (part) {
+        .value => |v| v == t and (k == .int or k == .float),
+        .scalar => |sc| switch (sc) {
+            .ptr => pointer,
+            .int => |bits| !pointer and k == .int and k.int.bits == bits,
+            .float => |fk| k == .float and t.data == .float and t.data.float == fk,
+        },
+        else => false,
+    };
 }
 
 // 转接函数的 BIR：参数照原样交给 f（basalt 之间的约定；f 是 export 的，调的是 名字.impl），返回它的结果

@@ -49,7 +49,7 @@ const Blob = struct {
     fn put(self: *Blob, at: u64, v: u512, n: u32) void {
         self.grow(at + n);
         const b = self.bytes.items();
-        for k in [0..n) { b[at + k] = #trunc(u8, v >> ((8 * k) as u9)); }
+        for k in [0..n) { b[(at as usize) + k] = #trunc(u8, v >> ((8 * k) as u9)); } // 偏移在 grow 里量过：32 位的编译器上也装得下
     }
 
     fn addr(self: *Blob, at: u64, symbol: u32, addend: i64) void {
@@ -175,7 +175,7 @@ fn constant(cx: Cx, b: *Blob, at: u64, e: *hir.Expr, t: *Type) bool {
         .str => |s| {
             if (t.data == .array) { // [N]u8 = "…"：字节本身
                 b.grow(at + s.len);
-                for c, k in s, [0..) { b.bytes.items()[at + k] = c; }
+                for c, k in s, [0..) { b.bytes.items()[(at as usize) + k] = c; }
                 return true;
             }
             if (t.data != .slice) return false;
