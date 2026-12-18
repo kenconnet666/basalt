@@ -586,6 +586,9 @@ fn exactly_128(self: *Sel, id: ir.Id) bool {
 // 操作数是 128 位的整数时：位数的结果是 u32（个数、位置）；byte_swap、bit_reverse 两段各自倒再换位置；min / max 按两段带借位比；
 // rotl / rotr 按 128 取模
 pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bool {
+    if (huge(self, args[0])) |h| {
+        if (h.limbs > 2) return numeric_huge(self, id, op, args, h);
+    }
     if (!exactly_128(self, args[0])) return false;
     const signed = load_128(self, .rax, .rdx, args[0]) ?? return false;
     switch (op) {
@@ -678,6 +681,30 @@ pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bo
     return true;
 }
 
+// 比 128 位宽的（位数是 64 的倍数）：调 std 的 bs_wide_count、bs_wide_minmax、bs_wide_rotate、bs_wide_abs
+fn numeric_huge(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id, h: Huge) bool {
+    if (h.bits % 64 != 0) return false;
+    const same = args.len > 1 and if (huge(self, args[1])) |o| o.limbs == h.limbs else false;
+    switch (op) {
+        .pop_count, .ctz, .clz => {
+            const which: u32 = if (op == .pop_count) 0 else if (op == .ctz) 1 else 2;
+            wide_call(self, "bs_wide_count", self.storage(args[0]), args[0], .amount, h, which);
+            self.put(id, .rax);
+        },
+        .min, .max => {
+            if (!same) return false;
+            wide_call(self, "bs_wide_minmax", self.storage(id), args[0], .{ .addr = args[1] }, h, if (op == .max) 1 else 0);
+        },
+        .rotl, .rotr => {
+            if (!same) return false;
+            wide_call(self, "bs_wide_rotate", self.storage(id), args[0], .{ .addr = args[1] }, h, if (op == .rotr) 1 else 0);
+        },
+        .abs => wide_call(self, "bs_wide_abs", self.storage(id), args[0], .amount, h, 0),
+        else => return false,
+    }
+    return true;
+}
+
 // rax:rdx 是负数时取反（neg 低段、带进位加到高段、再 neg 高段）；flag 给了就在那里记 1（原来是负的），不然记 0
 fn negate_if_negative(self: *Sel, flag: ?Reg) void {
     const keep = self.a.label();
@@ -703,6 +730,14 @@ pub fn hash_wide(self: *Sel, x: ir.Id) bool {
 // 成 64 位，移出去的不是 0 就在最低位记 1（粘滞位：只舍入一次），转好再乘 2^s（准的）。有符号的负数先取反、转完翻符号位。
 // u100 这类的高段已经按符号扩好，值一样，不用正好 128 位
 pub fn int_to_float_wide(self: *Sel, x: ir.Id, d: bool) bool {
+    if (huge(self, x)) |h| {
+        if (h.limbs > 2) { // 更宽的调 bs_wide_to_float：给出 f64 的位（f32 的已经舍入好）
+            wide_call(self, "bs_wide_to_float", self.storage(x), x, .amount, h, if (d) 0 else 1);
+            self.a.gpr_to_xmm(.q, .xmm0, .rax);
+            if (!d) self.a.float_resize(false, .xmm0, .xmm0);
+            return true;
+        }
+    }
     const signed = load_128(self, .rax, .rdx, x) ?? return false;
     if (signed) negate_if_negative(self, .r8);
     const small = self.a.label();
@@ -749,6 +784,9 @@ pub fn int_to_float_wide(self: *Sel, x: ir.Id, d: bool) bool {
 
 // 128 位的整数转枚举（as 写的，debug 档查）：两段都等于某个成员（同 select.check_enum）
 pub fn check_enum_wide(self: *Sel, x: ir.Id, to: *Type, repr: *Type, span: Span) bool {
+    if (huge(self, x)) |h| {
+        if (h.limbs > 2) return check_enum_huge(self, x, to, repr, h, span);
+    }
     _ = load_128(self, .rax, .rdx, x) ?? return false;
     const ok = self.a.label();
     for m in to.data.enum_.members.items {
@@ -764,6 +802,34 @@ pub fn check_enum_wide(self: *Sel, x: ir.Id, to: *Type, repr: *Type, span: Span)
         self.a.bind(next);
     }
     self.a.jmp(self.panic_label(.plain, "the integer is not a value of the enum ('as' to an enum)", span));
+    self.a.bind(ok);
+    return true;
+}
+
+// 更宽的整数转枚举：成员都在 i64 的范围里时，高的各段都得是最低段的符号扩展，再只比最低段（成员有更大的交回 LLVM）
+fn check_enum_huge(self: *Sel, x: ir.Id, to: *Type, repr: *Type, h: Huge, span: Span) bool {
+    const lo = -(1 as i128 << 63);
+    const hi = 1 as i128 << 63;
+    for m in to.data.enum_.members.items {
+        if (types.fits(m.value, repr) and (m.value < lo or m.value >= hi)) return false;
+    }
+    const bad = self.panic_label(.plain, "the integer is not a value of the enum ('as' to an enum)", span);
+    const src = self.storage(x);
+    self.a.load(.q, .rax, limb(self, src, 0));
+    self.a.mov_rr(.q, .rcx, .rax);
+    self.a.shift_ri(.sar, .q, .rcx, 63);
+    for i in [1..h.limbs) {
+        self.a.alu_rm(.cmp, .q, .rcx, limb(self, src, i as u32));
+        self.a.jcc(.ne, bad);
+    }
+    const ok = self.a.label();
+    for m in to.data.enum_.members.items {
+        if (!types.fits(m.value, repr)) continue;
+        self.a.mov_ri(.q, .rcx, #trunc(i64, m.value));
+        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        self.a.jcc(.e, ok);
+    }
+    self.a.jmp(bad);
     self.a.bind(ok);
     return true;
 }
