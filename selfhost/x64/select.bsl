@@ -1396,9 +1396,13 @@ pub const Sel = struct {
     fn hash(self: *Sel, id: ir.Id, kind: hir.HashKind, input: ir.Id, other: ?ir.Id) !void {
         switch (kind) {
             .u64_ => {
-                const k = try self.int_of(input);
-                self.get(.rax, input);
-                self.extend(.rax, k.bits, false);
+                if (self.kinds[input] == .pair or self.kinds[input] == .agg) {
+                    if (!hash_wide(self, input)) return self.no("hash of a wide int");
+                } else {
+                    const k = try self.int_of(input);
+                    self.get(.rax, input);
+                    self.extend(.rax, k.bits, false);
+                }
                 self.hash_u64();
             },
             .f64_ => {
@@ -1949,6 +1953,10 @@ pub const Sel = struct {
     fn check_enum(self: *Sel, x: ir.Id, to: *Type, span: Span) !void {
         const src = self.f.values.items[x].ty;
         const repr = types.int_repr(src) ?? return self.no("enum cast source");
+        if (self.kinds[x] == .pair or self.kinds[x] == .agg) {
+            if (!check_enum_wide(self, x, to, repr, span)) return self.no("enum cast source");
+            return;
+        }
         _ = try self.int_of(x);
         const ok = self.a.label();
         self.get(.rax, x);
@@ -2373,6 +2381,20 @@ pub const Sel = struct {
         self.a.call(m.symbol("bs_err_trace"));
     }
 
+    // r 的 64 位倒过来：先按字节倒、再在字节里换半字节、两位、一位（同 LLVM 展开 llvm.bitreverse）；借 rcx、r11
+    pub fn reverse_bits(self: *Sel, r: Reg) void {
+        self.a.bswap(.q, r);
+        for step in ([_]BitStep{ .{ .shift = 4, .mask = 0x0f0f0f0f0f0f0f0f }, .{ .shift = 2, .mask = 0x3333333333333333 }, .{ .shift = 1, .mask = 0x5555555555555555 } }) {
+            self.a.mov_ri(.q, .r11, #bit_cast(i64, step.mask));
+            self.a.mov_rr(.q, .rcx, r);
+            self.a.shift_ri(.shr, .q, .rcx, step.shift);
+            self.a.alu_rr(.and_, .q, .rcx, .r11);
+            self.a.alu_rr(.and_, .q, r, .r11);
+            self.a.shift_ri(.shl, .q, r, step.shift);
+            self.a.alu_rr(.or_, .q, r, .rcx);
+        }
+    }
+
     // 整数的 #ctz、#clz、#pop_count（结果 u32）、#min、#max、#abs、#rotl、#rotr、#byte_swap（同 intrinsics.emit_numeric）。
     // 操作数是规整过的 64 位值：有符号的负数高位是 1，算位数的先截到 bits 位
     fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
@@ -2450,17 +2472,8 @@ pub const Sel = struct {
                 }
                 self.extend(.rax, bits, k.signed);
             },
-            .bit_reverse => { // 先按字节倒、再在字节里换：半字节、两位、一位（同 LLVM 展开 llvm.bitreverse），窄的再右移
-                self.a.bswap(.q, .rax);
-                for step in ([_]BitStep{ .{ .shift = 4, .mask = 0x0f0f0f0f0f0f0f0f }, .{ .shift = 2, .mask = 0x3333333333333333 }, .{ .shift = 1, .mask = 0x5555555555555555 } }) {
-                    self.a.mov_ri(.q, .r11, #bit_cast(i64, step.mask));
-                    self.a.mov_rr(.q, .rcx, .rax);
-                    self.a.shift_ri(.shr, .q, .rcx, step.shift);
-                    self.a.alu_rr(.and_, .q, .rcx, .r11);
-                    self.a.alu_rr(.and_, .q, .rax, .r11);
-                    self.a.shift_ri(.shl, .q, .rax, step.shift);
-                    self.a.alu_rr(.or_, .q, .rax, .rcx);
-                }
+            .bit_reverse => { // 64 位倒过来，窄的再右移
+                self.reverse_bits(.rax);
                 if (bits < 64) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - bits));
                 self.extend(.rax, bits, k.signed);
             },
@@ -2569,31 +2582,36 @@ pub const Sel = struct {
         self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
     }
 
-    // 整数转浮点：64 位有符号的直接 cvtsi2s*（窄的扩到 64 位了，无符号的也在范围里）；u64 的高位是 1 时先折半（保住最低位）再加倍
+    // 整数转浮点：64 位有符号的直接 cvtsi2s*（窄的扩到 64 位了，无符号的也在范围里）；u64 的见 u64_to_float，128 位的见 wide.bsl
     fn int_to_float(self: *Sel, id: ir.Id, x: ir.Id) !void {
-        const k = try self.int_of(x);
         if (self.kinds[id] != .float) return self.no("int to float kind");
         const d = self.kinds[id].float.double;
-        self.get(.rax, x);
-        if (!k.signed and k.bits == 64) {
-            const big = self.a.label();
-            const done = self.a.label();
-            self.a.test_rr(.q, .rax, .rax);
-            self.a.jcc(.s, big);
-            self.a.int_to_float(d, .q, .xmm0, .rax);
-            self.a.jmp(done);
-            self.a.bind(big);
-            self.a.mov_rr(.q, .rcx, .rax);
-            self.a.shift_ri(.shr, .q, .rcx, 1);
-            self.a.alu_ri(.and_, .d, .rax, 1);
-            self.a.alu_rr(.or_, .q, .rcx, .rax);
-            self.a.int_to_float(d, .q, .xmm0, .rcx);
-            self.a.farith(.add, d, .xmm0, .xmm0);
-            self.a.bind(done);
+        if (self.kinds[x] == .pair or self.kinds[x] == .agg) {
+            if (!int_to_float_wide(self, x, d)) return self.no("int to float operand");
         } else {
-            self.a.int_to_float(d, .q, .xmm0, .rax);
+            const k = try self.int_of(x);
+            self.get(.rax, x);
+            if (!k.signed and k.bits == 64) self.u64_to_float(d) else self.a.int_to_float(d, .q, .xmm0, .rax);
         }
         self.a.fstore(d, self.cell(id, 0), .xmm0);
+    }
+
+    // rax 按 u64 转进 xmm0：高位是 1 时先折半（保住最低位，舍入照样对）再加倍；借 rcx
+    pub fn u64_to_float(self: *Sel, d: bool) void {
+        const big = self.a.label();
+        const done = self.a.label();
+        self.a.test_rr(.q, .rax, .rax);
+        self.a.jcc(.s, big);
+        self.a.int_to_float(d, .q, .xmm0, .rax);
+        self.a.jmp(done);
+        self.a.bind(big);
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.shift_ri(.shr, .q, .rcx, 1);
+        self.a.alu_ri(.and_, .d, .rax, 1);
+        self.a.alu_rr(.or_, .q, .rcx, .rax);
+        self.a.int_to_float(d, .q, .xmm0, .rcx);
+        self.a.farith(.add, d, .xmm0, .xmm0);
+        self.a.bind(done);
     }
 
     // 浮点转整数：向零截断，越界饱和，NaN 是 0（同 ops 的 llvm.fpto*i.sat）。先都转成 f64 比上下界

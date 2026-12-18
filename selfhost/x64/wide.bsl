@@ -6,7 +6,7 @@ import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
-import .encode.{Asm, Reg, Mem, Cond, Label};
+import .encode.{Asm, Reg, Mem, Cond, Label, Width};
 
 // 是 128 位的整数时给出有没有符号
 pub fn wide(self: *Sel, id: ir.Id) ?bool {
@@ -576,8 +576,17 @@ pub fn store_128(self: *Sel, id: ir.Id, lo: Reg, hi: Reg) void {
     self.a.store(.q, limb(self, m, 1), hi);
 }
 
-// 操作数是 128 位的整数时：位数的结果是 u32（个数、位置）；byte_swap 换两段再各自倒；min / max 按两段带借位比
+// 正好 128 位的整数（u100 这类的高段扩了符号或补了 0，按位算的要另外截，不在这里做）
+fn exactly_128(self: *Sel, id: ir.Id) bool {
+    const t = self.f.values.items[id].ty;
+    if (t.data != .int and t.data != .enum_) return false;
+    return types.int_repr(t).!.data.int.bits == 128;
+}
+
+// 操作数是 128 位的整数时：位数的结果是 u32（个数、位置）；byte_swap、bit_reverse 两段各自倒再换位置；min / max 按两段带借位比；
+// rotl / rotr 按 128 取模
 pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bool {
+    if (!exactly_128(self, args[0])) return false;
     const signed = load_128(self, .rax, .rdx, args[0]) ?? return false;
     switch (op) {
         .ctz => { // 低段不是 0：它的；不然 64 + 高段的（高段也是 0 时 128）
@@ -628,6 +637,31 @@ pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bo
             self.a.bswap(.q, .rdx);
             store_128(self, id, .rdx, .rax);
         },
+        .bit_reverse => {
+            self.reverse_bits(.rax);
+            self.reverse_bits(.rdx);
+            store_128(self, id, .rdx, .rax);
+        },
+        .abs => { // 负的取反（最小值回绕成它自己），无符号的原样
+            if (signed) negate_if_negative(self, null);
+            store_128(self, id, .rax, .rdx);
+        },
+        .rotl, .rotr => { // 移位量按 128 取模：第 6 位是 1 的先换两段，再两条 shld（按 64 取模，0 的不动）；右转 n 就是左转 -n
+            if (load_128(self, .r10, .r11, args[1]) != null) self.a.mov_rr(.q, .rcx, .r10) else self.get(.rcx, args[1]);
+            if (op == .rotr) self.a.unary(.neg, .q, .{ .reg = 1 });
+            const halves = self.a.label();
+            self.a.mov_rr(.q, .r10, .rcx);
+            self.a.alu_ri(.and_, .d, .r10, 64);
+            self.a.jcc(.e, halves);
+            self.a.mov_rr(.q, .r10, .rax);
+            self.a.mov_rr(.q, .rax, .rdx);
+            self.a.mov_rr(.q, .rdx, .r10);
+            self.a.bind(halves);
+            self.a.mov_rr(.q, .r10, .rdx);
+            self.a.shld_cl(.q, .rdx, .rax);
+            self.a.shld_cl(.q, .rax, .r10);
+            store_128(self, id, .rax, .rdx);
+        },
         .min, .max => { // 两段带借位减：标志是整个 128 位比的结果
             _ = load_128(self, .r10, .r11, args[1]) ?? return false;
             self.a.mov_rr(.q, .rcx, .rax);
@@ -641,5 +675,95 @@ pub fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) bo
         },
         else => return false,
     }
+    return true;
+}
+
+// rax:rdx 是负数时取反（neg 低段、带进位加到高段、再 neg 高段）；flag 给了就在那里记 1（原来是负的），不然记 0
+fn negate_if_negative(self: *Sel, flag: ?Reg) void {
+    const keep = self.a.label();
+    if (flag) |f| self.a.alu_rr(.xor, .d, f, f);
+    self.a.test_rr(.q, .rdx, .rdx);
+    self.a.jcc(.ns, keep);
+    self.a.unary(.neg, .q, .{ .reg = 0 });
+    self.a.alu_ri(.adc, .q, .rdx, 0);
+    self.a.unary(.neg, .q, .{ .reg = 2 });
+    if (flag) |f| self.a.mov_ri(.d, f, 1);
+    self.a.bind(keep);
+}
+
+// #hash 的 128 位整数（同 ops.hash_value）：两段异或成 rax，接着按 u64 哈希
+pub fn hash_wide(self: *Sel, x: ir.Id) bool {
+    if (!exactly_128(self, x)) return false;
+    _ = load_128(self, .rax, .rdx, x) ?? return false;
+    self.a.alu_rr(.xor, .q, .rax, .rdx);
+    return true;
+}
+
+// 128 位的整数转浮点进 xmm0（同 compiler-rt 的 __floattidf 一类）：高段是 0 的按 u64 转；不然右移 s 位（s = 高段最高位的位置 + 1）
+// 成 64 位，移出去的不是 0 就在最低位记 1（粘滞位：只舍入一次），转好再乘 2^s（准的）。有符号的负数先取反、转完翻符号位。
+// u100 这类的高段已经按符号扩好，值一样，不用正好 128 位
+pub fn int_to_float_wide(self: *Sel, x: ir.Id, d: bool) bool {
+    const signed = load_128(self, .rax, .rdx, x) ?? return false;
+    if (signed) negate_if_negative(self, .r8);
+    const small = self.a.label();
+    const done = self.a.label();
+    self.a.test_rr(.q, .rdx, .rdx);
+    self.a.jcc(.e, small);
+    self.a.bsr(.q, .r9, .rdx); // p：s = p + 1
+    self.a.mov_rr(.q, .r11, .rax); // 移出去的是低段的低 s 位：左移 64 - s 位还剩的
+    self.a.mov_ri(.q, .rcx, 63);
+    self.a.alu_rr(.sub, .q, .rcx, .r9);
+    self.a.shift_cl(.shl, .q, .r11);
+    self.a.mov_rr(.q, .rcx, .r9); // 右移 p 再右移 1（shrd 按 64 取模：一次移 s = 64 位不行）
+    self.a.shrd_cl(.q, .rax, .rdx);
+    self.a.shift_cl(.shr, .q, .rdx);
+    self.a.mov_ri(.d, .rcx, 1);
+    self.a.shrd_cl(.q, .rax, .rdx);
+    self.a.alu_rr(.xor, .d, .rcx, .rcx);
+    self.a.test_rr(.q, .r11, .r11);
+    self.a.setcc(.ne, .rcx);
+    self.a.alu_rr(.or_, .q, .rax, .rcx);
+    self.u64_to_float(d);
+    self.a.mov_rr(.q, .rax, .r9); // 2^s 的位：指数是偏置 + p + 1
+    self.a.alu_ri(.add, .q, .rax, if (d) 1024 else 128);
+    self.a.shift_ri(.shl, .q, .rax, if (d) 52 else 23);
+    self.a.gpr_to_xmm(if (d) .q else .d, .xmm1, .rax);
+    self.a.farith(.mul, d, .xmm0, .xmm1);
+    self.a.jmp(done);
+    self.a.bind(small);
+    self.u64_to_float(d);
+    self.a.bind(done);
+    if (signed) {
+        const keep = self.a.label();
+        const w: Width = if (d) .q else .d;
+        self.a.test_rr(.q, .r8, .r8);
+        self.a.jcc(.e, keep);
+        self.a.xmm_to_gpr(w, .rax, .xmm0);
+        self.a.mov_ri(.q, .rcx, if (d) #bit_cast(i64, 0x8000000000000000 as u64) else 0x80000000);
+        self.a.alu_rr(.xor, w, .rax, .rcx);
+        self.a.gpr_to_xmm(w, .xmm0, .rax);
+        self.a.bind(keep);
+    }
+    return true;
+}
+
+// 128 位的整数转枚举（as 写的，debug 档查）：两段都等于某个成员（同 select.check_enum）
+pub fn check_enum_wide(self: *Sel, x: ir.Id, to: *Type, repr: *Type, span: Span) bool {
+    _ = load_128(self, .rax, .rdx, x) ?? return false;
+    const ok = self.a.label();
+    for m in to.data.enum_.members.items {
+        if (!types.fits(m.value, repr)) continue;
+        const v = #bit_cast(u128, m.value);
+        const next = self.a.label();
+        self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, v)));
+        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        self.a.jcc(.ne, next);
+        self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, v >> 64)));
+        self.a.alu_rr(.cmp, .q, .rdx, .rcx);
+        self.a.jcc(.e, ok);
+        self.a.bind(next);
+    }
+    self.a.jmp(self.panic_label(.plain, "the integer is not a value of the enum ('as' to an enum)", span));
+    self.a.bind(ok);
     return true;
 }
