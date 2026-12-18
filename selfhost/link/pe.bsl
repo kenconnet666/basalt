@@ -1,0 +1,782 @@
+// 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上不链 C 运行时的程序——几个 COFF 目标文件（LLVM 出的、
+// 自己的后端出的）加系统 DLL 的导入库，链成 PE32+ 的可执行文件（参考 lld/COFF 的 Writer、DLL、Chunks）。
+// 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到导入库（archive.bsl 的短导入记录）
+// 里找是哪个 DLL 的，生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
+// 和导入表）、.data、.bss、.pdata、.tls、.reloc），名字带 $ 的按名字排；做重定位；.pdata 按函数的起始地址排；ADDR64 记进 .reloc（保留 ASLR）；
+// 填导入、异常、TLS、重定位、IAT 的数据目录。
+// 还没做：PDB（调试信息的节先丢掉），做好以前构建只在设了 BASALT_PE_LINK 时用它（临时，plan.md 记着）。
+// 不认的（导入库里真的目标文件、弱外部符号、COMMON、别的重定位）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{ArenaList, ArenaMap};
+import std.io;
+import std.io.process;
+import std.core.time;
+import .archive;
+
+pub const Options = struct {
+    entry: []const u8 = "mainCRTStartup",
+    base: u64 = 0x140000000, // 同 lld 的 x64 可执行文件
+    libs: []const []const u8 = &.{}, // 导入库（libkernel32.a 这些）的路径，按先后找
+    subsystem: u16 = 3, // 3 控制台、2 图形界面
+    stack_reserve: u64 = 0x100000,
+    stack_commit: u64 = 0x1000,
+};
+
+const none: u32 = 0xffffffff;
+const file_align: u64 = 0x200;
+const sect_align: u64 = 0x1000;
+
+// 节的标记（IMAGE_SCN_*）
+const scn_code: u32 = 0x20;
+const scn_idata: u32 = 0x40;
+const scn_udata: u32 = 0x80;
+const scn_lnk_info: u32 = 0x200;
+const scn_lnk_remove: u32 = 0x800;
+const scn_lnk_comdat: u32 = 0x1000;
+const scn_nreloc_ovfl: u32 = 0x01000000;
+const scn_discardable: u32 = 0x02000000;
+const scn_exec: u32 = 0x20000000;
+const scn_read: u32 = 0x40000000;
+const scn_write: u32 = 0x80000000;
+const scn_kinds: u32 = scn_code | scn_idata | scn_udata | scn_exec | scn_read | scn_write;
+
+// 符号的存储类
+const cls_external: u8 = 2;
+const cls_static: u8 = 3;
+const cls_label: u8 = 6;
+const cls_file: u8 = 103;
+const cls_weak: u8 = 105;
+
+// COMDAT 的选择方式
+const sel_nodup: u8 = 1;
+const sel_assoc: u8 = 5;
+
+const Sec = struct {
+    name: []const u8,
+    chars: u32,
+    alignment: u64,
+    data: []const u8, // 未初始化的（.bss）是空的
+    size: u64,
+    relocs: []const u8 = "", // 10 字节一项
+    out: u32 = none, // 放进哪个输出节
+    off: u64 = 0, // 在输出节里的偏移
+    discarded: bool = false,
+    assoc: u32 = 0, // ASSOCIATIVE 的 COMDAT：跟着第几节（从 1 数）；0 是没有
+};
+
+// 符号表的一格；附加记录的格 aux 为真
+const Sym = struct { name: []const u8 = "", value: u32 = 0, sec: i32 = 0, cls: u8 = 0, aux: bool = false };
+
+const Obj = struct { path: []const u8, secs: []Sec, syms: []Sym };
+
+const Out = struct {
+    name: []const u8,
+    chars: u32,
+    alignment: u64 = 1,
+    size: u64 = 0,
+    rva: u64 = 0,
+    offset: u64 = 0,
+    raw: u64 = 0, // 文件里占多大（按 file_align 取整；未初始化的是 0）
+    inputs: ArenaList(Ref),
+};
+
+const Ref = struct { obj: u32, sec: u32, name: []const u8 }; // name：输入节的名字（按它排）
+const Def = struct { obj: u32, sym: u32 };
+
+// 从 DLL 导入的一个函数或者数据
+const Imp = struct {
+    dll: u32, // 第几个 DLL
+    name: []const u8,
+    hint: u16,
+    by_ordinal: bool,
+    code: bool,
+    thunk: bool = false, // 有直接调它的（不经 __imp_）：.text 里给一个 jmp [IAT]
+    iat: u64 = 0, // IAT 那格的 RVA
+    entry: u64 = 0, // 跳转的 RVA
+    hint_name: u64 = 0, // 名字表那项的 RVA
+};
+
+const Dll = struct { name: []const u8, imps: ArenaList(u32), ilt: u64 = 0, iat: u64 = 0, name_rva: u64 = 0 };
+
+const Linker = struct {
+    arena: *mem.Arena,
+    a: mem.Allocator, // 说明（why）从它分配
+    why: *[]const u8,
+    base: u64,
+    objs: ArenaList(Obj),
+    outs: ArenaList(Out),
+    out_by_name: ArenaMap([]const u8, u32),
+    globals: ArenaMap([]const u8, Def),
+    comdats: ArenaMap([]const u8, u32), // COMDAT 符号 → 第一个定义它的目标文件
+    libs: ArenaList(archive.Archive),
+    imps: ArenaList(Imp),
+    imp_by_name: ArenaMap([]const u8, u32), // 导入的符号（不带 __imp_）→ 第几个
+    dlls: ArenaList(Dll),
+    dll_by_name: ArenaMap([]const u8, u32),
+    thunks: u32 = 0,
+    thunk_off: u64 = 0, // 跳转在 .text 里从哪开始
+    idata_off: u64 = 0, // 导入表在 .rdata 里从哪开始
+    idata_size: u64 = 0,
+    reloc_rvas: ArenaList(u32), // ADDR64 改过的地方（基址重定位）
+
+    fn fail(self: *Linker, msg: []const u8) anyerror {
+        self.why.* = mem.dupe(self.a, u8, msg);
+        return error.link_failed;
+    }
+
+    fn unsupported(self: *Linker, msg: []const u8) anyerror {
+        self.why.* = mem.dupe(self.a, u8, msg);
+        return error.unsupported;
+    }
+
+    fn al(self: *Linker) mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    // ------------------------------------------------------------ 读目标文件
+
+    fn read(self: *Linker, path: []const u8, data: []const u8) !void {
+        const al = self.al();
+        if (data.len < 20) return self.unsupported(fmt.alloc_print(al, $"{path}: not a COFF object"));
+        const machine = mem.int_at(u16, data, 0, .little);
+        const nsec = mem.int_at(u16, data, 2, .little) as usize;
+        if (machine == 0 and nsec == 0xffff) return self.unsupported(fmt.alloc_print(al, $"{path}: big object file"));
+        if (machine != 0x8664) return self.unsupported(fmt.alloc_print(al, $"{path}: not an x86_64 COFF object"));
+        const symptr = mem.int_at(u32, data, 8, .little) as usize;
+        const nsym = mem.int_at(u32, data, 12, .little) as usize;
+        const opt = mem.int_at(u16, data, 16, .little) as usize;
+        const strtab = symptr + nsym * 18;
+        if (20 + opt + nsec * 40 > data.len or strtab > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad headers"));
+        const strings = data[strtab..];
+        const secs = mem.alloc(al, Sec, nsec);
+        for i in [0..nsec) {
+            const h = 20 + opt + i * 40;
+            const chars = mem.int_at(u32, data, h + 36, .little);
+            const size = mem.int_at(u32, data, h + 16, .little) as usize;
+            const at = mem.int_at(u32, data, h + 20, .little) as usize;
+            const relptr = mem.int_at(u32, data, h + 24, .little) as usize;
+            const nrel = mem.int_at(u16, data, h + 32, .little) as usize;
+            if (chars & scn_nreloc_ovfl != 0) return self.unsupported(fmt.alloc_print(al, $"{path}: more than 65535 relocations in a section"));
+            const udata = chars & scn_udata != 0;
+            if ((!udata and at + size > data.len) or relptr + nrel * 10 > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: section {i + 1} is outside the file"));
+            const align_bits = (chars >> 20) & 0xf;
+            secs[i] = .{
+                .name = section_name(data[h .. h + 8], strings),
+                .chars,
+                .alignment = if (align_bits == 0) 1 else (1 as u64) << (align_bits - 1),
+                .data = if (udata) "" else data[at .. at + size],
+                .size = size as u64,
+                .relocs = data[relptr .. relptr + nrel * 10],
+            };
+        }
+        // 符号表：附加记录的格留着（重定位按下标找符号）
+        const syms = mem.alloc(al, Sym, nsym);
+        var i: usize = 0;
+        while (i < nsym) {
+            const s = symptr + i * 18;
+            const cls = data[s + 16];
+            const naux = data[s + 17] as usize;
+            syms[i] = .{ .name = symbol_name(data[s .. s + 8], strings), .value = mem.int_at(u32, data, s + 8, .little), .sec = mem.int_at(i16, data, s + 12, .little) as i32, .cls };
+            for k in [1 .. naux + 1) {
+                if (i + k < nsym) syms[i + k] = .{ .aux = true };
+            }
+            if (cls == cls_weak) return self.unsupported(fmt.alloc_print(al, $"{path}: weak external {syms[i].name}"));
+            if (cls == cls_external and syms[i].sec == 0 and syms[i].value != 0) return self.unsupported(fmt.alloc_print(al, $"{path}: common symbol {syms[i].name}"));
+            // COMDAT：节的符号（静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节
+            if (cls == cls_static and naux >= 1 and syms[i].sec > 0 and syms[i].value == 0 and i + 1 < nsym) {
+                const sec = &secs[(syms[i].sec - 1) as usize];
+                const aux = symptr + (i + 1) * 18;
+                if (sec.chars & scn_lnk_comdat != 0) {
+                    const sel = data[aux + 14];
+                    if (sel == sel_assoc) sec.assoc = mem.int_at(u16, data, aux + 12, .little) as u32;
+                }
+            }
+            i += 1 + naux;
+        }
+        const id = self.objs.len() as u32;
+        self.objs.push(.{ .path, .secs, .syms });
+        // COMDAT 的主节：节里第一个不是节符号的符号是它的名字；同名的只留第一个
+        for *sec, si in secs, [0..) {
+            if (sec.chars & scn_lnk_comdat == 0 or sec.assoc != 0) continue;
+            const key = comdat_symbol(syms, (si + 1) as i32) ?? continue;
+            if (self.comdats.get(key)) |first| {
+                if (comdat_selection(data, symptr, syms, (si + 1) as i32) == sel_nodup)
+                    return self.fail(fmt.alloc_print(al, $"duplicate COMDAT {key} in {self.objs.items()[first].path} and {path}"));
+                sec.discarded = true;
+            } else self.comdats.put(key, id);
+        }
+        // 跟着丢掉的主节的（.pdata、.xdata 这些）一起丢
+        for *sec in secs {
+            if (sec.assoc != 0 and sec.assoc <= secs.len and secs[sec.assoc - 1].discarded) sec.discarded = true;
+        }
+    }
+
+    // ------------------------------------------------------------ 符号
+
+    fn resolve_globals(self: *Linker) !void {
+        for o, oi in self.objs.items(), [0..) {
+            for s, si in o.syms, [0..) {
+                if (s.aux or s.cls != cls_external or s.sec == 0) continue;
+                if (s.sec > 0 and o.secs[(s.sec - 1) as usize].discarded) continue;
+                if (self.globals.get(s.name)) |old| {
+                    // 同一个 COMDAT 的另一份（丢掉的那份上面已经跳过）不算重复
+                    return self.fail(fmt.alloc_print(self.al(), $"duplicate symbol {s.name} in {self.objs.items()[old.obj].path} and {o.path}"));
+                }
+                self.globals.put(s.name, .{ .obj = oi as u32, .sym = si as u32 });
+            }
+        }
+    }
+
+    // 目标文件里没定义的：到导入库里找
+    fn resolve_imports(self: *Linker) !void {
+        const al = self.al();
+        for o in self.objs.items() {
+            for s in o.syms {
+                if (s.aux or s.cls != cls_external or s.sec != 0) continue;
+                if (self.globals.contains(s.name) or s.name == "__ImageBase") continue;
+                const direct = !s.name.starts_with("__imp_");
+                const base = if (direct) s.name else s.name["__imp_".len..];
+                const ix = self.imp_by_name.get(base) ?? (try self.find_import(base, o.path));
+                const imp = &self.imps.items()[ix];
+                if (direct and !imp.thunk) {
+                    if (!imp.code) return self.fail(fmt.alloc_print(al, $"{o.path}: {base} is data in {self.dlls.items()[imp.dll].name}: reference it as __imp_{base}"));
+                    imp.thunk = true;
+                    self.thunks += 1;
+                }
+            }
+        }
+    }
+
+    fn find_import(self: *Linker, name: []const u8, from: []const u8) !u32 {
+        const al = self.al();
+        for lib in self.libs.items() {
+            const m = lib.member(name) ?? lib.member(fmt.alloc_print(al, $"__imp_{name}")) ?? continue;
+            const si = archive.short_import(m) ?? return self.unsupported(fmt.alloc_print(al, $"{name} comes from an object file in an import library"));
+            const dll = self.dll_index(si.dll);
+            const ix = self.imps.len() as u32;
+            self.imps.push(.{ .dll, .name = si.name, .hint = si.hint, .by_ordinal = si.by_ordinal, .code = si.code });
+            self.dlls.items()[dll].imps.push(ix);
+            self.imp_by_name.put(name, ix);
+            return ix;
+        }
+        return self.fail(fmt.alloc_print(al, $"undefined symbol {name} (referenced from {from})"));
+    }
+
+    fn dll_index(self: *Linker, name: []const u8) u32 {
+        if (self.dll_by_name.get(name)) |d| return d;
+        const d = self.dlls.len() as u32;
+        self.dlls.push(.{ .name, .imps = self.arena.list(u32) });
+        self.dll_by_name.put(name, d);
+        return d;
+    }
+
+    // 符号的地址（VA）；没定义的、在丢掉的节里的是 null
+    fn va_of(self: *Linker, o: u32, si: u32) ?u64 {
+        const obj = self.objs.items()[o];
+        const s = obj.syms[si];
+        // 外部符号按名字找：没定义的、自己的定义在丢掉的 COMDAT 节里的（重复的那份）都落到留下的那份
+        if (s.cls == cls_external and (s.sec == 0 or (s.sec > 0 and obj.secs[(s.sec - 1) as usize].discarded))) return self.global_va(s.name);
+        return self.local_va(o, s);
+    }
+
+    fn local_va(self: *Linker, o: u32, s: Sym) ?u64 {
+        if (s.sec == -1) return s.value as u64; // 绝对的
+        if (s.sec <= 0) return null;
+        const sec = self.objs.items()[o].secs[(s.sec - 1) as usize];
+        if (sec.discarded or sec.out == none) return null;
+        return self.base + self.outs.items()[sec.out].rva + sec.off + s.value as u64;
+    }
+
+    fn global_va(self: *Linker, name: []const u8) ?u64 {
+        if (self.globals.get(name)) |d| return self.local_va(d.obj, self.objs.items()[d.obj].syms[d.sym]);
+        if (name == "__ImageBase") return self.base;
+        if (name.starts_with("__imp_")) {
+            const ix = self.imp_by_name.get(name["__imp_".len..]) ?? return null;
+            return self.base + self.imps.items()[ix].iat;
+        }
+        const ix = self.imp_by_name.get(name) ?? return null;
+        return self.base + self.imps.items()[ix].entry;
+    }
+
+    // ------------------------------------------------------------ 输出节
+
+    fn out_of(self: *Linker, name: []const u8, chars: u32) u32 {
+        if (self.out_by_name.get(name)) |i| return i;
+        const i = self.outs.len() as u32;
+        self.outs.push(.{ .name, .chars, .inputs = self.arena.list(Ref) });
+        self.out_by_name.put(name, i);
+        return i;
+    }
+
+    // 输入节放进哪个输出节；不要的（调试信息、链接器的指令、.llvm_addrsig 这些）是 null
+    fn place(self: *Linker, path: []const u8, s: Sec) !?[]const u8 {
+        if (s.chars & (scn_lnk_info | scn_lnk_remove) != 0) return null;
+        const dollar = s.name.index_of("$") ?? s.name.len;
+        const group = s.name[0..dollar];
+        if (group == ".debug" or s.name.starts_with(".debug_")) return null; // PDB 还没做：调试信息先丢掉
+        if (group == ".text") return ".text";
+        if (group == ".rdata" or group == ".xdata" or group == ".CRT" or group == ".rodata") return ".rdata";
+        if (group == ".data") return ".data";
+        if (group == ".bss") return ".bss";
+        if (group == ".pdata") return ".pdata";
+        if (group == ".tls") return ".tls";
+        // 别的（@section 写的名字）：映像里的节名最长 8 个字节
+        if (group.len > 8) return self.unsupported(fmt.alloc_print(self.al(), $"{path}: section {s.name} (image section names are at most 8 bytes)"));
+        return group;
+    }
+
+    fn collect(self: *Linker) !void {
+        // 固定的先后（同 lld）：代码、只读、可写、未初始化、展开表、线程局部；.reloc 最后另加
+        _ = self.out_of(".text", scn_code | scn_exec | scn_read);
+        _ = self.out_of(".rdata", scn_idata | scn_read);
+        _ = self.out_of(".data", scn_idata | scn_read | scn_write);
+        _ = self.out_of(".bss", scn_udata | scn_read | scn_write);
+        _ = self.out_of(".pdata", scn_idata | scn_read);
+        _ = self.out_of(".tls", scn_idata | scn_read | scn_write);
+        for o, oi in self.objs.items(), [0..) {
+            for s, si in o.secs, [0..) {
+                if (s.discarded) continue;
+                const name = (try self.place(o.path, s)) ?? continue;
+                const oid = self.out_of(name, s.chars & scn_kinds);
+                self.outs.items()[oid].inputs.push(.{ .obj = oi as u32, .sec = si as u32, .name = s.name });
+            }
+        }
+        // 名字带 $ 的按名字排（.tls 在 .tls$ 前面、.tls$ZZZ 在最后；同名的照读进来的先后）
+        for *out in self.outs.items() {
+            out.inputs.items().sort_stable(self.al(), |x, y| => mem.less(x.name, y.name));
+            for r in out.inputs.items() {
+                const s = &self.objs.items()[r.obj].secs[r.sec];
+                out.alignment = #max(out.alignment, s.alignment);
+                out.size = mem.align_to(u64, out.size, s.alignment);
+                s.out = self.out_by_name.get(out.name).!;
+                s.off = out.size;
+                out.size += s.size;
+            }
+        }
+        // 导入函数的跳转接在 .text 后面，导入表接在 .rdata 后面
+        const text = &self.outs.items()[self.out_by_name.get(".text").!];
+        self.thunk_off = mem.align_to(u64, text.size, 8);
+        text.size = self.thunk_off + 8 * (self.thunks as u64);
+        const rdata = &self.outs.items()[self.out_by_name.get(".rdata").!];
+        self.idata_off = mem.align_to(u64, rdata.size, 8);
+        self.idata_size = self.idata_bytes();
+        rdata.size = self.idata_off + self.idata_size;
+        rdata.alignment = #max(rdata.alignment, 8);
+    }
+
+    // 导入表多大：IDT（每个 DLL 一项加结尾的空项）、每个 DLL 的 ILT 和 IAT（每个函数一格加结尾的 0）、名字表、DLL 的名字
+    fn idata_bytes(self: *Linker) u64 {
+        if (self.dlls.len() == 0) return 0;
+        var n: u64 = 20 * (self.dlls.len() as u64 + 1);
+        for d in self.dlls.items() { n += 2 * 8 * (d.imps.len() as u64 + 1); }
+        for imp in self.imps.items() {
+            if (!imp.by_ordinal) n += mem.align_to(u64, 2 + imp.name.len as u64 + 1, 2);
+        }
+        for d in self.dlls.items() { n += d.name.len as u64 + 1; }
+        return n;
+    }
+
+    // ------------------------------------------------------------ 排地址
+
+    fn headers_size(self: *Linker) u64 {
+        return mem.align_to(u64, 0x40 + 4 + 20 + 240 + 40 * (self.outs.len() as u64 + 1), file_align); // + 1：.reloc
+    }
+
+    // 有内容的节排地址；空的不进映像
+    fn layout(self: *Linker) void {
+        var rva = mem.align_to(u64, self.headers_size(), sect_align);
+        var off = self.headers_size();
+        for *out in self.outs.items() {
+            if (out.size == 0) continue;
+            out.rva = rva;
+            out.offset = off;
+            out.raw = if (out.chars & scn_udata != 0) 0 else mem.align_to(u64, out.size, file_align);
+            rva = mem.align_to(u64, rva + out.size, sect_align);
+            off += out.raw;
+        }
+        // 导入表、跳转的 RVA
+        const text = self.outs.items()[self.out_by_name.get(".text").!];
+        const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
+        var t = text.rva + self.thunk_off;
+        var at = rdata.rva + self.idata_off + 20 * (self.dlls.len() as u64 + 1);
+        for *d in self.dlls.items() {
+            d.ilt = at;
+            at += 8 * (d.imps.len() as u64 + 1);
+        }
+        for *d in self.dlls.items() {
+            d.iat = at;
+            for ix, k in d.imps.items(), [0..) {
+                const imp = &self.imps.items()[ix];
+                imp.iat = at + 8 * (k as u64);
+                if (imp.thunk) {
+                    imp.entry = t;
+                    t += 8;
+                }
+            }
+            at += 8 * (d.imps.len() as u64 + 1);
+        }
+        for *imp in self.imps.items() {
+            if (imp.by_ordinal) continue;
+            imp.hint_name = at;
+            at += mem.align_to(u64, 2 + imp.name.len as u64 + 1, 2);
+        }
+        for *d in self.dlls.items() {
+            d.name_rva = at;
+            at += d.name.len as u64 + 1;
+        }
+    }
+
+    // ------------------------------------------------------------ 内容
+
+    fn fill(self: *Linker, buf: []u8) void {
+        for out in self.outs.items() {
+            if (out.raw == 0) continue;
+            const region = buf[out.offset as usize .. (out.offset + out.raw) as usize];
+            if (out.chars & scn_exec != 0) mem.set(region, 0xcc); // 代码的空隙填 int3（同 lld）
+            for r in out.inputs.items() {
+                const s = self.objs.items()[r.obj].secs[r.sec];
+                if (s.data.len != 0) mem.copy(region[s.off as usize ..], s.data);
+            }
+        }
+        // 跳转：jmp qword ptr [rip + IAT 那格]
+        const text = self.outs.items()[self.out_by_name.get(".text").!];
+        for imp in self.imps.items() {
+            if (!imp.thunk) continue;
+            const at = (text.offset + imp.entry - text.rva) as usize;
+            buf[at] = 0xff;
+            buf[at + 1] = 0x25;
+            mem.write(u32, buf[at + 2 ..].ptr, #trunc(u32, imp.iat -% (imp.entry + 6)), .little);
+            buf[at + 6] = 0xcc;
+            buf[at + 7] = 0xcc;
+        }
+        // 导入表
+        if (self.dlls.len() == 0) return;
+        const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
+        const file_of: Fn(u64) usize = |rva| => (rdata.offset + rva - rdata.rva) as usize;
+        var idt = rdata.rva + self.idata_off;
+        for d in self.dlls.items() {
+            const p = file_of(idt);
+            mem.write(u32, buf[p..].ptr, #trunc(u32, d.ilt), .little);
+            mem.write(u32, buf[p + 12 ..].ptr, #trunc(u32, d.name_rva), .little);
+            mem.write(u32, buf[p + 16 ..].ptr, #trunc(u32, d.iat), .little);
+            idt += 20;
+            mem.copy(buf[file_of(d.name_rva)..], d.name);
+            for ix, k in d.imps.items(), [0..) {
+                const imp = self.imps.items()[ix];
+                const v: u64 = if (imp.by_ordinal) (1 << 63) | imp.hint as u64 else imp.hint_name;
+                mem.write(u64, buf[file_of(d.ilt + 8 * (k as u64))..].ptr, v, .little);
+                mem.write(u64, buf[file_of(d.iat + 8 * (k as u64))..].ptr, v, .little); // 系统装载时换成函数的地址
+                if (!imp.by_ordinal) {
+                    const h = file_of(imp.hint_name);
+                    mem.write(u16, buf[h..].ptr, imp.hint, .little);
+                    mem.copy(buf[h + 2 ..], imp.name);
+                }
+            }
+        }
+    }
+
+    fn relocate(self: *Linker, buf: []u8) !void {
+        const al = self.al();
+        for o, oi in self.objs.items(), [0..) {
+            for s in o.secs {
+                if (s.out == none or s.relocs.len == 0) continue;
+                const out = self.outs.items()[s.out];
+                var k: usize = 0;
+                while (k + 10 <= s.relocs.len) : (k += 10) {
+                    const r_off = mem.int_at(u32, s.relocs, k, .little) as u64;
+                    const si = mem.int_at(u32, s.relocs, k + 4, .little);
+                    const t = mem.int_at(u16, s.relocs, k + 8, .little);
+                    if (t == 0) continue; // ABSOLUTE：不做什么
+                    if (si as usize >= o.syms.len) return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation against symbol {si}"));
+                    const sv = self.va_of(oi as u32, si) ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
+                    const loc = (out.offset + s.off + r_off) as usize;
+                    const p = self.base + out.rva + s.off + r_off; // 要改的地方的 VA
+                    switch (t) {
+                        1 => { // ADDR64：绝对地址，记进基址重定位
+                            mem.write(u64, buf[loc..].ptr, mem.int_at(u64, buf, loc, .little) +% sv, .little);
+                            self.reloc_rvas.push(#trunc(u32, p - self.base));
+                        },
+                        3 => mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base), .little), // ADDR32NB：RVA
+                        4, 5, 6, 7, 8, 9 => { // REL32、REL32_1 … REL32_5：相对下一条指令（再往后 t - 4 个字节）
+                            const d = #bit_cast(i64, sv -% (p + 4 + (t - 4) as u64)) + mem.int_at(i32, buf, loc, .little) as i64;
+                            if (d < -0x80000000 or d > 0x7fffffff) return self.fail(fmt.alloc_print(al, $"relocation against {o.syms[si].name} in {o.path} is out of range"));
+                            mem.write(i32, buf[loc..].ptr, #trunc(i32, d), .little);
+                        },
+                        10 => { // SECTION：符号所在的输出节是第几个（从 1 数）
+                            mem.write(u16, buf[loc..].ptr, self.section_index(oi as u32, si), .little);
+                        },
+                        11 => { // SECREL：在它的输出节里的偏移（线程局部变量在 .tls 里的偏移）
+                            const sec_rva = self.section_rva(oi as u32, si);
+                            mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base - sec_rva), .little);
+                        },
+                        else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation type {t}")),
+                    }
+                }
+            }
+        }
+    }
+
+    // 符号所在的输出节：第几个（从 1 数，只算进映像的）和 RVA
+    fn out_of_sym(self: *Linker, o: u32, si: u32) ?u32 {
+        var obj = self.objs.items()[o];
+        var s = obj.syms[si];
+        if (s.cls == cls_external and (s.sec == 0 or (s.sec > 0 and obj.secs[(s.sec - 1) as usize].discarded))) {
+            const d = self.globals.get(s.name) ?? return null;
+            obj = self.objs.items()[d.obj];
+            s = obj.syms[d.sym];
+        }
+        if (s.sec <= 0) return null;
+        const out = obj.secs[(s.sec - 1) as usize].out;
+        return if (out == none) null else out;
+    }
+
+    fn section_index(self: *Linker, o: u32, si: u32) u16 {
+        const out = self.out_of_sym(o, si) ?? return 0;
+        var n: u16 = 0;
+        for x, i in self.outs.items(), [0..) {
+            if (x.size != 0) n += 1;
+            if (i == out) return n;
+        }
+        return 0;
+    }
+
+    fn section_rva(self: *Linker, o: u32, si: u32) u64 {
+        const out = self.out_of_sym(o, si) ?? return 0;
+        return self.outs.items()[out].rva;
+    }
+
+    // .pdata 按函数的起始地址排（系统按它二分查找）
+    fn sort_pdata(self: *Linker, buf: []u8) void {
+        const out = self.outs.items()[self.out_by_name.get(".pdata").!];
+        if (out.size == 0) return;
+        const n = (out.size / 12) as usize;
+        const region = buf[out.offset as usize .. out.offset as usize + n * 12];
+        const Entry = struct { begin: u32, end: u32, info: u32 };
+        const xs = mem.alloc(self.al(), Entry, n);
+        for i in [0..n) { xs[i] = .{ .begin = mem.int_at(u32, region, 12 * i, .little), .end = mem.int_at(u32, region, 12 * i + 4, .little), .info = mem.int_at(u32, region, 12 * i + 8, .little) }; }
+        xs.sort_by(|x, y| => x.begin < y.begin);
+        for x, i in xs, [0..) {
+            mem.write(u32, region[12 * i ..].ptr, x.begin, .little);
+            mem.write(u32, region[12 * i + 4 ..].ptr, x.end, .little);
+            mem.write(u32, region[12 * i + 8 ..].ptr, x.info, .little);
+        }
+    }
+
+    // .reloc：按 4 KB 一页分块，每块一个头（页的 RVA、块多大）加每处一项（类型 10 是 DIR64，低 12 位是页内偏移），块按 4 字节对齐
+    fn base_relocs(self: *Linker) []u8 {
+        const rvas = self.reloc_rvas.items();
+        rvas.sort();
+        var out = self.arena.list(u8);
+        var i: usize = 0;
+        while (i < rvas.len) {
+            const page = rvas[i] & ~(0xfff as u32);
+            const head = out.len();
+            out.append_int(u32, page, .little);
+            out.append_int(u32, 0, .little);
+            while (i < rvas.len and rvas[i] & ~(0xfff as u32) == page) : (i += 1) {
+                out.append_int(u16, (10 << 12) | #trunc(u16, rvas[i] & 0xfff), .little);
+            }
+            if ((out.len() - head) % 4 != 0) out.append_int(u16, 0, .little);
+            mem.write(u32, out.items()[head + 4 ..].ptr, #trunc(u32, out.len() - head), .little);
+        }
+        return out.items();
+    }
+
+    // ------------------------------------------------------------ 写文件
+
+    fn write(self: *Linker, opts: Options) ![]u8 {
+        const al = self.al();
+        self.layout();
+        // .reloc 的内容要等重定位做完才知道：先按别的节排好、做重定位，再接在最后
+        var image_end: u64 = 0;
+        var file_end = self.headers_size();
+        for out in self.outs.items() {
+            if (out.size == 0) continue;
+            image_end = mem.align_to(u64, out.rva + out.size, sect_align);
+            file_end = out.offset + out.raw;
+        }
+        const body = mem.alloc(al, u8, file_end as usize);
+        mem.set(body, 0);
+        self.fill(body);
+        try self.relocate(body);
+        self.sort_pdata(body);
+        const relocs = self.base_relocs();
+        const reloc = self.out_of(".reloc", scn_idata | scn_read | scn_discardable);
+        const rs = &self.outs.items()[reloc];
+        rs.size = relocs.len as u64;
+        if (rs.size != 0) {
+            rs.rva = image_end;
+            rs.offset = file_end;
+            rs.raw = mem.align_to(u64, rs.size, file_align);
+            image_end = mem.align_to(u64, rs.rva + rs.size, sect_align);
+            file_end += rs.raw;
+        }
+        const buf = mem.alloc(al, u8, file_end as usize);
+        mem.set(buf, 0);
+        mem.copy(buf, body);
+        if (relocs.len != 0) mem.copy(buf[self.outs.items()[reloc].offset as usize ..], relocs);
+        // DOS 头（只要 MZ 和 PE 头的位置）、PE 头
+        buf[0] = 'M';
+        buf[1] = 'Z';
+        mem.write(u32, buf[0x3c..].ptr, 0x40, .little);
+        mem.copy(buf[0x40..], "PE\x00\x00");
+        const coff = 0x44;
+        var nsec: u16 = 0;
+        for out in self.outs.items() {
+            if (out.size != 0) nsec += 1;
+        }
+        mem.write(u16, buf[coff..].ptr, 0x8664, .little);
+        mem.write(u16, buf[coff + 2 ..].ptr, nsec, .little);
+        mem.write(u16, buf[coff + 16 ..].ptr, 240, .little);
+        mem.write(u16, buf[coff + 18 ..].ptr, 0x22, .little); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+        const opt = coff + 20;
+        var code_size: u64 = 0;
+        var idata_size: u64 = 0;
+        var udata_size: u64 = 0;
+        var code_rva: u64 = 0;
+        for out in self.outs.items() {
+            if (out.size == 0) continue;
+            if (out.chars & scn_code != 0) {
+                code_size += out.raw;
+                if (code_rva == 0) code_rva = out.rva;
+            } else if (out.chars & scn_udata != 0) {
+                udata_size += mem.align_to(u64, out.size, file_align);
+            } else idata_size += out.raw;
+        }
+        const entry = self.global_va(opts.entry) ?? return self.fail(fmt.alloc_print(al, $"no entry point {opts.entry}"));
+        mem.write(u16, buf[opt..].ptr, 0x20b, .little); // PE32+
+        buf[opt + 2] = 14; // 链接器的版本（同 lld）
+        mem.write(u32, buf[opt + 4 ..].ptr, #trunc(u32, code_size), .little);
+        mem.write(u32, buf[opt + 8 ..].ptr, #trunc(u32, idata_size), .little);
+        mem.write(u32, buf[opt + 12 ..].ptr, #trunc(u32, udata_size), .little);
+        mem.write(u32, buf[opt + 16 ..].ptr, #trunc(u32, entry - self.base), .little);
+        mem.write(u32, buf[opt + 20 ..].ptr, #trunc(u32, code_rva), .little);
+        mem.write(u64, buf[opt + 24 ..].ptr, self.base, .little);
+        mem.write(u32, buf[opt + 32 ..].ptr, #trunc(u32, sect_align), .little);
+        mem.write(u32, buf[opt + 36 ..].ptr, #trunc(u32, file_align), .little);
+        mem.write(u16, buf[opt + 40 ..].ptr, 6, .little); // 系统的最低版本 6.0
+        mem.write(u16, buf[opt + 48 ..].ptr, 6, .little); // 子系统的版本 6.0
+        mem.write(u32, buf[opt + 56 ..].ptr, #trunc(u32, image_end), .little);
+        mem.write(u32, buf[opt + 60 ..].ptr, #trunc(u32, self.headers_size()), .little);
+        mem.write(u16, buf[opt + 68 ..].ptr, opts.subsystem, .little);
+        mem.write(u16, buf[opt + 70 ..].ptr, 0x8160, .little); // 高熵 ASLR、可重定位、NX、终端服务
+        mem.write(u64, buf[opt + 72 ..].ptr, opts.stack_reserve, .little);
+        mem.write(u64, buf[opt + 80 ..].ptr, opts.stack_commit, .little);
+        mem.write(u64, buf[opt + 88 ..].ptr, 0x100000, .little); // 堆
+        mem.write(u64, buf[opt + 96 ..].ptr, 0x1000, .little);
+        mem.write(u32, buf[opt + 108 ..].ptr, 16, .little);
+        // 数据目录：1 导入、3 异常（.pdata）、5 基址重定位、9 TLS、12 IAT
+        const dirs = opt + 112;
+        const dir: Fn(usize, u64, u64) void = |i, rva, size| => {
+            mem.write(u32, buf[dirs + 8 * i ..].ptr, #trunc(u32, rva), .little);
+            mem.write(u32, buf[dirs + 8 * i + 4 ..].ptr, #trunc(u32, size), .little);
+        };
+        if (self.dlls.len() != 0) {
+            const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
+            dir(1, rdata.rva + self.idata_off, 20 * (self.dlls.len() as u64 + 1));
+            const first = self.dlls.items()[0].iat;
+            const last = self.dlls.items()[self.dlls.len() - 1];
+            dir(12, first, last.iat + 8 * (last.imps.len() as u64 + 1) - first);
+        }
+        const pdata = self.outs.items()[self.out_by_name.get(".pdata").!];
+        if (pdata.size != 0) dir(3, pdata.rva, pdata.size);
+        const r = self.outs.items()[reloc];
+        if (r.size != 0) dir(5, r.rva, r.size);
+        if (self.global_va("_tls_used")) |tls| dir(9, tls - self.base, 40);
+        // 节表
+        var h: usize = opt + 240;
+        for out in self.outs.items() {
+            if (out.size == 0) continue;
+            mem.copy(buf[h..], out.name);
+            mem.write(u32, buf[h + 8 ..].ptr, #trunc(u32, out.size), .little);
+            mem.write(u32, buf[h + 12 ..].ptr, #trunc(u32, out.rva), .little);
+            mem.write(u32, buf[h + 16 ..].ptr, #trunc(u32, out.raw), .little);
+            mem.write(u32, buf[h + 20 ..].ptr, if (out.raw == 0) 0 else #trunc(u32, out.offset), .little);
+            mem.write(u32, buf[h + 36 ..].ptr, out.chars, .little);
+            h += 40;
+        }
+        return buf;
+    }
+};
+
+// 节名：8 个字节以内的直接写，长的写 "/十进制的偏移"（在名字表里）
+fn section_name(raw: []const u8, strings: []const u8) []const u8 {
+    if (raw[0] == '/') {
+        var off: usize = 0;
+        for c in raw[1..] {
+            if (c < '0' or c > '9') break;
+            off = off * 10 + (c - '0') as usize;
+        }
+        return mem.cstr_at(strings, off);
+    }
+    return mem.cstr_at(raw, 0);
+}
+
+// 符号名：前 4 个字节是 0 的是名字表里的偏移
+fn symbol_name(raw: []const u8, strings: []const u8) []const u8 {
+    if (mem.int_at(u32, raw, 0, .little) == 0) return mem.cstr_at(strings, mem.int_at(u32, raw, 4, .little) as usize);
+    return mem.cstr_at(raw, 0);
+}
+
+// COMDAT 节 sec 的 COMDAT 符号：节符号后面第一个定义在这一节的、不是节符号的
+fn comdat_symbol(syms: []const Sym, sec: i32) ?[]const u8 {
+    var seen_section = false;
+    for s in syms {
+        if (s.aux or s.sec != sec) continue;
+        if (!seen_section) {
+            seen_section = true; // 第一个是节符号
+            continue;
+        }
+        return s.name;
+    }
+    return null;
+}
+
+// COMDAT 节 sec 的选择方式（节符号的附加记录里）
+fn comdat_selection(data: []const u8, symptr: usize, syms: []const Sym, sec: i32) u8 {
+    for s, i in syms, [0..) {
+        if (s.aux or s.sec != sec or s.cls != cls_static) continue;
+        if (i + 1 < syms.len and syms[i + 1].aux) return data[symptr + (i + 1) * 18 + 14];
+        return 0;
+    }
+    return 0;
+}
+
+// 链：objs 是目标文件的路径，写出 out；why 是给人看的说明（从 a 分配）
+pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: Options, why: *[]const u8) !void {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var l = Linker{
+        .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32),
+        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .imps = arena.list(Imp),
+        .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32), .reloc_rvas = arena.list(u32),
+    };
+    // BASALT_LINK_VERBOSE：打出各步用了多久
+    const verbose = (process.env_var(al, "BASALT_LINK_VERBOSE") catch null) != null;
+    var t = time.Instant.now();
+    const step: Fn([]const u8) void = |name| => {
+        if (!verbose) return;
+        const now = time.Instant.now();
+        io.eprintln($"link: {name} {(now.ns - t.ns) / 1000} us");
+        t = now;
+    };
+    for path in objs {
+        const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        try l.read(path, data);
+    }
+    for path in opts.libs {
+        const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(al, $"{path}: not an archive")));
+    }
+    step("read");
+    try l.resolve_globals();
+    try l.resolve_imports();
+    try l.collect();
+    step("resolve");
+    const buf = try l.write(opts);
+    step("layout, relocate");
+    io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
+    step("write");
+}
