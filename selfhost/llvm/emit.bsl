@@ -2131,12 +2131,25 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
     var l = try Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    api.initialize_x86_target_info();
-    api.initialize_x86_target();
-    api.initialize_x86_target_mc();
-    api.initialize_x86_asm_printer();
+    // JIT 出的是本机的机器码：按宿主初始化（以前只初始化 x86，macOS 的 arm64 上靠先跑的别的测试初始化过 AArch64，测试换了次序就挂）
+    if (platform.host.arch == .aarch64) {
+        api.initialize_aarch64_target_info();
+        api.initialize_aarch64_target();
+        api.initialize_aarch64_target_mc();
+        api.initialize_aarch64_asm_printer();
+    } else {
+        api.initialize_x86_target_info();
+        api.initialize_x86_target();
+        api.initialize_x86_target_mc();
+        api.initialize_x86_asm_printer();
+    }
     var jit: ?*llvm.OrcLljit = null;
-    try #expect(api.orc_create_lljit(&jit, null) == null);
+    if (api.orc_create_lljit(&jit, null)) |err| {
+        const msg = api.get_error_message(err);
+        io.eprintln($"LLJIT: {if (msg) |m| c.span(m) else "?"}");
+        if (msg) |m| api.dispose_error_message(m);
+        return error.lljit;
+    }
     const ctx = api.context_create();
     const tsc = api.orc_create_new_thread_safe_context_from_llvm_context(ctx); // 上下文交给它管
     defer _ = api.orc_dispose_lljit(jit);
