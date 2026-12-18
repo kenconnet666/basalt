@@ -167,6 +167,10 @@ const Sel = struct {
                 return self.agg_kind(t);
             },
             .array => return self.agg_kind(t),
+            .union_ => |u| {
+                if (u.tag == null) return self.no("untagged union");
+                return self.agg_kind(t);
+            },
             else => return .{ .int = try self.int_kind(t) },
         }
     }
@@ -772,6 +776,29 @@ const Sel = struct {
                 self.a.alu_rr(.add, .q, .rdx, .rcx);
                 try self.load_from(id, et, Mem.at(.rdx, 0));
             },
+            .variant => |u| { // 联合：标签在开头，载荷在后面（同 emit.union_type 的 { 标签, 最严对齐的载荷 }）
+                if (self.kinds[id] != .agg) return self.no("variant kind");
+                const ut = v.ty.data.union_;
+                self.zero_bytes(self.storage(id), self.kinds[id].agg.size);
+                const tag_t = ut.tag.!;
+                self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u128, tag_t.data.enum_.members.items[u.index].value))));
+                self.a.store(try self.mem_width(tag_t), self.storage(id), .rax);
+                if (u.value) |pv| {
+                    if (self.kinds[pv] != .none) try self.store_into(self.at(self.storage(id), self.payload_at(v.ty)), ut.variants.items[u.index].payload, pv);
+                }
+            },
+            .tag => |x| {
+                const t = self.f.values.items[x].ty;
+                if (t.data != .union_) return self.no("tag of a non-union");
+                try self.load_from(id, t.data.union_.tag.!, self.storage(x));
+            },
+            .project => |pj| {
+                const t = self.f.values.items[pj.base].ty;
+                if (t.data != .union_ or self.kinds[pj.base] != .agg) return self.no("project of a non-union");
+                self.a.lea(.rdx, self.storage(pj.base));
+                if (pj.checked and self.env.checks) try self.check_variant(t, pj.index, v.span);
+                try self.load_from(id, t.data.union_.variants.items[pj.index].payload, Mem.at(.rdx, self.payload_at(t) as i32));
+            },
             .array_len => |x| {
                 const t = self.f.values.items[x].ty;
                 if (t.data != .array) return self.no("array_len of a non-array");
@@ -898,6 +925,28 @@ const Sel = struct {
         } else {
             try self.store_into(self.storage(id), t.data.error_union.payload, item);
         }
+    }
+
+    // 联合的载荷在哪：标签后面按变体里最严的对齐（同 emit.union_type）
+    fn payload_at(self: *Sel, t: *Type) u32 {
+        const ut = t.data.union_;
+        var alignment: u32 = 1;
+        for v in ut.variants.items {
+            if (v.payload.data == .void_ or v.payload.data == .error_) continue;
+            alignment = #max(alignment, self.align_of(v.payload));
+        }
+        return mem.align_forward(self.size_of(ut.tag.!), alignment) as u32;
+    }
+
+    // rdx 指着联合：标签不是第 index 个变体的就 panic（同 ops.variant_addr）
+    fn check_variant(self: *Sel, t: *Type, index: u32, span: Span) !void {
+        const tag_t = t.data.union_.tag.!;
+        const k = try self.int_kind(tag_t);
+        try self.load_int(.rax, tag_t, k, Mem.at(.rdx, 0));
+        self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, #bit_cast(u128, tag_t.data.enum_.members.items[index].value))));
+        self.extend(.rcx, k.bits, k.signed);
+        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        self.a.jcc(.ne, self.panic_label(.plain, "read a union variant that isn't the active one", span));
     }
 
     // 下标检查：r 里的下标 >= len 时 bs_panic_index(i, len)
@@ -1039,6 +1088,14 @@ const Sel = struct {
                     self.scale(.rcx, self.size_of(elem));
                     self.a.alu_rr(.add, .q, .rax, .rcx);
                 }
+            },
+            .variant => |vb| { // 联合（的存储）里第 index 个变体的载荷：debug 档查它是不是现在的（同 ops.variant_addr）
+                const t = self.f.values.items[vb.parent].ty;
+                if (t.data != .union_) return self.no("variant base");
+                elem = t.data.union_.variants.items[vb.index].payload;
+                self.get(.rdx, vb.parent);
+                if (loc.checked and self.env.checks) try self.check_variant(t, vb.index, span);
+                self.a.lea(.rax, Mem.at(.rdx, self.payload_at(t) as i32));
             },
             .array => |b| { // 数组（的存储）里的第 i 个（同 ops.array_element：debug 档查下标）
                 const t = self.f.values.items[b].ty;
