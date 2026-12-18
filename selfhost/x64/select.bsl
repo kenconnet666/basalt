@@ -1011,9 +1011,13 @@ const Sel = struct {
                 self.a.lea(.rax, Mem.at(.rbp, self.slots[s]));
             },
             .global => |g| {
-                if (g.is_threadlocal) return self.no("thread-local global");
                 elem = g.ty.!;
-                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.global_name(self.env.ctx, g)), 0));
+                const sym = self.env.module.symbol(self.env.global_name(self.env.ctx, g));
+                if (g.is_threadlocal) { // 程序静态链接：local-exec（同 LLVM 的 PIE Level 2）
+                    if (self.env.windows) return self.no("thread-local global on Windows");
+                    self.a.thread_pointer(.rax);
+                    self.a.lea_tpoff(.rax, .rax, sym);
+                } else self.a.lea(.rax, Mem.global(sym, 0));
             },
             .value => |b| {
                 const t = self.f.values.items[b].ty;
@@ -1034,6 +1038,29 @@ const Sel = struct {
                     }
                     self.scale(.rcx, self.size_of(elem));
                     self.a.alu_rr(.add, .q, .rax, .rcx);
+                }
+            },
+            .array => |b| { // 数组（的存储）里的第 i 个（同 ops.array_element：debug 档查下标）
+                const t = self.f.values.items[b].ty;
+                if (t.data != .array) return self.no("vector element address");
+                elem = t.data.array.elem;
+                const index = loc.index ?? return self.no("array base without index");
+                self.get(.rax, b);
+                self.get(.rcx, index);
+                if (loc.checked and self.env.checks) self.bounds(.rcx, t.data.array.len, span);
+                self.scale(.rcx, self.size_of(elem));
+                self.a.alu_rr(.add, .q, .rax, .rcx);
+            },
+            .optional => |b| { // 可选值（的存储）里的载荷：checked 时两档都查有没有（同 ops.optional_addr）
+                const t = self.f.values.items[b].ty;
+                const payload = t.data.optional;
+                if (payload.data == .pointer) return self.no("optional pointer base");
+                elem = payload;
+                self.get(.rax, b);
+                if (loc.checked) {
+                    self.a.movzx(.d, .b, .rcx, .{ .mem = Mem.at(.rax, self.size_of(payload) as i32) });
+                    self.a.test_rr(.d, .rcx, .rcx);
+                    self.a.jcc(.e, self.panic_label(.plain, "unwrapped an empty optional ('.!')", span));
                 }
             },
             else => return self.no("address base"),
@@ -1098,7 +1125,7 @@ const Sel = struct {
     }
 
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
-        if (x.checked) return self.no("checked builtin");
+        if (x.checked) return self.checked_op(id, x);
         const v = &self.f.values.items[id];
         if (self.kinds[id] == .float) { // 浮点只有加减乘除（同 ops.binop）
             const d = self.kinds[id].float.double;
@@ -1207,6 +1234,48 @@ const Sel = struct {
             else => return self.no_op(x.name()),
         }
         self.put(id, .rax);
+    }
+
+    // #checked_add / sub / mul：装得下是 some(结果)，溢出是 null（载荷清零）
+    fn checked_op(self: *Sel, id: ir.Id, x: ir.Binary) !void {
+        if (self.kinds[id] != .pair) return self.no("checked builtin kind");
+        const k = self.kinds[id].pair.a;
+        const over = self.a.label();
+        const done = self.a.label();
+        self.get(.rax, x.lhs);
+        self.get(.rcx, x.rhs);
+        switch (x.op) {
+            .add, .sub => {
+                self.a.alu_rr(if (x.op == .sub) .sub else .add, .q, .rax, .rcx);
+                if (k.bits == 64) self.a.jcc(if (k.signed) .o else .b, over) else self.fits_or(.rax, k.bits, k.signed, over);
+            },
+            .mul => {
+                if (k.bits > 32) {
+                    if (k.signed) self.a.unary(.imul, .q, .{ .reg = 1 }) else self.a.unary(.mul, .q, .{ .reg = 1 });
+                    self.a.jcc(.o, over);
+                } else self.a.imul_rr(.q, .rax, .rcx);
+                if (k.bits < 64) self.fits_or(.rax, k.bits, k.signed, over);
+            },
+            else => return self.no_op(x.name()),
+        }
+        self.extend(.rax, k.bits, k.signed);
+        self.put_cell(id, 0, .rax);
+        self.a.mov_ri(.d, .rax, 1);
+        self.put_cell(id, 1, .rax);
+        self.a.jmp(done);
+        self.a.bind(over);
+        self.a.alu_rr(.xor, .d, .rax, .rax);
+        self.put_cell(id, 0, .rax);
+        self.put_cell(id, 1, .rax);
+        self.a.bind(done);
+    }
+
+    // r 装不下 bits 位时跳到 l
+    fn fits_or(self: *Sel, r: Reg, bits: u32, signed: bool, l: Label) void {
+        self.a.mov_rr(.q, .r11, r);
+        self.extend(.r11, bits, signed);
+        self.a.alu_rr(.cmp, .q, .r11, r);
+        self.a.jcc(.ne, l);
     }
 
     fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {

@@ -321,6 +321,28 @@ pub const Asm = struct {
         self.modrm(dst as u8, src, 0);
     }
 
+    // 线程指针：mov dst, fs:[0]（Linux 的 x86-64：fs:0 存着线程指针自己）
+    pub fn thread_pointer(self: *Asm, dst: Reg) void {
+        self.byte(0x64);
+        self.rex(true, dst as u8, 0, 0, false);
+        self.byte(0x8B);
+        self.byte(0x04 | (dst.low() << 3));
+        self.byte(0x25);
+        self.dword(0);
+    }
+
+    // dst = base + 符号相对线程指针的偏移（local-exec：R_X86_64_TPOFF32，链接器填 S + A - TP）
+    pub fn lea_tpoff(self: *Asm, dst: Reg, base: Reg, symbol: u32) void {
+        self.rex(true, dst as u8, 0, base as u8, false);
+        self.byte(0x8D);
+        if (base.low() == 4) {
+            self.byte(0x84 | (dst.low() << 3));
+            self.byte(0x24);
+        } else self.byte(0x80 | (dst.low() << 3) | base.low());
+        self.relocs.push(.{ .offset = self.pos(), .symbol = symbol, .kind = .tpoff32, .addend = 0 });
+        self.dword(0);
+    }
+
     pub fn lea(self: *Asm, dst: Reg, m: Mem) void {
         self.op_rm(.q, 0, &.{0x8D}, dst as u8, .{ .mem = m }, 0);
     }
@@ -673,6 +695,12 @@ test "x64 编码：传送" {
     at = a.pos();
     a.lea(.r11, Mem.at(.rsp, 8));
     try #expect(same(&a, at, &.{ 0x4c, 0x8d, 0x5c, 0x24, 0x08 })); // lea r11, [rsp + 8]
+    at = a.pos();
+    a.thread_pointer(.rax);
+    try #expect(same(&a, at, &.{ 0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00 })); // mov rax, qword ptr fs:[0]
+    at = a.pos();
+    a.thread_pointer(.r9);
+    try #expect(same(&a, at, &.{ 0x64, 0x4c, 0x8b, 0x0c, 0x25, 0x00, 0x00, 0x00, 0x00 })); // mov r9, qword ptr fs:[0]
     at = a.pos();
     a.push(.rbp);
     try #expect(same(&a, at, &.{0x55})); // push rbp

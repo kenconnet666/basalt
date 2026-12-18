@@ -42,6 +42,8 @@ CASES = [
         ('movsx r8d, word ptr [rax]', 'a.movsx(.d, .w, .r8, .{ .mem = Mem.at(.rax, 0) })'),
         ('lea rax, [rbp - 32]', 'a.lea(.rax, Mem.at(.rbp, -32))'),
         ('lea r11, [rsp + 8]', 'a.lea(.r11, Mem.at(.rsp, 8))'),
+        ('mov rax, qword ptr fs:[0]', 'a.thread_pointer(.rax)'),
+        ('mov r9, qword ptr fs:[0]', 'a.thread_pointer(.r9)'),
         ('push rbp', 'a.push(.rbp)'),
         ('push r12', 'a.push(.r12)'),
         ('pop r15', 'a.pop(.r15)'),
