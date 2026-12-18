@@ -167,16 +167,21 @@ pub fn checked_wide(self: *Sel, id: ir.Id, x: ir.Binary, signed: bool) !void {
     self.a.bind(done);
 }
 
-// rax:rdx × rcx:r8 的低 128 位放回 rax:rdx。over 不是 null 时按无符号查溢出（两个高半都不是 0、交叉项或者进位出了 128 位就跳过去）
+// rax:rdx × rcx:r8 的低 128 位放回 rax:rdx。over 不是 null 时按无符号查溢出（两个高半都不是 0、交叉项或者进位出了 128 位就跳过去）。
+// 只用选指令的临时寄存器（rax、rcx、rdx、r8～r11）：rsi、rdi 在 Windows 上是分配给值的（被调用方保存）
 pub fn mul_wide(self: *Sel, over: ?Label) void {
+    self.a.mov_rr(.q, .r11, .rcx); // b.lo
+    mul_core(self, over);
+}
+
+// 同 mul_wide，b.lo 已经在 r11（rcx 空出来了）；查溢出的那条路也不碰 rcx（mul_wide_signed 把符号放在那里）
+fn mul_core(self: *Sel, over: ?Label) void {
     self.a.mov_rr(.q, .r9, .rax); // a.lo
     self.a.mov_rr(.q, .r10, .rdx); // a.hi
-    self.a.mov_rr(.q, .r11, .rcx); // b.lo
     if (over) |bad| {
-        // 交叉项 a.hi * b.lo + a.lo * b.hi 只能有一个不是 0，而且不能超过 64 位
+        // 交叉项 a.hi * b.lo + a.lo * b.hi 只能有一个不是 0，而且不能超过 64 位；交叉项攒在 r8（b.hi 是 0 或者已经乘过了）
         const a_low = self.a.label();
         const cross = self.a.label();
-        self.a.alu_rr(.xor, .d, .rsi, .rsi);
         self.a.test_rr(.q, .r10, .r10);
         self.a.jcc(.e, a_low);
         self.a.test_rr(.q, .r8, .r8);
@@ -184,41 +189,43 @@ pub fn mul_wide(self: *Sel, over: ?Label) void {
         self.a.mov_rr(.q, .rax, .r10);
         self.a.unary(.mul, .q, .{ .reg = 11 });
         self.a.jcc(.o, bad);
-        self.a.mov_rr(.q, .rsi, .rax);
+        self.a.mov_rr(.q, .r8, .rax);
         self.a.jmp(cross);
         self.a.bind(a_low);
         self.a.test_rr(.q, .r8, .r8);
-        self.a.jcc(.e, cross);
+        self.a.jcc(.e, cross); // 两个高半都是 0：交叉项 r8 正好是 0
         self.a.mov_rr(.q, .rax, .r9);
         self.a.unary(.mul, .q, .{ .reg = 8 });
         self.a.jcc(.o, bad);
-        self.a.mov_rr(.q, .rsi, .rax);
+        self.a.mov_rr(.q, .r8, .rax);
         self.a.bind(cross);
         self.a.mov_rr(.q, .rax, .r9);
         self.a.unary(.mul, .q, .{ .reg = 11 });
-        self.a.alu_rr(.add, .q, .rdx, .rsi);
+        self.a.alu_rr(.add, .q, .rdx, .r8);
         self.a.jcc(.b, bad);
         return;
     }
-    self.a.mov_rr(.q, .rsi, .r9);
-    self.a.imul_rr(.q, .rsi, .r8); // a.lo * b.hi
+    self.a.mov_rr(.q, .rcx, .r9);
+    self.a.imul_rr(.q, .rcx, .r8); // a.lo * b.hi
     self.a.imul_rr(.q, .r10, .r11); // a.hi * b.lo
-    self.a.alu_rr(.add, .q, .rsi, .r10);
+    self.a.alu_rr(.add, .q, .rcx, .r10);
     self.a.mov_rr(.q, .rax, .r9);
     self.a.unary(.mul, .q, .{ .reg = 11 });
-    self.a.alu_rr(.add, .q, .rdx, .rsi);
+    self.a.alu_rr(.add, .q, .rdx, .rcx);
 }
 
 // 有符号的：两边取绝对值按无符号乘（查溢出），积的符号是两边符号的异或；负的积的绝对值最大 2^127，正的最大 2^127 - 1
 pub fn mul_wide_signed(self: *Sel, bad: Label) void {
-    self.a.mov_rr(.q, .rdi, .rdx);
-    self.a.alu_rr(.xor, .q, .rdi, .r8); // 符号位是积的符号
+    self.a.mov_rr(.q, .r10, .rdx);
+    self.a.alu_rr(.xor, .q, .r10, .r8); // 符号位是积的符号
     abs_wide(self, .rax, .rdx);
     abs_wide(self, .rcx, .r8);
-    mul_wide(self, bad);
+    self.a.mov_rr(.q, .r11, .rcx); // b.lo
+    self.a.mov_rr(.q, .rcx, .r10); // 符号放进 rcx：mul_core 查溢出的那条路不碰它
+    mul_core(self, bad);
     const neg = self.a.label();
     const done = self.a.label();
-    self.a.test_rr(.q, .rdi, .rdi);
+    self.a.test_rr(.q, .rcx, .rcx);
     self.a.jcc(.s, neg);
     self.a.test_rr(.q, .rdx, .rdx);
     self.a.jcc(.s, bad);

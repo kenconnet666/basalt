@@ -346,7 +346,9 @@ pub const Sel = struct {
             const taken = self.address_taken();
             const kinds = self.kinds;
             const consts = self.consts;
-            const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
+            // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15
+            const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
+            const ra = regalloc.allocate(al, f, order, pool, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
             self.regs = ra.regs;
             self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
