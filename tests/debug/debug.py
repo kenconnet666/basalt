@@ -25,13 +25,14 @@ sys.stdout.reconfigure(errors='replace')
 old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
-# BASALT_DEBUG_BACKEND=x64：被调试的程序用自己的后端编（--backend=x64，toolchain.md 第 3 节的 ⑤），看它出的调试信息
+# debug 档在 x86_64 上默认用自己的后端编（toolchain.md 第 3 节的 ⑤）；BASALT_DEBUG_BACKEND=llvm 时全走 LLVM，看 LLVM 出的调试信息
 BACKEND = ['--backend=' + os.environ['BASALT_DEBUG_BACKEND']] if os.environ.get('BASALT_DEBUG_BACKEND') else []
 
 
-def build(basalt, rel):
+def build(basalt, rel, backend=None):
     exe = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0] + ('.exe' if sys.platform == 'win32' else ''))
-    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe] + BACKEND, capture_output=True, text=True, cwd=ROOT)
+    flags = ['--backend=' + backend] if backend else BACKEND
+    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe] + flags, capture_output=True, text=True, cwd=ROOT)
     if r.returncode:
         sys.exit(f'build of {rel} failed:\n{r.stderr}')
     return r.stdout.strip()
@@ -421,7 +422,7 @@ def coroutine_debug(basalt, tool):
 
 def inline_source(basalt):
     """从内联体里的行号反查地址，调用结果只在赋值后可见。"""
-    exe = build(basalt, 'tests/debug/inline_stack.bsl')
+    exe = build(basalt, 'tests/debug/inline_stack.bsl', backend='llvm')  # 内联帧：自己的后端还不内联（@inline(.always) 只是请求）
     commands = ['b inline_stack.bsl:9', 'b inline_stack.bsl:20', 'c', 'bt', 'locals',
                 'frame 1', 'locals', 'frame 2', 'locals', 'c', 'locals', 'c']
     out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
@@ -858,15 +859,11 @@ def main():
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
         before = failed
-        if BACKEND:  # 自己的后端还不内联（@inline(.always) 只是请求，debug 档不内联也对）：看内联帧的几项先跳过
-            print('skip inline frames: the self-hosted backend does not inline yet')
-        else:
-            inline_source(basalt)
+        inline_source(basalt)
         coroutine_debug(basalt, tool)
         if x64:
             object_files(basalt, env['clang'], tool)
-            if not BACKEND:
-                inline_debug(basalt, env['clang'], tool)
+            inline_debug(basalt, env['clang'], tool)
         probe = build(basalt, 'tests/debug/arguments.bsl')
         if sys.platform == 'linux' and x64 and env['target'].endswith('-gnu'):
             elf_runtime(basalt, env['clang'])

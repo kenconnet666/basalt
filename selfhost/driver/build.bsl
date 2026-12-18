@@ -60,7 +60,10 @@ pub const Options = struct {
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
-    x64: bool = false, // --backend=x64：debug 档、x86_64 的 Linux 上按函数先试自己的后端（selfhost/x64），收不了的照旧走 LLVM
+    // 自己的后端（selfhost/x64，toolchain.md 第 3 节的 ⑤）：debug 档、x86_64 的 Linux 和 Windows 上默认按函数先试它，收不了的照旧走 LLVM；
+    // --backend=llvm 关掉。x64_report（--backend=x64）：打出收了多少、退回 LLVM 的原因
+    x64: bool = true,
+    x64_report: bool = false,
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -477,8 +480,9 @@ const Builder = struct {
         };
         api.dispose_target_machine(probe);
         // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
-        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0;
-        var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64 };
+        // 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 IR 的（--emit-llvm）都要 LLVM 生成全部的函数
+        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm;
+        var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
         }
@@ -838,7 +842,8 @@ const Work = struct {
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
     bir_logs: []RawList(u8) = &.{},
-    x64: bool = false, // 自己的后端（Options.x64，且是 debug 档、x86_64 的 Linux）
+    x64: bool = false, // 自己的后端（Options.x64，且是 debug 档、x86_64 的 Linux / Windows）
+    x64_report: bool = false,
     x64_objs: []?[]const u8 = &.{}, // 每个模块自己的后端出的目标文件（没有收得了的函数时是 null）
     x64_counts: []u32 = &.{}, // 每个模块自己的后端收了的函数
     x64_reasons: [][]const []const u8 = &.{}, // 每个模块退回 LLVM 的函数的原因（从 a 分配）
@@ -883,7 +888,7 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
         if (unit < work.x64_objs.len) if (work.x64_objs[unit]) |x| objs.push(al, x);
     }
-    if (work.x64) x64_summary(work, al);
+    if (work.x64 and work.x64_report) x64_summary(work, al);
     return true;
 }
 
