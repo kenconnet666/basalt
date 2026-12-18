@@ -14,7 +14,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # master 上不取消在跑的（推得勤时每次都被下一次取消，一次也跑不完）：只留最新的一个排队；别的分支照旧取消
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 # 一个测试跑 10 分钟还没完就整个测试程序失败、打出它的名字（std.diag.runner 的看门狗；macOS 上 http 的测试卡死过，白等了一个多小时）
 env:

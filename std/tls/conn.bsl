@@ -660,9 +660,13 @@ const Handshake = struct {
         b.append_slice(a, &self.session_id);
         // 1.3 的三个套件；1.2 的六个（ECDHE + AEAD）；不压缩
         if (self.opts.tls12) {
+            if (crypto.aes_hw) {
             b.append_slice(a, &.{ 0, 18, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0, 0x2c, 0xc0, 0x30, 0xcc, 0xa9, 0xcc, 0xa8, 1, 0 });
+        } else b.append_slice(a, &.{ 0, 6, 0x13, 0x03, 0xcc, 0xa9, 0xcc, 0xa8, 1, 0 }); // 没有 AES 的指令：只报 ChaCha20-Poly1305
         } else {
+            if (crypto.aes_hw) {
             b.append_slice(a, &.{ 0, 6, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 1, 0 });
+        } else b.append_slice(a, &.{ 0, 2, 0x13, 0x03, 1, 0 });
         }
         var ext: RawList(u8) = .{};
         defer ext.deinit(a);
@@ -1369,6 +1373,12 @@ const ServerHandshake = struct {
             if (id == (if (rsa_key) 0xc030 else 0xc02c)) have12[2] = true;
             if (id == 0x00ff) h.reneg = true; // TLS_EMPTY_RENEGOTIATION_INFO_SCSV
         }
+        if (!crypto.aes_hw) { // 没有 AES 的指令：只选 ChaCha20-Poly1305
+            have[0] = false;
+            have[2] = false;
+            have12[0] = false;
+            have12[2] = false;
+        }
         h.suite = if (have[0]) .aes128_gcm_sha256 else if (have[1]) .chacha20_poly1305_sha256 else if (have[2]) .aes256_gcm_sha384 else null;
         h.suite12 = if (have12[0]) .aes128_gcm_sha256 else if (have12[1]) .chacha20_poly1305_sha256 else if (have12[2]) .aes256_gcm_sha384 else null;
         h.v12 = legacy >= 0x0303; // 没有 supported_versions 时按 legacy_version
@@ -1840,6 +1850,7 @@ test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护
     const want = [_]u8{ 0x01, 0x46, 0xee, 0x68, 0x3f, 0xcc, 0xde, 0xd1, 0xbc, 0xf8, 0xf3, 0x5a, 0x3f, 0x8a, 0x55, 0x35, 0xc5, 0xa0, 0xc1, 0x10, 0xac, 0x25, 0x96, 0xc1, 0xa3, 0x8e, 0x8c, 0xb6, 0x62, 0xc7, 0x8b, 0xec };
     try #expect(out[0..] == want[0..]);
     for suite in ([_]Suite{ .aes128_gcm_sha256, .aes256_gcm_sha384, .chacha20_poly1305_sha256 }) {
+        if (!crypto.aes_hw and suite != .chacha20_poly1305_sha256) continue;
         var w = derive_protection(crypto.Sha256, suite, &secret);
         var r = derive_protection(crypto.Sha256, suite, &secret);
         var ct: [5]u8 = undefined;

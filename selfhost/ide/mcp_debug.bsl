@@ -51,6 +51,7 @@ pub const Debug = struct {
     reader: ?thread.Thread(void) = null,
     out_lock: sync.Mutex = .{},
     out: RawList(u8) = .{}, // 程序的输出：读线程追加、显示时取走
+    drained: bool = false, // 读线程读到了管道的结尾（程序结束、写的一端都关了）；在 out_lock 下读写
     exited: ?u32 = null,
     last_build: []const u8 = "", // 编 .bsl 失败时的输出
 
@@ -155,6 +156,7 @@ pub const Debug = struct {
                 return;
             };
             if (d.output) |file| {
+                self.drained = false;
                 self.reader = thread.spawn(self.a, .{ .name = "mcp debug output" }, Debug.drain, .{ self, file }) catch null;
                 if (self.reader != null) d.output = null; // 读端交给读线程
             }
@@ -220,6 +222,7 @@ pub const Debug = struct {
             if (v.locals) self.section(t, cli, "locals");
         }
         if (v.output) {
+            if (self.exited != null) self.wait_drained(); // 程序结束了：等读线程把管道里剩下的读完（不然最后的输出可能还没到，CI 上碰到过）
             var g = self.out_lock.lock();
             defer g.deinit();
             if (self.out.items.len != 0) {
@@ -255,6 +258,21 @@ pub const Debug = struct {
         self.reader = null;
     }
 
+    // 等读线程读到管道的结尾，最多 2 秒（写的一端万一还开着也不会卡住）
+    fn wait_drained(self: *Debug) void {
+        if (self.reader == null) return;
+        for _ in [0..200) {
+            if (self.is_drained()) return;
+            thread.sleep(time.Duration.from_ms(10));
+        }
+    }
+
+    fn is_drained(self: *Debug) bool {
+        var g = self.out_lock.lock();
+        defer g.deinit();
+        return self.drained;
+    }
+
     fn drain(self: *Debug, file: io.File) void {
         var buf: [8192]u8 = undefined;
         while (true) {
@@ -265,6 +283,9 @@ pub const Debug = struct {
             if (self.out.items.len < 64 * 1024) self.out.append_slice(self.a, buf[0..n]); // 只留前 64 KiB：结果进模型的上下文
         }
         file.close(io.blocking());
+        var g = self.out_lock.lock();
+        defer g.deinit();
+        self.drained = true;
     }
 
     // ------------------------------------------------------------ 编 .bsl
