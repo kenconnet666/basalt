@@ -21,7 +21,7 @@ import std.core.json;
 import std.core.collections.{List, RawList};
 import std.core.sort;
 import .test_case.{Test, selected, Options};
-import std.diag.test_tags.{TagFilter};
+import std.diag.testing.test_tags.{TagFilter};
 
 // 一个基准的结果（也是基线文件里的一项）；时间都是一次多少纳秒
 pub const Result = struct {

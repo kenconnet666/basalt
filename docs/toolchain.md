@@ -204,7 +204,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 用途 | 链接名 | 发布种子 | 当前编译器 | 调用方、目标和异常上下文 |
 |---|---|---|---|---|
 | 系统块 | `bs_sys_alloc`、`bs_sys_free` | D/D | D/D | `core.mem.system`，通用堆、测试分配和 C ABI。分配失败返回空指针，高对齐释放要配对 |
-| 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
+| 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | D/D | D/D | `core.testing` → `diag.runtime.test_alloc`，按测试记账，核对释放与处理异常回收 |
 | 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co` → `sys.pages`，按页检查大小、保护和复用，`sys.startup` 的信号备用栈绕过缓存 |
 | 上下文切换 | （不经 C 的入口） | —/— | —/— | `core.co` → `core.context`：各架构一份 basalt 的裸函数加汇编（x86_64、AArch64、RISC-V、LoongArch、PPC64LE、s390x、MIPS64、i686、ARMv7；Windows 的 x64、ARM64 另一份，帧里带 TEB 的栈范围、FiberData 和保证量，协程做完时从最后的帧取回提交到哪，按需提交的栈缓存用；Win64 的跳板 bs_ctx_start 带 SEH 的处理）。布局按 ABI，切换过程不分配。对不上的目标（裸机、GPU）用到就 panic |

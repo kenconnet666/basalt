@@ -2,7 +2,7 @@
 // 成功路径不做格式化。失败时使用栈缓冲和运行器的标准输出，保留测试并行捕获与编辑器事件的先后顺序。
 import builtin;
 import std.core.fmt;
-import .runtime.output.{Buffer};
+import ..runtime.output.{Buffer};
 
 const Z = [*:0]const u8;
 const Names = [*]const Z;

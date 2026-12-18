@@ -387,7 +387,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 - 每线程按大小分 4 格缓存（事件版的 256 KiB 和 `co.spawn` 默认的 56 KiB 各自复用，不再互相挤掉），单块可用区不超过 512 KiB，合计最多 12 MiB 且不超过 256 块；
   Windows 上记着每块提交到哪（协程做完时从它最后切走的帧里取 `StackLimit`），再拿出来时 TEB 照它。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
 - [协程基准](../tools/bench/coroutines/bench.py)用 `python tools/bench/coroutines/bench.py <编译器> --csv <输出文件>` 运行，`--baseline-std <旧版标准库目录>` 可加入对照。计时不含构建和进程启动。内存按任务挂起、完成、事件循环关闭三个阶段相对主协程就绪时的读数统计，Windows 另报私有提交量，Linux 另报虚拟地址空间。
-- 切栈是 basalt 的裸函数（`@naked`，`std/core/context.*.bsl` 的 `context_switch`：x86_64 的 Win64 和 SysV 各一份；别的架构暂时还调运行时 C 里的 `bs_ctx_*`，一个一个搬）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
+- 切栈是 basalt 的裸函数（`@naked`，`std/core/co/context.*.bsl` 的 `context_switch`：x86_64 的 Win64 和 SysV 各一份；别的架构暂时还调运行时 C 里的 `bs_ctx_*`，一个一个搬）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
   Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）、FiberData 和 GuaranteedStackBytes 一起换（C++ 异常、SEH 展开、内核长栈看它们）；
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。
   Windows x64 的跳板还带 SEH 处理（同系统的 `BaseFiberStart`）：协程里的异常沿它的栈找不到处理时交给顶层过滤器（崩溃处理）——线程入口那层不在协程的链上，
@@ -631,9 +631,9 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 `arg` / `norm` / `exp` / `sqrt`（主值）/ `from_polar`；除法用 Smith 的算法；乘法照公式（自己定的：不做 C99 附录 G 对无穷、NaN 的修正）；写出来是 `3+4i`。
 二进制定点 `#Fixed` 是语言内建的（syntax.md 第 2 节），`std/core/math/fixed.bsl` 只管写出来（最短的、读回来一样的十进制）。
 
-半精度转换共用 [Soft](../std/core/math/soft_float.bsl) 的 `trunc` 和 `extend`。操作数和结果用整数位模式表示。由 `f64` 舍入到 `f16` 或 `bf16` 时直接舍入一次，避免中间的 `f32` 把略高于中点的数变成中点。`bf16` 和 `f32` 的指数范围相同，次正规数扩展时只移动尾数，缩窄时按最近偶数舍入。编译器的常量求值也走这套实现。
+半精度转换共用 [Soft](../std/core/math/soft/soft_float.bsl) 的 `trunc` 和 `extend`。操作数和结果用整数位模式表示。由 `f64` 舍入到 `f16` 或 `bf16` 时直接舍入一次，避免中间的 `f32` 把略高于中点的数变成中点。`bf16` 和 `f32` 的指数范围相同，次正规数扩展时只移动尾数，缩窄时按最近偶数舍入。编译器的常量求值也走这套实现。
 
-浮点的软件实现（`std/core/math/soft_float.bsl` 的 `Soft(F)`：f16 / f32 / f64 / f128 一套，2026-12-13 先做 f128、12-14 泛化）：加减乘除、比较、
+浮点的软件实现（`std/core/math/soft/soft_float.bsl` 的 `Soft(F)`：f16 / f32 / f64 / f128 一套，2026-12-13 先做 f128、12-14 泛化）：加减乘除、比较、
 格式之间、和整数互转、整数次幂，照 compiler-rt 的 `fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入，进出都是位模式；
 f32 / f64 在宿主上和硬件逐位对拍，f128 在 x86_64 的 Linux 上和 C 运行时自带的对拍。整数那份是 `soft_int.bsl`（除法、clz / ctz / popcount、
 M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。Cortex-M 的 `__aeabi_*` 由 `std.cortex_m` 的 `builtins.bsl` 用它们导出（syntax.md 第 19.3 节）。`soft_f128_abi.bsl` 用它导出 LLVM 调的

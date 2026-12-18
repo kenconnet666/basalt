@@ -25,8 +25,8 @@ pub import .big.big_decimal.{DecimalBig}; // 任意精度的十进制（big_deci
 pub import .big.big_float.{FloatBig}; // 任意精度的二进制浮点（big_float.bsl）
 // 没有这些指令的目标上的软件实现：浮点（Soft(f32) / Soft(f64) / Soft(f128)，soft_float.bsl）、整数的除法和位运算（soft_int.bsl）；
 // f128 的 __addtf3 这些（soft_f128_abi.bsl）、Cortex-M 的 __aeabi_* 这些（std.cortex_m 的 builtins.bsl）用它们
-pub import .soft_float;
-pub import .soft_int;
+pub import .soft.soft_float;
+pub import .soft.soft_int;
 
 pub const pi: f64 = 3.14159265358979323846;
 // 无穷和安静的 NaN（f64；隐式变成 f80 / f128，别的写 as）。没定类型的常量是精确的有理数，1.0 / 0.0 是编译错误（syntax.md 第 2 节）
