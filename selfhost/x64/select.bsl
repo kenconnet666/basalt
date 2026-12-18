@@ -18,6 +18,7 @@ import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
 import .object.{Module, Prologue, Line, Var, Save};
 import .regalloc;
+import .scalarize;
 import std.io.process;
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
@@ -64,6 +65,16 @@ const BitStep = struct { shift: u8, mask: u64 }; // #bit_reverse 的一步：按
 pub const Huge = struct { bits: u32, signed: bool, limbs: u32 }; // 比 128 位宽的整数：64 位一段，limbs 段
 pub const WideArg = union(enum) { addr: ir.Id, amount }; // bs_wide_* 的第三个参数：另一个数的地址，或者移位量（在 rax 里）
 
+// 数组和向量（矩阵）：元素的类型和个数（内存里都是一个挨一个，同 LLVM 的布局）
+const Elems = struct { elem: *Type, len: u64 };
+fn elems_of(t: *Type) ?Elems {
+    return switch (t.data) {
+        .array => |x| .{ .elem = x.elem, .len = x.len },
+        .vector => |x| .{ .elem = x.elem, .len = x.len },
+        else => null,
+    };
+}
+
 // 调试器里看得到的变量（编译器造的、叫 _ 的不算）
 fn visible(l: *hir.Local) bool {
     return !l.hidden and l.name.len != 0 and l.name != "_";
@@ -72,7 +83,8 @@ pub const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 pub const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
+    const g = scalarize.run(arena.allocator(), f) ?? f; // 向量的运算拆成分量（scalarize.bsl）
+    var s = Sel{ .arena, .env, .f = g, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
     env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
@@ -221,7 +233,7 @@ pub const Sel = struct {
                 if (st.backing != null) return .{ .int = try self.int_kind(t) };
                 return self.agg_kind(t);
             },
-            .array => return self.agg_kind(t),
+            .array, .vector => return self.agg_kind(t), // 向量、矩阵：内存里的样子同数组（运算由 scalarize.bsl 拆成分量）
             .union_ => |u| {
                 if (u.tag == null) return self.no("untagged union");
                 return self.agg_kind(t);
@@ -1069,18 +1081,7 @@ pub const Sel = struct {
                 if (from.float.double != to.float.double) self.a.float_resize(to.float.double, .xmm0, .xmm0);
                 self.a.fstore(to.float.double, self.cell(id, 0), .xmm0);
             },
-            .bit_cast => |x| { // 同样大小的值之间：位模式原样（结果是整数时按它的符号规整）
-                const fk = self.kinds[x];
-                const tk = self.kinds[id];
-                if (cells(fk) != 1 or cells(tk) != 1) { // 有一边是聚合（[8]u8 ⇄ u64、结构体 ⇄ 整数这些）：按内存里的样子拷
-                    self.copy_bytes(try c_image(self, id), try c_image(self, x), self.size_of(v.ty));
-                    c_normalize(self, id);
-                    return;
-                }
-                self.get(.rax, x);
-                if (tk == .int) self.extend(.rax, tk.int.bits, tk.int.signed);
-                self.put(id, .rax);
-            },
+            .bit_cast => |x| try self.bit_cast(id, x),
             .bool_ => |b| {
                 const one: i64 = if (b) 1 else 0;
                 self.a.mov_ri(.d, .rax, one);
@@ -1222,7 +1223,7 @@ pub const Sel = struct {
                 }
             },
             .array => |elems| {
-                const et = v.ty.data.array.elem;
+                const et = (elems_of(v.ty) ?? return self.no("array of a non-array")).elem;
                 const size = self.size_of(et);
                 for eid, i in elems, [0..) {
                     if (self.f.values.items[eid].op == .uninitialized or self.kinds[eid] == .none) continue;
@@ -1237,10 +1238,11 @@ pub const Sel = struct {
             },
             .array_item => |ax| {
                 const bt = self.f.values.items[ax.base].ty;
-                if (self.kinds[ax.base] != .agg or bt.data != .array) return self.no("item of a non-array");
-                const et = bt.data.array.elem;
+                const es = elems_of(bt) ?? return self.no("item of a non-array");
+                if (self.kinds[ax.base] != .agg) return self.no("item of a non-array");
+                const et = es.elem;
                 self.get(.rcx, ax.index);
-                if (ax.checked and self.env.checks) self.bounds(.rcx, bt.data.array.len, v.span);
+                if (ax.checked and self.env.checks) self.bounds(.rcx, es.len, v.span);
                 self.scale(.rcx, self.size_of(et));
                 self.a.lea(.rdx, self.storage(ax.base));
                 self.a.alu_rr(.add, .q, .rdx, .rcx);
@@ -1374,8 +1376,90 @@ pub const Sel = struct {
             .call => |x| try self.call(id, x),
             .trace => |begin| self.trace(begin, v.span),
             .numeric => |x| try self.numeric(id, x.op, x.args),
+            .intrinsic => |c| try self.intrinsic(id, c, v.span),
             else => return self.no_op(#tag_name(v.op)),
         }
+    }
+
+    // 同样大小的值之间（#bit_cast）：位模式原样（结果是整数时按它的符号规整）
+    fn bit_cast(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        const fk = self.kinds[x];
+        const tk = self.kinds[id];
+        if (cells(fk) != 1 or cells(tk) != 1) { // 有一边是聚合（[8]u8 ⇄ u64、结构体 ⇄ 整数、向量这些）：按内存里的样子拷
+            self.copy_bytes(try c_image(self, id), try c_image(self, x), self.size_of(self.f.values.items[id].ty));
+            c_normalize(self, id);
+            return;
+        }
+        self.get(.rax, x);
+        if (tk == .int) self.extend(.rax, tk.int.bits, tk.int.signed);
+        self.put(id, .rax);
+    }
+
+    // 别的内建（同 intrinsics.emit）：标量的 #select（向量的由 scalarize.bsl 拆成按分量的）、#load / #store、#bit_cast、
+    // #black_box、#expect、#bounds、#breakpoint、MXCSR 的读写；别的退回 LLVM
+    fn intrinsic(self: *Sel, id: ir.Id, c: ir.Intrinsic, span: Span) !void {
+        switch (c.op) {
+            .vec_load, .vec_store => try self.vec_access(id, c, span),
+            .bit_cast => try self.bit_cast(id, c.args[0]),
+            .black_box, .expect => self.copy(id, c.args[0]), // 不优化，原样就是不知道的值；#expect 只是给优化器的提示
+            .bounds => { // 下标 < 长度（debug 档查），值是下标
+                if (self.env.checks) {
+                    self.get(.rcx, c.args[0]);
+                    self.get(.r11, c.args[1]);
+                    self.bounds_r11(.rcx, span);
+                }
+                self.copy(id, c.args[0]);
+            },
+            .breakpoint => self.a.int3(), // 同 llvm.debugtrap
+            .read_mxcsr => { // 经临时区（块参数的平行复制才用它，这时空着）
+                self.a.stmxcsr(self.frame_at(self.temp));
+                self.a.load(.d, .rax, self.frame_at(self.temp));
+                self.put(id, .rax);
+            },
+            .write_mxcsr => {
+                self.get(.rax, c.args[0]);
+                self.a.store(.d, self.frame_at(self.temp), .rax);
+                self.a.ldmxcsr(self.frame_at(self.temp));
+            },
+            .select => { // 一个格的值（整数、浮点的位模式）：条件是 0 的取第二个
+                if (cells(self.kinds[id]) != 1 or self.kinds[c.args[0]] != .int) return self.no("select of this kind");
+                self.get(.rax, c.args[1]);
+                self.get(.rcx, c.args[2]);
+                self.get(.rdx, c.args[0]);
+                self.a.test_rr(.d, .rdx, .rdx);
+                self.a.cmov(.e, .q, .rax, .rcx);
+                self.put(id, .rax);
+            },
+            else => return self.no(fmt.alloc_print(self.arena.allocator(), $"op intrinsic {#tag_name(c.op)}")),
+        }
+    }
+
+    // #load / #store（同 intrinsics.load_store）：向量在内存里就是分量一个挨一个，直接拷；切片的 debug 档查够不够长，
+    // _aligned 的查地址按向量的大小（取 2 的幂）对齐。矩阵带步长的退回 LLVM
+    fn vec_access(self: *Sel, id: ir.Id, c: ir.Intrinsic, span: Span) !void {
+        const load = c.op == .vec_load;
+        const vt = if (load) self.f.values.items[id].ty else self.f.values.items[c.args[1]].ty;
+        const vi = vt.data.vector;
+        const at: usize = if (load) 1 else 2; // 标志在这一格（1 aligned、2 nontemporal），后面跟着的是矩阵的步长
+        if (c.args.len > at + 1) return self.no("strided #load / #store");
+        const flags = c.consts[at] ?? return self.no("#load / #store flags");
+        const size = self.size_of(vi.elem) * (vi.len as u32);
+        self.get_cell(.r11, c.args[0], 0);
+        if (self.env.checks) {
+            if (self.f.values.items[c.args[0]].ty.data == .slice) {
+                self.get_cell(.rcx, c.args[0], 1);
+                self.a.alu_ri(.cmp, .q, .rcx, vi.len as i32);
+                self.a.jcc(.b, self.panic_label(.plain, if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", span));
+            }
+            if (flags & 1 != 0) {
+                var al: u32 = 1;
+                while (al < size) al *= 2;
+                self.a.mov_rr(.q, .rcx, .r11);
+                self.a.alu_ri(.and_, .q, .rcx, (al - 1) as i32);
+                self.a.jcc(.ne, self.panic_label(.plain, "the address isn't aligned for the vector (#load_aligned / #store_aligned)", span));
+            }
+        }
+        if (load) self.copy_bytes(self.storage(id), Mem.at(.r11, 0), size) else self.copy_bytes(Mem.at(.r11, 0), self.storage(c.args[1]), size);
     }
 
     // r *= n（元素大小）：不借别的寄存器（切片的时候 r10、r11 里放着上下界）
@@ -1674,6 +1758,11 @@ pub const Sel = struct {
     // 下标检查：r 里的下标 >= len 时 bs_panic_index(i, len)
     fn bounds(self: *Sel, r: Reg, len: u64, span: Span) void {
         self.a.mov_ri(.q, .r11, len as i64);
+        self.bounds_r11(r, span);
+    }
+
+    // 长度已经在 r11 里
+    fn bounds_r11(self: *Sel, r: Reg, span: Span) void {
         self.a.alu_rr(.cmp, .q, r, .r11);
         const ok = self.a.label();
         self.a.jcc(.b, ok);
@@ -1827,12 +1916,12 @@ pub const Sel = struct {
             },
             .array => |b| { // 数组（的存储）里的第 i 个（同 ops.array_element：debug 档查下标）
                 const t = self.f.values.items[b].ty;
-                if (t.data != .array) return self.no("vector element address");
-                elem = t.data.array.elem;
+                const es = elems_of(t) ?? return self.no("element address of a non-array");
+                elem = es.elem;
                 const index = loc.index ?? return self.no("array base without index");
                 self.get(.rax, b);
                 self.get(.rcx, index);
-                if (loc.checked and self.env.checks) self.bounds(.rcx, t.data.array.len, span);
+                if (loc.checked and self.env.checks) self.bounds(.rcx, es.len, span);
                 self.scale(.rcx, self.size_of(elem));
                 self.a.alu_rr(.add, .q, .rax, .rcx);
             },
