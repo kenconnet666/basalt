@@ -1902,12 +1902,17 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
-// 这台机器上 glibc 的共享库（运行时的那份，不要开发包）：libc.so.6、libm.so.6，按 Debian / Ubuntu 的多架构目录、Fedora 这些的 lib64 找
+// 这台机器上 glibc 的共享库（运行时的那份，不要开发包）：libc.so.6、libm.so.6，和 gcc 的 libgcc_s.so.1（std 的栈回溯调 _Unwind_Backtrace；
+// 基本系统都带），按 Debian / Ubuntu 的多架构目录、Fedora 这些的 lib64 找
 fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
     for dir in ([_][]const u8{ "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64" }) {
-        const c_lib = fmt.alloc_print(al, $"{dir}/libc.so.6");
-        const m_lib = fmt.alloc_print(al, $"{dir}/libm.so.6");
-        if (io.exists(io.blocking(), c_lib) and io.exists(io.blocking(), m_lib)) return mem.dupe(al, []const u8, &.{ c_lib, m_lib });
+        var libs: [3][]const u8 = undefined;
+        var ok = true;
+        for name, i in ([_][]const u8{ "libc.so.6", "libm.so.6", "libgcc_s.so.1" }), [0..) {
+            libs[i] = fmt.alloc_print(al, $"{dir}/{name}");
+            if (!io.exists(io.blocking(), libs[i])) ok = false;
+        }
+        if (ok) return mem.dupe(al, []const u8, &libs);
     }
     return null;
 }
