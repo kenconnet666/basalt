@@ -16,7 +16,9 @@ import basalt.front.checker.{Span};
 import basalt.platform.target as platform;
 import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
-import .object.{Module, Prologue, Line, Var};
+import .object.{Module, Prologue, Line, Var, Save};
+import .regalloc;
+import std.io.process;
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
@@ -97,6 +99,8 @@ pub const Sel = struct {
     copies: i32 = 0, // 调用时聚合实参的副本区
     sret_slot: i32 = 0, // 返回聚合时调用方给的地址存在这
     prologue: Prologue = undefined,
+    regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
+    saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
     epilogue: u32 = 0,
     exit: Label = 0,
     rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
@@ -313,6 +317,18 @@ pub const Sel = struct {
             }
             copies = #max(copies, c);
         }
+        // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
+        if (regs_enabled()) {
+            const taken = self.address_taken();
+            const kinds = self.kinds;
+            const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id]);
+            self.regs = ra.regs;
+            self.saves = mem.alloc(al, Save, ra.used.len);
+            for r, i in ra.used, [0..) {
+                top = mem.align_forward(top + 8, 8) as u32;
+                self.saves[i] = .{ .reg = r, .off = top, .end = 0 };
+            }
+        }
         top = mem.align_forward(top + copies, 16) as u32;
         self.copies = -(top as i32);
         top = mem.align_forward(top + 8, 8) as u32;
@@ -339,7 +355,12 @@ pub const Sel = struct {
         const frame_end = self.a.pos() as u8;
         if (self.env.windows and stack >= 4096) self.probe_stack(stack);
         if (stack != 0) self.a.alu_ri(.sub, .q, .rsp, stack as i32);
-        self.prologue = .{ .push_end, .frame_end, .alloc_end = self.a.pos() as u8, .stack };
+        const alloc_end = self.a.pos() as u8;
+        for *s in self.saves {
+            self.a.store(.q, Mem.at(.rbp, -(s.off as i32)), s.reg);
+            s.end = self.a.pos() as u8;
+        }
+        self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves };
         // 参数：从约定的寄存器 / 栈拿进第一个块的参数槽（窄的规整一下：LLVM 不保证高位）
         const entry = &f.blocks.items[0];
         if (entry.params.items.len != src.params.len) return self.no("parameter count");
@@ -418,6 +439,7 @@ pub const Sel = struct {
             self.panic_call(p);
         }
         self.a.bind(self.exit);
+        for s in self.saves { self.a.load(.q, s.reg, Mem.at(.rbp, -(s.off as i32))); }
         self.epilogue = self.a.pos();
         if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
             if (self.prologue.stack != 0) self.a.alu_ri(.add, .q, .rsp, self.prologue.stack as i32);
@@ -623,7 +645,7 @@ pub const Sel = struct {
                 const v = &f.values.items[id];
                 if (v.op == .slot) out[id] = true; // 局部变量的存储：可能有指针指着
                 ops.clear();
-                ir.operands(v.op, &ops, al);
+                ir.value_operands(f, id, &ops, al); // 断言借比较读的两边也算（它们得活到断言那里）
                 for o in ops.items {
                     if (home[o] != bb) out[o] = true;
                 }
@@ -700,6 +722,10 @@ pub const Sel = struct {
     }
 
     pub fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+        if (self.reg_of(id)) |home| {
+            if (r != home) self.a.mov_rr(.q, r, home);
+            return;
+        }
         if (self.kinds[id] == .frame or self.kinds[id] == .agg) { // 存储的地址
             self.a.lea(r, Mem.at(.rbp, self.slots[id]));
             return;
@@ -718,12 +744,43 @@ pub const Sel = struct {
     }
 
     pub fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
+        if (self.reg_of(id)) |home| {
+            if (r != home) self.a.mov_rr(.q, home, r);
+            return;
+        }
         if (self.slots[id] == 0 or self.kinds[id] == .frame or self.kinds[id] == .agg) return;
         const m = self.cell(id, i);
         self.a.store(.q, m, r);
         self.held_pos = self.a.pos();
         self.held_reg = r;
         self.held_disp = m.disp;
+    }
+
+    // 分到寄存器的值的寄存器
+    pub fn reg_of(self: *const Sel, id: ir.Id) ?Reg {
+        if (self.regs.len == 0) return null;
+        return self.regs[id];
+    }
+
+    // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里
+    pub fn synced_cell(self: *Sel, id: ir.Id) Mem {
+        if (self.reg_of(id)) |home| self.a.store(.q, self.cell(id, 0), home);
+        return self.cell(id, 0);
+    }
+
+    // 存储被取了地址的值（address 的基址是值、数组、可选、变体的）：得在内存里，不分寄存器
+    fn address_taken(self: *Sel) []bool {
+        const out = mem.alloc(self.arena.allocator(), bool, self.f.values.items.len);
+        for *x in out { x.* = false; }
+        for v in self.f.values.items {
+            if (v.op != .address) continue;
+            switch (v.op.address.base) {
+                .value, .slot, .array, .optional => |b| out[b] = true,
+                .variant => |vb| out[vb.parent] = true,
+                else => {},
+            }
+        }
+        return out;
     }
 
     // 整个值从一个槽拷到另一个（同样的形状）
@@ -2798,3 +2855,17 @@ pub const ArgCursor = struct {
         return .{ .stack = self.stacked - 1 };
     }
 };
+
+// 寄存器分配开没开（默认开；BASALT_X64_REGS=0 关，查后端的错时对照；只读一次）
+var regs_mode: u8 = 0; // 0 没读、1 关、2 开
+
+fn regs_enabled() bool {
+    if (regs_mode == 0) {
+        var buf: [64]u8 = undefined;
+        var fa = mem.FixedBuffer.init(&buf);
+        const v = process.env_var(fa.allocator(), "BASALT_X64_REGS") catch null;
+        const on = v == null or v.! != "0";
+        regs_mode = if (on) 2 else 1;
+    }
+    return regs_mode == 2;
+}

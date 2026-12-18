@@ -158,6 +158,14 @@ pub const Op = union(enum) {
     cmp: Compare,
     bind: Bind,
 };
+// 值 id 读的值：operands，再加上断言借它的比较读的那些（assertion 只记着比较，比较的两边在生成时从那条取，活跃性要算上；
+// 多算了比较本身别的操作数也没事）。活跃性、复用栈槽、寄存器分配都用这个，不直接用 operands
+pub fn value_operands(f: *const Function, id: Id, out: *RawList(Id), a: mem.Allocator) void {
+    const op = f.values.items[id].op;
+    operands(op, out, a);
+    if (op == .assertion) operands(f.values.items[op.assertion.ok].op, out, a);
+}
+
 // 一条指令读的值（按出现的先后；不含常量、类型这些）：活跃性、复用栈槽、以后的寄存器分配用
 pub fn operands(op: Op, out: *RawList(Id), a: mem.Allocator) void {
     switch (op) {
