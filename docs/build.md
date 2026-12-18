@@ -66,6 +66,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   加一个系统、架构只是多一份文件。**几份是一个接口**：读进来的那份和别的变体的 `pub` 声明（名字、种类、签名的写法）要一样，不一样报 B006——
   在哪个平台上编都能发现别的平台少实现了什么（别的变体只解析）。LSP 打开某个变体时按它的标签定目标（`evented.linux.bsl` 在 Windows 上也按 Linux 查）；
   直接编一个对不上目标的变体是错（B006）。
+  文件夹名本身是标签的（`std/crt/linux/`：系统调用写的小 C 库）整个只属于那个目标：测试、列包里的文件时别的目标上不进去（自己定的，2026-12-17：Windows 上测 std.crt 读了 `linux/`，它的 `memcpy` 和 `crt.windows.bsl` 的重复）。
   只属于一个平台、给那个平台的几份实现共用的（Windows API 的声明、`finish_windows` 这种），放进只有那一份的模块（`win32.windows.bsl`）：
   一份的组不做接口检查，别的平台上这个模块不存在——不让平台私有的东西混进几份共同的接口（自己定的）。
 - `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：

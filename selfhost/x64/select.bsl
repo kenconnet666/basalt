@@ -3215,7 +3215,7 @@ const Sel = struct {
     }
 
     // 浮点的 #sqrt（指令）、#abs（清符号位）、#min / #max（同 llvm.minimumnum：有 NaN 取另一个，-0 比 +0 小）、
-    // 别的调 C 库的同名函数（std.core.math.libm 有：floor、sin……；f32 的加 f）
+    // 别的调 C 库的同名函数（不链 C 库时是 std/crt/libm/ 的：floor、sin……；f32 的加 f）
     fn float_numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
         const d = self.kinds[args[0]].float.double;
         switch (op) {

@@ -1,4 +1,4 @@
-"""数学函数的测试向量（std/core/math/libm/vectors.bsl）：mpmath 按足够的精度算出正确舍入的结果，测试要求 1 ulp 以内。
+"""数学函数的测试向量（std/crt/libm/vectors.bsl）：mpmath 按足够的精度算出正确舍入的结果，测试要求 1 ulp 以内。
 
 输入照各函数的难处挑：均匀的、对数分布的大小、π/2 的整数倍附近（三角函数的约化）、很大的（Payne–Hanek）、特殊值。
 固定的随机种子：重新生成时结果一样。改了要哪些函数、哪些输入后重新跑：python tools/gen_libm_vectors.py
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import mpmath
 
-OUT = Path(__file__).resolve().parents[1] / "std" / "core" / "math" / "libm" / "vectors.bsl"
+OUT = Path(__file__).resolve().parents[1] / "std" / "crt" / "libm" / "vectors.bsl"
 
 
 def bits64(x):
