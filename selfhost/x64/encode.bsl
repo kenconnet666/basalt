@@ -124,16 +124,18 @@ pub const Reloc = struct { offset: u32, symbol: u32, kind: RelocKind, addend: i6
 
 pub const Label = u32;
 const Fixup = struct { at: u32, label: Label }; // at：rel32 字段的位置（跳到 label 的相对位移，相对字段后面）
+const Diff = struct { at: u32, label: Label, base: Label }; // 跳转表的一项：label - base（32 位）
 
 pub const Asm = struct {
     bound_at: u32 = 0xffffffff, // 最后一个标签绑在哪（跳进来的地方：选指令时“刚存进去的值还在寄存器里”到这里不成立）
     code: ArenaList(u8),
     labels: ArenaList(?u32),
     fixups: ArenaList(Fixup),
+    diffs: ArenaList(Diff),
     relocs: ArenaList(Reloc),
 
     pub fn init(arena: *mem.Arena) Asm {
-        return .{ .code = arena.list(u8), .labels = arena.list(?u32), .fixups = arena.list(Fixup), .relocs = arena.list(Reloc) };
+        return .{ .code = arena.list(u8), .labels = arena.list(?u32), .fixups = arena.list(Fixup), .diffs = arena.list(Diff), .relocs = arena.list(Reloc) };
     }
 
     pub fn pos(self: *const Asm) u32 {
@@ -183,6 +185,31 @@ pub const Asm = struct {
             const rel = (target as i64) - ((f.at as i64) + 4);
             mem.write(u32, self.code.items().ptr + f.at, #trunc(u32, #bit_cast(u64, rel)), .little);
         }
+        for d in self.diffs.items() {
+            const target = self.labels.items()[d.label] ?? return error.unbound_label;
+            const base = self.labels.items()[d.base] ?? return error.unbound_label;
+            mem.write(u32, self.code.items().ptr + d.at, #trunc(u32, #bit_cast(u64, (target as i64) - (base as i64))), .little);
+        }
+    }
+
+    // lea r, [rip + l]：标签的地址（跳转表）
+    pub fn lea_label(self: *Asm, r: Reg, l: Label) void {
+        self.rex(true, r as u8, 0, 0, false);
+        self.byte(0x8D);
+        self.byte(0x05 | (((r as u8) & 7) << 3)); // mod 00、rm 101：[rip + disp32]
+        self.fixups.push(.{ .at = self.pos(), .label = l });
+        self.dword(0);
+    }
+
+    // 跳转表的一项（放在机器码里）：label - base 的 32 位
+    pub fn label_diff(self: *Asm, label: Label, base: Label) void {
+        self.diffs.push(.{ .at = self.pos(), .label, .base });
+        self.dword(0);
+    }
+
+    // 补 int3 到 n 字节对齐（机器码里放的数据）
+    pub fn align_code(self: *Asm, n: u32) void {
+        while (self.pos() % n != 0) self.byte(0xCC);
     }
 
     // ------------------------------------------------------------ 前缀、ModRM
