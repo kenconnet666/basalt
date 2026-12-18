@@ -1,7 +1,7 @@
 # 关键字与运算符的语义
 
 2026-12-15 用户定：**可选值和提前返回保留当前显式行为。写得长可以接受，优先保证语义清晰。** 同日确认增加 `not in`，其余优先完善原有语义与 std。后面的取舍说明哪些候选没有采用。
-现有规则看 [syntax.md 第 6、8、9、10、24 节](syntax.md)，实现入口为 [词法](../selfhost/syntax/lexer.bsl)、[优先级](../selfhost/syntax/parser.bsl)、[类型运算符](../selfhost/sema/resolve.bsl) 和 [成员判断](../selfhost/sema/ops.bsl)。
+现有规则看 [syntax.md 第 6、8、9、10、24 节](syntax.md)，实现入口为 [词法](../selfhost/syntax/lexer.bsl)、[优先级](../selfhost/syntax/parser.bsl)、[类型运算符](../selfhost/front/sema/resolve.bsl) 和 [成员判断](../selfhost/front/sema/ops.bsl)。
 
 ## 1. 当前语法
 

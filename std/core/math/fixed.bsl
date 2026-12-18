@@ -1,6 +1,6 @@
 //*
 二进制定点 #Fixed(T, F) 的写法（syntax.md 第 2 节，数的类型 ④）：类型是语言内建的，运算是检查器换成的整数运算和 LLVM 的 smul.fix / sdiv.fix
-（selfhost/sema/fixed_point.bsl）；插值 {x} 调这里的 write，参数是 raw（T 类型的整数，值 = raw / 2^F）。
+（selfhost/front/sema/fixed_point.bsl）；插值 {x} 调这里的 write，参数是 raw（T 类型的整数，值 = raw / 2^F）。
 {x}：最短的、按同样的规矩（就近、一样近取偶）读回来还是这个 raw 的十进制（0.1 的 #Fixed(i32, 16) 是 6554 / 65536，写 0.1）；
 {x:.N}：精确的值舍入到 N 位小数（就近、一样近取偶），超过它本身的位数（至多 F 位）补 0。宽度、对齐、补 0、+ 同数。
 *//

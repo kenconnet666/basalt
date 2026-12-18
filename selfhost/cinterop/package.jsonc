@@ -1,0 +1,12 @@
+// basalt.cinterop（docs/compiler.md 第 2 节）：读 C 头文件（要 libclang，可选）：翻成 basalt 源码给 front（load.CHeaders）
+{
+  "name": "basalt.cinterop",
+  "deps": {
+    "std.io": { "path": "../../std/io" },
+    "std.sys": { "path": "../../std/sys" },
+    "basalt.front": { "path": "../front" },
+    "basalt.platform": { "path": "../platform" },
+    "basalt.syntax": { "path": "../syntax" },
+  },
+  "c": { "dlopen": true }, // 载 libclang（sys.Library）：Linux 上要链系统的 C 库（动态加载器在里面）；这个包自己的测试也是
+}

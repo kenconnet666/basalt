@@ -20,7 +20,7 @@ import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList, Set};
-import ..syntax.lexer;
+import basalt.syntax.lexer;
 import .clang;
 
 const Cursor = clang.Cursor;
@@ -971,8 +971,8 @@ fn non_neg(n: i32) usize {
 
 import std.io;
 import std.core.testing;
-import ..codegen.toolchain;
-import ..platform;
+import basalt.platform.toolchain;
+import basalt.platform.target as platform;
 
 test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());

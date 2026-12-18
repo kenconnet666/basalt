@@ -2,9 +2,9 @@
 // 所有列表由调用方的函数级 arena 一次释放。图中没有 LLVM 对象，也不以打印结果传递语义。
 import std.core.mem;
 import std.core.collections.{RawList};
-import ..sema.hir;
-import ..sema.types.{Type, int_repr, is_string, max_int_bits};
-import ..sema.checker.{Span};
+import basalt.front.hir;
+import basalt.front.types.{Type, int_repr, is_string, max_int_bits};
+import basalt.front.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
 pub const cache_version: u32 = 30;

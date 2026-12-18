@@ -24,7 +24,7 @@ import std.core.collections.{List, HashMap, RawList};
 import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
-import ..syntax.format as formatter;
+import basalt.syntax.format as formatter;
 import .analysis;
 import .queries;
 import .structure;

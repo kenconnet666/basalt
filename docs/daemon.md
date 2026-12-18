@@ -105,16 +105,16 @@
   和 MCP 是同一套实现（类型化的实参进、一行一行的文字出，输出一样；命令行不限行数），出错的退出码是 1，交给常驻进程跑。位置的写法自己定的：
   同编译器报错的 `文件:行:列`，一段是 `-行[:列]` 接在后面（文件名里的 `:`、`-` 从后往前认）。LSP 的代码操作也改成先出字节偏移的改动（`queries.changes`），
   编辑器那边再换成协议的写法，三处共用。
-- **命令行连常驻进程**（用户 2026-12-13 定，取代 12-10 的“推迟”）：`basalt` 是约 0.3 MB 的小客户端（`selfhost/daemon/client.bsl`），
+- **命令行连常驻进程**（用户 2026-12-13 定，取代 12-10 的“推迟”）：`basalt` 是约 0.3 MB 的小客户端（`selfhost/driver/daemon/client.bsl`），
   编译器本体叫 `basalt-core`；一次性的命令（build / run / test / check / bench / fmt / fix / doc / explain / env / clean，给代理的 def / refs / types / symbols / rename / actions / complete）交给常驻的 `basalt-core daemon`，
   没在跑就自己起一个（后台进程，`process.spawn_detached`），闲 10 分钟自己退；`BASALT_DAEMON=0` 或 CI 环境（`CI` 有值）不用它、直接起 `basalt-core`，
   交互的、要终端的、跑很久的（lsp、mcp、debug、fuzz、`run --hot`、test-cases）也直接起。
   - 为什么拆成小客户端：Windows 上建进程时对 exe 的检查和文件大小成正比（同一个程序 0.3 MB 起来 56 ms、尾部垫到 5.3 MB 要 177 ms，
     约 22 ms/MB；Defender 和智能应用控制都关着，应该是火绒的启动扫描，信任区不管这一步；2026-12-13 量的）——5.6 MB 的编译器光起进程就要 ~0.18 s。
-  - 协议（`selfhost/daemon/protocol.bsl`）：本地套接字（AF_UNIX，`io.LocalStream`）上一帧帧传，客户端发当前目录、全部环境变量、参数，
+  - 协议（`selfhost/driver/daemon/protocol.bsl`）：本地套接字（AF_UNIX，`io.LocalStream`）上一帧帧传，客户端发当前目录、全部环境变量、参数，
     常驻进程回输出和退出码；套接字按 `basalt-core` 的路径、大小、修改时间和协议版本起名（编译器重编了就是另一个常驻进程），
     放在只有自己进得去的目录（`%LOCALAPPDATA%\basalt\daemon`、`$XDG_RUNTIME_DIR/basalt`、`~/.cache/basalt/daemon`）。
-  - 常驻进程（`selfhost/daemon/server.bsl`）一次处理一个请求：换到客户端的当前目录和环境变量，输出经运行时的钩子（`io.redirect_output`）转给客户端，
+  - 常驻进程（`selfhost/driver/daemon/server.bsl`）一次处理一个请求：换到客户端的当前目录和环境变量，输出经运行时的钩子（`io.redirect_output`）转给客户端，
     跑和命令行里一样的 `run_command`；run / test / bench 编好的程序请客户端跑（`protocol.run_program`，终端、标准输入、Ctrl+C 都在客户端那边）。
     LLVM 载一次留着。常驻进程半路没了，客户端在本地起 `basalt-core` 把这条命令跑一遍（程序已经跑过的不再跑）。
     一次请求里再起的 basalt（测试程序、工作区的成员、`run` 跑的程序里又调 basalt）在本地直接跑：常驻进程处理请求时把自己的

@@ -18,6 +18,17 @@
     "std/crypto",
     "std/tls",
     "std/crt", // 不链 C 库时的入口、小 C 库、libm（测它自己时 linux/ 只在 Linux 上收进来）
+    "selfhost/platform", // 编译器分成的几个包（docs/compiler.md 第 2 节），各自是成员：测试按包并行跑
+    "selfhost/syntax",
+    "selfhost/front",
+    "selfhost/cinterop",
+    "selfhost/bir",
+    "selfhost/abi",
+    "selfhost/x64",
+    "selfhost/link",
+    "selfhost/llvm",
+    "selfhost/driver",
+    "selfhost/ide",
     "selfhost",
   ],
 }

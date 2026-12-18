@@ -11,12 +11,12 @@ import std.core.json;
 import std.core.collections.{List, HashMap, RawList, Set};
 import std.lsp;
 import std.lsp.{Encoding};
-import ..syntax.ast;
-import ..syntax.doc;
-import ..syntax.lexer;
-import ..sema.checker.{Span, Diag, warning_kind, warning_kinds};
-import ..sema.code_index.{Ref, Decl, SymbolKind};
-import ..sema.types;
+import basalt.syntax.ast;
+import basalt.syntax.doc;
+import basalt.syntax.lexer;
+import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
+import basalt.front.code_index.{Ref, Decl, SymbolKind};
+import basalt.front.types;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
 

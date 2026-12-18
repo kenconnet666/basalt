@@ -1,0 +1,352 @@
+//*
+按属性生成的方法（syntax.md 第 5.2、12.2 节，同 C++ 的 check/attrs.cpp 的 derive / delegate 和 format.cpp 的 derive_format）：
+@derive(.eq, .order, .hash, .deinit, .format)，字段上的 @delegate(接口 / .{ .名字, … })；手写了的用手写的。
+生成的函数没有语法树（给一个只有名字和参数名的 FnDecl），体直接用 HIR 搭，不进查体的队列。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, RawList};
+import basalt.syntax.ast;
+import .hir;
+import .types;
+
+const ParamSpec = struct { name: []const u8, ty: *Type };
+
+// ---------------------------------------------------------------- @delegate
+
+// 一个要转发的方法：转发到第几个字段的哪个方法、是哪个 @delegate 要的
+const Forward = struct { name: []const u8, field: usize, target: *hir.Function, attr: *const ast.Attr };
+const Target = struct { name: []const u8, func: *hir.Function };
+
+// 字段上写 @delegate(接口) / @delegate(.{ .名字, … })：生成转发到这个字段的方法（普通的方法，内联）；
+// 自己写了同名方法的不生成；两个字段转发同一个名字、自己又没写是 S003。类型解析完、方法都登记了以后调
+pub fn delegates(x: Ctx, t: *Type) void {
+    if (t.data != .struct_) return;
+    const nd = t.named().!;
+    const decl = nd.decl ?? return;
+    if (decl.data != .container_type) return;
+    const info = t.data.struct_;
+    const w = x.c.w;
+    var b = Body{ .x };
+    var plans = List(Forward).init(b.al());
+    var conflicted = List([]const u8).init(b.al());
+    for fd in decl.data.container_type.fields {
+        for *a in fd.attrs {
+            if (a.name != "delegate") continue;
+            const fi = info.field_index(fd.name) ?? continue;
+            var ft = info.fields.items[fi].ty;
+            if (ft.data == .pointer and !ft.data.pointer.many) ft = ft.data.pointer.elem;
+            const fnd = ft.named();
+            if (fnd == null) {
+                if (!is_err(ft)) rep(&b, "S025", a.span, $"'@delegate' delegates to a field whose type is a struct, union or enum, found {tname(&b, info.fields.items[fi].ty)}");
+                continue;
+            }
+            named_ready(w, ft);
+            var names: RawList(Target) = .{};
+            const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
+            if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
+                for item in a.args[0].data.anon_init {
+                    const v = item.value;
+                    if (item.name.len != 0 or v.data != .enum_lit) {
+                        rep(&b, "S025", v.span, $"'@delegate(.{{ … }})' lists method names: '.{{ .name, … }}'");
+                        continue;
+                    }
+                    const mname = v.data.enum_lit;
+                    if (method_of(w, ft, mname)) |m| {
+                        names.push(b.al(), .{ .name = mname, .func = m });
+                    } else {
+                        rep(&b, "S012", v.span, $"'{fnd.display}' has no method '{mname}' to delegate");
+                    }
+                }
+            } else if (it_t != null and it_t.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
+                const it = it_t.data.interface_;
+                for im, k in it.methods.items, [0..) {
+                    if (method_of(w, ft, im.name)) |m| {
+                        names.push(b.al(), .{ .name = im.name, .func = m });
+                    } else if (im.decl.body != null) {
+                        names.push(b.al(), .{ .name = im.name, .func = iface_default(&b, it, k, ft) });
+                    } else {
+                        rep(&b, "S012", a.span, $"'{fnd.display}' has no method '{im.name}' that '{it.display}' needs");
+                    }
+                }
+            } else {
+                rep(&b, "S025", a.span, $"'@delegate' takes an interface or '.{{ .name, … }}'");
+                names.deinit(b.al());
+                continue;
+            }
+            for nm in names.items {
+                if (nd.methods.contains(nm.name) or conflicted.items.contains(nm.name)) continue; // 自己写了：不生成
+                var other: ?Forward = null;
+                for p in plans.items {
+                    if (p.name == nm.name) other = p;
+                }
+                if (other) |o| {
+                    const first = w.diags.items.len;
+                    rep(&b, "S003", a.span, $"'{info.fields.items[o.field].name}' and '{info.fields.items[fi].name}' both delegate '{nm.name}'; remove one, or write '{nm.name}' in '{nd.display}' to choose");
+                    w.note_since(first, b.at(o.attr.span), "the other '@delegate' is here");
+                    conflicted.push(nm.name);
+                    continue;
+                }
+                plans.push(.{ .name = nm.name, .field = fi, .target = nm.func, .attr = a });
+            }
+            names.deinit(b.al());
+        }
+    }
+    for p in plans.items {
+        if (!conflicted.items.contains(p.name)) forward_fn(&b, t, p.field, p.name, p.target);
+    }
+    conflicted.deinit();
+    plans.deinit();
+}
+
+// 转发方法：self 的形式跟着字段的方法（T / *T / *const T），参数、返回类型照抄；体就是 self.field.name(…)
+fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Function) void {
+    const fld = t.data.struct_.fields.items[fi];
+    const ft = fld.ty;
+    const fp = ft.data == .pointer and !ft.data.pointer.many;
+    const nt = if (fp) ft.data.pointer.elem else ft;
+    const sig = (target.ty ?? return).data.function;
+    const self0: ?*Type = if (sig.params.len != 0) sig.params[0] else null;
+    const sp = self0 != null and self0.data == .pointer and !self0.data.pointer.many and self0.data.pointer.elem == nt;
+    if (self0 == null or (self0 != nt and !sp)) {
+        rep(b, "S012", fld.span, $"'{tname(b, nt)}.{name}' has no self parameter; only methods are delegated");
+        return;
+    }
+    const tt = b.tt();
+    var params = List(ParamSpec).init(b.al());
+    params.push(.{ .name = "self", .ty = if (sp) tt.pointer(t, self0.data.pointer.is_const, false, false) else t });
+    for k in [1..sig.params.len) {
+        const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}");
+        params.push(.{ .name = pname, .ty = sig.params[k] });
+    }
+    const f = synth_fn(b, t, name, params.items, sig.ret);
+    f.inline_always = true;
+    const s = fld.span;
+    const self = local_ref(b, f.params[0], s);
+    const base = if (sp) mk(b, t, s, .{ .deref = self }) else self;
+    const field = mk(b, ft, s, .{ .field = .{ .base, .index = fi as u32 } });
+    var arg0 = field; // 方法收值
+    if (!sp) {
+        if (fp) arg0 = mk(b, nt, s, .{ .deref = field });
+    } else if (fp) {
+        arg0 = coerce(b, field, self0); // 字段本来就是指针
+    } else {
+        arg0 = coerce(b, addr_of(b, field, s), self0); // 取字段的地址
+    }
+    var args = List(*hir.Expr).init(b.al());
+    args.push(arg0);
+    for l in f.params[1..] { args.push(local_ref(b, l, s)); }
+    const call = mk(b, sig.ret, s, .{ .call = .{ .callee = target, .args = args.to_owned_slice() } });
+    const blk = new_block(b, s);
+    blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } }));
+    f.body = blk;
+    t.named().!.methods.put(b.al(), name, f);
+    params.deinit();
+}
+
+// ---------------------------------------------------------------- @derive
+
+// 类型解析完、方法都登记了以后：照 @derive(…) 的每一项生成
+pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
+    const nd = t.named().!;
+    var b = Body{ .x };
+    if (t.data != .struct_) {
+        rep(&b, "S025", nd.span, $"'@derive' applies to structs");
+        return;
+    }
+    const tt = b.tt();
+    for arg in a.args {
+        const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
+        if (what == "eq") {
+            if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
+            const f = synth_fn(&b, t, "operator==", &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } }, tt.bool_t);
+            var bad: ?usize = null;
+            const r = fields_eq(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
+            if (bad) |i| field_bad(&b, t, "eq", i);
+            set_body(&b, f, null, r);
+            add_op(&b, t, "operator==", f);
+        } else if (what == "order") {
+            if (nd.ops.contains("operator<")) continue;
+            const f = synth_fn(&b, t, "operator<", &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } }, tt.bool_t);
+            var bad: ?usize = null;
+            const r = fields_lt(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
+            if (bad) |i| field_bad(&b, t, "order", i);
+            set_body(&b, f, null, r);
+            add_op(&b, t, "operator<", f);
+        } else if (what == "hash") {
+            if (nd.methods.contains("hash")) continue;
+            const f = synth_fn(&b, t, "hash", &.{.{ .name = "self", .ty = t }}, tt.int_t(64, false, false));
+            const pre = new_block(&b, nd.span);
+            var bad: ?usize = null;
+            const h = fields_hash(&b, t, param_ref(&b, f, 0), nd.span, pre, &bad);
+            if (bad) |i| field_bad(&b, t, "hash", i);
+            set_body(&b, f, pre, h);
+            nd.methods.put(b.al(), "hash", f);
+        } else if (what == "deinit") {
+            derive_deinit(&b, t);
+        } else if (what == "format") {
+            derive_format(&b, t);
+        } else {
+            rep(&b, "S025", arg.span, $"'@derive' takes .eq, .hash, .order, .format, .deinit");
+        }
+    }
+}
+
+fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
+    const f = t.data.struct_.fields.items[i];
+    rep(b, "S002", f.span, $"@derive(.{what}) can't handle field '{f.name}' ({tname(b, f.ty)})");
+}
+
+fn add_op(b: *Body, t: *Type, name: []const u8, f: *hir.Function) void {
+    const ops = &t.named().!.ops;
+    if (ops.get_ptr(name)) |l| {
+        l.push(b.al(), f);
+        return;
+    }
+    var l: RawList(*hir.Function) = .{};
+    l.push(b.al(), f);
+    ops.put(b.al(), name, l);
+}
+
+// 编译器生成的方法：参数是局部变量（都算用过），签名定好、登记成要生成的
+fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret: *Type) *hir.Function {
+    const nd = t.named().!;
+    const a = b.al();
+    const w = b.x.c.w;
+    const decl = mem.create(a, ast.FnDecl);
+    const ps = mem.alloc(a, ast.Param, params.len);
+    for p, i in params, [0..) { ps[i] = .{ .name = p.name, .span = nd.span }; }
+    decl.* = .{ .name, .name_span = nd.name_span, .params = ps, .is_pub = true };
+    const locals = mem.alloc(a, *hir.Local, params.len);
+    const tys = mem.alloc(a, *Type, params.len);
+    for p, i in params, [0..) {
+        const l = mem.create(a, hir.Local);
+        l.* = .{ .name = p.name, .ty = p.ty, .span = b.at(nd.span), .is_param = true, .used = true, .param_index = i as u32 };
+        locals[i] = l;
+        tys[i] = p.ty;
+    }
+    const f = mem.create(a, hir.Function);
+    f.* = .{
+        .decl,
+        .owner = t,
+        .display = fmt.alloc_print(a, $"{nd.display}.{name}"),
+        .symbol = fmt.alloc_print(a, $"{nd.name}.{name}"),
+        .unit = nd.unit,
+        .ty = w.types.function(tys, ret),
+        .params = locals,
+    };
+    w.functions.push(w.a, f);
+    return f;
+}
+
+fn param_ref(b: *Body, f: *hir.Function, i: usize) *hir.Expr {
+    return local_ref(b, f.params[i], f.owner.!.named().!.span);
+}
+
+// 体是先跑 pre、再 return value（value 为空：报过错了，放一个出错的值，反正不会生成）
+fn set_body(b: *Body, f: *hir.Function, pre: ?*hir.Block, value: ?*hir.Expr) void {
+    const span = f.owner.!.named().!.span;
+    const blk = pre ?? new_block(b, span);
+    blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = value ?? error_expr(b, span) } }));
+    f.body = blk;
+}
+
+// @derive(.deinit)：按声明的倒序调那些按值放着、自己有 deinit 的字段（指针、切片不归它管）；
+// 字段的 deinit 要别的参数（分配器）时，生成的 deinit 也收同样的参数传下去
+fn derive_deinit(b: *Body, t: *Type) void {
+    const nd = t.named().!;
+    if (nd.methods.contains("deinit")) return;
+    const tt = b.tt();
+    const si = t.data.struct_;
+    var owned = List(usize).init(b.al());
+    var dfs = List(*hir.Function).init(b.al());
+    var i = si.fields.items.len;
+    while (i > 0) {
+        i -= 1;
+        const ft = si.fields.items[i].ty;
+        if (ft.named() == null) continue;
+        const df = method_of(b.x.c.w, ft, "deinit") ?? continue;
+        const sig = df.ty ?? continue;
+        if (sig.data.function.params.len == 0) continue;
+        owned.push(i);
+        dfs.push(df);
+    }
+    var params = List(ParamSpec).init(b.al());
+    params.push(.{ .name = "self", .ty = tt.pointer(t, false, false, false) });
+    if (dfs.items.len > 0) { // 参数名照第一个字段的 deinit
+        const first = dfs.items[0];
+        const fps = first.ty.!.data.function.params;
+        for k in [1..fps.len) { params.push(.{ .name = first.params[k].name, .ty = fps[k] }); }
+        for df, k in dfs.items, [0..) {
+            const ps = df.ty.!.data.function.params;
+            var same = ps.len == fps.len;
+            if (same) {
+                for m in [1..ps.len) { same = same and ps[m] == fps[m]; }
+            }
+            if (!same) {
+                const fd = si.fields.items[owned.items[k]];
+                rep(b, "S002", fd.span, $"@derive(.deinit): the 'deinit' of field '{fd.name}' takes other arguments than the one of '{si.fields.items[owned.items[0]].name}'");
+            }
+        }
+    }
+    const f = synth_fn(b, t, "deinit", params.items, tt.void_t);
+    const span = nd.span;
+    const body = new_block(b, span);
+    const self = mk(b, t, span, .{ .deref = param_ref(b, f, 0) });
+    for fi, k in owned.items, [0..) {
+        const df = dfs.items[k];
+        const sig = df.ty.!.data.function;
+        const field = mk(b, si.fields.items[fi].ty, span, .{ .field = .{ .base = self, .index = fi as u32 } });
+        var args = List(*hir.Expr).init(b.al());
+        args.push(if (sig.params[0].data == .pointer) addr_of(b, field, span) else field);
+        var m: usize = 1;
+        while (m < f.params.len and m < sig.params.len) : (m += 1) args.push(param_ref(b, f, m));
+        body.stmts.push(b.al(), st(b, span, .{ .expr = mk(b, sig.ret, span, .{ .call = .{ .callee = df, .args = args.to_owned_slice() } }) }));
+    }
+    f.body = body;
+    nd.methods.put(b.al(), "deinit", f);
+    params.deinit();
+    dfs.deinit();
+    owned.deinit();
+}
+
+// @derive(.format)：生成 format(self, w: io.Writer, spec: fmt.Spec) !void，写成 Name{ .x = 1, .s = "a", .c = .red }
+// （字符串加引号、枚举写 .成员、字段里的结构体用它自己的 format）
+fn derive_format(b: *Body, t: *Type) void {
+    const nd = t.named().!;
+    if (nd.methods.contains("format")) return; // 手写了的用手写的
+    const w = b.x.c.w;
+    const ws = std_decl(w, "std.core.io", "Writer");
+    const ss = std_decl(w, "std.core.fmt", "Spec");
+    const wi = if (ws != null and ws.kind == .type) ws.ty else null;
+    const spec = if (ss != null and ss.kind == .type) ss.ty else null;
+    if (wi == null or spec == null or wi.data != .interface_) {
+        rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
+        return;
+    }
+    const tt = b.tt();
+    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } }, tt.error_union(tt.void_t));
+    nd.methods.put(b.al(), "format", f); // 先登记：字段里有自己类型的指针时也找得到
+    const span = nd.span;
+    var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;
+    const si = t.data.struct_;
+    chain_text(b, &c, fmt.alloc_print(b.al(), $"{nd.display}{if (si.fields.items.len == 0) "{}" else "{ "}"), span);
+    for fd, i in si.fields.items, [0..) {
+        chain_text(b, &c, fmt.alloc_print(b.al(), $"{if (i != 0) ", ." else "."}{fd.name} = "), span);
+        const v = mk(b, fd.ty, span, .{ .field = .{ .base = param_ref(b, f, 0), .index = i as u32 } });
+        const quoted = types.is_string(fd.ty);
+        const member = fd.ty.data == .enum_ and !fd.ty.data.enum_.flags;
+        if (quoted) chain_text(b, &c, "\"", span);
+        if (member) chain_text(b, &c, ".", span);
+        const m = w.mark();
+        chain_hole(b, b, &c, v, .{}, span);
+        if (w.diags.items.len > m.diags) { // 字段写不了：报在字段上
+            w.rewind(m);
+            rep(b, "S002", fd.span, $"@derive(.format) can't handle field '{fd.name}' ({tname(b, fd.ty)}): give it a 'format' method");
+        }
+        if (quoted) chain_text(b, &c, "\"", span);
+    }
+    if (si.fields.items.len != 0) chain_text(b, &c, " }", span);
+    set_body(b, f, null, close_chain(b, &c, span));
+}

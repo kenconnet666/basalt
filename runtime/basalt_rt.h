@@ -1,5 +1,5 @@
 // 宿主运行时的 C ABI（docs/syntax.md 第 21 节）。都由 std 提供（std.diag.runtime、std.sys、std.core……；2026-12-17 起没有 C 的实现）。
-// 编译器生成的 IR 按这里的签名调用（selfhost/codegen/emit.bsl 的 runtime），
+// 编译器生成的 IR 按这里的签名调用（selfhost/llvm/emit.bsl 的 runtime），
 // std 经 extern fn 调分配、有栈协程的切栈、标准输入输出（标量参数，不按 C 的规矩传结构体）。
 // 下标、移位、as 装不下这些检查和整数运算直接生成在 IR 里，不经运行时。
 #pragma once
@@ -101,7 +101,7 @@ bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8
 const char *bs_current_test(void); // 这个线程上正在跑的测试（运行器登记给 std.diag.runtime 的；不在测试里是 null）
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
-// aarch64：这台机器有没有第 id 个特性（std.sys.cpu；#cpu_supports，编号同 selfhost/sema/builtins.bsl 的 arm_features）
+// aarch64：这台机器有没有第 id 个特性（std.sys.cpu；#cpu_supports，编号同 selfhost/front/sema/builtins.bsl 的 arm_features）
 int32_t bs_cpu_has_arm(int32_t id);
 bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主线程上跑
 // 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打

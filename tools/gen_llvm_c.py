@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""读工具链里 LLVM SDK 的 llvm-c 头文件，生成 selfhost/codegen/llvm.bsl：LLVM 的 C 接口的 basalt 绑定。
+"""读工具链里 LLVM SDK 的 llvm-c 头文件，生成 selfhost/llvm/llvm.bsl：LLVM 的 C 接口的 basalt 绑定。
 
 做法（自己定的，自举 ④）：运行时按名字从 libLLVM（Windows 的 libLLVM-23.dll、Linux 的 libLLVM.so.23，和 basalt.dll 放在一起）
 取函数（同 emit.bsl 载 basalt.dll 的 Ext）；不改包的格式（package.jsonc 的 C 配置没有指到工具链里头文件的写法），
@@ -268,7 +268,7 @@ def main():
             continue
         fns.append((name, ps, rt))
 
-    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform.bsl 的 Arch）手写。
+    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform/target.bsl 的 Arch）手写。
     # 可选的目标（RISCV、LoongArch：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
     for arch in ("X86", "AArch64") + OPTIONAL_TARGETS:
         for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):

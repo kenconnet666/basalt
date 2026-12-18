@@ -1,0 +1,16 @@
+// basalt.llvm（docs/compiler.md 第 2 节）：LLVM 的后端（可选组件）：BIR 出 LLVM IR、C 调用约定的生成、目标机器、SPIR-V
+{
+  "name": "basalt.llvm",
+  "deps": {
+    "std.diag": { "path": "../../std/diag" },
+    "std.io": { "path": "../../std/io" },
+    "std.sys": { "path": "../../std/sys" },
+    "std.thread": { "path": "../../std/thread" },
+    "basalt.abi": { "path": "../abi" },
+    "basalt.bir": { "path": "../bir" },
+    "basalt.front": { "path": "../front" },
+    "basalt.platform": { "path": "../platform" },
+    "basalt.x64": { "path": "../x64" },
+  },
+  "c": { "dlopen": true }, // 载 LLVM（sys.Library）：Linux 上要链系统的 C 库（动态加载器在里面）；这个包自己的测试也是
+}

@@ -22,7 +22,7 @@
 ## 工作流程
 
 - 小步做，验证后用中文提交。整理、功能和平台合并分开提交。已被取代的决定在原处改写。
-- 改 BIR 后在仓库根目录执行 `python -B tests/bir/compare.py build/win-debug/basalt.exe`。Linux 用 `python3 -B tests/bir/compare.py build/linux-debug/basalt`。脚本会检查编译器自身有无回退、运行验证器测试，并在 x64 宿主实测优化档调试器。检查自举日志时把 `llvm fn basalt_selfhost.` 和其他 `llvm fn` 分开计数。
+- 改 BIR 后在仓库根目录执行 `python -B tests/bir/compare.py build/win-debug/basalt.exe`。Linux 用 `python3 -B tests/bir/compare.py build/linux-debug/basalt`。脚本会检查编译器自身有无回退、运行验证器测试，并在 x64 宿主实测优化档调试器。检查自举日志时把 `llvm fn basalt.` 和其他 `llvm fn` 分开计数。
 - 手工构建 `selfhost/main.bsl --test --bir` 后执行整包测试，测试程序应放在工具链动态库旁，确保能找到 `basalt.dll` 或 `libbasalt.so`。只筛选验证器测试时用 ASCII 参数 `BIR`，并确认通过数大于零。
 - 先用 `basalt check selfhost --deny-warnings`、`basalt test std/diag/index.bsl` 或 `basalt test-cases 片段` 验证相应模块。改编译器或运行时时按 [构建步骤](compiler.md) 自举，保留编辑器正在使用的 LSP。
 - 推送前在独立工作树后台跑 `.\ci.ps1 -Worktree`；有未提交改动时加 `-Snapshot`。核对 `refs/ci/snapshot` 和要发布的源码树，日志在 `basalt-out/ci-windows.log`、`ci-linux.log`。不要把其他提交的结果算到当前版本上。

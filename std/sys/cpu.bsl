@@ -1,5 +1,5 @@
 // aarch64 的 CPU 特性（#cpu_supports、simd.has、@target 的版本挑选都落到生成的代码调 bs_cpu_has_arm）：
-// id 是 selfhost/sema/builtins.bsl 的 arm_features 的下标，下面三张表的次序要和它一样。
+// id 是 selfhost/front/sema/builtins.bsl 的 arm_features 的下标，下面三张表的次序要和它一样。
 // 宿主运行时的一部分（load 单独读进来，同 startup）：只依赖 builtin 和系统的接口
 import builtin;
 

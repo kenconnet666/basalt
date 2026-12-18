@@ -1,13 +1,13 @@
 // 自己的后端的调试信息里的类型：HIR 的类型 → dwarf_write 的类型表（ELF 直接写成 DWARF；COFF 由 object.bsl 转成 CodeView 的类型记录）。
-// 名字和形状同 codegen/debug.bsl（LLVM 那边）：切片是 { ptr, len }、可选值是 { value, has }、?*T 是 { ptr }、错误联合是 { value, err }、
+// 名字和形状同 llvm/debug.bsl（LLVM 那边）：切片是 { ptr, len }、可选值是 { value, has }、?*T 是 { ptr }、错误联合是 { value, err }、
 // 联合是 { tag, payload }、接口和 Fn 是两个指针——调试器的格式化器（runtime/basalt_lldb.py、std.diag 的调试器）按名字认
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
 import std.diag.sym.dwarf_write as dw;
-import ..sema.types.{Type};
-import ..sema.types;
-import ..platform;
+import basalt.front.types.{Type};
+import basalt.front.types;
+import basalt.platform.target as platform;
 
 pub const Types = struct {
     arena: *mem.Arena,

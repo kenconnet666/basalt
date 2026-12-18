@@ -1,6 +1,6 @@
 //*
 LLVM 在 Cortex-M 上会调的运行时函数（compiler-rt 的 builtins 那一份，用 basalt 写；syntax.md 第 19.3 节）：目标是 Cortex-M 时编译器
-同 rt.bsl 一起总把它读进来（selfhost/load.bsl 的 bare_runtime），不用 import；没用到的链接时按段删掉（--gc-sections）。
+同 rt.bsl 一起总把它读进来（selfhost/front/load.bsl 的 bare_runtime），不用 import；没用到的链接时按段删掉（--gc-sections）。
 - 内存和字符串：memcpy / memmove / memset / memcmp / bcmp / strlen（LLVM 会把数到 0 的循环换成调 strlen）和 ARM 的 __aeabi_mem*（RTABI 第 4.3.4 节）；
   这个模块的函数带 "no-builtins"（load.Unit.runtime），里面的循环不会被换成调它们自己；
 - 整数：M0 没有除法、clz，32 位的核上 64 位的除法、M0 上 64 位的乘和按变量移位（std.core.math.soft_int）；

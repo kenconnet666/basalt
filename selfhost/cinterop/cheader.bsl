@@ -10,9 +10,9 @@ import std.core.text.ascii;
 import std.core.fmt;
 import std.core.hash;
 import std.core.collections.{List, HashMap, RawList};
-import ..sema.hir;
-import ..sema.types;
-import ..sema.checker.{World};
+import basalt.front.hir;
+import basalt.front.types;
+import basalt.front.checker.{World};
 
 const Type = types.Type;
 

@@ -66,7 +66,7 @@
 
 编译器不生成协程：没有 `llvm.coro.*`、没有前端拆帧，协程都是 `std.core.co` 的有栈协程（切栈在 `std.core.context` 的裸函数 `context_switch`，std.md 第 3.2 节），对 LLVM 来说只是普通函数和一次外部调用。
 经过：12-09 定用 LLVM 的协程 pass，12-12 量过 retcon（任务 / 流每次恢复的代价随 await 链变深线性涨，深 16 时 69 ns，switch 降级一直 3.2 ns），
-12-13 改成前端自己降级（`selfhost/codegen/coro.bsl`，状态机 + 对称转移，ppc64le 用蹦床），12-17 连同 `async` / `await` / `yield` 一起去掉——
+12-13 改成前端自己降级（`selfhost/llvm/coro.bsl`，状态机 + 对称转移，ppc64le 用蹦床），12-17 连同 `async` / `await` / `yield` 一起去掉——
 用的地方只有 std 自己和测试，函数分两种、资源要另一套规则（关闭回调）、调试栈不完整、自己的后端还得再做一遍拆帧，换来的只是每个任务省一段栈。
 查询当值改成有栈的生成器（syntax.md 第 14.1 节）。跨让出点的 `threadlocal` 照旧每次经 `llvm.threadlocal.address`（第 3 节）：有栈协程不换线程，但让出点就是普通调用，地址照样不能跨它缓存。
 

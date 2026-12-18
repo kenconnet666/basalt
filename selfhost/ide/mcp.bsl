@@ -24,10 +24,10 @@ import std.core.text.{LineIndex, Edits};
 import std.core.collections.{List, RawList, Set};
 import std.mcp;
 import std.lsp.protocol;
-import ..sema.checker.{Span};
-import ..sema.code_index;
-import ..load;
-import ..commands.docgen;
+import basalt.front.checker.{Span};
+import basalt.front.code_index;
+import basalt.front.load;
+import basalt.driver.docgen;
 import .analysis;
 import .queries;
 import .completion;
@@ -272,7 +272,7 @@ pub const Tools = struct {
     }
 
     // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
-    // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/commands/docgen.bsl 的 module_outline）
+    // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/driver/commands/docgen.bsl 的 module_outline）
     fn api(self: *Tools, a: mem.Allocator, args: ApiArgs, out: *Lines) void {
         const path = self.module_path(a, args.module);
         if (path == null) {

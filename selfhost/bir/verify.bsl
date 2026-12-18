@@ -2,10 +2,10 @@
 // 边实参在前驱末尾使用，不能在目标块里查支配性（循环回边尤其如此）。
 import std.core.mem;
 import std.core.collections.{List, RawList, Set};
-import ..sema.hir;
-import ..sema.body.{is_constant};
-import ..sema.checker.{no_unit};
-import ..sema.types.{Type, is_string, fits, int_repr, can_requalify, max_int_bits, expect_kind};
+import basalt.front.hir;
+import basalt.front.body.{is_constant};
+import basalt.front.checker.{no_unit};
+import basalt.front.types.{Type, is_string, fits, int_repr, can_requalify, max_int_bits, expect_kind};
 import .ir;
 import .ir.{Id, Function};
 
@@ -876,7 +876,7 @@ pub fn verify(f: *const Function, culprit: ?*?Id = null) ![]Id {
 }
 
 import std.core.testing;
-import ..sema.types.{TypeTable};
+import basalt.front.types.{TypeTable};
 
 test "BIR：指针转换保留访问限定，位移按元素计数，地址整数必须是 usize" {
     var arena = mem.Arena.init(testing.allocator());
@@ -1502,7 +1502,7 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     try #expect_error(error.definition, verify(&f));
 }
 
-import ..syntax.ast;
+import basalt.syntax.ast;
 
 test "BIR：展开作用域按父层排序，拒绝缺失的调用点和无效函数" {
     var arena = mem.Arena.init(testing.allocator());

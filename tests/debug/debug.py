@@ -314,7 +314,7 @@ def object_files(basalt, clang, tool):
 
     with tempfile.TemporaryDirectory(prefix='objects-', dir=OUT) as dest:
         env = dict(os.environ, BASALT_OBJECT_TEST_DIR=dest, BASALT_DAEMON='0')
-        subprocess.run([basalt, 'test', 'selfhost', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)
+        subprocess.run([basalt, 'test', 'selfhost/x64', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)  # x64/proto/test.bsl
         aggregate_objects(basalt, tool, dest, suffix, link, inspect)
         objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second', 'object_mix', 'object_scope', 'object_record')]
         missing_objects = [os.path.basename(obj) for obj in objects if not os.path.isfile(obj)]

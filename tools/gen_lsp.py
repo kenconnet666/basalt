@@ -30,7 +30,7 @@ RESERVED = KEYWORDS | {'type', 'bool', 'void', 'noreturn', 'anyopaque', 'u8', 'u
 
 
 def name_words(s):
-    """同 selfhost/sema/module.bsl 的 name_words：按大小写和 _ 切词"""
+    """同 selfhost/front/sema/module.bsl 的 name_words：按大小写和 _ 切词"""
     words, cur = [], ''
     for i, c in enumerate(s):
         if c == '_':

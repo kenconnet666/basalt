@@ -91,7 +91,7 @@ else()
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     target_link_options(basalt_lib PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
-    # 库露出 basalt.h 的函数和自举的编译器用到的 LLVM C 接口（selfhost/codegen/llvm.bsl 照名字取；Windows 上它们在 libLLVM-23.dll 里）：
+    # 库露出 basalt.h 的函数和自举的编译器用到的 LLVM C 接口（selfhost/llvm/llvm.bsl 照名字取；Windows 上它们在 libLLVM-23.dll 里）：
     # tools/gen_llvm_c.py 写的 native/llvm_c_symbols.txt 每个加 --undefined（静态库里没人引用的不链进来），
     # 版本脚本只露出 bs_* 和 LLVM*，别的（静态链进来的 C++ 符号）都藏起来
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)

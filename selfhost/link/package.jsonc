@@ -1,0 +1,7 @@
+// basalt.link（docs/compiler.md 第 2 节）：自己的链接器（ELF；PE / COFF 以后）
+{
+  "name": "basalt.link",
+  "deps": {
+    "std.io": { "path": "../../std/io" },
+  },
+}

@@ -1,0 +1,8 @@
+// basalt.abi（docs/compiler.md 第 2 节）：调用约定的分类（不碰 LLVM）：C 的（cconv），LLVM 那边和自己的后端都照它
+{
+  "name": "basalt.abi",
+  "deps": {
+    "basalt.front": { "path": "../front" },
+    "basalt.platform": { "path": "../platform" },
+  },
+}

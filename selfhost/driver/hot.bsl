@@ -22,11 +22,11 @@ import std.core.time;
 import std.thread.sync;
 import std.core.collections.{List, HashMap, RawList, Set};
 import .build;
-import ..sema.hir;
-import ..sema.types;
-import ..sema.checker.{World};
-import ..codegen.emit;
-import ..codegen.llvm;
+import basalt.front.hir;
+import basalt.front.types;
+import basalt.front.checker.{World};
+import basalt.llvm.emit;
+import basalt.llvm.llvm;
 
 pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []const []const u8) u8 {
     if (options.release) {

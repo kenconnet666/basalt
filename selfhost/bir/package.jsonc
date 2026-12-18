@@ -1,0 +1,8 @@
+// basalt.bir（docs/compiler.md 第 2 节）：中间表示 BIR：HIR 降低、校验、打印
+{
+  "name": "basalt.bir",
+  "deps": {
+    "basalt.front": { "path": "../front" },
+    "basalt.syntax": { "path": "../syntax" },
+  },
+}

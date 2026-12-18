@@ -1,0 +1,11 @@
+// basalt.front（docs/compiler.md 第 2 节）：装模块（load：包、import、按目标挑变体）和语义检查（sema：类型、名字、编译期求值、HIR），外部包的下载（packages）
+{
+  "name": "basalt.front",
+  "deps": {
+    "std.crypto": { "path": "../../std/crypto" },
+    "std.diag": { "path": "../../std/diag" },
+    "std.io": { "path": "../../std/io" },
+    "basalt.platform": { "path": "../platform" },
+    "basalt.syntax": { "path": "../syntax" },
+  },
+}

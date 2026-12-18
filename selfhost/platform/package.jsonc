@@ -1,0 +1,8 @@
+// basalt.platform（docs/compiler.md 第 2 节）：目标平台的描述（三元组、布局、CPU 档）和找工具链（clang、lld、sysroot）；最底下一层
+{
+  "name": "basalt.platform",
+  "deps": {
+    "std.heap": { "path": "../../std/heap" },
+    "std.io": { "path": "../../std/io" },
+  },
+}
