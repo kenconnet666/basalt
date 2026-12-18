@@ -1,71 +1,7 @@
 //! 不链 C 库的 Linux 程序里和架构有关的（aarch64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/aarch64/、
 //! src/thread/aarch64/（clone.s、__unmapself.s）、src/signal/aarch64/。
 
-pub const Sys = enum(usize) {
-    getcwd = 17,
-    eventfd2 = 19,
-    dup3 = 24,
-    fcntl = 25,
-    inotify_init1 = 26,
-    inotify_add_watch = 27,
-    ioctl = 29,
-    flock = 32,
-    mkdirat = 34,
-    unlinkat = 35,
-    renameat = 38,
-    chdir = 49,
-    openat = 56,
-    close = 57,
-    pipe2 = 59,
-    getdents64 = 61,
-    lseek = 62,
-    read = 63,
-    write = 64,
-    pread64 = 67,
-    pwrite64 = 68,
-    ppoll = 73,
-    readlinkat = 78,
-    newfstatat = 79,
-    utimensat = 88,
-    personality = 92,
-    exit = 93,
-    exit_group = 94,
-    set_tid_address = 96,
-    futex = 98,
-    nanosleep = 101,
-    clock_gettime = 113,
-    ptrace = 117,
-    sched_getaffinity = 123,
-    sched_yield = 124,
-    kill = 129,
-    tgkill = 131,
-    sigaltstack = 132,
-    rt_sigaction = 134,
-    rt_sigprocmask = 135,
-    setpgid = 154,
-    prctl = 167,
-    getpid = 172,
-    gettid = 178,
-    socket = 198,
-    socketpair = 199,
-    bind = 200,
-    listen = 201,
-    accept = 202,
-    connect = 203,
-    getsockname = 204,
-    sendto = 206,
-    recvfrom = 207,
-    setsockopt = 208,
-    munmap = 215,
-    clone = 220,
-    execve = 221,
-    mmap = 222,
-    mprotect = 226,
-    madvise = 233,
-    accept4 = 242,
-    wait4 = 260,
-    getrandom = 278,
-};
+import .syscalls.{Sys};
 
 // 系统调用：x8 是号，参数 x0 … x5，结果在 x0
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
@@ -81,6 +17,8 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
 // 块从 tp + align_up(16, 对齐) 起（同 lld 的 getTlsTpOffset）
 pub const tls_above: bool = true;
 pub const tcb_size: usize = 16;
+pub const tp_offset: usize = 16; // 块在 tp 后面多远（按对齐取整前）
+pub const thread_slot: isize = 8; // Thread 存在 tp 加多少
 
 pub fn set_thread_pointer(tp: usize) void {
     #asm("msr tpidr_el0, {0}", .{ .in = .{.{ "r", tp }}, .clobber = .{"memory"} });
@@ -139,7 +77,23 @@ pub fn restorer_addr() usize {
     return 0;
 }
 
-pub const o_directory: i32 = 0x4000;
+pub const o_directory: i32 = 0x4000; // ARM 的和通用的（0x10000）不一样
+
+// ---------------------------------------------------------------- 栈回溯（unwind.bsl 顺着帧指针链走）
+// 帧记录 {上一帧的 x29, 返回地址} 在 x29 指着的地方
+pub const fp_link: i64 = 0;
+pub const fp_ra: i64 = 8;
+
+// 第一帧报的是调 _Unwind_Backtrace 的那个函数里的返回地址（同 libgcc）。导出的函数有没有转接层、本体有没有并进去随优化档变：
+// 入口写成裸的，进来时的 x30 就是回到调用方的地址、x29 是调用方的帧记录，交给 unwind.bsl 的本体
+@naked
+export fn _Unwind_Backtrace(callback: ?*anyopaque, data: ?*anyopaque) void { // C 的原型返回 i32：本体放进 w0
+    #asm(
+        \\mov x2, x29
+        \\mov x3, x30
+        \\b bs_fp_backtrace
+    );
+}
 
 pub const vdso_clock_gettime: []const u8 = "__kernel_clock_gettime";
 

@@ -1,10 +1,11 @@
 //! 线程（pthread 的那几个，照 musl 的 pthread_create.c / clone.s）、时间、sysconf。
-//! 一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（线程指针按架构摆好，tp + 8 是 Thread）、
+//! 一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（线程指针按架构摆好，tp + arch.thread_slot 是 Thread）、
 //! CHILD_CLEARTID（线程结束时内核把 tid 清零、唤醒等它的）。分离的线程结束时自己放掉映射（先 set_tid_address(0)，再在汇编里
 //! munmap、exit：放掉以后不能再碰栈）。clone、放掉自己的汇编在 arch.<架构>.bsl。
 
 import .sys.{Sys, call, raw, raw6, int, s, p, map, unmap, set_errno, tls_bytes, tls_place, thread_pointer, align_up};
 import .arch.{clone, unmap_and_exit};
+import .arch;
 
 pub const Thread = struct {
     tid: u32 = 0, // CLONE_CHILD_CLEARTID：线程结束时内核清零、按共享的 futex 唤醒
@@ -18,17 +19,18 @@ pub const Thread = struct {
 
 var main_thread: Thread = .{};
 
-fn tcb() *[2]usize {
-    return #ptr_from_int(*[2]usize, thread_pointer());
+// 这个线程的 Thread 存在线程指针旁边的一格（arch.thread_slot）
+fn slot(tp: usize) *usize {
+    return #ptr_from_int(*usize, #bit_cast(usize, #bit_cast(isize, tp) + arch.thread_slot));
 }
 
 pub fn init_main() void {
     main_thread.tid = #trunc(u32, raw(.gettid, 0, 0, 0) as usize);
-    tcb()[1] = #int_from_ptr(&main_thread);
+    slot(thread_pointer()).* = #int_from_ptr(&main_thread);
 }
 
 pub fn current() *Thread {
-    return #ptr_from_int(*Thread, tcb()[1]);
+    return #ptr_from_int(*Thread, slot(thread_pointer()).*);
 }
 
 // pthread_attr_t：只用第一个字（栈的大小，0 是默认）
@@ -65,7 +67,7 @@ export fn pthread_create(out: *usize, attr: ?*const [7]u64, start: *fn (?*anyopa
     const tp = tls_place(top);
     const th = #ptr_from_int(*Thread, align_up(top + tls_bytes(), 16));
     th.* = .{ .start = #int_from_ptr(start), .arg = p(arg), .map_at = at, .map_len = len };
-    #ptr_from_int(*[2]usize, tp)[1] = #int_from_ptr(th);
+    slot(tp).* = #int_from_ptr(th);
     const r = clone(thread_flags, top, #int_from_ptr(&th.tid), #int_from_ptr(&th.tid), tp, #int_from_ptr(th), thread_entry());
     if (r < 0) {
         unmap(at, len);

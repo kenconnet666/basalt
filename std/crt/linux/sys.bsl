@@ -3,9 +3,10 @@
 //! （std.sys.posix 按 builtin.libc 挑名字和布局，不链 C 库时是 "none"、按 glibc 的那支走）。只在这样的构建里读进来（load.Program.nocrt）。
 //! 和架构有关的（系统调用号、线程指针、TLS 的布局、clone、入口）在 arch.<架构>.bsl：x86_64、aarch64。参考 musl 的 src/、arch/。
 
-// ---------------------------------------------------------------- 系统调用（号和陷入在 arch.<架构>.bsl）
+// ---------------------------------------------------------------- 系统调用（号在 syscalls.bsl，陷入在 arch.<架构>.bsl）
 
-pub import .arch.{Sys, raw6};
+pub import .syscalls.{Sys};
+pub import .arch.{raw6};
 import .arch;
 
 // 不设 errno 的（返回 -errno）
@@ -108,8 +109,8 @@ pub const Lock = struct {
 
 // ---------------------------------------------------------------- 线程局部变量
 // 程序的 PT_TLS 是模板：每个线程一块 [模板的初值 filesz 字节，余下清零]。块和线程指针（tp）怎么摆按架构（arch.tls_above）：
-// x86_64 是第二种布局（块在 tp 下面，tp 存它自己），aarch64 是第一种（tp 指着 TCB，块在上面）；两种都是 tp + 8 存这个线程的 Thread
-// （thread.bsl）。偏移同 lld 算的
+// x86_64 是第二种布局（块在 tp 下面，tp 存它自己），aarch64、riscv64 是第一种（块在 tp + align_up(tp_offset, 对齐) 起；
+// tp_offset 是 0 的 TCB 放在 tp 前面）；这个线程的 Thread 存在 tp + arch.thread_slot（thread.bsl）。偏移同 lld 算的
 
 pub const Phdr = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
 pub const pt_tls: u32 = 7;
@@ -150,14 +151,14 @@ pub fn align_up(x: usize, a: usize) usize {
 
 // 一个线程的 TLS 块要多少字节（含对齐的余量和 TCB）
 pub fn tls_bytes() usize {
-    return block_align() + align_up(tls_memsz, tls_align) + align_up(arch.tcb_size, tls_align);
+    return block_align() + align_up(tls_memsz, tls_align) + align_up(arch.tcb_size, tls_align) + arch.tcb_size;
 }
 
 // 在 at 开始的 tls_bytes() 字节里（清过零的）摆好一个线程的块：返回线程指针
 pub fn tls_place(at: usize) usize {
     if (arch.tls_above) {
-        const tp = align_up(at, block_align());
-        copy_image(tp + align_up(arch.tcb_size, tls_align));
+        const tp = align_up(at + arch.tcb_size, block_align()); // 前面留出 TCB（tp_offset 是 0 时它在 tp 前面）
+        copy_image(tp + align_up(arch.tp_offset, tls_align));
         return tp;
     }
     const block = align_up(at, block_align());

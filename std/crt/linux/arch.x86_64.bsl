@@ -1,72 +1,8 @@
 //! 不链 C 库的 Linux 程序里和架构有关的（x86_64）：系统调用号和陷入、线程指针、TLS 的布局、clone、进程入口、信号返回、
 //! memcpy 这几个。别的架构各一份（arch.<架构>.bsl），pub 的声明一样。参考 musl 的 arch/x86_64/、src/thread/x86_64/。
-//! 系统调用只列两边都有的（open、poll、dup2、mkdir 这些老的用 openat、ppoll、dup3、mkdirat 代替）
+//! 系统调用号在 syscalls.x86_64.bsl
 
-pub const Sys = enum(usize) {
-    read = 0,
-    write = 1,
-    close = 3,
-    lseek = 8,
-    mmap = 9,
-    mprotect = 10,
-    munmap = 11,
-    rt_sigaction = 13,
-    rt_sigprocmask = 14,
-    ioctl = 16,
-    pread64 = 17,
-    pwrite64 = 18,
-    sched_yield = 24,
-    madvise = 28,
-    nanosleep = 35,
-    getpid = 39,
-    socket = 41,
-    connect = 42,
-    accept = 43,
-    sendto = 44,
-    recvfrom = 45,
-    bind = 49,
-    listen = 50,
-    getsockname = 51,
-    socketpair = 53,
-    setsockopt = 54,
-    clone = 56,
-    execve = 59,
-    exit = 60,
-    wait4 = 61,
-    kill = 62,
-    fcntl = 72,
-    flock = 73,
-    getcwd = 79,
-    chdir = 80,
-    ptrace = 101,
-    setpgid = 109,
-    sigaltstack = 131,
-    personality = 135,
-    prctl = 157,
-    gettid = 186,
-    futex = 202,
-    sched_getaffinity = 204,
-    getdents64 = 217,
-    set_tid_address = 218,
-    clock_gettime = 228,
-    exit_group = 231,
-    tgkill = 234,
-    inotify_add_watch = 254,
-    openat = 257,
-    mkdirat = 258,
-    newfstatat = 262,
-    unlinkat = 263,
-    renameat = 264,
-    readlinkat = 267,
-    ppoll = 271,
-    utimensat = 280,
-    accept4 = 288,
-    eventfd2 = 290,
-    dup3 = 292,
-    pipe2 = 293,
-    inotify_init1 = 294,
-    getrandom = 318,
-};
+import .syscalls.{Sys};
 
 // 系统调用：rax 是号，参数 rdi rsi rdx r10 r8 r9；rcx、r11 被改
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
@@ -82,6 +18,8 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
 // TCB 64 字节（栈保护的 fs:0x28 也落在里面）
 pub const tls_above: bool = false;
 pub const tcb_size: usize = 64;
+pub const tp_offset: usize = 0; // 第一种布局才用
+pub const thread_slot: isize = 8; // Thread 存在 tp 加多少
 
 pub fn set_thread_pointer(tp: usize) void {
     _ = raw6(158, 0x1002, tp, 0, 0, 0, 0); // arch_prctl(ARCH_SET_FS)
@@ -155,6 +93,10 @@ fn restore_rt() void {
 
 // open 的标志里各架构不一样的（别的同 x86_64：O_CLOEXEC、O_PATH、O_NONBLOCK……）
 pub const o_directory: i32 = 0x10000;
+
+// 栈回溯按 .eh_frame 算（unwind.x86_64.bsl）；帧指针链的偏移只有别的架构用
+pub const fp_link: i64 = 0;
+pub const fp_ra: i64 = 8;
 
 // vDSO 里的 clock_gettime
 pub const vdso_clock_gettime: []const u8 = "__vdso_clock_gettime";

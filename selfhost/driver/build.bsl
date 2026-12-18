@@ -325,8 +325,8 @@ const Builder = struct {
         p.hot = !opts.check_only and opts.hot;
         // Windows、Linux 的 x86_64 不链 C 库（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数、Linux 的系统调用都是 std.crt 的。
         // 消毒器、覆盖率、PGO、--profile、热重载照旧链 C 运行时；包里有 C / C++ 的、写了 "libc" / "dlopen" 的，load 读完包以后再关掉
-        // 架构：x86_64 的 Windows、Linux，aarch64 的 Linux（std/crt/linux/arch.<架构>.bsl）
-        const crt_arch = opts.target.arch == .x86_64 or (opts.target.arch == .aarch64 and opts.target.os == .linux);
+        // 架构：x86_64 的 Windows、Linux，aarch64、riscv64、loongarch64 的 Linux（std/crt/linux/arch.<架构>.bsl）
+        const crt_arch = opts.target.arch == .x86_64 or (opts.target.os == .linux and (opts.target.arch == .aarch64 or opts.target.arch == .riscv64 or opts.target.arch == .loongarch64));
         p.nocrt = p.hosted_runtime and (opts.target.os == .windows or opts.target.os == .linux) and crt_arch and opts.sanitize == 0 and !opts.coverage and
             !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;

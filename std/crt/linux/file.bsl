@@ -72,7 +72,7 @@ export fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flag
     return int(call6(.utimensat, s(fd), #int_from_ptr(path), p(times), s(flags), 0, 0));
 }
 
-// 老的 unlink、rmdir、mkdir、readlink、dup2、poll 只有 x86_64 有：都用 *at、dup3、ppoll（各架构都有）
+// 老的 unlink、rmdir、mkdir、readlink、dup2、poll 只有 x86_64 有：都用 *at、dup3、ppoll（各架构都有）；rename 用 renameat2
 export fn unlink(path: [*:0]const u8) i32 {
     return int(call(.unlinkat, s(at_fdcwd), #int_from_ptr(path), 0));
 }
@@ -86,7 +86,7 @@ export fn mkdir(path: [*:0]const u8, mode: u32) i32 {
 }
 
 export fn rename(from: [*:0]const u8, to: [*:0]const u8) i32 {
-    return int(call6(.renameat, s(at_fdcwd), #int_from_ptr(from), s(at_fdcwd), #int_from_ptr(to), 0, 0));
+    return int(call6(.renameat2, s(at_fdcwd), #int_from_ptr(from), s(at_fdcwd), #int_from_ptr(to), 0, 0)); // renameat 在 riscv64、loongarch64 上没有
 }
 
 export fn chdir(path: [*:0]const u8) i32 {
