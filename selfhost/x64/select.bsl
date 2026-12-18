@@ -346,9 +346,11 @@ pub const Sel = struct {
             const kinds = self.kinds;
             const consts = self.consts;
             const pairs = self.pairs_in_regs(taken);
-            // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15
+            // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15。
+            // System V 上 rsi、rdi 给区间里不碰会写掉它们的指令的值（clobbers）
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
-            const ra = regalloc.allocate(al, f, order, pool, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
+            const caller_saved: []const Reg = if (self.env.windows) &.{} else &.{ .rsi, .rdi };
+            const ra = regalloc.allocate(al, f, order, pool, caller_saved, self.clobbers(al), |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
             if (stats_on()) self.print_stats(taken);
@@ -2722,6 +2724,67 @@ pub const Sel = struct {
         const r = self.cell_in_reg(x, if (self.kinds[x] == .pair) 1 else 0, .rax);
         self.a.test_rr(.q, r, r);
         return .ne;
+    }
+
+    // 哪些值、块的结尾生成时会写掉调用方保存的寄存器（regalloc 的 clobbers）：只认一张白名单里的简单指令（结果、操作数都是
+    // 一个格的或者不是宽整数的成对的值）不会；调用、聚合（拷贝可能调 memcpy）、宽整数（wide.bsl 借 rsi、rdi）、内建、原子、
+    // #asm 这些都算会。结尾：跳转、分支、多路分派不会（带聚合实参的跳转除外），别的（返回、尾调用……）算会
+    fn clobbers(self: *Sel, al: mem.Allocator) regalloc.Clobbers {
+        const f = self.f;
+        const values = mem.alloc(al, bool, f.values.items.len);
+        var ops: RawList(ir.Id) = .{};
+        defer ops.deinit(al);
+        for v, id in f.values.items, [0..) {
+            values[id] = !self.keeps_volatile(id, v.op, &ops, al);
+        }
+        const ends = mem.alloc(al, bool, f.blocks.items.len);
+        for b, bb in f.blocks.items, [0..) {
+            ends[bb] = switch (b.end) {
+                .jump => |e| self.agg_args(e.args),
+                .branch => |br| self.agg_args(br.yes.args) or self.agg_args(br.no.args),
+                .switch_ => false,
+                else => true,
+            };
+        }
+        return .{ .values, .ends };
+    }
+
+    fn agg_args(self: *const Sel, args: []const ir.Id) bool {
+        for x in args {
+            if (self.kinds[x] == .agg) return true;
+        }
+        return false;
+    }
+
+    // 一个格的整数、浮点，或者不是 128 位整数的成对的值（局部变量的存储当操作数时也行：只取地址）
+    fn plain_kind(self: *Sel, id: ir.Id, operand: bool) bool {
+        return switch (self.kinds[id]) {
+            .int, .float, .none => true,
+            .pair => wide(self, id) == null and huge(self, id) == null,
+            .frame => operand,
+            else => false,
+        };
+    }
+
+    fn keeps_volatile(self: *Sel, id: ir.Id, op: ir.Op, ops: *RawList(ir.Id), al: mem.Allocator) bool {
+        if (!self.plain_kind(id, false) or huge(self, id) != null) return false;
+        ops.clear();
+        ir.value_operands(self.f, id, ops, al);
+        for o in ops.items {
+            if (!self.plain_kind(o, true) or huge(self, o) != null) return false;
+        }
+        return switch (op) {
+            .param, .int, .bool_, .bytes, .unit, .poison, .uninitialized, .bind, .ref, .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int,
+            .bool_to_int, .widen_error, .error_number, .assume_zero_end, .expect, .resize, .address, .load, .store, .len, .ptr, .some, .none, .has,
+            .unwrap, .field, .slice, .layout, .error_name, .fn_ref, .offset, .closure_ctx, .is_error, .error_code, .payload, .success, .failure => true,
+            .binary => |b| self.kinds[id] == .int and switch (b.op) {
+                .add, .sub, .mul, .div, .rem, .add_wrap, .sub_wrap, .mul_wrap, .band, .bor, .bxor, .shl, .shr => true,
+                else => false,
+            },
+            .cmp => |c| self.kinds[c.lhs] == .int, // 切片的 == 调 memcmp
+            .unary => self.kinds[id] == .int,
+            else => false,
+        };
     }
 
     // 一个格的结果直接算进哪个寄存器：分到的那个，没分到是 rax（再由 put 写回槽）
