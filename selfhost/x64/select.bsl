@@ -15,7 +15,7 @@ import ..sema.types.{Type};
 import ..sema.checker.{Span};
 import ..platform;
 import .encode.{Asm, Reg, Mem, Cond, Width, Label};
-import .object.{Module, Prologue};
+import .object.{Module, Prologue, Line};
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
@@ -49,9 +49,10 @@ const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why };
+    var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .rows = arena.list(Line) };
     try s.run(src, order);
-    env.module.add(name, global, &s.a, s.prologue, s.epilogue);
+    const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
+    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
 }
 
 const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };
@@ -73,6 +74,19 @@ const Sel = struct {
     prologue: Prologue = undefined,
     epilogue: u32 = 0,
     exit: Label = 0,
+    rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
+    last_line: u32 = 0,
+    last_file: []const u8 = "",
+
+    // 从这里起的机器码是 span 那一行的（和上一行一样就不记）
+    fn mark(self: *Sel, span: Span) void {
+        if (span.begin == 0 and span.end == 0) return;
+        const w = self.env.where (self.env.ctx, span);
+        if (w.line == 0 or (w.line == self.last_line and w.file == self.last_file)) return;
+        self.last_line = w.line;
+        self.last_file = w.file;
+        self.rows.push(.{ .offset = self.a.pos(), .file = w.file, .line = w.line });
+    }
 
     fn no(self: *Sel, what: []const u8) anyerror {
         self.why.* = what;
@@ -226,11 +240,16 @@ const Sel = struct {
         for bb in order {
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
-            for id in b.body.items { try self.value(id); }
+            for id in b.body.items {
+                self.mark(f.values.items[id].span);
+                try self.value(id);
+            }
+            self.mark(b.span);
             try self.term(b.end);
         }
         for p in self.panics.items() {
             self.a.bind(p.label);
+            self.mark(p.span);
             self.panic_call(p);
         }
         self.a.bind(self.exit);

@@ -427,7 +427,9 @@ const Builder = struct {
         const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}");
         // --bir 仍逐函数构图和校验。验证后按模块的未优化位码复用目标文件，与原路径分开。
         const bir_salt = if (opts.bir) fmt.alloc_print(al, $"/bir:{cache_version}/{self.cpu.name}") else "";
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}") };
+        // --backend=x64：LLVM 那边的模块只剩一部分函数、程序另链自己的后端的目标文件——和不带它的分开缓存（筛选的环境变量也算进去）
+        const x64_salt = if (opts.x64) fmt.alloc_print(al, $"/x64:{process.env_var(al, "BASALT_X64_ONLY") catch null ?? ""}:{process.env_var(al, "BASALT_X64_SKIP") catch null ?? ""}") else "";
+        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}{x64_salt}") };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
