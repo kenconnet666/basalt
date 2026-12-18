@@ -1,12 +1,15 @@
-// 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上不链 C 运行时的程序——几个 COFF 目标文件（LLVM 出的、
-// 自己的后端出的）加系统 DLL 的导入库（或者 DLL 本身的导出表），链成 PE32+ 的可执行文件（参考 lld/COFF 的 Writer、DLL、Chunks）。
-// 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到导入库（archive.bsl 的短导入记录）、
-// 系统 DLL 的导出表里找是哪个 DLL 的，生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
+// 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上的程序——几个 COFF 目标文件（LLVM 出的、自己的后端出的、
+// clang 编的 C / C++）加库（系统 DLL 的导入库、mingw 的 C 运行时这些静态库；或者 DLL 本身的导出表），链成 PE32+ 的可执行文件
+// （参考 lld/COFF 的 Writer、DLL、Chunks、MinGW）。
+// 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到库里找（同 lld 的懒符号）：
+// 导入库的短导入记录（archive.bsl）是哪个 DLL 的，静态库里的目标文件读进来；再到系统 DLL 的导出表里找；弱外部符号没有强定义时用它的默认，
+// COMMON 没有定义的放进 .bss；生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
 // 和导入表）、.data、.bss、.pdata、.tls、.reloc），名字带 $ 的按名字排；做重定位；.pdata 按函数的起始地址排；ADDR64 记进 .reloc（保留 ASLR）；
 // 填导入、异常、TLS、重定位、IAT 的数据目录。
 // 给了 pdb 的路径时写 PDB（pdb/：每个目标文件一个模块，.debug$T 合并进 TPI / IPI，.debug$S 按重定位改好变成模块流）、
 // 在 .rdata 里放调试目录和 RSDS（GUID、age、PDB 的路径：调试器、栈回溯按它找 PDB）。
-// 不认的（导入库里真的目标文件、弱外部符号、COMMON、别的重定位）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
+// 链 mingw 的 C 运行时（Options.mingw）时补上 lld 在 MinGW 下给的：.ctors / .dtors 两头的 -1 和 0、空的运行时伪重定位表。
+// 不认的（大目标文件、别的重定位、要运行时伪重定位的数据导入）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
@@ -20,12 +23,13 @@ import .pdb;
 pub const Options = struct {
     entry: []const u8 = "mainCRTStartup",
     base: u64 = 0x140000000, // 同 lld 的 x64 可执行文件
-    libs: []const []const u8 = &.{}, // 导入库（libkernel32.a 这些）的路径，按先后找
+    libs: []const []const u8 = &.{}, // 库（导入库 libkernel32.a、静态库 libmingwex.a 这些）的路径，按先后找
     dlls: []const []const u8 = &.{}, // 导入库里没有的再到这些 DLL 的导出表里找（System32 的 kernel32.dll 这些），按先后、用到才读
     subsystem: u16 = 3, // 3 控制台、2 图形界面
     stack_reserve: u64 = 0x100000,
     stack_commit: u64 = 0x1000,
     pdb: []const u8 = "", // 写 PDB 的路径；空的不写调试信息
+    mingw: bool = false, // 链 mingw 的 C 运行时（crt2.o、libmingw32.a 这些；入口是 crt2.o 的 mainCRTStartup）
 };
 
 const none: u32 = 0xffffffff;
@@ -68,10 +72,13 @@ const Sec = struct {
     off: u64 = 0, // 在输出节里的偏移
     discarded: bool = false,
     assoc: u32 = 0, // ASSOCIATIVE 的 COMDAT：跟着第几节（从 1 数）；0 是没有
+    sel: u8 = 0, // COMDAT 的选择方式（节符号的附加记录里）
+    leader: u32 = none, // COMDAT 的主符号：节符号后面第一个在这一节里的符号（第几个）
 };
 
 // 符号表的一格；附加记录的格 aux 为真
-const Sym = struct { name: []const u8 = "", value: u32 = 0, sec: i32 = 0, cls: u8 = 0, aux: bool = false };
+// 弱外部符号的 alias 是它的默认（附加记录里的 TagIndex）
+const Sym = struct { name: []const u8 = "", value: u32 = 0, sec: i32 = 0, cls: u8 = 0, aux: bool = false, alias: u32 = none };
 
 const Obj = struct { path: []const u8, secs: []Sec, syms: []Sym };
 
@@ -88,6 +95,7 @@ const Out = struct {
 
 const Ref = struct { obj: u32, sec: u32, name: []const u8 }; // name：输入节的名字（按它排）
 const Def = struct { obj: u32, sym: u32 };
+const Common = struct { name: []const u8, size: u64 }; // COMMON 符号：各处给的大小取最大的
 
 // 从 DLL 导入的一个函数或者数据
 const Imp = struct {
@@ -115,6 +123,11 @@ const Linker = struct {
     globals: ArenaMap([]const u8, Def),
     comdats: ArenaMap([]const u8, u32), // COMDAT 符号 → 第一个定义它的目标文件
     libs: ArenaList(archive.Archive),
+    lib_paths: []const []const u8 = &.{},
+    pulled: ArenaMap(u64, bool), // 静态库里读进来了的成员（第几个库 << 32 | 成员的位置）
+    weak: ArenaMap([]const u8, Def), // 弱外部符号（同名的认第一个）
+    commons: ArenaList(Common),
+    common_by_name: ArenaMap([]const u8, u32),
     dll_paths: []const []const u8 = &.{},
     dlls_read: ArenaList(archive.Dll), // dll_paths 前面读过了的
     imps: ArenaList(Imp),
@@ -182,6 +195,8 @@ const Linker = struct {
         }
         // 符号表：附加记录的格留着（重定位按下标找符号）
         const syms = mem.alloc(al, Sym, nsym);
+        const defined = mem.alloc(al, bool, nsec); // 节符号见过了（后面同一节的第一个符号是 COMDAT 的主符号）
+        for *d in defined { d.* = false; }
         var i: usize = 0;
         while (i < nsym) {
             const s = symptr + i * 18;
@@ -191,30 +206,55 @@ const Linker = struct {
             for k in [1 .. naux + 1) {
                 if (i + k < nsym) syms[i + k] = .{ .aux = true };
             }
-            if (cls == cls_weak) return self.unsupported(fmt.alloc_print(al, $"{path}: weak external {syms[i].name}"));
-            if (cls == cls_external and syms[i].sec == 0 and syms[i].value != 0) return self.unsupported(fmt.alloc_print(al, $"{path}: common symbol {syms[i].name}"));
-            // COMDAT：节的符号（静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节
-            if (cls == cls_static and naux >= 1 and syms[i].sec > 0 and syms[i].value == 0 and i + 1 < nsym) {
-                const sec = &secs[(syms[i].sec - 1) as usize];
-                const aux = symptr + (i + 1) * 18;
-                if (sec.chars & scn_lnk_comdat != 0) {
-                    const sel = data[aux + 14];
-                    if (sel == sel_assoc) sec.assoc = mem.int_at(u16, data, aux + 12, .little) as u32;
-                }
+            if (cls == cls_weak and naux >= 1 and i + 1 < nsym) syms[i].alias = mem.int_at(u32, data, symptr + (i + 1) * 18, .little);
+            if (cls == cls_external and syms[i].sec == 0 and syms[i].value != 0) self.note_common(syms[i].name, syms[i].value as u64);
+            // COMDAT：节的符号（这一节的第一个符号：静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节；
+            // 它后面第一个在这一节里的符号是主符号
+            if (syms[i].sec > 0 and syms[i].sec as usize <= nsec) {
+                const x = (syms[i].sec - 1) as usize;
+                const sec = &secs[x];
+                if (!defined[x]) {
+                    defined[x] = true;
+                    if (sec.chars & scn_lnk_comdat != 0 and cls == cls_static and naux >= 1 and i + 1 < nsym) {
+                        const aux = symptr + (i + 1) * 18;
+                        sec.sel = data[aux + 14];
+                        if (sec.sel == sel_assoc) sec.assoc = mem.int_at(u16, data, aux + 12, .little) as u32;
+                    }
+                } else if (sec.leader == none) sec.leader = i as u32;
             }
             i += 1 + naux;
         }
         const id = self.objs.len() as u32;
         self.objs.push(.{ .path, .secs, .syms });
         // COMDAT 的主节：节里第一个不是节符号的符号是它的名字；同名的只留第一个
-        for *sec, si in secs, [0..) {
+        for *sec in secs {
             if (sec.chars & scn_lnk_comdat == 0 or sec.assoc != 0) continue;
-            const key = comdat_symbol(syms, (si + 1) as i32) ?? continue;
+            const key = comdat_symbol(syms, sec.*) ?? continue;
             if (self.comdats.get(key)) |first| {
-                if (comdat_selection(data, symptr, syms, (si + 1) as i32) == sel_nodup)
+                if (sec.sel == sel_nodup)
                     return self.fail(fmt.alloc_print(al, $"duplicate COMDAT {key} in {self.objs.items()[first].path} and {path}"));
                 sec.discarded = true;
             } else self.comdats.put(key, id);
+        }
+        // 没有主符号的 COMDAT（mingw 的 .pdata$foo、.xdata$foo）：跟着这个目标文件里主符号是 foo 的那节；
+        // 找不到的丢掉（同 lld 的 maybeAssociateSEHForMingw、“comdat section without leader and unassociated”）
+        var by_leader: ?ArenaMap([]const u8, u32) = null; // 主符号 → 第几节（从 1 数）：有没主符号的才建
+        for *sec in secs {
+            if (sec.chars & scn_lnk_comdat == 0 or sec.assoc != 0 or sec.leader != none) continue;
+            if (by_leader == null) {
+                var m = self.arena.map([]const u8, u32);
+                for other, oi in secs, [0..) {
+                    if (other.chars & scn_lnk_comdat != 0 and other.assoc == 0) {
+                        if (comdat_symbol(syms, other)) |name| m.put(name, (oi + 1) as u32);
+                    }
+                }
+                by_leader = m;
+            }
+            var parent: u32 = 0;
+            for prefix in ([_][]const u8{ ".pdata$", ".xdata$", ".eh_frame$" }) {
+                if (sec.name.starts_with(prefix)) parent = by_leader.!.get(sec.name[prefix.len..]) ?? 0;
+            }
+            if (parent == 0) sec.discarded = true else sec.assoc = parent;
         }
         // 跟着丢掉的主节的（.pdata、.xdata 这些）一起丢
         for *sec in secs {
@@ -224,10 +264,28 @@ const Linker = struct {
 
     // ------------------------------------------------------------ 符号
 
-    fn resolve_globals(self: *Linker) !void {
-        for o, oi in self.objs.items(), [0..) {
+    fn note_common(self: *Linker, name: []const u8, size: u64) void {
+        if (self.common_by_name.get(name)) |k| {
+            const c = &self.commons.items()[k];
+            c.size = #max(c.size, size);
+            return;
+        }
+        self.common_by_name.put(name, self.commons.len() as u32);
+        self.commons.push(.{ .name, .size });
+    }
+
+    // 第 from 个起的目标文件的全局定义记进 globals、弱外部符号记进 weak
+    fn resolve_globals(self: *Linker, from: usize) !void {
+        const objs = self.objs.items();
+        for oi in [from..objs.len) {
+            const o = objs[oi];
             for s, si in o.syms, [0..) {
-                if (s.aux or s.cls != cls_external or s.sec == 0) continue;
+                if (s.aux) continue;
+                if (s.cls == cls_weak) {
+                    if (!self.weak.contains(s.name)) self.weak.put(s.name, .{ .obj = oi as u32, .sym = si as u32 });
+                    continue;
+                }
+                if (s.cls != cls_external or s.sec == 0) continue;
                 if (s.sec > 0 and o.secs[(s.sec - 1) as usize].discarded) continue;
                 if (self.globals.get(s.name)) |old| {
                     // 同一个 COMDAT 的另一份（丢掉的那份上面已经跳过）不算重复
@@ -238,33 +296,109 @@ const Linker = struct {
         }
     }
 
-    // 目标文件里没定义的：到导入库里找
-    fn resolve_imports(self: *Linker) !void {
-        const al = self.al();
-        for o in self.objs.items() {
+    // 目标文件里没定义的到库里找（同 lld 的懒符号）：读进来的目标文件没定义的接着找（next 往后走到头）。
+    // 弱外部符号不去库里找（同 lld）；最后没有定义的 COMMON 放进 .bss
+    fn resolve(self: *Linker) !void {
+        try self.resolve_globals(0);
+        var next: usize = 0;
+        while (next < self.objs.len()) : (next += 1) {
+            const o = self.objs.items()[next];
             for s in o.syms {
-                if (s.aux or s.cls != cls_external or s.sec != 0) continue;
-                if (self.globals.contains(s.name) or s.name == "__ImageBase") continue;
-                const direct = !s.name.starts_with("__imp_");
-                const base = if (direct) s.name else s.name["__imp_".len..];
-                const ix = self.imp_by_name.get(base) ?? (try self.find_import(base, o.path));
-                const imp = &self.imps.items()[ix];
-                if (direct and !imp.thunk) {
-                    if (!imp.code) return self.fail(fmt.alloc_print(al, $"{o.path}: {base} is data in {self.dlls.items()[imp.dll].name}: reference it as __imp_{base}"));
-                    imp.thunk = true;
-                    self.thunks += 1;
-                }
+                if (s.aux or s.cls != cls_external or s.sec != 0 or s.value != 0) continue; // value 不是 0 的是 COMMON
+                try self.need(s.name, o.path);
             }
+        }
+        try self.add_commons();
+    }
+
+    fn need(self: *Linker, name: []const u8, from: []const u8) !void {
+        if (self.globals.contains(name) or self.weak.contains(name) or self.common_by_name.contains(name) or name == "__ImageBase") return;
+        const direct = !name.starts_with("__imp_");
+        const base = if (direct) name else name["__imp_".len..];
+        const ix = self.imp_by_name.get(base) ?? (try self.from_libs(name, base, from)) ?? return;
+        const imp = &self.imps.items()[ix];
+        if (direct and !imp.thunk) {
+            // 直接引用 DLL 的数据要运行时的伪重定位（lld 的 MinGW 自动导入），不做
+            if (!imp.code) return self.unsupported(fmt.alloc_print(self.al(), $"{from}: {base} is data in {self.dlls.items()[imp.dll].name} (needs a runtime pseudo relocation)"));
+            imp.thunk = true;
+            self.thunks += 1;
         }
     }
 
+    // 库里按先后找 name：短导入记录是 DLL 的（返回第几个导入）；静态库里定义它的目标文件读进来（null：定义进了 globals / weak）。
+    // 导入库的符号表里可能只有另一种名字（foo / __imp_foo）；库里都没有的到 DLL 的导出表里找
+    fn from_libs(self: *Linker, name: []const u8, base: []const u8, from: []const u8) !?u32 {
+        const al = self.al();
+        const other = if (name.len == base.len) fmt.alloc_print(al, $"__imp_{base}") else base;
+        for lib, li in self.libs.items(), [0..) {
+            // 直接引用的 foo 也认定义 __imp_foo 的成员：llvm-dlltool 给别名（__set_app_type = _set_app_type）出的目标文件里
+            // foo 是弱外部符号，归档的符号表只列 __imp_foo（同 lld 的 MinGW 按 __imp_ 找）
+            const at = lib.offset(name) ?? lib.offset(other) ?? continue;
+            const m = lib.body_at(at) ?? continue;
+            if (archive.short_import(m)) |si| return self.add_import(base, si);
+            if (name.len != base.len and lib.offset(name) == null) continue; // __imp_foo 不读只定义 foo 的目标文件
+            const key = (li as u64) << 32 | at as u64;
+            if (self.pulled.contains(key)) continue; // 读过了还是没定义它（符号表说有）：接着找
+            self.pulled.put(key, true);
+            const first = self.objs.len();
+            try self.read(fmt.alloc_print(al, $"{self.lib_paths[li]}@{at}"), m);
+            try self.resolve_globals(first);
+            return null;
+        }
+        return try self.find_import(base, from);
+    }
+
+    // COMMON（C 的没初始化的全局变量）：没有别的定义的放进 .bss，大小取各处最大的、按大小对齐（最多 32，同 lld 的 CommonChunk）
+    fn add_commons(self: *Linker) !void {
+        var n: usize = 0;
+        for c in self.commons.items() {
+            if (!self.globals.contains(c.name)) n += 1;
+        }
+        if (n == 0) return;
+        const al = self.al();
+        const secs = mem.alloc(al, Sec, n);
+        const syms = mem.alloc(al, Sym, n);
+        var k: usize = 0;
+        for c in self.commons.items() {
+            if (self.globals.contains(c.name)) continue;
+            var alignment: u64 = 1;
+            while (alignment < c.size and alignment < 32) alignment *= 2;
+            secs[k] = .{ .name = ".bss", .chars = scn_udata | scn_read | scn_write, .alignment, .data = "", .size = c.size };
+            syms[k] = .{ .name = c.name, .sec = (k + 1) as i32, .cls = cls_external };
+            k += 1;
+        }
+        const first = self.objs.len();
+        self.objs.push(.{ .path = "<common>", .secs, .syms });
+        try self.resolve_globals(first);
+    }
+
+    // 同 lld 在 MinGW 下给的：.ctors / .dtors 开头的 -1、结尾的 0（__CTOR_LIST__、__DTOR_LIST__ 指着开头，crt 的 __do_global_ctors
+    // 从它往后调；输入节按名字排，开头这节和别的 .ctors 同名、排在最前（第一个目标文件），结尾的 .ctors.~ 排在 .ctors.<优先级> 后面）；
+    // 运行时的伪重定位表自己不出：开头、结尾是 .rdata 末尾的同一处（空表）
+    fn add_mingw(self: *Linker) void {
+        const al = self.al();
+        const ones = mem.alloc(al, u8, 8);
+        mem.set(ones, 0xff);
+        const zeros = mem.alloc(al, u8, 8);
+        mem.set(zeros, 0);
+        const rw = scn_idata | scn_read | scn_write;
+        const secs = mem.alloc(al, Sec, 5);
+        secs[0] = .{ .name = ".ctors", .chars = rw, .alignment = 8, .data = ones, .size = 8 };
+        secs[1] = .{ .name = ".ctors.~", .chars = rw, .alignment = 8, .data = zeros, .size = 8 };
+        secs[2] = .{ .name = ".dtors", .chars = rw, .alignment = 8, .data = ones, .size = 8 };
+        secs[3] = .{ .name = ".dtors.~", .chars = rw, .alignment = 8, .data = zeros, .size = 8 };
+        secs[4] = .{ .name = ".rdata$~", .chars = scn_idata | scn_read, .alignment = 4, .data = "", .size = 0 };
+        const syms = mem.alloc(al, Sym, 4);
+        syms[0] = .{ .name = "__CTOR_LIST__", .sec = 1, .cls = cls_external };
+        syms[1] = .{ .name = "__DTOR_LIST__", .sec = 3, .cls = cls_external };
+        syms[2] = .{ .name = "__RUNTIME_PSEUDO_RELOC_LIST__", .sec = 5, .cls = cls_external };
+        syms[3] = .{ .name = "__RUNTIME_PSEUDO_RELOC_LIST_END__", .sec = 5, .cls = cls_external };
+        self.objs.push(.{ .path = "<mingw>", .secs, .syms });
+    }
+
+    // DLL 的导出表里找（库里没有的）
     fn find_import(self: *Linker, name: []const u8, from: []const u8) !u32 {
         const al = self.al();
-        for lib in self.libs.items() {
-            const m = lib.member(name) ?? lib.member(fmt.alloc_print(al, $"__imp_{name}")) ?? continue;
-            const si = archive.short_import(m) ?? return self.unsupported(fmt.alloc_print(al, $"{name} comes from an object file in an import library"));
-            return self.add_import(name, si);
-        }
         var k: usize = 0;
         while (k < self.dll_paths.len) : (k += 1) {
             if (k == self.dlls_read.len()) { // 用到才读：多数程序只要前面几个
@@ -298,9 +432,20 @@ const Linker = struct {
     fn va_of(self: *Linker, o: u32, si: u32) ?u64 {
         const obj = self.objs.items()[o];
         const s = obj.syms[si];
-        // 外部符号按名字找：没定义的、自己的定义在丢掉的 COMDAT 节里的（重复的那份）都落到留下的那份
-        if (s.cls == cls_external and (s.sec == 0 or (s.sec > 0 and obj.secs[(s.sec - 1) as usize].discarded))) return self.global_va(s.name);
+        if (by_name(obj, s)) return self.global_va(s.name);
         return self.local_va(o, s);
+    }
+
+    // 名字落到的定义：强定义；没有时弱外部符号的默认
+    fn named(self: *Linker, name: []const u8) ?Def {
+        if (self.globals.get(name)) |d| return d;
+        const w = self.weak.get(name) ?? return null;
+        const obj = self.objs.items()[w.obj];
+        const alias = obj.syms[w.sym].alias;
+        if (alias == none or alias as usize >= obj.syms.len or alias == w.sym) return null;
+        const t = obj.syms[alias];
+        if (!by_name(obj, t)) return .{ .obj = w.obj, .sym = alias };
+        return if (t.name == name) null else self.named(t.name);
     }
 
     fn local_va(self: *Linker, o: u32, s: Sym) ?u64 {
@@ -313,6 +458,12 @@ const Linker = struct {
 
     fn global_va(self: *Linker, name: []const u8) ?u64 {
         if (self.globals.get(name)) |d| return self.local_va(d.obj, self.objs.items()[d.obj].syms[d.sym]);
+        if (self.weak.get(name)) |w| { // 弱外部符号的默认：可能又是按名字找的（导入的函数这些）
+            const obj = self.objs.items()[w.obj];
+            const alias = obj.syms[w.sym].alias;
+            if (alias == none or alias as usize >= obj.syms.len or alias == w.sym or obj.syms[alias].name == name) return null;
+            return self.va_of(w.obj, alias);
+        }
         if (name == "__ImageBase") return self.base;
         if (name.starts_with("__imp_")) {
             const ix = self.imp_by_name.get(name["__imp_".len..]) ?? return null;
@@ -335,8 +486,13 @@ const Linker = struct {
     // 输入节放进哪个输出节；不要的（调试信息、链接器的指令、.llvm_addrsig 这些）是 null
     fn place(self: *Linker, path: []const u8, s: Sec) !?[]const u8 {
         if (s.chars & (scn_lnk_info | scn_lnk_remove) != 0) return null;
+        // mingw 的构造、析构函数表（.ctors.<优先级> 按名字排）；C++ 的异常表（LSDA）放进只读数据
+        if (s.name == ".ctors" or s.name.starts_with(".ctors.")) return ".ctors";
+        if (s.name == ".dtors" or s.name.starts_with(".dtors.")) return ".dtors";
+        if (s.name.starts_with(".gcc_except_table")) return ".rdata";
         const dollar = s.name.index_of("$") ?? s.name.len;
         const group = s.name[0..dollar];
+        if (group == ".idata") return self.unsupported(fmt.alloc_print(self.al(), $"{path}: import section {s.name} (long-form import library)"));
         if (group == ".debug" or s.name.starts_with(".debug_")) return null; // PDB 还没做：调试信息先丢掉
         if (group == ".text") return ".text";
         if (group == ".rdata" or group == ".xdata" or group == ".CRT" or group == ".rodata") return ".rdata";
@@ -528,7 +684,7 @@ const Linker = struct {
             const loc = r_off as usize;
             const found = self.va_of(oi, si);
             if (found == null and debug) continue; // 墓碑：原来的 0 留着
-            const sv = found ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
+            const sv = found ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, relocation type {t})"));
             const p = self.base + rva + r_off; // 要改的地方的 VA
             const buf = bytes;
             switch (t) {
@@ -558,8 +714,8 @@ const Linker = struct {
     fn out_of_sym(self: *Linker, o: u32, si: u32) ?u32 {
         var obj = self.objs.items()[o];
         var s = obj.syms[si];
-        if (s.cls == cls_external and (s.sec == 0 or (s.sec > 0 and obj.secs[(s.sec - 1) as usize].discarded))) {
-            const d = self.globals.get(s.name) ?? return null;
+        if (by_name(obj, s)) {
+            const d = self.named(s.name) ?? return null;
             obj = self.objs.items()[d.obj];
             s = obj.syms[d.sym];
         }
@@ -804,6 +960,12 @@ fn write_pdb(l: *Linker, why: *[]const u8) !void {
     io.write_file(io.blocking(), l.pdb_path, file) catch return l.fail(fmt.alloc_print(al, $"can't write {l.pdb_path}"));
 }
 
+// 按名字找的符号：外部的没定义的、定义在丢掉的 COMDAT 节里的（重复的那份，落到留下的那份）、弱外部符号（有强定义时用强定义）
+fn by_name(obj: Obj, s: Sym) bool {
+    if (s.cls == cls_weak) return true;
+    return s.cls == cls_external and (s.sec == 0 or (s.sec > 0 and obj.secs[(s.sec - 1) as usize].discarded));
+}
+
 // 节名：8 个字节以内的直接写，长的写 "/十进制的偏移"（在名字表里）
 fn section_name(raw: []const u8, strings: []const u8) []const u8 {
     if (raw[0] == '/') {
@@ -824,27 +986,11 @@ fn symbol_name(raw: []const u8, strings: []const u8) []const u8 {
 }
 
 // COMDAT 节 sec 的 COMDAT 符号：节符号后面第一个定义在这一节的、不是节符号的
-fn comdat_symbol(syms: []const Sym, sec: i32) ?[]const u8 {
-    var seen_section = false;
-    for s in syms {
-        if (s.aux or s.sec != sec) continue;
-        if (!seen_section) {
-            seen_section = true; // 第一个是节符号
-            continue;
-        }
-        return s.name;
-    }
-    return null;
-}
-
-// COMDAT 节 sec 的选择方式（节符号的附加记录里）
-fn comdat_selection(data: []const u8, symptr: usize, syms: []const Sym, sec: i32) u8 {
-    for s, i in syms, [0..) {
-        if (s.aux or s.sec != sec or s.cls != cls_static) continue;
-        if (i + 1 < syms.len and syms[i + 1].aux) return data[symptr + (i + 1) * 18 + 14];
-        return 0;
-    }
-    return 0;
+// 主符号是静态的（不对外，C / C++ 的 .str 这些）：各目标文件各自留着，不按名字去重（同 lld）
+fn comdat_symbol(syms: []const Sym, sec: Sec) ?[]const u8 {
+    if (sec.leader == none) return null;
+    const s = syms[sec.leader];
+    return if (s.cls == cls_external) s.name else null;
 }
 
 // 链：objs 是目标文件的路径，写出 out；why 是给人看的说明（从 a 分配）
@@ -854,7 +1000,8 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     const al = arena.allocator();
     var l = Linker{
         .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32),
-        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .dll_paths = opts.dlls, .dlls_read = arena.list(archive.Dll), .imps = arena.list(Imp),
+        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .lib_paths = opts.libs, .pulled = arena.map(u64, bool),
+        .weak = arena.map([]const u8, Def), .commons = arena.list(Common), .common_by_name = arena.map([]const u8, u32), .dll_paths = opts.dlls, .dlls_read = arena.list(archive.Dll), .imps = arena.list(Imp),
         .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32), .reloc_rvas = arena.list(u32),
     };
     // BASALT_LINK_VERBOSE：打出各步用了多久
@@ -869,6 +1016,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     l.pdb_path = opts.pdb;
     var h1: u64 = 0x9e3779b97f4a7c15;
     var h2: u64 = 0x2545f4914f6cdd1d;
+    if (opts.mingw) l.add_mingw();
     for path in objs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
         // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
@@ -884,8 +1032,7 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(al, $"{path}: not an archive")));
     }
     step("read");
-    try l.resolve_globals();
-    try l.resolve_imports();
+    try l.resolve();
     try l.collect();
     step("resolve");
     const buf = try l.write(opts);

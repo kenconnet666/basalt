@@ -596,7 +596,9 @@ const Builder = struct {
         // 包的 "libs"（-l）找得到共享库的一起链；别的链接参数（C++ 的运行时、静态库、ThinLTO……）照旧 lld。
         // C 的目标文件里有自己的链接器不认的（重定位、节）时它退回 lld
         const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items) else null;
-        const own_link = own_elf or own_pe or glibc != null;
+        // Windows 上链 C 运行时的：mingw 的 crt2.o 这些、静态库照 clang 的驱动给 lld 的（mingw_libs）
+        const mingw = if (simple and !self.p.nocrt and opts.target.is_windows()) mingw_libs(al, self.tc, link_args.items) else null;
+        const own_link = own_elf or own_pe or glibc != null or mingw != null;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
         stamp_args.append_slice(al, link_args.items);
@@ -626,12 +628,14 @@ const Builder = struct {
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
                 const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
                 const dlls = if (own_pe) system_dlls(al) else &.{};
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, if (glibc) |g| .{ .libs = g.libs, .archives = g.archives, .libc_start = true } else .{}, &why);
+                const result = if (mingw) |m| pe_link.link(al, m.objects(al, self.objs.items), pe_exe, .{ .libs = m.libs, .pdb = pdb_path, .mingw = true }, &why)
+                    else if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why)
+                    else elf_link.link(al, self.objs.items, exe, if (glibc) |g| .{ .libs = g.libs, .archives = g.archives, .libc_start = true } else .{}, &why);
                 if (result) |_| {
                     linked = true;
                 } else |e| {
-                    // 带 C 源码、库的（链接参数不空）是试着链：库找得不全、C 的目标文件认不了都退回 lld（真有错 lld 也会报）
-                    const trying = link_args.items.len != 0;
+                    // 链 C 运行时、带 C 源码、库的是试着链：库找得不全、C 的目标文件认不了都退回 lld（真有错 lld 也会报）
+                    const trying = !plain;
                     if (e != error.unsupported and !trying) {
                         io.eprintln($"error: linking failed: {why}");
                         tried = true;
@@ -1982,6 +1986,77 @@ fn gcc_dir(al: mem.Allocator) ?[]const u8 {
         best_v = v;
     }
     return best;
+}
+
+// Windows 上链 C 运行时的程序给自己的链接器的：照 llvm-mingw 的 clang 驱动给 lld 的（clang -### 看的）——crt2.o、crtbegin.o 在前，
+// crtend.o 在后；库按先后：包的 -l、C++ 的 libc++（-static-libstdc++：静态的）、mingw32、compiler-rt 的内建函数、unwind（-static-libgcc 时静态的）、
+// moldname、mingwex、msvcrt（ucrt 版的）、advapi32、shell32、user32、kernel32，再加 link 给 lld 的 synchronization、ws2_32、crypt32。
+// 认不了的链接参数（-Wl,…、消毒器这些）、工具链里找不到的是 null：照旧 lld
+const Mingw = struct {
+    pre: []const []const u8,
+    post: []const []const u8,
+    libs: []const []const u8,
+
+    fn objects(self: Mingw, al: mem.Allocator, objs: []const []const u8) []const []const u8 {
+        const out = mem.alloc(al, []const u8, self.pre.len + objs.len + self.post.len);
+        mem.copy_forwards(out[0..self.pre.len], self.pre);
+        mem.copy_forwards(out[self.pre.len .. self.pre.len + objs.len], objs);
+        mem.copy_forwards(out[self.pre.len + objs.len ..], self.post);
+        return out;
+    }
+};
+
+fn mingw_libs(al: mem.Allocator, tc: toolchain.Toolchain, args: []const []const u8) ?Mingw {
+    if (tc.clang.len == 0) return null;
+    const root = io.path.parent(io.path.parent(tc.clang));
+    const lib = fmt.alloc_print(al, $"{root}/x86_64-w64-mingw32/lib");
+    const crt = [_][]const u8{ fmt.alloc_print(al, $"{lib}/crt2.o"), fmt.alloc_print(al, $"{lib}/crtbegin.o"), fmt.alloc_print(al, $"{lib}/crtend.o") };
+    for x in crt {
+        if (!io.exists(io.blocking(), x)) return null;
+    }
+    // compiler-rt 的内建函数：<工具链>/lib/clang/<版本>/lib/windows/
+    var builtins: ?[]const u8 = null;
+    const clang_dir = fmt.alloc_print(al, $"{root}/lib/clang");
+    for v in (io.blocking().read_dir(al, clang_dir) catch &.{}) {
+        const path = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.builtins-x86_64.a");
+        if (io.exists(io.blocking(), path)) builtins = path;
+    }
+    var dirs = List([]const u8).init(al);
+    defer dirs.deinit();
+    for a in args {
+        if (a.starts_with("-L") and a.len > 2) dirs.push(a[2..]);
+    }
+    dirs.append_slice(&.{ lib, fmt.alloc_print(al, $"{root}/x86_64-w64-mingw32/mingw/lib"), fmt.alloc_print(al, $"{root}/lib") });
+    var libs = List([]const u8).init(al);
+    defer libs.deinit();
+    var cxx = false;
+    for a in args {
+        if (a.starts_with("-L")) continue;
+        if (a == "--driver-mode=g++" or a == "-static-libstdc++" or a == "-static-libgcc") {
+            cxx = true;
+            continue;
+        }
+        if (!a.starts_with("-l") or a.len <= 2) return null;
+        libs.push(mingw_lib(al, dirs.items, a[2..], false) ?? return null);
+    }
+    if (cxx) libs.push(mingw_lib(al, dirs.items, "c++", true) ?? return null);
+    libs.push(mingw_lib(al, dirs.items, "mingw32", false) ?? return null);
+    libs.push(builtins ?? return null);
+    libs.push(mingw_lib(al, dirs.items, "unwind", cxx) ?? return null);
+    for name in ([_][]const u8{ "moldname", "mingwex", "msvcrt", "advapi32", "shell32", "user32", "kernel32", "synchronization", "ws2_32", "crypt32" }) {
+        libs.push(mingw_lib(al, dirs.items, name, false) ?? return null);
+    }
+    return .{ .pre = mem.dupe(al, []const u8, crt[0..2]), .post = mem.dupe(al, []const u8, crt[2..]), .libs = mem.dupe(al, []const u8, libs.items) };
+}
+
+// -l<name> 找哪个文件：同 lld 的 MinGW（findLibMinGW）——动态的先找导入库 lib<name>.dll.a、<name>.dll.a，再找 lib<name>.a、<name>.lib；
+// 静态的（-Bstatic）只找后两种
+fn mingw_lib(al: mem.Allocator, dirs: []const []const u8, name: []const u8, static: bool) ?[]const u8 {
+    if (!static) {
+        if (find_in(al, dirs, fmt.alloc_print(al, $"lib{name}.dll.a"))) |p| return p;
+        if (find_in(al, dirs, fmt.alloc_print(al, $"{name}.dll.a"))) |p| return p;
+    }
+    return find_in(al, dirs, fmt.alloc_print(al, $"lib{name}.a")) ?? find_in(al, dirs, fmt.alloc_print(al, $"{name}.lib"));
 }
 
 fn find_in(al: mem.Allocator, dirs: []const []const u8, file: []const u8) ?[]const u8 {

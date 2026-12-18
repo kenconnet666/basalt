@@ -37,7 +37,16 @@ pub const Archive = struct {
 
     // 定义了 sym 的成员的内容；没有是 null
     pub fn member(self: *const Archive, sym: []const u8) ?[]const u8 {
-        const at = self.index.get(sym) ?? return null;
+        return self.body_at(self.offset(sym) ?? return null);
+    }
+
+    // 定义了 sym 的成员头在归档里的位置（同一个成员只读一次按它认）；没有是 null
+    pub fn offset(self: *const Archive, sym: []const u8) ?u32 {
+        return self.index.get(sym);
+    }
+
+    // at 处成员的内容
+    pub fn body_at(self: *const Archive, at: u32) ?[]const u8 {
         const m = member_at(self.data, at as usize) ?? return null;
         return m.body;
     }

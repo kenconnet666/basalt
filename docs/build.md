@@ -322,7 +322,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 | `--release` | 自己的后端：BIR 上内联、跳转穿透、公共子表达式消除，寄存器分配 | LLVM 的 O2 + ThinLTO | 关 | 只有行号 |
 
 - 自己的后端收不了的函数照旧交给 LLVM（按函数混用）；release 档要求向量化的循环（`@vectorize(.require)`）、PGO、插桩的（覆盖率、消毒器、模糊测试）、热重载、“再过一遍 O2”的自查整个走 LLVM。
-  不链 C 库的程序由自己的链接器链（ELF、PE 和 PDB），别的照旧 lld（toolchain.md 第 3 节的 ⑤⑥⑧）。
+  x86_64 的 Windows、Linux 上的程序（含带 C / C++ 源码、库的）由自己的链接器链（ELF、PE 和 PDB），别的目标、热重载、插桩的照旧 lld（toolchain.md 第 3 节的 ⑤⑥⑧）。
   release 档改成默认走自己的后端是 2026-12-18（⑧），构建脚本编的编译器本体也默认由自己的后端和链接器编（`build.ps1 -Llvm` / `build.sh --llvm` 换回 LLVM，`-Pgo` 也走 LLVM）；同一天量过：自己的后端编出的编译器 `check selfhost` 约 2.2 s，LLVM 的约 1.25 s。
 
 - 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
