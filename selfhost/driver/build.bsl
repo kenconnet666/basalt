@@ -609,10 +609,10 @@ const Builder = struct {
             if (own_link) {
                 var why: []const u8 = "";
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc) }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
+                const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = windows_import_libs(al, self.tc), .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
                 if (result) |_| {
                     linked = true;
-                    if (own_pe) io.blocking().delete(fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch {}; // 还不写 PDB：旧的删掉
                 } else |e| {
                     if (e != error.unsupported) {
                         io.eprintln($"error: linking failed: {why}");

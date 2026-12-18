@@ -4,7 +4,8 @@
 // 里找是哪个 DLL 的，生成导入表（IDT、ILT / IAT、名字表）和直接调用要的跳转（jmp [IAT]）；按 lld 的样子合并节（.text、.rdata（含 .xdata
 // 和导入表）、.data、.bss、.pdata、.tls、.reloc），名字带 $ 的按名字排；做重定位；.pdata 按函数的起始地址排；ADDR64 记进 .reloc（保留 ASLR）；
 // 填导入、异常、TLS、重定位、IAT 的数据目录。
-// 还没做：PDB（调试信息的节先丢掉），做好以前构建只在设了 BASALT_PE_LINK 时用它（临时，plan.md 记着）。
+// 给了 pdb 的路径时写 PDB（pdb/：每个目标文件一个模块，.debug$T 合并进 TPI / IPI，.debug$S 按重定位改好变成模块流）、
+// 在 .rdata 里放调试目录和 RSDS（GUID、age、PDB 的路径：调试器、栈回溯按它找 PDB）。
 // 不认的（导入库里真的目标文件、弱外部符号、COMMON、别的重定位）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
 import std.core.mem;
 import std.core.fmt;
@@ -13,6 +14,7 @@ import std.io;
 import std.io.process;
 import std.core.time;
 import .archive;
+import .pdb;
 
 pub const Options = struct {
     entry: []const u8 = "mainCRTStartup",
@@ -21,6 +23,7 @@ pub const Options = struct {
     subsystem: u16 = 3, // 3 控制台、2 图形界面
     stack_reserve: u64 = 0x100000,
     stack_commit: u64 = 0x1000,
+    pdb: []const u8 = "", // 写 PDB 的路径；空的不写调试信息
 };
 
 const none: u32 = 0xffffffff;
@@ -119,6 +122,9 @@ const Linker = struct {
     idata_off: u64 = 0, // 导入表在 .rdata 里从哪开始
     idata_size: u64 = 0,
     reloc_rvas: ArenaList(u32), // ADDR64 改过的地方（基址重定位）
+    pdb_path: []const u8 = "",
+    guid: [16]u8 = #zero([16]u8),
+    debug_dir_off: u64 = 0, // 调试目录和 RSDS 在 .rdata 里从哪开始（写 PDB 时）
 
     fn fail(self: *Linker, msg: []const u8) anyerror {
         self.why.* = mem.dupe(self.a, u8, msg);
@@ -362,6 +368,10 @@ const Linker = struct {
         self.idata_off = mem.align_to(u64, rdata.size, 8);
         self.idata_size = self.idata_bytes();
         rdata.size = self.idata_off + self.idata_size;
+        if (self.pdb_path.len != 0) { // 调试目录（28 字节）和 RSDS（签名、GUID、age、路径）
+            self.debug_dir_off = mem.align_to(u64, rdata.size, 4);
+            rdata.size = self.debug_dir_off + 28 + 24 + self.pdb_path.len as u64 + 1;
+        }
         rdata.alignment = #max(rdata.alignment, 8);
     }
 
@@ -477,42 +487,52 @@ const Linker = struct {
     }
 
     fn relocate(self: *Linker, buf: []u8) !void {
-        const al = self.al();
         for o, oi in self.objs.items(), [0..) {
             for s in o.secs {
                 if (s.out == none or s.relocs.len == 0) continue;
                 const out = self.outs.items()[s.out];
-                var k: usize = 0;
-                while (k + 10 <= s.relocs.len) : (k += 10) {
-                    const r_off = mem.int_at(u32, s.relocs, k, .little) as u64;
-                    const si = mem.int_at(u32, s.relocs, k + 4, .little);
-                    const t = mem.int_at(u16, s.relocs, k + 8, .little);
-                    if (t == 0) continue; // ABSOLUTE：不做什么
-                    if (si as usize >= o.syms.len) return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation against symbol {si}"));
-                    const sv = self.va_of(oi as u32, si) ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
-                    const loc = (out.offset + s.off + r_off) as usize;
-                    const p = self.base + out.rva + s.off + r_off; // 要改的地方的 VA
-                    switch (t) {
-                        1 => { // ADDR64：绝对地址，记进基址重定位
-                            mem.write(u64, buf[loc..].ptr, mem.int_at(u64, buf, loc, .little) +% sv, .little);
-                            self.reloc_rvas.push(#trunc(u32, p - self.base));
-                        },
-                        3 => mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base), .little), // ADDR32NB：RVA
-                        4, 5, 6, 7, 8, 9 => { // REL32、REL32_1 … REL32_5：相对下一条指令（再往后 t - 4 个字节）
-                            const d = #bit_cast(i64, sv -% (p + 4 + (t - 4) as u64)) + mem.int_at(i32, buf, loc, .little) as i64;
-                            if (d < -0x80000000 or d > 0x7fffffff) return self.fail(fmt.alloc_print(al, $"relocation against {o.syms[si].name} in {o.path} is out of range"));
-                            mem.write(i32, buf[loc..].ptr, #trunc(i32, d), .little);
-                        },
-                        10 => { // SECTION：符号所在的输出节是第几个（从 1 数）
-                            mem.write(u16, buf[loc..].ptr, self.section_index(oi as u32, si), .little);
-                        },
-                        11 => { // SECREL：在它的输出节里的偏移（线程局部变量在 .tls 里的偏移）
-                            const sec_rva = self.section_rva(oi as u32, si);
-                            mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base - sec_rva), .little);
-                        },
-                        else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation type {t}")),
-                    }
-                }
+                try self.apply(oi as u32, s, buf[(out.offset + s.off) as usize ..], out.rva + s.off, false);
+            }
+        }
+    }
+
+    // 一节的重定位改进 bytes（这一节的内容，从开头）；rva 是这一节放在哪（PC 相对的、基址重定位要）。
+    // debug：调试信息的节（不进映像、不记基址重定位；指向丢掉的节的写 0，同 lld 的墓碑）
+    fn apply(self: *Linker, oi: u32, s: Sec, bytes: []u8, rva: u64, debug: bool) !void {
+        const al = self.al();
+        const o = self.objs.items()[oi];
+        var k: usize = 0;
+        while (k + 10 <= s.relocs.len) : (k += 10) {
+            const r_off = mem.int_at(u32, s.relocs, k, .little) as u64;
+            const si = mem.int_at(u32, s.relocs, k + 4, .little);
+            const t = mem.int_at(u16, s.relocs, k + 8, .little);
+            if (t == 0) continue; // ABSOLUTE：不做什么
+            if (si as usize >= o.syms.len) return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation against symbol {si}"));
+            const loc = r_off as usize;
+            const found = self.va_of(oi, si);
+            if (found == null and debug) continue; // 墓碑：原来的 0 留着
+            const sv = found ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
+            const p = self.base + rva + r_off; // 要改的地方的 VA
+            const buf = bytes;
+            switch (t) {
+                1 => { // ADDR64：绝对地址，记进基址重定位
+                    mem.write(u64, buf[loc..].ptr, mem.int_at(u64, buf, loc, .little) +% sv, .little);
+                    if (!debug) self.reloc_rvas.push(#trunc(u32, p - self.base));
+                },
+                3 => mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base), .little), // ADDR32NB：RVA
+                4, 5, 6, 7, 8, 9 => { // REL32、REL32_1 … REL32_5：相对下一条指令（再往后 t - 4 个字节）
+                    const d = #bit_cast(i64, sv -% (p + 4 + (t - 4) as u64)) + mem.int_at(i32, buf, loc, .little) as i64;
+                    if (d < -0x80000000 or d > 0x7fffffff) return self.fail(fmt.alloc_print(al, $"relocation against {o.syms[si].name} in {o.path} is out of range"));
+                    mem.write(i32, buf[loc..].ptr, #trunc(i32, d), .little);
+                },
+                10 => { // SECTION：符号所在的输出节是第几个（从 1 数）
+                    mem.write(u16, buf[loc..].ptr, self.section_index(oi, si), .little);
+                },
+                11 => { // SECREL：在它的输出节里的偏移（线程局部变量在 .tls 里的偏移；调试信息里的函数地址）
+                    const sec_rva = self.section_rva(oi, si);
+                    mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base - sec_rva), .little);
+                },
+                else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation type {t}")),
             }
         }
     }
@@ -533,6 +553,11 @@ const Linker = struct {
 
     fn section_index(self: *Linker, o: u32, si: u32) u16 {
         const out = self.out_of_sym(o, si) ?? return 0;
+        return self.out_number(out);
+    }
+
+    // 输出节在节表里是第几个（从 1 数，只算进映像的）
+    fn out_number(self: *Linker, out: u32) u16 {
         var n: u16 = 0;
         for x, i in self.outs.items(), [0..) {
             if (x.size != 0) n += 1;
@@ -684,6 +709,21 @@ const Linker = struct {
         const r = self.outs.items()[reloc];
         if (r.size != 0) dir(5, r.rva, r.size);
         if (self.global_va("_tls_used")) |tls| dir(9, tls - self.base, 40);
+        if (self.pdb_path.len != 0) {
+            const rdata = self.outs.items()[self.out_by_name.get(".rdata").!];
+            const at = rdata.rva + self.debug_dir_off;
+            const file_at = (rdata.offset + self.debug_dir_off) as usize;
+            const size: u32 = 24 + self.pdb_path.len as u32 + 1;
+            mem.write(u32, buf[file_at + 12 ..].ptr, 2, .little); // IMAGE_DEBUG_TYPE_CODEVIEW
+            mem.write(u32, buf[file_at + 16 ..].ptr, size, .little);
+            mem.write(u32, buf[file_at + 20 ..].ptr, #trunc(u32, at + 28), .little);
+            mem.write(u32, buf[file_at + 24 ..].ptr, #trunc(u32, file_at + 28), .little);
+            mem.copy(buf[file_at + 28 ..], "RSDS");
+            mem.copy(buf[file_at + 32 ..], &self.guid);
+            mem.write(u32, buf[file_at + 48 ..].ptr, 1, .little); // age
+            mem.copy(buf[file_at + 52 ..], self.pdb_path);
+            dir(6, at, 28);
+        }
         // 节表
         var h: usize = opt + 240;
         for out in self.outs.items() {
@@ -699,6 +739,53 @@ const Linker = struct {
         return buf;
     }
 };
+
+// ---------------------------------------------------------------- PDB
+
+fn write_pdb(l: *Linker, why: *[]const u8) !void {
+    const al = l.al();
+    var w = pdb.Writer.init(al);
+    defer w.deinit();
+    w.guid = l.guid;
+    var secs = l.arena.list(pdb.Section);
+    for out in l.outs.items() {
+        if (out.size == 0) continue;
+        secs.push(.{ .name = out.name, .vsize = #trunc(u32, out.size), .rva = #trunc(u32, out.rva), .raw_size = #trunc(u32, out.raw), .raw_ptr = if (out.raw == 0) 0 else #trunc(u32, out.offset), .chars = out.chars });
+    }
+    w.sections = secs.items();
+    for o, oi in l.objs.items(), [0..) {
+        const mi = w.add_module(o.path);
+        for s in o.secs {
+            if (s.out == none or s.size == 0) continue;
+            w.add_contrib(.{ .isect = l.out_number(s.out), .off = #trunc(u32, s.off), .size = #trunc(u32, s.size), .chars = s.chars, .module = mi });
+        }
+        var map: []u32 = &.{};
+        for s in o.secs {
+            if (s.discarded or s.name != ".debug$T") continue;
+            map = w.merger.merge(al, s.data, why) ?? return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$T: {why.*}"));
+        }
+        for s in o.secs {
+            if (s.discarded or s.name != ".debug$S") continue;
+            const copy = mem.dupe(al, u8, s.data);
+            try l.apply(oi as u32, s, copy, 0, true);
+            if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
+        }
+    }
+    // 公开符号：每个外部定义（按目标文件、符号表的先后：结果稳定）
+    for o, oi in l.objs.items(), [0..) {
+        for sym, si in o.syms, [0..) {
+            if (sym.aux or sym.cls != cls_external or sym.sec <= 0) continue;
+            const d = l.globals.get(sym.name) ?? continue;
+            if (d.obj != oi as u32 or d.sym != si as u32) continue;
+            const sec = o.secs[(sym.sec - 1) as usize];
+            if (sec.out == none) continue;
+            const out = l.outs.items()[sec.out];
+            w.add_public(.{ .name = sym.name, .isect = l.out_number(sec.out), .off = #trunc(u32, sec.off + sym.value as u64), .function = out.chars & scn_exec != 0 });
+        }
+    }
+    const file = w.finish(al);
+    io.write_file(io.blocking(), l.pdb_path, file) catch return l.fail(fmt.alloc_print(al, $"can't write {l.pdb_path}"));
+}
 
 // 节名：8 个字节以内的直接写，长的写 "/十进制的偏移"（在名字表里）
 fn section_name(raw: []const u8, strings: []const u8) []const u8 {
@@ -762,10 +849,17 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         io.eprintln($"link: {name} {(now.ns - t.ns) / 1000} us");
         t = now;
     };
+    l.pdb_path = opts.pdb;
+    var h1: u64 = 0x9e3779b97f4a7c15;
+    var h2: u64 = 0x2545f4914f6cdd1d;
     for path in objs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        h1 = #hash(.{ h1, data }); // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建）
+        h2 = #hash(.{ h2, h1, path });
         try l.read(path, data);
     }
+    mem.write(u64, l.guid[0..].ptr, h1, .little);
+    mem.write(u64, l.guid[8..].ptr, h2, .little);
     for path in opts.libs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
         l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(al, $"{path}: not an archive")));
@@ -779,4 +873,8 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     step("layout, relocate");
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
     step("write");
+    if (opts.pdb.len != 0) {
+        try write_pdb(&l, why);
+        step("pdb");
+    }
 }
