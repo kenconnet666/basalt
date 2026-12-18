@@ -5,3 +5,4 @@ pub import .eh_frame;
 pub import .elf;
 pub import .pe;
 pub import .pdb.msf;
+pub import .pdb.strings;
