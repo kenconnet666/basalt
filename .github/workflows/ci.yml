@@ -279,6 +279,41 @@ jobs:
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare | grep -v '^ok '
 
+  amdgpu:
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASALT_TOOLCHAIN_DIR: /mnt/basalt-toolchain
+    # AMD 的 GPU（amdgcn-amdhsa）：计算核编成 .hsaco，看格式（真跑要卡：tests/amdgpu/hip_smoke.bsl 在本机跑，不进 CI）
+    steps:
+      - name: 腾出磁盘、准备工具链目录
+        run: sudo mkdir -p "$BASALT_TOOLCHAIN_DIR" && sudo chown "$(id -u):$(id -g)" "$BASALT_TOOLCHAIN_DIR"
+      - uses: actions/checkout@v7
+      - name: 缓存下载好的工具链包
+        uses: actions/cache/restore@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
+        run: |
+          bash tools/toolchain/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 计算核编成 .hsaco，看机器、各核的入口和描述符
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/cases/run/gpu_dispatch/kernels/scale.bsl --target=amdgcn-amdhsa --out-dir=basalt-out/amd
+          co=$(find basalt-out/amd -name '*.hsaco' | head -1)
+          readelf -h "$co" | grep -q 'AMD GPU'
+          for k in scale_add reverse_tiles axpy step histogram; do readelf -s "$co" | grep -q " $k.kd$"; done
+          echo "ok $co"
+
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 240
