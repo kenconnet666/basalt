@@ -2,15 +2,20 @@
 // 分不到的照旧用槽。做法：按生成的先后把块排成一列、每个值和每个块的结尾编号；数据流算每个块进出时活着的值；一个值的区间是
 // 它的定义、各处使用、它活着进出的块的整段的外包（没有空洞，保守但对）；按区间的开头排、线性扫描，寄存器不够时让结尾最远的那个回到槽里。
 // 只分 select 说可以的值（cells：0 不分；1 是单个格的整数；2 是成对的值（切片、可选值……），要两个寄存器，一起分、一起放）。
+// 调用方保存的寄存器（caller_saved：System V 上的 rsi、rdi）只给区间里（含两头）没有会写掉它们的指令的值（clobbers：调用、
+// 聚合的拷贝、宽整数、内建这些，select 定），不用在序言里存；这样的值先拿它们，被调用方保存的留给跨调用的。
 import std.core.mem;
 import std.core.collections.{List, RawList};
 import basalt.bir.ir;
 import .encode.{Reg};
 
-// 每个值分到的寄存器（null 是用槽）；成对的值第二格的在 regs2
+// 每个值分到的寄存器（null 是用槽）；成对的值第二格的在 regs2；used 是用到的被调用方保存的（序言里存）
 pub const Result = struct { regs: []?Reg, regs2: []?Reg, used: []const Reg };
 
-pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const Reg, cells: Fn(ir.Id) u32) Result {
+// 哪些地方会写掉调用方保存的寄存器：values 按值，ends 按块的结尾，entry 是入口块的开头（收参数）
+pub const Clobbers = struct { values: []const bool, ends: []const bool };
+
+pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const Reg, caller_saved: []const Reg, clobbers: Clobbers, cells: Fn(ir.Id) u32) Result {
     const n = f.values.items.len;
     const nb = f.blocks.items.len;
     const words = (n + 63) / 64;
@@ -20,17 +25,26 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
     const end = mem.alloc(a, u32, nb);
     for *x in def_pos { x.* = 0; }
     var pos: u32 = 0;
-    for b in order {
+    var clob = RawList(bool){}; // 每个编号：会不会写掉调用方保存的寄存器
+    defer clob.deinit(a);
+    for b, oi in order, [0..) {
         start[b] = pos;
         for p in f.blocks.items[b].params.items { def_pos[p] = pos; }
+        clob.push(a, oi == 0); // 入口：参数从传参的寄存器收进来
         pos += 1;
         for id in f.blocks.items[b].body.items {
             def_pos[id] = pos;
+            clob.push(a, clobbers.values[id]);
             pos += 1;
         }
         end[b] = pos;
+        clob.push(a, clobbers.ends[b]);
         pos += 1;
     }
+    // 前缀和：[lo, hi] 里有没有会写掉的
+    const before = mem.alloc(a, u32, pos + 1);
+    before[0] = 0;
+    for c, i in clob.items, [0..) { before[i + 1] = before[i] + (if (c) 1 else 0) as u32; }
     // 每个块：用到的（在本块定义以前用的）、定义的
     const uses = bitsets(a, nb, words);
     const defs = bitsets(a, nb, words);
@@ -127,6 +141,13 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
         k -= 1;
         free.push(pool[k]);
     }
+    var vfree = List(Reg).init(a); // 空着的调用方保存的
+    defer vfree.deinit();
+    k = caller_saved.len;
+    while (k > 0) {
+        k -= 1;
+        vfree.push(caller_saved[k]);
+    }
     var used = List(Reg).init(a);
     for v in cand.items {
         // 结尾在这个开头以前的都放掉
@@ -134,32 +155,41 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
         while (j < active.items.len) {
             const x = active.items[j];
             if (last[x] < first[v]) {
-                free.push(regs[x].!);
-                if (regs2[x]) |r2| free.push(r2);
+                release(regs[x].!, caller_saved, &free, &vfree);
+                if (regs2[x]) |r2| release(r2, caller_saved, &free, &vfree);
                 _ = active.remove(j);
             } else j += 1;
         }
+        const clean = before[last[v] + 1] == before[first[v]]; // 区间里没有会写掉调用方保存的寄存器的
         if (width[v] == 2) continue; // 成对的在单格的分完以后再分（pair_pass）
         // 拷贝一类的值（同样的一个格）优先要源的寄存器：源正好死在这里就直接接过来，空着就从空的里拿——拷贝成了同一个寄存器，选指令时省掉 mov
-        if (copy_of(f, v)) |h| if (width[h] == 1) if (regs[h]) |r| {
+        if (copy_of(f, v)) |h| if (width[h] == 1) if (regs[h]) |r| if (clean or !caller_saved.contains(r)) {
             if (last[h] <= first[v] and active.items.contains(h)) {
                 _ = active.remove(index_of(active.items, h));
                 regs[v] = r;
                 insert_by_end(&active, v, last);
                 continue;
             }
-            if (free.items.contains(r)) {
-                _ = free.remove(index_of(free.items, r));
+            const fl = if (caller_saved.contains(r)) &vfree else &free;
+            if (fl.items.contains(r)) {
+                _ = fl.remove(index_of(fl.items, r));
                 regs[v] = r;
                 insert_by_end(&active, v, last);
                 continue;
             }
         };
+        if (clean) if (vfree.pop()) |r| {
+            regs[v] = r;
+            insert_by_end(&active, v, last);
+            continue;
+        };
         if (free.pop()) |r| {
             regs[v] = r;
             if (!used.items.contains(r)) used.push(r);
             insert_by_end(&active, v, last);
-        } else if (active.items.len != 0 and last[active.items[active.items.len - 1]] > last[v] and width[active.items[active.items.len - 1]] == 1) {
+        } else if (active.items.len != 0 and last[active.items[active.items.len - 1]] > last[v] and width[active.items[active.items.len - 1]] == 1 and
+            (clean or !caller_saved.contains(regs[active.items[active.items.len - 1]].!)))
+        {
             // 结尾最远的那个（一个格的）让出来（回到槽里）
             const spill = active.pop().!;
             regs[v] = regs[spill];
@@ -197,7 +227,8 @@ fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: [
     for v in cand {
         if (width[v] != 1) continue;
         const r = regs[v] ?? continue;
-        busy[index_of(pool, r)].push(a, .{ .lo = first[v], .hi = last[v] });
+        const k = index_of(pool, r);
+        if (k < pool.len) busy[k].push(a, .{ .lo = first[v], .hi = last[v] }); // 调用方保存的不给成对的值
     }
     for v in cand {
         if (width[v] != 2) continue;
@@ -225,6 +256,11 @@ fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: [
             if (!used.items.contains(pool[k])) used.push(pool[k]);
         }
     }
+}
+
+// 放回它那一组空着的里面
+fn release(r: Reg, caller_saved: []const Reg, free: *List(Reg), vfree: *List(Reg)) void {
+    if (caller_saved.contains(r)) vfree.push(r) else free.push(r);
 }
 
 fn insert_by_end(active: *List(ir.Id), v: ir.Id, last: []const u32) void {
