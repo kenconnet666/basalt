@@ -1,5 +1,5 @@
 //! #cpu_supports 读的 __cpu_model / __cpu_features2（cpuid）。编译器在 x86_64 上总读进来：不链 C 库的程序由进程入口（crt.<系统>.bsl）
-//! 调 detect_cpu；链 glibc 的由 glibc.bsl 登记的构造函数调（以前靠 libgcc.a 的 __cpu_indicator_init：自己的链接器不链 libgcc.a，
+//! 调 detect_cpu；链 glibc 的由 glibc/init.bsl 登记的构造函数调（以前靠 libgcc.a 的 __cpu_indicator_init：自己的链接器不链 libgcc.a，
 //! libgcc_s.so.1 导出的 __cpu_model 是隐藏的旧版本，新链的程序用不了）
 
 // 照 compiler-rt 的 cpu_model/x86.c（getAvailableFeatures）：位号是 LLVM 的 ProcessorFeatures（selfhost/front/sema/builtins.bsl 的

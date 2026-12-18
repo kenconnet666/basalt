@@ -1602,7 +1602,7 @@ pub const Program = struct {
         if (!self.nocrt) {
             // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
             if (self.hosted_runtime and self.target.arch == .x86_64 and self.target.os == .linux and !self.target.is_musl()) {
-                if (!self.native_leaf("crt", "cpu_model.bsl") or !self.native_leaf("crt", "glibc.bsl")) return false;
+                if (!self.native_leaf("crt", "cpu_model.bsl") or !self.native_leaf("crt", "glibc/init.bsl")) return false;
             }
             return true;
         }
