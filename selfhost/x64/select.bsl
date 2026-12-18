@@ -96,6 +96,10 @@ const Sel = struct {
     // 调试信息：没有存储的变量（绑定的、形参）各有一个固定的家，每次绑定时值也存一份过去（同 LLVM 那边 debug 档的做法），调试器在这里看
     homes: ArenaMap(*hir.Local, i32),
     body: u32 = 0, // 函数体（第一个块）的开头
+    // 最后一次存进槽：存完的位置、用的寄存器、槽（相对 rbp）——紧接着读同一格时直接用寄存器
+    held_pos: u32 = 0xffffffff,
+    held_reg: Reg = .rax,
+    held_disp: i32 = 0,
     ret_type: ?u32 = null, // 签名（调试信息的类型表的下标）
     param_types: []const u32 = &.{},
     vars: ArenaList(Var),
@@ -617,7 +621,13 @@ const Sel = struct {
             self.a.lea(r, Mem.at(.rbp, self.slots[id]));
             return;
         }
-        self.a.load(.q, r, self.cell(id, i));
+        const m = self.cell(id, i);
+        // 刚存进这一格（中间没有别的指令、也不是跳进来的地方）：值还在那个寄存器里，不用再读
+        if (self.held_pos == self.a.pos() and self.a.bound_at != self.a.pos() and self.held_disp == m.disp) {
+            if (r != self.held_reg) self.a.mov_rr(.q, r, self.held_reg);
+            return;
+        }
+        self.a.load(.q, r, m);
     }
 
     fn put(self: *Sel, id: ir.Id, r: Reg) void {
@@ -626,7 +636,11 @@ const Sel = struct {
 
     fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
         if (self.slots[id] == 0 or self.kinds[id] == .frame or self.kinds[id] == .agg) return;
-        self.a.store(.q, self.cell(id, i), r);
+        const m = self.cell(id, i);
+        self.a.store(.q, m, r);
+        self.held_pos = self.a.pos();
+        self.held_reg = r;
+        self.held_disp = m.disp;
     }
 
     // 整个值从一个槽拷到另一个（同样的形状）
