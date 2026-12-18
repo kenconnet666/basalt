@@ -847,7 +847,7 @@ test "x64 汇编器：传送和地址" {
     try #expect(assembles("leaq 24(%rsp), %rcx", &.{ 0x48, 0x8d, 0x4c, 0x24, 0x18 }));
     try #expect(assembles("leaq (%rsi,%rcx), %r11", &.{ 0x4c, 0x8d, 0x1c, 0x0e }));
     try #expect(assembles("leaq _tls_used(%rip), %rax", &.{ 0x48, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00 }));
-    try #expect(assembles("pushq %rbp", &.{ 0x55 }));
+    try #expect(assembles("pushq %rbp", &.{0x55}));
     try #expect(assembles("pushq %r12", &.{ 0x41, 0x54 }));
     try #expect(assembles("popq %r15", &.{ 0x41, 0x5f }));
     try #expect(assembles("movzbl %sil, %eax", &.{ 0x40, 0x0f, 0xb6, 0xc6 }));
@@ -898,9 +898,9 @@ test "x64 汇编器：算术和位运算" {
 }
 
 test "x64 汇编器：固定的和别的" {
-    try #expect(assembles("ret", &.{ 0xc3 }));
+    try #expect(assembles("ret", &.{0xc3}));
     try #expect(assembles("ud2", &.{ 0x0f, 0x0b }));
-    try #expect(assembles("int3", &.{ 0xcc }));
+    try #expect(assembles("int3", &.{0xcc}));
     try #expect(assembles("pause", &.{ 0xf3, 0x90 }));
     try #expect(assembles("cpuid", &.{ 0x0f, 0xa2 }));
     try #expect(assembles("xgetbv", &.{ 0x0f, 0x01, 0xd0 }));

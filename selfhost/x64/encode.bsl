@@ -873,7 +873,7 @@ test "x64 编码：传送" {
     try #expect(same(&a, at, &.{ 0x64, 0x4c, 0x8b, 0x0c, 0x25, 0x00, 0x00, 0x00, 0x00 })); // mov r9, qword ptr fs:[0]
     at = a.pos();
     a.push(.rbp);
-    try #expect(same(&a, at, &.{ 0x55 })); // push rbp
+    try #expect(same(&a, at, &.{0x55})); // push rbp
     at = a.pos();
     a.push(.r12);
     try #expect(same(&a, at, &.{ 0x41, 0x54 })); // push r12
@@ -967,7 +967,7 @@ test "x64 编码：算术" {
     try #expect(same(&a, at, &.{ 0x48, 0x99 })); // cqo
     at = a.pos();
     a.sign_extend_rdx(.d);
-    try #expect(same(&a, at, &.{ 0x99 })); // cdq
+    try #expect(same(&a, at, &.{0x99})); // cdq
     at = a.pos();
     a.setcc(.e, .rax);
     try #expect(same(&a, at, &.{ 0x0f, 0x94, 0xc0 })); // sete al
@@ -1064,13 +1064,13 @@ test "x64 编码：跳转和调用" {
     var at: u32 = 0;
     at = a.pos();
     a.ret();
-    try #expect(same(&a, at, &.{ 0xc3 })); // ret
+    try #expect(same(&a, at, &.{0xc3})); // ret
     at = a.pos();
     a.ud2();
     try #expect(same(&a, at, &.{ 0x0f, 0x0b })); // ud2
     at = a.pos();
     a.int3();
-    try #expect(same(&a, at, &.{ 0xcc })); // int3
+    try #expect(same(&a, at, &.{0xcc})); // int3
     at = a.pos();
     a.call_r(.rax);
     try #expect(same(&a, at, &.{ 0xff, 0xd0 })); // call rax
