@@ -1,8 +1,10 @@
-// 自己的后端出的一个模块的目标文件：函数的机器码都接在 .text 里，字符串常量在 .rodata，符号、重定位，
+// 自己的后端出的一个模块的目标文件：函数的机器码都接在 .text 里，字符串常量在 .rodata，数据（常量数组、表、全局变量）在
+// 各自的数据节（DataSection：只读的、可写的、全 0 的、线程局部的，按 COMDAT 去重的各占一节），符号、重定位，
 // 写成 ELF（Linux：带 .eh_frame、DWARF 5 的行号）或 COFF（Windows：带 .pdata / .xdata、CodeView 的行号）。
 // 函数的帧都是同一个样子（select.bsl）：push rbp；mov rbp, rsp；sub rsp, N …… 尾声 leave；ret（Windows 是 lea rsp, [rbp]；pop rbp；ret），
 // 展开信息照它写。
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
 import std.diag.sym.dwarf_write as dw;
 import .encode.{Asm, Reloc};
@@ -13,14 +15,42 @@ import basalt.platform.target as platform;
 pub const Symbol = struct {
     name: []const u8,
     defined: bool = false,
-    section: Section = .text,
+    section: u32 = text_section, // 节号：text_section、rodata_section，2 起是 datas 里的
     value: u64 = 0, // 节里的偏移
     size: u64 = 0,
     global: bool = true, // 本地的：字符串常量
     func: bool = true,
+    weak: bool = false, // 按 COMDAT 去重的（几个模块各有一份，链接时留一份）
 };
 
-pub const Section = enum { text, rodata };
+pub const text_section: u32 = 0;
+pub const rodata_section: u32 = 1; // 字符串常量
+
+// 数据节的种类：只读的、只读但带地址的（ELF 的 .data.rel.ro：PIE 里装载时要填地址，填完再设成只读；COFF 照样是 .rdata）、
+// 可写的、全 0 的（不占文件）、线程局部的（有初值的、全 0 的）
+pub const DataKind = enum { rodata, relro, data, bss, tdata, tbss };
+
+// 一个数据节：同种类、同名字的放在一起；comdat 的一组一节（组名就是里面那个符号的名字）
+pub const DataSection = struct {
+    kind: DataKind,
+    name: []const u8, // ELF 的节名（COFF 照种类换：.rdata、.data、.bss、.tls$；@section 写的照用）
+    comdat: ?[]const u8 = null,
+    bytes: ArenaList(u8),
+    size: u64 = 0, // 全 0 的节只记大小
+    alignment: u32 = 1,
+    relocs: ArenaList(DataReloc),
+
+    fn zero(self: *const DataSection) bool {
+        return self.kind == .bss or self.kind == .tbss;
+    }
+
+    fn length(self: *const DataSection) u64 {
+        return if (self.zero()) self.size else self.bytes.len() as u64;
+    }
+};
+
+// 数据里要填的地址（ELF 的 R_X86_64_64、COFF 的 ADDR64）：offset 相对节的开头
+pub const DataReloc = struct { offset: u32, symbol: u32, addend: i64 = 0 };
 
 // 一个函数在 .text 里的位置和帧（展开信息用）、源码的位置和行号
 const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug };
@@ -52,6 +82,8 @@ pub const Module = struct {
     rodata: ArenaList(u8),
     relocs: ArenaList(Reloc), // .text 的（偏移已经是节里的）
     fns: ArenaList(Fn),
+    datas: ArenaList(DataSection),
+    consts: ArenaMap(usize, u32), // 放进来的常量数组（按 HIR 表达式的地址，data.const_array）
     types: ?Types = null, // 变量的类型（调试信息；第一次要时建）
 
     pub fn init(arena: *mem.Arena, windows: bool) Module {
@@ -65,6 +97,8 @@ pub const Module = struct {
             .rodata = arena.list(u8),
             .relocs = arena.list(Reloc),
             .fns = arena.list(Fn),
+            .datas = arena.list(DataSection),
+            .consts = arena.map(usize, u32),
         };
     }
 
@@ -75,7 +109,7 @@ pub const Module = struct {
     }
 
     pub fn empty(self: *const Module) bool {
-        return self.fns.len() == 0;
+        return self.fns.len() == 0 and self.datas.len() == 0;
     }
 
     // 按名字的符号（没定义的是外部的：链接时找）
@@ -95,8 +129,49 @@ pub const Module = struct {
         self.rodata.append_slice(bytes);
         self.rodata.push(0);
         const name = mem.dupe(self.arena.allocator(), u8, bytes);
-        self.symbols.push(.{ .name = "", .defined = true, .section = .rodata, .value = at as u64, .size = (bytes.len + 1) as u64, .global = false, .func = false });
+        self.symbols.push(.{ .name = "", .defined = true, .section = rodata_section, .value = at as u64, .size = (bytes.len + 1) as u64, .global = false, .func = false });
         self.strings.put(name, id);
+        return id;
+    }
+
+    // 数据节：同种类、同名字（不是 COMDAT）的共用一节；COMDAT 的一组一节。给出节号（2 起）
+    pub fn data_section(self: *Module, kind: DataKind, name: []const u8, comdat: ?[]const u8) u32 {
+        if (comdat == null) {
+            for d, i in self.datas.items(), [0..) {
+                if (d.kind == kind and d.comdat == null and d.name == name) return (i + 2) as u32;
+            }
+        }
+        self.datas.push(.{ .kind, .name = mem.dupe(self.arena.allocator(), u8, name), .comdat = if (comdat) |c| mem.dupe(self.arena.allocator(), u8, c) else null, .bytes = self.arena.list(u8), .relocs = self.arena.list(DataReloc) });
+        return (self.datas.len() + 1) as u32;
+    }
+
+    // 在数据节 sec 里放一块（按 alignment 对齐；全 0 的节只加大小）：relocs 的偏移相对这块的开头。
+    // name 是符号名（已经被引用过的就定义那个符号）；给出符号号
+    pub fn define_data(self: *Module, name: []const u8, global: bool, sec: u32, bytes: []const u8, size: u64, alignment: u32, relocs: []const DataReloc) u32 {
+        const d = &self.datas.items()[sec - 2];
+        d.alignment = #max(d.alignment, alignment);
+        var at: u64 = 0;
+        if (d.zero()) {
+            d.size = mem.align_forward(d.size, alignment);
+            at = d.size;
+            d.size += size;
+        } else {
+            while (d.bytes.len() % alignment != 0) d.bytes.push(0);
+            at = d.bytes.len() as u64;
+            d.bytes.append_slice(bytes);
+            var k = bytes.len as u64;
+            while (k < size) : (k += 1) d.bytes.push(0);
+            for r in relocs { d.relocs.push(.{ .offset = r.offset + (at as u32), .symbol = r.symbol, .addend = r.addend }); }
+        }
+        const id = self.symbol(name);
+        const s = &self.symbols.items()[id];
+        s.defined = true;
+        s.section = sec;
+        s.value = at;
+        s.size = size;
+        s.global = global;
+        s.func = false;
+        s.weak = d.comdat != null;
         return id;
     }
 
@@ -111,7 +186,7 @@ pub const Module = struct {
         const id = self.symbol(name);
         const s = &self.symbols.items()[id];
         s.defined = true;
-        s.section = .text;
+        s.section = text_section;
         s.value = start as u64;
         s.size = code.pos() as u64;
         s.global = global;
@@ -138,6 +213,17 @@ pub const Module = struct {
         }
         var by_symbol = self.arena.map(u32, u32);
         for f, i in self.fns.items(), [0..) { by_symbol.put(f.symbol, i as u32); }
+        // 数据里指着的函数（接口的函数表、函数指针的常量）也要：只经它们调的函数不在调用图里（2026-12-18：CAllocator.alloc
+        // 只在函数表里，被当成死的，它调 malloc 的重定位去掉了）
+        for d in self.datas.items() {
+            for r in d.relocs.items() {
+                const j = by_symbol.get(r.symbol) ?? continue;
+                if (!live[j]) {
+                    live[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
         while (todo.pop()) |i| {
             const f = self.fns.items()[i];
             for r in self.relocs.items() {
@@ -184,6 +270,9 @@ pub const Module = struct {
         const out = mem.alloc(self.arena.allocator(), bool, self.symbols.len());
         for sym, i in self.symbols.items(), [0..) { out[i] = sym.defined; }
         for r in self.relocs.items() { out[r.symbol] = true; }
+        for d in self.datas.items() {
+            for r in d.relocs.items() { out[r.symbol] = true; }
+        }
         return out;
     }
 
@@ -199,6 +288,19 @@ pub const Module = struct {
         secs.push(.{ .name = "" }); // 0 号是空的
         const text = add_section(&secs, .{ .name = ".text", .body = self.text.items(), .kind = 1, .flags = 6, .alignment = 16 });
         const rodata = add_section(&secs, .{ .name = ".rodata", .body = self.rodata.items(), .kind = 1, .flags = 2, .alignment = 1 });
+        // 数据节（COMDAT 的前面先放组：组的节头要在成员前面；组的签名符号号、成员的节号后面再填）
+        const data_index = mem.alloc(a, u32, self.datas.len());
+        const group_index = mem.alloc(a, u32, self.datas.len());
+        for d, k in self.datas.items(), [0..) {
+            group_index[k] = 0;
+            if (d.comdat != null) group_index[k] = add_section(&secs, .{ .name = ".group", .kind = 17, .alignment = 4, .link = symtab_marker, .entry = 4 });
+            const flags: u64 = switch (d.kind) {
+                .rodata => 2,
+                .relro, .data, .bss => 3,
+                .tdata, .tbss => 0x403,
+            } | (if (d.comdat != null) 0x200 else 0);
+            data_index[k] = add_section(&secs, .{ .name = d.name, .body = d.bytes.items(), .kind = if (d.zero()) 8 else 1, .flags, .alignment = d.alignment, .size = d.size });
+        }
         // 调试信息（DWARF 5：行号表、函数）：dw 记下要重定位的字段
         var dwarf: ?dw.Sections = null;
         var refs: RawList(dw.Fixup) = .{};
@@ -253,11 +355,11 @@ pub const Module = struct {
                     strtab.byte(0);
                 }
                 const kind: u8 = if (!s.defined) 0 else if (s.func) 2 else 1; // STT_NOTYPE / FUNC / OBJECT
-                const bind: u8 = if (s.global) 1 else 0;
+                const bind: u8 = if (s.weak) 2 else if (s.global) 1 else 0;
                 symtab.dword(name);
                 symtab.byte((bind << 4) | kind);
                 symtab.byte(if (s.global and s.defined) 2 else 0); // 定义的全局符号：STV_HIDDEN（同 LLVM 那边的 own_symbol）
-                symtab.word(if (!s.defined) 0 else if (s.section == .text) #trunc(u16, text) else #trunc(u16, rodata));
+                symtab.word(if (!s.defined) 0 else if (s.section == text_section) #trunc(u16, text) else if (s.section == rodata_section) #trunc(u16, rodata) else #trunc(u16, data_index[s.section - 2]));
                 symtab.qword(s.value);
                 symtab.qword(s.size);
             }
@@ -277,11 +379,29 @@ pub const Module = struct {
         var eh = Buf.init(self.arena);
         var eh_rela = Buf.init(self.arena);
         self.eh_frame(&eh, &eh_rela, index);
-        // 符号表、字符串表的节号先定下来（重定位节的 sh_link 指符号表）
-        const symtab_at = secs.len() as u32 + 3 + (if (dwarf != null) 2 else 0) + 1;
-        _ = add_section(&secs, .{ .name = ".rela.text", .body = rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_at, .info = text, .entry = 24 });
+        // 重定位节的 sh_link 指符号表：先写 symtab_marker，符号表放好以后填
+        _ = add_section(&secs, .{ .name = ".rela.text", .body = rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = text, .entry = 24 });
         const eh_at = add_section(&secs, .{ .name = ".eh_frame", .body = eh.data(), .kind = 0x70000001, .flags = 2, .alignment = 8 }); // SHT_X86_64_UNWIND
-        _ = add_section(&secs, .{ .name = ".rela.eh_frame", .body = eh_rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_at, .info = eh_at, .entry = 24 });
+        _ = add_section(&secs, .{ .name = ".rela.eh_frame", .body = eh_rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = eh_at, .entry = 24 });
+        // 数据节的重定位（R_X86_64_64）；COMDAT 的组：GRP_COMDAT、成员（数据节和它的重定位节）、签名是里面那个符号
+        for d, k in self.datas.items(), [0..) {
+            var rel_at: u32 = 0;
+            if (d.relocs.len() != 0) {
+                var dr = Buf.init(self.arena);
+                for r in d.relocs.items() { rela_entry(&dr, r.offset as u64, index[r.symbol], 1, r.addend); }
+                const rel_name = fmt.alloc_print(a, $".rela{d.name}");
+                rel_at = add_section(&secs, .{ .name = rel_name, .body = dr.data(), .kind = 4, .flags = 0x40 | (if (d.comdat != null) 0x200 else 0), .alignment = 8, .link = symtab_marker, .info = data_index[k], .entry = 24 });
+            }
+            if (d.comdat) |c| {
+                var g = Buf.init(self.arena);
+                g.dword(1); // GRP_COMDAT
+                g.dword(data_index[k]);
+                if (rel_at != 0) g.dword(rel_at);
+                const gs = &secs.items()[group_index[k]];
+                gs.body = g.data();
+                gs.info = index[self.by_name.get(c).!];
+            }
+        }
         if (dwarf != null) {
             // 调试信息的重定位：地址（R_X86_64_64，对 .text 的节符号）、别的调试节里的偏移（R_X86_64_32）
             var info_rel = Buf.init(self.arena);
@@ -295,13 +415,16 @@ pub const Module = struct {
                 };
                 rela_entry(if (r.section == .info) &info_rel else &line_rel, r.offset as u64, sym, if (r.target == .text) 1 else 10, r.addend as i64);
             }
-            _ = add_section(&secs, .{ .name = ".rela.debug_info", .body = info_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_at, .info = info, .entry = 24 });
-            _ = add_section(&secs, .{ .name = ".rela.debug_line", .body = line_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_at, .info = line, .entry = 24 });
+            _ = add_section(&secs, .{ .name = ".rela.debug_info", .body = info_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = info, .entry = 24 });
+            _ = add_section(&secs, .{ .name = ".rela.debug_line", .body = line_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = line, .entry = 24 });
         }
         _ = add_section(&secs, .{ .name = ".note.GNU-stack", .body = "", .kind = 1 });
-        const st = add_section(&secs, .{ .name = ".symtab", .body = symtab.data(), .kind = 2, .alignment = 8, .link = symtab_at + 1, .info = first_global, .entry = 24 });
-        if (st != symtab_at) unreachable; // 上面数的节数对不上
-        _ = add_section(&secs, .{ .name = ".strtab", .body = strtab.data(), .kind = 3 });
+        const st = add_section(&secs, .{ .name = ".symtab", .body = symtab.data(), .kind = 2, .alignment = 8, .info = first_global, .entry = 24 });
+        const str_at = add_section(&secs, .{ .name = ".strtab", .body = strtab.data(), .kind = 3 }); // 先加完再填：add_section 会让列表搬家
+        secs.items()[st].link = str_at;
+        for *sec in secs.items() {
+            if (sec.link == symtab_marker) sec.link = st;
+        }
         // 节名
         var shstr = Buf.init(self.arena);
         shstr.byte(0);
@@ -324,7 +447,7 @@ pub const Module = struct {
             if (i == 0) continue;
             out.pad(#max(sec.alignment, 1) as u32);
             offsets[i] = out.pos() as u64;
-            out.add(sec.body);
+            if (sec.kind != 8) out.add(sec.body); // SHT_NOBITS 不占文件
         }
         offsets[all.len] = out.pos() as u64;
         out.add(shstr.data());
@@ -340,7 +463,7 @@ pub const Module = struct {
             out.qword(sec.flags);
             out.qword(0);
             out.qword(offsets[i]);
-            out.qword(sec.body.len as u64);
+            out.qword(if (sec.kind == 8) sec.size else sec.body.len as u64);
             out.dword(sec.link);
             out.dword(sec.info);
             out.qword(sec.alignment);
@@ -492,12 +615,13 @@ pub const Module = struct {
         var sigs = self.arena.list(codeview.Sig);
         for f in fns { sigs.push(.{ .ret = f.debug.ret, .params = f.debug.params }); }
         const cv_types: ?codeview.Table = if (lines and self.types != null) codeview.records(self.arena, self.types.!.items(), sigs.items(), self.deref_types()) else null;
-        const section_count: u32 = 4 + (if (lines) 1 else 0) + (if (cv_types != null) 1 else 0);
+        const fixed_count: u32 = 4 + (if (lines) 1 else 0) + (if (cv_types != null) 1 else 0);
+        const section_count: u32 = fixed_count + self.datas.len() as u32; // 数据节放在最后：第 k 个的节号是 fixed_count + k + 1
         var next: u32 = section_count * 2;
         const keep = self.kept();
         for sym, i in self.symbols.items(), [0..) {
             if (!keep[i]) continue;
-            if (sym.section == .rodata and sym.defined) {
+            if (sym.section == rodata_section and sym.defined) {
                 index[i] = 1 * 2; // .rdata 的节符号，偏移写进要改的位置
                 continue;
             }
@@ -507,7 +631,7 @@ pub const Module = struct {
         for r in self.relocs.items() {
             const sym = self.symbols.items()[r.symbol];
             var addend = r.addend;
-            if (sym.section == .rodata and sym.defined) addend += sym.value as i64;
+            if (sym.section == rodata_section and sym.defined) addend += sym.value as i64;
             const kind: u16 = switch (r.kind) {
                 .abs64 => 1, // ADDR64
                 .pc32, .plt32 => 4, // REL32
@@ -547,6 +671,34 @@ pub const Module = struct {
             secs.push(.{ .name = ".debug$S", .body = dbg, .flags = 0x42100040, .relocs = dbg_rel.data(), .reloc_count = dbg_rel_n }); // 可丢弃、1 对齐
             if (cv_types) |t| secs.push(.{ .name = ".debug$T", .body = t.bytes, .flags = 0x42100040 });
         }
+        // 数据节：地址（ADDR64）的加数写在原处；字符串常量按 .rdata 的节符号加偏移
+        for d in self.datas.items() {
+            const body = mem.dupe(a, u8, d.bytes.items());
+            var dr = Buf.init(self.arena);
+            var dr_n: u32 = 0;
+            for r in d.relocs.items() {
+                const sym = self.symbols.items()[r.symbol];
+                var addend = r.addend;
+                if (sym.section == rodata_section and sym.defined) addend += sym.value as i64;
+                mem.write(u64, body.ptr + r.offset, #bit_cast(u64, addend), .little);
+                coff_reloc(&dr, r.offset, index[r.symbol], 1);
+                dr_n += 1;
+            }
+            const base: u32 = switch (d.kind) {
+                .rodata, .relro => 0x40000040, // 初始化的数据、可读
+                .data, .tdata => 0xC0000040, // 初始化的数据、可读写
+                .bss, .tbss => 0xC0000080, // 未初始化的数据、可读写
+            };
+            var log: u32 = 0;
+            while (((1 as u32) << (log as u5)) < d.alignment) log += 1;
+            const name = if (d.name.len != 0 and !d.name.starts_with(".rodata") and !d.name.starts_with(".data.rel.ro") and d.name != ".data" and d.name != ".bss" and d.name != ".tdata" and d.name != ".tbss") d.name else switch (d.kind) {
+                .rodata, .relro => ".rdata",
+                .data => ".data",
+                .bss => ".bss",
+                .tdata, .tbss => ".tls$",
+            };
+            secs.push(.{ .name, .body = if (d.zero()) "" else body, .size = d.length(), .flags = base | ((log + 1) << 20) | (if (d.comdat != null) 0x1000 else 0), .relocs = dr.data(), .reloc_count = dr_n, .comdat = d.comdat != null });
+        }
         // 符号表和字符串表
         var symtab = Buf.init(self.arena);
         var strtab = Buf.init(self.arena);
@@ -559,19 +711,19 @@ pub const Module = struct {
             symtab.byte(3); // IMAGE_SYM_CLASS_STATIC
             symtab.byte(1);
             // 节定义的辅助记录：长度、重定位数、行号数、校验和、（COMDAT 的）节号、选择
-            symtab.dword(sec.body.len as u32);
+            symtab.dword(sec.size_of());
             symtab.word(#trunc(u16, sec.reloc_count));
             symtab.word(0);
             symtab.dword(0);
             symtab.word(0);
-            symtab.byte(0);
+            symtab.byte(if (sec.comdat) 2 else 0); // IMAGE_COMDAT_SELECT_ANY：同名的只留一份
             symtab.zeros(3);
         }
         for sym, i in self.symbols.items(), [0..) {
-            if ((sym.section == .rodata and sym.defined) or !keep[i]) continue;
+            if ((sym.section == rodata_section and sym.defined) or !keep[i]) continue;
             coff_name(&symtab, &strtab, sym.name);
             symtab.dword(if (sym.defined) sym.value as u32 else 0);
-            symtab.word(if (!sym.defined) 0 else if (sym.section == .text) 1 else 2);
+            symtab.word(if (!sym.defined) 0 else if (sym.section == text_section) 1 else if (sym.section == rodata_section) 2 else #trunc(u16, fixed_count + sym.section - 2 + 1));
             symtab.word(if (sym.func and sym.defined) 0x20 else 0); // 函数
             symtab.byte(if (sym.global or !sym.defined) 2 else 3); // EXTERNAL / STATIC
             symtab.byte(0);
@@ -596,8 +748,15 @@ pub const Module = struct {
             const rel_at = out.pos();
             out.add(sec.relocs);
             const h = headers + (k as u32) * 40;
-            for c, i in sec.name, [0..) { out.data()[h + i] = c; } // 节名最多 8 个字节（不够的补 0，节头已经清零）
-            out.set32(h + 16, sec.body.len as u32); // SizeOfRawData
+            if (sec.name.len <= 8) { // 节名最多 8 个字节（不够的补 0，节头已经清零）；长的写 /字符串表里的偏移
+                for c, i in sec.name, [0..) { out.data()[h + i] = c; }
+            } else {
+                const at = fmt.alloc_print(a, $"/{strtab.pos()}");
+                strtab.add(sec.name);
+                strtab.byte(0);
+                for c, i in at, [0..) { out.data()[h + i] = c; }
+            }
+            out.set32(h + 16, sec.size_of()); // SizeOfRawData
             out.set32(h + 20, if (sec.body.len == 0) 0 else body_at);
             out.set32(h + 24, if (sec.reloc_count == 0) 0 else rel_at);
             mem.write(u16, out.data().ptr + h + 32, #trunc(u16, sec.reloc_count), .little);
@@ -826,7 +985,19 @@ pub const Module = struct {
     }
 };
 
-const CoffSection = struct { name: []const u8, body: []const u8, flags: u32, relocs: []const u8 = "", reloc_count: u32 = 0 };
+const CoffSection = struct {
+    name: []const u8,
+    body: []const u8,
+    flags: u32,
+    relocs: []const u8 = "",
+    reloc_count: u32 = 0,
+    size: u64 = 0, // 全 0 的节（.bss）：没有内容，只有大小
+    comdat: bool = false,
+
+    fn size_of(self: *const CoffSection) u32 {
+        return if (self.body.len == 0) #trunc(u32, self.size) else self.body.len as u32;
+    }
+};
 
 fn coff_reloc(o: *Buf, at: u32, sym: u32, kind: u16) void {
     o.dword(at);
@@ -921,7 +1092,11 @@ const ElfSection = struct {
     link: u32 = 0,
     info: u32 = 0,
     entry: u64 = 0,
+    size: u64 = 0, // SHT_NOBITS（全 0 的数据节）的大小
 };
+
+// 节头里先占着的“符号表的节号”（符号表最后才放）
+const symtab_marker: u32 = 0xffffffff;
 
 // 小端的字节缓冲
 const Buf = struct {
