@@ -2,7 +2,8 @@
 外部包的仓库（同 C++ 版 package.cpp 的那部分）：链接 + 哈希就是钉死的版本，下载一次解进全机器一份的 pkgs/<哈希>/，之后离线也能编（用户定的）。
 自己定的（同 C++ 版）：
 - 哈希算解开后的文件（相对路径 + 内容），不算压缩包；只有一个顶层目录时去掉它（GitHub 的源码包是 仓库-版本/ 一层）；
-- 下载用 curl、解压用 tar（Windows 用 System32 里自带的；Linux 上 .zip 用 unzip），下载和构建都不执行包里的代码；
+- 下载经 std.http（https 经 std.tls、系统的根证书，跟着跳转），解开经 std.compress（.tar.gz / .tar / .zip，按内容的魔数认），
+  不调系统的 curl / tar（2026-12-17 起：只剩机器码和系统接口的目标）；包里的路径要是相对的、不带 ..；下载和构建都不执行包里的代码；
 - 镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/ 这个前缀，私有仓库的令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址。
 
 装模块（load.bsl）读依赖时缺的就下载（fetch）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
@@ -20,6 +21,8 @@ import std.core.json;
 import std.crypto;
 import std.compress;
 import std.compress.tar;
+import std.compress.zip;
+import std.http;
 import .load;
 
 const hash_prefix = "sha256-";
@@ -81,10 +84,15 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}"));
     const unpacked = io.path.join(al, tmp, "x");
     io.blocking().make_path(unpacked) catch {};
-    const base = url[0 .. url.index_of("?") ?? url.len];
-    const name = io.path.file_name(base);
-    const archive = io.path.join(al, tmp, if (name.len == 0) "package.tar.gz" else name);
-    if (!download(al, url, archive, why) or !extract(al, archive, unpacked, why)) { io.blocking().delete_tree(al, tmp) catch {}; return null; };
+    const bytes = download(al, url, why) ?? {
+        io.blocking().delete_tree(al, tmp) catch {};
+        return null;
+    };
+    if (!unpack(al, bytes, unpacked, why)) {
+        why.* = fmt.alloc_print(al, $"unpacking {url}: {why.*}");
+        io.blocking().delete_tree(al, tmp) catch {};
+        return null;
+    }
     // 只有一个顶层目录（没有文件）时去掉它
     var root: []const u8 = unpacked;
     var dirs: usize = 0;
@@ -118,27 +126,8 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     return outcome;
 }
 
-// Windows：系统自带的 curl / tar（System32 里的：Git 带的 GNU tar 不认盘符、不解 zip）；Linux：PATH 里的
-fn tool(al: mem.Allocator, name: []const u8) []const u8 {
-    if (builtin.os == .windows) {
-        if (process.env_var(al, "SystemRoot") catch null) |root| return fmt.alloc_print(al, $"{root}\\System32\\{name}.exe");
-    }
-    return name;
-}
-
-// 跑一个工具（只防卡死：大包慢慢下）；失败时 why 是它的标准错误
-fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8, why: *[]const u8) bool {
-    var res = process.run_with(io.blocking(), al, .{ .argv, .stdout = .ignore }, .{ .timeout = time.Duration.from_secs(600) }) catch {
-        why.* = fmt.alloc_print(al, $"{what}: can't run '{argv[0]}'");
-        return false;
-    };
-    defer res.deinit(al);
-    if (res.code == 0) return true;
-    why.* = fmt.alloc_print(al, $"{what} failed: {res.stderr.trim()}");
-    return false;
-}
-
-fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const u8) bool {
+// 下载（file:// 直接读本地文件：测试、离线的镜像）；镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/，令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址
+fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
     var url = url0;
     const gh = "https://github.com/";
     if (process.env_var(al, "BASALT_PACKAGE_MIRROR") catch null) |m| {
@@ -146,19 +135,67 @@ fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const
         while (mirror.len != 0 and mirror[^1] == '/') mirror = mirror[0..^1];
         if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}");
     }
-    var argv = List([]const u8).init(al);
-    defer argv.deinit();
-    argv.append_slice(&.{ tool(al, "curl"), "-fsSL", "-o", file });
-    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
-        if (t.len != 0 and url.index_of("github") != null) argv.append_slice(&.{ "-H", fmt.alloc_print(al, $"Authorization: Bearer {t}") });
+    if (url.starts_with("file://")) {
+        var path = url["file://".len..];
+        if (builtin.os == .windows and path.len > 2 and path[0] == '/' and path[2] == ':') path = path[1..]; // file:///C:/…
+        return io.read_file(io.blocking(), al, path) catch |e| {
+            why.* = fmt.alloc_print(al, $"downloading {url0}: can't read {path}: {#error_name(e)}");
+            return null;
+        };
     }
-    argv.push(url);
-    return run_tool(al, argv.items, "downloading the package", why);
+    var headers = List(http.Header).init(al);
+    defer headers.deinit();
+    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
+        if (t.len != 0 and url.index_of("github") != null) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
+    }
+    const client = http.Client{ .io = io.blocking(), .a = al };
+    const res = client.fetch(url, .{ .headers = headers.items, .decompress = false, .max_redirects = 10 }) catch |e| {
+        why.* = fmt.alloc_print(al, $"downloading {url}: {#error_name(e)}");
+        return null;
+    };
+    defer res.deinit();
+    if (res.head.status != 200) {
+        why.* = fmt.alloc_print(al, $"downloading {url}: the server answered {res.head.status} {res.head.reason}");
+        return null;
+    }
+    return res.read_all(al, 1 << 31) catch |e| {
+        why.* = fmt.alloc_print(al, $"downloading {url}: {#error_name(e)}");
+        return null;
+    };
 }
 
-fn extract(al: mem.Allocator, archive: []const u8, dir: []const u8, why: *[]const u8) bool {
-    if (builtin.os != .windows and archive.ends_with(".zip")) return run_tool(al, &.{ "unzip", "-q", archive, "-d", dir }, "unpacking the package (unzip)", why);
-    return run_tool(al, &.{ tool(al, "tar"), "-xf", archive, "-C", dir }, "unpacking the package (tar)", why);
+// 解开进 dir：按内容的魔数认 zip（PK\x03\x04）、gzip（1f 8b，里面是 tar）、tar（257 处的 ustar）；路径要是相对的、不带 ..
+fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u8) bool {
+    const entries = read_archive(al, bytes) catch |e| {
+        why.* = if (e == error.unknown_format) "it isn't a .tar.gz, .tar or .zip archive" else #error_name(e);
+        return false;
+    };
+    var blk = io.blocking();
+    for e in entries {
+        if (!load.good_subdir(e.path)) {
+            why.* = fmt.alloc_print(al, $"the archive has an unsafe path '{e.path}' (absolute, or with ..)");
+            return false;
+        }
+        const p = io.path.join(al, dir, e.path);
+        if (e.kind == .dir) {
+            blk.make_path(p) catch {};
+            continue;
+        }
+        blk.make_path(io.path.parent(p)) catch {};
+        const wrote = if (e.executable) io.write_executable(blk, al, p, e.data) else io.write_file(blk, p, e.data);
+        wrote catch |err| {
+            why.* = fmt.alloc_print(al, $"can't write {p}: {#error_name(err)}");
+            return false;
+        };
+    }
+    return true;
+}
+
+fn read_archive(al: mem.Allocator, bytes: []const u8) ![]tar.Entry {
+    if (bytes.len >= 4 and bytes[0..4] == "PK\x03\x04") return zip.read(al, bytes);
+    if (bytes.len >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b) return tar.read(al, try compress.decompress(al, bytes, .gzip));
+    if (bytes.len >= 262 and bytes[257..262] == "ustar") return tar.read(al, bytes);
+    return error.unknown_format;
 }
 
 // ---------------------------------------------------------------- basalt pack
@@ -473,7 +510,8 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
     var why: []const u8 = "";
     const archive = io.path.join(al, src, "geo.tar.gz");
-    try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
+    const tarred = tar.write(al, &.{ .{ .path = "geo-1.0/package.jsonc", .data = "{ \"name\": \"geo\" }\n" }, .{ .path = "geo-1.0/index.bsl", .data = "pub fn two() i32 { return 2; }\n" } });
+    try io.write_file(blk, archive, try compress.compress(al, tarred, .{ .container = .gzip }));
     const store = io.path.join(al, tmp, "store");
     try blk.make_path(store);
     const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
@@ -531,4 +569,23 @@ test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值�
     try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
     const t3 = "{ \"a\": [1, 2] /* ] */ }";
     try #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]"));
+}
+
+test "外部包：解开 zip、tar（不压缩的）也认，按内容认格式；带 .. 的路径不解" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var blk = io.blocking();
+    const cwd = try process.cwd(al);
+    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/unpack-test-{time.Instant.now().ns}"));
+    defer blk.delete_tree(al, tmp) catch {};
+    var why: []const u8 = "";
+    const plain = tar.write(al, &.{.{ .path = "p/a.bsl", .data = "x" }});
+    try #expect(unpack(al, plain, io.path.join(al, tmp, "t"), &why) and io.is_file(blk, io.path.join(al, tmp, "t/p/a.bsl")));
+    const zipped = #embed_file("../../std/compress/testdata/sample.zip");
+    try #expect(unpack(al, zipped, io.path.join(al, tmp, "z"), &why) and io.is_file(blk, io.path.join(al, tmp, "z/pkg/中文.txt")));
+    const evil = tar.write(al, &.{.{ .path = "../escape.txt", .data = "x" }});
+    try #expect(!unpack(al, evil, io.path.join(al, tmp, "e"), &why) and why.index_of("unsafe path") != null);
+    try #expect(!unpack(al, "not an archive at all", io.path.join(al, tmp, "n"), &why));
 }

@@ -4,6 +4,7 @@
   "deps": {
     "std.compress": { "path": "../../std/compress" }, // basalt pack 打 .tar.gz
     "std.crypto": { "path": "../../std/crypto" },
+    "std.http": { "path": "../../std/http" }, // 下载外部包（https 经 std.tls）
     "std.diag": { "path": "../../std/diag" },
     "std.io": { "path": "../../std/io" },
     "basalt.platform": { "path": "../platform" },
