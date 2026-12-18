@@ -116,6 +116,7 @@ pub const Sel = struct {
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
     current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
+    c_sig: ?cconv.Sig = null, // 给 C 调的转接函数（centry.bsl）：入口、返回照 C 的约定
     // 有超过 16 字节对齐的槽（向量、@align 的局部变量）时帧重新对齐到这么多（0 是不用）：槽都按 rsp 算（见 frame_at），
     // 被调用方保存的寄存器改成 push（见 run 的序言）
     realign: u32 = 0,
@@ -267,7 +268,7 @@ pub const Sel = struct {
         };
     }
 
-    fn run(self: *Sel, src: *hir.Function, order: []const ir.Id) !void {
+    pub fn run(self: *Sel, src: *hir.Function, order: []const ir.Id) !void {
         const al = self.arena.allocator();
         const f = self.f;
         if (src.naked or src.is_extern) return self.no("naked / extern");
@@ -399,40 +400,7 @@ pub const Sel = struct {
         // 参数：从约定的寄存器 / 栈拿进第一个块的参数槽（窄的规整一下：LLVM 不保证高位）
         const entry = &f.blocks.items[0];
         if (entry.params.items.len != src.params.len) return self.no("parameter count");
-        var arg = ArgCursor{ .windows = self.env.windows };
-        var agg_params: u32 = 0;
-        const ret_ty = src.ty.!.data.function.ret;
-        if (ret_ty.data != .void_ and ret_ty.data != .noreturn and (try self.kind_of(ret_ty)) == .agg) {
-            self.receive_raw(&arg, .rax); // sret：第一个参数是放结果的地址
-            self.a.store(.q, self.frame_at(self.sret_slot), .rax);
-        }
-        for id in entry.params.items {
-            switch (self.kinds[id]) {
-                .none => {},
-                .int => |k| self.receive(&arg, id, 0, k),
-                .float => self.receive_float(&arg, id),
-                .pair => |p| {
-                    if (wide(self, id) != null and !arg.two_left()) return self.no("128-bit argument on the stack");
-                    if (p.fa != null) self.receive_float(&arg, id) else self.receive(&arg, id, 0, p.a);
-                    self.receive(&arg, id, 1, p.b);
-                },
-                .agg => { // 传的是地址：先存下来，所有参数寄存器都收完再拷（大的调 memcpy，会冲掉还没收的参数寄存器）
-                    self.receive_raw(&arg, .rax);
-                    self.a.store(.q, self.frame_at(self.temp + (agg_params * 8) as i32), .rax); // 临时区这时还没用：一个参数一格
-                    agg_params += 1;
-                },
-                .frame => return self.no("aggregate parameter"),
-            }
-        }
-        // 聚合的参数：从存下的地址拷进自己的存储（调用方给的是副本，同 bir.native_call）
-        var k: u32 = 0;
-        for id in entry.params.items {
-            if (self.kinds[id] != .agg) continue;
-            self.a.load(.q, .r11, self.frame_at(self.temp + (k * 8) as i32));
-            self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
-            canon(self, id);
-            k += 1;
-        }
+        if (self.c_sig) |sig| try receive_c(self, entry, sig) else try self.receive_params(src, entry); // 转接函数按 C 的约定收（centry.bsl）
         // 没有存储的形参：值存进它的家
         for p, i in src.params, [0..) {
             if (self.homes.get(p)) |h| try self.store_value(self.frame_at(h), p.ty, entry.params.items[i]);
@@ -497,6 +465,44 @@ pub const Sel = struct {
         self.a.ret();
         try self.a.finish();
         if (self.env.debug) self.live_ranges();
+    }
+
+    // 按 basalt 之间的约定收参数（同 emit.lower_fn）：标量一格、成对的两格、聚合传地址（拷进自己的存储）、返回聚合时第一个是 sret
+    fn receive_params(self: *Sel, src: *hir.Function, entry: *const ir.Block) !void {
+        var arg = ArgCursor{ .windows = self.env.windows };
+        var agg_params: u32 = 0;
+        const ret_ty = src.ty.!.data.function.ret;
+        if (ret_ty.data != .void_ and ret_ty.data != .noreturn and (try self.kind_of(ret_ty)) == .agg) {
+            self.receive_raw(&arg, .rax); // sret：第一个参数是放结果的地址
+            self.a.store(.q, self.frame_at(self.sret_slot), .rax);
+        }
+        for id in entry.params.items {
+            switch (self.kinds[id]) {
+                .none => {},
+                .int => |k| self.receive(&arg, id, 0, k),
+                .float => self.receive_float(&arg, id),
+                .pair => |p| {
+                    if (wide(self, id) != null and !arg.two_left()) return self.no("128-bit argument on the stack");
+                    if (p.fa != null) self.receive_float(&arg, id) else self.receive(&arg, id, 0, p.a);
+                    self.receive(&arg, id, 1, p.b);
+                },
+                .agg => { // 传的是地址：先存下来，所有参数寄存器都收完再拷（大的调 memcpy，会冲掉还没收的参数寄存器）
+                    self.receive_raw(&arg, .rax);
+                    self.a.store(.q, self.frame_at(self.temp + (agg_params * 8) as i32), .rax); // 临时区这时还没用：一个参数一格
+                    agg_params += 1;
+                },
+                .frame => return self.no("aggregate parameter"),
+            }
+        }
+        // 聚合的参数：从存下的地址拷进自己的存储（调用方给的是副本，同 bir.native_call）
+        var k: u32 = 0;
+        for id in entry.params.items {
+            if (self.kinds[id] != .agg) continue;
+            self.a.load(.q, .r11, self.frame_at(self.temp + (k * 8) as i32));
+            self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
+            canon(self, id);
+            k += 1;
+        }
     }
 
     // 调试信息里的变量：有存储的（局部变量的存储、要取地址的形参）就在存储里；别的（绑定的、形参）各分一个家。返回新的 top
@@ -664,7 +670,7 @@ pub const Sel = struct {
     }
 
     // 栈上传进来的第 i 个参数（Windows 的在影子区后面；重新对齐的 Windows 帧 rbp 在分配以后，要加上分配的和 push 的）
-    fn incoming(self: *const Sel, i: u32) Mem {
+    pub fn incoming(self: *const Sel, i: u32) Mem {
         var base: i32 = 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32;
         if (self.realign != 0 and self.env.windows) base += (self.stack as i32) + 8 * (self.saves.len as i32);
         return Mem.at(.rbp, base);
@@ -786,7 +792,7 @@ pub const Sel = struct {
         }
     }
 
-    fn receive_raw(self: *Sel, arg: *ArgCursor, dst: Reg) void {
+    pub fn receive_raw(self: *Sel, arg: *ArgCursor, dst: Reg) void {
         switch (arg.next()) {
             .reg => |r| self.a.mov_rr(.q, dst, r),
             .stack => |i| self.a.load(.q, dst, self.incoming(i)),
@@ -3030,6 +3036,11 @@ pub const Sel = struct {
                 self.a.jmp(self.blocks[sw.otherwise]);
             },
             .ret => |v| {
+                if (self.c_sig) |sig| { // 转接函数：按 C 的约定返回
+                    try return_c(self, v, sig);
+                    self.a.jmp(self.exit);
+                    return;
+                }
                 switch (self.kinds[v]) {
                     .int => self.get(.rax, v),
                     .float => self.a.fload(true, .xmm0, self.cell(v, 0)),

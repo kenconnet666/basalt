@@ -53,7 +53,8 @@ pub const DataSection = struct {
 pub const DataReloc = struct { offset: u32, symbol: u32, addend: i64 = 0 };
 
 // 一个函数在 .text 里的位置和帧（展开信息用）、源码的位置和行号
-const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug };
+// pinned：一定是全局的（export 的转接函数：外面按名字找它，不在 finish 的 roots 里）
+const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug, pinned: bool = false };
 
 // 行号：从函数开头 offset 起的机器码是 file 的 line 行
 pub const Line = struct { offset: u32, file: []const u8, line: u32 };
@@ -199,17 +200,21 @@ pub const Module = struct {
         self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue = kept, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
     }
 
-    // 定下哪些函数要（emit.finish_x64）：roots 是外面要的（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
+    // 定下哪些函数要（emit.finish_x64）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
     // 要的里面 roots 是全局符号、别的是本地的；不要的（只在别的平台的分支里调的这些）也是本地的，指向外部符号的重定位去掉——
     // 那段机器码没人调，链接时不该因为它找不到 Windows 的函数（同 LLVM 删掉没用的内部函数）
-    pub fn finish(self: *Module, roots: []const bool) void {
+    pub fn finish(self: *Module, roots: []const u32) void {
         const a = self.arena.allocator();
         const n = self.fns.len();
         const live = mem.alloc(a, bool, n);
+        const root = mem.alloc(a, bool, n);
+        var is_root = self.arena.map(u32, bool);
+        for s in roots { is_root.put(s, true); }
         var todo = self.arena.list(u32);
-        for r, i in roots, [0..) {
-            live[i] = r;
-            if (r) todo.push(i as u32);
+        for f, i in self.fns.items(), [0..) { // 按符号认（转接函数夹在中间，按位置对不上）；export 的转接函数看 pinned
+            root[i] = is_root.get(f.symbol) != null or f.pinned;
+            live[i] = root[i];
+            if (live[i]) todo.push(i as u32);
         }
         var by_symbol = self.arena.map(u32, u32);
         for f, i in self.fns.items(), [0..) { by_symbol.put(f.symbol, i as u32); }
@@ -235,7 +240,7 @@ pub const Module = struct {
                 }
             }
         }
-        for f, i in self.fns.items(), [0..) { self.symbols.items()[f.symbol].global = roots[i]; }
+        for f, i in self.fns.items(), [0..) { self.symbols.items()[f.symbol].global = root[i]; }
         var kept = self.arena.list(Reloc);
         for r in self.relocs.items() {
             const sym = self.symbols.items()[r.symbol];
@@ -248,6 +253,12 @@ pub const Module = struct {
             if (!dead) kept.push(r);
         }
         self.relocs = kept;
+    }
+
+    // 最后加的那个函数一定是全局的（export 的转接函数）
+    pub fn pin_last(self: *Module) void {
+        const fs = self.fns.items();
+        fs[fs.len - 1].pinned = true;
     }
 
     // 自己定义的函数的符号号（emit 记下，finish 的 roots 按它的顺序）

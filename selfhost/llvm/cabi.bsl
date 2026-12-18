@@ -401,6 +401,13 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 
 // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定。
 // 裸函数也是它自己：汇编本来就照平台的约定读参数（套一层转接就多了一个帧、返回地址也不对）
+// *fn 取 f 的地址要不要转接函数（同 c_fn_ptr：C 的函数、裸函数、两边传法一样的不要）
+pub fn needs_thunk(e: *Emitter, f: *hir.Function, sig: *Type) bool {
+    if (f.is_extern or f.naked) return false;
+    const l = lower(e, sig, false) ?? return false;
+    return !(plain(l) and l.fty == e.declare(f).ty);
+}
+
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern or f.naked) return e.declare(f).func;
     const l = lower(e, sig, false) ?? return e.declare(f).func;
