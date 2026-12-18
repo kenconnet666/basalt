@@ -51,8 +51,9 @@ if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据
     use_pgo=("--pgo-use=$out/pgo")
     step "PGO: build with counters, train"
 fi
-"./build/$preset/basalt-stage1" build selfhost/main.bsl --release -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
-"./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release -o "build/$preset/basalt"
+# 正式的编译器照旧用 LLVM 的 release 档（--backend=llvm）：自己的后端编出的慢约六成；只靠自己的工具链也编得出，由 tools/check/bootstrap.py 看着
+"./build/$preset/basalt-stage1" build selfhost/main.bsl --release --backend=llvm -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
+"./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release --backend=llvm -o "build/$preset/basalt"
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then
     failed=0
