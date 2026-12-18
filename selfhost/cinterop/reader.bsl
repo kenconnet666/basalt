@@ -7,11 +7,13 @@ import std.core.fmt;
 import std.core.hash;
 import std.core.collections.{List, RawList};
 import std.io;
+import std.io.process;
 import std.core.testing;
 import basalt.front.load;
 import basalt.platform.target as platform;
 import .clang;
 import .cimport;
+import .cdecl;
 
 pub const Reader = struct {
     target: platform.Target,
@@ -60,6 +62,8 @@ const no_libclang = "reading C headers needs libclang from the toolchain (tools/
 
 fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult {
     const r = ctx as *Reader;
+    // 常用声明子集自己读（cdecl.bsl：不要工具链、不载 libclang）；认不了的、BASALT_CIMPORT=libclang 时照旧 libclang
+    if (own(a, r, req)) |hit| return hit;
     if (!r.ready(a)) return .{ .unavailable = true, .failure = r.failure ?? no_libclang };
     var flags = List([]const u8).init(a);
     flags.append_slice(r.flags);
@@ -70,6 +74,22 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     const ci = cimport.import_module(a, lib_api, .{ .clang_exe = r.clang_exe, .triple = r.triple, .headers = req.headers, .flags = flags.items, .strip_prefix = req.strip_prefix });
     if (path.len != 0 and ci.failure == null) store(a, r.cache_dir, path, ci);
     return .{ .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure };
+}
+
+fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
+    if (process.env_var(a, "BASALT_CIMPORT") catch null) |v| {
+        if (v == "libclang") return null;
+    }
+    var flags = List([]const u8).init(a);
+    flags.append_slice(r.flags);
+    flags.append_slice(req.flags);
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const ci = cdecl.import_module(&arena, .{ .triple = r.triple, .headers = req.headers, .flags = flags.items, .strip_prefix = req.strip_prefix }) catch {
+        flags.deinit();
+        return null;
+    };
+    return .{ .source = mem.dupe(a, u8, ci.source), .wrappers = "", .flags = flags.to_owned_slice() };
 }
 
 // ------------------------------------------------------------ 缓存
