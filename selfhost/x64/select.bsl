@@ -1285,14 +1285,14 @@ pub const Sel = struct {
             .iface => |it| { // 接口值：（上下文, 函数表）
                 self.get(.rax, it.context);
                 self.put_cell(id, 0, .rax);
-                self.a.lea(.rax, Mem.global(iface_table(self, it.table, it.slots), 0));
+                self.a.lea(.rax, Mem.global(iface_table(self.cx(), it.table, it.slots), 0));
                 self.put_cell(id, 1, .rax);
             },
             .enum_name => |x| try self.enum_name(id, x),
             .error_text => |x| { // 错误名：表里第 code 项（同 ops.error_text）
                 self.get(.rcx, x);
                 self.a.shift_ri(.shl, .q, .rcx, 4);
-                self.a.lea(.rdx, Mem.global(error_slices(self), 0));
+                self.a.lea(.rdx, Mem.global(error_slices(self.cx()), 0));
                 self.a.alu_rr(.add, .q, .rdx, .rcx);
                 self.a.load(.q, .rax, Mem.at(.rdx, 0));
                 self.put_cell(id, 0, .rax);
@@ -1337,7 +1337,7 @@ pub const Sel = struct {
                 }
             },
             .static_slice => |arr| {
-                self.a.lea(.rax, Mem.global(const_array(self, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr)), 0)); // 收不了的常量请 LLVM 那边建（data.bsl）
+                self.a.lea(.rax, Mem.global(const_array(self.cx(), arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr)), 0)); // 收不了的常量请 LLVM 那边建（data.bsl）
                 self.put_cell(id, 0, .rax);
                 self.a.mov_ri(.q, .rax, arr.ty.data.array.len as i64);
                 self.put_cell(id, 1, .rax);
@@ -1430,6 +1430,11 @@ pub const Sel = struct {
         self.a.pslldq(.xmm3, 8);
         self.a.pxor(.xmm2, .xmm3);
         self.a.movdqu_store(if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0), .xmm2);
+    }
+
+    // 放数据的环境（data.bsl）
+    pub fn cx(self: *Sel) Cx {
+        return .{ .env = &self.env, .arena = self.arena };
     }
 
     // 同样大小的值之间（#bit_cast）：位模式原样（结果是整数时按它的符号规整）
@@ -2579,7 +2584,7 @@ pub const Sel = struct {
     }
 
     fn error_cstrings(self: *Sel) Mem {
-        return Mem.global(error_cstrings(self), 0);
+        return Mem.global(error_cstrings(self.cx()), 0);
     }
 
     // 调运行时的函数（C 的约定，参数都是一个格的）：整数的格、浮点（按 double 传）、立即数、全局的地址；多的放栈上（先放，经 rax / xmm0）

@@ -38,6 +38,7 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.x64.object as x64object;
 import basalt.x64.select as x64select;
+import basalt.x64.data as x64data;
 import basalt.x64.assembler as x64asm;
 import basalt.x64.encode as x64encode;
 import basalt.x64.centry as x64centry;
@@ -325,6 +326,7 @@ pub const Emitter = struct {
     x64_reasons: RawList([]const u8) = .{}, // 退回 LLVM 的原因（每个函数一条）
     x64_fns: RawList(X64Fn) = .{}, // 自己的后端收了的函数（顺序同 x64object.Module 里的）
     globals: HashMap(*hir.Global, *llvm.Value) = .{},
+    x64_globals: HashMap(*hir.Global, bool) = .{}, // 自己的后端定义了的全局变量：这边只是声明，不再定义
     strings: HashMap([]const u8, *llvm.Value) = .{},
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
     error_codes: HashMap([]const u8, u16) = .{},
@@ -368,6 +370,7 @@ pub const Emitter = struct {
         self.named.deinit(self.a);
         self.slots.deinit(self.a);
         self.globals.deinit(self.a);
+        self.x64_globals.deinit(self.a);
         self.strings.deinit(self.a);
         self.const_arrays.deinit(self.a);
         self.error_codes.deinit(self.a);
@@ -1196,7 +1199,7 @@ pub const Emitter = struct {
     pub fn global(self: *Emitter, g: *hir.Global) *llvm.Value {
         const defines = g.unit == self.unit and !g.is_extern;
         if (self.globals.get(g)) |gv| {
-            if (defines and self.api.get_initializer(gv) == null) self.define_global(g, gv);
+            if (defines and self.api.get_initializer(gv) == null and self.x64_globals.get(g) == null) self.define_global(g, gv);
             return gv;
         }
         const t = g.ty.!;
@@ -1206,6 +1209,14 @@ pub const Emitter = struct {
             self.api.set_linkage(sv, .internal);
             self.globals.put(self.a, g, sv);
             return sv;
+        }
+        if (defines and self.global_x64(g)) { // 自己的后端定义了（数据节、调试信息）：这边只声明
+            const decl = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
+            self.api.set_alignment(decl, self.align_of(t));
+            if (g.is_threadlocal) self.api.set_thread_local(decl, 1);
+            self.globals.put(self.a, g, decl);
+            self.x64_globals.put(self.a, g, true);
+            return decl;
         }
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
         if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
@@ -2083,6 +2094,16 @@ pub const Emitter = struct {
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
     fn x64_env(self: *Emitter, xm: *x64object.Module) x64select.Env {
         return x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .cconv = cabi.cx(self), .error_cstrings = x64_error_cstrings, .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+    }
+
+    // 这个模块的全局变量先试自己的后端（x64/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
+    fn global_x64(self: *Emitter, g: *hir.Global) bool {
+        const xm = self.opts.x64 ?? return false;
+        if (self.opts.hot or self.opts.all_external or self.opts.platform.is_gpu()) return false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const env = self.x64_env(xm);
+        return x64data.define_global(.{ .env = &env, .arena = &arena }, g, true); // 全局（hidden）：这个模块 LLVM 那边的代码、初值也可能引用（名字带模块前缀，不会撞）
     }
 
     // 给 C 调的转接函数（export 的名字、*fn 的 名字.cfn）先试自己的后端（x64/centry.bsl）；收不了的给 false，照旧 cabi.c_thunk
