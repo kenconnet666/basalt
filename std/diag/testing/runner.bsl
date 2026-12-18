@@ -19,7 +19,7 @@ import std.thread;
 import std.thread.sync;
 import std.core.time;
 import std.io.process;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, HashMap};
 import std.core.sort;
 import std.diag.testing.test_tags.{TagFilter, has};
 import .test_case.{Test, selected, Options};
@@ -251,6 +251,7 @@ const Captured = struct {
 const Runner = struct {
     jobs: []Job,
     order: []usize, // 打的先后：并行的按测试表的先后，再是 @serial 的
+    run_order: []const usize = &.{}, // 并行的那些按什么先后跑（上次慢的先：LPT，免得慢的排到最后拖着收尾）；打的照旧按 order
     parallel: usize, // order 的前这么多个并行跑
     next: usize = 0, // 下一个要拿的并行的（原子地加）
     printed: usize = 0, // order 里打到哪了
@@ -347,17 +348,61 @@ const Runner = struct {
         }
     }
 
-    // 线程池里的一个：一个个拿并行的跑，拿完了就走
+    // 线程池里的一个：一个个拿并行的跑（按 run_order：上次慢的先），拿完了就走
     fn work(self: *Runner) void {
         while (true) {
             const k = #atomic_rmw(&self.next, .add, 1, .seq_cst);
             if (k >= self.parallel) return;
-            const j = &self.jobs[self.order[k]];
+            const j = &self.jobs[self.run_order[k]];
             self.run(j);
             self.finish(j);
         }
     }
 };
+
+// 上次各测试的用时：一行“毫秒<TAB>名字”；没有、读不了的是空的
+fn load_times(a: mem.Allocator, path: []const u8) HashMap([]const u8, u64) {
+    var out: HashMap([]const u8, u64) = .{};
+    if (path.len == 0) return out;
+    const text = fs.read_file(fs.blocking(), a, path) catch return out;
+    var lines = text.split("\n");
+    while (lines.next()) |line| {
+        const tab = line.index_of("\t") ?? continue;
+        const ms = fmt.parse_int(u64, line[0..tab], 10) catch continue;
+        out.put(a, line[tab + 1 ..], ms); // 名字指着 text：text 跟着表一起放（free_times）
+    }
+    return out;
+}
+
+const Timed = struct { job: usize, ms: u64 };
+
+// 并行的那些按上次的用时从长到短排（没记过的当最长的、排最前，同 test-cases）；@serial 的照旧在最后。返回新分配的先后
+fn longest_first(a: mem.Allocator, jobs: []const Job, order: []const usize, parallel: usize, times_path: []const u8) []usize {
+    const out = mem.dupe(a, usize, order);
+    if (times_path.len == 0 or parallel < 2) return out;
+    var times = load_times(a, times_path);
+    defer times.deinit(a);
+    const xs = mem.alloc(a, Timed, parallel);
+    defer mem.free(a, xs);
+    for k, i in order[0..parallel], [0..) { xs[i] = .{ .job = k, .ms = times.get(jobs[k].name) ?? 0xffffffffffffffff }; }
+    xs.sort_stable(a, |x, y| => x.ms > y.ms);
+    for x, i in xs, [0..) { out[i] = x.job; }
+    return out;
+}
+
+// 这次的用时写回去（整个文件换掉：只留这次跑了的）
+fn save_times(a: mem.Allocator, path: []const u8, jobs: []const Job) void {
+    var text: RawList(u8) = .{};
+    defer text.deinit(a);
+    for j in jobs {
+        if (!j.done) continue;
+        var buf: [32]u8 = undefined;
+        text.append_slice(a, fmt.buf_print(&buf, $"{#max(j.ms, 0) as u64}\t") catch continue);
+        text.append_slice(a, j.name);
+        text.push(a, '\n');
+    }
+    fs.write_atomic(fs.blocking(), a, path, text.items) catch {};
+}
 
 // 一个测试事件；t 不空时带位置，ms 不小于 0 时带用时
 fn event(kind: []const u8, name: []const u8, t: ?*const Test, ms: f64) void {
@@ -416,6 +461,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var by_tag = TagFilter{};
     defer by_tag.deinit(a);
     var threads: usize = 0;
+    var times_path: []const u8 = ""; // 上次各测试用了多久（basalt test 给的 --times-file）
     var timeout_s: u64 = 0;
     if (process.env_var(a, "BASALT_TEST_TIMEOUT") catch null) |v| {
         timeout_s = fmt.parse_int(u64, v, 10) catch 0;
@@ -433,6 +479,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             bless = true;
         } else if (arg.starts_with("--test-threads=")) {
             threads = fmt.parse_int(usize, arg["--test-threads=".len..], 10) catch 0;
+        } else if (arg.starts_with("--times-file=")) {
+            times_path = arg["--times-file=".len..];
         } else if (arg.starts_with("--timeout=")) {
             timeout_s = fmt.parse_int(u64, arg["--timeout=".len..], 10) catch 0;
         } else if (!arg.starts_with("--")) {
@@ -486,7 +534,9 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             n += 1;
         }
     }
-    var r = Runner{ .jobs = jobs.items, .order, .parallel, .json = as_json, .error_names, .timeout_s };
+    const run_order = longest_first(a, jobs.items, order, parallel, times_path);
+    defer mem.free(a, run_order);
+    var r = Runner{ .jobs = jobs.items, .order, .run_order, .parallel, .json = as_json, .error_names, .timeout_s };
     const debugging = bs_debugger_present();
     if (debugging) threads = 1; // 调试器挂着：断点、单步都在主线程上
     var dog: ?thread.Thread(void) = if (debugging) null else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
@@ -507,6 +557,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     #atomic_store(&r.stop, true, .release);
     if (dog) |*d| d.join();
+    if (times_path.len != 0) save_times(a, times_path, jobs.items);
     const w = io.stdout();
     if (as_json) {
         w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n") catch {};
