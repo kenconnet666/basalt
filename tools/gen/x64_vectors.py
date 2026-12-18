@@ -175,7 +175,7 @@ ATT_CASES = [
         'ret', 'ud2', 'int3', 'pause', 'cpuid', 'xgetbv', 'rdtsc', 'fninit', 'syscall', 'mfence', 'cqto', 'rep movsb', 'rep stosb',
         'fnstcw 4(%rsp)', 'fldcw 4(%rsp)', 'stmxcsr (%rsp)', 'ldmxcsr 8(%rsp)', 'callq *%r12', 'jmpq *%rax', 'callq *8(%rax)',
         'callq bs_linux_start', 'jmp memcpy', 'movups %xmm6, 0(%rsp)', 'movups 16(%rsp), %xmm15', 'movaps %xmm7, -32(%rbp)',
-        'movdqu (%rax), %xmm1', 'pushq 0x08(%r10)', 'popq (%rsp)',
+        'movdqu (%rax), %xmm1', 'pushq 0x08(%r10)', 'popq (%rsp)', 'pushq $0', 'pushq $-1', 'pushq $0x12345', 'leaq 0(%rip), %rax', 'movq 16(%rip), %rcx',
     ]),
 ]
 

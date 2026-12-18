@@ -283,8 +283,7 @@ pub const Assembler = struct {
             if (k == 0) {
                 if (p.len == 0) continue;
                 if (p == "%rip") {
-                    const s = symbol ?? return self.fail("rip-relative without a symbol", t);
-                    m.symbol = self.symbol(s);
+                    if (symbol) |s| m.symbol = self.symbol(s) else m.rip = true; // 0(%rip)：下一条指令的地址
                     return m;
                 }
                 const r = register(strip_percent(p)) ?? return self.fail("bad base register", t);
@@ -449,11 +448,12 @@ pub const Assembler = struct {
             self.a.lea(ops[1].reg.n as Reg, ops[0].mem);
             return;
         }
-        if (base == "push" or base == "pop") { // 64 位的寄存器或者内存（pushq 8(%r10)：FF /6、popq：8F /0）
+        if (base == "push" or base == "pop") { // 64 位的寄存器或者内存（pushq 8(%r10)：FF /6、popq：8F /0）、push 立即数（pushq $0）
             if (ops.len != 1 or w != .q) return self.fail("push / pop a 64-bit operand", line);
             switch (ops[0]) {
                 .reg => |r| if (base == "push") self.a.push(r.n as Reg) else self.a.pop(r.n as Reg),
                 .mem => |m| if (base == "push") self.a.op_mem(&.{0xFF}, 6, m) else self.a.op_mem(&.{0x8F}, 0, m),
+                .imm => |v| if (base == "push") self.a.push_imm(try self.imm32(v, line)) else return self.fail("pop to an immediate", line),
                 else => return self.fail("push / pop a 64-bit operand", line),
             }
             return;
@@ -847,7 +847,7 @@ test "x64 汇编器：传送和地址" {
     try #expect(assembles("leaq 24(%rsp), %rcx", &.{ 0x48, 0x8d, 0x4c, 0x24, 0x18 }));
     try #expect(assembles("leaq (%rsi,%rcx), %r11", &.{ 0x4c, 0x8d, 0x1c, 0x0e }));
     try #expect(assembles("leaq _tls_used(%rip), %rax", &.{ 0x48, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00 }));
-    try #expect(assembles("pushq %rbp", &.{0x55}));
+    try #expect(assembles("pushq %rbp", &.{ 0x55 }));
     try #expect(assembles("pushq %r12", &.{ 0x41, 0x54 }));
     try #expect(assembles("popq %r15", &.{ 0x41, 0x5f }));
     try #expect(assembles("movzbl %sil, %eax", &.{ 0x40, 0x0f, 0xb6, 0xc6 }));
@@ -898,9 +898,9 @@ test "x64 汇编器：算术和位运算" {
 }
 
 test "x64 汇编器：固定的和别的" {
-    try #expect(assembles("ret", &.{0xc3}));
+    try #expect(assembles("ret", &.{ 0xc3 }));
     try #expect(assembles("ud2", &.{ 0x0f, 0x0b }));
-    try #expect(assembles("int3", &.{0xcc}));
+    try #expect(assembles("int3", &.{ 0xcc }));
     try #expect(assembles("pause", &.{ 0xf3, 0x90 }));
     try #expect(assembles("cpuid", &.{ 0x0f, 0xa2 }));
     try #expect(assembles("xgetbv", &.{ 0x0f, 0x01, 0xd0 }));
@@ -926,4 +926,9 @@ test "x64 汇编器：固定的和别的" {
     try #expect(assembles("movdqu (%rax), %xmm1", &.{ 0xf3, 0x0f, 0x6f, 0x08 }));
     try #expect(assembles("pushq 0x08(%r10)", &.{ 0x41, 0xff, 0x72, 0x08 }));
     try #expect(assembles("popq (%rsp)", &.{ 0x8f, 0x04, 0x24 }));
+    try #expect(assembles("pushq $0", &.{ 0x6a, 0x00 }));
+    try #expect(assembles("pushq $-1", &.{ 0x6a, 0xff }));
+    try #expect(assembles("pushq $0x12345", &.{ 0x68, 0x45, 0x23, 0x01, 0x00 }));
+    try #expect(assembles("leaq 0(%rip), %rax", &.{ 0x48, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00 }));
+    try #expect(assembles("movq 16(%rip), %rcx", &.{ 0x48, 0x8b, 0x0d, 0x10, 0x00, 0x00, 0x00 }));
 }
