@@ -102,11 +102,11 @@ fn perf_errors(xs: []f32, p: *f32) void {
 fn where_errors(x: #Vector(4, f32), n: f32) f32 {
     var y = x;
     var k: f32 = 0;
-    #where (x > y) {
+    #where(x > y) {
         k = 1; // #error(S002): an assignment goes to a vector of 4 lanes
         return k; // #error(S002): inside '#where' go assignments
     }
-    #where (n > 0) { // #error(S002): the mask of '#where' is a bool vector
+    #where(n > 0) { // #error(S002): the mask of '#where' is a bool vector
         y = x;
     }
     return n;

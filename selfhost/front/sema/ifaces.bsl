@@ -12,9 +12,9 @@ import .code_index;
 
 // ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
 
-// 接口方法的签名，Self 换成 t、关联类型换成 t 里同名的（在声明它的模块里查名字）
+// 接口方法的签名，Self 换成 t、关联类型换成 t 里同名的（在声明它的模块里查名字；绑了的照绑的）
 pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, t: *Type) *Type {
-    const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
+    const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it, .env = it.env };
     const tt = w.types;
     var ps = List(*Type).init(w.a);
     defer ps.deinit();
@@ -51,7 +51,13 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
     const w = b.x.c.w;
     const nd = t.named();
     for a in it.assoc.items { // 先查关联的：方法的签名里要用
-        if (nd == null or type_member(w, t, a) == null) return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no 'pub const {a}'");
+        const m = (if (nd != null) type_member(w, t, a) else null) ?? return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no 'pub const {a}'");
+        const want = (if (it.env) |e| e.get(a) else null) ?? continue; // 绑了的：要正好是它
+        const have = if (m.kind == .type) m.ty else null;
+        if (want != .ty or have != want.ty) {
+            const shown = if (have) |h| tname(b, h) else "not a type";
+            return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: its {a} is {shown}");
+        }
     }
     if (nd != null) named_ready(w, t); // @derive 合成的运算符
     for m in it.methods.items {
@@ -100,7 +106,10 @@ fn mentions_self(n0: ?*ast.Node) bool {
 
 // 能不能当运行时的接口值：方法只能收 *Self / *const Self，别处不能有 Self，不能是泛型的，不带关联类型；不能时给说明
 fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
-    if (it.assoc.items.len != 0) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: it has associated types or constants");
+    for a in it.assoc.items {
+        const bound = if (it.env) |e| e.contains(a) else false;
+        if (!bound) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: bind its associated '{a}' first, e.g. '{it.display}(.{{ .{a} = u32 }})'");
+    }
     for m in it.methods.items {
         const f = m.decl;
         const p0 = if (f.params.len != 0) f.params[0].ty else null;

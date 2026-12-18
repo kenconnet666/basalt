@@ -26,6 +26,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         if (is_err(t)) return call_failed(b, n, c);
         return type_value(b, t, n.span);
     }
+    if (interface_callee(b.ctx(), c.callee)) |it| { // Iter(.{ .Item = u32 })：绑了关联类型的接口当值
+        const t = bind_interface(b.ctx(), it, c.args, n.span);
+        if (is_err(t)) return call_failed(b, n, c);
+        return type_value(b, t, n.span);
+    }
     switch (c.callee.data) {
         .ident => |name| {
             if (b.paste) |pf| { // fn 的体里调了交过来的块
@@ -525,20 +530,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
         }
         if (p.is_comptime) {
-            const e = ct_value(b, check(b, a, want));
-            switch (e.data) {
-                .int => |v| fixed[i] = .{ .int = .{ .v = v as i128, .ty = e.ty } },
-                .bool_ => |v| fixed[i] = .{ .bool_ = v },
-                .str => |v| fixed[i] = .{ .str = .{ .text = v, .at = e.span } },
-                else => {
-                    if (is_err(e.ty)) return error_expr(b, n.span);
-                    if (!(is_constant(e) and const_key(b.al(), e) != null)) {
-                        rep(b, "S019", a.span, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
-                        return error_expr(b, n.span);
-                    }
-                    fixed[i] = .{ .expr = e }; // 常量的结构体、数组：按渲染出的键分实例
-                },
-            }
+            fixed[i] = comptime_arg(b, ct_value(b, check(b, a, want)), a.span) ?? return error_expr(b, n.span);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;
         }
@@ -551,6 +543,29 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
             if (e.data == .make_closure and (a.data == .ident or a.data == .field) and p.ty.!.data != .infer_type) recheck[i] = true;
         }
+    }
+    // 没给的编译期参数：默认值照参数的类型在模板里算（模板所在的模块、带着前面的绑定和已经能从实参推出来的 $T：
+    // `comptime n: usize = #size_of(T)`）；没有默认值的报缺参数（以前不报，实例里读到的是没定的值）
+    if (c.args.len + first < np) {
+        var vars: RawList([]const u8) = .{};
+        defer vars.deinit(b.al());
+        for p in f.params { infer_vars(p.ty, &vars, b.al()); }
+        for p, i in f.params, [0..) {
+            if (checked[i]) |e| infer(b, p.ty, e.ty, tpl_env, vars.items);
+        }
+    }
+    for i in [c.args.len + first .. np) {
+        const p = f.params[i];
+        if (!p.is_comptime) continue;
+        const dv = p.value ?? {
+            rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
+            return error_expr(b, n.span);
+        };
+        const pt = resolve_type(tpl, p.ty);
+        if (is_err(pt)) return error_expr(b, n.span);
+        const e = param_default(tpl, pt, dv) ?? return error_expr(b, n.span);
+        fixed[i] = comptime_arg(b, e, dv.span) ?? return error_expr(b, n.span);
+        tpl_env.put(b.al(), p.name, fixed[i].!);
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return error_expr(b, n.span);
     const sig = inst.ty ?? return error_expr(b, n.span);
@@ -589,6 +604,24 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } });
+}
+
+// 编译期参数的值（实参或者默认值，已经折过）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
+// 不是的报 S019，报过错的给 null
+fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
+    switch (e.data) {
+        .int => |v| return .{ .int = .{ .v = v as i128, .ty = e.ty } },
+        .bool_ => |v| return .{ .bool_ = v },
+        .str => |v| return .{ .str = .{ .text = v, .at = e.span } },
+        else => {
+            if (is_err(e.ty)) return null;
+            if (!(is_constant(e) and const_key(b.al(), e) != null)) {
+                rep(b, "S019", at, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
+                return null;
+            }
+            return .{ .expr = e };
+        },
+    }
 }
 
 // 没有运行时实参的 fn 实例、体走下去就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
