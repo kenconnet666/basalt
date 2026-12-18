@@ -13,6 +13,7 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.bir.inline as birinline;
 import basalt.bir.cse as bircse;
+import basalt.bir.thread as birthread;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
@@ -40,7 +41,7 @@ pub fn callee_symbol(a: mem.Allocator, f: *hir.Function) []const u8 {
 pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, why: *[]const u8) !void {
     const al = arena.allocator();
     const name = callee_symbol(al, f);
-    if (!inlined(arena, env, w, f, cover, name)) { // 内联以后收不了的（抄进来的里面有收不了的指令）不内联再来
+    if (!optimized(arena, env, w, f, cover, name)) { // 优化以后收不了的（抄进来的里面有收不了的指令）不优化再来
         var bf = try lowered(al, env, w, f, cover, why);
         var culprit: ?ir.Id = null;
         const order = birverify.verify(&bf, &culprit) catch {
@@ -62,13 +63,15 @@ fn lowered(al: mem.Allocator, env: Env, w: *World, f: *hir.Function, cover: bool
     };
 }
 
-// release 档：小的直接调用抄进来再选指令；没开、没有能抄的、抄完收不了的给 false
-fn inlined(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, name: []const u8) bool {
+// release 档：小的直接调用抄进来（bir/inline.bsl）、跳转穿过空块（bir/thread.bsl）再选指令；没开、什么都没改、改完收不了的给 false
+fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, name: []const u8) bool {
     const body = env.inline_body ?? return false;
     const al = arena.allocator();
     var why: []const u8 = "";
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
-    if (!birinline.run(&bf, |c| => body(env.ctx, c), .{})) return false;
+    const inlined = birinline.run(&bf, |c| => body(env.ctx, c), .{});
+    const threaded = birthread.run(&bf);
+    if (!inlined and !threaded) return false;
     var culprit: ?ir.Id = null;
     const order = birverify.verify(&bf, &culprit) catch |e| {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-unverified: {f.symbol}: {#error_name(e)} at {culprit ?? 0}"));

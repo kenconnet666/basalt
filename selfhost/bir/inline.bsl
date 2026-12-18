@@ -7,7 +7,8 @@ import std.core.mem;
 import std.core.collections.{RawList};
 import basalt.front.hir;
 import .ir;
-import .ir.{Id, Op, Term, Edge, Case, Call};
+import .remap;
+import .ir.{Id, Term};
 
 // 默认值量过（release 的编译器 check selfhost）：被调至多 96 个值、两层、不限增长时 24.9 MB、2.82 s；
 // 现在这组 16.7 MB、2.81 s；被调至多 16 个值时 15.6 MB 但 3.23 s（热的小函数也抄不进来了）
@@ -166,12 +167,12 @@ fn splice(f: *ir.Function, b: Id, i: usize, id: Id, callee: *hir.Function, g: *c
             m[x] = m[y];
         }
     }
-    for k in [first..f.values.items.len) { f.values.items[k].op = remap(a, f.values.items[k].op, m); }
+    for k in [first..f.values.items.len) { f.values.items[k].op = remap.op(a, f.values.items[k].op, m); }
     for blk, j in g.blocks.items, [0..) {
         var end = remap_term(a, blk.end, m, bm, cont);
         if (blk.end is .tail c) { // 尾调用：抄进来就是普通的调用，结果带到后半截
             const v = f.values.items.len;
-            f.values.push(a, .{ .ty = g.ret, .span = blk.span, .op = .{ .call = remap_call(a, c, m) }, .scope = scope_of(root, blk.scope), .fast = false });
+            f.values.push(a, .{ .ty = g.ret, .span = blk.span, .op = .{ .call = remap.call(a, c, m) }, .scope = scope_of(root, blk.scope), .fast = false });
             f.blocks.items[bm[j]].body.push(a, v);
             end = if (returns) .{ .jump = .{ .target = cont, .args = one(a, v) } } else .{ .jump = .{ .target = cont } };
         }
@@ -201,130 +202,12 @@ fn one(a: mem.Allocator, v: Id) []const Id {
     return out;
 }
 
-fn ids(a: mem.Allocator, xs: []const Id, m: []const Id) []const Id {
-    const out = mem.alloc(a, Id, xs.len);
-    for x, i in xs, [0..) { out[i] = m[x]; }
-    return out;
-}
-
-fn remap_call(a: mem.Allocator, c0: Call, m: []const Id) Call {
-    var c = c0;
-    switch (c.target) {
-        .direct => {},
-        .indirect => |*x| x.* = m[x.*],
-        .closure => |*x| x.* = m[x.*],
-        .method => |*x| x.receiver = m[x.receiver],
-    }
-    c.args = ids(a, c.args, m);
-    return c;
-}
-
-// 一条指令的操作数换成抄本里的号（同 ir.operands 列的那些）
-fn remap(a: mem.Allocator, op0: Op, m: []const Id) Op {
-    var op = op0;
-    switch (op) {
-        .param, .int, .float_bits, .bool_, .bytes, .static_slice, .layout, .count, .none, .unit, .uninitialized, .poison, .error_name, .trace, .fn_ref => {},
-        .ref, .load, .len, .array_len, .ptr, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .closure_ctx, .freeze, .assume_zero_end,
-        .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .array_vector, .bool_to_int, .error_number, .enum_name, .some, .has, .has_at,
-        .array_view, .tag, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |*x| x.* = m[x.*],
-        .slot => |*x| if (x.init) |v| {
-            x.init = m[v];
-        },
-        .address => |*x| {
-            x.base = switch (x.base) {
-                .value => |v| .{ .value = m[v] },
-                .slot => |v| .{ .slot = m[v] },
-                .array => |v| .{ .array = m[v] },
-                .optional => |v| .{ .optional = m[v] },
-                .variant => |v| .{ .variant = .{ .parent = m[v.parent], .index = v.index } },
-                .global => x.base,
-            };
-            if (x.index) |k| x.index = m[k];
-        },
-        .atomic => |*x| x.args = ids(a, x.args, m),
-        .numeric => |*x| x.args = ids(a, x.args, m),
-        .intrinsic => |*x| x.args = ids(a, x.args, m),
-        .asm => |*x| x.args = ids(a, x.args, m),
-        .hash => |*x| {
-            x.input = m[x.input];
-            if (x.other) |o| x.other = m[o];
-        },
-        .store => |*x| {
-            x.address = m[x.address];
-            x.value = m[x.value];
-        },
-        .offset => |*x| {
-            x.base = m[x.base];
-            x.count = m[x.count];
-        },
-        .slice => |*x| {
-            x.base = m[x.base];
-            x.lo = m[x.lo];
-            if (x.hi) |h| x.hi = m[h];
-        },
-        .resize, .enum_cast, .unwrap => |*x| x.value = m[x.value],
-        .record, .array => |*xs| xs.* = ids(a, xs.*, m),
-        .array_item => |*x| {
-            x.base = m[x.base];
-            x.index = m[x.index];
-        },
-        .field => |*x| x.base = m[x.base],
-        .variant => |*x| if (x.value) |v| {
-            x.value = m[v];
-        },
-        .project => |*x| x.base = m[x.base],
-        .success => |*x| if (x.*) |v| {
-            x.* = m[v];
-        },
-        .assertion => |*x| x.ok = m[x.ok],
-        .same_len => |*x| {
-            x.first = m[x.first];
-            x.other = m[x.other];
-        },
-        .expect => |*x| x.cond = m[x.cond],
-        .binary => |*x| {
-            x.lhs = m[x.lhs];
-            x.rhs = m[x.rhs];
-        },
-        .unary => |*x| x.operand = m[x.operand],
-        .iface => |*x| x.context = m[x.context],
-        .closure => |*x| if (x.context) |c| {
-            x.context = m[c];
-        },
-        .call => |*x| x.* = remap_call(a, x.*, m),
-        .cmp => |*x| {
-            x.lhs = m[x.lhs];
-            x.rhs = m[x.rhs];
-        },
-        .bind => |*x| x.value = m[x.value],
-    }
-    return op;
-}
-
-fn cases(a: mem.Allocator, cs: []const Case, bm: []const Id) []const Case {
-    const out = mem.alloc(a, Case, cs.len);
-    for c, i in cs, [0..) {
-        out[i] = c;
-        out[i].target = bm[c.target];
-    }
-    return out;
-}
-
-fn edge(a: mem.Allocator, e: Edge, m: []const Id, bm: []const Id) Edge {
-    return .{ .target = bm[e.target], .args = ids(a, e.args, m), .latch = e.latch };
-}
-
 // 结尾：跳转的目标换成抄本里的块；ret 换成带着结果跳到后半截
 fn remap_term(a: mem.Allocator, t: Term, m: []const Id, bm: []const Id, cont: Id) Term {
     return switch (t) {
-        .jump => |e| .{ .jump = edge(a, e, m, bm) },
-        .branch => |br| .{ .branch = .{ .cond = m[br.cond], .yes = edge(a, br.yes, m, bm), .no = edge(a, br.no, m, bm), .cover = br.cover } },
-        .switch_ => |sw| .{ .switch_ = .{ .subject = m[sw.subject], .cases = cases(a, sw.cases, bm), .otherwise = bm[sw.otherwise], .otherwise_hint = sw.otherwise_hint } },
         .ret => |v| .{ .jump = .{ .target = cont, .args = one(a, m[v]) } },
         .ret_void => .{ .jump = .{ .target = cont } },
-        .panic => |v| .{ .panic = m[v] },
-        .panic_error => |v| .{ .panic_error = m[v] },
-        .call_exit => |c| .{ .call_exit = remap_call(a, c, m) },
-        .open, .missing_case, .unreachable_, .trap, .tail => t, // tail 由 splice 换成调用加跳转
+        .tail => t, // tail 由 splice 换成调用加跳转
+        else => remap.term(a, t, m, bm),
     };
 }
