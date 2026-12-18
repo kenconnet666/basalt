@@ -13,6 +13,7 @@ import std.core.collections.{ArenaList, ArenaMap};
 import std.io;
 import std.io.process;
 import std.core.time;
+import std.core.hash;
 import .archive;
 import .pdb;
 
@@ -870,8 +871,10 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     var h2: u64 = 0x2545f4914f6cdd1d;
     for path in objs {
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
-        h1 = #hash(.{ h1, data }); // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建）
-        h2 = #hash(.{ h2, h1, path });
+        // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
+        // 用固定的种子（#hash 的种子每个进程随机，以前每次链出来的 GUID 都不一样）
+        h1 = hash.rapidhash(data, h1);
+        h2 = hash.rapidhash(path, h2 ^ h1);
         try l.read(path, data);
     }
     mem.write(u64, l.guid[0..].ptr, h1, .little);
