@@ -21,7 +21,12 @@ pub const Symbol = struct {
     global: bool = true, // 本地的：字符串常量
     func: bool = true,
     weak: bool = false, // 按 COMDAT 去重的（几个模块各有一份，链接时留一份）
+    tls: bool = false, // 线程局部变量（ELF 的 STT_TLS）
+    exported: bool = false, // export 的：默认可见性（别的定义的全局符号是 hidden）
 };
+
+// 全局变量的调试信息（DWARF 的单元级变量、CodeView 的 S_GDATA32 这些）：符号、名字、类型（Module.types 的下标）、声明的位置
+pub const GlobalDebug = struct { symbol: u32, name: []const u8, type_index: u32, tls: bool, global: bool, file: []const u8, line: u32 };
 
 pub const text_section: u32 = 0;
 pub const rodata_section: u32 = 1; // 字符串常量
@@ -90,6 +95,7 @@ pub const Module = struct {
     fns: ArenaList(Fn),
     datas: ArenaList(DataSection),
     consts: ArenaMap(usize, u32), // 放进来的常量数组（按 HIR 表达式的地址，data.const_array）
+    globals_debug: ArenaList(GlobalDebug),
     types: ?Types = null, // 变量的类型（调试信息；第一次要时建）
 
     pub fn init(arena: *mem.Arena, windows: bool) Module {
@@ -105,6 +111,7 @@ pub const Module = struct {
             .fns = arena.list(Fn),
             .datas = arena.list(DataSection),
             .consts = arena.map(usize, u32),
+            .globals_debug = arena.list(GlobalDebug),
         };
     }
 
@@ -395,11 +402,11 @@ pub const Module = struct {
                     strtab.add(s.name);
                     strtab.byte(0);
                 }
-                const kind: u8 = if (!s.defined) 0 else if (s.func) 2 else 1; // STT_NOTYPE / FUNC / OBJECT
+                const kind: u8 = if (s.tls) 6 else if (!s.defined) 0 else if (s.func) 2 else 1; // STT_TLS / NOTYPE / FUNC / OBJECT
                 const bind: u8 = if (s.weak) 2 else if (s.global) 1 else 0;
                 symtab.dword(name);
                 symtab.byte((bind << 4) | kind);
-                symtab.byte(if (s.global and s.defined) 2 else 0); // 定义的全局符号：STV_HIDDEN（同 LLVM 那边的 own_symbol）
+                symtab.byte(if (s.global and s.defined and !s.exported) 2 else 0); // 定义的全局符号：STV_HIDDEN（同 LLVM 那边的 own_symbol；export 的不是）
                 symtab.word(if (!s.defined) 0 else if (s.section == text_section) #trunc(u16, text) else if (s.section == rodata_section) #trunc(u16, rodata) else #trunc(u16, data_index[s.section - 2]));
                 symtab.qword(s.value);
                 symtab.qword(s.size);
@@ -453,8 +460,14 @@ pub const Module = struct {
                     .abbrev => section_index[1],
                     .line => section_index[2],
                     .loclists => section_index[3],
+                    .symbol, .tls_symbol => index[r.symbol], // 全局变量的地址 / 线程局部变量的 DTPOFF
                 };
-                rela_entry(if (r.section == .info) &info_rel else &line_rel, r.offset as u64, sym, if (r.target == .text) 1 else 10, r.addend as i64);
+                const kind: u32 = switch (r.target) {
+                    .text, .symbol => 1, // R_X86_64_64
+                    .tls_symbol => 17, // R_X86_64_DTPOFF64
+                    else => 10, // R_X86_64_32
+                };
+                rela_entry(if (r.section == .info) &info_rel else &line_rel, r.offset as u64, sym, kind, r.addend as i64);
             }
             _ = add_section(&secs, .{ .name = ".rela.debug_info", .body = info_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = info, .entry = 24 });
             _ = add_section(&secs, .{ .name = ".rela.debug_line", .body = line_rel.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = line, .entry = 24 });
@@ -565,7 +578,10 @@ pub const Module = struct {
             rows.push(.{ .addr = (f.start + f.size) as u64, .line = 0, .end_sequence = true });
         }
         const types: []const dw.Type = if (self.types) |*t| t.items() else &.{};
-        const unit = dw.Unit{ .name = if (files.len() != 0) files.items()[0].name else "?", .files = files.items(), .types, .funcs = funcs.items(), .rows = rows.items() };
+        // 全局变量（data.define_global 记下的）：地址按符号重定位（线程局部的是 DTPOFF）
+        var globals = self.arena.list(dw.Global);
+        for gd in self.globals_debug.items() { globals.push(.{ .name = gd.name, .type_index = gd.type_index, .external = gd.global, .tls = gd.tls, .symbol = gd.symbol, .file = file_id(&files, &file_ids, gd.file), .line = gd.line }); }
+        const unit = dw.Unit{ .name = if (files.len() != 0) files.items()[0].name else "?", .files = files.items(), .types, .funcs = funcs.items(), .rows = rows.items(), .globals = globals.items() };
         return dw.encode_relocatable(a, &unit, refs) catch null;
     }
 
@@ -725,7 +741,10 @@ pub const Module = struct {
         }
         // 数据节：地址（ADDR64）的加数写在原处；字符串常量按 .rdata 的节符号加偏移
         for d in self.datas.items() {
-            const body = mem.dupe(a, u8, d.bytes.items());
+            // COFF 没有未初始化的线程局部数据：全 0 的也写成 .tls$ 里的 0（未初始化的节 lld 排在 _tls_end 之后，线程的模板里就没有它们）
+            const tls_zero = d.kind == .tbss;
+            const body = if (tls_zero) mem.alloc(a, u8, d.size as usize) else mem.dupe(a, u8, d.bytes.items());
+            if (tls_zero) mem.set(body, 0);
             var dr = Buf.init(self.arena);
             var dr_n: u32 = 0;
             for r in d.relocs.items() {
@@ -738,8 +757,8 @@ pub const Module = struct {
             }
             const base: u32 = switch (d.kind) {
                 .rodata, .relro => 0x40000040, // 初始化的数据、可读
-                .data, .tdata => 0xC0000040, // 初始化的数据、可读写
-                .bss, .tbss => 0xC0000080, // 未初始化的数据、可读写
+                .data, .tdata, .tbss => 0xC0000040, // 初始化的数据、可读写
+                .bss => 0xC0000080, // 未初始化的数据、可读写
             };
             var log: u32 = 0;
             while (((1 as u32) << (log as u5)) < d.alignment) log += 1;
@@ -749,7 +768,7 @@ pub const Module = struct {
                 .bss => ".bss",
                 .tdata, .tbss => ".tls$",
             };
-            secs.push(.{ .name, .body = if (d.zero()) "" else body, .size = d.length(), .flags = base | ((log + 1) << 20) | (if (d.comdat != null) 0x1000 else 0), .relocs = dr.data(), .reloc_count = dr_n, .comdat = d.comdat != null });
+            secs.push(.{ .name, .body = if (d.zero() and !tls_zero) "" else body, .size = d.length(), .flags = base | ((log + 1) << 20) | (if (d.comdat != null) 0x1000 else 0), .relocs = dr.data(), .reloc_count = dr_n, .comdat = d.comdat != null });
         }
         // 符号表和字符串表
         var symtab = Buf.init(self.arena);
@@ -1027,6 +1046,21 @@ pub const Module = struct {
             }
             o.word(2);
             o.word(0x0006); // S_END
+        }
+        // 全局变量：S_GDATA32 / S_LDATA32（线程局部的 S_GTHREAD32 / S_LTHREAD32）：类型、偏移（SECREL）、节（SECTION）、名字
+        for gd in self.globals_debug.items() {
+            const start = o.pos();
+            o.word(0);
+            o.word(if (gd.tls) (if (gd.global) 0x1113 else 0x1112) else if (gd.global) 0x110D else 0x110C);
+            o.dword(if (gd.type_index < type_index.len) type_index[gd.type_index] else 0);
+            cv_reloc(rel, rel_n, o.pos(), index[gd.symbol], 0xB);
+            o.dword(0);
+            cv_reloc(rel, rel_n, o.pos(), index[gd.symbol], 0xA);
+            o.word(0);
+            o.add(gd.name);
+            o.byte(0);
+            o.pad(4);
+            mem.write(u16, o.data().ptr + start, #trunc(u16, o.pos() - start - 2), .little);
         }
         cv_end(&o, syms_at);
         // 行号：每个函数一段

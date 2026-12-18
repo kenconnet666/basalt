@@ -30,6 +30,9 @@ pub const enc_float: u8 = 4;
 pub const enc_signed: u8 = 5;
 pub const enc_unsigned: u8 = 7;
 
+// 单元级的变量（全局变量）：地址由调用方按符号重定位（Fixup 的 symbol / tls_symbol，symbol 原样带回去）
+pub const Global = struct { name: []const u8, type_index: u32 = 0, external: bool = true, tls: bool = false, symbol: u32 = 0, file: u32 = 0, line: u32 = 0 };
+
 pub const Unit = struct {
     producer: []const u8 = "basalt",
     name: []const u8, // 主源文件
@@ -38,6 +41,7 @@ pub const Unit = struct {
     files: []const File = &.{}, // 文件表（DWARF 5：0 号是主源文件）
     types: []const BaseType = &.{}, // 基本类型（变量的类型指到这里）
     funcs: []const Func = &.{},
+    globals: []const Global = &.{},
     rows: []const Row = &.{}, // 按地址排好；一段连续的代码以 end_sequence 结尾
 };
 
@@ -117,11 +121,12 @@ fn attr(o: *RawList(u8), a: mem.Allocator, at: u8, form: u8) void {
 // 跨节引用不能只写零。链接多个对象时每个单元的缩写表和行表都会有各自的新起点。
 pub const Fixup = struct {
     pub const Section = enum { info, line };
-    pub const Target = enum { text, abbrev, line, loclists };
+    pub const Target = enum { text, abbrev, line, loclists, symbol, tls_symbol }; // symbol：全局变量的地址；tls_symbol：线程局部变量的 DTPOFF
     section: Section,
     offset: usize,
     target: Target,
     addend: u64 = 0,
+    symbol: u32 = 0, // target 是 symbol / tls_symbol 时：Global.symbol
 };
 
 // 无返回类型的函数保留原缩写 2 / 4。16 / 17 带结果类型，引用与变量共用的类型表。
@@ -272,6 +277,16 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     attr(&abbrev, a, at_name, form_string);
     attr(&abbrev, a, at_low_pc, form_addr);
     attr(&abbrev, a, 0, 0);
+    uleb(&abbrev, a, 23); // 单元级的变量（全局变量）
+    uleb(&abbrev, a, tag_variable);
+    b(&abbrev, a, 0);
+    attr(&abbrev, a, at_name, form_string);
+    attr(&abbrev, a, at_type, form_ref4);
+    attr(&abbrev, a, at_decl_file, form_udata);
+    attr(&abbrev, a, at_decl_line, form_udata);
+    attr(&abbrev, a, 0x3f, 0x0b); // DW_AT_external, DW_FORM_data1
+    attr(&abbrev, a, at_location, form_exprloc);
+    attr(&abbrev, a, 0, 0);
     b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -320,6 +335,21 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     var lists: RawList(u8) = .{};
     errdefer lists.deinit(a);
     info.append_slice(a, tb.items);
+    // 全局变量：DW_OP_addr 符号；线程局部的 DW_OP_const8u DTPOFF、DW_OP_form_tls_address
+    for g in u.globals {
+        if (g.type_index >= type_at.items.len) return error.invalid_type;
+        uleb(&info, a, 23);
+        cstr(&info, a, g.name);
+        put(&info, a, u32, type_at.items[g.type_index]);
+        uleb(&info, a, g.file);
+        uleb(&info, a, g.line);
+        b(&info, a, if (g.external) 1 else 0);
+        uleb(&info, a, if (g.tls) 10 else 9);
+        b(&info, a, if (g.tls) 0x0e else 0x03);
+        if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.items.len, .target = if (g.tls) .tls_symbol else .symbol, .symbol = g.symbol });
+        put(&info, a, u64, 0);
+        if (g.tls) b(&info, a, 0x9b);
+    }
     for f in u.funcs {
         var origins = List(u32).init(a);
         defer origins.deinit();

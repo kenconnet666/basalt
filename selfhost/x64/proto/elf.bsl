@@ -142,7 +142,7 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         return if (err == error.invalid_range or err == error.invalid_type) error.invalid_object else error.out_of_memory;
     };
     for r in refs.items {
-        const target: u32 = switch (r.target) { .text => 1, .abbrev => 2, .line => 3, .loclists => 4 };
+        const target: u32 = switch (r.target) { .text => 1, .abbrev => 2, .line => 3, .loclists => 4, .symbol, .tls_symbol => unreachable }; // 原型不写全局变量
         // R_X86_64_64 写运行地址，R_X86_64_32 写合并后调试段的节内偏移。
         try rela(if (r.section == .info) info_rel else line_rel, r.offset, target, if (r.target == .text) 1 else 10, r.addend as i64);
     }
