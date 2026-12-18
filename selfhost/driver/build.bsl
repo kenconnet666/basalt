@@ -413,7 +413,7 @@ const Builder = struct {
         };
         // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-        self.thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
+        self.thin = opts.release and !own_backend(opts) and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
@@ -472,9 +472,7 @@ const Builder = struct {
         }
         self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) return true;
-        // 自己的后端：先只在 debug 档、x86_64 的 Linux 上（COFF 的写出还没做），热重载、插桩的照旧
-        // 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
-        const x64 = opts.x64 and !opts.release and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
+        const x64 = own_backend(opts);
         var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
@@ -1072,7 +1070,7 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
     var count: u32 = 0;
     var why: []const u8 = "";
     work.tr.begin(al, "emit x64", "");
-    const done = x64unit.emit(&xarena, work.w, unit, .{ .checks = true, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches }, &xmod, &count, &why);
+    const done = x64unit.emit(&xarena, work.w, unit, .{ .checks = !opts.release, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches }, &xmod, &count, &why);
     work.tr.end();
     done catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
@@ -1085,6 +1083,12 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
         return null;
     };
     return xo;
+}
+
+// 自己的后端（toolchain.md 第 3 节的 ⑤⑧）：x86_64 的 Linux、Windows 上 debug 档默认走它，release 档写明 --backend=x64 才走（还没有优化，默认照旧 LLVM 的 O2 + ThinLTO）；
+// 插桩的（覆盖率、消毒器、模糊测试）、热重载、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
+fn own_backend(opts: Options) bool {
+    return opts.x64 and (!opts.release or opts.x64_report) and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。

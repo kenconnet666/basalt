@@ -3034,7 +3034,16 @@ pub const Sel = struct {
                         self.a.alu_rr(.cmp, .q, .rax, .rcx);
                         self.a.jcc(.e, self.blocks[c.target]);
                     }
-                    if (c.ranges.len != 0) return self.no("switch ranges");
+                    for r in c.ranges { // 闭区间 [lo, hi]：x - lo 按无符号不超过 hi - lo（rax 已按自己的符号扩到 64 位，两头按 64 位回绕一样对）
+                        const lo = #bit_cast(i64, #trunc(u64, #bit_cast(u512, r.lo)));
+                        const hi = #bit_cast(i64, #trunc(u64, #bit_cast(u512, r.hi)));
+                        self.a.mov_rr(.q, .rcx, .rax);
+                        self.a.mov_ri(.q, .rdx, lo);
+                        self.a.alu_rr(.sub, .q, .rcx, .rdx);
+                        self.a.mov_ri(.q, .rdx, hi -% lo);
+                        self.a.alu_rr(.cmp, .q, .rcx, .rdx);
+                        self.a.jcc(.be, self.blocks[c.target]);
+                    }
                 }
                 self.a.jmp(self.blocks[sw.otherwise]);
             },

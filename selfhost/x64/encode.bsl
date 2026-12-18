@@ -105,6 +105,7 @@ pub const Mem = struct {
     scale: u8 = 1,
     disp: i32 = 0,
     symbol: ?u32 = null,
+    rip: bool = false, // [rip + disp32]，不带符号（汇编器的 0(%rip)：下一条指令的地址加 disp）
     seg: u8 = 0, // 段前缀（0x64 fs、0x65 gs；0 是没有）：汇编器认 %gs:0x20 这样的写法
 
     pub fn at(base: Reg, disp: i32) Mem {
@@ -223,6 +224,11 @@ pub const Asm = struct {
             self.byte(0x05 | r);
             self.relocs.push(.{ .offset = self.pos(), .symbol = sym, .kind = .pc32, .addend = (m.disp as i64) - 4 - (trailing as i64) });
             self.dword(0);
+            return;
+        }
+        if (m.rip) {
+            self.byte(0x05 | r);
+            self.dword(#bit_cast(u32, m.disp));
             return;
         }
         const disp = m.disp;
@@ -367,6 +373,17 @@ pub const Asm = struct {
     pub fn push(self: *Asm, r: Reg) void {
         self.rex(false, 0, 0, r as u8, false);
         self.byte(0x50 + r.low());
+    }
+
+    // push 立即数（按符号扩到 64 位）：装得进 8 位的 6A ib，不然 68 id
+    pub fn push_imm(self: *Asm, v: i32) void {
+        if (v >= -128 and v <= 127) {
+            self.byte(0x6A);
+            self.byte(#trunc(u8, #bit_cast(u32, v)));
+        } else {
+            self.byte(0x68);
+            self.dword(#bit_cast(u32, v));
+        }
     }
 
     pub fn pop(self: *Asm, r: Reg) void {
@@ -856,7 +873,7 @@ test "x64 编码：传送" {
     try #expect(same(&a, at, &.{ 0x64, 0x4c, 0x8b, 0x0c, 0x25, 0x00, 0x00, 0x00, 0x00 })); // mov r9, qword ptr fs:[0]
     at = a.pos();
     a.push(.rbp);
-    try #expect(same(&a, at, &.{0x55})); // push rbp
+    try #expect(same(&a, at, &.{ 0x55 })); // push rbp
     at = a.pos();
     a.push(.r12);
     try #expect(same(&a, at, &.{ 0x41, 0x54 })); // push r12
@@ -950,7 +967,7 @@ test "x64 编码：算术" {
     try #expect(same(&a, at, &.{ 0x48, 0x99 })); // cqo
     at = a.pos();
     a.sign_extend_rdx(.d);
-    try #expect(same(&a, at, &.{0x99})); // cdq
+    try #expect(same(&a, at, &.{ 0x99 })); // cdq
     at = a.pos();
     a.setcc(.e, .rax);
     try #expect(same(&a, at, &.{ 0x0f, 0x94, 0xc0 })); // sete al
@@ -1047,13 +1064,13 @@ test "x64 编码：跳转和调用" {
     var at: u32 = 0;
     at = a.pos();
     a.ret();
-    try #expect(same(&a, at, &.{0xc3})); // ret
+    try #expect(same(&a, at, &.{ 0xc3 })); // ret
     at = a.pos();
     a.ud2();
     try #expect(same(&a, at, &.{ 0x0f, 0x0b })); // ud2
     at = a.pos();
     a.int3();
-    try #expect(same(&a, at, &.{0xcc})); // int3
+    try #expect(same(&a, at, &.{ 0xcc })); // int3
     at = a.pos();
     a.call_r(.rax);
     try #expect(same(&a, at, &.{ 0xff, 0xd0 })); // call rax
