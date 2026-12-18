@@ -420,7 +420,8 @@ pub fn deps_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 }
 
 // 一个包和它的依赖：本地的写相对的路径，下载的写链接和哈希的前几位（还没下载的标出来），出现过的不再展开
-fn tree(al: mem.Allocator, dir: []const u8, how: []const u8, depth: usize, store: []const u8, seen: *List([]const u8)) void {
+fn tree(al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, store: []const u8, seen: *List([]const u8)) void {
+    const dir: []const u8 = io.path.absolute(al, dir0) catch dir0; // 同一个包从不同的路过来写法不一样（../sys、../../std/sys）：规整了再认
     var pad = List(u8).init(al);
     defer pad.deinit();
     for _ in [0..depth) { pad.append_slice("  "); }
