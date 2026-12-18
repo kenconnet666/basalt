@@ -112,7 +112,14 @@ fn signed(t: *Type) bool {
 }
 
 // 截到 bits 位（有符号的按有符号解释）：数值的标准形式
+// 64 位以内的（几乎全部）在 u64 / i64 里截：i512 的移位在自己的后端上要调 bs_wide_shift（量过，check 里占 1% 左右）
 fn wrap(v: i512, bits: u32, sg: bool) i512 {
+    if (bits <= 64) {
+        if (bits == 0) return 0;
+        const sh = (64 - bits) as u6;
+        const u = #trunc(u64, v) << sh;
+        return if (sg) (#bit_cast(i64, u) >> sh) as i512 else (u >> sh) as i512;
+    }
     if (bits >= 512) return v;
     const full = (1 as i512) << (bits as u9);
     var r = v & (full - 1);
@@ -126,10 +133,15 @@ fn fit(v: i512, t: *Type) i512 {
 
 fn lo_of(bits: u32, sg: bool) i512 {
     if (!sg) return 0;
+    if (bits >= 1 and bits <= 64) return -(((1 as u64) << ((bits - 1) as u6)) as i512);
     return if (bits >= 512) i512_min else -((1 as i512) << ((bits - 1) as u9));
 }
 
 fn hi_of(bits: u32, sg: bool) i512 {
+    if (bits >= 1 and bits <= 64) {
+        const top = if (sg) bits - 1 else bits;
+        return (if (top == 64) ~(0 as u64) else ((1 as u64) << (top as u6)) - 1) as i512;
+    }
     if (sg) return if (bits >= 512) i512_max else ((1 as i512) << ((bits - 1) as u9)) - 1;
     return if (bits >= 511) i512_max else ((1 as i512) << (bits as u9)) - 1;
 }

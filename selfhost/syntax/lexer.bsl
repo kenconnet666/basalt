@@ -14,7 +14,7 @@ selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置�
 
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.text.{decode};
+import std.core.text.{decode, first_invalid};
 import std.core.fmt;
 import std.io;
 import std.core.collections.{RawList};
@@ -291,6 +291,7 @@ fn is_digit(c: u8, base: u32) bool {
 
 // 一个 UTF-8 码点的字节数；坏的（不完整、过长的编码、代理区、大于 U+10FFFF）是 0
 fn utf8_len(s: []const u8) u32 {
+    if (s.len != 0 and s[0] < 0x80) return 1; // ASCII：不用解
     const d = decode(s);
     return if (d.ok) d.len as u32 else 0;
 }
@@ -308,14 +309,9 @@ const Lexer = struct {
         self.modes.push(self.a, .{ .mode = .code });
         const len = self.s.len as u32;
         // 整个文件先查一遍 UTF-8
-        var i: u32 = 0;
-        while (i < len) {
-            const n = utf8_len(self.s[i..]);
-            if (n == 0) {
-                self.error_at("L001", i, i + 1, fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
-                break;
-            }
-            i += n;
+        if (first_invalid(self.s)) |bad| {
+            const i = bad as u32;
+            self.error_at("L001", i, i + 1, fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
         }
         if (len >= 3 and self.s[0] == 0xEF and self.s[1] == 0xBB and self.s[2] == 0xBF) self.pos = 3; // BOM
         while (self.pos < len) {

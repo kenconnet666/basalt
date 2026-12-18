@@ -194,6 +194,11 @@ pub fn rat_of(b: *Body, e: *const hir.Expr) math.RatBig {
     return .{ .num = math.IntBig.init(a, v), .den = math.IntBig.init(a, 1 as i64) };
 }
 
+// 一位数字的值（十六进制的字母不分大小写；别的字符在词法里就排除了）
+fn digit_value(ch: u8) u64 {
+    return if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else 0;
+}
+
 fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
     var base: i512 = 10;
     var digits = text;
@@ -201,11 +206,29 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
         base = if (text[1] == 'x') 16 else if (text[1] == 'o') 8 else 2;
         digits = text[2..];
     }
+    // 装得进 u64 的（几乎全部）先在 u64 里算：i512 的乘在自己的后端上要调 bs_wide_mul（量过，check 里占 1% 左右）
+    var small: u64 = 0;
+    var in_u64 = true;
+    for ch in digits {
+        if (ch == '_') continue;
+        const m = #checked_mul(small, base as u64);
+        if (m == null) {
+            in_u64 = false;
+            break;
+        }
+        const s = #checked_add(m, digit_value(ch));
+        if (s == null) {
+            in_u64 = false;
+            break;
+        }
+        small = s;
+    }
+    if (in_u64) return mk(b, b.tt().untyped_int_t, n.span, .{ .int = small as i512 });
     var v: i512 = 0;
     var ok = true;
     for ch in digits {
         if (ch == '_') continue;
-        const d: i512 = if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else 0;
+        const d: i512 = digit_value(ch);
         const m = #checked_mul(v, base);
         if (m == null) {
             ok = false;
