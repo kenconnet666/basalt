@@ -3095,10 +3095,11 @@ const At = union(enum) { reg: Reg, xmm: Xmm, stack: u32 };
 const Place = struct { id: ir.Id, cell: u32, at: At, copy: ?i32 = null }; // copy：聚合实参的副本（传它的地址）
 
 // C 的调用：一个参数 / 返回值按分类拆出来的一段（在值的样子里的偏移、几个字节；浮点的放 xmm：double 与否）
-pub const CPart = struct { off: u32, size: u32, align: u32, float: ?bool = null };
+// half：f16 / bf16（xmm 的低 16 位）；vec：16 个字节都在 xmm 里（Win64 返回的 i128，<2 x i64>）
+pub const CPart = struct { off: u32, size: u32, align: u32, float: ?bool = null, half: bool = false, vec: bool = false };
 // 放一段实参：从 src 读 size 个字节（addr：传 src 的地址），放进 at；block 不是 0 时整块拷到栈上（SysV 的按值压栈）；
 // dup：Win64 变参的浮点在整数寄存器里也放一份
-pub const CItem = struct { src: Mem, addr: bool = false, size: u32 = 8, float: ?bool = null, at: At, block: u32 = 0, dup: ?Reg = null };
+pub const CItem = struct { src: Mem, addr: bool = false, size: u32 = 8, float: ?bool = null, half: bool = false, vec: bool = false, at: At, block: u32 = 0, dup: ?Reg = null };
 pub const CNeeds = struct { stack: u32, scratch: u32 };
 // 调运行时的函数的一个参数（rt_call）
 const RtArg = union(enum) { cell: struct { id: ir.Id, cell: u32 = 0 }, double: ir.Id, imm: i64, addr: Mem };
