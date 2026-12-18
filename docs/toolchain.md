@@ -36,7 +36,7 @@
 
 ### 剩下的顺序（用户 2026-12-17 定，照推荐）
 
-终点是只剩机器码和操作系统的底层接口：Windows 只调 kernel32 / ntdll，Linux 直接系统调用；LLVM、clang、lld 成为可选组件（release 的高级优化、编别人的 C 源码、别的架构的对照）。
+终点是只剩机器码和操作系统的底层接口：Windows 只调 kernel32 / ntdll，Linux 直接系统调用。**debug、测试和 release 都由我们自己的工具链做**（自己的后端、链接器、调试信息；release 的优化在 BIR 上做，用户 2026-12-18 定）；LLVM、clang、lld 成为可选组件，只在编别人的 C / C++ 源码、读 C 头文件（换掉以前）、和自己的工具链对拍、还没有自己的后端的架构上用。
 ①②③ 互不依赖，在不同的工作树并行做，各自测过后合进主线，全量 CI 在主分支上跑一次。进度记在 [plan.md](plan.md) 的“自主工具链”一节。
 
 | 顺序 | 做什么 | 怎么做 | 做完的标准 |
@@ -45,11 +45,12 @@
 | ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/llvm/cabi.bsl) 用 basalt 算（照 clang 的各 ABIInfo） | 分类全按 basalt 自己的布局，出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身），只在出 IR 时换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试各目标都一样，`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
 | ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`；panic、崩溃处理、CPU 特性、热重载线程进 `std.sys` / `std.diag`；符号化都用 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS）；std 剩下的 libc 调用换成系统接口；`memcpy`、栈探测、数学函数、宽整数的除法用 basalt 写（`std.crt` 包）；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
-| ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；目标文件、调试信息自己写（`selfhost/x64/`）；和 LLVM 按函数混用，收不了的函数照旧走 LLVM；debug 档先切过来，release 仍用 LLVM；同一套用例、调试信息测试和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
+| ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；目标文件、调试信息自己写（`selfhost/x64/`）；和 LLVM 按函数混用，收不了的函数照旧走 LLVM；debug 档先切过来，release 暂时仍用 LLVM（第 ⑧ 步换掉）；同一套用例、调试信息测试和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
 | ⑥ 自己的链接器（第五阶段） | 取代 lld | 先静态链自己的目标文件：PE 直接生成 kernel32 / ntdll 的导入表，Linux 出不依赖 libc 的静态 ELF；再补归档、TLS、弱符号、节回收、PDB；同一批目标文件和 lld 对比 | 链接不再需要 lld |
 | ⑦ 独立自举验收 | | 干净的机器只放种子和系统：自己的后端和链接器编出自己 | 第二级、第三级一致；LLVM、clang、lld 都是可选的 |
+| ⑧ 测试和 release 也走自己的工具链 | BIR 上的优化，release 档换成自己的后端 | 寄存器分配（线性扫描）、内联、常量传播、死代码、循环里提出不变量这些在 BIR 上做；release 档、`basalt test`、`test-cases`、CI 都走自己的后端和链接器；ThinLTO 换成整个程序一起在 BIR 上优化（自己的编译器本来就整个程序一起编）；LLVM 的 release 档留作对拍和性能的参照 | 测试和 release 构建不调 LLVM、clang、lld，两个平台全过；性能和 LLVM 的 release 档对比记下数字（指标是方向，不为数字丢别的） |
 
-之后是第六阶段：BIR 上的优化（release 档也换成自己的后端的前提），其他架构各自立项。下面是各阶段的做法。
+其他架构的自己的后端各自立项（照 x86_64 的路子：先 debug 档，再 release）。下面是各阶段的做法。
 
 ### 第一阶段　运行时和组件发现
 
