@@ -42,9 +42,14 @@ fn broadcast(v: V2, comptime lane: u32) V4 {
 }
 
 // 按架构查有没有 AES 的指令：aes_cpu.x86_64.bsl（AES-NI、PCLMULQDQ）、aes_cpu.aarch64.bsl（ARMv8 的加密扩展）、
-// aes_cpu.bsl（别的架构：还没有软件的 AES）
+// aes_cpu.bsl（别的架构：还没有软件的 AES）。没有的架构编译期就知道（aes_hw）：调用处 `if (!aes_hw) no_aes();` 后面用 AES 内建的不查、不生成
 fn require_cpu() void {
     aes_require_cpu();
+}
+
+fn no_aes() noreturn {
+    aes_require_cpu();
+    unreachable;
 }
 
 // 加密的轮密钥：AES-128 11 个、AES-256 15 个
@@ -53,6 +58,7 @@ pub const AesKey = struct {
     rounds: u32,
 
     pub fn init128(key: *const [16]u8) AesKey {
+        if (!aes_hw) no_aes();
         require_cpu();
         var rk: [15]V2 = undefined;
         rk[0] = load_block(key);
@@ -70,6 +76,7 @@ pub const AesKey = struct {
     }
 
     pub fn init256(key: *const [32]u8) AesKey {
+        if (!aes_hw) no_aes();
         require_cpu();
         var rk: [15]V2 = undefined;
         rk[0] = load_block(key[0..16]);
@@ -91,6 +98,7 @@ pub const AesKey = struct {
     }
 
     pub fn encrypt_block(self: *const AesKey, block: V2) V2 {
+        if (!aes_hw) no_aes();
         var s = block ^ self.rk[0];
         for i in [1..self.rounds) { s = #aes_round(s, self.rk[i]); }
         return #aes_last_round(s, self.rk[self.rounds]);
@@ -98,6 +106,7 @@ pub const AesKey = struct {
 
     // 8 块一起（互不依赖，AES 单元的流水线能排满）
     fn encrypt8(self: *const AesKey, blocks: *[8]V2) void {
+        if (!aes_hw) no_aes();
         for j in [0..8) { blocks[j] ^= self.rk[0]; }
         for i in [1..self.rounds) {
             const k = self.rk[i];

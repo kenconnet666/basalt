@@ -13,6 +13,7 @@ pub import .kdf.{Hmac, Hkdf, timing_safe_eql, random_bytes};
 pub import .chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
 pub import .curve25519.{X25519, Ed25519};
 pub import .aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
+pub import .aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TLS 没有时只协商 ChaCha20-Poly1305）
 pub import .ecc.{P256, P384, Curve};
 pub import .rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss};
 pub import .sha1.{Sha1};
