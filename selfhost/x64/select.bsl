@@ -211,6 +211,12 @@ const Sel = struct {
                     self.kinds[i] = .none;
                     continue;
                 },
+                .address => { // 地址：值是指针（BIR 里它的类型是所指的值的类型，同 ir.Address 的说明）
+                    self.kinds[i] = .{ .int = ptr_int };
+                    top = mem.align_forward(top + 8, 8) as u32;
+                    self.slots[i] = -(top as i32);
+                    continue;
+                },
                 else => {},
             }
             self.kinds[i] = try self.kind_of(v.ty);
