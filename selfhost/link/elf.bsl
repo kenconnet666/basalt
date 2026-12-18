@@ -495,6 +495,16 @@ pub const Linker = struct {
                             write_tomb(buf, loc, t);
                             continue;
                         }
+                        // .eh_frame 里丢掉的函数（重复的 COMDAT，C++ 的内联函数常见）的 FDE：起点指到绝对地址 0，永远对不上
+                        // 真的函数，展开器、.eh_frame_hdr 都不受影响（lld 是把这样的 FDE 去掉）
+                        if (s.name == ".eh_frame" and si < o.syms.len and o.syms[si].kind == 3) {
+                            switch (t) {
+                                2, 24 => try self.put32s(buf, loc, 0 -% p, o, si),
+                                1 => mem.write(u64, buf.ptr + loc, 0, .little),
+                                else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: .eh_frame relocation type {t} against a discarded section")),
+                            }
+                            continue;
+                        }
                         return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, kind {o.syms[si].kind}, type {t})"));
                     }
                     const sv = self.addr_of(oi as u32, si) ?? continue;
