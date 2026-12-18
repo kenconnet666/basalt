@@ -69,6 +69,7 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     const al = arena.allocator();
     var why: []const u8 = "";
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
+    note_refs(env, &bf, f);
     const inlined = birinline.run(&bf, |c| => body(env.ctx, c), .{});
     const threaded = birthread.run(&bf);
     if (!inlined and !threaded) return false;
@@ -84,6 +85,30 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     };
     if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inlined: {f.symbol}"));
     return true;
+}
+
+// release 档：内联以前的 BIR 直接调的、取地址的函数记进模块（Module.add_refs）：只在别的平台的分支里用到的函数
+// 由 finish 去掉（链接时不找它们调的别的平台的函数），别的模块内联进去会调到的照样留着
+fn note_refs(env: Env, f: *const ir.Function, hf: *hir.Function) void {
+    const al = env.module.arena.allocator();
+    var refs = RawList(u32){};
+    defer refs.deinit(al);
+    for v in f.values.items {
+        switch (v.op) {
+            .call => |c| if (c.target is .direct d) refs.push(al, env.module.symbol(callee_symbol(al, d))),
+            .fn_ref => |fd| if (ir.callback(v.ty)) |sig| {
+                refs.push(al, env.module.symbol(env.fn_pointer(env.ctx, fd, sig)));
+            },
+            else => {},
+        }
+    }
+    for b in f.blocks.items {
+        switch (b.end) {
+            .tail, .call_exit => |c| if (c.target is .direct d) refs.push(al, env.module.symbol(callee_symbol(al, d))),
+            else => {},
+        }
+    }
+    env.module.add_refs(env.module.symbol(callee_symbol(al, hf)), refs.items);
 }
 
 // @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，自己的汇编器编（assembler.bsl 的整段汇编：.seh_*、.cfi_undefined、.pushsection 这些伪指令），
@@ -316,6 +341,7 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
         }
     }
     var roots = arena.list(u32);
+    var shared = arena.list(u32); // release 档：这个模块自己的函数（要的话是全局符号，Module.finish）
     for f in w.functions.items {
         if (hir.emit_unit(f) != unit) continue;
         if (f.versions.items.len != 0) { // @target 的多版本：分派照旧 LLVM
@@ -329,7 +355,8 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
         }
         if (f.naked) try naked(arena, u.env, f, why) else try define(arena, u.env, w, f, false, why);
         count.* += 1;
-        if (opts.optimize or u.external(f)) roots.push(m.symbol(callee_symbol(al, f)));
+        const sym = m.symbol(callee_symbol(al, f));
+        if (u.external(f)) roots.push(sym) else if (opts.optimize) shared.push(sym);
         if (f.is_export and !f.naked) try c_thunk(arena, u.env, f, f.symbol, true, why); // 导出的名字：按 C 约定的转接函数
         if (u.failed) |x| {
             why.* = x;
@@ -341,7 +368,7 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
         why.* = x;
         return error.unsupported;
     }
-    m.finish(roots.items());
+    m.finish(roots.items(), shared.items());
 }
 
 // 入口模块：C 的 main（测试构建的 main 和测试表）、debug 档的调试表（同 emit.entry）

@@ -316,13 +316,17 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 
 ### 4.2 编译档
 
-| 档 | 根包 | std 和依赖 | 检查宏 `BS_CHECKS` | 其他 |
+| 档 | x86_64 的 Linux、Windows | 别的目标、`--backend=llvm` | 运行时检查 | 调试信息 |
 |---|---|---|---|---|
-| 开发（默认） | `-O0 -g` | `-O2 -g` | 开 | 带 `#line`（调试器看 `.bsl`） |
-| `--release` | `-O2 -g` | `-O2 -g` | 关 | ThinLTO（`-flto=thin`） |
+| 开发（默认） | 自己的后端（BIR → 机器码，变量都有家） | LLVM `-O0` | 开 | 完整（调试器看 `.bsl`） |
+| `--release` | 自己的后端：BIR 上内联、跳转穿透、公共子表达式消除，寄存器分配 | LLVM 的 O2 + ThinLTO | 关 | 只有行号 |
+
+- 自己的后端收不了的函数照旧交给 LLVM（按函数混用）；release 档要求向量化的循环（`@vectorize(.require)`）、PGO、插桩的（覆盖率、消毒器、模糊测试）、热重载、“再过一遍 O2”的自查整个走 LLVM。
+  不链 C 库的程序由自己的链接器链（ELF、PE 和 PDB），别的照旧 lld（toolchain.md 第 3 节的 ⑤⑥⑧）。
+  release 档改成默认走自己的后端是 2026-12-18（⑧）：自己的后端编出的编译器 `check selfhost` 2.4 s，LLVM 的 1.5 s；构建脚本编正式的编译器写明 `--backend=llvm`。
 
 - 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
-- ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
+- LLVM 的 release 档的 ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
 - 都加 `-std=gnu23 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections`，链接加 `--gc-sections`，release 档再加 `--icf=all`（泛型实例每个用到的文件一份 `static`，一样的机器码合成一份；开发档不合，调用栈里的名字才不乱，syntax.md 第 12 节）；Windows 只用 llvm-mingw 的 `x86_64-w64-windows-gnu` 目标（UCRT），加 `-gcodeview` 和 `-Wl,--pdb=` 出 PDB，链接时 `-Wl,--strip-debug` 去掉 exe 里 mingw 的 CRT 带进来的 DWARF（留着的话 lldb 只读它、不看 PDB，断点落不到 `.bsl` 上）；Linux 出 DWARF。
 - `--debug-c`：不写 `#line`，在生成的 C 上调试。
 

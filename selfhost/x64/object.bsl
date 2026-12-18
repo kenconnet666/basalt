@@ -97,6 +97,9 @@ pub const Module = struct {
     consts: ArenaMap(usize, u32), // 放进来的常量数组（按 HIR 表达式的地址，data.const_array）
     globals_debug: ArenaList(GlobalDebug),
     types: ?Types = null, // 变量的类型（调试信息；第一次要时建）
+    // release 档：函数（符号）内联以前的 BIR 直接调的、取地址的函数（符号）。别的模块抄进去的是没内联过的 BIR，
+    // 会调到这些：finish 算谁要留着时也顺着它们走（add_refs）
+    refs: ArenaMap(u32, []const u32),
 
     pub fn init(arena: *mem.Arena, windows: bool) Module {
         return .{
@@ -112,7 +115,13 @@ pub const Module = struct {
             .datas = arena.list(DataSection),
             .consts = arena.map(usize, u32),
             .globals_debug = arena.list(GlobalDebug),
+            .refs = arena.map(u32, []const u32),
         };
+    }
+
+    // 函数 symbol 内联以前直接用到的函数（finish 顺着走）
+    pub fn add_refs(self: *Module, symbol: u32, refs: []const u32) void {
+        if (refs.len != 0) self.refs.put(symbol, mem.dupe(self.arena.allocator(), u32, refs));
     }
 
     // 调试信息的类型表
@@ -215,13 +224,17 @@ pub const Module = struct {
     // 定下哪些函数要（emit.finish_x64）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
     // 要的里面 roots 是全局符号、别的是本地的；不要的（只在别的平台的分支里调的这些）也是本地的，指向外部符号的重定位去掉——
     // 那段机器码没人调，链接时不该因为它找不到 Windows 的函数（同 LLVM 删掉没用的内部函数）
-    pub fn finish(self: *Module, roots: []const u32) void {
+    // shared：这些函数要的话也是全局符号（release 档：这个模块自己的函数，别的模块内联进去的代码会直接调它们；
+    // 每个模块各有一份的转接、取地址用的函数不在里面，照旧是本地的）
+    pub fn finish(self: *Module, roots: []const u32, shared: []const u32) void {
         const a = self.arena.allocator();
         const n = self.fns.len();
         const live = mem.alloc(a, bool, n);
         const root = mem.alloc(a, bool, n);
         var is_root = self.arena.map(u32, bool);
         for s in roots { is_root.put(s, true); }
+        var is_shared = self.arena.map(u32, bool);
+        for s in shared { is_shared.put(s, true); }
         var todo = self.arena.list(u32);
         for f, i in self.fns.items(), [0..) { // 按符号认（转接函数夹在中间，按位置对不上）；export 的转接函数看 pinned
             root[i] = is_root.get(f.symbol) != null or f.pinned;
@@ -251,8 +264,15 @@ pub const Module = struct {
                     todo.push(j);
                 }
             }
+            if (self.refs.get(f.symbol)) |rs| for s in rs {
+                const j = by_symbol.get(s) ?? continue;
+                if (!live[j]) {
+                    live[j] = true;
+                    todo.push(j);
+                }
+            };
         }
-        for f, i in self.fns.items(), [0..) { self.symbols.items()[f.symbol].global = root[i]; }
+        for f, i in self.fns.items(), [0..) { self.symbols.items()[f.symbol].global = root[i] or (live[i] and is_shared.get(f.symbol) != null); }
         var kept = self.arena.list(Reloc);
         for r in self.relocs.items() {
             const sym = self.symbols.items()[r.symbol];

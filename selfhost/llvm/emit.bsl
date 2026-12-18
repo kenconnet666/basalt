@@ -2041,7 +2041,7 @@ pub const Emitter = struct {
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
             roots.push(xm.symbol(name[0..len]));
         }
-        xm.finish(roots.items());
+        xm.finish(roots.items(), &.{});
     }
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
