@@ -1919,7 +1919,7 @@ pub const Emitter = struct {
             return false;
         };
         self.x64_count += 1;
-        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64: {f.symbol}");
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64: {f.symbol}")); // 先拼好再整行写：几个线程同时打时不交错
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
         self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
         return true;
@@ -1946,7 +1946,7 @@ pub const Emitter = struct {
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
         self.x64_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
-        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64-llvm: {f.symbol}: {why}");
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64-llvm: {f.symbol}: {why}"));
     }
 
     fn param_slot(self: *Emitter, p: *hir.Local, v: Val) *llvm.Value {

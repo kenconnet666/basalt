@@ -54,6 +54,7 @@ const Frame = struct { size: u32, alignment: u32 };
 const Fl = struct { double: bool };
 
 const ptr_int = Int{ .bits = 64, .signed = false };
+const BitStep = struct { shift: u8, mask: u64 }; // #bit_reverse 的一步：按 mask 交换相距 shift 位的两组位
 
 // 调试器里看得到的变量（编译器造的、叫 _ 的不算）
 fn visible(l: *hir.Local) bool {
@@ -70,7 +71,8 @@ pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Fu
 }
 
 const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };
-const PanicKind = enum { plain, index, slice }; // bs_panic；bs_panic_index(i, len)、bs_panic_slice(lo, hi, len)：参数先放好在 r10、r11、rax
+// bs_panic；bs_panic_index(i, len)、bs_panic_slice(lo, hi, len)、bs_panic_same_len(a, b)：参数先放好在 r10、r11、rax
+const PanicKind = enum { plain, index, slice, same_len };
 
 const Sel = struct {
     arena: *mem.Arena,
@@ -827,7 +829,7 @@ const Sel = struct {
                 self.a.lea(regs[0], Mem.global(m.string(p.msg), 0));
                 next = 1;
             },
-            .index => {
+            .index, .same_len => {
                 self.a.mov_rr(.q, regs[0], .r10);
                 self.a.mov_rr(.q, regs[1], .r11);
                 next = 2;
@@ -851,6 +853,7 @@ const Sel = struct {
             .plain => "bs_panic",
             .index => "bs_panic_index",
             .slice => "bs_panic_slice",
+            .same_len => "bs_panic_same_len",
         };
         self.a.call(m.symbol(name));
         self.a.ud2();
@@ -1178,8 +1181,14 @@ const Sel = struct {
             .slice => |s| self.slice(id, s, v),
             .resize => |x| try self.resize(id, x.value, x.checked, v.span),
             .enum_cast => |x| {
-                if (x.checked and self.env.checks) return self.no("checked enum cast");
+                if (x.checked and self.env.checks) try self.check_enum(x.value, v.ty, v.span);
                 try self.resize(id, x.value, false, v.span);
+            },
+            .same_len => |x| { // for 走几个序列：长度要一样（同 bir.same_len）
+                self.get(.r10, x.first);
+                self.get(.r11, x.other);
+                self.a.alu_rr(.cmp, .q, .r10, .r11);
+                self.a.jcc(.ne, self.panic_label(.same_len, "", v.span));
             },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
@@ -2057,6 +2066,7 @@ const Sel = struct {
                 self.extend(.rax, k.bits, k.signed);
             },
             .add_sat, .sub_sat => self.saturate(x.op == .sub_sat, k), // +| -|：越界的取类型的最大 / 最小值（同 llvm.[su]{add,sub}.sat）
+            .mul_sat => try self.mul_saturate(k), // *|
             .band => self.a.alu_rr(.and_, .q, .rax, .rcx),
             .bor => self.a.alu_rr(.or_, .q, .rax, .rcx),
             .bxor => self.a.alu_rr(.xor, .q, .rax, .rcx),
@@ -2089,18 +2099,63 @@ const Sel = struct {
         self.put(id, .rax);
     }
 
+    // 整数转枚举（as 写的，debug 档查）：得是枚举的一个成员（同 ops.enum_cast）
+    fn check_enum(self: *Sel, x: ir.Id, to: *Type, span: Span) !void {
+        const src = self.f.values.items[x].ty;
+        const repr = types.int_repr(src) ?? return self.no("enum cast source");
+        _ = try self.int_of(x);
+        const ok = self.a.label();
+        self.get(.rax, x);
+        for m in to.data.enum_.members.items {
+            if (!types.fits(m.value, repr)) continue;
+            self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, #bit_cast(u128, m.value))));
+            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+            self.a.jcc(.e, ok);
+        }
+        self.a.jmp(self.panic_label(.plain, "the integer is not a value of the enum ('as' to an enum)", span));
+        self.a.bind(ok);
+    }
+
+    // rax * rcx 饱和到 k 的范围（同 llvm.[su]mul.fix.sat 的整数版）：32 位以内 64 位的积是准的，夹到范围里；64 位的看溢出标志
+    fn mul_saturate(self: *Sel, k: Int) !void {
+        if (k.bits <= 32) {
+            self.a.imul_rr(.q, .rax, .rcx);
+            self.clamp(k);
+            return;
+        }
+        if (k.bits != 64) return self.no("saturating multiply width");
+        if (k.signed) { // 溢出时按两边符号的异或：负的取最小值，正的取最大值
+            self.a.mov_rr(.q, .r11, .rax);
+            self.a.alu_rr(.xor, .q, .r11, .rcx);
+            self.a.shift_ri(.sar, .q, .r11, 63);
+            self.a.mov_ri(.q, .r10, #bit_cast(i64, 0x7fffffffffffffff as u64));
+            self.a.alu_rr(.xor, .q, .r11, .r10);
+            self.a.imul_rr(.q, .rax, .rcx);
+            self.a.cmov(.o, .q, .rax, .r11);
+        } else {
+            self.a.unary(.mul, .q, .{ .reg = 1 });
+            self.a.mov_ri(.q, .r11, -1);
+            self.a.cmov(.o, .q, .rax, .r11);
+        }
+    }
+
+    // rax 夹到 k 的范围（rax 是准的 64 位值）
+    fn clamp(self: *Sel, k: Int) void {
+        const lo: i64 = if (k.signed) -(1 as i64 << #trunc(u6, k.bits - 1)) else 0;
+        const hi: i64 = if (k.signed) (1 as i64 << #trunc(u6, k.bits - 1)) - 1 else (1 as i64 << #trunc(u6, k.bits)) - 1;
+        self.a.mov_ri(.q, .r11, hi);
+        self.a.alu_rr(.cmp, .q, .rax, .r11);
+        self.a.cmov(.g, .q, .rax, .r11);
+        self.a.mov_ri(.q, .r11, lo);
+        self.a.alu_rr(.cmp, .q, .rax, .r11);
+        self.a.cmov(.l, .q, .rax, .r11);
+    }
+
     // rax ± rcx 饱和到 k 的范围（两边都已按自己的符号扩展到 64 位）
     fn saturate(self: *Sel, sub: bool, k: Int) void {
         if (k.bits < 64) { // 64 位里算得准：和或差再夹到 [最小, 最大]
             self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
-            const lo: i64 = if (k.signed) -(1 as i64 << #trunc(u6, k.bits - 1)) else 0;
-            const hi: i64 = if (k.signed) (1 as i64 << #trunc(u6, k.bits - 1)) - 1 else (1 as i64 << #trunc(u6, k.bits)) - 1;
-            self.a.mov_ri(.q, .r11, hi);
-            self.a.alu_rr(.cmp, .q, .rax, .r11);
-            self.a.cmov(.g, .q, .rax, .r11);
-            self.a.mov_ri(.q, .r11, lo);
-            self.a.alu_rr(.cmp, .q, .rax, .r11);
-            self.a.cmov(.l, .q, .rax, .r11);
+            self.clamp(k);
             return;
         }
         if (k.signed) { // 溢出时和左边同号的那一端：左边负是最小值，不然最大值
@@ -2449,6 +2504,20 @@ const Sel = struct {
                     self.a.shift_cl(.shr, .q, .r10);
                     self.a.alu_rr(.or_, .q, .rax, .r10);
                 }
+                self.extend(.rax, bits, k.signed);
+            },
+            .bit_reverse => { // 先按字节倒、再在字节里换：半字节、两位、一位（同 LLVM 展开 llvm.bitreverse），窄的再右移
+                self.a.bswap(.q, .rax);
+                for step in ([_]BitStep{ .{ .shift = 4, .mask = 0x0f0f0f0f0f0f0f0f }, .{ .shift = 2, .mask = 0x3333333333333333 }, .{ .shift = 1, .mask = 0x5555555555555555 } }) {
+                    self.a.mov_ri(.q, .r11, #bit_cast(i64, step.mask));
+                    self.a.mov_rr(.q, .rcx, .rax);
+                    self.a.shift_ri(.shr, .q, .rcx, step.shift);
+                    self.a.alu_rr(.and_, .q, .rcx, .r11);
+                    self.a.alu_rr(.and_, .q, .rax, .r11);
+                    self.a.shift_ri(.shl, .q, .rax, step.shift);
+                    self.a.alu_rr(.or_, .q, .rax, .rcx);
+                }
+                if (bits < 64) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - bits));
                 self.extend(.rax, bits, k.signed);
             },
             .byte_swap => {
