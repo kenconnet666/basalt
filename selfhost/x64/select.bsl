@@ -307,6 +307,7 @@ pub const Sel = struct {
             most_local = #max(most_local, local);
         }
         top = #max(top, most_local);
+        self.share_slots(order, dedicated);
         if (self.env.debug) {
             top = self.place_homes(src, top);
             self.signature(src);
@@ -911,8 +912,28 @@ pub const Sel = struct {
         return out;
     }
 
-    // 整个值从一个槽拷到另一个（同样的形状）
+    // 拷贝一类的 pair、agg（regalloc.copy_of：换个类型、换个名字）和源共用一块槽，不再一格格地拷：SSA 的值定义以后不变
+    // （块参数每次跳进来重写，但按支配关系，块里拷出来的值到下一次跳进来时已经死了）。槽会被别的块复用的只有块内的临时值：
+    // 结果在别的块里也用（专用的）时源也得是专用的。按块的顺序走，源（支配着结果）先定好
+    fn share_slots(self: *Sel, order: []const ir.Id, dedicated: []const bool) void {
+        for bb in order {
+            for id in self.f.blocks.items[bb].body.items {
+                const from = regalloc.copy_of(self.f, id) ?? continue;
+                const k = self.kinds[id];
+                const same = switch (k) {
+                    .pair => self.kinds[from] == .pair,
+                    .agg => |g| self.kinds[from] == .agg and self.kinds[from].agg.size == g.size,
+                    else => false,
+                };
+                if (!same or self.slots[from] == 0 or (dedicated[id] and !dedicated[from])) continue;
+                self.slots[id] = self.slots[from];
+            }
+        }
+    }
+
+    // 整个值从一个槽拷到另一个（同样的形状）；共用一块槽的（share_slots）什么都不用做
     fn copy(self: *Sel, dst: ir.Id, src: ir.Id) void {
+        if ((self.kinds[dst] == .agg or self.kinds[dst] == .pair) and self.slots[dst] != 0 and self.slots[dst] == self.slots[src]) return;
         if (self.kinds[dst] == .agg) {
             self.copy_bytes(self.storage(dst), self.storage(src), self.kinds[dst].agg.size);
             return;

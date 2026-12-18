@@ -159,8 +159,8 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
     return .{ .regs, .used = used.to_owned_slice() };
 }
 
-// 只是把一个值换个类型、换个名字的指令：给出源（同 select 里 copy 的那些）
-fn copy_of(f: *const ir.Function, id: ir.Id) ?ir.Id {
+// 只是把一个值换个类型、换个名字的指令：给出源（同 select 里 copy 的那些；select 也拿它让 pair、agg 和源共用槽）
+pub fn copy_of(f: *const ir.Function, id: ir.Id) ?ir.Id {
     return switch (f.values.items[id].op) {
         .ref, .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| x,
         .bind => |b| b.value,
