@@ -28,6 +28,7 @@ pub const Env = struct {
     global_name: *fn (*anyopaque, *hir.Global) []const u8, // 全局变量的符号名（LLVM 那边按它定义）
     error_code: *fn (*anyopaque, []const u8) u16,
     const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
+    fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8, // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
     where: *fn (*anyopaque, Span) Where,
 };
 
@@ -582,7 +583,8 @@ const Sel = struct {
                 self.put_cell(id, 1, .rax);
             },
             .fn_ref => |fd| {
-                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.callee_name(self.env.ctx, fd)), 0));
+                const sig = ir.callback(v.ty) ?? return self.no("fn_ref type");
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0));
                 self.put(id, .rax);
             },
             .len, .closure_ctx => |x| {
@@ -697,6 +699,7 @@ const Sel = struct {
             },
             // 聚合的构造和投影（同 bir 的 record / array / field / array_item）
             .record => |fields| {
+                if (self.kinds[id] != .agg or v.ty.data != .struct_) return self.no("record of a packed struct"); // packed struct 的值是底下的整数
                 const st = v.ty.data.struct_;
                 for fid, i in fields, [0..) {
                     const ft = st.fields.items[i].ty;

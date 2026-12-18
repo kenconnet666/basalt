@@ -218,6 +218,15 @@ fn x64_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
     return name;
 }
 
+// 函数当 *fn 的值：同 bir 的 fn_ref（cabi.c_fn_ptr：两边传法一样给函数本身，不一样给 名字.cfn 的转接函数）
+fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
+    const e = ctx as *Emitter;
+    const v = cabi.c_fn_ptr(e, f, sig);
+    var n: usize = 0;
+    const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
+    return mem.dupe(e.names.allocator(), u8, name[0..n]);
+}
+
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
@@ -1876,7 +1885,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);
