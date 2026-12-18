@@ -129,6 +129,21 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
                 _ = active.remove(j);
             } else j += 1;
         }
+        // 拷贝一类的值（同样的一个格）优先要源的寄存器：源正好死在这里就直接接过来，空着就从空的里拿——拷贝成了同一个寄存器，选指令时省掉 mov
+        if (copy_of(f, v)) |h| if (can(h)) if (regs[h]) |r| {
+            if (last[h] <= first[v] and active.items.contains(h)) {
+                _ = active.remove(index_of(active.items, h));
+                regs[v] = r;
+                insert_by_end(&active, v, last);
+                continue;
+            }
+            if (free.items.contains(r)) {
+                _ = free.remove(index_of(free.items, r));
+                regs[v] = r;
+                insert_by_end(&active, v, last);
+                continue;
+            }
+        };
         if (free.pop()) |r| {
             regs[v] = r;
             if (!used.items.contains(r)) used.push(r);
@@ -142,6 +157,23 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
         }
     }
     return .{ .regs, .used = used.to_owned_slice() };
+}
+
+// 只是把一个值换个类型、换个名字的指令：给出源（同 select 里 copy 的那些）
+fn copy_of(f: *const ir.Function, id: ir.Id) ?ir.Id {
+    return switch (f.values.items[id].op) {
+        .ref, .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| x,
+        .bind => |b| b.value,
+        .expect => |x| x.cond,
+        else => null,
+    };
+}
+
+fn index_of(xs: []const $T, x: T) usize {
+    for y, i in xs, [0..) {
+        if (y == x) return i;
+    }
+    return xs.len;
 }
 
 fn insert_by_end(active: *List(ir.Id), v: ir.Id, last: []const u32) void {

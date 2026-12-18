@@ -908,10 +908,20 @@ pub const Sel = struct {
             self.copy_bytes(self.storage(dst), self.storage(src), self.kinds[dst].agg.size);
             return;
         }
+        if (cells(self.kinds[dst]) == 1) if (self.reg_of(dst)) |d| { // 分到寄存器的：直接读进它
+            self.get_cell(d, src, 0);
+            return;
+        };
         for i in [0..cells(self.kinds[dst])) {
             self.get_cell(.rax, src, i as u32);
             self.put_cell(dst, i as u32, .rax);
         }
+    }
+
+    // 装得进 32 位的整数常量（当立即数用）
+    fn imm32(self: *Sel, id: ir.Id) ?i32 {
+        const v = self.const_of(id) ?? return null;
+        return if (v >= -0x80000000 and v <= 0x7fffffff) v as i32 else null;
     }
 
     // 拷 n 个字节：小的按 8、4、2、1 字节展开（经 rax），大的调 memcpy（经 r10、r11 先算好两个地址：基址可能就是参数寄存器）
@@ -1895,9 +1905,10 @@ pub const Sel = struct {
                 self.a.load(if (fl.double) .q else .d, .rax, m);
                 self.put(id, .rax);
             },
-            .int => |k| {
-                try self.load_int(.rax, t, k, m);
-                self.put(id, .rax);
+            .int => |k| { // 分到寄存器的直接读进它
+                const d = self.reg_of(id) ?? Reg.rax;
+                try self.load_int(d, t, k, m);
+                self.put(id, d);
             },
             .pair => |p| {
                 const parts = try self.pair_parts(t, p);
@@ -2105,6 +2116,34 @@ pub const Sel = struct {
         self.put(id, .rax);
     }
 
+    // 加减、位运算：直接在结果的寄存器里算（没分到寄存器的在 rax）：mov 结果, 左; op 结果, 右（右边是立即数或者先放进 rcx——
+    // 结果可能和死在这里的右边分到同一个寄存器）。以前一律 mov rax, 左; mov rcx, 右; op; mov 结果, rax
+    fn simple_binary(self: *Sel, id: ir.Id, x: ir.Binary, k: Int, span: Span) void {
+        const d = self.reg_of(id) ?? Reg.rax;
+        const imm = self.imm32(x.rhs);
+        if (imm == null) self.get(.rcx, x.rhs);
+        self.get(d, x.lhs);
+        const op: Asm.Alu = switch (x.op) {
+            .add, .add_wrap => .add,
+            .sub, .sub_wrap => .sub,
+            .band => .and_,
+            .bor => .or_,
+            else => .xor,
+        };
+        if (imm) |v| self.a.alu_ri(op, .q, d, v) else self.a.alu_rr(op, .q, d, .rcx);
+        if (x.op == .add or x.op == .sub or x.op == .add_wrap or x.op == .sub_wrap) { // 位运算的结果本来就是规整的
+            if ((x.op == .add or x.op == .sub) and self.env.checks) {
+                if (k.bits == 64) {
+                    self.a.jcc(if (k.signed) .o else .b, self.panic_label(.plain, "integer overflow", span));
+                } else {
+                    self.check_fits(d, k.bits, k.signed, "integer overflow", span);
+                }
+            }
+            self.extend(d, k.bits, k.signed);
+        }
+        self.put(id, d);
+    }
+
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
         if (x.checked) return self.checked_op(id, x, span);
         if (huge(self, id)) |h| {
@@ -2139,6 +2178,10 @@ pub const Sel = struct {
         }
         const k = try self.int_of(id);
         const checks = self.env.checks;
+        switch (x.op) {
+            .add, .sub, .add_wrap, .sub_wrap, .band, .bor, .bxor => return self.simple_binary(id, x, k, span),
+            else => {},
+        }
         self.get(.rax, x.lhs);
         self.get(.rcx, x.rhs);
         switch (x.op) {
@@ -2480,9 +2523,10 @@ pub const Sel = struct {
             return;
         }
         const c = try self.int_compare(x);
-        self.a.setcc(c, .rax);
-        self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
-        self.put(id, .rax);
+        const d = self.reg_of(id) ?? Reg.rax;
+        self.a.setcc(c, d);
+        self.a.movzx(.d, .b, d, .{ .reg = d as u8 });
+        self.put(id, d);
     }
 
     // ------------------------------------------------------------ 调用

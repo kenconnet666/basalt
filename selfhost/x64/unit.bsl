@@ -22,7 +22,7 @@ import .object.{Module, DataKind, DataReloc, NakedUnwind};
 
 pub const Options = struct {
     checks: bool, // debug 档的检查
-    debug: bool, // 调试信息
+    debug: bool, // 调试信息（release 档只出行号：变量的家每次绑定都要存一份，release 档的指令里四分之一是这种存，2026-12-18 量过）
     platform: platform.Target,
     cpu: ?platform.Cpu = null,
     benches: bool = false, // 测试构建跑的是基准
@@ -293,7 +293,7 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
     for n, i in u.errors, [0..) {
         if (i != 0) u.codes.put(n, i as u16);
     }
-    u.env = Env{ .module = m, .windows = opts.platform.os == .windows, .checks = opts.checks, .debug = opts.debug, .layout = &w.types.layout, .ctx = &u, .callee_name = unit_callee, .global_name = unit_global, .error_code = unit_error_code, .const_array = unit_const_array, .fn_pointer = unit_fn_pointer, .where = unit_where, .error_names = unit_error_names, .cconv = .{ .a = al, .keep = al, .platform = opts.platform, .cpu = opts.cpu, .ctx = &u, .on_todo = unit_todo }, .cpu_features = (opts.cpu ?? platform.default_cpu(opts.platform)).features };
+    u.env = Env{ .module = m, .windows = opts.platform.os == .windows, .checks = opts.checks, .debug = opts.debug and !opts.optimize, .layout = &w.types.layout, .ctx = &u, .callee_name = unit_callee, .global_name = unit_global, .error_code = unit_error_code, .const_array = unit_const_array, .fn_pointer = unit_fn_pointer, .where = unit_where, .error_names = unit_error_names, .cconv = .{ .a = al, .keep = al, .platform = opts.platform, .cpu = opts.cpu, .ctx = &u, .on_todo = unit_todo }, .cpu_features = (opts.cpu ?? platform.default_cpu(opts.platform)).features };
     if (opts.optimize) u.env.inline_body = unit_inline_body;
     // 全局变量：这个模块定义的（没写类型的数常量不生成变量：读到的地方直接是它的值）
     for g in w.globals.items {
