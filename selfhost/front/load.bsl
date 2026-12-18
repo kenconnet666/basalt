@@ -22,6 +22,7 @@ import std.io;
 import std.io.process;
 import std.core.json;
 import .packages;
+import basalt.platform.toolchain;
 import basalt.platform.target as platform;
 import std.core.collections.{List, HashMap, RawList, Set};
 import basalt.syntax.lexer.{Diags, Fix};
@@ -519,6 +520,10 @@ pub const Program = struct {
     overrides: ?json.Value = null,
     overrides_dir: []const u8 = "",
     overrides_file: []const u8 = "",
+    // 根包是某个工作区的成员时，工作区写的 overrides（成员共用；根包自己写了同名的，用根包的）
+    ws_overrides: ?json.Value = null,
+    ws_overrides_dir: []const u8 = "",
+    ws_overrides_file: []const u8 = "",
     failure: []const u8 = "", // load 是 false 时：入口为什么读不了（不进 diags，同 C++ 写到 diag 流里的）
 
     pub fn init(a: mem.Allocator) Program {
@@ -718,6 +723,13 @@ pub const Program = struct {
         }
         if (j.get("c")) |c| self.c_config(id, shown, c);
         if (j.get("warnings")) |wv| self.warnings_config(id, shown, wv);
+        if (j.get("basalt")) |need| { // 要的最低工具链版本：旧编译器编新包时一句话说清楚，别报一堆名字没定义
+            if (!(need == .string) or need.string.len == 0) {
+                self.err("B001", shown, 0, 0, "\"basalt\" is the lowest toolchain version the package needs, like \"0.1\"");
+            } else if (toolchain.version_less(toolchain.version, need.string)) {
+                self.err("B007", shown, 0, 0, fmt.alloc_print(a, $"this package needs basalt {need.string} or newer; this is basalt {toolchain.version} (update the toolchain)"));
+            }
+        }
         if (root) {
             if (j.get("target")) |t| { // 没写 --target= 时按它（package_target 先读了；这里报写错的）
                 if (!(t == .string) or platform.parse(t.string) == null) {
@@ -735,6 +747,7 @@ pub const Program = struct {
                     self.overrides_file = shown;
                 }
             }
+            self.workspace_overrides(self.packages.items[id].dir);
         }
         const deps = j.get("deps") ?? return;
         if (!(deps == .object)) {
@@ -743,8 +756,42 @@ pub const Program = struct {
         }
         for m in deps.object {
             const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
-            const d = if (ov != null) self.dep(id, m.key, ov, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
+            const wv: ?json.Value = if (self.ws_overrides) |o| o.get(m.key) else null; // 没有时工作区选定的那个
+            const d = if (ov != null) self.dep(id, m.key, ov, self.overrides_dir, self.overrides_file) else if (wv != null) self.dep(id, m.key, wv, self.ws_overrides_dir, self.ws_overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
             if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d });
+        }
+    }
+
+    // 从根包往上找工作区（basalt.workspace.jsonc）：根包是它的成员时读它的 "overrides"（build.md 第 2 节；自己定的，2026-12-17，
+    // 用户要求照推荐完善包管理：工作区几个成员各是根包，以前要各写一遍）
+    fn workspace_overrides(self: *Program, root_dir: []const u8) void {
+        const a = self.al();
+        var dir: []const u8 = io.path.absolute(a, root_dir) catch return;
+        while (true) {
+            const file = io.path.join(a, dir, "basalt.workspace.jsonc");
+            if (is_file(file)) {
+                const text = read_source(a, file) catch return;
+                const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch return; // 写错了由 basalt test 这些在工作区上报
+                const ms = (if (j == .object) j.get("members") else null) ?? return;
+                if (!(ms == .array)) return;
+                var member = false;
+                for m in ms.array {
+                    if (m == .string and same_dir(a, io.path.join(a, dir, m.string), root_dir)) member = true;
+                }
+                if (!member) return;
+                const ov = j.get("overrides") ?? return;
+                if (!(ov == .object)) {
+                    self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");
+                    return;
+                }
+                self.ws_overrides = ov;
+                self.ws_overrides_dir = dir;
+                self.ws_overrides_file = io.path.display(a, file);
+                return;
+            }
+            const up = io.path.parent(dir);
+            if (up.len == 0 or up == dir) return;
+            dir = up;
         }
     }
 
