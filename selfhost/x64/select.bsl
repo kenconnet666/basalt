@@ -7,7 +7,7 @@
 // 收不了的（还没做的类型、运算）返回 error.unsupported，原因写进 why：这个函数照旧走 LLVM（emit.define_x64）。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{ArenaList};
+import std.core.collections.{ArenaList, RawList};
 import ..bir.ir;
 import ..sema.hir;
 import ..sema.types;
@@ -210,43 +210,29 @@ const Sel = struct {
         self.slots = mem.alloc(al, i32, n);
         self.kinds = mem.alloc(al, Kind, n);
         self.panics = self.arena.list(Panic);
-        var top: u32 = 0;
-        for v, i in f.values.items, [0..) {
+        // 栈槽：在定义它的块里用完的值（多数临时值）按块共用一块区域（块之间互不重叠地复用）；块参数、局部变量的存储、
+        // 在别的块里用到的、做地址基址的（有指针指着它的存储）各占专用的。每个值都占专用的槽时，大函数的帧太大（协程的栈不够）
+        const dedicated = self.dedicated_values();
+        for i in [0..n) {
             self.slots[i] = 0;
-            switch (v.op) {
-                .slot => { // 局部变量的存储：按类型的大小、对齐另占一块
-                    const size = #max(self.size_of(v.ty), 1);
-                    const alignment = #max(self.align_of(v.ty), 1);
-                    if (alignment > 16) return self.no("over-aligned local");
-                    top = mem.align_forward(top + size, alignment) as u32;
-                    self.kinds[i] = .{ .frame = .{ .size, .alignment } };
-                    self.slots[i] = -(top as i32);
-                    continue;
-                },
-                .store, .count, .assertion, .same_len, .trace => {
-                    self.kinds[i] = .none;
-                    continue;
-                },
-                .address => { // 地址：值是指针（BIR 里它的类型是所指的值的类型，同 ir.Address 的说明）
-                    self.kinds[i] = .{ .int = ptr_int };
-                    top = mem.align_forward(top + 8, 8) as u32;
-                    self.slots[i] = -(top as i32);
-                    continue;
-                },
-                else => {},
-            }
-            self.kinds[i] = try self.kind_of(v.ty);
-            if (self.kinds[i] == .agg) {
-                const g = self.kinds[i].agg;
-                top = mem.align_forward(top + #max(g.size, 1), g.alignment) as u32;
-                self.slots[i] = -(top as i32);
-                continue;
-            }
-            const c = cells(self.kinds[i]);
-            if (c == 0) continue;
-            top = mem.align_forward(top + c * 8, 8) as u32;
-            self.slots[i] = -(top as i32);
+            self.kinds[i] = .none;
         }
+        var top: u32 = 0;
+        for i in [0..n) {
+            if (!dedicated[i]) continue;
+            top = try self.place_value(i, &f.values.items[i], top);
+        }
+        const shared = top;
+        var most_local: u32 = 0;
+        for b in f.blocks.items {
+            var local = shared;
+            for id in b.body.items {
+                if (dedicated[id]) continue;
+                local = try self.place_value(id, &f.values.items[id], local);
+            }
+            most_local = #max(most_local, local);
+        }
+        top = #max(top, most_local);
         // 块参数平行复制的临时区、调用时聚合实参的副本（basalt 的参数是 noalias 的：各传一份副本，同 bir.native_call）
         var most: u32 = 0;
         for b, bi in f.blocks.items, [0..) {
@@ -367,6 +353,91 @@ const Sel = struct {
         self.a.code.push(0xC9); // leave
         self.a.ret();
         try self.a.finish();
+    }
+
+    // 给值 i 分槽，从 top 往下长；返回新的 top
+    fn place_value(self: *Sel, i: usize, v: *const ir.Value, top0: u32) !u32 {
+        var top = top0;
+        switch (v.op) {
+            .slot => { // 局部变量的存储：按类型的大小、对齐另占一块
+                const size = #max(self.size_of(v.ty), 1);
+                const alignment = #max(self.align_of(v.ty), 1);
+                if (alignment > 16) return self.no("over-aligned local");
+                top = mem.align_forward(top + size, alignment) as u32;
+                self.kinds[i] = .{ .frame = .{ .size, .alignment } };
+                self.slots[i] = -(top as i32);
+                return top;
+            },
+            .store, .count, .assertion, .same_len, .trace => {
+                self.kinds[i] = .none;
+                return top;
+            },
+            .address => { // 地址：值是指针（BIR 里它的类型是所指的值的类型，同 ir.Address 的说明）
+                self.kinds[i] = .{ .int = ptr_int };
+                top = mem.align_forward(top + 8, 8) as u32;
+                self.slots[i] = -(top as i32);
+                return top;
+            },
+            else => {},
+        }
+        self.kinds[i] = try self.kind_of(v.ty);
+        if (self.kinds[i] == .agg) {
+            const g = self.kinds[i].agg;
+            top = mem.align_forward(top + #max(g.size, 1), g.alignment) as u32;
+            self.slots[i] = -(top as i32);
+            return top;
+        }
+        const c = cells(self.kinds[i]);
+        if (c == 0) return top;
+        top = mem.align_forward(top + c * 8, 8) as u32;
+        self.slots[i] = -(top as i32);
+        return top;
+    }
+
+    // 哪些值要专用的槽（见 run）
+    fn dedicated_values(self: *Sel) []bool {
+        const al = self.arena.allocator();
+        const f = self.f;
+        const n = f.values.items.len;
+        const out = mem.alloc(al, bool, n);
+        const home = mem.alloc(al, u32, n);
+        for i in [0..n) {
+            out[i] = true; // 不在任何块里的（不会生成）也当专用的
+            home[i] = 0xffffffff;
+        }
+        for b, bb in f.blocks.items, [0..) {
+            for p in b.params.items { home[p] = bb as u32; } // 块参数：前面的块写、这个块读，专用
+            for id in b.body.items {
+                home[id] = bb as u32;
+                out[id] = false;
+            }
+        }
+        var ops: RawList(ir.Id) = .{};
+        defer ops.deinit(al);
+        for b, bb in f.blocks.items, [0..) {
+            for id in b.body.items {
+                const v = &f.values.items[id];
+                if (v.op == .slot) out[id] = true; // 局部变量的存储：可能有指针指着
+                ops.clear();
+                ir.operands(v.op, &ops, al);
+                for o in ops.items {
+                    if (home[o] != bb) out[o] = true;
+                }
+                if (v.op == .address) {
+                    switch (v.op.address.base) {
+                        .slot, .array, .optional => |base| out[base] = true,
+                        .variant => |vb| out[vb.parent] = true,
+                        else => {},
+                    }
+                }
+            }
+            ops.clear();
+            ir.term_operands(b.end, &ops, al);
+            for o in ops.items {
+                if (home[o] != bb) out[o] = true;
+            }
+        }
+        return out;
     }
 
     // 收一个参数格：寄存器的或者栈上的（返回地址 + 保存的 rbp 以后；Windows 还有 32 字节的影子区）

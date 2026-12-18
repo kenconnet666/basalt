@@ -158,6 +158,100 @@ pub const Op = union(enum) {
     cmp: Compare,
     bind: Bind,
 };
+// 一条指令读的值（按出现的先后；不含常量、类型这些）：活跃性、复用栈槽、以后的寄存器分配用
+pub fn operands(op: Op, out: *RawList(Id), a: mem.Allocator) void {
+    switch (op) {
+        .param, .int, .float_bits, .bool_, .bytes, .static_slice, .layout, .count, .none, .unit, .uninitialized, .poison, .error_name, .trace, .fn_ref => {},
+        .ref, .load, .len, .array_len, .ptr, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .closure_ctx, .freeze, .assume_zero_end,
+        .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .array_vector, .bool_to_int, .error_number, .enum_name, .some, .has, .has_at,
+        .array_view, .tag, .error_text, .widen_error, .failure, .is_error, .error_code, .payload => |x| out.push(a, x),
+        .slot => |x| if (x.init) |i| out.push(a, i),
+        .address => |x| {
+            switch (x.base) {
+                .value, .slot, .array, .optional => |b| out.push(a, b),
+                .variant => |v| out.push(a, v.parent),
+                .global => {},
+            }
+            if (x.index) |i| out.push(a, i);
+        },
+        .atomic => |x| out.append_slice(a, x.args),
+        .numeric => |x| out.append_slice(a, x.args),
+        .intrinsic => |x| out.append_slice(a, x.args),
+        .asm => |x| out.append_slice(a, x.args),
+        .hash => |x| {
+            out.push(a, x.input);
+            if (x.other) |o| out.push(a, o);
+        },
+        .store => |x| {
+            out.push(a, x.address);
+            out.push(a, x.value);
+        },
+        .offset => |x| {
+            out.push(a, x.base);
+            out.push(a, x.count);
+        },
+        .slice => |x| {
+            out.push(a, x.base);
+            out.push(a, x.lo);
+            if (x.hi) |h| out.push(a, h);
+        },
+        .resize, .enum_cast, .unwrap => |x| out.push(a, x.value),
+        .record, .array => |xs| out.append_slice(a, xs),
+        .array_item => |x| {
+            out.push(a, x.base);
+            out.push(a, x.index);
+        },
+        .field => |x| out.push(a, x.base),
+        .variant => |x| if (x.value) |v| out.push(a, v),
+        .project => |x| out.push(a, x.base),
+        .success => |x| if (x) |v| out.push(a, v),
+        .assertion => |x| out.push(a, x.ok),
+        .same_len => |x| {
+            out.push(a, x.first);
+            out.push(a, x.other);
+        },
+        .expect => |x| out.push(a, x.cond),
+        .binary => |x| {
+            out.push(a, x.lhs);
+            out.push(a, x.rhs);
+        },
+        .unary => |x| out.push(a, x.operand),
+        .iface => |x| out.push(a, x.context),
+        .closure => |x| if (x.context) |c| out.push(a, c),
+        .call => |x| call_operands(x, out, a),
+        .cmp => |x| {
+            out.push(a, x.lhs);
+            out.push(a, x.rhs);
+        },
+        .bind => |x| out.push(a, x.value),
+    }
+}
+
+fn call_operands(c: Call, out: *RawList(Id), a: mem.Allocator) void {
+    switch (c.target) {
+        .direct => {},
+        .indirect, .closure => |x| out.push(a, x),
+        .method => |m| out.push(a, m.receiver),
+    }
+    out.append_slice(a, c.args);
+}
+
+// 块的结尾读的值（边带给下一个块的实参也在里面）
+pub fn term_operands(t: Term, out: *RawList(Id), a: mem.Allocator) void {
+    switch (t) {
+        .open, .missing_case, .unreachable_, .ret_void, .trap => {},
+        .jump => |e| out.append_slice(a, e.args),
+        .branch => |b| {
+            out.push(a, b.cond);
+            out.append_slice(a, b.yes.args);
+            out.append_slice(a, b.no.args);
+        },
+        .switch_ => |sw| out.push(a, sw.subject),
+        .ret, .panic, .panic_error => |x| out.push(a, x),
+        .call_exit, .tail => |c| call_operands(c, out, a),
+    }
+}
+
 // 指令发射顺序与源码顺序不同。作用域零是整个函数，其他编号在 scopes 中从一开始。
 // 普通层的 span 指向局部声明，展开层指向调用点，callee 提供函数名和定义文件。
 pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null };
