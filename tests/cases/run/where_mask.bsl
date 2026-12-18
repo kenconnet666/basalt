@@ -10,16 +10,16 @@ const F4 = #Vector(4, f32);
 pub fn main() void {
     const x = F4{ -1, 2, -3, 4 };
     var y = #splat(F4, 0.0);
-    #where(x < #splat(F4, 0.0)) {
+    #where (x < #splat(F4, 0.0)) {
         y = -x;
     } else {
         y = x * 2;
     }
     io.println($"y {y.x} {y.y} {y.z} {y.w}");
     var z = #splat(F4, 1.0);
-    #where(x > #splat(F4, 0.0)) {
+    #where (x > #splat(F4, 0.0)) {
         z += x;
-        #where(x > #splat(F4, 3.0)) {
+        #where (x > #splat(F4, 3.0)) {
             z *= 10;
         }
     }

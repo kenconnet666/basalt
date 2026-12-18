@@ -27,6 +27,7 @@ fn twice_documented(w: u32) u32 {
 // @return 什么都不返回 // #error(S108): returns nothing
 fn nothing() void {}
 
+
 //*
 读一个文件。
 @param path 路径

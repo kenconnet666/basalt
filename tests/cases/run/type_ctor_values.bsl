@@ -7,6 +7,7 @@ import std.io;
 const Range = struct { lo: u32, hi: u32 };
 
 pub const Clamp(comptime r: Range) = struct {
+
     comptime {
         if (r.lo > r.hi) #compile_error("Clamp: lo > hi");
     }
