@@ -60,3 +60,4 @@ test "会 panic 的测试" {
 test "panic 之后的测试照跑" {
     try #expect(true);
 }
+// #not: wasm32（wasm 上测试里的 panic 接不住：要切栈，以后用 wasm 的异常处理；放在最后：上面的行号不变）

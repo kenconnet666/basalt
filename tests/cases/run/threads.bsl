@@ -1,4 +1,5 @@
 // 线程、原子、锁（std.md 第 2 节）：spawn 收“函数 + 参数元组”、join 拿返回值、deinit 时 join、detach；
+// #not: wasm32（wasm32-wasip1 没有线程）
 // Atomic(T)、Mutex / Locked(T) / RwLock / Condition / Semaphore / WaitGroup / Event / Once / Barrier / Latch / SpinLock 在几个线程里一起用
 // #output: atomic 40000 sum 199980000
 // #output: mutex 40000 locked 40000 spin 40000

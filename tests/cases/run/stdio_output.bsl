@@ -84,3 +84,4 @@ pub fn main() !void {
     try #expect(calls == 4004 and bad == 0 and !bs_output_redirected());
     io.println("output routing ok");
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

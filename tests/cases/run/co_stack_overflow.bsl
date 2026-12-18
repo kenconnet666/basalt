@@ -23,3 +23,4 @@ pub fn main() void {
     c.resume();
     c.deinit();
 }
+// #not: wasm32（wasm 不能切栈（有栈协程；放在最后：上面的行号不变，输出里要对行号）；放在最后：上面的行号不变，输出里要对行号）

@@ -582,6 +582,22 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
                 for k in [0..n) { ms[k] = e.i32_const((n - 1 - k) as u32); }
                 m = api.build_shuffle_vector(e.b, m, api.get_undef(api.type_of(m)), api.const_vector(ms.ptr, n as u32), "");
             }
+            // wasm 的 simd128 一次最多 16 个分量（i8x16.bitmask）：更宽的自己按 16 个一段 bitcast 再拼。LLVM 23 的 wasm 后端低优化级别
+            // （debug 档的 codegen .less）把 <32 x i1> 拆成两半时拼反了（高低 16 位对调；O2 对），这样也不靠它怎么拆
+            if (e.opts.platform.arch == .wasm32 and n > 16) {
+                const wide = e.int_t(n);
+                var out = api.const_int(wide, 0, 0);
+                var at: u32 = 0;
+                while (at < n) : (at += 16) {
+                    const len: u32 = #min(16, n - at);
+                    const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, len);
+                    for k in [0..len) { ms[k] = e.i32_const(at + k as u32); }
+                    const part = api.build_shuffle_vector(e.b, m, api.get_poison(api.type_of(m)), api.const_vector(ms.ptr, len), "");
+                    const bits = api.build_z_ext(e.b, api.build_bit_cast(e.b, part, e.int_t(len), ""), wide, "");
+                    out = api.build_or(e.b, out, api.build_shl(e.b, bits, api.const_int(wide, at, 0), ""), "");
+                }
+                return .{ .a = out };
+            }
             return .{ .a = api.build_bit_cast(e.b, m, e.int_t(n), "") };
         },
         .transpose => {

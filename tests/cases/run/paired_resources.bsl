@@ -101,3 +101,4 @@ pub fn main() !void {
     try result;
     io.println("resources ok");
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

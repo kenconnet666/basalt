@@ -144,3 +144,4 @@ test "遍历时改了会 panic" {
     m.put(a, 2, 2);
     _ = it.next();
 }
+// #not: wasm32（wasm 上测试里的 panic 接不住：要切栈，以后用 wasm 的异常处理；放在最后：上面的行号不变）

@@ -23,3 +23,4 @@ pub fn main() void {
     var t = thread.spawn(heap.gpa(), .{ .name = "deep" }, work, .{}) catch return;
     t.join();
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变，输出里要对行号）

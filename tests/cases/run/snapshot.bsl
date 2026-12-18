@@ -1,4 +1,5 @@
 // sync.Snapshot(T)（std.md 第 2.2.2 节，RCU 的 QSBR）：读者登记、load 不加锁、每轮报一次静止点；写者整份换。
+// #not: wasm32（wasm32-wasip1 没有线程）
 // 读到的总是完整的一份（a + b == 0、数据和 a 对得上）；读者都走了以后旧版本全放掉
 // #output: snapshot torn 0 published 2000 last 2000 pending 0
 // #release

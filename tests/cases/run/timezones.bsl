@@ -60,3 +60,4 @@ pub fn main() !void {
     io.println($"posix {us.offset_at(1705320000)} {us.offset_at(1719835200)} | {au.offset_at(1719835200)} {au.offset_at(1705320000)} | {ir.offset_at(1705320000)}");
     utc.deinit();
 }
+// #not: wasm32（WASI 的沙箱里没有系统的时区库；放在最后：上面的行号不变）

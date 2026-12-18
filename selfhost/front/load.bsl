@@ -1132,7 +1132,8 @@ pub const Program = struct {
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             if ((self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) or self.target.no_ti_builtins()) {
                 if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
-                if (self.target.arch == .wasm32 and !self.runtime_leaf("core", "math/soft_ti.bsl")) return false; // 128 位的乘、移位的库函数（wasi 的 sysroot 不带 compiler-rt）
+                if (self.target.arch == .wasm32 and !self.runtime_leaf("core", "math/soft_ti.bsl")) return false;
+                if (self.target.arch == .wasm32 and !self.runtime_leaf("crt", "wasi.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩 // 128 位的乘、移位的库函数（wasi 的 sysroot 不带 compiler-rt）
                 self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
                 if (self.wide_div == no_unit) {
                     self.failure = "can't read std's wide integer runtime (std.core.math.soft_int_abi)";

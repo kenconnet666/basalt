@@ -7,6 +7,9 @@ pub const darwin = builtin.os == .macos;
 pub const bionic = builtin.os == .android;
 // Linux 的内核（含安卓）：系统调用、布局照 Linux
 pub const linux = builtin.os == .linux or bionic;
+// WASI（wasm32-wasi）：wasi-libc 照 POSIX 的 C 接口（open、fstatat、opendir、nanosleep……），常量是它自己的一套（errno、open 的标志、
+// AT_FDCWD、目录项的布局）。按架构名认：种子还不认 .wasi
+pub const wasi = builtin.arch == "wasm32";
 
 // ---------------------------------------------------------------- errno
 
@@ -17,7 +20,7 @@ pub fn errno_ptr() *i32 {
 }
 
 pub fn errno() i32 {
-    if (darwin or linux) return errno_ptr().*;
+    if (darwin or linux or wasi) return errno_ptr().*;
     return 0;
 }
 
@@ -25,11 +28,11 @@ extern fn __errno_location() *i32;
 extern fn __error() *i32;
 extern fn __errno() *i32;
 
-pub const eintr: i32 = 4;
-pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
+pub const eintr: i32 = if (wasi) 27 else 4;
+pub const o_cloexec: i32 = if (darwin) 0x1000000 else if (wasi) 0 else 0x80000; // WASI 没有 exec，O_CLOEXEC 是 0
 
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
-    if (darwin or linux) {
+    if (darwin or linux or wasi) {
         if (pages.glibc32) return open64(path, flags, mode);
         return native_open(path, flags, mode);
     }

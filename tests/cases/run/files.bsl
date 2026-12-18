@@ -118,3 +118,4 @@ pub fn main() !void {
     const again = if (fs.delete_tree(a, "basalt-files-tree")) |_| "ok" else |e| #error_name(e);
     io.println($"tree {made} {tree_gone} {again}");
 }
+// #not: wasm32（WASI 的沙箱只看得到 --dir 给的目录：宿主的绝对路径、往上的 .. 出不去；放在最后：上面的行号不变）

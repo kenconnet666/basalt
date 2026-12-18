@@ -1,4 +1,5 @@
 // Future 归组管：组结束以后再 wait 是错的，debug 档 panic（组结束时标成死的、在池子的隔离区里留一阵）
+// #not: wasm32（wasm32-wasip1 没有线程）
 // #exit: 101
 // #output: panic: tasks.Future used after its group ended (a Future belongs to its group: wait for it inside the group)
 import std.core.mem;

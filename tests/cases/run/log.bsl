@@ -64,3 +64,4 @@ fn spam(i: usize) void {
     const lg = log.scoped(names[i]);
     for _ in [0..100) { lg.info($"0123456789012345678901234567890123456789"); }
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

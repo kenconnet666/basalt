@@ -14,3 +14,4 @@ pub fn main() void {
     io.print($"{xs[i]}");
     i = 0;
 }
+// #not: wasm32（wasm 上没有调用栈、栈的保护页；放在最后：上面的行号不变，输出里要对行号）

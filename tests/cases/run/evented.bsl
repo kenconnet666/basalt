@@ -85,3 +85,4 @@ pub fn main() !void {
     const r = try ev.run(many, .{ ev.io(), a });
     io.print($" | result {r}\n");
 }
+// #not: wasm32（WASI 没有进程、管道；放在最后：上面的行号不变）

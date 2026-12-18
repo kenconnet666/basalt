@@ -1,4 +1,5 @@
 // #release
+// #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // 先归还再取栈，保护页仍然不能写（Windows 上能用的那段下面只保留不提交，碰到也是崩）。
 // #exit: 102
 // #output: crash:

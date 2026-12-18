@@ -1,4 +1,5 @@
 // 核对运行时 ABI 和编译器插入的追踪，确保跨线程、环回和长路径不丢字节。
+// #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // #release
 // #output: trace ok
 import builtin;

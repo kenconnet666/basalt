@@ -1,4 +1,5 @@
 // #release
+// #not: wasm32（wasm 不能切栈（有栈协程））
 // #output: grow 1 ok
 // #output: grow 2 ok
 // 有栈协程用到栈的深处：Windows 上按需提交，一开始只提交最上面几页，内核往下挪保护页（大的局部数组经 __chkstk 一页页碰到它）；

@@ -99,3 +99,4 @@ pub fn main() !void {
     try verify();
     io.println("diagnostics ok");
 }
+// #not: wasm32（wasm 上没有调用栈的符号化（用例直接调 bs_symbolize_frames）；放在最后：上面的行号不变）

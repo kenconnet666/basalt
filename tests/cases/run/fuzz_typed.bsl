@@ -17,3 +17,4 @@ fuzz "带类型的输入" |n: u16, flag: bool, p: Point, c: Color, o: ?u8, ws: [
     for w in ws { sum += w; }
     io.println($"{n} {flag} {p.x} {p.y} {#tag_name(c)} {o ?? 0} {ws.len}/{sum} [{s}]");
 }
+// #not: wasm32（WASI 的沙箱只看得到 --dir 给的目录：宿主的绝对路径、往上的 .. 出不去；放在最后：上面的行号不变）

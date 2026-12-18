@@ -68,3 +68,4 @@ pub fn main() !void {
     try t4.join();
     for p in full { mem.free(a, p); }
 }
+// #not: wasm32（wasm32-wasip1 没有线程；放在最后：上面的行号不变）

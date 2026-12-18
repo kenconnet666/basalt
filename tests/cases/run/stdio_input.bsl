@@ -83,3 +83,4 @@ pub fn main() !void {
     try #expect_error(error.invalid_argument, io.process.set_env(name, "x\x00y"));
     io.println("stdin and environment ok");
 }
+// #not: wasm32（WASI 没有进程、管道；放在最后：上面的行号不变）

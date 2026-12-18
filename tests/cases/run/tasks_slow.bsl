@@ -1,4 +1,5 @@
 // 任务跑了很久不让出（多半是在任务里阻塞地等 IO）：debug 档警告一次（Options.slow_task_ms；这里设成 1 毫秒，任务睡 20 毫秒）
+// #not: wasm32（wasm32-wasip1 没有线程）
 // #output: warn: tasks: a task ran
 // #output: done 2
 import std.io;

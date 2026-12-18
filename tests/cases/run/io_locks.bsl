@@ -1,4 +1,5 @@
 // 协程用的锁和队列（std.md 第 3.3 节，std/core/io/locks.bsl）：Mutex 保护跨让出点的读改写、Semaphore 限制同时几个、Event 放行、
+// #not: wasm32（wasm32-wasip1 没有线程）
 // RwLock 不让读者读到写了一半的、Condition 的 broadcast、Barrier 每轮放行、
 // Queue 有界的生产者 / 消费者和 close；同样的代码在阻塞版（线程）和事件版（协程）上跑
 // #test

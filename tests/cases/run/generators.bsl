@@ -1,4 +1,5 @@
 // 生成器（std.core.co，有栈）：体 f(y, args…) 里 try y.put(x) 交出值，next() 跑到下一个 put；先不跑，第一次 next() 才开始；
+// #not: wasm32（wasm 不能切栈（有栈协程））
 // 直接接 for（循环结束、提前 break 时放掉）；提前放掉挂着的：它停着的 put 返回 error.canceled，体里的 defer 照常做；
 // 体返回别的错误：next() 给 null、err() 拿到；参数按值拷进去（造它的函数返回了也能接着用）
 // #output: count 0 1 2 3 4 sum 10

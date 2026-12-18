@@ -15,3 +15,4 @@ fn deeper(n: u64) u64 {
 pub fn main() void {
     _ = deeper(0);
 }
+// #not: wasm32（wasm 上没有调用栈、栈的保护页；放在最后：上面的行号不变，输出里要对行号）

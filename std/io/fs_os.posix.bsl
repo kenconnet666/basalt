@@ -61,7 +61,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     var flags: i32 = posix.o_cloexec;
-    if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1; // O_RDWR / O_WRONLY（两边一样）
+    flags |= if (opts.read and (opts.write or opts.append)) posix.o_rdwr else if (opts.write or opts.append) posix.o_wronly else posix.o_rdonly; // WASI 的只读不是 0
     if (opts.create) flags |= posix.o_creat;
     if (opts.exclusive) flags |= posix.o_excl;
     if (opts.truncate) flags |= posix.o_trunc;
@@ -93,11 +93,11 @@ pub fn os_delete_path(path: []const u8) !void {
     const p = try z_path(path, &z);
     if (unlink(p) == 0) return;
     const e = errno();
-    // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许）——EPERM 时试一下 rmdir，不是目录（真的没权限）报原来的
-    if (e != posix.eisdir and e != posix.eperm) return posix_error(e);
+    // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许），Windows 上的 wasmtime 给 EACCES——这两个时试一下 rmdir，不是目录（真的没权限）报原来的
+    if (e != posix.eisdir and e != posix.eperm and e != posix.eacces) return posix_error(e);
     if (rmdir(p) == 0) return;
     const d = errno();
-    return posix_error(if (e == posix.eperm and d == posix.enotdir) e else d); // 目录不空报 not_empty
+    return posix_error(if (e != posix.eisdir and d == posix.enotdir) e else d); // 目录不空报 not_empty
 }
 
 pub fn os_rename_path(from: []const u8, to: []const u8) !void {

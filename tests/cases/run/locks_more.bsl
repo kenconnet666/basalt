@@ -1,4 +1,5 @@
 // TicketLock（公平的自旋锁：先来先得）、RecursiveMutex（同一个线程能重复拿，拿几次放几次）、Mutex.try_lock_raw；
+// #not: wasm32（wasm32-wasip1 没有线程）
 // ByteLock（1 字节、睡在停车表上）、BitLock（借整数里的一位，别的位照常用）、QueueLock（MCS，节点由调用方给）
 // #output: ticket 40000 try true false
 // #output: recursive depth 3 then 0 other false true

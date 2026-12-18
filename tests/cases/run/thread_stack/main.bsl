@@ -1,4 +1,5 @@
 // #output: thread stacks ok
+// #not: wasm32（wasm 上没有 C 编译器、动态库、保证的尾调用）
 import builtin;
 import std.thread;
 import std.core.mem;

@@ -1,4 +1,5 @@
 // 读写锁的几种偏向（std.md 第 2.2.2 节）：RwLock（写优先）、ReaderRwLock（读优先）、FairRwLock（先来先得）、
+// #not: wasm32（wasm32-wasip1 没有线程）
 // UpgradableRwLock（读着看、要改时升级）、ShardedRwLock（读者各锁一片）；SeqLock(T)（读者不挡写者、读到一半被改就重读）、
 // Lazy(T)（第一次用时才算、只算一次）、RwLocked(T, 锁的种类)。四个线程又读又写：读到的两个数总是一样、写的次数一个不少
 // #output: RwLock writes 2000 torn 0
