@@ -20,15 +20,17 @@ native/        C++ 的薄层：ext（C 入口，头文件 basalt.h）、passes�
 runtime/       运行时的 C 接口（basalt_rt.h：C / C++ 的库和工具对照的声明；实现都在 std 里）和 --profile 带的第三方库（Tracy）
 std/           标准库（.bsl）：一个子目录一个包——底下几层 core、sys、heap、thread、io、diag、hooks（只能往下依赖，std.md 第 0.3 节），
                上面 jsonrpc、lsp、mcp、compress、http、crypto、tls（std.md 第 6 节）；用户代码 import std.xxx 不写 deps 也认
-engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree）
+engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree、svg 的路径）：压语言和 std 的移植样本
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
-  debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
+  debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
+  bir/         BIR 和自己的后端的对拍：样例程序走 BIR / 自己的 x64 后端和走 LLVM 的结果一样，编译器自己的函数都过 BIR 的校验（compare.py）
 tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，llvm-patches/）、
                check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、x64_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash、x64_bisect）、bench/（coroutines：有栈协程的对照程序）
 editors/       VS Code 和 JetBrains 插件（第九批）
+.github/       GitHub 的 CI（两个平台、交叉编译到别的目标在 QEMU 里跑，plan.md 的“其他操作系统和 CPU 架构”）
 ```
 
 - 每个项目的输出在 `basalt-out/`（不进 git）；编译器自己的在 `basalt-out/selfhost`；`basalt dump tokens|ast|units|names|decls|check|ir|llvm` 把每一层转成文字。
@@ -47,8 +49,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
 | `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
 | `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |
-| `x64/` | 自己的 x86-64 后端：选指令、编码、目标文件（COFF / ELF）和调试信息（CodeView / DWARF） | bir、abi |
-| `link/` | 自己的链接器（ELF；PE / COFF 以后） | 只有 std |
+| `x64/` | 自己的 x86-64 后端：选指令（`select`，宽整数在 `wide`、C 调用在 `ccall`）、编码、目标文件（COFF / ELF）和调试信息（CodeView / DWARF）；`proto/` 是早先验证目标文件写出的原型（调试器的内联帧测试还用它） | bir、abi |
+| `link/` | 自己的链接器（ELF；PE / COFF 以后；退回 lld） | 只有 std |
 | `llvm/` | LLVM 的后端（可选组件）：经 llvm-c 生成 IR 和调试信息、C 调用约定的生成（`cabi`）、目标机器和优化管线、覆盖率、SPIR-V | bir、abi、x64 |
 | `driver/` | 构建（`build`、`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
 | `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
