@@ -271,6 +271,15 @@ pub const Target = struct {
         };
     }
 
+    // C 运行时（compiler-rt / libgcc）没有 128 位整数的辅助函数（__udivti3、__fixdfti、__floattidf……）：32 位的目标
+    // （compiler-rt 只在有 128 位整数的目标上编它们）；std 的 soft_int_abi 给（同 x86_64 上不链 C 库的程序）
+    pub fn no_ti_builtins(self: Target) bool {
+        return switch (self.arch) {
+            .i686, .armv7 => true,
+            else => false,
+        };
+    }
+
     pub fn is_windows(self: Target) bool {
         return self.os == .windows;
     }

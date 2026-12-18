@@ -1124,7 +1124,7 @@ pub const Program = struct {
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
-            if (self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) {
+            if ((self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) or self.target.no_ti_builtins()) {
                 if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
                 self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
                 if (self.wide_div == no_unit) {
