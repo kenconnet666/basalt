@@ -23,7 +23,7 @@
 | 链接与装载 | [构建驱动](../selfhost/driver/build.bsl)、[lld 适配](../native/lld.cpp) | 符号解析、重定位、PE / ELF、静态库、导入导出、增量链接 | lld 对照与可选回退，系统动态加载器沿用 |
 | C 互通 | [cimport](../selfhost/cinterop/cimport.bsl)、[cheader](../selfhost/cinterop/cheader.bsl)、[std.hooks](../std/hooks/index.bsl) | 声明、类型布局、绑定缓存、常用宏和头文件子集 | 任意 C / C++ 源码仍可交给 clang，C++ 经 C 接口和钩子 |
 | 分析工具 | [覆盖率](../native/coverage.cpp)、[插桩](../native/passes.cpp)、[性能接口](../std/core/prof.bsl) | 自有计数器、采样、内存与任务事件、源码关联、LCOV | 兼容 Tracy、调试器和现有 PGO、消毒器 |
-| 发行、自举和组件选择 | [工具链发现](../selfhost/platform/toolchain.bsl)、[种子](../tools/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
+| 发行、自举和组件选择 | [工具链发现](../selfhost/platform/toolchain.bsl)、[种子](../tools/toolchain/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
 
 ### 关键依赖
 
@@ -79,7 +79,7 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 栈分配达到 4096 字节时内联逐页探测，不额外引入 C 辅助函数。参考 [Windows x64 序言](https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog?view=msvc-170) 和 LLVM 的 `compiler-rt/lib/builtins/x86_64/chkstk.S`，Windows 先用 R11 读到目标栈顶，再一次调整 RSP。超过 524280 字节时，展开记录直接写 32 位字节数。Linux 在循环前设置 RBP，逐页调整并访问 RSP，循环中的 CFA 固定为 RBP + 16。尾部不足一页时也触及最终栈顶。两种平台均保留参数寄存器。ABI 搬运不重叠的对象达到 64 字节时，用 R10 作索引循环复制完整的八字节块，再按原宽度复制尾部，避免大参数耗尽单个函数的代码长度。写入器拒绝槽位重叠、未对齐、越出块边界、无效的父块编号及交叉的同级块。[共享词法块遍历](../std/diag/sym/frame.bsl) 按先序生成进入和离开事件，CodeView 和 DWARF 共用，PDB 读取器按块深度处理 `S_END`。块编号 0 表示整个函数，参数在局部变量之前，按块号分组，同一帧槽的存活区间按时间排列。
 
-用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
+用 `basalt test selfhost/x64 -- 目标文件写出` 运行结构和边界测试（原型在 `selfhost/x64/proto/`）。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
 
 聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/x64/proto/) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
 
@@ -197,7 +197,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 
 ### Basalt 运行时入口
 
-以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
+以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/toolchain/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
 
 每格左侧是 Windows x64，右侧是 Linux x86_64 glibc。D 表示目标文件中有定义，U 表示只有未解析的外部引用，— 表示这次自举没有出现。表中模块名省略 `std.` 前缀。Windows 上也可能发出 POSIX 兼容入口的空实现。调试器、测试、模糊测试、无标准库和其他目标要另测；单有链接名不能证明调用约定、布局和运行行为。
 
@@ -241,11 +241,11 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 哈希种子 | `bs_hash_seed`、`bs_test_init` | D/D | D/D | `core.hash.rapid` 和整数内建读取 `sys.startup` 的全局量，测试与模糊测试共用固定种子 |
 | 错误名 | `bs_debug_error_names` | D/D | D/D | 代码生成器给调试器的全局数据，平台的符号节类别可以不同 |
 
-对照方法见 [检查脚本](../tools/check_runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。
+对照方法见 [检查脚本](../tools/check/runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。
 
 ```text
-python tools/check_runtime_abi.py --target windows --seed build/runtime-abi/win-seed --current build/runtime-abi/win-local
-python3 tools/check_runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
+python tools/check/runtime_abi.py --target windows --seed build/runtime-abi/win-seed --current build/runtime-abi/win-local
+python3 tools/check/runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
 ```
 
 当前编译器会为普通辅助函数里的断言引入 `diag.expect`，例如 `selfhost/driver/commands/rewrite.bsl` 的 `run_fix`。由语法标记触发，发生在删除未调用的函数之前。测试块仍按测试构建过滤。不同阶段的定义差异由上表逐项保留，替换运行时入口要同时复核两列。

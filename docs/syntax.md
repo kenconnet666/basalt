@@ -2758,7 +2758,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 - 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：几个入口、共享内存、再下发一次、push constant、结构体元素、原子加），载不到 Vulkan 的机器上跳过；
   出的 `.spv` 过 `spirv-val --target-env vulkan1.3`；参数的检查在 `sema/gpu_kernel`（`sema/` 的用例也照包里写的 `"target"` 查）；本机的 Radeon 经 Vulkan 跑，
   Linux 上（WSL、GitHub CI 装 `mesa-vulkan-drivers`）用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑。
-- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；
+- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain/toolchain.ps1` 下的带全部目标的 libLLVM）；
   ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant（数）、结构体元素、原子操作（做了，2026-12-14）；
   以后再说的：subgroup、向量和结构体的 push constant、④ 检查时报不能用的写法、⑤ LSP、调试信息。
 

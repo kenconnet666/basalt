@@ -18,7 +18,7 @@ import basalt.front.checker.{Span};
 import .llvm;
 import .emit.{Emitter};
 
-// 同 include/basalt.h 的 bs_cov_region / bs_cov_function（struct 的布局同 C）
+// 同 native/basalt.h 的 bs_cov_region / bs_cov_function（struct 的布局同 C）
 pub const Region = struct {
     counter: u32,
     false_counter: u32 = 0xffffffff, // 不是它时是分支区域：counter 数真、false_counter 数假

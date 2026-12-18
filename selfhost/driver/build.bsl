@@ -2021,7 +2021,7 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     const dir = toolchain.install_dir(al);
     const cc = toolchain.binary(al, dir, "clang");
     if (cc == null) {
-        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain.ps1 or tools/toolchain.sh)");
+        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain/toolchain.ps1 or tools/toolchain/toolchain.sh)");
         return null;
     }
     var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };
@@ -2206,7 +2206,7 @@ fn is_absolute(p: []const u8) bool {
 
 import std.core.testing;
 
-@tag(.slow, .serial) // 自举的编译器编一遍自己（第一次一分钟左右，按内容缓存以后几秒）；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "自己编自己"
+@tag(.slow, .serial) // 自举的编译器编一遍自己（第一次一分钟左右，按内容缓存以后几秒）；改了检查器、生成或者驱动时跑 basalt test selfhost/driver --slow -- "自己编自己"
 test "自举：自己编自己，编出来的编译器再编一个用例、跑起来对" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);

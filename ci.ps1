@@ -54,7 +54,7 @@ if ($Worktree) {
         if (-not (Test-Path $wt)) { git worktree add --detach $wt $commit | Out-Null }
         git -C $wt checkout -q --detach --force $commit
         Write-Host '==== 文档检查'
-        python (Join-Path $wt 'tools/check_docs.py')
+        python (Join-Path $wt 'tools/check/docs.py')
         if ($LASTEXITCODE) { $Failed += 'docs' }
         Write-Host '==== Windows（工作树）'
         & (Join-Path $wt 'build.ps1') -Test -Slow:$Slow 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-windows.log')
@@ -75,7 +75,7 @@ if ($Worktree) {
     }
 } else {
     Write-Host '==== 文档检查'
-    python tools/check_docs.py
+    python tools/check/docs.py
     if ($LASTEXITCODE) { $Failed += 'docs' }
 
     # Linux 放后台和 Windows 同时跑（输出先进日志，Windows 跑完再贴出来）

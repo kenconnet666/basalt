@@ -664,7 +664,7 @@ test "x64 编码：跳转回填到标签，调用和 rip 相对的访问留重�
     try #expect(r[1].offset == 19 and r[1].symbol == 5 and r[1].kind == .pc32 and r[1].addend == 0);
 }
 
-// ---------------------------------------------------------------- 测试（期望的字节：同样的指令用 clang 汇编、llvm-objdump 读出；tools/x64_vectors.py 生成，别手改）
+// ---------------------------------------------------------------- 测试（期望的字节：同样的指令用 clang 汇编、llvm-objdump 读出；tools/gen/x64_vectors.py 生成，别手改）
 
 fn same(a: *const Asm, from: u32, want: []const u8) bool {
     return a.bytes()[from..] == want;

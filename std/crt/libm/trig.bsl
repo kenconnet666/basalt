@@ -687,7 +687,7 @@ test "三角函数：特殊值和常见的角" {
     try #expect(near(tan32(-2.5) as f64, (0.74702233 as f32) as f64, 1));
 }
 
-// 输入、正确舍入的结果按位给（vectors.bsl，tools/gen_libm_vectors.py 用 mpmath 算的）：差不过 1 ulp。失败时 #expect 打出 x、got、want
+// 输入、正确舍入的结果按位给（vectors.bsl，tools/gen/libm_vectors.py 用 mpmath 算的）：差不过 1 ulp。失败时 #expect 打出 x、got、want
 pub fn check64(f: *fn (f64) f64, cases: []const [2]u64) !void {
     for c in cases {
         const x = #bit_cast(f64, c[0]);

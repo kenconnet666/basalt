@@ -1,0 +1,431 @@
+"""basalt lsp 的覆盖：每个文件里的每个名字，着色、悬停、跳转、文档、找引用是不是都有，按编辑器的请求一样问。
+
+    python tools/check/lsp_coverage.py std/core std/jsonrpc        # 目录或文件；默认 std
+    python tools/check/lsp_coverage.py std/core --show 20          # 每个文件每样再列出前 20 个缺的
+    python tools/check/lsp_coverage.py std/core --min 95           # 有文件哪一样低于 95% 时退出码 1
+    python tools/check/lsp_coverage.py std/lsp --server "C:/path/to/other/basalt.exe lsp"
+                                                             # 换一个服务器（比如种子，量改之前的；路径写绝对的）
+
+起一个 basalt lsp（build/<预设>/basalt，或 --exe），一个一个打开文件，按词法把文件里的名字（去掉注释、字符串、关键字、
+基本类型名、# 开头的内建、_）一个个问：
+- 着色：semanticTokens/full 里有没有它
+- 悬停：textDocument/hover 有没有东西
+- 跳转：textDocument/definition 有没有去处；没有但有悬停的另列（内建的 len、builtin.os、#fields 的项这样没有声明的名字）
+- 文档：跳到的声明上面紧贴着 // 注释的，悬停里要有那段注释
+- 找引用：本文件里每个声明问一次 textDocument/references，跳到它的那些用处都要在里面
+再查对不对（2026-12-14 加的：用户在 CLion 里看到着色、跳转、悬停、选区有不对的地方，光数“有没有”量不出来）：
+- 跳对：跳到的地方是不是这个名字（那一行从那一列起就是它；跳到文件开头的是模块）
+- 同色：用处的着色和它的声明一样（同一个东西各处一个颜色；只比种类，不比 declaration 这些修饰）
+- 悬停对：悬停里有这个名字（说的是它）
+- 选区：textDocument/selectionRange 一层层往外、每层都包着光标（每 5 个名字问一个）
+请求一批发出去再一起收（快）。打印每个文件每样的覆盖、最常缺的名字。
+"""
+import argparse
+import collections
+import json
+import pathlib
+import queue
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+# selfhost/syntax/lexer.bsl 的关键字表（.{ .text = "fn", .kind = .kw_fn }）
+KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost/syntax/lexer.bsl').read_text(encoding='utf-8')))
+BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128', 'd64', 'd128', 'd256', 'd512',
+                 'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
+IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select']
+
+
+def utf16(s):
+    return len(s.encode('utf-16-le')) // 2
+
+
+def names(text):
+    """文件里的名字：(行, 列, 名字)，行列从 0 起、列按 UTF-16（同 LSP）"""
+    out = []
+    in_doc = False
+    for ln, s in enumerate(text.split('\n')):
+        st = s.strip()
+        if in_doc:
+            if st.startswith('*//'):
+                in_doc = False
+            continue
+        if st.startswith('//*'):
+            in_doc = not st.endswith('*//') or st == '//*'
+            continue
+        if st.startswith('\\\\') or st.startswith('$\\\\'):  # 多行字符串的一行
+            continue
+        i = col = 0
+        while i < len(s):
+            c = s[i]
+            if s.startswith('//', i):
+                break
+            if c in '"\'':
+                j = i + 1
+                while j < len(s) and s[j] != c:
+                    j += 2 if s[j] == '\\' else 1
+                col += utf16(s[i:j + 1])
+                i = j + 1
+                continue
+            if c == '#' or c == '@':  # #min、#fields：内建；@inline：属性
+                m = IDENT.match(s, i + 1)
+                n = 1 + (len(m.group()) if m else 0)
+                i += n
+                col += n
+                continue
+            m = IDENT.match(s, i)
+            if m:
+                w = m.group()
+                int_type = re.fullmatch(r'[iu][0-9]+', w) is not None  # u5、i48：任意宽度的整数是基本类型
+                test_kw = w == 'test' and s[i + 4:].lstrip().startswith('"')  # test "名字" { … }：上下文关键字
+                if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
+                    out.append((ln, col, w))
+                i += len(w)
+                col += len(w)
+                continue
+            col += utf16(c)
+            i += 1
+    return out
+
+
+class Lsp:
+    """basalt lsp 的进程：另起一个线程一直读它的输出（Windows 的管道缓冲很小：这边写请求时它在写诊断，两边都不读就互相等死）"""
+
+    def __init__(self, cmd, log):
+        self.p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.id = 0
+        self.replies = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.call('initialize', {'processId': None, 'rootUri': ROOT.as_uri(), 'capabilities': {}})
+        self.send('initialized', {}, notify=True)
+
+    def _pump(self):
+        out = self.p.stdout
+        try:
+            while True:
+                n = 0
+                while True:
+                    line = out.readline()
+                    if not line:
+                        self.replies.put(None)
+                        return
+                    line = line.strip()
+                    if not line:
+                        break
+                    k, v = line.split(b':', 1)
+                    if k.lower() == b'content-length':
+                        n = int(v)
+                m = json.loads(out.read(n))
+                if 'id' in m and 'method' not in m:  # 回复；通知（诊断）不要
+                    self.replies.put(m)
+        except (OSError, ValueError):
+            self.replies.put(None)
+
+    def send(self, method, params, notify=False):
+        msg = {'jsonrpc': '2.0', 'method': method, 'params': params}
+        if not notify:
+            self.id += 1
+            msg['id'] = self.id
+        body = json.dumps(msg).encode()
+        self.p.stdin.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+        self.p.stdin.flush()
+        return self.id
+
+    def batch(self, reqs):
+        """[(方法, 参数)] → 结果（按顺序）：都发出去再收齐"""
+        ids = [self.send(m, p) for m, p in reqs]
+        want = {i: k for k, i in enumerate(ids)}
+        out = [None] * len(ids)
+        left = len(ids)
+        while left:
+            m = self.replies.get()
+            if m is None:
+                raise RuntimeError('basalt lsp exited (see basalt-out/lsp_coverage.log)')
+            if m['id'] in want:
+                out[want[m['id']]] = m.get('result')
+                left -= 1
+        return out
+
+    def call(self, method, params):
+        return self.batch([(method, params)])[0]
+
+    def close(self):
+        try:
+            self.call('shutdown', {})
+            self.send('exit', {}, notify=True)
+        except (RuntimeError, OSError):
+            pass
+        self.p.kill()
+
+
+def tokens(data):
+    out = {}
+    line = col = 0
+    for i in range(0, len(data), 5):
+        dl, dc, n, ty, mods = data[i:i + 5]
+        line += dl
+        col = col + dc if dl == 0 else dc
+        out[(line, col)] = (ty, mods)
+    return out
+
+
+def hover_text(h):
+    if not h:
+        return ''
+    c = h.get('contents')
+    if isinstance(c, dict):
+        return c.get('value', '')
+    if isinstance(c, list):
+        return '\n'.join(x.get('value', '') if isinstance(x, dict) else x for x in c)
+    return c or ''
+
+
+def location(d):
+    """definition 的结果 → (路径, 行, 列)；没有是 None"""
+    if not d:
+        return None
+    if isinstance(d, list):
+        d = d[0] if d else None
+        if not d:
+            return None
+    uri = d.get('uri') or d.get('targetUri')
+    rng = d.get('range') or d.get('targetSelectionRange')
+    path = urllib.parse.unquote(urllib.parse.urlparse(uri).path).lstrip('/')
+    return (str(pathlib.Path(path).resolve()).lower(), rng['start']['line'], rng['start']['character'])
+
+
+_lines = {}
+
+
+def line_of(path, line):
+    if path not in _lines:
+        try:
+            _lines[path] = pathlib.Path(path).read_text(encoding='utf-8').split('\n')
+        except OSError:
+            _lines[path] = []
+    ls = _lines[path]
+    return ls[line] if line < len(ls) else ''
+
+
+def utf16_index(s, col):
+    """UTF-16 的列 → Python 字符串的下标"""
+    n = 0
+    for i, ch in enumerate(s):
+        if n >= col:
+            return i
+        n += 2 if ord(ch) > 0xFFFF else 1
+    return len(s)
+
+
+def lands_on(path, line, col, w):
+    """跳到的地方是不是这个名字：那一行从那一列起是它，或者是文件开头（模块、包）"""
+    if (line, col) == (0, 0):
+        return True
+    s = line_of(path, line)
+    rest = s[utf16_index(s, col):]
+    return rest.startswith(w) or rest.startswith('`' + w + '`')
+
+
+def selection_ok(sr, line, col):
+    """选区一层层往外：至少两层，每层都包着光标、包着里面那层"""
+    def key(r):
+        return (r['start']['line'], r['start']['character']), (r['end']['line'], r['end']['character'])
+    layers = []
+    while sr:
+        layers.append(key(sr['range']))
+        sr = sr.get('parent')
+    if len(layers) < 2:
+        return False
+    for (a0, a1), (b0, b1) in zip(layers, layers[1:]):
+        if not (b0 <= a0 and a1 <= b1 and (b0, b1) != (a0, a1)):
+            return False
+    s0, s1 = layers[0]
+    return s0 <= (line, col) <= s1
+
+
+DECL_WORDS = {'pub', 'fn', 'const', 'var', 'inline', 'export', 'extern', 'threadlocal'}
+
+
+def doc_above(path, line, col):
+    """声明上面紧贴着的 // 注释（一行一行，去掉 //）；没有是空的。只认那一行声明的名字（前面只有 pub fn / const 这样的词，
+    或者是字段名）：参数、一行里列的枚举成员上面的注释不是它们的"""
+    if path not in _lines:
+        try:
+            _lines[path] = pathlib.Path(path).read_text(encoding='utf-8').split('\n')
+        except OSError:
+            _lines[path] = []
+    ls = _lines[path]
+    if line >= len(ls) or any(w not in DECL_WORDS for w in ls[line][:col].split()):
+        return []
+    out = []
+    i = line - 1
+    while i >= 0 and ls[i].strip().startswith('//') and not ls[i].strip().startswith('//*'):
+        out.insert(0, ls[i].strip()[2:].strip())
+        i -= 1
+    return [x for x in out if x]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('paths', nargs='*', default=['std'])
+    ap.add_argument('--exe', default=None)
+    ap.add_argument('--server', default=None, help='起服务器的整条命令（默认 <exe> lsp）')
+    ap.add_argument('--show', type=int, default=0, help='每个文件每样列出前 N 个缺的')
+    ap.add_argument('--min', type=float, default=0, help='有文件哪一样低于它时退出码 1')
+    a = ap.parse_args()
+    exe = pathlib.Path(a.exe) if a.exe else next((p for p in [ROOT / 'build/win-debug/basalt.exe', ROOT / 'build/linux-debug/basalt'] if p.exists()), None)
+    if not exe and not a.server:
+        sys.exit('basalt not built: pass --exe')
+    cmd = shlex.split(a.server, posix=False) if a.server else [str(exe), 'lsp']
+    if (ROOT / cmd[0]).exists():
+        cmd[0] = str(ROOT / cmd[0])  # 相对仓库根目录的程序（Windows 的 CreateProcess 不按 cwd 找）
+    files = []
+    for p in a.paths:
+        p = (ROOT / p).resolve()
+        files += sorted(p.rglob('*.bsl')) if p.is_dir() else [p]
+    log_path = ROOT / 'basalt-out' / 'lsp_coverage.log'
+    log_path.parent.mkdir(exist_ok=True)
+    lsp = Lsp(cmd, open(log_path, 'wb'))
+    file_tokens = {}  # 声明所在文件的着色（同色要比）：路径 → {(行, 列): (种类, 修饰)}
+
+    def tokens_of(path):
+        if path not in file_tokens:
+            u = pathlib.Path(path).as_uri()
+            try:
+                t = pathlib.Path(path).read_text(encoding='utf-8')
+            except OSError:
+                file_tokens[path] = {}
+                return file_tokens[path]
+            lsp.send('textDocument/didOpen', {'textDocument': {'uri': u, 'languageId': 'basalt', 'version': 1, 'text': t}}, notify=True)
+            file_tokens[path] = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': u}}) or {}).get('data') or [])
+            lsp.send('textDocument/didClose', {'textDocument': {'uri': u}}, notify=True)
+        return file_tokens[path]
+    total = collections.Counter()
+    hits = collections.Counter()
+    missed = {k: collections.Counter() for k in KINDS}
+    hover_only = collections.Counter()  # 有悬停、跳不过去的（多半是内建的）
+    low = []
+    t0 = time.time()
+    try:
+        for f in files:
+            text = f.read_text(encoding='utf-8')
+            uri = f.as_uri()
+            here = str(f.resolve()).lower()
+            rel = f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.as_posix()  # 仓库外的（临时写的小文件）显示全路径
+            lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
+            toks = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or [])
+            file_tokens[here] = toks
+            ns = names(text)
+            reqs = []
+            for (ln, c, w) in ns:
+                pos = {'textDocument': {'uri': uri}, 'position': {'line': ln, 'character': c}}
+                reqs.append(('textDocument/hover', pos))
+                reqs.append(('textDocument/definition', pos))
+            res = lsp.batch(reqs)
+            picks = list(range(0, len(ns), 5))
+            sels = lsp.batch([('textDocument/selectionRange', {'textDocument': {'uri': uri}, 'positions': [{'line': ns[k][0], 'character': ns[k][1]}]}) for k in picks])
+            sel_of = {k: (r[0] if r else None) for k, r in zip(picks, sels)}
+            n = collections.Counter()
+            h = collections.Counter()
+            miss = collections.defaultdict(list)
+            uses_of = collections.defaultdict(list)  # 声明 → 跳到它的用处（本文件里的）
+            for k, (ln, c, w) in enumerate(ns):
+                hv, df = hover_text(res[2 * k]), location(res[2 * k + 1])
+                at = (ln, c, w)
+                for kind, ok in (('token', (ln, c) in toks), ('hover', bool(hv))):
+                    n[kind] += 1
+                    if ok:
+                        h[kind] += 1
+                    else:
+                        miss[kind].append(at)
+                if hv:
+                    n['hovername'] += 1
+                    if w in hv:
+                        h['hovername'] += 1
+                    else:
+                        miss['hovername'].append(at)
+                if k in sel_of:
+                    n['select'] += 1
+                    if sel_of[k] and selection_ok(sel_of[k], ln, c):
+                        h['select'] += 1
+                    else:
+                        miss['select'].append(at)
+                if df:
+                    n['definition'] += 1
+                    h['definition'] += 1
+                    n['target'] += 1
+                    if lands_on(df[0], df[1], df[2], w):
+                        h['target'] += 1
+                    else:
+                        miss['target'].append(at)
+                    use_t = toks.get((ln, c))
+                    decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
+                    if use_t and decl_t:
+                        n['color'] += 1
+                        if use_t[0] == decl_t[0]:
+                            h['color'] += 1
+                        else:
+                            miss['color'].append((ln, c, '%s(%s≠%s)' % (w, use_t[0], decl_t[0])))
+                    if df != (here, ln, c):
+                        uses_of[df].append((ln, c))
+                    # 局部变量、参数（悬停是 名字: 类型）不带文档：上面的注释只是注释，参数的说明在函数的 @param
+                    local = re.match(r'```basalt\n\w+: ', hv) is not None
+                    doc = [] if local else doc_above(df[0], df[1], df[2])
+                    if doc:
+                        n['doc'] += 1
+                        if doc[0][:20] in hv:
+                            h['doc'] += 1
+                        else:
+                            miss['doc'].append(at)
+                elif hv:
+                    hover_only[w] += 1
+                else:
+                    n['definition'] += 1
+                    miss['definition'].append(at)
+            # 找引用：本文件里的声明（被跳到过的）一个问一次
+            decls = [d for d in uses_of if d[0] == here]
+            refs = lsp.batch([('textDocument/references', {'textDocument': {'uri': uri}, 'position': {'line': d[1], 'character': d[2]},
+                                                           'context': {'includeDeclaration': True}}) for d in decls])
+            for d, r in zip(decls, refs):
+                got = {(x['range']['start']['line'], x['range']['start']['character']) for x in (r or []) if location(x) and location(x)[0] == here}
+                for (ln, c) in uses_of[d]:
+                    n['references'] += 1
+                    if (ln, c) in got:
+                        h['references'] += 1
+                    else:
+                        miss['references'].append((ln, c, text.split('\n')[ln][c:].split('(')[0].split('.')[0][:24]))
+            lsp.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
+            cols = []
+            for kind in KINDS:
+                pct = 100.0 * h[kind] / n[kind] if n[kind] else 100.0
+                cols.append('%s %5.1f%%' % (kind[:5], pct))
+                total[kind] += n[kind]
+                hits[kind] += h[kind]
+                missed[kind].update(w.split('(')[0] for _, _, w in miss[kind])
+                if pct < a.min and rel not in low:
+                    low.append(rel)
+            print('  '.join(cols) + '  %4d names  %s' % (len(ns), rel), flush=True)
+            for kind in KINDS:
+                for ln, c, w in miss[kind][:a.show]:
+                    print('      no %-10s %s:%d:%d  %s' % (kind, rel, ln + 1, c + 1, w))
+    finally:
+        lsp.close()
+    print('total (%d files, %.0fs):' % (len(files), time.time() - t0))
+    for kind in KINDS:
+        print('  %-10s %5.1f%% (%d/%d)  most missed: %s' % (kind, 100.0 * hits[kind] / max(total[kind], 1), hits[kind], total[kind],
+                                                         ', '.join('%s×%d' % kv for kv in missed[kind].most_common(15))))
+    print('  hover but no definition (built-ins?): ' + ', '.join('%s×%d' % kv for kv in hover_only.most_common(25)))
+    if low:
+        print('below %.0f%%: %s' % (a.min, ', '.join(low)))
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
