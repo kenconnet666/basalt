@@ -253,7 +253,7 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
     var names = platform.known.split(", ");
     while (names.next()) |n| {
         const t = platform.parse(n) ?? continue;
-        if (t.os == .vulkan and base.os != .vulkan) continue;
+        if (t.is_gpu() and !base.is_gpu()) continue; // GPU 的目标（Vulkan、AMD 的 HSA）不当主机代码的默认
         if (uses_untagged(tags.items, t)) return t;
     }
     return base;
