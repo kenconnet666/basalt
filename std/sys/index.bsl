@@ -77,6 +77,7 @@ pub const Library = struct {
     }
 
     // 导出的 name：T 是函数指针的类型（*fn (…) R）；没有是 null
+    @inline(.always)
     pub fn symbol(self: *const Library, T: type, name: [:0]const u8) ?T {
         if (os_lib_symbol(self.handle, name)) |q| return q as T;
         return null;

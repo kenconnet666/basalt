@@ -7,6 +7,7 @@
 // #output: via where: rect 6
 // #output: explicit: circle 3.14 | [sq 4] | sq 4
 // #output: sum: 10
+// #output: bound: 12 3 Iter(Item = u32)
 import std.io;
 
 const Shape = interface {
@@ -96,6 +97,35 @@ fn sum(it: $I) I.Item where I: Iter {
     return s;
 }
 
+// 绑了关联类型的接口：Item 定了，能当运行时的接口值（一个切片里装不同的迭代器），也能当约束（Item 要正好是 u32）
+const U32Iter = Iter(.{ .Item = u32 });
+
+const Evens = struct {
+    pub const Item = u32;
+    n: u32,
+
+    pub fn next(self: *Evens) ?u32 {
+        if (self.n == 0) return null;
+        self.n -= 2;
+        return self.n;
+    }
+};
+
+fn drain(its: []const Iter(.{ .Item = u32 })) u32 {
+    var s: u32 = 0;
+    for it in its {
+        while (it.next()) |v| s += v;
+    }
+    return s;
+}
+
+fn sum_u32(it: $I) u32 where I: U32Iter {
+    var s: u32 = 0;
+    var x = it;
+    while (x.next()) |v| s += v;
+    return s;
+}
+
 const Clicker = struct {
     n: u32 = 0,
 
@@ -173,4 +203,8 @@ pub fn main() void {
     io.println("");
 
     io.println($"sum: {sum(Countdown{ .n = 5 })}");
+    var down = Countdown{ .n = 4 }; // 3 + 2 + 1 + 0
+    var evens = Evens{ .n = 6 }; // 4 + 2 + 0
+    const its = [_]U32Iter{ &down as U32Iter, &evens as U32Iter };
+    io.println($"bound: {drain(&its)} {sum_u32(Countdown{ .n = 3 })} {#type_name(U32Iter)}");
 }

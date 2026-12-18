@@ -88,6 +88,22 @@ fn first(it: *$I) void where I: Iter {
     _ = it.next();
 }
 
+const Bytes = struct {
+    pub const Item = u8;
+
+    pub fn next(self: *Bytes) ?u8 {
+        _ = self;
+        return null;
+    }
+};
+
+// 绑关联类型：绑的要和类型的一样；没绑全的不能当接口值；只能绑接口里有的
+fn bind(b: *Bytes) void {
+    _ = b as Iter(.{ .Item = u32 }); // #error(S027): Bytes doesn't satisfy Iter(Item = u32): its Item is u8
+    _ = b as Iter; // #error(S027): Iter can't be a runtime interface value: bind its associated 'Item' first, e.g. 'Iter(.{ .Item = u32 })'
+    _ = b as Iter(.{ .Elem = u8 }); // #error(S027): 'Iter' has no associated type 'Elem'
+}
+
 fn more(l: Loud, n: *NoItem, c: Circle) void {
     _ = &l as Named; // #error(S027): Loud.shout doesn't match the default in Named: it should be fn (*const Loud) []const u8
     first(n); // #error(S027): NoItem doesn't satisfy Iter: it has no 'pub const Item'

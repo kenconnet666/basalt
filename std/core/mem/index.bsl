@@ -115,18 +115,29 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) []T {
     return try_realloc(a, s, n) catch out_of_memory();
 }
 
+// 按类型的只是一层壳：本体 realloc_bytes 只看元素的大小和对齐，各类型共用一份（以前每个 T 展开一份、自举的编译器里 120 份）
+@inline(.always)
 pub fn try_realloc(a: Allocator, s: []$T, n: usize) ![]T {
-    if (s.len == 0) return try_alloc(a, T, n);
-    if (n == 0) {
-        free(a, s);
-        return empty(T)[0..0];
+    const p = realloc_bytes(a, s.ptr as [*]u8, s.len, n, #size_of(T), #align_of(T)) ?? return error.out_of_memory;
+    return (p as [*]T)[0..n];
+}
+
+// 按字节改大小：old 起的 len 项（一项 elem 个字节、按 align 对齐）改成 n 项；原地改得了就原地改，不然新分配、拷过去、放掉旧的。
+// 新的是 0 个字节时放掉旧的、给不能解引用的非空指针（同 alloc 的 0 个字节）；失败是 null，旧的还在。
+// 泛型容器的扩容都落到这里（List、RawList 的 grow），按类型的壳在调用处内联
+@inline(.never)
+pub fn realloc_bytes(a: Allocator, old: [*]u8, len: usize, n: usize, elem: usize, align: usize) ?[*]u8 {
+    const size = #checked_mul(n, elem) ?? return null;
+    const old_size = len * elem;
+    if (size == 0) {
+        if (old_size != 0) a.free(old, old_size, align);
+        return #ptr_from_int([*]u8, align);
     }
-    const size = #checked_mul(n, #size_of(T)) ?? return error.out_of_memory;
-    if (a.resize(s.ptr as [*]u8, s.len * #size_of(T), size, #align_of(T))) return s.ptr[0..n];
-    const out = try try_alloc(a, T, n);
-    const keep = if (n < s.len) n else s.len;
-    for i in [0..keep) { out[i] = s[i]; }
-    free(a, s);
+    if (old_size == 0) return a.alloc(size, align);
+    if (a.resize(old, old_size, size, align)) return old;
+    const out = a.alloc(size, align) ?? return null;
+    copy(out[0..#min(size, old_size)], old[0..#min(size, old_size)]);
+    a.free(old, old_size, align);
     return out;
 }
 

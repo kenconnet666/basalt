@@ -267,14 +267,21 @@ pub const RawList(T: type) = struct {
 
 // 扩容：少走的那条路（同 Rust 的 RawVec::grow_one 标 #[cold]）。调它的分支跟着当冷的，
 // 不内联：push 这些热的内联进调用方时不把扩容的代码一起带进去
+@inline(.always)
+fn grow(T: type, a: mem.Allocator, items: *[]T, cap: *usize, n: usize) !void {
+    const p = grow_bytes(a, items.*.ptr as [*]u8, cap, n, #size_of(T), #align_of(T)) ?? return error.out_of_memory;
+    items.* = (p as [*]T)[0..items.*.len];
+}
+
+// 扩容的本体：容量翻倍（至少 8、至少 n）。只看元素的大小和对齐，各类型共用一份（以前每个 T 一份，自举的编译器里 248 份、97 KB）；少走的路，@cold
 @cold
 @inline(.never)
-fn grow(T: type, a: mem.Allocator, items: *[]T, cap: *usize, n: usize) !void {
+fn grow_bytes(a: mem.Allocator, p: [*]u8, cap: *usize, n: usize, elem: usize, align: usize) ?[*]u8 {
     var c = if (cap.* < 8) 8 else cap.* * 2;
     if (c < n) c = n;
-    const grown = try mem.try_realloc(a, items.*.ptr[0..cap.*], c);
-    items.* = grown[0..items.*.len];
+    const q = mem.realloc_bytes(a, p, cap.*, c, elem, align) ?? return null;
     cap.* = c;
+    return q;
 }
 
 // 容量够了：接上 xs

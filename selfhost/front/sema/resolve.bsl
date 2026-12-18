@@ -507,6 +507,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
         .call => |call| {
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // const User = schema.Infer(s);：类型函数，编译期跑
+            if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // const U32Iter = Iter(.{ .Item = u32 });
             return null;
         },
         .self_type => return x.owner,
@@ -685,6 +686,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .call => |call| { // RawList(u32)：类型构造器的实例
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // Partial(Style)：类型函数，编译期跑
+            if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // Iterator(.{ .Item = u32 })
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },
@@ -2200,6 +2202,61 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *
     return t;
 }
 
+// 调用的是不是接口（Iterator(…)）：先按名字找、是类型的才解析，不是的不报错，交给后面（普通的函数调用不多花时间）
+pub fn interface_callee(x: Ctx, callee: *ast.Node) ?*Type {
+    const s = callee_symbol(x, callee) ?? return null;
+    if (s.kind != .type) return null;
+    const t = resolve_type(x, callee);
+    return if (t.data == .interface_) t else null;
+}
+
+// Iterator(.{ .Item = u32 })：绑了关联类型的接口（自己定的，2026-12-18：用现成的结构体字面量写绑法，不加新的语法）。
+// 关联类型都绑了的能当运行时的接口值（方法的签名里的 Item 就是 u32）；当约束时满足它的类型的 Item 要正好是 u32。
+// 同样的绑法是同一个类型（记在原来的接口上），名字 Iterator(Item = u32)
+pub fn bind_interface(x: Ctx, base: *Type, args: []*ast.Node, at: ast.Span) *Type {
+    const it = base.data.interface_;
+    if (args.len != 1 or args[0].data != .anon_init) {
+        report(x, "S018", at, $"bind an interface's associated types with a struct literal: '{it.display}(.{{ .Item = u32 }})'");
+        return x.error_t();
+    }
+    const env = mem.create(x.al(), hir.Env);
+    env.* = .{};
+    for item in args[0].data.anon_init {
+        if (!it.assoc.items.contains(item.name)) {
+            report(x, "S027", item.name_span, $"'{it.display}' has no associated type '{item.name}'");
+            return x.error_t();
+        }
+        if (env.contains(item.name)) {
+            report(x, "S003", item.name_span, $"'{item.name}' is bound twice");
+            return x.error_t();
+        }
+        const t = resolve_type(x, item.value);
+        if (is_error(t)) return x.error_t();
+        env.put(x.al(), item.name, .{ .ty = t });
+    }
+    var key = List(u8).init(x.al());
+    var shown = List(u8).init(x.al());
+    for a in it.assoc.items { // 按接口里的先后排：写的先后不同也是同一个类型
+        const v = env.get(a) ?? continue;
+        const sep = if (key.items.len == 0) "" else ", ";
+        key.append_slice(fmt.alloc_print(x.al(), $"{sep}{a} = {types.type_key(x.al(), v.ty)}"));
+        shown.append_slice(fmt.alloc_print(x.al(), $"{sep}{a} = {x.name(v.ty)}"));
+    }
+    const k = key.to_owned_slice();
+    const label = shown.to_owned_slice();
+    if (it.bound.get(k)) |t| return t;
+    const t = x.tt().new_interface();
+    const bi = t.data.interface_;
+    bi.name = fmt.alloc_print(x.al(), $"{it.name}({k})");
+    bi.display = fmt.alloc_print(x.al(), $"{it.display}({label})");
+    bi.span = it.span;
+    bi.env = env;
+    for m in it.methods.items { bi.methods.push(x.al(), .{ .name = m.name, .decl = m.decl, .owner_unit = m.owner_unit }); }
+    for a in it.assoc.items { bi.assoc.push(x.al(), a); }
+    it.bound.put(x.al(), k, t);
+    return t;
+}
+
 fn add_iface_method(x: Ctx, it: *types.InterfaceInfo, m: types.InterfaceMethod, at: ast.Span) void {
     if (it.method_index(m.name) != null) {
         report(x, "S003", at, $"'{m.name}' is declared twice in '{it.display}'");
@@ -2305,19 +2362,16 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     var seen_default = false;
     for p, ci in f.params, [0..) {
         for a in p.attrs { report(x, "S025", a.span, $"attributes don't go on parameters"); }
-        if (compile_time_param(p)) continue;
+        if (p.value == null and seen_default) report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
+        if (p.value != null) seen_default = true;
+        if (compile_time_param(p)) continue; // 编译期参数的默认值在调用处按实例的绑定算（calls.generic_call）
         var t = x.error_t();
         if (p.ty != null and p.ty.!.data == .container_type) {
             report(x, "S005", p.ty.!.span, $"an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct {{ … }};'");
         } else {
             t = resolve_type(x, p.ty);
         }
-        if (p.value) |dv| {
-            seen_default = true;
-            defaults[ci] = param_default(x, t, dv); // #src() 这类是空的：在调用处补
-        } else if (seen_default) {
-            report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
-        }
+        if (p.value) |dv| defaults[ci] = param_default(x, t, dv); // #src() 这类是空的：在调用处补
         if (!f.is_extern and func.env == null) check_name(x.c, p.name, x.c.at(p.span), "parameter", false);
         if (is_interp(t)) func.comptime_only = true; // 插值按调用处展开，签名已经给出所需信息
         if (t.data == .closure) {
