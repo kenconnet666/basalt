@@ -47,3 +47,18 @@ const Gen = struct {
         return 0;
     }
 };
+
+// 有默认值的参数排在最后（编译期参数也算；模板用到才查）；没给、又没有默认值的编译期参数报缺参数
+fn late(comptime n: usize = 1, x: u8) usize { // #error(S024): parameters with default values must come last; 'x' comes after one
+    return n + x;
+}
+
+fn needs_n(x: $T, comptime n: usize) usize {
+    _ = x;
+    return n;
+}
+
+fn use_needs_n() usize {
+    _ = late(2, 3);
+    return needs_n(1 as u8); // #error(S010): 'needs_n' needs an argument for 'n'
+}
