@@ -234,9 +234,14 @@ const Sel = struct {
         }
         // 块参数平行复制的临时区、调用时聚合实参的副本（basalt 的参数是 noalias 的：各传一份副本，同 bir.native_call）
         var most: u32 = 0;
-        for b in f.blocks.items {
+        for b, bi in f.blocks.items, [0..) {
             var c: u32 = 0;
-            for p in b.params.items { c += bytes(self.kinds[p]); }
+            for p in b.params.items { c += if (bi == 0 and self.kinds[p] == .agg) 8 else bytes(self.kinds[p]); } // 第一个块：序言里放聚合参数的地址
+            if (bi == 0) {
+                var d: u32 = 0;
+                for p in b.params.items { d += bytes(self.kinds[p]); }
+                c = #max(c, d);
+            }
             most = #max(most, c);
         }
         var copies: u32 = 0;
@@ -285,6 +290,7 @@ const Sel = struct {
         const entry = &f.blocks.items[0];
         if (entry.params.items.len != src.params.len) return self.no("parameter count");
         var arg = ArgCursor{ .windows = self.env.windows };
+        var agg_params: u32 = 0;
         const ret_ty = src.ty.!.data.function.ret;
         if (ret_ty.data != .void_ and ret_ty.data != .noreturn and (try self.kind_of(ret_ty)) == .agg) {
             self.receive_raw(&arg, .rax); // sret：第一个参数是放结果的地址
@@ -298,12 +304,21 @@ const Sel = struct {
                     self.receive(&arg, id, 0, p.a);
                     self.receive(&arg, id, 1, p.b);
                 },
-                .agg => |g| { // 传的是地址：拷进自己的存储（调用方给的是副本，同 bir.native_call）
-                    self.receive_raw(&arg, .r11);
-                    self.copy_bytes(self.storage(id), Mem.at(.r11, 0), g.size);
+                .agg => { // 传的是地址：先存下来，所有参数寄存器都收完再拷（大的调 memcpy，会冲掉还没收的参数寄存器）
+                    self.receive_raw(&arg, .rax);
+                    self.a.store(.q, Mem.at(.rbp, self.temp + (agg_params * 8) as i32), .rax); // 临时区这时还没用：一个参数一格
+                    agg_params += 1;
                 },
                 .frame => return self.no("aggregate parameter"),
             }
+        }
+        // 聚合的参数：从存下的地址拷进自己的存储（调用方给的是副本，同 bir.native_call）
+        var k: u32 = 0;
+        for id in entry.params.items {
+            if (self.kinds[id] != .agg) continue;
+            self.a.load(.q, .r11, Mem.at(.rbp, self.temp + (k * 8) as i32));
+            self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
+            k += 1;
         }
         self.blocks = mem.alloc(al, Label, f.blocks.items.len);
         for i in [0..f.blocks.items.len) { self.blocks[i] = self.a.label(); }
