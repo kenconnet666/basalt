@@ -248,7 +248,9 @@ const Linker = struct {
         if (n == ".tbss" or n.starts_with(".tbss.")) return ".tbss";
         if (n == ".data" or n.starts_with(".data.")) return ".data";
         if (n == ".bss" or n.starts_with(".bss.")) return ".bss";
-        return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
+        // 别的（@section 写的名字）：自成一节，按标志放进可执行 / 可写 / 只读的段；线程局部的、要启动代码跑的（.init_array 这些）不认
+        if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16) return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
+        return n;
     }
 
     fn collect(self: *Linker) !void {
@@ -268,7 +270,8 @@ const Linker = struct {
             for *s, si in o.secs, [0..) {
                 if (s.discarded) continue;
                 const name = (try self.place(o.path, s.*)) ?? continue;
-                const oid = if (s.flags & shf_alloc == 0) self.out_of(name, sht_progbits, 0, .debug) else self.out_by_name.get(name).!;
+                const seg: Seg = if (s.flags & shf_alloc == 0) .debug else if (s.flags & shf_exec != 0) .x else if (s.flags & shf_write != 0) .rw else .r;
+                const oid = self.out_of(name, if (s.kind == sht_nobits) sht_nobits else sht_progbits, s.flags & (shf_alloc | shf_write | shf_exec), seg);
                 var size = s.size;
                 if (name == ".eh_frame") size = (eh_frame.content_size(s.data) ?? return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{o.path}: .eh_frame"))) as u64;
                 const out = &self.outs.items()[oid];
@@ -318,21 +321,25 @@ const Linker = struct {
             if (si != 0) off = mem.align_forward(off, page) as u64;
             const start = off;
             var mem_end = off;
-            for *o in self.outs.items() {
-                if (o.seg != seg) continue;
-                if (o.kind == sht_nobits) {
-                    // .tbss 不占地址（TLS 的初值模板之后，后面的节照常排）；.bss 在段的末尾
-                    const at = mem.align_forward(if (o.name == ".tbss") off else mem_end, o.alignment) as u64;
-                    o.offset = at;
-                    o.addr = base + at;
-                    if (o.name != ".tbss") mem_end = at + o.size;
-                    continue;
+            // 第一遍排有内容的（和紧跟 .tdata 的 .tbss），第二遍排 .bss 这类不占文件的：放在段的末尾，和有内容的不重叠
+            for pass in [0..2) {
+                for *o in self.outs.items() {
+                    const late = o.kind == sht_nobits and o.name != ".tbss";
+                    if (o.seg != seg or late != (pass == 1)) continue;
+                    if (o.kind == sht_nobits) {
+                        // .tbss 不占地址（TLS 的初值模板之后，后面的节照常排）
+                        const at = mem.align_forward(if (o.name == ".tbss") off else mem_end, o.alignment) as u64;
+                        o.offset = at;
+                        o.addr = base + at;
+                        if (o.name != ".tbss") mem_end = at + o.size;
+                        continue;
+                    }
+                    off = mem.align_forward(off, o.alignment) as u64;
+                    o.offset = off;
+                    o.addr = base + off;
+                    off += o.size;
+                    mem_end = #max(mem_end, off);
                 }
-                off = mem.align_forward(off, o.alignment) as u64;
-                o.offset = off;
-                o.addr = base + off;
-                off += o.size;
-                mem_end = #max(mem_end, off);
             }
             segs[si] = .{ .start = if (si == 0) 0 else start, .file_end = off, .mem_end = #max(mem_end, off) };
         }
