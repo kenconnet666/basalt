@@ -46,7 +46,7 @@ pub fn main() void {
         if (bs_symbolize_frames(#ptr_from_int(*const anyopaque, pc), &frame, 1) != 1 or
             frame[0].line <= 0 or !frame[0].file[0..].contains("elf_lookup.bsl")) #panic("missing compressed source");
     } else {
-        check(pc, "elf_lookup.marker", if (mode == "full") "elf_lookup.bsl" else "");
+        check(pc, "elf_lookup.elf_lookup.marker", if (mode == "full") "elf_lookup.bsl" else "");
     }
     const no_library_lines = mode == "bad-crc";
     args.deinit(mem.c_allocator());
