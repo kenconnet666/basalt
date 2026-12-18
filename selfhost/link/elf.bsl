@@ -495,7 +495,7 @@ pub const Linker = struct {
                             write_tomb(buf, loc, t);
                             continue;
                         }
-                        return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path})"));
+                        return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, kind {o.syms[si].kind}, type {t})"));
                     }
                     const sv = self.addr_of(oi as u32, si) ?? continue;
                     const a = #bit_cast(u64, addend);
