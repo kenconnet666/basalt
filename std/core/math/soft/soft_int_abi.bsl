@@ -22,6 +22,80 @@ export fn __modti3(n: i128, d: i128) i128 {
     return r;
 }
 
+// ---------------------------------------------------------------- 128 位整数和浮点互转（LLVM 把 i128 的 sitofp、fptosi 这些变成调这几个；自己的后端就地展开，算法一样）
+// 只用 u64 和浮点互转、移位：整数转浮点先右移 s 位成 64 位、移出去的不是 0 就在最低位记 1（粘滞位：只舍入一次），转完乘 2^s（准的）；
+// 浮点转整数按位拆出尾数和指数再移位，越界的饱和（同 as 的语义，NaN 是 0）
+
+fn pow2(s: u32) f64 {
+    return #bit_cast(f64, ((1023 + s) as u64) << 52);
+}
+
+fn u128_to(F: type, x: u128) F {
+    const hi = #trunc(u64, x >> 64);
+    if (hi == 0) return #trunc(u64, x) as F;
+    const s = 64 - #clz(hi); // 1…64
+    const lost = x << ((128 - s) as u7);
+    const v = #trunc(u64, x >> (s as u7)) | (if (lost != 0) 1 as u64 else 0);
+    return (v as F) * (pow2(s) as F);
+}
+
+fn i128_to(F: type, x: i128) F {
+    if (x >= 0) return u128_to(F, x as u128);
+    const r = u128_to(F, ~#bit_cast(u128, x) +% 1); // 绝对值（最小值的也对：2^127）
+    return -r;
+}
+
+// a 的整数部分（向 0 截断），超过 2^128 的饱和到最大，负数和 NaN 给 0
+fn to_u128(a: f64) u128 {
+    if (!(a >= 1.0)) return 0;
+    if (a < 18446744073709551616.0) return (a as u64) as u128;
+    const bits = #bit_cast(u64, a);
+    const e = ((bits >> 52) & 0x7ff) as u32; // a = m * 2^(e - 1075)，m 是 53 位
+    if (e >= 1075 + 76) return ~(0 as u128); // 不小于 2^128（含无穷）
+    const m = (bits & ((1 << 52) - 1)) | (1 << 52);
+    return (m as u128) << ((e - 1075) as u7);
+}
+
+fn to_i128(a: f64) i128 {
+    if (a >= 0) {
+        const u = to_u128(a);
+        return if (u >> 127 != 0) #bit_cast(i128, ~((1 as u128) << 127)) else u as i128;
+    }
+    const u = to_u128(-a);
+    return if (u > (1 << 127)) #bit_cast(i128, (1 as u128) << 127) else #bit_cast(i128, ~u +% 1);
+}
+
+export fn __floatuntidf(a: u128) f64 {
+    return u128_to(f64, a);
+}
+
+export fn __floatuntisf(a: u128) f32 {
+    return u128_to(f32, a);
+}
+
+export fn __floattidf(a: i128) f64 {
+    return i128_to(f64, a);
+}
+
+export fn __floattisf(a: i128) f32 {
+    return i128_to(f32, a);
+}
+
+export fn __fixunsdfti(a: f64) u128 {
+    return to_u128(a);
+}
+
+export fn __fixunssfti(a: f32) u128 {
+    return to_u128(a as f64);
+}
+
+export fn __fixdfti(a: f64) i128 {
+    return to_i128(a);
+}
+
+export fn __fixsfti(a: f32) i128 {
+    return to_i128(a as f64);
+}
 // ---------------------------------------------------------------- 比 128 位宽的整数（自己的后端调）
 // 值按 64 位一段的小端数组（n 段，至多 16 段即 1024 位）。只用 u64 的运算（Windows 上 u128 也走这些函数，不然自己调自己）；
 // debug 档用的教科书写法：乘按段 O(n²)、除按位移减。
