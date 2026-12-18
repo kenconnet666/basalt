@@ -7,7 +7,7 @@
 // #release
 import std.io;
 
-@target(.{"avx512f"})
+@target(.{ "avx512f" })
 fn lanes_here() usize {
     return #lanes(f32);
 }
@@ -16,7 +16,7 @@ fn with_lanes(n: usize, body: Fn(usize) void) void {
     body(n);
 }
 
-@target(.{"avx512f"})
+@target(.{ "avx512f" })
 fn lanes_callback() usize {
     var n: usize = 0;
     with_lanes(#lanes(f32), |k| => {
@@ -26,7 +26,7 @@ fn lanes_callback() usize {
 }
 
 // 一次读一个向量寄存器那么多：版本不同，向量的宽度不同
-@target(.{"avx512f"})
+@target(.{ "avx512f" })
 fn sum(xs: []const f32) f32 {
     const n = #lanes(f32);
     var acc = #splat(#Vector(n, f32), 0.0);

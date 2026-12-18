@@ -2,7 +2,7 @@
 // #output: 012 0123 01:a 12:b 3
 import std.io;
 
-fn twice(x: ?? i32) ?? i32 {
+fn twice(x: ??i32) ??i32 {
     return x;
 }
 
@@ -17,7 +17,7 @@ pub fn main() void {
         io.print($"{i}{i + 1 + at}:{x} ");
         at = 0;
     }
-    const nested: ?? i32 = twice(3);
+    const nested: ??i32 = twice(3);
     if (nested == null) return;
     const inner = nested ?? 0;
     io.println($"{inner ?? 0}");

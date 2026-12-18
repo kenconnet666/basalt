@@ -12,6 +12,7 @@
 // #output: errors.bsl:58  main
 import std.io;
 
+
 fn parse(s: []const u8) !u32 {
     if (s.len == 0) return error.empty;
     var n: u32 = 0;
