@@ -12,14 +12,14 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
-import .sym.frame.{Frame, TypeInfo, offset_address};
-import .sym.pe;
-import .sym.elf;
-import .sym.macho;
-import .sym.pdb.{Pdb};
-import .sym.dwarf.{Dwarf};
-import .sym.unwind;
-import .sym.eh_frame;
+import ..sym.frame.{Frame, TypeInfo, offset_address};
+import ..sym.pe;
+import ..sym.elf;
+import ..sym.macho;
+import ..sym.pdb.{Pdb};
+import ..sym.dwarf.{Dwarf};
+import ..sym.unwind;
+import ..sym.eh_frame;
 import .debugserver;
 
 // 一个映像的地址范围和它的 .eh_frame

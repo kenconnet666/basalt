@@ -15,7 +15,7 @@
     const w = text.width(s);                     // 终端里占几列
     if (text.category(cp) == .lu) { … }          // 一般类别；text.script(cp) 是文字的名字（"Greek"、"Han"……）
 
-表从 Unicode 17.0 的字符数据库生成（tools/gen/ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
+表从 Unicode 17.0 的字符数据库生成（tools/gen/ucd.py → ucd/ 下的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射的上下文只看希腊文词尾的 Σ（Final_Sigma），
 按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点不做（用得到的极少）。
 *//
@@ -138,20 +138,20 @@ fn push_utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
 
 // ---------------------------------------------------------------- 表（tools/gen/ucd.py 的格式）
 
-const gcb_table = #embed_file("gcb.bin");
-const wb_table = #embed_file("wb.bin");
-const lb_table = #embed_file("lb.bin");
-const width_table = #embed_file("width.bin");
-const ccc_table = #embed_file("ccc.bin");
-const decomp_table = #embed_file("decomp.bin");
-const kdecomp_table = #embed_file("kdecomp.bin"); // 兼容分解里和规范分解不一样的
-const comp_table = #embed_file("comp.bin");
-const lower_table = #embed_file("lower.bin");
-const upper_table = #embed_file("upper.bin");
-const fold_table = #embed_file("fold.bin");
-const gc_table = #embed_file("gc.bin");
-const script_table_bin = #embed_file("script.bin");
-const script_names = #embed_file("script_names.bin");
+const gcb_table = #embed_file("ucd/gcb.bin");
+const wb_table = #embed_file("ucd/wb.bin");
+const lb_table = #embed_file("ucd/lb.bin");
+const width_table = #embed_file("ucd/width.bin");
+const ccc_table = #embed_file("ucd/ccc.bin");
+const decomp_table = #embed_file("ucd/decomp.bin");
+const kdecomp_table = #embed_file("ucd/kdecomp.bin"); // 兼容分解里和规范分解不一样的
+const comp_table = #embed_file("ucd/comp.bin");
+const lower_table = #embed_file("ucd/lower.bin");
+const upper_table = #embed_file("ucd/upper.bin");
+const fold_table = #embed_file("ucd/fold.bin");
+const gc_table = #embed_file("ucd/gc.bin");
+const script_table_bin = #embed_file("ucd/script.bin");
+const script_names = #embed_file("ucd/script_names.bin");
 
 fn u32_at(b: []const u8, i: usize) u32 {
     return mem.read(u32, b[i .. i + 4].ptr, .little);

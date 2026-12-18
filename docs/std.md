@@ -613,7 +613,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 
 `std.core.simd` 第十三批做了第一版（`std/core/math/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。`simd.each(N, xs, ys) |x, y|` / `each_mut(N, ys) |y|` 第十三批做了（按 N 个一批，尾部一个一个；块贴两遍：一遍 `*#Vector(N, T)`、尾部一遍 `*#Vector(1, T)`——自己定的：尾部也给向量（宽度 1，同 Mojo 的 vectorize），块里照样能用 `#reduce_add` 这些按向量的内建，标量自动广播；语言为它加了每次贴时定类型的块参数，syntax.md 第 13.1 节；用例 `run/simd_std`）。`thread.spawn` 的选项里直接开 FTZ 也做了（`.flush_denormals = true`；自己定的：新线程总是按这个选项设、默认关——Linux 的 pthread 会继承创建它的线程的 MXCSR、Windows 不继承，统一成显式的）。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
 
-大数（数的类型 ⑤ 的一部分，2026-12-12，`std/core/math/big_int.bsl`、`big_rat.bsl`，从 `std.core.math` 转出：`math.IntBig`、`math.RatBig`）：`IntBig`、`RatBig` 是绑在一块 arena 上的库类型（用户 2026-12-12 定的方向：运算符的结果和临时值都在 arena 里，
+大数（数的类型 ⑤ 的一部分，2026-12-12，`std/core/math/big/big_int.bsl`、`big_rat.bsl`，从 `std.core.math` 转出：`math.IntBig`、`math.RatBig`）：`IntBig`、`RatBig` 是绑在一块 arena 上的库类型（用户 2026-12-12 定的方向：运算符的结果和临时值都在 arena 里，
 `reset` 一起放）。值不改（`a + b` 是新的一个，可以拷、共用）；运算符和 `i64` 混着写，两边都有（`a * 3 - 5`、`2 * a`），`!=`、`>` 这些由 `==` / `<` 推出（syntax.md 第 6 节）。
 做法（自己定的）：大小是低位在前的 u64 段加符号，乘法逐段（大的以后换 Karatsuba），除法是 Knuth 的算法 D（同 Go 的 `nat.divBasic`），
 `/` / `%` 向 0 截断（同有符号整数）、`div_floor` 向下取整、`>>` 对负数向下取整；按位的 `& | ^` 先不做（负数要按无限长的补码，用到时加）。

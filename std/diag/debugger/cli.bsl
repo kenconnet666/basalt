@@ -20,7 +20,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import .debugger.{Debugger, Event, Reg, LocalValue, SourceFrame};
+import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -363,7 +363,7 @@ fn rest(s: []const u8, pos: usize) []const u8 {
 import std.core.testing;
 import std.io;
 import std.sys.posix;
-import .debugger.{launch};
+import ..debugger.{launch};
 
 fn contains(text: []const u8, want: []const u8) bool {
     return text.contains(want);

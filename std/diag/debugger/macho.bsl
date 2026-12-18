@@ -3,8 +3,8 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import .debugserver as remote_protocol;
-import .sym.macho;
-import .sym.dwarf.{Dwarf};
+import ..sym.macho;
+import ..sym.dwarf.{Dwarf};
 
 pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.LoadedImage) !void {
     const a = d.a;

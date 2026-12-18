@@ -1,6 +1,6 @@
 // 标准库的根：别的包只看得见这里导出的（docs/build.md 第 1、2 节）。import std.core.io 的 io 就是这里转出的模块。
 // 文件按用途放在文件夹里（collections/、text/、fmt/、math/ 数和时间……），转出的名字是最后一段：
-// 别的包写 import std.core.time；std.core 自己里面按文件找，写 import std.core.math.time。
+// 别的包写 import std.core.time；std.core 自己里面按文件找，写 import std.core.math.decimal 这样。
 // 只放不碰系统的（std.md 第 0.3 节）：线程在 std.thread、打印和文件在 std.io、日志在 std.diag
 
 pub import .io;
@@ -18,7 +18,7 @@ pub import .co;
 pub import .context; // 切栈的底层（有栈协程、测试运行器让测试跑在自己的栈上）
 pub import .fmt.schema;
 pub import .fmt.json;
-pub import .math.time;
+pub import .time;
 pub import .math;
 pub import .math.decimal;
 pub import .math.fixed;
