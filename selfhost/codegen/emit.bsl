@@ -248,6 +248,23 @@ fn x64_error_table(ctx: *anyopaque) []const u8 {
     return "bs.error_slices";
 }
 
+// 按编号的 C 字符串表（bs_expect_error 这些打错误名用，内容同 error_names）：另起一份大家共用的（weak_odr + COMDAT）。
+// 不改 bs.error_names 本身的链接属性：它是模块内部的，测试表、main 的初值都指着它，改成共用的以后 lld 挑走别的模块那份时这些指针就悬空了
+fn x64_error_cstrings(ctx: *anyopaque) []const u8 {
+    const e = ctx as *Emitter;
+    const name: [*:0]const u8 = "bs.error_cstrings";
+    if (e.api.get_named_global(e.m, name) == null) {
+        const init = e.api.get_initializer(e.error_names()).!;
+        const g = e.api.add_global(e.m, e.api.type_of(init), name);
+        e.api.set_initializer(g, init);
+        e.api.set_global_constant(g, 1);
+        e.api.set_linkage(g, .weak_odr);
+        e.own_symbol(g);
+        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, name));
+    }
+    return "bs.error_cstrings";
+}
+
 fn x64_error_names(ctx: *anyopaque) []const []const u8 {
     return (ctx as *Emitter).error_list;
 }
@@ -255,6 +272,11 @@ fn x64_error_names(ctx: *anyopaque) []const []const u8 {
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
+}
+
+// C 的调用约定的分类（cabi.lower，按签名缓存）：自己的后端照它放寄存器、栈
+fn x64_c_lower(ctx: *anyopaque, sig: *types.Type, variadic: bool) ?*const cabi.Lower {
+    return cabi.lower(ctx as *Emitter, sig, variadic);
 }
 
 fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
@@ -538,6 +560,31 @@ pub const Emitter = struct {
             .array, .union_ => .aggregate,
             else => .scalar,
         };
+    }
+
+    // basalt 之间的调用约定里的类别：同 cat，只是比 128 位宽的整数（i512 这些）按聚合传——传一份副本的地址、返回走 sret。
+    // 两个后端都照这个约定（自己的后端把它们当聚合；不再依赖 LLVM 把 i512 拆成 8 个 i64 的规矩，SysV 和 Win64 还不一样）
+    pub fn abi_cat(self: *Emitter, t: *Type) Cat {
+        const k = self.cat(t);
+        if (k == .scalar and self.by_ref(t)) return .aggregate;
+        if (k == .pair) { // ?u128、!i512：{ 载荷, 标志 } 按聚合传（载荷自己占两个寄存器时，三个格的传法各个约定不一样）
+            const payload: ?*Type = switch (t.data) {
+                .optional => |o| o,
+                .error_union => |u| u.payload,
+                else => null,
+            };
+            if (payload) |p| if (types.int_repr(p)) |r| if (r.data == .int and r.data.int.bits >= 128) return .aggregate;
+        }
+        return k;
+    }
+
+    // basalt 之间按地址传的整数：比 128 位宽的（各个目标），Windows 上 128 位的也是（LLVM 在 Win64 上把 i128 传地址、
+    // 返回在 xmm0，SysV 上是一对寄存器：两边不一样，自己定成一种，自己的后端照它）
+    pub fn by_ref(self: *Emitter, t: *Type) bool {
+        const r = types.int_repr(t) ?? return false;
+        if (r.data != .int) return false;
+        const bits = r.data.int.bits;
+        return bits > 128 or (bits == 128 and self.opts.platform.os == .windows);
     }
 
     pub fn ptr_t(self: *Emitter) *llvm.Type {
@@ -1617,7 +1664,7 @@ pub const Emitter = struct {
         }
         for pt, i in ft.params, [0..) {
             const at = first[i] + 1; // 属性的下标：0 是返回值，参数从 1 起
-            switch (self.cat(pt)) {
+            switch (self.abi_cat(pt)) {
                 .scalar => {
                     put(at, self.enum_attr("noundef"));
                     if (i == 0 and callee.nullable_context) continue;
@@ -1748,7 +1795,7 @@ pub const Emitter = struct {
         defer params.deinit();
         var ret = self.void_t();
         sret.* = false;
-        switch (self.cat(ft.ret)) {
+        switch (self.abi_cat(ft.ret)) {
             .scalar => ret = self.value_type(ft.ret),
             .pair => ret = self.pair_val_t(ft.ret), // 两个值放寄存器返回（{ ptr, i64 }、{ T, i1 }）
             .aggregate => {
@@ -1759,7 +1806,7 @@ pub const Emitter = struct {
         }
         for pt in ft.params {
             if (first != null) first.push(self.names.allocator(), params.items.len as u32);
-            switch (self.cat(pt)) {
+            switch (self.abi_cat(pt)) {
                 .scalar => params.push(self.value_type(pt)),
                 .pair => {
                     const ps = self.pair_parts(pt);
@@ -1858,7 +1905,7 @@ pub const Emitter = struct {
         // 裸函数没有栈帧：参数留在约定的寄存器里由汇编读（体里引用不到，sema 查）
         if (!f.naked) for p, i in f.params, [0..) {
             const k = info.first[i];
-            const slot: ?*llvm.Value = switch (self.cat(p.ty)) {
+            const slot: ?*llvm.Value = switch (self.abi_cat(p.ty)) {
                 .scalar => self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }),
                 .pair => self.param_slot(p, .{ .a = self.api.get_param(info.func, k), .b = self.api.get_param(info.func, k + 1) }),
                 .aggregate => self.api.get_param(info.func, k),
@@ -1919,14 +1966,14 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .c_lower = x64_c_lower, .error_cstrings = x64_error_cstrings };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(f, why);
             return false;
         };
         self.x64_count += 1;
-        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64: {f.symbol}");
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64: {f.symbol}")); // 先拼好再整行写：几个线程同时打时不交错
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
         self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
         return true;
@@ -1953,7 +2000,7 @@ pub const Emitter = struct {
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
         self.x64_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
-        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64-llvm: {f.symbol}: {why}");
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64-llvm: {f.symbol}: {why}"));
     }
 
     fn param_slot(self: *Emitter, p: *hir.Local, v: Val) *llvm.Value {
