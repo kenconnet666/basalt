@@ -6,6 +6,9 @@ import std.core.mem;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
 import std.diag.sym.dwarf_write as dw;
 import .encode.{Asm, Reloc};
+import .debug.{Types};
+import .codeview;
+import ..platform;
 
 pub const Symbol = struct {
     name: []const u8,
@@ -24,7 +27,9 @@ const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epil
 
 // 行号：从函数开头 offset 起的机器码是 file 的 line 行
 pub const Line = struct { offset: u32, file: []const u8, line: u32 };
-pub const Debug = struct { file: []const u8, line: u32, rows: []const Line };
+pub const Debug = struct { file: []const u8, line: u32, rows: []const Line, vars: []const Var = &.{} };
+// 变量：在帧里的位置（相对 rbp）、类型（Module.types 的下标）
+pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool };
 
 // 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声 leave 的位置
 pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32 };
@@ -39,6 +44,7 @@ pub const Module = struct {
     rodata: ArenaList(u8),
     relocs: ArenaList(Reloc), // .text 的（偏移已经是节里的）
     fns: ArenaList(Fn),
+    types: ?Types = null, // 变量的类型（调试信息；第一次要时建）
 
     pub fn init(arena: *mem.Arena, windows: bool) Module {
         return .{
@@ -52,6 +58,12 @@ pub const Module = struct {
             .relocs = arena.list(Reloc),
             .fns = arena.list(Fn),
         };
+    }
+
+    // 调试信息的类型表
+    pub fn debug_types(self: *Module, layout: *const platform.Layout, errors: []const []const u8) *Types {
+        if (self.types == null) self.types = Types.init(self.arena, layout, errors);
+        return &self.types.!;
     }
 
     pub fn empty(self: *const Module) bool {
@@ -97,7 +109,8 @@ pub const Module = struct {
         s.global = global;
         // 行号表跟着模块的 arena 走（Asm 的那份随函数的 arena 放掉）
         const rows = mem.dupe(self.arena.allocator(), Line, debug.rows);
-        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows } });
+        const vars = mem.dupe(self.arena.allocator(), Var, debug.vars);
+        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars } });
     }
 
     // 定下哪些函数要（emit.finish_x64）：roots 是外面要的（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
@@ -360,14 +373,18 @@ pub const Module = struct {
         var rows = self.arena.list(dw.Row);
         for f in self.fns.items() {
             const file = file_id(&files, &file_ids, f.debug.file);
-            funcs.push(.{ .name = self.symbols.items()[f.symbol].name, .low = f.start as u64, .size = f.size as u64, .file = file, .line = f.debug.line });
+            // 变量相对 CFA（= rbp + 16）
+            var vars = self.arena.list(dw.Var);
+            for v in f.debug.vars { vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (v.offset - 16) as i64, .is_param = v.param }); }
+            funcs.push(.{ .name = self.symbols.items()[f.symbol].name, .low = f.start as u64, .size = f.size as u64, .file = file, .line = f.debug.line, .vars = vars.items() });
             rows.push(.{ .addr = f.start as u64, .file = file, .line = f.debug.line });
             for r in f.debug.rows {
                 rows.push(.{ .addr = (f.start + r.offset) as u64, .file = file_id(&files, &file_ids, r.file), .line = r.line });
             }
             rows.push(.{ .addr = (f.start + f.size) as u64, .line = 0, .end_sequence = true });
         }
-        const unit = dw.Unit{ .name = if (files.len() != 0) files.items()[0].name else "?", .files = files.items(), .funcs = funcs.items(), .rows = rows.items() };
+        const types: []const dw.Type = if (self.types) |*t| t.items() else &.{};
+        const unit = dw.Unit{ .name = if (files.len() != 0) files.items()[0].name else "?", .files = files.items(), .types, .funcs = funcs.items(), .rows = rows.items() };
         return dw.encode_relocatable(a, &unit, refs) catch null;
     }
 
@@ -439,7 +456,9 @@ pub const Module = struct {
         const xdata_at = 2 as u32; // 下标（0 起）：.text、.rdata、.xdata、.pdata
         // 先排好符号的下标：节符号各占两格（本身和辅助记录）
         const lines = self.has_lines();
-        const section_count: u32 = if (lines) 5 else 4;
+        // 变量的类型（.debug$T）：先转好，.debug$S 里的变量要它的类型号
+        const cv_types: ?codeview.Table = if (lines and self.types != null) codeview.records(self.arena, self.types.!.items()) else null;
+        const section_count: u32 = 4 + (if (lines) 1 else 0) + (if (cv_types != null) 1 else 0);
         var next: u32 = section_count * 2;
         const keep = self.kept();
         for sym, i in self.symbols.items(), [0..) {
@@ -488,8 +507,9 @@ pub const Module = struct {
         if (lines) {
             var dbg_rel = Buf.init(self.arena);
             var dbg_rel_n: u32 = 0;
-            const dbg = self.codeview(index, &dbg_rel, &dbg_rel_n);
+            const dbg = self.codeview(index, if (cv_types) |t| t.index else &.{}, &dbg_rel, &dbg_rel_n);
             secs.push(.{ .name = ".debug$S", .body = dbg, .flags = 0x42100040, .relocs = dbg_rel.data(), .reloc_count = dbg_rel_n }); // 可丢弃、1 对齐
+            if (cv_types) |t| secs.push(.{ .name = ".debug$T", .body = t.bytes, .flags = 0x42100040 });
         }
         // 符号表和字符串表
         var symtab = Buf.init(self.arena);
@@ -589,7 +609,7 @@ pub const Module = struct {
 
     // .debug$S（CodeView C13）：每个函数一个 S_GPROC32（类型 0）和 S_END；每个函数一段行号（按文件分块）；文件的校验和表（不带校验和）、字符串表。
     // 函数的地址是 SECREL + SECTION 两个重定位
-    fn codeview(self: *Module, index: []const u32, rel: *Buf, rel_n: *u32) []u8 {
+    fn codeview(self: *Module, index: []const u32, type_index: []const u32, rel: *Buf, rel_n: *u32) []u8 {
         var o = Buf.init(self.arena);
         o.dword(4); // CV_SIGNATURE_C13
         // 字符串表和文件表
@@ -624,6 +644,35 @@ pub const Module = struct {
             o.byte(0);
             o.pad(4);
             mem.write(u16, o.data().ptr + start, #trunc(u16, o.pos() - start - 2), .little);
+            // 变量：S_LOCAL（类型、是不是形参、名字）+ S_DEFRANGE_REGISTER_REL（rbp + 偏移，整个函数里都在；
+            // 一段的长度是 u16，长的函数分几段，同 LLVM 一段最多 0xF000）
+            for v in f.debug.vars {
+                if (v.type_index >= type_index.len) continue;
+                const ls = o.pos();
+                o.word(0);
+                o.word(0x113e);
+                o.dword(type_index[v.type_index]);
+                o.word(if (v.param) 1 else 0);
+                o.add(v.name);
+                o.byte(0);
+                o.pad(4);
+                mem.write(u16, o.data().ptr + ls, #trunc(u16, o.pos() - ls - 2), .little);
+                var from: u32 = 0;
+                while (from < f.size) {
+                    const n = #min(f.size - from, 0xF000);
+                    o.word(18); // 长度：种类和后面的 16 个字节
+                    o.word(0x1145);
+                    o.word(334); // CV_AMD64_RBP
+                    o.word(0);
+                    o.dword(#bit_cast(u32, v.offset));
+                    cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);
+                    o.dword(from); // 相对函数符号（加数写在原处）
+                    cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xA);
+                    o.word(0);
+                    o.word(#trunc(u16, n));
+                    from += n;
+                }
+            }
             o.word(2);
             o.word(0x0006); // S_END
         }

@@ -7,7 +7,7 @@
 // 收不了的（还没做的类型、运算）返回 error.unsupported，原因写进 why：这个函数照旧走 LLVM（emit.define_x64）。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{ArenaList, RawList};
+import std.core.collections.{ArenaList, ArenaMap, RawList};
 import ..bir.ir;
 import ..sema.hir;
 import ..sema.types;
@@ -15,13 +15,14 @@ import ..sema.types.{Type};
 import ..sema.checker.{Span};
 import ..platform;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
-import .object.{Module, Prologue, Line};
+import .object.{Module, Prologue, Line, Var};
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
     module: *Module,
     windows: bool,
     checks: bool,
+    debug: bool, // 出变量的调试信息
     layout: *const platform.Layout,
     ctx: *anyopaque,
     callee_name: *fn (*anyopaque, *hir.Function) []const u8, // 调这个函数用的符号名（export 的体是 名字.impl）
@@ -32,6 +33,7 @@ pub const Env = struct {
     iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value）
     error_table: *fn (*anyopaque) []const u8, // 错误名的表（{ 指针, 长度 }，按错误编号，同 emit.error_slices） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
     where: *fn (*anyopaque, Span) Where,
+    error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
 };
 
 pub const Where = struct { file: []const u8, line: u32 };
@@ -52,14 +54,19 @@ const Frame = struct { size: u32, alignment: u32 };
 const Fl = struct { double: bool };
 
 const ptr_int = Int{ .bits = 64, .signed = false };
+
+// 调试器里看得到的变量（编译器造的、叫 _ 的不算）
+fn visible(l: *hir.Local) bool {
+    return !l.hidden and l.name.len != 0 and l.name != "_";
+}
 const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line) };
+    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
-    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
+    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items() });
 }
 
 const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };
@@ -86,6 +93,9 @@ const Sel = struct {
     exit: Label = 0,
     rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
     term_span: Span = .{}, // 当前块的结尾在源码里的位置（missing_case 的 panic）
+    // 调试信息：没有存储的变量（绑定的、形参）各有一个固定的家，每次绑定时值也存一份过去（同 LLVM 那边 debug 档的做法），调试器在这里看
+    homes: ArenaMap(*hir.Local, i32),
+    vars: ArenaList(Var),
     last_line: u32 = 0,
     last_file: []const u8 = "",
 
@@ -248,6 +258,7 @@ const Sel = struct {
             most_local = #max(most_local, local);
         }
         top = #max(top, most_local);
+        if (self.env.debug) top = self.place_homes(src, top);
         // 块参数平行复制的临时区、调用时聚合实参的副本（basalt 的参数是 noalias 的：各传一份副本，同 bir.native_call）
         var most: u32 = 0;
         for b, bi in f.blocks.items, [0..) {
@@ -346,6 +357,10 @@ const Sel = struct {
             self.copy_bytes(self.storage(id), Mem.at(.r11, 0), self.kinds[id].agg.size);
             k += 1;
         }
+        // 没有存储的形参：值存进它的家
+        for p, i in src.params, [0..) {
+            if (self.homes.get(p)) |h| try self.store_value(Mem.at(.rbp, h), p.ty, entry.params.items[i]);
+        }
         self.blocks = mem.alloc(al, Label, f.blocks.items.len);
         for i in [0..f.blocks.items.len) { self.blocks[i] = self.a.label(); }
         self.exit = self.a.label();
@@ -373,6 +388,44 @@ const Sel = struct {
         } else self.a.code.push(0xC9); // leave
         self.a.ret();
         try self.a.finish();
+    }
+
+    // 调试信息里的变量：有存储的（局部变量的存储、要取地址的形参）就在存储里；别的（绑定的、形参）各分一个家。返回新的 top
+    fn place_homes(self: *Sel, src: *hir.Function, top0: u32) u32 {
+        var top = top0;
+        const f = self.f;
+        var stored = self.arena.map(*hir.Local, bool);
+        for v, i in f.values.items, [0..) {
+            if (v.op != .slot or !visible(v.op.slot.local) or self.kinds[i] != .frame) continue;
+            const l = v.op.slot.local;
+            stored.put(l, true);
+            self.add_var(l, self.slots[i]);
+        }
+        var want = self.arena.list(*hir.Local);
+        for p in src.params {
+            if (visible(p) and !stored.contains(p)) want.push(p);
+        }
+        for v, i in f.values.items, [0..) {
+            if (v.op != .bind or !visible(v.op.bind.local)) continue;
+            const k = self.kinds[i];
+            if (k == .none or k == .frame) continue;
+            want.push(v.op.bind.local);
+        }
+        for l in want.items() {
+            if (self.homes.contains(l) or stored.contains(l)) continue;
+            const size = #max(self.size_of(l.ty), 1);
+            const alignment = #max(self.align_of(l.ty), 1);
+            if (alignment > 16) continue;
+            top = mem.align_forward(top + size, #max(alignment, 8)) as u32;
+            self.homes.put(l, -(top as i32));
+            self.add_var(l, -(top as i32));
+        }
+        return top;
+    }
+
+    fn add_var(self: *Sel, l: *hir.Local, offset: i32) void {
+        const ti = self.env.module.debug_types(self.env.layout, self.env.error_names(self.env.ctx)).of(l.ty);
+        self.vars.push(.{ .name = l.name, .type_index = ti, .offset, .param = l.is_param });
     }
 
     // Windows 的栈一次只提交一页（下面是保护页）：帧超过一页时从上往下每页碰一下（同 __chkstk，不动 rsp），再一次减掉。
@@ -688,7 +741,10 @@ const Sel = struct {
         const v = &self.f.values.items[id];
         switch (v.op) {
             .param, .unit, .poison, .uninitialized => {},
-            .bind => |b| self.copy(id, b.value), // 变量的绑定本身也是值（块参数、调用拿它）；调试信息以后按它记变量的位置
+            .bind => |b| { // 变量的绑定本身也是值（块参数、调用拿它）；调试信息里变量在它的家
+                self.copy(id, b.value);
+                if (self.homes.get(b.local)) |h| try self.store_value(Mem.at(.rbp, h), v.ty, id);
+            },
             .ref => |x| self.copy(id, x),
             .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| self.copy(id, x),
             .expect => |x| self.copy(id, x.cond),
