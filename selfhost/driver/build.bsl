@@ -595,7 +595,7 @@ const Builder = struct {
         // 链 C 库的（直接调 C 库的、载动态库的、带 C 源码的）：自己的链接器动态链这台机器上的 libc.so.6、libm.so.6（不要开发包），
         // 包的 "libs"（-l）找得到共享库的一起链；别的链接参数（C++ 的运行时、静态库、ThinLTO……）照旧 lld。
         // C 的目标文件里有自己的链接器不认的（重定位、节）时它退回 lld
-        const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items, self.tc.clang) else null;
+        const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items) else null;
         const own_link = own_elf or own_pe or glibc != null;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
@@ -630,7 +630,9 @@ const Builder = struct {
                 if (result) |_| {
                     linked = true;
                 } else |e| {
-                    if (e != error.unsupported) {
+                    // 带 C 源码、库的（链接参数不空）是试着链：库找得不全、C 的目标文件认不了都退回 lld（真有错 lld 也会报）
+                    const trying = link_args.items.len != 0;
+                    if (e != error.unsupported and !trying) {
                         io.eprintln($"error: linking failed: {why}");
                         tried = true;
                     } else if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
@@ -1918,9 +1920,9 @@ const Libs = struct { libs: []const []const u8, archives: []const []const u8 };
 
 // 自己的链接器链的库：glibc 的共享库（glibc_libs），加上链接参数里 -l 的——-L 的目录和系统的目录里找 lib<名字>.so（动态链），
 // 没有共享库的找 lib<名字>.a（静态库，按需取成员）；glibc 自己的那几个（m、c、pthread、dl、rt、util）已经在里面。
-// C++ 的（cxx_link_args：--driver-mode=g++、-static-libstdc++、-static-libgcc）链工具链里的 libc++、libc++abi、libunwind 的静态库。
+// C++ 的（cxx_link_args：--driver-mode=g++、-static-libstdc++、-static-libgcc）链 gcc 的 libstdc++、libgcc 的静态库。
 // 参数里有别的、或者有找不到的：null（照旧 lld）
-fn glibc_dynamic(al: mem.Allocator, args: []const []const u8, clang: []const u8) ?Libs {
+fn glibc_dynamic(al: mem.Allocator, args: []const []const u8) ?Libs {
     const base = glibc_libs(al) ?? return null;
     var libs = List([]const u8).init(al);
     defer libs.deinit();
@@ -1950,16 +1952,36 @@ fn glibc_dynamic(al: mem.Allocator, args: []const []const u8, clang: []const u8)
         }
         archives.push(find_in(al, dirs.items, fmt.alloc_print(al, $"lib{name}.a")) ?? return null);
     }
-    if (cxx) { // C++ 的运行时：工具链的 lib/x86_64-unknown-linux-gnu/ 里的静态库
-        if (clang.len == 0) return null;
-        const dir = fmt.alloc_print(al, $"{io.path.parent(io.path.parent(clang))}/lib/x86_64-unknown-linux-gnu");
-        for name in ([_][]const u8{ "libc++.a", "libc++abi.a", "libunwind.a" }) {
+    if (cxx) { // C++ 的运行时：clang 在 Linux 上默认用系统的 libstdc++（同 clang 的 -static-libstdc++ -static-libgcc：gcc 目录里的静态库）
+        const dir = gcc_dir(al) ?? return null;
+        for name in ([_][]const u8{ "libstdc++.a", "libgcc.a" }) {
             const path = fmt.alloc_print(al, $"{dir}/{name}");
             if (!io.exists(io.blocking(), path)) return null;
             archives.push(path);
         }
     }
     return .{ .libs = mem.dupe(al, []const u8, libs.items), .archives = mem.dupe(al, []const u8, archives.items) };
+}
+
+// gcc 的库目录（/usr/lib/gcc/x86_64-linux-gnu/<版本>/，有 libstdc++.a 的；几个版本取最大的）
+fn gcc_dir(al: mem.Allocator) ?[]const u8 {
+    const root = "/usr/lib/gcc/x86_64-linux-gnu";
+    var best: ?[]const u8 = null;
+    var best_v: u32 = 0;
+    const entries = io.blocking().read_dir(al, root) catch return null;
+    for e in entries {
+        var v: u32 = 0;
+        for ch in e.name {
+            if (ch < '0' or ch > '9') break;
+            v = v * 10 + (ch - '0');
+        }
+        if (v == 0 or v <= best_v) continue;
+        const dir = fmt.alloc_print(al, $"{root}/{e.name}");
+        if (!io.exists(io.blocking(), fmt.alloc_print(al, $"{dir}/libstdc++.a"))) continue;
+        best = dir;
+        best_v = v;
+    }
+    return best;
 }
 
 fn find_in(al: mem.Allocator, dirs: []const []const u8, file: []const u8) ?[]const u8 {
