@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.core.time;
 import std.core.collections;
+import std.sys.win32;
 
 pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
@@ -206,9 +207,8 @@ fn wide_path(path: []const u8, buf: *WidePath) ![*]const u16 {
         start = 4;
     }
     if (path.len == 0) return error.invalid_path;
-    const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, buf[start..].ptr, (buf.len - start - 1) as i32); // MB_ERR_INVALID_CHARS
-    if (n <= 0) return error.invalid_path;
-    var end = start + (n as usize);
+    const z = win32.wide_z(buf[start..], path) ?? return error.invalid_path;
+    var end = start + z.len;
     if (absolute) end = start + drop_dot_segments(buf[start..end]);
     buf[end] = 0;
     return buf[0..].ptr;
@@ -310,7 +310,6 @@ extern fn CreateDirectoryW(name: [*]const u16, sa: ?*anyopaque) i32;
 extern fn FindFirstFileW(pattern: [*]const u16, out: *FindData) ?*anyopaque;
 extern fn FindNextFileW(h: ?*anyopaque, out: *FindData) i32;
 extern fn FindClose(h: ?*anyopaque) i32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn Sleep(ms: u32) void;
 extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;

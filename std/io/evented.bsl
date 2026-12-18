@@ -58,6 +58,12 @@ fn ev_op(op: *Op) *EvOp {
     return &op.sys as *EvOp;
 }
 
+// 交上去就失败了的套接字操作：结果填好，马上返回（两个后端共用）
+pub fn failed(e: *EvOp, err: anyerror) Start {
+    e.op.res = .{ .sock = err };
+    return .done;
+}
+
 // 后端开始一个操作以后接下来怎么办
 pub const Start = enum {
     pending, // 交给系统了：计进在飞的，取消时经 ev_cancel 撤，做完时 ev_next 交回来

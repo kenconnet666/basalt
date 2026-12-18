@@ -68,8 +68,8 @@ fn digits(X: type, v: X) u32 {
     return n;
 }
 
-// num / den，就近、一样近取偶
-fn div_round(X: type, num: X, den: X) X {
+// num / den（都不是负的），就近、一样近取偶（十进制、定点的舍入共用）
+pub fn div_round(X: type, num: X, den: X) X {
     const q = num / den;
     const r = num % den;
     const rest = den - r;

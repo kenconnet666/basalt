@@ -27,7 +27,6 @@ fn area(s: Shape) i32 {
     };
 }
 
-
 const Rect = struct { pos: Vec2, w: i32, h: i32 };
 
 fn find(xs: []const Vec2, x: i32) ?Vec2 {

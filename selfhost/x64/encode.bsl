@@ -145,22 +145,17 @@ pub const Asm = struct {
     }
 
     fn dword(self: *Asm, v: u32) void {
-        const raw = mem.bytes_of(u32, v, .little);
-        self.code.append_slice(&raw);
+        self.code.append_int(u32, v, .little);
     }
 
     fn qword(self: *Asm, v: u64) void {
-        const raw = mem.bytes_of(u64, v, .little);
-        self.code.append_slice(&raw);
+        self.code.append_int(u64, v, .little);
     }
 
     fn imm(self: *Asm, w: Width, v: i64) void {
         switch (w) {
             .b => self.byte(#trunc(u8, #bit_cast(u64, v))),
-            .w => {
-                const raw = mem.bytes_of(u16, #trunc(u16, #bit_cast(u64, v)), .little);
-                self.code.append_slice(&raw);
-            },
+            .w => self.code.append_int(u16, #trunc(u16, #bit_cast(u64, v)), .little),
             else => self.dword(#trunc(u32, #bit_cast(u64, v))),
         }
     }

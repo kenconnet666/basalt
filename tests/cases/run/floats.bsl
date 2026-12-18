@@ -98,22 +98,22 @@ test "随机的位：写出来读回来一样" {
         const v = f64_bits(x);
         if (v != v or v - v != 0) continue; // nan、inf
         const s = try fmt.buf_print(&buf, $"{v}");
-        const back = fmt.parse_f64(s) catch return error.invalid_number;
+        const back = fmt.parse_float(f64, s) catch return error.invalid_number;
         if (#bit_cast(u64, back) != x) io.println($"{x:x}: {s}");
         try #expect(#bit_cast(u64, back) == x);
         const h = f32_bits(#trunc(u32, x >> 32));
         if (h != h or h - h != 0) continue;
         const t = try fmt.buf_print(&buf, $"{h}");
-        try #expect(#bit_cast(u32, fmt.parse_f32(t) catch return error.invalid_number) == #trunc(u32, x >> 32));
+        try #expect(#bit_cast(u32, fmt.parse_float(f32, t) catch return error.invalid_number) == #trunc(u32, x >> 32));
     }
 }
 
 fn bits64(s: []const u8) !u64 {
-    return #bit_cast(u64, fmt.parse_f64(s) catch return error.invalid_number);
+    return #bit_cast(u64, fmt.parse_float(f64, s) catch return error.invalid_number);
 }
 
 fn bits32(s: []const u8) !u32 {
-    return #bit_cast(u32, fmt.parse_f32(s) catch return error.invalid_number);
+    return #bit_cast(u32, fmt.parse_float(f32, s) catch return error.invalid_number);
 }
 
 test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
@@ -155,11 +155,11 @@ test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
     try #expect((try bits32(&long)) == 0x3f800001);
     try #expect((try bits32("3.4028235677973366e38")) == 0x7f7fffff and (try bits32("3.4028236e38")) == 0x7f800000);
     try #expect((try bits32("1.4e-45")) == 1 and (try bits32("7e-46")) == 0);
-    try #expect_error(error.invalid_number, fmt.parse_f64(""));
-    try #expect_error(error.invalid_number, fmt.parse_f64("."));
-    try #expect_error(error.invalid_number, fmt.parse_f64("1e"));
-    try #expect_error(error.invalid_number, fmt.parse_f64("1.2.3"));
-    try #expect_error(error.invalid_number, fmt.parse_f64(" 1"));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, ""));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, "."));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, "1e"));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, "1.2.3"));
+    try #expect_error(error.invalid_number, fmt.parse_float(f64, " 1"));
 }
 
 test "定点小数按精确的二进制值舍入" {

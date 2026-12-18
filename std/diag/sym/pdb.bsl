@@ -22,14 +22,6 @@ fn u32_at(b: []const u8, off: usize) !u32 {
     return mem.read(u32, b[off..].ptr, .little);
 }
 
-// 从 off 起到 0 结束的字符串（没有 0 就到末尾）
-fn cstr_at(b: []const u8, off: usize) []const u8 {
-    if (off >= b.len) return "";
-    var e = off;
-    while (e < b.len and b[e] != 0) e += 1;
-    return b[off..e];
-}
-
 // ---------------------------------------------------------------- MSF 容器：一堆流，每个流是散在文件里的几个块
 
 pub const Msf = struct {
@@ -172,8 +164,8 @@ pub const Pdb = struct {
                 .c13_bytes = try u32_at(dbi, at + 44),
             });
             var e = at + 64;
-            e += cstr_at(dbi, e).len + 1;
-            e += cstr_at(dbi, e).len + 1;
+            e += mem.cstr_at(dbi, e).len + 1;
+            e += mem.cstr_at(dbi, e).len + 1;
             at = (e + 3) & ~(3 as usize);
         }
 
@@ -312,7 +304,7 @@ pub const Pdb = struct {
                 const code_off = try u32_at(ms, at + 4 + 28);
                 const seg = try u16_at(ms, at + 4 + 32);
                 if (seg == isect and off >= code_off and off - code_off < code_size) {
-                    f.func = mem.dupe(out, u8, cstr_at(ms[0 .. at + 2 + len], at + 4 + 35));
+                    f.func = mem.dupe(out, u8, mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35));
                     const end = (try u32_at(ms, at + 8)) as usize;
                     try self.inline_frames(out, ms[0..sym_end], at + 2 + len, end, off - code_off, tables, frames);
                     break;
@@ -340,7 +332,7 @@ pub const Pdb = struct {
                 const seg = try u16_at(s, at + 12);
                 if (seg == isect and o <= off and (best.len == 0 or o >= best_off)) {
                     best_off = o;
-                    best = cstr_at(s[0 .. at + 2 + len], at + 14);
+                    best = mem.cstr_at(s[0 .. at + 2 + len], at + 14);
                 }
             }
             at += 2 + len;
@@ -414,7 +406,7 @@ pub const Pdb = struct {
                     param_base = #trunc(u8, (flags >> 16) & 3);
                 } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
                     const flags = try u16_at(d, 4);
-                    items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
+                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
                     cur = items.items.len - 1;
                     cur_ok = false;
                 } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
@@ -472,9 +464,9 @@ pub const Pdb = struct {
         const start: usize = if (kind == 0x1506) 8 else 16;
         const n = try numeric(data, start);
         const offset = start + n[1] as usize;
-        const plain = cstr_at(data, offset);
+        const plain = mem.cstr_at(data, offset);
         const unique = (flags & 0x200) != 0;
-        const name = if (unique) cstr_at(data, offset + plain.len + 1) else plain;
+        const name = if (unique) mem.cstr_at(data, offset + plain.len + 1) else plain;
         if (name.len == 0) return null;
         return .{ .kind, .unique, .name };
     }
@@ -510,7 +502,7 @@ pub const Pdb = struct {
         const kind = try u16_at(s, at + 2);
         if (kind != 0x1601 and kind != 0x1602) return ""; // LF_FUNC_ID / LF_MFUNC_ID
         const end = at + 2 + ((try u16_at(s, at)) as usize);
-        return cstr_at(s[0..end], at + 12);
+        return mem.cstr_at(s[0..end], at + 12);
     }
 
     fn load_tpi(self: *Pdb) !void {
@@ -590,15 +582,15 @@ pub const Pdb = struct {
             0x1504, 0x1505, 0x1506 => { // LF_CLASS / LF_STRUCTURE / LF_UNION
                 const start: usize = if (kind == 0x1506) 8 else 16; // 联合没有派生类和虚表
                 const nv = try numeric(d, start);
-                return .{ .name = mem.dupe(out, u8, cstr_at(d, start + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .aggregate };
+                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, start + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .aggregate };
             },
             0x1503 => { // LF_ARRAY：元素类型、下标类型、总字节数、名字
                 const nv = try numeric(d, 8);
-                return .{ .name = mem.dupe(out, u8, cstr_at(d, 8 + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .array, .target = try u32_at(d, 0) };
+                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 8 + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .array, .target = try u32_at(d, 0) };
             },
             0x1507 => { // LF_ENUM：个数、属性、底层类型、字段表、名字
                 const under = try self.type_info(out, try u32_at(d, 4));
-                return .{ .name = mem.dupe(out, u8, cstr_at(d, 12)), .size = under.size, .kind = .enumeration, .target = try u32_at(d, 4) };
+                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 12)), .size = under.size, .kind = .enumeration, .target = try u32_at(d, 4) };
             },
             else => return .{ .name = "?", .size = 0, .kind = .other },
         }
@@ -631,7 +623,7 @@ pub const Pdb = struct {
                 if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
                     const typ = try u32_at(s, p + 4);
                     const nv = try numeric(s, p + 8);
-                    const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
+                    const nm = mem.cstr_at(s[0..end], p + 8 + nv[1] as usize);
                     list.push(.{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) });
                     p += 8 + nv[1] as usize + nm.len + 1;
                 } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
@@ -667,7 +659,7 @@ pub const Pdb = struct {
                 const kind = try u16_at(ms, at + 2);
                 if (len < 2 or at + 2 + len > sym_end) break;
                 if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                    const nm = cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
+                    const nm = mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
                     const is_exact = nm == name;
                     if (is_exact or (!exact and nm.ends_with(name) and nm.len > name.len and nm[nm.len - name.len - 1] == '.')) {
                         const spot = Spot{ .isect = try u16_at(ms, at + 4 + 32), .off = try u32_at(ms, at + 4 + 28) };
@@ -853,19 +845,7 @@ pub const Pdb = struct {
         if (file_id as usize + 4 > sums.len) return false;
         const name_off = u32_at(sums, file_id as usize) catch return false;
         if (self.names.len < 12 or 12 + name_off as usize >= self.names.len) return false;
-        const nm = cstr_at(self.names, 12 + name_off as usize);
-        if (nm.len < suffix.len) return false;
-        const tail = nm[nm.len - suffix.len ..];
-        for c, i in tail, [0..) {
-            const x = if (c == '\\') '/' else c;
-            const y = if (suffix[i] == '\\') '/' else suffix[i];
-            if (x == y) continue;
-            // VS Code 的 file URI 会把盘符改为小写。目录和文件名仍按原字节比较，
-            // 保留启用大小写区分的目录中两个同名文件的区别。
-            if (i == 0 and suffix.len >= 2 and suffix[1] == ':' and (x | 32) >= 'a' and (x | 32) <= 'z' and (x | 32) == (y | 32)) continue;
-            return false;
-        }
-        return true;
+        return path_ends_with(mem.cstr_at(self.names, 12 + name_off as usize), suffix);
     }
 
     // C13 行号：文件校验和子节（文件名在 /names 里）+ 行号子节
@@ -914,7 +894,7 @@ pub const Pdb = struct {
         if (sums.len < 4 or id > sums.len - 4) return "";
         const off = (try u32_at(sums, id)) as usize;
         if (self.names.len <= 12 or off >= self.names.len - 12) return "";
-        return mem.dupe(out, u8, cstr_at(self.names, 12 + off));
+        return mem.dupe(out, u8, mem.cstr_at(self.names, 12 + off));
     }
 
     fn lines(self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame, sums: []const u8) !void {
@@ -1028,7 +1008,7 @@ fn named_stream(info: []const u8, name: []const u8) !?usize {
         const val = try u32_at(info, at + 4);
         at += 8;
         left -= 1;
-        if (cstr_at(strs, key as usize) == name) return val as usize;
+        if (mem.cstr_at(strs, key as usize) == name) return val as usize;
     }
     return null;
 }

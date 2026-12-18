@@ -139,13 +139,6 @@ const Cursor = struct {
     }
 };
 
-fn cstr_at(b: []const u8, off: usize) []const u8 {
-    if (off >= b.len) return "";
-    var e = off;
-    while (e < b.len and b[e] != 0) e += 1;
-    return b[off..e];
-}
-
 // ---------------------------------------------------------------- 常量（DWARF 5 的编号）
 
 const tag_formal_parameter: u64 = 0x05;
@@ -1076,13 +1069,17 @@ pub const Dwarf = struct {
     }
 };
 
-fn path_ends_with(path: []const u8, suffix: []const u8) bool {
+// 调试信息里的路径的结尾是不是 suffix（按行下断点用；DWARF、PDB 共用）：/ 和 \ 当成一样；suffix 带盘符时盘符不分大小写
+// （VS Code 的 file URI 会把盘符改成小写；目录和文件名照原样比，大小写敏感的目录里两个只差大小写的文件分得开）
+pub fn path_ends_with(path: []const u8, suffix: []const u8) bool {
     if (path.len < suffix.len) return false;
     const tail = path[path.len - suffix.len ..];
     for c, i in tail, [0..) {
         const x = if (c == '\\') '/' else c;
         const y = if (suffix[i] == '\\') '/' else suffix[i];
-        if (x != y) return false;
+        if (x == y) continue;
+        if (i == 0 and suffix.len >= 2 and suffix[1] == ':' and (x | 32) >= 'a' and (x | 32) <= 'z' and (x | 32) == (y | 32)) continue;
+        return false;
     }
     return true;
 }
@@ -1227,7 +1224,7 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
         0x0b => v.num = cur.u8_(), // data1
         0x0c => v.num = cur.u8_(), // flag
         0x0d => v.num = #bit_cast(u64, cur.sleb()), // sdata
-        0x0e => v.str = cstr_at(s.str, cur.offset(u.offset_size) as usize), // strp
+        0x0e => v.str = mem.cstr_at(s.str, cur.offset(u.offset_size) as usize), // strp
         0x0f => v.num = cur.uleb(), // udata
         0x10 => v.num = cur.offset(u.offset_size), // ref_addr
         0x11 => v.num = cur.u8_() as u64 + u.off as u64, // ref1：单元内的偏移，换成 .debug_info 里的绝对偏移
@@ -1247,7 +1244,7 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
         0x1c => cur.skip(4), // ref_sup4
         0x1d => cur.skip(u.offset_size as usize), // strp_sup
         0x1e => cur.skip(16), // data16
-        0x1f => v.str = cstr_at(s.line_str, cur.offset(u.offset_size) as usize), // line_strp
+        0x1f => v.str = mem.cstr_at(s.line_str, cur.offset(u.offset_size) as usize), // line_strp
         0x20 => cur.skip(8), // ref_sig8
         0x21 => v.num = #bit_cast(u64, implicit), // implicit_const
         0x22, 0x23 => v.num = cur.uleb(), // loclistx / rnglistx
@@ -1362,7 +1359,7 @@ fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
     const at = u.str_offsets_base as usize + idx as usize * osz;
     if (at + osz > s.str_offsets.len) return "";
     const off = if (osz == 8) mem.read_ordered(u64, s.str_offsets[at..].ptr, s.order) else mem.read_ordered(u32, s.str_offsets[at..].ptr, s.order) as u64;
-    return cstr_at(s.str, off as usize);
+    return mem.cstr_at(s.str, off as usize);
 }
 
 fn addrx(u: *const Unit, s: Sections, idx: u64) u64 {

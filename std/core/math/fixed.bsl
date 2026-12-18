@@ -54,12 +54,3 @@ pub fn write(comptime F: u32, w: io.Writer, raw: $T, spec: fmt.Spec) !void {
     const sign = if (neg and c != 0) "-" else if (spec.plus) "+" else "";
     return fmt.write_numeric(w, sign, buf[at..], spec);
 }
-
-// num / den（都不是负的），就近、一样近取偶
-fn div_round(X: type, num: X, den: X) X {
-    const q = num / den;
-    const r = num % den;
-    const rest = den - r;
-    if (r > rest or (r == rest and (q & 1) == 1)) return q + 1;
-    return q;
-}

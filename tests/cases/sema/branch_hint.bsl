@@ -20,7 +20,6 @@ fn f(x: i32) i32 {
     }
 }
 
-
 fn g(x: i32) !i32 {
     if (x < 0) return error.bad;
     return x;

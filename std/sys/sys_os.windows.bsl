@@ -1,6 +1,7 @@
 // std.sys 的系统部分（index.bsl 用）：Windows（别的系统的在 sys_os.posix.bsl）
 
 import std.core.mem;
+import .win32;
 
 pub fn os_yield() void {
     _ = SwitchToThread();
@@ -24,9 +25,7 @@ const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（
 
 pub fn os_lib_open(path: []const u8) !*anyopaque {
     var wide: [2048]u16 = undefined;
-    const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, &wide, (wide.len - 1) as i32); // MB_ERR_INVALID_CHARS
-    if (n <= 0) return error.invalid_path;
-    wide[n as usize] = 0;
+    const n = (win32.wide_z(&wide, path) ?? return error.invalid_path).len;
     // LoadLibrary 只认 \ 当路径的分隔（文档这么说：写 / 时不当成路径，去搜索路径里找这么个名字）
     var i: usize = 0;
     while (wide[i] != 0) : (i += 1) { // 走到结尾的 0（次数事先不知道：不向量化，第一遍 O2 就是最终的样子）
@@ -70,7 +69,6 @@ pub fn os_lib_close(h: *anyopaque) void {
 extern fn SwitchToThread() i32;
 @link_name("SystemFunction036") extern fn RtlGenRandom(buf: [*]u8, len: u32) u8;
 extern fn WSAPoll(fds: *WinPollFd, n: u32, timeout: i32) i32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn LoadLibraryW(name: [*]const u16) ?*anyopaque;
 extern fn LoadLibraryExW(name: [*]const u16, file: ?*anyopaque, flags: u32) ?*anyopaque;
 extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;

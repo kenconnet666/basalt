@@ -676,7 +676,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   `f16` / `bf16` / `f80` / `f128` 走泛型的 `write_float`（`fmt/float_wide.bsl`）：最短的写法是 Ryu 的通用版（128 位，Zig 的移植），改了一处 generic_128.c 的错
   （判断“去掉的数字全是 0”用了 q − 1，恰好在一半上的值舍错了，比如 `bf16` 的 962560 写成 962000；全部的 `f16` / `bf16` 和几千个随机的 `f80` / `f128` 和精确算的对过）；
   定点格式化先把尾数乘以 5 的精度次幂，再合并二进制指数做一次移位和舍入。`f16` / `bf16` / `f32` 精确扩展到 `f64`，常规位宽和宽浮点分别按最大输出长度留栈空间。
-  `fmt.parse_int`、`fmt.parse_f32` 和 `fmt.parse_f64` 返回数字与 `!fmt.ParseError` 的联合，调用方可用 `catch` 处理失败。解析整数用 `fmt.parse_int(T, s, base)`（base 为 0 时按前缀 `0x` / `0o` / `0b`）。浮点按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`），f32 / f64 各自直接舍入。
+  `fmt.parse_int(T, s, base)` 和 `fmt.parse_float(T, s)`（T 是 f32 / f64） 返回数字与 `!fmt.ParseError` 的联合，调用方可用 `catch` 处理失败。解析整数用 `fmt.parse_int(T, s, base)`（base 为 0 时按前缀 `0x` / `0o` / `0b`）。浮点按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`），f32 / f64 各自直接舍入。
   超过 19 位有效数字且截断区间两端落在不同候选时，用同一套 32 位格子的整数运算精确展开相邻值的中点，与原文逐位比较。栈空间有固定上界，输入再长也不用复制。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；整数解析溢出返回 `error.overflow`，浮点溢出为带符号的无穷，下溢按就近取偶舍入到次正规数或带符号的零。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。

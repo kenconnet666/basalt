@@ -119,7 +119,7 @@ const Linker = struct {
             const size = mem.read(u64, h + 32, .little);
             if (kind != sht_nobits and off + size as usize > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: section {i} is outside the file"));
             secs[i] = .{
-                .name = cstr(data, str_at + mem.read(u32, h, .little) as usize),
+                .name = mem.cstr_at(data, str_at + mem.read(u32, h, .little) as usize),
                 .kind,
                 .flags = mem.read(u64, h + 8, .little),
                 .alignment = #max(mem.read(u64, h + 48, .little), 1),
@@ -145,7 +145,7 @@ const Linker = struct {
             for k in [0..n) {
                 const p = st.ptr + k * 24;
                 const info = p[4];
-                syms[k] = .{ .name = cstr(names, mem.read(u32, p, .little) as usize), .value = mem.read(u64, p + 8, .little), .size = mem.read(u64, p + 16, .little), .shndx = mem.read(u16, p + 6, .little), .bind = info >> 4, .kind = info & 0xf };
+                syms[k] = .{ .name = mem.cstr_at(names, mem.read(u32, p, .little) as usize), .value = mem.read(u64, p + 8, .little), .size = mem.read(u64, p + 16, .little), .shndx = mem.read(u16, p + 6, .little), .bind = info >> 4, .kind = info & 0xf };
                 if (syms[k].shndx == shn_common) return self.unsupported(fmt.alloc_print(al, $"{path}: common symbol {syms[k].name}"));
                 if (syms[k].shndx == 0xffff) return self.unsupported(fmt.alloc_print(al, $"{path}: extended section indices"));
             }
@@ -170,12 +170,6 @@ const Linker = struct {
     // 第 i 个节头
     fn sh(data: []const u8, shoff: usize, i: usize) [*]const u8 {
         return data.ptr + shoff + i * 64;
-    }
-
-    fn cstr(data: []const u8, at: usize) []const u8 {
-        var e = at;
-        while (e < data.len and data[e] != 0) e += 1;
-        return data[#min(at, data.len)..e];
     }
 
     // ------------------------------------------------------------ 符号

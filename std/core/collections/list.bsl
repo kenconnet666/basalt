@@ -95,6 +95,12 @@ pub const List(T: type) = struct {
         put_all(T, &self.items, xs);
     }
 
+    // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
+    pub fn append_int(self: *Self, I: type, v: I, comptime order: mem.Endian) void {
+        const raw = mem.bytes_of(I, v, order);
+        self.append_slice(&raw);
+    }
+
     pub fn try_append_slice(self: *Self, xs: []const T) !void {
         try self.try_ensure_capacity(self.items.len + xs.len);
         put_all(T, &self.items, xs);
@@ -214,6 +220,12 @@ pub const RawList(T: type) = struct {
     pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) void {
         self.ensure_capacity(a, self.items.len + xs.len);
         put_all(T, &self.items, xs);
+    }
+
+    // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
+    pub fn append_int(self: *Self, a: mem.Allocator, I: type, v: I, comptime order: mem.Endian) void {
+        const raw = mem.bytes_of(I, v, order);
+        self.append_slice(a, &raw);
     }
 
     pub fn try_append_slice(self: *Self, a: mem.Allocator, xs: []const T) !void {
