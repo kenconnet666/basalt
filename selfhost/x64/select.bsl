@@ -1002,11 +1002,43 @@ pub const Sel = struct {
         }
         for bb in order {
             for id in self.f.blocks.items[bb].body.items {
+                // 取聚合的一部分（字段、可选值 / 错误联合的载荷、联合的变体）：就是源的那一段，不拷（值定义以后不变）
+                if (self.part_of(id)) |pt| {
+                    if (self.slots[pt.base] == 0 or (dedicated[id] and !dedicated[pt.base])) continue;
+                    self.slots[id] = self.slots[pt.base] + pt.off;
+                    continue;
+                }
                 const from = regalloc.copy_of(self.f, id) ?? continue;
                 if (!self.same_shape(id, from) or self.slots[from] == 0 or (dedicated[id] and !dedicated[from])) continue;
                 self.slots[id] = self.slots[from];
             }
         }
+    }
+
+    // 结果是聚合、取的是聚合的源的一段：源和偏移
+    const Part = struct { base: ir.Id, off: i32 };
+
+    fn part_of(self: *Sel, id: ir.Id) ?Part {
+        if (self.kinds[id] != .agg or self.slots[id] == 0) return null;
+        const p: Part = switch (self.f.values.items[id].op) {
+            .field => |fx| self.field_part(fx.base, fx.index) ?? return null,
+            .payload => |x| .{ .base = x, .off = 0 },
+            .unwrap => |u| .{ .base = u.value, .off = 0 },
+            .project => |pj| .{ .base = pj.base, .off = self.payload_at(self.f.values.items[pj.base].ty) as i32 },
+            else => return null,
+        };
+        return if (self.kinds[p.base] == .agg) p else null;
+    }
+
+    fn field_part(self: *Sel, base: ir.Id, index: u32) ?Part {
+        const bt = self.f.values.items[base].ty;
+        if (bt.data != .struct_) return null;
+        return .{ .base, .off = types.field_offset(self.env.layout, bt.data.struct_, index) as i32 };
+    }
+
+    // 值 id 已经和 base 的那一段共用（part_of、share_slots）：不用拷
+    fn shared_part(self: *const Sel, id: ir.Id, base: ir.Id, off: u32) bool {
+        return self.slots[id] != 0 and self.slots[id] == self.slots[base] + off as i32;
     }
 
     // 两个 pair，或者一样大的两个 agg：槽可以共用
@@ -1347,6 +1379,7 @@ pub const Sel = struct {
                         self.a.test_rr(.q, .rax, .rax);
                         self.a.jcc(.e, self.panic_label(.plain, "unwrapped an empty optional ('.!')", v.span));
                     }
+                    if (self.kinds[id] == .agg and self.shared_part(id, u.value, 0)) return;
                     try self.load_from(id, v.ty, self.storage(u.value));
                     return;
                 }
@@ -1397,6 +1430,7 @@ pub const Sel = struct {
             },
             .payload => |x| {
                 if (self.kinds[x] == .agg) {
+                    if (self.kinds[id] == .agg and self.shared_part(id, x, 0)) return;
                     try self.load_from(id, v.ty, self.storage(x));
                 } else {
                     self.get_cell(.rax, x, 0);
@@ -1425,7 +1459,9 @@ pub const Sel = struct {
                 const bt = self.f.values.items[fx.base].ty;
                 if (self.kinds[fx.base] != .agg or bt.data != .struct_) return self.no("field of a non-aggregate");
                 const st = bt.data.struct_;
-                try self.load_from(id, st.fields.items[fx.index].ty, self.at(self.storage(fx.base), types.field_offset(self.env.layout, st, fx.index) as u32));
+                const off = types.field_offset(self.env.layout, st, fx.index) as u32;
+                if (self.kinds[id] == .agg and self.shared_part(id, fx.base, off)) return;
+                try self.load_from(id, st.fields.items[fx.index].ty, self.at(self.storage(fx.base), off));
             },
             .array_item => |ax| {
                 const bt = self.f.values.items[ax.base].ty;
@@ -1460,6 +1496,7 @@ pub const Sel = struct {
                 if (t.data != .union_ or self.kinds[pj.base] != .agg) return self.no("project of a non-union");
                 self.a.lea(.rdx, self.storage(pj.base));
                 if (pj.checked and self.env.checks) try self.check_variant(t, pj.index, v.span);
+                if (self.kinds[id] == .agg and self.shared_part(id, pj.base, self.payload_at(t))) return;
                 try self.load_from(id, t.data.union_.variants.items[pj.index].payload, Mem.at(.rdx, self.payload_at(t) as i32));
             },
             .iface => |it| { // 接口值：（上下文, 函数表）
