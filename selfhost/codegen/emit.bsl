@@ -1839,6 +1839,13 @@ pub const Emitter = struct {
     // 自己的后端（toolchain.md 第 3 节的 ⑤）：HIR → BIR → x86-64 的机器码进 xm；收不了的记下原因、照旧走 LLVM
     fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
         if (f.naked or f.is_extern) return false;
+        // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
+        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| {
+            if (f.symbol.index_of(only) == null) return false;
+        }
+        if (process.env_var(self.names.allocator(), "BASALT_X64_SKIP") catch null) |skip| {
+            if (f.symbol.index_of(skip) != null) return false;
+        }
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const al = arena.allocator();
@@ -1860,6 +1867,7 @@ pub const Emitter = struct {
             return false;
         };
         self.x64_count += 1;
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64: {f.symbol}");
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
         self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
         return true;
