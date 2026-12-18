@@ -299,7 +299,7 @@ test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
+    const root = io.path.parent(io.path.parent(io.path.parent(io.path.parent(#src().file)))); // selfhost/x64/proto/ 往上三层
     const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl"));
     const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
     try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls);
