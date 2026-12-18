@@ -544,7 +544,16 @@ pub const Emitter = struct {
     // 两个后端都照这个约定（自己的后端把它们当聚合；不再依赖 LLVM 把 i512 拆成 8 个 i64 的规矩，SysV 和 Win64 还不一样）
     pub fn abi_cat(self: *Emitter, t: *Type) Cat {
         const k = self.cat(t);
-        return if (k == .scalar and self.by_ref(t)) .aggregate else k;
+        if (k == .scalar and self.by_ref(t)) return .aggregate;
+        if (k == .pair) { // ?i512、!i512：{ 载荷, 标志 } 同样按聚合传
+            const payload: ?*Type = switch (t.data) {
+                .optional => |o| o,
+                .error_union => |u| u.payload,
+                else => null,
+            };
+            if (payload) |p| if (self.by_ref(p)) return .aggregate;
+        }
+        return k;
     }
 
     pub fn by_ref(self: *Emitter, t: *Type) bool {

@@ -127,10 +127,13 @@ const Output = struct {
         for id, t in c.args, explicit {
             const arg = self.values[id];
             if (e.abi_cat(t) == .aggregate) {
-                // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
+                // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。成对的值（?i512 这些）整个拷进去
                 args[n] = e.new_slot(t, "arg");
                 e.store(args[n].!, t, arg);
-            } else args[n] = arg.a;
+                n += 1;
+                continue;
+            }
+            args[n] = arg.a;
             n += 1;
             if (arg.b) |aux| {
                 args[n] = aux;
