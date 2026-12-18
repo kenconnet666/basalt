@@ -100,6 +100,7 @@ pub const Sel = struct {
     sret_slot: i32 = 0, // 返回聚合时调用方给的地址存在这
     prologue: Prologue = undefined,
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
+    current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
     epilogue: u32 = 0,
     exit: Label = 0,
@@ -861,7 +862,7 @@ pub const Sel = struct {
             .int => |k| k,
             .frame => ptr_int,
             .float => |fl| .{ .bits = if (fl.double) 64 else 32, .signed = false }, // 只在按位模式搬的地方（读写内存）
-            else => self.no("operand kind"),
+            else => self.no(fmt.alloc_print(self.arena.allocator(), $"operand kind {#tag_name(self.kinds[id])} in op {#tag_name(self.f.values.items[self.current].op)}")),
         };
     }
 
@@ -943,6 +944,7 @@ pub const Sel = struct {
 
     fn value(self: *Sel, id: ir.Id) !void {
         const v = &self.f.values.items[id];
+        self.current = id;
         switch (v.op) {
             .param, .unit, .poison, .uninitialized => {},
             .bind => |b| { // 变量的绑定本身也是值（块参数、调用拿它）；调试信息里变量在它的家
