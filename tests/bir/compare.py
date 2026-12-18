@@ -642,8 +642,8 @@ def check_wide_division(compiler, root, release):
             for name in ("wide_division.check", "__udivti3", "__umodti3", "__divti3", "__modti3"):
                 require(f"bir fn {name} ->" in log, f"{mode}: missing wide function {name}")
         obj = out / "obj" / mode
-        abi = (obj / "std.core.math.soft_int_abi.ll").read_text(encoding="utf-8")
-        body = (obj / "std.core.math.soft_int.ll").read_text(encoding="utf-8")
+        abi = (obj / "std.core.math.soft.soft_int_abi.ll").read_text(encoding="utf-8")
+        body = (obj / "std.core.math.soft.soft_int.ll").read_text(encoding="utf-8")
         for name in ("__divti3", "__modti3", "__udivti3", "__umodti3"):
             require(re.search(rf"^define .*@{name}\(", abi, re.M), name)
         require("divq" in body, "missing hardware division")

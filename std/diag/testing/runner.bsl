@@ -21,10 +21,10 @@ import std.core.time;
 import std.io.process;
 import std.core.collections.{List, RawList};
 import std.core.sort;
-import std.diag.test_tags.{TagFilter, has};
+import std.diag.testing.test_tags.{TagFilter, has};
 import .test_case.{Test, selected, Options};
-import .runtime;
-import .runtime.test_alloc;
+import ..runtime;
+import ..runtime.test_alloc;
 import std.core.co.{Stack};
 import std.core.context;
 

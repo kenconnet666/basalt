@@ -8,9 +8,9 @@
 
 import std.core.mem;
 import std.core.c;
-import .runtime;
-import .runtime.test_alloc;
-import .runtime.streams;
+import ..runtime;
+import ..runtime.test_alloc;
+import ..runtime.streams;
 
 extern fn bs_trace_reset() void;
 extern fn abort() noreturn;
