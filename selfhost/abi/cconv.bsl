@@ -1583,5 +1583,17 @@ pub fn classify_sig(e: *const Cx, sig: *Type, variadic: bool) ?Sig {
             }
         }
     }
+    // 软 bf16 的目标（ppc64le、s390x、mips64el、riscv64、armv7、wasm32 这些）：bf16 按 16 位的整数传位模式——clang 在这些目标上
+    // 不认 __bf16，LLVM 的后端也选不了“从 bf16 扩展的读”（转接函数从返回值的槽里读 bf16 时，i16 读再换类型也会被并回去）
+    if (e.platform.soft_bf16()) {
+        if (is_bf16(ft.ret)) ret = .{ .kind = .direct, .coerce = c_int(16) };
+        for p, i in ft.params, [0..) {
+            if (is_bf16(p)) args[i] = .{ .kind = .direct, .coerce = c_int(16) };
+        }
+    }
     return .{ .ret, .args };
+}
+
+fn is_bf16(t: *Type) bool {
+    return t.data == .float and t.data.float == .bf16;
 }
