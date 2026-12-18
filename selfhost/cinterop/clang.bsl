@@ -1,5 +1,5 @@
 //*
-libclang 的 C 接口（读 C 头文件用，cimport.bsl）：只绑用到的几十个，运行时按名字从库里取（同 codegen/llvm.bsl 载 libLLVM）。
+libclang 的 C 接口（读 C 头文件用，cimport.bsl）：只绑用到的几十个，运行时按名字从库里取（同 llvm/llvm.bsl 载 libLLVM）。
 布局、值照 clang-c/Index.h（LLVM 23.1.7）；libclang 的 C 接口是稳定的 ABI，升级 LLVM 时对一遍这里用到的。
 库在哪：Windows 是工具链里的 llvm-sdk-<版本>/bin/libclang.dll（官方包里的，tools/toolchain.ps1 -Sdk 解出来：llvm-mingw 只带 C++ 接口的
 libclang-cpp），Linux 是官方包的 lib/libclang.so（tools/toolchain.sh 装的那个）。
@@ -7,7 +7,7 @@ C 的枚举翻成整数和常量（libclang 会给出这里没列的值）。
 *//
 
 import builtin;
-import ..codegen.toolchain;
+import basalt.platform.toolchain;
 import std.core.c;
 import std.sys;
 import std.core.mem;
@@ -272,7 +272,7 @@ pub const Clang = struct {
 
     // toolchain_root：工具链的目录（%LOCALAPPDATA%/basalt/toolchain、~/.local/share/basalt/toolchain）
     pub fn open(a: mem.Allocator, toolchain_root: []const u8) ?Clang {
-        // 包的目录名跟 codegen/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
+        // 包的目录名跟 llvm/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
         const path = if (builtin.os == .windows)
             fmt.alloc_print(a, $"{toolchain_root}/llvm-sdk-{version}/bin/libclang.dll")
         else if (builtin.os == .macos)

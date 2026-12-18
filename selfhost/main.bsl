@@ -2,7 +2,7 @@
 // build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
 // def / refs / types / symbols / rename / actions / complete（给代理的，同 MCP 的工具：ide/mcp.bsl），
 // lsp / mcp（标准输入输出上的语言服务器、MCP），daemon（常驻的编译器），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；
-// 不带命令时打用法。用户调的 basalt 是小客户端（daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
+// 不带命令时打用法。用户调的 basalt 是小客户端（driver/daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
 import std.io;
 import std.io.process;
 import std.core.mem;
@@ -11,28 +11,28 @@ import std.diag.log;
 import std.core.collections.{List, RawList};
 import std.lsp;
 import std.mcp;
-import .ide.lsp as lsp_server;
-import .ide.analysis;
-import .ide.dap;
-import .ide.mcp as mcp_server;
-import .syntax.lexer;
-import .syntax.ast;
-import .syntax.parser;
-import .sema.cases;
-import .driver.build;
-import .driver.fuzz;
-import .driver.hot;
-import .commands.explain;
-import .commands.debug as debugger;
-import .commands.rewrite;
-import .commands.docgen;
-import .commands.cases as test_cases;
-import .driver.packages;
-import .driver.workspace;
-import .daemon.protocol;
-import .codegen.toolchain;
-import .daemon.server as daemon_server;
-import .platform;
+import basalt.ide.lsp as lsp_server;
+import basalt.ide.analysis;
+import basalt.ide.dap;
+import basalt.ide.mcp as mcp_server;
+import basalt.syntax.lexer;
+import basalt.syntax.ast;
+import basalt.syntax.parser;
+import basalt.front.cases;
+import basalt.driver.build;
+import basalt.driver.fuzz;
+import basalt.driver.hot;
+import basalt.driver.explain;
+import basalt.driver.debug as debugger;
+import basalt.driver.rewrite;
+import basalt.driver.docgen;
+import basalt.driver.cases as test_cases;
+import basalt.front.packages;
+import basalt.driver.workspace;
+import basalt.driver.protocol;
+import basalt.platform.toolchain;
+import basalt.driver.server as daemon_server;
+import basalt.platform.target as platform;
 import builtin;
 import std.core.c;
 
@@ -44,7 +44,7 @@ pub fn main() void {
     args.deinit(a);
 }
 
-// 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（daemon/server.bsl）都走这里
+// 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（driver/daemon/server.bsl）都走这里
 fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (argv.len < 2) return usage(argv[0]);
     const what: []const u8 = argv[1];
@@ -95,7 +95,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     return 0;
 }
 
-// basalt-core daemon --socket=路径 [--idle=秒]：常驻的编译器（daemon/server.bsl；客户端 basalt 连不上时自己起它）
+// basalt-core daemon --socket=路径 [--idle=秒]：常驻的编译器（driver/daemon/server.bsl；客户端 basalt 连不上时自己起它）
 fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     var path: ?[]const u8 = null;
     var idle: u32 = 600; // 闲 10 分钟自己退（用户 2026-12-13 定）

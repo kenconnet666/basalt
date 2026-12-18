@@ -1,0 +1,7 @@
+// basalt.syntax（docs/compiler.md 第 2 节）：词法、语法、格式化、文档注释
+{
+  "name": "basalt.syntax",
+  "deps": {
+    "std.io": { "path": "../../std/io" },
+  },
+}

@@ -1,5 +1,5 @@
 /* basalt 的 C++ 薄层的 C 接口（docs/compiler.md 第 1 节；用户 2026-12-12 定删掉 C++ 版的前端、检查器、后端，只留这层）：
-   用 basalt 写的编译器（selfhost/codegen/emit.bsl 的 Ext）经 llvm-c 生成代码，llvm-c 没有的几样在这里（实现在 native/）。
+   用 basalt 写的编译器（selfhost/llvm/emit.bsl 的 Ext）经 llvm-c 生成代码，llvm-c 没有的几样在这里（实现在 native/）。
    库是 basalt.dll（Windows）/ libbasalt.so（Linux），在 basalt 可执行文件旁边；返回的 char * 都是新分配的，用 bs_free 放 */
 #ifndef BASALT_H
 #define BASALT_H

@@ -1,20 +1,20 @@
 // BIR → x86-64 的机器码（toolchain.md 第 3 节的 ⑤）。先求对：每个 BIR 值一个栈槽——标量 8 字节、成对的（切片、标量的可选值和
 // 错误联合、接口、Fn）两个 8 字节的格，格里是按类型的符号零扩展 / 符号扩展到 64 位的值；局部变量的存储（BIR 的 slot）按类型的布局另占一块。
 // 一条指令把操作数搬进 rax、rcx、rdx 这几个调用方保存的寄存器算完再写回槽。整数运算都按 64 位做，窄的再看装不装得下
-// （debug 档的检查，消息和运行时的调用同 codegen/ops.bsl：溢出、除以零、移位量调 bs_panic，下标、切片调 bs_panic_index / bs_panic_slice）。
+// （debug 档的检查，消息和运行时的调用同 llvm/ops.bsl：溢出、除以零、移位量调 bs_panic，下标、切片调 bs_panic_index / bs_panic_slice）。
 // 帧：push rbp；mov rbp, rsp；sub rsp, N。槽在 rbp 下面，出参区在栈底（Windows 另有 32 字节的影子区）；panic 的那几段放在函数末尾、
 // 尾声之前（展开信息只要描述一种帧，object.bsl）。调用约定照 emit.lower_fn：标量一个参数、成对的两个、返回的成对的在 rax、rdx。
 // 收不了的（还没做的类型、运算）返回 error.unsupported，原因写进 why：这个函数照旧走 LLVM（emit.define_x64）。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
-import ..bir.ir;
-import ..sema.hir;
-import ..sema.types;
-import ..sema.types.{Type};
-import ..sema.checker.{Span};
-import ..platform;
-import ..abi.cconv;
+import basalt.bir.ir;
+import basalt.front.hir;
+import basalt.front.types;
+import basalt.front.types.{Type};
+import basalt.front.checker.{Span};
+import basalt.platform.target as platform;
+import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
 import .object.{Module, Prologue, Line, Var};
 

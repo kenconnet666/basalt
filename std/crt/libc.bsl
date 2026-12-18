@@ -53,7 +53,7 @@ export fn memcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
 }
 
 // ---------------------------------------------------------------- #cpu_supports 读的 __cpu_model / __cpu_features2
-// 照 compiler-rt 的 cpu_model/x86.c（getAvailableFeatures）：位号是 LLVM 的 ProcessorFeatures（selfhost/sema/builtins.bsl 的
+// 照 compiler-rt 的 cpu_model/x86.c（getAvailableFeatures）：位号是 LLVM 的 ProcessorFeatures（selfhost/front/sema/builtins.bsl 的
 // cpu_features 的下标），0～31 在 __cpu_model.features、32～127 在 __cpu_features2。进程入口（mainCRTStartup、_start）填一次
 
 const CpuModel = struct { vendor: u32 = 0, kind: u32 = 0, subtype: u32 = 0, features: u32 = 0 };

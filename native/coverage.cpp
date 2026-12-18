@@ -1,5 +1,5 @@
 // 覆盖率（--coverage，第八批；llvm.md 第 5 节、syntax.md 第 18 节）：
-// - 生成：自举的编译器（selfhost/codegen/coverage.bsl）在一段段代码前插 llvm.instrprof.increment、记下每个计数管的区域；
+// - 生成：自举的编译器（selfhost/llvm/coverage.bsl）在一段段代码前插 llvm.instrprof.increment、记下每个计数管的区域；
 //   这里把它们写成 LLVM 的覆盖映射：每个函数一条 __llvm_covfun、每个模块一条 __llvm_covmap（文件表）。格式见
 //   https://llvm.org/docs/CoverageMappingFormat.html，做法照 rustc 的 coverageinfo/mapgen（非 clang 的前端自己写映射）。
 //   计数的降级（InstrProfilingLoweringPass，ext.cpp）和写 .profraw（compiler-rt 的 profile 运行时）同 clang 的 -fprofile-instr-generate

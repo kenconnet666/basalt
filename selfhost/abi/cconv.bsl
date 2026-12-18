@@ -6,14 +6,14 @@ PPC64 ELFv2、SystemZ、MIPS N64、i386、ARM AAPCS），参考 Zig 的 x86_64/a
 bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）给 null。
 
 分类按 basalt 的类型和 basalt 自己的布局走（types.type_size / field_offset），不碰 LLVM：coerce 成什么样照 clang 的
-GetINTEGERTypeAtOffset / GetSSETypeAtOffset 在内存的样子（elements）上找，出来的是中立的 Coerce。LLVM 那边（codegen/cabi.bsl）
+GetINTEGERTypeAtOffset / GetSSETypeAtOffset 在内存的样子（elements）上找，出来的是中立的 Coerce。LLVM 那边（llvm/cabi.bsl）
 照它排 IR 的签名、生成调用和转接函数；自己的后端（x64/select.bsl）照它放寄存器和栈。自己定的（2026-12-17，自举路线的第 ②、⑤ 步）
 *//
 
 import std.core.mem;
 import std.core.collections.{List, RawList};
-import ..sema.types;
-import ..platform;
+import basalt.front.types;
+import basalt.platform.target as platform;
 
 const Type = types.Type;
 
@@ -38,7 +38,7 @@ pub const Kind = enum { direct, extend, indirect, ignore };
 
 // ---------------------------------------------------------------- 传法的类型（不依赖 LLVM）
 // 按 C 的约定传的值在寄存器、栈上是什么样子（同 clang 的 coerce 类型）：一个标量 / 向量，几个按顺序拼成的结构体，或者同一种的几个。
-// 分类只造它：LLVM 那边生成时换成 LLVM 的类型（codegen/cabi.bsl 的 to_llvm），自己的后端照它分寄存器。自己定的（2026-12-17，自举路线的第 ② 步）
+// 分类只造它：LLVM 那边生成时换成 LLVM 的类型（llvm/cabi.bsl 的 to_llvm），自己的后端照它分寄存器。自己定的（2026-12-17，自举路线的第 ② 步）
 
 pub const Scalar = union(enum) {
     int: u32, // iN

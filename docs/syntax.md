@@ -1316,7 +1316,7 @@ error.bad_digit
 
 **实现上**：函数体全部查完以后，在 HIR 上求不动点，再回头核对记下来的 `switch`；不能在语法树上猜，`return x` 带不带错误要看类型。漏掉一个来源会让没有 `else` 的 `switch` 在运行时走到不可达分支，所以默认是“任意”，认得出的才收窄；不可达分支在各档都停下来报错。
 
-**必须仍然要求 `else` 的反例**（[用例](../tests/cases/sema/error_switch.bsl)，实现在 [errsets.bsl](../selfhost/sema/errsets.bsl)）：
+**必须仍然要求 `else` 的反例**（[用例](../tests/cases/sema/error_switch.bsl)，实现在 [errsets.bsl](../selfhost/front/sema/errsets.bsl)）：
 
 - 经函数指针、接口方法调来的错误；
 - `var last = error.a; … return last;`；
@@ -2721,7 +2721,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
-| 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/codegen/spirv.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
+| 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/llvm/spirv.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
 
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
   运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。

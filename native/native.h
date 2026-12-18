@@ -1,5 +1,5 @@
 // C++ 的薄层（docs/compiler.md 第 1 节；用户 2026-12-12 定删掉 C++ 版的前端、检查器、后端，只留这层）：
-// llvm-c 没有的几样包成 C 函数（include/basalt.h 的“LLVM 的补充”），自举的编译器（selfhost/codegen/emit.bsl 的 Ext）经 basalt.dll / libbasalt.so 调；
+// llvm-c 没有的几样包成 C 函数（include/basalt.h 的“LLVM 的补充”），自举的编译器（selfhost/llvm/emit.bsl 的 Ext）经 basalt.dll / libbasalt.so 调；
 // Linux 上这个库还静态链着 LLVM、露出自举的编译器要的 llvm-c 函数（llvm_c_symbols.txt）。
 // 这个头文件是这几个文件之间的：ext.cpp（C 入口）、passes.cpp（备注、模糊测试插桩、ThinLTO 的 bitcode）、coverage.cpp、hot.cpp。
 #pragma once

@@ -1,7 +1,7 @@
 """编译器自带的属性（@inline）和内建（#Vector）的说明：从 docs/syntax.md 抽出来，生成 selfhost/ide/lang_docs.bsl（LSP 的悬停、跳转）。
 
 这些名字在源码里没有声明，文档里那一行就是它们的“声明”（同 TypeScript 的 lib.d.ts、Zig 的语言服务从 langref 生成内建的说明）：
-名字以编译器为准（selfhost/sema/builtins.bsl 的 builtin_names、selfhost/sema/checker.bsl 的 attribute_names），每个名字在 syntax.md
+名字以编译器为准（selfhost/front/sema/builtins.bsl 的 builtin_names、selfhost/front/sema/checker.bsl 的 attribute_names），每个名字在 syntax.md
 里找出处——表行（| `#名字…`）优先，再是列表项（- `#名字…`），再是正文里第一次写到它的地方（`#名字(`、`#名字`）；
 悬停显示那一行（表的几格用 —— 连起来），跳转到那一行。文档里找不到的名字列在最后（文档要补的）。
 
@@ -61,8 +61,8 @@ def generate():
            'pub const Doc = struct { name: []const u8, line: u32, text: []const u8 };',
            '']
     missing = []
-    for title, sigil, src, const in (('attributes', '@', ROOT / 'selfhost/sema/checker.bsl', 'attribute_names'),
-                                     ('builtins', '#', ROOT / 'selfhost/sema/builtins.bsl', 'builtin_names')):
+    for title, sigil, src, const in (('attributes', '@', ROOT / 'selfhost/front/sema/checker.bsl', 'attribute_names'),
+                                     ('builtins', '#', ROOT / 'selfhost/front/sema/builtins.bsl', 'builtin_names')):
         out.append(f'pub const {title} = [_]Doc{{')
         for n in sorted(set(names(src, const))):
             hit = find(lines, sigil, n)

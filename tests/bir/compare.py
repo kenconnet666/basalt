@@ -325,9 +325,9 @@ def check_selfhost(compiler, root):
     exe = root / ("selfhost-tests.exe" if os.name == "nt" else "selfhost-tests")
     log = run(compiler, "build", source, "--test", "--bir", f"--out-dir={root / 'selfhost'}",
               f"--cache-dir={root / 'cache'}", "-o", exe)
-    fallback = re.findall(r"^llvm fn basalt_selfhost\.(.+)$", log, re.M)
+    fallback = re.findall(r"^llvm fn basalt\.(.+)$", log, re.M)
     require(not fallback, f"selfhost fell back to direct code generation: {fallback[:12]}")
-    selected = re.findall(r"^bir fn basalt_selfhost\.(.*?) -> ", log, re.M)
+    selected = re.findall(r"^bir fn basalt\.(.*?) -> ", log, re.M)
     for key in ("main.main", "bir.lower.lower", "bir.verify.verify", "codegen.bir.generate", "commands.rewrite.fmt_cmd"):
         require(key in selected, f"selfhost BIR log missing {key}")
     tests = run(exe, "BIR")

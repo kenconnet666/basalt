@@ -1,0 +1,828 @@
+//*
+接口值（syntax.md 第 12.1 节，同 C++ 的 check/types.cpp 的接口部分）和插值字符串的展开（第 15 节，同 check/format.cpp）。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, RawList};
+import basalt.syntax.ast;
+import .hir;
+import .types;
+import .code_index;
+
+// ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
+
+// 接口方法的签名，Self 换成 t、关联类型换成 t 里同名的（在声明它的模块里查名字）
+pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, t: *Type) *Type {
+    const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
+    const tt = w.types;
+    var ps = List(*Type).init(w.a);
+    defer ps.deinit();
+    for p in m.decl.params { ps.push(resolve_type(x, p.ty)); }
+    const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
+    return tt.function(ps.items, ret);
+}
+
+// 运行时接口仅允许 self 使用 Self。签名在检查期驻留，生成器和 BIR 验证器都只读。
+pub fn iface_slot_sig(w: *World, it: *types.InterfaceInfo, index: usize) *Type {
+    const method = it.methods.items[index];
+    if (method.slot_sig) |sig| return sig;
+    const sig = iface_sig(w, it, method, w.types.u8_t());
+    it.methods.items[index].slot_sig = sig;
+    return sig;
+}
+
+// 两个签名对不对得上：接口写 *Self 时，收 *const T 的方法也算
+fn same_sig(have: *Type, want: *Type) bool {
+    const h = have.data.function;
+    const wn = want.data.function;
+    if (h.params.len != wn.params.len or h.ret != wn.ret) return false;
+    for hp, wp, i in h.params, wn.params, [0..) {
+        if (hp == wp) continue;
+        if (i == 0 and hp.data == .pointer and wp.data == .pointer and hp.data.pointer.elem == wp.data.pointer.elem and hp.data.pointer.is_const and !wp.data.pointer.is_const) continue;
+        return false;
+    }
+    return true;
+}
+
+// t 满不满足 it（按结构，不写 impl）：方法名、self 的形式、参数和返回类型都对上；有默认实现的可以没有；
+// 基本类型的数满足只有运算符的接口。不满足时给说明
+pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
+    const w = b.x.c.w;
+    const nd = t.named();
+    for a in it.assoc.items { // 先查关联的：方法的签名里要用
+        if (nd == null or type_member(w, t, a) == null) return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no 'pub const {a}'");
+    }
+    if (nd != null) named_ready(w, t); // @derive 合成的运算符
+    for m in it.methods.items {
+        const want = iface_sig(w, it, m, t);
+        var f: ?*hir.Function = null;
+        if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
+            if (nd.ops.get_ptr(m.name)) |fs| {
+                if (fs.items.len != 0) f = fs.items[0];
+                for g in fs.items {
+                    if (g.ty != null and same_sig(g.ty.!, want)) f = g;
+                }
+            }
+        } else if (nd != null) {
+            f = method_of(w, t, m.name);
+        }
+        if (f == null) {
+            if (m.decl.body != null) continue;
+            if (m.name.starts_with("operator") and t.is_numeric()) continue;
+        } else if (f.ty != null and same_sig(f.ty.!, want)) {
+            continue;
+        } else if (m.decl.body != null) {
+            return fmt.alloc_print(b.al(), $"{f.display} doesn't match the default in {it.display}: it should be {tname(b, want)}");
+        }
+        return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no method '{m.name}' of type {tname(b, want)}");
+    }
+    return null;
+}
+
+fn mentions_self(n0: ?*ast.Node) bool {
+    const n = n0 ?? return false;
+    return switch (n.data) {
+        .self_type => true,
+        .ptr_type => |p| mentions_self(p.elem),
+        .slice_type => |s| mentions_self(s.elem),
+        .array_type => |a| mentions_self(a.elem),
+        .optional_type, .error_union_type => |e| mentions_self(e),
+        .call => |c| {
+            for a in c.args {
+                if (mentions_self(a)) return true;
+            }
+            return false;
+        },
+        else => false,
+    };
+}
+
+// 能不能当运行时的接口值：方法只能收 *Self / *const Self，别处不能有 Self，不能是泛型的，不带关联类型；不能时给说明
+fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
+    if (it.assoc.items.len != 0) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: it has associated types or constants");
+    for m in it.methods.items {
+        const f = m.decl;
+        const p0 = if (f.params.len != 0) f.params[0].ty else null;
+        const self_ptr = p0 != null and p0.data == .ptr_type and p0.data.ptr_type.elem.data == .self_type;
+        var other = mentions_self(f.ret);
+        for p in f.params[1..] { other = other or mentions_self(p.ty); }
+        if (!self_ptr) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' doesn't take self as '*Self' or '*const Self'");
+        if (other) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' uses Self outside self");
+        var generic = is_type_kw(f.ret);
+        for p in f.params { generic = generic or p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty); }
+        if (generic) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' is generic");
+    }
+    return null;
+}
+
+// 接口的默认实现按具体的类型展开的一份（Self 换成 t；每个模块一份）
+pub fn iface_default(b: *Body, it: *types.InterfaceInfo, slot: usize, t: *Type) *hir.Function {
+    const m = it.methods.items[slot];
+    const home = &b.x.c.w.mods[m.owner_unit];
+    const ip: u64 = #int_from_ptr(m.decl);
+    const tp: u64 = #int_from_ptr(t);
+    const key = fmt.alloc_print(b.al(), $"{ip}/{tp}");
+    if (home.defaults.get(key)) |f| return f;
+    const x = Ctx{ .c = home, .self_t = t, .iface = it };
+    const func = new_function(x, m.decl, null, true);
+    func.symbol = fmt.alloc_print(b.al(), $"{it.name}.{m.name}({types.type_key(b.al(), t)})");
+    func.display = fmt.alloc_print(b.al(), $"{it.display}.{m.name}({tname(b, t)})");
+    func.self_t = t;
+    func.iface = it;
+    home.defaults.put(b.al(), key, func);
+    resolve_signature(home.w, func);
+    return func;
+}
+
+// t 没有的方法：在接口的默认实现里（Self 是 t）、或者泛型里 where 约束了 t 的接口有默认实现时用它
+pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
+    if (b.x.self_t) |st| {
+        if (st == t and b.x.iface != null) {
+            if (default_in(b, b.x.iface.!, t, name)) |f| return f;
+        }
+    }
+    for bd in b.x.bounds {
+        if (bd.ty != t) continue;
+        if (default_in(b, bd.iface, t, name)) |f| return f;
+    }
+    return null;
+}
+
+fn default_in(b: *Body, it: *types.InterfaceInfo, t: *Type, name: []const u8) ?*hir.Function {
+    const i = it.method_index(name) ?? return null;
+    if (it.methods.items[i].decl.body == null) return null;
+    return iface_default(b, it, i, t);
+}
+
+// Shape.describe(&x, …)：对具体的类型调接口的方法（类型自己有就调自己的，没有调默认实现）；
+// Shape.describe_default(self, …)：总是调默认实现（在覆盖里调被覆盖的）
+pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
+    const only_default = f.name.ends_with("_default");
+    const name = if (only_default) f.name[0 .. f.name.len - "_default".len] else f.name;
+    const i = it.method_index(name);
+    if (i == null) {
+        rep(b, "S012", f.name_span, $"'{it.display}' has no method '{name}'");
+        return error_expr(b, n.span);
+    }
+    const m = it.methods.items[i];
+    code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
+    if (only_default and m.decl.body == null) {
+        rep(b, "S012", f.name_span, $"'{it.display}.{m.name}' has no default implementation");
+        return error_expr(b, n.span);
+    }
+    if (c.args.len == 0) {
+        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes self as its first argument");
+        return error_expr(b, n.span);
+    }
+    const self = expr(b, c.args[0], null);
+    if (is_err(self.ty)) return error_expr(b, n.span);
+    var recv = self.ty;
+    if (recv.data == .pointer and !recv.data.pointer.many) recv = recv.data.pointer.elem;
+    if (satisfies(b, recv, it)) |why| {
+        rep(b, "S027", c.args[0].span, $"{why}");
+        return error_expr(b, n.span);
+    }
+    const own: ?*hir.Function = if (recv.named() != null and !only_default) method_of(b.x.c.w, recv, m.name) else null;
+    const func = own ?? iface_default(b, it, i, recv);
+    const sig = func.ty ?? return error_expr(b, n.span);
+    if (sig.data.function.params.len == 0) return error_expr(b, n.span);
+    var rest = c;
+    rest.args = c.args[1..];
+    return call_direct(b, n, func, coerce(b, self, sig.data.function.params[0]), rest);
+}
+
+// &x as Shape：从指针造接口值；函数表里类型有自己的方法就放自己的，没有放默认实现按它展开的那份
+pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []const u8) *hir.Expr {
+    const it = it_t.data.interface_;
+    if (e.ty.data != .pointer or e.ty.data.pointer.many or e.ty.data.pointer.elem.data == .interface_) {
+        rep(b, "S027", span, $"an interface value is made from a pointer: write '&{shown} as {it.display}'");
+        if (e.ty.data != .pointer and is_place(e)) b.x.c.fix(fmt.alloc_print(b.al(), $"take its address: '&{shown}'"), .{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin }, "&");
+        return error_expr(b, span);
+    }
+    if (runtime_problem(b, it)) |p| {
+        rep(b, "S027", span, $"{p}");
+        return error_expr(b, span);
+    }
+    const pt = e.ty.data.pointer;
+    const t = pt.elem;
+    if (satisfies(b, t, it)) |why| {
+        rep(b, "S027", span, $"{why}");
+        return error_expr(b, span);
+    }
+    var slots = List(?*hir.Function).init(b.al());
+    for m, i in it.methods.items, [0..) {
+        const self_const = m.decl.params[0].ty.!.data.ptr_type.is_const;
+        if (pt.is_const and !self_const) {
+            rep(b, "S027", span, $"a pointer to const can't become {it.display}: its method '{m.name}' changes self");
+            return error_expr(b, span);
+        }
+        if (takes_interp(m.decl)) {
+            slots.push(null);
+            continue;
+        }
+        _ = iface_slot_sig(b.x.c.w, it, i);
+        const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) ?? iface_default(b, it, i, t);
+        if (it.name == "std.core.mem.Allocator" and m.name == "alloc") f.allocator_alloc = true;
+        slots.push(f);
+    }
+    const mi = mem.create(b.al(), hir.MakeIface);
+    mi.* = .{ .ptr = e, .table = fmt.alloc_print(b.al(), $"{it.name}.for({types.type_key(b.al(), t)})"), .slots = slots.to_owned_slice() };
+    return mk(b, it_t, span, .{ .make_iface = mi });
+}
+
+// s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
+fn takes_interp(decl: *ast.FnDecl) bool {
+    for p in decl.params {
+        const node = p.ty ?? continue;
+        if (node.data == .field and node.data.field.name == "Interp") return true;
+    }
+    return false;
+}
+
+pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
+    const args = c.args;
+    const it = it_t.data.interface_;
+    const i = it.method_index(f.name);
+    if (i == null) {
+        rep(b, "S012", f.name_span, $"'{it.display}' has no method '{f.name}'");
+        return error_expr(b, n.span);
+    }
+    const m = it.methods.items[i];
+    code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
+    if (m.decl.body != null and takes_interp(m.decl)) { // 插值方法不占用函数表槽，在调用处展开
+        const inst = iface_default(b, it, i, it_t);
+        const isig = inst.ty ?? return error_expr(b, n.span);
+        if (isig.data.function.params.len == 0) return error_expr(b, n.span);
+        const pre = new_block(b, n.span);
+        var place = v;
+        if (!is_place(v)) {
+            const tmp = hidden_local(b, "__iface", it_t, n.span);
+            pre.stmts.push(b.al(), var_stmt(b, n.span, tmp, v));
+            place = local_ref(b, tmp, n.span);
+        }
+        const self = coerce(b, addr_of(b, place, n.span), isig.data.function.params[0]);
+        return with_pre(b, pre, paste_call(b, n, inst, self, c, &.{}), n.span);
+    }
+    const sig = iface_slot_sig(b.x.c.w, it, i);
+    const ps = sig.data.function.params;
+    if (args.len + 1 != ps.len) {
+        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}");
+        return error_expr(b, n.span);
+    }
+    var out = List(*hir.Expr).init(b.al());
+    for a, k in args, [0..) { out.push(expr(b, a, ps[k + 1])); }
+    const ic = mem.create(b.al(), hir.IfaceCall);
+    ic.* = .{ .iface = v, .slot = i as u32, .sig, .args = out.to_owned_slice() };
+    return mk(b, sig.data.function.ret, n.span, .{ .iface_call = ic });
+}
+
+// ---------------------------------------------------------------- 插值字符串（syntax.md 第 15 节）：#write 展开成一串写入
+
+// fn 的 fmt.Interp 参数拿到的：插值字符串（等 #write 展开，洞回到调用处算），或者一个算好的字符串
+pub const InterpArg = struct {
+    name: []const u8,
+    parts: ?[]ast.IStringPart = null,
+    value: ?*hir.Expr = null,
+    at: ?*Body = null, // 洞在哪一段里算：外层 fn 转交下来的是最初写插值字符串的调用处（空的是这一层的调用处）
+};
+
+pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
+    for *ia in pf.interps.items {
+        if (ia.name == name) return ia;
+    }
+    return null;
+}
+
+// std 里的一个声明（格式化要 std.core.fmt 的 write_* 和 Spec、std.core.io 的 Writer）
+pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
+    for *m, i in w.mods, [0..) {
+        if (w.prog.units.items[i].prefix != module) continue;
+        const s = own_symbol(m, name) ?? return null;
+        resolve(m, s);
+        return s;
+    }
+    return null;
+}
+
+// std 的模块 module 里叫 name 的泛型函数：前面的编译期参数是 ct（类型、编译期的整数），后面的实参是 args——按类型展开、调它
+// （十进制、定点的运算符换成调 std 的函数用：sema/decimals.bsl、fixed_point.bsl）
+pub fn call_std(b: *Body, module: []const u8, name: []const u8, ct: []const hir.Value, args: []const *hir.Expr, at: Span) *hir.Expr {
+    const w = b.x.c.w;
+    const s = std_decl(w, module, name);
+    if (s == null) {
+        b.x.c.err("S004", at, fmt.alloc_print(b.al(), $"this needs {module}.{name} (the standard library)"));
+        return mk_at(b, b.tt().error_t, at, .undef);
+    }
+    const f = s.decl.!.data.fn_decl;
+    const np = f.params.len;
+    const al = b.al();
+    const fixed = mem.alloc(al, ?hir.Value, np);
+    const checked = mem.alloc(al, ?*hir.Expr, np);
+    const lams = mem.alloc(al, ?*ast.Node, np);
+    for k in [0..np) {
+        fixed[k] = if (k < ct.len) ct[k] else null;
+        checked[k] = if (k >= ct.len and k - ct.len < args.len) args[k - ct.len] else null;
+        lams[k] = null;
+    }
+    const span = ast.Span{ .begin = at.begin, .end = at.end };
+    const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span) ?? return mk_at(b, b.tt().error_t, at, .undef);
+    const sig = (inst.ty ?? return mk_at(b, b.tt().error_t, at, .undef)).data.function;
+    var xs = List(*hir.Expr).init(al);
+    for x, k in args, [0..) { // 实例的参数里编译期的不占位置（同 generic_call）
+        if (k < sig.params.len) xs.push(coerce(b, x, sig.params[k]));
+    }
+    return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice() } });
+}
+
+// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o]
+const FmtSpec = struct {
+    fill: u32 = ' ',
+    align: u8 = 0,
+    plus: bool = false,
+    zero: bool = false,
+    width: u32 = 0,
+    precision: i32 = -1,
+    radix: u8 = 0,
+};
+
+fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
+    var out = FmtSpec{};
+    var i: usize = 0;
+    const cl: usize = if (s.len == 0) 0 else if (s[0] < 0x80) 1 else if (s[0] < 0xe0) 2 else if (s[0] < 0xf0) 3 else 4;
+    if (cl != 0 and cl < s.len and (s[cl] == '<' or s[cl] == '>' or s[cl] == '^')) {
+        if (cl != 1) {
+            rep(b, "S002", at, $"the fill of a format is one ASCII character");
+            return null;
+        }
+        out.fill = s[0];
+        out.align = s[1];
+        i = 2;
+    } else if (s.len != 0 and (s[0] == '<' or s[0] == '>' or s[0] == '^')) {
+        out.align = s[0];
+        i = 1;
+    }
+    if (i < s.len and s[i] == '+') {
+        out.plus = true;
+        i += 1;
+    }
+    if (i < s.len and s[i] == '0') {
+        out.zero = true;
+        i += 1;
+    }
+    while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.width < 100000) : (i += 1) out.width = out.width * 10 + (s[i] - '0');
+    var bad = false;
+    if (i < s.len and s[i] == '.') {
+        out.precision = 0;
+        i += 1;
+        const from = i;
+        while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.precision < 100000) : (i += 1) out.precision = out.precision * 10 + ((s[i] - '0') as i32);
+        bad = i == from;
+    }
+    if (i < s.len and (s[i] == 'x' or s[i] == 'X' or s[i] == 'b' or s[i] == 'o')) {
+        out.radix = s[i];
+        i += 1;
+    }
+    if (bad or i != s.len) {
+        rep(b, "S002", at, $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}'");
+        return null;
+    }
+    return out;
+}
+
+// 格式落成 std.core.fmt.Spec 的值（常量）
+fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
+    const s = std_decl(b.x.c.w, "std.core.fmt", "Spec");
+    if (s == null) {
+        rep(b, "S004", at, $"formatting needs std.core.fmt.Spec (import std.core.fmt)");
+        return error_expr(b, at);
+    }
+    const t = s.ty ?? return error_expr(b, at);
+    if (t.data != .struct_) return error_expr(b, at);
+    var fields = List(*hir.Expr).init(b.al());
+    for f in t.data.struct_.fields.items {
+        const v: hir.ExprData = if (f.name == "width") .{ .int = ps.width as i512 } else if (f.name == "precision") .{ .int = if (ps.precision < 0) 0 else ps.precision as i512 } else if (f.name == "has_precision") .{ .bool_ = ps.precision >= 0 } else if (f.name == "fill") .{ .int = ps.fill as i512 } else if (f.name == "align") .{ .int = ps.align as i512 } else if (f.name == "base") .{ .int = if (ps.radix == 'x' or ps.radix == 'X') 16 else if (ps.radix == 'b') 2 else if (ps.radix == 'o') 8 else 0 } else if (f.name == "upper") .{ .bool_ = ps.radix == 'X' } else if (f.name == "plus") .{ .bool_ = ps.plus } else if (f.name == "zero") .{ .bool_ = ps.zero } else .undef;
+        if (v == .undef and f.default != null) {
+            fields.push(f.default.!);
+        } else {
+            fields.push(mk(b, f.ty, at, v));
+        }
+    }
+    return mk(b, t, at, .{ .struct_init = fields.to_owned_slice() });
+}
+
+// 一串写入（#write）：写到哪、结果、只转一圈的循环（出错就跳出）
+pub const WriteChain = struct {
+    w: *hir.Expr,
+    iface: ?*Type = null, // 写到接口值
+    slot: u32 = 0,
+    wfn: ?*hir.Function = null, // 写到有 write 方法的值（经指针）
+    sig: *Type,
+    eu: *Type, // write 返回的 !void
+    w_span: ast.Span,
+    at: ast.Span,
+    pre: *hir.Block,
+    body: *hir.Block,
+    result: *hir.Local,
+    loop: *hir.While,
+    writer: ?*hir.Expr = null, // 洞要的 io.Writer 接口值（只造一次）
+};
+
+// 写到哪：接口值、指向有 write 方法的值的指针（值是位置时取地址）；写不了时报在 w_span 上
+pub fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?WriteChain {
+    var w = w0;
+    var iface: ?*Type = null;
+    var wt: ?*Type = null;
+    if (w.ty.data == .interface_) {
+        iface = w.ty;
+    } else if (w.ty.data == .pointer and !w.ty.data.pointer.many) {
+        const e = w.ty.data.pointer.elem;
+        if (e.data == .interface_) {
+            iface = e;
+            w = mk_at(b, e, w.span, .{ .deref = w });
+        } else if (e.named() != null) {
+            wt = e;
+        }
+    } else if (w.ty.named() != null and is_place(w)) {
+        wt = w.ty;
+        w = addr_of(b, w, w_span);
+    }
+    var sig: ?*Type = null;
+    var slot: u32 = 0;
+    var wfn: ?*hir.Function = null;
+    if (iface) |it_t| {
+        const it = it_t.data.interface_;
+        if (it.method_index("write")) |i| {
+            slot = i as u32;
+            sig = iface_slot_sig(b.x.c.w, it, i);
+        }
+    } else if (wt) |t| {
+        if (method_of(b.x.c.w, t, "write")) |m| {
+            wfn = m;
+            sig = m.ty;
+        }
+    }
+    const ok = sig != null and sig.data.function.ret.data == .error_union and sig.data.function.ret.data.error_union.payload.data == .void_;
+    if (!ok) {
+        rep(b, "S002", w_span, $"#write writes into an interface value or a pointer (to something with 'fn write(self, bytes: []const u8) !void'), found {tname(b, w0.ty)}");
+        return null;
+    }
+    const eu = sig.!.data.function.ret;
+    const pre = new_block(b, at);
+    if (!is_place(w)) {
+        const tmp = hidden_local(b, "__w", w.ty, at);
+        pre.stmts.push(b.al(), var_stmt(b, at, tmp, w));
+        w = local_ref(b, tmp, at);
+    }
+    const result = hidden_local(b, "__write", eu, at);
+    result.is_mut = true;
+    pre.stmts.push(b.al(), var_stmt(b, at, result, mk(b, eu, at, .{ .err_wrap_ok = null })));
+    const loop = new_while(b);
+    loop.once = true;
+    return .{ .w, .iface, .slot, .wfn, .sig = sig.!, .eu, .w_span, .at, .pre, .body = new_block(b, at), .result, .loop };
+}
+
+// 一步：结果写进隐藏变量，是错误就跳出
+pub fn chain_step(b: *Body, c: *WriteChain, call_e: *hir.Expr) void {
+    if (is_err(call_e.ty)) return;
+    const s = c.at;
+    c.body.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, c.result, s), .rhs = coerce(b, call_e, c.eu) } }));
+    const is_e = mk(b, b.tt().bool_t, s, .{ .err_is_err = local_ref(b, c.result, s) });
+    c.body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = is_e, .then = st(b, s, .{ .break_ = .{ .target = c.loop } }), .otherwise = null } }));
+}
+
+// 写一段字节：w.write(bytes)
+pub fn chain_bytes(b: *Body, c: *WriteChain, bytes: *hir.Expr) void {
+    const ret = c.sig.data.function.ret;
+    if (c.iface) |_| {
+        var args = List(*hir.Expr).init(b.al());
+        args.push(bytes);
+        const ic = mem.create(b.al(), hir.IfaceCall);
+        ic.* = .{ .iface = c.w, .slot = c.slot, .sig = c.sig, .args = args.to_owned_slice() };
+        chain_step(b, c, mk(b, ret, c.at, .{ .iface_call = ic }));
+        return;
+    }
+    var args = List(*hir.Expr).init(b.al());
+    args.push(coerce(b, c.w, c.sig.data.function.params[0]));
+    args.push(bytes);
+    chain_step(b, c, mk(b, ret, c.at, .{ .call = .{ .callee = c.wfn.!, .args = args.to_owned_slice() } }));
+}
+
+// 洞的写入要 io.Writer 的接口值：w 本来是就用它，不是时从指针造一个（只造一次）
+pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
+    if (c.writer) |x| return x;
+    const ws = std_decl(b.x.c.w, "std.core.io", "Writer");
+    const wi = if (ws != null and ws.kind == .type) ws.ty else null;
+    if (wi == null or wi.data != .interface_) {
+        rep(b, "S004", c.at, $"formatting holes needs std.core.io.Writer (import std.io)");
+        c.writer = error_expr(b, c.at);
+        return c.writer.!;
+    }
+    if (c.iface) |it| {
+        if (it == wi) {
+            c.writer = c.w;
+            return c.w;
+        }
+        rep(b, "S002", c.w_span, $"the holes are written through io.Writer, and this is {tname(b, it)}");
+        c.writer = error_expr(b, c.at);
+        return c.writer.!;
+    }
+    const v = make_iface(b, c.w, wi, c.at, n_text(b, c.w_span));
+    const tmp = hidden_local(b, "__writer", v.ty, c.at);
+    c.pre.stmts.push(b.al(), var_stmt(b, c.at, tmp, v));
+    c.writer = local_ref(b, tmp, c.at);
+    return c.writer.!;
+}
+
+// 一个洞：值先存进隐藏变量（按写的先后算），按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format 的调它
+// hb 是洞所在的那一段（插值字符串写在调用处：报错、洞的节点的位置都按它的模块），b 是贴进来的体
+pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
+    var v = v0;
+    if (is_err(v.ty)) return;
+    const tt = b.tt();
+    if (!v.ty.is_untyped() and !is_place(v) and !types.comptime_only(v.ty)) {
+        const h = hidden_local(hb, "__hole", v.ty, at);
+        c.body.stmts.push(b.al(), var_stmt(hb, at, h, v));
+        v = local_ref(hb, h, at);
+    }
+    var t = v.ty;
+    const hex = ps.radix == 'x' or ps.radix == 'X';
+    const bytes_t = tt.slice(tt.u8_t(), true);
+    if (t.data == .array and t.data.array.elem == tt.u8_t() and hex) { // {digest:x}：字节数组按字节写十六进制
+        if (!is_place(v)) {
+            rep(hb, "S016", at, $"'x' writes the bytes of an array in place; store the {tname(b, t)} in a variable first");
+            return;
+        }
+        v = coerce(hb, addr_of(hb, v, at), bytes_t);
+        t = v.ty;
+    } else if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array and t.data.pointer.elem.data.array.elem == tt.u8_t()) {
+        v = coerce(hb, v, bytes_t);
+        t = v.ty;
+    }
+    // 写了 format 的类型自己解释格式（math.IntBig 的 {n:x}、{r:.10}）：这里不查进制和精度
+    var custom = false;
+    if (t.named() != null) {
+        named_ready(b.x.c.w, t);
+        custom = method_of(b.x.c.w, t, "format") != null;
+    }
+    if (!custom and ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
+        const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
+        rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
+        return;
+    }
+    if (!custom and ps.precision >= 0 and !t.is_float() and !t.is_decimal() and !t.is_fixed() and t.data != .untyped_float and !types.is_string(t)) {
+        rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
+        return;
+    }
+    if (t.data == .untyped_int) v = coerce(b, v, if (fits(v.data.int, tt.int_t(64, true, false))) tt.int_t(64, true, false) else tt.int_t(64, false, false));
+    if (t.data == .untyped_float) v = coerce(b, v, tt.f64_t());
+    if (t.data == .meta) { // {f.type}、{#TypeOf(x)}：写类型名（编译期就知道，是一个字符串常量）
+        const k = ct_known(v);
+        if (k.data != .type_value) {
+            rep(hb, "S019", at, $"a type in a string must be known at compile time");
+            return;
+        }
+        v = mk(hb, bytes_t, at, .{ .str = tname(b, k.data.type_value) });
+    }
+    if (v.ty.data == .error_set) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .error_name = v });
+    if (v.ty.data == .enum_ and !v.ty.data.enum_.flags) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .enum_name = v });
+    t = v.ty;
+    var name: []const u8 = "";
+    var module: []const u8 = "std.core.fmt";
+    var arg_t = t;
+    if (t.is_int() and t.data.int.bits <= 64) {
+        name = if (t.data.int.is_signed) "write_int" else "write_uint";
+        arg_t = tt.int_t(64, t.data.int.is_signed, false);
+    } else if (t.is_int() and t.data.int.bits <= 128) {
+        name = if (t.data.int.is_signed) "write_int128" else "write_uint128";
+        arg_t = tt.int_t(128, t.data.int.is_signed, false);
+    } else if (t.is_int()) {
+        name = if (t.data.int.is_signed) "write_int_wide" else "write_uint_wide"; // 泛型：按值自己的类型展开
+    } else if (t.is_float()) {
+        name = switch (t.data.float) { // f16 / bf16 / f80 / f128：泛型的 write_float（按值的类型展开）
+            .f32 => "write_f32",
+            .f64 => "write_f64",
+            else => "write_float",
+        };
+    } else if (t.is_decimal()) { // d64 …：std.core.decimal.write（泛型，按值的类型展开）
+        name = "write";
+        module = "std.core.math.decimal";
+    } else if (t.data == .bool_) {
+        name = "write_bool";
+    } else if (types.is_string(t)) {
+        name = "write_str";
+        arg_t = tt.slice(tt.u8_t(), true);
+    }
+    const spec = spec_value(hb, ps, at);
+    if (is_err(spec.ty)) return;
+    if (t.is_fixed()) { // #Fixed：std.core.math.fixed.write(F, w, raw, spec)
+        const fa = fixed_write_args(hb, v);
+        chain_step(b, c, call_std(hb, "std.core.math.fixed", "write", &.{fa.frac}, &.{ chain_writer(b, c), fa.raw, spec }, hb.at(at)));
+        return;
+    }
+    if (name.len != 0) {
+        const fs = std_decl(b.x.c.w, module, name);
+        if (fs != null and fs.kind == .fn_ and fs.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
+            const f = fs.decl.!.data.fn_decl;
+            const xs = [_]*hir.Expr{ chain_writer(b, c), v, spec };
+            const np = f.params.len;
+            const fixed = mem.alloc(b.al(), ?hir.Value, np);
+            const checked = mem.alloc(b.al(), ?*hir.Expr, np);
+            const lams = mem.alloc(b.al(), ?*ast.Node, np);
+            for k in [0..np) {
+                fixed[k] = null;
+                checked[k] = if (k < xs.len) xs[k] else null;
+                lams[k] = null;
+            }
+            const inst = fn_instance(hb, &b.x.c.w.mods[fs.owner], f, null, fixed, checked, lams, at) ?? return;
+            const isig = inst.ty ?? return;
+            var args = List(*hir.Expr).init(b.al());
+            for x, k in xs, [0..) {
+                if (k < isig.data.function.params.len) args.push(coerce(b, x, isig.data.function.params[k]));
+            }
+            chain_step(b, c, mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } }));
+            return;
+        }
+        const func = if (fs != null and fs.kind == .fn_) fs.func else null;
+        if (func == null or func.ty == null) {
+            rep(hb, "S004", at, $"formatting needs std.core.fmt.{name} (import std.core.fmt)");
+            return;
+        }
+        const arg = if (t.is_int() and t != arg_t) mk(hb, arg_t, at, .{ .cast = .{ .kind = .int_resize, .value = v } }) else coerce(b, v, arg_t);
+        var args = List(*hir.Expr).init(b.al());
+        args.push(chain_writer(b, c));
+        args.push(arg);
+        args.push(spec);
+        chain_step(b, c, mk(hb, func.ty.!.data.function.ret, at, .{ .call = .{ .callee = func, .args = args.to_owned_slice() } }));
+        return;
+    }
+    // 写了 format 的类型：p.format(w, spec)
+    if (t.named() != null) named_ready(b.x.c.w, t); // 它的 @derive(.format) 先生成
+    const fmt_fn = if (t.named() != null) method_of(b.x.c.w, t, "format") else null;
+    const f = fmt_fn;
+    if (f == null) {
+        rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void')");
+        return;
+    }
+    const fsig = f.ty ?? return;
+    if (fsig.data.function.params.len != 3) {
+        rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) !void'");
+        return;
+    }
+    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") ?? return;
+    var args = List(*hir.Expr).init(b.al());
+    args.push(self_arg);
+    args.push(coerce(b, chain_writer(b, c), fsig.data.function.params[1]));
+    args.push(coerce(b, spec, fsig.data.function.params[2]));
+    chain_step(b, c, mk(hb, fsig.data.function.ret, at, .{ .call = .{ .callee = f, .args = args.to_owned_slice() } }));
+}
+
+// #write(w, s)：s 是这个 fn 的 fmt.Interp 参数；展开成一串写入，洞在写它之前才在调用处算
+pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    if (bc.args.len != 2) {
+        rep(b, "S010", n.span, $"#write takes the writer and this function's fmt.Interp parameter: '#write(w, s)'");
+        return error_expr(b, n.span);
+    }
+    const w = check(b, bc.args[0], null);
+    if (is_err(w.ty)) return error_expr(b, n.span);
+    var c = open_chain(b, w, bc.args[0].span, n.span) ?? return error_expr(b, n.span);
+    const id = if (bc.args[1].data == .ident) bc.args[1].data.ident else "";
+    const pf = b.paste;
+    const ia = if (pf != null and id.len != 0) find_interp(pf, id) else null;
+    if (ia == null) {
+        // 不在贴入里（fn 自己的体按普通函数查）：只查 w，不展开
+        const sv = check(b, bc.args[1], null);
+        if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", bc.args[1].span, $"#write's second argument is this function's fmt.Interp parameter");
+        return mk(b, c.eu, n.span, .undef);
+    }
+    const arg = ia;
+    if (arg.value) |v| {
+        chain_bytes(b, &c, v);
+    } else if (arg.parts) |parts| {
+        for part in parts {
+            const hole = part.expr;
+            if (hole == null) {
+                if (part.text.len != 0) chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
+                continue;
+            }
+            const home = arg.at ?? pf.!.caller;
+            const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) ?? continue) else FmtSpec{};
+            // 洞在写插值字符串的那一处算（每次展开算一次）
+            const v = check(home, hole, null);
+            chain_hole(b, home, &c, v, ps, part.span);
+        }
+    } else {
+        return mk(b, c.eu, n.span, .undef);
+    }
+    return close_chain(b, &c, n.span);
+}
+
+// #parts(s) / #hole(s, i) 的 s：这个 fn 的 fmt.Interp 参数。不在贴入里（fn 自己的体按普通函数查的那一遍）是 null
+fn interp_param(b: *Body, arg: *ast.Node, what: []const u8) ?*InterpArg {
+    const id = if (arg.data == .ident) arg.data.ident else "";
+    if (b.paste != null and id.len != 0) {
+        if (find_interp(b.paste.!, id)) |ia| return ia;
+    }
+    const sv = check(b, arg, null);
+    if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", arg.span, $"{what} takes this function's fmt.Interp parameter");
+    return null;
+}
+
+// 插值字符串的第几段：空的字面段不算（同 #write 的展开）；算好的字符串是一段——常量是文字、运行时的是一个洞
+const InterpPart = struct {
+    text: []const u8 = "",
+    hole: ?*ast.Node = null,
+    spec: []const u8 = "",
+    value: ?*hir.Expr = null, // 算好的字符串当洞
+};
+
+fn interp_parts(b: *Body, ia: *InterpArg) RawList(InterpPart) {
+    var out: RawList(InterpPart) = .{};
+    if (ia.parts) |parts| {
+        for p in parts {
+            if (p.expr != null or p.text.len != 0) out.push(b.al(), .{ .text = p.text, .hole = p.expr, .spec = p.spec });
+        }
+    } else if (ia.value) |v| {
+        const cv = ct_value(b, v);
+        if (cv.data == .str) {
+            if (cv.data.str.len != 0) out.push(b.al(), .{ .text = cv.data.str });
+        } else {
+            out.push(b.al(), .{ .value = v });
+        }
+    }
+    return out;
+}
+
+// #parts(s)：编译期的段（#Part 的数组，反射循环 走它）——富文本插值（syntax.md 第 15 节）：$"按 {Kbd("Ctrl K")} 搜索" 交给
+// 收 fmt.Interp 的 fn，库按段排成行内元素（文字一段、组件一段），洞的值用 #hole(s, i) 取。不加语法（用户 2026-12-12 定）
+pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    const tt = b.tt();
+    const pt = tt.part_t();
+    if (bc.args.len != 1) {
+        rep(b, "S010", n.span, $"#parts takes this function's fmt.Interp parameter: '#parts(s)'");
+        return error_expr(b, n.span);
+    }
+    var items = List(*hir.Expr).init(b.al());
+    if (interp_param(b, bc.args[0], "#parts")) |ia| {
+        const home = ia.at ?? b.paste.!.caller;
+        var parts = interp_parts(b, ia);
+        for p in parts.items {
+            const xs = mem.alloc(b.al(), *hir.Expr, 3);
+            const text = if (p.hole) |h| home.x.c.span_text(home.at(h.span)) else if (p.value != null) "" else p.text;
+            xs[0] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = text });
+            xs[1] = mk(b, tt.bool_t, n.span, .{ .bool_ = p.hole != null or p.value != null });
+            xs[2] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = p.spec });
+            items.push(mk(b, pt, n.span, .{ .struct_init = xs }));
+        }
+        parts.deinit(b.al());
+    }
+    return mk(b, tt.array(pt, items.items.len), n.span, .{ .array_init = items.to_owned_slice() });
+}
+
+// #hole(s, i)：第 i 段（#parts(s) 的下标，编译期就知道）那个洞的值，在写插值字符串的那一处算——每写一次算一次（同 #write 每展开一次），
+// 要用几次先存进 const。不在贴入里时是一个没有值的占位（类型是 anyval，只查不生成）
+pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    if (bc.args.len != 2) {
+        rep(b, "S010", n.span, $"#hole takes this function's fmt.Interp parameter and a part's index: '#hole(s, i)'");
+        return error_expr(b, n.span);
+    }
+    const ia = interp_param(b, bc.args[0], "#hole");
+    if (ia == null) {
+        _ = expr(b, bc.args[1], b.tt().usize_t());
+        return mk(b, b.tt().anyval_t, n.span, .undef);
+    }
+    const iv = ct_value(b, expr(b, bc.args[1], b.tt().usize_t()));
+    if (is_err(iv.ty)) return error_expr(b, n.span);
+    const i0 = const_int(iv);
+    if (i0 == null) {
+        rep(b, "S019", bc.args[1].span, $"the part's index must be known at compile time (a reflection loop index)");
+        return error_expr(b, n.span);
+    }
+    const i = i0 as usize;
+    var parts = interp_parts(b, ia);
+    defer parts.deinit(b.al());
+    if (i >= parts.items.len) {
+        rep(b, "S010", bc.args[1].span, $"the interpolated string has {parts.items.len} parts; there is no part {i}");
+        return error_expr(b, n.span);
+    }
+    const p = parts.items[i];
+    if (p.value) |v| return v;
+    const hole = p.hole;
+    if (hole == null) {
+        rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
+        return error_expr(b, n.span);
+    }
+    return check(ia.at ?? b.paste.!.caller, hole, null);
+}
+
+// 收尾：一串写入包成只转一圈的循环，值是 write 的结果
+pub fn close_chain(b: *Body, c: *WriteChain, span: ast.Span) *hir.Expr {
+    c.loop.body = st(b, span, .{ .block = c.body });
+    c.pre.stmts.push(b.al(), st(b, span, .{ .while_ = c.loop }));
+    return stmt_expr(b, c.eu, span, c.pre, local_ref(b, c.result, span));
+}
+
+// 写一段字面的文字
+pub fn chain_text(b: *Body, c: *WriteChain, text: []const u8, span: ast.Span) void {
+    chain_bytes(b, c, mk(b, b.tt().slice(b.tt().u8_t(), true), span, .{ .str = text }));
+}

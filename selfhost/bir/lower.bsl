@@ -2,9 +2,9 @@
 // 暂不支持的语言结构放弃整个函数；不在同一函数里拼接两套局部变量语义。
 import std.core.mem;
 import std.core.collections.{List, RawList};
-import ..sema.hir;
-import ..sema.types.{Type, TypeTable, float_bits, type_key};
-import ..sema.checker.{Span};
+import basalt.front.hir;
+import basalt.front.types.{Type, TypeTable, float_bits, type_key};
+import basalt.front.checker.{Span};
 import .ir;
 import .ir.{Id};
 

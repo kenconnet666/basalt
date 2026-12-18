@@ -1,0 +1,19 @@
+// basalt.driver（docs/compiler.md 第 2 节）：构建、热重载、模糊测试、工作区，命令（test-cases、docgen、explain、rewrite），常驻进程
+{
+  "name": "basalt.driver",
+  "deps": {
+    "std.diag": { "path": "../../std/diag" },
+    "std.gpu": { "path": "../../std/gpu" },
+    "std.heap": { "path": "../../std/heap" },
+    "std.io": { "path": "../../std/io" },
+    "std.thread": { "path": "../../std/thread" },
+    "basalt.bir": { "path": "../bir" },
+    "basalt.cinterop": { "path": "../cinterop" },
+    "basalt.front": { "path": "../front" },
+    "basalt.link": { "path": "../link" },
+    "basalt.llvm": { "path": "../llvm" },
+    "basalt.platform": { "path": "../platform" },
+    "basalt.syntax": { "path": "../syntax" },
+    "basalt.x64": { "path": "../x64" },
+  },
+}

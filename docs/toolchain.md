@@ -17,19 +17,19 @@
 | 部分 | 现有入口 | 要拿回的能力 | 保留的边界 |
 |---|---|---|---|
 | 运行时 | std 的 `diag.runtime`、`sys`、`core.context` 等，C 接口的[头文件](../runtime/basalt_rt.h) | 哈希、数值、错误追踪、测试支持、崩溃报告、协程栈 | 必要的 OS ABI、指令级切栈和紧急路径 |
-| 二进制与调试信息 | [std.diag.sym](../std/diag/sym/index.bsl)、[调试信息生成](../selfhost/codegen/debug.bsl) | COFF、ELF、Archive、CodeView、PDB、DWARF、展开表、Mach-O | 标准文件格式和外部调试器互通 |
-| BIR 与增量编译 | [HIR](../selfhost/sema/hir.bsl)、[生成器](../selfhost/codegen/emit.bsl) | 语言语义到目标指令的公共表示，按函数验证与复用 | LLVM 后端保留，初期作为对照 |
-| 机器码、JIT 和热重载 | [调用约定](../selfhost/codegen/cabi.bsl)、[热重载](../selfhost/driver/hot.bsl)、[LLVM 补丁](../native/hot.cpp) | 指令编码、寄存器、栈帧、函数指纹、测试装载和补丁 | 先做 x86_64，保留成熟后端的优化与目标覆盖 |
+| 二进制与调试信息 | [std.diag.sym](../std/diag/sym/index.bsl)、[调试信息生成](../selfhost/llvm/debug.bsl) | COFF、ELF、Archive、CodeView、PDB、DWARF、展开表、Mach-O | 标准文件格式和外部调试器互通 |
+| BIR 与增量编译 | [HIR](../selfhost/front/sema/hir.bsl)、[生成器](../selfhost/llvm/emit.bsl) | 语言语义到目标指令的公共表示，按函数验证与复用 | LLVM 后端保留，初期作为对照 |
+| 机器码、JIT 和热重载 | [调用约定](../selfhost/llvm/cabi.bsl)、[热重载](../selfhost/driver/hot.bsl)、[LLVM 补丁](../native/hot.cpp) | 指令编码、寄存器、栈帧、函数指纹、测试装载和补丁 | 先做 x86_64，保留成熟后端的优化与目标覆盖 |
 | 链接与装载 | [构建驱动](../selfhost/driver/build.bsl)、[lld 适配](../native/lld.cpp) | 符号解析、重定位、PE / ELF、静态库、导入导出、增量链接 | lld 对照与可选回退，系统动态加载器沿用 |
 | C 互通 | [cimport](../selfhost/cinterop/cimport.bsl)、[cheader](../selfhost/cinterop/cheader.bsl)、[std.hooks](../std/hooks/index.bsl) | 声明、类型布局、绑定缓存、常用宏和头文件子集 | 任意 C / C++ 源码仍可交给 clang，C++ 经 C 接口和钩子 |
 | 分析工具 | [覆盖率](../native/coverage.cpp)、[插桩](../native/passes.cpp)、[性能接口](../std/core/prof.bsl) | 自有计数器、采样、内存与任务事件、源码关联、LCOV | 兼容 Tracy、调试器和现有 PGO、消毒器 |
-| 发行、自举和组件选择 | [工具链发现](../selfhost/codegen/toolchain.bsl)、[种子](../tools/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
+| 发行、自举和组件选择 | [工具链发现](../selfhost/platform/toolchain.bsl)、[种子](../tools/seed.txt)、[构建](build.md) | 组件清单、按需发现、版本校验、干净环境验证 | 现有安装布局可迁移，缺组件时明确指出所需能力 |
 
 ### 关键依赖
 
 - `native/` 的胶水规模不代表替换成本。Windows 的 `basalt.dll` 和编译器使用同一份 LLVM，Linux 的 `libbasalt.so` 内含 LLVM。若把两条路径都指向同一个大库，切换后端仍会引入它。
 - `clang` 同时承担编 C、生成包装、探测链接参数等职责，`libclang` 另负责读头文件。每项要独立测量。仅手写 `extern` 或导出 C 标头不应隐式启动 C 前端。
-- [C ABI](../selfhost/codegen/cabi.bsl) 的分类逻辑已经用 Basalt 实现。应分离分类结果和 LLVM 类型构造，复用同一份签名、布局和目标规则。用 C 调 Basalt 和 Basalt 调 C 双向检验。
+- [C ABI](../selfhost/llvm/cabi.bsl) 的分类逻辑已经用 Basalt 实现。应分离分类结果和 LLVM 类型构造，复用同一份签名、布局和目标规则。用 C 调 Basalt 和 Basalt 调 C 双向检验。
 - 常驻进程能摊薄动态库装载成本。按 [daemon.md](daemon.md) 的测量方法分别记墙钟时间、CPU、文件操作、载库、缓存命中和链接。一次冷编译的热点不能代表热构建、大项目和 Release。
 
 ## 3. 剩下的顺序和各阶段
@@ -42,7 +42,7 @@
 | 顺序 | 做什么 | 怎么做 | 做完的标准 |
 |---|---|---|---|
 | ① BIR 成为唯一的路径 | 第三阶段收尾 | `test-cases --bir` 统计退回 LLVM 老路径的函数，按类补齐；补齐以后删掉 HIR 直接出 LLVM IR 的代码 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
-| ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 用 basalt 算（照 clang 的各 ABIInfo） | 分类全按 basalt 自己的布局，出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身），只在出 IR 时换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试各目标都一样，`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
+| ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/llvm/cabi.bsl) 用 basalt 算（照 clang 的各 ABIInfo） | 分类全按 basalt 自己的布局，出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身），只在出 IR 时换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试各目标都一样，`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
 | ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`；panic、崩溃处理、CPU 特性、热重载线程进 `std.sys` / `std.diag`；符号化都用 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS）；std 剩下的 libc 调用换成系统接口；`memcpy`、栈探测、数学函数、宽整数的除法用 basalt 写（`std.crt` 包）；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
 | ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；目标文件、调试信息自己写（`selfhost/x64/`）；和 LLVM 按函数混用，收不了的函数照旧走 LLVM；debug 档先切过来，release 仍用 LLVM；同一套用例、调试信息测试和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
@@ -73,7 +73,7 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 逐项增加数组、联合、函数类型、词法块、内联帧、变量位置区间和协程帧。构建时的类型、源码行与机器码范围要能反向定位。
 用自研读取器回读，并用 `llvm-readobj`、`llvm-dwarfdump --verify`、`llvm-pdbutil`、LLDB 和实际 IDE 交叉验证。能解析自己写的文件仅是第一道检查。
 
-首个对象测试用 [同一份函数描述](../selfhost/object/x64.bsl) 传入正文指令、调用位置、符号和栈槽。每份对象一个函数。x64 目前接受 8、16、32、64 位有符号和无符号整数，参数按声明顺序保存。Windows 使用 RCX、RDX、R8、R9 和调用区后的栈槽，Linux 使用 RDI、RSI、RDX、RCX、R8、R9 和其余栈槽。输入参数以外的局部变量由上层指定位置。正文的指令样例放在[测试](../selfhost/object/test.bsl)，调试记录和展开表依据实际发出的入口、保存指令和尾声计算地址。
+首个对象测试用 [同一份函数描述](../selfhost/x64/) 传入正文指令、调用位置、符号和栈槽。每份对象一个函数。x64 目前接受 8、16、32、64 位有符号和无符号整数，参数按声明顺序保存。Windows 使用 RCX、RDX、R8、R9 和调用区后的栈槽，Linux 使用 RDI、RSI、RDX、RCX、R8、R9 和其余栈槽。输入参数以外的局部变量由上层指定位置。正文的指令样例放在[测试](../selfhost/x64/)，调试记录和展开表依据实际发出的入口、保存指令和尾声计算地址。
 
 自己定的对象写出器单帧上限为 1 MiB，限制栈槽校验的内存用量，含局部变量、隐藏返回指针、按最大调用复用的传出区及对齐填充。Windows 的传出区含至少 32 字节的寄存器预留空间。实际可用栈由宿主线程决定。指令按实际距离选用短或长位移，Windows 超过 128 字节用 `UWOP_ALLOC_LARGE`，超过 240 字节按固定 RSP 展开，RBP 仍用于寻址局部变量。Linux 的 CFA 跟随实际序言和尾声变动。
 
@@ -81,11 +81,11 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
 
-聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/object/schema.bsl) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
+聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/x64/) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
 
-[按值互调](../selfhost/object/abi.bsl) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
+[按值互调](../selfhost/x64/) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
 
-[内部测试入口](../selfhost/object/lower.bsl) 直接读取语义检查过的 [十二个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一程序中已完成语义检查的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
+[内部测试入口](../selfhost/x64/) 直接读取语义检查过的 [十二个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一程序中已完成语义检查的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
 
 读取内联栈时，`Debugger.stack` 保留实际的寄存器快照，`source_stack` 按最内层在前展开源码帧。函数体断点优先使用 DWARF 的 `prologue_end`，优化后的叶函数可以直接停在入口。没有标记时按函数范围过滤行记录。DWARF 5 位置列表按编译单元的 `loclists_base`、地址表基址及实际 PC 解析，地址落在空洞或位置表达式不支持时不猜测变量值。CLI、DAP 用源码帧编号选中变量和源码行，仍按实体帧判断是否需要回退返回地址以及能否读取当前寄存器。内联层用 DWARF 的 DIE 偏移或 PDB 模块符号流中的调用点偏移区分。PDB 由 IPI 提供函数名，C13 的内联行表提供初始位置，[CodeView 标注解码](../std/diag/sym/codeview.bsl) 同时用于地址查行和行断点。分离代码段的基址变更还未实现，遇到未知标注时停止解释。LLVM 路径中，只要初始化表达式包含直接、间接或接口调用，接收变量就限定在初始化结束后的词法范围内，防止在被调用者中停下时看到尚未写入的栈槽。
 
@@ -103,13 +103,13 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 用户定的路线是 `源码 → AST → HIR → BIR → LLVM IR 或目标机器表示`。先保留 `HIR → LLVM IR` 做双路径对照，再逐步接管。BIR 按函数组织，使用有类型的 SSA、基本块和块参数，文本只供诊断。
 
-[HIR](../selfhost/sema/hir.bsl) 是高层中间表示，名字已解析，运算和表达式已完成类型检查，还能直接看到局部变量、`if` 和 `while`。[BIR](../selfhost/bir/ir.bsl) 把每次计算的结果记成单独的值。比如两个分支各自修改 `sum`，它们跳到同一个块时分别传入自己的结果，后续代码使用该块的参数。循环第一次传初值，回边传更新后的值。机器层负责寄存器和指令编码。
+[HIR](../selfhost/front/sema/hir.bsl) 是高层中间表示，名字已解析，运算和表达式已完成类型检查，还能直接看到局部变量、`if` 和 `while`。[BIR](../selfhost/bir/ir.bsl) 把每次计算的结果记成单独的值。比如两个分支各自修改 `sum`，它们跳到同一个块时分别传入自己的结果，后续代码使用该块的参数。循环第一次传初值，回边传更新后的值。机器层负责寄存器和指令编码。
 
-自己定的首个入口是 `basalt build tests/bir/integers.bsl --bir --emit-llvm`。各模块独立生成，主线程按模块顺序汇总诊断。按函数打印 `bir fn` 及验证后的指令，或 `llvm fn` 和未覆盖原因。生成前先转换完整函数，[验证器](../selfhost/bir/verify.bsl) 拒绝不合法的图时构建失败。块参数在 [LLVM 路径](../selfhost/codegen/bir.bsl) 生成 PHI，传入块取自溢出检查分裂之后的真实跳转点。对照模式每次重新构造并校验 BIR，不用诊断文本做缓存键。
+自己定的首个入口是 `basalt build tests/bir/integers.bsl --bir --emit-llvm`。各模块独立生成，主线程按模块顺序汇总诊断。按函数打印 `bir fn` 及验证后的指令，或 `llvm fn` 和未覆盖原因。生成前先转换完整函数，[验证器](../selfhost/bir/verify.bsl) 拒绝不合法的图时构建失败。块参数在 [LLVM 路径](../selfhost/llvm/bir.bsl) 生成 PHI，传入块取自溢出检查分裂之后的真实跳转点。对照模式每次重新构造并校验 BIR，不用诊断文本做缓存键。
 
 自己定的首个复用边界是模块。保留现有未优化位码内容键，加入 BIR 版本和目标 CPU，连同目标、构建档、编译器标记隔离缓存。BIR 中的 `#size_of` 和 `#align_of` 保留查询的类型，生成 LLVM 时读取目标的数据布局。这样类型变化会反映到用到它的模块。带 `--emit-llvm` 时仍重新优化并写出 IR。下一步的函数级复用需要在生成 LLVM 之前处理依赖，不能用模块命中率推断。
 
-直接调用保留已解析的具体函数实例，间接调用先取函数指针再按源码顺序计算各实参。检查目标的签名、参数个数、逐项类型、结果类型与支配关系。C 的参数分类、窄整数扩展和导出转接共用 [C ABI 实现](../selfhost/codegen/cabi.bsl)。短路表达式只在需要时进入右侧的块。合流点接收实际结果和发生变化的外层局部变量，终止路径不传递参数。返回 `noreturn` 的直接、间接和接口调用是基本块的终止指令。循环回边指向条件的起始块，步进恢复本轮的捕获及词法作用域，不带出循环体内的其他声明。多序列循环的 `same_len` 检查两个 `usize` 操作数，关闭检查时连同附加的长度表达式一起省去。`#trap`、`#panic`、错误解包失败分别结束基本块，后两者保留消息和源码位置。
+直接调用保留已解析的具体函数实例，间接调用先取函数指针再按源码顺序计算各实参。检查目标的签名、参数个数、逐项类型、结果类型与支配关系。C 的参数分类、窄整数扩展和导出转接共用 [C ABI 实现](../selfhost/llvm/cabi.bsl)。短路表达式只在需要时进入右侧的块。合流点接收实际结果和发生变化的外层局部变量，终止路径不传递参数。返回 `noreturn` 的直接、间接和接口调用是基本块的终止指令。循环回边指向条件的起始块，步进恢复本轮的捕获及词法作用域，不带出循环体内的其他声明。多序列循环的 `same_len` 检查两个 `usize` 操作数，关闭检查时连同附加的长度表达式一起省去。`#trap`、`#panic`、错误解包失败分别结束基本块，后两者保留消息和源码位置。
 
 - **接口与回调**。接口值携带对象指针和方法表，`Fn` 携带函数指针和环境指针。BIR 保留接收者及方法槽，构造和调用时检查首参、其余参数、结果和可写性。接收者或回调先于实参求值。生成时按原 Basalt 调用约定排列结构体返回地址、隐藏上下文和显式实参。表槽按目标指针对齐。只有不捕获外部变量的 lambda 和具名函数转接可以传空上下文，不能给它们的上下文参数标记非空或可解引用。签名由检查器确定，生成模块时只读，不允许把插值展开用的空槽当作运行时方法调用。
 - **语义契约**。保留位宽、符号、溢出处理、对齐、指针与别名、原子顺序、调用约定、向量、TLS、内建、协程和源码位置。目标不支持时在生成前诊断，不能静默改变行为。
@@ -248,4 +248,4 @@ python tools/check_runtime_abi.py --target windows --seed build/runtime-abi/win-
 python3 tools/check_runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
 ```
 
-当前编译器会为普通辅助函数里的断言引入 `diag.expect`，例如 `selfhost/commands/rewrite.bsl` 的 `run_fix`。由语法标记触发，发生在删除未调用的函数之前。测试块仍按测试构建过滤。不同阶段的定义差异由上表逐项保留，替换运行时入口要同时复核两列。
+当前编译器会为普通辅助函数里的断言引入 `diag.expect`，例如 `selfhost/driver/commands/rewrite.bsl` 的 `run_fix`。由语法标记触发，发生在删除未调用的函数之前。测试块仍按测试构建过滤。不同阶段的定义差异由上表逐项保留，替换运行时入口要同时复核两列。

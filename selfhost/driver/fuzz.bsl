@@ -14,9 +14,9 @@ import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.core.collections.{List, RawList};
-import ..sema.hir;
-import ..sema.checker.{World};
-import ..codegen.toolchain;
+import basalt.front.hir;
+import basalt.front.checker.{World};
+import basalt.platform.toolchain;
 
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {

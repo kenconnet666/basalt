@@ -2,8 +2,8 @@
 //! 照 cimport 把头文件翻成 basalt 源码。工具链、sysroot 由驱动的 configure 找（第一次用到时）
 import std.core.mem;
 import std.core.collections.{List};
-import ..load;
-import ..platform;
+import basalt.front.load;
+import basalt.platform.target as platform;
 import .clang;
 import .cimport;
 

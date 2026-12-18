@@ -11,17 +11,10 @@
 AGENTS.md  README.md  LICENSE  .gitignore  .gitattributes
 CMakeLists.txt  CMakePresets.json   C++ 薄层的构建（native/ → basalt.dll / libbasalt.so）
 build.ps1  build.sh  ci.ps1         构建 basalt（种子 → 第一级 → 自己编自己）、跑测试；提交前两个平台一起查
-basalt.workspace.jsonc              工作区：std/ 下的包和 selfhost/，根目录 basalt test / check 跑全部成员
+basalt.workspace.jsonc              工作区：std/ 下的包和 selfhost/ 下编译器的几个包，根目录 basalt test / check 并行跑全部成员
 
-docs/          plan（进度）、syntax、llvm、build、std、daemon、safety、compiler（这一篇）
-selfhost/      编译器（basalt）：main（basalt-core 的命令行）、load（装模块：包、依赖图、import 的落点、同文件夹的兄弟）；
-               daemon/（常驻进程：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节）、
-               syntax/（词法、语法树、语法分析、格式化、文档注释）、sema/（检查器：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、
-               查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引）、codegen/（经 llvm-c 生成 IR 和调试信息、C 的调用约定、
-               目标机器和优化管线、覆盖率、找工具链）、cinterop/（libclang 读 C 头文件、导出的头文件）、
-               driver/（构建：build、fuzz、run --hot 的 hot、外部包的 packages、工作区的 workspace）、
-               ide/（analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP 的 mcp）、
-               commands/（别的命令：test-cases 的 cases、explain、fmt / fix 的 rewrite、doc 的 docgen）
+docs/          plan（进度）、syntax、llvm、build、std、daemon、safety、toolchain、compiler（这一篇）
+selfhost/      编译器（basalt）：分成几个包，按层往下依赖（第 1.1 节）；根包 basalt.cli 只有 main.bsl（basalt-core 的命令行）
 native/        C++ 的薄层：ext（C 入口，头文件 include/basalt.h）、passes（优化备注、libFuzzer 的插桩、ThinLTO 的 bitcode）、coverage（覆盖映射和报告）、
                hot（热重载的补丁）；Linux 上露出的符号（basalt_lib.map 的版本脚本、tools/gen_llvm_c.py 写的 llvm_c_symbols.txt）
 include/       basalt.h（薄层的 C 接口）、basalt_std.h / .hpp（给直接调的 C / C++ 库的钩子，std.md 第 9 节）
@@ -42,6 +35,26 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 - 每个项目的输出在 `basalt-out/`（不进 git）；编译器自己的在 `basalt-out/selfhost`；`basalt dump tokens|ast|units|names|decls|check|ir|llvm` 把每一层转成文字。
 - 文件夹少于 3 个文件时合并或上提；一个组件在一个文件里讲完，单元测试写在被测文件的末尾（第 5 节）。
+
+### 1.1 编译器的包（用户 2026-12-17 定照推荐拆的）
+
+按依赖方向分层，上层只依赖下层（包的 `deps` 写明，别的包经它的 `index.bsl` import：`import basalt.front.types;`）。
+这样“自己的后端不依赖 LLVM”“LLVM、clang 是可选组件”由包的依赖强制保证，不靠自觉；测试按包并行跑。
+
+| 包（`selfhost/` 下） | 管什么 | 依赖 |
+|---|---|---|
+| `platform/` | 目标平台的描述（三元组、数据布局、CPU 档：`target.bsl`）、找工具链（clang、lld、sysroot：`toolchain.bsl`） | 只有 std |
+| `syntax/` | 词法、语法树、语法分析、格式化、文档注释 | 只有 std |
+| `front/` | 装模块（`load`：包、依赖图、import 的落点、按目标挑变体、同文件夹的兄弟）、外部包的下载（`packages`）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
+| `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
+| `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
+| `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |
+| `x64/` | 自己的 x86-64 后端：选指令、编码、目标文件（COFF / ELF）和调试信息（CodeView / DWARF） | bir、abi |
+| `link/` | 自己的链接器（ELF；PE / COFF 以后） | 只有 std |
+| `llvm/` | LLVM 的后端（可选组件）：经 llvm-c 生成 IR 和调试信息、C 调用约定的生成（`cabi`）、目标机器和优化管线、覆盖率、SPIR-V | bir、abi、x64 |
+| `driver/` | 构建（`build`、`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
+| `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
+
 
 ## 2. 工具链
 
@@ -115,7 +128,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 |---|---|---|---|
 | 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编）、`// #tags: slow`、`// #only: windows`、`// #bench`、`// #fuzz` | `build.ps1 -Test`；`basalt test-cases [--tags=…] [路径里的一段]`。并行跑（用户 2026-12-11 定）：线程池里一个用例一个任务（`BASALT_TEST_JOBS`），结果按名字的顺序打；用例各用各的输出目录、共用按内容的缓存；模糊测试和热重载的放最后一个一个跑 |
 | 包的测试 | `std/` 下的包、`selfhost/` 里各文件的末尾 | `test "…" { … }`（`@tag(.slow, .serial, …)`） | `build.ps1 -Test`；仓库根目录 `basalt test` 跑工作区全部成员 |
-| 生成的检查 | `selfhost/codegen/emit.bsl` 的末尾 | LLJIT 在进程里把生成的模块编成机器码、按名字取函数直接调（`TestJit`），也看 IR 里有没有某段 | 同上 |
+| 生成的检查 | `selfhost/llvm/emit.bsl` 的末尾 | LLJIT 在进程里把生成的模块编成机器码、按名字取函数直接调（`TestJit`），也看 IR 里有没有某段 | 同上 |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
 | 两个平台 | — | — | `ci.ps1 -Worktree -Snapshot` 时两个平台在各自的工作树里同时跑（用户 2026-12-11 定） |
 

@@ -18,13 +18,13 @@ import std.core.collections.{List, HashMap, RawList};
 import std.core.text.{LineIndex, line_starts};
 import std.lsp;
 import std.lsp.{Encoding, Text};
-import ..cinterop.reader as c_reader_mod;
-import ..load;
-import ..sema.types;
-import ..sema.checker.{World, Span, Diag, check_world};
-import ..sema.code_index.{CodeIndex, Probe};
-import ..driver.build;
-import ..platform;
+import basalt.cinterop.reader as c_reader_mod;
+import basalt.front.load;
+import basalt.front.types;
+import basalt.front.checker.{World, Span, Diag, check_world};
+import basalt.front.code_index.{CodeIndex, Probe};
+import basalt.driver.build;
+import basalt.platform.target as platform;
 
 import std.lsp.protocol;
 

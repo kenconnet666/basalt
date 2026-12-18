@@ -1,7 +1,7 @@
 //*
 构建（自举 ④ 的驱动，同 C++ 的 compiler/build/driver.cpp）：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块，几个工作线程同时
 生成、优化、出目标文件（按内容缓存；release 档出 ThinLTO 的 bitcode）→ 包里的 C / C++、
-export 的头文件 → 用工具链的 clang 当链接的驱动（lld）链成可执行文件。档：消毒器、--profile、--coverage（codegen/coverage.bsl）、
+export 的头文件 → 用工具链的 clang 当链接的驱动（lld）链成可执行文件。档：消毒器、--profile、--coverage（llvm/coverage.bsl）、
 fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）。
 
     var r = build.build(a, "main.bsl", .{});   // r.exe 是产物
@@ -18,25 +18,25 @@ import std.io;
 import std.io.process;
 import std.core.collections.{List, RawList, Set};
 import std.thread.sync;
-import ..cinterop.reader as c_reader_mod;
-import ..load;
-import ..platform;
-import ..sema.types;
-import ..sema.checker.{World, Span, Severity, Diag, check_world};
+import basalt.cinterop.reader as c_reader_mod;
+import basalt.front.load;
+import basalt.platform.target as platform;
+import basalt.front.types;
+import basalt.front.checker.{World, Span, Severity, Diag, check_world};
 import std.core.json;
-import ..codegen.emit;
-import ..codegen.llvm;
-import ..codegen.spirv;
-import ..codegen.target;
-import ..codegen.toolchain;
+import basalt.llvm.emit;
+import basalt.llvm.llvm;
+import basalt.llvm.spirv;
+import basalt.llvm.target;
+import basalt.platform.toolchain;
 import std.thread;
 import std.core.hash;
 import std.core.time;
-import ..cinterop.cheader;
-import ..sema.hir;
-import ..bir.ir.{cache_version};
-import ..x64.object as x64object;
-import ..link.elf as elf_link;
+import basalt.cinterop.cheader;
+import basalt.front.hir;
+import basalt.bir.ir.{cache_version};
+import basalt.x64.object as x64object;
+import basalt.link.elf as elf_link;
 import std.core.collections.{HashMap};
 import .fuzz;
 import .bare;
@@ -46,7 +46,7 @@ pub const version = "0.9";
 
 pub const Options = struct {
     release: bool = false,
-    target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform.bsl）；交叉编译的产物、缓存和本机的分开放
+    target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform/target.bsl）；交叉编译的产物、缓存和本机的分开放
     package_target: bool = false, // 调用的人没挑目标（命令行没写 --target=）：入口的包的 package.jsonc 写了 "target" 就按它（GPU 的计算核、固件的包）
     cpu: []const u8 = "", // --cpu=：CPU 档（x86-64-v4、apple-m1、znver4、native……；空的是目标的默认档，platform.cpu_of）
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
@@ -71,7 +71,7 @@ pub const Options = struct {
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
-    coverage: bool = false, // --coverage：用户自己的包里的文件插计数（codegen/coverage.bsl），跑完按行报告
+    coverage: bool = false, // --coverage：用户自己的包里的文件插计数（llvm/coverage.bsl），跑完按行报告
     // PGO（build.md 第 4.6 节）：--pgo-gen 插计数，程序退出时写进 <out>/pgo/<名字>-<进程号>.profraw；
     // --pgo-use=<.profdata、.profraw 或者放它们的文件夹> 按跑出来的计数排冷热（分支的权重、函数的冷热、内联）
     pgo_gen: bool = false,

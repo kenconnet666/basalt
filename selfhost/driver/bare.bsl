@@ -8,8 +8,8 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
-import ..load.{MemRegion};
-import ..platform;
+import basalt.front.load.{MemRegion};
+import basalt.platform.target as platform;
 
 pub fn linker_script(al: mem.Allocator, t: platform.Target, memory: []const MemRegion, interrupts: []const []const u8) []const u8 {
     var s = List(u8).init(al);

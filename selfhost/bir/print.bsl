@@ -1,7 +1,7 @@
 // 仅供逐函数诊断。固定按构造顺序输出，不打印地址、文件路径或临时目录。
 // 源位置是原文的字节偏移，保留给对照工具。
 import std.core.io;
-import ..sema.types;
+import basalt.front.types;
 import .ir;
 
 fn edge(w: io.Writer, e: ir.Edge) void {

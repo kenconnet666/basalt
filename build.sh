@@ -52,7 +52,7 @@ if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据
     step "PGO: build with counters, train"
 fi
 "./build/$preset/basalt-stage1" build selfhost/main.bsl --release -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
-"./build/$preset/basalt-stage1" build selfhost/daemon/client.bsl --release -o "build/$preset/basalt"
+"./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release -o "build/$preset/basalt"
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then
     failed=0

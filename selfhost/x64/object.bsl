@@ -8,7 +8,7 @@ import std.diag.sym.dwarf_write as dw;
 import .encode.{Asm, Reloc};
 import .debug.{Types};
 import .codeview;
-import ..platform;
+import basalt.platform.target as platform;
 
 pub const Symbol = struct {
     name: []const u8,

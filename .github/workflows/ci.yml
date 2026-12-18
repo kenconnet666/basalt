@@ -88,7 +88,7 @@ jobs:
           path: basalt-linux-x64.tar.zst
           retention-days: 3
 
-  # 交叉编译到别的架构、别的 C 库（selfhost/platform.bsl 的 --target=）：一个目标一个 job、并行跑。
+  # 交叉编译到别的架构、别的 C 库（selfhost/platform/target.bsl 的 --target=）：一个目标一个 job、并行跑。
   # 目标的 glibc、crt 文件、libgcc / libstdc++ 用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找），--runner 指定对应的静态 qemu-user
   # （QEMU_LD_PREFIX 指着交叉包的根）；i686 在 x86_64 上直接跑（libc6-i386 带着加载器），musl 静态链接、直接跑。
   # 移植中：没过不挡 CI（job 标成失败，整个 CI 照样过；结果看 job 的日志）

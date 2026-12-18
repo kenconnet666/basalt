@@ -1,0 +1,19 @@
+// basalt.ide（docs/compiler.md 第 2 节）：语言服务器、MCP、调试适配器、补全、跳转这些给编辑器的
+{
+  "name": "basalt.ide",
+  "deps": {
+    "std.diag": { "path": "../../std/diag" },
+    "std.heap": { "path": "../../std/heap" },
+    "std.io": { "path": "../../std/io" },
+    "std.jsonrpc": { "path": "../../std/jsonrpc" },
+    "std.lsp": { "path": "../../std/lsp" },
+    "std.mcp": { "path": "../../std/mcp" },
+    "std.sys": { "path": "../../std/sys" },
+    "std.thread": { "path": "../../std/thread" },
+    "basalt.cinterop": { "path": "../cinterop" },
+    "basalt.driver": { "path": "../driver" },
+    "basalt.front": { "path": "../front" },
+    "basalt.platform": { "path": "../platform" },
+    "basalt.syntax": { "path": "../syntax" },
+  },
+}

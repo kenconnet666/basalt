@@ -9,8 +9,8 @@ import std.core.collections.{List, RawList};
 import std.lsp;
 import std.lsp.{Encoding};
 import std.lsp.protocol;
-import ..syntax.ast;
-import ..load.{no_unit};
+import basalt.syntax.ast;
+import basalt.front.load.{no_unit};
 import .analysis.{Analysis};
 
 // 折叠：多行的块（函数体、类型的体、块、switch、多行的初始化）、连着的 // 注释和 //* … *// 文档块、连着的 import。

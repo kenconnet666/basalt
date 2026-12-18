@@ -475,7 +475,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 
 ### 5.2 目标平台和交叉编译（`--target=`）
 
-- 默认编给这台机器；`build` / `test` / `test-cases` 带 `--target=` 交叉编译（`run` 、`--hot` 只认本机）。认的短名字在 `selfhost/platform.bsl` 的 `known`：
+- 默认编给这台机器；`build` / `test` / `test-cases` 带 `--target=` 交叉编译（`run` 、`--hot` 只认本机）。认的短名字在 `selfhost/platform/target.bsl` 的 `known`：
   x86_64 / aarch64 / riscv64 / loongarch64 / powerpc64le / s390x / mips64el 和 32 位的 i686 / armv7 的 Linux（`x86_64-linux`……）、`x86_64-linux-musl`，
   `x86_64-windows`、`aarch64-windows`、`aarch64-macos`、`x86_64-android`、`aarch64-android`；也认完整的三元组（`aarch64-linux-gnu`、`mips64el-linux-gnuabi64`、`x86_64-alpine-linux-musl`……）。
   输出放在 `<out-dir>/bin/<目标>-<档>/`。

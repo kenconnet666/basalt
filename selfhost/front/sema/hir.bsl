@@ -1,0 +1,573 @@
+//*
+HIR（第十三批“自举”的 ③）：检查的产物、生成 IR 的输入——函数和全局变量、局部变量、表达式和语句（节点同 C++ 版的
+compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的绑定。和 C++ 版（compiler/sema/hir.h）不同的、自己定的：编译期的值是一个标签联合
+（`Value`），不借表达式节点；泛型实例的绑定、接口默认实现的 Self 直接放在函数上，不另开旁表。
+*//
+
+import std.core.atomic.{Order};
+import std.core.collections.{RawList, HashMap};
+import basalt.syntax.ast;
+import std.core.math;
+
+// 编译期的值：泛型的实参、数组的长度、类型的别名……整数按 128 位存（标签、长度、实参都够），ty 是它落到的类型（没落地的是 untyped_int）
+pub const Value = union(enum) {
+    int: Int,
+    bool_: bool,
+    str: Str,
+    ty: *Type,
+    // 别的编译期常量（结构体、数组、浮点……：schema.Infer(user_schema)）；实例按它渲染出的键分
+    expr: *Expr,
+};
+
+// 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里，同 C++ 绑定的是那个 StrConst）
+pub const Str = struct { text: []const u8, at: Span = .{} };
+
+pub const Int = struct {
+    v: i128,
+    ty: *Type,
+};
+
+// 泛型实例的绑定：参数名 → 实参（类型参数是 .ty）
+pub const Env = HashMap([]const u8, Value);
+
+// 函数在哪个模块里生成：泛型实例可能不在它源码所在的模块（Function.home）
+pub fn emit_unit(f: *const Function) u32 {
+    return f.home ?? f.unit;
+}
+
+pub const Function = struct {
+    decl: *ast.FnDecl,
+    owner: ?*Type = null, // 方法：所属的类型
+    display: []const u8, // 报错里的名字：Vec2.len
+    symbol: []const u8, // 符号名：geo.Vec2.len（extern / export 的是写的名字）
+    unit: u32, // 在哪个模块的检查器里查（源码在哪：调试信息、报错、文档注释都按它）
+    // 在哪个模块里生成（null 是 unit）：泛型实例归到类型参数所在的模块（resolve.instance_home，用户 2026-12-14 定）
+    home: ?u32 = null,
+    ty: ?*Type = null, // 签名（function）；泛型类型实例的方法用到时才定
+    env: ?*Env = null, // 泛型类型实例的方法：实例的绑定
+    self_t: ?*Type = null, // 接口默认实现的实例：Self 是具体的类型
+    iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
+    bounds: []const Bound = &.{}, // 泛型实例：where 约束的接口（T 自己没有的方法用接口的默认实现）
+    udas: []*Expr = &.{}, // 库定义的属性的值（#attr / #attrs 读）
+    is_extern: bool = false,
+    is_export: bool = false,
+    variadic: bool = false,
+    sig_pending: bool = false, // 泛型类型实例的方法：签名还没定（method_of 时定）
+    comptime_only: bool = false, // 收插值字符串、每次贴时定的回调：只能贴进调用处，自己不生成
+    pruned: bool = false, // 体里有编译期就知道走不到、没查的代码（别的平台的那支）：错误种类随目标变，S117 不报
+    inline_always: bool = false,
+    // 属性（同 C++ 的 fn_attrs）：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
+    inline_never: bool = false,
+    cold: bool = false,
+    hot: bool = false,
+    kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
+    naked: bool = false, // @naked：没有序言、尾声，体里只有 #asm（syntax.md 第 19.3 节：异常的跳板、按特殊约定返回的运行时函数）
+    section: []const u8 = "",
+    target_features: []const u8 = "",
+    fast_math: ?bool = null,
+    // @target(.{ "avx512f", "avx2,fma" })：每个版本要的 CPU 特性；版本是各自查体的函数（fn 本身成了分派，没有体）
+    version_checks: [][]const []const u8 = &.{},
+    versions: RawList(*Function) = .{},
+    version_of: ?*Function = null,
+    params: []*Local = &.{}, // 运行时的参数（编译期的在实例的绑定里）
+    defaults: []?*Expr = &.{}, // 参数的默认值（下标同 decl.params；没有、还没查的是 null）
+    body: ?*Block = null, // extern 的没有
+    has_errors: bool = false, // 查函数体时报过错
+    checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
+    body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
+    used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
+    ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
+    test_decl: ?*ast.TestDecl = null, // test / bench / fuzz 块
+    test_cases: u32 = 0, // 表测试的组数（测试表里给运行器）
+    type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
+    making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）
+    releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
+    captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
+    captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
+    nullable_context: bool = false, // 无捕获 lambda 和具名函数的 Fn 转接允许空上下文
+    allocator_alloc: bool = false, // Allocator.alloc 成功时能保证大小和对齐，分配失败必须可观察。
+    site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
+    made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码
+};
+
+// where T: Shape：实例里 T 绑的类型和约束它的接口
+pub const Bound = struct { ty: *Type, iface: *InterfaceInfo };
+
+pub const Global = struct {
+    name: []const u8,
+    symbol: []const u8,
+    span: ast.Span,
+    unit: u32,
+    ty: ?*Type = null, // 只解析声明时没写类型的是 null
+    init: ?*Expr = null, // 常量（没落地的常量不生成变量，读到的地方直接是它的值）；为空是全 0
+    is_mut: bool = false,
+    is_threadlocal: bool = false,
+    shared: bool = false, // @shared：GPU 的工作组共享内存（Workgroup，addrspace(3)）
+    is_extern: bool = false,
+    is_export: bool = false, // @export("名字")：给 C 用
+    used_outside: bool = false, // 别的模块读写、取地址：生成时外部链接
+    align: u32 = 0, // @align(n)
+    section: []const u8 = "", // @section("…")
+
+    // 可直接使用初值的标量常量。跨模块也不依赖定义所在的目标文件。
+    pub fn literal(self: *const Global, ty: *Type) ?*Expr {
+        if (self.is_mut or self.is_extern or self.is_threadlocal) return null;
+        const v = self.init ?? return null;
+        if (v.ty != ty) return null;
+        return switch (v.data) {
+            .int, .float, .bool_ => v,
+            else => null,
+        };
+    }
+};
+
+// ---------------------------------------------------------------- 局部变量
+
+pub const Local = struct {
+    name: []const u8,
+    ty: *Type,
+    span: Span,
+    is_mut: bool = false, // var
+    is_param: bool = false,
+    step_capture: bool = false, // while 的捕获也在该循环的步进表达式中可见
+    needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，BIR 必须在第一次读之前选定存储位置
+    hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
+    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
+    used: bool = false,
+    released: bool = false,
+    copied: bool = false,
+    reassigned: bool = false,
+    points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
+    param_index: u32 = 0,
+    align: u32 = 0, // @align(64)；0 是类型自己的
+};
+
+// ---------------------------------------------------------------- 表达式（同 C++ 的 hir::Expr，一个标签联合）
+
+// 每个表达式带类型和位置（位置带模块：贴进来的 fn 的代码在别的文件里）
+pub const Expr = struct {
+    ty: *Type,
+    span: Span,
+    data: ExprData,
+};
+
+// 位置经过 *volatile 吗（syntax.md 第 19.3 节）：读写这里的是 volatile 的读写，取它的地址得 *volatile T；走法同 body.is_mutable
+pub fn is_volatile(e: *const Expr) bool {
+    return switch (e.data) {
+        .deref => |p| p.ty.data.pointer.is_volatile,
+        .field => |f| if (f.base.ty.data == .pointer) f.base.ty.data.pointer.is_volatile else is_volatile(f.base),
+        .payload => |p| is_volatile(p.base),
+        .opt_value => |o| is_volatile(o.opt),
+        .err_value => |eu| is_volatile(eu),
+        .index => |ix| switch (ix.base.ty.data) {
+            .pointer => |p| p.is_volatile,
+            .slice => false,
+            else => is_volatile(ix.base),
+        },
+        else => false,
+    };
+}
+
+pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat, pow }; // pow：整数的 **（指数是无符号整数，类型可以和底数不一样）
+pub const UnOp = enum { neg, neg_wrap, not, bnot };
+pub const CmpOp = enum { eq, ne, lt, le, gt, ge };
+
+pub const CastKind = enum {
+    int_resize, // 整数之间：加宽（隐式）或 as；checked 时 debug 档查装不装得下
+    int_to_float,
+    float_to_int, // 饱和、NaN 变 0
+    float_resize,
+    bool_to_int,
+    array_ptr_to_slice, // *[N]T → []T
+    slice_to_const, // []T → []const T、*T → *const T：表示一样
+    slice_ptr, // s.ptr：切片的指针
+    closure_ctx, // Fn 的上下文指针
+    ptr_cast,
+    const_cast, // 只由 #const_cast 生成，保留元素类型、地址形式和 volatile。
+    int_to_enum, // checked 时 debug 档查是不是一个成员的值
+    error_set, // 错误集 → 更大的错误集：表示一样
+    reinterpret, // packed struct 和它底下的整数之间、分量一样的向量和矩阵之间
+    array_vector, // [N]T 和 #Vector / #Matrix 互转
+};
+
+pub const Field = struct { base: *Expr, index: u32 };
+pub const Index = struct { base: *Expr, index: *Expr, checked: bool = true };
+pub const SliceOf = struct { base: *Expr, lo: *Expr, hi: ?*Expr };
+pub const Call = struct { callee: *Function, args: []*Expr, tail: bool = false };
+pub const Binary = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
+pub const Unary = struct { op: UnOp, operand: *Expr };
+pub const Compare = struct { op: CmpOp, lhs: *Expr, rhs: *Expr };
+pub const Logical = struct { is_and: bool, lhs: *Expr, rhs: *Expr };
+pub const Cast = struct { kind: CastKind, value: *Expr, checked: bool = false };
+pub const IfExpr = struct { cond: *Expr, then: *Expr, otherwise: *Expr };
+pub const Payload = struct { base: *Expr, variant: u32, checked: bool = true };
+pub const UnionInit = struct { variant: u32, payload: ?*Expr };
+pub const OptValue = struct { opt: *Expr, checked: bool = true };
+pub const SizeOf = struct { of: *Type, align: bool = false };
+pub const MakeClosure = struct { func: *Function, ctx: ?*Expr };
+pub const StmtExpr = struct { body: *Block, value: ?*Expr };
+
+// #expect(cond) / #expect_error(error.x, e)：不成立时运行时打原文和两边的值
+pub const ExpectKind = enum { plain, i64_, u64_, f64_, bool_, str, error_, ptr, error_union };
+pub const Expect = struct {
+    ok: *Expr,
+    kind: ExpectKind = .plain,
+    lhs: ?*Expr = null,
+    rhs: ?*Expr = null,
+    op: CmpOp = .eq,
+    text: []const u8,
+};
+
+// &x as Shape：接口值；slots 是函数表的每一项，table 是函数表的名字
+pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []?*Function }; // 收插值字符串的方法贴在调用处、不进函数表，它的槽是空的
+pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
+
+pub const MakeKind = enum { struct_, union_, enum_ };
+pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8 };
+
+// 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
+pub const Intr = enum {
+    checked_add, checked_sub, checked_mul,
+    mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
+    ctz, clz, pop_count,
+    min, max, abs,
+    sqrt, floor, ceil, trunc, round, fma,
+    sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
+    powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
+    gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
+    cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
+    black_box,
+    atomic_load, atomic_store, atomic_rmw,
+    cmpxchg,
+    fence, spin_hint,
+    bit_reverse, byte_swap, rotl, rotr,
+    deposit_bits, extract_bits,
+    clmul,
+    aes_round, aes_last_round, aes_inv_round, aes_inv_last_round, aes_inv_mix, aes_keygen_assist,
+    bitmask,
+    expect,
+    unpredictable, // #unpredictable(c)：值就是 c；当分支的条件时跳转标 !unpredictable（同 clang 的 __builtin_unpredictable）
+    int_from_ptr, ptr_from_int, bit_cast,
+    assume, trap, breakpoint,
+    assume_aligned,
+    is_constant, return_address, frame_address,
+    panic, panic_error, compile_error, eval_quota,
+    bounds,
+    prefetch,
+    splat,
+    vec_load, vec_store,
+    masked_load, masked_store,
+    gather, scatter,
+    shuffle,
+    select,
+    reduce_add, reduce_mul, reduce_min, reduce_max, reduce_and, reduce_or, reduce_xor,
+    transpose,
+    mat_mul,
+};
+// 纯数值内建的实参数量。零表示不属于这组操作。
+pub fn numeric_arity(op: Intr) usize {
+    return switch (op) {
+        .ctz, .clz, .pop_count, .bit_reverse, .byte_swap, .abs, .sqrt, .floor, .ceil, .trunc, .round,
+        .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10 => 1,
+        .min, .max, .rotl, .rotr, .atan2, .pow, .powi => 2,
+        .fma => 3,
+        else => 0,
+    };
+}
+
+// 内存序和读改写种类在检查时已知，两条生成路径使用同一组有类型的属性。
+pub const Rmw = enum { xchg, add, sub, and_, or_, xor, nand, min, max };
+
+pub const AtomicOp = union(enum) {
+    load: Order,
+    store: Order,
+    rmw: struct { op: Rmw, order: Order },
+    cmpxchg: struct { success: Order, failure: Order, weak: bool },
+    fence: Order,
+    spin_hint,
+
+    pub fn arity(self: AtomicOp) usize {
+        return switch (self) {
+            .load => 1,
+            .store, .rmw => 2,
+            .cmpxchg => 3,
+            .fence, .spin_hint => 0,
+        };
+    }
+};
+
+pub fn atomic_type(t: *Type) bool {
+    if (t.is_int()) {
+        const bits = t.data.int.bits;
+        return bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128;
+    }
+    if (t.data == .optional) return t.data.optional.data == .pointer or t.data.optional.data == .function;
+    return t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.is_float();
+}
+
+pub fn atomic_rmw_valid(op: Rmw, t: *Type) bool {
+    return switch (op) {
+        .xchg => true,
+        .add, .sub, .min, .max => t.is_int() or t.is_float(),
+        .and_, .or_, .xor, .nand => t.is_int() or t.data == .bool_,
+    };
+}
+
+pub const Intrinsic = struct {
+    op: Intr,
+    args: []*Expr,
+
+    // 原子内建的运行时实参排在前面，尾部为编译期常量。BIR 不把内存序当 SSA 值。
+    pub fn atomic_op(self: Intrinsic) ?AtomicOp {
+        const a = self.args;
+        return switch (self.op) {
+            .atomic_load => .{ .load = a[1].data.int as Order },
+            .atomic_store => .{ .store = a[2].data.int as Order },
+            .atomic_rmw => .{ .rmw = .{ .op = a[2].data.int as Rmw, .order = a[3].data.int as Order } },
+            .cmpxchg => .{ .cmpxchg = .{ .success = a[3].data.int as Order, .failure = a[4].data.int as Order, .weak = a[5].data.bool_ } },
+            .fence => .{ .fence = a[0].data.int as Order },
+            .spin_hint => .spin_hint,
+            else => null,
+        };
+    }
+};
+
+pub fn checked_op(op: Intr) ?BinOp {
+    return switch (op) {
+        .checked_add => .add,
+        .checked_sub => .sub,
+        .checked_mul => .mul,
+        else => null,
+    };
+}
+
+// 生成时要不要算内建的第 i 个实参（共 n 个）：#shuffle 的掩码、#cpu_supports 的名字、只在编译期的那几个直接拿来用、不算
+pub fn evaluated_arg(op: Intr, i: usize, n: usize) bool {
+    return switch (op) {
+        .shuffle => i != n - 1,
+        .cpu_supports, .compile_error, .eval_quota => false,
+        else => true,
+    };
+}
+
+// #asm（syntax.md 第 19.3 节）：模板、约束串已经是 LLVM 的写法（$0、${1:w}；"=r,r,~{memory}"）；args 是输入，输出（有的话）是这个表达式的值
+pub const Asm = struct { template: []const u8, constraints: []const u8, args: []*Expr, side_effects: bool };
+
+pub const CallValue = struct { callee: *Expr, lowered: *Type, closure: bool, tail: bool = false, args: []*Expr };
+
+pub const HashKind = enum { u64_, f64_, bytes, mix };
+pub const Hash = struct { kind: HashKind, a: *Expr, b: ?*Expr = null };
+
+pub const ExprData = union(enum) {
+    int: i512, // 有类型时按类型的符号解释（u512 的上半部分回绕着存）；没落地的是 512 位有符号的常量
+    float: f64, // 有类型的浮点常量（f80 / f128 的里 f64 装不下的是 float_bits）
+    rat: *const math.RatBig, // 没定类型的小数常量：精确的有理数（数的类型 ②，World.consts 里）
+    float_bits: u128, // f80 / f128 的常量里 f64 装不下的：位模式（装得下的照样是 float，同一个值只有一种写法）
+    bool_: bool,
+    str: []const u8,
+    undef,
+    local: *Local,
+    global: *Global,
+    field: Field,
+    index: Index,
+    slice: SliceOf,
+    len: *Expr,
+    deref: *Expr,
+    addr_of: *Expr,
+    call: Call,
+    binary: Binary,
+    unary: Unary,
+    compare: Compare,
+    logical: Logical,
+    cast: Cast,
+    struct_init: []*Expr, // 按声明的顺序，默认值已经补上
+    array_init: []*Expr,
+    if_expr: IfExpr,
+    tag_of: *Expr,
+    payload: Payload,
+    union_init: UnionInit,
+    opt_wrap: *Expr,
+    opt_none,
+    opt_has: *Expr,
+    opt_value: OptValue,
+    error_const: []const u8,
+    err_wrap_ok: ?*Expr, // !void 时没有值
+    err_wrap_err: *Expr,
+    err_is_err: *Expr,
+    err_code: *Expr,
+    err_value: *Expr,
+    expect: *Expect,
+    make_iface: *MakeIface,
+    iface_call: *IfaceCall,
+    size_of: SizeOf,
+    make_closure: MakeClosure,
+    type_value: *Type,
+    make_type: *MakeType,
+    intrinsic: Intrinsic,
+    asm: Asm,
+    const_slice: *Expr,
+    enum_name: *Expr,
+    error_name: *Expr,
+    fn_ref: *Function,
+    call_value: *CallValue,
+    hash: Hash,
+    stmt_expr: StmtExpr,
+};
+
+// e 的每个直接子表达式（不进 stmt_expr 的语句块，那里另看）：hir.each_child(e) |c| { … }
+pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
+    switch (e.data) {
+        .field => |x| f(x.base),
+        .index => |x| {
+            f(x.base);
+            f(x.index);
+        },
+        .slice => |x| {
+            f(x.base);
+            f(x.lo);
+            if (x.hi) |h| f(h);
+        },
+        .len, .deref, .addr_of, .tag_of, .opt_wrap, .opt_has, .err_wrap_err, .err_is_err, .err_code, .err_value, .const_slice, .enum_name, .error_name => |x| f(x),
+        .call => |x| {
+            for a in x.args { f(a); }
+        },
+        .binary => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .compare => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .logical => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .unary => |x| f(x.operand),
+        .cast => |x| f(x.value),
+        .struct_init, .array_init => |xs| {
+            for a in xs { f(a); }
+        },
+        .if_expr => |x| {
+            f(x.cond);
+            f(x.then);
+            f(x.otherwise);
+        },
+        .payload => |x| f(x.base),
+        .union_init => |x| {
+            if (x.payload) |p| f(p);
+        },
+        .opt_value => |x| f(x.opt),
+        .err_wrap_ok => |x| {
+            if (x) |v| f(v);
+        },
+        .expect => |x| {
+            f(x.ok);
+            if (x.lhs) |v| f(v);
+            if (x.rhs) |v| f(v);
+        },
+        .make_iface => |x| f(x.ptr),
+        .iface_call => |x| {
+            f(x.iface);
+            for a in x.args { f(a); }
+        },
+        .make_closure => |x| {
+            if (x.ctx) |c| f(c);
+        },
+        .make_type => |x| f(x.list),
+        .intrinsic => |x| {
+            for a in x.args { f(a); }
+        },
+        .asm => |x| {
+            for a in x.args { f(a); }
+        },
+        .call_value => |x| {
+            f(x.callee);
+            for a in x.args { f(a); }
+        },
+        .hash => |x| {
+            f(x.a);
+            if (x.b) |v| f(v);
+        },
+        .stmt_expr => |x| {
+            if (x.value) |v| f(v);
+        },
+        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .size_of, .type_value, .fn_ref => {},
+    }
+}
+
+// ---------------------------------------------------------------- 语句
+
+pub const Block = struct {
+    stmts: RawList(*Stmt) = .{},
+    span: Span,
+    // 调试信息保留调用处展开的函数和调用点。
+    inlined: ?*Function = null,
+    call_site: Span = .{},
+    flat: bool = false, // 解构声明拆成的几条：里面声明的变量属于外面那层（块结束后照样能用）
+};
+
+// while (cond) : (cont) body；只执行一遍的分派用 once 表示
+pub const While = struct {
+    cond: ?*Expr = null,
+    cont: ?*Stmt = null,
+    body: ?*Stmt = null,
+    once: bool = false,
+    // 循环的属性：unroll 0 不管、-1 整个展开、n 展开 n 次；vectorize -1 不管、0 不要、1 要
+    unroll: i32 = 0,
+    vectorize: i32 = -1,
+    vector_width: u32 = 0,
+    independent: bool = false,
+    float_mode: u8 = 0, // 1 fast、2 strict（0 照函数的）
+};
+
+pub const Break = struct { target: *While };
+pub const Return = struct { value: ?*Expr, errors: ErrExit = .no };
+pub const Var = struct { local: *Local, init: ?*Expr }; // 没有初值：undefined（debug 档填 0xAA）
+pub const Assign = struct { lhs: *Expr, rhs: *Expr };
+pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
+pub const If = struct { cond: *Expr, then: *Stmt, otherwise: ?*Stmt };
+pub const SameLen = struct { a: *Expr, b: *Expr };
+
+// 分支体第一句的 #branch_hint(…)（syntax.md 第 11 节）：if / else、catch、?? 的检查时换算到条件上（llvm.expect），switch 的记在分支上、生成时出权重
+pub const Hint = enum { none, likely, unlikely, cold, unpredictable };
+
+// switch：按整数（枚举、联合的标签）分支；没有 else 时覆盖了全部的值（检查过）
+pub const SwitchCase = struct {
+    values: []i512 = &.{},
+    errors: [][]const u8 = &.{}, // 在错误上 switch：错误的名字（编号生成时查）
+    ranges: []Range = &.{}, // 闭区间（in [a..b]；开的端点先换成闭的）
+    body: ?*Stmt = null,
+    hint: Hint = .none,
+};
+pub const Range = struct { lo: i512, hi: i512 };
+pub const Switch = struct { subject: *Expr, cases: []SwitchCase, otherwise: ?*Stmt = null, otherwise_hint: Hint = .none };
+
+pub const StmtData = union(enum) {
+    expr: *Expr,
+    var_: Var,
+    assign: Assign,
+    compound_assign: CompoundAssign,
+    block: *Block,
+    if_: If,
+    while_: *While,
+    break_: Break,
+    continue_: *While,
+    return_: Return,
+    scope_exit: ScopeExit, // defer / errdefer，以及编译器生成的迭代器释放、协程生命周期回调
+    unreachable_,
+    same_len: SameLen,
+    switch_: Switch,
+    err_trace: bool, // 错误返回追踪：begin（return error.x 从头记）或接着记（try 往上交）
+};
+
+// 离开作用域时做的事；on_error 的（errdefer）只在出错返回时做
+pub const ScopeExit = struct { action: *Stmt, on_error: bool = false };
+
+// 这次返回是不是出错返回（errdefer 做不做）：不是、是、运行时按 when 判
+pub const ErrExit = union(enum) { no, yes, when: *Expr };
+
+pub const Stmt = struct {
+    span: Span,
+    data: StmtData,
+};
