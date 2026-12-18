@@ -588,12 +588,14 @@ const Builder = struct {
         }
         // 自己的链接器：x86_64 的 Linux（ELF）、Windows（PE 和 PDB）上不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序；
         // 别的照旧 lld，--linker=lld 只用 lld
-        const simple = !opts.lld_only and opts.target.arch == .x86_64 and link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
-        const plain = simple and self.p.nocrt;
+        const simple = !opts.lld_only and opts.target.arch == .x86_64 and opts.preload.len == 0 and !opts.hot;
+        const plain = simple and link_args.items.len == 0 and self.p.nocrt;
         const own_elf = plain and opts.target.os == .linux and !opts.target.is_musl();
         const own_pe = plain and opts.target.is_windows();
-        // 只链 glibc 的（直接调 C 库的、载动态库的；没有 C 的源码、库）：自己的链接器动态链这台机器上的 libc.so.6、libm.so.6（不要开发包）
-        const glibc = if (simple and !self.p.nocrt and !self.p.c_code and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_libs(al) else null;
+        // 链 C 库的（直接调 C 库的、载动态库的、带 C 源码的）：自己的链接器动态链这台机器上的 libc.so.6、libm.so.6（不要开发包），
+        // 包的 "libs"（-l）找得到共享库的一起链；别的链接参数（C++ 的运行时、静态库、ThinLTO……）照旧 lld。
+        // C 的目标文件里有自己的链接器不认的（重定位、节）时它退回 lld
+        const glibc = if (simple and !self.p.nocrt and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_dynamic(al, link_args.items) else null;
         const own_link = own_elf or own_pe or glibc != null;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
@@ -1910,6 +1912,39 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+const lib_dirs = [_][]const u8{ "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/usr/local/lib" };
+
+// 自己的链接器动态链的共享库：glibc 的（glibc_libs），加上链接参数里 -l 的（-L 的目录和系统的目录里找 lib<名字>.so；
+// glibc 自己的那几个——m、c、pthread、dl、rt、util——已经在里面）。参数里有别的、或者有找不到共享库的：null（照旧 lld）
+fn glibc_dynamic(al: mem.Allocator, args: []const []const u8) ?[]const []const u8 {
+    const base = glibc_libs(al) ?? return null;
+    var libs = List([]const u8).init(al);
+    defer libs.deinit();
+    libs.append_slice(base);
+    var dirs = List([]const u8).init(al);
+    defer dirs.deinit();
+    for a in args {
+        if (a.starts_with("-L") and a.len > 2) dirs.push(a[2..]);
+    }
+    dirs.append_slice(&lib_dirs);
+    for a in args {
+        if (a.starts_with("-L")) continue;
+        if (!a.starts_with("-l") or a.len <= 2) return null;
+        const name = a[2..];
+        if (name == "m" or name == "c" or name == "pthread" or name == "dl" or name == "rt" or name == "util") continue;
+        var found: ?[]const u8 = null;
+        for d in dirs.items {
+            const path = fmt.alloc_print(al, $"{d}/lib{name}.so");
+            if (io.exists(io.blocking(), path)) {
+                found = path;
+                break;
+            }
+        }
+        libs.push(found ?? return null);
+    }
+    return mem.dupe(al, []const u8, libs.items);
+}
+
 // 这台机器上 glibc 的共享库（运行时的那份，不要开发包）：libc.so.6、libm.so.6，和 gcc 的 libgcc_s.so.1（std 的栈回溯调 _Unwind_Backtrace；
 // 基本系统都带），按 Debian / Ubuntu 的多架构目录、Fedora 这些的 lib64 找
 fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
