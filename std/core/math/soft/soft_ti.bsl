@@ -24,11 +24,12 @@ fn mul_64(a: u64, b: u64) Halves {
     const a1 = a >> 32;
     const b0 = b & 0xffffffff;
     const b1 = b >> 32;
-    const p00 = a0 * b0;
-    const p01 = a0 * b1;
-    const p10 = a1 * b0;
-    const mid = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff);
-    return .{ .lo = (mid << 32) | (p00 & 0xffffffff), .hi = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) };
+    // 回绕的乘加（不会真溢出）：debug 档查溢出的 * 在 wasm 上要 128 位的乘，又调回 __multi3
+    const p00 = a0 *% b0;
+    const p01 = a0 *% b1;
+    const p10 = a1 *% b0;
+    const mid = (p00 >> 32) +% (p01 & 0xffffffff) +% (p10 & 0xffffffff);
+    return .{ .lo = (mid << 32) | (p00 & 0xffffffff), .hi = a1 *% b1 +% (p01 >> 32) +% (p10 >> 32) +% (mid >> 32) };
 }
 
 // 积的低 128 位（有符号、无符号一样）
