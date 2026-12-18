@@ -1,5 +1,5 @@
 //! 不链 C 库（toolchain.md 第 3 节的 ④）时各系统共用的 C 库的那几样：atexit、bf16 转换、strlen / wcslen、memcmp；
-//! #cpu_supports 读的 __cpu_model 在 cpu_model.bsl（链 glibc 的程序也要）。进程入口、memcpy 这些按系统的调用约定在 crt.<系统>.bsl。现在只有 x86_64。
+//! #cpu_supports 读的 __cpu_model 在 cpu_model.bsl（链 glibc 的程序也要）。进程入口、memcpy 这些按系统的调用约定在 crt.<系统>.bsl（Linux 的按架构在 linux/arch.<架构>.bsl）。
 
 // atexit：程序自己（C 的写法）登记的；C 标准保证至少 32 个
 var exit_handlers: [32]*fn () void = undefined;

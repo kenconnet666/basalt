@@ -1,6 +1,6 @@
 //! Linux 上不链 C 库（toolchain.md 第 3 节的 ④）：进程入口 _start、exit、abort。std 用到的 C 库函数在 linux/
 //! （basalt 写的一个小 C 库：系统调用、文件、内存、线程……）。程序静态链接（-static -nostdlib -no-pie），没有动态加载器。
-//! 和 Windows 共用的（atexit、strlen）在 libc.bsl，__cpu_model 在 cpu_model.bsl。现在只有 x86_64。
+//! 和 Windows 共用的（atexit、strlen）在 libc.bsl，__cpu_model 在 cpu_model.bsl。x86_64、aarch64（和架构有关的在 linux/arch.<架构>.bsl）。
 
 import .libc; // 单独读进来的运行时模块：同一个文件夹的名字要显式导入
 import .cpu_model;
@@ -12,17 +12,7 @@ import .linux.process;
 
 extern fn main(argc: i32, argv: ?[*]?[*:0]u8) i32; // 编译器生成的 C 的 main（调 bs_rt_init、程序的 main）
 
-// 进程入口：内核把 argc、argv、环境变量、辅助向量依次放在栈顶；rsp 对齐 16，调用前清 rbp（调用栈到这里为止）
-@naked
-export fn _start() noreturn {
-    #asm(
-        \\xorl %ebp, %ebp
-        \\movq %rsp, %rdi
-        \\andq $-16, %rsp
-        \\callq bs_linux_start
-        \\ud2
-    );
-}
+// 进程入口 _start 按架构在 linux/arch.<架构>.bsl：清掉帧指针、把栈顶（argc、argv……）交给 bs_linux_start
 
 @export("environ")
 var environment: ?[*]?[*:0]u8 = null;
@@ -33,7 +23,7 @@ const at_sysinfo_ehdr: usize = 33; // vDSO 的 ELF 头
 
 export fn bs_linux_start(sp: [*]usize) noreturn {
     const argc = sp[0];
-    const argv: [*]?[*:0]u8 = #ptr_from_int([*]?[*:0]u8, #int_from_ptr(sp) + 8);
+    const argv: [*]?[*:0]u8 = #ptr_from_int([*]?[*:0]u8, #int_from_ptr(sp) + #size_of(usize));
     const envp = argv + (argc + 1);
     environment = envp;
     var n: usize = 0;

@@ -1,13 +1,13 @@
 //! 栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调）：按程序的 .eh_frame 一帧帧往上算
 //! （std.diag.sym.eh_frame：调试器也用它）。.eh_frame 经 PT_GNU_EH_FRAME 指着的 .eh_frame_hdr 找（链接时带 --eh-frame-hdr）。
-//! 跨过信号帧：返回地址是 process.restore_rt 时，被打断时的寄存器在栈上的 ucontext 里。
+//! 跨过信号帧：返回地址是 arch 的 restore_rt 时，被打断时的寄存器在栈上的 ucontext 里。x86_64 的；aarch64 的在 unwind.aarch64.bsl。
 
 import std.diag.sym.eh_frame;
 import std.diag.sym.unwind.{Mem};
 import .sys.{Phdr, phdrs, phdr_count, load_bias, pt_gnu_eh_frame};
-import .process.{restorer_addr};
+import .arch.{restorer_addr};
 
-pub const Context = struct { regs: eh_frame.Regs, signal: bool = false };
+const Context = struct { regs: eh_frame.Regs, signal: bool = false };
 
 const end_of_stack: i32 = 5; // _URC_END_OF_STACK
 

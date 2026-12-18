@@ -2,6 +2,7 @@
 
 import .sys.{call, call6, int, s, p};
 import .mem.{malloc, free};
+import .arch;
 
 const at_fdcwd: i64 = -100;
 
@@ -17,7 +18,7 @@ pub export fn close(fd: i32) i32 {
     return int(call(.close, s(fd), 0, 0));
 }
 
-// C 的 open(path, flags, ...)：模式是可变参数，在 x86_64 上和第三个定长参数在同一个寄存器
+// C 的 open(path, flags, ...)：模式是可变参数，在 x86_64、aarch64 的 Linux 上和第三个定长参数在同一个寄存器
 pub export fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
     return int(call6(.openat, s(at_fdcwd), #int_from_ptr(path), s(flags), mode, 0, 0));
 }
@@ -50,7 +51,7 @@ export fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     return pwrite(fd, data, n, off);
 }
 
-// 结构是内核的 struct stat（x86_64 上和 glibc 的一样）
+// 结构是内核的 struct stat（x86_64、aarch64 上和 glibc 的一样）
 export fn fstatat(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
     return int(call6(.newfstatat, s(fd), #int_from_ptr(path), #int_from_ptr(st), s(flags), 0, 0));
 }
@@ -71,16 +72,17 @@ export fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flag
     return int(call6(.utimensat, s(fd), #int_from_ptr(path), p(times), s(flags), 0, 0));
 }
 
+// 老的 unlink、rmdir、mkdir、readlink、dup2、poll 只有 x86_64 有：都用 *at、dup3、ppoll（各架构都有）
 export fn unlink(path: [*:0]const u8) i32 {
-    return int(call(.unlink, #int_from_ptr(path), 0, 0));
+    return int(call(.unlinkat, s(at_fdcwd), #int_from_ptr(path), 0));
 }
 
 export fn rmdir(path: [*:0]const u8) i32 {
-    return int(call(.rmdir, #int_from_ptr(path), 0, 0));
+    return int(call(.unlinkat, s(at_fdcwd), #int_from_ptr(path), 0x200)); // AT_REMOVEDIR
 }
 
 export fn mkdir(path: [*:0]const u8, mode: u32) i32 {
-    return int(call(.mkdir, #int_from_ptr(path), mode, 0));
+    return int(call(.mkdirat, s(at_fdcwd), #int_from_ptr(path), mode));
 }
 
 export fn rename(from: [*:0]const u8, to: [*:0]const u8) i32 {
@@ -98,7 +100,7 @@ export fn getcwd(buf: [*]u8, size: usize) ?[*]u8 {
 }
 
 export fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize {
-    return call(.readlink, #int_from_ptr(path), #int_from_ptr(buf), size);
+    return call6(.readlinkat, s(at_fdcwd), #int_from_ptr(path), #int_from_ptr(buf), size, 0, 0);
 }
 
 // 照 musl：按路径开一个 O_PATH 的描述符，读 /proc/self/fd/N 的链接（内核已经把 .、..、链接都解开了）。resolved 至少 4096 字节
@@ -148,12 +150,16 @@ export fn pipe(fds: *[2]i32) i32 {
     return pipe2(fds, 0);
 }
 
+// dup3 在两个一样时报 EINVAL：dup2 是看 fd 开着没有、原样返回
 export fn dup2(fd: i32, target: i32) i32 {
-    return int(call(.dup2, s(fd), s(target), 0));
+    if (fd == target) return if (fcntl(fd, 1, 0) < 0) -1 else fd; // F_GETFD
+    return int(call(.dup3, s(fd), s(target), 0));
 }
 
+// 毫秒的超时换成 timespec（负的是一直等）
 export fn poll(fds: *anyopaque, n: usize, timeout: i32) i32 {
-    return int(call(.poll, #int_from_ptr(fds), n, s(timeout)));
+    var ts = [2]i64{ (timeout / 1000) as i64, (timeout % 1000) as i64 * 1000000 };
+    return int(call6(.ppoll, #int_from_ptr(fds), n, if (timeout < 0) 0 else #int_from_ptr(&ts), 0, 8, 0));
 }
 
 export fn eventfd(initval: u32, flags: i32) i32 {
@@ -195,7 +201,7 @@ export fn madvise(addr: *anyopaque, len: usize, advice: i32) i32 {
 const Dir = struct { pos: usize = 0, len: usize = 0, fd: i32, pad: u32 = 0, buf: [8192]u8 = undefined }; // buf 在第 24 字节：记录里的 u64 按 8 对齐
 
 export fn opendir(path: [*:0]const u8) ?*Dir {
-    const fd = open(path, 0x10000 | 0x80000, 0); // O_DIRECTORY | O_CLOEXEC
+    const fd = open(path, arch.o_directory | 0x80000, 0); // O_DIRECTORY | O_CLOEXEC
     if (fd < 0) return null;
     const block = malloc(#size_of(Dir)) ?? {
         _ = close(fd);

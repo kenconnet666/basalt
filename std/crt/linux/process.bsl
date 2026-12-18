@@ -2,36 +2,23 @@
 //! 出错的 errno 写回共用的内存）、fork / exec、ptrace、环境变量、随机数、本地时间（读 TZif）、dl_*（静态的程序只有自己）。
 
 import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
-import .thread.{clone};
+import .arch.{clone, restorer_addr};
 import .mem.{malloc, free};
 
 // ---------------------------------------------------------------- 信号
-// glibc 的 struct sigaction（x86_64）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
-// 内核的：handler、flags、restorer、8 字节的掩码。处理函数返回到 restore_rt（调 rt_sigreturn）
+// glibc 的 struct sigaction（x86_64、aarch64 一样）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
+// 内核的：handler、flags、restorer、8 字节的掩码。x86_64 上处理函数返回到 arch 的 restore_rt（调 rt_sigreturn），aarch64 上返回到 vDSO
 
 const LibcAction = struct { handler: usize, mask: [16]u64, flags: i32, pad: i32, restorer: usize };
 const KernelAction = struct { handler: usize, flags: u64, restorer: usize, mask: u64 };
 const sa_restorer: u64 = 0x04000000;
 
-pub fn restorer_addr() usize {
-    const f: *fn () void = restore_rt;
-    return #int_from_ptr(f);
-}
-
-@naked
-pub fn restore_rt() void {
-    #asm(
-        \\movq $15, %rax
-        \\syscall
-        \\ud2
-    );
-}
-
 export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
     var k: KernelAction = undefined;
     var ko: KernelAction = undefined;
     if (act) |a| {
-        k = .{ .handler = a.handler, .flags = #bit_cast(u32, a.flags) as u64 | sa_restorer, .restorer = restorer_addr(), .mask = a.mask[0] };
+        const restorer = restorer_addr();
+        k = .{ .handler = a.handler, .flags = #bit_cast(u32, a.flags) as u64 | (if (restorer != 0) sa_restorer else 0), .restorer = restorer, .mask = a.mask[0] };
     }
     const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, 8, 0, 0);
     if (r < 0) return -1;
@@ -365,14 +352,14 @@ fn child_steps(job: *Spawn) i32 {
             const a = list[i];
             switch (a.kind) {
                 act_dup2 => {
-                    const r = if (a.fd == a.newfd) raw(.fcntl, s(a.fd), 2, 0) else raw(.dup2, s(a.fd), s(a.newfd), 0); // 同一个：去掉 FD_CLOEXEC
+                    const r = if (a.fd == a.newfd) raw(.fcntl, s(a.fd), 2, 0) else raw(.dup3, s(a.fd), s(a.newfd), 0); // 同一个：去掉 FD_CLOEXEC
                     if (r < 0) return #trunc(i32, -r);
                 },
                 act_open => {
                     const fd = raw6(Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags), a.mode, 0, 0);
                     if (fd < 0) return #trunc(i32, -fd);
                     if (fd != a.fd) {
-                        const d = raw(.dup2, #bit_cast(usize, fd), s(a.fd), 0);
+                        const d = raw(.dup3, #bit_cast(usize, fd), s(a.fd), 0);
                         _ = raw(.close, #bit_cast(usize, fd), 0, 0);
                         if (d < 0) return #trunc(i32, -d);
                     }
