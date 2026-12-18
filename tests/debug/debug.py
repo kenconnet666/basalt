@@ -25,9 +25,13 @@ sys.stdout.reconfigure(errors='replace')
 old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
+# BASALT_DEBUG_BACKEND=x64：被调试的程序用自己的后端编（--backend=x64，toolchain.md 第 3 节的 ⑤），看它出的调试信息
+BACKEND = ['--backend=' + os.environ['BASALT_DEBUG_BACKEND']] if os.environ.get('BASALT_DEBUG_BACKEND') else []
+
+
 def build(basalt, rel):
     exe = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0] + ('.exe' if sys.platform == 'win32' else ''))
-    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe] + BACKEND, capture_output=True, text=True, cwd=ROOT)
     if r.returncode:
         sys.exit(f'build of {rel} failed:\n{r.stderr}')
     return r.stdout.strip()
@@ -854,11 +858,15 @@ def main():
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
         before = failed
-        inline_source(basalt)
+        if BACKEND:  # 自己的后端还不内联（@inline(.always) 只是请求，debug 档不内联也对）：看内联帧的几项先跳过
+            print('skip inline frames: the self-hosted backend does not inline yet')
+        else:
+            inline_source(basalt)
         coroutine_debug(basalt, tool)
         if x64:
             object_files(basalt, env['clang'], tool)
-            inline_debug(basalt, env['clang'], tool)
+            if not BACKEND:
+                inline_debug(basalt, env['clang'], tool)
         probe = build(basalt, 'tests/debug/arguments.bsl')
         if sys.platform == 'linux' and x64 and env['target'].endswith('-gnu'):
             elf_runtime(basalt, env['clang'])

@@ -878,11 +878,10 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator) bool 
     }
     for *log in work.bir_logs { io.print(log.items); }
     if (#atomic_load(&work.failed, .acquire)) return false;
-    for r in results {
+    // 自己的后端出的目标文件紧跟在同一个模块的后面：链接的顺序和全走 LLVM 时一样（调试器按名字找函数时先找到排在前面的模块里的）
+    for r, unit in results, [0..) {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
-    }
-    for r in work.x64_objs {
-        if (r) |x| objs.push(al, x);
+        if (unit < work.x64_objs.len) if (work.x64_objs[unit]) |x| objs.push(al, x);
     }
     if (work.x64) x64_summary(work, al);
     return true;

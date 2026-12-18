@@ -4,10 +4,13 @@
 // 记录：u16 长度（不含自己）、u16 种类、内容，补到 4 字节（补的字节是 0xF0 + 还剩几个，同 LF_PAD）。
 import std.core.mem;
 import std.core.testing;
-import std.core.collections.{ArenaList};
+import std.core.collections.{ArenaList, ArenaMap};
 import std.diag.sym.dwarf_write as dw;
 
-pub const Table = struct { bytes: []u8, index: []u32 }; // index：类型表的下标 → CodeView 的类型号
+// index：类型表的下标 → CodeView 的类型号；procs：各函数的 LF_PROCEDURE；refs：类型表的下标 → 引用它的类型（LF_POINTER 的引用模式）
+pub const Table = struct { bytes: []u8, index: []u32, procs: []u32, refs: ArenaMap(u32, u32) };
+// 函数的签名（类型表的下标；ret 是 null 时返回 void）：S_GPROC32 要它（lldb 读 PDB 时没有函数类型的过程不认）
+pub const Sig = struct { ret: ?u32, params: []const u32 };
 
 const lf_pointer: u16 = 0x1002;
 const lf_fieldlist: u16 = 0x1203;
@@ -20,13 +23,24 @@ const lf_enumerate: u16 = 0x1502;
 const t_uquad: u32 = 0x23; // 数组的下标类型（同 LLVM）
 const t_uchar: u32 = 0x20;
 
-pub fn records(arena: *mem.Arena, list: []const dw.Type) Table {
+pub fn records(arena: *mem.Arena, list: []const dw.Type, sigs: []const Sig, refs: []const u32) Table {
     var w = Writer{ .arena, .list, .out = arena.list(u8), .done = mem.alloc(arena.allocator(), u32, list.len), .fwd = mem.alloc(arena.allocator(), u32, list.len) };
     for *d in w.done { d.* = 0; }
     for *d in w.fwd { d.* = 0; }
     w.u32_(4); // CV_SIGNATURE_C13
     for i in [0..list.len) { _ = w.emit(i as u32); }
-    return .{ .bytes = w.out.items(), .index = w.done };
+    const procs = mem.alloc(arena.allocator(), u32, sigs.len);
+    for s, i in sigs, [0..) { procs[i] = w.procedure(s); }
+    var ref_of = arena.map(u32, u32);
+    for r in refs {
+        if (ref_of.contains(r)) continue;
+        const to = w.emit(r);
+        const at = w.begin(lf_pointer);
+        w.u32_(to);
+        w.u32_(0x0c | (1 << 5) | (8 << 13)); // CV_PTR_64、左值引用、8 字节
+        ref_of.put(r, w.end(at));
+    }
+    return .{ .bytes = w.out.items(), .index = w.done, .procs, .refs = ref_of };
 }
 
 const Writer = struct {
@@ -229,6 +243,24 @@ const Writer = struct {
         return self.end(at);
     }
 
+    // LF_ARGLIST（形参的类型）+ LF_PROCEDURE（返回类型、调用约定 near C、形参个数）
+    fn procedure(self: *Writer, s: Sig) u32 {
+        const ret = if (s.ret) |r| self.emit(r) else 0x03;
+        var params = self.arena.list(u32);
+        for p in s.params { params.push(self.emit(p)); }
+        const al = self.begin(0x1201);
+        self.u32_(params.len() as u32);
+        for p in params.items() { self.u32_(p); }
+        const args = self.end(al);
+        const at = self.begin(0x1008);
+        self.u32_(ret);
+        self.u8_(0); // CV_CALL_NEAR_C
+        self.u8_(0);
+        self.u16_(params.len() as u16);
+        self.u32_(args);
+        return self.end(at);
+    }
+
     fn array(self: *Writer, t: dw.Type) u32 {
         const elem = self.emit(t.target);
         const at = self.begin(lf_array);
@@ -253,7 +285,10 @@ test "CodeView 的类型记录" {
         .{ .kind = .enumeration, .name = "E", .size = 4, .target = 0, .enumerators = &es },
         .{ .name = "u256", .size = 32 },
     };
-    const t = records(&arena, &list);
+    const sig = [_]Sig{.{ .ret = 0, .params = &.{ 2, 0 } }};
+    const t = records(&arena, &list, &sig, &.{0});
+    try #expect(t.refs.get(0) != null);
+    try #expect(t.procs.len == 1 and t.procs[0] > t.index[2]);
     try #expect(t.index[0] == 0x74);
     try #expect(t.bytes.len % 4 == 0);
     try #expect(t.index[1] >= 0x1000 and t.index[2] >= 0x1000);

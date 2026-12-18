@@ -66,7 +66,7 @@ pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Fu
     var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
-    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items() });
+    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
 }
 
 const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };
@@ -95,6 +95,9 @@ const Sel = struct {
     term_span: Span = .{}, // 当前块的结尾在源码里的位置（missing_case 的 panic）
     // 调试信息：没有存储的变量（绑定的、形参）各有一个固定的家，每次绑定时值也存一份过去（同 LLVM 那边 debug 档的做法），调试器在这里看
     homes: ArenaMap(*hir.Local, i32),
+    body: u32 = 0, // 函数体（第一个块）的开头
+    ret_type: ?u32 = null, // 签名（调试信息的类型表的下标）
+    param_types: []const u32 = &.{},
     vars: ArenaList(Var),
     last_line: u32 = 0,
     last_file: []const u8 = "",
@@ -258,7 +261,10 @@ const Sel = struct {
             most_local = #max(most_local, local);
         }
         top = #max(top, most_local);
-        if (self.env.debug) top = self.place_homes(src, top);
+        if (self.env.debug) {
+            top = self.place_homes(src, top);
+            self.signature(src);
+        }
         // 块参数平行复制的临时区、调用时聚合实参的副本（basalt 的参数是 noalias 的：各传一份副本，同 bir.native_call）
         var most: u32 = 0;
         for b, bi in f.blocks.items, [0..) {
@@ -361,9 +367,20 @@ const Sel = struct {
         for p, i in src.params, [0..) {
             if (self.homes.get(p)) |h| try self.store_value(Mem.at(.rbp, h), p.ty, entry.params.items[i]);
         }
+        // lambda 抓到的外层变量：它的地址存进它的家（上下文的字段是地址就拿出来，#fn_box 的字段就是值就取字段的地址；同 debug.captured_vars）
+        if (self.captured_context(src)) |ct| {
+            self.get(.r11, entry.params.items[0]);
+            for l, j in src.captured, [0..) {
+                const h = self.homes.get(l) ?? continue;
+                const off = types.field_offset(self.env.layout, ct.data.struct_, j) as i32;
+                if (src.captured_by_value) self.a.lea(.rax, Mem.at(.r11, off)) else self.a.load(.q, .rax, Mem.at(.r11, off));
+                self.a.store(.q, Mem.at(.rbp, h), .rax);
+            }
+        }
         self.blocks = mem.alloc(al, Label, f.blocks.items.len);
         for i in [0..f.blocks.items.len) { self.blocks[i] = self.a.label(); }
         self.exit = self.a.label();
+        self.body = self.a.pos();
         for bb in order {
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
@@ -382,8 +399,8 @@ const Sel = struct {
         }
         self.a.bind(self.exit);
         self.epilogue = self.a.pos();
-        if (self.env.windows) { // Windows 的展开器只认 lea rsp, [帧寄存器 + n]；pop；ret 这样的尾声（不认 leave）
-            self.a.lea(.rsp, Mem.at(.rbp, 0));
+        if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
+            if (self.prologue.stack != 0) self.a.alu_ri(.add, .q, .rsp, self.prologue.stack as i32);
             self.a.pop(.rbp);
         } else self.a.code.push(0xC9); // leave
         self.a.ret();
@@ -411,6 +428,14 @@ const Sel = struct {
             if (k == .none or k == .frame) continue;
             want.push(v.op.bind.local);
         }
+        if (self.captured_context(src)) |ct| {
+            for l, j in src.captured, [0..) {
+                if (j >= ct.data.struct_.fields.items.len or !visible(l) or self.homes.contains(l)) continue;
+                top = mem.align_forward(top + 8, 8) as u32;
+                self.homes.put(l, -(top as i32));
+                self.add_captured(l, -(top as i32));
+            }
+        }
         for l in want.items() {
             if (self.homes.contains(l) or stored.contains(l)) continue;
             const size = #max(self.size_of(l.ty), 1);
@@ -421,6 +446,30 @@ const Sel = struct {
             self.add_var(l, -(top as i32));
         }
         return top;
+    }
+
+    // 函数的签名进调试信息的类型表
+    fn signature(self: *Sel, src: *hir.Function) void {
+        const tt = self.env.module.debug_types(self.env.layout, self.env.error_names(self.env.ctx));
+        const ft = src.ty.!.data.function;
+        if (ft.ret.data != .void_ and ft.ret.data != .noreturn) self.ret_type = tt.of(ft.ret);
+        var ps = self.arena.list(u32);
+        for p in src.params { ps.push(tt.of(p.ty)); }
+        self.param_types = ps.items();
+    }
+
+    // lambda 的上下文（第一个形参指着的结构体）；不是这样的（查询当值的生成器按值传上下文）不管
+    fn captured_context(self: *Sel, src: *hir.Function) ?*Type {
+        if (!self.env.debug or src.captured.len == 0 or src.params.len == 0) return null;
+        const cp = src.params[0].ty;
+        if (cp.data != .pointer or cp.data.pointer.elem.data != .struct_) return null;
+        if (self.kinds[self.f.blocks.items[0].params.items[0]] != .int) return null;
+        return cp.data.pointer.elem;
+    }
+
+    fn add_captured(self: *Sel, l: *hir.Local, offset: i32) void {
+        const ti = self.env.module.debug_types(self.env.layout, self.env.error_names(self.env.ctx)).of(l.ty);
+        self.vars.push(.{ .name = l.name, .type_index = ti, .offset, .param = false, .deref = true });
     }
 
     fn add_var(self: *Sel, l: *hir.Local, offset: i32) void {
