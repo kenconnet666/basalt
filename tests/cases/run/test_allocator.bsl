@@ -1,4 +1,5 @@
 // #test
+// #not: wasm32（wasm32-wasip1 没有线程）
 // #args: --test-threads=1
 // #exit: 1
 // #output: ok   记录扩容、乱序释放和容量溢出

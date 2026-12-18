@@ -1,4 +1,5 @@
 // #release
+// #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // #output: stack pages ok
 // 栈的交接块、向上对齐、保护页是三次独立的加法，算不下的要不到；大小取整到页。Windows 上按需提交：一开始只有最上面那段能写。
 import std.core.co;

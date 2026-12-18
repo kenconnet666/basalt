@@ -1,4 +1,5 @@
 // tasks.parallel_reduce（取代查询写法的 .par()，syntax.md 第 14.1 节）：每块从单位元起各自聚合（块里照常写查询），按块的先后合并——
+// #not: wasm32（wasm32-wasip1 没有线程）
 // 和照顺序算的一样；收集的保序；池子没有线程时就地整段跑
 // #output: sum 166666833333 same true
 // #output: collect 3334 first 0 last 9999 ordered true

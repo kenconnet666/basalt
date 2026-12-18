@@ -1,4 +1,5 @@
 // panic 发生在 import 进来的模块里：位置是那个模块的 .bsl，栈里是它的符号名（入口.路径.函数）
+// #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // #exit: 101
 // #output: panic: index 3 is out of bounds for length 3
 // #output: at tests/cases/run/_modules/geo.bsl:25

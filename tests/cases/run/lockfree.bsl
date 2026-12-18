@@ -1,4 +1,5 @@
 // 无锁结构（std.md 第 2.2.5 节）：MpmcQueue（四个生产者、四个消费者，一个不丢、不重）、SpscRing（顺序不乱）、
+// #not: wasm32（wasm32-wasip1 没有线程）
 // MpscQueue（侵入式，四个生产者一个消费者）、AtomicStack（四个线程抢着弹出、改、压回，节点一个不少）
 // #output: mpmc 40000 sum 799980000 full false empty true
 // #output: spsc 100000 in order true

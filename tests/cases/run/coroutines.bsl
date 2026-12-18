@@ -1,4 +1,5 @@
 // 有栈协程（std.core.co.Coroutine，std.md 第 3.2 节）：普通函数跑在自己的栈上，套几层都能 yield_now() 让出、resume() 接着跑；
+// #not: wasm32（wasm 不能切栈（有栈协程））
 // 取消时让出返回 error.canceled、显式清理；返回值；协程里 resume 别的协程；深的递归（栈够大）；
 // deinit 还挂着的先取消；没开始就 deinit 的不跑；每个协程的浮点寄存器各是各的
 // #output: script: a1 a2 a3 done=false | b1 done=true

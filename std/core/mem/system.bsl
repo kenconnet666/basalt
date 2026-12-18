@@ -5,7 +5,7 @@ pub const system_alloc = bs_sys_alloc;
 pub const system_free = bs_sys_free;
 
 // 系统分配器也是测试分配器的底层，保留 basalt_rt.h 的两个链接名。裸机和 GPU 不链接 C 库。
-const hosted = builtin.os == .windows or builtin.os == .linux or builtin.os == .macos or builtin.os == .android;
+const hosted = builtin.os == .windows or builtin.os == .linux or builtin.os == .macos or builtin.os == .android or builtin.arch == "wasm32"; // wasm32：wasi-libc 的 malloc（按架构名：种子还不认 .wasi）
 const malloc_align = 2 * #size_of(usize);
 // Windows 不经 C 库：进程堆（toolchain.md 第 3 节的 ④）。消毒器的构建照旧 malloc：ASan 只拦 malloc 这一族
 const heap = builtin.os == .windows and builtin.sanitize == .none;

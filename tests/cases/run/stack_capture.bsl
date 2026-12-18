@@ -1,4 +1,5 @@
 // #release
+// #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // #output: capture ok
 // 同一层两次取栈，第二次跳过当前帧，第一项应是同一调用者的返回地址。
 import std.io;

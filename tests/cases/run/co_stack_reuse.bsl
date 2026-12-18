@@ -1,4 +1,5 @@
 // #release
+// #not: wasm32（wasm 不能切栈（有栈协程））
 // #output: stack reuse ok
 // 同一线程连续运行、取消和嵌套时，回收的栈可以复用，仍然存活的栈不能被借走。
 import builtin;

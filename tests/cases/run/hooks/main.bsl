@@ -1,4 +1,5 @@
 // 钩子（std.md 第 9 节）：包里的 C / C++ 经 basalt_std.h / basalt_std.hpp 用 std 的分配器、锁、线程、任务池。
+// #not: wasm32（wasm 上没有 C 编译器、动态库、保证的尾调用）
 // 假装的 C++ 库（minilib）只认它自己的钩子，接线文件（wire.cpp）填上 bs_c_malloc / 任务池 / bs::mutex；
 // STL 容器、pmr 走 basalt 这边给的数分配的分配器，回来以后数得出分配过、而且都放回了
 // #not: musl（musl 的目标没有 C++ 的标准库）

@@ -1,4 +1,5 @@
 // return #tail f(x)：保证尾调用（musttail），debug 档也不长栈——一千万层的互相递归照样跑完（不是尾调用的话栈早爆了）；
+// #not: wasm32（wasm 上没有 C 编译器、动态库、保证的尾调用）
 // 解释器那样每条指令一个处理函数、尾调用下一条的（直接调，或者经 *fn 的分派表）；#prefetch 只是提示，不改结果
 // #not: powerpc64le, mips64el（经 *fn 的 #tail 在 powerpc64le 上做不到：调完要恢复 TOC；MIPS 上 LLVM 不做尾调用；检查器报 S033）
 // #output: even true odd false
