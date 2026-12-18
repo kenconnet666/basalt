@@ -15,7 +15,7 @@ import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
 import basalt.platform.target as platform;
 import basalt.abi.cconv;
-import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label};
+import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import .object.{Module, Prologue, Line, Var, Save};
 import .regalloc;
 import .scalarize;
@@ -40,6 +40,7 @@ pub const Env = struct {
     error_names: *fn (*anyopaque) []const []const u8, // 按编号的错误名（调试信息里错误集的枚举）
     cconv: cconv.Cx, // C 的调用约定的分类（abi/cconv.bsl，不碰 LLVM）：照它放寄存器、栈
     error_cstrings: *fn (*anyopaque) []const u8, // 按编号的错误名（C 字符串）的表的符号名（#expect 比错误时打名字）
+    cpu_features: []const []const u8 = &.{}, // 目标 CPU 档一定有的特性（platform.Cpu：fma 这些能直接用指令）
 };
 
 pub const Where = struct { file: []const u8, line: u32 };
@@ -1381,6 +1382,45 @@ pub const Sel = struct {
         }
     }
 
+    // 目标 CPU 档一定有这个特性
+    fn has_feature(self: *const Sel, name: []const u8) bool {
+        for f in self.env.cpu_features {
+            if (f == name) return true;
+        }
+        return false;
+    }
+
+    // #clmul（同 llvm.clmul：无进位乘的低 N 位）：64 位以内的一条 pclmulqdq 取低 64 位；128 位的低 128 位 =
+    // a低·b低 ^ ((a低·b高 ^ a高·b低) << 64)（两段在内存里挨着：Linux 成对的两格、Windows 的存储）
+    fn clmul(self: *Sel, id: ir.Id, args: []const ir.Id) !void {
+        if (self.kinds[id] == .int) {
+            self.get(.rax, args[0]);
+            self.get(.rcx, args[1]);
+            self.a.gpr_to_xmm(.q, .xmm0, .rax);
+            self.a.gpr_to_xmm(.q, .xmm1, .rcx);
+            self.a.pclmulqdq(.xmm0, .xmm1, 0);
+            self.a.xmm_to_gpr(.q, .rax, .xmm0);
+            const k = self.kinds[id].int;
+            self.extend(.rax, k.bits, k.signed);
+            self.put(id, .rax);
+            return;
+        }
+        if (!exactly_128(self, id)) return self.no("clmul width");
+        const a = if (self.kinds[args[0]] == .agg) self.storage(args[0]) else self.cell(args[0], 0);
+        const b = if (self.kinds[args[1]] == .agg) self.storage(args[1]) else self.cell(args[1], 0);
+        self.a.movdqu_load(.xmm0, a);
+        self.a.movdqu_load(.xmm1, b);
+        self.a.fmov(.xmm2, .xmm0);
+        self.a.pclmulqdq(.xmm2, .xmm1, 0x00); // a低·b低
+        self.a.fmov(.xmm3, .xmm0);
+        self.a.pclmulqdq(.xmm3, .xmm1, 0x10); // a低·b高
+        self.a.pclmulqdq(.xmm0, .xmm1, 0x01); // a高·b低
+        self.a.pxor(.xmm3, .xmm0);
+        self.a.pslldq(.xmm3, 8);
+        self.a.pxor(.xmm2, .xmm3);
+        self.a.movdqu_store(if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0), .xmm2);
+    }
+
     // 同样大小的值之间（#bit_cast）：位模式原样（结果是整数时按它的符号规整）
     fn bit_cast(self: *Sel, id: ir.Id, x: ir.Id) !void {
         const fk = self.kinds[x];
@@ -1411,6 +1451,25 @@ pub const Sel = struct {
                 self.copy(id, c.args[0]);
             },
             .breakpoint => self.a.int3(), // 同 llvm.debugtrap
+            .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => { // AES-NI（同 LLVM：直接用指令，std 先查过 CPU）
+                self.a.movdqu_load(.xmm0, self.storage(c.args[0]));
+                switch (c.op) {
+                    .aes_inv_mix => self.a.aes(.imc, .xmm0, .xmm0),
+                    .aes_keygen_assist => self.a.aeskeygenassist(.xmm0, .xmm0, #trunc(u8, #bit_cast(u512, c.consts[1] ?? return self.no("aes_keygen_assist round constant")))),
+                    else => {
+                        self.a.movdqu_load(.xmm1, self.storage(c.args[1]));
+                        const op: AesOp = switch (c.op) {
+                            .aes_round => .enc,
+                            .aes_last_round => .enc_last,
+                            .aes_inv_round => .dec,
+                            else => .dec_last,
+                        };
+                        self.a.aes(op, .xmm0, .xmm1);
+                    },
+                }
+                self.a.movdqu_store(self.storage(id), .xmm0);
+            },
+            .clmul => try self.clmul(id, c.args),
             .read_mxcsr => { // 经临时区（块参数的平行复制才用它，这时空着）
                 self.a.stmxcsr(self.frame_at(self.temp));
                 self.a.load(.d, .rax, self.frame_at(self.temp));
@@ -2668,6 +2727,14 @@ pub const Sel = struct {
     fn float_numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
         const d = self.kinds[args[0]].float.double;
         switch (op) {
+            .fma => { // a * b + c 只舍入一次：CPU 档有 FMA 才用指令（同 LLVM：没有时它调 C 库的 fma）
+                if (!self.has_feature("fma")) return self.no("fma without the fma feature");
+                self.a.fload(d, .xmm0, self.cell(args[0], 0));
+                self.a.fload(d, .xmm1, self.cell(args[1], 0));
+                self.a.fload(d, .xmm2, self.cell(args[2], 0));
+                self.a.vfmadd213(d, .xmm0, .xmm1, .xmm2);
+                self.a.fstore(d, self.cell(id, 0), .xmm0);
+            },
             .sqrt => {
                 self.a.fload(d, .xmm0, self.cell(args[0], 0));
                 self.a.farith(.sqrt, d, .xmm0, .xmm0);
