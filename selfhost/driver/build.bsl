@@ -581,10 +581,13 @@ const Builder = struct {
         }
         // 自己的链接器：x86_64 的 Linux（ELF）、Windows（PE 和 PDB）上不链 C 库、没有别的链接参数（C 的库、ThinLTO、消毒器这些都会加参数）的程序；
         // 别的照旧 lld，--linker=lld 只用 lld
-        const plain = !opts.lld_only and opts.target.arch == .x86_64 and self.p.nocrt and link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
+        const simple = !opts.lld_only and opts.target.arch == .x86_64 and link_args.items.len == 0 and opts.preload.len == 0 and !opts.hot;
+        const plain = simple and self.p.nocrt;
         const own_elf = plain and opts.target.os == .linux and !opts.target.is_musl();
         const own_pe = plain and opts.target.is_windows();
-        const own_link = own_elf or own_pe;
+        // 只链 glibc 的（直接调 C 库的、载动态库的；没有 C 的源码、库）：自己的链接器动态链这台机器上的 libc.so.6、libm.so.6（不要开发包）
+        const glibc = if (simple and !self.p.nocrt and !self.p.c_code and opts.target.os == .linux and !opts.target.is_musl() and builtin.os == .linux) glibc_libs(al) else null;
+        const own_link = own_elf or own_pe or glibc != null;
         var stamp_args: RawList([]const u8) = .{};
         defer stamp_args.deinit(al);
         stamp_args.append_slice(al, link_args.items);
@@ -614,7 +617,7 @@ const Builder = struct {
                 const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
                 const pdb_path = io.path.absolute(al, fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb")) catch fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb"); // RSDS 里写全路径（同 lld）
                 const dlls = if (own_pe) system_dlls(al) else &.{};
-                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, .{}, &why);
+                const result = if (own_pe) pe_link.link(al, self.objs.items, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, self.tc) else &.{}, .dlls, .pdb = pdb_path }, &why) else elf_link.link(al, self.objs.items, exe, if (glibc) |libs| .{ .libs, .libc_start = true } else .{}, &why);
                 if (result) |_| {
                     linked = true;
                 } else |e| {
@@ -1899,6 +1902,21 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
+// 这台机器上 glibc 的共享库（运行时的那份，不要开发包）：libc.so.6、libm.so.6，和 gcc 的 libgcc_s.so.1（std 的栈回溯调 _Unwind_Backtrace；
+// 基本系统都带），按 Debian / Ubuntu 的多架构目录、Fedora 这些的 lib64 找
+fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
+    for dir in ([_][]const u8{ "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64" }) {
+        var libs: [3][]const u8 = undefined;
+        var ok = true;
+        for name, i in ([_][]const u8{ "libc.so.6", "libm.so.6", "libgcc_s.so.1" }), [0..) {
+            libs[i] = fmt.alloc_print(al, $"{dir}/{name}");
+            if (!io.exists(io.blocking(), libs[i])) ok = false;
+        }
+        if (ok) return mem.dupe(al, []const u8, &libs);
+    }
+    return null;
+}
+
 // wasm：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld），栈 1 MiB（同 Rust 的 wasm 目标）。
 // wasm32-wasi 链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；wasm64 是裸的：入口是 std.wasm 的 _start，
 // 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）

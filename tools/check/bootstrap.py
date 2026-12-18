@@ -1,6 +1,6 @@
 """独立自举（toolchain.md 的 ⑦）：没有 clang、没有 LLVM、没有 basalt.dll 的环境里，拿给定的编译器（种子）编 selfhost（debug 档，自己的后端和链接器）出第一级，
 第一级按 release 档（--backend=x64）编出第二级，第二级、第三级再各编一遍：第三级和第四级逐字节一样，第四级编得出、跑得起程序。
-用法：python tools/check/bootstrap.py <种子编译器（basalt-core）> [仓库的根]（build.ps1 -Test 里跑；Linux 上编译器要动态链 glibc，等自己的链接器做了动态链接再加进 build.sh）"""
+用法：python tools/check/bootstrap.py <种子编译器（basalt-core）> [仓库的根]（build.ps1 -Test、build.sh --test 在 x86_64 上跑）"""
 import os, shutil, subprocess, sys, tempfile, time, hashlib
 from pathlib import Path
 
