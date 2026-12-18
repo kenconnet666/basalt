@@ -249,6 +249,8 @@ pub const Linker = struct {
         if (n == ".tbss" or n.starts_with(".tbss.")) return ".tbss";
         if (n == ".data" or n.starts_with(".data.")) return ".data";
         if (n == ".bss" or n.starts_with(".bss.")) return ".bss";
+        // 构造函数表：动态链接时 libc 按 DT_INIT_ARRAY 调（dynamic.bsl）；静态的没有调它的启动代码
+        if (s.kind == 14 and self.dyn != null) return ".init_array";
         // 别的（@section 写的名字）：自成一节，按标志放进可执行 / 可写 / 只读的段；线程局部的、要启动代码跑的（.init_array 这些）不认
         if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16) return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
         return n;

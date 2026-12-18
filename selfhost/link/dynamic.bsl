@@ -272,6 +272,7 @@ pub fn add_outs(l: *Linker) void {
     _ = l.out_of(".rela.dyn", sht_rela, shf_alloc, .r);
     _ = l.out_of(".plt", sht_progbits, shf_alloc | shf_exec, .x);
     _ = l.out_of(".dynamic", sht_dynamic, shf_alloc | shf_write, .relro);
+    _ = l.out_of(".init_array", 14, shf_alloc | shf_write, .relro); // 构造函数表（DT_INIT_ARRAY）
     _ = l.out_of(".dynbss", sht_nobits, shf_alloc | shf_write, .rw);
 }
 
@@ -306,7 +307,7 @@ pub fn size(l: *Linker, d: *Dyn) void {
     }
     var copies: u64 = 0;
     for imp in d.imports.items() { if (imp.copy) copies += 1; }
-    d.dynamic_count = (d.dsos.len() + 14) as u32; // DT_NEEDED……、HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1、VERSYM、VERNEED、VERNEEDNUM、NULL（多留一格）
+    d.dynamic_count = (d.dsos.len() + 16) as u32; // DT_NEEDED……、HASH、STRTAB、SYMTAB、STRSZ、SYMENT、RELA、RELASZ、RELAENT、DEBUG、FLAGS、FLAGS_1、VERSYM、VERNEED、VERNEEDNUM、INIT_ARRAY、INIT_ARRAYSZ、NULL
     // 名字（导入、版本）要在算 .dynstr 的大小以前放好：emit 照同样的先后找
     for imp in d.imports.items() {
         str.append_slice(imp.name);
@@ -487,6 +488,11 @@ pub fn emit(l: *Linker, d: *Dyn, buf: []u8) void {
     put(21, 0); // DT_DEBUG：调试器经它找 r_debug
     put(30, 8); // DT_FLAGS：DF_BIND_NOW
     put(0x6ffffffb, 1); // DT_FLAGS_1：DF_1_NOW
+    const ia = out(l, ".init_array").*;
+    if (ia.size != 0) {
+        put(25, ia.addr); // DT_INIT_ARRAY
+        put(27, ia.size); // DT_INIT_ARRAYSZ
+    }
     put(0x6ffffff0, vers.addr); // DT_VERSYM
     if (groups != 0) {
         put(0x6ffffffe, vr.addr); // DT_VERNEED

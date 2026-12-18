@@ -1599,9 +1599,16 @@ pub const Program = struct {
             if (self.c_code or pk.libc) self.nocrt = false;
             if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
         }
-        if (!self.nocrt) return true;
+        if (!self.nocrt) {
+            // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
+            if (self.hosted_runtime and self.target.arch == .x86_64 and self.target.os == .linux and !self.target.is_musl()) {
+                if (!self.native_leaf("crt", "cpu_model.bsl") or !self.native_leaf("crt", "glibc.bsl")) return false;
+            }
+            return true;
+        }
         if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
         if (!self.native_leaf("crt", "libc.bsl")) return false;
+        if (!self.native_leaf("crt", "cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读

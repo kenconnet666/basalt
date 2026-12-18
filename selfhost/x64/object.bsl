@@ -347,7 +347,7 @@ pub const Module = struct {
                 .relro, .data, .bss => 3,
                 .tdata, .tbss => 0x403,
             } | (if (d.comdat != null) 0x200 else 0);
-            data_index[k] = add_section(&secs, .{ .name = d.name, .body = d.bytes.items(), .kind = if (d.zero()) 8 else 1, .flags, .alignment = d.alignment, .size = d.size });
+            data_index[k] = add_section(&secs, .{ .name = d.name, .body = d.bytes.items(), .kind = section_kind(d.name, d.zero()), .flags, .alignment = d.alignment, .size = d.size });
         }
         // 调试信息（DWARF 5：行号表、函数）：dw 记下要重定位的字段
         var dwarf: ?dw.Sections = null;
@@ -1121,6 +1121,13 @@ const CoffSection = struct {
         return if (self.body.len == 0) #trunc(u32, self.size) else self.body.len as u32;
     }
 };
+
+// ELF 数据节的类型：全 0 的 NOBITS；构造、析构函数表（@section(".init_array") 这些）照 LLVM 给 INIT_ARRAY / FINI_ARRAY（链接器按类型认，类型不一样不合并）
+fn section_kind(name: []const u8, zero: bool) u32 {
+    if (name == ".init_array" or name.starts_with(".init_array.")) return 14;
+    if (name == ".fini_array" or name.starts_with(".fini_array.")) return 15;
+    return if (zero) 8 else 1;
+}
 
 fn coff_reloc(o: *Buf, at: u32, sym: u32, kind: u16) void {
     o.dword(at);
