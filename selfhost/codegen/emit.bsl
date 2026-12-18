@@ -31,6 +31,11 @@ import .llvm;
 import .cabi;
 import .debug;
 import .bir;
+import ..bir.ir as birir;
+import ..bir.lower as birlower;
+import ..bir.verify as birverify;
+import ..x64.object as x64object;
+import ..x64.select as x64select;
 import .intrinsics;
 import .coverage;
 import ..platform;
@@ -185,6 +190,32 @@ pub const FnInfo = struct {
     c: ?*cabi.Lower = null, // extern 的 C 函数：按 C 的约定调
 };
 
+const X64Fn = struct { func: *llvm.Value, external: bool };
+
+// 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
+fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
+    const e = ctx as *Emitter;
+    if (f.is_export and !f.naked and !f.is_extern) return fmt.alloc_print(e.names.allocator(), $"{f.symbol}.impl");
+    return f.symbol;
+}
+
+fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
+    const e = ctx as *Emitter;
+    _ = e.global(g); // 定义它（模块的全局变量都先建好了；别的模块的给个声明）
+    return g.symbol;
+}
+
+fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
+    const e = ctx as *Emitter;
+    return e.error_code(name);
+}
+
+fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
+    const e = ctx as *Emitter;
+    const file = if (s.unit < e.w.prog.units.items.len) e.w.prog.units.items[s.unit].path else "?";
+    return .{ .file, .line = e.line(s) };
+}
+
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
 
 pub const Options = struct {
@@ -199,6 +230,7 @@ pub const Options = struct {
     fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
     coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
     hot: bool = false, // run --hot：函数入口留补丁位、可变全局变量外部可见（函数优化完再改成外部可见：target.expose_hot）
+    x64: ?*x64object.Module = null, // --backend=x64：先试自己的后端（selfhost/x64），收得了的函数这里只留声明
 };
 
 pub const Emitter = struct {
@@ -214,6 +246,9 @@ pub const Emitter = struct {
     fns: HashMap(*hir.Function, FnInfo) = .{},
     named: HashMap(*Type, *llvm.Type) = .{}, // 结构体、联合的命名类型
     slots: HashMap(*Type, []u32) = .{}, // 有 @align 的结构体：字段 → IR 里的元素下标
+    x64_count: u32 = 0, // --backend=x64：自己的后端收了的函数
+    x64_reasons: RawList([]const u8) = .{}, // 退回 LLVM 的原因（每个函数一条）
+    x64_fns: RawList(X64Fn) = .{}, // 自己的后端收了的函数（顺序同 x64object.Module 里的）
     globals: HashMap(*hir.Global, *llvm.Value) = .{},
     strings: HashMap([]const u8, *llvm.Value) = .{},
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
@@ -1747,6 +1782,9 @@ pub const Emitter = struct {
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
         const info = self.declare(f).*;
+        if (self.opts.x64) |xm| {
+            if (self.define_x64(xm, f, info)) return;
+        }
         self.func = info.func;
         self.cur = f;
         if (self.opts.hot and !f.naked) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），std.diag.hot 的 jump 改
@@ -1796,6 +1834,66 @@ pub const Emitter = struct {
         self.low_align.clear();
         self.func = null;
         self.cur = null;
+    }
+
+    // 自己的后端（toolchain.md 第 3 节的 ⑤）：HIR → BIR → x86-64 的机器码进 xm；收不了的记下原因、照旧走 LLVM
+    fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
+        if (f.naked or f.is_extern) return false;
+        // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
+        if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| {
+            if (f.symbol.index_of(only) == null) return false;
+        }
+        if (process.env_var(self.names.allocator(), "BASALT_X64_SKIP") catch null) |skip| {
+            if (f.symbol.index_of(skip) != null) return false;
+        }
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        var note: []const u8 = "";
+        const bf = birlower.lower(al, f, self.w.types, self.opts.checks, &note, self.cov != null) catch {
+            self.x64_fallback("BIR");
+            return false;
+        };
+        var culprit: ?birir.Id = null;
+        const order = birverify.verify(&bf, &culprit) catch {
+            self.x64_fallback("BIR");
+            return false;
+        };
+        var why: []const u8 = "";
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .where = x64_where };
+        const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
+        x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
+            self.x64_fallback(why);
+            return false;
+        };
+        self.x64_count += 1;
+        if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln($"x64: {f.symbol}");
+        self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
+        self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
+        return true;
+    }
+
+    // 一个模块生成完：自己的后端调了的 LLVM 那边的内部函数改成外部可见（hidden）；自己的函数里哪些要全局、哪些死了（object.finish）
+    pub fn finish_x64(self: *Emitter, xm: *x64object.Module) void {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        for name in xm.undefined_names() {
+            const z = self.z(name);
+            const v = self.api.get_named_function(self.m, z) ?? self.api.get_named_global(self.m, z) ?? continue;
+            if (self.api.is_declaration(v) != 0) continue;
+            const l = self.api.get_linkage(v);
+            if (l == .internal or l == .private) {
+                self.api.set_linkage(v, .external);
+                self.own_symbol(v);
+            }
+        }
+        const roots = mem.alloc(arena.allocator(), bool, self.x64_fns.items.len);
+        for x, i in self.x64_fns.items, [0..) { roots[i] = x.external or self.api.get_first_use(x.func) != null; }
+        xm.finish(roots);
+    }
+
+    fn x64_fallback(self: *Emitter, why: []const u8) void {
+        self.x64_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
     }
 
     fn param_slot(self: *Emitter, p: *hir.Local, v: Val) *llvm.Value {

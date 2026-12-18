@@ -229,9 +229,8 @@
 | | 第六阶段　优化和新目标 | ⬜ | 按实测逐项决定优化及后续架构，保留 LLVM、clang 选择。 |
 | | 剩下的顺序 | 🟡 | 用户 2026-12-17 定（照推荐）：① BIR 成为默认路径 → ② C 的调用约定和 LLVM 脱钩（已经用 basalt 算，结果还是 LLVM 的类型）→ ③ 运行时的 C 改成 basalt → ④ 去掉 C 库 → ⑤ x86_64 后端（debug 档先切）→ ⑥ 自己的链接器 → ⑦ 干净环境独立自举；终点只剩机器码和系统接口。①②③ 在不同的工作树并行做，各自测过后合进主线、主分支跑一次全量 CI。每步怎么做、做完的标准见 [toolchain.md 第 3 节](toolchain.md#剩下的顺序用户-2026-12-17-定照推荐)。
 进度（2026-12-17）：① ✅ BIR 是唯一的路径（HIR 直接出 LLVM IR 的 stmts / exprs 删了，`test-cases --bir` 去掉）；② ✅ `cabi` 用中立的 `Coerce` 模型，只在出 IR 时换成 LLVM 的类型；
-③ 🟡 panic、退出、崩溃处理（Windows 用系统的 `RtlVirtualUnwind`，不再链 DbgHelp；POSIX 的 `sigaction` 和信号上下文按系统 / 架构 / C 库列表）、
-各架构的有栈协程切换、aarch64 的 CPU 特性、热重载线程（`std.diag.hot`，`builtin.hot`，种子 `seed-2026-12-17c`）都挪进了 std，C 运行时只剩
-认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化（下一步：`Target.symbolizable()` 打开 macOS 的 Mach-O / dSYM、s390x 的大端 DWARF，在 ports 的工作树经 GitHub CI 验证）。
+③ ✅ panic、退出、崩溃处理（Windows 用系统的 `RtlVirtualUnwind`，不再链 DbgHelp；POSIX 的 `sigaction` 和信号上下文按系统 / 架构 / C 库列表）、
+各架构的有栈协程切换、aarch64 的 CPU 特性、热重载线程（`std.diag.hot`，`builtin.hot`，种子 `seed-2026-12-17c`）都挪进了 std；libbacktrace 删了（macOS、s390x 也用 std.diag.sym 符号化）。
 ④ 🟡（2026-12-17 起，工作树 `basalt-syntax` 的分支 `nocrt/windows`，先 Windows）：盘点（`threads.bsl` 的 `--objects` 去掉自己定义的）Windows 要 58 个外部符号，
 C 库 / 编译器运行时的约 20 个：`malloc` 这一族、`fwrite` 这一族、`mem*`、`_time64`、`_exit` / `abort`、`___chkstk_ms`、`__main`、`_tls_index`、入口；Linux 要 53 个（另有 `pthread_*`、`__tls_get_addr`、
 `dl_iterate_phdr`、`_Unwind_*`）。做法：第一步 ✅ std 不直接调 C 库（Windows 的系统分配走进程堆、标准流读写句柄、时间用 Win32、退出用 TerminateProcess）；
@@ -249,6 +248,12 @@ pthread（`clone` + 栈、TLS、Thread 一段映射，CHILD_CLEARTID 等结束�
 编译器自己（载 LLVM）和 std.gpu（载 Vulkan）写了 `dlopen`。不链 C 库时 f80 / f128 的数学函数编译时报错（提示 `"libc"`）。
 剩下：Windows ARM64、别的 Linux 架构（系统调用号、TLS 布局，CI 上验证）、macOS（libSystem 是系统接口，留着）；f80 / f128 的数学函数用 basalt 写（x87 的指令、四精度的 libm）；
 `getaddrinfo` 的 DNS 查询；`malloc` 按线程缓存（现在一把全局的锁）。
+⑤ 🟡（2026-12-17 起，分支 `backend/x64`；做法自己定的）：BIR 直接出 x86-64 机器码，代码在 `selfhost/x64/`——`encode.bsl` 指令编码 ✅（82 条向量对着 clang）、
+`select.bsl` 选指令（值都放栈槽：每个 BIR 值一个槽，运算时搬进固定的几个寄存器；先这样做对，线性扫描的寄存器分配以后加）、`object.bsl` 一个模块的目标文件
+（函数、只读数据、符号、重定位、`.eh_frame` / `.pdata`，写成 ELF / COFF）。和 LLVM **按函数混用**：`--backend=x64`（debug 档、x86_64）时 `emit.define` 先试自己的后端，
+收得了的函数 LLVM 那边只留声明、链接时找自己的目标文件，收不了的照旧走 LLVM（同 BIR 的做法：用例统计退回的函数和原因，补齐到没有退回再改成默认）。
+调用约定照 `emit.lower_fn`（标量直接传、成对的拆成两个、聚合传地址、大的返回走 sret，按 LLVM 把这些类型降到 SysV / Win64 的规则）；debug 档的检查照 `ops.bsl`（溢出调 `bs_panic`）。
+接着：调试信息（行号、变量：`selfhost/object` 的 DWARF / CodeView 写出器）、聚合值、浮点、原子、内联汇编、向量；用例和 selfhost 全收以后 debug 档默认走它。
 临时：`runtime/basalt_rt.c` 留成空文件给旧种子（它们的驱动链接时要找到、编它），下一版种子发了以后删。顺手修了：LLVM 报的错（后端、内联汇编）以前只印到进程的 stderr、构建照样成功（常驻进程里看不见），改成算模块的错；JIT 测试的运行时目标文件缓存键带上源码内容 |
 | | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |

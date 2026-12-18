@@ -361,6 +361,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             pass.push(a, x);
         } else if (x == "--bir" and what == "build") {
             opts.bir = true;
+        } else if (x == "--backend=x64") { // 自己的 x86-64 后端（toolchain.md 第 3 节的 ⑤，还在做）：debug 档按函数先试它
+            opts.x64 = true;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
         } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法

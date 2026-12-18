@@ -1,0 +1,1195 @@
+// BIR → x86-64 的机器码（toolchain.md 第 3 节的 ⑤）。先求对：每个 BIR 值一个栈槽——标量 8 字节、成对的（切片、标量的可选值和
+// 错误联合、接口、Fn）两个 8 字节的格，格里是按类型的符号零扩展 / 符号扩展到 64 位的值；局部变量的存储（BIR 的 slot）按类型的布局另占一块。
+// 一条指令把操作数搬进 rax、rcx、rdx 这几个调用方保存的寄存器算完再写回槽。整数运算都按 64 位做，窄的再看装不装得下
+// （debug 档的检查，消息和运行时的调用同 codegen/ops.bsl：溢出、除以零、移位量调 bs_panic，下标、切片调 bs_panic_index / bs_panic_slice）。
+// 帧：push rbp；mov rbp, rsp；sub rsp, N。槽在 rbp 下面，出参区在栈底（Windows 另有 32 字节的影子区）；panic 的那几段放在函数末尾、
+// 尾声之前（展开信息只要描述一种帧，object.bsl）。调用约定照 emit.lower_fn：标量一个参数、成对的两个、返回的成对的在 rax、rdx。
+// 收不了的（还没做的类型、运算）返回 error.unsupported，原因写进 why：这个函数照旧走 LLVM（emit.define_x64）。
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{ArenaList};
+import ..bir.ir;
+import ..sema.hir;
+import ..sema.types;
+import ..sema.types.{Type};
+import ..sema.checker.{Span};
+import ..platform;
+import .encode.{Asm, Reg, Mem, Cond, Width, Label};
+import .object.{Module, Prologue, Line};
+
+// 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
+pub const Env = struct {
+    module: *Module,
+    windows: bool,
+    checks: bool,
+    layout: *const platform.Layout,
+    ctx: *anyopaque,
+    callee_name: *fn (*anyopaque, *hir.Function) []const u8, // 调这个函数用的符号名（export 的体是 名字.impl）
+    global_name: *fn (*anyopaque, *hir.Global) []const u8, // 全局变量的符号名（LLVM 那边按它定义）
+    error_code: *fn (*anyopaque, []const u8) u16,
+    where: *fn (*anyopaque, Span) Where,
+};
+
+pub const Where = struct { file: []const u8, line: u32 };
+
+// 值在槽里的样子
+const Kind = union(enum) {
+    none, // void、noreturn、没有值的指令：没有槽
+    int: Int, // 整数、枚举、bool（1 位无符号）、指针（64 位无符号）、错误编号（u16）
+    pair: Pair, // 两个格（emit.cat 的 pair）
+    frame: Frame, // 局部变量的存储（BIR 的 slot）：值是它的地址
+};
+
+const Int = struct { bits: u32, signed: bool };
+const Pair = struct { a: Int, b: Int, a_ty: *Type, b_ty: *Type }; // 两个格各自在内存里的类型（读写内存时按它们的布局）
+const Frame = struct { size: u32, alignment: u32 };
+
+const ptr_int = Int{ .bits = 64, .signed = false };
+const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
+const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
+
+pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
+    var s = Sel{ .arena, .env, .f, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line) };
+    try s.run(src, order);
+    const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
+    env.module.add(name, global, &s.a, s.prologue, s.epilogue, .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
+}
+
+const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };
+const PanicKind = enum { plain, index, slice }; // bs_panic；bs_panic_index(i, len)、bs_panic_slice(lo, hi, len)：参数先放好在 r10、r11、rax
+
+const Sel = struct {
+    arena: *mem.Arena,
+    env: Env,
+    f: *const ir.Function,
+    src: *hir.Function,
+    a: Asm,
+    why: *[]const u8,
+    slots: []i32 = &.{}, // 值的槽（相对 rbp；0 是没有）；frame 的是存储的起点
+    kinds: []Kind = &.{},
+    blocks: []Label = &.{},
+    panics: ArenaList(Panic) = undefined,
+    frame: u32 = 0,
+    outgoing: u32 = 0,
+    temp: i32 = 0, // 块参数平行复制的临时区的起点（相对 rbp）
+    prologue: Prologue = undefined,
+    epilogue: u32 = 0,
+    exit: Label = 0,
+    rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
+    last_line: u32 = 0,
+    last_file: []const u8 = "",
+
+    // 从这里起的机器码是 span 那一行的（和上一行一样就不记）
+    fn mark(self: *Sel, span: Span) void {
+        if (span.begin == 0 and span.end == 0) return;
+        const w = self.env.where (self.env.ctx, span);
+        if (w.line == 0 or (w.line == self.last_line and w.file == self.last_file)) return;
+        self.last_line = w.line;
+        self.last_file = w.file;
+        self.rows.push(.{ .offset = self.a.pos(), .file = w.file, .line = w.line });
+    }
+
+    fn no(self: *Sel, what: []const u8) anyerror {
+        self.why.* = what;
+        return error.unsupported;
+    }
+
+    fn no_op(self: *Sel, op: []const u8) anyerror {
+        self.why.* = fmt.alloc_print(self.arena.allocator(), $"op {op}");
+        return error.unsupported;
+    }
+
+    fn size_of(self: *Sel, t: *Type) u32 {
+        return types.type_size(self.env.layout, t) as u32;
+    }
+
+    fn align_of(self: *Sel, t: *Type) u32 {
+        return types.type_align(self.env.layout, t) as u32;
+    }
+
+    fn int_kind(self: *Sel, t: *Type) !Int {
+        switch (t.data) {
+            .bool_ => return .{ .bits = 1, .signed = false },
+            .pointer => return ptr_int,
+            .error_set => return .{ .bits = 16, .signed = false },
+            .int, .enum_ => {
+                const info = types.int_repr(t).!.data.int;
+                if (info.bits > 64) return self.no("integer wider than 64 bits");
+                return .{ .bits = info.bits, .signed = info.is_signed };
+            },
+            .optional => |e| {
+                if (e.data == .pointer) return ptr_int;
+                return self.no("type");
+            },
+            .error_union => |u| {
+                if (u.payload.data == .void_) return .{ .bits = 16, .signed = false };
+                return self.no("type");
+            },
+            .struct_ => |s| {
+                const bt = s.backing ?? return self.no("struct");
+                return self.int_kind(bt);
+            },
+            else => return self.no("type"),
+        }
+    }
+
+    fn kind_of(self: *Sel, t: *Type) !Kind {
+        switch (t.data) {
+            .void_, .noreturn => return .none,
+            .slice => return .{ .pair = .{ .a = ptr_int, .b = ptr_int, .a_ty = t, .b_ty = t } },
+            .interface_, .closure => return .{ .pair = .{ .a = ptr_int, .b = ptr_int, .a_ty = t, .b_ty = t } },
+            .optional => |e| {
+                if (e.data == .pointer) return .{ .int = ptr_int };
+                const k = self.int_kind(e) catch return self.no("optional payload");
+                return .{ .pair = .{ .a = k, .b = .{ .bits = 1, .signed = false }, .a_ty = e, .b_ty = t } };
+            },
+            .error_union => |u| {
+                if (u.payload.data == .void_) return .{ .int = .{ .bits = 16, .signed = false } };
+                const k = self.int_kind(u.payload) catch return self.no("error union payload");
+                return .{ .pair = .{ .a = k, .b = .{ .bits = 16, .signed = false }, .a_ty = u.payload, .b_ty = t } };
+            },
+            else => return .{ .int = try self.int_kind(t) },
+        }
+    }
+
+    fn cells(k: Kind) u32 {
+        return switch (k) {
+            .int => 1,
+            .pair => 2,
+            else => 0,
+        };
+    }
+
+    fn run(self: *Sel, src: *hir.Function, order: []const ir.Id) !void {
+        const al = self.arena.allocator();
+        const f = self.f;
+        if (src.naked or src.is_extern) return self.no("naked / extern");
+        const n = f.values.items.len;
+        self.slots = mem.alloc(al, i32, n);
+        self.kinds = mem.alloc(al, Kind, n);
+        self.panics = self.arena.list(Panic);
+        var top: u32 = 0;
+        for v, i in f.values.items, [0..) {
+            self.slots[i] = 0;
+            switch (v.op) {
+                .slot => { // 局部变量的存储：按类型的大小、对齐另占一块
+                    const size = #max(self.size_of(v.ty), 1);
+                    const alignment = #max(self.align_of(v.ty), 1);
+                    if (alignment > 16) return self.no("over-aligned local");
+                    top = mem.align_forward(top + size, alignment) as u32;
+                    self.kinds[i] = .{ .frame = .{ .size, .alignment } };
+                    self.slots[i] = -(top as i32);
+                    continue;
+                },
+                .store, .count, .assertion, .same_len, .trace => {
+                    self.kinds[i] = .none;
+                    continue;
+                },
+                else => {},
+            }
+            self.kinds[i] = try self.kind_of(v.ty);
+            const c = cells(self.kinds[i]);
+            if (c == 0) continue;
+            top = mem.align_forward(top + c * 8, 8) as u32;
+            self.slots[i] = -(top as i32);
+        }
+        var most: u32 = 0;
+        for b in f.blocks.items {
+            var c: u32 = 0;
+            for p in b.params.items { c += cells(self.kinds[p]); }
+            most = #max(most, c);
+        }
+        top += most * 8;
+        top = mem.align_forward(top, 8) as u32;
+        self.temp = -(top as i32);
+        self.frame = top;
+        const shadow: u32 = if (self.env.windows) 32 else 0;
+        var outgoing: u32 = if (self.env.windows) 48 else 0; // Windows：bs_panic_slice 的第 5 个参数在影子区后面
+        for v in f.values.items {
+            if (v.op == .call) outgoing = #max(outgoing, shadow + self.stack_args(v.op.call) * 8);
+        }
+        for b in f.blocks.items {
+            if (b.end == .call_exit) outgoing = #max(outgoing, shadow + self.stack_args(b.end.call_exit) * 8);
+        }
+        self.outgoing = outgoing;
+        const stack = mem.align_forward(self.frame + self.outgoing, 16) as u32;
+        // 序言
+        self.a.push(.rbp);
+        const push_end = self.a.pos() as u8;
+        self.a.mov_rr(.q, .rbp, .rsp);
+        const frame_end = self.a.pos() as u8;
+        if (stack != 0) self.a.alu_ri(.sub, .q, .rsp, stack as i32);
+        self.prologue = .{ .push_end, .frame_end, .alloc_end = self.a.pos() as u8, .stack };
+        // 参数：从约定的寄存器 / 栈拿进第一个块的参数槽（窄的规整一下：LLVM 不保证高位）
+        const entry = &f.blocks.items[0];
+        if (entry.params.items.len != src.params.len) return self.no("parameter count");
+        var arg = ArgCursor{ .windows = self.env.windows };
+        for id in entry.params.items {
+            switch (self.kinds[id]) {
+                .none => {},
+                .int => |k| self.receive(&arg, id, 0, k),
+                .pair => |p| {
+                    self.receive(&arg, id, 0, p.a);
+                    self.receive(&arg, id, 1, p.b);
+                },
+                .frame => return self.no("aggregate parameter"),
+            }
+        }
+        self.blocks = mem.alloc(al, Label, f.blocks.items.len);
+        for i in [0..f.blocks.items.len) { self.blocks[i] = self.a.label(); }
+        self.exit = self.a.label();
+        for bb in order {
+            self.a.bind(self.blocks[bb]);
+            const b = &f.blocks.items[bb];
+            for id in b.body.items {
+                self.mark(f.values.items[id].span);
+                try self.value(id);
+            }
+            self.mark(b.span);
+            try self.term(b.end);
+        }
+        for p in self.panics.items() {
+            self.a.bind(p.label);
+            self.mark(p.span);
+            self.panic_call(p);
+        }
+        self.a.bind(self.exit);
+        self.epilogue = self.a.pos();
+        self.a.code.push(0xC9); // leave
+        self.a.ret();
+        try self.a.finish();
+    }
+
+    // 收一个参数格：寄存器的或者栈上的（返回地址 + 保存的 rbp 以后；Windows 还有 32 字节的影子区）
+    fn receive(self: *Sel, arg: *ArgCursor, id: ir.Id, cell: u32, k: Int) void {
+        switch (arg.next()) {
+            .reg => |r| self.a.mov_rr(.q, .rax, r),
+            .stack => |i| self.a.load(.q, .rax, Mem.at(.rbp, 16 + (if (self.env.windows) 32 else 0) + (i * 8) as i32)),
+        }
+        self.extend(.rax, k.bits, k.signed);
+        self.put_cell(id, cell, .rax);
+    }
+
+    fn stack_args(self: *Sel, c: ir.Call) u32 {
+        var n: u32 = 0;
+        for arg in c.args { n += cells(self.kinds[arg]); }
+        const regs: u32 = if (self.env.windows) 4 else 6;
+        return if (n > regs) n - regs else 0;
+    }
+
+    // ------------------------------------------------------------ 槽
+
+    fn cell(self: *Sel, id: ir.Id, i: u32) Mem {
+        return Mem.at(.rbp, self.slots[id] + (i * 8) as i32);
+    }
+
+    fn get(self: *Sel, r: Reg, id: ir.Id) void {
+        self.get_cell(r, id, 0);
+    }
+
+    fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+        if (self.kinds[id] == .frame) { // 存储的地址
+            self.a.lea(r, Mem.at(.rbp, self.slots[id]));
+            return;
+        }
+        self.a.load(.q, r, self.cell(id, i));
+    }
+
+    fn put(self: *Sel, id: ir.Id, r: Reg) void {
+        self.put_cell(id, 0, r);
+    }
+
+    fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
+        if (self.slots[id] == 0 or self.kinds[id] == .frame) return;
+        self.a.store(.q, self.cell(id, i), r);
+    }
+
+    // 整个值从一个槽拷到另一个（同样的形状）
+    fn copy(self: *Sel, dst: ir.Id, src: ir.Id) void {
+        for i in [0..cells(self.kinds[dst])) {
+            self.get_cell(.rax, src, i as u32);
+            self.put_cell(dst, i as u32, .rax);
+        }
+    }
+
+    fn int_of(self: *Sel, id: ir.Id) !Int {
+        return switch (self.kinds[id]) {
+            .int => |k| k,
+            .frame => ptr_int,
+            else => self.no("operand kind"),
+        };
+    }
+
+    // 寄存器里是 64 位算出来的结果：规整成 bits 位（截掉高位，再按符号扩展回 64 位）
+    fn extend(self: *Sel, r: Reg, bits: u32, signed: bool) void {
+        if (bits >= 64) return;
+        if (signed) {
+            const n = #trunc(u8, 64 - bits);
+            self.a.shift_ri(.shl, .q, r, n);
+            self.a.shift_ri(.sar, .q, r, n);
+        } else if (bits == 32) {
+            self.a.mov_rr(.d, r, r);
+        } else if (bits < 32) {
+            self.a.alu_ri(.and_, .q, r, #bit_cast(i32, ((1 as u32) << (bits as u5)) - 1));
+        } else {
+            const n = #trunc(u8, 64 - bits);
+            self.a.shift_ri(.shl, .q, r, n);
+            self.a.shift_ri(.shr, .q, r, n);
+        }
+    }
+
+    // r 里的 64 位值装不装得下 bits 位（按 signed）：装不下跳到 panic
+    fn check_fits(self: *Sel, r: Reg, bits: u32, signed: bool, msg: []const u8, span: Span) void {
+        if (bits >= 64) return;
+        self.a.mov_rr(.q, .r11, r);
+        self.extend(.r11, bits, signed);
+        self.a.alu_rr(.cmp, .q, .r11, r);
+        self.a.jcc(.ne, self.panic_label(.plain, msg, span));
+    }
+
+    fn panic_label(self: *Sel, kind: PanicKind, msg: []const u8, span: Span) Label {
+        const l = self.a.label();
+        self.panics.push(.{ .label = l, .kind, .msg, .span });
+        return l;
+    }
+
+    // panic 的那一路：bs_panic(消息, 文件, 行)；bs_panic_index(i, len, 文件, 行)、bs_panic_slice(lo, hi, len, 文件, 行) 的数在 r10、r11、rax
+    fn panic_call(self: *Sel, p: Panic) void {
+        const w = self.env.where (self.env.ctx, p.span);
+        const m = self.env.module;
+        const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+        var next: usize = 0;
+        switch (p.kind) {
+            .plain => {
+                self.a.lea(regs[0], Mem.global(m.string(p.msg), 0));
+                next = 1;
+            },
+            .index => {
+                self.a.mov_rr(.q, regs[0], .r10);
+                self.a.mov_rr(.q, regs[1], .r11);
+                next = 2;
+            },
+            .slice => {
+                self.a.mov_rr(.q, regs[0], .r10);
+                self.a.mov_rr(.q, regs[1], .r11);
+                self.a.mov_rr(.q, regs[2], .rax);
+                next = 3;
+            },
+        }
+        // 文件、行：Windows 上第 5 个参数放影子区后面
+        if (next + 1 < regs.len) {
+            self.a.lea(regs[next], Mem.global(m.string(w.file), 0));
+            self.a.mov_ri(.d, regs[next + 1], w.line as i64);
+        } else {
+            self.a.lea(regs[next], Mem.global(m.string(w.file), 0));
+            self.a.store_imm(.d, Mem.at(.rsp, 32), w.line as i32);
+        }
+        const name = switch (p.kind) {
+            .plain => "bs_panic",
+            .index => "bs_panic_index",
+            .slice => "bs_panic_slice",
+        };
+        self.a.call(m.symbol(name));
+        self.a.ud2();
+    }
+
+    // ------------------------------------------------------------ 值
+
+    fn value(self: *Sel, id: ir.Id) !void {
+        const v = &self.f.values.items[id];
+        switch (v.op) {
+            .param, .unit, .poison, .uninitialized => {},
+            .bind => |b| self.copy(id, b.value), // 变量的绑定本身也是值（块参数、调用拿它）；调试信息以后按它记变量的位置
+            .ref => |x| self.copy(id, x),
+            .freeze, .ptr_cast, .const_cast, .int_from_ptr, .ptr_from_int, .bool_to_int, .widen_error, .error_number, .assume_zero_end => |x| self.copy(id, x),
+            .expect => |x| self.copy(id, x.cond),
+            .int => |x| {
+                self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))));
+                self.put(id, .rax);
+            },
+            .bool_ => |b| {
+                const one: i64 = if (b) 1 else 0;
+                self.a.mov_ri(.d, .rax, one);
+                self.put(id, .rax);
+            },
+            .error_name => |name| {
+                self.a.mov_ri(.d, .rax, self.env.error_code(self.env.ctx, name) as i64);
+                self.put(id, .rax);
+            },
+            .bytes => |s| {
+                self.a.lea(.rax, Mem.global(self.env.module.string(s), 0));
+                self.put_cell(id, 0, .rax);
+                self.a.mov_ri(.q, .rax, s.len as i64);
+                self.put_cell(id, 1, .rax);
+            },
+            .fn_ref => |fd| {
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.callee_name(self.env.ctx, fd)), 0));
+                self.put(id, .rax);
+            },
+            .len, .closure_ctx => |x| {
+                self.get_cell(.rax, x, 1);
+                self.put(id, .rax);
+            },
+            .ptr => |x| {
+                self.get_cell(.rax, x, 0);
+                self.put(id, .rax);
+            },
+            .layout => |q| { // 没有值的类型（void）是 0（同 ops.layout_value）
+                const empty = q.of.data == .void_ or q.of.data == .noreturn;
+                const n: u32 = if (empty) 0 else if (q.align) self.align_of(q.of) else self.size_of(q.of);
+                self.a.mov_ri(.q, .rax, n as i64);
+                self.put(id, .rax);
+            },
+            .some => |x| {
+                if (self.kinds[id] == .int) {
+                    self.copy(id, x);
+                } else {
+                    self.get(.rax, x);
+                    self.put_cell(id, 0, .rax);
+                    self.a.mov_ri(.d, .rax, 1);
+                    self.put_cell(id, 1, .rax);
+                }
+            },
+            .none => {
+                self.a.alu_rr(.xor, .d, .rax, .rax);
+                for i in [0..cells(self.kinds[id])) { self.put_cell(id, i as u32, .rax); }
+            },
+            .has => |x| {
+                if (self.kinds[x] == .int) {
+                    self.get(.rax, x);
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.setcc(.ne, .rax);
+                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+                } else self.get_cell(.rax, x, 1);
+                self.put(id, .rax);
+            },
+            .unwrap => |u| {
+                const pair = self.kinds[u.value] == .pair;
+                self.get_cell(.rax, u.value, if (pair) 1 else 0);
+                if (u.checked) {
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.jcc(.e, self.panic_label(.plain, if (pair) "unwrapped an empty optional ('.!')" else "unwrapped a null pointer ('.!')", v.span));
+                }
+                self.get_cell(.rax, u.value, 0);
+                self.put(id, .rax);
+            },
+            .success => |item| {
+                if (self.kinds[id] == .pair) {
+                    self.get(.rax, item.!);
+                    self.put_cell(id, 0, .rax);
+                    self.a.alu_rr(.xor, .d, .rax, .rax);
+                    self.put_cell(id, 1, .rax);
+                } else {
+                    self.a.alu_rr(.xor, .d, .rax, .rax);
+                    self.put(id, .rax);
+                }
+            },
+            .failure => |x| {
+                self.get(.rcx, x);
+                if (self.kinds[id] == .pair) {
+                    self.a.alu_rr(.xor, .d, .rax, .rax);
+                    self.put_cell(id, 0, .rax);
+                    self.put_cell(id, 1, .rcx);
+                } else self.put(id, .rcx);
+            },
+            .is_error, .error_code => |x| {
+                self.get_cell(.rax, x, if (self.kinds[x] == .pair) 1 else 0);
+                if (v.op == .is_error) {
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.setcc(.ne, .rax);
+                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+                }
+                self.put(id, .rax);
+            },
+            .payload => |x| {
+                if (self.kinds[x] != .pair) return self.no("payload of a memory value");
+                self.get_cell(.rax, x, 0);
+                self.put(id, .rax);
+            },
+            .slot => |s| {
+                if (s.init) |init| try self.store_value(Mem.at(.rbp, self.slots[id]), v.ty, init);
+            },
+            .address => |loc| try self.address(id, loc, v.span),
+            .load => |addr| {
+                self.get(.rdx, addr);
+                try self.load_value(id, v.ty, Mem.at(.rdx, 0));
+            },
+            .store => |st| {
+                self.get(.rdx, st.address);
+                try self.store_value(Mem.at(.rdx, 0), self.f.values.items[st.value].ty, st.value);
+            },
+            .offset => |o| {
+                const elem = v.ty.data.pointer.elem;
+                self.get(.rax, o.base);
+                self.get(.rcx, o.count);
+                self.scale(.rcx, self.size_of(elem));
+                self.a.alu_rr(if (o.subtract) .sub else .add, .q, .rax, .rcx);
+                self.put(id, .rax);
+            },
+            .slice => |s| self.slice(id, s, v),
+            .resize => |x| try self.resize(id, x.value, x.checked, v.span),
+            .enum_cast => |x| {
+                if (x.checked and self.env.checks) return self.no("checked enum cast");
+                try self.resize(id, x.value, false, v.span);
+            },
+            .binary => |x| try self.binary(id, x, v.span),
+            .unary => |x| try self.unary(id, x, v.span),
+            .cmp => |x| try self.compare(id, x),
+            .call => |x| try self.call(id, x),
+            .trace => |begin| self.trace(begin, v.span),
+            .numeric => |x| try self.numeric(id, x.op, x.args),
+            else => return self.no_op(#tag_name(v.op)),
+        }
+    }
+
+    // r *= n（元素大小）：不借别的寄存器（切片的时候 r10、r11 里放着上下界）
+    fn scale(self: *Sel, r: Reg, n: u32) void {
+        if (n == 1) return;
+        if (n & (n - 1) == 0) {
+            self.a.shift_ri(.shl, .q, r, #trunc(u8, #ctz(n)));
+        } else {
+            self.a.imul_rri(.q, r, r, n as i32);
+        }
+    }
+
+    // ------------------------------------------------------------ 内存
+
+    // 一个格在内存里的宽度和扩展：按它的类型的大小（bool 一个字节）
+    fn mem_width(self: *Sel, t: *Type) !Width {
+        const n = self.size_of(t);
+        return switch (n) {
+            1 => .b,
+            2 => .w,
+            4 => .d,
+            8 => .q,
+            else => self.no("memory width"),
+        };
+    }
+
+    fn load_int(self: *Sel, r: Reg, t: *Type, k: Int, m: Mem) !void {
+        const w = try self.mem_width(t);
+        if (w == .q) {
+            self.a.load(.q, r, m);
+        } else if (k.signed) {
+            self.a.movsx(.q, w, r, .{ .mem = m });
+        } else {
+            self.a.movzx(.q, w, r, .{ .mem = m });
+        }
+        self.extend(r, k.bits, k.signed); // 内存里多出来的位（u3 这种）不保证是干净的
+    }
+
+    fn store_int(self: *Sel, m: Mem, t: *Type, r: Reg) !void {
+        const w = try self.mem_width(t);
+        self.a.store(w, m, r);
+    }
+
+    fn load_value(self: *Sel, id: ir.Id, t: *Type, m: Mem) !void {
+        switch (self.kinds[id]) {
+            .int => |k| {
+                try self.load_int(.rax, t, k, m);
+                self.put(id, .rax);
+            },
+            .pair => |p| {
+                const parts = try self.pair_parts(t, p);
+                try self.load_int(.rax, parts.a_ty, p.a, m);
+                self.put_cell(id, 0, .rax);
+                try self.load_int(.rax, parts.b_ty, p.b, .{ .base = m.base, .disp = m.disp + parts.b_at });
+                self.put_cell(id, 1, .rax);
+            },
+            else => return self.no("load of an aggregate"),
+        }
+    }
+
+    fn store_value(self: *Sel, m: Mem, t: *Type, src: ir.Id) !void {
+        switch (self.kinds[src]) {
+            .int => {
+                self.get(.rax, src);
+                try self.store_int(m, t, .rax);
+            },
+            .pair => |p| {
+                const parts = try self.pair_parts(t, p);
+                self.get_cell(.rax, src, 0);
+                try self.store_int(m, parts.a_ty, .rax);
+                self.get_cell(.rax, src, 1);
+                try self.store_int(.{ .base = m.base, .disp = m.disp + parts.b_at }, parts.b_ty, .rax);
+            },
+            else => return self.no("store of an aggregate"),
+        }
+    }
+
+    // 成对的类型的两个分量：切片、接口、Fn 是两个指针宽的；可选值是 { T, i8 }、错误联合是 { T, u16 }
+    fn pair_parts(self: *Sel, t: *Type, p: Pair) !Parts {
+        switch (t.data) {
+            .slice, .interface_, .closure => return .{ .a_ty = self.usize_t(t), .b_ty = self.usize_t(t), .b_at = 8 },
+            .optional => {
+                const at = self.size_of(p.a_ty);
+                return .{ .a_ty = p.a_ty, .b_ty = self.bool_t(t), .b_at = at as i32 };
+            },
+            .error_union => {
+                const at = mem.align_forward(self.size_of(p.a_ty), 2) as u32;
+                return .{ .a_ty = p.a_ty, .b_ty = self.u16_t(t), .b_at = at as i32 };
+            },
+            else => return self.no("pair layout"),
+        }
+    }
+
+    // 布局要的几个基本类型：从这个类型里找不到现成的对象，按大小造一个临时的（只用来查大小）
+    fn usize_t(self: *Sel, t: *Type) *Type {
+        _ = t;
+        return self.basic(8);
+    }
+
+    fn bool_t(self: *Sel, t: *Type) *Type {
+        _ = t;
+        return self.basic(1);
+    }
+
+    fn u16_t(self: *Sel, t: *Type) *Type {
+        _ = t;
+        return self.basic(2);
+    }
+
+    fn basic(self: *Sel, bytes: u32) *Type {
+        const t = mem.create(self.arena.allocator(), Type);
+        t.* = .{ .data = .{ .int = .{ .bits = bytes * 8, .is_signed = false, .is_size = false } } };
+        return t;
+    }
+
+    // 地址：基址（栈上的存储、全局变量、指针或切片的值）+ 下标 * 元素的大小 + 字段的偏移
+    fn address(self: *Sel, id: ir.Id, loc: ir.Address, span: Span) !void {
+        var elem: *Type = undefined;
+        switch (loc.base) {
+            .slot => |s| {
+                elem = self.f.values.items[s].ty;
+                self.a.lea(.rax, Mem.at(.rbp, self.slots[s]));
+            },
+            .global => |g| {
+                if (g.is_threadlocal) return self.no("thread-local global");
+                elem = g.ty.!;
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.global_name(self.env.ctx, g)), 0));
+            },
+            .value => |b| {
+                const t = self.f.values.items[b].ty;
+                elem = ir.element(t) ?? return self.no("address base");
+                if (t.data == .gpu_buffer) return self.no("gpu buffer");
+                self.get_cell(.rax, b, 0);
+                if (loc.index) |index| {
+                    self.get(.rcx, index);
+                    if (loc.checked and self.env.checks and t.data == .slice) {
+                        self.get_cell(.rdx, b, 1);
+                        self.a.alu_rr(.cmp, .q, .rcx, .rdx);
+                        const ok = self.a.label();
+                        self.a.jcc(.b, ok);
+                        self.a.mov_rr(.q, .r10, .rcx);
+                        self.a.mov_rr(.q, .r11, .rdx);
+                        self.a.jmp(self.panic_label(.index, "", span));
+                        self.a.bind(ok);
+                    }
+                    self.scale(.rcx, self.size_of(elem));
+                    self.a.alu_rr(.add, .q, .rax, .rcx);
+                }
+            },
+            else => return self.no("address base"),
+        }
+        for n in loc.fields {
+            if (elem.data != .struct_) return self.no("field of a non-struct");
+            const s = elem.data.struct_;
+            if (s.backing != null) return self.no("packed struct field");
+            const off = types.field_offset(self.env.layout, s, n);
+            if (off != 0) self.a.alu_ri(.add, .q, .rax, off as i32);
+            elem = s.fields.items[n].ty;
+        }
+        self.put(id, .rax);
+    }
+
+    // a[lo..hi]：debug 档查 lo <= hi <= len（同 ops.slice_value，len 没有的只查 lo <= hi）
+    fn slice(self: *Sel, id: ir.Id, s: ir.Slice, v: *const ir.Value) void {
+        const base = s.base;
+        const has_len = self.kinds[base] == .pair;
+        const elem = v.ty.data.slice.elem;
+        self.get(.r10, s.lo);
+        if (s.hi) |hi| self.get(.r11, hi) else self.get_cell(.r11, base, 1);
+        if (has_len) self.get_cell(.rax, base, 1) else self.a.mov_rr(.q, .rax, .r11);
+        if (self.env.checks) {
+            const bad = self.panic_label(.slice, "", v.span);
+            self.a.alu_rr(.cmp, .q, .r10, .r11);
+            self.a.jcc(.a, bad);
+            if (has_len) {
+                self.a.alu_rr(.cmp, .q, .r11, .rax);
+                self.a.jcc(.a, bad);
+            }
+        }
+        self.get_cell(.rax, base, 0);
+        self.a.mov_rr(.q, .rcx, .r10);
+        self.scale(.rcx, self.size_of(elem));
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.put_cell(id, 0, .rax);
+        self.a.mov_rr(.q, .rax, .r11);
+        self.a.alu_rr(.sub, .q, .rax, .r10);
+        self.put_cell(id, 1, .rax);
+    }
+
+    // ------------------------------------------------------------ 算术
+
+    fn resize(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
+        const fk = try self.int_of(from);
+        const tk = try self.int_of(id);
+        self.get(.rax, from);
+        if (checked and self.env.checks) {
+            // 截断的看截完扩回来是不是原值；符号不同的看是不是负数（同 ops.resize）
+            if (tk.bits < fk.bits) {
+                self.check_fits(.rax, tk.bits, tk.signed, "integer cast doesn't fit", span);
+            } else if (fk.signed and !tk.signed) {
+                self.a.test_rr(.q, .rax, .rax);
+                self.a.jcc(.s, self.panic_label(.plain, "integer cast doesn't fit", span));
+            } else if (!fk.signed and tk.signed and tk.bits == fk.bits) {
+                self.check_fits(.rax, tk.bits, true, "integer cast doesn't fit", span);
+            }
+        }
+        self.extend(.rax, tk.bits, tk.signed);
+        self.put(id, .rax);
+    }
+
+    fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
+        if (x.checked) return self.no("checked builtin");
+        const v = &self.f.values.items[id];
+        if (v.ty.data == .pointer) { // [*]T 的加减按元素偏移
+            self.get(.rax, x.lhs);
+            self.get(.rcx, x.rhs);
+            self.scale(.rcx, self.size_of(v.ty.data.pointer.elem));
+            self.a.alu_rr(if (x.op == .sub) .sub else .add, .q, .rax, .rcx);
+            self.put(id, .rax);
+            return;
+        }
+        const k = try self.int_of(id);
+        const checks = self.env.checks;
+        self.get(.rax, x.lhs);
+        self.get(.rcx, x.rhs);
+        switch (x.op) {
+            .add, .sub, .add_wrap, .sub_wrap => {
+                const sub = x.op == .sub or x.op == .sub_wrap;
+                self.a.alu_rr(if (sub) .sub else .add, .q, .rax, .rcx);
+                const plain = x.op == .add or x.op == .sub;
+                if (plain and checks) {
+                    if (k.bits == 64) {
+                        self.a.jcc(if (k.signed) .o else .b, self.panic_label(.plain, "integer overflow", span));
+                    } else {
+                        self.check_fits(.rax, k.bits, k.signed, "integer overflow", span);
+                    }
+                }
+                self.extend(.rax, k.bits, k.signed);
+            },
+            .mul, .mul_wrap => {
+                const plain = x.op == .mul;
+                if (plain and checks and k.bits > 32) {
+                    // 64 位以内放不下乘积：一操作数的乘法得出 rdx:rax，OF 表示高半不是低半的扩展
+                    if (k.signed) self.a.unary(.imul, .q, .{ .reg = 1 }) else self.a.unary(.mul, .q, .{ .reg = 1 });
+                    self.a.jcc(.o, self.panic_label(.plain, "integer overflow", span));
+                    if (k.bits < 64) self.check_fits(.rax, k.bits, k.signed, "integer overflow", span);
+                } else {
+                    self.a.imul_rr(.q, .rax, .rcx);
+                    if (plain and checks) self.check_fits(.rax, k.bits, k.signed, "integer overflow", span);
+                }
+                self.extend(.rax, k.bits, k.signed);
+            },
+            .div, .rem => {
+                // 除以 0 所有档都查；有符号的 x / -1 按回绕（商是 -x、余数 0），不让 idiv 出异常（同 ops.binop）
+                self.a.test_rr(.q, .rcx, .rcx);
+                self.a.jcc(.e, self.panic_label(.plain, "division by zero", span));
+                if (k.signed) {
+                    const normal = self.a.label();
+                    const done = self.a.label();
+                    self.a.alu_ri(.cmp, .q, .rcx, -1);
+                    self.a.jcc(.ne, normal);
+                    if (x.op == .div) self.a.unary(.neg, .q, .{ .reg = 0 }) else self.a.alu_rr(.xor, .d, .rax, .rax);
+                    self.a.jmp(done);
+                    self.a.bind(normal);
+                    self.a.sign_extend_rdx(.q);
+                    self.a.unary(.idiv, .q, .{ .reg = 1 });
+                    if (x.op == .rem) self.a.mov_rr(.q, .rax, .rdx);
+                    self.a.bind(done);
+                } else {
+                    self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                    self.a.unary(.div, .q, .{ .reg = 1 });
+                    if (x.op == .rem) self.a.mov_rr(.q, .rax, .rdx);
+                }
+                self.extend(.rax, k.bits, k.signed);
+            },
+            .band => self.a.alu_rr(.and_, .q, .rax, .rcx),
+            .bor => self.a.alu_rr(.or_, .q, .rax, .rcx),
+            .bxor => self.a.alu_rr(.xor, .q, .rax, .rcx),
+            .shl, .shr => {
+                // 移位量按无符号看：debug 档 >= 位数 panic，不然按位数取模（同 ops.binop）
+                if (checks) {
+                    self.a.mov_ri(.q, .r11, k.bits as i64);
+                    self.a.alu_rr(.cmp, .q, .rcx, .r11);
+                    self.a.jcc(.ae, self.panic_label(.plain, "shift amount is too large", span));
+                } else if (k.bits & (k.bits - 1) == 0) {
+                    self.a.alu_ri(.and_, .q, .rcx, (k.bits - 1) as i32);
+                } else {
+                    self.a.mov_rr(.q, .r11, .rax);
+                    self.a.mov_rr(.q, .rax, .rcx);
+                    self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                    self.a.mov_ri(.q, .rcx, k.bits as i64);
+                    self.a.unary(.div, .q, .{ .reg = 1 });
+                    self.a.mov_rr(.q, .rcx, .rdx);
+                    self.a.mov_rr(.q, .rax, .r11);
+                }
+                if (x.op == .shl) {
+                    self.a.shift_cl(.shl, .q, .rax);
+                    self.extend(.rax, k.bits, k.signed);
+                } else {
+                    self.a.shift_cl(if (k.signed) .sar else .shr, .q, .rax);
+                }
+            },
+            else => return self.no_op(x.name()),
+        }
+        self.put(id, .rax);
+    }
+
+    fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {
+        const k = try self.int_of(id);
+        self.get(.rax, x.operand);
+        switch (x.op) {
+            .not => self.a.alu_ri(.xor, .q, .rax, 1), // bool
+            .bnot => {
+                self.a.unary(.not, .q, .{ .reg = 0 });
+                self.extend(.rax, k.bits, k.signed);
+            },
+            .neg, .neg_wrap => {
+                self.a.unary(.neg, .q, .{ .reg = 0 });
+                if (x.op == .neg and self.env.checks) {
+                    if (k.bits == 64) self.a.jcc(.o, self.panic_label(.plain, "integer overflow", span)) else self.check_fits(.rax, k.bits, k.signed, "integer overflow", span);
+                }
+                self.extend(.rax, k.bits, k.signed);
+            },
+        }
+        self.put(id, .rax);
+    }
+
+    fn compare(self: *Sel, id: ir.Id, x: ir.Compare) !void {
+        const k = try self.int_of(x.lhs);
+        self.get(.rax, x.lhs);
+        self.get(.rcx, x.rhs);
+        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        const c: Cond = switch (x.op) {
+            .eq => .e,
+            .ne => .ne,
+            .lt => if (k.signed) .l else .b,
+            .le => if (k.signed) .le else .be,
+            .gt => if (k.signed) .g else .a,
+            .ge => if (k.signed) .ge else .ae,
+        };
+        self.a.setcc(c, .rax);
+        self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+        self.put(id, .rax);
+    }
+
+    // ------------------------------------------------------------ 调用
+
+    // 实参的格按约定放寄存器、多的放栈底的出参区（先放栈上的：用 rax 中转，参数寄存器里不放别的）
+    // context：接口的接收者 / Fn 的环境，排在最前面（同 bir.native_call）
+    fn pass_args(self: *Sel, c: ir.Call, context: ?Place) !void {
+        var cur = ArgCursor{ .windows = self.env.windows };
+        var places = self.arena.list(Place);
+        if (context) |ctx| places.push(.{ .id = ctx.id, .cell = ctx.cell, .at = cur.next() });
+        for arg in c.args {
+            const k = self.kinds[arg];
+            if (k == .frame) return self.no("aggregate argument");
+            for i in [0..cells(k)) { places.push(.{ .id = arg, .cell = i as u32, .at = cur.next() }); }
+        }
+        const shadow: i32 = if (self.env.windows) 32 else 0;
+        for p in places.items() {
+            if (p.at == .stack) {
+                self.get_cell(.rax, p.id, p.cell);
+                self.a.store(.q, Mem.at(.rsp, shadow + (p.at.stack * 8) as i32), .rax);
+            }
+        }
+        for p in places.items() {
+            if (p.at == .reg) self.get_cell(p.at.reg, p.id, p.cell);
+        }
+    }
+
+    fn call(self: *Sel, id: ir.Id, x: ir.Call) !void {
+        try self.emit_call(x);
+        switch (self.kinds[id]) {
+            .none => {},
+            .int => |k| {
+                self.extend(.rax, k.bits, k.signed);
+                self.put(id, .rax);
+            },
+            .pair => |p| { // { a, b } 在 rax、rdx（LLVM 把两个整数类的返回值放 rax、rdx 那一组）
+                self.extend(.rax, p.a.bits, p.a.signed);
+                self.put_cell(id, 0, .rax);
+                self.extend(.rdx, p.b.bits, p.b.signed);
+                self.put_cell(id, 1, .rdx);
+            },
+            .frame => return self.no("aggregate result"),
+        }
+    }
+
+    fn emit_call(self: *Sel, x: ir.Call) !void {
+        if (x.variadic) return self.no("variadic call");
+        const ft = x.sig.data.function;
+        if (ft.ret.data != .void_ and ft.ret.data != .noreturn) _ = try self.kind_of(ft.ret);
+        switch (x.target) {
+            .direct => |callee| {
+                if (callee.is_extern) try self.c_scalars(ft); // C 的函数
+                try self.pass_args(x, null);
+                self.a.call(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+            },
+            .indirect => |fp| { // 函数指针：按 C 的约定（同 bir.call 的 cabi）
+                try self.c_scalars(ft);
+                try self.pass_args(x, null);
+                self.get(.r11, fp);
+                self.a.call_r(.r11);
+            },
+            .method => |m| { // 接口：（上下文, 方法表），方法表里第 slot 个；上下文是第一个参数
+                try self.pass_args(x, .{ .id = m.receiver, .cell = 0, .at = .{ .stack = 0 } });
+                self.get_cell(.r11, m.receiver, 1);
+                self.a.load(.q, .r11, Mem.at(.r11, (m.slot * 8) as i32));
+                self.a.call_r(.r11);
+            },
+            .closure => |cb| { // Fn：（函数, 环境）；环境是第一个参数
+                try self.pass_args(x, .{ .id = cb, .cell = 1, .at = .{ .stack = 0 } });
+                self.get_cell(.r11, cb, 0);
+                self.a.call_r(.r11);
+            },
+        }
+    }
+
+    // C 的调用约定：一个格的标量和 basalt 的一样传；成对的、结构体这些不一样（cabi），先不收
+    fn c_scalars(self: *Sel, ft: types.FnInfo) !void {
+        for p in ft.params {
+            if (cells(try self.kind_of(p)) != 1) return self.no("C call with a pair argument");
+        }
+        if (ft.ret.data != .void_ and ft.ret.data != .noreturn and cells(try self.kind_of(ft.ret)) != 1) return self.no("C call with a pair result");
+    }
+
+    // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)（同 bir.err_trace）
+    fn trace(self: *Sel, begin: bool, span: Span) void {
+        if (!self.env.checks) return;
+        const w = self.env.where (self.env.ctx, span);
+        const m = self.env.module;
+        const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+        self.a.mov_ri(.d, regs[0], if (begin) 1 else 0);
+        self.a.lea(regs[1], Mem.global(m.string(w.file), 0));
+        self.a.mov_ri(.d, regs[2], w.line as i64);
+        self.a.lea(regs[3], Mem.global(m.string(self.src.display), 0));
+        self.a.call(m.symbol("bs_err_trace"));
+    }
+
+    // 整数的 #ctz、#clz、#pop_count（结果 u32）、#min、#max、#abs、#rotl、#rotr、#byte_swap（同 intrinsics.emit_numeric）。
+    // 操作数是规整过的 64 位值：有符号的负数高位是 1，算位数的先截到 bits 位
+    fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
+        const k = try self.int_of(args[0]);
+        const bits = k.bits;
+        self.get(.rax, args[0]);
+        switch (op) {
+            .ctz, .clz, .pop_count => {
+                if (k.signed) self.extend(.rax, bits, false); // 只看 bits 位
+                switch (op) {
+                    .ctz => { // 0 的是 bits
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.bsf(.q, .rax, .rax);
+                        self.a.cmov(.e, .q, .rax, .rcx);
+                    },
+                    .clz => { // bits - 1 - 最高位的位置；0 的是 bits
+                        self.a.mov_ri(.q, .rcx, -1);
+                        self.a.bsr(.q, .rax, .rax);
+                        self.a.cmov(.e, .q, .rax, .rcx);
+                        self.a.mov_ri(.q, .rcx, (bits as i64) - 1);
+                        self.a.alu_rr(.sub, .q, .rcx, .rax);
+                        self.a.mov_rr(.q, .rax, .rcx);
+                    },
+                    else => self.popcount(),
+                }
+            },
+            .min, .max => {
+                self.get(.rcx, args[1]);
+                self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                const take_rcx: Cond = if (op == .min) (if (k.signed) .g else .a) else if (k.signed) .l else .b;
+                self.a.cmov(take_rcx, .q, .rax, .rcx);
+            },
+            .abs => {
+                if (k.signed) { // 最小值的绝对值回绕成它自己（规整时又扩回来）
+                    self.a.mov_rr(.q, .rcx, .rax);
+                    self.a.unary(.neg, .q, .{ .reg = 1 });
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.cmov(.s, .q, .rax, .rcx);
+                    self.extend(.rax, bits, true);
+                }
+            },
+            .rotl, .rotr => {
+                // 移位量按位数取模；8、16、32、64 位直接 rol / ror，别的宽度拼：(x << n) | (x >> (bits - n))
+                if (k.signed) self.extend(.rax, bits, false);
+                self.get(.rcx, args[1]);
+                if (bits == 8 or bits == 16 or bits == 32 or bits == 64) {
+                    self.a.shift_cl(if (op == .rotl) .rol else .ror, Width.of(bits / 8), .rax);
+                } else {
+                    self.a.mov_rr(.q, .r11, .rax);
+                    self.a.mov_rr(.q, .rax, .rcx);
+                    self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                    self.a.mov_ri(.q, .rcx, bits as i64);
+                    self.a.unary(.div, .q, .{ .reg = 1 }); // rdx = n % bits
+                    self.a.mov_rr(.q, .rax, .r11);
+                    if (op == .rotr) { // 右转 n 就是左转 bits - n
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.alu_rr(.sub, .q, .rcx, .rdx);
+                        self.a.mov_rr(.q, .rdx, .rcx);
+                        self.a.mov_ri(.q, .rcx, bits as i64);
+                        self.a.alu_rr(.cmp, .q, .rdx, .rcx);
+                        const keep = self.a.label();
+                        self.a.jcc(.ne, keep);
+                        self.a.alu_rr(.xor, .d, .rdx, .rdx);
+                        self.a.bind(keep);
+                    }
+                    self.a.mov_rr(.q, .r10, .rax); // x
+                    self.a.mov_rr(.q, .rcx, .rdx);
+                    self.a.shift_cl(.shl, .q, .rax); // x << n
+                    self.a.mov_ri(.q, .rcx, bits as i64);
+                    self.a.alu_rr(.sub, .q, .rcx, .rdx); // bits - n（n 是 0 时右移 bits 位：x86 按 64 取模，bits < 64 时得 0）
+                    self.a.shift_cl(.shr, .q, .r10);
+                    self.a.alu_rr(.or_, .q, .rax, .r10);
+                }
+                self.extend(.rax, bits, k.signed);
+            },
+            .byte_swap => {
+                if (bits % 8 != 0) return self.no("byte swap width");
+                if (bits == 16) {
+                    self.a.shift_ri(.rol, .w, .rax, 8);
+                } else if (bits > 8) {
+                    self.a.bswap(.q, .rax);
+                    if (bits < 64) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - bits));
+                }
+                self.extend(.rax, bits, k.signed);
+            },
+            else => return self.no_op(#tag_name(op)),
+        }
+        self.put(id, .rax); // #ctz 这些的结果是 u32：已经是非负的小数
+    }
+
+    // rax 里 1 的个数（不用 popcnt：x86-64 的基础档没有它）：两位、四位、八位一组加起来，再乘 0x0101… 把各字节加到最高字节
+    fn popcount(self: *Sel) void {
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.shift_ri(.shr, .q, .rcx, 1);
+        self.a.mov_ri(.q, .rdx, 0x5555555555555555);
+        self.a.alu_rr(.and_, .q, .rcx, .rdx);
+        self.a.alu_rr(.sub, .q, .rax, .rcx);
+        self.a.mov_ri(.q, .rdx, 0x3333333333333333);
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.alu_rr(.and_, .q, .rcx, .rdx);
+        self.a.shift_ri(.shr, .q, .rax, 2);
+        self.a.alu_rr(.and_, .q, .rax, .rdx);
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.a.mov_rr(.q, .rcx, .rax);
+        self.a.shift_ri(.shr, .q, .rcx, 4);
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.a.mov_ri(.q, .rdx, 0x0f0f0f0f0f0f0f0f);
+        self.a.alu_rr(.and_, .q, .rax, .rdx);
+        self.a.mov_ri(.q, .rdx, 0x0101010101010101);
+        self.a.imul_rr(.q, .rax, .rdx);
+        self.a.shift_ri(.shr, .q, .rax, 56);
+    }
+
+    // ------------------------------------------------------------ 块的结尾
+
+    fn edge(self: *Sel, e: ir.Edge) void {
+        const params = self.f.blocks.items[e.target].params.items;
+        // 平行复制：先都拷进临时区，再拷进目标块的参数槽（参数可能互相引用：循环里交换）
+        var at: i32 = self.temp;
+        for arg in e.args {
+            for i in [0..cells(self.kinds[arg])) {
+                self.get_cell(.rax, arg, i as u32);
+                self.a.store(.q, Mem.at(.rbp, at), .rax);
+                at += 8;
+            }
+        }
+        at = self.temp;
+        for p, j in params, [0..) {
+            if (j >= e.args.len) break;
+            for i in [0..cells(self.kinds[e.args[j]])) {
+                self.a.load(.q, .rax, Mem.at(.rbp, at));
+                self.put_cell(p, i as u32, .rax);
+                at += 8;
+            }
+        }
+        self.a.jmp(self.blocks[e.target]);
+    }
+
+    fn term(self: *Sel, t: ir.Term) !void {
+        switch (t) {
+            .jump => |e| self.edge(e),
+            .branch => |b| {
+                self.get(.rax, b.cond);
+                self.a.test_rr(.q, .rax, .rax);
+                const no = self.a.label();
+                self.a.jcc(.e, no);
+                self.edge(b.yes);
+                self.a.bind(no);
+                self.edge(b.no);
+            },
+            .switch_ => |sw| {
+                _ = try self.int_of(sw.subject);
+                self.get(.rax, sw.subject);
+                for c in sw.cases {
+                    if (c.errors.len != 0) {
+                        for name in c.errors {
+                            self.a.mov_ri(.q, .rcx, self.env.error_code(self.env.ctx, name) as i64);
+                            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                            self.a.jcc(.e, self.blocks[c.target]);
+                        }
+                    }
+                    for val in c.values {
+                        self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, #bit_cast(u512, val))));
+                        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                        self.a.jcc(.e, self.blocks[c.target]);
+                    }
+                    if (c.ranges.len != 0) return self.no("switch ranges");
+                }
+                self.a.jmp(self.blocks[sw.otherwise]);
+            },
+            .ret => |v| {
+                switch (self.kinds[v]) {
+                    .int => self.get(.rax, v),
+                    .pair => {
+                        self.get_cell(.rax, v, 0);
+                        self.get_cell(.rdx, v, 1);
+                    },
+                    .frame => return self.no("aggregate return"),
+                    .none => {},
+                }
+                self.a.jmp(self.exit);
+            },
+            .ret_void => self.a.jmp(self.exit),
+            .call_exit => |c| {
+                try self.emit_call(c);
+                self.a.ud2();
+            },
+            .unreachable_, .trap => self.a.ud2(),
+            else => return self.no_op(#tag_name(t)),
+        }
+    }
+};
+
+const Parts = struct { a_ty: *Type, b_ty: *Type, b_at: i32 };
+
+// 实参 / 形参的格一个个排：寄存器用完了排栈（SysV 6 个、Win64 4 个；每格 8 字节）
+const At = union(enum) { reg: Reg, stack: u32 };
+const Place = struct { id: ir.Id, cell: u32, at: At };
+
+const ArgCursor = struct {
+    windows: bool,
+    used: usize = 0,
+    stacked: u32 = 0,
+
+    fn next(self: *ArgCursor) At {
+        const regs: []const Reg = if (self.windows) &win_args else &sysv_args;
+        if (self.used < regs.len) {
+            self.used += 1;
+            return .{ .reg = regs[self.used - 1] };
+        }
+        self.stacked += 1;
+        return .{ .stack = self.stacked - 1 };
+    }
+};
