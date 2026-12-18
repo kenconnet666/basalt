@@ -1720,8 +1720,9 @@ pub const Emitter = struct {
         self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", if (compact) 1 else 2));
         if (self.opts.checks) {
             self.str_attr(f, "frame-pointer", "all");
-        } else if (arm64 and (self.opts.platform.os == .windows or apple)) {
-            // Windows 的快速抓栈与 Apple 的帧式展开都沿 x29 读上一对 fp/lr。
+        } else if (arm64 and (self.opts.platform.os == .windows or apple or self.opts.platform.os == .linux)) {
+            // Windows 的快速抓栈、Apple 的帧式展开、Linux 上不链 C 库时的栈回溯（std/crt/linux/unwind.aarch64.bsl）都沿 x29 读上一对 fp/lr
+            // （同 clang 在 aarch64 上的默认）
             self.str_attr(f, "frame-pointer", "non-leaf");
         }
         if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");

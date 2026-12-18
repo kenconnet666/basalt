@@ -1,9 +1,10 @@
 //! 线程（pthread 的那几个，照 musl 的 pthread_create.c / clone.s）、时间、sysconf。
-//! 一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（fs 指向它的 TLS 块，fs:8 是 Thread）、
+//! 一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（线程指针按架构摆好，tp + 8 是 Thread）、
 //! CHILD_CLEARTID（线程结束时内核把 tid 清零、唤醒等它的）。分离的线程结束时自己放掉映射（先 set_tid_address(0)，再在汇编里
-//! munmap、exit：放掉以后不能再碰栈）。
+//! munmap、exit：放掉以后不能再碰栈）。clone、放掉自己的汇编在 arch.<架构>.bsl。
 
 import .sys.{Sys, call, raw, raw6, int, s, p, map, unmap, set_errno, tls_bytes, tls_place, thread_pointer, align_up};
+import .arch.{clone, unmap_and_exit};
 
 pub const Thread = struct {
     tid: u32 = 0, // CLONE_CHILD_CLEARTID：线程结束时内核清零、按共享的 futex 唤醒
@@ -74,24 +75,6 @@ export fn pthread_create(out: *usize, attr: ?*const [7]u64, start: *fn (?*anyopa
     return 0;
 }
 
-// clone 以后子线程在新栈上、还在这段汇编里：清 rbp、压一个 0 当返回地址再跳到 entry(arg)（栈回溯到这里为止：不会按父线程的帧接着往上算），不回来。父线程拿到 tid 照常返回
-pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, arg: usize, entry: usize) isize {
-    return #asm(
-        \\syscall
-        \\testq %rax, %rax
-        \\jnz 1f
-        \\xorl %ebp, %ebp
-        \\movq %r9, %rdi
-        \\pushq $0
-        \\jmpq *%r12
-        \\1:
-        , .{
-            .out = .{ "={rax}", isize },
-            .in = .{ .{ "{rax}", Sys.clone as usize }, .{ "{rdi}", flags }, .{ "{rsi}", stack }, .{ "{rdx}", ptid }, .{ "{r10}", ctid }, .{ "{r8}", tls }, .{ "{r9}", arg }, .{ "{r12}", entry } },
-            .clobber = .{ "rcx", "r11", "memory" },
-        });
-}
-
 fn thread_entry() usize {
     const f: *fn (*Thread) void = thread_main;
     return #int_from_ptr(f);
@@ -107,18 +90,6 @@ fn thread_main(th: *Thread) void {
         unmap_and_exit(th.map_at, th.map_len);
     }
     while (true) _ = raw(.exit, 0, 0, 0);
-}
-
-fn unmap_and_exit(at: usize, len: usize) noreturn {
-    #asm(
-        \\movl $11, %eax
-        \\syscall
-        \\xorl %edi, %edi
-        \\movl $60, %eax
-        \\syscall
-        \\ud2
-        , .{ .in = .{ .{ "{rdi}", at }, .{ "{rsi}", len } }, .clobber = .{ "rax", "rcx", "r11", "memory" } });
-    unreachable;
 }
 
 // 等它结束（内核清 tid）、收下返回值、放掉映射

@@ -1,7 +1,8 @@
 //! 时间：clock_gettime、time、nanosleep，本地时间（localtime_r：TZif 文件和 POSIX 的 TZ 规则串，见下面“本地时间”）。
-//! clock_gettime 走 vDSO 的 __vdso_clock_gettime（不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
+//! clock_gettime 走 vDSO 的 __vdso_clock_gettime（aarch64 是 __kernel_clock_gettime；不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
 
 import .sys.{Lock, Phdr, call, int, s, p, set_errno};
+import .arch;
 import .file.{open, close, read};
 import .mem.{malloc};
 import .process.{getenv};
@@ -18,7 +19,7 @@ export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
 }
 
 // ---------------------------------------------------------------- vDSO（照 musl 的 vdso.c：程序头找 PT_LOAD 的偏移和 PT_DYNAMIC，
-// 动态段里的 DT_HASH / DT_SYMTAB / DT_STRTAB，按名字找；不查符号版本：x86_64 的内核只有 LINUX_2.6 这一版）
+// 动态段里的 DT_HASH / DT_SYMTAB / DT_STRTAB，按名字找；不查符号版本：x86_64 的只有 LINUX_2.6、aarch64 的只有 LINUX_2.6.39 这一版）
 
 var vdso_clock_gettime: usize = 0;
 
@@ -57,7 +58,7 @@ pub fn init_vdso(base: usize) void {
     if (hash == 0 or symtab == 0 or strtab == 0) return;
     const count = #ptr_from_int(*const u32, hash + 4).* as usize; // nchain：符号的个数
     const syms: [*]const Sym = #ptr_from_int([*]const Sym, symtab);
-    const want = "__vdso_clock_gettime";
+    const want = arch.vdso_clock_gettime;
     for k in [0..count) {
         const sym = syms[k];
         if (sym.shndx == 0 or (sym.info & 0xf) != 2) continue; // 定义了的函数（STT_FUNC）
