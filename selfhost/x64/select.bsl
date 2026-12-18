@@ -3638,6 +3638,82 @@ pub const Sel = struct {
         };
     }
 
+    // cmp r, v：装得进 32 位的直接比立即数，不然经 rcx
+    fn cmp_imm(self: *Sel, r: Reg, v: i64) void {
+        if (v >= -0x80000000 and v <= 0x7fffffff) {
+            self.a.alu_ri(.cmp, .q, r, v as i32);
+        } else {
+            self.a.mov_ri(.q, .rcx, v);
+            self.a.alu_rr(.cmp, .q, r, .rcx);
+        }
+    }
+
+    // 多路分派的跳转表（同 LLVM 的 jump table）：被分的值（在 rax 里）减去最小的那个当下标，超出的跳 otherwise；
+    // 表放在这段机器码里、紧跟着间接跳转，每项是 32 位的“分支的标签 - 表的开头”。至少 4 个值、跨度不超过个数的 3 倍
+    // （和 4096）时用；区间展开成每个值，错误按编号，同一个值先列的算数（同逐个比的顺序）。不然照旧逐个比
+    fn jump_table(self: *Sel, sw: ir.Switch) bool {
+        const al = self.arena.allocator();
+        var vals = RawList(i64){};
+        defer vals.deinit(al);
+        var dests = RawList(ir.Id){};
+        defer dests.deinit(al);
+        for c in sw.cases {
+            for name in c.errors {
+                vals.push(al, self.env.error_code(self.env.ctx, name) as i64);
+                dests.push(al, c.target);
+            }
+            for val in c.values {
+                if (val < -0x8000000000000000 or val > 0x7fffffffffffffff) return false;
+                vals.push(al, val as i64);
+                dests.push(al, c.target);
+            }
+            for r in c.ranges {
+                if (r.lo < -0x8000000000000000 or r.hi > 0x7fffffffffffffff or r.hi - r.lo > 4096) return false;
+                var x = r.lo as i64;
+                while (x <= r.hi as i64) : (x += 1) {
+                    vals.push(al, x);
+                    dests.push(al, c.target);
+                }
+            }
+        }
+        if (vals.items.len < 4) return false;
+        var lo = vals.items[0];
+        var hi = vals.items[0];
+        for x in vals.items {
+            lo = #min(lo, x);
+            hi = #max(hi, x);
+        }
+        const span = (hi as i128) - (lo as i128) + 1;
+        if (span > 4096 or span > (vals.items.len as i128) * 3) return false;
+        const n = span as usize;
+        const slots = mem.alloc(al, ?ir.Id, n);
+        for *s in slots { s.* = null; }
+        for x, i in vals.items, [0..) {
+            const k = ((x as i128) - (lo as i128)) as usize;
+            if (slots[k] == null) slots[k] = dests.items[i];
+        }
+        // 下标 = 值 - lo（64 位回绕：比 lo 小的成了很大的无符号数），超过 n - 1 的去 otherwise
+        if (lo != 0) {
+            if (lo >= -0x80000000 and lo <= 0x7fffffff) {
+                self.a.alu_ri(.sub, .q, .rax, lo as i32);
+            } else {
+                self.a.mov_ri(.q, .rcx, lo);
+                self.a.alu_rr(.sub, .q, .rax, .rcx);
+            }
+        }
+        self.cmp_imm(.rax, (n - 1) as i64);
+        self.a.jcc(.a, self.blocks[sw.otherwise]);
+        const table = self.a.label();
+        self.a.lea_label(.rcx, table);
+        self.a.movsx(.q, .d, .rax, .{ .mem = .{ .base = .rcx, .index = .rax, .scale = 4 } });
+        self.a.alu_rr(.add, .q, .rax, .rcx);
+        self.a.jmp_r(.rax);
+        self.a.align_code(4);
+        self.a.bind(table);
+        for s in slots { self.a.label_diff(self.blocks[s ?? sw.otherwise], table); }
+        return true;
+    }
+
     fn term(self: *Sel, t: ir.Term) !void {
         switch (t) {
             .jump => |e| self.edge(e),
@@ -3658,17 +3734,16 @@ pub const Sel = struct {
             .switch_ => |sw| {
                 _ = try self.int_of(sw.subject);
                 self.get(.rax, sw.subject);
+                if (self.jump_table(sw)) return;
                 for c in sw.cases {
                     if (c.errors.len != 0) {
                         for name in c.errors {
-                            self.a.mov_ri(.q, .rcx, self.env.error_code(self.env.ctx, name) as i64);
-                            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                            self.cmp_imm(.rax, self.env.error_code(self.env.ctx, name) as i64);
                             self.a.jcc(.e, self.blocks[c.target]);
                         }
                     }
                     for val in c.values {
-                        self.a.mov_ri(.q, .rcx, #bit_cast(i64, #trunc(u64, #bit_cast(u512, val))));
-                        self.a.alu_rr(.cmp, .q, .rax, .rcx);
+                        self.cmp_imm(.rax, #bit_cast(i64, #trunc(u64, #bit_cast(u512, val))));
                         self.a.jcc(.e, self.blocks[c.target]);
                     }
                     for r in c.ranges { // 闭区间 [lo, hi]：x - lo 按无符号不超过 hi - lo（rax 已按自己的符号扩到 64 位，两头按 64 位回绕一样对）
