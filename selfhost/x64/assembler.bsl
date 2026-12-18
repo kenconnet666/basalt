@@ -1,12 +1,15 @@
 // AT&T 语法的 x86-64 汇编器（自己的后端的 #asm；toolchain.md 第 3 节的 ⑤）：认 GNU as / LLVM 的写法里 std 用到的那部分——
 // 标签（名字；数字的局部标签 1: …，引用写 1f / 1b）、指令（b / w / l / q 后缀，没有后缀的按寄存器定宽度）、操作数（%寄存器、
 // $立即数、[%段:]位移(基址, 变址, 比例)、符号(%rip)、*间接）；一行几条用 ; 分开，# 到行尾是注释。
+// 整段的汇编（@naked 的函数）还认几个伪指令（Whole）：.globl、.p2align、.seh_proc / .seh_handler / .seh_stackalloc /
+// .seh_endprologue / .seh_endproc（Windows 的展开信息）、.cfi_undefined %rip（ELF：展开到这里停）。
 // 编码都经 encode.Asm（和选指令共用，字节对着 clang 测过）；不认的指令、操作数、伪指令返回 error.unsupported，原因在 reason
 //（这个函数照旧退回 LLVM）
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{ArenaMap};
+import std.core.collections.{ArenaList, ArenaMap};
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, Rm};
+import .object.{SehAlloc};
 
 const Kind = enum { gpr, xmm };
 const RegOp = struct { n: u8, w: Width, kind: Kind };
@@ -18,11 +21,38 @@ const Operand = union(enum) {
     indirect: Rm, // *%reg、*mem
 };
 
+// 整段的汇编里伪指令记下的（展开信息、导出的名字）：函数编完以后交给 Module.add_naked
+pub const Whole = struct {
+    globals: ArenaMap([]const u8, bool),
+    seh: bool = false, // 有 .seh_proc
+    handler: ?[]const u8 = null, // .seh_handler 的处理函数（@except）
+    allocs: ArenaList(SehAlloc), // .seh_stackalloc：在哪（指令结束的位置）、多少
+    blocks: ArenaList(Block), // .pushsection 开的数据块
+    current: ?usize = null, // 正在往哪块里写（.popsection 回到代码）
+    prolog_end: u32 = 0, // .seh_endprologue
+    cfi_undefined_rip: bool = false,
+
+    pub fn init(arena: *mem.Arena) Whole {
+        return .{ .globals = arena.map([]const u8, bool), .allocs = arena.list(SehAlloc), .blocks = arena.list(Block) };
+    }
+};
+
+// .pushsection 开的一块数据：节名、标志（"dw" 可写、"dr" 只读……）、字节、要填的地址（符号名）、里面的标签
+pub const Block = struct {
+    name: []const u8,
+    flags: []const u8,
+    bytes: ArenaList(u8),
+    addrs: ArenaList(Addr),
+    labels: ArenaList(Addr),
+};
+pub const Addr = struct { offset: u32, name: []const u8 };
+
 pub const Assembler = struct {
     arena: *mem.Arena,
     a: *Asm,
     symbol: Fn([]const u8) u32, // 符号名 → 目标文件里的编号（Module.symbol）
     reason: []const u8 = "",
+    whole: ?*Whole = null, // 整段的汇编：认上面那几个伪指令
     named: ArenaMap([]const u8, Label),
     back: [10]?Label = undefined, // 数字的局部标签：最近定义的（1b）
     fwd: [10]?Label = undefined, // 还没定义、已经引用了的（1f）
@@ -64,11 +94,17 @@ pub const Assembler = struct {
     fn statement(self: *Assembler, s0: []const u8) !void {
         var s = s0;
         while (label_of(s)) |l| {
-            try self.define(l.name);
+            if (self.data_block()) |b| { // 数据块里的标签：记下偏移，编完由 emit 定义成符号
+                b.labels.push(.{ .offset = b.bytes.len() as u32, .name = l.name });
+            } else try self.define(l.name);
             s = l.rest;
         }
         if (s.len == 0) return;
-        if (s[0] == '.') return self.fail("unsupported directive", s);
+        if (self.data_block() != null and s[0] != '.') return self.fail("instruction inside a data section", s);
+        if (s[0] == '.') {
+            const w = self.whole ?? return self.fail("unsupported directive", s);
+            return self.directive(w, s);
+        }
         var mn = s;
         var ops_text: []const u8 = "";
         if (first_space(s)) |i| {
@@ -90,6 +126,75 @@ pub const Assembler = struct {
             n += 1;
         }
         return self.instruction(mn, ops[0..n], s);
+    }
+
+    // 整段的汇编的伪指令（见文件开头）
+    fn directive(self: *Assembler, w: *Whole, s: []const u8) !void {
+        var name = s;
+        var arg: []const u8 = "";
+        if (first_space(s)) |i| {
+            name = s[0..i];
+            arg = s[i..].trim();
+        }
+        if (name == ".globl" or name == ".global") {
+            w.globals.put(arg, true);
+        } else if (name == ".pushsection") { // 节名[, "标志"]
+            var sec = arg;
+            var flags: []const u8 = "";
+            if (arg.index_of_byte(',')) |comma| {
+                sec = arg[0..comma].trim();
+                flags = arg[comma + 1 ..].trim().trim_chars("\"");
+            }
+            w.blocks.push(.{ .name = sec, .flags, .bytes = self.arena.list(u8), .addrs = self.arena.list(Addr), .labels = self.arena.list(Addr) });
+            w.current = w.blocks.len() - 1;
+        } else if (name == ".popsection") {
+            w.current = null;
+        } else if (name == ".byte" or name == ".short" or name == ".long" or name == ".quad") {
+            const b = self.data_block() ?? return self.fail("data outside a data section", s);
+            const size: u32 = if (name == ".byte") 1 else if (name == ".short") 2 else if (name == ".long") 4 else 8;
+            var vals = arg.split(",");
+            while (vals.next()) |v0| {
+                const v = v0.trim();
+                if (parse_number(v)) |n| {
+                    for k in [0..size) { b.bytes.push(#trunc(u8, #bit_cast(u64, n) >> ((8 * k) as u6))); }
+                } else {
+                    if (size != 8) return self.fail("a symbol's address is 8 bytes (.quad)", s);
+                    b.addrs.push(.{ .offset = b.bytes.len() as u32, .name = v });
+                    for _ in [0..8) { b.bytes.push(0); }
+                }
+            }
+        } else if (name == ".p2align") { // 代码里补 nop，数据里补 0
+            const n = parse_number(if (arg.index_of_byte(',')) |c| arg[0..c] else arg) ?? return self.fail("bad .p2align", s);
+            const al: u32 = (1 as u32) << (n as u5);
+            if (self.data_block()) |b| {
+                while (b.bytes.len() % al != 0) b.bytes.push(0);
+            } else {
+                while (self.a.pos() % al != 0) self.a.raw(&.{0x90});
+            }
+        } else if (name == ".seh_proc") {
+            w.seh = true;
+        } else if (name == ".seh_handler") {
+            const comma = arg.index_of_byte(',') ?? return self.fail("bad .seh_handler", s);
+            if (arg[comma + 1 ..].trim() != "@except") return self.fail("only @except handlers", s);
+            w.handler = arg[0..comma].trim();
+        } else if (name == ".seh_stackalloc") {
+            const n = parse_number(arg) ?? return self.fail("bad .seh_stackalloc", s);
+            w.allocs.push(.{ .at = self.a.pos(), .size = #trunc(u32, n) });
+        } else if (name == ".seh_endprologue") {
+            w.prolog_end = self.a.pos();
+        } else if (name == ".seh_endproc") {
+            // 函数到这里为止：展开信息由 Module.add_naked 照记下的写
+        } else if (name == ".cfi_undefined") {
+            if (arg != "%rip") return self.fail("only .cfi_undefined %rip", s);
+            w.cfi_undefined_rip = true;
+        } else return self.fail("unsupported directive", s);
+    }
+
+    // 正在写的数据块（不在 .pushsection 里是 null）
+    fn data_block(self: *Assembler) ?*Block {
+        const w = self.whole ?? return null;
+        const i = w.current ?? return null;
+        return &w.blocks.items()[i];
     }
 
     fn define(self: *Assembler, name: []const u8) !void {
@@ -247,6 +352,18 @@ pub const Assembler = struct {
             return;
         }
         if (mn == "movd") return self.mov(.d, ops, line); // xmm 和 32 位的通用寄存器之间
+        if (mn == "movups" or mn == "movaps" or mn == "movdqu" or mn == "movdqa") { // xmm 和内存之间 16 字节（切栈存 xmm6～15）
+            if (ops.len != 2) return self.fail("two operands", line);
+            const prefix: u8 = if (mn == "movdqu") 0xF3 else if (mn == "movdqa") 0x66 else 0;
+            const lo: u8 = if (mn == "movdqu" or mn == "movdqa") 0x6F else if (mn == "movups") 0x10 else 0x28;
+            const hi: u8 = if (mn == "movdqu" or mn == "movdqa") 0x7F else if (mn == "movups") 0x11 else 0x29;
+            if (ops[0] == .mem and ops[1] == .reg and ops[1].reg.kind == .xmm) {
+                self.a.xmm_mem(prefix, lo, ops[1].reg.n, ops[0].mem);
+            } else if (ops[0] == .reg and ops[0].reg.kind == .xmm and ops[1] == .mem) {
+                self.a.xmm_mem(prefix, hi, ops[0].reg.n, ops[1].mem);
+            } else return self.fail("xmm move with memory", line);
+            return;
+        }
         if (mem_only(mn)) |op| { // 操作数只有一块内存、宽度是定的
             if (ops.len != 1 or ops[0] != .mem) return self.fail("one memory operand", line);
             switch (op) {
@@ -332,9 +449,13 @@ pub const Assembler = struct {
             self.a.lea(ops[1].reg.n as Reg, ops[0].mem);
             return;
         }
-        if (base == "push" or base == "pop") {
-            if (ops.len != 1 or ops[0] != .reg or w != .q) return self.fail("push / pop a 64-bit register", line);
-            if (base == "push") self.a.push(ops[0].reg.n as Reg) else self.a.pop(ops[0].reg.n as Reg);
+        if (base == "push" or base == "pop") { // 64 位的寄存器或者内存（pushq 8(%r10)：FF /6、popq：8F /0）
+            if (ops.len != 1 or w != .q) return self.fail("push / pop a 64-bit operand", line);
+            switch (ops[0]) {
+                .reg => |r| if (base == "push") self.a.push(r.n as Reg) else self.a.pop(r.n as Reg),
+                .mem => |m| if (base == "push") self.a.op_mem(&.{0xFF}, 6, m) else self.a.op_mem(&.{0x8F}, 0, m),
+                else => return self.fail("push / pop a 64-bit operand", line),
+            }
             return;
         }
         if (base == "test") {
@@ -799,4 +920,10 @@ test "x64 汇编器：固定的和别的" {
     try #expect(assembles("callq *8(%rax)", &.{ 0xff, 0x50, 0x08 }));
     try #expect(assembles("callq bs_linux_start", &.{ 0xe8, 0x00, 0x00, 0x00, 0x00 }));
     try #expect(assembles("jmp memcpy", &.{ 0xe9, 0x00, 0x00, 0x00, 0x00 }));
+    try #expect(assembles("movups %xmm6, 0(%rsp)", &.{ 0x0f, 0x11, 0x34, 0x24 }));
+    try #expect(assembles("movups 16(%rsp), %xmm15", &.{ 0x44, 0x0f, 0x10, 0x7c, 0x24, 0x10 }));
+    try #expect(assembles("movaps %xmm7, -32(%rbp)", &.{ 0x0f, 0x29, 0x7d, 0xe0 }));
+    try #expect(assembles("movdqu (%rax), %xmm1", &.{ 0xf3, 0x0f, 0x6f, 0x08 }));
+    try #expect(assembles("pushq 0x08(%r10)", &.{ 0x41, 0xff, 0x72, 0x08 }));
+    try #expect(assembles("popq (%rsp)", &.{ 0x8f, 0x04, 0x24 }));
 }

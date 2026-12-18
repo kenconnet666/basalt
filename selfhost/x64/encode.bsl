@@ -639,6 +639,11 @@ pub const Asm = struct {
         self.byte(0xC0 | ((dst as u8 & 7) << 3) | (b as u8 & 7));
     }
 
+    // xmm 和内存之间（0F 10 / 11 movups、0F 28 / 29 movaps、F3 0F 6F / 7F movdqu、66 0F 6F / 7F movdqa）：op 是第二个操作码字节
+    pub fn xmm_mem(self: *Asm, prefix: u8, op: u8, x: u8, m: Mem) void {
+        self.op_rm(.d, prefix, &.{ 0x0F, op }, x, .{ .mem = m }, 0);
+    }
+
     // stmxcsr / ldmxcsr m32：MXCSR 写进内存、从内存读回来
     pub fn stmxcsr(self: *Asm, m: Mem) void {
         self.op_rm(.d, 0, &.{ 0x0F, 0xAE }, 3, .{ .mem = m }, 0);
