@@ -17,8 +17,8 @@ pub const Limits = struct {
     rounds: u32 = 1, // 抄几层（抄进来的里面的调用再抄算第二层）
     growth: usize = 25, // 整个函数至多长到原来的 (100 + growth)% 再加 slack 个值（防代码膨胀）
     slack: usize = 50,
-    tiny: usize = 12, // 至多这么多个值的被调不管增长的限额、再多抄 tiny_rounds 层（抄进来和调用本身差不多大：Parser.cur 这类；
-    //                   抄进来的 accept、advance 里面还调着 cur）
+    tiny: usize = 12, // 至多这么多个值的被调（和 @inline(.always) 的）不管增长的限额、再多抄 tiny_rounds 层
+    //                   （抄进来和调用本身差不多大：Parser.cur 这类；抄进来的 accept、advance 里面还调着 cur）
 };
 const tiny_rounds: u32 = 3; // 小被调多抄的层数（递归的小函数也就多抄这么几份）
 
@@ -77,7 +77,7 @@ pub fn run(f: *ir.Function, body: Fn(*hir.Function) ?*const ir.Function, limits:
             if (v.op != .call or v.op.call.target != .direct) continue;
             const callee = v.op.call.target.direct;
             const g = body(callee) ?? continue;
-            const tiny = g.values.items.len <= limits.tiny;
+            const tiny = g.values.items.len <= limits.tiny or callee.inline_always;
             if (!tiny and (f.values.items.len > budget or depth.items[b] >= limits.rounds)) continue;
             if (g.blocks.items[0].params.items.len != v.op.call.args.len) continue;
             const r = g.ret.data;

@@ -227,13 +227,16 @@ fn unit_inline_body(ctx: *anyopaque, c: *hir.Function) ?*const ir.Function {
 }
 
 fn inline_candidate(u: *Unit, c: *hir.Function) ?*ir.Function {
-    if (c.body == null or c.is_extern or c.naked or c.comptime_only or c.body_pending or c.has_errors or c.variadic or c.kernel != null or c.versions.items.len != 0) return null;
+    if (c.body == null or c.is_extern or c.naked or c.inline_never or c.comptime_only or c.body_pending or c.has_errors or c.variadic or c.kernel != null or c.versions.items.len != 0) return null;
     const al = u.arena.allocator();
     var note: []const u8 = "";
     var g = birlower.lower(al, c, u.w.types, u.opts.checks, &note, false) catch return null;
     var culprit: ?ir.Id = null;
     _ = birverify.verify(&g, &culprit) catch return null;
-    if (birinline.why_not(&g, .{})) |why| {
+    // @inline(.always) 的不管大小（同 LLVM 的 alwaysinline；mem.read 这类按字节拼的展开以后不小）
+    const max = ~(0 as usize);
+    const limits: birinline.Limits = if (c.inline_always) .{ .values = max, .blocks = max } else .{};
+    if (birinline.why_not(&g, limits)) |why| {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-reject: {why}: {c.symbol}"));
         return null;
     }

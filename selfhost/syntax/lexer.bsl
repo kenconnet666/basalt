@@ -236,24 +236,30 @@ pub fn tok_text(k: Tok) []const u8 {
     };
 }
 
-// keywords 按字母排好了：二分找（以前逐个比，release 档的编译器量过占 check selfhost 的 0.3 s；表的顺序有测试看着）
+// 首字节是 c 的关键字在 keywords[keyword_from[c] .. keyword_from[c + 1]]（表按字节排好，有测试看着）：先按首字节分、
+// 再比长度和内容，一个首字节下至多五六个。以前整表二分、每步 memcmp：自己的后端编的编译器 perf 量过词法里这块最热
+const keyword_from = comptime keyword_starts();
+
+fn keyword_starts() [257]u8 {
+    var out: [257]u8 = undefined;
+    var k: usize = 0;
+    for c in [0..257) {
+        while (k < keywords.len and (keywords[k].text[0] as usize) < c) k += 1;
+        out[c] = k as u8;
+    }
+    return out;
+}
+
 pub fn keyword_kind(word: []const u8) Tok {
-    var lo: usize = 0;
-    var hi: usize = keywords.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        const k = keywords[mid].text;
-        if (k == word) return keywords[mid].kind;
-        if (mem.less(k, word)) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
+    if (word.len == 0) return .identifier;
+    const c = word[0] as usize;
+    for kw in keywords[keyword_from[c]..keyword_from[c + 1]] {
+        if (kw.text.len == word.len and kw.text == word) return kw.kind;
     }
     return .identifier;
 }
 
-test "关键字表按字母排好（keyword_kind 二分找），每个都找得到" {
+test "关键字表按字节排好（keyword_kind 按首字节分段找），每个都找得到" {
     for k, i in keywords, [0..) {
         if (i > 0) try #expect(mem.less(keywords[i - 1].text, k.text));
         try #expect(keyword_kind(k.text) == k.kind);
