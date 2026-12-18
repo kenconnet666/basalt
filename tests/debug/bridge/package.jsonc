@@ -1,0 +1,5 @@
+// 运行时载动态库（sys.Library）：Linux 的动态加载器在 C 库里，这个包要链它（不走 std.crt）
+{
+  "name": "bridge",
+  "c": { "dlopen": true }
+}

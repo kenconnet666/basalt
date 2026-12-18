@@ -148,6 +148,39 @@ export fn getrandom(buf: [*]u8, len: usize, flags: u32) isize {
     return call(.getrandom, #int_from_ptr(buf), len, flags);
 }
 
+// 一次最多 256 字节（同 glibc）
+export fn getentropy(buf: [*]u8, len: usize) i32 {
+    if (len > 256) {
+        set_errno(5); // EIO
+        return -1;
+    }
+    var at: usize = 0;
+    while (at < len) {
+        const r = getrandom(buf + at, len - at, 0);
+        if (r < 0) return -1;
+        at += r as usize;
+    }
+    return 0;
+}
+
+export fn setpgid(pid: i32, pgid: i32) i32 {
+    return int(call(.setpgid, s(pid), s(pgid), 0));
+}
+
+// 辅助向量（入口时内核给的，crt.linux.bsl 记下）
+pub var auxv: usize = 0;
+
+export fn getauxval(kind: usize) usize {
+    if (auxv == 0) return 0;
+    const aux: [*]const usize = #ptr_from_int([*]const usize, auxv);
+    var i: usize = 0;
+    while (aux[i] != 0) : (i += 2) {
+        if (aux[i] == kind) return aux[i + 1];
+    }
+    set_errno(2); // ENOENT
+    return 0;
+}
+
 // ---------------------------------------------------------------- fork / exec / ptrace
 
 export fn fork() i32 {

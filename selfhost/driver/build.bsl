@@ -577,8 +577,8 @@ const Builder = struct {
             // 程序自己调的 C 库函数（extern fn strcmp 这些、f80 的数学函数）最后按需从 UCRT 的导入库、mingw 的 libmingwex 找：
             // 不调的程序不导入它们（std 不调）
             if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
-        // Linux：静态链接，入口是 std/sys/nocrt/crt.linux.bsl 的 _start，C 库的那几样也是它给的
-        if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
+            // Linux：静态链接，入口是 std/sys/nocrt/crt.linux.bsl 的 _start，C 库的那几样也是它给的
+            if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
             linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);

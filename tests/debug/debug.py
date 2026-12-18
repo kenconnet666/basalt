@@ -460,7 +460,7 @@ def inline_debug(basalt, clang, tool):
 
 def elf_runtime(basalt, clang):
     """直接核对自研入口，平台后备即使可用也不能代替这些检查。"""
-    exe = build(basalt, 'tests/debug/elf_lookup.bsl')
+    exe = build(basalt, 'tests/debug/elf_lookup/elf_lookup.bsl')
     strip = os.path.join(os.path.dirname(clang), 'llvm-strip')
     objcopy = os.path.join(os.path.dirname(clang), 'llvm-objcopy')
     with tempfile.TemporaryDirectory(prefix='elf-', dir=OUT) as temp:
@@ -548,7 +548,7 @@ def native(basalt, hello, clang, probe):
         flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
         subprocess.run([*common, '-shared', *flags, 'tests/debug/bridge.c', '-o', lib],
                        cwd=ROOT, check=True, timeout=60)
-    bridge = build(basalt, 'tests/debug/bridge.bsl')
+    bridge = build(basalt, 'tests/debug/bridge/bridge.bsl')
     args = ['--batch', '--exe', bridge, '--', lib]
     out = session(args, 'b before_call\nc\nb bridge_add\nc\np value\nbt\nframe 1\np value\nframe 0\nfinish\nc\n')
     check('跨动态库断点、寄存器形参、切帧和返回', out,

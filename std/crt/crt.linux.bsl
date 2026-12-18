@@ -7,6 +7,7 @@ import .linux.sys;
 import .linux.thread;
 import .linux.stdio;
 import .linux.time;
+import .linux.process;
 
 extern fn main(argc: i32, argv: ?[*]?[*:0]u8) i32; // 编译器生成的 C 的 main（调 bs_rt_init、程序的 main）
 
@@ -37,6 +38,7 @@ export fn bs_linux_start(sp: [*]usize) noreturn {
     var n: usize = 0;
     while (envp[n] != null) n += 1;
     const aux: [*]usize = #ptr_from_int([*]usize, #int_from_ptr(envp + (n + 1)));
+    process.auxv = #int_from_ptr(aux);
     var phdr: usize = 0;
     var phnum: usize = 0;
     var vdso: usize = 0;
