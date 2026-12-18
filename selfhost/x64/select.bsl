@@ -782,10 +782,12 @@ pub const Sel = struct {
     }
 
     // 收一个参数格：寄存器的或者栈上的（返回地址 + 保存的 rbp 以后；Windows 还有 32 字节的影子区）
+    // 分到寄存器的直接收进它（分的都是被调方保存的，和传参的寄存器不重）
     fn receive(self: *Sel, arg: *ArgCursor, id: ir.Id, cell: u32, k: Int) void {
-        self.receive_raw(arg, .rax);
-        self.extend(.rax, k.bits, k.signed);
-        self.put_cell(id, cell, .rax);
+        const d = self.cell_reg(id, cell) ?? Reg.rax;
+        self.receive_raw(arg, d);
+        self.extend(d, k.bits, k.signed);
+        self.put_cell(id, cell, d);
     }
 
     // 收一个浮点（或者成对的值里浮点的那格）：xmm 的或者栈上的，位模式放进第一个格
@@ -1253,10 +1255,12 @@ pub const Sel = struct {
                 self.put(id, d);
             },
             .bytes => |s| {
-                self.a.lea(.rax, Mem.global(self.env.module.string(s), 0));
-                self.put_cell(id, 0, .rax);
-                self.a.mov_ri(.q, .rax, s.len as i64);
-                self.put_cell(id, 1, .rax);
+                const d0 = self.cell_reg(id, 0) ?? Reg.rax;
+                self.a.lea(d0, Mem.global(self.env.module.string(s), 0));
+                self.put_cell(id, 0, d0);
+                const d1 = self.cell_reg(id, 1) ?? Reg.rax;
+                self.a.mov_ri(.q, d1, s.len as i64);
+                self.put_cell(id, 1, d1);
             },
             .fn_ref => |fd| {
                 const sig = ir.callback(v.ty) ?? return self.no("fn_ref type");

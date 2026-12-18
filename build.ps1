@@ -82,9 +82,11 @@ if ($Pgo) {
     $UsePgo = @("--pgo-use=$PgoOut\pgo")
     Step 'PGO: build with counters, train'
 }
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Core "--preload=${Preload}:mi_version" @UsePgo
+# 正式的编译器照旧用 LLVM 的 release 档（--backend=llvm）：release 档默认走自己的后端以后，编出的编译器 check selfhost
+# 慢约六成（2026-12-18 量过 2.4 s 对 1.5 s）；只靠自己的工具链也编得出，由 tools/check/bootstrap.py 看着
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release --backend=llvm -o $Core "--preload=${Preload}:mi_version" @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release -o $Exe
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release --backend=llvm -o $Exe
 if ($LASTEXITCODE) { throw "第一级编客户端失败" }
 Step 'build basalt (stage 2, by itself)'
 
