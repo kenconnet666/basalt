@@ -130,6 +130,12 @@ pub const Sel = struct {
     block_end: []u32 = &.{},
     var_locals: ArenaList(?*hir.Local) = undefined, // 和 vars 一一对应：局部变量（形参、抓到的是 null，整个函数里都在）
     // 最后一次存进槽：存完的位置、用的寄存器、槽（相对 rbp）——紧接着读同一格时直接用寄存器
+    // 选指令的小优化（同 LLVM 的 -O0 以上都做的）：常量在用的地方直接是立即数、比较和分支合成 cmp; jcc、跳转接到终点、下一个块顺着走
+    consts: []bool = &.{}, // 一个格的整数常量（.int、.bool_）：get_cell 直接 mov 立即数，不进寄存器分配
+    uses: []u32 = &.{}, // 每个值被用了几次（值的操作数、块的结尾）
+    fused: ?ir.Id = null, // 合成进分支的比较：值本身不生成，分支直接按比较的标志位跳
+    cur_block: ir.Id = 0,
+    next_block: ir.Id = 0xffffffff, // 按生成的先后下一个块：跳到它的不用 jmp
     held_pos: u32 = 0xffffffff,
     held_reg: Reg = .rax,
     held_disp: i32 = 0,
@@ -335,10 +341,12 @@ pub const Sel = struct {
             copies = #max(copies, c);
         }
         // 寄存器分配（默认开，BASALT_X64_REGS=0 关：查后端的错时对照）：存储没被取地址的单格整数；用到的被调用方保存的寄存器在帧里各占一格
+        self.count_uses(al);
         if (regs_enabled()) {
             const taken = self.address_taken();
             const kinds = self.kinds;
-            const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id]);
+            const consts = self.consts;
+            const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
             self.regs = ra.regs;
             self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
@@ -421,7 +429,9 @@ pub const Sel = struct {
         for *e in self.val_end { e.* = 0; }
         self.block_end = mem.alloc(al, u32, f.blocks.items.len);
         for *e in self.block_end { e.* = 0; }
-        for bb in order {
+        for bb, oi in order, [0..) {
+            self.cur_block = bb;
+            self.next_block = if (oi + 1 < order.len) order[oi + 1] else 0xffffffff;
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
             for id in b.body.items {
@@ -827,6 +837,10 @@ pub const Sel = struct {
     }
 
     pub fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+        if (i == 0) if (self.const_of(id)) |v| { // 常量：直接是立即数（mov 不动标志位：夹在算术和条件跳转中间也行）
+            self.a.mov_ri(.q, r, v);
+            return;
+        };
         if (self.reg_of(id)) |home| {
             if (r != home) self.a.mov_rr(.q, r, home);
             return;
@@ -1381,7 +1395,9 @@ pub const Sel = struct {
             },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
-            .cmp => |x| try self.compare(id, x),
+            .cmp => |x| if (self.fusable(id, x)) {
+                self.fused = id;
+            } else try self.compare(id, x),
             .call => |x| try self.call(id, x),
             .trace => |begin| self.trace(begin, v.span),
             .numeric => |x| try self.numeric(id, x.op, x.args),
@@ -2370,6 +2386,70 @@ pub const Sel = struct {
         self.put(id, .rax);
     }
 
+    // 值的用到次数、一个格的整数常量（run 开头算一次）
+    fn count_uses(self: *Sel, al: mem.Allocator) void {
+        const f = self.f;
+        self.uses = mem.alloc(al, u32, f.values.items.len);
+        self.consts = mem.alloc(al, bool, f.values.items.len);
+        for *u in self.uses { u.* = 0; }
+        for v, id in f.values.items, [0..) {
+            self.consts[id] = self.kinds[id] == .int and (v.op == .int or v.op == .bool_);
+        }
+        var ops: RawList(ir.Id) = .{};
+        defer ops.deinit(al);
+        for b in f.blocks.items {
+            for id in b.body.items {
+                ops.clear();
+                ir.value_operands(f, id, &ops, al);
+                for x in ops.items { self.uses[x] += 1; }
+            }
+            ops.clear();
+            ir.term_operands(b.end, &ops, al);
+            for x in ops.items { self.uses[x] += 1; }
+        }
+    }
+
+    // 一个格的整数常量在格里的样子（同 value 里 .int、.bool_ 写进去的）
+    fn const_of(self: *Sel, id: ir.Id) ?i64 {
+        if (id >= self.consts.len or !self.consts[id]) return null;
+        return switch (self.f.values.items[id].op) {
+            .int => |x| #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))),
+            .bool_ => |b| if (b) 1 else 0,
+            else => null,
+        };
+    }
+
+    // 比较合成进分支：只给本块的分支用一次、是块里最后一个值、一个格的整数比的
+    fn fusable(self: *Sel, id: ir.Id, x: ir.Compare) bool {
+        const b = &self.f.blocks.items[self.cur_block];
+        if (self.uses[id] != 1 or b.end != .branch or b.end.branch.cond != id) return false;
+        if (b.body.items.len == 0 or b.body.items[b.body.items.len - 1] != id) return false;
+        return self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null;
+    }
+
+    // 一个格的整数比较：比完的标志位，给出“成立”的条件码（右边是装得进 32 位的常量时直接比立即数）
+    fn int_compare(self: *Sel, x: ir.Compare) !Cond {
+        const k = try self.int_of(x.lhs);
+        self.get(.rax, x.lhs);
+        if (self.const_of(x.rhs)) |v| if (v >= -0x80000000 and v <= 0x7fffffff) {
+            self.a.alu_ri(.cmp, .q, .rax, v as i32);
+        } else {
+            self.get(.rcx, x.rhs);
+            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        } else {
+            self.get(.rcx, x.rhs);
+            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+        }
+        return switch (x.op) {
+            .eq => .e,
+            .ne => .ne,
+            .lt => if (k.signed) .l else .b,
+            .le => if (k.signed) .le else .be,
+            .gt => if (k.signed) .g else .a,
+            .ge => if (k.signed) .ge else .ae,
+        };
+    }
+
     fn compare(self: *Sel, id: ir.Id, x: ir.Compare) !void {
         if (huge(self, x.lhs)) |h| return compare_huge(self, id, x, h);
         if (wide(self, x.lhs)) |signed| return compare_wide(self, id, x, signed);
@@ -2399,18 +2479,7 @@ pub const Sel = struct {
             self.put(id, .rax);
             return;
         }
-        const k = try self.int_of(x.lhs);
-        self.get(.rax, x.lhs);
-        self.get(.rcx, x.rhs);
-        self.a.alu_rr(.cmp, .q, .rax, .rcx);
-        const c: Cond = switch (x.op) {
-            .eq => .e,
-            .ne => .ne,
-            .lt => if (k.signed) .l else .b,
-            .le => if (k.signed) .le else .be,
-            .gt => if (k.signed) .g else .a,
-            .ge => if (k.signed) .ge else .ae,
-        };
+        const c = try self.int_compare(x);
         self.a.setcc(c, .rax);
         self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
         self.put(id, .rax);
@@ -2974,8 +3043,73 @@ pub const Sel = struct {
 
     // ------------------------------------------------------------ 块的结尾
 
+    // 没有实参的边接到终点：空的、只是跳转的块跳过去（循环的头也行：块参数是空的）
+    fn thread(self: *Sel, target: ir.Id) ir.Id {
+        var t = target;
+        var steps: u32 = 0;
+        while (steps < 16) : (steps += 1) {
+            const b = &self.f.blocks.items[t];
+            if (b.params.items.len != 0 or b.body.items.len != 0 or b.end != .jump or b.end.jump.args.len != 0 or b.end.jump.target == t) break;
+            t = b.end.jump.target;
+        }
+        return t;
+    }
+
+    // 没有实参的边：直接跳到的块（接到终点）；有实参的是 null
+    fn plain_target(self: *Sel, e: ir.Edge) ?ir.Id {
+        return if (e.args.len == 0) self.thread(e.target) else null;
+    }
+
+    // 按条件码 cc 分两路：哪边没有实参就直接条件跳过去；到下一个块的顺着走
+    fn branch_to(self: *Sel, cc: Cond, yes: ir.Edge, no: ir.Edge) void {
+        const ys = self.plain_target(yes);
+        const ns = self.plain_target(no);
+        if (ys != null and ns != null) {
+            if (ys == self.next_block) {
+                self.a.jcc(cc.invert(), self.blocks[ns]);
+                return;
+            }
+            self.a.jcc(cc, self.blocks[ys]);
+            if (ns != self.next_block) self.a.jmp(self.blocks[ns]);
+            return;
+        }
+        if (ys) |y| {
+            self.a.jcc(cc, self.blocks[y]);
+            self.edge(no);
+            return;
+        }
+        if (ns) |n| {
+            self.a.jcc(cc.invert(), self.blocks[n]);
+            self.edge(yes);
+            return;
+        }
+        const other = self.a.label();
+        self.a.jcc(cc.invert(), other);
+        self.edge(yes);
+        self.a.bind(other);
+        self.edge(no);
+    }
+
     fn edge(self: *Sel, e: ir.Edge) void {
         const params = self.f.blocks.items[e.target].params.items;
+        if (params.len == 1 and e.args.len == 1) { // 一个参数：直接搬（两个以上要平行复制：分到的寄存器可能和别的实参共用）
+            const k = self.kinds[e.args[0]];
+            if (k == .agg) {
+                self.copy_bytes(self.storage(params[0]), self.storage(e.args[0]), k.agg.size);
+            } else {
+                for i in [0..cells(k)) {
+                    self.get_cell(.rax, e.args[0], i as u32);
+                    self.put_cell(params[0], i as u32, .rax);
+                }
+            }
+            if (e.target != self.next_block) self.a.jmp(self.blocks[e.target]);
+            return;
+        }
+        if (e.args.len == 0) {
+            const t = self.thread(e.target);
+            if (t != self.next_block) self.a.jmp(self.blocks[t]);
+            return;
+        }
         // 平行复制：先都拷进临时区，再拷进目标块的参数槽（参数可能互相引用：循环里交换）
         var at: i32 = self.temp;
         for arg in e.args {
@@ -3004,20 +3138,21 @@ pub const Sel = struct {
             }
             at += bytes(k) as i32;
         }
-        self.a.jmp(self.blocks[e.target]);
+        if (e.target != self.next_block) self.a.jmp(self.blocks[e.target]);
     }
 
     fn term(self: *Sel, t: ir.Term) !void {
         switch (t) {
             .jump => |e| self.edge(e),
             .branch => |b| {
-                self.get(.rax, b.cond);
-                self.a.test_rr(.q, .rax, .rax);
-                const no = self.a.label();
-                self.a.jcc(.e, no);
-                self.edge(b.yes);
-                self.a.bind(no);
-                self.edge(b.no);
+                if (self.fused != null and self.fused.! == b.cond) { // 比较合成进来：直接按它的标志位跳
+                    self.fused = null;
+                    self.branch_to(try self.int_compare(self.f.values.items[b.cond].op.cmp), b.yes, b.no);
+                } else {
+                    self.get(.rax, b.cond);
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.branch_to(.ne, b.yes, b.no);
+                }
             },
             .switch_ => |sw| {
                 _ = try self.int_of(sw.subject);
