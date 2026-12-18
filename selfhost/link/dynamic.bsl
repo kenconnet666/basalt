@@ -245,10 +245,17 @@ fn copy_aliases(l: *Linker, d: *Dyn) void {
         if (!imp.copy or imp.alias_of != none) continue;
         const dso = d.dsos.items()[imp.dso];
         const at = (dso.exports.get(imp.name) ?? continue).value;
+        // 按名字排好再加（表按哈希走，先后每个进程不一样：.dynsym 的顺序要定，第三级和第四级才一样）
+        var names = l.arena.list([]const u8);
         var it = dso.exports.iter();
         while (it.next()) |e| {
-            if (e.key == imp.name or e.value.kind != stt_object or e.value.value != at) continue;
-            if (d.by_name.get(e.key)) |j| { // 也用到了的别名：并进这一份
+            if (e.key != imp.name and e.value.kind == stt_object and e.value.value == at) names.push(e.key);
+        }
+        const sorted = names.items();
+        sorted.sort_by(|x, y| => mem.less(x.*, y.*));
+        for name in sorted {
+            const e = dso.exports.get(name).!;
+            if (d.by_name.get(name)) |j| { // 也用到了的别名：并进这一份
                 const x = &d.imports.items()[j];
                 if (x.dso == imp.dso) {
                     x.copy = true;
@@ -256,11 +263,10 @@ fn copy_aliases(l: *Linker, d: *Dyn) void {
                 }
                 continue;
             }
-            d.by_name.put(e.key, d.imports.len() as u32);
-            d.imports.push(.{ .name = e.key, .dso = imp.dso, .kind = stt_object, .size = e.value.size, .version = e.value.version, .copy = true, .alias_of = i as u32 });
+            d.by_name.put(name, d.imports.len() as u32);
+            d.imports.push(.{ .name, .dso = imp.dso, .kind = stt_object, .size = e.size, .version = e.version, .copy = true, .alias_of = i as u32 });
         }
     }
-    _ = l;
 }
 
 fn add_import(l: *Linker, d: *Dyn, name: []const u8) ?u32 {
