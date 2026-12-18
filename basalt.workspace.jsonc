@@ -17,6 +17,7 @@
     "std/http",
     "std/crypto",
     "std/tls",
+    "std/crt", // 不链 C 库时的入口、小 C 库、libm（测它自己时 linux/ 只在 Linux 上收进来）
     "selfhost",
   ],
 }
