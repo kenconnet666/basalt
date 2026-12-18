@@ -147,9 +147,25 @@ fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) voi
     }
 }
 
+// 整数和浮点之间转的：65～128 位的整数 LLVM 调 __floattidf、__fixdfti 这些（wide_div_needed 那组，std 的 soft_int_abi 给），
+// 自己的后端放在内存里的（wide_int）调 bs_wide_to_float / bs_wide_from_float（wide_ops_needed）
+fn wide_cast(w: *World, kind: hir.CastKind, from: *types.Type, to: *types.Type) void {
+    const it = switch (kind) {
+        .int_to_float => from,
+        .float_to_int => to,
+        else => return,
+    };
+    const s = types.scalar_of(it);
+    if (!s.is_int()) return;
+    const bits = s.data.int.bits;
+    if (bits > 64 and bits <= 128) w.wide_div_needed = true;
+    if (wide_int(w, s)) w.wide_ops_needed = true;
+}
+
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
     switch (e.data) {
         .binary => |b| wide_binary(k.w, b.op, b.lhs.ty, b.rhs.ty),
+        .cast => |c| wide_cast(k.w, c.kind, c.value.ty, e.ty),
         .intrinsic => |it| {
             if (it.op == .div_fix) k.w.wide_div_needed = true;
             if (it.op == .checked_mul and e.ty.data == .optional and wide_int(k.w, e.ty.data.optional)) k.w.wide_ops_needed = true; // 自己的后端：bs_wide_mul
