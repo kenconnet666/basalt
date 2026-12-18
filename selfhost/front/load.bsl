@@ -1133,7 +1133,7 @@ pub const Program = struct {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             // 不链 C 库的那几个目标（同 driver 的 nocrt）：没有 compiler-rt / libgcc 的 __udivti3 这些
-            if (((self.target.arch == .x86_64 or self.target.arch == .aarch64) and self.target.os == .linux) or (self.target.arch == .x86_64 and self.target.os == .windows) or self.target.no_ti_builtins()) {
+            if (((self.target.arch == .x86_64 or self.target.arch == .aarch64 or self.target.arch == .riscv64 or self.target.arch == .loongarch64) and self.target.os == .linux) or (self.target.arch == .x86_64 and self.target.os == .windows) or self.target.no_ti_builtins()) {
                 if (!self.wide_int_runtime()) return false;
             }
             if (self.target.os == .wasi and !self.runtime_leaf("crt", "wasi/stubs.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩
