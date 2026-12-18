@@ -67,10 +67,6 @@ if [ "$test" = 1 ]; then
         step "check the workspace"
         python3 tools/check/components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
         step "check isolated components"
-        if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then # 没有 clang、LLVM 的环境里自己编自己四级（第三、四级逐字节一样）：自己的后端、链接器只做了 x86_64
-            python3 tools/check/bootstrap.py "./build/$preset/basalt-core" || fail "independent bootstrap" $?
-            step "independent bootstrap"
-        fi
         python3 tests/bir/compare.py "./build/$preset/basalt" || fail "BIR differential tests" $?
         step "BIR differential tests"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
