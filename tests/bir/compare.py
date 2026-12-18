@@ -330,7 +330,11 @@ def check_selfhost(compiler, root):
     selected = re.findall(r"^bir fn basalt\.(.*?) -> ", log, re.M)
     for key in ("cli.main.main", "bir.lower.lower", "bir.verify.verify", "llvm.bir.generate", "driver.commands.rewrite.fmt_cmd"):
         require(key in selected, f"selfhost BIR log missing {key}")
-    tests = run(exe, "BIR")
+    # 验证器的测试在 basalt.bir 包里（selfhost 拆成几个包以后，根包的测试构建只有 main.bsl 的）
+    bir_exe = root / ("bir-tests.exe" if os.name == "nt" else "bir-tests")
+    run(compiler, "build", SOURCE.parents[2] / "selfhost" / "bir", "--test", "--bir", f"--out-dir={root / 'bir'}",
+        f"--cache-dir={root / 'cache'}", "-o", bir_exe)
+    tests = run(bir_exe, "BIR")
     require(re.search(r"^[1-9]\d* passed, 0 failed", tests, re.M), tests[-500:])
     print(f"BIR selfhost: {len(selected)} compiler functions, no fallback, verifier tests passed")
 

@@ -784,7 +784,7 @@ test "外部运行器按秒读进程上限，无效输入仍保留宿主的保�
     try #expect(runner_timeout("1") == 1 and runner_timeout("600") == 600);
 }
 
-@tag(.slow, .serial) // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"
+@tag(.slow, .serial) // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost/driver --slow -- "用例语料"
 test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
