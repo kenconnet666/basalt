@@ -3326,11 +3326,16 @@ pub const Sel = struct {
             self.edge(yes);
             return;
         }
+        // 两边都带实参：先生成的那边拷完一定要跳（后面紧跟着另一边的拷贝，不是它的块）；目标是下一个块的那边放最后、顺着走
         const other = self.a.label();
-        self.a.jcc(cc.invert(), other);
-        self.edge(yes);
+        const yes_last = yes.target == self.next_block;
+        self.a.jcc(if (yes_last) cc else cc.invert(), other);
+        const next = self.next_block;
+        self.next_block = 0xffffffff;
+        self.edge(if (yes_last) no else yes);
+        self.next_block = next;
         self.a.bind(other);
-        self.edge(no);
+        self.edge(if (yes_last) yes else no);
     }
 
     // 跳到 e.target，实参拷进它的块参数（平行复制）：去掉源、目标同一处的；目标没有别的待拷的还要读的先拷（直接 copy：
