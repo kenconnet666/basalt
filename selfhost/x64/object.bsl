@@ -53,8 +53,13 @@ pub const DataSection = struct {
 pub const DataReloc = struct { offset: u32, symbol: u32, addend: i64 = 0 };
 
 // 一个函数在 .text 里的位置和帧（展开信息用）、源码的位置和行号
-// pinned：一定是全局的（export 的转接函数：外面按名字找它，不在 finish 的 roots 里）
-const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug, pinned: bool = false };
+// pinned：一定是全局的（export 的转接函数：外面按名字找它，不在 finish 的 roots 里）；naked：@naked 的函数（没有序言，展开信息照伪指令写）
+const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug, pinned: bool = false, naked: ?NakedUnwind = null };
+
+// @naked 的函数的展开信息（assembler.Whole 记下的）：.seh_stackalloc（在哪条指令后面、多少）、.seh_endprologue、.seh_handler 的处理函数（符号号）；
+// .cfi_undefined %rip（展开到这里停）
+pub const SehAlloc = struct { at: u32, size: u32 };
+pub const NakedUnwind = struct { seh: bool = false, allocs: []const SehAlloc = &.{}, prolog_end: u32 = 0, handler: ?u32 = null, cfi_undefined_rip: bool = false };
 
 // 行号：从函数开头 offset 起的机器码是 file 的 line 行
 pub const Line = struct { offset: u32, file: []const u8, line: u32 };
@@ -255,6 +260,28 @@ pub const Module = struct {
         self.relocs = kept;
     }
 
+    // @naked 的函数：机器码就是汇编出来的，没有序言尾声；展开信息照 unwind
+    pub fn add_naked(self: *Module, name: []const u8, global: bool, code: *const Asm, unwind: NakedUnwind, file: []const u8, line: u32) void {
+        self.add(name, global, code, .{ .push_end = 0, .frame_end = 0, .alloc_end = 0, .stack = 0 }, 0, .{ .file, .line, .rows = &.{} });
+        const fs = self.fns.items();
+        var u = unwind;
+        u.allocs = mem.dupe(self.arena.allocator(), SehAlloc, unwind.allocs);
+        fs[fs.len - 1].naked = u;
+        fs[fs.len - 1].pinned = global;
+    }
+
+    // 数据节里 value 处的一个符号（整段汇编的数据块里的标签）
+    pub fn define_label(self: *Module, name: []const u8, global: bool, sec: u32, value: u64) u32 {
+        const id = self.symbol(name);
+        const s = &self.symbols.items()[id];
+        s.defined = true;
+        s.section = sec;
+        s.value = value;
+        s.global = global;
+        s.func = false;
+        return id;
+    }
+
     // 最后加的那个函数一定是全局的（export 的转接函数）
     pub fn pin_last(self: *Module) void {
         const fs = self.fns.items();
@@ -283,6 +310,9 @@ pub const Module = struct {
         for r in self.relocs.items() { out[r.symbol] = true; }
         for d in self.datas.items() {
             for r in d.relocs.items() { out[r.symbol] = true; }
+        }
+        for f in self.fns.items() { // 裸函数的 .seh_handler：.xdata 里引用它
+            if (f.naked) |n| if (n.handler) |h| { out[h] = true; }
         }
         return out;
     }
@@ -567,6 +597,12 @@ pub const Module = struct {
             eh.dword(0);
             eh.dword(f.size);
             eh.byte(0); // 增强数据的长度
+            if (f.naked) |n| { // 裸函数：CFA 一直是 rsp + 8（同 clang 给 naked 的）；.cfi_undefined %rip 的展开到这里停
+                if (n.cfi_undefined_rip) eh.add(&.{ 0x07, 16 }); // DW_CFA_undefined rip
+                eh.pad(8);
+                eh.set32(at, eh.pos() - at - 4);
+                continue;
+            }
             eh.byte(0x40 | f.prologue.push_end); // DW_CFA_advance_loc
             eh.add(&.{ 0x0e, 16 }); // def_cfa_offset 16
             eh.add(&.{ 0x86, 2 }); // offset rbp, 2 * -8
@@ -657,9 +693,14 @@ pub const Module = struct {
             coff_reloc(&text_rel, r.offset, index[r.symbol], kind);
             text_rel_n += 1;
         }
+        var xdata_rel = Buf.init(self.arena);
+        var xdata_rel_n: u32 = 0;
         for f in fns {
             const at = xdata.pos();
-            self.unwind_info(&xdata, f);
+            if (f.naked) |nu| { // 裸函数：没有 .seh_proc 的当叶子函数（不进 .pdata）
+                if (!nu.seh) continue;
+                naked_unwind(&xdata, &xdata_rel, &xdata_rel_n, nu, index);
+            } else self.unwind_info(&xdata, f);
             // RUNTIME_FUNCTION：起点、终点（函数符号 + 大小）、展开信息（.xdata 的节符号 + 偏移）都是 RVA（ADDR32NB）
             coff_reloc(&pdata_rel, pdata.pos(), index[f.symbol], 3);
             pdata.dword(0);
@@ -669,7 +710,7 @@ pub const Module = struct {
             pdata.dword(at);
             pdata_rel_n += 3;
         }
-        secs.push(.{ .name = ".xdata", .body = xdata.data(), .flags = 0x40300040 }); // 4 对齐
+        secs.push(.{ .name = ".xdata", .body = xdata.data(), .flags = 0x40300040, .relocs = xdata_rel.data(), .reloc_count = xdata_rel_n }); // 4 对齐；裸函数的处理函数（ADDR32NB）
         secs.push(.{ .name = ".pdata", .body = pdata.data(), .flags = 0x40300040, .relocs = pdata_rel.data(), .reloc_count = pdata_rel_n });
         secs.items()[0].relocs = text_rel.data();
         secs.items()[0].reloc_count = text_rel_n;
@@ -739,6 +780,15 @@ pub const Module = struct {
             symtab.byte(if (sym.global or !sym.defined) 2 else 3); // EXTERNAL / STATIC
             symtab.byte(0);
         }
+        // 长的节名（.data$_tls_index 这些）也放进字符串表：长度最后一起填
+        const long_names = mem.alloc(a, u32, secs.len());
+        for sec, k in secs.items(), [0..) {
+            long_names[k] = 0;
+            if (sec.name.len <= 8) continue;
+            long_names[k] = strtab.pos();
+            strtab.add(sec.name);
+            strtab.byte(0);
+        }
         strtab.set32(0, strtab.pos());
         // 文件：头（20）、节头（每个 40）、各节的内容和重定位、符号表、字符串表
         var out = Buf.init(self.arena);
@@ -762,9 +812,7 @@ pub const Module = struct {
             if (sec.name.len <= 8) { // 节名最多 8 个字节（不够的补 0，节头已经清零）；长的写 /字符串表里的偏移
                 for c, i in sec.name, [0..) { out.data()[h + i] = c; }
             } else {
-                const at = fmt.alloc_print(a, $"/{strtab.pos()}");
-                strtab.add(sec.name);
-                strtab.byte(0);
+                const at = fmt.alloc_print(a, $"/{long_names[k]}");
                 for c, i in at, [0..) { out.data()[h + i] = c; }
             }
             out.set32(h + 16, sec.size_of()); // SizeOfRawData
@@ -841,6 +889,36 @@ pub const Module = struct {
         for c in codes[0..count] { x.word(c); }
         x.word((p.push_end as u16) | ((0 | (5 << 4)) << 8)); // UWOP_PUSH_NONVOL rbp
         if (slots % 2 != 0) x.word(0); // 展开码的格数补成偶数
+    }
+
+    // 裸函数的 UNWIND_INFO（照 .seh_* 伪指令）：分配（倒着），带 @except 的处理函数时 UNW_FLAG_EHANDLER，码后面是处理函数的 RVA
+    fn naked_unwind(x: *Buf, rel: *Buf, rel_n: *u32, n: NakedUnwind, index: []const u32) void {
+        var codes: [16]u16 = undefined;
+        var count: usize = 0;
+        var k = n.allocs.len;
+        while (k > 0) {
+            k -= 1;
+            const al = n.allocs[k];
+            if (al.size <= 128) {
+                codes[count] = (al.at as u16) | ((2 | (((al.size / 8 - 1) as u16) << 4)) << 8); // UWOP_ALLOC_SMALL
+                count += 1;
+            } else {
+                codes[count] = (al.at as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
+                codes[count + 1] = (al.size / 8) as u16;
+                count += 2;
+            }
+        }
+        x.byte(1 | (if (n.handler != null) (1 << 3) else 0)); // 版本 1；UNW_FLAG_EHANDLER
+        x.byte(#trunc(u8, n.prolog_end));
+        x.byte(count as u8);
+        x.byte(0); // 没有帧寄存器
+        for c in codes[0..count] { x.word(c); }
+        if (count % 2 != 0) x.word(0);
+        if (n.handler) |h| {
+            coff_reloc(rel, x.pos(), index[h], 3); // ADDR32NB：处理函数的 RVA
+            rel_n.* += 1;
+            x.dword(0);
+        }
     }
 
     // 重新对齐的帧（select.realigned_prologue）：push rbp；push 存的；sub rsp, N；mov rbp, rsp。展开码倒着：UWOP_SET_FPREG（帧寄存器 rbp、

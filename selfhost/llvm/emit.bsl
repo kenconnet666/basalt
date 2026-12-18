@@ -38,6 +38,8 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.x64.object as x64object;
 import basalt.x64.select as x64select;
+import basalt.x64.assembler as x64asm;
+import basalt.x64.encode as x64encode;
 import basalt.x64.centry as x64centry;
 import .intrinsics;
 import .coverage;
@@ -1952,7 +1954,8 @@ pub const Emitter = struct {
 
     // 自己的后端（toolchain.md 第 3 节的 ⑤）：HIR → BIR → x86-64 的机器码进 xm；收不了的记下原因、照旧走 LLVM
     fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
-        if (f.naked or f.is_extern) return false;
+        if (f.is_extern) return false;
+        if (f.naked) return self.naked_x64(xm, f, info);
         // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
         if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| { // 逗号分开的几个：带哪个都行
             var hit = false;
@@ -1988,6 +1991,93 @@ pub const Emitter = struct {
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
         self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
         return true;
+    }
+
+    // @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，自己的汇编器编（x64/assembler.bsl 的整段汇编：.seh_*、.cfi_undefined 这些伪指令），
+    // 没有序言尾声；操作数只认函数（{0:P} 打出它的符号名）。收不了的（.pushsection 的数据、别的伪指令）照旧走 LLVM
+    fn naked_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        var code = x64encode.Asm.init(&arena);
+        var whole = x64asm.Whole.init(&arena);
+        var assembler = x64asm.Assembler.init(&arena, &code, |name| => xm.symbol(name));
+        assembler.whole = &whole;
+        const body = f.body ?? return false;
+        for st in body.stmts.items {
+            if (st.data != .expr or st.data.expr.data != .asm) {
+                self.x64_fallback(f, "naked: a statement that isn't #asm");
+                return false;
+            }
+            const a = st.data.expr.data.asm;
+            const text = self.naked_template(al, a) ?? {
+                self.x64_fallback(f, "naked: asm operand");
+                return false;
+            };
+            assembler.text(text) catch {
+                self.x64_fallback(f, assembler.reason);
+                return false;
+            };
+        }
+        code.finish() catch {
+            self.x64_fallback(f, "naked: label");
+            return false;
+        };
+        const decl = x64_where(self, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
+        // .pushsection 的数据块：照节名、标志定种类（.tls 开头的是线程局部的、带 w 的可写），标签定义成符号（.globl 的是全局的）
+        for b, k in whole.blocks.items(), [0..) {
+            const kind: x64object.DataKind = if (b.name.starts_with(".tls")) .tdata else if (b.flags.index_of_byte('w') != null) .data else if (b.addrs.len() != 0) .relro else .rodata;
+            const sec = xm.data_section(kind, b.name, null);
+            var relocs = arena.list(x64object.DataReloc);
+            for r in b.addrs.items() { relocs.push(.{ .offset = r.offset, .symbol = xm.symbol(r.name) }); }
+            const base_name = fmt.alloc_print(al, $"{f.symbol}.data.{k}");
+            const blk = xm.define_data(base_name, false, sec, b.bytes.items(), b.bytes.len() as u64, 8, relocs.items());
+            const base = xm.symbols.items()[blk].value;
+            for l in b.labels.items() { _ = xm.define_label(l.name, whole.globals.get(l.name) != null, sec, base + l.offset); }
+        }
+        var unwind = x64object.NakedUnwind{ .seh = whole.seh, .prolog_end = whole.prolog_end, .cfi_undefined_rip = whole.cfi_undefined_rip, .allocs = whole.allocs.items() };
+        if (whole.handler) |h| unwind.handler = xm.symbol(h);
+        xm.add_naked(f.symbol, true, &code, unwind, decl.file, decl.line);
+        self.x64_count += 1;
+        self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
+        self.x64_fns.push(self.a, .{ .func = info.func, .external = true });
+        return true;
+    }
+
+    // 裸函数的 #asm 模板：$$ 是 $；$N、${N:P} 换成第 N 个操作数（函数：它的符号名）
+    fn naked_template(self: *Emitter, al: mem.Allocator, a: hir.Asm) ?[]const u8 {
+        var out = RawList(u8){};
+        var i: usize = 0;
+        const t = a.template;
+        while (i < t.len) {
+            if (t[i] != '$') {
+                out.push(al, t[i]);
+                i += 1;
+                continue;
+            }
+            if (i + 1 < t.len and t[i + 1] == '$') {
+                out.push(al, '$');
+                i += 2;
+                continue;
+            }
+            var j = i + 1;
+            var num: []const u8 = "";
+            if (j < t.len and t[j] == '{') {
+                const close = t[j..].index_of_byte('}') ?? return null;
+                const inside = t[j + 1 .. j + close];
+                num = if (inside.index_of_byte(':')) |colon| inside[0..colon] else inside;
+                j += close + 1;
+            } else {
+                const start = j;
+                while (j < t.len and t[j] >= '0' and t[j] <= '9') j += 1;
+                num = t[start..j];
+            }
+            const k = fmt.parse_int(usize, num, 10) catch return null;
+            if (k >= a.args.len or a.args[k].data != .fn_ref) return null;
+            out.append_slice(al, x64_callee(self, a.args[k].data.fn_ref));
+            i = j;
+        }
+        return out.to_owned_slice(al);
     }
 
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
