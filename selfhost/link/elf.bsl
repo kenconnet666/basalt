@@ -3,7 +3,8 @@
 // 做的事：读目标文件；COMDAT 组按名字只留第一个；全局符号强的优先、重复的强定义报错、没定义的弱符号是 0；
 // 按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；RELRO：.tdata / .tbss、.data.rel.ro、.got；可写：.data、.bss），
 // 调试信息的节接在后面、不进内存；做重定位（GOT 是静态的一张表）；生成 .eh_frame_hdr；写节表和符号表（调试器、栈回溯用）。
-// 不认的（动态链接、归档、别的重定位、.init_array 这些）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义、放不下）是 error.link_failed，
+// 给了共享库（Options.libs）时出动态的可执行文件（dynamic.bsl：导入、PLT、COPY、合成的 _start）。
+// 不认的（归档、别的重定位、.init_array 这些）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义、放不下）是 error.link_failed，
 // 说明在 why 里。
 import std.core.mem;
 import std.core.fmt;
@@ -12,35 +13,37 @@ import std.io;
 import std.io.process;
 import std.core.time;
 import .eh_frame;
+import .dynamic;
 
-pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000 };
+// libs：链的共享库（非空时出动态的可执行文件，interp 是加载器）；libc_start：合成调 __libc_start_main 的 _start（dynamic.start_obj）
+pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
 
 const page: u64 = 0x1000;
-const none: u32 = 0xffffffff;
+pub const none: u32 = 0xffffffff;
 
 // ELF 的常数
-const sht_progbits: u32 = 1;
+pub const sht_progbits: u32 = 1;
 const sht_symtab: u32 = 2;
-const sht_strtab: u32 = 3;
-const sht_rela: u32 = 4;
+pub const sht_strtab: u32 = 3;
+pub const sht_rela: u32 = 4;
 const sht_note: u32 = 7;
-const sht_nobits: u32 = 8;
+pub const sht_nobits: u32 = 8;
 const sht_rel: u32 = 9;
 const sht_group: u32 = 17;
 const sht_x86_64_unwind: u32 = 0x70000001;
-const shf_write: u64 = 1;
-const shf_alloc: u64 = 2;
-const shf_exec: u64 = 4;
+pub const shf_write: u64 = 1;
+pub const shf_alloc: u64 = 2;
+pub const shf_exec: u64 = 4;
 const shf_tls: u64 = 0x400;
-const shn_undef: u32 = 0;
+pub const shn_undef: u32 = 0;
 const shn_abs: u32 = 0xfff1;
 const shn_common: u32 = 0xfff2;
-const stb_local: u8 = 0;
-const stb_weak: u8 = 2;
+pub const stb_local: u8 = 0;
+pub const stb_weak: u8 = 2;
 const stt_section: u8 = 3;
 const stt_file: u8 = 4;
 
-const Sec = struct {
+pub const Sec = struct {
     name: []const u8,
     kind: u32,
     flags: u64,
@@ -53,13 +56,13 @@ const Sec = struct {
     discarded: bool = false, // COMDAT 组的重复
 };
 
-const Sym = struct { name: []const u8, value: u64, size: u64, shndx: u32, bind: u8, kind: u8 };
+pub const Sym = struct { name: []const u8, value: u64, size: u64, shndx: u32, bind: u8, kind: u8 };
 
-const Obj = struct { path: []const u8, secs: []Sec, syms: []Sym };
+pub const Obj = struct { path: []const u8, secs: []Sec, syms: []Sym };
 
-const Seg = enum { r, x, relro, rw, debug };
+pub const Seg = enum { r, x, relro, rw, debug };
 
-const Out = struct {
+pub const Out = struct {
     name: []const u8,
     kind: u32,
     flags: u64,
@@ -74,7 +77,7 @@ const Out = struct {
 const Ref = struct { obj: u32, sec: u32 };
 const Def = struct { obj: u32, sym: u32 };
 
-const Linker = struct {
+pub const Linker = struct {
     arena: *mem.Arena,
     a: mem.Allocator, // 说明（why）从它分配
     why: *[]const u8,
@@ -87,13 +90,14 @@ const Linker = struct {
     tls_start: u64 = 0,
     tls_size: u64 = 0, // 按 TLS 段的对齐取整以后的大小（TP 在它的末尾）
     tls_align: u64 = 1,
+    dyn: ?*dynamic.Dyn = null, // 动态链接的（给了共享库时）
 
-    fn fail(self: *Linker, msg: []const u8) anyerror {
+    pub fn fail(self: *Linker, msg: []const u8) anyerror {
         self.why.* = mem.dupe(self.a, u8, msg);
         return error.link_failed;
     }
 
-    fn unsupported(self: *Linker, msg: []const u8) anyerror {
+    pub fn unsupported(self: *Linker, msg: []const u8) anyerror {
         self.why.* = mem.dupe(self.a, u8, msg);
         return error.unsupported;
     }
@@ -198,6 +202,7 @@ const Linker = struct {
         const s = obj.syms[si];
         if (s.bind == stb_local) return self.defined_addr(o, s);
         if (self.globals.get(s.name)) |d| return self.defined_addr(d.obj, self.objs.items()[d.obj].syms[d.sym]);
+        if (self.dyn) |dy| if (dynamic.import_addr(self, dy, s.name)) |v| return v;
         if (s.bind == stb_weak) return 0;
         return null;
     }
@@ -218,7 +223,7 @@ const Linker = struct {
 
     // ------------------------------------------------------------ 输出节
 
-    fn out_of(self: *Linker, name: []const u8, kind: u32, flags: u64, seg: Seg) u32 {
+    pub fn out_of(self: *Linker, name: []const u8, kind: u32, flags: u64, seg: Seg) u32 {
         if (self.out_by_name.get(name)) |i| return i;
         const i = self.outs.len() as u32;
         self.outs.push(.{ .name, .kind, .flags, .seg, .inputs = self.arena.list(Ref) });
@@ -250,6 +255,7 @@ const Linker = struct {
     }
 
     fn collect(self: *Linker) !void {
+        if (self.dyn != null) dynamic.add_outs(self);
         // 固定的先后（同 lld 的非 PIE）：只读、可执行、RELRO、可写
         _ = self.out_of(".rodata", sht_progbits, shf_alloc, .r);
         _ = self.out_of(".gcc_except_table", sht_progbits, shf_alloc, .r);
@@ -365,6 +371,7 @@ const Linker = struct {
         if (self.seg_size(.rw) != 0) n += 1;
         if (self.outs.items()[self.out_by_name.get(".tdata").!].size + self.outs.items()[self.out_by_name.get(".tbss").!].size != 0) n += 1;
         if (self.outs.items()[self.out_by_name.get(".eh_frame").!].size != 0) n += 1; // GNU_EH_FRAME
+        if (self.dyn != null) n += dynamic.extra_phdrs;
         return n;
     }
 
@@ -500,6 +507,7 @@ const Linker = struct {
             }
         }
         try self.relocate(buf);
+        if (self.dyn) |d| dynamic.emit(self, d, buf);
         // .eh_frame_hdr
         const fr = self.outs.items()[self.out_by_name.get(".eh_frame").!];
         const hd = self.outs.items()[self.out_by_name.get(".eh_frame_hdr").!];
@@ -525,6 +533,10 @@ const Linker = struct {
         var ph: usize = 64;
         const phsize = 56 * (lay.phnum as u64);
         put_phdr(buf, &ph, 6, 4, 64, opts.base + 64, phsize, phsize, 8); // PT_PHDR
+        if (self.dyn != null) {
+            const ip = self.outs.items()[self.out_by_name.get(".interp").!];
+            put_phdr(buf, &ph, 3, 4, ip.offset, ip.addr, ip.size, ip.size, 1); // PT_INTERP
+        }
         const names = [_]Seg{ .r, .x, .relro, .rw };
         const perms = [_]u32{ 4, 5, 6, 6 };
         for seg, si in names, [0..) {
@@ -537,6 +549,10 @@ const Linker = struct {
             const tb = self.outs.items()[self.out_by_name.get(".tbss").!];
             const mem_size = (if (tb.size != 0) tb.addr + tb.size else td.addr + td.size) - self.tls_start;
             put_phdr(buf, &ph, 7, 4, self.tls_start - opts.base, self.tls_start, td.size, mem_size, self.tls_align); // PT_TLS
+        }
+        if (self.dyn != null) {
+            const dy = self.outs.items()[self.out_by_name.get(".dynamic").!];
+            put_phdr(buf, &ph, 2, 6, dy.offset, dy.addr, dy.size, dy.size, 8); // PT_DYNAMIC
         }
         if (fr.size != 0) put_phdr(buf, &ph, 0x6474e550, 4, hd.offset, hd.addr, hd.size, hd.size, 4); // PT_GNU_EH_FRAME
         put_phdr(buf, &ph, 0x6474e551, 6, 0, 0, 0, 0, 16); // PT_GNU_STACK：栈不能执行
@@ -616,7 +632,7 @@ const Linker = struct {
     }
 };
 
-const SymRef = struct { obj: u32, sym: u32 };
+pub const SymRef = struct { obj: u32, sym: u32 };
 const SegSpan = struct { start: u64, file_end: u64, mem_end: u64 };
 const LayoutResult = struct { segs: [4]SegSpan, file_end: u64, phnum: u32 };
 
@@ -673,10 +689,17 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
         try l.read(path, data);
     }
+    if (opts.libs.len != 0) {
+        const datas = mem.alloc(al, []const u8, opts.libs.len);
+        for path, i in opts.libs, [0..) { datas[i] = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}")); }
+        l.dyn = try dynamic.start(&l, opts.libs, datas, opts.interp, opts.libc_start);
+    }
     step("read");
     try l.resolve_globals();
+    if (l.dyn) |d| try dynamic.resolve(&l, d);
     try l.collect();
     l.collect_got();
+    if (l.dyn) |d| dynamic.size(&l, d);
     step("resolve");
     const buf = try l.write(opts);
     step("layout, relocate");

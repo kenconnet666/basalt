@@ -494,6 +494,7 @@ pub const Program = struct {
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
     nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std.crt（入口、TLS、memcpy、Linux 的小 C 库、libm/ 的数学函数）
+    c_code: bool = false, // 有包带 C / C++（源码、库、C 头文件的模块、钩子）：要 clang 编、经 lld 链（只直接调 C 库的、载动态库的不算）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
@@ -1594,7 +1595,8 @@ pub const Program = struct {
     // 照旧链 C 运行时；不然读 std.crt（连同 libm/）
     fn load_crt(self: *Program) bool {
         for pk in self.packages.items {
-            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks or pk.libc) self.nocrt = false;
+            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks) self.c_code = true;
+            if (self.c_code or pk.libc) self.nocrt = false;
             if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
         }
         if (!self.nocrt) return true;
