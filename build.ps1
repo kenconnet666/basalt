@@ -101,6 +101,11 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tools\check\components.py') $Core
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check isolated components'
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'X64') { # 没有 clang、LLVM 的环境里自己编自己四级（第三、四级逐字节一样）：自己的后端、链接器只做了 x86_64
+            python (Join-Path $PSScriptRoot 'tools\check\bootstrap.py') $Core
+            if ($LASTEXITCODE) { $Failed = 1 }
+            Step 'independent bootstrap'
+        }
         python (Join-Path $PSScriptRoot 'tests\bir\compare.py') $Exe
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'BIR differential tests'
