@@ -1875,7 +1875,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
                 c_store(e, ca.coerce.!, ca.flatten, ca.padded, vals.items, slot, pt);
             }
         }
-        switch (e.cat(pt)) {
+        switch (e.abi_cat(pt)) {
             .scalar => args.push(e.load(slot, pt).a),
             .pair => {
                 const v = e.load(slot, pt);

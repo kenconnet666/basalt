@@ -213,10 +213,15 @@ pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *
         _ = e.api.build_unreachable(e.b);
         return .{};
     }
-    switch (e.cat(ret_type)) {
+    switch (e.abi_cat(ret_type)) {
         .scalar => return .{ .a = ci },
         .pair => return .{ .a = e.api.build_extract_value(e.b, ci, 0, ""), .b = e.api.build_extract_value(e.b, ci, 1, "") },
         .aggregate => {
+            if (e.cat(ret_type) == .scalar) { // 宽整数：结果在 sret 里，值照旧是标量
+                const v = e.load(sret.!, ret_type);
+                if (dst != null and dst != sret.!) e.store(dst, ret_type, v);
+                return v;
+            }
             if (dst != null) {
                 if (dst != sret.!) e.store(dst, ret_type, .{ .a = sret });
             }

@@ -540,6 +540,19 @@ pub const Emitter = struct {
         };
     }
 
+    // basalt 之间的调用约定里的类别：同 cat，只是比 128 位宽的整数（i512 这些）按聚合传——传一份副本的地址、返回走 sret。
+    // 两个后端都照这个约定（自己的后端把它们当聚合；不再依赖 LLVM 把 i512 拆成 8 个 i64 的规矩，SysV 和 Win64 还不一样）
+    pub fn abi_cat(self: *Emitter, t: *Type) Cat {
+        const k = self.cat(t);
+        return if (k == .scalar and self.by_ref(t)) .aggregate else k;
+    }
+
+    pub fn by_ref(self: *Emitter, t: *Type) bool {
+        _ = self;
+        const r = types.int_repr(t) ?? return false;
+        return r.data == .int and r.data.int.bits > 128;
+    }
+
     pub fn ptr_t(self: *Emitter) *llvm.Type {
         return self.api.pointer_type_in_context(self.ctx, 0);
     }
@@ -1610,7 +1623,7 @@ pub const Emitter = struct {
         }
         for pt, i in ft.params, [0..) {
             const at = first[i] + 1; // 属性的下标：0 是返回值，参数从 1 起
-            switch (self.cat(pt)) {
+            switch (self.abi_cat(pt)) {
                 .scalar => {
                     put(at, self.enum_attr("noundef"));
                     if (i == 0 and callee.nullable_context) continue;
@@ -1741,7 +1754,7 @@ pub const Emitter = struct {
         defer params.deinit();
         var ret = self.void_t();
         sret.* = false;
-        switch (self.cat(ft.ret)) {
+        switch (self.abi_cat(ft.ret)) {
             .scalar => ret = self.value_type(ft.ret),
             .pair => ret = self.pair_val_t(ft.ret), // 两个值放寄存器返回（{ ptr, i64 }、{ T, i1 }）
             .aggregate => {
@@ -1752,7 +1765,7 @@ pub const Emitter = struct {
         }
         for pt in ft.params {
             if (first != null) first.push(self.names.allocator(), params.items.len as u32);
-            switch (self.cat(pt)) {
+            switch (self.abi_cat(pt)) {
                 .scalar => params.push(self.value_type(pt)),
                 .pair => {
                     const ps = self.pair_parts(pt);
@@ -1851,7 +1864,7 @@ pub const Emitter = struct {
         // 裸函数没有栈帧：参数留在约定的寄存器里由汇编读（体里引用不到，sema 查）
         if (!f.naked) for p, i in f.params, [0..) {
             const k = info.first[i];
-            const slot: ?*llvm.Value = switch (self.cat(p.ty)) {
+            const slot: ?*llvm.Value = switch (self.abi_cat(p.ty)) {
                 .scalar => self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }),
                 .pair => self.param_slot(p, .{ .a = self.api.get_param(info.func, k), .b = self.api.get_param(info.func, k + 1) }),
                 .aggregate => self.api.get_param(info.func, k),

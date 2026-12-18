@@ -126,7 +126,7 @@ const Output = struct {
         const explicit = if (context != null) ft.params[1..] else ft.params;
         for id, t in c.args, explicit {
             const arg = self.values[id];
-            if (e.cat(t) == .aggregate) {
+            if (e.abi_cat(t) == .aggregate) {
                 // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
                 args[n] = e.new_slot(t, "arg");
                 e.store(args[n].!, t, arg);
@@ -679,7 +679,7 @@ fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
 }
 
 fn return_value(e: *Emitter, rt: *Type, v: Val) void {
-    switch (e.cat(rt)) {
+    switch (e.abi_cat(rt)) {
         .scalar => _ = e.api.build_ret(e.b, v.a),
         .pair => {
             var agg = e.api.get_poison(e.pair_val_t(rt));
