@@ -2045,10 +2045,23 @@ pub const Sel = struct {
                 try self.load_int(d, t, k, m);
                 self.put(id, d);
             },
-            .pair => |p| { // 两格都读出来再写：m 的基址可能就是结果分到的寄存器（地址并进来时指针的区间在地址那里就结束了）
+            .pair => |p| {
                 const parts = try self.pair_parts(t, p);
+                const m1 = self.at(m, parts.b_at as u32);
+                // 两格都分到了寄存器：直接读进去，m 的基址（或下标）正是其中一个的那格放后面读（地址并进来时指针的区间在地址那里就结束了）
+                if (self.cell_reg(id, 0)) |d0| if (self.cell_reg(id, 1)) |d1| if (!(uses_reg(m, d0) and uses_reg(m, d1))) {
+                    if (uses_reg(m, d0)) {
+                        try self.load_int(d1, parts.b_ty, p.b, m1);
+                        try self.load_int(d0, parts.a_ty, p.a, m);
+                    } else {
+                        try self.load_int(d0, parts.a_ty, p.a, m);
+                        try self.load_int(d1, parts.b_ty, p.b, m1);
+                    }
+                    return;
+                };
+                // 不然两格都读出来再写
                 try self.load_int(.rax, parts.a_ty, p.a, m);
-                try self.load_int(.rcx, parts.b_ty, p.b, .{ .base = m.base, .disp = m.disp + parts.b_at });
+                try self.load_int(.rcx, parts.b_ty, p.b, m1);
                 self.put_cell(id, 0, .rax);
                 self.put_cell(id, 1, .rcx);
             },
@@ -2063,16 +2076,11 @@ pub const Sel = struct {
                 self.get(.rax, src);
                 self.a.store(if (fl.double) .q else .d, m, .rax);
             },
-            .int => {
-                self.get(.rax, src);
-                try self.store_int(m, t, .rax);
-            },
+            .int => try self.store_int(m, t, self.in_reg(src, .rax)), // 分到寄存器的直接写出去
             .pair => |p| {
                 const parts = try self.pair_parts(t, p);
-                self.get_cell(.rax, src, 0);
-                try self.store_int(m, parts.a_ty, .rax);
-                self.get_cell(.rax, src, 1);
-                try self.store_int(.{ .base = m.base, .disp = m.disp + parts.b_at }, parts.b_ty, .rax);
+                try self.store_int(m, parts.a_ty, self.cell_in_reg(src, 0, .rax));
+                try self.store_int(self.at(m, parts.b_at as u32), parts.b_ty, self.cell_in_reg(src, 1, .rax));
             },
             else => return self.no("store of an aggregate"),
         }
@@ -3687,4 +3695,9 @@ fn regs_enabled() bool {
         regs_mode = if (on) 2 else 1;
     }
     return regs_mode == 2;
+}
+
+// 地址 m 用到了寄存器 r（基址或下标）
+fn uses_reg(m: Mem, r: Reg) bool {
+    return (m.base != null and m.base.! == r) or (m.index != null and m.index.! == r);
 }
