@@ -12,7 +12,7 @@ import .encode.{Reg, Mem};
 pub fn c_image(self: *Sel, id: ir.Id) !Mem {
     switch (self.kinds[id]) {
         .agg => return self.storage(id),
-        .int, .float => return self.cell(id, 0),
+        .int, .float => return self.synced_cell(id), // 分到寄存器的先写回槽（实参从内存读；结果写进来以后 c_normalize 再 put）
         .pair => {
             const t = self.f.values.items[id].ty;
             if (t.data == .slice or t.data == .interface_ or t.data == .closure) return self.cell(id, 0);
@@ -118,9 +118,9 @@ pub fn c_call(self: *Sel, x: ir.Call, result: ?ir.Id) !void {
             if (k == .float) {
                 const at = cur.next_float();
                 const dup: ?Reg = if (self.env.windows and at == .xmm) win_args[at.xmm as usize] else null;
-                items.push(.{ .src = self.cell(arg, 0), .float = k.float.double, .at, .dup });
+                items.push(.{ .src = self.synced_cell(arg), .float = k.float.double, .at, .dup });
             } else if (Sel.cells(k) == 1) {
-                items.push(.{ .src = self.cell(arg, 0), .at = cur.next() });
+                items.push(.{ .src = self.synced_cell(arg), .at = cur.next() });
             } else return self.no("variadic argument kind");
             continue;
         }

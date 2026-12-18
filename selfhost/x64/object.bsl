@@ -35,7 +35,10 @@ pub const Debug = struct { file: []const u8, line: u32, rows: []const Line, vars
 pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool, deref: bool = false, live_begin: u32 = 0, live_end: u32 = 0 };
 
 // 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声 leave 的位置
-pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32 };
+pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{} };
+
+// 序言里存的被调用方保存的寄存器（寄存器分配用到的）：存在 rbp - off，那条 mov 在 end 结束
+pub const Save = struct { reg: Reg, off: u32, end: u8 };
 
 pub const Module = struct {
     arena: *mem.Arena,
@@ -430,8 +433,18 @@ pub const Module = struct {
             eh.add(&.{ 0x86, 2 }); // offset rbp, 2 * -8
             eh.byte(0x40 | (f.prologue.frame_end - f.prologue.push_end));
             eh.add(&.{ 0x0d, 6 }); // def_cfa_register rbp
+            var at_pos: u32 = f.prologue.frame_end;
+            if (f.prologue.saves.len != 0) { // 存的寄存器：在 CFA - (16 + off)（rbx、r12～r15 的 DWARF 编号和硬件编号一样）
+                const last = f.prologue.saves[f.prologue.saves.len - 1].end;
+                advance(eh, last - at_pos);
+                at_pos = last;
+                for s in f.prologue.saves {
+                    eh.byte(0x80 | (s.reg as u8)); // DW_CFA_offset
+                    eh.byte(#trunc(u8, (16 + s.off) / 8)); // ULEB128：帧不大于 1 KB 的存储区时一个字节
+                }
+            }
             // 尾声：leave（1 字节）以后 CFA = rsp + 8
-            advance(eh, f.epilogue + 1 - f.prologue.frame_end);
+            advance(eh, f.epilogue + 1 - at_pos);
             eh.add(&.{ 0x0c, 7, 8 });
             eh.pad(8);
             eh.set32(at, eh.pos() - at - 4);
@@ -604,8 +617,17 @@ pub const Module = struct {
     fn unwind_info(self: *Module, x: *Buf, f: Fn) void {
         _ = self;
         const p = f.prologue;
-        var codes: [4]u16 = undefined;
+        var codes: [16]u16 = undefined;
         var count: usize = 0;
+        // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
+        var k = p.saves.len;
+        while (k > 0) {
+            k -= 1;
+            const s = p.saves[k];
+            codes[count] = (s.end as u16) | ((4 | (((s.reg as u8) as u16) << 4)) << 8);
+            codes[count + 1] = ((p.stack - s.off) / 8) as u16;
+            count += 2;
+        }
         if (p.stack != 0) {
             if (p.stack <= 128) {
                 codes[count] = (p.alloc_end as u16) | (((2 | (((p.stack / 8 - 1) as u16) << 4))) << 8); // UWOP_ALLOC_SMALL
@@ -623,7 +645,7 @@ pub const Module = struct {
             }
         }
         x.byte(1); // 版本 1、没有处理函数
-        x.byte(p.alloc_end);
+        x.byte(if (p.saves.len != 0) p.saves[p.saves.len - 1].end else p.alloc_end); // 序言多长
         const slots = count + 1;
         x.byte(slots as u8);
         x.byte(0); // 没有帧寄存器
