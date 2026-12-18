@@ -170,6 +170,32 @@ pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
     return p;
 }
 
+// basalt 这个工具链的版本（和 std/core/package.jsonc 的 "version" 一样，用户 2026-12-11 定 std.core 和工具链同一个版本号）：
+// basalt version 打它；包的 package.jsonc 写 "basalt": "0.1" 要的最低版本，比它新的报 B007
+pub const version = "0.1.0";
+
+// 版本号比大小：按点分开的数字一段段比（"0.10" 比 "0.9" 新），少的段当 0；写得不是数字的那段当 0
+pub fn version_less(x: []const u8, y: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < x.len or j < y.len) {
+        const a = next_part(x, &i);
+        const b = next_part(y, &j);
+        if (a != b) return a < b;
+    }
+    return false;
+}
+
+fn next_part(s: []const u8, at: *usize) u64 {
+    var v: u64 = 0;
+    while (at.* < s.len and s[at.*] != '.') : (at.* += 1) {
+        const ch = s[at.*];
+        if (ch >= '0' and ch <= '9') v = v * 10 + (ch - '0');
+    }
+    if (at.* < s.len) at.* += 1;
+    return v;
+}
+
 // 工具链里的 LLVM 的主版本号（clang 的资源目录 lib/clang/<主版本>）：和 llvm.bsl 的 version_major 一样（llvm 包里有测试核对）
 pub const llvm_major = 23;
 import std.core.testing;
@@ -183,4 +209,16 @@ test "工具链：找得到 clang 和运行时" {
     const tc = find(al, dir).!;
     try #expect(io.exists(io.blocking(), tc.clang));
     try #expect(tc.runtime.ends_with("runtime"));
+}
+
+test "工具链的版本：和 std/core/package.jsonc 的一样；比大小按数字一段段比" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const core = io.path.join(al, io.path.parent(io.path.parent(io.path.parent(#src().file))), "std/core/package.jsonc"); // selfhost/platform/ 往上两层
+    const text = try io.read_file(io.blocking(), al, core);
+    try #expect(text.index_of(fmt.alloc_print(al, $"\"version\": \"{version}\"")) != null);
+    try #expect(version_less("0.9", "0.10") and !version_less("0.10", "0.9"));
+    try #expect(version_less("0.1", "0.1.1") and !version_less("0.1.0", "0.1") and !version_less("1.2", "1.2"));
 }
