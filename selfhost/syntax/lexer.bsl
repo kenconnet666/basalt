@@ -94,7 +94,9 @@ pub const Keyword = struct {
     kind: Tok,
 };
 
+// 按字节排（keyword_kind 二分找；大写的 Self 排在最前面）
 pub const keywords = [_]Keyword{
+    .{ .text = "Self", .kind = .kw_self_type },
     .{ .text = "and", .kind = .kw_and },             .{ .text = "as", .kind = .kw_as },
     .{ .text = "break", .kind = .kw_break },         .{ .text = "catch", .kind = .kw_catch },
     .{ .text = "comptime", .kind = .kw_comptime },   .{ .text = "const", .kind = .kw_const },
@@ -109,7 +111,7 @@ pub const keywords = [_]Keyword{
     .{ .text = "null", .kind = .kw_null },           .{ .text = "opaque", .kind = .kw_opaque },
     .{ .text = "or", .kind = .kw_or },
     .{ .text = "pub", .kind = .kw_pub },             .{ .text = "return", .kind = .kw_return },
-    .{ .text = "Self", .kind = .kw_self_type },      .{ .text = "struct", .kind = .kw_struct },
+    .{ .text = "struct", .kind = .kw_struct },
     .{ .text = "switch", .kind = .kw_switch },       .{ .text = "threadlocal", .kind = .kw_threadlocal },
     .{ .text = "true", .kind = .kw_true },  .{ .text = "try", .kind = .kw_try },
     .{ .text = "undefined", .kind = .kw_undefined }, .{ .text = "union", .kind = .kw_union },
@@ -234,11 +236,29 @@ pub fn tok_text(k: Tok) []const u8 {
     };
 }
 
+// keywords 按字母排好了：二分找（以前逐个比，release 档的编译器量过占 check selfhost 的 0.3 s；表的顺序有测试看着）
 pub fn keyword_kind(word: []const u8) Tok {
-    for k in keywords {
-        if (k.text.len == word.len and k.text[0] == word[0] and k.text == word) return k.kind;
+    var lo: usize = 0;
+    var hi: usize = keywords.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        const k = keywords[mid].text;
+        if (k == word) return keywords[mid].kind;
+        if (mem.less(k, word)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
     }
     return .identifier;
+}
+
+test "关键字表按字母排好（keyword_kind 二分找），每个都找得到" {
+    for k, i in keywords, [0..) {
+        if (i > 0) try #expect(mem.less(keywords[i - 1].text, k.text));
+        try #expect(keyword_kind(k.text) == k.kind);
+    }
+    try #expect(keyword_kind("iff") == .identifier and keyword_kind("a") == .identifier and keyword_kind("zzz") == .identifier);
 }
 
 const Mode = enum(u8) {
