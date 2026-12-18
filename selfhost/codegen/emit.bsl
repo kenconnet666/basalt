@@ -31,6 +31,7 @@ import .llvm;
 import .cabi;
 import .debug;
 import .bir;
+import .ops as codegen_ops;
 import ..bir.ir as birir;
 import ..bir.lower as birlower;
 import ..bir.verify as birverify;
@@ -225,6 +226,13 @@ fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     var n: usize = 0;
     const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
     return mem.dupe(e.names.allocator(), u8, name[0..n]);
+}
+
+// 接口的函数表：同 ops.iface_value（linkonce_odr，哪个模块用就放一份）
+fn x64_iface_table(ctx: *anyopaque, table: []const u8, slots: []const ?*hir.Function) []const u8 {
+    const e = ctx as *Emitter;
+    _ = codegen_ops.iface_value(e, null, table, slots);
+    return table;
 }
 
 fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
@@ -1885,7 +1893,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where };
+        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .where = x64_where };
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(why);

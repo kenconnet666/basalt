@@ -28,7 +28,8 @@ pub const Env = struct {
     global_name: *fn (*anyopaque, *hir.Global) []const u8, // 全局变量的符号名（LLVM 那边按它定义）
     error_code: *fn (*anyopaque, []const u8) u16,
     const_array: *fn (*anyopaque, *hir.Expr) []const u8, // 编译期算好的常量数组（BIR 的 static_slice）：LLVM 那边建好，给它的符号名
-    fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8, // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
+    fn_pointer: *fn (*anyopaque, *hir.Function, *Type) []const u8,
+    iface_table: *fn (*anyopaque, []const u8, []const ?*hir.Function) []const u8, // 接口的函数表（LLVM 那边建，同 ops.iface_value） // 函数当 *fn 的值：按 C 的约定的入口（两边传法不一样时是 LLVM 那边的转接函数，同 cabi.c_fn_ptr）
     where: *fn (*anyopaque, Span) Where,
 };
 
@@ -83,6 +84,7 @@ const Sel = struct {
     epilogue: u32 = 0,
     exit: Label = 0,
     rows: ArenaList(Line), // 行号：哪段机器码是源码的哪一行（调试信息、栈回溯的符号化）
+    term_span: Span = .{}, // 当前块的结尾在源码里的位置（missing_case 的 panic）
     last_line: u32 = 0,
     last_file: []const u8 = "",
 
@@ -351,6 +353,7 @@ const Sel = struct {
                 try self.value(id);
             }
             self.mark(b.span);
+            self.term_span = b.span;
             try self.term(b.end);
         }
         for p in self.panics.items() {
@@ -799,6 +802,28 @@ const Sel = struct {
                 if (pj.checked and self.env.checks) try self.check_variant(t, pj.index, v.span);
                 try self.load_from(id, t.data.union_.variants.items[pj.index].payload, Mem.at(.rdx, self.payload_at(t) as i32));
             },
+            .iface => |it| { // 接口值：（上下文, 函数表）
+                self.get(.rax, it.context);
+                self.put_cell(id, 0, .rax);
+                self.a.lea(.rax, Mem.global(self.env.module.symbol(self.env.iface_table(self.env.ctx, it.table, it.slots)), 0));
+                self.put_cell(id, 1, .rax);
+            },
+            .enum_name => |x| try self.enum_name(id, x),
+            .has_at => |x| { // 按地址读可选值有没有（同 emit.read_status：?*T 看指针，别的看载荷后面那个字节）
+                const t = self.f.values.items[x].ty;
+                if (t.data != .optional) return self.no("has_at type");
+                self.get(.rdx, x);
+                if (t.data.optional.data == .pointer) {
+                    self.a.load(.q, .rax, Mem.at(.rdx, 0));
+                    self.a.test_rr(.q, .rax, .rax);
+                    self.a.setcc(.ne, .rax);
+                    self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+                } else {
+                    self.a.movzx(.d, .b, .rax, .{ .mem = Mem.at(.rdx, self.size_of(t.data.optional) as i32) });
+                }
+                self.put(id, .rax);
+            },
+            .hash => |h| try self.hash(id, h.kind, h.input, h.other),
             .array_len => |x| {
                 const t = self.f.values.items[x].ty;
                 if (t.data != .array) return self.no("array_len of a non-array");
@@ -925,6 +950,86 @@ const Sel = struct {
         } else {
             try self.store_into(self.storage(id), t.data.error_union.payload, item);
         }
+    }
+
+    // 枚举的成员名（同 ops.enum_name：一样的值只认第一个，别的是 "?"）
+    fn enum_name(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        const t = self.f.values.items[x].ty;
+        if (t.data != .enum_) return self.no("enum_name type");
+        const et = t.data.enum_;
+        const k = try self.int_of(x);
+        const done = self.a.label();
+        self.get(.rcx, x);
+        var seen = self.arena.list(i128);
+        for m in et.members.items {
+            var dup = false;
+            for v in seen.items() { dup = dup or v == m.value; }
+            if (dup) continue;
+            seen.push(m.value);
+            const next = self.a.label();
+            self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, #bit_cast(u128, m.value))));
+            self.extend(.rax, k.bits, k.signed);
+            self.a.alu_rr(.cmp, .q, .rcx, .rax);
+            self.a.jcc(.ne, next);
+            self.a.lea(.rax, Mem.global(self.env.module.string(m.name), 0));
+            self.a.mov_ri(.q, .rdx, m.name.len as i64);
+            self.a.jmp(done);
+            self.a.bind(next);
+        }
+        self.a.lea(.rax, Mem.global(self.env.module.string("?"), 0));
+        self.a.mov_ri(.q, .rdx, 1);
+        self.a.bind(done);
+        self.put_cell(id, 0, .rax);
+        self.put_cell(id, 1, .rdx);
+    }
+
+    // #hash（同 ops.hash_value）：整数零扩展到 64 位、浮点 -0 换成 0 按 f64 的位，都和种子 bs_hash_seed 异或再 mix64；字节调 bs_hash_bytes；
+    // 两个哈希合并是 mix64(a ^ b, 另一个常数)
+    fn hash(self: *Sel, id: ir.Id, kind: hir.HashKind, input: ir.Id, other: ?ir.Id) !void {
+        switch (kind) {
+            .u64_ => {
+                const k = try self.int_of(input);
+                self.get(.rax, input);
+                self.extend(.rax, k.bits, false);
+                self.hash_u64();
+            },
+            .f64_ => {
+                if (self.kinds[input] != .float) return self.no("hash of a wide float");
+                self.a.fload(self.kinds[input].float.double, .xmm0, self.cell(input, 0));
+                if (!self.kinds[input].float.double) self.a.float_resize(true, .xmm0, .xmm0);
+                self.a.xmm_to_gpr(.q, .rax, .xmm0);
+                // 等于 0 的（含 -0）按 0：清掉符号位以后是 0 的就是
+                self.a.mov_rr(.q, .rcx, .rax);
+                self.a.shift_ri(.shl, .q, .rcx, 1);
+                self.a.cmov(.e, .q, .rax, .rcx);
+                self.hash_u64();
+            },
+            .bytes => {
+                const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+                self.get_cell(regs[0], input, 0);
+                self.get_cell(regs[1], input, 1);
+                self.a.call(self.env.module.symbol("bs_hash_bytes"));
+            },
+            .mix => {
+                self.get(.rax, input);
+                self.get(.rcx, other.!);
+                self.a.alu_rr(.xor, .q, .rax, .rcx);
+                self.mix64(0x4b33a62ed433d4a3);
+            },
+        }
+        self.put(id, .rax);
+    }
+
+    fn hash_u64(self: *Sel) void {
+        self.a.alu_rm(.xor, .q, .rax, Mem.global(self.env.module.symbol("bs_hash_seed"), 0));
+        self.mix64(0x8bb84b93962eacc9);
+    }
+
+    // rax = 低 64 位 ^ 高 64 位（rax * k 的 128 位乘积）
+    fn mix64(self: *Sel, k: u64) void {
+        self.a.mov_ri(.q, .rcx, #bit_cast(i64, k));
+        self.a.unary(.mul, .q, .{ .reg = 1 });
+        self.a.alu_rr(.xor, .q, .rax, .rdx);
     }
 
     // 联合的载荷在哪：标签后面按变体里最严的对齐（同 emit.union_type）
@@ -1363,6 +1468,27 @@ const Sel = struct {
     }
 
     fn compare(self: *Sel, id: ir.Id, x: ir.Compare) !void {
+        if (self.kinds[x.lhs] == .pair and self.f.values.items[x.lhs].ty.data == .slice) { // []const u8 的 == / !=：长度一样再按字节比（同 ops.str_equal）
+            if (x.op != .eq and x.op != .ne) return self.no("slice ordering");
+            const done = self.a.label();
+            self.get_cell(.rax, x.lhs, 1);
+            self.get_cell(.rcx, x.rhs, 1);
+            self.a.alu_rr(.cmp, .q, .rax, .rcx);
+            self.a.mov_ri(.d, .rax, 0);
+            self.a.jcc(.ne, done);
+            const regs: []const Reg = if (self.env.windows) &win_args else &sysv_args;
+            self.get_cell(regs[0], x.lhs, 0);
+            self.get_cell(regs[1], x.rhs, 0);
+            self.get_cell(regs[2], x.lhs, 1);
+            self.a.call(self.env.module.symbol("memcmp"));
+            self.a.test_rr(.d, .rax, .rax);
+            self.a.setcc(.e, .rax);
+            self.a.movzx(.d, .b, .rax, .{ .reg = 0 });
+            self.a.bind(done);
+            if (x.op == .ne) self.a.alu_ri(.xor, .d, .rax, 1);
+            self.put(id, .rax);
+            return;
+        }
         if (self.kinds[x.lhs] == .float) {
             self.float_compare(x, self.kinds[x.lhs].float.double);
             self.put(id, .rax);
@@ -1889,6 +2015,9 @@ const Sel = struct {
                 self.a.ud2();
             },
             .unreachable_, .trap => self.a.ud2(),
+            .missing_case => { // switch 拿到不认识的值（同 bir.missing_case）
+                if (self.env.checks) self.a.jmp(self.panic_label(.plain, "switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", self.term_span)) else self.a.ud2();
+            },
             else => return self.no_op(#tag_name(t)),
         }
     }
