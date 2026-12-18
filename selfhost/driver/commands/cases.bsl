@@ -160,7 +160,15 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
     const results = mem.alloc(al, ?Outcome, files.len);
     for *r in results { r.* = null; }
-    var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .results };
+    // 先派上次最慢的（LPT：一个慢的排到最后会拖着整轮收尾）；没记过的当最慢的先派。打的照旧按文件的先后
+    const before = load_times(al, root);
+    var by_time = List(Took).init(al);
+    defer by_time.deinit();
+    for i in pooled.items { by_time.push(.{ .seconds = before.took(rel_of(root, files[i])), .i }); }
+    by_time.items.sort_by(|x, y| => x.seconds > y.seconds);
+    const dispatch = mem.alloc(al, usize, by_time.items.len);
+    for t, k in by_time.items, [0..) { dispatch[k] = t.i; }
+    var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .dispatch, .results };
     var threads = List(?thread.Thread(void)).init(al);
     defer threads.deinit();
     for _ in [1..#min(jobs, #max(pooled.items.len, 1))) { threads.push(thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null); }
@@ -172,6 +180,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
         results[i] = one(root, files[i], cfg);
         pool.show(results[i].!);
     }
+    save_times(al, root, before, files, results);
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
     if (files.len > 20) {
         var order = List(Took).init(al);
@@ -190,11 +199,64 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
 
 const Took = struct { seconds: f64, i: usize };
 
+// 上次各用例用了多久：<用例目录>/basalt-out/times.txt，一行“毫秒<TAB>相对路径”（不进 git；没有或读坏了就是都没记过）
+const Times = struct {
+    lines: []const []const u8 = &.{},
+
+    // 没记过的给一个很大的数：当最慢的先派
+    fn took(self: Times, rel: []const u8) f64 {
+        for line in self.lines {
+            const tab = line.index_of("\t") ?? continue;
+            if (line[tab + 1 ..] != rel) continue;
+            const ms = fmt.parse_int(u64, line[0..tab], 10) catch return 1e9;
+            return (ms as f64) / 1000;
+        }
+        return 1e9;
+    }
+};
+
+fn times_file(al: mem.Allocator, root: []const u8) []const u8 {
+    return io.path.join(al, root, "basalt-out/times.txt");
+}
+
+fn load_times(al: mem.Allocator, root: []const u8) Times {
+    const text = io.read_file(io.blocking(), al, times_file(al, root)) catch return .{};
+    var lines = List([]const u8).init(al);
+    var it = text.split("\n");
+    while (it.next()) |line| if (line.len != 0) lines.push(line);
+    return .{ .lines = lines.to_owned_slice() };
+}
+
+// 这一轮跑了的换成这次的耗时，没跑的（按名字、标签筛掉的）照旧留着
+fn save_times(al: mem.Allocator, root: []const u8, before: Times, files: []const []const u8, results: []const ?Outcome) void {
+    var out = List(u8).init(al);
+    defer out.deinit();
+    var ran = List([]const u8).init(al);
+    defer ran.deinit();
+    for f, i in files, [0..) {
+        const r = results[i] ?? continue;
+        if (r.kind == .none or r.kind == .skip) continue;
+        const rel = rel_of(root, f);
+        ran.push(rel);
+        out.append_slice(fmt.alloc_print(al, $"{(r.seconds * 1000) as u64}\t{rel}\n"));
+    }
+    for line in before.lines {
+        const tab = line.index_of("\t") ?? continue;
+        if (ran.items.contains(line[tab + 1 ..])) continue;
+        out.append_slice(line);
+        out.push('\n');
+    }
+    const path = times_file(al, root);
+    io.blocking().make_path(io.path.parent(path)) catch return;
+    io.write_file(io.blocking(), path, out.items) catch {};
+}
+
 const Pool = struct {
     root: []const u8,
     files: []const []const u8,
     cfg: *const Config,
-    order: []const usize, // 一起跑的那些（files 的下标）
+    order: []const usize, // 一起跑的那些（files 的下标），按打的先后
+    dispatch: []const usize, // 同一批，按派的先后（上次慢的在前）
     results: []?Outcome,
     next: usize = 0, // 下一个要领的（order 的下标）
     shown: usize = 0, // 下一个要打的
@@ -204,8 +266,8 @@ const Pool = struct {
     fn work(self: *Pool) void {
         while (true) {
             const k = #atomic_rmw(&self.next, .add, 1, .relaxed);
-            if (k >= self.order.len) return;
-            const i = self.order[k];
+            if (k >= self.dispatch.len) return;
+            const i = self.dispatch[k];
             const r = one(self.root, self.files[i], self.cfg);
             var g = self.mu.lock();
             self.results[i] = r;

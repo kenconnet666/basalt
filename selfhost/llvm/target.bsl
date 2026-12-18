@@ -279,7 +279,6 @@ import basalt.platform.target as platform;
 
 import std.diag.sym.elf;
 
-@tag(.serial)
 test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保留去重分组" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);
@@ -317,7 +316,6 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     try #expect((try img.section(".ctors.65533")).len == 0);
 }
 
-@tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);

@@ -2061,7 +2061,6 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
     return m;
 }
 
-@tag(.serial)
 test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打出的 IR 里有它" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -2081,7 +2080,6 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
     try #expect(text.index_of("ret i32 42") != null);
 }
 
-@tag(.serial)
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -2174,7 +2172,6 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     blk.make_dir(dir) catch {};
     const inc = fmt.alloc_print(al, $"-I{rt_dir}");
     // 运行时都在 std 里；JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：jit_stubs.c 给一个查不到的 bs_symbolize_frames，回溯里都是 ?
-    const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.c");
     var argv = List([]const u8).init(al);
     defer argv.deinit();
     argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
@@ -2189,14 +2186,22 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const obj = fmt.alloc_print(al, $"{dir}/jit_stubs.{key:x}.o");
     const fresh = if (blk.stat(obj)) |_| true else |_| false;
     if (!fresh) {
+        // 在自己独占的临时文件夹里写源文件、编，编好了改名搬进共用的缓存（改名是原子的：同时跑的测试要么看不到、要么看到完整的）
+        var work = try io.TempDir.create(al, "basalt-jit-stub");
+        defer work.deinit();
+        const stub = work.file(al, "jit_stubs.c");
+        const built = work.file(al, "jit_stubs.o");
         try io.write_file(blk, stub, jit_stubs);
-        argv.append_slice(&.{ inc, "-c", stub, "-o", obj });
+        argv.append_slice(&.{ inc, "-c", stub, "-o", built });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
         if (res.code != 0) {
             io.println(res.stderr);
             return error.not_found;
         }
+        blk.rename(built, obj) catch {
+            if (!io.exists(blk, obj)) return error.not_found; // 别的测试先搬进去了（Windows 上换不掉正在读的）就用它的
+        };
     }
     var buf: ?*llvm.MemoryBuffer = null;
     var why: ?[*:0]u8 = null;
@@ -2237,8 +2242,9 @@ const jit_stubs =
 
 fn jit_noop() void {}
 
-// 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）。用它的测试都标 @serial：编好的运行时的目标文件在临时目录里共用、
-// LLVM 登记目标不是线程安全的，测试运行器并行跑时会互相踩；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
+// 测试用：LLVM 和一个 LLJIT。几个测试可以同时跑（2026-12-17 起不标 @serial 了）：各开各的 LLJIT 和 LLVM 上下文，
+// 登记目标经 target.init（加锁、只做一次），编好的运行时目标文件先在独占的临时文件夹里编、再改名搬进共用的缓存；
+// compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
@@ -2351,7 +2357,6 @@ const TestJit = struct {
     }
 };
 
-@tag(.serial)
 test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一份系统分配入口" {
     const a = testing.allocator();
     const body =
@@ -2374,7 +2379,6 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
     }
 }
 
-@tag(.serial)
 test "生成：整数运算、局部变量、调用" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2396,7 +2400,6 @@ test "生成：整数运算、局部变量、调用" {
     try #expect(f(-6, 0) == -13);
 }
 
-@tag(.serial)
 test "生成：窄整数保留完整移位量，单比特指数不执行越界右移" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2417,7 +2420,6 @@ test "生成：窄整数保留完整移位量，单比特指数不执行越界�
     try #expect(f(256) == 12550416);
 }
 
-@tag(.serial)
 test "生成：循环、if、break / continue" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2441,7 +2443,6 @@ test "生成：循环、if、break / continue" {
     try #expect(f(100) == 12025); // 1 + 3 + 5 + 7 + 9，i = 11 时 break，一共 12 圈
 }
 
-@tag(.serial)
 test "生成：结构体、数组、切片、字符串" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2476,7 +2477,6 @@ test "生成：结构体、数组、切片、字符串" {
     try #expect(f(7) == 105027); // arr[1..3] = { 2, 3 }，+100；两个 'o'；p.y = 7
 }
 
-@tag(.serial)
 test "生成：可选值、错误联合、switch、枚举、联合" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2524,7 +2524,6 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
     try #expect(f(-4) == -20000 + 0 + 16 + 10);
 }
 
-@tag(.serial)
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2551,7 +2550,6 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
     try #expect(f(12, -7) == 10000000000 + 1000000000 + 3 * 100000000 + 13 * 1000000 + 2 + 2800 + 20000 + (-7) + (-3) * 10 + 7000);
 }
 
-@tag(.serial)
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2597,7 +2595,6 @@ fn host_neg(x: i32) i32 {
     return -x;
 }
 
-@tag(.serial)
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2905,7 +2902,6 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     return .{ name, out.to_owned_slice() };
 }
 
-@tag(.serial)
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没有 AVX、AAPCS64、LP64D、ELFv2、s390x、N64、i386、AAPCS-VFP）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -3002,7 +2998,6 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
     try #expect(bad == 0);
 }
 
-@tag(.serial)
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3054,7 +3049,6 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("inlinedAt:") != null);
 }
 
-@tag(.serial)
 test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值、取地址、整个结构体的拷贝），照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3089,7 +3083,6 @@ test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值�
     try #expect(ir[whole + 1 ..].index_of("i64 12, i1 true)") != null); // 整个读一次、整个写一次
 }
 
-@tag(.serial)
 test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输出的屏障），照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3120,7 +3113,6 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
     try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
 }
 
-@tag(.serial)
 test "生成：@naked（没有序言尾声、导出的名字就是它自己、末尾 unreachable），按约定从寄存器返回照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3150,7 +3142,6 @@ test "生成：@naked（没有序言尾声、导出的名字就是它自己、�
     try #expect(ir.index_of("unreachable") != null);
 }
 
-@tag(.serial)
 test "生成：@naked 带参数（不建参数的栈槽），汇编按 C 的约定从寄存器读" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3187,7 +3178,6 @@ test "生成：@naked 带参数（不建参数的栈槽），汇编按 C 的约�
     try #expect(body.index_of("alloca") == null and body.index_of("store") == null); // 参数没有栈槽
 }
 
-@tag(.serial)
 test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3212,7 +3202,6 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
     try #expect(ir.index_of("@bs.error_names") != null);
 }
 
-@tag(.serial)
 test "生成：@target 的分派、循环的属性、含联合的常量、#hash" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3321,7 +3310,6 @@ test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权
     try #expect(ir.index_of("!unpredictable") != null);
 }
 
-@tag(.serial)
 test "生成：测试构建的入口（测试表、bs_test_main）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -3356,7 +3344,6 @@ test "生成：测试构建的入口（测试表、bs_test_main）" {
 @layout(.std430)
 const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 
-@tag(.serial)
 test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
