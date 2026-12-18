@@ -485,7 +485,7 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
     // 饱和转换将 NaN 映成零。SPIR-V 的着色器不能使用 OpenCL 的 SaturatedConversion。
     if (to.data == .int) {
         const sg = to.data.int.is_signed;
-        if (e.opts.platform.is_gpu()) return .{ .a = saturate_float_to_int(e, v.a.!, tt, to.data.int.bits, sg) };
+        if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, v.a.!, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
         return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
     }
     if (e.opts.platform.soft_bf16() and api.get_type_kind(tt) != .vector) {

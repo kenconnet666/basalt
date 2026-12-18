@@ -414,7 +414,9 @@ pub const Emitter = struct {
                 continue;
             }
             self.define(f);
-            if (f.kernel != null) self.kernel_entry(f);
+            if (f.kernel != null) {
+                if (self.opts.platform.arch == .amdgcn) self.amd_kernel_entry(f) else self.kernel_entry(f);
+            }
             if (f.is_export and !f.naked and !self.thunk_x64(f, f.symbol, true)) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）；先试自己的后端
                 if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
@@ -472,6 +474,31 @@ pub const Emitter = struct {
         _ = api.build_ret_void(self.b);
         fields.deinit();
         args.deinit();
+        self.func = saved;
+    }
+
+    // AMD 的 GPU 的 @kernel 入口：amdgpu_kernel 约定（91）、名字同 @kernel 的函数，参数照原样从 kernarg 段收（缓冲是 global 里的地址、
+    // 数就是数）再调体；组的大小照 @kernel 写的定成 amdgpu-flat-work-group-size（同 HIP 的 __launch_bounds__）
+    fn amd_kernel_entry(self: *Emitter, f: *hir.Function) void {
+        const api = self.api;
+        const sig = f.ty.!.data.function;
+        const saved = self.func;
+        var ps = List(?*llvm.Type).init(self.a);
+        defer ps.deinit();
+        for p in sig.params { ps.push(self.value_type(p)); }
+        const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), ps.items.ptr, ps.items.len as u32, 0));
+        api.set_function_call_conv(ef, 91); // amdgpu_kernel
+        const k = f.kernel.!;
+        const n = k[0] * k[1] * k[2];
+        self.str_attr(ef, "amdgpu-flat-work-group-size", fmt.alloc_print(self.names.allocator(), $"{n},{n}"));
+        self.func = ef;
+        self.at_end(self.new_block("entry"));
+        var args = List(?*llvm.Value).init(self.a);
+        defer args.deinit();
+        for i in [0..ps.items.len) { args.push(api.get_param(ef, i as u32)); }
+        const info = self.declare(f);
+        _ = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
+        _ = api.build_ret_void(self.b);
         self.func = saved;
     }
 
@@ -622,6 +649,7 @@ pub const Emitter = struct {
 
     // GPU 的存储缓冲的句柄：target("spirv.VulkanBuffer", [0 x T], 12（StorageBuffer）, 可写)（同 clang 的 HLSL 的 RWStructuredBuffer）
     pub fn gpu_buffer_type(self: *Emitter, g: types.GpuBufferInfo) *llvm.Type {
+        if (self.opts.platform.arch == .amdgcn) return self.api.pointer_type_in_context(self.ctx, 1); // AMD：global（addrspace(1)）里的地址
         var tps = [_]?*llvm.Type{self.api.array_type2(self.mem_type(g.elem), 0)};
         var ints = [_]u32{ 12, if (g.writable) 1 else 0 };
         const name = "spirv.VulkanBuffer";
@@ -1314,8 +1342,10 @@ pub const Emitter = struct {
         const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
         debug.no_location(self);
         self.api.position_builder_before(self.b, self.alloca_point.!);
-        const slot = self.api.build_alloca(self.b, lt, self.z(name));
+        var slot = self.api.build_alloca(self.b, lt, self.z(name));
         self.api.set_alignment(slot, al);
+        // AMD 的 GPU：栈槽在 private（addrspace(5)）里，别处的指针都是通用的（0）：同 clang 马上转成通用的地址
+        if (self.opts.platform.arch == .amdgcn) slot = self.api.build_addr_space_cast(self.b, slot, self.ptr_t(), "");
         if (here != null) self.api.position_builder_at_end(self.b, here);
         if (loc != null) self.api.set_current_debug_location2(self.b, loc);
         return slot;
