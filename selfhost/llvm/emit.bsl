@@ -38,6 +38,7 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.x64.object as x64object;
 import basalt.x64.select as x64select;
+import basalt.x64.centry as x64centry;
 import .intrinsics;
 import .coverage;
 import basalt.platform.target as platform;
@@ -223,6 +224,13 @@ fn x64_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
 // 函数当 *fn 的值：同 bir 的 fn_ref（cabi.c_fn_ptr：两边传法一样给函数本身，不一样给 名字.cfn 的转接函数）
 fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     const e = ctx as *Emitter;
+    if (cabi.needs_thunk(e, f, sig)) { // 自己的后端建这个模块自己的一份（本地的；LLVM 那边的全局变量的初值另有它自己的 cabi.c_fn_ptr）
+        const name = fmt.alloc_print(e.names.allocator(), $"{f.symbol}.cfn");
+        if (e.opts.x64) |xm| {
+            if (xm.by_name.get(name)) |s| if (xm.symbols.items()[s].defined) return name;
+        }
+        if (e.thunk_x64(f, name, false)) return name;
+    }
     const v = cabi.c_fn_ptr(e, f, sig);
     var n: usize = 0;
     const name = e.api.get_value_name2(v, &n) ?? return f.symbol;
@@ -452,7 +460,7 @@ pub const Emitter = struct {
             }
             self.define(f);
             if (f.kernel != null) self.kernel_entry(f);
-            if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
+            if (f.is_export and !f.naked and !self.thunk_x64(f, f.symbol, true)) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）；先试自己的后端
                 if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
         }
@@ -1969,7 +1977,7 @@ pub const Emitter = struct {
             return false;
         };
         var why: []const u8 = "";
-        const env = x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .cconv = cabi.cx(self), .error_cstrings = x64_error_cstrings, .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+        const env = self.x64_env(xm);
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl") else f.symbol;
         x64select.function(&arena, env, &bf, f, order, name, true, &why) catch {
             self.x64_fallback(f, why);
@@ -1979,6 +1987,25 @@ pub const Emitter = struct {
         if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64: {f.symbol}")); // 先拼好再整行写：几个线程同时打时不交错
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
         self.x64_fns.push(self.a, .{ .func = info.func, .external = self.external(f) });
+        return true;
+    }
+
+    // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
+    fn x64_env(self: *Emitter, xm: *x64object.Module) x64select.Env {
+        return x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .iface_table = x64_iface_table, .error_table = x64_error_table, .where = x64_where, .cconv = cabi.cx(self), .error_cstrings = x64_error_cstrings, .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+    }
+
+    // 给 C 调的转接函数（export 的名字、*fn 的 名字.cfn）先试自己的后端（x64/centry.bsl）；收不了的给 false，照旧 cabi.c_thunk
+    pub fn thunk_x64(self: *Emitter, f: *hir.Function, name: []const u8, global: bool) bool {
+        const xm = self.opts.x64 ?? return false;
+        if (f.is_extern or f.naked) return false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        var why: []const u8 = "";
+        x64centry.c_thunk(&arena, self.x64_env(xm), f, name, global, &why) catch {
+            self.x64_fallback(f, fmt.alloc_print(self.names.allocator(), $"C thunk: {why}"));
+            return false;
+        };
         return true;
     }
 
@@ -1996,9 +2023,14 @@ pub const Emitter = struct {
                 self.own_symbol(v);
             }
         }
-        const roots = mem.alloc(arena.allocator(), bool, self.x64_fns.items.len);
-        for x, i in self.x64_fns.items, [0..) { roots[i] = x.external or self.api.get_first_use(x.func) != null; }
-        xm.finish(roots);
+        var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
+        for x in self.x64_fns.items {
+            if (!x.external and self.api.get_first_use(x.func) == null) continue;
+            var len: usize = 0;
+            const name = self.api.get_value_name2(x.func, &len) ?? continue;
+            roots.push(xm.symbol(name[0..len]));
+        }
+        xm.finish(roots.items());
     }
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
