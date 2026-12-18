@@ -204,7 +204,7 @@ pub const Sel = struct {
             .float => |fk| {
                 if (fk == .f32) return .{ .float = .{ .double = false } };
                 if (fk == .f64) return .{ .float = .{ .double = true } };
-                return self.no("float kind");
+                return self.agg_kind(t); // f16 / bf16 / f80 / f128：basalt 之间按地址传（emit.by_ref），值在内存里，运算的退回 LLVM
             },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
