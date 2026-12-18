@@ -18,11 +18,11 @@ const Blob = struct {
         while ((self.bytes.len() as u64) < end) self.bytes.push(0);
     }
 
-    // 小端的 n 个字节
-    fn put(self: *Blob, at: u64, v: u128, n: u32) void {
+    // 小端的 n 个字节（至多 64 个：i512 的常量）
+    fn put(self: *Blob, at: u64, v: u512, n: u32) void {
         self.grow(at + n);
         const b = self.bytes.items();
-        for k in [0..n) { b[at + k] = #trunc(u8, v >> ((8 * k) as u7)); }
+        for k in [0..n) { b[at + k] = #trunc(u8, v >> ((8 * k) as u9)); }
     }
 
     fn addr(self: *Blob, at: u64, symbol: u32, addend: i64) void {
@@ -102,7 +102,7 @@ pub fn iface_table(self: *Sel, name: []const u8, slots: []const ?*hir.Function) 
 fn constant(self: *Sel, b: *Blob, at: u64, e: *hir.Expr, t: *Type) bool {
     const m = self.env.module;
     switch (e.data) {
-        .int => |v| b.put(at, #trunc(u128, #bit_cast(u512, v)), self.size_of(t)),
+        .int => |v| b.put(at, #bit_cast(u512, v), self.size_of(t)), // 整个 i512（以前截成 u128，宽的常量、负数都错）
         .bool_ => |v| b.put(at, if (v) 1 else 0, 1),
         .float => |v| return float(self, b, at, v, t),
         .rat => |r| return float(self, b, at, r.to_f64(), t),
@@ -160,7 +160,7 @@ fn constant(self: *Sel, b: *Blob, at: u64, e: *hir.Expr, t: *Type) bool {
         .union_init => |u| {
             const ut = t.data.union_;
             const tag = ut.tag ?? return false;
-            b.put(at, #trunc(u128, #bit_cast(u512, tag.data.enum_.members.items[u.variant].value as i512)), self.size_of(tag));
+            b.put(at, #bit_cast(u512, tag.data.enum_.members.items[u.variant].value as i512), self.size_of(tag));
             if (u.payload) |p| {
                 if (!constant(self, b, at + self.payload_at(t), p, ut.variants.items[u.variant].payload)) return false;
             }
