@@ -5,4 +5,5 @@
   "deps": {
     "std.sys": { "path": "../sys" },
   },
+  "c": { "dlopen": true }, // 宿主那边运行时载 Vulkan 的加载器（sys.Library）：Linux 上链系统的 C 库
 }

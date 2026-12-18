@@ -81,7 +81,55 @@ pub export fn getenv(name: [*:0]const u8) ?[*:0]u8 {
     return null;
 }
 
-// 从数组里拿掉（后面的往前挪）；数组是入口时内核给的那份
+// 改或加一个：“名字=值”放进新分配的串；加的时候换一个大一格的数组（入口时内核给的那份不能变长；旧的是自己分配的也不放：
+// 别处可能还拿着 getenv 返回的指针，同 musl 留着）
+export fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: i32) i32 {
+    var n: usize = 0;
+    while (name[n] != 0) : (n += 1) {
+        if (name[n] == '=') {
+            set_errno(22);
+            return -1;
+        }
+    }
+    if (n == 0) {
+        set_errno(22);
+        return -1;
+    }
+    var v: usize = 0;
+    while (value[v] != 0) v += 1;
+    const env = environ;
+    var count: usize = 0;
+    if (env) |e| {
+        while (e[count]) |entry| : (count += 1) {
+            if (env_matches(entry, name)) {
+                if (overwrite == 0) return 0;
+                e[count] = entry_of(name, n, value, v) ?? return -1;
+                return 0;
+            }
+        }
+    }
+    const fresh_entry = entry_of(name, n, value, v) ?? return -1;
+    const block = malloc((count + 2) * #size_of(usize)) ?? return -1;
+    const fresh: [*]?[*:0]u8 = #ptr_from_int([*]?[*:0]u8, #int_from_ptr(block));
+    if (env) |e| {
+        for i in [0..count) { fresh[i] = e[i]; }
+    }
+    fresh[count] = fresh_entry;
+    fresh[count + 1] = null;
+    environ = fresh;
+    return 0;
+}
+
+fn entry_of(name: [*:0]const u8, n: usize, value: [*:0]const u8, v: usize) ?[*:0]u8 {
+    const out = malloc(n + v + 2) ?? return null;
+    for i in [0..n) { out[i] = name[i]; }
+    out[n] = '=';
+    for i in [0..v) { out[n + 1 + i] = value[i]; }
+    out[n + 1 + v] = 0;
+    return #ptr_from_int([*:0]u8, #int_from_ptr(out));
+}
+
+// 从数组里拿掉（后面的往前挪）
 export fn unsetenv(name: [*:0]const u8) i32 {
     const env = environ ?? return 0;
     var i: usize = 0;

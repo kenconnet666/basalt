@@ -115,9 +115,9 @@ pub fn check(r: isize) isize {
     return r;
 }
 
-// 返回 i32 的那些（文件描述符、0 / -1）
+// 返回 i32 的那些（文件描述符、0 / -1）：r 是 call 已经换好的（再 check 一遍会把 -1 当成 EPERM）
 pub fn int(r: isize) i32 {
-    return #trunc(i32, check(r));
+    return #trunc(i32, r);
 }
 
 pub fn failed(r: isize) bool {
@@ -195,7 +195,7 @@ const tcb_size: usize = 64; // fs:0 自己、fs:8 线程；栈保护的 fs:0x28 
 var tls_image: usize = 0; // 模板的地址（加上装载偏移）
 var tls_filesz: usize = 0;
 var tls_memsz: usize = 0;
-var tls_align: usize = 16;
+var tls_align: usize = 1; // PT_TLS 的 p_align：偏移按它算（同 lld 的 getTlsTpOffset），块本身至少按 16 对齐
 
 // 程序自己的程序头（dl_iterate_phdr、找 .eh_frame 用）
 pub var phdrs: usize = 0;
@@ -214,7 +214,7 @@ pub fn tls_init(phdr: usize, phnum: usize) void {
         tls_image = load_bias +% ph[i].vaddr;
         tls_filesz = ph[i].filesz;
         tls_memsz = ph[i].memsz;
-        tls_align = #max(tls_align, ph[i].alignment);
+        tls_align = #max(1, ph[i].alignment as usize);
     }
     const at = map(tls_bytes()) ?? exit_now(127);
     set_thread_pointer(tls_place(at));
@@ -230,12 +230,12 @@ pub fn align_up(x: usize, a: usize) usize {
 
 // 一个线程的 TLS 块要多少字节（含对齐的余量和 TCB）
 pub fn tls_bytes() usize {
-    return tls_align + align_up(tls_memsz, tls_align) + tcb_size;
+    return block_align() + align_up(tls_memsz, tls_align) + tcb_size;
 }
 
 // 在 at 开始的 tls_bytes() 字节里（清过零的）摆好一个线程的块：返回线程指针
 pub fn tls_place(at: usize) usize {
-    const block = align_up(at, tls_align);
+    const block = align_up(at, block_align());
     const dst: [*]u8 = #ptr_from_int([*]u8, block);
     if (tls_image != 0) {
         const src: [*]const u8 = #ptr_from_int([*]const u8, tls_image);
@@ -246,6 +246,10 @@ pub fn tls_place(at: usize) usize {
     const tp = block + align_up(tls_memsz, tls_align);
     #ptr_from_int(*usize, tp).* = tp;
     return tp;
+}
+
+fn block_align() usize {
+    return #max(tls_align, 16);
 }
 
 pub fn thread_pointer() usize {

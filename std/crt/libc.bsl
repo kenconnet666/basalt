@@ -208,3 +208,32 @@ pub fn detect_cpu() void {
     cpu_model.features = f[0];
     cpu_features2 = .{ f[1], f[2], f[3] };
 }
+
+// ---------------------------------------------------------------- <stdlib.h> 的整数小函数
+
+export fn abs(x: i32) i32 {
+    return if (x < 0) 0 -% x else x;
+}
+
+export fn labs(x: i64) i64 {
+    return if (x < 0) 0 -% x else x;
+}
+
+export fn llabs(x: i64) i64 {
+    return labs(x);
+}
+
+const Div = struct { quot: i32, rem: i32 };
+const LongDiv = struct { quot: i64, rem: i64 };
+
+export fn div(a: i32, b: i32) Div {
+    return .{ .quot = a / b, .rem = a % b };
+}
+
+export fn ldiv(a: i64, b: i64) LongDiv {
+    return .{ .quot = a / b, .rem = a % b };
+}
+
+export fn lldiv(a: i64, b: i64) LongDiv {
+    return ldiv(a, b);
+}

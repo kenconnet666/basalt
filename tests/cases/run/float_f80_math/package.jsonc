@@ -1,0 +1,5 @@
+// f80 的数学函数调 C 库的 sinl 这类：链系统的 C 库（不走 std.crt）
+{
+  "name": "float_f80_math",
+  "c": { "libc": true }
+}

@@ -113,6 +113,8 @@ pub const Package = struct {
     c_modules: RawList(CModule) = .{},
     c: CConfig = .{},
     hooks: bool = false, // "c": { "hooks": true }
+    libc: bool = false, // "c": { "libc": true }：直接用系统的 C 库（调它的函数、f80 / f128 的数学函数）：不走 std.crt
+    dlopen: bool = false, // "c": { "dlopen": true }：运行时载动态库（std.sys.Library）；Linux 的动态加载器是 C 库的一部分，那里不走 std.crt
     state: u8 = 0, // 读依赖图时用：1 在读、2 读完
     // "warnings"：每种警告的级别（下标同检查器的 warning_kinds）：0 照常、1 当错误、2 不报（build.md 第 4.5 节）
     warn: [warning_kind_names.len]u8 = #zero([warning_kind_names.len]u8),
@@ -792,6 +794,12 @@ pub const Program = struct {
         if (c.get("hooks")) |h| {
             if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
         }
+        if (c.get("libc")) |h| {
+            if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"libc\" must be true or false") else self.packages.items[id].libc = h.boolean;
+        }
+        if (c.get("dlopen")) |h| {
+            if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"dlopen\" must be true or false") else self.packages.items[id].dlopen = h.boolean;
+        }
         const ms = c.get("modules") ?? return;
         if (!(ms == .object)) {
             self.err("B001", shown, 0, 0, "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
@@ -1048,7 +1056,8 @@ pub const Program = struct {
         }
         // 包里有 C / C++（源码、库、C 头文件的模块、钩子）的照旧链 C 运行时
         for pk in self.packages.items {
-            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks) self.nocrt = false;
+            if (pk.c.sources.len != 0 or pk.c.libs.len != 0 or pk.c_modules.items.len != 0 or pk.hooks or pk.libc) self.nocrt = false;
+            if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
         }
         if (self.nocrt) {
             if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些

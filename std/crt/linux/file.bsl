@@ -233,3 +233,7 @@ export fn closedir(d: *Dir) i32 {
 export fn getpagesize() i32 {
     return 4096;
 }
+
+export fn dirfd(d: *Dir) i32 {
+    return d.fd;
+}

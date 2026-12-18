@@ -669,6 +669,11 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         rep(b, "S002", bin.op_span, $"'**' on f80 calls the C library's powl, whose long double on {target.name()} is binary128, not x87's 80 bits; compute in f64 or f128");
         return error_expr(b, n.span);
     }
+    const no_libc = b.x.c.w.opts.nocrt and target.os != .windows; // 不链 C 库的构建（同 #pow，builtins.bsl）
+    if (no_libc and (types.scalar_of(x.ty).data.float == .f128 or (target.x87_long_double() and types.scalar_of(x.ty).data.float == .f80))) {
+        rep(b, "S002", bin.op_span, $"'**' on {tname(b, x.ty)} calls the C library's pow, which isn't linked (the program is built without the C library); compute in f64, use an integer exponent, or link it with \"c\": {{ \"libc\": true }} in package.jsonc");
+        return error_expr(b, n.span);
+    }
     if (!target.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
         const instead = if (target.arch == .x86_64) "f80 or f64" else "f64";
         rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}, or use an integer exponent");

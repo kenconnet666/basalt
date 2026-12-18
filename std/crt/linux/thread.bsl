@@ -74,7 +74,7 @@ export fn pthread_create(out: *usize, attr: ?*const [7]u64, start: *fn (?*anyopa
     return 0;
 }
 
-// clone 以后子线程在新栈上、还在这段汇编里：清 rbp（调用栈到这里为止），调 entry(arg)，不回来。父线程拿到 tid 照常返回
+// clone 以后子线程在新栈上、还在这段汇编里：清 rbp、压一个 0 当返回地址再跳到 entry(arg)（栈回溯到这里为止：不会按父线程的帧接着往上算），不回来。父线程拿到 tid 照常返回
 pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, arg: usize, entry: usize) isize {
     return #asm(
         \\syscall
@@ -82,8 +82,8 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\jnz 1f
         \\xorl %ebp, %ebp
         \\movq %r9, %rdi
-        \\callq *%r12
-        \\ud2
+        \\pushq $0
+        \\jmpq *%r12
         \\1:
     , .{
         .out = .{ "={rax}", isize },

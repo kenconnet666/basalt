@@ -73,11 +73,11 @@ pub const FrameInfo = struct {
         return terminated(&self.func);
     }
 
-    // 运行时自己的帧：C 运行时和导出的入口（bs_ 开头）、这个文件夹里的函数（panic、崩溃处理）。
+    // 运行时自己的帧：C 运行时和导出的入口（bs_ 开头）、这个文件夹里的函数（panic、崩溃处理）、std.crt（代替 C 库的）。
     // 无 import 的宿主程序也能打栈，不能依赖 std.core 的字符串扩展方法。
     pub fn runtime(self: *const FrameInfo) bool {
         const name = self.function();
-        return starts(name, "bs_") or starts(name, "std.diag.runtime.");
+        return starts(name, "bs_") or starts(name, "std.diag.runtime.") or starts(name, "std.crt."); // std.crt：不链 C 库时的线程入口这些
     }
 
     pub fn path(self: *const FrameInfo) []const u8 {

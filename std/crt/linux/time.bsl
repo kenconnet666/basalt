@@ -203,6 +203,14 @@ export fn localtime_r(t: *const i64, tm: *Tm) ?*Tm {
     return tm;
 }
 
+// 下次 localtime_r 重新按 TZ 读（TZ 改了以后调）
+export fn tzset() void {
+    zone_lock.lock();
+    zone_ready = false;
+    zone = .{};
+    zone_lock.unlock();
+}
+
 export fn gmtime_r(t: *const i64, tm: *Tm) ?*Tm {
     fill(t.*, 0, false, "GMT", tm);
     return tm;
