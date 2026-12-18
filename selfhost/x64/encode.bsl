@@ -808,7 +808,7 @@ test "x64 编码：传送" {
     try #expect(same(&a, at, &.{ 0x64, 0x4c, 0x8b, 0x0c, 0x25, 0x00, 0x00, 0x00, 0x00 })); // mov r9, qword ptr fs:[0]
     at = a.pos();
     a.push(.rbp);
-    try #expect(same(&a, at, &.{0x55})); // push rbp
+    try #expect(same(&a, at, &.{ 0x55 })); // push rbp
     at = a.pos();
     a.push(.r12);
     try #expect(same(&a, at, &.{ 0x41, 0x54 })); // push r12
@@ -902,7 +902,7 @@ test "x64 编码：算术" {
     try #expect(same(&a, at, &.{ 0x48, 0x99 })); // cqo
     at = a.pos();
     a.sign_extend_rdx(.d);
-    try #expect(same(&a, at, &.{0x99})); // cdq
+    try #expect(same(&a, at, &.{ 0x99 })); // cdq
     at = a.pos();
     a.setcc(.e, .rax);
     try #expect(same(&a, at, &.{ 0x0f, 0x94, 0xc0 })); // sete al
@@ -999,13 +999,13 @@ test "x64 编码：跳转和调用" {
     var at: u32 = 0;
     at = a.pos();
     a.ret();
-    try #expect(same(&a, at, &.{0xc3})); // ret
+    try #expect(same(&a, at, &.{ 0xc3 })); // ret
     at = a.pos();
     a.ud2();
     try #expect(same(&a, at, &.{ 0x0f, 0x0b })); // ud2
     at = a.pos();
     a.int3();
-    try #expect(same(&a, at, &.{0xcc})); // int3
+    try #expect(same(&a, at, &.{ 0xcc })); // int3
     at = a.pos();
     a.call_r(.rax);
     try #expect(same(&a, at, &.{ 0xff, 0xd0 })); // call rax
@@ -1075,45 +1075,48 @@ test "x64 编码：浮点" {
     try #expect(same(&a, at, &.{ 0x0f, 0x54, 0xd2 })); // andps xmm2, xmm2
 }
 
-test "x64 编码：AES-NI、pclmulqdq、FMA、MXCSR（字节对着 clang 汇编出来的）" {
+test "x64 编码：整块的 xmm、AES-NI、pclmulqdq、FMA、MXCSR" {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     var a = Asm.init(&arena);
     var at: u32 = 0;
     at = a.pos();
     a.movdqu_load(.xmm0, Mem.at(.rax, 0));
-    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x6f, 0x00 })); // movdqu xmm0, [rax]
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x6f, 0x00 })); // movdqu xmm0, xmmword ptr [rax]
     at = a.pos();
     a.movdqu_store(Mem.at(.rbp, -16), .xmm2);
-    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x7f, 0x55, 0xf0 })); // movdqu [rbp - 16], xmm2
+    try #expect(same(&a, at, &.{ 0xf3, 0x0f, 0x7f, 0x55, 0xf0 })); // movdqu xmmword ptr [rbp - 16], xmm2
     at = a.pos();
     a.aes(.enc, .xmm0, .xmm1);
     try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdc, 0xc1 })); // aesenc xmm0, xmm1
+    at = a.pos();
+    a.aes(.dec_last, .xmm3, .xmm0);
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdf, 0xd8 })); // aesdeclast xmm3, xmm0
     at = a.pos();
     a.aes(.imc, .xmm0, .xmm0);
     try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x38, 0xdb, 0xc0 })); // aesimc xmm0, xmm0
     at = a.pos();
     a.aeskeygenassist(.xmm0, .xmm0, 1);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0xdf, 0xc0, 0x01 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0xdf, 0xc0, 0x01 })); // aeskeygenassist xmm0, xmm0, 1
     at = a.pos();
     a.pclmulqdq(.xmm3, .xmm1, 0x10);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0x44, 0xd9, 0x10 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x3a, 0x44, 0xd9, 0x10 })); // pclmulqdq xmm3, xmm1, 0x10
     at = a.pos();
     a.pxor(.xmm3, .xmm0);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0xef, 0xd8 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0xef, 0xd8 })); // pxor xmm3, xmm0
     at = a.pos();
     a.pslldq(.xmm3, 8);
-    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x73, 0xfb, 0x08 }));
+    try #expect(same(&a, at, &.{ 0x66, 0x0f, 0x73, 0xfb, 0x08 })); // pslldq xmm3, 8
     at = a.pos();
     a.vfmadd213(true, .xmm0, .xmm1, .xmm2);
     try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0xf1, 0xa9, 0xc2 })); // vfmadd213sd xmm0, xmm1, xmm2
     at = a.pos();
     a.vfmadd213(false, .xmm0, .xmm1, .xmm2);
-    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x71, 0xa9, 0xc2 })); // vfmadd213ss
+    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x71, 0xa9, 0xc2 })); // vfmadd213ss xmm0, xmm1, xmm2
     at = a.pos();
     a.stmxcsr(Mem.at(.rax, 0));
-    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x18 }));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x18 })); // stmxcsr dword ptr [rax]
     at = a.pos();
     a.ldmxcsr(Mem.at(.rsp, 8));
-    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 }));
+    try #expect(same(&a, at, &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 })); // ldmxcsr dword ptr [rsp + 8]
 }

@@ -132,11 +132,26 @@ CASES = [
         ('xorpd xmm0, xmm1', 'a.fxor(true, .xmm0, .xmm1)'),
         ('andps xmm2, xmm2', 'a.fand(false, .xmm2, .xmm2)'),
     ]),
+    ('整块的 xmm、AES-NI、pclmulqdq、FMA、MXCSR', [
+        ('movdqu xmm0, xmmword ptr [rax]', 'a.movdqu_load(.xmm0, Mem.at(.rax, 0))'),
+        ('movdqu xmmword ptr [rbp - 16], xmm2', 'a.movdqu_store(Mem.at(.rbp, -16), .xmm2)'),
+        ('aesenc xmm0, xmm1', 'a.aes(.enc, .xmm0, .xmm1)'),
+        ('aesdeclast xmm3, xmm0', 'a.aes(.dec_last, .xmm3, .xmm0)'),
+        ('aesimc xmm0, xmm0', 'a.aes(.imc, .xmm0, .xmm0)'),
+        ('aeskeygenassist xmm0, xmm0, 1', 'a.aeskeygenassist(.xmm0, .xmm0, 1)'),
+        ('pclmulqdq xmm3, xmm1, 0x10', 'a.pclmulqdq(.xmm3, .xmm1, 0x10)'),
+        ('pxor xmm3, xmm0', 'a.pxor(.xmm3, .xmm0)'),
+        ('pslldq xmm3, 8', 'a.pslldq(.xmm3, 8)'),
+        ('vfmadd213sd xmm0, xmm1, xmm2', 'a.vfmadd213(true, .xmm0, .xmm1, .xmm2)'),
+        ('vfmadd213ss xmm0, xmm1, xmm2', 'a.vfmadd213(false, .xmm0, .xmm1, .xmm2)'),
+        ('stmxcsr dword ptr [rax]', 'a.stmxcsr(Mem.at(.rax, 0))'),
+        ('ldmxcsr dword ptr [rsp + 8]', 'a.ldmxcsr(Mem.at(.rsp, 8))'),
+    ]),
 ]
 
 
 def toolchain():
-    out = subprocess.run(['powershell', '-NoProfile', '-File', os.path.join(ROOT, 'tools', 'toolchain.ps1'), '-Print'],
+    out = subprocess.run(['powershell', '-NoProfile', '-File', os.path.join(ROOT, 'tools', 'toolchain', 'toolchain.ps1'), '-Print'],
                          capture_output=True, text=True, check=True).stdout.strip()
     return os.path.join(out, 'bin')
 
