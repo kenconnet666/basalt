@@ -865,7 +865,7 @@ pub const Module = struct {
         _ = self;
         const p = f.prologue;
         if (p.realign != 0) return realigned_unwind(x, p);
-        var codes: [24]u16 = undefined; // 存 5 个寄存器（各至多 3 格）+ 分配（至多 3 格）
+        var codes: [24]u16 = undefined; // 存 7 个寄存器（Windows 上 rbx、r12～r15、rsi、rdi，各至多 3 格）+ 分配（至多 3 格）
         var count: usize = 0;
         // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
         var k = p.saves.len;

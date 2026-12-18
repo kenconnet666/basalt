@@ -21,6 +21,7 @@ import .regalloc;
 import .scalarize;
 import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
+import std.io;
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
@@ -134,6 +135,9 @@ pub const Sel = struct {
     consts: []bool = &.{}, // 一个格的整数常量（.int、.bool_）：get_cell 直接 mov 立即数，不进寄存器分配
     uses: []u32 = &.{}, // 每个值被用了几次（值的操作数、块的结尾）
     fused: ?ir.Id = null, // 合成进分支的比较：值本身不生成，分支直接按比较的标志位跳
+    folded: ?ir.Id = null, // 并进下一条读写的地址（fold_address）：值本身不生成，读写直接用 [指针 + folded_off]
+    folded_off: i32 = 0,
+    next_id: ?ir.Id = null, // 块里的下一个值（选当前这个时看）
     cur_block: ir.Id = 0,
     next_block: ir.Id = 0xffffffff, // 按生成的先后下一个块：跳到它的不用 jmp
     held_pos: u32 = 0xffffffff,
@@ -346,8 +350,11 @@ pub const Sel = struct {
             const taken = self.address_taken();
             const kinds = self.kinds;
             const consts = self.consts;
-            const ra = regalloc.allocate(al, f, order, &.{ .rbx, .r12, .r13, .r14, .r15 }, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
+            // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15
+            const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
+            const ra = regalloc.allocate(al, f, order, pool, |id| => kinds[id] == .int and !taken[id] and !consts[id]);
             self.regs = ra.regs;
+            if (stats_on()) self.print_stats(taken);
             self.realign = self.frame_alignment();
             self.saves = mem.alloc(al, Save, ra.used.len);
             for r, i in ra.used, [0..) {
@@ -434,8 +441,9 @@ pub const Sel = struct {
             self.next_block = if (oi + 1 < order.len) order[oi + 1] else 0xffffffff;
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
-            for id in b.body.items {
+            for id, k in b.body.items, [0..) {
                 self.mark(f.values.items[id].span);
+                self.next_id = if (k + 1 < b.body.items.len) b.body.items[k + 1] else null;
                 try self.value(id);
                 self.val_end[id] = self.a.pos();
             }
@@ -887,14 +895,15 @@ pub const Sel = struct {
         return self.cell(id, 0);
     }
 
-    // 存储被取了地址的值（address 的基址是值、数组、可选、变体的）：得在内存里，不分寄存器
+    // 存储被取了地址的值（address 的基址是槽、数组、可选、变体的）：得在内存里，不分寄存器。
+    // 基址是 .value 的（指针、切片：地址是它指向的那块）只读它自己的格，可以在寄存器里
     fn address_taken(self: *Sel) []bool {
         const out = mem.alloc(self.arena.allocator(), bool, self.f.values.items.len);
         for *x in out { x.* = false; }
         for v in self.f.values.items {
             if (v.op != .address) continue;
             switch (v.op.address.base) {
-                .value, .slot, .array, .optional => |b| out[b] = true,
+                .slot, .array, .optional => |b| out[b] = true,
                 .variant => |vb| out[vb.parent] = true,
                 else => {},
             }
@@ -1373,15 +1382,12 @@ pub const Sel = struct {
                 self.a.mov_ri(.q, .rax, t.data.array.len as i64);
                 self.put_cell(id, 1, .rax);
             },
-            .address => |loc| try self.address(id, loc, v.span),
-            .load => |addr| {
-                self.get(.rdx, addr);
-                try self.load_value(id, v.ty, Mem.at(.rdx, 0));
-            },
-            .store => |st| {
-                self.get(.rdx, st.address);
-                try self.store_value(Mem.at(.rdx, 0), self.f.values.items[st.value].ty, st.value);
-            },
+            .address => |loc| if (self.fold_address(id, loc)) |off| {
+                self.folded = id;
+                self.folded_off = off;
+            } else try self.address(id, loc, v.span),
+            .load => |addr| try self.load_value(id, v.ty, self.mem_of(addr)),
+            .store => |st| try self.store_value(self.mem_of(st.address), self.f.values.items[st.value].ty, st.value),
             .offset => |o| {
                 const elem = v.ty.data.pointer.elem;
                 self.get(.rax, o.base);
@@ -2430,6 +2436,29 @@ pub const Sel = struct {
     }
 
     // 值的用到次数、一个格的整数常量（run 开头算一次）
+    // BASALT_X64_STATS 的一行：int 在寄存器、int 取了地址、int 常量、int 没分到、pair、agg、float、frame、none、块参数的个数
+    fn print_stats(self: *Sel, taken: []const bool) void {
+        var c: [10]u64 = #zero([10]u64);
+        for k, id in self.kinds, [0..) {
+            const w = (self.uses[id] + 1) as u64;
+            switch (k) {
+                .int => {
+                    if (self.regs[id] != null) c[0] += w else if (taken[id]) c[1] += w else if (self.consts[id]) c[2] += w else c[3] += w;
+                },
+                .pair => c[4] += w,
+                .agg => c[5] += w,
+                .float => c[6] += w,
+                .frame => c[7] += w,
+                .none => c[8] += w,
+            }
+        }
+        for b in self.f.blocks.items { c[9] += b.params.items.len as u64; }
+        var buf: [256]u8 = undefined;
+        var fa = mem.FixedBuffer.init(&buf);
+        const line = fmt.alloc_print(fa.allocator(), $"x64stats {c[0]} {c[1]} {c[2]} {c[3]} {c[4]} {c[5]} {c[6]} {c[7]} {c[8]} {c[9]}\n");
+        io.eprint(line); // 一次写出：几个线程同时选指令
+    }
+
     fn count_uses(self: *Sel, al: mem.Allocator) void {
         const f = self.f;
         self.uses = mem.alloc(al, u32, f.values.items.len);
@@ -2460,6 +2489,47 @@ pub const Sel = struct {
             .bool_ => |b| if (b) 1 else 0,
             else => null,
         };
+    }
+
+    // 能并进下一条读写的地址：基址是指针（一个格的整数）、没有下标、只选普通结构体的字段，只用一次、用它的正是紧接着的那条 load / store
+    // （紧接着：指针的区间在这里就结束了，隔开了它的寄存器可能分给别的值）。给出字段的偏移
+    fn fold_address(self: *Sel, id: ir.Id, loc: ir.Address) ?i32 {
+        if (self.uses[id] != 1 or loc.index != null) return null;
+        const next = self.next_id ?? return null;
+        switch (self.f.values.items[next].op) {
+            .load => |a| if (a != id) return null,
+            .store => |st| if (st.address != id or st.value == id) return null,
+            else => return null,
+        }
+        const b = switch (loc.base) {
+            .value => |b| b,
+            else => return null,
+        };
+        if (self.kinds[b] != .int) return null;
+        var elem = ir.element(self.f.values.items[b].ty) ?? return null;
+        var off: u64 = 0;
+        for n in loc.fields {
+            if (elem.data != .struct_) return null;
+            const s = elem.data.struct_;
+            if (s.backing != null) return null;
+            off += types.field_offset(self.env.layout, s, n);
+            elem = s.fields.items[n].ty;
+        }
+        return if (off <= 0x7fffffff) off as i32 else null;
+    }
+
+    // load / store 的那块内存：并进来的地址是 [指针 + 偏移]（指针在寄存器里直接用，不然先读进 rdx），别的地址先读进 rdx
+    fn mem_of(self: *Sel, addr: ir.Id) Mem {
+        if (self.folded != null and self.folded.! == addr) {
+            self.folded = null;
+            const off = self.folded_off;
+            const b = self.f.values.items[addr].op.address.base.value;
+            if (self.reg_of(b)) |r| return Mem.at(r, off);
+            self.get_cell(.rdx, b, 0);
+            return Mem.at(.rdx, off);
+        }
+        self.get(.rdx, addr);
+        return Mem.at(.rdx, 0);
     }
 
     // 比较合成进分支：只给本块的分支用一次、是块里最后一个值、一个格的整数比的
@@ -3342,6 +3412,18 @@ pub const ArgCursor = struct {
 };
 
 // 寄存器分配开没开（默认开；BASALT_X64_REGS=0 关，查后端的错时对照；只读一次）
+// BASALT_X64_STATS：每个函数打一行值的构成（种类、在不在寄存器，按用到的次数加权，定义算一次），找栈上的读写从哪来用
+var stats_mode: u8 = 0;
+fn stats_on() bool {
+    if (stats_mode == 0) {
+        var buf: [64]u8 = undefined;
+        var fa = mem.FixedBuffer.init(&buf);
+        const v = process.env_var(fa.allocator(), "BASALT_X64_STATS") catch null;
+        stats_mode = if (v != null) 2 else 1;
+    }
+    return stats_mode == 2;
+}
+
 var regs_mode: u8 = 0; // 0 没读、1 关、2 开
 
 fn regs_enabled() bool {
