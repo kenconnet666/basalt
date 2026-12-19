@@ -4,6 +4,7 @@ pub import .cse;
 pub import .fold;
 pub import .inline;
 pub import .ir;
+pub import .licm;
 pub import .lower;
 pub import .narrow;
 pub import .print;

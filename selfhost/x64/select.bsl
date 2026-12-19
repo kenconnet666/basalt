@@ -2297,9 +2297,15 @@ pub const Sel = struct {
                         self.a.jmp(self.panic_label(.index, "", span));
                         self.a.bind(ok);
                     }
-                    self.scale(.rcx, self.size_of(elem));
-                    self.get_cell(d, b, 0);
-                    self.a.alu_rr(.add, .q, d, .rcx);
+                    const es = self.size_of(elem);
+                    if (es == 1 or es == 2 or es == 4 or es == 8) { // 一条 lea d, [基址 + 下标 * 大小]（基址在寄存器里就直接用）
+                        const base = self.cell_in_reg(b, 0, .rdx);
+                        self.a.lea(d, .{ .base = base, .index = .rcx, .scale = #trunc(u8, es) });
+                    } else {
+                        self.scale(.rcx, es);
+                        self.get_cell(d, b, 0);
+                        self.a.alu_rr(.add, .q, d, .rcx);
+                    }
                 } else self.get_cell(d, b, 0);
             },
             .variant => |vb| { // 联合（的存储）里第 index 个变体的载荷：debug 档查它是不是现在的（同 ops.variant_addr）

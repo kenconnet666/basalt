@@ -18,6 +18,7 @@ import basalt.bir.narrow as birnarrow;
 import basalt.bir.thread as birthread;
 import basalt.bir.sroa as birsroa;
 import basalt.bir.unroll as birunroll;
+import basalt.bir.licm as birlicm;
 import basalt.bir.print as birprint;
 import basalt.front.hir;
 import basalt.front.types.{Type};
@@ -77,7 +78,7 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     var why: []const u8 = "";
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
     note_refs(env, &bf, f);
-    // BASALT_OPT_OFF=inline,fold,unroll,thread,narrow,sroa：关掉其中几个变换（查是哪个弄错了、量各自的效果）
+    // BASALT_OPT_OFF=inline,fold,unroll,thread,narrow,sroa,licm：关掉其中几个变换（查是哪个弄错了、量各自的效果）
     const off = process.env_var(al, "BASALT_OPT_OFF") catch null ?? "";
     const inlined = !opt_off(off, "inline") and birinline.run(&bf, |c| => body(env.ctx, c), .{});
     var folded = !opt_off(off, "fold") and birfold.run(&bf);
@@ -87,7 +88,8 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     const narrowed = !opt_off(off, "narrow") and birnarrow.run(&bf);
     const split = !opt_off(off, "sroa") and birsroa.run(&bf); // 没逃出去的聚合局部变量拆成标量、放进块参数（bir/sroa.bsl）；拆出来的读接着能折
     if (split and !opt_off(off, "fold")) _ = birfold.run(&bf);
-    if (!inlined and !folded and !unrolled and !narrowed and !threaded and !split) return false;
+    const hoisted = !opt_off(off, "licm") and birlicm.run(&bf); // 循环里不变的运算外提（bir/licm.bsl）
+    if (!inlined and !folded and !unrolled and !narrowed and !threaded and !split and !hoisted) return false;
     // BASALT_BIR_DUMP=名字的片段：优化完、校验以前的 BIR 打到标准错误（查优化有没有生效、校验不过的是哪个值）
     if (process.env_var(al, "BASALT_BIR_DUMP") catch null) |want| if (want.len != 0 and f.symbol.index_of(want) != null) birprint.dump(io.stderr(), &bf);
     var culprit: ?ir.Id = null;
