@@ -1272,6 +1272,7 @@ const Sel = struct {
                 try self.resize(id, x.value, false, v.span);
             },
             .numeric => |x| try self.numeric(id, x.op, x.args),
+            .atomic => |x| try self.atomic(id, x),
             .trace => |begin| { // 错误的返回追踪（同 x64）：bs_err_trace(begin, 文件, 行, 函数名)，release 档没有
                 if (!self.env.checks) return;
                 const w = self.env.where (self.env.ctx, v.span);
@@ -1912,6 +1913,104 @@ const Sel = struct {
         self.a.csel(.x, .x9, .x9, .zr, .ne); // 溢出时载荷清零
         self.put_cell(id, 0, .x9);
         self.put_cell(id, 1, .x11);
+    }
+
+    // 原子操作（armv8.0，没有 LSE）：读 ldar、写 stlr（顺序一致）；读改写、cmpxchg 是 ldaxr / stlxr 的循环（独占写没成就重来）；
+    // 栅栏 dmb ish、自旋提示 yield。各种内存序都按最强的给（同 x64 的 lock 前缀）。只认 1、2、4、8 字节对齐的整数
+    fn atomic(self: *Sel, id: ir.Id, x: ir.Atomic) !void {
+        switch (x.op) {
+            .fence => {
+                self.a.dmb_ish();
+                return;
+            },
+            .spin_hint => {
+                self.a.yield();
+                return;
+            },
+            else => {},
+        }
+        const t = self.f.values.items[x.args[0]].ty.data.pointer.elem;
+        const size = self.size_of(t);
+        if (size != 1 and size != 2 and size != 4 and size != 8) return self.no("a64: atomic size");
+        if (types.type_align(self.env.layout, t) < size) return self.no("a64: under-aligned atomic");
+        const k = switch ((try self.kind_of(t)) ?? return self.no("a64: atomic of void")) {
+            .int => |k| k,
+            else => return self.no("a64: atomic of a non-integer"),
+        };
+        const sz: u32 = #ctz(size) as u32;
+        self.get(.x10, x.args[0]);
+        switch (x.op) {
+            .load => {
+                self.a.ldar(sz, .x9, .x10);
+                self.canon(.x9, k);
+                self.put(id, .x9);
+            },
+            .store => {
+                self.get(.x9, x.args[1]);
+                self.a.stlr(sz, .x9, .x10);
+            },
+            .rmw => |r| {
+                if (t.data == .bool_ and r.op == .nand) return self.no("a64: atomic nand of a bool");
+                self.get(.x11, x.args[1]);
+                const again = self.a.label();
+                self.a.bind(again);
+                self.a.ldaxr(sz, .x9, .x10);
+                self.canon(.x9, k); // 旧值（结果）
+                switch (r.op) {
+                    .xchg => self.a.mov_rr(.x, .x12, .x11),
+                    .add => self.a.add_rr(.x, .x12, .x9, .x11),
+                    .sub => self.a.sub_rr(.x, .x12, .x9, .x11),
+                    .and_ => self.a.and_rr(.x, .x12, .x9, .x11),
+                    .or_ => self.a.orr_rr(.x, .x12, .x9, .x11),
+                    .xor => self.a.eor_rr(.x, .x12, .x9, .x11),
+                    .nand => {
+                        self.a.and_rr(.x, .x12, .x9, .x11);
+                        self.a.mvn(.x, .x12, .x12);
+                    },
+                    .min, .max => { // 两个都按自己的符号扩到 64 位，按 64 位比
+                        self.a.cmp_rr(.x, .x11, .x9);
+                        const take: Cond = if (r.op == .min) (if (k.signed) .lt else .lo) else (if (k.signed) .gt else .hi);
+                        self.a.csel(.x, .x12, .x11, .x9, take);
+                    },
+                }
+                self.a.stlxr(sz, .x13, .x12, .x10);
+                self.a.cbnz(.w, .x13, again);
+                self.put(id, .x9);
+            },
+            .cmpxchg => { // 结果是可选值：失败时是内存里的旧值，成功时是空
+                self.get(.x11, x.args[1]);
+                self.get(.x12, x.args[2]);
+                const again = self.a.label();
+                const fail = self.a.label();
+                const done = self.a.label();
+                self.a.bind(again);
+                self.a.ldaxr(sz, .x9, .x10);
+                self.canon(.x9, k);
+                self.a.cmp_rr(.x, .x9, .x11);
+                self.a.b_cond(.ne, fail);
+                self.a.stlxr(sz, .x13, .x12, .x10);
+                self.a.cbnz(.w, .x13, again);
+                self.a.mov_imm(.x, .x14, 0); // 成了：没有旧值
+                self.a.b(done);
+                self.a.bind(fail);
+                self.a.clrex();
+                self.a.mov_imm(.x, .x14, 1);
+                self.a.bind(done);
+                switch (self.kinds[id] ?? return self.no("a64: cmpxchg result")) {
+                    .int => { // ?*T：成了是空指针
+                        self.a.cmp_rr(.x, .x14, .zr);
+                        self.a.csel(.x, .x9, .x9, .zr, .ne);
+                        self.put(id, .x9);
+                    },
+                    .pair => {
+                        self.put_cell(id, 0, .x9);
+                        self.put_cell(id, 1, .x14);
+                    },
+                    else => return self.no("a64: cmpxchg result"),
+                }
+            },
+            .fence, .spin_hint => unreachable,
+        }
     }
 
     // flag = r 按 k 扩回来还是不是它（装得下 k 就是 1）
