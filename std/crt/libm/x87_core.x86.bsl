@@ -1,7 +1,9 @@
-//! long double（x87 的 80 位，f80）的数学函数的本体：都用 x87 自己的指令（fsin、fcos、fptan、fpatan、fyl2x、f2xm1、fscale、
+//! long double（x87 的 80 位，f80）的数学函数的本体（x86_64、i686 共用）：都用 x87 自己的指令（fsin、fcos、fptan、fpatan、fyl2x、f2xm1、fscale、
 //! frndint、fprem1）。约定：参数在 x87 的寄存器栈上（一元的在 st(0)；二元的见各函数），结果留在 st(0)、栈上只剩它。
 //! 整段写成汇编：自己的后端不做 f80 的 C 调用约定和运算（std 别处也就不用依赖 LLVM 编这些）。按 C 的调用约定接进来的在
 //! x87.linux-x86_64.bsl（System V）/ x87.windows-x86_64.bsl（mingw）。精度：x87 的超越函数指令内部按 80 位算，误差在一两个末位（同 glibc 的 i386 版）。
+
+import builtin;
 
 // sin、cos、tan：参数超出 ±2^63 时（C2 置位）先按 2π 用 fprem1 约减再算
 @naked
@@ -22,7 +24,7 @@ export fn bs_x87_sin() void {
         \\fstp %st(1)
         \\fsin
         \\1:
-        \\retq
+        \\ret
     );
 }
 
@@ -44,7 +46,7 @@ export fn bs_x87_cos() void {
         \\fstp %st(1)
         \\fcos
         \\1:
-        \\retq
+        \\ret
     );
 }
 
@@ -68,7 +70,7 @@ export fn bs_x87_tan() void {
         \\fptan
         \\1:
         \\fstp %st(0)
-        \\retq
+        \\ret
     );
 }
 
@@ -77,7 +79,7 @@ export fn bs_x87_tan() void {
 export fn bs_x87_atan2() void {
     #asm(
         \\fpatan
-        \\retq
+        \\ret
     );
 }
 
@@ -86,7 +88,7 @@ export fn bs_x87_atan() void {
     #asm(
         \\fld1
         \\fpatan
-        \\retq
+        \\ret
     );
 }
 
@@ -103,7 +105,7 @@ export fn bs_x87_asin() void {
         \\fsqrt
         \\fpatan
         \\fstp %st(1)
-        \\retq
+        \\ret
     );
 }
 
@@ -121,7 +123,7 @@ export fn bs_x87_acos() void {
         \\fxch %st(1)
         \\fpatan
         \\fstp %st(1)
-        \\retq
+        \\ret
     );
 }
 
@@ -132,7 +134,7 @@ export fn bs_x87_log2() void {
         \\fld1
         \\fxch %st(1)
         \\fyl2x
-        \\retq
+        \\ret
     );
 }
 
@@ -142,7 +144,7 @@ export fn bs_x87_log() void {
         \\fldln2
         \\fxch %st(1)
         \\fyl2x
-        \\retq
+        \\ret
     );
 }
 
@@ -152,7 +154,7 @@ export fn bs_x87_log10() void {
         \\fldlg2
         \\fxch %st(1)
         \\fyl2x
-        \\retq
+        \\ret
     );
 }
 
@@ -171,7 +173,7 @@ export fn bs_x87_exp2() void {
         \\fstp %st(0)
         \\fldz
         \\2:
-        \\retq
+        \\ret
         \\1:
         \\fld %st(0)
         \\frndint
@@ -182,7 +184,7 @@ export fn bs_x87_exp2() void {
         \\faddp %st, %st(1)
         \\fscale
         \\fstp %st(1)
-        \\retq
+        \\ret
     );
 }
 
@@ -208,7 +210,7 @@ export fn bs_x87_pow() void {
         \\fstp %st(0)
         \\fstp %st(0)
         \\fld1
-        \\retq
+        \\ret
         \\1:
         \\fld1
         \\fucomip %st(1), %st
@@ -217,7 +219,7 @@ export fn bs_x87_pow() void {
         \\fstp %st(0)
         \\fstp %st(0)
         \\fld1
-        \\retq
+        \\ret
         \\2:
         \\fldz
         \\fucomip %st(1), %st
@@ -243,15 +245,15 @@ export fn bs_x87_pow() void {
         \\fucomip %st(1), %st
         \\je 6f
         \\fyl2x
-        \\callq bs_x87_exp2
+        \\call bs_x87_exp2
         \\fchs
-        \\retq
+        \\ret
         \\6:
         \\fstp %st(0)
         \\fstp %st(0)
         \\fld1
         \\fchs
-        \\retq
+        \\ret
         \\5:
         \\fabs
         \\fld1
@@ -265,33 +267,50 @@ export fn bs_x87_pow() void {
         \\fstp %st(0)
         \\fstp %st(0)
         \\fld1
-        \\retq
+        \\ret
         \\8:
         \\fstp %st(0)
         \\fstp %st(0)
         \\fldz
         \\fdiv %st(0), %st
-        \\retq
+        \\ret
     );
 }
 
 // 按舍入方式取整：edx 是控制字里的舍入位（向下 0x400、向上 0x800、向零 0xc00），算完换回原来的控制字
+// （栈上留 8 字节放两个控制字：x86_64、i686 的栈指针不同名，按架构挑一句）
 @naked
 export fn bs_x87_rint_mode() void {
-    #asm(
-        \\subq $8, %rsp
-        \\fnstcw (%rsp)
-        \\movl (%rsp), %eax
-        \\andl $0xfffff3ff, %eax
-        \\orl %edx, %eax
-        \\movl %eax, 4(%rsp)
-        \\fldcw 4(%rsp)
-        \\frndint
-        \\fldcw (%rsp)
-        \\addq $8, %rsp
-        \\retq
-    );
+    #asm(if (builtin.arch == "x86_64") rint_mode64 else rint_mode32);
 }
+
+const rint_mode64 =
+    \\subq $8, %rsp
+    \\fnstcw (%rsp)
+    \\movl (%rsp), %eax
+    \\andl $0xfffff3ff, %eax
+    \\orl %edx, %eax
+    \\movl %eax, 4(%rsp)
+    \\fldcw 4(%rsp)
+    \\frndint
+    \\fldcw (%rsp)
+    \\addq $8, %rsp
+    \\ret
+;
+
+const rint_mode32 =
+    \\subl $8, %esp
+    \\fnstcw (%esp)
+    \\movl (%esp), %eax
+    \\andl $0xfffff3ff, %eax
+    \\orl %edx, %eax
+    \\movl %eax, 4(%esp)
+    \\fldcw 4(%esp)
+    \\frndint
+    \\fldcw (%esp)
+    \\addl $8, %esp
+    \\ret
+;
 
 @naked
 export fn bs_x87_floor() void {
@@ -322,7 +341,7 @@ export fn bs_x87_trunc() void {
 export fn bs_x87_round() void {
     #asm(
         \\fld %st(0)
-        \\callq bs_x87_trunc
+        \\call bs_x87_trunc
         \\fld %st(1)
         \\fsub %st(1), %st
         \\fabs
@@ -336,7 +355,7 @@ export fn bs_x87_round() void {
         \\fstp %st(0)
         \\jbe 1f
         \\fstp %st(1)
-        \\retq
+        \\ret
         \\1:
         \\fld1
         \\fldz
@@ -346,6 +365,6 @@ export fn bs_x87_round() void {
         \\2:
         \\faddp %st, %st(1)
         \\fstp %st(1)
-        \\retq
+        \\ret
     );
 }

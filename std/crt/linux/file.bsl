@@ -71,6 +71,15 @@ export fn stat(path: [*:0]const u8, st: *anyopaque) i32 {
     return fstatat(#trunc(i32, at_fdcwd), path, st, 0);
 }
 
+// 32 位的 std 按 musl 的 time64 名字调（结构本来就是 64 位时间的）；64 位上没人调
+export fn __fstatat_time64(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
+    return fstatat(fd, path, st, flags);
+}
+
+export fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32 {
+    return utimensat(fd, path, times, flags);
+}
+
 export fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32 {
     return int(call6(.utimensat, s(fd), #int_from_ptr(path), p(times), s(flags), 0, 0));
 }

@@ -1720,7 +1720,7 @@ pub const Emitter = struct {
         self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", if (compact) 1 else 2));
         if (self.opts.checks) {
             self.str_attr(f, "frame-pointer", "all");
-        } else if ((arm64 and (self.opts.platform.os == .windows or apple or self.opts.platform.os == .linux)) or ((self.opts.platform.arch == .riscv64 or self.opts.platform.arch == .loongarch64 or self.opts.platform.arch == .armv7) and self.opts.platform.os == .linux)) {
+        } else if ((arm64 and (self.opts.platform.os == .windows or apple or self.opts.platform.os == .linux)) or ((self.opts.platform.arch == .riscv64 or self.opts.platform.arch == .loongarch64 or self.opts.platform.arch == .armv7 or self.opts.platform.arch == .i686) and self.opts.platform.os == .linux)) {
             // Windows 的快速抓栈、Apple 的帧式展开、Linux 上不链 C 库时的栈回溯（std/crt/linux/unwind.bsl）都顺着帧指针读上一帧的
             // 帧指针和返回地址（同 clang 在 aarch64 上的默认）
             self.str_attr(f, "frame-pointer", "non-leaf");

@@ -87,6 +87,19 @@ export fn nanosleep(req: *const [2]i64, rem: ?*anyopaque) i32 {
     return int(check(abi.nanosleep(#int_from_ptr(req), p(rem))));
 }
 
+// 32 位的 std 按 musl 的 time64 名字调（time_t 是 64 位的那套）：同上面的（这里的 timespec、time_t 本来就是 64 位的）；64 位上没人调
+export fn __clock_gettime64(id: i32, ts: *[2]i64) i32 {
+    return clock_gettime(id, ts);
+}
+
+export fn __time64(out: ?*i64) i64 {
+    return time(out);
+}
+
+export fn __nanosleep_time64(req: *const [2]i64, rem: ?*anyopaque) i32 {
+    return nanosleep(req, rem);
+}
+
 export fn usleep(us: u32) i32 {
     const req = [2]i64{ (us / 1000000) as i64, ((us % 1000000) * 1000) as i64 };
     return nanosleep(&req, null);
@@ -445,6 +458,11 @@ export fn localtime_r(t: *const i64, tm: *Tm) ?*Tm {
         fill(t.*, 0, false, "UTC", tm);
     }
     return tm;
+}
+
+// 32 位的 std 调的 time64 名字（同上面的 __clock_gettime64）
+export fn __localtime64_r(t: *const i64, tm: *Tm) ?*Tm {
+    return localtime_r(t, tm);
 }
 
 // 下次 localtime_r 重新按 TZ 读（TZ 改了以后调）

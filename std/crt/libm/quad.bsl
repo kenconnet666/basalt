@@ -17,8 +17,8 @@ import .quad_tables.{exp_c, log_c, sin_c, cos_c, atan_c, exp2_tab, log_tab, atan
 
 // ---------------------------------------------------------------- 导出
 
-// x86_64、powerpc64le 上 long double 不是四精度：LLVM 调带 f128 后缀的
-const f128_names = builtin.arch == "x86_64" or builtin.arch == "powerpc64le";
+// x86（x86_64、i686）、powerpc64le 上 long double 不是四精度：LLVM 调带 f128 后缀的
+const f128_names = builtin.arch == "x86_64" or builtin.arch == "i686" or builtin.arch == "powerpc64le";
 
 @export(if (f128_names) "sqrtf128" else "sqrtl")
 fn sqrt_c(x: f128) f128 {

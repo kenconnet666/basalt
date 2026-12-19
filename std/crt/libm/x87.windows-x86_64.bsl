@@ -1,5 +1,5 @@
 //! long double 的数学函数按 mingw 的调用约定（Windows x64：long double 是 16 字节，参数按地址传，结果写进调用方给的地方——
-//! 隐藏的第一个参数 rcx，rax 也返回它）接到 x87_core.x86_64.bsl 的本体。System V 的在 x87.linux-x86_64.bsl。
+//! 隐藏的第一个参数 rcx，rax 也返回它）接到 x87_core.x86.bsl 的本体。System V 的在 x87.linux-x86_64.bsl。
 
 @naked
 export fn sinl() void {
