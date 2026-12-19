@@ -1,14 +1,14 @@
 // 自己的后端出的一个模块的目标文件：函数的机器码都接在 .text 里，字符串常量在 .rodata，数据（常量数组、表、全局变量）在
 // 各自的数据节（DataSection：只读的、可写的、全 0 的、线程局部的，按 COMDAT 去重的各占一节），符号、重定位，
 // 写成 ELF（Linux：带 .eh_frame、DWARF 5 的行号）或 COFF（Windows：带 .pdata / .xdata、CodeView 的行号）。
-// 函数的帧都是同一个样子（select.bsl）：push rbp；mov rbp, rsp；sub rsp, N …… 尾声 leave；ret（Windows 是 lea rsp, [rbp]；pop rbp；ret），
-// 展开信息照它写。
+// 各架构的后端共用（basalt.mc）：机器码、重定位、展开信息（Frame）由后端算好，随 CPU 变的编号查 machine.bsl。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
 import std.core.io.{BytesWriter};
 import std.diag.sym.dwarf_write as dw;
-import .encode.{Asm, Reloc};
+import .machine.{Machine, Reloc};
+import .machine;
 import .debug.{Types};
 import .codeview;
 import basalt.platform.target as platform;
@@ -55,7 +55,7 @@ pub const DataSection = struct {
     }
 };
 
-// 数据里要填的地址（ELF 的 R_X86_64_64、COFF 的 ADDR64）：offset 相对节的开头
+// 数据里要填的地址（64 位的绝对地址）：offset 相对节的开头
 pub const DataReloc = struct { offset: u32, symbol: u32, addend: i64 = 0 };
 
 // 一个函数在 .text 里的位置和帧（展开信息用）、源码的位置和行号
@@ -80,6 +80,7 @@ pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: 
 
 pub const Module = struct {
     arena: *mem.Arena,
+    machine: Machine,
     windows: bool,
     symbols: ArenaList(Symbol),
     by_name: ArenaMap([]const u8, u32),
@@ -96,9 +97,10 @@ pub const Module = struct {
     // 会调到这些：finish 算谁要留着时也顺着它们走（add_refs）
     refs: ArenaMap(u32, []const u32),
 
-    pub fn init(arena: *mem.Arena, windows: bool) Module {
+    pub fn init(arena: *mem.Arena, m: Machine, windows: bool) Module {
         return .{
             .arena,
+            .machine = m,
             .windows,
             .symbols = arena.list(Symbol),
             .by_name = arena.map([]const u8, u32),
@@ -193,19 +195,19 @@ pub const Module = struct {
     }
 
     // 加一个函数：机器码接到 .text 后面（16 字节对齐），重定位挪到节里的偏移
-    pub fn add(self: *Module, name: []const u8, global: bool, code: *const Asm, frame: Frame, debug: Debug) void {
-        while (self.text.len() % 16 != 0) self.text.push(0xCC);
+    pub fn add(self: *Module, name: []const u8, global: bool, code: []const u8, relocs: []const Reloc, frame: Frame, debug: Debug) void {
+        while (self.text.len() % 16 != 0) self.text.push(machine.text_fill(self.machine));
         const start = self.text.len() as u32;
-        self.text.append_slice(code.bytes());
-        for r in code.relocs.items() {
-            self.relocs.push(.{ .offset = r.offset + start, .symbol = r.symbol, .kind = r.kind, .addend = r.addend });
+        self.text.append_slice(code);
+        for r in relocs {
+            self.relocs.push(.{ .offset = r.offset + start, .symbol = r.symbol, .kind = r.kind, .addend = r.addend, .scale = r.scale });
         }
         const id = self.symbol(name);
         const s = &self.symbols.items()[id];
         s.defined = true;
         s.section = text_section;
         s.value = start as u64;
-        s.size = code.pos() as u64;
+        s.size = code.len as u64;
         s.global = global;
         // 行号表跟着模块的 arena 走（Asm 的那份随函数的 arena 放掉）
         const rows = mem.dupe(self.arena.allocator(), Line, debug.rows);
@@ -214,7 +216,7 @@ pub const Module = struct {
         var kept = frame; // 展开信息的字节也跟着模块的 arena 走
         kept.cfi = mem.dupe(self.arena.allocator(), u8, frame.cfi);
         if (frame.seh) |x| kept.seh = mem.dupe(self.arena.allocator(), u8, x);
-        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .frame = kept, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
+        self.fns.push(.{ .symbol = id, .start, .size = code.len as u32, .frame = kept, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
     }
 
     // 定下哪些函数要（emit.finish_x64）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
@@ -284,8 +286,8 @@ pub const Module = struct {
     }
 
     // @naked 的函数：机器码就是汇编出来的，没有序言尾声；展开信息是后端照伪指令算好的 frame
-    pub fn add_naked(self: *Module, name: []const u8, global: bool, code: *const Asm, frame: Frame, file: []const u8, line: u32) void {
-        self.add(name, global, code, frame, .{ .file, .line, .rows = &.{} });
+    pub fn add_naked(self: *Module, name: []const u8, global: bool, code: []const u8, relocs: []const Reloc, frame: Frame, file: []const u8, line: u32) void {
+        self.add(name, global, code, relocs, frame, .{ .file, .line, .rows = &.{} });
         self.fns.items()[self.fns.len() - 1].pinned = global;
     }
 
@@ -340,7 +342,7 @@ pub const Module = struct {
         return if (self.windows) self.write_coff() else self.write_elf();
     }
 
-    // ------------------------------------------------------------ ELF（ET_REL、EM_X86_64、RELA）
+    // ------------------------------------------------------------ ELF（ET_REL、RELA）
 
     fn write_elf(self: *Module) []u8 {
         const a = self.arena.allocator();
@@ -427,13 +429,7 @@ pub const Module = struct {
         // .rela.text
         var rela = BytesWriter.init(self.arena.allocator());
         for r in self.relocs.items() {
-            const kind: u32 = switch (r.kind) {
-                .abs64 => 1,
-                .pc32 => 2,
-                .plt32 => 4,
-                .tpoff32 => 23,
-                .secrel32 => 0,
-            };
+            const kind = machine.elf_reloc(self.machine, r);
             rela_entry(&rela, r.offset as u64, index[r.symbol], kind, r.addend);
         }
         var eh = BytesWriter.init(self.arena.allocator());
@@ -441,14 +437,14 @@ pub const Module = struct {
         self.eh_frame(&eh, &eh_rela, index);
         // 重定位节的 sh_link 指符号表：先写 symtab_marker，符号表放好以后填
         _ = add_section(&secs, .{ .name = ".rela.text", .body = rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = text, .entry = 24 });
-        const eh_at = add_section(&secs, .{ .name = ".eh_frame", .body = eh.data(), .kind = 0x70000001, .flags = 2, .alignment = 8 }); // SHT_X86_64_UNWIND
+        const eh_at = add_section(&secs, .{ .name = ".eh_frame", .body = eh.data(), .kind = machine.eh_frame_kind(self.machine), .flags = 2, .alignment = 8 });
         _ = add_section(&secs, .{ .name = ".rela.eh_frame", .body = eh_rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = eh_at, .entry = 24 });
-        // 数据节的重定位（R_X86_64_64）；COMDAT 的组：GRP_COMDAT、成员（数据节和它的重定位节）、签名是里面那个符号
+        // 数据节的重定位（64 位的地址）；COMDAT 的组：GRP_COMDAT、成员（数据节和它的重定位节）、签名是里面那个符号
         for d, k in self.datas.items(), [0..) {
             var rel_at: u32 = 0;
             if (d.relocs.len() != 0) {
                 var dr = BytesWriter.init(self.arena.allocator());
-                for r in d.relocs.items() { rela_entry(&dr, r.offset as u64, index[r.symbol], 1, r.addend); }
+                for r in d.relocs.items() { rela_entry(&dr, r.offset as u64, index[r.symbol], machine.elf_data(self.machine, .abs64), r.addend); }
                 const rel_name = fmt.alloc_print(a, $".rela{d.name}");
                 rel_at = add_section(&secs, .{ .name = rel_name, .body = dr.data(), .kind = 4, .flags = 0x40 | (if (d.comdat != null) 0x200 else 0), .alignment = 8, .link = symtab_marker, .info = data_index[k], .entry = 24 });
             }
@@ -463,7 +459,7 @@ pub const Module = struct {
             }
         }
         if (dwarf != null) {
-            // 调试信息的重定位：地址（R_X86_64_64，对 .text 的节符号）、别的调试节里的偏移（R_X86_64_32）
+            // 调试信息的重定位：地址（64 位，对 .text 的节符号）、别的调试节里的偏移（32 位）
             var info_rel = BytesWriter.init(self.arena.allocator());
             var line_rel = BytesWriter.init(self.arena.allocator());
             for r in refs.items {
@@ -475,9 +471,9 @@ pub const Module = struct {
                     .symbol, .tls_symbol => index[r.symbol], // 全局变量的地址 / 线程局部变量的 DTPOFF
                 };
                 const kind: u32 = switch (r.target) {
-                    .text, .symbol => 1, // R_X86_64_64
-                    .tls_symbol => 17, // R_X86_64_DTPOFF64
-                    else => 10, // R_X86_64_32
+                    .text, .symbol => machine.elf_data(self.machine, .abs64),
+                    .tls_symbol => machine.elf_data(self.machine, .dtpoff64),
+                    else => machine.elf_data(self.machine, .abs32),
                 };
                 rela_entry(if (r.section == .info) &info_rel else &line_rel, r.offset as u64, sym, kind, r.addend as i64);
             }
@@ -549,7 +545,7 @@ pub const Module = struct {
         const ident = [_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 };
         for b, i in ident, [0..) { h[i] = b; }
         mem.write(u16, h.ptr + 16, 1, .little); // ET_REL
-        mem.write(u16, h.ptr + 18, 62, .little); // EM_X86_64
+        mem.write(u16, h.ptr + 18, machine.elf_machine(self.machine), .little);
         mem.write(u32, h.ptr + 20, 1, .little);
         mem.write(u64, h.ptr + 40, shoff as u64, .little);
         mem.write(u16, h.ptr + 52, 64, .little);
@@ -595,29 +591,22 @@ pub const Module = struct {
         return dw.encode_relocatable(a, &unit, refs) catch null;
     }
 
-    // 一个 CIE（zR、pcrel|sdata4，CFA = rsp + 8、返回地址在 CFA - 8），每个函数一个 FDE：
-    // push rbp 以后 CFA = rsp + 16、rbp 在 CFA - 16；mov rbp, rsp 以后 CFA 按 rbp 算；尾声的 leave 以后回到 rsp + 8
+    // 一个 CIE（zR、pcrel|sdata4，开头的 CFA 规则按机器），每个函数一个 FDE：指令是后端算好的 Frame.cfi
     fn eh_frame(self: *Module, eh: *BytesWriter, rela: *BytesWriter, index: []const u32) void {
         eh.dword(0); // 长度，填
         eh.dword(0); // CIE
         eh.byte(1);
         eh.add("zR");
         eh.byte(0);
-        eh.byte(1); // 代码对齐
-        eh.byte(0x78); // 数据对齐 -8（sleb）
-        eh.byte(16); // 返回地址是 16 号（rip）
-        eh.byte(1); // 增强数据的长度
-        eh.byte(0x1b); // FDE 的地址：pcrel | sdata4
-        eh.add(&.{ 0x0c, 7, 8 }); // DW_CFA_def_cfa rsp, 8
-        eh.add(&.{ 0x90, 1 }); // DW_CFA_offset rip, 1 * -8
+        machine.cie(self.machine, eh);
         eh.pad(8);
         eh.set(u32, 0, eh.pos() - 4);
         for f in self.fns.items() {
             const at = eh.pos();
             eh.dword(0);
             eh.dword(at + 4); // 回到 CIE 的距离
-            rela.qword((eh.pos()) as u64); // pc_begin：R_X86_64_PC32 指向函数符号
-            rela.dword(2);
+            rela.qword((eh.pos()) as u64); // pc_begin：32 位的 PC 相对，指向函数符号
+            rela.dword(machine.elf_data(self.machine, .pc32));
             rela.dword(index[f.symbol]);
             rela.qword(0);
             eh.dword(0);
@@ -677,17 +666,8 @@ pub const Module = struct {
             const sym = self.symbols.items()[r.symbol];
             var addend = r.addend;
             if (sym.section == rodata_section and sym.defined) addend += sym.value as i64;
-            const kind: u16 = switch (r.kind) {
-                .abs64 => 1, // ADDR64
-                .pc32, .plt32 => 4, // REL32
-                .secrel32 => 0xB, // SECREL
-                .tpoff32 => 0xB, // Windows 上不会有（线程局部变量走 tls_windows）
-            };
-            switch (r.kind) {
-                .abs64 => mem.write(u64, text.ptr + r.offset, #bit_cast(u64, addend), .little),
-                .pc32, .plt32 => mem.write(u32, text.ptr + r.offset, #trunc(u32, #bit_cast(u64, addend + 4)), .little),
-                else => mem.write(u32, text.ptr + r.offset, #trunc(u32, #bit_cast(u64, addend)), .little),
-            }
+            const kind = machine.coff_reloc(self.machine, r);
+            machine.coff_addend(self.machine, text, r, addend);
             coff_reloc(&text_rel, r.offset, index[r.symbol], kind);
             text_rel_n += 1;
         }
@@ -795,7 +775,7 @@ pub const Module = struct {
         strtab.set(u32, 0, strtab.pos());
         // 文件：头（20）、节头（每个 40）、各节的内容和重定位、符号表、字符串表
         var out = BytesWriter.init(self.arena.allocator());
-        out.word(0x8664);
+        out.word(machine.coff_machine(self.machine));
         out.word(secs.len() as u16);
         out.dword(0); // 时间戳：不写（可重复构建）
         out.dword(0); // 符号表的位置，填

@@ -9,7 +9,7 @@ import basalt.front.types;
 import basalt.front.types.{Type};
 import std.core.mem;
 import basalt.front.checker.{Span};
-import .object.{DataReloc, DataKind};
+import basalt.mc.object.{DataReloc, DataKind};
 
 // 放数据要的：环境（模块、布局、回调）和放临时东西的 arena
 pub const Cx = struct {

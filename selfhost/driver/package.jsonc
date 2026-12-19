@@ -12,6 +12,7 @@
     "basalt.front": { "path": "../front" },
     "basalt.link": { "path": "../link" },
     "basalt.llvm": { "path": "../llvm" },
+    "basalt.mc": { "path": "../mc" },
     "basalt.platform": { "path": "../platform" },
     "basalt.syntax": { "path": "../syntax" },
     "basalt.x64": { "path": "../x64" },

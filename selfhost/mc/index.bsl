@@ -1,0 +1,7 @@
+// basalt.mc：各架构的后端共用的目标文件和调试信息的写出：object（模块、ELF / COFF）、machine（随 CPU 变的编号）、
+// debug（调试信息的类型表）、codeview（CodeView 的类型记录）。别的包经这里 import（basalt.mc.<模块>）
+
+pub import .codeview;
+pub import .debug;
+pub import .machine;
+pub import .object;

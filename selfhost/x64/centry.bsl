@@ -10,7 +10,7 @@ import basalt.front.checker.{Span};
 import basalt.front.types.{Type};
 import basalt.abi.cconv;
 import .encode.{Asm, Mem, Reg, Xmm};
-import .object.{Line, Var};
+import basalt.mc.object.{Line, Var};
 import .unwind;
 
 // 转接函数编进 env.module，符号名 name（export 的名字，或者 *fn 用的 名字.cfn）
@@ -26,7 +26,7 @@ pub fn c_thunk(arena: *mem.Arena, env0: Env, f: *hir.Function, name: []const u8,
     var s = Sel{ .arena, .env, .f = &g, .src = f, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local), .c_sig = sig };
     try s.run(f, &order);
     const decl = env.where (env.ctx, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
-    env.module.add(name, global, &s.a, unwind.frame(arena.allocator(), s.prologue, s.epilogue, 0, env.windows), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
+    env.module.add(name, global, s.a.bytes(), s.a.relocs.items(), unwind.frame(arena.allocator(), s.prologue, s.epilogue, 0, env.windows), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
     if (global) env.module.pin_last(); // export 的名字：不管 roots 怎么定都是全局的
 }
 
@@ -61,7 +61,7 @@ const Entry = struct {
         self.a.ret();
         try self.a.finish();
         const rows = [_]Line{.{ .offset = 0, .file = where.file, .line = where.line }};
-        env.module.add("main", true, &self.a, unwind.frame(env.module.arena.allocator(), .{ .push_end = self.push_end, .frame_end = self.frame_end, .alloc_end = self.alloc_end, .stack = self.stack, .restore }, epilogue, 0, env.windows), .{ .file = where.file, .line = where.line, .rows = &rows });
+        env.module.add("main", true, self.a.bytes(), self.a.relocs.items(), unwind.frame(env.module.arena.allocator(), .{ .push_end = self.push_end, .frame_end = self.frame_end, .alloc_end = self.alloc_end, .stack = self.stack, .restore }, epilogue, 0, env.windows), .{ .file = where.file, .line = where.line, .rows = &rows });
         env.module.pin_last();
     }
 };

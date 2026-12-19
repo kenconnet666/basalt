@@ -4,7 +4,7 @@
 import std.core.mem;
 import std.core.io.{BytesWriter};
 import .encode.{Reg};
-import .object.{Frame, SehHandler};
+import basalt.mc.object.{Frame, SehHandler};
 
 // @naked 的函数的展开信息（assembler.Whole 记下的）：.seh_stackalloc（在哪条指令后面、多少）、.seh_endprologue、.seh_handler 的处理函数（符号号）；
 // .cfi_undefined %rip（展开到这里停）

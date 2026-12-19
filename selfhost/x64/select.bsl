@@ -16,7 +16,7 @@ import basalt.front.checker.{Span};
 import basalt.platform.target as platform;
 import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
-import .object.{Module, Line, Var};
+import basalt.mc.object.{Module, Line, Var};
 import .unwind.{Prologue, Save};
 import .unwind;
 import .regalloc;
@@ -91,7 +91,7 @@ pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Fu
     var s = Sel{ .arena, .env, .f = g, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
-    env.module.add(name, global, &s.a, unwind.frame(arena.allocator(), s.prologue, s.epilogue, s.body, env.windows), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
+    env.module.add(name, global, s.a.bytes(), s.a.relocs.items(), unwind.frame(arena.allocator(), s.prologue, s.epilogue, s.body, env.windows), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
 }
 
 const Panic = struct { label: Label, kind: PanicKind, msg: []const u8 = "", span: Span };

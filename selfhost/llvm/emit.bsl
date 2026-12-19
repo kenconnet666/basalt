@@ -32,7 +32,7 @@ import basalt.abi.cconv;
 import .cabi;
 import .debug;
 import .bir;
-import basalt.x64.object as x64object;
+import basalt.mc.object as x64object;
 import basalt.x64.select as x64select;
 import basalt.x64.data as x64data;
 import basalt.x64.centry as x64centry;
