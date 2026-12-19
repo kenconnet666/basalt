@@ -22,7 +22,9 @@ import basalt.front.checker.{World, Span};
 import basalt.platform.target as platform;
 import .encode.{Asm};
 import .assembler;
-import .object.{Module, DataKind, DataReloc, NakedUnwind};
+import .object.{Module, DataKind, DataReloc};
+import .unwind.{NakedUnwind};
+import .unwind;
 
 pub const Options = struct {
     checks: bool, // debug 档的检查
@@ -154,9 +156,9 @@ pub fn naked(arena: *mem.Arena, env: Env, f: *hir.Function, why: *[]const u8) !v
         const base = m.symbols.items()[blk].value;
         for l in b.labels.items() { _ = m.define_label(l.name, whole.globals.get(l.name) != null, sec, base + l.offset); }
     }
-    var unwind = NakedUnwind{ .seh = whole.seh, .prolog_end = whole.prolog_end, .cfi_undefined_rip = whole.cfi_undefined_rip, .allocs = whole.allocs.items() };
-    if (whole.handler) |h| unwind.handler = m.symbol(h);
-    m.add_naked(f.symbol, true, &code, unwind, decl.file, decl.line);
+    var nu = NakedUnwind{ .seh = whole.seh, .prolog_end = whole.prolog_end, .cfi_undefined_rip = whole.cfi_undefined_rip, .allocs = whole.allocs.items() };
+    if (whole.handler) |h| nu.handler = m.symbol(h);
+    m.add_naked(f.symbol, true, &code, unwind.naked_frame(arena.allocator(), nu, m.windows), decl.file, decl.line);
 }
 
 // 裸函数的 #asm 模板：$$ 是 $；$N、${N:P} 换成第 N 个操作数（函数：它的符号名）

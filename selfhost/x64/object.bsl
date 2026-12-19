@@ -60,12 +60,14 @@ pub const DataReloc = struct { offset: u32, symbol: u32, addend: i64 = 0 };
 
 // 一个函数在 .text 里的位置和帧（展开信息用）、源码的位置和行号
 // pinned：一定是全局的（export 的转接函数：外面按名字找它，不在 finish 的 roots 里）；naked：@naked 的函数（没有序言，展开信息照伪指令写）
-const Fn = struct { symbol: u32, start: u32, size: u32, prologue: Prologue, epilogue: u32, debug: Debug, pinned: bool = false, naked: ?NakedUnwind = null };
+const Fn = struct { symbol: u32, start: u32, size: u32, frame: Frame, debug: Debug, pinned: bool = false };
 
-// @naked 的函数的展开信息（assembler.Whole 记下的）：.seh_stackalloc（在哪条指令后面、多少）、.seh_endprologue、.seh_handler 的处理函数（符号号）；
-// .cfi_undefined %rip（展开到这里停）
-pub const SehAlloc = struct { at: u32, size: u32 };
-pub const NakedUnwind = struct { seh: bool = false, allocs: []const SehAlloc = &.{}, prolog_end: u32 = 0, handler: ?u32 = null, cfi_undefined_rip: bool = false };
+// 一个函数的展开信息和帧（各架构的后端算好，目标文件只管放）：cfi 是 .eh_frame 里 FDE 的指令（CIE 以后的）；
+// seh 是 Windows 的 UNWIND_INFO（进 .xdata、.pdata 里一条；null 是不进），seh_handler 是里面要填处理函数 RVA 的位置；
+// 变量的位置：DWARF 相对 var_dwarf_reg（null 是相对 CFA）、偏移是 Var.offset + var_bias，CodeView 相对 var_cv_reg；
+// dbg_start 是 CodeView 的 DbgStart（序言完），epilogue 是尾声的开头
+pub const SehHandler = struct { at: u32, symbol: u32 };
+pub const Frame = struct { cfi: []const u8 = &.{}, seh: ?[]const u8 = null, seh_handler: ?SehHandler = null, var_bias: i32 = 0, var_dwarf_reg: ?u8 = null, var_cv_reg: u16 = 0, dbg_start: u32 = 0, epilogue: u32 = 0 };
 
 // 行号：从函数开头 offset 起的机器码是 file 的 line 行
 pub const Line = struct { offset: u32, file: []const u8, line: u32 };
@@ -75,14 +77,6 @@ pub const Debug = struct { file: []const u8, line: u32, rows: []const Line, vars
 // 变量：在帧里的位置（相对 rbp）、类型（Module.types 的下标）；deref：那里放的是变量的地址（lambda 抓到的外层变量）
 // live_begin、live_end：在函数里哪段看得到（相对函数开头，左闭右开；都是 0 是整个函数）
 pub const Var = struct { name: []const u8, type_index: u32, offset: i32, param: bool, deref: bool = false, live_begin: u32 = 0, live_end: u32 = 0 };
-
-// 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声的开头，
-// restore 是尾声里弹回 rbp 的那条（leave / pop rbp）结束的位置（CFA 从这里起按 rsp 算）。
-// realign 不是 0：帧重新对齐过（select.realigned_prologue）：存的寄存器是 push 的，Windows 上 rbp 是帧寄存器，变量按 rsp 算
-pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{}, realign: u32 = 0, restore: u32 = 0 };
-
-// 序言里存的被调用方保存的寄存器（寄存器分配用到的）：存在 rbp - off（Windows 上重新对齐的帧在 push 的位置），那条指令在 end 结束
-pub const Save = struct { reg: Reg, off: u32, end: u8 };
 
 pub const Module = struct {
     arena: *mem.Arena,
@@ -199,7 +193,7 @@ pub const Module = struct {
     }
 
     // 加一个函数：机器码接到 .text 后面（16 字节对齐），重定位挪到节里的偏移
-    pub fn add(self: *Module, name: []const u8, global: bool, code: *const Asm, prologue: Prologue, epilogue: u32, debug: Debug) void {
+    pub fn add(self: *Module, name: []const u8, global: bool, code: *const Asm, frame: Frame, debug: Debug) void {
         while (self.text.len() % 16 != 0) self.text.push(0xCC);
         const start = self.text.len() as u32;
         self.text.append_slice(code.bytes());
@@ -217,9 +211,10 @@ pub const Module = struct {
         const rows = mem.dupe(self.arena.allocator(), Line, debug.rows);
         const vars = mem.dupe(self.arena.allocator(), Var, debug.vars);
         const params = mem.dupe(self.arena.allocator(), u32, debug.params);
-        var kept = prologue;
-        kept.saves = mem.dupe(self.arena.allocator(), Save, prologue.saves); // 存的寄存器表也跟着模块的 arena 走（展开信息在模块写完时才生成）
-        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .prologue = kept, .epilogue, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
+        var kept = frame; // 展开信息的字节也跟着模块的 arena 走
+        kept.cfi = mem.dupe(self.arena.allocator(), u8, frame.cfi);
+        if (frame.seh) |x| kept.seh = mem.dupe(self.arena.allocator(), u8, x);
+        self.fns.push(.{ .symbol = id, .start, .size = code.pos(), .frame = kept, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
     }
 
     // 定下哪些函数要（emit.finish_x64）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
@@ -288,14 +283,10 @@ pub const Module = struct {
         self.relocs = kept;
     }
 
-    // @naked 的函数：机器码就是汇编出来的，没有序言尾声；展开信息照 unwind
-    pub fn add_naked(self: *Module, name: []const u8, global: bool, code: *const Asm, unwind: NakedUnwind, file: []const u8, line: u32) void {
-        self.add(name, global, code, .{ .push_end = 0, .frame_end = 0, .alloc_end = 0, .stack = 0 }, 0, .{ .file, .line, .rows = &.{} });
-        const fs = self.fns.items();
-        var u = unwind;
-        u.allocs = mem.dupe(self.arena.allocator(), SehAlloc, unwind.allocs);
-        fs[fs.len - 1].naked = u;
-        fs[fs.len - 1].pinned = global;
+    // @naked 的函数：机器码就是汇编出来的，没有序言尾声；展开信息是后端照伪指令算好的 frame
+    pub fn add_naked(self: *Module, name: []const u8, global: bool, code: *const Asm, frame: Frame, file: []const u8, line: u32) void {
+        self.add(name, global, code, frame, .{ .file, .line, .rows = &.{} });
+        self.fns.items()[self.fns.len() - 1].pinned = global;
     }
 
     // 数据节里 value 处的一个符号（整段汇编的数据块里的标签）
@@ -340,7 +331,7 @@ pub const Module = struct {
             for r in d.relocs.items() { out[r.symbol] = true; }
         }
         for f in self.fns.items() { // 裸函数的 .seh_handler：.xdata 里引用它
-            if (f.naked) |n| if (n.handler) |h| { out[h] = true; }
+            if (f.frame.seh_handler) |h| { out[h.symbol] = true; }
         }
         return out;
     }
@@ -584,12 +575,10 @@ pub const Module = struct {
         var rows = self.arena.list(dw.Row);
         for f in self.fns.items() {
             const file = file_id(&files, &file_ids, f.debug.file);
-            // 变量相对 CFA（= rbp + 16）；重新对齐的帧相对 rsp（DW_OP_breg7）
             var vars = self.arena.list(dw.Var);
-            const by_rsp = f.prologue.realign != 0;
             for v in f.debug.vars {
                 const live: ?dw.Lifetime = if (v.live_end != 0) .{ .begin = v.live_begin, .end = v.live_end } else null;
-                vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (if (by_rsp) v.offset else v.offset - 16) as i64, .reg = if (by_rsp) 7 else null, .is_param = v.param, .indirect = if (v.deref) 0 else null, .live });
+                vars.push(.{ .name = v.name, .type_index = v.type_index, .frame_offset = (v.offset + f.frame.var_bias) as i64, .reg = f.frame.var_dwarf_reg, .is_param = v.param, .indirect = if (v.deref) 0 else null, .live });
             }
             funcs.push(.{ .name = self.symbols.items()[f.symbol].name, .low = f.start as u64, .size = f.size as u64, .file = file, .line = f.debug.line, .result_type = f.debug.ret, .vars = vars.items() });
             rows.push(.{ .addr = f.start as u64, .file = file, .line = f.debug.line });
@@ -634,35 +623,7 @@ pub const Module = struct {
             eh.dword(0);
             eh.dword(f.size);
             eh.byte(0); // 增强数据的长度
-            if (f.naked) |n| { // 裸函数：CFA 一直是 rsp + 8（同 clang 给 naked 的）；.cfi_undefined %rip 的展开到这里停
-                if (n.cfi_undefined_rip) eh.add(&.{ 0x07, 16 }); // DW_CFA_undefined rip
-                eh.pad(8);
-                eh.set(u32, at, eh.pos() - at - 4);
-                continue;
-            }
-            eh.byte(0x40 | f.prologue.push_end); // DW_CFA_advance_loc
-            eh.add(&.{ 0x0e, 16 }); // def_cfa_offset 16
-            eh.add(&.{ 0x86, 2 }); // offset rbp, 2 * -8
-            eh.byte(0x40 | (f.prologue.frame_end - f.prologue.push_end));
-            eh.add(&.{ 0x0d, 6 }); // def_cfa_register rbp
-            var at_pos: u32 = f.prologue.frame_end;
-            if (f.prologue.saves.len != 0) { // 存的寄存器：在 CFA - (16 + off)（rbx、r12～r15 的 DWARF 编号和硬件编号一样）
-                const last = f.prologue.saves[f.prologue.saves.len - 1].end;
-                advance(eh, last - at_pos);
-                at_pos = last;
-                for s in f.prologue.saves {
-                    eh.byte(0x80 | (s.reg as u8)); // DW_CFA_offset
-                    var v = (16 + s.off) / 8; // ULEB128（大帧里离 rbp 超过 1 KB 的要几个字节：以前只写一个，后面的 CFI 全乱，libgcc 的展开崩）
-                    while (v >= 0x80) {
-                        eh.byte(#trunc(u8, v) | 0x80);
-                        v >>= 7;
-                    }
-                    eh.byte(#trunc(u8, v));
-                }
-            }
-            // 尾声：弹回 rbp（leave / pop rbp）以后 CFA = rsp + 8
-            advance(eh, f.prologue.restore - at_pos);
-            eh.add(&.{ 0x0c, 7, 8 });
+            eh.add(f.frame.cfi);
             eh.pad(8);
             eh.set(u32, at, eh.pos() - at - 4);
         }
@@ -733,11 +694,13 @@ pub const Module = struct {
         var xdata_rel = BytesWriter.init(self.arena.allocator());
         var xdata_rel_n: u32 = 0;
         for f in fns {
+            const info = f.frame.seh ?? continue; // 没有的（没有 .seh_proc 的裸函数）当叶子函数，不进 .pdata
             const at = xdata.pos();
-            if (f.naked) |nu| { // 裸函数：没有 .seh_proc 的当叶子函数（不进 .pdata）
-                if (!nu.seh) continue;
-                naked_unwind(&xdata, &xdata_rel, &xdata_rel_n, nu, index);
-            } else self.unwind_info(&xdata, f);
+            xdata.add(info);
+            if (f.frame.seh_handler) |h| {
+                coff_reloc(&xdata_rel, at + h.at, index[h.symbol], 3); // ADDR32NB：处理函数的 RVA
+                xdata_rel_n += 1;
+            }
             // RUNTIME_FUNCTION：起点、终点（函数符号 + 大小）、展开信息（.xdata 的节符号 + 偏移）都是 RVA（ADDR32NB）
             coff_reloc(&pdata_rel, pdata.pos(), index[f.symbol], 3);
             pdata.dword(0);
@@ -882,121 +845,6 @@ pub const Module = struct {
     // UNWIND_INFO（版本 1）：序言的长度、展开码（倒着：sub rsp、push rbp）。不记帧寄存器：体里 rsp 不动，按 rsp 算就对；
     // lldb 的展开（PECallFrameInfo）当帧寄存器是在所有分配以后才设的（MSVC、LLVM 的序言），我们先 mov rbp, rsp 再 sub rsp，
     // 记了帧寄存器它会把 CFA 算错
-    fn unwind_info(self: *Module, x: *BytesWriter, f: Fn) void {
-        _ = self;
-        const p = f.prologue;
-        if (p.realign != 0) return realigned_unwind(x, p);
-        var codes: [24]u16 = undefined; // 存 7 个寄存器（Windows 上 rbx、r12～r15、rsi、rdi，各至多 3 格）+ 分配（至多 3 格）
-        var count: usize = 0;
-        // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
-        var k = p.saves.len;
-        while (k > 0) {
-            k -= 1;
-            const s = p.saves[k];
-            const off = p.stack - s.off; // 相对分配以后的 rsp
-            if (off / 8 <= 0xffff) { // UWOP_SAVE_NONVOL：下一格是偏移 / 8
-                codes[count] = (s.end as u16) | ((4 | (((s.reg as u8) as u16) << 4)) << 8);
-                codes[count + 1] = (off / 8) as u16;
-                count += 2;
-            } else { // UWOP_SAVE_NONVOL_FAR：后两格是不缩放的 32 位偏移（512 KB 以上的帧）
-                codes[count] = (s.end as u16) | ((5 | (((s.reg as u8) as u16) << 4)) << 8);
-                codes[count + 1] = #trunc(u16, off);
-                codes[count + 2] = #trunc(u16, off >> 16);
-                count += 3;
-            }
-        }
-        if (p.stack != 0) {
-            if (p.stack <= 128) {
-                codes[count] = (p.alloc_end as u16) | (((2 | (((p.stack / 8 - 1) as u16) << 4))) << 8); // UWOP_ALLOC_SMALL
-                count += 1;
-            } else if (p.stack <= 512 * 1024 - 8) {
-                codes[count] = (p.alloc_end as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
-                codes[count + 1] = (p.stack / 8) as u16;
-                // 下一格在数组里排在操作码后面：先记操作码再记大小（倒着写出时按这个顺序）
-                count += 2;
-            } else {
-                codes[count] = (p.alloc_end as u16) | ((1 | (1 << 4)) << 8); // 大小占两格
-                codes[count + 1] = #trunc(u16, p.stack);
-                codes[count + 2] = #trunc(u16, p.stack >> 16);
-                count += 3;
-            }
-        }
-        x.byte(1); // 版本 1、没有处理函数
-        x.byte(if (p.saves.len != 0) p.saves[p.saves.len - 1].end else p.alloc_end); // 序言多长
-        const slots = count + 1;
-        x.byte(slots as u8);
-        x.byte(0); // 没有帧寄存器
-        for c in codes[0..count] { x.word(c); }
-        x.word((p.push_end as u16) | ((0 | (5 << 4)) << 8)); // UWOP_PUSH_NONVOL rbp
-        if (slots % 2 != 0) x.word(0); // 展开码的格数补成偶数
-    }
-
-    // 裸函数的 UNWIND_INFO（照 .seh_* 伪指令）：分配（倒着），带 @except 的处理函数时 UNW_FLAG_EHANDLER，码后面是处理函数的 RVA
-    fn naked_unwind(x: *BytesWriter, rel: *BytesWriter, rel_n: *u32, n: NakedUnwind, index: []const u32) void {
-        var codes: [16]u16 = undefined;
-        var count: usize = 0;
-        var k = n.allocs.len;
-        while (k > 0) {
-            k -= 1;
-            const al = n.allocs[k];
-            if (al.size <= 128) {
-                codes[count] = (al.at as u16) | ((2 | (((al.size / 8 - 1) as u16) << 4)) << 8); // UWOP_ALLOC_SMALL
-                count += 1;
-            } else {
-                codes[count] = (al.at as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
-                codes[count + 1] = (al.size / 8) as u16;
-                count += 2;
-            }
-        }
-        x.byte(1 | (if (n.handler != null) (1 << 3) else 0)); // 版本 1；UNW_FLAG_EHANDLER
-        x.byte(#trunc(u8, n.prolog_end));
-        x.byte(count as u8);
-        x.byte(0); // 没有帧寄存器
-        for c in codes[0..count] { x.word(c); }
-        if (count % 2 != 0) x.word(0);
-        if (n.handler) |h| {
-            coff_reloc(rel, x.pos(), index[h], 3); // ADDR32NB：处理函数的 RVA
-            rel_n.* += 1;
-            x.dword(0);
-        }
-    }
-
-    // 重新对齐的帧（select.realigned_prologue）：push rbp；push 存的；sub rsp, N；mov rbp, rsp。展开码倒着：UWOP_SET_FPREG（帧寄存器 rbp、
-    // 偏移 0：体里展开时 rsp = rbp，后面的 and 不用管）、分配、push 存的、push rbp
-    fn realigned_unwind(x: *BytesWriter, p: Prologue) void {
-        var codes: [16]u16 = undefined;
-        var count: usize = 0;
-        codes[count] = (p.frame_end as u16) | (3 << 8); // UWOP_SET_FPREG
-        count += 1;
-        if (p.stack <= 128) {
-            codes[count] = (p.alloc_end as u16) | ((2 | (((p.stack / 8 - 1) as u16) << 4)) << 8); // UWOP_ALLOC_SMALL
-            count += 1;
-        } else if (p.stack <= 512 * 1024 - 8) {
-            codes[count] = (p.alloc_end as u16) | (1 << 8); // UWOP_ALLOC_LARGE，下一格是大小 / 8
-            codes[count + 1] = (p.stack / 8) as u16;
-            count += 2;
-        } else {
-            codes[count] = (p.alloc_end as u16) | ((1 | (1 << 4)) << 8);
-            codes[count + 1] = #trunc(u16, p.stack);
-            codes[count + 2] = #trunc(u16, p.stack >> 16);
-            count += 3;
-        }
-        var k = p.saves.len;
-        while (k > 0) {
-            k -= 1;
-            codes[count] = (p.saves[k].end as u16) | ((0 | (((p.saves[k].reg as u8) as u16) << 4)) << 8); // UWOP_PUSH_NONVOL
-            count += 1;
-        }
-        codes[count] = (p.push_end as u16) | ((0 | (5 << 4)) << 8); // UWOP_PUSH_NONVOL rbp
-        count += 1;
-        x.byte(1); // 版本 1、没有处理函数
-        x.byte(p.frame_end); // 序言到设好帧寄存器为止
-        x.byte(count as u8);
-        x.byte(5); // 帧寄存器 rbp，偏移 0
-        for c in codes[0..count] { x.word(c); }
-        if (count % 2 != 0) x.word(0);
-    }
-
     // .debug$S（CodeView C13）：每个函数一个 S_GPROC32（类型 0）和 S_END；每个函数一段行号（按文件分块）；文件的校验和表（不带校验和）、字符串表。
     // 函数的地址是 SECREL + SECTION 两个重定位
     fn codeview(self: *Module, index: []const u32, type_index: []const u32, procs: []const u32, refs: *const ArenaMap(u32, u32), rel: *BytesWriter, rel_n: *u32) []u8 {
@@ -1022,8 +870,8 @@ pub const Module = struct {
             o.dword(0); // end（链接器重算）
             o.dword(0); // next
             o.dword(f.size);
-            o.dword(#max(f.debug.body, f.prologue.alloc_end)); // DbgStart
-            o.dword(f.epilogue);
+            o.dword(f.frame.dbg_start); // DbgStart
+            o.dword(f.frame.epilogue);
             o.dword(if (fi < procs.len) procs[fi] else 0); // 函数的类型（LF_PROCEDURE）
             cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);
             o.dword(0);
@@ -1054,7 +902,7 @@ pub const Module = struct {
                     const n = #min(until - from, 0xF000);
                     o.word(18); // 长度：种类和后面的 16 个字节
                     o.word(0x1145);
-                    o.word(if (f.prologue.realign != 0) 335 else 334); // CV_AMD64_RSP（重新对齐的帧）、CV_AMD64_RBP
+                    o.word(f.frame.var_cv_reg);
                     o.word(0);
                     o.dword(#bit_cast(u32, v.offset));
                     cv_reloc(rel, rel_n, o.pos(), index[f.symbol], 0xB);
@@ -1218,20 +1066,6 @@ fn file_id(files: *ArenaList(dw.File), ids: *ArenaMap([]const u8, u32), path: []
     files.push(.{ .name = path });
     ids.put(path, id);
     return id;
-}
-
-fn advance(eh: *BytesWriter, delta: u32) void {
-    if (delta < 64) {
-        eh.byte(0x40 | #trunc(u8, delta));
-    } else if (delta < 256) {
-        eh.add(&.{ 0x02, #trunc(u8, delta) }); // advance_loc1
-    } else if (delta < 65536) {
-        eh.byte(0x03); // advance_loc2
-        eh.word(#trunc(u16, delta));
-    } else {
-        eh.byte(0x04);
-        eh.dword(delta);
-    }
 }
 
 const ElfSection = struct {

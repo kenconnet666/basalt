@@ -9,7 +9,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, Rm};
-import .object.{SehAlloc};
+import .unwind.{SehAlloc};
 
 const Kind = enum { gpr, xmm };
 const RegOp = struct { n: u8, w: Width, kind: Kind };
