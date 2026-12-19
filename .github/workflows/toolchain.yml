@@ -66,20 +66,10 @@ jobs:
         run: |
           echo "没编完（缓存存下了），再跑一次 gh workflow run toolchain.yml 接着编"
           exit 1
-      - name: 打包（Python 放进包里，liblldb 顺着 lib/ 的链接找到它）
-        run: |
-          name="basalt-llvm-23.1.7-$FORK_SHA-macos-arm64"
-          cp -R python "install/python-$PY_VERSION"
-          ln -sf "../python-$PY_VERSION/lib/libpython3.14.dylib" install/lib/libpython3.14.dylib
-          cp src/llvm/LICENSE.TXT install/
-          mv install "$name"
-          tar -cf - "$name" | zstd -19 -T0 -o "$name.tar.zst"
-          shasum -a 256 "$name.tar.zst" | tee "$name.tar.zst.sha256"
-          echo "PKG=$name" >> "$GITHUB_ENV"
+      - name: 打包（同 Linux 的，tools/toolchain/pack_llvm.sh：Python 放进包里，liblldb 顺着 lib/ 的链接找到它）
+        run: bash tools/toolchain/pack_llvm.sh src install python pkg
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.PKG }}
-          path: |
-            ${{ env.PKG }}.tar.zst
-            ${{ env.PKG }}.tar.zst.sha256
+          name: toolchain-macos-arm64
+          path: pkg/
           retention-days: 30
