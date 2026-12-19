@@ -51,7 +51,7 @@ fn agg_reads(op: ir.Op) bool {
 // 能出聚合的值的运算
 fn agg_makes(op: ir.Op) bool {
     return switch (op) {
-        .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison => true,
+        .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison, .uninitialized => true,
         .some, .none, .success, .failure, .payload, .unwrap => true,
         else => false,
     };
@@ -488,7 +488,7 @@ const Sel = struct {
 
     // 调 C 的函数、实参或者返回值里有聚合（cabi.plan 放得下的）：16 字节以内的聚合拆进 x 寄存器、HFA 进 v 寄存器，返回的按样子收进自己的槽。
     // 传地址的（C 那边可以改它那份）还不做
-    fn c_call(self: *Sel, id: ir.Id, c: ir.Call, callee: *hir.Function) !void {
+    fn c_call(self: *Sel, res: ?ir.Id, c: ir.Call, callee: *hir.Function) !void {
         const p = cabi.plan(&self.env.cconv, c.sig) ?? return self.no("a64: C call that doesn't fit in registers");
         for arg, i in c.args, [0..) {
             const k = self.kinds[arg] ?? continue;
@@ -516,6 +516,7 @@ const Sel = struct {
                 .indirect => return self.no("a64: aggregate passed by address to a C function"),
             }
         }
+        const id = res ?? return self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
         const rk = self.kinds[id];
         if (self.is_agg(id) and p.ret == .indirect) self.addr_into(.x8, .sp, self.cells[id] as i64);
         self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
@@ -738,7 +739,7 @@ const Sel = struct {
                 self.get(.x9, x.cond);
                 self.put(id, .x9);
             },
-            .poison, .unit => {},
+            .poison, .unit, .uninitialized => {}, // 没有初值（undefined）：槽里是什么就是什么
             .bind => |x| self.copy(id, x.value), // 绑定当值就是绑上的那个值
             .slot => |x| {
                 // 形参的存储里是传进来的值（同 bir：形参沿用序言建的槽）；debug 档没初值的填 0xAA（同 bir 的 fill）
@@ -1078,7 +1079,7 @@ const Sel = struct {
         switch (loc.base) {
             .slot => |sl| {
                 elem = self.f.values.items[sl].ty;
-                _ = self.a.add_imm(.x, .x9, .sp, self.stores[sl] as u64);
+                self.addr_into(.x9, .sp, self.stores[sl] as i64); // 帧大于 4 KiB 时放不进立即数
             },
             .global => |g| {
                 if (g.is_threadlocal) return self.no("a64: thread-local global");
@@ -1473,7 +1474,7 @@ const Sel = struct {
                     if (!self.a.cmp_imm(.x, .x10, k.bits as u64)) unreachable;
                     self.a.b_cond(.hs, self.panic_label("shift amount is too large", span));
                 } else if (k.bits & (k.bits - 1) == 0) {
-                    _ = self.a.and_imm(.x, .x10, .x10, (k.bits - 1) as u64);
+                    if (!self.a.and_imm(.x, .x10, .x10, (k.bits - 1) as u64)) self.a.mov_imm(.x, .x10, 0); // 1 位的：按 1 取模就是 0（掩码 0 不是逻辑立即数）
                 } else {
                     self.a.mov_imm(.x, .x11, k.bits as u64);
                     self.a.udiv(.x, .x12, .x10, .x11);
@@ -1524,7 +1525,8 @@ const Sel = struct {
     }
 
     // 直接调用：整数的实参按顺序放 x0 … x7，结果在 x0
-    fn call(self: *Sel, id: ir.Id, c: ir.Call) !void {
+    // res：结果的值（块结尾的 call_exit 没有）
+    fn call(self: *Sel, res: ?ir.Id, c: ir.Call) !void {
         if (c.variadic) return self.no("a64: variadic call");
         const callee = switch (c.target) {
             .direct => |fp| fp,
@@ -1533,9 +1535,9 @@ const Sel = struct {
         const sig = c.sig.data.function;
         _ = try self.kind_of(sig.ret);
         if (callee.is_extern) { // C 的约定传聚合不一样（小的拆进寄存器）：按 cabi 的位置
-            var agg = self.is_agg(id);
+            var agg = if (res) |r| self.is_agg(r) else false;
             for arg in c.args { agg = agg or self.is_agg(arg); }
-            if (agg) return self.c_call(id, c, callee);
+            if (agg) return self.c_call(res, c, callee);
         }
         var ni: usize = 0;
         var nf: usize = 0;
@@ -1573,6 +1575,7 @@ const Sel = struct {
                 },
             }
         }
+        const id = res ?? return self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
         if (self.kinds[id]) |k| if (k == .agg) self.addr_into(.x8, .sp, self.cells[id] as i64); // 返回聚合：结果直接写进自己的槽
         self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
         if (self.kinds[id]) |k| switch (k) {
@@ -1687,8 +1690,24 @@ const Sel = struct {
             },
             .ret_void => self.a.b(self.exit),
             .unreachable_, .trap => self.a.brk(1),
+            .call_exit => |c| { // 调不返回的函数（exit 这些）
+                try self.call(null, c);
+                self.a.brk(1);
+            },
+            .panic, .panic_error => |msg| { // #panic(消息) / 没接住的错误：bs_panic_bytes / bs_panic_unwrap(指针, 长度, 文件, 行)（同 x64）
+                const w = self.env.where (self.env.ctx, span);
+                const m = self.env.module;
+                self.get_cell(.x0, msg, 0);
+                self.get_cell(.x1, msg, 1);
+                self.a.address_of(.x2, m.string(w.file), 0);
+                self.a.mov_imm(.x, .x3, w.line);
+                self.a.bl_symbol(m.symbol(if (t == .panic_error) "bs_panic_unwrap" else "bs_panic_bytes"));
+                self.a.brk(1);
+            },
+            .missing_case => { // switch 拿到不认识的值（同 bir.missing_case）
+                if (self.env.checks) self.a.b(self.panic_label("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span)) else self.a.brk(1);
+            },
             else => {
-                _ = span;
                 return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: block end {#tag_name(t)}"));
             },
         }
