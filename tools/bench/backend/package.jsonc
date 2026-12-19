@@ -1,0 +1,4 @@
+// 后端的基准集（toolchain.md 第三节“第六阶段”的第 0 步）：自己的后端和 LLVM 的 O2 跑同一套，compare.py 出对比表
+{
+  "name": "backend_bench",
+}

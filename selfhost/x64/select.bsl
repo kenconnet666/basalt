@@ -16,9 +16,9 @@ import basalt.front.checker.{Span};
 import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import basalt.mc.object.{Line, Var};
-import .unwind.{Prologue, Save};
+import .unwind.{Prologue, Save, XSave};
 import .unwind;
-import .regalloc;
+import basalt.mc.regalloc;
 import basalt.bir.scalarize;
 import .combine;
 import basalt.front.builtins.{cpu_feature_bit};
@@ -96,6 +96,8 @@ pub const Sel = struct {
     sret_slot: i32 = 0, // 返回聚合时调用方给的地址存在这
     prologue: Prologue = undefined,
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
+    xregs: []?Xmm = &.{}, // 分到 xmm 的浮点值（同上：见 run 里分的地方）
+    xsaves: []XSave = &.{}, // Windows 上用到的被调用方保存的 xmm6～15（序言里存整个 128 位）
     regs2: []?Reg = &.{}, // 成对的值第二格分到的寄存器
     current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
@@ -333,11 +335,25 @@ pub const Sel = struct {
             // 不碰会写掉它们的指令的值（clobbers）
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
             const caller_saved: []const Reg = if (self.env.windows) &.{ .r8, .r9 } else &.{ .rsi, .rdi, .r8, .r9 };
-            const ra = regalloc.allocate(al, f, order, pool, caller_saved, self.clobbers(al), |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
+            const clob = self.clobbers(al);
+            const ra = regalloc.allocate(Reg, al, f, order, pool, caller_saved, clob, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
-            if (stats_on()) self.print_stats(taken);
             self.realign = self.frame_alignment();
+            // 浮点（toolchain.md 第六阶段的第 1 步；选指令的临时寄存器是 xmm0～3）：调用方保存的给区间里没有会写掉它们的指令（调用这些，
+            // 同上面的 clobbers）的值——System V 上 xmm4～15 都是，Windows 上只有 xmm4、xmm5；Windows 上被调用方保存的 xmm6～15
+            // 跨调用也能用，在序言里存整个 128 位（展开信息 UWOP_SAVE_XMM128；重新对齐的帧不用它们，序言是另一种）
+            const xcaller: []const Xmm = if (self.env.windows) &.{ .xmm4, .xmm5 } else &.{ .xmm4, .xmm5, .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 };
+            const xcallee: []const Xmm = if (self.env.windows and self.realign == 0) &.{ .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 } else &.{};
+            const slots = self.slots;
+            const xa = regalloc.allocate(Xmm, al, f, order, xcallee, xcaller, self.xmm_clobbers(al, clob), |id| => if (kinds[id] == .float and !taken[id] and slots[id] != 0) 1 else 0);
+            self.xregs = xa.regs;
+            self.xsaves = mem.alloc(al, XSave, xa.used.len);
+            for r, i in xa.used, [0..) {
+                top = mem.align_forward(top + 16, 16) as u32; // rbp 是 16 对齐的：rbp - off 也是
+                self.xsaves[i] = .{ .reg = r, .off = top, .end = 0 };
+            }
+            if (stats_on()) self.print_stats(taken);
             self.saves = mem.alloc(al, Save, ra.used.len);
             for r, i in ra.used, [0..) {
                 if (self.realign != 0) { // push 进去的：不占槽（Linux 上在 rbp - off，见序言）
@@ -387,7 +403,11 @@ pub const Sel = struct {
                 self.a.store(.q, Mem.at(.rbp, -(s.off as i32)), s.reg);
                 s.end = self.a.pos() as u8;
             }
-            self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves };
+            for *s in self.xsaves {
+                self.a.movdqu_store(Mem.at(.rbp, -(s.off as i32)), s.reg);
+                s.end = self.a.pos() as u8;
+            }
+            self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves, .xsaves = self.xsaves };
         }
         if (self.realign != 0) { // 调试信息的变量：按 rsp 算（object.bsl 看 prologue.realign）
             for *v in self.vars.items() { v.offset += stack as i32; }
@@ -454,6 +474,7 @@ pub const Sel = struct {
             self.a.pop(.rbp);
             self.prologue.restore = self.a.pos();
         } else {
+            for s in self.xsaves { self.a.movdqu_load(s.reg, Mem.at(.rbp, -(s.off as i32))); }
             for s in self.saves { self.a.load(.q, s.reg, Mem.at(.rbp, -(s.off as i32))); }
             self.epilogue = self.a.pos();
             if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
@@ -797,7 +818,7 @@ pub const Sel = struct {
     // 收一个浮点（或者成对的值里浮点的那格）：xmm 的或者栈上的，位模式放进第一个格
     fn receive_float(self: *Sel, arg: *ArgCursor, id: ir.Id) void {
         switch (arg.next_float()) {
-            .xmm => |x| self.a.fstore(true, self.cell(id, 0), x),
+            .xmm => |x| self.fput(true, id, x),
             .stack => |i| {
                 const d = self.dst(id);
                 self.a.load(.q, d, self.incoming(i));
@@ -844,6 +865,10 @@ pub const Sel = struct {
     }
 
     pub fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+        if (i == 0) if (self.xreg_of(id)) |x| { // 分到 xmm 的浮点：位模式搬进通用寄存器
+            self.a.xmm_to_gpr(.q, r, x);
+            return;
+        };
         if (i == 0) if (self.const_of(id)) |v| { // 常量：直接是立即数（mov 不动标志位：夹在算术和条件跳转中间也行）
             self.a.mov_ri(.q, r, v);
             return;
@@ -891,6 +916,10 @@ pub const Sel = struct {
     }
 
     pub fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
+        if (i == 0) if (self.xreg_of(id)) |x| {
+            self.a.gpr_to_xmm(.q, x, r);
+            return;
+        };
         if (self.cell_reg(id, i)) |home| {
             if (r != home) {
                 self.a.mov_rr(.q, home, r);
@@ -906,6 +935,36 @@ pub const Sel = struct {
         self.held_pos = self.a.pos();
         self.held_reg = r;
         self.held_disp = m.disp;
+    }
+
+    // 分到 xmm 的浮点值的寄存器
+    pub fn xreg_of(self: *const Sel, id: ir.Id) ?Xmm {
+        if (self.xregs.len == 0) return null;
+        return self.xregs[id];
+    }
+
+    // 值分到的就是 xmm x
+    fn in_xmm(self: *const Sel, id: ir.Id, x: Xmm) bool {
+        const h = self.xreg_of(id) ?? return false;
+        return h == x;
+    }
+
+    // 浮点值读进 x：分到 xmm 的整个寄存器拷过去，不然从槽里读（d：f64，不然 f32）
+    pub fn fget(self: *Sel, d: bool, x: Xmm, id: ir.Id) void {
+        if (self.xreg_of(id)) |home| {
+            if (home != x) self.a.fmov(x, home);
+            return;
+        }
+        self.a.fload(d, x, self.cell(id, 0));
+    }
+
+    // x 里算好的浮点值放进 id
+    pub fn fput(self: *Sel, d: bool, id: ir.Id, x: Xmm) void {
+        if (self.xreg_of(id)) |home| {
+            if (home != x) self.a.fmov(home, x);
+            return;
+        }
+        self.a.fstore(d, self.cell(id, 0), x);
     }
 
     // 分到寄存器的值的寄存器（一个格的值；成对的值的第一格）
@@ -932,6 +991,7 @@ pub const Sel = struct {
     pub fn synced_cell(self: *Sel, id: ir.Id) Mem {
         const m = self.cell(id, 0);
         if (self.reg_of(id)) |home| self.a.store(.q, m, home);
+        if (self.xreg_of(id)) |x| self.a.fstore(true, m, x);
         if (self.const_of(id)) |v| {
             const bits = #bit_cast(u64, v);
             self.a.store_imm(.d, m, #bit_cast(i32, #trunc(u32, bits)));
@@ -1051,6 +1111,14 @@ pub const Sel = struct {
             self.copy_bytes(self.storage(dst), self.storage(src), self.kinds[dst].agg.size);
             return;
         }
+        if (self.kinds[dst] == .float) if (self.xreg_of(dst)) |d| { // 浮点在 xmm 里：直接读进它 / 直接写出去
+            self.fget(true, d, src);
+            return;
+        };
+        if (self.kinds[dst] == .float) if (self.xreg_of(src)) |s| {
+            self.fput(true, dst, s);
+            return;
+        };
         if (cells(self.kinds[dst]) == 1) if (self.reg_of(dst)) |d| { // 分到寄存器的：直接读进它
             self.get_cell(d, src, 0);
             return;
@@ -1277,9 +1345,9 @@ pub const Sel = struct {
                 const from = self.kinds[x];
                 const to = self.kinds[id];
                 if (from != .float or to != .float) return self.no("float resize kind");
-                self.a.fload(from.float.double, .xmm0, self.cell(x, 0));
+                self.fget(from.float.double, .xmm0, x);
                 if (from.float.double != to.float.double) self.a.float_resize(to.float.double, .xmm0, .xmm0);
-                self.a.fstore(to.float.double, self.cell(id, 0), .xmm0);
+                self.fput(to.float.double, id, .xmm0);
             },
             .bit_cast => |x| try self.bit_cast(id, x),
             .bool_ => |b| {
@@ -1883,7 +1951,7 @@ pub const Sel = struct {
             },
             .f64_ => {
                 if (self.kinds[input] != .float) return self.no("hash of a wide float");
-                self.a.fload(self.kinds[input].float.double, .xmm0, self.cell(input, 0));
+                self.fget(self.kinds[input].float.double, .xmm0, input);
                 if (!self.kinds[input].float.double) self.a.float_resize(true, .xmm0, .xmm0);
                 self.a.xmm_to_gpr(.q, .rax, .xmm0);
                 // 等于 0 的（含 -0）按 0：清掉符号位以后是 0 的就是
@@ -2089,6 +2157,10 @@ pub const Sel = struct {
                 canon(self, id);
             },
             .float => |fl| {
+                if (self.xreg_of(id)) |x| { // 在 xmm 里：直接读进去
+                    self.a.fload(fl.double, x, m);
+                    return;
+                }
                 self.a.load(if (fl.double) .q else .d, .rax, m);
                 self.put(id, .rax);
             },
@@ -2125,6 +2197,10 @@ pub const Sel = struct {
         switch (self.kinds[src]) {
             .agg => |g| self.copy_bytes(m, self.storage(src), g.size),
             .float => |fl| {
+                if (self.xreg_of(src)) |x| {
+                    self.a.fstore(fl.double, m, x);
+                    return;
+                }
                 self.get(.rax, src);
                 self.a.store(if (fl.double) .q else .d, m, .rax);
             },
@@ -2384,10 +2460,22 @@ pub const Sel = struct {
                 .div => .div,
                 else => return self.no_op(x.name()),
             };
-            self.a.fload(d, .xmm0, self.cell(x.lhs, 0));
-            self.a.fload(d, .xmm1, self.cell(x.rhs, 0));
-            self.a.farith(op, d, .xmm0, .xmm1);
-            self.a.fstore(d, self.cell(id, 0), .xmm0);
+            // 结果直接算进它分到的 xmm（没分到用 xmm0）；右边在 xmm 里就直接用。结果的寄存器正好是右边的：可交换的换两边，不然右边先拷进 xmm1
+            const dst = self.xreg_of(id) ?? Xmm.xmm0;
+            var lhs = x.lhs;
+            var rhs = x.rhs;
+            if (self.in_xmm(rhs, dst) and !self.in_xmm(lhs, dst) and (op == .add or op == .mul)) {
+                lhs = x.rhs;
+                rhs = x.lhs;
+            }
+            var r = self.xreg_of(rhs) ?? Xmm.xmm1;
+            if (r == dst and !self.in_xmm(lhs, dst)) {
+                self.a.fmov(.xmm1, r);
+                r = .xmm1;
+            } else if (self.xreg_of(rhs) == null) self.fget(d, .xmm1, rhs);
+            self.fget(d, dst, lhs);
+            self.a.farith(op, d, dst, r);
+            if (self.xreg_of(id) == null) self.fput(d, id, .xmm0);
             return;
         }
         if (v.ty.data == .pointer) { // [*]T 的加减按元素偏移
@@ -2790,6 +2878,29 @@ pub const Sel = struct {
         return .{ .values, .ends };
     }
 
+    // 会写掉 xmm4～15 的（调用方保存的 xmm 的 clobbers）：同上，只是浮点的运算不算——它们只用 xmm0～3、不调函数
+    // （上面的规则是给 rsi、rdi、r8、r9 定的，浮点的运算都算进去了）
+    fn xmm_clobbers(self: *Sel, al: mem.Allocator, clob: regalloc.Clobbers) regalloc.Clobbers {
+        const values = mem.alloc(al, bool, clob.values.len);
+        for v, id in self.f.values.items, [0..) {
+            values[id] = clob.values[id] and !self.float_inline(id, v.op);
+        }
+        return .{ .values, .ends = clob.ends };
+    }
+
+    // 只用 xmm0～3、不调函数的浮点运算
+    fn float_inline(self: *const Sel, id: ir.Id, op: ir.Op) bool {
+        return switch (op) {
+            .binary, .unary => self.kinds[id] == .float,
+            .cmp => |c| self.kinds[c.lhs] == .float,
+            .float_resize => true,
+            .int_to_float => |x| self.kinds[x] == .int,
+            .float_to_int_sat => self.kinds[id] == .int,
+            .numeric => |nm| nm.args.len != 0 and self.kinds[nm.args[0]] == .float,
+            else => false,
+        };
+    }
+
     fn agg_args(self: *const Sel, args: []const ir.Id) bool {
         for x in args {
             if (self.kinds[x] == .agg) return true;
@@ -2944,7 +3055,9 @@ pub const Sel = struct {
         }
         for p in places.items() {
             if (p.at == .reg) self.place(p.at.reg, p);
-            if (p.at == .xmm) self.a.fload(true, p.at.xmm, self.cell(p.id, p.cell));
+            if (p.at == .xmm) {
+                if (p.cell == 0) self.fget(true, p.at.xmm, p.id) else self.a.fload(true, p.at.xmm, self.cell(p.id, p.cell));
+            }
         }
         return #min(cur.used_xmm, 8);
     }
@@ -2962,10 +3075,10 @@ pub const Sel = struct {
             .int => |k| {
                 self.put_int(id, .rax, k.bits, k.signed);
             },
-            .float => self.a.fstore(true, self.cell(id, 0), .xmm0),
+            .float => self.fput(true, id, .xmm0),
             .pair => |p| { // { a, b } 在 rax、rdx（LLVM 把两个整数类的返回值放 rax、rdx 那一组）；浮点的载荷在 xmm0、另一格在 rax
                 if (p.fa != null) {
-                    self.a.fstore(true, self.cell(id, 0), .xmm0);
+                    self.fput(true, id, .xmm0);
                     self.extend(.rax, p.b.bits, p.b.signed);
                     self.put_cell(id, 1, .rax);
                     return;
@@ -3111,7 +3224,7 @@ pub const Sel = struct {
     // 浮点的值读进 xmm，f32 的转成 double
     fn load_double(self: *Sel, x: Xmm, id: ir.Id) void {
         const fl = self.kinds[id].float;
-        self.a.fload(fl.double, x, self.cell(id, 0));
+        self.fget(fl.double, x, id);
         if (!fl.double) self.a.float_resize(true, x, x);
     }
 
@@ -3246,16 +3359,16 @@ pub const Sel = struct {
         switch (op) {
             .fma => { // a * b + c 只舍入一次：CPU 档有 FMA 才用指令（同 LLVM：没有时它调 C 库的 fma）
                 if (!self.has_feature("fma")) return self.no("fma without the fma feature");
-                self.a.fload(d, .xmm0, self.cell(args[0], 0));
-                self.a.fload(d, .xmm1, self.cell(args[1], 0));
-                self.a.fload(d, .xmm2, self.cell(args[2], 0));
+                self.fget(d, .xmm0, args[0]);
+                self.fget(d, .xmm1, args[1]);
+                self.fget(d, .xmm2, args[2]);
                 self.a.vfmadd213(d, .xmm0, .xmm1, .xmm2);
-                self.a.fstore(d, self.cell(id, 0), .xmm0);
+                self.fput(d, id, .xmm0);
             },
             .sqrt => {
-                self.a.fload(d, .xmm0, self.cell(args[0], 0));
+                self.fget(d, .xmm0, args[0]);
                 self.a.farith(.sqrt, d, .xmm0, .xmm0);
-                self.a.fstore(d, self.cell(id, 0), .xmm0);
+                self.fput(d, id, .xmm0);
             },
             .abs => {
                 self.get(.rax, args[0]);
@@ -3269,8 +3382,8 @@ pub const Sel = struct {
                 const take_a = self.a.label();
                 const take_b = self.a.label();
                 const done = self.a.label();
-                self.a.fload(d, .xmm0, self.cell(args[0], 0));
-                self.a.fload(d, .xmm1, self.cell(args[1], 0));
+                self.fget(d, .xmm0, args[0]);
+                self.fget(d, .xmm1, args[1]);
                 self.a.ucomi(d, .xmm0, .xmm0);
                 self.a.jcc(.p, take_b); // a 是 NaN
                 self.a.ucomi(d, .xmm1, .xmm1);
@@ -3295,10 +3408,10 @@ pub const Sel = struct {
             },
             .floor, .ceil, .trunc, .round, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10, .atan2, .pow => {
                 const name = fmt.alloc_print(self.arena.allocator(), $"{#tag_name(op)}{if (d) "" else "f"}");
-                self.a.fload(d, .xmm0, self.cell(args[0], 0));
-                if (args.len > 1) self.a.fload(d, .xmm1, self.cell(args[1], 0));
+                self.fget(d, .xmm0, args[0]);
+                if (args.len > 1) self.fget(d, .xmm1, args[1]);
                 self.a.call(self.env.module.symbol(name));
-                self.a.fstore(d, self.cell(id, 0), .xmm0);
+                self.fput(d, id, .xmm0);
             },
             else => return self.no_op(#tag_name(op)),
         }
@@ -3317,8 +3430,8 @@ pub const Sel = struct {
     // 浮点的比较（同 ops.scalar_compare：不等包含无序，别的遇到 NaN 都是假）：ucomis 以后看 CF、ZF、PF，结果 0 / 1 在 rax
     fn float_compare(self: *Sel, x: ir.Compare, d: bool) void {
         const swap = x.op == .lt or x.op == .le; // a < b 就是 b > a
-        self.a.fload(d, .xmm0, self.cell(if (swap) x.rhs else x.lhs, 0));
-        self.a.fload(d, .xmm1, self.cell(if (swap) x.lhs else x.rhs, 0));
+        self.fget(d, .xmm0, if (swap) x.rhs else x.lhs);
+        self.fget(d, .xmm1, if (swap) x.lhs else x.rhs);
         self.a.ucomi(d, .xmm0, .xmm1);
         switch (x.op) {
             .gt, .lt => self.a.setcc(.a, .rax),
@@ -3348,7 +3461,7 @@ pub const Sel = struct {
             self.get(.rax, x);
             if (!k.signed and k.bits == 64) self.u64_to_float(d) else self.a.int_to_float(d, .q, .xmm0, .rax);
         }
-        self.a.fstore(d, self.cell(id, 0), .xmm0);
+        self.fput(d, id, .xmm0);
     }
 
     // rax 按 u64 转进 xmm0：高位是 1 时先折半（保住最低位，舍入照样对）再加倍；借 rcx
@@ -3375,7 +3488,7 @@ pub const Sel = struct {
         const k = try self.int_of(id);
         if (self.kinds[x] != .float or self.kinds[id] != .int) return self.no("float to int kind");
         if (k.bits > 64) return self.no("float to wide int");
-        self.a.fload(self.kinds[x].float.double, .xmm0, self.cell(x, 0));
+        self.fget(self.kinds[x].float.double, .xmm0, x);
         if (!self.kinds[x].float.double) self.a.float_resize(true, .xmm0, .xmm0);
         const nan = self.a.label();
         const high = self.a.label();
