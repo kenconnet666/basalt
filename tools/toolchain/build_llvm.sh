@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # 从源码编整个工具链（用户 2026-12-19 定：上游适当 fork，不 fork 的也自己编；编一次、用很久，toolchain.md 第 3 节）：
-# LLVM（全部目标，带 libLLVM 共享库）、clang、lld、lldb，运行时 compiler-rt、libunwind、libc++abi、libc++，装进一个目录、打成一个包。
+# LLVM（全部目标）、clang、lld、lldb，运行时 compiler-rt、libunwind、libc++abi、libc++，装进一个目录、打成一个包。
 #   tools/toolchain/build_llvm.sh <源码目录> <构建目录> <安装目录>
 # 源码是 llvm-project 的 llvmorg-<版本>（以后是 fork 的 basalt/<版本> 分支）；还没 fork 时套上 tools/toolchain/llvm-patches/ 的补丁。
 # 优化开满（工具链编一次用很久）：-O3、ThinLTO；基线保守：x86_64 按通用的 x86-64（同 LLVM 的官方包，GitHub CI 和别的用户的机器也要能跑），不加 -march。
 # BASALT_LLVM_CPU=x86-64-v4：另编一份给有 AVX-512 的机器（用户 2026-12-19 要的，toolchain.sh / .ps1 安装时按 CPU 自动挑）：只有工具本身带 -march，
-# 不编运行时（compiler-rt、libc++ 这些链进用户程序，得是通用基线）——v4 的包是基线包换掉 bin/ 和 libLLVM。
+# 不编运行时（compiler-rt、libc++ 这些链进用户程序，得是通用基线）——v4 的包是基线包换掉 bin/ 和共享库（liblldb、libclang 这些）。
 # 编的机器没有 AVX-512 时，构建中途要跑的 tblgen 不能带 -march：BASALT_LLVM_NATIVE_TOOLS=<基线的构建目录>/bin 用那边编好的（LLVM_NATIVE_TOOL_DIR）。
+# 不编 libLLVM.so、工具都静态链（同 LLVM 官方的 Linux / macOS 包）：薄层静态链 LLVM、lld、clang 的库，库要是链着 libLLVM.so，
+# 进程里就有两份 LLVM（目标注册在一份里、lld 的 LTO 在另一份里找：No available targets）。Windows 照 llvm-mingw 用 libLLVM-23.dll（薄层也载它）。
 # 编译器用已经装好的 clang、lld（toolchain.sh 装的 LLVM 官方包，或者上一版自己编的）：CC / CXX / LD 环境变量能换。
 # BASALT_LLVM_PYTHON=<Python 的安装目录>：lldb 带 Python（tests/debug 拿 lldb 加 runtime/basalt_lldb.py 的格式化对照；同 LLVM 的官方包，
 # libpython 由 toolchain.sh 另装、链进 lib/）；要装 SWIG。没设时 lldb 不带 Python。
@@ -64,7 +66,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DLLVM_ENABLE_RUNTIMES="$runtimes" \
     -DLLVM_TARGETS_TO_BUILD=all \
     -DLLVM_ENABLE_ASSERTIONS=OFF \
-    -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON \
+    -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_LINK_LLVM_DYLIB=OFF \
     -DLLVM_ENABLE_LTO=Thin ${host[@]+"${host[@]}"} -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
     -DLLVM_THINLTO_CACHE_PATH="$build/thinlto-cache" \
     -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
