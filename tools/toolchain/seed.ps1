@@ -46,6 +46,15 @@ function Read-SeedTxt {
     $map
 }
 
+# 这台机器能跑 x86-64-v4 吗（.NET 8 的 Avx512*.IsSupported 问的是 CPU 和系统都开了的）
+function Test-X86V4 {
+    try {
+        return [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported -and [System.Runtime.Intrinsics.X86.Avx512BW]::IsSupported -and
+            [System.Runtime.Intrinsics.X86.Avx512CD]::IsSupported -and [System.Runtime.Intrinsics.X86.Avx512DQ]::IsSupported -and
+            [System.Runtime.Intrinsics.X86.Avx512F+VL]::IsSupported
+    } catch { return $false }
+}
+
 if ($Print) {
     $Dir
     exit 0
@@ -58,9 +67,12 @@ if ($Current) { # 换了 seed.txt 以后旧的种子编不了新写法：标签�
 if ($Download) {
     $txt = Read-SeedTxt
     $tag = $txt['tag']
-    $want = $txt['windows-x86_64']
-    if (-not $tag -or -not $want) { throw "tools/toolchain/seed.txt 里没有 tag 或 windows-x86_64" }
-    $name = "basalt-seed-windows-x86_64.zip"
+    # 有 AVX-512（x86-64-v4 的 F / BW / CD / DQ / VL）、也发了 v4 的包就用它，不然用通用基线的（用户 2026-12-19 要的：GitHub CI 的机器每次可能不一样）
+    $plat = 'windows-x86_64'
+    if ($txt['windows-x86_64-v4'] -and (Test-X86V4)) { $plat = 'windows-x86_64-v4' }
+    $want = $txt[$plat]
+    if (-not $tag -or -not $want) { throw "tools/toolchain/seed.txt 里没有 tag 或 $plat" }
+    $name = "basalt-seed-$plat.zip"
     $url = "https://github.com/$Repo/releases/download/$tag/$name"
     $tmp = Join-Path $env:TEMP "basalt-seed-$tag"
     if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }

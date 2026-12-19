@@ -6,6 +6,7 @@
 #   .\build.ps1 -Test            构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 #   .\build.ps1 -Test -Slow      另外跑慢的自查：用例按 release 编后再过一遍 O2（test-cases --o2-again，两个平台各一分多钟；用户 2026-12-17 定平时不跑）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
+#   .\build.ps1 -Cpu x86-64     编译器本体按这个 CPU 档编（默认是目标的默认档 x86-64-v3；发布的种子按 x86-64 和 x86-64-v4 各编一份，seed.ps1 下载时按 CPU 挑）
 #   .\build.ps1 -Pgo             编译器本体按 PGO 编（docs/build.md 第 4.6 节）：打发布的包、换种子以前用，日常的构建不用（走 LLVM）
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
@@ -13,7 +14,8 @@ param(
     [string]$Filter = '',
     [switch]$Linux,
     [switch]$Slow,
-    [switch]$Pgo
+    [switch]$Pgo,
+    [string]$Cpu = ''
 )
 $ErrorActionPreference = 'Stop'
 # Windows on ARM 的机器上 x64 的 basalt 经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃（退出码 102，工作做完了），
@@ -84,9 +86,10 @@ if ($Pgo) {
 }
 # 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
 $Core_Args = @("--preload=${Preload}:mi_version")
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args -o $Core @UsePgo
+$Cpu_Args = @(if ($Cpu) { "--cpu=$Cpu" }) # 外面套 @()：一个元素时 if 的结果会被展开成字符串，摊开（@Cpu_Args）就成了一个个字符
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args @Cpu_Args -o $Core @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release -o $Exe
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release @Cpu_Args -o $Exe
 if ($LASTEXITCODE) { throw "第一级编客户端失败" }
 Step 'build basalt (stage 2, by itself)'
 

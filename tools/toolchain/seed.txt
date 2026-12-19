@@ -1,6 +1,8 @@
 # 发布的种子（GitHub Releases 的标签）和各平台的包的 SHA-256：build.ps1 / build.sh 没有种子时按它下载、核对（tools/toolchain/seed.ps1 / .sh）
-# 换种子：build.ps1 / build.sh 编好（编译器本体默认由自己的工具链编；要快的种子用 -Pgo / --pgo 走 LLVM）、CI 过了以后
+# 换种子：build.ps1 / build.sh 编好（要快的种子用 -Pgo / --pgo）、CI 过了以后
 # tools/toolchain/seed.ps1 -Pack / tools/toolchain/seed.sh --pack 打包，发一个新的 release，改这里（docs/compiler.md 第 3 节）
+# 各平台可以再发一份 x86-64-v4 的（build.ps1 -Cpu x86-64-v4 / build.sh --cpu=x86-64-v4 编，包名和这里的平台名带 -v4）：下载时有 AVX-512 就用它，没有用通用基线的那份
+# （通用基线：build.ps1 -Cpu x86-64；GitHub CI 和别的用户的老机器也要能跑）
 tag seed-2026-12-18d
 windows-x86_64 b090aafb2f8e8eba9af16916995d679ea98f0dd5f2056cb64753eb6f53cb4140
 linux-x86_64 182f2cadc5fa9b64a20e4ce960a7b6359be9d1458f8d21076b4cb3edde5431b4
