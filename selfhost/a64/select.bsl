@@ -46,7 +46,7 @@ fn agg_reads(op: ir.Op) bool {
     return switch (op) {
         .store, .slot, .record, .array, .field, .array_item, .array_len, .call, .ref, .freeze, .bind => true,
         .some, .success, .has, .is_error, .error_code, .payload, .unwrap => true, // 可选值、错误联合（Sel.tag_of）
-        .project => true, // 联合
+        .project, .bit_cast => true, // 联合；按内存里的样子换类型
         else => false,
     };
 }
@@ -56,7 +56,7 @@ fn agg_makes(op: ir.Op) bool {
     return switch (op) {
         .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison, .uninitialized => true,
         .some, .none, .success, .failure, .payload, .unwrap => true,
-        .variant, .project => true,
+        .variant, .project, .bit_cast => true,
         else => false,
     };
 }
@@ -1086,6 +1086,10 @@ const Sel = struct {
             .bit_cast => |x| {
                 const from = self.kinds[x] ?? return self.no("a64: bit_cast operand");
                 const to = self.kinds[id] ?? return self.no("a64: bit_cast target");
+                if (from == .agg or to == .agg) { // 按内存里的样子：写进聚合的槽、从聚合的槽里读出来（两边一样大）
+                    if (to == .agg) self.store_from(x, .sp, self.cells[id] as i64) else self.load_into(id, .sp, self.cells[x] as i64);
+                    return;
+                }
                 if (from == .wide and to == .wide) { // i128 ⇄ u128：两格照搬（按目标的位数扩）
                     self.get2(.x9, .x10, x);
                     self.put2(id, .x9, .x10);
