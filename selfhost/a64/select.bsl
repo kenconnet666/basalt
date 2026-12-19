@@ -723,6 +723,72 @@ const Sel = struct {
         }
     }
 
+    // 128 位的 #ctz / #clz / #pop_count / #min / #max / #abs / #byte_swap / #bit_reverse（两半分开算再拼；后两种只认正好 128 位的）
+    fn numeric_wide(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
+        const k = self.kinds[args[0]].!.wide;
+        self.get2(.x9, .x10, args[0]);
+        switch (op) {
+            .clz, .ctz, .pop_count => {
+                if (k.signed and k.bits < 128) self.a.ubfx(.x, .x10, .x10, 0, k.bits - 64); // 只看 bits 位
+                switch (op) {
+                    .clz => { // 高半不是 0：clz(高半)；不然 64 + clz(低半)；减去高出的 128 - bits 位
+                        self.a.clz(.x, .x11, .x10);
+                        self.a.clz(.x, .x12, .x9);
+                        if (!self.a.add_imm(.x, .x12, .x12, 64)) unreachable;
+                        self.a.cmp_rr(.x, .x10, .zr);
+                        self.a.csel(.x, .x9, .x11, .x12, .ne);
+                        if (k.bits < 128 and !self.a.sub_imm(.x, .x9, .x9, 128 - k.bits)) unreachable;
+                    },
+                    .ctz => { // 第 bits 位置 1（0 的是 bits）；低半不是 0：ctz(低半)，不然 64 + ctz(高半)
+                        if (k.bits < 128 and !self.a.orr_imm(.x, .x10, .x10, (1 as u64) << #trunc(u6, k.bits - 64))) unreachable;
+                        self.a.rbit(.x, .x11, .x9);
+                        self.a.clz(.x, .x11, .x11);
+                        self.a.rbit(.x, .x12, .x10);
+                        self.a.clz(.x, .x12, .x12);
+                        if (!self.a.add_imm(.x, .x12, .x12, 64)) unreachable;
+                        self.a.cmp_rr(.x, .x9, .zr);
+                        self.a.csel(.x, .x9, .x11, .x12, .ne);
+                    },
+                    else => { // 两半各数一遍（按位并行，同 numeric）再加
+                        self.swar_popcount(.x9);
+                        self.swar_popcount(.x10);
+                        self.a.add_rr(.x, .x9, .x9, .x10);
+                    },
+                }
+                self.put(id, .x9); // 结果是小的无符号数
+                return;
+            },
+            .min, .max => {
+                self.get2(.x11, .x12, args[1]);
+                self.a.subs_rr(.x, .zr, .x9, .x11);
+                self.a.sbcs(.x, .zr, .x10, .x12);
+                const c: Cond = if (op == .min) (if (k.signed) .lt else .lo) else (if (k.signed) .ge else .hs);
+                self.a.csel(.x, .x9, .x9, .x11, c);
+                self.a.csel(.x, .x10, .x10, .x12, c);
+            },
+            .abs => if (k.signed) { // 负的取反（最小的负数回绕）
+                self.a.subs_rr(.x, .x11, .zr, .x9);
+                self.a.sbc(.x, .x12, .zr, .x10);
+                self.a.cmp_rr(.x, .x10, .zr);
+                self.a.csel(.x, .x9, .x11, .x9, .lt);
+                self.a.csel(.x, .x10, .x12, .x10, .lt);
+            },
+            .byte_swap, .bit_reverse => {
+                if (k.bits != 128) return self.no("a64: byte swap / bit reverse of a narrow 128-bit integer");
+                if (op == .byte_swap) {
+                    self.a.rev(.x, .x11, .x10);
+                    self.a.rev(.x, .x10, .x9);
+                } else {
+                    self.a.rbit(.x, .x11, .x10);
+                    self.a.rbit(.x, .x10, .x9);
+                }
+                self.a.mov_rr(.x, .x9, .x11);
+            },
+            else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: 128-bit numeric {#tag_name(op)}")),
+        }
+        self.put2(id, .x9, .x10);
+    }
+
     // 比较（一边可以是 64 位以内的：按自己的符号扩开）：== / != 看两半异或以后或起来是不是 0；
     // 大小按 128 位的减法（subs、sbcs）的标志，> 和 <= 换两边
     fn cmp_wide(self: *Sel, id: ir.Id, x: ir.Compare) !void {
@@ -994,6 +1060,15 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .int_to_float => |x| {
+                if (self.is_wide(x)) { // 128 位的：调 std 的 __float[un]ti[sd]f
+                    const f = self.float_of(id) ?? return self.no("a64: int_to_float target");
+                    const signed = self.kinds[x].!.wide.signed;
+                    self.get2(.x0, .x1, x);
+                    const name = if (signed) (if (f == .s) "__floattisf" else "__floattidf") else (if (f == .s) "__floatuntisf" else "__floatuntidf");
+                    self.a.bl_symbol(self.env.module.symbol(name));
+                    self.fput(id, .v0);
+                    return;
+                }
                 const k = try self.int_of(x);
                 const f = self.float_of(id) ?? return self.no("a64: int_to_float target");
                 self.get(.x9, x);
@@ -1668,6 +1743,23 @@ const Sel = struct {
         if (!self.a.store(Width.of(size), rt, base, off as i64)) #panic("a64: frame too large");
     }
 
+    // r 里 64 位的 1 的个数放回 r（没有 SIMD 的 cnt：按位并行数，SWAR）；借 x15、x16
+    fn swar_popcount(self: *Sel, r: Reg) void {
+        self.a.shift_ri(.x, .lsr, .x15, r, 1);
+        if (!self.a.and_imm(.x, .x15, .x15, 0x5555555555555555)) unreachable;
+        self.a.sub_rr(.x, r, r, .x15);
+        self.a.shift_ri(.x, .lsr, .x15, r, 2);
+        if (!self.a.and_imm(.x, .x15, .x15, 0x3333333333333333)) unreachable;
+        if (!self.a.and_imm(.x, r, r, 0x3333333333333333)) unreachable;
+        self.a.add_rr(.x, r, r, .x15);
+        self.a.shift_ri(.x, .lsr, .x15, r, 4);
+        self.a.add_rr(.x, r, r, .x15);
+        if (!self.a.and_imm(.x, r, r, 0x0F0F0F0F0F0F0F0F)) unreachable;
+        self.a.mov_imm(.x, .x16, 0x0101010101010101);
+        self.a.mul(.x, r, r, .x16);
+        self.a.shift_ri(.x, .lsr, r, r, 56);
+    }
+
     // #ctz / #clz / #pop_count / #min / #max / #abs / #rotl / #rotr / #bit_reverse / #byte_swap（同 x64 的 numeric）：值都是扩好的 64 位，
     // 只看低 bits 位的先零扩展；浮点的 #sqrt / #abs / #min / #max / #fma（fminnm / fmaxnm：有 NaN 取另一个，-0 比 +0 小，同 llvm.minimumnum）
     fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
@@ -1690,6 +1782,7 @@ const Sel = struct {
             self.fput(id, .v0);
             return;
         }
+        if (self.is_wide(args[0])) return self.numeric_wide(id, op, args);
         const k = try self.int_of(args[0]);
         const bits = k.bits;
         const unsigned = Int{ .bits, .signed = false };
@@ -1706,21 +1799,9 @@ const Sel = struct {
                 self.a.clz(.x, .x9, .x9);
                 if (bits < 64 and !self.a.sub_imm(.x, .x9, .x9, 64 - bits)) unreachable;
             },
-            .pop_count => { // 没有 SIMD 的 cnt：按位并行数（SWAR）
+            .pop_count => {
                 self.canon(.x9, unsigned);
-                self.a.shift_ri(.x, .lsr, .x10, .x9, 1);
-                if (!self.a.and_imm(.x, .x10, .x10, 0x5555555555555555)) unreachable;
-                self.a.sub_rr(.x, .x9, .x9, .x10);
-                self.a.shift_ri(.x, .lsr, .x10, .x9, 2);
-                if (!self.a.and_imm(.x, .x10, .x10, 0x3333333333333333)) unreachable;
-                if (!self.a.and_imm(.x, .x9, .x9, 0x3333333333333333)) unreachable;
-                self.a.add_rr(.x, .x9, .x9, .x10);
-                self.a.shift_ri(.x, .lsr, .x10, .x9, 4);
-                self.a.add_rr(.x, .x9, .x9, .x10);
-                if (!self.a.and_imm(.x, .x9, .x9, 0x0F0F0F0F0F0F0F0F)) unreachable;
-                self.a.mov_imm(.x, .x10, 0x0101010101010101);
-                self.a.mul(.x, .x9, .x9, .x10);
-                self.a.shift_ri(.x, .lsr, .x9, .x9, 56);
+                self.swar_popcount(.x9);
             },
             .min, .max => {
                 self.get(.x10, args[1]);
