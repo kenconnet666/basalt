@@ -46,6 +46,7 @@ fn agg_reads(op: ir.Op) bool {
     return switch (op) {
         .store, .slot, .record, .array, .field, .array_item, .array_len, .call, .ref, .freeze, .bind => true,
         .some, .success, .has, .is_error, .error_code, .payload, .unwrap => true, // 可选值、错误联合（Sel.tag_of）
+        .project => true, // 联合
         else => false,
     };
 }
@@ -55,6 +56,7 @@ fn agg_makes(op: ir.Op) bool {
     return switch (op) {
         .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison, .uninitialized => true,
         .some, .none, .success, .failure, .payload, .unwrap => true,
+        .variant, .project => true,
         else => false,
     };
 }
@@ -1068,6 +1070,50 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .has_at => |x| { // 按地址读可选值有没有（同 x64：?*T 看指针，别的看载荷后面那个字节）
+                const t = self.f.values.items[x].ty;
+                if (t.data != .optional) return self.no("a64: has_at of a non-optional");
+                self.get(.x10, x);
+                if (t.data.optional.data == .pointer) {
+                    if (!self.a.load(.x, .x9, .x10, 0)) unreachable;
+                    self.a.cmp_rr(.x, .x9, .zr);
+                    self.a.cset(.x, .x9, .ne);
+                } else {
+                    self.addr_into(.x10, .x10, self.size_of(t.data.optional) as i64);
+                    self.load_bytes(.x9, .x10, 0, 1, false);
+                }
+                self.put(id, .x9);
+            },
+            .tag_at => |x| { // 按地址读联合的标签（在开头）
+                if (self.f.values.items[x].ty.data != .union_) return self.no("a64: tag of a non-union");
+                self.get(.x10, x);
+                self.load_into(id, .x10, 0);
+            },
+            .project => |pj| { // 联合的值里第 index 个变体的载荷；debug 档查是不是当前的那个
+                const t = self.f.values.items[pj.base].ty;
+                if (t.data != .union_ or !self.is_agg(pj.base)) return self.no("a64: project of a non-union");
+                const base = self.cells[pj.base] as i64;
+                if (pj.checked and self.env.checks) {
+                    const tt = t.data.union_.tag ?? return self.no("a64: checked project of an untagged union");
+                    self.addr_into(.x10, .sp, base);
+                    self.load_bytes(.x9, .x10, 0, self.size_of(tt), false);
+                    self.a.mov_imm(.x, .x11, self.tag_value(tt, pj.index, true));
+                    self.a.cmp_rr(.x, .x9, .x11);
+                    self.a.b_cond(.ne, self.panic_label("read a union variant that isn't the active one", v.span));
+                }
+                if (self.kinds[id] == null) return;
+                self.load_into(id, .sp, base + (types.union_payload_offset(self.env.layout, t) as i64));
+            },
+            .variant => |vr| { // 造联合：开头写变体的标签，后面放载荷
+                const t = v.ty;
+                if (t.data != .union_) return self.no("a64: variant of a non-union");
+                const tt = t.data.union_.tag ?? return self.no("a64: variant of an untagged union");
+                const base = self.cells[id] as i64;
+                self.a.mov_imm(.x, .x9, self.tag_value(tt, vr.index, false));
+                self.addr_into(.x10, .sp, base);
+                self.store_bytes(.x9, .x10, 0, self.size_of(tt));
+                if (vr.value) |pv| if (self.kinds[pv] != null) self.store_from(pv, .sp, base + (types.union_payload_offset(self.env.layout, t) as i64));
+            },
             .offset => |o| { // 指针加减 count 个元素（同 x64）
                 if (v.ty.data != .pointer) return self.no("a64: offset of a non-pointer");
                 self.get(.x9, o.base);
@@ -1466,6 +1512,13 @@ const Sel = struct {
         }
         self.a.mov_imm(.x, .x11, size);
         self.a.madd(.x, d, i, .x11, d);
+    }
+
+    // 联合第 index 个变体的标签值（标签枚举的那个成员的值，同 x64 的 check_variant）；loaded：和按无符号读进来的比（截到标签的宽度）
+    fn tag_value(self: *Sel, tt: *Type, index: u32, loaded: bool) u64 {
+        const v = #trunc(u64, #bit_cast(u128, tt.data.enum_.members.items[index].value));
+        const bits = self.size_of(tt) * 8;
+        return if (loaded and bits < 64) v & (((1 as u64) << #trunc(u6, bits)) - 1) else v;
     }
 
     fn is_agg(self: *Sel, id: ir.Id) bool {
