@@ -50,8 +50,8 @@ pub fn thread_pointer() usize {
 }
 
 // ---------------------------------------------------------------- 线程
-// 参数次序：flags、stack、ptid、tls、ctid（同 musl 的 clone.s）。arg、entry 先放进 $16、$17（子线程里还在），子线程清 $fp、
-// 经 $25 调 entry(arg)，不回来
+// 参数次序：flags、stack、ptid、tls、ctid（同 musl 的 clone.s）。arg、entry 先放进 $16、$17（子线程里还在），子线程清 $fp、$ra，
+// 经 $25 跳到 entry(arg)（不回来；返回地址是 0：栈回溯到这里为止，不然按 clone 的 CFI 去算子线程的栈）
 pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, arg: usize, entry: usize) isize {
     return #asm(
         \\move $4, {1}
@@ -71,7 +71,8 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\move $30, $0
         \\move $4, $16
         \\move $25, $17
-        \\jalr $25
+        \\move $31, $0
+        \\jr $25
         \\teq $0, $0
         \\2:
         \\move {0}, $2

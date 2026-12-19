@@ -2,7 +2,7 @@
 //! 或 sinl（aarch64、riscv64、loongarch64、s390x 的 Linux：long double 就是四精度），这里按目标导出对应的名字。
 //! 没有现成的可照（musl 的 ld128 只有一部分，logl 这些直接调 f64 的），自己定的写法：
 //! - sqrt、取整：整数运算（sqrt 逐位开方，正确舍入）；
-//! - fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal 也用它，在 x87_core.bsl）；
+//! - fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal、没有融合乘加指令的目标上 f64 / f32 的 fma / fmaf 也用它）；
 //! - exp / exp2：x = (64k + j)·ln2/64 + r，结果 2^k · 2^(j/64) · e^r，e^r 是到 r^13 的泰勒级数；
 //! - log / log2 / log10：x = 2^k · m，c 取 m 附近 1/64 的格，ln m = ln c + 2·atanh((m - c)/(m + c))；
 //! - pow：e^(y·ln x)，ln x 用双字算到 2^-130 左右；
@@ -48,6 +48,17 @@ fn round_c(x: f128) f128 {
 @export(if (f128_names) "fmaf128" else "fmal")
 fn fma_c(a: f128, b: f128, c: f128) f128 {
     return fma128(a, b, c);
+}
+
+// 没有融合乘加指令的目标上（mips64r2，x86_64 的 --cpu=x86-64）LLVM 把 f64 / f32 的 #fma 换成调这两个
+@export("fma")
+fn fma_c64(a: f64, b: f64, c: f64) f64 {
+    return fma_ieee(f64, a, b, c);
+}
+
+@export("fmaf")
+fn fma_c32(a: f32, b: f32, c: f32) f32 {
+    return fma_ieee(f32, a, b, c);
 }
 
 @export(if (f128_names) "expf128" else "expl")
@@ -402,16 +413,16 @@ pub const Num = struct { neg: bool, sig: u128, exp: i32 };
 // 舍入后的结果：值 = sig·2^exp，sig ≤ 2^p（等于 2^p 是进位了，打包时处理）；sig 是 0 时是 +0 或带符号的 0
 pub const Rounded = struct { neg: bool, sig: u128, exp: i32 };
 
-// 有限的 a·b + c（a、b 不是 0）精确算出，舍入一次到 p 位（就近、一样近取偶），指数下限同 f128 / f80（-16382，以下是次正规数）。
+// 有限的 a·b + c（a、b 不是 0）精确算出，舍入一次到 p 位（就近、一样近取偶），指数下限 emin（以下是次正规数）。
 // 两个加数都左移到第 253 位起头（留两位给进位）：差的指数不超过 27 时小的那个右移不丢位；更远的移出去的并成粘滞位，
 // 那时结果的舍入位远在粘滞位之上，舍入仍是对的
-pub fn fma_core(a: Num, b: Num, c: Num, p: u32) Rounded {
+pub fn fma_core(a: Num, b: Num, c: Num, p: u32, emin: i32) Rounded {
     var big = mul_wide(a.sig, b.sig);
     var big_neg = a.neg != b.neg;
     const lz = clz256(big);
     big = shl256(big, lz - 2);
     var big_exp = a.exp + b.exp - ((lz as i32) - 2);
-    if (c.sig == 0) return round_to(big, big_exp, big_neg, p);
+    if (c.sig == 0) return round_to(big, big_exp, big_neg, p, emin);
     var small = U256{ .hi = 0, .lo = c.sig };
     const lzc = clz256(small);
     small = shl256(small, lzc - 2);
@@ -429,20 +440,19 @@ pub fn fma_core(a: Num, b: Num, c: Num, p: u32) Rounded {
         small_neg = tn;
     }
     small = shr256_sticky(small, (big_exp - small_exp) as u32);
-    if (big_neg == small_neg) return round_to(add256(big, small), big_exp, big_neg, p);
+    if (big_neg == small_neg) return round_to(add256(big, small), big_exp, big_neg, p, emin);
     if (ge256(big, small)) {
         const d = sub256(big, small);
         if (d.hi == 0 and d.lo == 0) return .{ .neg = false, .sig = 0, .exp = 0 }; // 正好抵消：+0
-        return round_to(d, big_exp, big_neg, p);
+        return round_to(d, big_exp, big_neg, p, emin);
     }
-    return round_to(sub256(small, big), big_exp, small_neg, p);
+    return round_to(sub256(small, big), big_exp, small_neg, p, emin);
 }
 
-// r·2^re（r 不是 0）舍入到 p 位
-fn round_to(r: U256, re: i32, neg: bool, p: u32) Rounded {
+// r·2^re（r 不是 0）舍入到 p 位；emin 是最小的正规数的指数（以下是次正规数）
+fn round_to(r: U256, re: i32, neg: bool, p: u32, emin: i32) Rounded {
     const top = 255 - (clz256(r) as i32);
     const e = top + re; // 值在 [2^e, 2^(e+1))
-    const emin: i32 = -16382;
     const q = (if (e > emin) e else emin) - ((p as i32) - 1); // 舍入到 2^q 的整数倍
     const k = q - re; // 去掉的低位数
     if (k <= 0) return .{ .neg = neg, .sig = shl256(r, (-k) as u32).lo, .exp = q };
@@ -454,24 +464,41 @@ fn round_to(r: U256, re: i32, neg: bool, p: u32) Rounded {
     return .{ .neg = neg, .sig = sig, .exp = q };
 }
 
-fn num128(b: u128) Num {
-    const f = field(b);
-    return .{ .neg = b >> 127 != 0, .sig = if (f == 0) b & frac_mask else (b & frac_mask) | implicit, .exp = (if (f == 0) 1 else f) - bias - 112 };
+// IEEE 的二进制格式（f32 / f64 / f128）：sb 是尾数的位数（不算隐含位），eb 是指数的位数；位模式放在 u128 的低位
+const Format = struct { sb: u32, eb: u32 };
+
+fn ieee_num(b: u128, fm: Format) Num {
+    const fb: i32 = ((1 as i32) << (fm.eb as u5)) - 1;
+    const fbias = fb >> 1;
+    const f = ((b >> (fm.sb as u7)) as i32) & fb;
+    const frac = b & (((1 as u128) << (fm.sb as u7)) - 1);
+    return .{ .neg = (b >> ((fm.sb + fm.eb) as u7)) & 1 != 0, .sig = if (f == 0) frac else frac | ((1 as u128) << (fm.sb as u7)), .exp = (if (f == 0) 1 else f) - fbias - (fm.sb as i32) };
 }
 
-fn pack128(r: Rounded) f128 {
-    const s: u128 = if (r.neg) sign_mask else 0;
-    if (r.sig == 0) return from(s);
+fn ieee_pack(r: Rounded, fm: Format) u128 {
+    const fb: i32 = ((1 as i32) << (fm.eb as u5)) - 1;
+    const s: u128 = if (r.neg) (1 as u128) << ((fm.sb + fm.eb) as u7) else 0;
+    if (r.sig == 0) return s;
     var sig = r.sig;
     var q = r.exp;
-    if (sig >> 113 != 0) { // 进位到 2^113
+    if (sig >> ((fm.sb + 1) as u7) != 0) { // 进位到 2^(sb+1)
         sig >>= 1;
         q += 1;
     }
-    if (sig >> 112 == 0) return from(s | sig); // 次正规数（q 是 -16382 - 112）
-    const f = q + 112 + bias;
-    if (f >= 0x7fff) return from(s | exp_mask);
-    return from(s | ((f as u128) << 112) | (sig & frac_mask));
+    if (sig >> (fm.sb as u7) == 0) return s | sig; // 次正规数（q 是 emin - sb）
+    const f = q + (fm.sb as i32) + (fb >> 1);
+    if (f >= fb) return s | ((fb as u128) << (fm.sb as u7));
+    return s | ((f as u128) << (fm.sb as u7)) | (sig & (((1 as u128) << (fm.sb as u7)) - 1));
+}
+
+const quad_format = Format{ .sb = 112, .eb = 15 };
+
+fn num128(b: u128) Num {
+    return ieee_num(b, quad_format);
+}
+
+fn pack128(r: Rounded) f128 {
+    return from(ieee_pack(r, quad_format));
 }
 
 pub fn fma128(a: f128, b: f128, c: f128) f128 {
@@ -481,7 +508,24 @@ pub fn fma128(a: f128, b: f128, c: f128) f128 {
     // 积是无穷、NaN 或者 0：积本身是精确的，照常算就对；c 是无穷或 NaN（积有限）：就是 c
     if (field(ba) == 0x7fff or field(bb) == 0x7fff or ba & abs_mask == 0 or bb & abs_mask == 0) return a * b + c;
     if (field(bc) == 0x7fff) return c + c;
-    return pack128(fma_core(num128(ba), num128(bb), num128(bc), 113));
+    return pack128(fma_core(num128(ba), num128(bb), num128(bc), 113, -16382));
+}
+
+// f32 / f64：同 fma128，按各自的格式
+fn fma_ieee(F: type, a: F, b: F, c: F) F {
+    const R = #Int(.unsigned, #bits(F));
+    const fm = if (F == f32) Format{ .sb = 23, .eb = 8 } else Format{ .sb = 52, .eb = 11 };
+    const top: u128 = ((1 as u128) << (fm.eb as u7)) - 1;
+    const ba = #bit_cast(R, a) as u128;
+    const bb = #bit_cast(R, b) as u128;
+    const bc = #bit_cast(R, c) as u128;
+    const abs = ((1 as u128) << ((fm.sb + fm.eb) as u7)) - 1;
+    const special = (ba >> (fm.sb as u7)) & top == top or (bb >> (fm.sb as u7)) & top == top;
+    if (special or ba & abs == 0 or bb & abs == 0) return a * b + c;
+    if ((bc >> (fm.sb as u7)) & top == top) return c + c;
+    const emin = 2 - ((1 as i32) << ((fm.eb - 1) as u5)); // 1 - bias
+    const r = ieee_pack(fma_core(ieee_num(ba, fm), ieee_num(bb, fm), ieee_num(bc, fm), fm.sb + 1, emin), fm);
+    return #bit_cast(F, #trunc(R, r));
 }
 
 // f80 的 fma（x87 没有融合乘加）：fmal 按 C 的约定接进来在 x87.bsl / x87.windows.bsl（自己的后端不做 f80 的调用约定和运算），
@@ -558,7 +602,7 @@ fn fma80(a: u128, b: u128, c: u128) u128 {
         if (zero80_of(c)) return sp & c & (1 << 79); // 两个都是 -0 才是 -0
         return c;
     }
-    return pack80(fma_core(num80(a), num80(b), num80(c), 64));
+    return pack80(fma_core(num80(a), num80(b), num80(c), 64, -16382));
 }
 
 // ---------------------------------------------------------------- exp
@@ -1074,6 +1118,46 @@ test "f80 的 fma（位模式）：(1 + 2^-40)(1 - 2^-40) - 1 = -2^-80，分开�
     try #expect(fma80(a, b, one | (1 << 79)) == (1 << 79) | ((0x3fff - 80) << 64) | (1 << 63));
     try #expect(fma80(one, 0, one | (1 << 79)) == one | (1 << 79)); // 1·0 + (-1) = -1
     try #expect(fma80(one, one, one | (1 << 79)) == 0); // 1·1 - 1：正好抵消是 +0
+}
+
+// f64 / f32 的 fma 和 x86_64 的硬件融合乘加（x86-64-v3 起有）逐位比：随机的位模式，一半让 c 是 -a·b（抵消）、指数各种大小（含次正规数）
+test "f64 / f32 的 fma：和硬件的融合乘加逐位一样" {
+    if (!(builtin.arch == "x86_64")) return;
+    var st: u64 = 0x9E3779B97F4A7C15;
+    var i: u32 = 0;
+    while (i < 20000) : (i += 1) {
+        const a = #bit_cast(f64, next_bits(&st));
+        const b = #bit_cast(f64, next_bits(&st));
+        var c = #bit_cast(f64, next_bits(&st));
+        if (i % 2 == 0) c = -(a * b); // fma 给出的是 a·b 的舍入误差
+        const want = #fma(a, b, c);
+        const got = fma_ieee(f64, a, b, c);
+        try #expect(#bit_cast(u64, got) == #bit_cast(u64, want) or (got != got and want != want));
+        const a32 = a as f32;
+        const b32 = b as f32;
+        const c32 = c as f32;
+        const want32 = #fma(a32, b32, c32);
+        const got32 = fma_ieee(f32, a32, b32, c32);
+        try #expect(#bit_cast(u32, got32) == #bit_cast(u32, want32) or (got32 != got32 and want32 != want32));
+    }
+    const e30: f64 = 9.31322574615478515625e-10; // 2^-30
+    try #expect(fma_ieee(f64, 1.0 + e30, 1.0 - e30, -1.0) == -(e30 * e30));
+}
+
+// 测试用的位模式：xorshift，指数挑成几档（常见的、很大很小的、次正规数）
+fn next_bits(st: *u64) u64 {
+    var x = st.*;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    st.* = x;
+    const exp: u64 = switch (x % 4) {
+        0 => 0x3ff + (x >> 20) % 64 - 32,
+        1 => (x >> 20) % 0x7ff,
+        2 => 0,
+        else => 0x3ff + (x >> 20) % 8 - 4,
+    };
+    return (x & 0x800f_ffff_ffff_ffff) | (exp << 52);
 }
 
 test "f128 的取整和特殊值" {

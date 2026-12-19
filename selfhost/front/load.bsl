@@ -1629,8 +1629,10 @@ pub const Program = struct {
             }
             self.quad = self.std_module("crt", "libm/quad.bsl");
             const u = &self.units.items[self.quad];
-            u.lazy = true;
-            u.requested = false;
+            if (u.package != 0) { // 测 std.crt 自己（它是根包）时照常查、跑它的测试
+                u.lazy = true;
+                u.requested = false;
+            }
         }
         // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.bsl，按系统的调用约定接进来）
         if (self.target.arch == .x86_64) {
