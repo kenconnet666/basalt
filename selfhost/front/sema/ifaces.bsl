@@ -311,7 +311,7 @@ pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
         for *m, i in w.mods, [0..) {
             const prefix = w.prog.units.items[i].prefix;
             if (if (pass == 0) prefix != module else !load.std_named(prefix, module)) continue;
-            const s = own_symbol(m, name) ?? return null;
+            const s = hide_symbol(m, name) ?? return null;
             resolve(m, s);
             return s;
         }

@@ -7,15 +7,13 @@
 #   .\build.ps1 -Test -Slow      另外跑慢的自查：用例按 release 编后再过一遍 O2（test-cases --o2-again，两个平台各一分多钟；用户 2026-12-17 定平时不跑）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
 #   .\build.ps1 -Pgo             编译器本体按 PGO 编（docs/build.md 第 4.6 节）：打发布的包、换种子以前用，日常的构建不用（走 LLVM）
-#   .\build.ps1 -Llvm            编译器本体用 LLVM 的 release 档编（快；默认由自己的工具链编，见下）
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
     [switch]$Test,
     [string]$Filter = '',
     [switch]$Linux,
     [switch]$Slow,
-    [switch]$Pgo,
-    [switch]$Llvm
+    [switch]$Pgo
 )
 $ErrorActionPreference = 'Stop'
 # Windows on ARM 的机器上 x64 的 basalt 经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃（退出码 102，工作做完了），
@@ -84,14 +82,11 @@ if ($Pgo) {
     $UsePgo = @("--pgo-use=$PgoOut\pgo")
     Step 'PGO: build with counters, train'
 }
-# 编译器本体默认由自己的工具链编（release 档默认走自己的后端和链接器，toolchain.md 第 3 节的 ⑧）；-Llvm、-Pgo 用 LLVM 的 release 档
-# （2026-12-18 量过：check selfhost 约 1.25 s，自己的后端编的约 2.2 s）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码
-# 用进程堆），只在 LLVM 编的时候预载（预载要 lld 链）；自己的工具链编的由自己的链接器链
-$Core_Args = if ($Llvm -or $Pgo) { @('--backend=llvm', "--preload=${Preload}:mi_version") } else { @() }
-$Client_Args = if ($Llvm -or $Pgo) { @('--backend=llvm') } else { @() }
+# 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
+$Core_Args = @("--preload=${Preload}:mi_version")
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args -o $Core @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release @Client_Args -o $Exe
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release -o $Exe
 if ($LASTEXITCODE) { throw "第一级编客户端失败" }
 Step 'build basalt (stage 2, by itself)'
 
