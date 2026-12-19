@@ -7,7 +7,7 @@ import .file.{open, close, read};
 import .mem.{malloc};
 import .process.{getenv};
 
-export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
+pub export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
     if (vdso_clock_gettime != 0) {
         const f = #ptr_from_int(*fn (i32, *[2]i64) i32, vdso_clock_gettime);
         const r = f(id, ts);

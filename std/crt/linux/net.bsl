@@ -1,8 +1,10 @@
-//! 套接字：一个函数一个系统调用。getaddrinfo 认数字地址、localhost 和 /etc/hosts（DNS 查询还没做：查不到报 EAI_NONAME，
-//! plan.md 记着）；结果一项一块（addrinfo 后面紧跟着地址），freeaddrinfo 一块块放。
+//! 套接字：一个函数一个系统调用。getaddrinfo 认数字地址、localhost、/etc/hosts，别的查 DNS（/etc/resolv.conf 的 nameserver，
+//! UDP 的 A / AAAA 查询：同 musl 的 res_query 那一路的最小做法；不认 search、options）；结果一项一块（addrinfo 后面紧跟着地址），
+//! freeaddrinfo 一块块放。
 
 import .sys.{call, call6, int, s, p};
-import .file.{open, close, read};
+import .file.{open, close, read, poll};
+import .time.{clock_gettime};
 import .mem.{malloc, free};
 
 export fn socket(af: i32, kind: i32, proto: i32) i32 {
@@ -173,43 +175,56 @@ fn space(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\r';
 }
 
-// /etc/hosts 里找名字：每行“地址 名字 别名……”，# 以后是注释
-fn from_hosts(name: []const u8, family: i32, out: *[4]Address) usize {
-    const fd = open("/etc/hosts", 0x80000, 0);
+// 读一个小的配置文件（/etc/hosts、/etc/resolv.conf）到 buf：读到的长度（打不开是 0）
+fn slurp(path: [*:0]const u8, buf: []u8) usize {
+    const fd = open(path, 0x80000, 0);
     if (fd < 0) return 0;
     defer _ = close(fd);
-    var buf: [16384]u8 = undefined;
     var len: usize = 0;
     while (len < buf.len) {
-        const r = read(fd, #ptr_from_int([*]u8, #int_from_ptr(&buf) + len), buf.len - len);
+        const r = read(fd, buf.ptr + len, buf.len - len);
         if (r <= 0) break;
         len += r as usize;
     }
+    return len;
+}
+
+// 一行切成词（# 以后是注释）；词的个数
+fn words_of(line0: []const u8, words: *[16][]const u8) usize {
+    var line = line0;
+    for c, i in line, [0..) {
+        if (c == '#' or c == ';') {
+            line = line[0..i];
+            break;
+        }
+    }
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < line.len and count < words.len) {
+        while (i < line.len and space(line[i])) i += 1;
+        const start = i;
+        while (i < line.len and !space(line[i])) i += 1;
+        if (i > start) {
+            words[count] = line[start..i];
+            count += 1;
+        }
+    }
+    return count;
+}
+
+// /etc/hosts 里找名字：每行“地址 名字 别名……”
+fn from_hosts(name: []const u8, family: i32, out: *[4]Address) usize {
+    var buf: [16384]u8 = undefined;
+    const len = slurp("/etc/hosts", &buf);
     var found: usize = 0;
     var at: usize = 0;
     while (at < len and found < out.len) {
         var end = at;
         while (end < len and buf[end] != '\n') end += 1;
-        var line = buf[at..end];
+        const line = buf[at..end];
         at = end + 1;
-        for c, i in line, [0..) {
-            if (c == '#') {
-                line = line[0..i];
-                break;
-            }
-        }
         var words: [16][]const u8 = undefined;
-        var count: usize = 0;
-        var i: usize = 0;
-        while (i < line.len and count < words.len) {
-            while (i < line.len and space(line[i])) i += 1;
-            const start = i;
-            while (i < line.len and !space(line[i])) i += 1;
-            if (i > start) {
-                words[count] = line[start..i];
-                count += 1;
-            }
-        }
+        const count = words_of(line, &words);
         if (count < 2) continue;
         const addr = parse(words[0]) ?? continue;
         if (family != 0 and addr.family != family) continue;
@@ -222,6 +237,154 @@ fn from_hosts(name: []const u8, family: i32, out: *[4]Address) usize {
         }
     }
     return found;
+}
+
+// ---------------------------------------------------------------- DNS
+
+const PollFd = struct { fd: i32, events: i16, revents: i16 = 0 };
+
+// /etc/resolv.conf 的 nameserver（最多 3 个，同 glibc 的 MAXNS）；一个都没有时问 127.0.0.1（同 glibc）
+fn nameservers(out: *[3]Address) usize {
+    var buf: [8192]u8 = undefined;
+    const len = slurp("/etc/resolv.conf", &buf);
+    var n: usize = 0;
+    var at: usize = 0;
+    while (at < len and n < out.len) {
+        var end = at;
+        while (end < len and buf[end] != '\n') end += 1;
+        const line = buf[at..end];
+        at = end + 1;
+        var words: [16][]const u8 = undefined;
+        if (words_of(line, &words) < 2 or !same(words[0], "nameserver")) continue;
+        var text = words[1];
+        if (text.index_of("%")) |pct| text = text[0..pct]; // fe80::1%eth0：不认作用域
+        if (parse(text)) |a| {
+            out[n] = a;
+            n += 1;
+        }
+    }
+    if (n == 0) {
+        out[0] = .{ .family = af_inet, .bytes = .{ 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } };
+        n = 1;
+    }
+    return n;
+}
+
+const qtype_a: u16 = 1;
+const qtype_aaaa: u16 = 28;
+
+// name 的 A（family 是 0 或 IPv4 时）、AAAA（0 或 IPv6 时）记录：每个 nameserver 轮着问，两轮
+fn from_dns(name: []const u8, family: i32, out: *[4]Address) usize {
+    var servers: [3]Address = undefined;
+    const ns = nameservers(&servers);
+    var found: usize = 0;
+    for qtype in ([_]u16{ qtype_a, qtype_aaaa }) {
+        if ((qtype == qtype_a and family == af_inet6) or (qtype == qtype_aaaa and family == af_inet)) continue;
+        var answered = false;
+        for _ in [0..2) {
+            for server in servers[0..ns] {
+                if (query(server, name, qtype, out, &found)) {
+                    answered = true;
+                    break;
+                }
+            }
+            if (answered) break;
+        }
+    }
+    return found;
+}
+
+// 问一次：有回答（包括“没有这个名字”、没有这类记录）是 true；超时、服务器出错（SERVFAIL 这些）是 false，换下一个问
+fn query(server: Address, name: []const u8, qtype: u16, out: *[4]Address, found: *usize) bool {
+    var msg: [512]u8 = undefined;
+    var ts = [2]i64{ 0, 0 };
+    _ = clock_gettime(1, &ts);
+    const id = #trunc(u16, (ts[1] as u64) ^ ((ts[1] as u64) >> 16));
+    const head = [_]u8{ #trunc(u8, id >> 8), #trunc(u8, id), 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0 }; // 要递归、一个问题
+    for b, i in head, [0..) { msg[i] = b; }
+    var at: usize = 12;
+    // 名字：一段段（长度 + 字节），0 结尾；末尾的点去掉
+    var n = name;
+    if (n.len != 0 and n[n.len - 1] == '.') n = n[0 .. n.len - 1];
+    if (n.len == 0 or n.len > 253) return true;
+    var start: usize = 0;
+    for i in [0 .. n.len + 1) {
+        if (i < n.len and n[i] != '.') continue;
+        const label = n[start..i];
+        if (label.len == 0 or label.len > 63) return true; // 名字不对：当成查不到
+        msg[at] = label.len as u8;
+        for c, k in label, [0..) { msg[at + 1 + k] = c; }
+        at += 1 + label.len;
+        start = i + 1;
+    }
+    const tail = [_]u8{ 0, #trunc(u8, qtype >> 8), #trunc(u8, qtype), 0, 1 }; // 根、类型、IN
+    for b, i in tail, [0..) { msg[at + i] = b; }
+    at += tail.len;
+    // 发、等两秒、收
+    const fd = socket(server.family, 2 | 0x80000, 0); // SOCK_DGRAM | SOCK_CLOEXEC
+    if (fd < 0) return false;
+    defer _ = close(fd);
+    var sa: [28]u8 = undefined;
+    const sa_len = sockaddr(&sa, server, 53);
+    if (connect(fd, &sa, sa_len) < 0 or send(fd, &msg, at, 0) != at as isize) return false;
+    var pfd = PollFd{ .fd, .events = 1 }; // POLLIN
+    if (poll(&pfd, 1, 2000) <= 0) return false;
+    var resp: [1500]u8 = undefined;
+    const got = recv(fd, &resp, resp.len, 0);
+    if (got < 12) return false;
+    const r = resp[0 .. (got as usize)];
+    if (r[0] != head[0] or r[1] != head[1] or r[2] & 0x80 == 0) return false; // 不是这次的回答
+    const rcode = r[3] & 0x0f;
+    if (rcode == 3) return true; // 没有这个名字
+    if (rcode != 0) return false;
+    const qd = (r[4] as usize) << 8 | r[5];
+    const an = (r[6] as usize) << 8 | r[7];
+    var pos: usize = 12;
+    for _ in [0..qd) { pos = (skip_name(r, pos) ?? return true) + 4; }
+    for _ in [0..an) {
+        pos = skip_name(r, pos) ?? return true;
+        if (pos + 10 > r.len) return true;
+        const kind = (r[pos] as u16) << 8 | r[pos + 1];
+        const class = (r[pos + 2] as u16) << 8 | r[pos + 3];
+        const rdlen = (r[pos + 8] as usize) << 8 | r[pos + 9];
+        pos += 10;
+        if (pos + rdlen > r.len) return true;
+        const want: usize = if (qtype == qtype_a) 4 else 16;
+        if (kind == qtype and class == 1 and rdlen == want and found.* < out.len) { // CNAME 这些跳过：同一个回答里跟着的是它指向的 A / AAAA
+            var a = Address{ .family = if (qtype == qtype_a) af_inet else af_inet6, .bytes = undefined };
+            for i in [0..16) { a.bytes[i] = if (i < rdlen) r[pos + i] else 0; }
+            out[found.*] = a;
+            found.* += 1;
+        }
+        pos += rdlen;
+    }
+    return true;
+}
+
+// 跳过回答里的一个名字（一段段的，或者压缩：两个字节的指针结尾）
+fn skip_name(r: []const u8, at0: usize) ?usize {
+    var at = at0;
+    while (at < r.len) {
+        const len = r[at];
+        if (len == 0) return at + 1;
+        if (len & 0xc0 == 0xc0) return if (at + 2 <= r.len) at + 2 else null;
+        at += 1 + len as usize;
+    }
+    return null;
+}
+
+// 地址 + 端口写成 sockaddr_in / sockaddr_in6：给的长度
+fn sockaddr(sa: *[28]u8, a: Address, port: u16) u32 {
+    for i in [0..28) { sa[i] = 0; }
+    #ptr_from_int(*u16, #int_from_ptr(sa)).* = #trunc(u16, a.family as u32); // sa_family：本机字节序（s390x 是大端）
+    sa[2] = #trunc(u8, port >> 8); // 端口是网络字节序
+    sa[3] = #trunc(u8, port);
+    if (a.family == af_inet) {
+        for i in [0..4) { sa[4 + i] = a.bytes[i]; }
+        return 16;
+    }
+    for i in [0..16) { sa[8 + i] = a.bytes[i]; }
+    return 28;
 }
 
 export fn getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*const AddrInfo, res: *?*AddrInfo) i32 {
@@ -248,6 +411,7 @@ export fn getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*co
         }
     } else {
         count = from_hosts(name, family, &addrs);
+        if (count == 0 and !same(name, "localhost")) count = from_dns(name, family, &addrs);
         if (count == 0 and same(name, "localhost")) {
             if (family != af_inet6) {
                 addrs[count] = .{ .family = af_inet, .bytes = .{ 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } };
@@ -269,15 +433,7 @@ export fn getaddrinfo(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: ?*co
         };
         const info = #ptr_from_int(*AddrInfo, #int_from_ptr(block));
         const sa = #ptr_from_int(*[28]u8, #int_from_ptr(block) + #size_of(AddrInfo));
-        for i in [0..28) { sa[i] = 0; }
-        sa[0] = #trunc(u8, a.family as u32); // sa_family（小端的 u16）
-        sa[2] = #trunc(u8, port >> 8); // 端口是网络字节序
-        sa[3] = #trunc(u8, port);
-        if (a.family == af_inet) {
-            for i in [0..4) { sa[4 + i] = a.bytes[i]; }
-        } else {
-            for i in [0..16) { sa[8 + i] = a.bytes[i]; }
-        }
+        _ = sockaddr(sa, a, port);
         info.* = .{
             .flags = 0,
             .family = a.family,

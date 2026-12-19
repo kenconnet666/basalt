@@ -157,7 +157,7 @@ export fn dup2(fd: i32, target: i32) i32 {
 }
 
 // 毫秒的超时换成 timespec（负的是一直等）
-export fn poll(fds: *anyopaque, n: usize, timeout: i32) i32 {
+pub export fn poll(fds: *anyopaque, n: usize, timeout: i32) i32 {
     var ts = [2]i64{ (timeout / 1000) as i64, (timeout % 1000) as i64 * 1000000 };
     return int(call6(.ppoll, #int_from_ptr(fds), n, if (timeout < 0) 0 else #int_from_ptr(&ts), 0, 8, 0));
 }
