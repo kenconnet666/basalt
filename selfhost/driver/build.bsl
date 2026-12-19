@@ -1592,6 +1592,9 @@ fn clang_in_process(al: mem.Allocator, argv: []const []const u8, what: []const u
     var stem = io.path.file_name(argv[0]);
     if (stem.ends_with(".exe")) stem = stem[0 .. stem.len - 4];
     if (stem != "clang" and stem != "clang++") return null;
+    // 只接管工具链自己的 clang：别处的（安卓 NDK 的）资源目录和头文件跟它的版本配套，进程内的找不到，照旧起进程
+    const own = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return null;
+    if (io.path.parent(argv[0]) != io.path.parent(own.path)) return null;
     if (process.env_var(al, "BASALT_CLANG_PROCESS") catch null) |v| {
         if (v.len != 0) return null;
     }
