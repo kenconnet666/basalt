@@ -42,6 +42,7 @@ fn cells_of(k: Kind) u32 {
 fn agg_reads(op: ir.Op) bool {
     return switch (op) {
         .store, .slot, .record, .array, .field, .array_item, .array_len, .call, .ref, .freeze, .bind => true,
+        .some, .success, .has, .is_error, .error_code, .payload, .unwrap => true, // 可选值、错误联合（Sel.tag_of）
         else => false,
     };
 }
@@ -50,6 +51,7 @@ fn agg_reads(op: ir.Op) bool {
 fn agg_makes(op: ir.Op) bool {
     return switch (op) {
         .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison => true,
+        .some, .none, .success, .failure, .payload, .unwrap => true,
         else => false,
     };
 }
@@ -160,7 +162,7 @@ const Sel = struct {
                 return switch ((try self.kind_of(e)) ?? return self.no("a64: optional of void")) {
                     .int => |k| Kind{ .pair = .{ .a = k, .b = flag } },
                     .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = flag, .fa = f } },
-                    .pair, .agg => self.no("a64: optional of a pair or an aggregate"),
+                    .pair, .agg => self.agg_of(t), // { 载荷, i8 }
                 };
             },
             .struct_ => |st| {
@@ -174,7 +176,7 @@ const Sel = struct {
                 return switch ((try self.kind_of(u.payload)) ?? return self.no("a64: error union payload")) {
                     .int => |k| Kind{ .pair = .{ .a = k, .b = code } },
                     .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = code, .fa = f } },
-                    .pair, .agg => self.no("a64: error union of a pair or an aggregate"),
+                    .pair, .agg => self.agg_of(t), // { 载荷, u16 }
                 };
             },
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: type {#tag_name(t.data)}")),
@@ -542,7 +544,7 @@ const Sel = struct {
                 const size = self.size_of(v.ty);
                 if (init) |i| {
                     if (self.kinds[i] == null) return self.no("a64: initial value without a value");
-                    try self.store_from(i, .sp, self.stores[id] as i64);
+                    self.store_from(i, .sp, self.stores[id] as i64);
                 } else if (self.env.checks) {
                     self.a.mov_imm(.x, .x9, 0xAAAAAAAAAAAAAAAA);
                     var off: u32 = 0;
@@ -586,12 +588,23 @@ const Sel = struct {
                 self.put_cell(id, 1, .x9);
             },
             .some => |x| {
+                if (self.is_agg(id)) { // 载荷放在开头，后面的标志写 1
+                    self.store_from(x, .sp, self.cells[id] as i64);
+                    self.a.mov_imm(.x, .x9, 1);
+                    self.put_tag(id, .x9);
+                    return;
+                }
                 if (self.pair_of(id) == null) return self.copy(id, x); // 可选的指针：就是指针
                 self.copy_cell(id, 0, x);
                 self.a.mov_imm(.x, .x9, 1);
                 self.put_cell(id, 1, .x9);
             },
             .none, .success => {
+                if (v.op == .success and v.op.success != null and self.is_agg(id)) {
+                    self.store_from(v.op.success.!, .sp, self.cells[id] as i64);
+                    self.put_tag(id, .zr);
+                    return;
+                }
                 if (v.op == .success and v.op.success != null) {
                     if (self.pair_of(id) == null) return self.no("a64: success with a payload");
                     self.copy_cell(id, 0, v.op.success.!);
@@ -601,6 +614,12 @@ const Sel = struct {
                 for i in [0..cells_of(self.kinds[id].!)) { self.put_cell(id, i as u32, .zr); }
             },
             .failure => |x| {
+                if (self.is_agg(id)) { // 载荷清零、后面写错误编号
+                    for i in [0..cells_of(self.kinds[id].!)) { self.put_cell(id, i as u32, .zr); }
+                    self.get(.x9, x);
+                    self.put_tag(id, .x9);
+                    return;
+                }
                 self.get(.x9, x);
                 if (self.pair_of(id) != null) {
                     self.put_cell(id, 0, .zr); // 载荷清零（不留上次的）
@@ -608,20 +627,28 @@ const Sel = struct {
                 } else self.put(id, .x9);
             },
             .has, .is_error => |x| { // 可选值：有没有；错误联合：是不是错误（编号不是 0）
-                if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
+                if (self.is_agg(x)) self.get_tag(.x9, x) else if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
                 self.a.cmp_rr(.x, .x9, .zr);
                 self.a.cset(.x, .x9, .ne);
                 self.put(id, .x9);
             },
             .error_code => |x| {
-                if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
+                if (self.is_agg(x)) self.get_tag(.x9, x) else if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
                 self.put(id, .x9);
             },
             .payload => |x| {
+                if (self.is_agg(x)) return self.load_into(id, .sp, self.cells[x] as i64);
                 if (self.pair_of(x) == null) return self.no("a64: payload of a non-pair");
                 self.copy_cell(id, 0, x);
             },
             .unwrap => |u| {
+                if (self.is_agg(u.value)) {
+                    if (u.checked) {
+                        self.get_tag(.x9, u.value);
+                        self.a.cbz(.x, .x9, self.panic_label("unwrapped an empty optional ('.!')", v.span));
+                    }
+                    return self.load_into(id, .sp, self.cells[u.value] as i64);
+                }
                 const pair = self.pair_of(u.value) != null;
                 if (u.checked) {
                     self.get_cell(.x9, u.value, if (pair) 1 else 0);
@@ -639,12 +666,12 @@ const Sel = struct {
             .load => |p| {
                 if (self.kinds[id] == null) return self.no("a64: load without a value");
                 self.get(.x10, p);
-                try self.load_into(id, .x10, 0);
+                self.load_into(id, .x10, 0);
             },
             .store => |x| {
                 if (self.kinds[x.value] == null) return;
                 self.get(.x10, x.address);
-                try self.store_from(x.value, .x10, 0);
+                self.store_from(x.value, .x10, 0);
             },
             .record => |fields| {
                 const t = v.ty;
@@ -652,7 +679,7 @@ const Sel = struct {
                 for fv, i in fields, [0..) {
                     if (self.kinds[fv] == null) continue;
                     const off = types.field_offset(self.env.layout, t.data.struct_, i);
-                    try self.store_from(fv, .sp, (self.cells[id] as i64) + (off as i64));
+                    self.store_from(fv, .sp, (self.cells[id] as i64) + (off as i64));
                 }
             },
             .array => |items| {
@@ -660,7 +687,7 @@ const Sel = struct {
                 const es = self.size_of(v.ty.data.array.elem);
                 for x, i in items, [0..) {
                     if (self.kinds[x] == null) continue;
-                    try self.store_from(x, .sp, (self.cells[id] as i64) + ((i * es) as i64));
+                    self.store_from(x, .sp, (self.cells[id] as i64) + ((i * es) as i64));
                 }
             },
             .field => |x| {
@@ -668,7 +695,7 @@ const Sel = struct {
                 if (self.kinds[x.base].! != .agg or bt.data != .struct_) return self.no("a64: field of a non-struct value");
                 if (self.kinds[id] == null) return;
                 const off = types.field_offset(self.env.layout, bt.data.struct_, x.index);
-                try self.load_into(id, .sp, (self.cells[x.base] as i64) + (off as i64));
+                self.load_into(id, .sp, (self.cells[x.base] as i64) + (off as i64));
             },
             .array_item => |x| { // 数组的值里的第 i 个：debug 档查下标
                 const bt = self.f.values.items[x.base].ty;
@@ -685,7 +712,7 @@ const Sel = struct {
                 }
                 self.scaled_add(.x9, .x10, self.size_of(bt.data.array.elem));
                 if (self.kinds[id] == null) return;
-                try self.load_into(id, .x9, 0);
+                self.load_into(id, .x9, 0);
             },
             .resize => |x| try self.resize(id, x.value, x.checked, v.span),
             .enum_cast => |x| {
@@ -916,6 +943,32 @@ const Sel = struct {
         self.a.madd(.x, d, i, .x11, d);
     }
 
+    fn is_agg(self: *Sel, id: ir.Id) bool {
+        return self.kinds[id] != null and self.kinds[id].! == .agg;
+    }
+
+    // 可选值、错误联合在内存里的样子（types.type_size）：载荷在开头，后面是标志（i8）/ 错误编号（u16，2 对齐）。给（偏移, 大小）
+    fn tag_of(self: *Sel, t: *Type) struct { off: u32, size: u32 } {
+        return switch (t.data) {
+            .optional => |e| .{ .off = self.size_of(e), .size = 1 },
+            .error_union => |u| .{ .off = (self.size_of(u.payload) + 1) & ~(1 as u32), .size = 2 },
+            else => unreachable,
+        };
+    }
+
+    // 聚合的可选值、错误联合的标志 / 错误编号：读进 r（零扩展）、从 r 写
+    fn get_tag(self: *Sel, r: Reg, id: ir.Id) void {
+        const tg = self.tag_of(self.f.values.items[id].ty);
+        self.addr_into(.x10, .sp, (self.cells[id] as i64) + (tg.off as i64));
+        self.load_bytes(r, .x10, 0, tg.size, false);
+    }
+
+    fn put_tag(self: *Sel, id: ir.Id, r: Reg) void {
+        const tg = self.tag_of(self.f.values.items[id].ty);
+        self.addr_into(.x10, .sp, (self.cells[id] as i64) + (tg.off as i64));
+        self.store_bytes(r, .x10, 0, tg.size);
+    }
+
     // r = base + off（放不进立即数时经 x16）
     fn addr_into(self: *Sel, r: Reg, base: Reg, off: i64) void {
         if (off >= 0 and self.a.add_imm(.x, r, base, off as u64)) return;
@@ -950,17 +1003,26 @@ const Sel = struct {
     }
 
     // 内存里 base + off 的一个值读进 id 的槽：标量按大小（有符号的扩展）、两个 8 字节的成对值、聚合整块
-    fn load_into(self: *Sel, id: ir.Id, base: Reg, off: i64) !void {
+    fn load_into(self: *Sel, id: ir.Id, base: Reg, off: i64) void {
         const t = self.f.values.items[id].ty;
         switch (self.kinds[id] ?? return) {
             .agg => |g| self.copy_mem(.sp, self.cells[id] as i64, base, off, g.size),
-            .pair => {
-                if (!two_words(t)) return self.no("a64: load of an optional or error union");
+            .pair => |pk| {
                 self.addr_into(.x10, base, off);
-                for c in [0..2) {
-                    if (!self.a.load(.x, .x9, .x10, (c * 8) as i64)) unreachable;
-                    self.put_cell(id, c as u32, .x9);
+                if (two_words(t)) {
+                    for c in [0..2) {
+                        if (!self.a.load(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                        self.put_cell(id, c as u32, .x9);
+                    }
+                    return;
                 }
+                // 载荷是标量的可选值、错误联合：载荷（按大小、有符号的扩展；浮点是位模式）、后面的标志 / 错误编号
+                const payload = payload_of(t);
+                self.load_bytes(.x9, .x10, 0, self.size_of(payload), pk.fa == null and pk.a.signed);
+                self.put_cell(id, 0, .x9);
+                const tg = self.tag_of(t);
+                self.load_bytes(.x9, .x10, tg.off as i32, tg.size, false);
+                self.put_cell(id, 1, .x9);
             },
             .int => |ik| {
                 self.addr_into(.x10, base, off);
@@ -976,17 +1038,25 @@ const Sel = struct {
     }
 
     // id 的值写到内存里 base + off（base 不能是 x9、x11）
-    fn store_from(self: *Sel, id: ir.Id, base: Reg, off: i64) !void {
+    fn store_from(self: *Sel, id: ir.Id, base: Reg, off: i64) void {
         const t = self.f.values.items[id].ty;
         switch (self.kinds[id] ?? return) {
             .agg => |g| self.copy_mem(base, off, .sp, self.cells[id] as i64, g.size),
             .pair => {
-                if (!two_words(t)) return self.no("a64: store of an optional or error union");
                 self.addr_into(.x10, base, off);
-                for c in [0..2) {
-                    self.get_cell(.x9, id, c as u32);
-                    if (!self.a.store(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                if (two_words(t)) {
+                    for c in [0..2) {
+                        self.get_cell(.x9, id, c as u32);
+                        if (!self.a.store(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                    }
+                    return;
                 }
+                const payload = payload_of(t);
+                self.get_cell(.x9, id, 0);
+                self.store_bytes(.x9, .x10, 0, self.size_of(payload));
+                const tg = self.tag_of(t);
+                self.get_cell(.x9, id, 1);
+                self.store_bytes(.x9, .x10, tg.off as i32, tg.size);
             },
             .int, .float => {
                 self.addr_into(.x10, base, off);
@@ -1299,6 +1369,15 @@ const Sel = struct {
         }
     }
 };
+
+// 可选值、错误联合的载荷类型
+fn payload_of(t: *Type) *Type {
+    return switch (t.data) {
+        .optional => |e| e,
+        .error_union => |u| u.payload,
+        else => unreachable,
+    };
+}
 
 // 内存里就是两个 8 字节的（切片、接口、闭包）：成对的值原样读写
 fn two_words(t: *Type) bool {
