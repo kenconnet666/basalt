@@ -30,7 +30,7 @@ export fn accept4(fd: i32, addr: ?*anyopaque, len: ?*anyopaque, flags: i32) i32 
 }
 
 export fn accept(fd: i32, addr: ?*anyopaque, len: ?*anyopaque) i32 {
-    return int(call(.accept, s(fd), p(addr), p(len)));
+    return int(call6(.accept4, s(fd), p(addr), p(len), 0, 0, 0)); // accept 在 s390x 上没有
 }
 
 export fn getsockname(fd: i32, addr: *anyopaque, len: *u32) i32 {
