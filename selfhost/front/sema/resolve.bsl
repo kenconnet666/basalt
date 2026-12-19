@@ -81,7 +81,13 @@ pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
 pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (own_symbol(c, name)) |s| {
         s.used = true;
-        if (s.kind != .alias) return s;
+        if (s.kind != .alias) {
+            if (test_only(s) and !in_test_code(c, at) and !c.test_misuse.contains(at.begin)) {
+                _ = c.test_misuse.put(c.al(), at.begin);
+                c.err("S034", at, fmt.alloc_print(c.al(), $"'{name}' is test-only (a 'test' declaration): only tests and other 'test' declarations can use it, a normal build doesn't have it"));
+            }
+            return s;
+        }
         resolve(c, s);
         return s.target ?? s;
     }
@@ -105,6 +111,25 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
 }
 
 // 几个模块里找导出的 name：都有、又不是同一个声明时报歧义（只报一次；index.bsl 转出兄弟文件的声明和那个声明算一个）
+// test fn / test const / test var（只能在本文件里用：不能 pub）
+fn test_only(s: *const Symbol) bool {
+    const d = s.decl ?? return false;
+    return switch (d.data) {
+        .var_decl => |v| v.is_test,
+        .fn_decl => |f| f.is_test,
+        else => false,
+    };
+}
+
+// 这个位置在测试代码里：测试块、test 声明（连同它的方法、初值）
+fn in_test_code(c: *const Checker, at: Span) bool {
+    if (at.unit != c.unit) return true; // 别处的位置（展开的代码）不在这里管
+    for t in c.test_spans.items {
+        if (at.begin >= t.begin and at.end <= t.end) return true;
+    }
+    return false;
+}
+
 fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, verb: []const u8) ?*Symbol {
     var hit: ?*Symbol = null;
     var hit_unit: u32 = no_unit;

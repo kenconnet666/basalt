@@ -144,7 +144,7 @@ pub const Allow = struct {
 };
 
 pub const Options = struct {
-    tests: bool = false, // 测试构建：测试块、test { … } 里的声明才有
+    tests: bool = false, // 测试构建：test 块、test const / test fn 才有
     release: bool = false, // builtin.mode：发布档
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
@@ -281,6 +281,8 @@ pub const Checker = struct {
     syms: HashMap([]const u8, u32) = .{}, // 这个模块的声明和 import → symbols 的下标
     auto_syms: HashMap([]const u8, u32) = .{}, // index.bsl 的 auto import → symbols 的下标
     globs: RawList(Glob) = .{},
+    test_spans: RawList(ast.Span) = .{}, // 测试构建里这个文件的测试代码（测试块、test fn / const / var）的范围：S034 查普通代码用了只给测试用的
+    test_misuse: Set(u32) = .{}, // 报过 S034 的位置（同一处的名字会解析好几遍）
     ops: HashMap([]const u8, RawList(u32)) = .{}, // 模块里写的、import 进来的运算符（operator∪ → symbols 的下标；同一个运算符能有几份，几个模块的能一起 import）
     ct_decls: RawList(*ast.Node) = .{}, // 顶层的 comptime { … }
     test_decls: RawList(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
