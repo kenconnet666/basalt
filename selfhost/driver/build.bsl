@@ -430,7 +430,7 @@ const Builder = struct {
             .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) ?? return false) else "",
         };
         const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}");
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}") };
+        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}/{toolchain_stamp(al)}{pgo_salt}") };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
@@ -552,7 +552,9 @@ const Builder = struct {
             }
         }
         // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
-        if (self.thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{self.cache_root}/lto") else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={self.cache_root}/lto"));
+        // 按工具链分目录：lld 的缓存键只认 LLVM 的版本号，换了同版本的另一份工具链（自己编的包换掉 llvm-mingw）分不出来
+        const lto_dir = fmt.alloc_print(al, $"{self.cache_root}/lto/{hash.rapidhash(toolchain_stamp(al), 0):x}");
+        if (self.thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{lto_dir}") else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={lto_dir}"));
         const exe = exe_path;
         io.blocking().make_path(io.path.parent(exe)) catch {};
         if (opts.preload.len != 0) {
@@ -850,6 +852,12 @@ const Cache = struct {
     dir: []const u8,
     salt: []const u8, // 档、目标、编译器（大小和修改时间）
 };
+
+// 工具链：clang 的路径（目录名带着版本；换了工具链，用它的运行时库、lld、LTO 出的东西缓存就不认）
+fn toolchain_stamp(al: mem.Allocator) []const u8 {
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return "?";
+    return cc.path;
+}
 
 // 编译器自己：可执行文件的大小和修改时间（换了编译器缓存就不认）
 fn compiler_stamp(al: mem.Allocator) []const u8 {
