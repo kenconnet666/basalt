@@ -17,6 +17,7 @@ pub const Loc = union(enum) {
     gprs: struct { first: u8, n: u8 }, // 连着的几个 x 寄存器：16 字节以内的聚合（对齐 16 的从双数号起）
     fpr: struct { reg: u8, fp: Fp }, // 一个 v 寄存器：f32 / f64
     hfa: struct { first: u8, n: u8, fp: Fp, size: u32 }, // 连着的 n 个 v 寄存器：同类浮点的聚合，每个成员 size 字节
+    qreg: u8, // 一个整 128 位的 v 寄存器：f128（basalt 之间按地址传，自己的后端当聚合）
     indirect: u8, // 参数：调用方拷的一份的地址在这个 x 寄存器；返回：经 x8 给的地址（sret）
 };
 
@@ -60,6 +61,11 @@ fn place(a: cconv.Arg, ni: *u8, nf: *u8, ret: bool) ?Loc {
     const co = a.coerce ?? return null;
     switch (co) {
         .one => |p| {
+            if (is_f128(p)) {
+                if (nf.* == 8) return null;
+                nf.* += 1;
+                return Loc{ .qreg = nf.* - 1 };
+            }
             if (scalar_fp(p)) |fp| return take_fp(nf, 1, fp, 0, false);
             const bits = int_bits(p) ?? return null;
             if (bits <= 64) return take_gp(ni, 1, false);
@@ -111,6 +117,14 @@ fn scalar_fp(p: cconv.Part) ?Fp {
         .f32 => .s,
         .f64 => .d,
         else => null,
+    };
+}
+
+fn is_f128(p: cconv.Part) bool {
+    return switch (p) {
+        .scalar => |s| s == .float and s.float == .f128,
+        .value => |v| v.data == .float and v.data.float == .f128,
+        else => false,
     };
 }
 

@@ -409,6 +409,23 @@ pub const Asm = struct {
         self.sub_rr(sz, rd, .zr, rm);
     }
 
+    // 带进位的加减（128 位整数的高半）：adc / adcs / sbc / sbcs rd, rn, rm
+    pub fn adc(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x1A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn adcs(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x3A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn sbc(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x5A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn sbcs(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x7A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
     // ------------------------------------------------------------ 逻辑
 
     pub fn and_rr(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
@@ -703,6 +720,33 @@ pub const Asm = struct {
     // dmb ish（内存栅栏）
     pub fn dmb_ish(self: *Asm) void {
         self.emit(0xD5033BBF);
+    }
+
+    // 原子的读写（armv8.0 没有 LSE：读改写用独占的一对）。size 是 0～3（1、2、4、8 字节），w 寄存器放不到 8 字节的
+    // ldar / stlr：读带 acquire、写带 release（ARMv8 上这两条就是顺序一致的）；ldaxr / stlxr：独占读、独占写（rs 是 0 才写成了）
+    pub fn ldar(self: *Asm, size: u32, rt: Reg, rn: Reg) void {
+        self.emit(0x08DFFC00 | (size << 30) | (rn.n() << 5) | rt.n());
+    }
+
+    pub fn stlr(self: *Asm, size: u32, rt: Reg, rn: Reg) void {
+        self.emit(0x089FFC00 | (size << 30) | (rn.n() << 5) | rt.n());
+    }
+
+    pub fn ldaxr(self: *Asm, size: u32, rt: Reg, rn: Reg) void {
+        self.emit(0x085FFC00 | (size << 30) | (rn.n() << 5) | rt.n());
+    }
+
+    pub fn stlxr(self: *Asm, size: u32, rs: Reg, rt: Reg, rn: Reg) void {
+        self.emit(0x0800FC00 | (size << 30) | (rs.n() << 16) | (rn.n() << 5) | rt.n());
+    }
+
+    // clrex：放掉独占的标记（cmpxchg 比较不等时）；yield：自旋的提示
+    pub fn clrex(self: *Asm) void {
+        self.emit(0xD5033F5F);
+    }
+
+    pub fn yield(self: *Asm) void {
+        self.emit(0xD503203F);
     }
 
     // mrs rt, tpidr_el0（线程指针）
@@ -1104,6 +1148,34 @@ test "a64 编码：传送和立即数" {
     try #expect(same(&a, at, &.{ 0x0b, 0xcf, 0x8a, 0x52, 0x8b, 0x46, 0xa2, 0x72 })); // movz w11, #0x5678; movk w11, #0x1234, lsl #16
 }
 
+test "a64 编码：原子的读写" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.ldaxr(3, .x0, .x1);
+    try #expect(same(&a, at, &.{ 0x20, 0xfc, 0x5f, 0xc8 })); // ldaxr x0, [x1]
+    at = a.pos();
+    a.stlxr(3, .x2, .x0, .x1);
+    try #expect(same(&a, at, &.{ 0x20, 0xfc, 0x02, 0xc8 })); // stlxr w2, x0, [x1]
+    at = a.pos();
+    a.ldar(0, .x0, .x1);
+    try #expect(same(&a, at, &.{ 0x20, 0xfc, 0xdf, 0x08 })); // ldarb w0, [x1]
+    at = a.pos();
+    a.stlr(1, .x0, .x1);
+    try #expect(same(&a, at, &.{ 0x20, 0xfc, 0x9f, 0x48 })); // stlrh w0, [x1]
+    at = a.pos();
+    a.ldaxr(2, .x3, .x4);
+    try #expect(same(&a, at, &.{ 0x83, 0xfc, 0x5f, 0x88 })); // ldaxr w3, [x4]
+    at = a.pos();
+    a.clrex();
+    try #expect(same(&a, at, &.{ 0x5f, 0x3f, 0x03, 0xd5 })); // clrex
+    at = a.pos();
+    a.yield();
+    try #expect(same(&a, at, &.{ 0x3f, 0x20, 0x03, 0xd5 })); // yield
+}
+
 test "a64 编码：加减" {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
@@ -1115,6 +1187,18 @@ test "a64 编码：加减" {
     at = a.pos();
     a.add_rr(.w, .x0, .x1, .x2);
     try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0x0b })); // add w0, w1, w2
+    at = a.pos();
+    a.adc(.x, .x0, .x1, .x2);
+    try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0x9a })); // adc x0, x1, x2
+    at = a.pos();
+    a.adcs(.x, .x0, .x1, .x2);
+    try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0xba })); // adcs x0, x1, x2
+    at = a.pos();
+    a.sbc(.x, .x3, .x4, .x5);
+    try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xda })); // sbc x3, x4, x5
+    at = a.pos();
+    a.sbcs(.x, .x3, .x4, .x5);
+    try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xfa })); // sbcs x3, x4, x5
     at = a.pos();
     a.sub_rr(.x, .x3, .x4, .x5);
     try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xcb })); // sub x3, x4, x5
