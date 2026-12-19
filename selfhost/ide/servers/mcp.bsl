@@ -281,6 +281,7 @@ pub const Tools = struct {
         }
         var p = load.Program.init(a);
         defer p.deinit();
+        p.fetcher = packages.fetcher();
         if (!p.load(path) or p.units.items.len == 0) {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
             return;
@@ -1169,6 +1170,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
 import builtin;
 import std.core.testing;
 import std.jsonrpc.framing;
+import basalt.pkg.packages;
 
 const Seen = struct {
     id: i64,

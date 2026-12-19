@@ -6,7 +6,7 @@
   不调系统的 curl / tar（2026-12-17 起：只剩机器码和系统接口的目标）；包里的路径要是相对的、不带 ..；下载和构建都不执行包里的代码；
 - 镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/ 这个前缀，私有仓库的令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址。
 
-装模块（load.bsl）读依赖时缺的就下载（fetch）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
+装模块（basalt.front 的 load.bsl）读依赖时缺的就经 Program.fetcher 下载（这里的 fetch：驱动、编辑器给）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
 "deps"（别的文字、注释照原样）；basalt pack [文件夹] 把包打成发布用的 .tar.gz（GitHub release 的产物），打出内容哈希和贴进别人 deps 的一段；
 basalt update [名字] 把 GitHub release 的依赖换成最新的 release；basalt deps 打依赖树；basalt pkgs [list | gc] 看、清全机器的仓库。
 *//
@@ -24,26 +24,17 @@ import std.compress;
 import std.compress.tar;
 import std.compress.zip;
 import std.http;
-import .load;
+import basalt.front.load;
+import basalt.front.load.{hash_prefix, store_dir, hash_dir};
 
-const hash_prefix = "sha256-";
-
-// 外部包的仓库：BASALT_PKGS_DIR，不然是用户的数据目录（io.path.app_dir）下的 pkgs
-pub fn store_dir(a: mem.Allocator) []const u8 {
-    if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
-        if (v.len > 0) return v;
-    }
-    const d = io.path.app_dir(a, .data, "basalt") ?? return "basalt-pkgs";
-    return io.path.join(a, d, "pkgs");
+// 给装模块的（Program.fetcher）：缺的依赖经这里下载
+pub fn fetcher() load.Fetch {
+    return .{ .ctx = undefined, .fetch = fetch_hook };
 }
 
-// 哈希 → 仓库里的目录；哈希的样子不对是空串
-pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
-    if (!hash.starts_with(hash_prefix) or hash.len != hash_prefix.len + 64) return "";
-    for c in hash[hash_prefix.len..] {
-        if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return "";
-    }
-    return io.path.join(a, store, hash[hash_prefix.len..]);
+fn fetch_hook(ctx: *anyopaque, al: mem.Allocator, store: []const u8, url: []const u8, want: []const u8, why: *[]const u8) ?[]const u8 {
+    _ = ctx;
+    return fetch(al, store, url, want, why);
 }
 
 // 目录树的内容哈希：文件按相对路径（/ 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容；空目录不算

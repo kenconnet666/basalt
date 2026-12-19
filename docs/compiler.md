@@ -45,7 +45,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 |---|---|---|
 | `platform/` | 目标平台的描述（三元组、数据布局、CPU 档：`target.bsl`）、找工具链（clang、lld、sysroot：`toolchain.bsl`） | 只有 std |
 | `syntax/` | 词法、语法树、语法分析、格式化、文档注释 | 只有 std |
-| `front/` | 装模块（`load`：包、依赖图、import 的落点、按目标挑变体、同文件夹的兄弟）、外部包的下载（`packages`）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
+| `front/` | 装模块（`load`：包、依赖图、import 的落点、按目标挑变体、同文件夹的兄弟）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
+| `pkg/` | 外部包：下载（链接 + 哈希，https 经 std.http / std.tls）、解开（std.compress）、全机器一份的仓库，`basalt add / pack / update / deps / pkgs`；装模块经 `Program.fetcher` 用它，front 不碰网络（2026-12-18 从 front 拆出来） | front |
 | `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
 | `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
 | `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |

@@ -21,6 +21,7 @@
     "selfhost/platform", // 编译器分成的几个包（docs/compiler.md 第 2 节），各自是成员：测试按包并行跑
     "selfhost/syntax",
     "selfhost/front",
+    "selfhost/pkg",
     "selfhost/cinterop",
     "selfhost/bir",
     "selfhost/abi",

@@ -10,6 +10,7 @@
     "basalt.driver": { "path": "driver" },
     "basalt.front": { "path": "front" },
     "basalt.ide": { "path": "ide" },
+    "basalt.pkg": { "path": "pkg" },
     "basalt.platform": { "path": "platform" },
     "basalt.syntax": { "path": "syntax" },
   },

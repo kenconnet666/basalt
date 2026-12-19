@@ -13,6 +13,7 @@
     "basalt.cinterop": { "path": "../cinterop" },
     "basalt.driver": { "path": "../driver" },
     "basalt.front": { "path": "../front" },
+    "basalt.pkg": { "path": "../pkg" },
     "basalt.platform": { "path": "../platform" },
     "basalt.syntax": { "path": "../syntax" },
   },
