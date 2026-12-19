@@ -165,11 +165,8 @@ pub const Shift = enum(u8) { lsl = 0, lsr = 1, asr = 2, ror = 3 };
 // LDP / STP、带写回的单个读写的寻址：偏移、先加再访问（写回）、访问后再加（写回）
 pub const Index = enum(u8) { offset, pre, post };
 
-// 重定位（ELF 的 R_AARCH64_*、COFF 的 IMAGE_REL_ARM64_*，目标文件写出时换成各自的编号）：
-// call26 / jump26 是 BL / B 的 26 位（S + A - P）>> 2；page21 是 ADRP 的页（Page(S + A) - Page(P)）；
-// lo12_add 是 ADD 的低 12 位；lo12_ldst 是读写的低 12 位（再按 scale 右移）；abs64 是数据里的地址
-pub const RelocKind = enum { call26, jump26, page21, lo12_add, lo12_ldst, abs64 };
-pub const Reloc = struct { offset: u32, symbol: u32, kind: RelocKind, addend: i64, scale: u8 = 0 };
+// 重定位的种类和各架构共用（basalt.mc.machine）：AArch64 用 call26、jump26、page21、lo12_add、lo12_ldst、abs64
+pub import basalt.mc.machine.{Reloc, RelocKind};
 
 pub const Label = u32;
 const FixKind = enum { b26, b19, b14, adr21 };

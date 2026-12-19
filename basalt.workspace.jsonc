@@ -24,6 +24,7 @@
     "selfhost/cinterop",
     "selfhost/bir",
     "selfhost/abi",
+    "selfhost/mc",
     "selfhost/x64",
     "selfhost/a64",
     "selfhost/link",

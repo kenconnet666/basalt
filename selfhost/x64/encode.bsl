@@ -117,10 +117,8 @@ pub const Mem = struct {
     }
 };
 
-// 重定位：pc32 是 S + A - P（rip 相对的数据），plt32 同（调用），abs64 是 S + A（数据里的地址），
-// tpoff32 是 S + A - TP（Linux 的 local-exec 线程局部变量），secrel32 是相对节开头（Windows 的线程局部变量、调试信息）
-pub const RelocKind = enum { pc32, plt32, abs64, tpoff32, secrel32 };
-pub const Reloc = struct { offset: u32, symbol: u32, kind: RelocKind, addend: i64 };
+// 重定位的种类和各架构共用（basalt.mc.machine）：x86-64 用 pc32、plt32、abs64、tpoff32、secrel32
+pub import basalt.mc.machine.{Reloc, RelocKind};
 
 pub const Label = u32;
 const Fixup = struct { at: u32, label: Label }; // at：rel32 字段的位置（跳到 label 的相对位移，相对字段后面）

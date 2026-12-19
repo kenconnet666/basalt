@@ -9,6 +9,7 @@
     "basalt.abi": { "path": "../abi" },
     "basalt.bir": { "path": "../bir" },
     "basalt.front": { "path": "../front" },
+    "basalt.mc": { "path": "../mc" },
     "basalt.platform": { "path": "../platform" },
     "basalt.x64": { "path": "../x64" },
   },

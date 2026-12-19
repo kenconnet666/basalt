@@ -35,7 +35,7 @@ import std.core.time;
 import basalt.cinterop.cheader;
 import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
-import basalt.x64.object as x64object;
+import basalt.mc.object as x64object;
 import basalt.x64.unit as x64unit;
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
@@ -1089,7 +1089,7 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
     const path = work.w.prog.units.items[unit].path;
     var xarena = mem.Arena.init(work.a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
+    var xmod = x64object.Module.init(&xarena, .x86_64, opts.target.os == .windows);
     var count: u32 = 0;
     var why: []const u8 = "";
     work.tr.begin(al, "emit x64", "");
@@ -1136,7 +1136,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // 自己的后端：收得了的函数机器码进 xmod，LLVM 那边只留声明（emit.define）
     var xarena = mem.Arena.init(a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, opts.target.os == .windows);
+    var xmod = x64object.Module.init(&xarena, .x86_64, opts.target.os == .windows);
     var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .export_all = work.x64 and opts.release });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");

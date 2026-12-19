@@ -8,5 +8,6 @@ pub import .lower;
 pub import .narrow;
 pub import .print;
 pub import .remap;
+pub import .scalarize;
 pub import .thread;
 pub import .verify;
