@@ -25,7 +25,7 @@ tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
   codegen/     函数体生成的回归（check.py）：样例按 debug、release 编、跑，核对输出、panic 位置、错误追踪、调试器的变量、IR 的要点、模块的增量缓存
-tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，build_llvm.sh / pack_llvm.sh 从 fork 编、打工具链的包）、
+tools/         toolchain/（toolchain.ps1 / .sh 校验、解开固定版本的工具链（Windows 用本地的包，不联网），seed.ps1 / .sh 种子，unlock_exe.cmake，build_llvm.sh / pack_llvm.sh 从 fork 编、打工具链的包）、
                check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash）、bench/（coroutines：有栈协程的对照程序）
@@ -57,7 +57,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ## 2. 工具链
 
-- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 下载、校验、解开自己从 fork 编的包（llvm-mingw 20261202 的脚本编的，
+- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 校验、解开本地的包（`-Zip` 或 `BASALT_TOOLCHAIN_ZIP`，不联网）——自己从 fork 编的包（llvm-mingw 20261202 的脚本编的，
   kenconnet666/llvm-project 的 releases，装成 `%LOCALAPPDATA%\basalt\toolchain\basalt-llvm-23.1.7-2`，`BASALT_TOOLCHAIN_DIR` 能改）：clang、lld、带 Python 的 lldb、
   全部目标的 `libLLVM-23.dll`、`libclang.dll`、mingw-w64，还有薄层要的头文件、静态库、导入库、CMake 包，`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
 - **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
