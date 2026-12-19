@@ -134,11 +134,16 @@ fn edge(self: *Sel, e: ir.Edge) void {
 }
 
 // 一个值放在哪：分到的寄存器，或者槽里的一段字节；常量、局部变量的存储（值是地址，现算）不占地方
-const Place2 = union(enum) { none, reg: Reg, regs: [2]Reg, xmm: Xmm, mem: struct { at: i32, len: i32 } };
+// half：成对的值只有第一格在寄存器里（select.ptr_only），第二格在槽里（at 起 8 个字节）
+const Place2 = union(enum) { none, reg: Reg, regs: [2]Reg, half: struct { reg: Reg, at: i32 }, xmm: Xmm, mem: struct { at: i32, len: i32 } };
 
 fn place_of(self: *Sel, id: ir.Id) Place2 {
     if (self.xreg_of(id)) |x| return .{ .xmm = x };
-    if (self.reg_of(id)) |r| return if (self.regs2[id]) |r2| .{ .regs = .{ r, r2 } } else .{ .reg = r };
+    if (self.reg_of(id)) |r| {
+        if (self.regs2[id]) |r2| return .{ .regs = .{ r, r2 } };
+        if (self.kinds[id] == .pair) return .{ .half = .{ .reg = r, .at = self.slots[id] + 8 } };
+        return .{ .reg = r };
+    }
     if (self.const_of(id) != null or self.kinds[id] == .frame or self.slots[id] == 0) return .none;
     const k = self.kinds[id];
     const len: i32 = if (k == .agg) #max(k.agg.size, 1) as i32 else (Sel.bytes(k) as i32);
@@ -152,8 +157,9 @@ fn overlaps(self: *Sel, dst: ir.Id, src: ir.Id) bool {
     return switch (a) {
         .reg => |r| holds(b, r),
         .regs => |rs| holds(b, rs[0]) or holds(b, rs[1]),
+        .half => |h| holds(b, h.reg) or in_mem(b, h.at, 8),
         .xmm => |x| b == .xmm and b.xmm == x,
-        .mem => |m| b == .mem and m.at < b.mem.at + b.mem.len and b.mem.at < m.at + m.len,
+        .mem => |m| in_mem(b, m.at, m.len),
         .none => false,
     };
 }
@@ -163,6 +169,16 @@ fn holds(p: Place2, r: Reg) bool {
     return switch (p) {
         .reg => |x| x == r,
         .regs => |xs| xs[0] == r or xs[1] == r,
+        .half => |h| h.reg == r,
+        else => false,
+    };
+}
+
+// p 在槽里的那段和 [at, at + len) 有重叠
+fn in_mem(p: Place2, at: i32, len: i32) bool {
+    return switch (p) {
+        .mem => |m| at < m.at + m.len and m.at < at + len,
+        .half => |h| at < h.at + 8 and h.at < at + len,
         else => false,
     };
 }
@@ -174,6 +190,7 @@ fn same_place(self: *Sel, dst: ir.Id, src: ir.Id) bool {
     return switch (a) {
         .reg => |r| b == .reg and b.reg == r,
         .regs => |rs| b == .regs and b.regs[0] == rs[0] and b.regs[1] == rs[1],
+        .half => |h| b == .half and b.half.reg == h.reg and b.half.at == h.at,
         .xmm => |x| b == .xmm and b.xmm == x,
         .mem => |m| b == .mem and b.mem.at == m.at and b.mem.len == m.len,
         .none => false,

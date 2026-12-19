@@ -45,6 +45,10 @@ pub fn allocate(R: type, a: mem.Allocator, f: *const ir.Function, order: []const
     const before = mem.alloc(a, u32, pos + 1);
     before[0] = 0;
     for c, i in clob.items, [0..) { before[i + 1] = before[i] + (if (c) 1 else 0) as u32; }
+    // 每个值的代价：定义和各处用到的权重之和，循环里每深一层乘 8（让位时按代价 / 区间长度挑最小的，见线性扫描）
+    const weight = loop_weights(a, f);
+    const cost = mem.alloc(a, u64, n);
+    for *c in cost { c.* = 0; }
     // 每个块：用到的（在本块定义以前用的）、定义的
     const uses = bitsets(a, nb, words);
     const defs = bitsets(a, nb, words);
@@ -60,21 +64,28 @@ pub fn allocate(R: type, a: mem.Allocator, f: *const ir.Function, order: []const
     }
     for b in order {
         const blk = f.blocks.items[b];
-        for p in blk.params.items { set(defs[b], p); }
+        const w = weight[b];
+        for p in blk.params.items {
+            set(defs[b], p);
+            cost[p] += w;
+        }
         for id in blk.body.items {
             ops.clear();
             ir.value_operands(f, id, &ops, a);
             for o in ops.items {
                 if (!has(defs[b], o)) set(uses[b], o);
                 last[o] = #max(last[o], def_pos[id]);
+                cost[o] += w;
             }
             set(defs[b], id);
+            cost[id] += w;
         }
         ops.clear();
         ir.term_operands(blk.end, &ops, a);
         for o in ops.items {
             if (!has(defs[b], o)) set(uses[b], o);
             last[o] = #max(last[o], end[b]);
+            cost[o] += w;
         }
     }
     // 活跃：倒着迭代到不变（出 = 各后继的进；进 = 用到的 ∪ (出 − 定义的)）
@@ -184,18 +195,77 @@ pub fn allocate(R: type, a: mem.Allocator, f: *const ir.Function, order: []const
             regs[v] = r;
             if (!used.items.contains(r)) used.push(r);
             insert_by_end(&active, v, last);
-        } else if (active.items.len != 0 and last[active.items[active.items.len - 1]] > last[v] and width[active.items[active.items.len - 1]] == 1 and
-            (clean or !caller_saved.contains(regs[active.items[active.items.len - 1]].!)))
-        {
-            // 结尾最远的那个（一个格的）让出来（回到槽里）
-            const spill = active.pop().!;
-            regs[v] = regs[spill];
-            regs[spill] = null;
-            insert_by_end(&active, v, last);
+        } else {
+            // 没有空的：活跃的（一个格的、寄存器 v 能用的）里代价 / 区间长度最小的那个比 v 小，就让它让出来（回到槽里）——
+            // 不再一律让结尾最远的：活在整个函数里的形参在内层循环里用得最多，常被循环变量挤掉
+            var pick: usize = active.items.len;
+            var best = density(cost, first, last, v);
+            for x, ai in active.items, [0..) {
+                if (width[x] != 1) continue;
+                if (!clean and caller_saved.contains(regs[x].!)) continue;
+                const d = density(cost, first, last, x);
+                if (d < best) {
+                    best = d;
+                    pick = ai;
+                }
+            }
+            if (pick < active.items.len) {
+                const spill = active.remove(pick);
+                regs[v] = regs[spill];
+                regs[spill] = null;
+                insert_by_end(&active, v, last);
+            }
         }
     }
     pair_pass(a, cand.items, width, first, last, pool, regs, regs2, &used);
     return .{ .regs, .regs2, .used = used.to_owned_slice() };
+}
+
+// 代价 / 区间长度（放大 1024 倍的整数）
+fn density(cost: []const u64, first: []const u32, last: []const u32, v: ir.Id) u64 {
+    return cost[v] * 1024 / ((last[v] - first[v]) as u64 + 1);
+}
+
+// 每个块的权重：在几层循环里（回边按 latch 认，循环的块从 latch 倒着找到开头），每层乘 8，至多 8^4
+fn loop_weights(a: mem.Allocator, f: *const ir.Function) []u64 {
+    const nb = f.blocks.items.len;
+    const depth = mem.alloc(a, u32, nb);
+    for *d in depth { d.* = 0; }
+    const preds = mem.alloc(a, RawList(ir.Id), nb);
+    for *p in preds { p.* = .{}; }
+    for blk, b in f.blocks.items, [0..) {
+        var it = ir.successors(blk.end);
+        while (it.next()) |t| preds[t].push(a, b);
+    }
+    const inloop = mem.alloc(a, bool, nb);
+    var work = RawList(ir.Id){};
+    defer work.deinit(a);
+    for blk, q in f.blocks.items, [0..) {
+        const h: ir.Id = switch (blk.end) {
+            .jump => |e| if (e.latch != null) e.target else continue,
+            .branch => |br| if (br.yes.latch != null) br.yes.target else if (br.no.latch != null) br.no.target else continue,
+            else => continue,
+        };
+        for *x in inloop { x.* = false; }
+        inloop[h] = true;
+        if (!inloop[q]) {
+            inloop[q] = true;
+            work.push(a, q);
+        }
+        while (work.pop()) |x| {
+            for p in preds[x].items {
+                if (inloop[p]) continue;
+                inloop[p] = true;
+                work.push(a, p);
+            }
+        }
+        for x, b in inloop, [0..) {
+            if (x) depth[b] += 1;
+        }
+    }
+    const out = mem.alloc(a, u64, nb);
+    for d, b in depth, [0..) { out[b] = (1 as u64) << #trunc(u6, 3 * #min(d, 4)); }
+    return out;
 }
 
 // 只是把一个值换个类型、换个名字的指令：给出源（同 select 里 copy 的那些；select 也拿它让 pair、agg 和源共用槽）

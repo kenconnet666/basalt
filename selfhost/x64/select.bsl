@@ -332,13 +332,14 @@ pub const Sel = struct {
             const kinds = self.kinds;
             const consts = self.consts;
             const pairs = self.pairs_in_regs(taken);
+            const ptr_only = self.ptr_only(pairs); // 只读第一格（指针）的切片：只给第一格分寄存器，和单格的一起分
             // 被调用方保存的：Windows 上还有 rsi、rdi（System V 上它们是传参的，调用方保存）；排在后面，先分 rbx、r12～r15。
             // 调用方保存的（System V 上的 rsi、rdi，两边的 r8、r9：选指令只在调用、原子、宽整数、#asm 里用它们）给区间里
             // 不碰会写掉它们的指令的值（clobbers）
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
             const caller_saved: []const Reg = if (self.env.windows) &.{ .r8, .r9 } else &.{ .rsi, .rdi, .r8, .r9 };
             const clob = self.clobbers(al);
-            const ra = regalloc.allocate(Reg, al, f, order, pool, caller_saved, clob, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
+            const ra = regalloc.allocate(Reg, al, f, order, pool, caller_saved, clob, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) (if (ptr_only[id]) 1 else 2) else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
             self.realign = self.frame_alignment();
@@ -1033,6 +1034,37 @@ pub const Sel = struct {
                 out[i] = false;
                 out[from] = false;
             }
+        }
+        return out;
+    }
+
+    // 能分寄存器的成对的值里第二格（长度、标志）从来不单独读的：只用第一格的读（.ptr、不查下标的地址的基址）。
+    // 这样的只给第一格分寄存器（当一个格的值和单格的一起线性扫描，不再排在后面、常常分不到），第二格留在槽里
+    fn ptr_only(self: *Sel, pairs: []const bool) []bool {
+        const al = self.arena.allocator();
+        const n = self.f.values.items.len;
+        const out = mem.alloc(al, bool, n);
+        for i in [0..n) { out[i] = pairs[i] and self.f.values.items[i].ty.data == .slice; }
+        var ops = RawList(ir.Id){};
+        defer ops.deinit(al);
+        for blk in self.f.blocks.items {
+            for id in blk.body.items {
+                const op = self.f.values.items[id].op;
+                ops.clear();
+                ir.value_operands(self.f, id, &ops, al);
+                for o in ops.items {
+                    if (!out[o]) continue;
+                    const first_only = switch (op) {
+                        .ptr => true,
+                        .address => |loc| (if (loc.base is .value b) b == o else false) and (loc.index == null or loc.index.! != o) and !(loc.index != null and loc.checked and self.env.checks),
+                        else => false,
+                    };
+                    if (!first_only) out[o] = false;
+                }
+            }
+            ops.clear();
+            ir.term_operands(blk.end, &ops, al);
+            for o in ops.items { out[o] = false; }
         }
         return out;
     }
