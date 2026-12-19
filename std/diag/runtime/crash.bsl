@@ -218,10 +218,11 @@ const addr_offset: usize = if (darwin) 24 else if (word == 8) 16 else 12;
 // ucontext 里出事时的寄存器（字节偏移，-1 是没有）：sp、pc、帧指针、返回地址寄存器；kind 是按帧指针怎么往回走：
 //   above：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i686；32 位 ARM 的 ARM 状态下 LLVM 的 r11 也是）
 //   below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
-//   backchain：PPC64 的回链——0(sp) 是上一帧的栈顶，返回地址存在上一帧的 16(sp)；出事时常在入口，先看 LR
-//   none：不按帧指针走（s390x、MIPS：只靠展开器）
+//   backchain：回链——0(sp) 是上一帧的栈顶，返回地址存在上一帧里第 ra_slot 个字（PPC64 的 16(sp)、s390x 的 r14 那格 112(sp)）；
+//     出事时常在入口，先看 LR（s390x 的 r14）
+//   none：不按帧指针走（MIPS：只靠展开器）
 const Walk = enum { above, below, backchain, none };
-const Regs = struct { sp: isize, pc: isize = -1, fp: isize = -1, lr: isize = -1, walk: Walk = .none };
+const Regs = struct { sp: isize, pc: isize = -1, fp: isize = -1, lr: isize = -1, walk: Walk = .none, ra_slot: usize = 2, align: usize = 16 };
 // Linux：uc_flags、uc_link、uc_stack 以后，x86_64 这类直接是 mcontext；AArch64 这类先有 128 字节的掩码区，mcontext 再按 16 对齐
 const regs: Regs = if (darwin and builtin.arch == "aarch64") .{ .sp = 264, .pc = 272, .fp = 248, .walk = .above } // 经 uc_mcontext 指针
 else if (darwin) .{ .sp = 72, .pc = 144, .fp = 64, .walk = .above } // 经 uc_mcontext 指针（__es 16 字节，再是 __ss）
@@ -230,7 +231,8 @@ else if (builtin.arch == "aarch64") .{ .sp = 176 + 256, .pc = 176 + 264, .fp = 1
 else if (builtin.arch == "riscv64") .{ .sp = 176 + 2 * 8, .pc = 176, .fp = 176 + 8 * 8, .walk = .below } // pc、x1..x31：sp 是 x2、s0 是 x8
 else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp = 176 + 8 + 22 * 8, .walk = .below } // pc、r0..r31：sp 是 r3、fp 是 r22
 else if (builtin.arch == "powerpc64le") .{ .sp = 168 + 64 + 8, .pc = 168 + 64 + 32 * 8, .fp = 168 + 64 + 8, .lr = 168 + 64 + 36 * 8, .walk = .backchain } // gp_regs：r1、NIP、LNK
-else if (builtin.arch == "s390x") .{ .sp = 40 + 16 + 15 * 8 } // psw 以后 r0..r15：r15 是 sp
+// s390x：psw（mask、addr）以后 r0..r15：r15 是 sp、r14 是返回地址；fp 给 r1（栈溢出常出在序言里存回链那条：r15 已经减了、r1 还是调用方的栈顶）
+else if (builtin.arch == "s390x") .{ .sp = 40 + 16 + 15 * 8, .pc = 40 + 8, .fp = 40 + 16 + 1 * 8, .lr = 40 + 16 + 14 * 8, .walk = .backchain, .ra_slot = 14, .align = 8 }
 else if (mips) .{ .sp = 40 + 29 * 8 } // r0..r31：$29 是 sp
 else if (builtin.arch == "armv7") .{ .sp = 20 + 12 + 13 * 4, .pc = 20 + 12 + 15 * 4, .fp = 20 + 12 + 11 * 4, .lr = 20 + 12 + 14 * 4, .walk = .above } // trap_no、error_code、oldmask，r0..r15
 else if (builtin.arch == "i686") .{ .sp = 20 + 7 * 4, .pc = 20 + 14 * 4, .fp = 20 + 6 * 4, .walk = .above } // gs fs es ds edi esi ebp esp … eip
@@ -285,7 +287,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
         var crossed = false;
         for pc in pcs[0..n] { crossed = crossed or pc -% 1 == fault; }
         if (!crossed) {
-            const m = walk_frames(uc, &pcs);
+            const m = walk_frames(uc, &pcs, addr);
             if (m != 0) n = m;
         }
     }
@@ -295,8 +297,13 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
 
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
 // 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）
-fn walk_frames(uc: *anyopaque, pcs: []usize) u32 {
+fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
     var fp = read_reg(uc, regs.fp);
+    // s390x：不是序言里出的事时，从自己这一帧的回链起（0(r15) 是调用方的栈顶）
+    if (builtin.arch == "s390x") {
+        const sp = read_reg(uc, regs.sp);
+        if (!(addr +% 4096 > sp and addr < sp +% 4096) and sp != 0) fp = #ptr_from_int(*const usize, sp).*;
+    }
     var n: u32 = 0;
     pcs[n] = read_reg(uc, regs.pc) + 1; // 同返回地址的写法（符号化统一减一）
     n += 1;
@@ -307,10 +314,10 @@ fn walk_frames(uc: *anyopaque, pcs: []usize) u32 {
             pcs[n] = lr;
             n += 1;
         }
-        while (n < pcs.len and fp != 0 and (fp & 15) == 0) {
+        while (n < pcs.len and fp != 0 and (fp & (regs.align - 1)) == 0) {
             const next = #ptr_from_int(*const usize, fp).*;
             if (next <= fp or next - fp > far) break;
-            const ra = #ptr_from_int([*]const usize, next)[2];
+            const ra = #ptr_from_int([*]const usize, next)[regs.ra_slot];
             if (ra == 0) break;
             pcs[n] = ra;
             n += 1;

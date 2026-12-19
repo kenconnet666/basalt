@@ -19,7 +19,6 @@ pub const Sys = enum(usize) {
     getpid = 39,
     socket = 41,
     connect = 42,
-    accept = 43,
     sendto = 44,
     recvfrom = 45,
     bind = 49,

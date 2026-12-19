@@ -1,5 +1,5 @@
 //! 系统调用号：新架构共用的那套（内核的 include/uapi/asm-generic/unistd.h：aarch64、riscv64、loongarch64……）；x86_64 的在
-//! syscalls.x86_64.bsl。只列各架构都有的（open、poll、dup2、mkdir、renameat 这些老的用 openat、ppoll、dup3、mkdirat、renameat2 代替）
+//! syscalls.x86_64.bsl。只列各架构都有的（open、poll、dup2、mkdir、renameat、accept 这些老的用 openat、ppoll、dup3、mkdirat、renameat2、accept4 代替）
 
 pub const Sys = enum(usize) {
     getcwd = 17,
@@ -49,7 +49,6 @@ pub const Sys = enum(usize) {
     socketpair = 199,
     bind = 200,
     listen = 201,
-    accept = 202,
     connect = 203,
     getsockname = 204,
     sendto = 206,

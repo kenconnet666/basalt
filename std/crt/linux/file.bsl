@@ -222,7 +222,7 @@ export fn readdir(d: *Dir) ?[*]u8 {
         d.len = n as usize;
     }
     const entry: [*]u8 = #ptr_from_int([*]u8, #int_from_ptr(&d.buf) + d.pos);
-    d.pos += (entry[16] as usize) | (entry[17] as usize) << 8; // d_reclen
+    d.pos += #ptr_from_int(*const u16, #int_from_ptr(entry) + 16).* as usize; // d_reclen（本机字节序：s390x 是大端；记录按 8 对齐）
     return entry;
 }
 

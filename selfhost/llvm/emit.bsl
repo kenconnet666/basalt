@@ -1725,6 +1725,8 @@ pub const Emitter = struct {
             // 帧指针和返回地址（同 clang 在 aarch64 上的默认）
             self.str_attr(f, "frame-pointer", "non-leaf");
         }
+        // s390x 的 Linux：留 back chain（不链 C 库时的栈回溯顺着它走，std/crt/linux/unwind.bsl）
+        if (self.opts.platform.arch == .s390x and self.opts.platform.os == .linux) self.str_attr(f, "backchain", "");
         if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");
         if (self.opts.sanitize == 2) self.fn_attr(f, "sanitize_thread");
     }
