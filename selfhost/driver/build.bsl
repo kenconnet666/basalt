@@ -1136,6 +1136,7 @@ fn own_machine(t: platform.Target) Machine {
 }
 
 fn own_backend(opts: Options) bool {
+    if (opts.target.arch == .aarch64 and opts.release) return false; // AArch64 的还在做（plan ⑨）：release 档按函数混用时 export_all 留下别的系统的死函数，先只开 debug 档
     return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and own_target(opts.target) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
