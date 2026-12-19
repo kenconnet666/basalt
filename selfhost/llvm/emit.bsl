@@ -1193,8 +1193,9 @@ pub const Emitter = struct {
         if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
         // 本模块定义的按偏好对齐放（同 C 的编译器对变量：i386 上 u64 / f64 的 ABI 对齐是 4、变量按 8，8 字节的原子才不会跨开）；
-        // extern 的是别处定义的，只按 ABI 对齐假设。@align(64) 照写的来
-        const natural = if (g.is_extern) self.align_of(t) else self.api.preferred_alignment_of_type(self.dl, self.mem_type(t));
+        // 别处定义的（extern 的、别的模块的）只按 ABI 对齐假设：别的模块可能由自己的后端出（按 ABI 对齐放），AArch64 的
+        // 读写的低 12 位重定位要求按访问的宽度对齐，多假设了链接不过。@align(64) 照写的来
+        const natural = if (g.is_extern or !defines) self.align_of(t) else self.api.preferred_alignment_of_type(self.dl, self.mem_type(t));
         self.api.set_alignment(gv, #max(natural, g.align));
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
         self.globals.put(self.a, g, gv);
