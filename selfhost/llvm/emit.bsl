@@ -96,6 +96,8 @@ pub const Ext = struct {
     time_trace_write: *fn ([*:0]const u8) i32,
     // 进程内的 lld（argc, argv, 输出, 还能不能再调 → 退出码，-1 是库里没编进 lld）；旧的薄层没有这个函数时是 null
     lld_link: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32,
+    // 进程内的 clang（argc, argv, 输出 → 退出码，-1 是库里没编进 clang；native/clang.cpp）；旧的薄层没有这个函数时是 null
+    clang_main: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32,
 
     fn load(lib: sys.Library) !Ext {
         return .{
@@ -112,6 +114,7 @@ pub const Ext = struct {
             .hot_make_patch = try llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch"),
             .diagnostics = try llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?ErrorSink, ?*anyopaque) void, "bs_llvm_diagnostics"),
             .lld_link = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
+            .clang_main = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32, "bs_clang_main"),
             .time_trace_begin = try llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin"),
             .time_trace_scope_begin = try llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin"),
             .time_trace_scope_end = try llvm.need(&lib, *fn () void, "bs_time_trace_scope_end"),

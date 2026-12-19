@@ -1557,6 +1557,52 @@ fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, 
     return run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}") }, "linking");
 }
 
+// 进程内的 clang（薄层的 bs_clang_main；用户 2026-12-19 定 clang 整个进程内）：工具链的 clang 的命令都在这个进程里跑——
+// cc1 在本进程里，经驱动的链接转给进程内的 lld（native/clang.cpp）。薄层载一次就留着（同 emit.Llvm），先登记目标（clang 不自己登记）。
+// 不是 clang 的命令、库里没有 clang、或者 BASALT_CLANG_PROCESS 设了（对比着量、出问题时的退路）给 null（调的人起进程）
+var clang_lock: sync.Mutex = .{};
+var clang_llvm: ?emit.Llvm = null;
+var clang_missing: bool = false;
+
+// 薄层的 bs_clang_main（第一次调时载薄层、登记目标）；没有时 null
+fn clang_entry() ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32 {
+    var g = clang_lock.lock();
+    defer g.deinit();
+    if (clang_missing) return null;
+    if (clang_llvm == null) {
+        clang_llvm = emit.Llvm.open(heap.gpa()) catch {
+            clang_missing = true;
+            return null;
+        };
+        target.init(&clang_llvm.!.api);
+    }
+    if (clang_llvm.!.ext.clang_main == null) clang_missing = true;
+    return clang_llvm.!.ext.clang_main;
+}
+
+fn clang_in_process(al: mem.Allocator, argv: []const []const u8, what: []const u8) ?bool {
+    var stem = io.path.file_name(argv[0]);
+    if (stem.ends_with(".exe")) stem = stem[0 .. stem.len - 4];
+    if (stem != "clang" and stem != "clang++") return null;
+    if (process.env_var(al, "BASALT_CLANG_PROCESS") catch null) |v| {
+        if (v.len != 0) return null;
+    }
+    const f = clang_entry() ?? return null;
+    var args = List([*:0]const u8).init(al);
+    defer args.deinit();
+    for x in argv { args.push(c.dupe_z(al, x).ptr); }
+    var out: ?[*:0]u8 = null;
+    defer clang_llvm.!.ext.free(out);
+    const code = f(args.items.len as i32, args.items.ptr, &out);
+    if (code == -1 and out == null) { // 库里没编进 clang
+        clang_missing = true;
+        return null;
+    }
+    if (code == 0) return true;
+    io.eprintln($"error: {what} failed:\n{if (out) |o| c.span(o) else ""}");
+    return false;
+}
+
 // 进程内的 lld（薄层的 bs_lld_link）：这个进程已经载着 LLVM 时省掉起 lld 进程、再载一遍 LLVM（约 0.19 s）。
 // lld 有全局状态：同时只链一个（锁）；崩过一次（can_run_again 是 0）以后这个进程不再用。库里没有 lld、或者
 // BASALT_LLD_PROCESS 设了（对比着量、进程内的 lld 出问题时的退路）给 null（调的人起进程）
@@ -2150,6 +2196,7 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
         io.eprintln($"error: {what} needs {no_clang}");
         return false;
     }
+    if (clang_in_process(al, argv, what)) |ok| return ok;
     var res = process.run(io.blocking(), al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch |err| {
         io.eprintln($"error: {what}: can't run {argv[0]} ({err})");
         return false;
