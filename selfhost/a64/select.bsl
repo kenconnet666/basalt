@@ -11,6 +11,7 @@ import std.core.fmt;
 import std.core.collections.{ArenaList, RawList};
 import std.core.io.{BytesWriter};
 import basalt.bir.ir;
+import basalt.bir.scalarize;
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
@@ -69,7 +70,8 @@ const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
 const edge_temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 }; // 块的边上搬实参用的
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
-pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
+pub fn function(arena: *mem.Arena, env: Env, f0: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
+    const f = scalarize.run(arena.allocator(), f0) ?? f0; // 向量的运算拆成分量（bir/scalarize.bsl，同 x64）
     var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .panics = arena.list(Panic), .rows = arena.list(Line) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
@@ -153,6 +155,7 @@ const Sel = struct {
     stack: u32 = 0,
     epilogue: u32 = 0,
     last_line: u32 = 0,
+    cur_op: []const u8 = "", // 正在选的值的运算（退回 LLVM 的原因里带上，量覆盖时看得出是哪种）
 
     fn no(self: *Sel, why: []const u8) anyerror {
         self.why.* = why;
@@ -800,6 +803,25 @@ const Sel = struct {
         self.put2(id, .x9, .x10);
     }
 
+    // 切片的 == / !=（同 x64 和 ops.str_equal）：长度一样再调 memcmp 按字节比
+    fn cmp_slices(self: *Sel, id: ir.Id, x: ir.Compare) !void {
+        if (x.op != .eq and x.op != .ne) return self.no("a64: slice ordering");
+        const done = self.a.label();
+        self.get_cell(.x2, x.lhs, 1);
+        self.get_cell(.x3, x.rhs, 1);
+        self.a.mov_imm(.x, .x9, 0);
+        self.a.cmp_rr(.x, .x2, .x3);
+        self.a.b_cond(.ne, done);
+        self.get_cell(.x0, x.lhs, 0);
+        self.get_cell(.x1, x.rhs, 0);
+        self.a.bl_symbol(self.env.module.symbol("memcmp"));
+        self.a.cmp_rr(.w, .x0, .zr);
+        self.a.cset(.x, .x9, .eq);
+        self.a.bind(done);
+        if (x.op == .ne and !self.a.eor_imm(.x, .x9, .x9, 1)) unreachable;
+        self.put(id, .x9);
+    }
+
     // 比较（一边可以是 64 位以内的：按自己的符号扩开）：== / != 看两半异或以后或起来是不是 0；
     // 大小按 128 位的减法（subs、sbcs）的标志，> 和 <= 换两边
     fn cmp_wide(self: *Sel, id: ir.Id, x: ir.Compare) !void {
@@ -959,13 +981,14 @@ const Sel = struct {
     // 整数的操作数（浮点的、没有值的给 error.unsupported）
     fn int_of(self: *Sel, id: ir.Id) !Int {
         const k = self.kinds[id] ?? return self.no("a64: operand without a value");
-        return switch (k) {
-            .int => |i| i,
-            .float => self.no("a64: float where an integer is expected"),
-            .pair => self.no("a64: pair where an integer is expected"),
-            .agg => self.no("a64: aggregate where an integer is expected"),
-            .wide => self.no("a64: 128-bit integer where a 64-bit one is expected"),
+        const what = switch (k) {
+            .int => |i| return i,
+            .float => "float",
+            .pair => "pair",
+            .agg => "aggregate",
+            .wide => "128-bit integer",
         };
+        return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: {what} where an integer is expected ({self.cur_op})"));
     }
 
     // r 的低 bits 位扩展回 64 位（截断：回绕的运算、移位以后）
@@ -1041,6 +1064,7 @@ const Sel = struct {
 
     fn value(self: *Sel, id: ir.Id) !void {
         const v = &self.f.values.items[id];
+        self.cur_op = #tag_name(v.op);
         self.mark(v.span);
         switch (v.op) {
             .int => |x| {
@@ -1160,6 +1184,22 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .iface => |it| { // 接口值：（上下文, 函数表）；表由 mc.data 建（同 x64）
+                self.get(.x9, it.context);
+                self.put_cell(id, 0, .x9);
+                self.a.address_of(.x9, data.iface_table(self.cx(), it.table, it.slots), 0);
+                self.put_cell(id, 1, .x9);
+            },
+            .error_text => |x| { // 错误名：表里第 code 项（一项 16 字节：指针、长度；同 x64）
+                self.get(.x10, x);
+                self.a.address_of(.x9, data.error_slices(self.cx()), 0);
+                self.a.add_shifted(.x, .x9, .x9, .x10, .lsl, 4);
+                for c in [0..2) {
+                    if (!self.a.load(.x, .x11, .x9, (c * 8) as i64)) unreachable;
+                    self.put_cell(id, c as u32, .x11);
+                }
+            },
+            .enum_name => |x| try self.enum_name(id, x),
             .fn_ref => |fd| { // 函数当 *fn 的值：按 C 约定的入口（两边传法不一样时是转接函数 名字.cfn，Env.fn_pointer）
                 const sig = ir.callback(v.ty) ?? return self.no("a64: fn_ref type");
                 self.a.address_of(.x9, self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0);
@@ -1224,7 +1264,7 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .static_slice => |arr| { // 常量数组当切片：（地址, 长度）；收不了的常量请 LLVM 那边建（同 x64）
-                const sym = data.const_array(.{ .env = &self.env, .arena = self.arena }, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
+                const sym = data.const_array(self.cx(), arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
                 self.a.address_of(.x9, sym, 0);
                 self.put_cell(id, 0, .x9);
                 self.a.mov_imm(.x, .x9, arr.ty.data.array.len);
@@ -1335,9 +1375,9 @@ const Sel = struct {
                     self.store_from(fv, .sp, (self.cells[id] as i64) + (off as i64));
                 }
             },
-            .array => |items| {
-                if (v.ty.data != .array) return self.no("a64: array of a non-array type");
-                const es = self.size_of(v.ty.data.array.elem);
+            .array => |items| { // 数组、向量（scalarize 拼回来的）的值
+                const el = elems_of(v.ty) ?? return self.no("a64: array of a non-array type");
+                const es = self.size_of(el.elem);
                 for x, i in items, [0..) {
                     if (self.kinds[x] == null) continue;
                     self.store_from(x, .sp, (self.cells[id] as i64) + ((i * es) as i64));
@@ -1350,20 +1390,21 @@ const Sel = struct {
                 const off = types.field_offset(self.env.layout, bt.data.struct_, x.index);
                 self.load_into(id, .sp, (self.cells[x.base] as i64) + (off as i64));
             },
-            .array_item => |x| { // 数组的值里的第 i 个：debug 档查下标
+            .array_item => |x| { // 数组、向量的值里的第 i 个：debug 档查下标
                 const bt = self.f.values.items[x.base].ty;
-                if (self.kinds[x.base].! != .agg or bt.data != .array) return self.no("a64: element of a non-array value");
+                const el = elems_of(bt) ?? return self.no("a64: element of a non-array value");
+                if (self.kinds[x.base].! != .agg) return self.no("a64: element of a non-aggregate value");
                 self.addr_into(.x9, .sp, self.cells[x.base] as i64);
                 self.get(.x10, x.index);
                 if (x.checked and self.env.checks) {
-                    self.a.mov_imm(.x, .x17, bt.data.array.len);
+                    self.a.mov_imm(.x, .x17, el.len);
                     self.a.cmp_rr(.x, .x10, .x17);
                     self.a.mov_rr(.x, .x16, .x10);
                     const l = self.a.label();
                     self.panics.push(.{ .label = l, .kind = .index, .msg = "", .span = v.span });
                     self.a.b_cond(.hs, l);
                 }
-                self.scaled_add(.x9, .x10, self.size_of(bt.data.array.elem));
+                self.scaled_add(.x9, .x10, self.size_of(el.elem));
                 if (self.kinds[id] == null) return;
                 self.load_into(id, .x9, 0);
             },
@@ -1403,9 +1444,10 @@ const Sel = struct {
                     self.put(id, .x9);
                     return;
                 }
+                if (self.is_wide(x.lhs) or self.is_wide(x.rhs)) return self.cmp_wide(id, x);
+                if (self.pair_of(x.lhs) != null and self.f.values.items[x.lhs].ty.data == .slice) return self.cmp_slices(id, x);
                 const k = try self.int_of(x.lhs);
                 self.get(.x9, x.lhs);
-                if (self.is_wide(x.lhs) or self.is_wide(x.rhs)) return self.cmp_wide(id, x);
                 self.get(.x10, x.rhs);
                 self.a.cmp_rr(.x, .x9, .x10);
                 const c: Cond = switch (x.op) {
@@ -1589,7 +1631,32 @@ const Sel = struct {
                 }
                 self.scaled_add(.x9, .x10, self.size_of(elem));
             },
-            else => return self.no("a64: address base"),
+            .variant => |vb| { // 联合（的存储）里第 index 个变体的载荷：debug 档查它是不是现在的（同 x64）
+                const t = self.f.values.items[vb.parent].ty;
+                if (t.data != .union_) return self.no("a64: variant base of a non-union");
+                elem = t.data.union_.variants.items[vb.index].payload;
+                self.get(.x9, vb.parent);
+                if (loc.checked and self.env.checks) {
+                    const tt = t.data.union_.tag ?? return self.no("a64: checked variant of an untagged union");
+                    self.load_bytes(.x10, .x9, 0, self.size_of(tt), false);
+                    self.a.mov_imm(.x, .x11, self.tag_value(tt, vb.index, true));
+                    self.a.cmp_rr(.x, .x10, .x11);
+                    self.a.b_cond(.ne, self.panic_label("read a union variant that isn't the active one", span));
+                }
+                self.addr_into(.x9, .x9, types.union_payload_offset(self.env.layout, t) as i64);
+            },
+            .optional => |b| { // 可选值（的存储）里的载荷：checked 时两档都查有没有（同 x64）
+                const t = self.f.values.items[b].ty;
+                const payload = t.data.optional;
+                if (payload.data == .pointer) return self.no("a64: optional pointer base");
+                elem = payload;
+                self.get(.x9, b);
+                if (loc.checked) {
+                    self.addr_into(.x10, .x9, self.size_of(payload) as i64);
+                    self.load_bytes(.x10, .x10, 0, 1, false);
+                    self.a.cbz(.x, .x10, self.panic_label("unwrapped an empty optional ('.!')", span));
+                }
+            },
         }
         for n in loc.fields {
             if (elem.data != .struct_) return self.no("a64: field of a non-struct");
@@ -1621,6 +1688,41 @@ const Sel = struct {
         const v = #trunc(u64, #bit_cast(u128, tt.data.enum_.members.items[index].value));
         const bits = self.size_of(tt) * 8;
         return if (loaded and bits < 64) v & (((1 as u64) << #trunc(u6, bits)) - 1) else v;
+    }
+
+    // 写常量数据（mc.data）用的
+    fn cx(self: *Sel) data.Cx {
+        return .{ .env = &self.env, .arena = self.arena };
+    }
+
+    // 枚举值的名字（同 x64）：一个个比成员的值，对上的给它的名字；不认识的给 "?"
+    fn enum_name(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        const t = self.f.values.items[x].ty;
+        if (t.data != .enum_) return self.no("a64: enum_name of a non-enum");
+        const k = try self.int_of(x);
+        const done = self.a.label();
+        self.get(.x9, x);
+        var seen = self.arena.list(i128);
+        for m in t.data.enum_.members.items {
+            var dup = false;
+            for v in seen.items() { dup = dup or v == m.value; }
+            if (dup) continue;
+            seen.push(m.value);
+            const next = self.a.label();
+            self.a.mov_imm(.x, .x10, #trunc(u64, #bit_cast(u128, m.value)));
+            self.canon(.x10, k);
+            self.a.cmp_rr(.x, .x9, .x10);
+            self.a.b_cond(.ne, next);
+            self.a.address_of(.x11, self.env.module.string(m.name), 0);
+            self.a.mov_imm(.x, .x12, m.name.len);
+            self.a.b(done);
+            self.a.bind(next);
+        }
+        self.a.address_of(.x11, self.env.module.string("?"), 0);
+        self.a.mov_imm(.x, .x12, 1);
+        self.a.bind(done);
+        self.put_cell(id, 0, .x11);
+        self.put_cell(id, 1, .x12);
     }
 
     fn is_agg(self: *Sel, id: ir.Id) bool {
@@ -2376,6 +2478,17 @@ const Sel = struct {
         }
     }
 };
+
+// 数组、向量的元素和个数（同 x64）
+const Elems = struct { elem: *Type, len: u64 };
+
+fn elems_of(t: *Type) ?Elems {
+    return switch (t.data) {
+        .array => |x| .{ .elem = x.elem, .len = x.len },
+        .vector => |x| .{ .elem = x.elem, .len = x.len },
+        else => null,
+    };
+}
 
 // 可选值、错误联合的载荷类型
 fn payload_of(t: *Type) *Type {
