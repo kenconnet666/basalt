@@ -1182,6 +1182,22 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .iface => |it| { // 接口值：（上下文, 函数表）；表由 mc.data 建（同 x64）
+                self.get(.x9, it.context);
+                self.put_cell(id, 0, .x9);
+                self.a.address_of(.x9, data.iface_table(self.cx(), it.table, it.slots), 0);
+                self.put_cell(id, 1, .x9);
+            },
+            .error_text => |x| { // 错误名：表里第 code 项（一项 16 字节：指针、长度；同 x64）
+                self.get(.x10, x);
+                self.a.address_of(.x9, data.error_slices(self.cx()), 0);
+                self.a.add_shifted(.x, .x9, .x9, .x10, .lsl, 4);
+                for c in [0..2) {
+                    if (!self.a.load(.x, .x11, .x9, (c * 8) as i64)) unreachable;
+                    self.put_cell(id, c as u32, .x11);
+                }
+            },
+            .enum_name => |x| try self.enum_name(id, x),
             .fn_ref => |fd| { // 函数当 *fn 的值：按 C 约定的入口（两边传法不一样时是转接函数 名字.cfn，Env.fn_pointer）
                 const sig = ir.callback(v.ty) ?? return self.no("a64: fn_ref type");
                 self.a.address_of(.x9, self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0);
@@ -1246,7 +1262,7 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .static_slice => |arr| { // 常量数组当切片：（地址, 长度）；收不了的常量请 LLVM 那边建（同 x64）
-                const sym = data.const_array(.{ .env = &self.env, .arena = self.arena }, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
+                const sym = data.const_array(self.cx(), arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
                 self.a.address_of(.x9, sym, 0);
                 self.put_cell(id, 0, .x9);
                 self.a.mov_imm(.x, .x9, arr.ty.data.array.len);
@@ -1669,6 +1685,41 @@ const Sel = struct {
         const v = #trunc(u64, #bit_cast(u128, tt.data.enum_.members.items[index].value));
         const bits = self.size_of(tt) * 8;
         return if (loaded and bits < 64) v & (((1 as u64) << #trunc(u6, bits)) - 1) else v;
+    }
+
+    // 写常量数据（mc.data）用的
+    fn cx(self: *Sel) data.Cx {
+        return .{ .env = &self.env, .arena = self.arena };
+    }
+
+    // 枚举值的名字（同 x64）：一个个比成员的值，对上的给它的名字；不认识的给 "?"
+    fn enum_name(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        const t = self.f.values.items[x].ty;
+        if (t.data != .enum_) return self.no("a64: enum_name of a non-enum");
+        const k = try self.int_of(x);
+        const done = self.a.label();
+        self.get(.x9, x);
+        var seen = self.arena.list(i128);
+        for m in t.data.enum_.members.items {
+            var dup = false;
+            for v in seen.items() { dup = dup or v == m.value; }
+            if (dup) continue;
+            seen.push(m.value);
+            const next = self.a.label();
+            self.a.mov_imm(.x, .x10, #trunc(u64, #bit_cast(u128, m.value)));
+            self.canon(.x10, k);
+            self.a.cmp_rr(.x, .x9, .x10);
+            self.a.b_cond(.ne, next);
+            self.a.address_of(.x11, self.env.module.string(m.name), 0);
+            self.a.mov_imm(.x, .x12, m.name.len);
+            self.a.b(done);
+            self.a.bind(next);
+        }
+        self.a.address_of(.x11, self.env.module.string("?"), 0);
+        self.a.mov_imm(.x, .x12, 1);
+        self.a.bind(done);
+        self.put_cell(id, 0, .x11);
+        self.put_cell(id, 1, .x12);
     }
 
     fn is_agg(self: *Sel, id: ir.Id) bool {
