@@ -405,6 +405,8 @@ const Check = struct {
                     const other = ir.lane(try self.use(id0, at));
                     if (n.op == .powi) {
                         if (!ir.integer(other) or !other.data.int.is_signed or other.data.int.is_size or other.data.int.bits != 32) return error.type;
+                    } else if (n.op == .rotl or n.op == .rotr) { // 转动量按位宽取模：哪种整数都行（fold 认出的旋转直接用移位量）
+                        if (!ir.integer(other) or !ir.same_shape(try self.use(id0, at), t0)) return error.type;
                     } else if (t0 != (try self.use(id0, at))) return error.type;
                 }
                 // 向量逐分量算：结果和第一个实参一样的形状，下面按分量查

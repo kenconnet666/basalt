@@ -4,7 +4,7 @@
 它从外面进来时是常量、latch 带回去的是它加减一个常量——照着模拟算出次数（至多 max_trips 次）。展开是把循环（开头加循环体）
 抄 T 份首尾接起来：每份的开头不带参数，参数直接换成上一份 latch 带过来的值（第一份是外面进来的），循环变量在每份里都是常量，
 折一遍以后下标是常量，sroa 能把小数组拆开；最后一份的开头直接跳到出口。原来的循环走不到了，由 remap.compact 去掉。
-不展开的：循环里定义的值在循环外面直接用到（不经边的实参）、多于一条回边、外面进来的边多于一条、展开以后太大的。
+不展开的：循环里定义的值在循环外面直接用到（不经边的实参）、多于一条回边、外面进来的边多于一条、循环体里还有跳到外面的块的出口（break）、展开以后太大的。
 
     const changed = unroll.run(&f);
 *//
@@ -132,6 +132,12 @@ fn try_unroll(f: *ir.Function, al: mem.Allocator, preds: []const RawList(Id), h:
         }
     }
     if (back != 1 or outside != 1) return null;
+    // 跳到外面的块的出口只有开头那一条（循环体里 break 出去的话，那里用到的开头的值换成最后一份的就不支配那里了）
+    for b in [0..nb) {
+        if (!inloop[b] or b == h) continue;
+        var it = ir.successors(f.blocks.items[b].end);
+        while (it.next()) |sx| if (!inloop[sx]) return null;
+    }
     const pre_edge = edge_to(f.blocks.items[pre].end, h) ?? return null;
     const back_edge = edge_to(f.blocks.items[latch].end, h) ?? return null;
     if (f.blocks.items[pre].end is .branch pb) if (pb.yes.target == h and pb.no.target == h) return null;

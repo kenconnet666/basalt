@@ -1,7 +1,8 @@
 // 常量折叠（release 档，自己的后端在内联以后、跳转穿透以前做）：两边都是常量的整数、bool 运算和比较、一元运算、
 // 不查的类型转换算出来（按结果的位宽回绕，同 release 档的机器码）；x | 0、x << 0、x + 0、x * 1 这类换成 x。
 // 内联进来的按字节拼的读（mem.read 的展开：移位量是 i * 8）、编译期就知道的平台判断（builtin.os == .windows）
-// 折完以后，跳转穿透直接跳过去、选指令把按字节拼的读并成一条。刚搭好的结构体、数组（record、array）取字段、常量下标的元素换成那个值。
+// 折完以后，跳转穿透直接跳过去、选指令把按字节拼的读并成一条。刚搭好的结构体、数组（record、array）取字段、常量下标的元素换成那个值；
+// 两边移位拼成的循环移位换成 #rotr。
 // 不折的：查溢出的（结果是 ?T）、除法和取余、饱和、幂、移位量超过位宽的、向量。换成 x 的用 remap.compact 换号
 import std.core.mem;
 import basalt.front.hir;
@@ -125,9 +126,9 @@ const Fold = struct {
                 return .none;
             },
             .resize => |r| {
-                if (r.checked) return .none;
                 const k = int_type(v.ty) ?? return .none;
                 const x = self.int(r.value) ?? return .none;
+                if (r.checked and wrap(x, k) != x) return .none; // 带检查的：装得下才折（装不下的留给 debug 档在运行时报）
                 return self.set(id, .{ .int = wrap(x, k) });
             },
             else => return .none,
@@ -180,7 +181,29 @@ const Fold = struct {
             .mul, .mul_wrap => if (x == 1) return self.same(id, b.rhs),
             else => {},
         };
+        if (b.op == .bor or b.op == .bxor or b.op == .add_wrap) return self.rotate(id, k, b);
         return .none;
+    }
+
+    // (x >> c) | (x << (位数 - c))（两边换过来、| 换成 ^ 或者 +% 也一样：两半不重叠）是循环右移 c 位：换成 #rotr(x, c)，
+    // 选指令一条 ror（同 LLVM 的 instcombine 认 funnel shift）。只认 8、16、32、64 位的无符号，移位量都是常量
+    fn rotate(self: *Fold, id: Id, k: IntKind, b: ir.Binary) Outcome {
+        if (k.signed or (k.bits != 8 and k.bits != 16 and k.bits != 32 and k.bits != 64)) return .none;
+        const l = self.f.values.items[self.real(b.lhs)].op;
+        const r = self.f.values.items[self.real(b.rhs)].op;
+        const lb = if (l is .binary x) x else return .none;
+        const rb = if (r is .binary x) x else return .none;
+        if (lb.checked or rb.checked) return .none;
+        const right = if (lb.op == .shr and rb.op == .shl) lb else if (lb.op == .shl and rb.op == .shr) rb else return .none;
+        const left = if (lb.op == .shl) lb else rb;
+        if (self.real(right.lhs) != self.real(left.lhs)) return .none;
+        const c1 = self.int(right.rhs) ?? return .none;
+        const c2 = self.int(left.rhs) ?? return .none;
+        if (c1 <= 0 or c1 >= (k.bits as i512) or c1 + c2 != (k.bits as i512)) return .none;
+        const args = mem.alloc(self.f.a, Id, 2);
+        args[0] = self.real(right.lhs);
+        args[1] = self.real(right.rhs);
+        return self.set(id, .{ .numeric = .{ .op = .rotr, .args = args } });
     }
 };
 
