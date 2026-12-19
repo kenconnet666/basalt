@@ -25,6 +25,7 @@
     "selfhost/bir",
     "selfhost/abi",
     "selfhost/x64",
+    "selfhost/a64",
     "selfhost/link",
     "selfhost/llvm",
     "selfhost/driver",
