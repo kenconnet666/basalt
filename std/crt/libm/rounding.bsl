@@ -1,4 +1,4 @@
-//! 取整和余数（floor、ceil、trunc、round、fmod，f64 和 f32）：都是按位做的，结果精确。
+//! 取整和余数（floor、ceil、trunc、round、fmod，f64 和 f32）：都是按位做的，结果精确；还有 fmin / fmax。
 //! 不能用 #floor 这些内建：没有 SSE4.1 的 x86（--cpu=x86-64）上 LLVM 把它们换成调这里的函数。fmod 照 musl 的 fmod.c（MIT）：
 //! 尾数对齐以后一位一位减。说明见 trig.bsl 开头。
 
@@ -40,6 +40,44 @@ export fn fmod(x: f64, y: f64) f64 {
 
 export fn fmodf(x: f32, y: f32) f32 {
     return fmod32(x, y);
+}
+
+// C99 的 fmin / fmax（照 musl 的 fmin.c / fmax.c）：一边是 NaN 取另一边；符号不同（±0 这些）按符号挑。
+// 不能用 #min / #max：没有浮点 min / max 指令的目标（mips64、s390x、wasm……）上 LLVM 把它们（连同浮点向量的 #reduce_min / #reduce_max）换成调这里
+export fn fmax(x: f64, y: f64) f64 {
+    if (x != x) return y;
+    if (y != y) return x;
+    if (negative64(x) != negative64(y)) return if (negative64(x)) y else x;
+    return if (x < y) y else x;
+}
+
+export fn fmin(x: f64, y: f64) f64 {
+    if (x != x) return y;
+    if (y != y) return x;
+    if (negative64(x) != negative64(y)) return if (negative64(x)) x else y;
+    return if (x < y) x else y;
+}
+
+export fn fmaxf(x: f32, y: f32) f32 {
+    if (x != x) return y;
+    if (y != y) return x;
+    if (negative32(x) != negative32(y)) return if (negative32(x)) y else x;
+    return if (x < y) y else x;
+}
+
+export fn fminf(x: f32, y: f32) f32 {
+    if (x != x) return y;
+    if (y != y) return x;
+    if (negative32(x) != negative32(y)) return if (negative32(x)) x else y;
+    return if (x < y) x else y;
+}
+
+fn negative64(x: f64) bool {
+    return #bit_cast(u64, x) >> 63 != 0;
+}
+
+fn negative32(x: f32) bool {
+    return #bit_cast(u32, x) >> 31 != 0;
 }
 
 // 去掉小数部分（向 0）：指数够大的本来就是整数；|x| < 1 的是带符号的 0
@@ -201,4 +239,14 @@ test "余数：和 mpmath 算的一样（精确），符号跟着 x" {
         try #expect(#bit_cast(u32, got) == #bit_cast(u32, want));
     }
     try #expect(fmod64(5.5, 2.0) == 1.5 and fmod64(-5.5, 2.0) == -1.5 and fmod64(1.0, 0.0) != fmod64(1.0, 0.0));
+}
+
+test "fmin / fmax：NaN 取另一边、±0 按符号、一般的按大小" {
+    const nan = #bit_cast(f64, 0x7ff8000000000000 as u64);
+    try #expect(fmax(nan, 1.5) == 1.5 and fmax(2.0, nan) == 2.0 and fmin(nan, -3.0) == -3.0);
+    try #expect(negative64(fmin(0.0, -0.0)) and !negative64(fmax(-0.0, 0.0)));
+    try #expect(fmax(1.0, 2.0) == 2.0 and fmin(1.0, 2.0) == 1.0 and fmaxf(-1.0, -2.0) == -1.0 and fminf(-1.0, -2.0) == -2.0);
+    const nanf = #bit_cast(f32, 0x7fc00000 as u32);
+    try #expect(fmaxf(nanf, 0.5) == 0.5 and fminf(0.25, nanf) == 0.25);
+    try #expect(negative32(fminf(-0.0, 0.0)) and !negative32(fmaxf(0.0, -0.0)));
 }
