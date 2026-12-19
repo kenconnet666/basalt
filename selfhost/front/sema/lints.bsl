@@ -69,7 +69,8 @@ fn warn_imports(c: *Checker) void {
     named.deinit(c.al());
 }
 
-// 删掉没用到的 import 的改法：一条 import 里只有它、或者都没用到时删整条；不然删这个名字和它前后的逗号
+// 删掉没用到的 import 的改法：一条 import 里只有它、或者都没用到时删整条；后面还有用到的名字时删这个名字到下一个名字的开头；
+// 结尾一串都没用到时由这串的第一个删一整段（从前面最后一个用到的名字的结尾起），各个改法才不重叠
 fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
     const imp = node.data.import_decl;
     if (imp.items.len <= 1 or unused == imp.items.len) {
@@ -79,11 +80,24 @@ fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
     var k: usize = 0;
     while (k < imp.items.len and imp.items[k].span.begin != item.begin) k += 1;
     if (k == imp.items.len) return;
-    if (k + 1 < imp.items.len) {
-        c.fix("remove the unused name", .{ .unit = item.unit, .begin = item.begin, .end = imp.items[k + 1].span.begin }, "");
-    } else {
-        c.fix("remove the unused name", .{ .unit = item.unit, .begin = imp.items[k - 1].span.end, .end = item.end }, "");
+    var last_used: usize = imp.items.len;
+    for it, i in imp.items, [0..) {
+        if (!import_unused(c, it.span.begin)) last_used = i;
     }
+    if (last_used == imp.items.len) return;
+    if (k < last_used) {
+        c.fix("remove the unused name", .{ .unit = item.unit, .begin = item.begin, .end = imp.items[k + 1].span.begin }, "");
+    } else if (k == last_used + 1) {
+        c.fix("remove the unused name", .{ .unit = item.unit, .begin = imp.items[last_used].span.end, .end = imp.items[imp.items.len - 1].span.end }, "");
+    }
+}
+
+// 从 begin 起的那个导入的名字没用到
+fn import_unused(c: *Checker, begin: u32) bool {
+    for s in c.symbols.items {
+        if (s.is_import and s.span.begin == begin) return !s.used;
+    }
+    return false;
 }
 
 // import .x.* 的那条声明（Glob 只记了 ast.Import）
