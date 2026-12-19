@@ -10,6 +10,14 @@
 # 种子里的 basalt 是编译器本体（有 basalt-core 时拷它）：只拿来编第一级，不要小客户端和常驻进程
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# 这台机器能跑 x86-64-v4 吗：AVX-512 的 F、BW、CD、DQ、VL 都在（内核报的 flags 已经含系统开没开）
+x86_v4() {
+    local f
+    f=$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null) || return 1
+    for x in avx512f avx512bw avx512cd avx512dq avx512vl; do
+        case " $f " in *" $x "*) ;; *) return 1 ;; esac
+    done
+}
 dir="${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}/seed"
 repo=kenconnet666/basalt
 
@@ -38,9 +46,12 @@ case "${1:-}" in
         ;;
     --download)
         tag=$(seed_txt tag)
-        want=$(seed_txt linux-x86_64)
-        [ -n "$tag" ] && [ -n "$want" ] || { echo "tools/toolchain/seed.txt 里没有 tag 或 linux-x86_64" >&2; exit 1; }
-        name=basalt-seed-linux-x86_64.tar.gz
+        # 有 AVX-512（x86-64-v4 的 F / BW / CD / DQ / VL）、也发了 v4 的包就用它，不然用通用基线的（用户 2026-12-19 要的）
+        plat=linux-x86_64
+        if [ -n "$(seed_txt linux-x86_64-v4)" ] && x86_v4; then plat=linux-x86_64-v4; fi
+        want=$(seed_txt $plat)
+        [ -n "$tag" ] && [ -n "$want" ] || { echo "tools/toolchain/seed.txt 里没有 tag 或 $plat" >&2; exit 1; }
+        name=basalt-seed-$plat.tar.gz
         tmp=$(mktemp -d)
         echo "downloading https://github.com/$repo/releases/download/$tag/$name"
         curl -fsSL -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"
