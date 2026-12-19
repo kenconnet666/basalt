@@ -1633,6 +1633,7 @@ pub const Program = struct {
         if (self.target.os == .windows and !self.native_leaf("crt", "arch.bsl")) return false; // arch.windows-<架构>.bsl
         if (!self.native_leaf("crt", "cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
+        if (self.target.os == .wasi and !self.nocrt_folder("wasi")) return false;
         if (self.target.arch == .armv7 and !self.aeabi_runtime()) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读

@@ -376,6 +376,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
+| `@wasm_import("模块", "名字")` | `extern fn` | WebAssembly 的导入从这个模块取这个名字（LLVM 的 `wasm-import-module` / `wasm-import-name`；WASI 的 `wasi_snapshot_preview1`）；不写时 wasm-ld 当作模块 `env` 里、和函数同名的导入 |
 | `@interrupt(.SysTick)` | 函数（没有参数） | Cortex-M 的异常处理（第 19.3 节）：导出成那个名字（`SysTick`、`PendSV`、`HardFault`……，同 cortex-m-rt），链接脚本里它代替默认的 `DefaultHandler` |
 | `@naked` | 函数（参数是标量，返回 `void` / `noreturn`） | 没有序言、尾声（LLVM 的 `naked` + `noinline`，同 Zig 的 `callconv(.naked)`、clang 的 `__attribute__((naked))`；第 19.3 节）：体只能是 `#asm`，参数、返回值由汇编按调用约定自己从寄存器取、放（`#asm` 的输入不能引用参数）；`export` 的不另造 C 的转接函数 |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
@@ -785,6 +786,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#cpu_supports("avx512f")` | 这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`）：x86 读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`（位按 `X86::getCpuSupportsMask`），aarch64 问运行时（`bs_cpu_has_arm`：Linux / 安卓读 `AT_HWCAP`，macOS 问 `sysctl`；2026-12-13 加的）；名字编译期按架构查（x86 是 `X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别，aarch64 是 LLVM 函数多版本的叫法：`neon`、`dotprod`、`sve2`、`i8mm`……）；`--cpu` 的档一定有的检查时就是 `true`（判断和另一支都消掉），配 `@target` 写的那份用 |
 | `#lanes(T)` | 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)` |
 | `#read_mxcsr()` / `#write_mxcsr(v)` | x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用 |
+| `#wasm_memory_size()` / `#wasm_memory_grow(n)` | WebAssembly 的线性内存（64 KiB 一页）：现在几页、多要 n 页（返回原来的页数，要不到是 `usize` 的最大值）——`llvm.wasm.memory.size` / `grow`；不链 C 库时 `std/crt/wasi` 的堆用 |
 | `#black_box(x)` | 值原样给回，优化器看不见它（同 Rust 的 `std::hint::black_box`、Zig 的 `doNotOptimizeAway`）：存进一格、地址交给空的、有副作用的内联汇编（会改内存）、再读回来；基准测试、要真算一遍的地方用；编译期就是 `x` |
 
 - 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期也算向量（第十批：解释器里向量、矩阵就是一串分量，运算符、比较、转换逐个分量，`#splat` / `#select` / `#shuffle` / `#reduce_*` / `#transpose` / 矩阵乘和 `#min` `#sqrt` 这类逐个分量的内建都算，`const m = comptime f()` 得到常量；读写内存的 `#load` / `#store` / `#gather` 这些只在运行时，S028）；

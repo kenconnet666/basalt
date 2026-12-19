@@ -1855,6 +1855,10 @@ pub const Emitter = struct {
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
+                if (f.wasm_module.len != 0) { // @wasm_import：wasm-ld 把它当作这个模块的这个导入（不是 env 里同名的）
+                    self.str_attr(cf, "wasm-import-module", f.wasm_module);
+                    self.str_attr(cf, "wasm-import-name", f.wasm_name);
+                }
                 self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l });
                 return self.fns.get_ptr(f).!;
             }

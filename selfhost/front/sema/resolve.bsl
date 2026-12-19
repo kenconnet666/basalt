@@ -2518,6 +2518,16 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 if (!func.is_extern) report(x, "S025", a.span, $"'@link_name' names a C function: it goes on an 'extern fn'");
                 func.symbol = s;
             }
+        } else if (n == "wasm_import") { // wasm 的导入：从哪个模块、叫什么（LLVM 的 wasm-import-module / wasm-import-name）
+            const ok = a.args.len == 2 and a.args[0].data == .string_lit and a.args[1].data == .string_lit;
+            if (!ok) {
+                report(x, "S025", a.span, $"'@wasm_import' takes the module and the name: '@wasm_import(\"wasi_snapshot_preview1\", \"fd_write\")'");
+            } else if (!func.is_extern) {
+                report(x, "S025", a.span, $"'@wasm_import' names a function the WebAssembly host gives: it goes on an 'extern fn'");
+            } else {
+                func.wasm_module = a.args[0].data.string_lit;
+                func.wasm_name = a.args[1].data.string_lit;
+            }
         } else if (n == "export") { // 给 C 调：外部名字就是它（同 export fn）
             if (attr_string(x, a)) |s| {
                 func.is_export = true;

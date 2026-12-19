@@ -63,6 +63,8 @@ pub const Function = struct {
     kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
     naked: bool = false, // @naked：没有序言、尾声，体里只有 #asm（syntax.md 第 19.3 节：异常的跳板、按特殊约定返回的运行时函数）
     section: []const u8 = "",
+    wasm_module: []const u8 = "", // @wasm_import("模块", "名字")：extern fn 是 wasm 的导入（WASI 的 wasi_snapshot_preview1），不是模块 env 里的
+    wasm_name: []const u8 = "",
     target_features: []const u8 = "",
     fast_math: ?bool = null,
     // @target(.{ "avx512f", "avx2,fma" })：每个版本要的 CPU 特性；版本是各自查体的函数（fn 本身成了分派，没有体）
@@ -236,6 +238,7 @@ pub const Intr = enum {
     powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
     gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
+    wasm_memory_size, wasm_memory_grow, // WebAssembly 的线性内存（64 KiB 一页）：llvm.wasm.memory.size / grow
     black_box,
     atomic_load, atomic_store, atomic_rmw,
     cmpxchg,
