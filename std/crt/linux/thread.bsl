@@ -7,6 +7,7 @@ import .sys.{Sys, call, raw, raw6, int, s, p, map, unmap, set_errno, tls_bytes, 
 import .arch.{clone, unmap_and_exit};
 import .mem.{flush_thread_cache};
 import .arch;
+import .abi;
 
 pub const Thread = struct {
     tid: u32 = 0, // CLONE_CHILD_CLEARTID：线程结束时内核清零、按共享的 futex 唤醒
@@ -160,9 +161,9 @@ export fn sysconf(name: i32) isize {
 // ---------------------------------------------------------------- 给自己发信号（abort）
 
 pub fn raise_default(sig: i32) void {
-    var act = [4]usize{ 0, 0, 0, 0 }; // 内核的 k_sigaction：SIG_DFL
-    _ = raw6(Sys.rt_sigaction as usize, s(sig), #int_from_ptr(&act), 0, 8, 0, 0);
-    var set: u64 = (1 as u64) << ((sig - 1) as u6);
-    _ = raw6(Sys.rt_sigprocmask as usize, 1, #int_from_ptr(&set), 0, 8, 0, 0); // SIG_UNBLOCK
+    var act = abi.KernelAction{}; // SIG_DFL
+    _ = raw6(Sys.rt_sigaction as usize, s(sig), #int_from_ptr(&act), 0, abi.sigset_bytes, 0, 0);
+    var set = abi.sigset_one(sig);
+    _ = raw6(Sys.rt_sigprocmask as usize, abi.sig_unblock, #int_from_ptr(&set), 0, abi.sigset_bytes, 0, 0);
     _ = raw(.tgkill, s(getpid()), s(gettid()), s(sig));
 }

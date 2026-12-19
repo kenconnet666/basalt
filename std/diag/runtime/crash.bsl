@@ -220,8 +220,9 @@ const addr_offset: usize = if (darwin) 24 else if (word == 8) 16 else 12;
 //   below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
 //   backchain：回链——0(sp) 是上一帧的栈顶，返回地址存在上一帧里第 ra_slot 个字（PPC64 的 16(sp)、s390x 的 r14 那格 112(sp)）；
 //     出事时常在入口，先看 LR（s390x 的 r14）
-//   none：不按帧指针走（MIPS：只靠展开器）
-const Walk = enum { above, below, backchain, none };
+//   cfi：按 .eh_frame 从出事时的 pc、sp、fp、ra 起算（MIPS 不链 C 库时：std.crt 的展开器跨不过内核的信号蹦床，crt 给 bs_eh_backtrace）
+//   none：不按帧指针走（MIPS 链 glibc 时：libgcc 的展开器自己跨过信号帧）
+const Walk = enum { above, below, backchain, cfi, none };
 const Regs = struct { sp: isize, pc: isize = -1, fp: isize = -1, lr: isize = -1, walk: Walk = .none, ra_slot: usize = 2, align: usize = 16 };
 // Linux：uc_flags、uc_link、uc_stack 以后，x86_64 这类直接是 mcontext；AArch64 这类先有 128 字节的掩码区，mcontext 再按 16 对齐
 const regs: Regs = if (darwin and builtin.arch == "aarch64") .{ .sp = 264, .pc = 272, .fp = 248, .walk = .above } // 经 uc_mcontext 指针
@@ -233,7 +234,8 @@ else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp
 else if (builtin.arch == "powerpc64le") .{ .sp = 168 + 64 + 8, .pc = 168 + 64 + 32 * 8, .fp = 168 + 64 + 8, .lr = 168 + 64 + 36 * 8, .walk = .backchain } // gp_regs：r1、NIP、LNK
 // s390x：psw（mask、addr）以后 r0..r15：r15 是 sp、r14 是返回地址；fp 给 r1（栈溢出常出在序言里存回链那条：r15 已经减了、r1 还是调用方的栈顶）
 else if (builtin.arch == "s390x") .{ .sp = 40 + 16 + 15 * 8, .pc = 40 + 8, .fp = 40 + 16 + 1 * 8, .lr = 40 + 16 + 14 * 8, .walk = .backchain, .ra_slot = 14, .align = 8 }
-else if (mips) .{ .sp = 40 + 29 * 8 } // r0..r31：$29 是 sp
+// MIPS：sc_regs[32]（$29 sp、$30 fp、$31 ra）、sc_fpregs[32]、hi / lo 八个以后是 pc
+else if (mips) .{ .sp = 40 + 29 * 8, .pc = 40 + 64 * 8 + 8 * 8, .fp = 40 + 30 * 8, .lr = 40 + 31 * 8, .walk = if (builtin.libc == "none") .cfi else .none }
 else if (builtin.arch == "armv7") .{ .sp = 20 + 12 + 13 * 4, .pc = 20 + 12 + 15 * 4, .fp = 20 + 12 + 11 * 4, .lr = 20 + 12 + 14 * 4, .walk = .above } // trap_no、error_code、oldmask，r0..r15
 else if (builtin.arch == "i686") .{ .sp = 20 + 7 * 4, .pc = 20 + 14 * 4, .fp = 20 + 6 * 4, .walk = .above } // gs fs es ds edi esi ebp esp … eip
 else .{ .sp = -1 };
@@ -300,6 +302,11 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
 // 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）
 fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
+    if (regs.walk == .cfi) {
+        var walk = CfiWalk{ .pcs };
+        _ = bs_eh_backtrace(cfi_frame, &walk, read_reg(uc, regs.pc), read_reg(uc, regs.sp), read_reg(uc, regs.fp), read_reg(uc, regs.lr));
+        return walk.n;
+    }
     var fp = read_reg(uc, regs.fp);
     // s390x：不是序言里出的事时，从自己这一帧的回链起（0(r15) 是调用方的栈顶）
     if (builtin.arch == "s390x") {
@@ -340,4 +347,17 @@ fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
     return n;
 }
 
+// 按 .eh_frame 走（Walk.cfi）：第一个是出事的那条指令（同返回地址的写法加一，符号化统一减一），往后是返回地址
+const CfiWalk = struct { pcs: []usize, n: u32 = 0 };
+
+fn cfi_frame(ctx: *anyopaque, data: ?*anyopaque) i32 {
+    const w = data.! as *CfiWalk;
+    if (w.n >= w.pcs.len) return 1;
+    w.pcs[w.n] = _Unwind_GetIP(ctx) + (if (w.n == 0) 1 else 0);
+    w.n += 1;
+    return 0;
+}
+
+extern fn bs_eh_backtrace(callback: *fn (*anyopaque, ?*anyopaque) i32, data: ?*anyopaque, pc: usize, sp: usize, fp: usize, ra: usize) i32;
+extern fn _Unwind_GetIP(ctx: *anyopaque) usize;
 extern fn sigaction(sig: i32, act: ?*const Action, old: ?*Action) i32;

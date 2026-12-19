@@ -1,8 +1,6 @@
 //! 不链 C 库的 Linux 程序里和架构有关的（powerpc64le，ELFv2）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/powerpc64/、
 //! src/thread/powerpc64/（clone.s、__unmapself.s）、crt_arch.h；系统调用号在 syscalls.powerpc64le.bsl。
 
-import .syscalls.{Sys};
-
 // 系统调用：r0 是号，参数 r3 … r8，结果在 r3；出错时 CR0 的 SO 位置上、r3 是正的 errno（这里取负，同别的架构）。
 // r0、r3 … r12 都会被改：参数先放在别的寄存器里，汇编里再挪过去
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {

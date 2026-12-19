@@ -1,23 +1,26 @@
 //*
-x86-64 Linux 的栈展开：读映像里的 `.eh_frame`（DWARF 的调用帧信息，CFI），算出调用者的 rsp / rbp / 返回地址。
+栈展开：读映像里的 `.eh_frame`（DWARF 的调用帧信息，CFI），算出调用者的栈指针、帧指针、返回地址。x86_64 的调试器、不链 C 库的程序的
+栈回溯（x86_64、mips64el）用；寄存器号按架构给（`Section.sp_reg` / `fp_reg`，返回地址的列在 CIE 里），返回地址还在寄存器里的（mips 的叶子函数）看 `Regs.lr`。
 用户 2026-12-15 定的“调试工具换成 basalt”：调试器的调用栈要能穿过没有帧指针的 libc。参考：raddebugger 的 eh_frame/、gimli 的 read/unwind.rs、LLVM 的 DWARFDebugFrame。
 做了：CIE / FDE 的解析（增强串 z、R、L、P、S；指针编码 pcrel / absptr / udata / sdata 的各种宽度）、CFA 程序（advance_loc、offset、restore、remember / restore_state、def_cfa、def_cfa_register、def_cfa_offset、
-def_cfa_sf、offset_extended(_sf)、undefined、same_value、register、GNU_args_size）；CFA 只认 rsp / rbp + 偏移，返回地址和 rbp 的保存位置认 offset(N)；
+def_cfa_sf、offset_extended(_sf)、undefined、same_value、register、GNU_args_size）；CFA 只认栈指针 / 帧指针 + 偏移，返回地址和帧指针的保存位置认 offset(N)；
 给了 .eh_frame_hdr 的查找表（Section.index）时按它二分找 FDE，不然线性扫（std.crt 的栈回溯每次分配都抓栈：线性扫太慢）。
-没做：CFA 或寄存器规则用表达式的（PLT 的帧、对齐栈的函数里的 DW_CFA_def_cfa_expression）——遇到就停；除 rsp / rbp / rip 以外的寄存器。
+没做：CFA 或寄存器规则用表达式的（PLT 的帧、对齐栈的函数里的 DW_CFA_def_cfa_expression）——遇到就停；栈指针、帧指针、返回地址以外的寄存器；大端的。
 *//
 
 import std.core.mem;
 import std.core.mem.leb128;
 import .unwind.{Mem};
 
-pub const Regs = struct { rip: u64, rsp: u64, rbp: u64 };
+// rip / rsp / rbp：这一帧的 PC、栈指针、帧指针（名字照 x86_64，别的架构是对应的那几个）；lr：返回地址的寄存器（mips 的 $31；x86_64 没有）
+pub const Regs = struct { rip: u64, rsp: u64, rbp: u64, lr: u64 = 0 };
 
 // 一个映像的 .eh_frame：内容、它运行时的地址（没加偏移）、映像的加载偏移；
 // index 是 .eh_frame_hdr 的查找表（每项两个 4 字节的有符号数：函数的起点、FDE 的地址，都相对 index_base——.eh_frame_hdr 运行时的地址；按起点排好），空的时候线性扫
-pub const Section = struct { data: []const u8, addr: u64, bias: u64, index: []const u8 = "", index_base: u64 = 0 };
+// sp_reg / fp_reg：栈指针、帧指针的 DWARF 寄存器号（默认 x86_64 的 rsp、rbp；mips 是 29、30）
+pub const Section = struct { data: []const u8, addr: u64, bias: u64, index: []const u8 = "", index_base: u64 = 0, sp_reg: u64 = 7, fp_reg: u64 = 6 };
 
-const Cie = struct { code_align: u64 = 1, data_align: i64 = 1, ra_reg: u64 = 16, fde_enc: u8 = 0, has_z: bool = false, signal: bool = false, init: []const u8 = "" };
+const Cie = struct { code_align: u64 = 1, data_align: i64 = 1, ra_reg: u64 = 16, fp_reg: u64 = 6, fde_enc: u8 = 0, has_z: bool = false, signal: bool = false, init: []const u8 = "" };
 
 const Cursor = struct {
     b: []const u8,
@@ -94,7 +97,7 @@ fn parse_cie(s: Section, at: usize, end: usize) ?Cie {
     var c = Cursor{ .b = s.data[0..end], .at };
     const version = c.u8_();
     const aug = c.cstr();
-    var cie = Cie{};
+    var cie = Cie{ .fp_reg = s.fp_reg };
     if (aug.starts_with("eh")) _ = c.uint(8);
     if (version >= 4) {
         _ = c.u8_(); // 地址宽度
@@ -129,8 +132,8 @@ fn parse_cie(s: Section, at: usize, end: usize) ?Cie {
     return cie;
 }
 
-// CFA 的规则：寄存器 + 偏移；rbp 和返回地址的保存位置：CFA + off（有 / 没有）
-const Rules = struct { cfa_reg: u64 = 7, cfa_off: i64 = 8, rbp_saved: bool = false, rbp_off: i64 = 0, ra_saved: bool = true, ra_off: i64 = -8, ok: bool = true };
+// CFA 的规则：寄存器 + 偏移；帧指针和返回地址的保存位置：CFA + off（有 / 没有）。初始的都由 CIE 的指令给（x86_64 的“返回地址在 CFA - 8”也是）
+const Rules = struct { cfa_reg: u64, cfa_off: i64 = 0, rbp_saved: bool = false, rbp_off: i64 = 0, ra_saved: bool = false, ra_off: i64 = 0, ok: bool = true };
 
 fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, init_rules: ?*const Rules) void {
     var c = Cursor{ .b = prog };
@@ -152,7 +155,7 @@ fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, in
             continue;
         }
         if (hi == 0xc0) { // restore
-            restore(r, lo as u64, init_rules);
+            restore(r, lo as u64, init_rules, cie);
             continue;
         }
         switch (op) {
@@ -177,7 +180,7 @@ fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, in
                 const reg = c.uleb();
                 set_saved(r, reg, true, c.uleb() as i64 * cie.data_align, cie);
             },
-            0x06 => restore(r, c.uleb(), init_rules), // restore_extended
+            0x06 => restore(r, c.uleb(), init_rules, cie), // restore_extended
             0x07, 0x08 => { // undefined、same_value：这个寄存器不是保存的
                 const reg = c.uleb();
                 set_saved(r, reg, false, 0, cie);
@@ -242,7 +245,7 @@ fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, in
 }
 
 fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
-    if (reg == 6) {
+    if (reg == cie.fp_reg) {
         r.rbp_saved = saved;
         r.rbp_off = off;
     } else if (reg == cie.ra_reg) {
@@ -251,12 +254,12 @@ fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
     }
 }
 
-fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules) void {
+fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules, cie: Cie) void {
     const i = init_rules ?? return;
-    if (reg == 6) {
+    if (reg == cie.fp_reg) {
         r.rbp_saved = i.rbp_saved;
         r.rbp_off = i.rbp_off;
-    } else if (reg == 16) {
+    } else if (reg == cie.ra_reg) {
         r.ra_saved = i.ra_saved;
         r.ra_off = i.ra_off;
     }
@@ -335,7 +338,7 @@ fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     }
     if (c.bad or c.at > end) return .{};
     // 先跑 CIE 的初始指令，再跑 FDE 的到 pc
-    var rules = Rules{};
+    var rules = Rules{ .cfa_reg = s.sp_reg };
     run_program(cie.init, cie, pc_begin, pc_begin, &rules, null);
     const init_rules = rules;
     run_program(s.data[c.at..end], cie, pc_begin, pc_rel, &rules, &init_rules);
@@ -343,12 +346,8 @@ fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     return .{ .end, .rules = rules };
 }
 
-fn canonical(rules: *const Rules, regs: *const Regs) ?u64 {
-    const base = switch (rules.cfa_reg) {
-        7 => regs.rsp,
-        6 => regs.rbp,
-        else => return null,
-    };
+fn canonical(s: Section, rules: *const Rules, regs: *const Regs) ?u64 {
+    const base = if (rules.cfa_reg == s.sp_reg) regs.rsp else if (rules.cfa_reg == s.fp_reg) regs.rbp else return null;
     if (rules.cfa_off < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, rules.cfa_off));
     return #checked_add(base, rules.cfa_off as u64);
 }
@@ -356,20 +355,22 @@ fn canonical(rules: *const Rules, regs: *const Regs) ?u64 {
 // 局部变量只需要 CFA，不必读取调用者的返回地址。
 pub fn frame_address(s: Section, regs: Regs) ?u64 {
     const rules = rules_at(s, regs.rip) ?? return null;
-    return canonical(&rules, &regs);
+    return canonical(s, &rules, &regs);
 }
 
 pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
     if (regs.rip == 0) return false;
     const rules = rules_at(s, if (is_return_addr) regs.rip - 1 else regs.rip) ?? return false;
-    const cfa = canonical(&rules, regs) ?? return false;
-    if (!rules.ra_saved) return false;
-    const ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) ?? return false;
+    const cfa = canonical(s, &rules, regs) ?? return false;
+    // 返回地址没存的：还在寄存器里（mips 的叶子函数；x86_64 的总是存在 CFA - 8）
+    var ra = regs.lr;
+    if (rules.ra_saved) ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) ?? return false;
     var nrbp = regs.rbp;
     if (rules.rbp_saved) nrbp = read64(m, cfa +% #bit_cast(u64, rules.rbp_off)) ?? return false;
     regs.rip = ra;
     regs.rsp = cfa;
     regs.rbp = nrbp;
+    regs.lr = ra; // 调用方在调用的那一点上，返回地址的寄存器里就是回到它的地址
     return ra != 0;
 }
 
@@ -377,4 +378,39 @@ fn read64(m: Mem, addr: u64) ?u64 {
     var b: [8]u8 = undefined;
     if (!m.read(m.ctx, addr, &b)) return null;
     return mem.read(u64, &b, .little);
+}
+
+// 正在跑的程序自己的 .eh_frame：hdr 是 .eh_frame_hdr 运行时的地址（PT_GNU_EH_FRAME 指着的），bias 是映像的加载偏移。
+// 起点从表头读（编码是常见的 pcrel / datarel 的 sdata4），终点是表里最后一个 FDE 的末尾；查找表给 index（每次分配都抓栈：不能线性扫）
+pub fn from_eh_frame_hdr(hdr: usize, bias: usize, sp_reg: u64, fp_reg: u64) ?Section {
+    const b: [*]const u8 = #ptr_from_int([*]const u8, hdr);
+    if (b[0] != 1 or b[1] != 0x1b or b[2] != 0x03 or b[3] != 0x3b) return null; // 版本、pcrel|sdata4、udata4、datarel|sdata4
+    const start = #bit_cast(usize, #bit_cast(i64, hdr + 4) + hdr_i32(hdr + 4));
+    const count = hdr_u32(hdr + 8) as usize;
+    var end = start;
+    for i in [0..count) {
+        const fde = #bit_cast(usize, #bit_cast(i64, hdr) + hdr_i32(hdr + 12 + i * 8 + 4));
+        const len = hdr_u32(fde) as usize;
+        if (len == 0xffffffff) return null;
+        end = #max(end, fde + 4 + len);
+    }
+    return .{
+        .data = #ptr_from_int([*]const u8, start)[0 .. (end - start)],
+        .addr = (start - bias) as u64,
+        .bias = bias as u64,
+        .index = #ptr_from_int([*]const u8, hdr + 12)[0 .. (count * 8)],
+        .index_base = hdr as u64,
+        .sp_reg,
+        .fp_reg,
+    };
+}
+
+// .eh_frame_hdr 里的数按 4 字节对齐，还是逐字节读（小端）
+fn hdr_u32(at: usize) u32 {
+    const b: [*]const u8 = #ptr_from_int([*]const u8, at);
+    return b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
+}
+
+fn hdr_i32(at: usize) i64 {
+    return #bit_cast(i32, hdr_u32(at)) as i64;
 }
