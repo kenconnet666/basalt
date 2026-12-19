@@ -385,11 +385,11 @@ fn read64(m: Mem, addr: u64) ?u64 {
 pub fn from_eh_frame_hdr(hdr: usize, bias: usize, sp_reg: u64, fp_reg: u64) ?Section {
     const b: [*]const u8 = #ptr_from_int([*]const u8, hdr);
     if (b[0] != 1 or b[1] != 0x1b or b[2] != 0x03 or b[3] != 0x3b) return null; // 版本、pcrel|sdata4、udata4、datarel|sdata4
-    const start = #bit_cast(usize, #bit_cast(i64, hdr + 4) + hdr_i32(hdr + 4));
+    const start = #bit_cast(usize, #bit_cast(isize, hdr + 4) + hdr_i32(hdr + 4));
     const count = hdr_u32(hdr + 8) as usize;
     var end = start;
     for i in [0..count) {
-        const fde = #bit_cast(usize, #bit_cast(i64, hdr) + hdr_i32(hdr + 12 + i * 8 + 4));
+        const fde = #bit_cast(usize, #bit_cast(isize, hdr) + hdr_i32(hdr + 12 + i * 8 + 4));
         const len = hdr_u32(fde) as usize;
         if (len == 0xffffffff) return null;
         end = #max(end, fde + 4 + len);
@@ -411,6 +411,6 @@ fn hdr_u32(at: usize) u32 {
     return b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
 }
 
-fn hdr_i32(at: usize) i64 {
-    return #bit_cast(i32, hdr_u32(at)) as i64;
+fn hdr_i32(at: usize) isize {
+    return #bit_cast(i32, hdr_u32(at)) as isize;
 }
