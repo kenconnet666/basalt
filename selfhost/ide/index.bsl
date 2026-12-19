@@ -2,10 +2,10 @@
 
 pub import .analysis;
 pub import .completion;
-pub import .dap;
+pub import .servers.dap;
 pub import .lang_docs;
-pub import .lsp;
-pub import .mcp;
-pub import .mcp_debug;
+pub import .servers.lsp;
+pub import .servers.mcp;
+pub import .servers.mcp_debug;
 pub import .queries;
 pub import .structure;

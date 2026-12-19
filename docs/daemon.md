@@ -82,7 +82,7 @@
   修饰是 `declaration` / `readonly` / `constant`（`constant` 是模块里的 const，同 rust-analyzer 的自定义修饰）：JetBrains 插件照 C++ / C# 的习惯，
   常量单独一个颜色，const 的局部变量和别的局部变量一个颜色。
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
-- `basalt mcp`（`selfhost/ide/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
+- `basalt mcp`（`selfhost/ide/servers/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
   symbols、rename（直接改文件，或者只列出）、actions（一段上的快速修复和重构，同编辑器的灯泡：加文档、抽成常量、诊断带的改法、允许这条警告；
   列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix；
@@ -94,7 +94,7 @@
   （自己定的：代理调用之间文件在磁盘上变，查一遍在几十毫秒，缓存的话要看文件改没改，等有了增量检查再一起做）。
   2026-12-17（用户要的：完善 MCP、参考 nat，在这个项目里用它）：check / symbols 收 `files` 一次查几个文件，definition / references 收 `at`
   一次答同一个文件里的几个位置（只分析一次）；加了调试工具 debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop
-  （`selfhost/ide/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；
+  （`selfhost/ide/servers/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；
   program 给 .bsl 时先编调试档；断点写 `main.bsl:12`、函数名，后面可以跟 ` if x >= 2`；每次停下给停的地方、调用栈、源码、局部变量和程序的新输出。
   调试器要求起进程和等事件是同一个线程，MCP 的调用是并发的：会话放在专用线程里，调用把命令投过去、等它做完（排队，一次一份）；
   程序的输出经管道由另一个线程读进缓冲（只留前 64 KiB）。项目级的登记在仓库根的 `.mcp.json`（`build\win-debug\basalt.exe mcp`：Windows 起程序时带正斜杠的相对路径不按工作目录找，写反斜杠；
