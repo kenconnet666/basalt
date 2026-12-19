@@ -319,7 +319,7 @@ fn unknown_internal(name: []const u8) bool {
 // predefine 按目标定义或者不定义的系统、架构的宏
 const modelled = [_][]const u8{
     "_WIN32", "_WIN64", "__MINGW32__", "__MINGW64__", "__linux__", "__linux", "__gnu_linux__", "__unix__", "__unix", "__APPLE__", "__MACH__",
-    "__ELF__", "__LP64__", "_LP64", "__x86_64__", "__x86_64", "__amd64__", "__amd64", "__aarch64__", "__ARM_64BIT_STATE", "__riscv",
+    "__ELF__", "__LP64__", "_LP64", "__x86_64__", "__x86_64", "__amd64__", "__amd64", "__aarch64__", "__ARM_64BIT_STATE", "__arm64__", "__arm64", "__riscv",
     "__loongarch__", "__loongarch64",
 };
 
@@ -334,6 +334,7 @@ fn predefine(p: *Pre, triple: []const u8) !void {
     const arch_defs = [_][2][]const u8{
         .{ "x86_64", "__x86_64__ __x86_64 __amd64__ __amd64" },
         .{ "aarch64", "__aarch64__ __ARM_64BIT_STATE" },
+        .{ "arm64", "__aarch64__ __ARM_64BIT_STATE __arm64__ __arm64" }, // Apple 的三元组写 arm64
         .{ "riscv64", "__riscv" },
         .{ "loongarch64", "__loongarch__ __loongarch64" },
     };

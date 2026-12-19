@@ -280,7 +280,9 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     streams.dump_capture(); // 这个测试到出事为止的输出
     bs_crash_header(what.end_z(), bs_current_test());
     var pcs: [64]usize = undefined;
-    var n = frames.capture_stack(&pcs, 64, 0); // 经信号帧往上走到出事的函数
+    // 经信号帧往上走到出事的函数；s390x 不走展开器：信号帧的回链接着出事时的 r15，栈溢出时它在保护页里，读它又出事（qemu 11 上
+    // 每次都这样），直接按回链从出事时的上下文走（walk_frames）
+    var n: u32 = if (builtin.arch == "s390x") 0 else frames.capture_stack(&pcs, 64, 0);
     // 展开器没跨过信号帧：出事的 PC 不在里面，改按帧指针从出事时的上下文走
     if (regs.walk != .none) {
         const fault = read_reg(uc, regs.pc);

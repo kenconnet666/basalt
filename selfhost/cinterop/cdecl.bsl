@@ -1054,7 +1054,7 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
     const windows = s.triple.index_of("windows") != null or s.triple.index_of("mingw") != null;
     var p = Parser{
         .arena, .pre, .toks = pre.out.items(), .windows,
-        .long_double = if (s.triple.starts_with("x86_64")) "f80" else if (windows) "f64" else "f128",
+        .long_double = if (s.triple.starts_with("x86_64")) "f80" else if (windows or s.triple.index_of("apple") != null) "f64" else "f128", // Apple、Windows 的 ARM64 上同 double
         .tags = arena.map([]const u8, *Rec), .enum_tags = arena.map([]const u8, *Enm), .typedefs = arena.map([]const u8, *Typedef),
         .enum_values = arena.map([]const u8, i64), .items = arena.list(Item), .item_pos = arena.list(usize),
     };
