@@ -17,6 +17,8 @@ import basalt.bir.fold as birfold;
 import basalt.bir.narrow as birnarrow;
 import basalt.bir.thread as birthread;
 import basalt.bir.sroa as birsroa;
+import basalt.bir.unroll as birunroll;
+import basalt.bir.print as birprint;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
@@ -75,13 +77,19 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     var why: []const u8 = "";
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
     note_refs(env, &bf, f);
-    const inlined = birinline.run(&bf, |c| => body(env.ctx, c), .{});
-    const folded = birfold.run(&bf);
-    const threaded = birthread.run(&bf); // 先去掉 bind（读窄要看到取字段的直接用着整块读）
-    const narrowed = birnarrow.run(&bf);
-    const split = birsroa.run(&bf); // 没逃出去的聚合局部变量拆成标量、放进块参数（bir/sroa.bsl）；拆出来的读接着能折
-    if (split) _ = birfold.run(&bf);
-    if (!inlined and !folded and !narrowed and !threaded and !split) return false;
+    // BASALT_OPT_OFF=inline,fold,unroll,thread,narrow,sroa：关掉其中几个变换（查是哪个弄错了、量各自的效果）
+    const off = process.env_var(al, "BASALT_OPT_OFF") catch null ?? "";
+    const inlined = !opt_off(off, "inline") and birinline.run(&bf, |c| => body(env.ctx, c), .{});
+    var folded = !opt_off(off, "fold") and birfold.run(&bf);
+    const unrolled = !opt_off(off, "unroll") and birunroll.run(&bf); // 计数已知的小循环整个展开（bir/unroll.bsl）：循环变量成了常量，折完下标是常量，sroa 能拆
+    if (unrolled and !opt_off(off, "fold")) folded = birfold.run(&bf) or folded;
+    const threaded = !opt_off(off, "thread") and birthread.run(&bf); // 先去掉 bind（读窄要看到取字段的直接用着整块读）
+    const narrowed = !opt_off(off, "narrow") and birnarrow.run(&bf);
+    const split = !opt_off(off, "sroa") and birsroa.run(&bf); // 没逃出去的聚合局部变量拆成标量、放进块参数（bir/sroa.bsl）；拆出来的读接着能折
+    if (split and !opt_off(off, "fold")) _ = birfold.run(&bf);
+    if (!inlined and !folded and !unrolled and !narrowed and !threaded and !split) return false;
+    // BASALT_BIR_DUMP=名字的片段：优化完、校验以前的 BIR 打到标准错误（查优化有没有生效、校验不过的是哪个值）
+    if (process.env_var(al, "BASALT_BIR_DUMP") catch null) |want| if (want.len != 0 and f.symbol.index_of(want) != null) birprint.dump(io.stderr(), &bf);
     var culprit: ?ir.Id = null;
     const order = birverify.verify(&bf, &culprit) catch |e| {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-unverified: {f.symbol}: {#error_name(e)} at {culprit ?? 0}"));
@@ -94,6 +102,13 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     };
     if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inlined: {f.symbol}"));
     return true;
+}
+
+// BASALT_OPT_OFF 的逗号分开的名字里有没有 name
+fn opt_off(list: []const u8, name: []const u8) bool {
+    var it = list.split(",");
+    while (it.next()) |part| if (part == name) return true;
+    return false;
 }
 
 // release 档：内联以前的 BIR 直接调的、取地址的函数记进模块（Module.add_refs）：只在别的平台的分支里用到的函数

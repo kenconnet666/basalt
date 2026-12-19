@@ -160,6 +160,10 @@ pub fn run(f: *ir.Function) bool {
             if (!slots.items[si].ok) continue;
             const path = paths[id];
             const ty = f.values.items[id].ty;
+            if (type_at(f.values.items[slots.items[si].id].ty, path) != ty) { // 初值按路径取出来的类型得正好是它（限定符不同的不拆）
+                slots.items[si].ok = false;
+                continue;
+            }
             var found: usize = none;
             for pi in slots.items[si].pieces.items {
                 if (slice.eql(pieces.items[pi].path, path)) found = pi;
@@ -193,6 +197,9 @@ pub fn run(f: *ir.Function) bool {
     c.init();
     // 每个块走一遍：槽的定义是各块的初值，写是新的定义，读换成当时的定义（块里还没定义的先记下，等块进来时的值）
     const Pending = struct { load: Id, block: Id, piece: usize };
+    const Repl = struct { load: Id, value: Id }; // 读换成的值（最后经 alias 换掉用到它的地方：freeze 不能复制一般的值，校验只认指针、切片换限定符）
+    var repl = RawList(Repl){};
+    defer repl.deinit(al);
     var pending = RawList(Pending){};
     defer pending.deinit(al);
     var drop = RawList(Id){};
@@ -240,8 +247,9 @@ pub fn run(f: *ir.Function) bool {
                 .load => |a| if (a < n0 and piece_of[a] != none and good[piece_of[a]]) {
                     const pi = piece_of[a];
                     if (cur[pi] != none) {
-                        f.values.items[id].op = .{ .freeze = cur[pi] };
+                        repl.push(al, .{ .load = id, .value = cur[pi] });
                     } else pending.push(al, .{ .load = id, .block = b, .piece = pi });
+                    drop.push(al, id);
                 },
                 .store => |st| if (st.address < n0 and piece_of[st.address] != none and good[piece_of[st.address]]) {
                     cur[piece_of[st.address]] = st.value;
@@ -262,12 +270,14 @@ pub fn run(f: *ir.Function) bool {
         f.blocks.items[b].body = out;
         rebuilt.deinit(f.a);
     }
-    for p in pending.items { f.values.items[p.load].op = .{ .freeze = c.entry(p.block, p.piece) }; }
+    for p in pending.items { repl.push(al, .{ .load = p.load, .value = c.entry(p.block, p.piece) }); }
     c.fill();
-    // 实参都一样的块参数换成那个值
+    // 读换成它的值；实参都一样的块参数换成那个值
     const alias = mem.alloc(f.a, Id, f.values.items.len);
     for *x, i in alias, [0..) { x.* = i; }
+    for r in repl.items { alias[r.load] = r.value; }
     const removed = c.trivial(alias);
+    for *x, i in alias, [0..) { x.* = resolve(alias, i); } // 摊平成一层（compact 只换一层）
     // 剩下的参数：各前驱的边带上实参
     for q in [0..nb) {
         rewrite_edges(&c, q, removed, alias);
@@ -335,6 +345,15 @@ fn extend(f: *const ir.Function, al: mem.Allocator, base: []const u64, t0: *Type
         t = t.data.struct_.fields.items[fi].ty;
     }
     return out.to_owned_slice(al);
+}
+
+// 从槽的类型顺着路径走到的类型
+fn type_at(t0: *Type, path: []const u64) *Type {
+    var t = t0;
+    for step in path {
+        t = if (step & index_step != 0) element(t) else t.data.struct_.fields.items[step as usize].ty;
+    }
+    return t;
 }
 
 fn element(t: *Type) *Type {
