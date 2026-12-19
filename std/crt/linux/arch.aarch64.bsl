@@ -18,6 +18,7 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
 pub const tls_above: bool = true;
 pub const tcb_size: usize = 16;
 pub const tp_offset: usize = 16; // 块在 tp 后面多远（按对齐取整前）
+pub const tp_bias: usize = 0; // 线程指针在块的开头往后多少（powerpc64le 是 0x7000）
 pub const thread_slot: isize = 8; // Thread 存在 tp 加多少
 
 pub fn set_thread_pointer(tp: usize) void {

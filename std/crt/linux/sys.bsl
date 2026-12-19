@@ -157,9 +157,9 @@ pub fn tls_bytes() usize {
 // 在 at 开始的 tls_bytes() 字节里（清过零的）摆好一个线程的块：返回线程指针
 pub fn tls_place(at: usize) usize {
     if (arch.tls_above) {
-        const tp = align_up(at + arch.tcb_size, block_align()); // 前面留出 TCB（tp_offset 是 0 时它在 tp 前面）
-        copy_image(tp + align_up(arch.tp_offset, tls_align));
-        return tp;
+        const base = align_up(at + arch.tcb_size, block_align()); // 前面留出 TCB（tp_offset 是 0 时它在块前面）
+        copy_image(base + align_up(arch.tp_offset, tls_align));
+        return base + arch.tp_bias;
     }
     const block = align_up(at, block_align());
     copy_image(block);
