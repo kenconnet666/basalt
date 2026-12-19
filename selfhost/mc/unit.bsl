@@ -16,6 +16,7 @@ import basalt.bir.cse as bircse;
 import basalt.bir.fold as birfold;
 import basalt.bir.narrow as birnarrow;
 import basalt.bir.thread as birthread;
+import basalt.bir.sroa as birsroa;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
@@ -66,7 +67,8 @@ fn lowered(al: mem.Allocator, env: Env, w: *World, f: *hir.Function, cover: bool
     };
 }
 
-// release 档：小的直接调用抄进来（bir/inline.bsl）、常量折叠（bir/fold.bsl）、跳转穿透（bir/thread.bsl）、读窄（bir/narrow.bsl）再选指令；没开、什么都没改、改完收不了的给 false
+// release 档：小的直接调用抄进来（bir/inline.bsl）、常量折叠（bir/fold.bsl）、跳转穿透（bir/thread.bsl）、读窄（bir/narrow.bsl）、
+// 聚合局部变量拆成标量（bir/sroa.bsl）再选指令；没开、什么都没改、改完收不了的给 false
 fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, name: []const u8) bool {
     const body = env.inline_body ?? return false;
     const al = arena.allocator();
@@ -77,7 +79,9 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     const folded = birfold.run(&bf);
     const threaded = birthread.run(&bf); // 先去掉 bind（读窄要看到取字段的直接用着整块读）
     const narrowed = birnarrow.run(&bf);
-    if (!inlined and !folded and !narrowed and !threaded) return false;
+    const split = birsroa.run(&bf); // 没逃出去的聚合局部变量拆成标量、放进块参数（bir/sroa.bsl）；拆出来的读接着能折
+    if (split) _ = birfold.run(&bf);
+    if (!inlined and !folded and !narrowed and !threaded and !split) return false;
     var culprit: ?ir.Id = null;
     const order = birverify.verify(&bf, &culprit) catch |e| {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-unverified: {f.symbol}: {#error_name(e)} at {culprit ?? 0}"));

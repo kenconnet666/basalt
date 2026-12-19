@@ -9,5 +9,6 @@ pub import .narrow;
 pub import .print;
 pub import .remap;
 pub import .scalarize;
+pub import .sroa;
 pub import .thread;
 pub import .verify;
