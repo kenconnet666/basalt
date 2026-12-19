@@ -1,5 +1,5 @@
 //*
-工具链（照 C++ 的 compiler/codegen/toolchain.cpp 的 find_toolchain_in）：编译器旁边或者装好的 llvm-mingw（Windows）/ LLVM 官方包（Linux）的 clang，
+工具链（照 C++ 的 compiler/codegen/toolchain.cpp 的 find_toolchain_in）：编译器旁边或者装好的 llvm-mingw（Windows）/ 自己的 LLVM 包（Linux）/ LLVM 官方包（macOS）的 clang，
 运行时的头文件和 Tracy（runtime/basalt_rt.h：BASALT_HOME 的，或者从编译器所在的目录往上找）。不从 PATH 找 clang：PATH 上可能先是系统装的别的版本。
 版本和 tools/toolchain/toolchain.ps1、tools/toolchain/toolchain.sh 里的一样。
 *//
@@ -14,7 +14,7 @@ import std.io.process;
 import .target as platform;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain/toolchain.ps1
-pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain/toolchain.sh
+pub const llvm_linux = "basalt-llvm-23.1.7-1"; // tools/toolchain/toolchain.sh 装的自己的包（基线的、v4 的都装进这个目录名）
 pub const llvm_macos = "LLVM-23.1.5-macOS-ARM64"; // tools/toolchain/toolchain.sh 在 macOS 上装的（23.1.7 没出 macOS 的包）
 
 pub const Toolchain = struct {
