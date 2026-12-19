@@ -47,12 +47,19 @@ HIR 直接出 LLVM IR；对上游（LLVM、clang、lld、compiler-rt、运行时
 | macOS（Apple Silicon） | LLVM、clang、lld、带 Python 的 lldb、compiler-rt（GitHub 的 macos-15 上编） | SDK（Xcode 命令行工具）、libc++（系统的）、debugserver | 苹果不许分发 SDK；debugserver 要苹果签名和权限。macos-15 只有 3 核、一个 job 限 6 小时：ccache 存进 actions/cache、分几次编完 |
 | 安卓 | 编、链用自己的 clang、lld；安卓的 compiler-rt builtins | 先用 NDK 的 sysroot，以后自己生成最小的 bionic 桩（basalt 程序只用 libc、libm、libdl、liblog 的符号，同 macOS 读 `.tbd`）去掉 NDK | bionic 是系统接口，桩只为链接 |
 
-**工具链怎么编**（用户 2026-12-19 定）：编一次、用很久——包名由 fork 的提交号、构建选项的哈希、宿主决定，三样不变就是同一个包；CI 先查发过没有，
-发过就跳过；重编时用 sccache / ccache 的缓存只编改到的文件；本机改 LLVM 在仓库外的固定构建树里用 ninja 增量编，调好提交到 fork 再由 CI 出正式的包。
-优化开满：`-O3`（写进 `CMAKE_*_FLAGS_RELEASE`）、ThinLTO，第一次编完量过再定要不要两段式 PGO、BOLT。
-**基线保守**：工具链包也给 GitHub CI 和别的用户用，x86_64 按通用的 x86-64 基线编（同 LLVM 的官方包），arm64 按 armv8；
-不按 CPU 档、向量宽度出几份——编译器自己从 v3 / v4 指令几乎得不到好处。CPU 档留给用户程序的 `--cpu=`（默认 x86-64-v3），
-要兼顾老机器的用 `@target` + `#cpu_supports` 在运行时分派。编译器本体现在跟着默认档按 x86-64-v3 编，发布出去以前要单独定在基线档。
+**工具链怎么编**（用户 2026-12-19 定：编一次、用很久，只有改上游时才重编）：包名是 `basalt-llvm-<版本>-<fork 的提交号>-<系统>-<架构>`，发在 fork 的 releases 上（标签 `basalt-<版本>-<序号>`），
+`toolchain.sh` / `.ps1` 按 SHA-256 下载。Linux、Windows 的包在本机 WSL 里编（核多；ccache 只编改到的文件），macOS 的在 GitHub 的 macos-15 上编（`.github/workflows/toolchain.yml`）。
+
+| 宿主 | 怎么编 | 要点 |
+|---|---|---|
+| Linux | `tools/toolchain/build_llvm.sh` → `pack_llvm.sh` | WSL 里要 cmake、ninja、ccache、swig；lldb 的 Python 是 python-build-standalone 的，打进包里 |
+| Windows | llvm-mingw 20261202 的脚本：`build-all.sh` 编 Linux 上的 llvm-mingw，再 `build-cross-tools.sh … --thinlto --with-python --full-llvm` 交叉编 Windows 版 | 源码换成 fork（`LLVM_REPOSITORY` / `LLVM_VERSION`）；脚本只编 4 个后端，`LLVM_CMAKEFLAGS` 改成全部目标、加版本信息；`--full-llvm` 带头文件、静态库、CMake 包（薄层要的）。交叉编 Python 要 autoconf、automake、libtool、autoconf-archive，不能导出 `CC` / `CXX`（会盖掉 mingw 的编译器） |
+| macOS | `build_llvm.sh` 在 macos-15 上 | 见上一张表 |
+
+优化开满：`-O3`（写进 `CMAKE_*_FLAGS_RELEASE`）、ThinLTO，量过再定要不要两段式 PGO、BOLT。版本信息是 `basalt clang version …` 加 fork 的地址和提交号。
+**基线保守**：工具链包也给 GitHub CI 和别的用户用，x86_64 按通用的 x86-64 基线编（同 LLVM 的官方包），arm64 按 armv8。
+另出一份工具本身按 x86-64-v4 编的包（用户要的：GitHub CI 的机器多半有 AVX-512），运行时仍是基线的，安装脚本有 AVX-512 时自动挑；编的机器没有 AVX-512 时构建中途的 tblgen 用基线的（`BASALT_LLVM_NATIVE_TOOLS`）。
+用户程序的 CPU 档是 `--cpu=`（默认 x86-64-v3），要兼顾老机器的用 `@target` + `#cpu_supports` 在运行时分派。
 
 ## 4. 运行时和组件发现
 
