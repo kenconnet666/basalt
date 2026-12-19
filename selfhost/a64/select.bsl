@@ -801,6 +801,25 @@ const Sel = struct {
         self.put2(id, .x9, .x10);
     }
 
+    // 切片的 == / !=（同 x64 和 ops.str_equal）：长度一样再调 memcmp 按字节比
+    fn cmp_slices(self: *Sel, id: ir.Id, x: ir.Compare) !void {
+        if (x.op != .eq and x.op != .ne) return self.no("a64: slice ordering");
+        const done = self.a.label();
+        self.get_cell(.x2, x.lhs, 1);
+        self.get_cell(.x3, x.rhs, 1);
+        self.a.mov_imm(.x, .x9, 0);
+        self.a.cmp_rr(.x, .x2, .x3);
+        self.a.b_cond(.ne, done);
+        self.get_cell(.x0, x.lhs, 0);
+        self.get_cell(.x1, x.rhs, 0);
+        self.a.bl_symbol(self.env.module.symbol("memcmp"));
+        self.a.cmp_rr(.w, .x0, .zr);
+        self.a.cset(.x, .x9, .eq);
+        self.a.bind(done);
+        if (x.op == .ne and !self.a.eor_imm(.x, .x9, .x9, 1)) unreachable;
+        self.put(id, .x9);
+    }
+
     // 比较（一边可以是 64 位以内的：按自己的符号扩开）：== / != 看两半异或以后或起来是不是 0；
     // 大小按 128 位的减法（subs、sbcs）的标志，> 和 <= 换两边
     fn cmp_wide(self: *Sel, id: ir.Id, x: ir.Compare) !void {
@@ -1406,9 +1425,10 @@ const Sel = struct {
                     self.put(id, .x9);
                     return;
                 }
+                if (self.is_wide(x.lhs) or self.is_wide(x.rhs)) return self.cmp_wide(id, x);
+                if (self.pair_of(x.lhs) != null and self.f.values.items[x.lhs].ty.data == .slice) return self.cmp_slices(id, x);
                 const k = try self.int_of(x.lhs);
                 self.get(.x9, x.lhs);
-                if (self.is_wide(x.lhs) or self.is_wide(x.rhs)) return self.cmp_wide(id, x);
                 self.get(.x10, x.rhs);
                 self.a.cmp_rr(.x, .x9, .x10);
                 const c: Cond = switch (x.op) {
