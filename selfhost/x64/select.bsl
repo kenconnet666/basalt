@@ -3547,6 +3547,13 @@ pub const Sel = struct {
             .rotl, .rotr => {
                 // 移位量按位数取模；8、16、32、64 位直接 rol / ror，别的宽度拼：(x << n) | (x >> (bits - n))
                 if (k.signed) self.extend(.rax, bits, false);
+                if (bits == 8 or bits == 16 or bits == 32 or bits == 64) if (self.int_const(args[1])) |n| { // 常量的转动量：立即数
+                    const m = #trunc(u8, #bit_cast(u64, n) & (bits - 1));
+                    if (m != 0) self.a.shift_ri(if (op == .rotl) .rol else .ror, Width.of(bits / 8), .rax, m);
+                    self.extend(.rax, bits, k.signed);
+                    self.put(id, .rax);
+                    return;
+                };
                 self.get(.rcx, args[1]);
                 if (bits == 8 or bits == 16 or bits == 32 or bits == 64) {
                     self.a.shift_cl(if (op == .rotl) .rol else .ror, Width.of(bits / 8), .rax);
