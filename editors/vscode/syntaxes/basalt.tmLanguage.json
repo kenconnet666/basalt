@@ -245,7 +245,7 @@
         { "name": "constant.language.boolean.basalt", "match": "\\b(?:true|false)\\b" },
         { "name": "constant.language.basalt", "match": "\\b(?:null|undefined)\\b" },
         { "name": "support.type.builtin.basalt", "match": "\\bSelf\\b" },
-        { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s+(?:const|var|fn|threadlocal)\\b)" },
+        { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s*\\{)" },
         { "name": "keyword.operator.word.basalt", "match": "\\boperator\\b(?=\\s*(?:\\(\\)|\\[\\]|[-+*/=!<>.~|∘⊗⊕⊙×⋅∪∩∈∉⊂⊆⊃⊇≈≡]))" }
       ]
     },
