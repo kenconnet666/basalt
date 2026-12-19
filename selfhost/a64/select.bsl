@@ -11,6 +11,7 @@ import std.core.fmt;
 import std.core.collections.{ArenaList, RawList};
 import std.core.io.{BytesWriter};
 import basalt.bir.ir;
+import basalt.bir.scalarize;
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
@@ -69,7 +70,8 @@ const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
 const edge_temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 }; // 块的边上搬实参用的
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
-pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
+pub fn function(arena: *mem.Arena, env: Env, f0: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
+    const f = scalarize.run(arena.allocator(), f0) ?? f0; // 向量的运算拆成分量（bir/scalarize.bsl，同 x64）
     var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .panics = arena.list(Panic), .rows = arena.list(Line) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
@@ -1373,9 +1375,9 @@ const Sel = struct {
                     self.store_from(fv, .sp, (self.cells[id] as i64) + (off as i64));
                 }
             },
-            .array => |items| {
-                if (v.ty.data != .array) return self.no("a64: array of a non-array type");
-                const es = self.size_of(v.ty.data.array.elem);
+            .array => |items| { // 数组、向量（scalarize 拼回来的）的值
+                const el = elems_of(v.ty) ?? return self.no("a64: array of a non-array type");
+                const es = self.size_of(el.elem);
                 for x, i in items, [0..) {
                     if (self.kinds[x] == null) continue;
                     self.store_from(x, .sp, (self.cells[id] as i64) + ((i * es) as i64));
@@ -1388,20 +1390,21 @@ const Sel = struct {
                 const off = types.field_offset(self.env.layout, bt.data.struct_, x.index);
                 self.load_into(id, .sp, (self.cells[x.base] as i64) + (off as i64));
             },
-            .array_item => |x| { // 数组的值里的第 i 个：debug 档查下标
+            .array_item => |x| { // 数组、向量的值里的第 i 个：debug 档查下标
                 const bt = self.f.values.items[x.base].ty;
-                if (self.kinds[x.base].! != .agg or bt.data != .array) return self.no("a64: element of a non-array value");
+                const el = elems_of(bt) ?? return self.no("a64: element of a non-array value");
+                if (self.kinds[x.base].! != .agg) return self.no("a64: element of a non-aggregate value");
                 self.addr_into(.x9, .sp, self.cells[x.base] as i64);
                 self.get(.x10, x.index);
                 if (x.checked and self.env.checks) {
-                    self.a.mov_imm(.x, .x17, bt.data.array.len);
+                    self.a.mov_imm(.x, .x17, el.len);
                     self.a.cmp_rr(.x, .x10, .x17);
                     self.a.mov_rr(.x, .x16, .x10);
                     const l = self.a.label();
                     self.panics.push(.{ .label = l, .kind = .index, .msg = "", .span = v.span });
                     self.a.b_cond(.hs, l);
                 }
-                self.scaled_add(.x9, .x10, self.size_of(bt.data.array.elem));
+                self.scaled_add(.x9, .x10, self.size_of(el.elem));
                 if (self.kinds[id] == null) return;
                 self.load_into(id, .x9, 0);
             },
@@ -2475,6 +2478,17 @@ const Sel = struct {
         }
     }
 };
+
+// 数组、向量的元素和个数（同 x64）
+const Elems = struct { elem: *Type, len: u64 };
+
+fn elems_of(t: *Type) ?Elems {
+    return switch (t.data) {
+        .array => |x| .{ .elem = x.elem, .len = x.len },
+        .vector => |x| .{ .elem = x.elem, .len = x.len },
+        else => null,
+    };
+}
 
 // 可选值、错误联合的载荷类型
 fn payload_of(t: *Type) *Type {
