@@ -2042,15 +2042,8 @@ pub const Sel = struct {
         }
     }
 
-    // 联合的载荷在哪：标签后面按变体里最严的对齐（同 emit.union_type）
     pub fn payload_at(self: *Sel, t: *Type) u32 {
-        const ut = t.data.union_;
-        var alignment: u32 = 1;
-        for v in ut.variants.items {
-            if (v.payload.data == .void_ or v.payload.data == .error_) continue;
-            alignment = #max(alignment, self.align_of(v.payload));
-        }
-        return mem.align_forward(self.size_of(ut.tag.!), alignment) as u32;
+        return types.union_payload_offset(self.env.layout, t) as u32;
     }
 
     // rdx 指着联合：标签不是第 index 个变体的就 panic（同 ops.variant_addr）

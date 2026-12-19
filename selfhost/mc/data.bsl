@@ -24,15 +24,8 @@ pub const Cx = struct {
         return types.type_align(self.env.layout, t) as u32;
     }
 
-    // 联合的载荷在哪（同 Sel.payload_at）
     fn payload_at(self: Cx, t: *Type) u32 {
-        const ut = t.data.union_;
-        var alignment: u32 = 1;
-        for v in ut.variants.items {
-            if (v.payload.data == .void_ or v.payload.data == .error_) continue;
-            alignment = #max(alignment, self.align_of(v.payload));
-        }
-        return mem.align_forward(self.size_of(ut.tag.!), alignment) as u32;
+        return types.union_payload_offset(self.env.layout, t) as u32;
     }
 };
 

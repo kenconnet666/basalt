@@ -178,17 +178,6 @@ fn opens_scope(kind: u16) bool {
     };
 }
 
-// 换一个下标（rec 里 at 处）：内建的不动；不在对照表里的给 false
-fn fix(rec: []u8, at: usize, map: []const u32) bool {
-    if (at + 4 > rec.len) return false;
-    const t = mem.int_at(u32, rec, at, .little);
-    if (t < first_index) return true;
-    const i = (t - first_index) as usize;
-    if (i >= map.len) return false;
-    mem.write(u32, rec[at..].ptr, map[i], .little);
-    return true;
-}
-
 // 符号记录里引用类型（或者 IPI 的 ID）的下标；rec 从长度开始，内容从 4 开始
 fn remap_symbol(rec: []u8, kind: u16, map: []const u32) bool {
     const b: usize = 4;
