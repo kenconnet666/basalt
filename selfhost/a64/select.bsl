@@ -153,6 +153,7 @@ const Sel = struct {
     stack: u32 = 0,
     epilogue: u32 = 0,
     last_line: u32 = 0,
+    cur_op: []const u8 = "", // 正在选的值的运算（退回 LLVM 的原因里带上，量覆盖时看得出是哪种）
 
     fn no(self: *Sel, why: []const u8) anyerror {
         self.why.* = why;
@@ -959,13 +960,14 @@ const Sel = struct {
     // 整数的操作数（浮点的、没有值的给 error.unsupported）
     fn int_of(self: *Sel, id: ir.Id) !Int {
         const k = self.kinds[id] ?? return self.no("a64: operand without a value");
-        return switch (k) {
-            .int => |i| i,
-            .float => self.no("a64: float where an integer is expected"),
-            .pair => self.no("a64: pair where an integer is expected"),
-            .agg => self.no("a64: aggregate where an integer is expected"),
-            .wide => self.no("a64: 128-bit integer where a 64-bit one is expected"),
+        const what = switch (k) {
+            .int => |i| return i,
+            .float => "float",
+            .pair => "pair",
+            .agg => "aggregate",
+            .wide => "128-bit integer",
         };
+        return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: {what} where an integer is expected ({self.cur_op})"));
     }
 
     // r 的低 bits 位扩展回 64 位（截断：回绕的运算、移位以后）
@@ -1041,6 +1043,7 @@ const Sel = struct {
 
     fn value(self: *Sel, id: ir.Id) !void {
         const v = &self.f.values.items[id];
+        self.cur_op = #tag_name(v.op);
         self.mark(v.span);
         switch (v.op) {
             .int => |x| {
