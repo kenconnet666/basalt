@@ -36,7 +36,8 @@ import basalt.cinterop.cheader;
 import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
 import basalt.mc.object as x64object;
-import basalt.x64.unit as x64unit;
+import basalt.mc.unit as mcunit;
+import basalt.x64.backend as x64backend;
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
 import std.core.collections.{HashMap};
@@ -1093,7 +1094,7 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
     var count: u32 = 0;
     var why: []const u8 = "";
     work.tr.begin(al, "emit x64", "");
-    const done = x64unit.emit(&xarena, work.w, unit, .{ .checks = !opts.release, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches, .optimize = opts.release }, &xmod, &count, &why);
+    const done = mcunit.emit(&xarena, work.w, unit, .{ .checks = !opts.release, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches, .optimize = opts.release }, &xmod, x64backend.backend(), &count, &why);
     work.tr.end();
     done catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
@@ -1137,7 +1138,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     var xarena = mem.Arena.init(a);
     defer xarena.deinit();
     var xmod = x64object.Module.init(&xarena, .x86_64, opts.target.os == .windows);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .export_all = work.x64 and opts.release });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .backend = if (work.x64) x64backend.backend() else null, .export_all = work.x64 and opts.release });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);

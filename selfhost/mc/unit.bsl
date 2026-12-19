@@ -1,4 +1,4 @@
-// 一个模块整个由自己的后端出（debug 档默认；驱动不建 LLVM 模块）：这个模块定义的全局变量、函数（HIR → BIR → 机器码）、
+// 一个模块整个由自己的后端出（各架构共用；backend 接进选指令这些，debug 档默认；驱动不建 LLVM 模块）：这个模块定义的全局变量、函数（HIR → BIR → 机器码）、
 // @naked 的函数、给 C 调的转接函数，入口模块再加 C 的 main（或测试构建的 main 和测试表）、调试器用的错误名表。
 // 收不了的（哪个函数、哪个全局变量、多版本的分派……）整个模块给 error.unsupported、原因在 why，驱动照旧走 LLVM
 //（llvm/emit.bsl：按函数混用，收得了的照样交给这里的 define / naked）
@@ -20,13 +20,10 @@ import basalt.front.hir;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World, Span};
 import basalt.platform.target as platform;
-import .encode.{Asm};
-import .assembler;
-import basalt.mc.object.{Module, DataKind, DataReloc};
-import .unwind.{NakedUnwind};
-import .unwind;
-import basalt.mc.env.{Env, Where};
-import basalt.mc.data.{Cx, TestRow, debug_tables, define_global};
+import .object.{Module};
+import .env.{Env, Where};
+import .data.{Cx, TestRow, debug_tables, define_global};
+import .backend.{Backend};
 
 pub const Options = struct {
     checks: bool, // debug 档的检查
@@ -55,7 +52,7 @@ pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: b
             return error.unsupported;
         };
         if (env.inline_body != null) bircse.run(&bf, order); // release 档（才设 inline_body）：局部的公共子表达式消除
-        try function(arena, env, &bf, f, order, name, true, why);
+        try env.backend.function(arena, env, &bf, f, order, name, true, why);
     }
     // BASALT_X64_LIST=1：收了的打出来（先拼好再整行写：几个线程同时打时不交错）
     if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64: {f.symbol}"));
@@ -87,7 +84,7 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
         return false;
     };
     bircse.run(&bf, order); // 校验以后（只看走得到的块）：抄进来的和调用方的之间也有重复的
-    function(arena, env, &bf, f, order, name, true, &why) catch {
+    env.backend.function(arena, env, &bf, f, order, name, true, &why) catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-failed: {f.symbol}: {why}"));
         return false;
     };
@@ -119,48 +116,22 @@ fn note_refs(env: Env, f: *const ir.Function, hf: *hir.Function) void {
     env.module.add_refs(env.module.symbol(callee_symbol(al, hf)), refs.items);
 }
 
-// @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，自己的汇编器编（assembler.bsl 的整段汇编：.seh_*、.cfi_undefined、.pushsection 这些伪指令），
-// 没有序言尾声；操作数只认函数（{0:P} 打出它的符号名）
+// @naked 的函数（同 LLVM 的 naked）：体就是 #asm 的模板，操作数只认函数（{0:P} 打出它的符号名）；换好以后交给后端汇编
 pub fn naked(arena: *mem.Arena, env: Env, f: *hir.Function, why: *[]const u8) !void {
     const al = arena.allocator();
-    const m = env.module;
-    var code = Asm.init(arena);
-    var whole = assembler.Whole.init(arena);
-    var assembly = assembler.Assembler.init(arena, &code, |name| => m.symbol(name));
-    assembly.whole = &whole;
     const body = f.body ?? return error.unsupported;
+    var texts = arena.list([]const u8);
     for st in body.stmts.items {
         if (st.data != .expr or st.data.expr.data != .asm) {
             why.* = "naked: a statement that isn't #asm";
             return error.unsupported;
         }
-        const text = naked_template(al, st.data.expr.data.asm) ?? {
+        texts.push(naked_template(al, st.data.expr.data.asm) ?? {
             why.* = "naked: asm operand";
             return error.unsupported;
-        };
-        assembly.text(text) catch {
-            why.* = assembly.reason;
-            return error.unsupported;
-        };
+        });
     }
-    code.finish() catch {
-        why.* = "naked: label";
-        return error.unsupported;
-    };
-    const decl = env.where (env.ctx, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
-    // .pushsection 的数据块：照节名、标志定种类（.tls 开头的是线程局部的、带 w 的可写），标签定义成符号（.globl 的是全局的）
-    for b, k in whole.blocks.items(), [0..) {
-        const kind: DataKind = if (b.name.starts_with(".tls")) .tdata else if (b.flags.index_of_byte('w') != null) .data else if (b.addrs.len() != 0) .relro else .rodata;
-        const sec = m.data_section(kind, b.name, null);
-        var relocs = arena.list(DataReloc);
-        for r in b.addrs.items() { relocs.push(.{ .offset = r.offset, .symbol = m.symbol(r.name) }); }
-        const blk = m.define_data(fmt.alloc_print(al, $"{f.symbol}.data.{k}"), false, sec, b.bytes.items(), b.bytes.len() as u64, 8, relocs.items());
-        const base = m.symbols.items()[blk].value;
-        for l in b.labels.items() { _ = m.define_label(l.name, whole.globals.get(l.name) != null, sec, base + l.offset); }
-    }
-    var nu = NakedUnwind{ .seh = whole.seh, .prolog_end = whole.prolog_end, .cfi_undefined_rip = whole.cfi_undefined_rip, .allocs = whole.allocs.items() };
-    if (whole.handler) |h| nu.handler = m.symbol(h);
-    m.add_naked(f.symbol, true, code.bytes(), code.relocs.items(), unwind.naked_frame(arena.allocator(), nu, m.windows), decl.file, decl.line);
+    try env.backend.naked(arena, env, f, texts.items(), why);
 }
 
 // 裸函数的 #asm 模板：$$ 是 $；$N、${N:P} 换成第 N 个操作数（函数：它的符号名）
@@ -306,16 +277,16 @@ fn unit_const_array(ctx: *anyopaque, arr: *hir.Expr) []const u8 {
     return "bs.x64.missing";
 }
 
-// 函数当 *fn 的值：两边传法一样的给函数本身，不一样的给这个模块自己的 名字.cfn 转接函数（centry.needs_thunk）
+// 函数当 *fn 的值：两边传法一样的给函数本身，不一样的给这个模块自己的 名字.cfn 转接函数（Backend.needs_thunk）
 fn unit_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     const u = ctx as *Unit;
     const al = u.arena.allocator();
-    if (!needs_thunk(u.arena, u.env, f, sig)) return callee_symbol(al, f);
+    if (!u.env.backend.needs_thunk(u.arena, u.env, f, sig)) return callee_symbol(al, f);
     const name = fmt.alloc_print(al, $"{f.symbol}.cfn");
     const m = u.env.module;
     if (m.by_name.get(name)) |s| if (m.symbols.items()[s].defined) return name;
     var why: []const u8 = "";
-    c_thunk(u.arena, u.env, f, name, false, &why) catch u.fail(fmt.alloc_print(al, $"C thunk: {why}"));
+    u.env.backend.c_thunk(u.arena, u.env, f, name, false, &why) catch u.fail(fmt.alloc_print(al, $"C thunk: {why}"));
     return name;
 }
 
@@ -332,13 +303,13 @@ fn unit_todo(ctx: *anyopaque, what: []const u8) void {
 }
 
 // 生成模块 unit：收不了的给 error.unsupported，原因在 why（驱动打出来，照旧走 LLVM）。count：收了的函数
-pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, count: *u32, why: *[]const u8) !void {
+pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, backend: Backend, count: *u32, why: *[]const u8) !void {
     const al = arena.allocator();
     var u = Unit{ .arena, .w, .unit, .opts, .errors = w.numbered_errors(al), .codes = arena.map([]const u8, u16), .lines = arena.map(u32, LineIndex), .bodies = arena.map(*hir.Function, *ir.Function), .rejected = arena.map(*hir.Function, bool) };
     for n, i in u.errors, [0..) {
         if (i != 0) u.codes.put(n, i as u16);
     }
-    u.env = Env{ .module = m, .windows = opts.platform.os == .windows, .checks = opts.checks, .debug = opts.debug and !opts.optimize, .layout = &w.types.layout, .ctx = &u, .callee_name = unit_callee, .global_name = unit_global, .error_code = unit_error_code, .const_array = unit_const_array, .fn_pointer = unit_fn_pointer, .where = unit_where, .error_names = unit_error_names, .cconv = .{ .a = al, .keep = al, .platform = opts.platform, .cpu = opts.cpu, .ctx = &u, .on_todo = unit_todo }, .cpu_features = (opts.cpu ?? platform.default_cpu(opts.platform)).features };
+    u.env = Env{ .module = m, .backend, .windows = opts.platform.os == .windows, .checks = opts.checks, .debug = opts.debug and !opts.optimize, .layout = &w.types.layout, .ctx = &u, .callee_name = unit_callee, .global_name = unit_global, .error_code = unit_error_code, .const_array = unit_const_array, .fn_pointer = unit_fn_pointer, .where = unit_where, .error_names = unit_error_names, .cconv = .{ .a = al, .keep = al, .platform = opts.platform, .cpu = opts.cpu, .ctx = &u, .on_todo = unit_todo }, .cpu_features = (opts.cpu ?? platform.default_cpu(opts.platform)).features };
     if (opts.optimize) u.env.inline_body = unit_inline_body;
     // 全局变量：这个模块定义的（没写类型的数常量不生成变量：读到的地方直接是它的值）
     for g in w.globals.items {
@@ -365,7 +336,7 @@ pub fn emit(arena: *mem.Arena, w: *World, unit: u32, opts: Options, m: *Module, 
         count.* += 1;
         const sym = m.symbol(callee_symbol(al, f));
         if (u.external(f)) roots.push(sym) else if (opts.optimize) shared.push(sym);
-        if (f.is_export and !f.naked) try c_thunk(arena, u.env, f, f.symbol, true, why); // 导出的名字：按 C 约定的转接函数
+        if (f.is_export and !f.naked) try u.env.backend.c_thunk(arena, u.env, f, f.symbol, true, why); // 导出的名字：按 C 约定的转接函数
         if (u.failed) |x| {
             why.* = x;
             return error.unsupported;
@@ -384,13 +355,13 @@ fn entry(u: *Unit, why: *[]const u8) !void {
     const w = u.w;
     const where = unit_where(u, .{ .unit = 0 });
     if (w.opts.tests) {
-        try c_test_main(u.cx(), test_rows(u.arena, w, u.opts.benches, u, unit_where), u.opts.benches, where);
+        try u.env.backend.c_test_main(u.cx(), test_rows(u.arena, w, u.opts.benches, u, unit_where), u.opts.benches, where);
     } else if (w.main) |main| {
         if (u.opts.platform.is_bare()) {
             why.* = "bare-metal entry";
             return error.unsupported;
         }
-        try c_main(u.cx(), main);
+        try u.env.backend.c_main(u.cx(), main);
     }
     if (u.opts.debug and u.opts.checks and !w.prog.object_library) debug_tables(u.cx());
 }
