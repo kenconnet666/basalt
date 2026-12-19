@@ -29,7 +29,11 @@ if [ "$(uname -s)" = Darwin ]; then preset=macos-$config; else preset=linux-$con
 # 每一步用了多久（CI 的日志里看哪一步慢）
 t0=$SECONDS
 step() { echo "---- $1: $((SECONDS - t0)) s"; t0=$SECONDS; }
-cmake --preset "$preset" >/dev/null
+# 工具链换了目录（换版本、换成自己编的包）时 cmake 会删掉缓存、重配时却丢了预设里的变量：缓存里的编译器不是这个工具链的就从头配
+fresh=()
+cache="build/$preset/CMakeCache.txt"
+if [ -f "$cache" ] && ! grep -q "^CMAKE_CXX_COMPILER:[A-Z]*=$llvm/bin/clang++\$" "$cache"; then fresh=(--fresh); fi
+cmake --preset "$preset" ${fresh[@]+"${fresh[@]}"} >/dev/null
 cmake --build --preset "$preset"
 step "build the thin layer"
 seed="${BASALT_SEED:-$(bash tools/toolchain/seed.sh --print)}/basalt" # BASALT_SEED：用本地编的种子（还没发布时）
