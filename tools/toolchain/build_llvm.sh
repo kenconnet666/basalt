@@ -10,23 +10,29 @@
 # 编译器用已经装好的 clang、lld（toolchain.sh 装的 LLVM 官方包，或者上一版自己编的）：CC / CXX / LD 环境变量能换。
 # BASALT_LLVM_PYTHON=<Python 的安装目录>：lldb 带 Python（tests/debug 拿 lldb 加 runtime/basalt_lldb.py 的格式化对照；同 LLVM 的官方包，
 # libpython 由 toolchain.sh 另装、链进 lib/）；要装 SWIG。没设时 lldb 不带 Python。
+# macOS（Apple Silicon，GitHub 的 macos-15 上编，用户 2026-12-19 定）：运行时只编 compiler-rt（libc++ 用系统的），lldb 用 Xcode 的 debugserver
+# （要苹果签名和权限，自己编的跑不起来）；用 Xcode 的 clang 和链接器（ld64 自己做 ThinLTO），不用 lld。
 # 有 ccache 就用（重编只编改到的文件）；BASALT_LLVM_JOBS 限制并行数（默认是核数），链接另限（ThinLTO 一次链接就吃满内存）。
 set -euo pipefail
-src=$(realpath "$1"); build=$(realpath -m "$2"); prefix=$(realpath -m "$3")
+mkdir -p "$2" "$3" # macOS 的 realpath 没有 -m
+src=$(realpath "$1"); build=$(realpath "$2"); prefix=$(realpath "$3")
+os=$(uname -s)
 here=$(cd "$(dirname "$0")" && pwd)
 cc=${CC:-clang}; cxx=${CXX:-clang++}
-jobs=${BASALT_LLVM_JOBS:-$(nproc)}
-link_jobs=$(( jobs / 6 > 2 ? jobs / 6 : 2 ))
+jobs=${BASALT_LLVM_JOBS:-$(getconf _NPROCESSORS_ONLN)}
+link_jobs=${BASALT_LLVM_LINK_JOBS:-$(( jobs / 6 > 2 ? jobs / 6 : 2 ))} # 内存少的机器（GitHub 的 macos-15 只有 7 GB）设成 1
 cpu=${BASALT_LLVM_CPU:-}
-march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"
+march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"; host=(-DLLVM_USE_LINKER=lld)
+if [ "$os" = Darwin ]; then runtimes="compiler-rt"; host=(-DLLDB_USE_SYSTEM_DEBUGSERVER=ON); fi
 if [ -n "$cpu" ]; then march=" -march=$cpu"; runtimes=""; fi
 native=()
 if [ -n "${BASALT_LLVM_NATIVE_TOOLS:-}" ]; then native=(-DLLVM_NATIVE_TOOL_DIR="$(realpath "$BASALT_LLVM_NATIVE_TOOLS")"); fi
 python=(-DLLDB_ENABLE_PYTHON=OFF)
 if [ -n "${BASALT_LLVM_PYTHON:-}" ]; then
-    py=$BASALT_LLVM_PYTHON; pv=$("$py/bin/python3" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
+    py=$BASALT_LLVM_PYTHON; ext=so; [ "$os" = Darwin ] && ext=dylib
+    pv=$("$py/bin/python3" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
     python=(-DLLDB_ENABLE_PYTHON=ON -DPython3_EXECUTABLE="$py/bin/python$pv" -DPython3_INCLUDE_DIR="$py/include/python$pv"
-            -DPython3_LIBRARY="$py/lib/libpython$pv.so" -DLLDB_EMBED_PYTHON_HOME=OFF)
+            -DPython3_LIBRARY="$py/lib/libpython$pv.$ext" -DLLDB_EMBED_PYTHON_HOME=OFF)
 fi
 
 # 补丁：没套过的才套（git apply --check 能过就是还没套）
@@ -53,7 +59,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DLLVM_TARGETS_TO_BUILD=all \
     -DLLVM_ENABLE_ASSERTIONS=OFF \
     -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON \
-    -DLLVM_ENABLE_LTO=Thin -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
+    -DLLVM_ENABLE_LTO=Thin "${host[@]}" -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
     -DLLVM_THINLTO_CACHE_PATH="$build/thinlto-cache" \
     -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DCLANG_INCLUDE_TESTS=OFF -DLLDB_INCLUDE_TESTS=OFF \
