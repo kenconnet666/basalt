@@ -66,22 +66,99 @@ pub fn run(f: *ir.Function) bool {
             if (preds[sw.otherwise].items.len > 1) return false;
         }
     }
-    // 地址：路径、块
-    var pieces = RawList(Piece){};
-    defer pieces.deinit(al);
-    const piece_of = mem.alloc(al, usize, n0); // 地址值 → 块（不是候选的地址是 none）
-    for *x in piece_of { x.* = none; }
+    // 地址：从候选的槽接下来的（基址是槽，或者基址是这样的地址的 array：取数组元素是两层地址），记下槽和路径。
+    // 地址的基址一般在同一块里、先定义；按块的先后走到不变
+    const root = mem.alloc(al, usize, n0); // 地址 → 槽的序号（不是从候选的槽接下来的是 none）
+    const paths = mem.alloc(al, []const u64, n0);
+    for *x in root { x.* = none; }
+    var grew = true;
+    while (grew) {
+        grew = false;
+        for blk in f.blocks.items {
+            for id in blk.body.items {
+                if (root[id] != none) continue;
+                const op = f.values.items[id].op;
+                const loc = if (op is .address l) l else continue;
+                var si: usize = none;
+                var prefix_path: []const u64 = &.{};
+                var t: *Type = undefined;
+                switch (loc.base) {
+                    .slot => |sl| {
+                        si = slot_of[sl];
+                        t = f.values.items[sl].ty;
+                    },
+                    .array => |a| if (a < n0 and root[a] != none) {
+                        si = root[a];
+                        prefix_path = paths[a];
+                        t = f.values.items[a].ty;
+                    },
+                    else => {},
+                }
+                if (si == none or !slots.items[si].ok) continue;
+                paths[id] = extend(f, al, prefix_path, t, loc) ?? {
+                    slots.items[si].ok = false;
+                    continue;
+                };
+                root[id] = si;
+                grew = true;
+            }
+        }
+    }
+    // 用法：槽只给地址当基址；接下来的地址只给读、写（地址那一边）用，或者当下一层地址（array）的基址
+    var ops = RawList(Id){};
+    defer ops.deinit(al);
+    const accessed = mem.alloc(al, bool, n0); // 地址被读、写过（是一块）
+    for *x in accessed { x.* = false; }
     for blk in f.blocks.items {
         for id in blk.body.items {
             const op = f.values.items[id].op;
-            const loc = if (op is .address l) l else continue;
-            const s = if (loc.base is .slot sl) sl else continue;
-            const si = slot_of[s];
-            if (si == none or !slots.items[si].ok) continue;
-            const path = path_of(f, al, f.values.items[s].ty, loc) ?? {
-                slots.items[si].ok = false;
-                continue;
-            };
+            switch (op) {
+                .load => |x| if (x < n0) {
+                    accessed[x] = true;
+                },
+                .store => |x| if (x.address < n0) {
+                    accessed[x.address] = true;
+                },
+                else => {},
+            }
+            ops.clear();
+            ir.value_operands(f, id, &ops, al);
+            for o in ops.items {
+                if (o >= n0) continue;
+                if (slot_of[o] != none) {
+                    const ok = if (op is .address l) (if (l.base is .slot sl) sl == o and (l.index == null or l.index.! != o) else false) else op is .slot;
+                    if (!ok) slots.items[slot_of[o]].ok = false;
+                }
+                if (root[o] != none) {
+                    const ok = switch (op) {
+                        .load => |x| x == o,
+                        .store => |x| x.address == o and x.value != o,
+                        .address => |l| (if (l.base is .array a) a == o else false) and (l.index == null or l.index.! != o),
+                        else => false,
+                    };
+                    if (!ok) slots.items[root[o]].ok = false;
+                }
+            }
+        }
+        ops.clear();
+        ir.term_operands(blk.end, &ops, al);
+        for o in ops.items {
+            if (o >= n0) continue;
+            if (slot_of[o] != none) slots.items[slot_of[o]].ok = false;
+            if (root[o] != none) slots.items[root[o]].ok = false;
+        }
+    }
+    // 块：被读写的地址按路径分（路径一样的是同一块，类型得一样）
+    var pieces = RawList(Piece){};
+    defer pieces.deinit(al);
+    const piece_of = mem.alloc(al, usize, n0); // 被读写的地址 → 块
+    for *x in piece_of { x.* = none; }
+    for blk in f.blocks.items {
+        for id in blk.body.items {
+            if (root[id] == none or !accessed[id]) continue;
+            const si = root[id];
+            if (!slots.items[si].ok) continue;
+            const path = paths[id];
             const ty = f.values.items[id].ty;
             var found: usize = none;
             for pi in slots.items[si].pieces.items {
@@ -93,38 +170,6 @@ pub fn run(f: *ir.Function) bool {
                 slots.items[si].pieces.push(al, found);
             } else if (pieces.items[found].ty != ty) slots.items[si].ok = false;
             piece_of[id] = found;
-        }
-    }
-    // 用法：槽只给地址当基址；候选的地址只给读、写（地址那一边）用
-    var ops = RawList(Id){};
-    defer ops.deinit(al);
-    for blk in f.blocks.items {
-        for id in blk.body.items {
-            const op = f.values.items[id].op;
-            ops.clear();
-            ir.value_operands(f, id, &ops, al);
-            for o in ops.items {
-                if (o >= n0) continue;
-                if (slot_of[o] != none) {
-                    const ok = if (op is .address l) (if (l.base is .slot sl) sl == o and (l.index == null or l.index.! != o) else false) else op is .slot;
-                    if (!ok) slots.items[slot_of[o]].ok = false;
-                }
-                if (piece_of[o] != none) {
-                    const ok = switch (op) {
-                        .load => |x| x == o,
-                        .store => |x| x.address == o and x.value != o,
-                        else => false,
-                    };
-                    if (!ok) slots.items[pieces.items[piece_of[o]].slot].ok = false;
-                }
-            }
-        }
-        ops.clear();
-        ir.term_operands(blk.end, &ops, al);
-        for o in ops.items {
-            if (o >= n0) continue;
-            if (slot_of[o] != none) slots.items[slot_of[o]].ok = false;
-            if (piece_of[o] != none) slots.items[pieces.items[piece_of[o]].slot].ok = false;
         }
     }
     // 路径互相是前缀的（整块读又按字段读……）不拆；太多块的不拆
@@ -191,7 +236,7 @@ pub fn run(f: *ir.Function) bool {
                         cur[pi] = x;
                     }
                 },
-                .address => if (id < n0 and piece_of[id] != none and good[piece_of[id]]) drop.push(al, id),
+                .address => if (id < n0 and root[id] != none and slots.items[root[id]].ok) drop.push(al, id),
                 .load => |a| if (a < n0 and piece_of[a] != none and good[piece_of[a]]) {
                     const pi = piece_of[a];
                     if (cur[pi] != none) {
@@ -256,23 +301,36 @@ pub fn run(f: *ir.Function) bool {
     return true;
 }
 
-// 地址的路径（常量下标、字段号）；下标不是常量、越界的给 null
-fn path_of(f: *const ir.Function, al: mem.Allocator, slot_ty: *Type, loc: ir.Address) ?[]const u64 {
+// 地址的路径：前缀接上这一层的常量下标、字段号（t 是这一层基址的类型）；下标不是常量、越界、取 packed struct 的字段给 null
+fn extend(f: *const ir.Function, al: mem.Allocator, base: []const u64, t0: *Type, loc: ir.Address) ?[]const u64 {
     var out = RawList(u64){};
-    var t = slot_ty;
+    out.append_slice(al, base);
+    var t = t0;
     if (loc.index) |ix| {
-        const k = if (f.values.items[ix].op is .int v) v else return null;
-        const len: u64 = switch (t.data) {
-            .array => |a| a.len,
-            .vector => |vt| vt.len,
-            else => return null,
+        const k = if (f.values.items[ix].op is .int v) v else {
+            out.deinit(al);
+            return null;
         };
-        if (k < 0 or k >= (len as i512)) return null;
+        const len: u64 = switch (t.data) {
+            .array => |arr| arr.len,
+            .vector => |vt| vt.len,
+            else => {
+                out.deinit(al);
+                return null;
+            },
+        };
+        if (k < 0 or k >= (len as i512)) {
+            out.deinit(al);
+            return null;
+        }
         out.push(al, index_step | (k as u64));
         t = element(t);
     }
     for fi in loc.fields {
-        if (t.data != .struct_ or t.data.struct_.backing != null) return null;
+        if (t.data != .struct_ or t.data.struct_.backing != null) {
+            out.deinit(al);
+            return null;
+        }
         out.push(al, fi);
         t = t.data.struct_.fields.items[fi].ty;
     }
