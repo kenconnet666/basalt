@@ -271,6 +271,33 @@ test "basalt fix：具名函数写出函数体，保留显式字段、类型、�
     try #expect(got == after);
 }
 
+test "basalt fix：一条 import 里几个没用的名字（结尾连着一串、中间夹着用到的）一次删干净" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.mem.{Endian, Allocator, align_forward, copy, read, set};
+        \\
+        \\pub fn main() void {
+        \\    const e: Endian = .little;
+        \\    _ = e;
+        \\    _ = align_forward(3, 4);
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.core.mem.{Endian, align_forward};
+        \\
+        \\pub fn main() void {
+        \\    const e: Endian = .little;
+        \\    _ = e;
+        \\    _ = align_forward(3, 4);
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
 test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
