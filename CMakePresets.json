@@ -9,8 +9,8 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/llvm-mingw-20261202-ucrt-x86_64/bin/clang++.exe",
-        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/llvm-sdk-23.1.7"
+        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang++.exe",
+        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2"
       }
     },
     {

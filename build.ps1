@@ -32,7 +32,7 @@ if ($Linux) {
     exit $LASTEXITCODE
 }
 
-& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Sdk | Out-Null # llvm-mingw 和开发用的头文件、导入库
+$Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print # 工具链（开发用的头文件、导入库都在里面）；BASALT_TOOLCHAIN_DIR 能改它装在哪
 $Preset = "win-$Config"
 # 每一步用了多久（CI 的日志里看哪一步慢）
 $Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -40,7 +40,12 @@ function Step([string]$Name) {
     Write-Output ('---- {0}: {1:N0} s' -f $Name, $Clock.Elapsed.TotalSeconds) # Write-Host 不进管道，ci.ps1 的 Tee-Object 收不到
     $Clock.Restart()
 }
-cmake --preset $Preset | Out-Null
+# 编译器、SDK 按装好的工具链传给 CMake（盖掉预设里默认的路径）；缓存里的编译器不是它的就从头配（换工具链目录时 cmake 删缓存、重配却丢了预设的变量）
+$Cxx = (Join-Path $Toolchain 'bin\clang++.exe') -replace '\\', '/'
+$Fresh = @()
+$Cache = Join-Path $PSScriptRoot "build\$Preset\CMakeCache.txt"
+if ((Test-Path $Cache) -and -not (Select-String -Path $Cache -SimpleMatch "CMAKE_CXX_COMPILER:FILEPATH=$Cxx" -Quiet)) { $Fresh = @('--fresh') }
+cmake --preset $Preset @Fresh "-DCMAKE_CXX_COMPILER=$Cxx" "-DBASALT_LLVM_SDK=$($Toolchain -replace '\\', '/')" | Out-Null
 if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }

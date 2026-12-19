@@ -26,18 +26,15 @@ target_compile_options(basalt_lib PRIVATE -fno-rtti -fno-exceptions -Wall -Wextr
 
 if(WIN32)
     set_target_properties(basalt_lib PROPERTIES PREFIX "") # basalt.dll（mingw 默认加 lib）
-    # llvm-mingw 只带 DLL：导入库是 tools/toolchain/toolchain.ps1 -Sdk 从 DLL 生成的
+    # 工具链包里带着 libLLVM-23.dll 的导入库（自己编的包是 --full-llvm 的，docs/toolchain.md 第 3 节）
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_SDK}/lib/libLLVM-23.dll.a)
     # 编辑器开着 basalt lsp 时它载着 basalt.dll：链接前改个名再写（tools/toolchain/unlock_exe.cmake）
     add_custom_command(TARGET basalt_lib PRE_LINK COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:basalt_lib> -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake VERBATIM)
     # basalt.exe（自举的编译器，编到同一个目录）要的几个 DLL 拷过来：直接跑、调试器里起都找得到
     get_filename_component(BASALT_TOOLCHAIN_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
-    # libLLVM-23.dll 用 SDK 里带全部目标的那份（tools/toolchain/toolchain.ps1 -Sdk 下的：出 SPIR-V 这些目标要；llvm-mingw 自带的只有几个目标）
+    # libLLVM-23.dll 是带全部目标的（出 SPIR-V、AMDGPU 这些目标要）
     foreach(dll libLLVM-23.dll libc++.dll libunwind.dll)
         set(from ${BASALT_TOOLCHAIN_BIN}/${dll})
-        if(dll STREQUAL "libLLVM-23.dll" AND EXISTS ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
-            set(from ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
-        endif()
         # 经 unlock_exe.cmake 拷：常驻进程、编辑器的 basalt lsp 载着旧的 DLL 时直接写不进去（换成带全部目标的 libLLVM 时撞上过）
         add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -DSRC=${from} -DEXE=$<TARGET_FILE_DIR:basalt_lib>/${dll} -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake VERBATIM)
     endforeach()
@@ -101,7 +98,7 @@ endif()
 
 # 进程内的 lld（native/lld.cpp）：只链宿主的驱动（Windows 是 MinGW + COFF，Linux 是 ELF，macOS 是 Mach-O）。
 # Linux / macOS 用官方包里的 lld 库（它的 CMake 包带着依赖；Linux 不链 lldCOFF：它经 LLVMWindowsManifest 要系统的 libxml2，不是 PIC 的）；
-# Windows 的 llvm-mingw 没带，用 .github/workflows/llvm-libs.yml 编的（tools/toolchain/toolchain.ps1 -Sdk 放进 SDK 目录）。找不到时 bs_lld_link 返回 -1，编译器照旧起 lld 进程
+# Windows 用工具链包里的（它链着 libLLVM-23.dll，和薄层是同一份 LLVM）。找不到时 bs_lld_link 返回 -1，编译器照旧起 lld 进程
 if(WIN32)
     set(BASALT_LLD_LIBS lldMinGW lldCOFF lldCommon)
 elseif(APPLE)
@@ -125,15 +122,13 @@ else()
     endif()
 endif()
 
-# 进程内的 clang（native/clang.cpp，用户 2026-12-19 定 clang 整个进程内）：Linux / macOS 用工具链包里 clang 的库（它的 CMake 包带着依赖），
-# Windows 等带 SDK 的 llvm-mingw 包（--full-llvm）。找不到时 bs_clang_main 返回 -1，编译器照旧起 clang 进程
-if(NOT WIN32)
-    find_package(Clang CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
-    if(Clang_FOUND)
-        target_include_directories(basalt_lib SYSTEM PRIVATE ${CLANG_INCLUDE_DIRS})
-        target_link_libraries(basalt_lib PRIVATE clangFrontendTool clangCodeGen clangDriver clangFrontend clangSerialization clangOptions)
-        target_compile_definitions(basalt_lib PRIVATE BASALT_HAS_CLANG)
-    endif()
+# 进程内的 clang（native/clang.cpp，用户 2026-12-19 定 clang 整个进程内）：用工具链包里 clang 的库，它的 CMake 包带着依赖
+# （Linux / macOS 的库都是静态的；Windows 的链着 libLLVM-23.dll，和薄层是同一份 LLVM）。找不到时 bs_clang_main 返回 -1，编译器照旧起 clang 进程
+find_package(Clang CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
+if(Clang_FOUND)
+    target_include_directories(basalt_lib SYSTEM PRIVATE ${CLANG_INCLUDE_DIRS})
+    target_link_libraries(basalt_lib PRIVATE clangFrontendTool clangCodeGen clangDriver clangFrontend clangSerialization clangOptions)
+    target_compile_definitions(basalt_lib PRIVATE BASALT_HAS_CLANG)
 endif()
 
 if(BASALT_ASAN) # 预设 win-asan / linux-asan
