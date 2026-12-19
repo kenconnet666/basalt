@@ -816,6 +816,7 @@ pub fn float_to_wide(self: *Sel, id: ir.Id, x: ir.Id) !void {
     self.a.xmm_to_gpr(.q, .rax, .xmm0);
     const dst = if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0);
     wide_call(self, "bs_wide_from_float", dst, x, .amount, .{ .bits = info.bits, .signed = info.is_signed, .limbs = info.bits / 64 }, 0);
+    if (self.kinds[id] == .pair) self.reload_pair(id);
 }
 
 // rax:rdx 是负数时取反（neg 低段、带进位加到高段、再 neg 高段）；flag 给了就在那里记 1（原来是负的），不然记 0

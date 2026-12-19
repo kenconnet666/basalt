@@ -989,6 +989,13 @@ pub const Sel = struct {
         }
     }
 
+    // 反过来：槽里的（调用写进内存的结果）读回分到的寄存器
+    pub fn reload_pair(self: *Sel, id: ir.Id) void {
+        for i in [0..2) {
+            if (self.cell_reg(id, i as u32)) |r| self.a.load(.q, r, self.cell(id, i as u32));
+        }
+    }
+
     // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
     // 这时才写：按两个 32 位的立即数，不动寄存器（这时参数寄存器可能已经装好了）
     pub fn synced_cell(self: *Sel, id: ir.Id) Mem {
@@ -1026,7 +1033,7 @@ pub const Sel = struct {
         const out = mem.alloc(self.arena.allocator(), bool, n);
         for i in [0..n) {
             const k = self.kinds[i];
-            out[i] = k == .pair and k.pair.fa == null and wide(self, i) == null and !taken[i] and self.slots[i] != 0;
+            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按地址交给 bs_wide_* 的先 sync_pair、写完 reload_pair）
         }
         for i in [0..n) {
             const from = regalloc.copy_of(self.f, i) ?? continue;
