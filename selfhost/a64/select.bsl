@@ -131,7 +131,7 @@ const edge_temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 }
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
 pub fn function(arena: *mem.Arena, env: Env, f0: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    const f = scalarize.run(arena.allocator(), f0) ?? f0; // 向量的运算拆成分量（bir/scalarize.bsl，同 x64）
+    const f = scalarize.run(arena.allocator(), f0, |_| => false) ?? f0; // 向量的运算拆成分量（bir/scalarize.bsl，同 x64）
     var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .panics = arena.list(Panic), .rows = arena.list(Line) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
