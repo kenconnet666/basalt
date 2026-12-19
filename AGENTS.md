@@ -50,7 +50,7 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
   同一天又定：安卓、macOS 也做（macOS 不交叉编译，开 PR 靠 GitHub 的 macOS 机器探路）；**LLVM 支持的目标都做**（RISC-V、Windows ARM64、各种 Linux 的系统……），顺序和分类在 docs/plan.md 的“其他操作系统和 CPU 架构”一行。
 - 编辑器插件（用户 2026-12-07 定）：VS Code 和 JetBrains 各一个（`editors/`），接 `basalt lsp`，参考成熟的语言插件。
 - 读写搜索用 `nat` MCP（`search`、`read_many`、`edit_many`），C / C++ 的跳转、引用、诊断用 `nat` 的 `lsp`，调试用 `nat` 的 `debug_*`；跑命令用自带的 PowerShell。构建、测试放后台。工具不顺手时改进 `C:\code\new-agent-tools`。
-- 先弄清现状再动手，参考成熟实现（`C:\code\refs`：zig、llvm-project、rust、c3c、typescript-go……；LLVM / clang 的接口以 `%LOCALAPPDATA%\basalt\toolchain\llvm-sdk-23.1.7\include` 里的头文件为准），查官方文档和源码，不凭印象；修根因；看到的问题顺手修，在总结里列出。
+- 先弄清现状再动手，参考成熟实现（`C:\code\refs`：zig、llvm-project、rust、c3c、typescript-go……；LLVM / clang 的接口以 `%LOCALAPPDATA%\basalt\toolchain\basalt-llvm-23.1.7-2\include` 里的头文件为准），查官方文档和源码，不凭印象；修根因；看到的问题顺手修，在总结里列出。
 - 大的架构取舍、改公共接口、跨模块的重构，先给方案和取舍，等用户定。
 - "用户定"只写用户自己说过的；自己做的决定写"自己定的"，记进文档并写理由。
 - 说完成之前要实际跑过、看过、量过；性能结论记数字（数字是方向，不为数字牺牲别的方面）。

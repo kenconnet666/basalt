@@ -2695,7 +2695,7 @@ pub fn main() !void {
 
 用户 2026-12-14 定：没有系统的目标先做 GPU；先做 **SPIR-V 计算核**（basalt 写的计算核编成 Vulkan 的 SPIR-V，引擎的计算 pass 用；AMDGPU 暂时不管）；
 GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加载；`@kernel` 标入口、std 给线程号、屏障、共享内存（自己定的：放在包 `std.gpu`——拆包以后的一个 std 包，`import std.gpu` 不用写 deps；计算核那边只用 `std.core`，宿主那边要 `std.sys`）；Windows 上的 SPIR-V 后端
-由 CI 编带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`）。12-11 定的“图形着色器用 Slang、basalt 用 `@layout` 对齐布局”照旧。
+由自己编的工具链带全部目标的 libLLVM（docs/toolchain.md 第 3 节）。12-11 定的“图形着色器用 Slang、basalt 用 `@layout` 对齐布局”照旧。
 下面的细节是自己定的（照 clang 把 HLSL 的计算着色器编成 Vulkan 的 SPIR-V 的做法：入口、线程号、资源、共享内存、屏障的 IR 都照它）：
 
 ```zig

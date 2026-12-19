@@ -52,7 +52,7 @@ def strip_comments(t):
 
 def main():
     inc = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("LOCALAPPDATA", ""), "basalt", "toolchain",
-                                                             "llvm-sdk-23.1.7", "include")
+                                                             "basalt-llvm-23.1.7-2", "include")
     root = os.path.join(inc, "llvm-c")
     texts = []
     for h in HEADERS:
@@ -296,7 +296,7 @@ def main():
     out.append("    }")
     out.append("    return p;")
     out.append("}\n")
-    ver = re.search(r"llvm-sdk-(\d+)\.", os.path.abspath(inc))
+    ver = re.search(r"llvm-(\d+)\.", os.path.abspath(inc))
     out.append("// 生成时 SDK 的 LLVM 大版本（Windows 的库名 libLLVM-<它>.dll）")
     out.append("pub const version_major = %s;\n" % (ver.group(1) if ver else "23"))
     out.append("// ---------------------------------------------------------------- 句柄（只当指针用）\n")

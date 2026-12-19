@@ -44,7 +44,7 @@ def container_patterns():
 
 def pdb_type_names(pdb):
     """程序的 PDB 里具体的结构体类型名（llvm-pdbutil dump -types）"""
-    tool = shutil.which("llvm-pdbutil") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "basalt", "toolchain", "llvm-mingw-20261202-ucrt-x86_64", "bin", "llvm-pdbutil.exe")
+    tool = shutil.which("llvm-pdbutil") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "basalt", "toolchain", "basalt-llvm-23.1.7-2", "bin", "llvm-pdbutil.exe")
     text = subprocess.run([tool, "dump", "-types", pdb], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     return sorted(set(re.findall(r"LF_STRUCTURE \[[^\]]*\] `([^`]+)`", text)))
 

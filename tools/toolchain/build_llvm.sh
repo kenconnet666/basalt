@@ -2,7 +2,7 @@
 # 从源码编整个工具链（用户 2026-12-19 定：上游适当 fork，不 fork 的也自己编；编一次、用很久，toolchain.md 第 3 节）：
 # LLVM（全部目标）、clang、lld、lldb，运行时 compiler-rt、libunwind、libc++abi、libc++，装进一个目录、打成一个包。
 #   tools/toolchain/build_llvm.sh <源码目录> <构建目录> <安装目录>
-# 源码是 llvm-project 的 llvmorg-<版本>（以后是 fork 的 basalt/<版本> 分支）；还没 fork 时套上 tools/toolchain/llvm-patches/ 的补丁。
+# 源码是 fork（kenconnet666/llvm-project）的 basalt/<版本> 分支：补丁都是那里的提交（docs/toolchain.md 第 3 节）。
 # 优化开满（工具链编一次用很久）：-O3、ThinLTO；基线保守：x86_64 按通用的 x86-64（同 LLVM 的官方包，GitHub CI 和别的用户的机器也要能跑），不加 -march。
 # BASALT_LLVM_CPU=x86-64-v4：另编一份给有 AVX-512 的机器（用户 2026-12-19 要的，toolchain.sh / .ps1 安装时按 CPU 自动挑）：只有工具本身带 -march，
 # 不编运行时（compiler-rt、libc++ 这些链进用户程序，得是通用基线）——v4 的包是基线包换掉 bin/ 和共享库（liblldb、libclang 这些）。
@@ -19,7 +19,6 @@ set -euo pipefail # 数组照 ${a[@]+"${a[@]}"} 展开：macOS 的 bash 3.2 在 
 mkdir -p "$2" "$3" # macOS 的 realpath 没有 -m
 src=$(realpath "$1"); build=$(realpath "$2"); prefix=$(realpath "$3")
 os=$(uname -s)
-here=$(cd "$(dirname "$0")" && pwd)
 cc=${CC:-clang}; cxx=${CXX:-clang++}
 jobs=${BASALT_LLVM_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 link_jobs=${BASALT_LLVM_LINK_JOBS:-$(( jobs / 6 > 2 ? jobs / 6 : 2 ))} # 内存少的机器（GitHub 的 macos-15 只有 7 GB）设成 1
@@ -37,13 +36,6 @@ if [ -n "${BASALT_LLVM_PYTHON:-}" ]; then
             -DPython3_LIBRARY="$py/lib/libpython$pv.$ext" -DLLDB_EMBED_PYTHON_HOME=OFF)
 fi
 
-# 补丁：没套过的才套（git apply --check 能过就是还没套）
-for p in "$here"/llvm-patches/*.patch; do
-    if git -C "$src" apply --check "$p" 2>/dev/null; then
-        git -C "$src" apply "$p"
-        echo "applied $(basename "$p")"
-    fi
-done
 
 # 版本信息：clang --version 打出 "basalt clang version …" 和 fork 的地址、提交号（源码是 fork 的检出时）
 vendor=(-DPACKAGE_VENDOR=basalt -DCLANG_VENDOR=basalt -DLLD_VENDOR=basalt)

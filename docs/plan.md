@@ -59,7 +59,7 @@
 | | JITLink 当热补丁链接器 | ❌ | 2026-12-10 自己定不做：热重载已经用自己链补丁；JITLink 要把执行端放进用户程序、ORC 的调试器登记没有 COFF |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ✅ | llvm.md 第 5 节 |
 | 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ✅ | 预设 win-debug / win-release、linux-debug / linux-release；`ci.ps1` 跑文档检查、单元测试、用例、调试信息测试 |
-| | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain/toolchain.ps1` 下载、校验（llvm-mingw 20261202，LLVM 23.1.7）；`-Sdk` 补开发用的头文件和库 |
+| | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain/toolchain.ps1` 下载、校验自己从 fork 编的包（llvm-mingw 20261202 的脚本，LLVM 23.1.7，带开发文件） |
 | | 工具链：Linux | ✅ | `tools/toolchain/toolchain.sh`：LLVM 23.1.7 的官方包，编译器静态链；官方的 lldb 配一份 CPython 3.14（compiler.md 第 2 节） |
 | 前端 | 词法、语法 | ✅ | 别的语言有、basalt 没有的写法认出来报 S005 说怎么改（`sema/not_basalt`）；注释（用户 2026-12-10 定）：块注释是单独一行的 `//*` 到 `*//`（能嵌套），贴在声明上面的就是文档，不要 `///` / `//!` |
 | | 名字和 import | ✅ | 规则在 build.md 第 1 节：`.` / `..` / 包名开头、`.{a, b}`、`as`、`pub import` 转出、同一个文件夹的兄弟免写 import、`auto import`（只在 `index.bsl`）、没用到的 import 警告 S102 |
@@ -159,8 +159,8 @@
 | | ① 去掉自己的后端 | ✅ | 2026-12-19 合进 master：删了 `selfhost/x64`、`a64`、`mc`，`--backend`、`BASALT_A64` 这些开关和只为它们服务的测试、工具；Windows 用例 336、Linux 350 个过，调试器、组件检查过，第三级和第四级一样。 |
 | | ② HIR 直接出 LLVM IR | ✅ | 2026-12-19 合进 master：`selfhost/llvm/body.bsl`，删了 `selfhost/bir`；两个平台全测过、自举两轮一致。顺带补上 BIR 碰巧盖住的两个缺口：crt 的 `fmin` / `fmax`（mips64、s390x、wasm 上 LLVM 会调），armv7 Linux 的 `__gnu_h2f_ieee` / `__gnu_f2h_ieee` 按软浮点约定收发。 |
 | | ③ 链接器 | 🟡 | 统一用进程内的 lld 还是留自己的链接器：2026-12-19 在机器满载时量过 selfhost 的整次构建（缓存全命中）自己的 2.8 s、lld 3.6 s，噪声大，机器空下来再量一次再定；lld 在 Windows 上写输出慢的修正已在 fork 的补丁里。 |
-| | ④ fork 上游 | ✅ | 2026-12-19：`kenconnet666/llvm-project` 的 `basalt/23.x`（`llvmorg-23.1.7` 加 3 个补丁提交，说明里写着原因和对应的上游 PR）。照 Rust / Swift 的规矩：基于上游的 release 分支、上游优先、`cherry-pick -x`。编好的工具链包发在这个 fork 的 releases 上（用户同一天定），`tools/toolchain/llvm-patches/` 在构建改成从 fork 取以后删掉。 |
-| | ⑤ 整个工具链从源码编 | 🟡 | 2026-12-19：Linux 的包（基线、v4）从 fork 编好，发在 [basalt-23.1.7-1](https://github.com/kenconnet666/llvm-project/releases/tag/basalt-23.1.7-1)，用它编 basalt、跑用例和调试器测试都过了，`toolchain.sh` 换成它。Windows（llvm-mingw 的脚本，全部目标、带 SDK）在 WSL 里编，macOS 在 GitHub 上编（`toolchain.yml`）。都换上以后删 `tools/toolchain/llvm-patches/`、`llvm-libs.yml` 和 `toolchain.ps1 -Sdk`。做法见 [toolchain.md](toolchain.md) 第 3 节。 |
+| | ④ fork 上游 | ✅ | 2026-12-19：`kenconnet666/llvm-project` 的 `basalt/23.x`（`llvmorg-23.1.7` 加 3 个补丁提交，说明里写着原因和对应的上游 PR）。照 Rust / Swift 的规矩：基于上游的 release 分支、上游优先、`cherry-pick -x`。编好的工具链包发在这个 fork 的 releases 上（用户同一天定）；`tools/toolchain/llvm-patches/`、`llvm-libs.yml` 删了。 |
+| | ⑤ 整个工具链从源码编 | 🟡 | 2026-12-19：包发在 fork 的 [basalt-23.1.7-2](https://github.com/kenconnet666/llvm-project/releases/tag/basalt-23.1.7-2)。Windows 换上了（llvm-mingw 的脚本编，全部目标、带开发文件；全测过）。Linux 的包改成全部静态链（-1 的库链着 libLLVM.so，薄层里有两份 LLVM）在重编，编好再换；macOS 在 GitHub 上编（`toolchain.yml`）。换工具链时缓存跟着失效（salt 带工具链，ThinLTO 缓存按工具链分目录）。做法见 [toolchain.md](toolchain.md) 第 3 节。 |
 | | ⑥ 能进程内的都进程内 | 🔄 | 用户 2026-12-19 定：clang 整个进程内（编包里的 C / C++、C 模块的包装、JIT 的桩、Tracy、经驱动的链接、`-print-file-name` 都不起子进程）。做法照 Zig：clang 的驱动入口（`clang/tools/driver` 的 `driver.cpp`、`cc1_main.cpp`、`cc1as_main.cpp`）改了拷进 `native/`，静态链 clang 的库，露出 `bs_clang_main`；cc1 在 `CrashRecoveryContext` 里跑，全局的 `llvm::cl` 选项按次重置、同时只跑一个。Linux 用现在的官方包先做（带 clang 的静态库），Windows 等 `--full-llvm` 的 llvm-mingw 包。 |
 | | ⑦ 编译器本体的 CPU 档 | 🟡 | 2026-12-19：`build.ps1 -Cpu` / `build.sh --cpu=` 按档编编译器本体（`-Cpu x86-64` 验过）；种子出通用基线和 x86-64-v4 两份，`seed.ps1` / `.sh` 下载时有 AVX-512 就挑 v4（用户要的，GitHub CI 的机器每次可能不一样）。新工具链换上以后发新种子。 |
 | | ⑧ 其他宿主的工具链 | ⬜ | 用户 2026-12-19 定做法：编译器换成自己编的，系统的那份照旧从外面拿（见 [toolchain.md](toolchain.md) 第 3 节的表）。macOS：GitHub 的 macos-15 上用 `build_llvm.sh` 编（运行时只编 compiler-rt，libc++ 用系统的），SDK 照旧要 Xcode 命令行工具，调试照旧用苹果的 debugserver、lldb 换成自己的；安卓：先只用 NDK 的 sysroot，编、链换成自己的 clang、lld，compiler-rt 的 builtins 也自己编，再自己生成最小的 bionic 桩 sysroot 去掉 NDK；Windows ARM64：llvm-mingw 的交叉脚本再出一份 aarch64 宿主的。 |

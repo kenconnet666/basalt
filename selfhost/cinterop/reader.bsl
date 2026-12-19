@@ -58,7 +58,7 @@ pub const Reader = struct {
     }
 };
 
-const no_libclang = "reading C headers needs libclang from the toolchain (tools/toolchain/toolchain.ps1 -Sdk on Windows, tools/toolchain/toolchain.sh on Linux)";
+const no_libclang = "reading C headers needs libclang from the toolchain (tools/toolchain/toolchain.ps1 on Windows, tools/toolchain/toolchain.sh elsewhere)";
 
 fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult {
     const r = ctx as *Reader;

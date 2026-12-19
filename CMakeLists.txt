@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(BASALT_LLVM_SDK "" CACHE PATH "LLVM 的头文件和库：Windows 是 tools/toolchain/toolchain.ps1 -Sdk 打出的目录，Linux 是 tools/toolchain/toolchain.sh 装的官方包")
+set(BASALT_LLVM_SDK "" CACHE PATH "LLVM 的头文件和库：工具链的目录（tools/toolchain/toolchain.ps1 / .sh 装的，build.ps1 / build.sh 传进来）")
 option(BASALT_ASAN "debug 档开 AddressSanitizer" OFF)
 if(NOT BASALT_LLVM_SDK)
     message(FATAL_ERROR "BASALT_LLVM_SDK 没设：用 cmake --preset win-debug / linux-debug（见 CMakePresets.json）")

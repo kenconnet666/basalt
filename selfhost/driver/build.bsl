@@ -1151,7 +1151,7 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     const amd = opts.target.arch == .amdgcn;
     const cpu: [*:0]const u8 = if (amd and opts.cpu.len != 0) c.dupe_z(al, opts.cpu).ptr else if (amd) opts.target.cpu() else ""; // AMD：gfx 号
     const tm = target.machine(api, opts.target, cpu, true) catch {
-        io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-libs.yml)");
+        io.eprintln($"error: no {opts.target.name()} target in LLVM (the toolchain's libLLVM was built without it)");
         return false;
     };
     target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {

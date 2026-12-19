@@ -33,7 +33,7 @@ HIR 直接出 LLVM IR；对上游（LLVM、clang、lld、compiler-rt、运行时
 | ① 去掉自己的后端 | 删 `selfhost/x64`、`a64`、`mc`，`--backend`、`BASALT_A64` 这些开关和只为它们服务的测试、工具 | 两个平台全测过、自举两轮一致（2026-12-19 合进 master） |
 | ② HIR 直接出 LLVM IR | [body.bsl](../selfhost/llvm/body.bsl)：局部变量都放栈槽，交给 LLVM 的 mem2reg / SROA（同 clang 的 CodeGen）；删 `selfhost/bir` 和 `--bir`；原来的双路径对照改成 [tests/codegen](../tests/codegen/check.py) | 两个平台全测过、自举两轮一致 |
 | ③ 链接器 | 统一用进程内的 lld；自己的链接器先留给 debug 档的 x86_64（快：Linux 约 12 ms 对 lld 180 ms），fork 里修好 lld 在 Windows 上写输出慢以后再定去留 | — |
-| ④ fork 上游 | `kenconnet666/llvm-project` 的 `basalt/<版本>` 分支：现在的 `tools/toolchain/llvm-patches/` 和提给上游的 PR 改成提交，跟上游升级用 rebase | 补丁不再是仓库里的文件 |
+| ④ fork 上游 | `kenconnet666/llvm-project` 的 `basalt/<版本>` 分支：补丁和提给上游的 PR 都是提交，跟上游升级用 rebase | 补丁不再是仓库里的文件（2026-12-19 做到） |
 | ⑤ 整个工具链从源码编 | 一个 CI 工作流按宿主编 LLVM（全部目标）、clang、lld、compiler-rt、libunwind、libc++abi、libc++，Windows 加 mingw-w64（照 llvm-mingw 的脚本）；打成一个包，`toolchain.ps1` / `.sh` 按哈希下载 | 不再依赖 llvm-mingw 和 LLVM 的官方包 |
 | ⑥ 能进程内的都进程内 | 常驻进程里直接调 clang（编包里的 C）和 lld | 构建不起 clang 子进程 |
 | ⑦ 其他宿主 | 编译器、clang、lld 换成自己编的，系统的头文件和库照旧从外面拿（下表） | 各宿主的用例在 CI 上用自己的包过 |

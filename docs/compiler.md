@@ -25,7 +25,7 @@ tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
   codegen/     函数体生成的回归（check.py）：样例按 debug、release 编、跑，核对输出、panic 位置、错误追踪、调试器的变量、IR 的要点、模块的增量缓存
-tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，llvm-patches/）、
+tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，build_llvm.sh / pack_llvm.sh 从 fork 编、打工具链的包）、
                check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash）、bench/（coroutines：有栈协程的对照程序）
@@ -57,9 +57,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ## 2. 工具链
 
-- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
-  basalt 运行时载它带的 `libLLVM-23.dll`（llvm-c）和 `libclang.dll`（读 C 头文件）；薄层编译要的头文件、导入库由 `toolchain.ps1 -Sdk` 补（同版本官方包的头文件、
-  `gendef` + `llvm-dlltool` 生成导入库），`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
+- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 下载、校验、解开自己从 fork 编的包（llvm-mingw 20261202 的脚本编的，
+  kenconnet666/llvm-project 的 releases，装成 `%LOCALAPPDATA%\basalt\toolchain\basalt-llvm-23.1.7-2`，`BASALT_TOOLCHAIN_DIR` 能改）：clang、lld、带 Python 的 lldb、
+  全部目标的 `libLLVM-23.dll`、`libclang.dll`、mingw-w64，还有薄层要的头文件、静态库、导入库、CMake 包，`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
 - **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
   包里没有 `libLLVM.so`：薄层 `libbasalt.so` 静态链 LLVM 的库，露出 basalt 要的 llvm-c 函数。官方的 lldb 是按 Python 3.14 编的、包里不带 libpython：
   另下一份现成的 CPython 3.14（python-build-standalone），把 `libpython3.14.so.1.0` 链进 LLVM 的 `lib/`。`build.sh` 会自己调它；要 curl、zstd、cmake、ninja、python3。

@@ -539,7 +539,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - 全机器共享的目标文件缓存和它的清理策略；依赖的泛型实例按编译档挪到单独的文件；发布构建合成一个大文件编（只留 ThinLTO）。
 - 热重载里结构体布局变了按字段搬状态（布局一变就重新 `init`）、跨重载的函数表（`#fn_id`；旧版本不卸载以后也用不着）。
 - 同一个包几个版本并存（改成一个版本 + `overrides`）。
-- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；做了的是编 lld 的静态库和带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`，进程内链接、GPU 的后端；套了 `tools/toolchain/llvm-patches/` 的补丁）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
+- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；2026-12-19 起整个工具链从 fork 自己编（docs/toolchain.md 第 3 节），还做了换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
   整编 LLVM / clang 暂不做（自己定的，用户同一天问过“按 CPU 档重编有没有意义”）：llvm-mingw 的发布版已经是 ThinLTO + PGO 编的；
   编译器是指针追逐、分支多的整数代码，按 x86-64-v3 重编公开的测量里只快 1～3%，自己重编丢了 PGO 反而更慢；小程序的时间在起进程、读包、链接上。
   真要榨工具链本身时的先后：用 basalt 的编译负载重做 PGO、Linux 上 BOLT（不支持 PE）、最后才是按 CPU 档——等常驻进程做完、大程序里 LLVM 成了大头再看。常驻进程照旧链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`。
