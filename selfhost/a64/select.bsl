@@ -17,6 +17,7 @@ import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
 import basalt.abi.cconv;
 import basalt.mc.env.{Env};
+import basalt.mc.data;
 import basalt.mc.object.{Line, Frame, cfi_advance};
 import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
 import .encode;
@@ -488,7 +489,27 @@ const Sel = struct {
 
     // 调 C 的函数、实参或者返回值里有聚合（cabi.plan 放得下的）：16 字节以内的聚合拆进 x 寄存器、HFA 进 v 寄存器，返回的按样子收进自己的槽。
     // 传地址的（C 那边可以改它那份）还不做
-    fn c_call(self: *Sel, res: ?ir.Id, c: ir.Call, callee: *hir.Function) !void {
+    // 跳过去：直接的按符号；*fn、Fn 的函数、接口方法表里的那格读进 x17 再 blr（实参都放好了，x16 可能被 addr_into 用过）
+    fn call_target(self: *Sel, t: ir.Target) void {
+        switch (t) {
+            .direct => |fp| self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, fp))),
+            .indirect => |p| {
+                self.get(.x17, p);
+                self.a.blr(.x17);
+            },
+            .method => |m| {
+                self.get_cell(.x17, m.receiver, 1);
+                if (!self.a.load(.x, .x17, .x17, (m.slot * 8) as i64)) unreachable;
+                self.a.blr(.x17);
+            },
+            .closure => |cb| {
+                self.get_cell(.x17, cb, 0);
+                self.a.blr(.x17);
+            },
+        }
+    }
+
+    fn c_call(self: *Sel, res: ?ir.Id, c: ir.Call) !void {
         const p = cabi.plan(&self.env.cconv, c.sig) ?? return self.no("a64: C call that doesn't fit in registers");
         for arg, i in c.args, [0..) {
             const k = self.kinds[arg] ?? continue;
@@ -516,10 +537,10 @@ const Sel = struct {
                 .indirect => return self.no("a64: aggregate passed by address to a C function"),
             }
         }
-        const id = res ?? return self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+        const id = res ?? return self.call_target(c.target);
         const rk = self.kinds[id];
         if (self.is_agg(id) and p.ret == .indirect) self.addr_into(.x8, .sp, self.cells[id] as i64);
-        self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+        self.call_target(c.target);
         const k = rk ?? return;
         switch (k) {
             .int => |ik| {
@@ -781,10 +802,18 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .static_slice => |arr| { // 常量数组当切片：（地址, 长度）；收不了的常量请 LLVM 那边建（同 x64）
+                const sym = data.const_array(.{ .env = &self.env, .arena = self.arena }, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
+                self.a.address_of(.x9, sym, 0);
+                self.put_cell(id, 0, .x9);
+                self.a.mov_imm(.x, .x9, arr.ty.data.array.len);
+                self.put_cell(id, 1, .x9);
+            },
             .array_view => |x| { // 固定数组（的地址）当切片：（地址, 长度）
                 const bt = self.f.values.items[x].ty;
                 const t = if (bt.data == .pointer) bt.data.pointer.elem else bt;
-                if (t.data != .array or bt.data != .pointer) return self.no("a64: array view");
+                if (t.data != .array) return self.no("a64: array view of a non-array");
+                // 基址是指针，或者是地址（address 的值：BIR 里类型是所指的数组）；数组的值本身是聚合，预查挡掉了
                 self.get(.x9, x);
                 self.put_cell(id, 0, .x9);
                 self.a.mov_imm(.x, .x9, t.data.array.len);
@@ -1528,19 +1557,31 @@ const Sel = struct {
     // res：结果的值（块结尾的 call_exit 没有）
     fn call(self: *Sel, res: ?ir.Id, c: ir.Call) !void {
         if (c.variadic) return self.no("a64: variadic call");
-        const callee = switch (c.target) {
-            .direct => |fp| fp,
-            else => return self.no("a64: indirect call"),
-        };
         const sig = c.sig.data.function;
         _ = try self.kind_of(sig.ret);
-        if (callee.is_extern) { // C 的约定传聚合不一样（小的拆进寄存器）：按 cabi 的位置
+        const c_conv = switch (c.target) { // 按 C 的约定的：extern 的函数、*fn
+            .direct => |fp| fp.is_extern,
+            .indirect => true,
+            else => false,
+        };
+        if (c_conv) { // C 的约定传聚合不一样（小的拆进寄存器）：按 cabi 的位置；标量的两边一样
             var agg = if (res) |r| self.is_agg(r) else false;
             for arg in c.args { agg = agg or self.is_agg(arg); }
-            if (agg) return self.c_call(res, c, callee);
+            if (agg) return self.c_call(res, c);
         }
         var ni: usize = 0;
         var nf: usize = 0;
+        switch (c.target) { // 接口的方法：上下文是第一个参数；Fn：环境是第一个参数
+            .method => |m| {
+                self.get_cell(.x0, m.receiver, 0);
+                ni = 1;
+            },
+            .closure => |cb| {
+                self.get_cell(.x0, cb, 1);
+                ni = 1;
+            },
+            else => {},
+        }
         for arg in c.args {
             const k = self.kinds[arg] ?? return self.no("a64: argument without a value");
             switch (k) {
@@ -1575,9 +1616,9 @@ const Sel = struct {
                 },
             }
         }
-        const id = res ?? return self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+        const id = res ?? return self.call_target(c.target);
         if (self.kinds[id]) |k| if (k == .agg) self.addr_into(.x8, .sp, self.cells[id] as i64); // 返回聚合：结果直接写进自己的槽
-        self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+        self.call_target(c.target);
         if (self.kinds[id]) |k| switch (k) {
             .agg => {},
             .int => |ik| {
