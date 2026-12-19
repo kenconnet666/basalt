@@ -36,7 +36,16 @@ HIR 直接出 LLVM IR；对上游（LLVM、clang、lld、compiler-rt、运行时
 | ④ fork 上游 | `kenconnet666/llvm-project` 的 `basalt/<版本>` 分支：现在的 `tools/toolchain/llvm-patches/` 和提给上游的 PR 改成提交，跟上游升级用 rebase | 补丁不再是仓库里的文件 |
 | ⑤ 整个工具链从源码编 | 一个 CI 工作流按宿主编 LLVM（全部目标）、clang、lld、compiler-rt、libunwind、libc++abi、libc++，Windows 加 mingw-w64（照 llvm-mingw 的脚本）；打成一个包，`toolchain.ps1` / `.sh` 按哈希下载 | 不再依赖 llvm-mingw 和 LLVM 的官方包 |
 | ⑥ 能进程内的都进程内 | 常驻进程里直接调 clang（编包里的 C）和 lld | 构建不起 clang 子进程 |
-| ⑦ 其他平台 | Windows ARM64、macOS、RISC-V 等：剩运行时（`std/crt`）和 CI | 各平台的用例在 CI 上过 |
+| ⑦ 其他宿主 | 编译器、clang、lld 换成自己编的，系统的头文件和库照旧从外面拿（下表） | 各宿主的用例在 CI 上用自己的包过 |
+
+**各宿主**（用户 2026-12-19 定：编译器自己编，系统的那份照旧从外面拿）：
+
+| 宿主 / 目标 | 自己编的 | 照旧从外面拿 | 为什么 |
+|---|---|---|---|
+| Linux x86_64 | 全部（`build_llvm.sh`） | — | |
+| Windows x86_64 / ARM64 | 全部，mingw-w64 的头文件和 CRT 也是（llvm-mingw 的脚本，ARM64 由交叉脚本再出一份） | — | |
+| macOS（Apple Silicon） | LLVM、clang、lld、带 Python 的 lldb、compiler-rt（GitHub 的 macos-15 上编） | SDK（Xcode 命令行工具）、libc++（系统的）、debugserver | 苹果不许分发 SDK；debugserver 要苹果签名和权限。macos-15 只有 3 核、一个 job 限 6 小时：ccache 存进 actions/cache、分几次编完 |
+| 安卓 | 编、链用自己的 clang、lld；安卓的 compiler-rt builtins | 先用 NDK 的 sysroot，以后自己生成最小的 bionic 桩（basalt 程序只用 libc、libm、libdl、liblog 的符号，同 macOS 读 `.tbd`）去掉 NDK | bionic 是系统接口，桩只为链接 |
 
 **工具链怎么编**（用户 2026-12-19 定）：编一次、用很久——包名由 fork 的提交号、构建选项的哈希、宿主决定，三样不变就是同一个包；CI 先查发过没有，
 发过就跳过；重编时用 sccache / ccache 的缓存只编改到的文件；本机改 LLVM 在仓库外的固定构建树里用 ninja 增量编，调好提交到 fork 再由 CI 出正式的包。
