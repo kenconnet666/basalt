@@ -363,7 +363,7 @@ pub const Sel = struct {
             const xcaller: []const Xmm = if (self.env.windows) &.{ .xmm4, .xmm5 } else &.{ .xmm4, .xmm5, .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 };
             const xcallee: []const Xmm = if (self.env.windows and self.realign == 0) &.{ .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 } else &.{};
             const slots = self.slots;
-            const xa = regalloc.allocate(Xmm, al, f, order, xcallee, xcaller, self.xmm_clobbers(al, clob), |id| => if (kinds[id] == .float and !taken[id] and slots[id] != 0) 1 else 0);
+            const xa = regalloc.allocate(Xmm, al, f, order, xcallee, xcaller, self.xmm_clobbers(al, clob), |id| => if (kinds[id] == .float and !taken[id] and !consts[id] and slots[id] != 0) 1 else 0);
             self.xregs = xa.regs;
             self.xsaves = mem.alloc(al, XSave, xa.used.len);
             for r, i in xa.used, [0..) {
@@ -973,6 +973,16 @@ pub const Sel = struct {
             if (home != x) self.a.fmov(x, home);
             return;
         }
+        if (self.kinds[id] == .float) if (self.const_of(id)) |v| { // 浮点常量：0 清零，别的从常量区读（同 LLVM 的常量池）
+            if (v == 0) {
+                self.a.pxor(x, x);
+                return;
+            }
+            var bytes: [8]u8 = undefined;
+            for k in [0..8) { bytes[k] = #trunc(u8, #bit_cast(u64, v) >> (k * 8) as u6); }
+            self.a.fload(d, x, Mem.global(self.env.module.literal(&bytes, 8), 0));
+            return;
+        };
         self.a.fload(d, x, self.cell(id, 0));
     }
 
@@ -1390,6 +1400,7 @@ pub const Sel = struct {
             },
             .float_bits => |bits| {
                 if (self.kinds[id] != .float) return self.no("float constant kind");
+                if (self.consts[id]) return; // 用到的地方从常量区读（fget）
                 self.a.mov_ri(.q, .rax, #bit_cast(i64, #trunc(u64, bits)));
                 self.put(id, .rax);
             },
@@ -2952,7 +2963,8 @@ pub const Sel = struct {
         self.consts = mem.alloc(al, bool, f.values.items.len);
         for *u in self.uses { u.* = 0; }
         for v, id in f.values.items, [0..) {
-            self.consts[id] = self.kinds[id] == .int and (v.op == .int or v.op == .bool_);
+            // 常量：一个格的整数、浮点（f32 / f64）不分寄存器也不写槽，用到时是立即数 / 从常量区读（fget）
+            self.consts[id] = (self.kinds[id] == .int and (v.op == .int or v.op == .bool_)) or (self.kinds[id] == .float and v.op == .float_bits);
         }
         var ops: RawList(ir.Id) = .{};
         defer ops.deinit(al);
@@ -2974,6 +2986,7 @@ pub const Sel = struct {
         return switch (self.f.values.items[id].op) {
             .int => |x| #bit_cast(i64, #trunc(u64, #bit_cast(u512, x))),
             .bool_ => |b| if (b) 1 else 0,
+            .float_bits => |b| #bit_cast(i64, #trunc(u64, b)), // 浮点常量：格里的位模式（f32 在低 32 位）
             else => null,
         };
     }
@@ -3064,10 +3077,32 @@ pub const Sel = struct {
         if (self.uses[id] != 1 or b.end != .branch or b.end.branch.cond != id) return false;
         if (b.body.items.len == 0 or b.body.items[b.body.items.len - 1] != id) return false;
         return switch (self.f.values.items[id].op) {
-            .cmp => |x| self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null,
+            .cmp => |x| (self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null) or
+                (self.kinds[x.lhs] == .float and (x.op != .eq and x.op != .ne or x.lhs == x.rhs)), // 浮点：一个条件码就能跳的（float_flags）
             .has => |x| self.kinds[x] == .int or self.kinds[x] == .pair,
             else => false,
         };
+    }
+
+    // 合成进分支的浮点比较：ucomis 以后按一个条件码跳（a > b 是 a、>= 是 ae，小于换两边；x != x 是 p（无序）、x == x 是 np）。
+    // 在 xmm 里的直接比，不先拷进 xmm0、xmm1
+    pub fn float_flags(self: *Sel, x: ir.Compare) Cond {
+        const d = self.kinds[x.lhs].float.double;
+        if (x.lhs == x.rhs and (x.op == .eq or x.op == .ne)) {
+            const r = self.xreg_of(x.lhs) ?? Xmm.xmm0;
+            if (self.xreg_of(x.lhs) == null) self.fget(d, .xmm0, x.lhs);
+            self.a.ucomi(d, r, r);
+            return if (x.op == .ne) .p else .np;
+        }
+        const swap = x.op == .lt or x.op == .le; // a < b 就是 b > a
+        const a = if (swap) x.rhs else x.lhs;
+        const b = if (swap) x.lhs else x.rhs;
+        const ra = self.xreg_of(a) ?? Xmm.xmm0;
+        if (self.xreg_of(a) == null) self.fget(d, .xmm0, a);
+        const rb = self.xreg_of(b) ?? Xmm.xmm1;
+        if (self.xreg_of(b) == null) self.fget(d, .xmm1, b);
+        self.a.ucomi(d, ra, rb);
+        return if (x.op == .gt or x.op == .lt) .a else .ae;
     }
 
     // release 档生成的块：去掉只是跳转的空块（没有实参的边都接到了终点：term.thread），除非 switch 拿它当目标（跳转表、otherwise
