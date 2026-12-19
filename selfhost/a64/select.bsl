@@ -20,6 +20,7 @@ import basalt.mc.env.{Env};
 import basalt.mc.object.{Line, Frame, cfi_advance};
 import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
 import .encode;
+import .cabi;
 
 const Int = struct { bits: u32, signed: bool };
 // 成对的值（切片、接口、闭包、载荷是标量的可选值和错误联合）：两格，第二格是长度 / 函数表 / 有没有 / 错误编号；
@@ -107,6 +108,25 @@ fn same_cell(s: *Sel, a: cconv.Arg, t: *Type, ret: bool) bool {
         },
         else => false,
     };
+}
+
+// 给 C 调的入口，参数要挪的签名（plain_c 不成立时；cabi.plan 放得下的）：先把 C 传进来的寄存器都存进帧（x0 … x8、v0 … v7），
+// 拆进寄存器的聚合在帧里拼回去，再按 basalt 之间的约定放实参（聚合给地址、返回聚合给 x8）调 名字.impl，
+// 返回的聚合按 C 的样子放回 x0 / x1 或 v0 …。函数体就是这些，照常有自己的帧和展开信息
+pub fn c_entry(arena: *mem.Arena, env0: Env, f: *hir.Function, name: []const u8, global: bool, why: *[]const u8) !void {
+    var env = env0;
+    env.debug = false;
+    const p = cabi.plan(&env.cconv, f.ty.!) ?? {
+        why.* = "a64: C signature that doesn't fit in registers";
+        return error.unsupported;
+    };
+    const ft = f.ty.!.data.function;
+    var g = ir.Function{ .a = arena.allocator(), .name = "", .args = &.{}, .ret = ft.ret };
+    var s = Sel{ .arena, .env, .f = &g, .src = f, .a = Asm.init(arena), .why, .panics = arena.list(Panic), .rows = arena.list(Line) };
+    try s.entry_thunk(f, p);
+    const decl = env.where (env.ctx, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end });
+    env.module.add(name, global, s.a.bytes(), s.a.relocs.items(), s.frame(), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
+    if (global) env.module.pin_last();
 }
 
 const Sel = struct {
@@ -337,6 +357,186 @@ const Sel = struct {
         self.a.ret();
         for p in self.panics.items() { self.panic_call(p); }
         self.a.finish() catch return self.no("a64: branch out of range");
+    }
+
+    // c_entry 的体：帧里 [0, 72) 存 x0 … x8，[80, 144) 存 v0 … v7（按 d），后面是拼回去的聚合、返回的聚合（各按 16 对齐）
+    fn entry_thunk(self: *Sel, f: *hir.Function, p: cabi.Plan) !void {
+        const ft = f.ty.!.data.function;
+        const vsave: i64 = 80;
+        var top: u32 = 144;
+        const al = self.arena.allocator();
+        const kinds = mem.alloc(al, ?Kind, ft.params.len);
+        const regions = mem.alloc(al, u32, ft.params.len);
+        for t, i in ft.params, [0..) {
+            kinds[i] = try self.kind_of(t);
+            regions[i] = 0;
+            if (kinds[i]) |k| if (k == .agg and (p.args[i] == .gpr or p.args[i] == .gprs or p.args[i] == .hfa)) {
+                regions[i] = top;
+                top += #max(16, (k.agg.size + 15) & ~(15 as u32));
+            };
+        }
+        const rk = try self.kind_of(ft.ret);
+        const ret_agg = if (rk) |k| k == .agg else false;
+        var ret_region: u32 = 0;
+        if (ret_agg and p.ret != .indirect) {
+            ret_region = top;
+            top += #max(16, (rk.!.agg.size + 15) & ~(15 as u32));
+        }
+        self.stack = (top + 15) & ~(15 as u32);
+        if (self.stack > 4080) return self.no("a64: C entry frame larger than 4 KiB");
+        self.a.stp(.x29, .x30, .sp, -16, .pre);
+        self.a.mov_rr(.x, .x29, .sp);
+        self.adjust_sp(true, self.stack);
+        for r, i in arg_regs, [0..) {
+            if (!self.a.store(.x, r, .sp, (8 * i) as i64)) unreachable;
+            if (!self.a.fstore(.d, farg_regs[i], .sp, vsave + (8 * i) as i64)) unreachable;
+        }
+        if (!self.a.store(.x, .x8, .sp, 64)) unreachable;
+        // 实参：从存下的寄存器、拼回去的聚合里按 basalt 之间的约定放
+        var bni: usize = 0;
+        var bnf: usize = 0;
+        for k0, i in kinds, [0..) {
+            const loc = p.args[i];
+            const k = k0 ?? {
+                if (loc != .ignore) return self.no("a64: C entry parameter without a value");
+                continue;
+            };
+            switch (k) {
+                .int => {
+                    if (loc != .gpr or bni == arg_regs.len) return self.no("a64: C entry integer parameter");
+                    if (!self.a.load(.x, arg_regs[bni], .sp, (8 * loc.gpr) as i64)) unreachable;
+                    bni += 1;
+                },
+                .float => |fk| {
+                    if (loc != .fpr or loc.fpr.fp != fk or bnf == farg_regs.len) return self.no("a64: C entry float parameter");
+                    if (!self.a.fload(fk, farg_regs[bnf], .sp, vsave + (8 * loc.fpr.reg) as i64)) unreachable;
+                    bnf += 1;
+                },
+                .pair => |pk| {
+                    if (pk.fa != null or loc != .gprs or loc.gprs.n != 2 or bni + 2 > arg_regs.len) return self.no("a64: C entry pair parameter");
+                    for j in [0..2) {
+                        if (!self.a.load(.x, arg_regs[bni + j], .sp, (8 * (loc.gprs.first + j)) as i64)) unreachable;
+                    }
+                    bni += 2;
+                },
+                .agg => {
+                    if (bni == arg_regs.len) return self.no("a64: more than 8 integer parameters");
+                    const rg = regions[i] as i64;
+                    switch (loc) {
+                        .indirect => |r| if (!self.a.load(.x, arg_regs[bni], .sp, (8 * r) as i64)) unreachable,
+                        .ignore => _ = self.a.add_imm(.x, arg_regs[bni], .sp, 0),
+                        .gpr => |r| {
+                            if (!self.a.load(.x, .x9, .sp, (8 * r) as i64)) unreachable;
+                            if (!self.a.store(.x, .x9, .sp, rg)) unreachable;
+                            self.addr_into(arg_regs[bni], .sp, rg);
+                        },
+                        .gprs => |gs| {
+                            for j in [0..gs.n) {
+                                if (!self.a.load(.x, .x9, .sp, (8 * (gs.first + j)) as i64)) unreachable;
+                                if (!self.a.store(.x, .x9, .sp, rg + (8 * j) as i64)) unreachable;
+                            }
+                            self.addr_into(arg_regs[bni], .sp, rg);
+                        },
+                        .hfa => |h| {
+                            for m in [0..h.n) {
+                                if (!self.a.fload(h.fp, .v16, .sp, vsave + (8 * (h.first + m)) as i64)) unreachable;
+                                if (!self.a.fstore(h.fp, .v16, .sp, rg + (m * h.size) as i64)) unreachable;
+                            }
+                            self.addr_into(arg_regs[bni], .sp, rg);
+                        },
+                        .fpr => return self.no("a64: C entry aggregate in a float register"),
+                    }
+                    bni += 1;
+                },
+            }
+        }
+        if (ret_agg) {
+            switch (p.ret) {
+                .indirect => if (!self.a.load(.x, .x8, .sp, 64)) unreachable,
+                .fpr => return self.no("a64: C entry aggregate returned in a float register"),
+                else => self.addr_into(.x8, .sp, ret_region as i64),
+            }
+        } else if (rk) |k| {
+            const ok = switch (k) {
+                .int => p.ret == .gpr,
+                .float => |fk| p.ret == .fpr and p.ret.fpr.fp == fk,
+                .pair => |pk| pk.fa == null and p.ret == .gprs and p.ret.gprs.n == 2,
+                .agg => false,
+            };
+            if (!ok) return self.no("a64: C entry return value");
+        }
+        self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, f)));
+        if (ret_agg) {
+            const rg = ret_region as i64;
+            switch (p.ret) {
+                .gpr => if (!self.a.load(.x, .x0, .sp, rg)) unreachable,
+                .gprs => |gs| for j in [0..gs.n) {
+                    if (!self.a.load(.x, arg_regs[j], .sp, rg + (8 * j) as i64)) unreachable;
+                },
+                .hfa => |h| for m in [0..h.n) {
+                    if (!self.a.fload(h.fp, farg_regs[m], .sp, rg + (m * h.size) as i64)) unreachable;
+                },
+                else => {},
+            }
+        }
+        self.epilogue = self.a.pos();
+        self.a.mov_rr(.x, .sp, .x29);
+        self.a.ldp(.x29, .x30, .sp, 16, .post);
+        self.a.ret();
+        self.a.finish() catch return self.no("a64: branch out of range");
+    }
+
+    // 调 C 的函数、实参或者返回值里有聚合（cabi.plan 放得下的）：16 字节以内的聚合拆进 x 寄存器、HFA 进 v 寄存器，返回的按样子收进自己的槽。
+    // 传地址的（C 那边可以改它那份）还不做
+    fn c_call(self: *Sel, id: ir.Id, c: ir.Call, callee: *hir.Function) !void {
+        const p = cabi.plan(&self.env.cconv, c.sig) ?? return self.no("a64: C call that doesn't fit in registers");
+        for arg, i in c.args, [0..) {
+            const k = self.kinds[arg] ?? continue;
+            switch (p.args[i]) {
+                .ignore => {},
+                .gpr => |r| switch (k) {
+                    .int => self.get(arg_regs[r], arg),
+                    .agg => self.get_cell(arg_regs[r], arg, 0), // 槽按 8 字节取整：整格读
+                    else => return self.no("a64: C call argument in an integer register"),
+                },
+                .gprs => |gs| switch (k) {
+                    .agg, .pair => for j in [0..gs.n) { self.get_cell(arg_regs[gs.first + j], arg, j as u32); },
+                    else => return self.no("a64: C call argument in integer registers"),
+                },
+                .fpr => |fr| {
+                    if (k != .float) return self.no("a64: C call argument in a float register");
+                    self.fget(farg_regs[fr.reg], arg);
+                },
+                .hfa => |h| {
+                    if (k != .agg) return self.no("a64: C call HFA argument");
+                    for m in [0..h.n) {
+                        if (!self.a.fload(h.fp, farg_regs[h.first + m], .sp, (self.cells[arg] as i64) + (m * h.size) as i64)) unreachable;
+                    }
+                },
+                .indirect => return self.no("a64: aggregate passed by address to a C function"),
+            }
+        }
+        const rk = self.kinds[id];
+        if (self.is_agg(id) and p.ret == .indirect) self.addr_into(.x8, .sp, self.cells[id] as i64);
+        self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
+        const k = rk ?? return;
+        switch (k) {
+            .int => |ik| {
+                self.canon(.x0, ik);
+                self.put(id, .x0);
+            },
+            .float => self.fput(id, .v0),
+            .pair => |pk| self.receive_pair(id, pk, .x0, .x1),
+            .agg => switch (p.ret) {
+                .indirect, .ignore => {},
+                .gpr => self.put_cell(id, 0, .x0),
+                .gprs => |gs| for j in [0..gs.n) { self.put_cell(id, j as u32, arg_regs[j]); },
+                .hfa => |h| for m in [0..h.n) {
+                    if (!self.a.fstore(h.fp, farg_regs[m], .sp, (self.cells[id] as i64) + (m * h.size) as i64)) unreachable;
+                },
+                .fpr => return self.no("a64: C function returning an aggregate in a float register"),
+            },
+        }
     }
 
     // sp ± n（n 放不进立即数时经 x16）
@@ -1332,11 +1532,10 @@ const Sel = struct {
         };
         const sig = c.sig.data.function;
         _ = try self.kind_of(sig.ret);
-        if (callee.is_extern) { // C 的约定传聚合不一样（小的拆进寄存器）：还不做
-            for arg in c.args {
-                if (self.kinds[arg] != null and self.kinds[arg].! == .agg) return self.no("a64: aggregate argument to a C function");
-            }
-            if (self.kinds[id] != null and self.kinds[id].! == .agg) return self.no("a64: C function returning an aggregate");
+        if (callee.is_extern) { // C 的约定传聚合不一样（小的拆进寄存器）：按 cabi 的位置
+            var agg = self.is_agg(id);
+            for arg in c.args { agg = agg or self.is_agg(arg); }
+            if (agg) return self.c_call(id, c, callee);
         }
         var ni: usize = 0;
         var nf: usize = 0;

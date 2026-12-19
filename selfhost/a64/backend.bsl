@@ -1,5 +1,5 @@
 // AArch64 的后端接进 basalt.mc 的口（mc/backend.bsl 的 Backend）：选指令（select.bsl 的第一版）；给 C 调的转接函数只收
-// 两边传法一样的签名（select.plain_c）。@naked 的汇编、C 的 main、测试的 main 还没做，给 error.unsupported（调用的地方照旧走 LLVM）
+// 两边传法一样的签名（select.plain_c）、要挪参数的按 AAPCS64 换（select.c_entry、cabi.bsl）。@naked 的汇编、C 的 main、测试的 main 还没做，给 error.unsupported（调用的地方照旧走 LLVM）
 import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
@@ -22,13 +22,10 @@ pub const A64 = struct {
     }
 
     // 两边传法一样的签名：入口就是一个普通的函数“收参数、调 名字.impl、返回”（参数不用挪），照常选指令；
-    // 留着自己的帧（调用栈里看得到导出的入口，debug 和 release 一样深）。要挪参数的（结构体、按地址传的……）还不做
+    // 留着自己的帧（调用栈里看得到导出的入口，debug 和 release 一样深）。要挪参数的（聚合拆进寄存器的……）由 select.c_entry 按 cabi 的位置换
     pub fn c_thunk(self: *A64, arena: *mem.Arena, env: Env, f: *hir.Function, name: []const u8, global: bool, why: *[]const u8) !void {
         _ = self;
-        if (!select.plain_c(arena, env, f.ty.!)) {
-            why.* = "a64: C thunk that moves arguments";
-            return error.unsupported;
-        }
+        if (!select.plain_c(arena, env, f.ty.!)) return select.c_entry(arena, env, f, name, global, why); // 要挪参数的
         var e = env;
         e.debug = false; // 转接函数没有自己的变量
         var g = thunk_body(arena.allocator(), f);
