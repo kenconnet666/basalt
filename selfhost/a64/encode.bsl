@@ -409,6 +409,23 @@ pub const Asm = struct {
         self.sub_rr(sz, rd, .zr, rm);
     }
 
+    // 带进位的加减（128 位整数的高半）：adc / adcs / sbc / sbcs rd, rn, rm
+    pub fn adc(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x1A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn adcs(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x3A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn sbc(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x5A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
+    pub fn sbcs(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
+        self.emit(sz.sf() | 0x7A000000 | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+    }
+
     // ------------------------------------------------------------ 逻辑
 
     pub fn and_rr(self: *Asm, sz: Size, rd: Reg, rn: Reg, rm: Reg) void {
@@ -1115,6 +1132,18 @@ test "a64 编码：加减" {
     at = a.pos();
     a.add_rr(.w, .x0, .x1, .x2);
     try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0x0b })); // add w0, w1, w2
+    at = a.pos();
+    a.adc(.x, .x0, .x1, .x2);
+    try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0x9a })); // adc x0, x1, x2
+    at = a.pos();
+    a.adcs(.x, .x0, .x1, .x2);
+    try #expect(same(&a, at, &.{ 0x20, 0x00, 0x02, 0xba })); // adcs x0, x1, x2
+    at = a.pos();
+    a.sbc(.x, .x3, .x4, .x5);
+    try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xda })); // sbc x3, x4, x5
+    at = a.pos();
+    a.sbcs(.x, .x3, .x4, .x5);
+    try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xfa })); // sbcs x3, x4, x5
     at = a.pos();
     a.sub_rr(.x, .x3, .x4, .x5);
     try #expect(same(&a, at, &.{ 0x83, 0x00, 0x05, 0xcb })); // sub x3, x4, x5
