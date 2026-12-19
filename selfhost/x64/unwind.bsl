@@ -21,6 +21,14 @@ pub const Save = struct { reg: Reg, off: u32, end: u8 };
 
 // 普通函数（有序言：push rbp; mov rbp, rsp; sub rsp, N; 存寄存器）的帧；body 是函数体开始的位置
 pub fn frame(a: mem.Allocator, p: Prologue, epilogue: u32, body: u32, windows: bool) Frame {
+    const by_rsp = p.realign != 0; // 重新对齐的帧：变量相对 rsp（DW_OP_breg7、CV_AMD64_RSP），别的相对 CFA（= rbp + 16）、CV_AMD64_RBP
+    var f = Frame{ .var_bias = if (by_rsp) 0 else -16, .var_dwarf_reg = if (by_rsp) 7 else null, .var_cv_reg = if (by_rsp) 335 else 334, .dbg_start = #max(body, p.alloc_end), .epilogue };
+    if (windows) { // 只算这个目标的目标文件要的那份（Windows 的序言布局和 Linux 的不一样：Linux 的 CFI 按它算会溢出）
+        var x = BytesWriter.init(a);
+        unwind_info(&x, p);
+        f.seh = x.data();
+        return f;
+    }
     var cfi = BytesWriter.init(a);
     cfi.byte(0x40 | p.push_end); // DW_CFA_advance_loc
     cfi.add(&.{ 0x0e, 16 }); // def_cfa_offset 16
@@ -40,22 +48,8 @@ pub fn frame(a: mem.Allocator, p: Prologue, epilogue: u32, body: u32, windows: b
     // 尾声：弹回 rbp（leave / pop rbp）以后 CFA = rsp + 8
     advance(&cfi, p.restore - at_pos);
     cfi.add(&.{ 0x0c, 7, 8 });
-    var seh: ?[]const u8 = null;
-    if (windows) {
-        var x = BytesWriter.init(a);
-        unwind_info(&x, p);
-        seh = x.data();
-    }
-    const by_rsp = p.realign != 0; // 重新对齐的帧：变量相对 rsp（DW_OP_breg7、CV_AMD64_RSP），别的相对 CFA（= rbp + 16）、CV_AMD64_RBP
-    return .{
-        .cfi = cfi.data(),
-        .seh,
-        .var_bias = if (by_rsp) 0 else -16,
-        .var_dwarf_reg = if (by_rsp) 7 else null,
-        .var_cv_reg = if (by_rsp) 335 else 334,
-        .dbg_start = #max(body, p.alloc_end),
-        .epilogue,
-    };
+    f.cfi = cfi.data();
+    return f;
 }
 
 // @naked 的函数：CFA 一直是 rsp + 8（同 clang 给 naked 的）；.cfi_undefined %rip 的展开到这里停；
