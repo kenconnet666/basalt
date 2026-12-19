@@ -23,7 +23,9 @@ import .encode;
 const Int = struct { bits: u32, signed: bool };
 const Kind = union(enum) { int: Int, float: Fp };
 const ptr_int = Int{ .bits = 64, .signed = false };
-const Panic = struct { label: Label, msg: []const u8, span: Span };
+// panic 的那一路：plain 是 bs_panic(消息, 文件, 行)；index 是 bs_panic_index(下标, 长度, 文件, 行)，下标、长度跳过去以前放在 x16、x17
+const PanicKind = enum { plain, index };
+const Panic = struct { label: Label, kind: PanicKind = .plain, msg: []const u8, span: Span };
 const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
@@ -38,6 +40,8 @@ const Sel = struct {
     arena: *mem.Arena,
     env: Env,
     f: *const ir.Function,
+    src: *hir.Function = undefined,
+    entry: ir.Id = 0,
     a: Asm,
     why: *[]const u8,
     panics: ArenaList(Panic),
@@ -102,11 +106,10 @@ const Sel = struct {
                 self.cells[id] = top as i32;
                 top += 8;
             }
-            if (v.op == .slot) {
-                const size = self.size_of(v.ty);
-                if (size > 8 or (try self.kind_of(v.ty)) == null) return self.no("a64: local that isn't a scalar");
+            if (v.op == .slot) { // 局部变量的存储：多大都行（聚合的只经地址读写里面的标量），先只认至多 8 对齐的
+                if (types.type_align(self.env.layout, v.ty) > 8) return self.no("a64: local aligned to more than 8");
                 self.stores[id] = top as i32;
-                top += 8;
+                top += (self.size_of(v.ty) + 7) & ~(7 as u32);
             }
         }
         // 用到的值都得有槽（地址的基址是 .slot 的不算：那是局部变量的存储）
@@ -135,6 +138,8 @@ const Sel = struct {
         self.a.mov_rr(.x, .x29, .sp);
         if (self.stack != 0) self.adjust_sp(true, self.stack);
         // 形参：入口块的参数，按顺序在 x0 … x7
+        self.src = src;
+        self.entry = order[0];
         const entry = &self.f.blocks.items[order[0]];
         var ni: usize = 0;
         var nf: usize = 0;
@@ -258,10 +263,21 @@ const Sel = struct {
         const m = self.env.module;
         const w = self.env.where (self.env.ctx, p.span);
         self.a.bind(p.label);
-        self.a.address_of(.x0, m.string(p.msg), 0);
-        self.a.address_of(.x1, m.string(w.file), 0);
-        self.a.mov_imm(.w, .x2, w.line as u64);
-        self.a.bl_symbol(m.symbol("bs_panic"));
+        switch (p.kind) {
+            .plain => {
+                self.a.address_of(.x0, m.string(p.msg), 0);
+                self.a.address_of(.x1, m.string(w.file), 0);
+                self.a.mov_imm(.w, .x2, w.line as u64);
+                self.a.bl_symbol(m.symbol("bs_panic"));
+            },
+            .index => {
+                self.a.mov_rr(.x, .x0, .x16);
+                self.a.mov_rr(.x, .x1, .x17);
+                self.a.address_of(.x2, m.string(w.file), 0);
+                self.a.mov_imm(.w, .x3, w.line as u64);
+                self.a.bl_symbol(m.symbol("bs_panic_index"));
+            },
+        }
         self.a.brk(1);
     }
 
@@ -334,20 +350,29 @@ const Sel = struct {
                 self.get(.x9, x.value);
                 self.put(id, .x9);
             },
-            .slot => |x| if (x.init) |i| {
-                self.get(.x9, i);
-                self.store_bytes(.x9, .sp, self.stores[id], self.size_of(v.ty));
-            },
-            .address => |x| {
-                if (x.index != null or x.fields.len != 0) return self.no("a64: address with an index or fields");
-                switch (x.base) {
-                    .slot => |s| _ = self.a.add_imm(.x, .x9, .sp, self.stores[s] as u64),
-                    .value => |p| self.get(.x9, p),
-                    else => return self.no("a64: address base"),
+            .slot => |x| {
+                // 形参的存储里是传进来的值（同 bir：形参沿用序言建的槽）；debug 档没初值的填 0xAA（同 bir 的 fill）
+                const init: ?ir.Id = if (x.local.is_param) self.param_value(x.local) else x.init;
+                const size = self.size_of(v.ty);
+                if (init) |i| {
+                    if (self.kinds[i] == null) return self.no("a64: aggregate initial value");
+                    self.get(.x9, i);
+                    self.store_bytes(.x9, .sp, self.stores[id], size);
+                } else if (self.env.checks) {
+                    self.a.mov_imm(.x, .x9, 0xAAAAAAAAAAAAAAAA);
+                    var off: u32 = 0;
+                    while (off < size) : (off += 8) self.store_bytes(.x9, .sp, self.stores[id] + (off as i32), 8); // 存储按 8 字节取整，整格填
                 }
+            },
+            .array_len => |x| {
+                const t = self.f.values.items[x].ty;
+                if (t.data != .array) return self.no("a64: array_len of a non-array");
+                self.a.mov_imm(.x, .x9, t.data.array.len);
                 self.put(id, .x9);
             },
+            .address => |x| try self.address(id, x, v.span),
             .load => |p| {
+                if (self.kinds[id] == null) return self.no("a64: aggregate load");
                 const signed = if (self.kinds[id]) |k| k == .int and k.int.signed else false;
                 self.get(.x10, p);
                 self.load_bytes(.x9, .x10, 0, self.size_of(v.ty), signed);
@@ -358,11 +383,10 @@ const Sel = struct {
                 self.get(.x9, x.value);
                 self.store_bytes(.x9, .x10, 0, self.size_of(self.f.values.items[x.value].ty));
             },
-            .resize => |x| {
-                if (x.checked and self.env.checks) return self.no("a64: checked integer resize");
-                self.get(.x9, x.value);
-                self.canon(.x9, try self.int_of(id));
-                self.put(id, .x9);
+            .resize => |x| try self.resize(id, x.value, x.checked, v.span),
+            .enum_cast => |x| {
+                if (x.checked and self.env.checks) return self.no("a64: checked enum cast");
+                try self.resize(id, x.value, false, v.span);
             },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
@@ -403,6 +427,33 @@ const Sel = struct {
         }
     }
 
+    // 形参 l 的值（入口块的参数）
+    fn param_value(self: *Sel, l: *hir.Local) ?ir.Id {
+        for p, i in self.src.params, [0..) {
+            if (p == l) return self.f.blocks.items[self.entry].params.items[i];
+        }
+        return null;
+    }
+
+    // 整数之间：值都是扩好的 64 位，变宽、符号不变或者从无符号来就是拷贝；checked 时 debug 档查装不装得下（同 x64 的 resize、ops.resize）
+    fn resize(self: *Sel, id: ir.Id, from: ir.Id, checked: bool, span: Span) !void {
+        const fk = try self.int_of(from);
+        const tk = try self.int_of(id);
+        const check = checked and self.env.checks;
+        self.get(.x9, from);
+        if (check) {
+            if (tk.bits < fk.bits) {
+                self.check_fits(.x9, tk, "integer cast doesn't fit", span);
+            } else if (fk.signed and !tk.signed) {
+                self.a.tbnz(.x9, 63, self.panic_label("integer cast doesn't fit", span));
+            } else if (!fk.signed and tk.signed and tk.bits == fk.bits) {
+                self.check_fits(.x9, .{ .bits = tk.bits, .signed = true }, "integer cast doesn't fit", span);
+            }
+        }
+        self.canon(.x9, tk);
+        self.put(id, .x9);
+    }
+
     // 浮点转整数：向零截断、越界饱和、NaN 取零（同 llvm.fpto[su]i.sat）。fcvtz[su] 到 32 / 64 位本来就这样；8、16 位的先到 32 位再夹住
     fn float_to_int(self: *Sel, id: ir.Id, x: ir.Id) !void {
         const f = self.float_of(x) ?? return self.no("a64: float_to_int source");
@@ -422,6 +473,73 @@ const Sel = struct {
             self.a.csel(.x, .x9, .x10, .x9, .lt);
         } else if (k.signed and k.bits == 32) self.a.sext(.x, .x9, .x9, .w);
         self.put(id, .x9);
+    }
+
+    // 地址：基址（局部变量的存储、全局变量、指针、数组的存储），再加下标、字段的偏移（同 x64 的 address）
+    fn address(self: *Sel, id: ir.Id, loc: ir.Address, span: Span) !void {
+        var elem: *Type = undefined;
+        switch (loc.base) {
+            .slot => |sl| {
+                elem = self.f.values.items[sl].ty;
+                _ = self.a.add_imm(.x, .x9, .sp, self.stores[sl] as u64);
+            },
+            .global => |g| {
+                if (g.is_threadlocal) return self.no("a64: thread-local global");
+                elem = g.ty.!;
+                self.a.address_of(.x9, self.env.module.symbol(self.env.global_name(self.env.ctx, g)), 0);
+            },
+            .value => |b| {
+                const t = self.f.values.items[b].ty;
+                if (t.data != .pointer) return self.no("a64: address through a non-pointer");
+                elem = ir.element(t) ?? return self.no("a64: address base");
+                self.get(.x9, b);
+                if (loc.index) |index| {
+                    self.get(.x10, index);
+                    self.scaled_add(.x9, .x10, self.size_of(elem));
+                }
+            },
+            .array => |b| { // 数组（的存储）里的第 i 个：debug 档查下标
+                const t = self.f.values.items[b].ty;
+                if (t.data != .array) return self.no("a64: element of a non-array");
+                elem = t.data.array.elem;
+                const index = loc.index ?? return self.no("a64: array base without index");
+                self.get(.x9, b);
+                self.get(.x10, index);
+                if (loc.checked and self.env.checks) {
+                    self.a.mov_imm(.x, .x17, t.data.array.len);
+                    self.a.cmp_rr(.x, .x10, .x17);
+                    self.a.mov_rr(.x, .x16, .x10);
+                    const l = self.a.label();
+                    self.panics.push(.{ .label = l, .kind = .index, .msg = "", .span });
+                    self.a.b_cond(.hs, l);
+                }
+                self.scaled_add(.x9, .x10, self.size_of(elem));
+            },
+            else => return self.no("a64: address base"),
+        }
+        for n in loc.fields {
+            if (elem.data != .struct_) return self.no("a64: field of a non-struct");
+            const st = elem.data.struct_;
+            if (st.backing != null) return self.no("a64: packed struct field");
+            const off = types.field_offset(self.env.layout, st, n);
+            if (off != 0 and !self.a.add_imm(.x, .x9, .x9, off)) {
+                self.a.mov_imm(.x, .x10, off);
+                self.a.add_rr(.x, .x9, .x9, .x10);
+            }
+            elem = st.fields.items[n].ty;
+        }
+        self.put(id, .x9);
+    }
+
+    // d += i * size（i 被改掉）
+    fn scaled_add(self: *Sel, d: Reg, i: Reg, size: u32) void {
+        if (size == 0) return;
+        if (size & (size - 1) == 0) {
+            self.a.add_shifted(.x, d, d, i, .lsl, #ctz(size) as u32);
+            return;
+        }
+        self.a.mov_imm(.x, .x11, size);
+        self.a.madd(.x, d, i, .x11, d);
     }
 
     fn load_bytes(self: *Sel, rt: Reg, base: Reg, off: i32, size: u32, signed: bool) void {
