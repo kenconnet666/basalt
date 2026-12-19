@@ -71,7 +71,7 @@ fn is_error(t: *const Type) bool {
 
 // ---------------------------------------------------------------- 名字的查找（build.md 第 1 节）
 
-pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
+pub fn hide_symbol(c: *Checker, name: []const u8) ?*Symbol {
     const i = c.syms.get(name) ?? return null;
     return &c.symbols.items[i];
 }
@@ -79,7 +79,7 @@ pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
 // 这个文件的声明和 import → 同文件夹别的文件 pub 的 → 各层 index.bsl 的 auto import（近的先）→ import x.* 带进来的。
 // 别名跟着走到真正的声明；指不到的别名给它自己（报过了，用的地方不再连着报）
 pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
-    if (own_symbol(c, name)) |s| {
+    if (hide_symbol(c, name)) |s| {
         s.used = true;
         if (s.kind != .alias) {
             if (test_only(s) and !in_test_code(c, at) and !c.test_misuse.contains(at.begin)) {
@@ -160,7 +160,7 @@ fn display_of(w: *World, unit: u32) []const u8 {
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
-    const s = own_symbol(m, name);
+    const s = hide_symbol(m, name);
     if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"));

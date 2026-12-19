@@ -468,7 +468,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         if (p.name == "_") continue;
         if (b.find_local(p.name) != null) {
             c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' is declared twice"));
-        } else if (own_symbol(c, p.name)) |s| {
+        } else if (hide_symbol(c, p.name)) |s| {
             if (s.kind != .builtin_module) c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' shadows a declaration of this module; give it another name"));
         }
         b.names.push(c.al(), .{ .name = p.name, .local = p });
@@ -564,7 +564,7 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
     if (b.find_local(name)) |prev| {
         rep(b, "S003", span, $"'{name}' shadows another local; give it another name");
         b.x.c.note(prev.span, "the other one is here");
-    } else if (own_symbol(b.x.c, name)) |s| {
+    } else if (hide_symbol(b.x.c, name)) |s| {
         if (s.kind != .builtin_module) rep(b, "S003", span, $"'{name}' shadows a declaration of this module; give it another name");
     }
     b.names.push(b.al(), .{ .name, .local = l });
@@ -2190,7 +2190,7 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
         if (x.data != .ident) continue;
         if (b.find_local(x.data.ident)) |l| {
             l.used = true;
-        } else if (own_symbol(b.x.c, x.data.ident)) |s| {
+        } else if (hide_symbol(b.x.c, x.data.ident)) |s| {
             s.used = true;
         }
     }

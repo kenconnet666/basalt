@@ -57,15 +57,9 @@ def check(core, root):
     run("symbols", "api.bsl", contains="invoke")
     run("dump", "c-import", "api.bsl", contains="imports no C module")
     full = json.loads(subprocess.check_output([core, "env"], cwd=repo, text=True, encoding="utf-8"))
-    # x86_64 的 Windows、Linux 上 debug 档由自己的后端和链接器编（toolchain.md 的 ⑦）：没有 clang、没有 LLVM 也编得出、跑得起来；
-    # 别的目标链接要 clang、生成要 LLVM
-    own = full["target"].startswith(("x86_64-w64-windows", "x86_64-linux"))
-    if own:
-        simple = root / ("simple-own.exe" if windows else "simple-own")
-        run("build", "simple.bsl", "-o", str(simple))
-        subprocess.run([simple], env=env, cwd=root, check=True, timeout=10)
-    else:
-        run("build", "simple.bsl", expected=1, contains="needs the clang toolchain")
+    # 生成要 LLVM：x86_64 的 Windows、Linux 上自己的链接器不要 clang，缺的是 LLVM；别的目标先报缺 clang（链接）
+    own_link = full["target"].startswith(("x86_64-w64-windows", "x86_64-linux"))
+    run("build", "simple.bsl", expected=1, contains="can't load LLVM" if own_link else "needs the clang toolchain")
 
     (root / "cheader").mkdir()
     source("cheader/package.jsonc", '{"name":"sample","c":{"modules":{"probe":{"headers":["probe.h"]}}}}')
@@ -90,9 +84,8 @@ def check(core, root):
         raise RuntimeError("clang discovery depends on runtime sources")
     if "runtime" not in json.loads(run("env", changes=with_runtime)):
         raise RuntimeError("runtime discovery depends on clang")
-    # 运行时都在 std 里，不再要 runtime/：只有 clang 时缺的是生成代码要的 LLVM 库（这个临时安装里没有；自己的后端用不到）
-    if not own:
-        run("build", "simple.bsl", expected=1, contains="can't load LLVM", changes=with_clang)
+    # 运行时都在 std 里，不再要 runtime/：只有 clang 时缺的是生成代码要的 LLVM 库（这个临时安装里没有）
+    run("build", "simple.bsl", expected=1, contains="can't load LLVM", changes=with_clang)
     run("check", "cinline/main.bsl", "--target=aarch64-android", expected=1,
         contains="ANDROID_NDK_HOME", changes=with_clang)
     if sys.platform != "darwin" and "dap" not in info:

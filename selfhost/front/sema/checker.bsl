@@ -242,7 +242,7 @@ pub fn check_world(w: *World) void {
 
 fn find_main(c: *Checker) void {
     if (c.w.opts.tests) return;
-    const s = own_symbol(c, "main") ?? return;
+    const s = hide_symbol(c, "main") ?? return;
     if (s.kind != .fn_) return;
     const f = s.func ?? return;
     const t = (f.ty ?? return).data.function;
