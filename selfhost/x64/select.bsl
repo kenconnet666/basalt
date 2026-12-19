@@ -125,6 +125,7 @@ pub const Sel = struct {
     // 选指令的小优化（同 LLVM 的 -O0 以上都做的）：常量在用的地方直接是立即数、比较和分支合成 cmp; jcc、跳转接到终点、下一个块顺着走
     consts: []bool = &.{}, // 一个格的整数常量（.int、.bool_）：get_cell 直接 mov 立即数，不进寄存器分配
     uses: []u32 = &.{}, // 每个值被用了几次（值的操作数、块的结尾）
+    direct_zext: []bool = &.{}, // u64 → u128 的扩展，紧挨着只给后面一条 128 位的乘用：不生成，乘直接读 64 位的源（wide.fast_128）
     fused: ?ir.Id = null, // 合成进分支的比较：值本身不生成，分支直接按比较的标志位跳
     // 按字节拼的读并成一条（release 档，combine.bsl）：根记着基址和起始的下标，中间的值不生成；merge_pos 是扫描时块里的位置
     merged: []?combine.Merge = &.{},
@@ -1051,7 +1052,7 @@ pub const Sel = struct {
         const out = mem.alloc(self.arena.allocator(), bool, n);
         for i in [0..n) {
             const k = self.kinds[i];
-            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按内存读写的经 c_image / c_normalize 同步）
+            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0 and !self.direct_zext[i]; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按内存读写的经 c_image / c_normalize 同步）
         }
         for i in [0..n) {
             const from = regalloc.copy_of(self.f, i) ?? continue;
@@ -1712,6 +1713,13 @@ pub const Sel = struct {
             .store => |st| try self.store_value(self.mem_of(st.address), self.f.values.items[st.value].ty, st.value),
             .offset => |o| {
                 const elem = v.ty.data.pointer.elem;
+                const d = self.dst(id);
+                if (self.const_offset(o.count, self.size_of(elem), false)) |off| { // 常量个元素：直接加减 个数 * 大小（结果直接算进分到的寄存器）
+                    self.get(d, o.base);
+                    if (off != 0) self.a.alu_ri(if (o.subtract) .sub else .add, .q, d, off);
+                    self.put(id, d);
+                    return;
+                }
                 self.get(.rax, o.base);
                 self.get(.rcx, o.count);
                 self.scale(.rcx, self.size_of(elem));
@@ -1719,7 +1727,7 @@ pub const Sel = struct {
                 self.put(id, .rax);
             },
             .slice => |s| self.slice(id, s, v),
-            .resize => |x| try self.resize(id, x.value, x.checked, v.span),
+            .resize => |x| if (!self.direct_zext[id]) try self.resize(id, x.value, x.checked, v.span),
             .enum_cast => |x| {
                 if (x.checked and self.env.checks) try self.check_enum(x.value, v.ty, v.span);
                 try self.resize(id, x.value, false, v.span);
@@ -2978,6 +2986,22 @@ pub const Sel = struct {
             ir.term_operands(b.end, &ops, al);
             for x in ops.items { self.uses[x] += 1; }
         }
+        // (a as u128) * (b as u128)：两个扩展紧挨在乘的前面、只给它用（中间没有别的值定义，源的寄存器不会给别人）
+        self.direct_zext = mem.alloc(al, bool, f.values.items.len);
+        for *x in self.direct_zext { x.* = false; }
+        for b in f.blocks.items {
+            const body = b.body.items;
+            for m, k in body, [0..) {
+                const x = if (f.values.items[m].op is .binary bx) bx else continue;
+                if ((x.op != .mul and x.op != .mul_wrap) or x.checked or wide(self, m) == null or wide(self, m).!) continue;
+                if (!zext64(self, x.lhs) or !zext64(self, x.rhs)) continue;
+                const near = if (x.lhs == x.rhs) (k >= 1 and body[k - 1] == x.lhs and self.uses[x.lhs] == 2) else
+                    (k >= 2 and ((body[k - 1] == x.lhs and body[k - 2] == x.rhs) or (body[k - 1] == x.rhs and body[k - 2] == x.lhs)) and self.uses[x.lhs] == 1 and self.uses[x.rhs] == 1);
+                if (!near) continue;
+                self.direct_zext[x.lhs] = true;
+                self.direct_zext[x.rhs] = true;
+            }
+        }
     }
 
     // 一个格的整数常量在格里的样子（同 value 里 .int、.bool_ 写进去的）
@@ -3009,8 +3033,8 @@ pub const Sel = struct {
                 if (self.kinds[b] != .int and !(self.kinds[b] == .pair and bt.data == .slice)) return null;
                 elem = ir.element(bt) ?? return null;
             },
-            .array => |b| { // 局部数组（.frame 的整块地址）的元素
-                if (self.kinds[b] != .frame or loc.index == null) return null;
+            .array => |b| { // 数组的元素：局部数组（.frame 的整块地址）或者指针值（全局数组 lea 出来的地址这些）
+                if ((self.kinds[b] != .frame and self.kinds[b] != .int) or loc.index == null) return null;
                 const es = elems_of(self.f.values.items[b].ty) ?? return null;
                 elem = es.elem;
             },
@@ -3056,7 +3080,7 @@ pub const Sel = struct {
             self.folded = null;
             const off = self.folded_off;
             var m = switch (self.f.values.items[addr].op.address.base) {
-                .array => |b| self.frame_at(self.slots[b] + off), // 局部数组的元素：[rbp + 存储的偏移 + …]
+                .array => |b| if (self.kinds[b] == .frame) self.frame_at(self.slots[b] + off) else Mem.at(self.cell_in_reg(b, 0, .rdx), off), // 局部数组：[rbp + 存储的偏移 + …]
                 .value => |b| Mem.at(self.cell_in_reg(b, 0, .rdx), off), // 指针、切片的第一格
                 else => unreachable,
             };
