@@ -1,4 +1,4 @@
-// #only: x86_64-windows, x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux
+// #only: x86_64-windows, x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, armv7-linux, i686-linux
 // #output: trig true true true true true true true true
 // #output: exp_log true true true true true true true
 // #output: rounding -2 -1 -1 3 -3 1.4142135623730951

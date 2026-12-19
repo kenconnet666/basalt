@@ -1,5 +1,5 @@
 // #release
-// #only: x86_64
+// #only: x86_64, i686
 // #not: x86_64-linux-musl, x86_64-android
 // #output: trig true true true true true true true
 // #output: exp_log true true true true true true true
