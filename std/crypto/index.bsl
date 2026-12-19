@@ -1,5 +1,7 @@
 //*
 密码学（docs/std.md 第 6 节）：自己写（参考 Zig 的 std.crypto、BoringSSL / ring），碰到密钥的都按常数时间写（不按秘密分支、不按秘密查表）。
+按文件夹：hash/（SHA-1、SHA-2、SHA-3、BLAKE2）、cipher/（AES-GCM、ChaCha20-Poly1305）、pk/（RSA、ECDSA / ECDH 的 P-256 / P-384、X25519 / Ed25519，
+和它们共用的蒙哥马利乘法）；kdf.bsl 是 HMAC、HKDF、常数时间的比较、随机数。对外都经这里（std.crypto.Sha256 这样）。
 
     const d = crypto.Sha256.hash(data);
     var mac: [32]u8 = undefined;
@@ -8,14 +10,14 @@
     crypto.random_bytes(&key);
 *//
 
-pub import .sha2.{Sha224, Sha256, Sha384, Sha512, Sha32, Sha64};
+pub import .hash.sha2.{Sha224, Sha256, Sha384, Sha512, Sha32, Sha64};
 pub import .kdf.{Hmac, Hkdf, timing_safe_eql, random_bytes};
-pub import .chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
-pub import .curve25519.{X25519, Ed25519};
-pub import .aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
-pub import .aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TLS 没有时只协商 ChaCha20-Poly1305）
-pub import .ecc.{P256, P384, Curve};
-pub import .rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss};
-pub import .sha1.{Sha1};
-pub import .sha3;
-pub import .blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
+pub import .cipher.chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
+pub import .pk.curve25519.{X25519, Ed25519};
+pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
+pub import .cipher.aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TLS 没有时只协商 ChaCha20-Poly1305）
+pub import .pk.ecc.{P256, P384, Curve};
+pub import .pk.rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss};
+pub import .hash.sha1.{Sha1};
+pub import .hash.sha3;
+pub import .hash.blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
