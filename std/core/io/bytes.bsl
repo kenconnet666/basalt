@@ -1,9 +1,12 @@
 // 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
 // ListWriter 写进 RawList(u8)（要分配，要不到是 error.out_of_memory）。fmt.buf_print / fmt.alloc_print 靠后两个。
+// BytesWriter 按字节拼二进制（目标文件、调试信息）：小端整数、LEB128、补齐、回填。
 
 import std.core.io.{Writer, Reader};
 import std.core.mem;
+import std.core.mem.leb128;
 import std.core.collections.list.{RawList};
+import std.core.testing;
 
 pub const BytesReader = struct {
     bytes: []const u8,
@@ -65,3 +68,114 @@ pub const ListWriter = struct {
         return self as Writer;
     }
 };
+
+// 按字节拼二进制（目标文件、调试信息、链接器的输出）：整数小端（int 另给端序），LEB128，补零到对齐，按下标回填。
+// 写进 list（同 RawList.push：要不到内存时 panic）；不拥有内存（同 ListWriter）：用 arena 的不用管，要释放的调用方对 list 做
+// （'defer w.list.deinit(w.a)'、'w.list.to_owned_slice(w.a)'）。位置是 u32（目标文件里的偏移都是 32 位的）
+pub const BytesWriter = struct {
+    list: RawList(u8) = .{},
+    a: mem.Allocator,
+
+    pub fn init(a: mem.Allocator) BytesWriter {
+        return .{ .a };
+    }
+
+    // 清空，留着内存再用
+    pub fn clear(self: *BytesWriter) void {
+        self.list.clear();
+    }
+
+    pub fn data(self: *const BytesWriter) []u8 {
+        return self.list.items;
+    }
+
+    pub fn len(self: *const BytesWriter) usize {
+        return self.list.items.len;
+    }
+
+    pub fn pos(self: *const BytesWriter) u32 {
+        return self.list.items.len as u32;
+    }
+
+    pub fn byte(self: *BytesWriter, v: u8) void {
+        self.list.push(self.a, v);
+    }
+
+    pub fn add(self: *BytesWriter, bytes: []const u8) void {
+        self.list.append_slice(self.a, bytes);
+    }
+
+    // 带 0 结尾的串
+    pub fn cstr(self: *BytesWriter, s: []const u8) void {
+        self.add(s);
+        self.byte(0);
+    }
+
+    pub fn zeros(self: *BytesWriter, n: usize) void {
+        for _ in [0..n) { self.list.push(self.a, 0); }
+    }
+
+    // 补零到 alignment 的倍数
+    pub fn pad(self: *BytesWriter, alignment: u32) void {
+        while (self.list.items.len % alignment != 0) self.list.push(self.a, 0);
+    }
+
+    pub fn word(self: *BytesWriter, v: u16) void {
+        self.list.append_int(self.a, u16, v, .little);
+    }
+
+    pub fn dword(self: *BytesWriter, v: u32) void {
+        self.list.append_int(self.a, u32, v, .little);
+    }
+
+    pub fn qword(self: *BytesWriter, v: u64) void {
+        self.list.append_int(self.a, u64, v, .little);
+    }
+
+    // 小端写一个 T（宽度跟着类型：put(u32, x)）
+    pub fn put(self: *BytesWriter, T: type, v: T) void {
+        self.list.append_int(self.a, T, v, .little);
+    }
+
+    pub fn int(self: *BytesWriter, T: type, v: T, comptime order: mem.Endian) void {
+        self.list.append_int(self.a, T, v, order);
+    }
+
+    pub fn uleb(self: *BytesWriter, v: u64) void {
+        var buf: leb128.Buffer = undefined;
+        self.add(buf[0..leb128.encode_unsigned(&buf, v)]);
+    }
+
+    pub fn sleb(self: *BytesWriter, v: i64) void {
+        var buf: leb128.Buffer = undefined;
+        self.add(buf[0..leb128.encode_signed(&buf, v)]);
+    }
+
+    // 回填：at 处的 T（小端）
+    pub fn set(self: *BytesWriter, T: type, at: usize, v: T) void {
+        mem.write(T, self.list.items.ptr + at, v, .little);
+    }
+
+    pub fn write(self: *BytesWriter, bytes: []const u8) !void {
+        self.add(bytes);
+    }
+
+    // 当 Writer 用
+    pub fn writer(self: *BytesWriter) Writer {
+        return self as Writer;
+    }
+};
+
+test "BytesWriter：整数、LEB128、补齐、回填" {
+    var w = BytesWriter.init(testing.allocator());
+    defer w.list.deinit(w.a);
+    w.byte(1);
+    w.word(0x0302);
+    w.dword(0x07060504);
+    w.pad(8);
+    w.uleb(624485);
+    w.sleb(-123456);
+    w.set(u16, 1, 0xbbaa);
+    const want = [_]u8{ 1, 0xaa, 0xbb, 4, 5, 6, 7, 0, 0xe5, 0x8e, 0x26, 0xc0, 0xbb, 0x78 };
+    try #expect(w.data() == want[0..]);
+}

@@ -157,18 +157,14 @@ const gc_table = #embed_file("ucd/gc.bin");
 const script_table_bin = #embed_file("ucd/script.bin");
 const script_names = #embed_file("ucd/script_names.bin");
 
-fn u32_at(b: []const u8, i: usize) u32 {
-    return mem.read(u32, b[i .. i + 4].ptr, .little);
-}
-
 // 区间表：每条 8 字节（lo、hi | 值 << 21），按 lo 排好；没列的是 0
 fn range_value(t: []const u8, cp: u32) u32 {
     var lo: usize = 0;
     var hi: usize = t.len / 8;
     while (lo < hi) {
         const mid = (lo + hi) / 2;
-        const first = u32_at(t, mid * 8);
-        const packed = u32_at(t, mid * 8 + 4);
+        const first = mem.int_at(u32, t, mid * 8, .little);
+        const packed = mem.int_at(u32, t, mid * 8 + 4, .little);
         if (cp < first) hi = mid else if (cp > (packed & 0x1FFFFF)) lo = mid + 1 else return packed >> 21;
     }
     return 0;
@@ -181,20 +177,20 @@ const Seq = struct {
     len: usize,
 
     fn at(self: Seq, i: usize) u32 {
-        return u32_at(self.t, self.start + i * 4);
+        return mem.int_at(u32, self.t, self.start + i * 4, .little);
     }
 };
 
 // 映射表：u32 条数，n 条（码点、起点 << 8 | 个数），后面是码点池
 fn map_lookup(t: []const u8, cp: u32) ?Seq {
-    const n = u32_at(t, 0) as usize;
+    const n = mem.int_at(u32, t, 0, .little) as usize;
     var lo: usize = 0;
     var hi: usize = n;
     while (lo < hi) {
         const mid = (lo + hi) / 2;
-        const key = u32_at(t, 4 + mid * 8);
+        const key = mem.int_at(u32, t, 4 + mid * 8, .little);
         if (cp < key) hi = mid else if (cp > key) lo = mid + 1 else {
-            const v = u32_at(t, 4 + mid * 8 + 4);
+            const v = mem.int_at(u32, t, 4 + mid * 8 + 4, .little);
             return Seq{ .t, .start = 4 + n * 8 + ((v >> 8) as usize) * 4, .len = (v & 0xFF) as usize };
         }
     }
@@ -243,8 +239,8 @@ pub const TableIter = struct {
 
     pub fn next(self: *TableIter) ?TableRange {
         if (self.i * 8 >= self.t.len) return null;
-        const lo = u32_at(self.t, self.i * 8);
-        const packed = u32_at(self.t, self.i * 8 + 4);
+        const lo = mem.int_at(u32, self.t, self.i * 8, .little);
+        const packed = mem.int_at(u32, self.t, self.i * 8 + 4, .little);
         self.i += 1;
         return .{ .lo, .hi = packed & 0x1FFFFF, .value = packed >> 21 };
     }
@@ -826,9 +822,9 @@ fn compose(first: u32, second: u32) ?u32 {
     var hi: usize = comp_table.len / 12;
     while (lo < hi) {
         const mid = (lo + hi) / 2;
-        const a = u32_at(comp_table, mid * 12);
-        const b = u32_at(comp_table, mid * 12 + 4);
-        if (first < a or (first == a and second < b)) hi = mid else if (first > a or second > b) lo = mid + 1 else return u32_at(comp_table, mid * 12 + 8);
+        const a = mem.int_at(u32, comp_table, mid * 12, .little);
+        const b = mem.int_at(u32, comp_table, mid * 12 + 4, .little);
+        if (first < a or (first == a and second < b)) hi = mid else if (first > a or second > b) lo = mid + 1 else return mem.int_at(u32, comp_table, mid * 12 + 8, .little);
     }
     return null;
 }
@@ -1062,11 +1058,11 @@ pub const FoldPairs = struct {
             self.i += 1;
             if (k < 26) return .{ 'A' + (k as u32), 'a' + (k as u32) };
             const e = k - 26;
-            if (e >= u32_at(fold_table, 0) as usize) return null;
-            const v = u32_at(fold_table, 4 + e * 8 + 4);
+            if (e >= mem.int_at(u32, fold_table, 0, .little) as usize) return null;
+            const v = mem.int_at(u32, fold_table, 4 + e * 8 + 4, .little);
             if (v & 0xFF != 1) continue;
-            const n = u32_at(fold_table, 0) as usize;
-            return .{ u32_at(fold_table, 4 + e * 8), u32_at(fold_table, 4 + n * 8 + ((v >> 8) as usize) * 4) };
+            const n = mem.int_at(u32, fold_table, 0, .little) as usize;
+            return .{ mem.int_at(u32, fold_table, 4 + e * 8, .little), mem.int_at(u32, fold_table, 4 + n * 8 + ((v >> 8) as usize) * 4, .little) };
         }
     }
 };

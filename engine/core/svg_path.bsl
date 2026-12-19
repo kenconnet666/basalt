@@ -15,6 +15,7 @@ SVG 的矢量图形 → 移动 / 直线 / 三次曲线 / 闭合的命令（移�
 import std.core.mem;
 import std.core.math;
 import std.core.fmt;
+import std.core.text.ascii;
 import std.core.{RawList};
 import engine.core.math.{Vec2d};
 
@@ -35,14 +36,6 @@ const kappa: f64 = 0.5522847498; // 四分之一圆的三次曲线控制点比�
 
 fn is_space(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0C;
-}
-
-fn is_digit(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
-fn is_alpha(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
 }
 
 fn move(p: Vec2d) Cmd {
@@ -81,7 +74,7 @@ const Tokens = struct {
 
     fn command(self: *Tokens) ?u8 {
         self.skip();
-        if (self.i < self.s.len and is_alpha(self.s[self.i]) and self.s[self.i] != 'e' and self.s[self.i] != 'E') {
+        if (self.i < self.s.len and ascii.is_alpha(self.s[self.i]) and self.s[self.i] != 'e' and self.s[self.i] != 'E') {
             self.i += 1;
             return self.s[self.i - 1];
         }
@@ -97,14 +90,14 @@ const Tokens = struct {
         var digits = false;
         while (self.i < s.len) : (self.i += 1) {
             const c = s[self.i];
-            if (is_digit(c)) {
+            if (ascii.is_digit(c)) {
                 digits = true;
             } else if (c == '.' and !dot) {
                 dot = true;
             } else if ((c == 'e' or c == 'E') and digits) {
                 self.i += 1;
                 if (self.i < s.len and (s[self.i] == '-' or s[self.i] == '+')) self.i += 1;
-                while (self.i < s.len and is_digit(s[self.i])) self.i += 1;
+                while (self.i < s.len and ascii.is_digit(s[self.i])) self.i += 1;
                 break;
             } else {
                 break;
@@ -367,7 +360,7 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *RawList(Cmd), probl
         i = gt + 1;
         const el = svg[lt + 1 .. gt];
         var tag_end: usize = 0;
-        while (tag_end < el.len and (is_alpha(el[tag_end]) or is_digit(el[tag_end]))) tag_end += 1;
+        while (tag_end < el.len and ascii.is_alnum(el[tag_end])) tag_end += 1;
         const tag = el[0..tag_end];
         if (tag == "path") {
             if (attr(el, "d")) |d| (try parse_path(a, d, out, problem));

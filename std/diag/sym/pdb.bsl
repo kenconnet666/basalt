@@ -12,14 +12,9 @@ import .frame.{Frame};
 
 const msf_magic = "Microsoft C/C++ MSF 7.00\r\n\x1a" ++ "DS\x00\x00\x00";
 
-fn u16_at(b: []const u8, off: usize) !u16 {
-    if (off + 2 > b.len) return error.bad_pdb;
-    return mem.read(u16, b[off..].ptr, .little);
-}
-
-fn u32_at(b: []const u8, off: usize) !u32 {
-    if (off + 4 > b.len) return error.bad_pdb;
-    return mem.read(u32, b[off..].ptr, .little);
+// 小端的一个 T，越界是 error.bad_pdb
+fn read_int(T: type, b: []const u8, off: usize) !T {
+    return mem.try_int_at(T, b, off, .little) ?? return error.bad_pdb;
 }
 
 // ---------------------------------------------------------------- MSF 容器：一堆流，每个流是散在文件里的几个块
@@ -33,9 +28,9 @@ pub const Msf = struct {
 
     pub fn open(a: mem.Allocator, data: []const u8) !Msf {
         if (data.len < 56 or !(data[0..32] == msf_magic)) return error.bad_pdb;
-        const bs = try u32_at(data, 32);
-        const dir_bytes = (try u32_at(data, 44)) as usize;
-        const map_block = (try u32_at(data, 52)) as usize;
+        const bs = try read_int(u32, data, 32);
+        const dir_bytes = (try read_int(u32, data, 44)) as usize;
+        const map_block = (try read_int(u32, data, 52)) as usize;
         if (bs < 512 or bs > 65536 or bs & (bs - 1) != 0) return error.bad_pdb;
         if (dir_bytes > data.len) return error.bad_pdb;
         const ndir = dir_bytes.div_ceil(bs);
@@ -43,11 +38,11 @@ pub const Msf = struct {
         const dir = mem.alloc(a, u8, ndir * bs);
         defer mem.free(a, dir);
         for i in [0..ndir) {
-            const blk = (try u32_at(data, map_block * bs + i * 4)) as usize;
+            const blk = (try read_int(u32, data, map_block * bs + i * 4)) as usize;
             if ((blk + 1) * bs > data.len) return error.bad_pdb;
             mem.copy(dir[i * bs .. (i + 1) * bs], data[blk * bs .. (blk + 1) * bs]);
         }
-        const n = (try u32_at(dir, 0)) as usize;
+        const n = (try read_int(u32, dir, 0)) as usize;
         if (4 + n * 4 > dir_bytes) return error.bad_pdb;
         const sizes = mem.alloc(a, u32, n);
         errdefer mem.free(a, sizes); // 成功时这三份交给 Msf
@@ -55,7 +50,7 @@ pub const Msf = struct {
         errdefer mem.free(a, starts);
         var total: usize = 0;
         for i in [0..n) {
-            var sz = try u32_at(dir, 4 + i * 4);
+            var sz = try read_int(u32, dir, 4 + i * 4);
             if (sz == 0xffffffff) sz = 0; // 删掉的流
             sizes[i] = sz;
             starts[i] = total as u32;
@@ -65,7 +60,7 @@ pub const Msf = struct {
         if (4 + n * 4 + total * 4 > dir_bytes) return error.bad_pdb;
         const blocks = mem.alloc(a, u32, total);
         errdefer mem.free(a, blocks);
-        for i in [0..total) { blocks[i] = try u32_at(dir, 4 + n * 4 + i * 4); }
+        for i in [0..total) { blocks[i] = try read_int(u32, dir, 4 + n * 4 + i * 4); }
         return .{ .data, .block_size = bs, .sizes, .starts, .blocks };
     }
 
@@ -140,7 +135,7 @@ pub const Pdb = struct {
         var guid: [16]u8 = undefined;
         if (info.len < 28) return error.bad_pdb;
         for i in [0..16) { guid[i] = info[12 + i]; }
-        const age = try u32_at(info, 8);
+        const age = try read_int(u32, info, 8);
         const names_idx = try named_stream(info, "/names");
         const names = if (names_idx != null) (try msf.stream(a, names_idx)) else mem.alloc(a, u8, 0);
         errdefer mem.free(a, names);
@@ -148,8 +143,8 @@ pub const Pdb = struct {
         const dbi = try msf.stream(a, 3);
         defer mem.free(a, dbi);
         if (dbi.len < 64) return error.bad_pdb;
-        const modi_size = (try u32_at(dbi, 24)) as usize;
-        const contr_size = (try u32_at(dbi, 28)) as usize;
+        const modi_size = (try read_int(u32, dbi, 24)) as usize;
+        const contr_size = (try read_int(u32, dbi, 28)) as usize;
         if (64 + modi_size + contr_size > dbi.len) return error.bad_pdb;
 
         // 模块表：每项 64 字节的头、模块名、对象文件名（各以 0 结束），整体对齐到 4
@@ -158,10 +153,10 @@ pub const Pdb = struct {
         var at: usize = 64;
         while (at + 64 <= 64 + modi_size) {
             mods.push(.{
-                .stream = try u16_at(dbi, at + 34),
-                .sym_bytes = try u32_at(dbi, at + 36),
-                .c11_bytes = try u32_at(dbi, at + 40),
-                .c13_bytes = try u32_at(dbi, at + 44),
+                .stream = try read_int(u16, dbi, at + 34),
+                .sym_bytes = try read_int(u32, dbi, at + 36),
+                .c11_bytes = try read_int(u32, dbi, at + 40),
+                .c13_bytes = try read_int(u32, dbi, at + 44),
             });
             var e = at + 64;
             e += mem.cstr_at(dbi, e).len + 1;
@@ -174,19 +169,19 @@ pub const Pdb = struct {
         errdefer cs.deinit();
         const cb = 64 + modi_size;
         if (contr_size >= 4) {
-            const ver = try u32_at(dbi, cb);
+            const ver = try read_int(u32, dbi, cb);
             const stride: usize = if (ver == 0xf13151e4) 32 else 28;
             var c = cb + 4;
             while (c + stride <= cb + contr_size) : (c += stride) {
                 cs.push(.{
-                    .isect = try u16_at(dbi, c),
-                    .off = try u32_at(dbi, c + 4),
-                    .size = try u32_at(dbi, c + 8),
-                    .imod = try u16_at(dbi, c + 16),
+                    .isect = try read_int(u16, dbi, c),
+                    .off = try read_int(u32, dbi, c + 4),
+                    .size = try read_int(u32, dbi, c + 8),
+                    .imod = try read_int(u16, dbi, c + 16),
                 });
             }
         }
-        return .{ .a, .msf, .modules = mods.to_owned_slice(), .contribs = cs.to_owned_slice(), .names, .guid, .age, .sym_stream = try u16_at(dbi, 20) };
+        return .{ .a, .msf, .modules = mods.to_owned_slice(), .contribs = cs.to_owned_slice(), .names, .guid, .age, .sym_stream = try read_int(u16, dbi, 20) };
     }
 
     pub fn deinit(self: *Pdb) void {
@@ -246,8 +241,8 @@ pub const Pdb = struct {
         var at = start;
         var stop = end;
         while (at + 4 <= stop) {
-            const len = (try u16_at(syms, at)) as usize;
-            const kind = try u16_at(syms, at + 2);
+            const len = (try read_int(u16, syms, at)) as usize;
+            const kind = try read_int(u16, syms, at + 2);
             const next = at + 2 + len;
             if (len < 2 or next > stop) break;
             const site = at;
@@ -256,9 +251,9 @@ pub const Pdb = struct {
             const d = syms[site + 4 .. next];
             const header: usize = if (kind == 0x114d) 12 else 16;
             if (d.len < header) break;
-            const close = (try u32_at(d, 4)) as usize;
-            if (close < next or close > stop - 4 or (try u16_at(syms, close + 2)) != 0x114e) break;
-            const id = try u32_at(d, 8);
+            const close = (try read_int(u32, d, 4)) as usize;
+            if (close < next or close > stop - 4 or (try read_int(u16, syms, close + 2)) != 0x114e) break;
+            const id = try read_int(u32, d, 8);
             const initial = (try tables.initial(id));
             if (initial == null) {
                 at = close + 4;
@@ -295,17 +290,17 @@ pub const Pdb = struct {
         var at: usize = 4;
         const sym_end = m.sym_bytes as usize;
         while (at + 4 <= sym_end) {
-            const len = (try u16_at(ms, at)) as usize;
-            const kind = try u16_at(ms, at + 2);
+            const len = (try read_int(u16, ms, at)) as usize;
+            const kind = try read_int(u16, ms, at + 2);
             if (len < 2 or at + 2 + len > sym_end) break;
             if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) { // S_GPROC32 / LPROC32（带 _ID 的是新写法）
                 if (len < 37) return error.bad_pdb;
-                const code_size = try u32_at(ms, at + 4 + 12);
-                const code_off = try u32_at(ms, at + 4 + 28);
-                const seg = try u16_at(ms, at + 4 + 32);
+                const code_size = try read_int(u32, ms, at + 4 + 12);
+                const code_off = try read_int(u32, ms, at + 4 + 28);
+                const seg = try read_int(u16, ms, at + 4 + 32);
                 if (seg == isect and off >= code_off and off - code_off < code_size) {
                     f.func = mem.dupe(out, u8, mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35));
-                    const end = (try u32_at(ms, at + 8)) as usize;
+                    const end = (try read_int(u32, ms, at + 8)) as usize;
                     try self.inline_frames(out, ms[0..sym_end], at + 2 + len, end, off - code_off, tables, frames);
                     break;
                 }
@@ -324,12 +319,12 @@ pub const Pdb = struct {
         var best_off: u32 = 0;
         var best: []const u8 = "";
         while (at + 4 <= s.len) {
-            const len = (try u16_at(s, at)) as usize;
-            const kind = try u16_at(s, at + 2);
+            const len = (try read_int(u16, s, at)) as usize;
+            const kind = try read_int(u16, s, at + 2);
             if (len < 2 or at + 2 + len > s.len) break;
             if (kind == 0x110e and len >= 2 + 11) { // S_PUB32
-                const o = try u32_at(s, at + 8);
-                const seg = try u16_at(s, at + 12);
+                const o = try read_int(u32, s, at + 8);
+                const seg = try read_int(u16, s, at + 12);
                 if (seg == isect and o <= off and (best.len == 0 or o >= best_off)) {
                     best_off = o;
                     best = mem.cstr_at(s[0 .. at + 2 + len], at + 14);
@@ -364,16 +359,16 @@ pub const Pdb = struct {
         var at: usize = 4;
         const sym_end = m.sym_bytes as usize;
         while (at + 4 <= sym_end) {
-            const len = (try u16_at(ms, at)) as usize;
-            const kind = try u16_at(ms, at + 2);
+            const len = (try read_int(u16, ms, at)) as usize;
+            const kind = try read_int(u16, ms, at + 2);
             if (len < 2 or at + 2 + len > sym_end) break;
             const d = ms[at + 4 .. at + 2 + len];
             if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                 if (in_proc) break; // 下一个函数了
                 if (d.len >= 35) {
-                    const code_size = try u32_at(d, 12);
-                    const code_off = try u32_at(d, 28);
-                    const seg = try u16_at(d, 32);
+                    const code_size = try read_int(u32, d, 12);
+                    const code_off = try read_int(u32, d, 28);
+                    const seg = try read_int(u16, d, 32);
                     in_proc = seg == isect and off >= code_off and off - code_off < code_size;
                 }
             } else if (in_proc) {
@@ -387,9 +382,9 @@ pub const Pdb = struct {
                     if (d.len < 18) return error.bad_pdb;
                     depth += 1;
                     cur = null;
-                    const start = try u32_at(d, 12);
-                    const len_code = try u32_at(d, 8);
-                    const seg = try u16_at(d, 16);
+                    const start = try read_int(u32, d, 12);
+                    const len_code = try read_int(u32, d, 8);
+                    const seg = try read_int(u16, d, 16);
                     if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
                 } else if (kind == 6) { // 块和函数都用 S_END
                     if (depth == 0) break;
@@ -401,12 +396,12 @@ pub const Pdb = struct {
                     at += 2 + len;
                     continue;
                 } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
-                    const flags = try u32_at(d, 22);
+                    const flags = try read_int(u32, d, 22);
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
                 } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
-                    const flags = try u16_at(d, 4);
-                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 6)), .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
+                    const flags = try read_int(u16, d, 4);
+                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 6)), .type_index = try read_int(u32, d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
                     cur = items.items.len - 1;
                     cur_ok = false;
                 } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
@@ -415,24 +410,24 @@ pub const Pdb = struct {
                     const relative = kind == 0x1145 or kind == 0x1177;
                     const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
                     if (d.len < header + 8) return error.bad_pdb;
-                    const lo = try u32_at(d, header);
-                    const rseg = try u16_at(d, header + 4);
-                    const rlen = (try u16_at(d, header + 6)) as u32;
+                    const lo = try read_int(u32, d, header);
+                    const rseg = try read_int(u16, d, header + 4);
+                    const rlen = (try read_int(u16, d, header + 6)) as u32;
                     var valid = rseg == isect and off >= lo and off - lo < rlen;
-                    if (relative and ((try u16_at(d, 2)) & 1) != 0) valid = false;
+                    if (relative and ((try read_int(u16, d, 2)) & 1) != 0) valid = false;
                     var gap = header + 8;
                     while (valid and gap + 4 <= d.len) : (gap += 4) {
-                        const start = (try u16_at(d, gap)) as u32;
-                        const size = (try u16_at(d, gap + 2)) as u32;
+                        const start = (try read_int(u16, d, gap)) as u32;
+                        const size = (try read_int(u16, d, gap + 2)) as u32;
                         if (off - lo >= start and off - lo < start + size) valid = false;
                     }
                     if (valid) {
                         const l = &items.items[cur];
                         if (relative) {
-                            l.base_reg = try u16_at(d, 0);
-                            l.offset = #bit_cast(i32, try u32_at(d, 4));
-                            if (kind == 0x1177) l.indirect = #bit_cast(i32, try u32_at(d, 8)) as i64;
-                        } else if (kind == 0x1141) l.reg = (try u16_at(d, 0)) else l.offset = #bit_cast(i32, try u32_at(d, 0));
+                            l.base_reg = try read_int(u16, d, 0);
+                            l.offset = #bit_cast(i32, try read_int(u32, d, 4));
+                            if (kind == 0x1177) l.indirect = #bit_cast(i32, try read_int(u32, d, 8)) as i64;
+                        } else if (kind == 0x1141) l.reg = (try read_int(u16, d, 0)) else l.offset = #bit_cast(i32, try read_int(u32, d, 0));
                         l.lo = lo;
                         l.hi = lo +% rlen;
                         cur_ok = true;
@@ -455,11 +450,11 @@ pub const Pdb = struct {
     pub const TypeKind = frame.TypeKind;
 
     fn aggregate_name(s: []const u8, at: usize, forward: bool) !?TypeName {
-        const kind = try u16_at(s, at + 2);
+        const kind = try read_int(u16, s, at + 2);
         if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return null;
-        const size = (try u16_at(s, at)) as usize;
+        const size = (try read_int(u16, s, at)) as usize;
         const data = s[at + 4 .. at + 2 + size];
-        const flags = try u16_at(data, 2);
+        const flags = try read_int(u16, data, 2);
         if (((flags & 0x80) != 0) != forward) return null;
         const start: usize = if (kind == 0x1506) 8 else 16;
         const n = try numeric(data, start);
@@ -474,17 +469,17 @@ pub const Pdb = struct {
     // TPI 和 IPI 共用记录头。索引只保存记录起点，内容留在缓存的流中。
     fn record_index(a: mem.Allocator, s: []const u8) ![]u32 {
         if (s.len < 56) return error.bad_pdb;
-        const header = (try u32_at(s, 4)) as usize;
-        const begin = try u32_at(s, 8);
-        const end = try u32_at(s, 12);
-        const bytes = (try u32_at(s, 16)) as usize;
+        const header = (try read_int(u32, s, 4)) as usize;
+        const begin = try read_int(u32, s, 8);
+        const end = try read_int(u32, s, 12);
+        const bytes = (try read_int(u32, s, 16)) as usize;
         if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
         const idx = mem.alloc(a, u32, (end - begin) as usize);
         errdefer mem.free(a, idx);
         var at = header;
         for *slot in idx {
             if (at + 4 > header + bytes) return error.bad_pdb;
-            const len = (try u16_at(s, at)) as usize;
+            const len = (try read_int(u16, s, at)) as usize;
             if (len < 2 or len + 2 > header + bytes - at) return error.bad_pdb;
             slot.* = at as u32;
             at += len + 2;
@@ -495,13 +490,13 @@ pub const Pdb = struct {
     fn inline_name(self: *Pdb, id: u32) ![]const u8 {
         const s = try self.cached_stream(4);
         if (self.ipi_index == null) self.ipi_index = try record_index(self.a, s);
-        const begin = try u32_at(s, 8);
+        const begin = try read_int(u32, s, 8);
         const idx = self.ipi_index.!;
         if (id < begin or id - begin >= idx.len) return "";
         const at = idx[id - begin] as usize;
-        const kind = try u16_at(s, at + 2);
+        const kind = try read_int(u16, s, at + 2);
         if (kind != 0x1601 and kind != 0x1602) return ""; // LF_FUNC_ID / LF_MFUNC_ID
-        const end = at + 2 + ((try u16_at(s, at)) as usize);
+        const end = at + 2 + ((try read_int(u16, s, at)) as usize);
         return mem.cstr_at(s[0..end], at + 12);
     }
 
@@ -509,7 +504,7 @@ pub const Pdb = struct {
         if (self.tpi != null) return;
         const s = try self.msf.stream(self.a, 2);
         errdefer mem.free(self.a, s);
-        const begin = try u32_at(s, 8);
+        const begin = try read_int(u32, s, 8);
         const idx = try record_index(self.a, s);
         errdefer mem.free(self.a, idx);
         var definitions: HashMap(TypeName, u32) = .{};
@@ -538,15 +533,15 @@ pub const Pdb = struct {
 
     // 数值叶子（LF_NUMERIC）：小于 0x8000 的就是值本身，否则是 0x8000+ 的类型码后跟值；返回（值，占的字节）
     fn numeric(b: []const u8, at: usize) ![2]u64 {
-        const v = try u16_at(b, at);
+        const v = try read_int(u16, b, at);
         if (v < 0x8000) return .{ v as u64, 2 };
         if ((v == 0x8000 and b.len - at < 3) or ((v == 0x8009 or v == 0x800a) and b.len - at < 10)) return error.bad_pdb;
         return switch (v) {
             0x8000 => .{ b[at + 2] as u64, 3 },
-            0x8001 => .{ (try u16_at(b, at + 2)) as u64, 4 },
-            0x8002 => .{ (try u16_at(b, at + 2)) as u64, 4 },
-            0x8003 => .{ (try u32_at(b, at + 2)) as u64, 6 },
-            0x8004 => .{ (try u32_at(b, at + 2)) as u64, 6 },
+            0x8001 => .{ (try read_int(u16, b, at + 2)) as u64, 4 },
+            0x8002 => .{ (try read_int(u16, b, at + 2)) as u64, 4 },
+            0x8003 => .{ (try read_int(u32, b, at + 2)) as u64, 6 },
+            0x8004 => .{ (try read_int(u32, b, at + 2)) as u64, 6 },
             0x8009 => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
             0x800a => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
             else => .{ 0, 2 },
@@ -561,20 +556,20 @@ pub const Pdb = struct {
         const idx = self.tpi_index.!;
         if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return .{ .name = "?", .size = 0, .kind = .other };
         const at = idx[(ti - self.tpi_begin) as usize] as usize;
-        const len = (try u16_at(s, at)) as usize;
-        const kind = try u16_at(s, at + 2);
+        const len = (try read_int(u16, s, at)) as usize;
+        const kind = try read_int(u16, s, at + 2);
         const d = s[at + 4 .. at + 2 + len];
         switch (kind) {
             0x1001 => { // LF_MODIFIER：const / volatile 包着的类型
-                return self.type_info(out, try u32_at(d, 0));
+                return self.type_info(out, try read_int(u32, d, 0));
             },
             0x1002 => { // LF_POINTER：目标类型、属性（大小在 13～18 位）
-                const attrs = try u32_at(d, 4);
+                const attrs = try read_int(u32, d, 4);
                 const sz = (attrs >> 13) & 0x3f;
                 // CodeView 的 PointerMode 占 5～7 位。只折叠左值和右值引用，保留普通指针和成员指针。
                 const mode = (attrs >> 5) & 7;
                 const is_reference = mode == 1 or mode == 4;
-                const index = try u32_at(d, 0);
+                const index = try read_int(u32, d, 0);
                 const target = try self.type_info(out, index);
                 const nm = std_concat(out, if (is_reference) "&" else "*", target.name) ?? return error.out_of_memory;
                 return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = index, .is_reference };
@@ -586,11 +581,11 @@ pub const Pdb = struct {
             },
             0x1503 => { // LF_ARRAY：元素类型、下标类型、总字节数、名字
                 const nv = try numeric(d, 8);
-                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 8 + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .array, .target = try u32_at(d, 0) };
+                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 8 + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .array, .target = try read_int(u32, d, 0) };
             },
             0x1507 => { // LF_ENUM：个数、属性、底层类型、字段表、名字
-                const under = try self.type_info(out, try u32_at(d, 4));
-                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 12)), .size = under.size, .kind = .enumeration, .target = try u32_at(d, 4) };
+                const under = try self.type_info(out, try read_int(u32, d, 4));
+                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 12)), .size = under.size, .kind = .enumeration, .target = try read_int(u32, d, 4) };
             },
             else => return .{ .name = "?", .size = 0, .kind = .other },
         }
@@ -607,27 +602,27 @@ pub const Pdb = struct {
         defer list.deinit();
         if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0);
         var at = idx[(ti - self.tpi_begin) as usize] as usize;
-        const kind = try u16_at(s, at + 2);
+        const kind = try read_int(u16, s, at + 2);
         if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return mem.alloc(out, Field, 0);
-        var fl = try u32_at(s, at + 4 + 4); // 字段表的类型号
+        var fl = try read_int(u32, s, at + 4 + 4); // 字段表的类型号
         var rounds: u32 = 0;
         while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
             at = idx[(fl - self.tpi_begin) as usize] as usize;
-            const len = (try u16_at(s, at)) as usize;
-            if ((try u16_at(s, at + 2)) != 0x1203) break;
+            const len = (try read_int(u16, s, at)) as usize;
+            if ((try read_int(u16, s, at + 2)) != 0x1203) break;
             const end = at + 2 + len;
             var p = at + 4;
             var next: u32 = 0;
             while (p + 2 <= end) {
-                const lk = try u16_at(s, p);
+                const lk = try read_int(u16, s, p);
                 if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
-                    const typ = try u32_at(s, p + 4);
+                    const typ = try read_int(u32, s, p + 4);
                     const nv = try numeric(s, p + 8);
                     const nm = mem.cstr_at(s[0..end], p + 8 + nv[1] as usize);
                     list.push(.{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) });
                     p += 8 + nv[1] as usize + nm.len + 1;
                 } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
-                    next = try u32_at(s, p + 4);
+                    next = try read_int(u32, s, p + 4);
                     p += 8;
                 } else {
                     break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
@@ -655,14 +650,14 @@ pub const Pdb = struct {
             var at: usize = 4;
             const sym_end = m.sym_bytes as usize;
             while (at + 4 <= sym_end) {
-                const len = (try u16_at(ms, at)) as usize;
-                const kind = try u16_at(ms, at + 2);
+                const len = (try read_int(u16, ms, at)) as usize;
+                const kind = try read_int(u16, ms, at + 2);
                 if (len < 2 or at + 2 + len > sym_end) break;
                 if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                     const nm = mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
                     const is_exact = nm == name;
                     if (is_exact or (!exact and nm.ends_with(name) and nm.len > name.len and nm[nm.len - name.len - 1] == '.')) {
-                        const spot = Spot{ .isect = try u16_at(ms, at + 4 + 32), .off = try u32_at(ms, at + 4 + 28) };
+                        const spot = Spot{ .isect = try read_int(u16, ms, at + 4 + 32), .off = try read_int(u32, ms, at + 4 + 28) };
                         if (is_exact) return spot;
                         if (best == null) best = spot;
                     }
@@ -707,21 +702,21 @@ pub const Pdb = struct {
         var size: u32 = 0;
         var seg: u16 = 0;
         while (at + 4 <= syms.len) {
-            const len = (try u16_at(syms, at)) as usize;
-            const kind = try u16_at(syms, at + 2);
+            const len = (try read_int(u16, syms, at)) as usize;
+            const kind = try read_int(u16, syms, at + 2);
             if (len < 2 or len + 2 > syms.len - at) break;
             const d = syms[at + 4 .. at + 2 + len];
             at += 2 + len;
             if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                 if (d.len < 35) return error.bad_pdb;
-                proc_end = (try u32_at(d, 4)) as usize;
-                code = try u32_at(d, 28);
-                size = try u32_at(d, 12);
-                seg = try u16_at(d, 32);
+                proc_end = (try read_int(u32, d, 4)) as usize;
+                code = try read_int(u32, d, 28);
+                size = try read_int(u32, d, 12);
+                seg = try read_int(u16, d, 32);
             } else if ((kind == 0x114d or kind == 0x115d) and at <= proc_end) {
                 const header: usize = if (kind == 0x114d) 12 else 16;
                 if (d.len < header) continue;
-                const initial = (try tables.initial(try u32_at(d, 8))) ?? continue;
+                const initial = (try tables.initial(try read_int(u32, d, 8))) ?? continue;
                 var ranges = codeview.Ranges.init(d[header..], initial);
                 var site_line: u32 = 0xffffffff;
                 while (ranges.next()) |row| {
@@ -753,18 +748,18 @@ pub const Pdb = struct {
             if (m.sym_bytes <= ms.len) (try self.find_inline(ms[0..m.sym_bytes], tables, file_suffix, line, &best));
             var at = base;
             while (at + 8 <= end) {
-                const kind = try u32_at(ms, at);
-                const len = (try u32_at(ms, at + 4)) as usize;
+                const kind = try read_int(u32, ms, at);
+                const len = (try read_int(u32, ms, at + 4)) as usize;
                 if (at + 8 + len > end) break;
                 if (kind == 0xf2 and len >= 12) {
                     const d = ms[at + 8 .. at + 8 + len];
-                    const reloc_off = try u32_at(d, 0);
-                    const reloc_seg = try u16_at(d, 4);
+                    const reloc_off = try read_int(u32, d, 0);
+                    const reloc_seg = try read_int(u16, d, 4);
                     var p: usize = 12;
                     while (p + 12 <= d.len) {
-                        const file_id = try u32_at(d, p);
-                        const n = (try u32_at(d, p + 4)) as usize;
-                        const bsz = (try u32_at(d, p + 8)) as usize;
+                        const file_id = try read_int(u32, d, p);
+                        const n = (try read_int(u32, d, p + 4)) as usize;
+                        const bsz = (try read_int(u32, d, p + 8)) as usize;
                         if (bsz < 12 or p + bsz > d.len) break;
                         if (self.file_matches(sums, file_id, file_suffix)) {
                             var q = p + 12;
@@ -772,8 +767,8 @@ pub const Pdb = struct {
                             var first_line: u32 = 0xffffffff;
                             for _ in [0..n) {
                                 if (q + 8 > p + bsz) break;
-                                const lo = reloc_off + (try u32_at(d, q));
-                                const ln = (try u32_at(d, q + 4)) & 0xffffff;
+                                const lo = reloc_off + (try read_int(u32, d, q));
+                                const ln = (try read_int(u32, d, q + 4)) & 0xffffff;
                                 if (ln >= line and ln < first_line) {
                                     best.offer(reloc_seg, lo, ln);
                                     first_line = ln;
@@ -808,24 +803,24 @@ pub const Pdb = struct {
         var best: ?u32 = null;
         var at = base;
         while (at + 8 <= end) {
-            const kind = try u32_at(ms, at);
-            const len = (try u32_at(ms, at + 4)) as usize;
+            const kind = try read_int(u32, ms, at);
+            const len = (try read_int(u32, ms, at + 4)) as usize;
             if (at + 8 + len > end) break;
             if (kind == 0xf2 and len >= 12) {
                 const d = ms[at + 8 .. at + 8 + len];
-                const reloc_off = try u32_at(d, 0);
-                const reloc_seg = try u16_at(d, 4);
-                const size = try u32_at(d, 8);
+                const reloc_off = try read_int(u32, d, 0);
+                const reloc_seg = try read_int(u16, d, 4);
+                const size = try read_int(u32, d, 8);
                 if (reloc_seg == isect and off >= reloc_off and off - reloc_off < size) {
                     var p: usize = 12;
                     while (p + 12 <= d.len) {
-                        const n = (try u32_at(d, p + 4)) as usize;
-                        const bsz = (try u32_at(d, p + 8)) as usize;
+                        const n = (try read_int(u32, d, p + 4)) as usize;
+                        const bsz = (try read_int(u32, d, p + 8)) as usize;
                         if (bsz < 12 or p + bsz > d.len) break;
                         var q = p + 12;
                         for _ in [0..n) {
                             if (q + 8 > p + bsz) break;
-                            const delta = try u32_at(d, q);
+                            const delta = try read_int(u32, d, q);
                             if (delta >= size or delta > 0xffffffff - reloc_off) break;
                             const lo = reloc_off + delta;
                             if (lo > off and (best == null or lo < best)) best = lo;
@@ -843,7 +838,7 @@ pub const Pdb = struct {
     // 校验和子节里 file_id 对应的文件名，结尾（斜杠统一后）是不是 suffix
     fn file_matches(self: *const Pdb, sums: []const u8, file_id: u32, suffix: []const u8) bool {
         if (file_id as usize + 4 > sums.len) return false;
-        const name_off = u32_at(sums, file_id as usize) catch return false;
+        const name_off = read_int(u32, sums, file_id as usize) catch return false;
         if (self.names.len < 12 or 12 + name_off as usize >= self.names.len) return false;
         return path_ends_with(mem.cstr_at(self.names, 12 + name_off as usize), suffix);
     }
@@ -859,8 +854,8 @@ pub const Pdb = struct {
             var tables = Tables{};
             var at = base;
             while (at + 8 <= end) {
-                const kind = try u32_at(ms, at);
-                const len = (try u32_at(ms, at + 4)) as usize;
+                const kind = try read_int(u32, ms, at);
+                const len = (try read_int(u32, ms, at + 4)) as usize;
                 if (len > end - at - 8) break;
                 const data = ms[at + 8 .. at + 8 + len];
                 if (kind == 0xf4) tables.sums = data;
@@ -873,14 +868,14 @@ pub const Pdb = struct {
         fn initial(self: Tables, id: u32) !?codeview.Position {
             const data = self.inlinees;
             if (data.len < 4) return null;
-            const format = try u32_at(data, 0);
+            const format = try read_int(u32, data, 0);
             if (format > 1) return null;
             var at: usize = 4;
             while (at + 12 <= data.len) {
-                if ((try u32_at(data, at)) == id) return .{ .file = try u32_at(data, at + 4), .line = try u32_at(data, at + 8) };
+                if ((try read_int(u32, data, at)) == id) return .{ .file = try read_int(u32, data, at + 4), .line = try read_int(u32, data, at + 8) };
                 at += 12;
                 if (format == 1) {
-                    const extra = (try u32_at(data, at)) as usize;
+                    const extra = (try read_int(u32, data, at)) as usize;
                     at += 4;
                     if (extra > (data.len - at) / 4) return null;
                     at += 4 * extra;
@@ -892,7 +887,7 @@ pub const Pdb = struct {
 
     fn source_name(self: *const Pdb, out: mem.Allocator, sums: []const u8, id: u32) ![]const u8 {
         if (sums.len < 4 or id > sums.len - 4) return "";
-        const off = (try u32_at(sums, id)) as usize;
+        const off = (try read_int(u32, sums, id)) as usize;
         if (self.names.len <= 12 or off >= self.names.len - 12) return "";
         return mem.dupe(out, u8, mem.cstr_at(self.names, 12 + off));
     }
@@ -907,27 +902,27 @@ pub const Pdb = struct {
         var best_file: u32 = 0;
         var found = false;
         while (at + 8 <= end) {
-            const kind = try u32_at(ms, at);
-            const len = (try u32_at(ms, at + 4)) as usize;
+            const kind = try read_int(u32, ms, at);
+            const len = (try read_int(u32, ms, at + 4)) as usize;
             if (at + 8 + len > end) break;
             if (kind == 0xf2 and len >= 12) {
                 const d = ms[at + 8 .. at + 8 + len];
-                const reloc_off = try u32_at(d, 0);
-                const reloc_seg = try u16_at(d, 4);
-                const flags = try u16_at(d, 6);
-                const code_size = try u32_at(d, 8);
+                const reloc_off = try read_int(u32, d, 0);
+                const reloc_seg = try read_int(u16, d, 4);
+                const flags = try read_int(u16, d, 6);
+                const code_size = try read_int(u32, d, 8);
                 if (reloc_seg == isect and off >= reloc_off and off - reloc_off < code_size) {
                     var p: usize = 12;
                     while (p + 12 <= d.len) { // 块：文件号、行数、块字节数；行 8 字节（偏移、行号 24 位 + 末行差 7 位 + 语句标志 1 位）、有列时再跟每行 4 字节
-                        const file_id = try u32_at(d, p);
-                        const n = (try u32_at(d, p + 4)) as usize;
-                        const bsz = (try u32_at(d, p + 8)) as usize;
+                        const file_id = try read_int(u32, d, p);
+                        const n = (try read_int(u32, d, p + 4)) as usize;
+                        const bsz = (try read_int(u32, d, p + 8)) as usize;
                         if (bsz < 12 or p + bsz > d.len) break;
                         var q = p + 12;
                         for _ in [0..n) {
                             if (q + 8 > p + bsz) break;
-                            const lo = reloc_off + (try u32_at(d, q));
-                            const word = try u32_at(d, q + 4);
+                            const lo = reloc_off + (try read_int(u32, d, q));
+                            const word = try read_int(u32, d, q + 4);
                             if (lo <= off and (!found or lo >= best_off)) {
                                 found = true;
                                 best_off = lo;
@@ -986,26 +981,26 @@ fn simple_type(ti: u32) Pdb.TypeInfo {
 // info 流（流 1）里的命名流表：名字 → 流号（"/names" 是文件名的字符串表）；写 PDB 的测试也拿它对照
 pub fn named_stream(info: []const u8, name: []const u8) !?usize {
     var at: usize = 28;
-    const buf_size = (try u32_at(info, at)) as usize;
+    const buf_size = (try read_int(u32, info, at)) as usize;
     at += 4;
     if (at + buf_size > info.len) return error.bad_pdb;
     const strs = info[at .. at + buf_size];
     at += buf_size;
-    const size = (try u32_at(info, at)) as usize;
+    const size = (try read_int(u32, info, at)) as usize;
     at += 8; // 个数、容量
-    const present_words = (try u32_at(info, at)) as usize;
+    const present_words = (try read_int(u32, info, at)) as usize;
     at += 4;
     const present = at;
     at += present_words * 4;
-    const deleted_words = (try u32_at(info, at)) as usize;
+    const deleted_words = (try read_int(u32, info, at)) as usize;
     at += 4 + deleted_words * 4;
     var left = size;
     for bit in [0 .. present_words * 32) {
         if (left == 0) break;
-        const w = try u32_at(info, present + (bit / 32) * 4);
+        const w = try read_int(u32, info, present + (bit / 32) * 4);
         if ((w >> ((bit % 32) as u5)) & 1 == 0) continue;
-        const key = try u32_at(info, at);
-        const val = try u32_at(info, at + 4);
+        const key = try read_int(u32, info, at);
+        const val = try read_int(u32, info, at + 4);
         at += 8;
         left -= 1;
         if (mem.cstr_at(strs, key as usize) == name) return val as usize;

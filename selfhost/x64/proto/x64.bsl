@@ -1,11 +1,11 @@
 // x64 的帧布局。先保存隐藏返回地址和参数，再接正文；COFF 和 ELF 直接使用实际指令偏移。
 // 调用者负责正文中的指令选择、跳转和局部变量分配。临时缓冲随一次写出的 arena 释放。
 import std.core.mem;
-import std.core.collections.{ArenaList};
 import std.diag.sym.frame.{Block, Scopes};
 
 import .schema;
 import .abi;
+import std.core.io.{BytesWriter};
 pub const Type = schema.Type;
 
 pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result: Type, params: []const Type };
@@ -276,58 +276,64 @@ fn adjust_stack(out: *Bytes, n: u32, release: bool) !void {
     if (n <= 127) (try out.byte(n as u8)) else try out.dword(n);
 }
 
-// 统一写小端整数，不依赖宿主的结构体布局或非对齐指针。回填位置只保存下标。
+// 原型的字节缓冲：std 的 BytesWriter 加上 4 GiB 的上限（超了是 error.invalid_object，目标文件的偏移是 32 位的）
 pub const Bytes = struct {
-    buf: ArenaList(u8),
+    buf: BytesWriter,
 
     pub fn init(arena: *mem.Arena) Bytes {
-        return .{ .buf = arena.list(u8) };
+        return .{ .buf = BytesWriter.init(arena.allocator()) };
     }
 
     pub fn data(self: *const Bytes) []u8 {
-        return self.buf.items();
+        return self.buf.data();
     }
 
     pub fn pos(self: *const Bytes) u32 {
-        return self.buf.len() as u32;
+        return self.buf.pos();
+    }
+
+    fn room(self: *const Bytes, n: usize) !void {
+        if (n > 0xffffffff - self.buf.len()) return error.invalid_object;
     }
 
     pub fn byte(self: *Bytes, v: u8) !void {
-        if (self.buf.len() == 0xffffffff) return error.invalid_object;
-        self.buf.push(v);
+        try self.room(1);
+        self.buf.byte(v);
     }
 
     pub fn add(self: *Bytes, s: []const u8) !void {
-        if (s.len > 0xffffffff - self.buf.len()) return error.invalid_object;
-        self.buf.append_slice(s);
+        try self.room(s.len);
+        self.buf.add(s);
     }
 
     pub fn z(self: *Bytes, s: []const u8) !void {
-        try self.add(s);
-        try self.byte(0);
+        try self.room(s.len + 1);
+        self.buf.cstr(s);
     }
 
     pub fn zeros(self: *Bytes, n: usize) !void {
-        for _ in [0..n) { (try self.byte(0)); }
+        try self.room(n);
+        self.buf.zeros(n);
     }
 
     pub fn pad(self: *Bytes, alignment: u32) !void {
-        while (self.pos() % alignment != 0) (try self.byte(0));
+        try self.room(alignment);
+        self.buf.pad(alignment);
     }
 
     pub fn word(self: *Bytes, v: u16) !void {
-        const raw = mem.bytes_of(u16, v, .little);
-        try self.add(&raw);
+        try self.room(2);
+        self.buf.word(v);
     }
 
     pub fn dword(self: *Bytes, v: u32) !void {
-        const raw = mem.bytes_of(u32, v, .little);
-        try self.add(&raw);
+        try self.room(4);
+        self.buf.dword(v);
     }
 
     pub fn quad(self: *Bytes, v: u64) !void {
-        const raw = mem.bytes_of(u64, v, .little);
-        try self.add(&raw);
+        try self.room(8);
+        self.buf.qword(v);
     }
 
     pub fn jne_back(self: *Bytes, target: u32) !void {
@@ -337,6 +343,6 @@ pub const Bytes = struct {
     }
 
     pub fn set32(self: *Bytes, at: u32, v: u32) void {
-        mem.write(u32, self.data()[at .. at + 4].ptr, v, .little);
+        self.buf.set(u32, at, v);
     }
 };

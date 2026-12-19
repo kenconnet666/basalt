@@ -6,6 +6,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap, RawList};
+import std.core.io.{BytesWriter};
 import std.diag.sym.dwarf_write as dw;
 import .encode.{Asm, Reloc};
 import .debug.{Types};
@@ -387,9 +388,9 @@ pub const Module = struct {
         // 符号表：0 是空的；节符号（重定位按节写的那些：调试信息指 .text、.debug_abbrev、.debug_line）；本地的（字符串）；全局的
         const n = self.symbols.len();
         const index = mem.alloc(a, u32, n);
-        var strtab = Buf.init(self.arena);
+        var strtab = BytesWriter.init(self.arena.allocator());
         strtab.byte(0);
-        var symtab = Buf.init(self.arena);
+        var symtab = BytesWriter.init(self.arena.allocator());
         symtab.zeros(24);
         var next: u32 = 1;
         const section_syms = [_]u32{ text, abbrev, line, loclists };
@@ -433,7 +434,7 @@ pub const Module = struct {
             }
         }
         // .rela.text
-        var rela = Buf.init(self.arena);
+        var rela = BytesWriter.init(self.arena.allocator());
         for r in self.relocs.items() {
             const kind: u32 = switch (r.kind) {
                 .abs64 => 1,
@@ -444,8 +445,8 @@ pub const Module = struct {
             };
             rela_entry(&rela, r.offset as u64, index[r.symbol], kind, r.addend);
         }
-        var eh = Buf.init(self.arena);
-        var eh_rela = Buf.init(self.arena);
+        var eh = BytesWriter.init(self.arena.allocator());
+        var eh_rela = BytesWriter.init(self.arena.allocator());
         self.eh_frame(&eh, &eh_rela, index);
         // 重定位节的 sh_link 指符号表：先写 symtab_marker，符号表放好以后填
         _ = add_section(&secs, .{ .name = ".rela.text", .body = rela.data(), .kind = 4, .flags = 0x40, .alignment = 8, .link = symtab_marker, .info = text, .entry = 24 });
@@ -455,13 +456,13 @@ pub const Module = struct {
         for d, k in self.datas.items(), [0..) {
             var rel_at: u32 = 0;
             if (d.relocs.len() != 0) {
-                var dr = Buf.init(self.arena);
+                var dr = BytesWriter.init(self.arena.allocator());
                 for r in d.relocs.items() { rela_entry(&dr, r.offset as u64, index[r.symbol], 1, r.addend); }
                 const rel_name = fmt.alloc_print(a, $".rela{d.name}");
                 rel_at = add_section(&secs, .{ .name = rel_name, .body = dr.data(), .kind = 4, .flags = 0x40 | (if (d.comdat != null) 0x200 else 0), .alignment = 8, .link = symtab_marker, .info = data_index[k], .entry = 24 });
             }
             if (d.comdat) |c| {
-                var g = Buf.init(self.arena);
+                var g = BytesWriter.init(self.arena.allocator());
                 g.dword(1); // GRP_COMDAT
                 g.dword(data_index[k]);
                 if (rel_at != 0) g.dword(rel_at);
@@ -472,8 +473,8 @@ pub const Module = struct {
         }
         if (dwarf != null) {
             // 调试信息的重定位：地址（R_X86_64_64，对 .text 的节符号）、别的调试节里的偏移（R_X86_64_32）
-            var info_rel = Buf.init(self.arena);
-            var line_rel = Buf.init(self.arena);
+            var info_rel = BytesWriter.init(self.arena.allocator());
+            var line_rel = BytesWriter.init(self.arena.allocator());
             for r in refs.items {
                 const sym = switch (r.target) {
                     .text => section_index[0],
@@ -500,7 +501,7 @@ pub const Module = struct {
             if (sec.link == symtab_marker) sec.link = st;
         }
         // 节名
-        var shstr = Buf.init(self.arena);
+        var shstr = BytesWriter.init(self.arena.allocator());
         shstr.byte(0);
         const all = secs.items();
         const names = mem.alloc(a, u32, all.len + 1);
@@ -514,7 +515,7 @@ pub const Module = struct {
         names[all.len] = shstr.pos();
         shstr.add(".shstrtab");
         shstr.byte(0);
-        var out = Buf.init(self.arena);
+        var out = BytesWriter.init(self.arena.allocator());
         out.zeros(64); // ELF 头最后填
         const offsets = mem.alloc(a, u64, all.len + 1);
         for sec, i in all, [0..) {
@@ -607,7 +608,7 @@ pub const Module = struct {
 
     // 一个 CIE（zR、pcrel|sdata4，CFA = rsp + 8、返回地址在 CFA - 8），每个函数一个 FDE：
     // push rbp 以后 CFA = rsp + 16、rbp 在 CFA - 16；mov rbp, rsp 以后 CFA 按 rbp 算；尾声的 leave 以后回到 rsp + 8
-    fn eh_frame(self: *Module, eh: *Buf, rela: *Buf, index: []const u32) void {
+    fn eh_frame(self: *Module, eh: *BytesWriter, rela: *BytesWriter, index: []const u32) void {
         eh.dword(0); // 长度，填
         eh.dword(0); // CIE
         eh.byte(1);
@@ -621,7 +622,7 @@ pub const Module = struct {
         eh.add(&.{ 0x0c, 7, 8 }); // DW_CFA_def_cfa rsp, 8
         eh.add(&.{ 0x90, 1 }); // DW_CFA_offset rip, 1 * -8
         eh.pad(8);
-        eh.set32(0, eh.pos() - 4);
+        eh.set(u32, 0, eh.pos() - 4);
         for f in self.fns.items() {
             const at = eh.pos();
             eh.dword(0);
@@ -636,7 +637,7 @@ pub const Module = struct {
             if (f.naked) |n| { // 裸函数：CFA 一直是 rsp + 8（同 clang 给 naked 的）；.cfi_undefined %rip 的展开到这里停
                 if (n.cfi_undefined_rip) eh.add(&.{ 0x07, 16 }); // DW_CFA_undefined rip
                 eh.pad(8);
-                eh.set32(at, eh.pos() - at - 4);
+                eh.set(u32, at, eh.pos() - at - 4);
                 continue;
             }
             eh.byte(0x40 | f.prologue.push_end); // DW_CFA_advance_loc
@@ -663,7 +664,7 @@ pub const Module = struct {
             advance(eh, f.prologue.restore - at_pos);
             eh.add(&.{ 0x0c, 7, 8 });
             eh.pad(8);
-            eh.set32(at, eh.pos() - at - 4);
+            eh.set(u32, at, eh.pos() - at - 4);
         }
         eh.dword(0); // 结尾
     }
@@ -684,12 +685,12 @@ pub const Module = struct {
         const n = self.symbols.len();
         const index = mem.alloc(a, u32, n);
         // .text 的重定位
-        var text_rel = Buf.init(self.arena);
+        var text_rel = BytesWriter.init(self.arena.allocator());
         var text_rel_n: u32 = 0;
         // .xdata、.pdata
-        var xdata = Buf.init(self.arena);
-        var pdata = Buf.init(self.arena);
-        var pdata_rel = Buf.init(self.arena);
+        var xdata = BytesWriter.init(self.arena.allocator());
+        var pdata = BytesWriter.init(self.arena.allocator());
+        var pdata_rel = BytesWriter.init(self.arena.allocator());
         var pdata_rel_n: u32 = 0;
         const xdata_at = 2 as u32; // 下标（0 起）：.text、.rdata、.xdata、.pdata
         // 先排好符号的下标：节符号各占两格（本身和辅助记录）
@@ -729,7 +730,7 @@ pub const Module = struct {
             coff_reloc(&text_rel, r.offset, index[r.symbol], kind);
             text_rel_n += 1;
         }
-        var xdata_rel = Buf.init(self.arena);
+        var xdata_rel = BytesWriter.init(self.arena.allocator());
         var xdata_rel_n: u32 = 0;
         for f in fns {
             const at = xdata.pos();
@@ -751,7 +752,7 @@ pub const Module = struct {
         secs.items()[0].relocs = text_rel.data();
         secs.items()[0].reloc_count = text_rel_n;
         if (lines) {
-            var dbg_rel = Buf.init(self.arena);
+            var dbg_rel = BytesWriter.init(self.arena.allocator());
             var dbg_rel_n: u32 = 0;
             var refs = self.arena.map(u32, u32);
             if (cv_types) |t| refs = t.refs;
@@ -765,7 +766,7 @@ pub const Module = struct {
             const tls_zero = d.kind == .tbss;
             const body = if (tls_zero) mem.alloc(a, u8, d.size as usize) else mem.dupe(a, u8, d.bytes.items());
             if (tls_zero) mem.set(body, 0);
-            var dr = Buf.init(self.arena);
+            var dr = BytesWriter.init(self.arena.allocator());
             var dr_n: u32 = 0;
             for r in d.relocs.items() {
                 const sym = self.symbols.items()[r.symbol];
@@ -791,8 +792,8 @@ pub const Module = struct {
             secs.push(.{ .name, .body = if (d.zero() and !tls_zero) "" else body, .size = d.length(), .flags = base | ((log + 1) << 20) | (if (d.comdat != null) 0x1000 else 0), .relocs = dr.data(), .reloc_count = dr_n, .comdat = d.comdat != null });
         }
         // 符号表和字符串表
-        var symtab = Buf.init(self.arena);
-        var strtab = Buf.init(self.arena);
+        var symtab = BytesWriter.init(self.arena.allocator());
+        var strtab = BytesWriter.init(self.arena.allocator());
         strtab.dword(0); // 长度，最后填
         for sec, k in secs.items(), [0..) {
             coff_name(&symtab, &strtab, sec.name);
@@ -828,9 +829,9 @@ pub const Module = struct {
             strtab.add(sec.name);
             strtab.byte(0);
         }
-        strtab.set32(0, strtab.pos());
+        strtab.set(u32, 0, strtab.pos());
         // 文件：头（20）、节头（每个 40）、各节的内容和重定位、符号表、字符串表
-        var out = Buf.init(self.arena);
+        var out = BytesWriter.init(self.arena.allocator());
         out.word(0x8664);
         out.word(secs.len() as u16);
         out.dword(0); // 时间戳：不写（可重复构建）
@@ -854,14 +855,14 @@ pub const Module = struct {
                 const at = fmt.alloc_print(a, $"/{long_names[k]}");
                 for c, i in at, [0..) { out.data()[h + i] = c; }
             }
-            out.set32(h + 16, sec.size_of()); // SizeOfRawData
-            out.set32(h + 20, if (sec.body.len == 0) 0 else body_at);
-            out.set32(h + 24, if (sec.reloc_count == 0) 0 else rel_at);
+            out.set(u32, h + 16, sec.size_of()); // SizeOfRawData
+            out.set(u32, h + 20, if (sec.body.len == 0) 0 else body_at);
+            out.set(u32, h + 24, if (sec.reloc_count == 0) 0 else rel_at);
             mem.write(u16, out.data().ptr + h + 32, #trunc(u16, sec.reloc_count), .little);
-            out.set32(h + 36, sec.flags);
+            out.set(u32, h + 36, sec.flags);
         }
         out.pad(4);
-        out.set32(8, out.pos());
+        out.set(u32, 8, out.pos());
         out.add(symtab.data());
         out.add(strtab.data());
         return out.data();
@@ -881,7 +882,7 @@ pub const Module = struct {
     // UNWIND_INFO（版本 1）：序言的长度、展开码（倒着：sub rsp、push rbp）。不记帧寄存器：体里 rsp 不动，按 rsp 算就对；
     // lldb 的展开（PECallFrameInfo）当帧寄存器是在所有分配以后才设的（MSVC、LLVM 的序言），我们先 mov rbp, rsp 再 sub rsp，
     // 记了帧寄存器它会把 CFA 算错
-    fn unwind_info(self: *Module, x: *Buf, f: Fn) void {
+    fn unwind_info(self: *Module, x: *BytesWriter, f: Fn) void {
         _ = self;
         const p = f.prologue;
         if (p.realign != 0) return realigned_unwind(x, p);
@@ -931,7 +932,7 @@ pub const Module = struct {
     }
 
     // 裸函数的 UNWIND_INFO（照 .seh_* 伪指令）：分配（倒着），带 @except 的处理函数时 UNW_FLAG_EHANDLER，码后面是处理函数的 RVA
-    fn naked_unwind(x: *Buf, rel: *Buf, rel_n: *u32, n: NakedUnwind, index: []const u32) void {
+    fn naked_unwind(x: *BytesWriter, rel: *BytesWriter, rel_n: *u32, n: NakedUnwind, index: []const u32) void {
         var codes: [16]u16 = undefined;
         var count: usize = 0;
         var k = n.allocs.len;
@@ -962,7 +963,7 @@ pub const Module = struct {
 
     // 重新对齐的帧（select.realigned_prologue）：push rbp；push 存的；sub rsp, N；mov rbp, rsp。展开码倒着：UWOP_SET_FPREG（帧寄存器 rbp、
     // 偏移 0：体里展开时 rsp = rbp，后面的 and 不用管）、分配、push 存的、push rbp
-    fn realigned_unwind(x: *Buf, p: Prologue) void {
+    fn realigned_unwind(x: *BytesWriter, p: Prologue) void {
         var codes: [16]u16 = undefined;
         var count: usize = 0;
         codes[count] = (p.frame_end as u16) | (3 << 8); // UWOP_SET_FPREG
@@ -998,13 +999,13 @@ pub const Module = struct {
 
     // .debug$S（CodeView C13）：每个函数一个 S_GPROC32（类型 0）和 S_END；每个函数一段行号（按文件分块）；文件的校验和表（不带校验和）、字符串表。
     // 函数的地址是 SECREL + SECTION 两个重定位
-    fn codeview(self: *Module, index: []const u32, type_index: []const u32, procs: []const u32, refs: *const ArenaMap(u32, u32), rel: *Buf, rel_n: *u32) []u8 {
-        var o = Buf.init(self.arena);
+    fn codeview(self: *Module, index: []const u32, type_index: []const u32, procs: []const u32, refs: *const ArenaMap(u32, u32), rel: *BytesWriter, rel_n: *u32) []u8 {
+        var o = BytesWriter.init(self.arena.allocator());
         o.dword(4); // CV_SIGNATURE_C13
         // 字符串表和文件表
-        var strings = Buf.init(self.arena);
+        var strings = BytesWriter.init(self.arena.allocator());
         strings.byte(0);
-        var files = Buf.init(self.arena);
+        var files = BytesWriter.init(self.arena.allocator());
         var file_at = self.arena.map([]const u8, u32);
         for f in self.fns.items() {
             _ = cv_file(&files, &strings, &file_at, f.debug.file);
@@ -1149,14 +1150,14 @@ fn section_kind(name: []const u8, zero: bool) u32 {
     return if (zero) 8 else 1;
 }
 
-fn coff_reloc(o: *Buf, at: u32, sym: u32, kind: u16) void {
+fn coff_reloc(o: *BytesWriter, at: u32, sym: u32, kind: u16) void {
     o.dword(at);
     o.dword(sym);
     o.word(kind);
 }
 
 // 符号名：8 个字节以内的直接放，长的放字符串表、前 4 个字节是 0
-fn coff_name(symtab: *Buf, strtab: *Buf, name: []const u8) void {
+fn coff_name(symtab: *BytesWriter, strtab: *BytesWriter, name: []const u8) void {
     if (name.len <= 8) {
         symtab.add(name);
         symtab.zeros(8 - name.len);
@@ -1169,24 +1170,24 @@ fn coff_name(symtab: *Buf, strtab: *Buf, name: []const u8) void {
 }
 
 // 一个 CodeView 子节：种类、长度（填），内容 4 对齐
-fn cv_begin(o: *Buf, kind: u32) u32 {
+fn cv_begin(o: *BytesWriter, kind: u32) u32 {
     o.dword(kind);
     o.dword(0);
     return o.pos();
 }
 
-fn cv_end(o: *Buf, at: u32) void {
-    o.set32(at - 4, o.pos() - at);
+fn cv_end(o: *BytesWriter, at: u32) void {
+    o.set(u32, at - 4, o.pos() - at);
     o.pad(4);
 }
 
-fn cv_reloc(rel: *Buf, n: *u32, at: u32, sym: u32, kind: u16) void {
+fn cv_reloc(rel: *BytesWriter, n: *u32, at: u32, sym: u32, kind: u16) void {
     coff_reloc(rel, at, sym, kind);
     n.* += 1;
 }
 
 // 文件表里的一项（字符串表里的名字、不带校验和、8 字节）；返回它在文件表里的偏移
-fn cv_file(files: *Buf, strings: *Buf, at: *ArenaMap([]const u8, u32), path: []const u8) u32 {
+fn cv_file(files: *BytesWriter, strings: *BytesWriter, at: *ArenaMap([]const u8, u32), path: []const u8) u32 {
     if (at.get(path)) |o| return o;
     const o = files.pos();
     files.dword(strings.pos());
@@ -1204,7 +1205,7 @@ fn add_section(secs: *ArenaList(ElfSection), s: ElfSection) u32 {
     return (secs.len() - 1) as u32;
 }
 
-fn rela_entry(o: *Buf, at: u64, sym: u32, kind: u32, addend: i64) void {
+fn rela_entry(o: *BytesWriter, at: u64, sym: u32, kind: u32, addend: i64) void {
     o.qword(at);
     o.dword(kind);
     o.dword(sym);
@@ -1219,7 +1220,7 @@ fn file_id(files: *ArenaList(dw.File), ids: *ArenaMap([]const u8, u32), path: []
     return id;
 }
 
-fn advance(eh: *Buf, delta: u32) void {
+fn advance(eh: *BytesWriter, delta: u32) void {
     if (delta < 64) {
         eh.byte(0x40 | #trunc(u8, delta));
     } else if (delta < 256) {
@@ -1247,52 +1248,3 @@ const ElfSection = struct {
 
 // 节头里先占着的“符号表的节号”（符号表最后才放）
 const symtab_marker: u32 = 0xffffffff;
-
-// 小端的字节缓冲
-const Buf = struct {
-    list: ArenaList(u8),
-
-    fn init(arena: *mem.Arena) Buf {
-        return .{ .list = arena.list(u8) };
-    }
-
-    fn data(self: *const Buf) []u8 {
-        return self.list.items();
-    }
-
-    fn pos(self: *const Buf) u32 {
-        return self.list.len() as u32;
-    }
-
-    fn byte(self: *Buf, v: u8) void {
-        self.list.push(v);
-    }
-
-    fn add(self: *Buf, s: []const u8) void {
-        self.list.append_slice(s);
-    }
-
-    fn zeros(self: *Buf, n: usize) void {
-        for _ in [0..n) { self.list.push(0); }
-    }
-
-    fn pad(self: *Buf, alignment: u32) void {
-        while (self.pos() % alignment != 0) self.list.push(0);
-    }
-
-    fn word(self: *Buf, v: u16) void {
-        self.list.append_int(u16, v, .little);
-    }
-
-    fn dword(self: *Buf, v: u32) void {
-        self.list.append_int(u32, v, .little);
-    }
-
-    fn qword(self: *Buf, v: u64) void {
-        self.list.append_int(u64, v, .little);
-    }
-
-    fn set32(self: *Buf, at: u32, v: u32) void {
-        mem.write(u32, self.list.items().ptr + at, v, .little);
-    }
-};

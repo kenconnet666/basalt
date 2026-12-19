@@ -63,9 +63,9 @@ pub const MachO = struct {
             if (sect == 0 or sect > self.sections.len) continue;
             const s = &self.sections[sect - 1];
             if (mem.cstr_at(&s.segment, 0) != "__TEXT") continue;
-            const value = u64_at(self.data, at + 8) catch return null;
+            const value = read_int(u64, self.data, at + 8) catch return null;
             if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start)) continue;
-            const name_at = (u32_at(self.data, at) catch return null) as usize;
+            const name_at = (read_int(u32, self.data, at) catch return null) as usize;
             if (name_at >= self.strsize) continue;
             var name = mem.cstr_at(self.data[strings + name_at .. strings + self.strsize as usize], 0);
             if (name.len == 0) continue;
@@ -92,24 +92,19 @@ pub const MachO = struct {
     }
 };
 
-fn u32_at(b: []const u8, off: usize) !u32 {
-    if (off + 4 > b.len) return error.bad_macho;
-    return mem.read(u32, b[off..].ptr, .little);
-}
-
-fn u64_at(b: []const u8, off: usize) !u64 {
-    if (off + 8 > b.len) return error.bad_macho;
-    return mem.read(u64, b[off..].ptr, .little);
+// 小端的一个 T，越界是 error.bad_macho
+fn read_int(T: type, b: []const u8, off: usize) !T {
+    return mem.try_int_at(T, b, off, .little) ?? return error.bad_macho;
 }
 
 // 解析整个文件（字符串指回 data：data 要活得比结果久）
 pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
     if (data.len < 32) return error.bad_macho;
-    const magic = try u32_at(data, 0);
+    const magic = try read_int(u32, data, 0);
     if (magic == 0xbebafeca or magic == 0xcafebabe) return error.unsupported; // 通用二进制
     if (magic != 0xfeedfacf) return error.bad_macho; // 只认 64 位小端
-    const ncmds = try u32_at(data, 16);
-    const command_end = 32 + ((try u32_at(data, 20)) as usize);
+    const ncmds = try read_int(u32, data, 16);
+    const command_end = 32 + ((try read_int(u32, data, 20)) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs = List(Section).init(a);
     errdefer secs.deinit();
@@ -117,23 +112,23 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
     var at: usize = 32;
     var i: u32 = 0;
     while (i < ncmds) : (i += 1) {
-        const cmd = try u32_at(data, at);
-        const size = (try u32_at(data, at + 4)) as usize;
+        const cmd = try read_int(u32, data, at);
+        const size = (try read_int(u32, data, at + 4)) as usize;
         if (size < 8 or at + size > command_end) return error.bad_macho;
         if (cmd == 0x19) { // LC_SEGMENT_64
             if (size < 72) return error.bad_macho;
             var seg: [16]u8 = undefined;
             for k in [0..16) { seg[k] = data[at + 8 + k]; }
-            const vmaddr = try u64_at(data, at + 24);
-            const nsects = (try u32_at(data, at + 64)) as usize;
+            const vmaddr = try read_int(u64, data, at + 24);
+            const nsects = (try read_int(u32, data, at + 64)) as usize;
             if (mem.cstr_at(&seg, 0) == "__TEXT") {
                 out.text_vmaddr = vmaddr;
-                out.text_size = try u64_at(data, at + 32);
+                out.text_size = try read_int(u64, data, at + 32);
             }
             var s = at + 72;
             for _ in [0..nsects) {
                 if (s + 80 > at + size) return error.bad_macho;
-                var sec = Section{ .segment = seg, .name = undefined, .addr = try u64_at(data, s + 32), .size = try u64_at(data, s + 40), .offset = try u32_at(data, s + 48) };
+                var sec = Section{ .segment = seg, .name = undefined, .addr = try read_int(u64, data, s + 32), .size = try read_int(u64, data, s + 40), .offset = try read_int(u32, data, s + 48) };
                 for k in [0..16) { sec.name[k] = data[s + k]; }
                 var sg: [16]u8 = undefined;
                 for k in [0..16) { sg[k] = data[s + 16 + k]; }
@@ -142,10 +137,10 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
                 s += 80;
             }
         } else if (cmd == 0x2 and size >= 24) { // LC_SYMTAB
-            out.symoff = try u32_at(data, at + 8);
-            out.nsyms = try u32_at(data, at + 12);
-            out.stroff = try u32_at(data, at + 16);
-            out.strsize = try u32_at(data, at + 20);
+            out.symoff = try read_int(u32, data, at + 8);
+            out.nsyms = try read_int(u32, data, at + 12);
+            out.stroff = try read_int(u32, data, at + 16);
+            out.strsize = try read_int(u32, data, at + 20);
         } else if (cmd == 0x1b and size >= 24) { // LC_UUID
             for k in [0..16) { out.uuid[k] = data[at + 8 + k]; }
             out.has_uuid = true;

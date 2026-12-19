@@ -179,6 +179,12 @@ pub fn int_at(T: type, b: []const u8, off: usize, comptime order: Endian) T {
     return read(T, b[off .. off + #bits(T) / 8].ptr, order);
 }
 
+// 同 int_at，但查越界：放不下一个 T 就是 null（读不可信的文件：'mem.try_int_at(u32, b, off, .little) ?? return error.bad_pe'）
+pub fn try_int_at(T: type, b: []const u8, off: usize, comptime order: Endian) ?T {
+    if (off > b.len or b.len - off < #bits(T) / 8) return null;
+    return read(T, b[off..].ptr, order);
+}
+
 // 文件头等输入决定字节序时，先按本机读一次，再按需交换。
 @inline(.always)
 pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {

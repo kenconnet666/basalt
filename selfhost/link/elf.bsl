@@ -16,6 +16,7 @@ import std.io.process;
 import std.core.time;
 import .eh_frame;
 import .dynamic;
+import std.core.io.{BytesWriter};
 
 // libs：链的共享库（非空时出动态的可执行文件，interp 是加载器）；libc_start：合成调 __libc_start_main 的 _start（dynamic.start_obj）
 // libs：动态链的共享库；archives：静态库（.a），按需取成员（pull_archives）
@@ -597,9 +598,9 @@ pub const Linker = struct {
         // 节表、符号表、名字表接在最后
         var shstr = self.arena.list(u8);
         shstr.push(0);
-        var symtab = self.arena.list(u8);
-        var strtab = self.arena.list(u8);
-        strtab.push(0);
+        var symtab = BytesWriter.init(self.arena.allocator());
+        var strtab = BytesWriter.init(self.arena.allocator());
+        strtab.byte(0);
         var sec_index = mem.alloc(al, u32, self.outs.len());
         var shown = self.arena.list(u32); // 节表里有的输出节（空的不写）
         for o, i in self.outs.items(), [0..) {
@@ -650,8 +651,8 @@ pub const Linker = struct {
         if (fr.size != 0) {
             eh_frame.write_hdr(self.arena, buf[fr.offset as usize .. (fr.offset + fr.size) as usize], fr.addr, hd.addr, buf[hd.offset as usize .. (hd.offset + hd.size) as usize]) catch return self.unsupported("the .eh_frame records");
         }
-        mem.copy(buf[symtab_off as usize ..], symtab.items());
-        mem.copy(buf[strtab_off as usize ..], strtab.items());
+        mem.copy(buf[symtab_off as usize ..], symtab.data());
+        mem.copy(buf[strtab_off as usize ..], strtab.data());
         mem.copy(buf[shstr_off as usize ..], shstr.items());
         // 节表
         var h = shoff as usize + 64; // 0 号是空的
@@ -729,9 +730,8 @@ pub const Linker = struct {
     first_global: u32 = 0,
 
     // 符号表：本地的函数、数据（调试器、栈回溯按它认地址），再是全局的
-    fn symbols(self: *Linker, symtab: *ArenaList(u8), strtab: *ArenaList(u8), sec_index: []const u32) void {
-        const blank = #zero([24]u8);
-        symtab.append_slice(&blank);
+    fn symbols(self: *Linker, symtab: *BytesWriter, strtab: *BytesWriter, sec_index: []const u32) void {
+        symtab.zeros(24);
         var count: u32 = 1;
         for pass in [0..2) {
             if (pass == 1) self.first_global = count;
@@ -752,16 +752,13 @@ pub const Linker = struct {
                         if (shndx == 0) continue;
                     }
                     const addr = self.defined_addr(oi as u32, s) ?? continue;
-                    var e = #zero([24]u8);
-                    const ep: []u8 = &e;
-                    mem.write(u32, ep.ptr, strtab.len() as u32, .little);
-                    ep[4] = (s.bind << 4) | s.kind;
-                    mem.write(u16, ep.ptr + 6, #trunc(u16, shndx), .little);
-                    mem.write(u64, ep.ptr + 8, addr, .little);
-                    mem.write(u64, ep.ptr + 16, s.size, .little);
-                    symtab.append_slice(ep);
-                    strtab.append_slice(s.name);
-                    strtab.push(0);
+                    symtab.dword(strtab.pos()); // Elf64_Sym
+                    symtab.byte((s.bind << 4) | s.kind);
+                    symtab.byte(0);
+                    symtab.word(#trunc(u16, shndx));
+                    symtab.qword(addr);
+                    symtab.qword(s.size);
+                    strtab.cstr(s.name);
                     count += 1;
                 }
             }
