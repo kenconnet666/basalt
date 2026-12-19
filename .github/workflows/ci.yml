@@ -55,6 +55,8 @@ jobs:
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - name: 取工具链的包并解开（toolchain.sh 只认本地的包）
+        run: bash tools/ci/fetch_toolchain.sh
       - name: 构建、测试
         run: bash build.sh debug --test
 
@@ -78,6 +80,8 @@ jobs:
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - name: 取工具链的包并解开（toolchain.sh 只认本地的包）
+        run: bash tools/ci/fetch_toolchain.sh
       - name: 编出 basalt
         run: bash build.sh debug
       # 客户端 basalt、编译器 basalt-core、带着 LLVM 的 libbasalt.so（clang、lld 各 job 从工具链里来；std、运行时照 BASALT_HOME 读仓库里的）
@@ -128,6 +132,8 @@ jobs:
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - name: 取工具链的包并解开（toolchain.sh 只认本地的包）
+        run: bash tools/ci/fetch_toolchain.sh
       - name: 装目标的 C 库
         run: |
           sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
@@ -143,7 +149,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 用例按 ${{ matrix.target }} 编、跑
@@ -218,7 +224,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 下载 wasi-sysroot 和 wasmtime（核对 SHA-256）
@@ -279,7 +285,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 裸机的用例
@@ -310,7 +316,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 计算核编成 .hsaco，看机器、各核的入口和描述符
@@ -415,7 +421,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 检查 macOS 符号化的条件编译分支
@@ -443,7 +449,7 @@ jobs:
           key: toolchain-macos-arm64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 编薄层
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           cmake --preset macos-debug
           cmake --build --preset macos-debug
       - uses: actions/download-artifact@v8
@@ -517,7 +523,7 @@ jobs:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
         run: |
-          bash tools/toolchain/toolchain.sh
+          bash tools/ci/fetch_toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: aarch64 安卓：用例只编、只链

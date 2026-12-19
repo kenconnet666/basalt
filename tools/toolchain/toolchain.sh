@@ -1,60 +1,77 @@
 #!/usr/bin/env bash
-# 下载、校验、解开固定版本的 LLVM 官方发布包（Linux 的工具链，docs/build.md 第 5 节；Windows 是 tools/toolchain/toolchain.ps1）：
-#   bash tools/toolchain/toolchain.sh          装到 ~/.local/share/basalt/toolchain/（设了 XDG_DATA_HOME 时在它下面；BASALT_TOOLCHAIN_DIR 能改）；已经装好就什么都不做
-#   bash tools/toolchain/toolchain.sh --print  打出装好的 LLVM 目录
-# 官方包带 clang、lld、lldb / lldb-dap、compiler-rt（消毒器、libFuzzer、覆盖率），还有编 basalt 编译器要的头文件、
-# 静态库和 CMake 包（编译器静态链 LLVM / clang）。官方的 lldb 按构建机上的 Python 3.14 编的、包里没带 libpython：
-# 另下一份现成的 CPython 3.14（python-build-standalone 的 install_only 包），把 libpython 链进 LLVM 的 lib/
-# （liblldb 的 RUNPATH 是 $ORIGIN/../lib；Python 顺着 libpython 的真实路径找到自己的标准库）。
-# 要 curl、zstd、tar、sha256sum（macOS 上是 shasum -a 256）。换版本：改下面的版本、文件名、SHA-256（照 GitHub 发布页上资产的 digest）。
-# macOS（Apple Silicon）：23.1.7 没出 macOS 的包，用 23.1.5 的（同一个大版本，llvm-c 的接口一样；自己定的）；lldb 用包里的，不另装 Python。
+# 校验、解开固定版本的工具链（Linux / macOS，docs/toolchain.md 第 3 节；Windows 是 tools/toolchain/toolchain.ps1）。不联网：用本地的打包文件（pack_llvm.sh 打的 tar.zst）：
+#   bash tools/toolchain/toolchain.sh [--from <放包的目录>]   装到 ~/.local/share/basalt/toolchain/（设了 XDG_DATA_HOME 时在它下面；BASALT_TOOLCHAIN_DIR 能改）；已经装好就什么都不做
+#   --from 不给时按 BASALT_TOOLCHAIN_PACKAGES，再找 <装的根目录>/downloads/；包不在就报错
+#   bash tools/toolchain/toolchain.sh --print                  打出装好的目录
+#   bash tools/toolchain/toolchain.sh --package / --url        打出这台机器要的包的文件名 / 发布地址（脚本不下载，CI 和手动取包用）
+# 包是自己从 fork 编的（kenconnet666/llvm-project 的 releases 也有同一份，用户 2026-12-19 定）：clang、lld、lldb / lldb-dap（带 Python）、compiler-rt、
+# 全部目标的 LLVM 静态库、头文件和 CMake 包（编译器静态链 LLVM / clang）。Python 已经在包里（python-<版本>/，lib/ 里有指过去的相对链接）。
+# Linux x86_64 有两份：基线和 x86-64-v4（工具带 -march=x86-64-v4）；CPU 有 AVX-512（F / BW / CD / DQ / VL）时装 v4，BASALT_TOOLCHAIN_V4=0 / 1 强制。
+# 装好的目录叫 basalt-llvm-<版本>-<修订>，里面的 variant 文件记着是哪一份；要的和装的不一样就换掉。
+# 要 zstd、tar、sha256sum（macOS 上是 shasum -a 256）。换版本：改下面的版本、包名、SHA-256（pack_llvm.sh 打出的 .sha256）。
 set -euo pipefail
 
+llvm_version=23.1.7
+revision=2
+fork_sha=6cbc7d0aeece
+name=basalt-llvm-$llvm_version-$revision # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_linux）
 if [ "$(uname -s)" = Darwin ]; then
-    llvm_version=23.1.5
-    llvm_name=LLVM-$llvm_version-macOS-ARM64
-    llvm_sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
+    # macOS 的自己编的包还在 GitHub 上编（toolchain.yml）：编好前先用官方 23.1.5 的包（没出 23.1.7 的 macOS 包；lldb 用包里的，不另装 Python）
+    variant=macos-official
+    name=LLVM-23.1.5-macOS-ARM64
+    package=$name
+    sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
+    url=https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/$package.tar.zst
     sha256_check() { shasum -a 256 -c --status; }
 else
-    llvm_version=23.1.7
-    llvm_name=LLVM-$llvm_version-Linux-X64
-    llvm_sha256=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
     sha256_check() { sha256sum -c --status; }
+    variant=base
+    if [ "${BASALT_TOOLCHAIN_V4:-auto}" = 1 ] || { [ "${BASALT_TOOLCHAIN_V4:-auto}" = auto ] &&
+        grep -qw avx512f /proc/cpuinfo && grep -qw avx512bw /proc/cpuinfo && grep -qw avx512cd /proc/cpuinfo &&
+        grep -qw avx512dq /proc/cpuinfo && grep -qw avx512vl /proc/cpuinfo; }; then variant=v4; fi
+    if [ $variant = v4 ]; then
+        package=basalt-llvm-$llvm_version-$fork_sha-linux-x86_64-v4
+        sha256=22a6ee8cdfa0018a06819d5c4baec83a8a77517a2b9f2834f586db15c3052bdb
+    else
+        package=basalt-llvm-$llvm_version-$fork_sha-linux-x86_64
+        sha256=6c3a2adf22a7ac0323cb9aba02e081aab3ab924497cbc6bbfabbfde2a8a2680d
+    fi
 fi
-py_version=3.14.11
-py_build=20261210
-py_file=cpython-$py_version+$py_build-x86_64-unknown-linux-gnu-install_only.tar.gz
-py_sha256=0b9ef755f65422bcdeb65c026727c0ef06aa13106620799ba007358fd5097efb
+
+url=${url:-https://github.com/kenconnet666/llvm-project/releases/download/basalt-$llvm_version-$revision/$package.tar.zst}
 
 root=${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}
-dir=$root/$llvm_name
-py_dir=$root/python-$py_version
-downloads=$root/downloads
+dir=$root/$name
+from=${BASALT_TOOLCHAIN_PACKAGES:-$root/downloads}
+print=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --print) print=1 ;;
+        --package) echo "$package.tar.zst"; exit 0 ;; # 要的包的文件名（CI 按它取包）
+        --url) echo "$url"; exit 0 ;;                 # 这个包发在哪（只是告诉你，脚本自己不下载）
+        --from) from=$2; shift ;;
+        *) echo "不认识的参数：$1" >&2; exit 2 ;;
+    esac
+    shift
+done
 
-# 下载到 downloads/（已经下好的不再下），SHA-256 对得上才算数
-fetch() { # url 文件名 sha256
-    mkdir -p "$downloads"
-    local path=$downloads/$2
-    if [ ! -f "$path" ] || ! echo "$3  $path" | sha256_check; then
-        echo "下载 $1" >&2
-        curl -fL --retry 3 -o "$path" "$1"
-    fi
-    echo "$3  $path" | sha256_check || { echo "SHA-256 对不上：$path" >&2; exit 1; }
-    echo "$path"
-}
-
-if [ ! -x "$dir/bin/clang" ]; then
-    archive=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_version/$llvm_name.tar.zst" "$llvm_name.tar.zst" "$llvm_sha256")
-    echo "解开到 ${root}（十来 GB，几分钟）" >&2
-    zstd -d --long=31 -c "$archive" | tar -xf - -C "$root" # 官方包是 --long=31 压的：解压也要放大窗口
-    [ -x "$dir/bin/clang" ] || { echo "解开以后没找到 $dir/bin/clang" >&2; exit 1; }
+if [ ! -x "$dir/bin/clang" ] || [ "$(cat "$dir/variant" 2>/dev/null)" != "$variant" ]; then
+    archive=$from/$package.tar.zst
+    [ -f "$archive" ] || { echo "没找到工具链的包 $archive：用 --from <目录> 或 BASALT_TOOLCHAIN_PACKAGES 指向放 $package.tar.zst 的目录" >&2; exit 1; }
+    echo "$sha256  $archive" | sha256_check || { echo "SHA-256 对不上：$archive" >&2; exit 1; }
+    echo "解开到 ${root}（几 GB，几分钟）" >&2
+    mkdir -p "$root"
+    tmp=$root/$name.new
+    rm -rf "$tmp" && mkdir -p "$tmp"
+    zstd -d --long=31 -c "$archive" | tar -xf - -C "$tmp" # 包里最外层是 $package 这个目录，解开后改成 $name
+    [ -x "$tmp/$package/bin/clang" ] || { echo "解开以后没找到 $tmp/$package/bin/clang" >&2; exit 1; }
+    echo "$variant" > "$tmp/$package/variant"
+    if [ -e "$dir" ]; then mv "$dir" "$root/$name.old.$$"; fi
+    mv "$tmp/$package" "$dir"
+    rm -rf "$tmp" "$root/$name.old.$$"
 fi
-if [ "$(uname -s)" != Darwin ] && [ ! -e "$dir/lib/libpython3.14.so.1.0" ]; then
-    if [ ! -f "$py_dir/lib/libpython3.14.so.1.0" ]; then
-        archive=$(fetch "https://github.com/astral-sh/python-build-standalone/releases/download/$py_build/${py_file//+/%2B}" "$py_file" "$py_sha256")
-        mkdir -p "$py_dir"
-        tar -xzf "$archive" -C "$py_dir" --strip-components 1
-    fi
-    ln -sf "../../python-$py_version/lib/libpython3.14.so.1.0" "$dir/lib/libpython3.14.so.1.0" # 相对的：整个目录挪走也不断
+# 种子 seed-2026-12-19 还按官方包的目录名找 clang、lld：没有这个目录时放链接指过来，换过认新名字的种子以后删
+if [ "$(uname -s)" != Darwin ] && [ ! -e "$root/LLVM-$llvm_version-Linux-X64" ]; then
+    ln -s "$name" "$root/LLVM-$llvm_version-Linux-X64"
 fi
-if [ "${1:-}" = --print ]; then echo "$dir"; fi
+if [ $print = 1 ]; then echo "$dir"; fi
