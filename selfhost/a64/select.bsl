@@ -373,18 +373,18 @@ const Sel = struct {
         self.a.finish() catch return self.no("a64: branch out of range");
     }
 
-    // c_entry 的体：帧里 [0, 72) 存 x0 … x8，[80, 144) 存 v0 … v7（按 d），后面是拼回去的聚合、返回的聚合（各按 16 对齐）
+    // c_entry 的体：帧里 [0, 72) 存 x0 … x8，[80, 208) 存 v0 … v7（整个 q：f128 要 16 字节），后面是拼回去的聚合、返回的聚合（各按 16 对齐）
     fn entry_thunk(self: *Sel, f: *hir.Function, p: cabi.Plan) !void {
         const ft = f.ty.!.data.function;
         const vsave: i64 = 80;
-        var top: u32 = 144;
+        var top: u32 = 208;
         const al = self.arena.allocator();
         const kinds = mem.alloc(al, ?Kind, ft.params.len);
         const regions = mem.alloc(al, u32, ft.params.len);
         for t, i in ft.params, [0..) {
             kinds[i] = try self.kind_of(t);
             regions[i] = 0;
-            if (kinds[i]) |k| if (k == .agg and (p.args[i] == .gpr or p.args[i] == .gprs or p.args[i] == .hfa)) {
+            if (kinds[i]) |k| if (k == .agg and (p.args[i] == .gpr or p.args[i] == .gprs or p.args[i] == .hfa or p.args[i] == .qreg)) {
                 regions[i] = top;
                 top += #max(16, (k.agg.size + 15) & ~(15 as u32));
             };
@@ -403,7 +403,7 @@ const Sel = struct {
         self.adjust_sp(true, self.stack);
         for r, i in arg_regs, [0..) {
             if (!self.a.store(.x, r, .sp, (8 * i) as i64)) unreachable;
-            if (!self.a.fstore(.d, farg_regs[i], .sp, vsave + (8 * i) as i64)) unreachable;
+            if (!self.a.store_q(farg_regs[i], .sp, vsave + (16 * i) as i64)) unreachable;
         }
         if (!self.a.store(.x, .x8, .sp, 64)) unreachable;
         // 实参：从存下的寄存器、拼回去的聚合里按 basalt 之间的约定放
@@ -431,7 +431,7 @@ const Sel = struct {
                 },
                 .float => |fk| {
                     if (loc != .fpr or loc.fpr.fp != fk or bnf == farg_regs.len) return self.no("a64: C entry float parameter");
-                    if (!self.a.fload(fk, farg_regs[bnf], .sp, vsave + (8 * loc.fpr.reg) as i64)) unreachable;
+                    if (!self.a.fload(fk, farg_regs[bnf], .sp, vsave + (16 * loc.fpr.reg) as i64)) unreachable;
                     bnf += 1;
                 },
                 .pair => |pk| {
@@ -461,9 +461,14 @@ const Sel = struct {
                         },
                         .hfa => |h| {
                             for m in [0..h.n) {
-                                if (!self.a.fload(h.fp, .v16, .sp, vsave + (8 * (h.first + m)) as i64)) unreachable;
+                                if (!self.a.fload(h.fp, .v16, .sp, vsave + (16 * (h.first + m)) as i64)) unreachable;
                                 if (!self.a.fstore(h.fp, .v16, .sp, rg + (m * h.size) as i64)) unreachable;
                             }
+                            self.addr_into(arg_regs[bni], .sp, rg);
+                        },
+                        .qreg => |r| { // f128：整个 q 拷进去
+                            if (!self.a.load_q(.v16, .sp, vsave + (16 * r) as i64)) unreachable;
+                            if (!self.a.store_q(.v16, .sp, rg)) unreachable;
                             self.addr_into(arg_regs[bni], .sp, rg);
                         },
                         .fpr => return self.no("a64: C entry aggregate in a float register"),
@@ -499,6 +504,7 @@ const Sel = struct {
                 .hfa => |h| for m in [0..h.n) {
                     if (!self.a.fload(h.fp, farg_regs[m], .sp, rg + (m * h.size) as i64)) unreachable;
                 },
+                .qreg => if (!self.a.load_q(.v0, .sp, rg)) unreachable,
                 else => {},
             }
         }
@@ -556,6 +562,10 @@ const Sel = struct {
                         if (!self.a.fload(h.fp, farg_regs[h.first + m], .sp, (self.cells[arg] as i64) + (m * h.size) as i64)) unreachable;
                     }
                 },
+                .qreg => |r| {
+                    if (k != .agg) return self.no("a64: C call f128 argument");
+                    if (!self.a.load_q(farg_regs[r], .sp, self.cells[arg] as i64)) unreachable;
+                },
                 .indirect => return self.no("a64: aggregate passed by address to a C function"),
             }
         }
@@ -579,6 +589,7 @@ const Sel = struct {
                 .hfa => |h| for m in [0..h.n) {
                     if (!self.a.fstore(h.fp, farg_regs[m], .sp, (self.cells[id] as i64) + (m * h.size) as i64)) unreachable;
                 },
+                .qreg => if (!self.a.store_q(.v0, .sp, self.cells[id] as i64)) unreachable,
                 .fpr => return self.no("a64: C function returning an aggregate in a float register"),
             },
         }
