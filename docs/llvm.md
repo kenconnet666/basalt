@@ -67,7 +67,7 @@
 编译器不生成协程：没有 `llvm.coro.*`、没有前端拆帧，协程都是 `std.core.co` 的有栈协程（切栈在 `std.core.context` 的裸函数 `context_switch`，std.md 第 3.2 节），对 LLVM 来说只是普通函数和一次外部调用。
 经过：12-09 定用 LLVM 的协程 pass，12-12 量过 retcon（任务 / 流每次恢复的代价随 await 链变深线性涨，深 16 时 69 ns，switch 降级一直 3.2 ns），
 12-13 改成前端自己降级（`selfhost/llvm/coro.bsl`，状态机 + 对称转移，ppc64le 用蹦床），12-17 连同 `async` / `await` / `yield` 一起去掉——
-用的地方只有 std 自己和测试，函数分两种、资源要另一套规则（关闭回调）、调试栈不完整、自己的后端还得再做一遍拆帧，换来的只是每个任务省一段栈。
+用的地方只有 std 自己和测试，函数分两种、资源要另一套规则（关闭回调）、调试栈不完整，换来的只是每个任务省一段栈。
 查询当值改成有栈的生成器（syntax.md 第 14.1 节）。跨让出点的 `threadlocal` 照旧每次经 `llvm.threadlocal.address`（第 3 节）：有栈协程不换线程，但让出点就是普通调用，地址照样不能跨它缓存。
 
 ## 3. 工具链现成的能力：pass、库、运行时
@@ -138,7 +138,7 @@
 
 | 钩子 | 怎么标 | 实测 |
 |---|---|---|
-| 分配、释放 | 放进 `Allocator` 函数表的 `alloc` 仅标 `allocsize(1)` 和参数 `allocalign`，`free` 和 `resize` 保持普通调用。 | [LLVM 的 allockind 约定](https://llvm.org/docs/LangRef.html#function-attributes)允许以没有副作用的虚拟分配代替真实调用。实测 Release 下，一字节的固定缓冲区申请 32 字节后立即释放，旧标记把内存不足变成了成功。自己定的做法是只描述非空结果，保留分配失败和用户分配器可观察的副作用。见[分配错误转交](../tests/bir/error_allocation.bsl)。 |
+| 分配、释放 | 放进 `Allocator` 函数表的 `alloc` 仅标 `allocsize(1)` 和参数 `allocalign`，`free` 和 `resize` 保持普通调用。 | [LLVM 的 allockind 约定](https://llvm.org/docs/LangRef.html#function-attributes)允许以没有副作用的虚拟分配代替真实调用。实测 Release 下，一字节的固定缓冲区申请 32 字节后立即释放，旧标记把内存不足变成了成功。自己定的做法是只描述非空结果，保留分配失败和用户分配器可观察的副作用。见[分配错误转交](../tests/codegen/error_allocation.bsl)。 |
 | 接口的函数表 | 读槽的 load 标 `!invariant.load`（表是常量、建好不改） | 循环里经接口值调：标了读槽提到循环外，不标每次都重读 |
 | 锁、条件变量、等任务 | **什么都不标**（默认的内存效果）：不能标 `memory(...)`、`readonly`、`nosync` | 锁的调用标了 `memory(argmem: readwrite, inaccessiblemem: readwrite)` 以后，LLVM 把加锁前、加锁后两次读共享变量合成一次（`shl %a, 1`）——锁就白加了；默认的两次都读 |
 | 日志、性能分析区段、panic | 出错、断言失败的路径上的调用标 `cold`，panic 标 `noreturn` | — |

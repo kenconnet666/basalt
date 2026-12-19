@@ -1,0 +1,1154 @@
+//*
+函数体：HIR → LLVM IR（emit.define 调；用户 2026-12-19 定去掉 BIR 中间层，同 clang 的 CodeGen：局部变量放栈槽，SSA 交给 LLVM 的 mem2reg / SROA）。
+局部变量（形参的槽在序言里放好）都是栈槽：debug 档的栈槽就是调试器看的变量。三个入口：
+- value：标量、成对的值；
+- place：位置的地址（本来不是位置的值算进临时的）；
+- into：把值写进 dst（结构体、数组、联合、可选值、错误联合按部分写，不经临时）。emit 按类别挑：放在内存里的给地址。
+控制流：作用域清理（defer / errdefer、迭代器的释放，每个出口各抄一份）、if / while / switch、break / continue / return。
+走不到的代码（return、break 以后，noreturn 的调用以后）不生成：里面调的函数也是链接的依赖，`if (builtin.os == .windows) return …;`
+后面的 Linux 调用在 Windows 上会链接不过。运算的辅助在 ops.bsl，内建在 intrinsics.bsl，C 的调用约定在 cabi.bsl。
+*//
+
+import std.core.mem;
+import std.core.collections.{List, RawList};
+import basalt.front.hir;
+import basalt.front.types;
+import basalt.front.types.{Type, float_bits};
+import basalt.front.checker.{Span};
+import .llvm;
+import .emit.{Emitter, Val, fn_sig};
+import .cabi;
+import .debug;
+import .ops;
+import .intrinsics;
+import .coverage;
+
+// 一个函数的体
+pub fn generate(e: *Emitter, f: *hir.Function) void {
+    var b = Body{ .e = e };
+    defer b.deinit();
+    b.block(f.body.!);
+}
+
+// break / continue 跳到哪；depth 是进循环时的作用域层数（跳出时跑它里面登记的清理）
+const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlock, depth: usize };
+
+const Body = struct {
+    e: *Emitter,
+    loops: RawList(Loop) = .{},
+    cleanups: RawList(hir.ScopeExit) = .{}, // 登记了的清理（按作用域排；scopes 是每层作用域的第一个）
+    scopes: RawList(usize) = .{},
+    exits: u32 = 0, // 跳出（return / break / continue / unreachable）的次数：块里一条语句前后变了，后面剩下的语句另算一段覆盖率
+    materializing: ?*hir.Expr = null, // place 正把哪个不是位置的值算进临时的（查互相递归）
+
+    fn deinit(self: *Body) void {
+        self.loops.deinit(self.e.a);
+        self.cleanups.deinit(self.e.a);
+        self.scopes.deinit(self.e.a);
+    }
+
+    // ------------------------------------------------------------ 走得到吗
+
+    // 当前的块走得到：没结束，也不是没有前驱的块（noreturn 的调用以后开的、两支都跳出了的汇合处）
+    fn open(self: *Body) bool {
+        const e = self.e;
+        const bb = e.api.get_insert_block(e.b) ?? return false;
+        if (e.api.get_basic_block_terminator(bb) != null) return false;
+        if (bb == e.api.get_entry_basic_block(e.api.get_basic_block_parent(bb))) return true;
+        return e.api.get_first_use(e.api.basic_block_as_value(bb)) != null;
+    }
+
+    // 表达式中间结束了块（noreturn 的调用、#panic）：开一个没有前驱的块接着生成，LLVM 会删掉
+    fn dead(self: *Body) void {
+        const e = self.e;
+        if (!e.terminated()) _ = e.api.build_unreachable(e.b); // 当前的块走不到但还没结尾（各支都跳出了的汇合处）：块都得有结尾
+        e.at_end(e.new_block("dead"));
+    }
+
+    // 接着走到 to：走不到的块只放 unreachable（块都得有结尾），不给 to 多一个前驱
+    fn go(self: *Body, to: *llvm.BasicBlock) void {
+        const e = self.e;
+        if (e.terminated()) return;
+        if (!self.open()) {
+            _ = e.api.build_unreachable(e.b);
+            return;
+        }
+        e.br(to);
+    }
+
+    // 条件跳转：开了覆盖率时两条边各插计数（coverage.split）；给出两条边最后跳出的块（汇合处的 phi 按它们记来处）
+    fn cond_br(self: *Body, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock, cover: ?*hir.Expr) [2]*llvm.BasicBlock {
+        const e = self.e;
+        if (coverage.split(e, c, cover)) |counted| {
+            e.at_end(counted[0]);
+            e.br(yes);
+            e.at_end(counted[1]);
+            e.br(no);
+            return counted;
+        }
+        coverage.hint(e, e.cond_br(c, yes, no), cover);
+        const bb = e.api.get_insert_block(e.b).!;
+        return .{ bb, bb };
+    }
+
+    // ------------------------------------------------------------ 块和作用域
+
+    fn block(self: *Body, blk: *hir.Block) void {
+        const e = self.e;
+        const saved = debug.enter_block(e, blk, blk == e.cur.!.body.!);
+        self.push_scope();
+        const items = blk.stmts.items;
+        for s, i in items, [0..) {
+            if (!self.open()) break;
+            const before = self.exits;
+            self.stmt(s);
+            // 这条语句里有跳出：后面剩下的语句另一个计数，区域从这条的末尾开始（同 clang 的间隙区域）
+            if (self.exits != before and i + 1 < items.len) coverage.count(e, &items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
+        }
+        if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
+        self.pop_scope();
+        debug.restore(e, saved);
+    }
+
+    fn push_scope(self: *Body) void {
+        self.scopes.push(self.e.a, self.cleanups.items.len);
+    }
+
+    fn pop_scope(self: *Body) void {
+        self.cleanups.items = self.cleanups.items[0..self.scopes.pop().!];
+    }
+
+    // if / while / switch 的体：自己一层作用域
+    fn scoped(self: *Body, s: *hir.Stmt) void {
+        if (s.data == .block) {
+            self.stmt(s);
+            return;
+        }
+        self.push_scope();
+        self.stmt(s);
+        if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
+        self.pop_scope();
+    }
+
+    // 按离开作用域的次序倒着做 defer / errdefer（每个出口各抄一份）；errdefer 只在出错返回时做
+    fn run_cleanups(self: *Body, from: usize, errors: hir.ErrExit) void {
+        if (from >= self.scopes.items.len) return;
+        const e = self.e;
+        const start = self.scopes.items[from];
+        var i = self.cleanups.items.len;
+        while (i > start and self.open()) {
+            i -= 1;
+            const item = self.cleanups.items[i];
+            if (item.on_error and errors == .no) continue;
+            const action = item.action;
+            coverage.count_at(e, action, action.span);
+            if (item.on_error and errors == .when) {
+                var guard = hir.Stmt{ .span = action.span, .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } } };
+                self.stmt(&guard);
+            } else self.stmt(action);
+        }
+    }
+
+    // ------------------------------------------------------------ 语句
+
+    fn stmt(self: *Body, s: *hir.Stmt) void {
+        const e = self.e;
+        debug.at(e, s.span);
+        switch (s.data) {
+            .expr => |x| _ = self.emit(x),
+            .var_ => |v| {
+                const l = v.local;
+                const slot = e.new_slot(l.ty, l.name);
+                if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
+                e.locals.put(e.a, l, slot);
+                const before = if (e.dbg) |d| d.call_count else 0;
+                if (v.init) |x| self.into(x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
+                if (self.open()) debug.initialized(e, l, slot, before);
+            },
+            .assign => |x| {
+                const dst = self.place(x.lhs);
+                if (x.rhs.data == .undef) return; // = undefined：不写（内存里是什么就是什么）
+                const vol = hir.is_volatile(x.lhs);
+                if (e.cat(x.lhs.ty) == .aggregate) {
+                    // 右边可能读左边（v = .{ .x = v.y, .y = v.x }）：先算进临时的，再拷过去
+                    const tmp = e.new_slot(x.lhs.ty, "tmp");
+                    self.into(x.rhs, tmp);
+                    if (self.open()) e.store_as(dst, x.lhs.ty, .{ .a = tmp }, vol);
+                } else {
+                    const v = self.value(x.rhs);
+                    if (self.open()) e.store_as(dst, x.lhs.ty, v, vol);
+                }
+            },
+            .compound_assign => |x| { // 经 *volatile 的：一次 volatile 的读、一次 volatile 的写（同 C 的 v |= m）
+                const dst = self.place(x.lhs);
+                const vol = hir.is_volatile(x.lhs);
+                const cur = e.load_as(dst, x.lhs.ty, vol);
+                const rhs = self.value(x.rhs);
+                if (!self.open()) return;
+                e.store_as(dst, x.lhs.ty, .{ .a = ops.binop(e, x.op, x.lhs.ty, cur.a.!, rhs.a.!, x.rhs.ty, s.span) }, vol);
+            },
+            .block => |blk| {
+                if (blk.flat) { // 解构声明拆成的几条：变量属于外面那层
+                    for x in blk.stmts.items {
+                        if (!self.open()) break;
+                        self.stmt(x);
+                    }
+                    return;
+                }
+                self.block(blk);
+            },
+            .if_ => |x| self.if_stmt(x),
+            .while_ => |w| self.while_stmt(w),
+            .break_ => |x| self.jump(x.target, true),
+            .continue_ => |w| self.jump(w, false),
+            .return_ => |r| self.return_stmt(r),
+            .scope_exit => |x| self.cleanups.push(e.a, x),
+            .unreachable_ => {
+                self.exits += 1;
+                if (e.opts.checks and !e.cur.!.naked) e.panic("reached unreachable code", s.span); // 裸函数没有栈帧：不调 panic
+                _ = e.api.build_unreachable(e.b);
+            },
+            .switch_ => |sw| self.switch_stmt(s.span, sw),
+            .same_len => |x| {
+                if (!e.opts.checks) return; // 不检查时不算额外的长度表达式
+                const a = self.value(x.a).a.!;
+                const b = self.value(x.b).a.!;
+                same_len(e, a, b, s.span);
+            },
+            .err_trace => |begin| err_trace(e, begin, s.span),
+        }
+    }
+
+    fn if_stmt(self: *Body, x: hir.If) void {
+        const e = self.e;
+        // 编译期折叠的 switch 在 HIR 里只留选中的体，包在 if (true) 里：只生成那一支（别的平台的分支不生成、不成链接的依赖）
+        if (x.cond.data == .bool_) {
+            if (x.cond.data.bool_) self.scoped(x.then) else if (x.otherwise) |o| self.scoped(o);
+            return;
+        }
+        const cv = self.value(x.cond).a.!;
+        const then = e.new_block("if.then");
+        const end = e.new_block("if.end");
+        const els = if (x.otherwise != null) e.new_block("if.else") else end;
+        _ = self.cond_br(cv, then, els, x.cond);
+        e.at_end(then);
+        coverage.count_at(e, x.then, x.then.span);
+        self.scoped(x.then);
+        self.go(end);
+        if (x.otherwise) |o| {
+            e.at_end(els);
+            coverage.count_at(e, o, o.span);
+            self.scoped(o);
+            self.go(end);
+        }
+        e.at_end(end);
+        debug.artificial(e);
+    }
+
+    fn while_stmt(self: *Body, w: *hir.While) void {
+        const e = self.e;
+        // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
+        const outer_fast = e.fast;
+        defer e.fast = outer_fast;
+        if (w.float_mode != 0) e.fast = w.float_mode == 1;
+        const md = loop_md(e, w);
+        const head = e.new_block(if (w.once) "block" else "while.cond");
+        const body = e.new_block("while.body");
+        const cont = if (w.cont != null) e.new_block("while.cont") else head;
+        const end = e.new_block("while.end");
+        e.br(head);
+        e.at_end(head);
+        if (w.cond) |cx| {
+            _ = self.cond_br(self.value(cx).a.!, body, end, cx);
+        } else e.br(body);
+        e.at_end(body);
+        self.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = self.scopes.items.len });
+        if (w.body) |b| {
+            coverage.count_at(e, b, b.span);
+            self.scoped(b);
+        }
+        if (self.open()) {
+            const back = e.api.build_br(e.b, if (w.once) end else cont);
+            if (md != null and w.cont == null and !w.once) set_loop(e, back, md); // 回到开头的那条边
+        } else self.go(end);
+        if (w.cont) |cs| {
+            e.at_end(cont);
+            coverage.count_at(e, cs, cs.span);
+            self.scoped(cs);
+            if (self.open()) {
+                const back = e.api.build_br(e.b, head);
+                if (md) |m| set_loop(e, back, m);
+            } else self.go(head);
+        }
+        _ = self.loops.pop();
+        e.at_end(end);
+        debug.artificial(e);
+    }
+
+    fn jump(self: *Body, target: *hir.While, is_break: bool) void {
+        self.exits += 1;
+        var i = self.loops.items.len;
+        while (i > 0) {
+            i -= 1;
+            const l = self.loops.items[i];
+            if (l.w != target) continue;
+            self.run_cleanups(l.depth, .no);
+            self.go(if (is_break) l.brk else l.cont);
+            return;
+        }
+    }
+
+    fn return_stmt(self: *Body, r: hir.Return) void {
+        const e = self.e;
+        self.exits += 1;
+        if (r.value) |x| {
+            // return #tail f(…)：调用就是最后一件事（检查器查过：签名一样、没有要跑的清理）
+            const tail = switch (x.data) {
+                .call => |c| c.tail,
+                .call_value => |c| c.tail,
+                else => false,
+            };
+            if (tail) {
+                e.last_call = null;
+                _ = self.emit(x);
+                finish_tail(e);
+                return;
+            }
+        }
+        // 返回值先算好，再跑清理。放在内存里的结果直接写进调用方给的地方（sret）
+        var v: Val = .{};
+        if (r.value) |x| {
+            if (e.cat(x.ty) == .aggregate) self.into(x, e.sret.!) else v = self.emit(x);
+        }
+        if (!self.open()) return;
+        self.run_cleanups(0, r.errors);
+        if (!self.open()) return;
+        const rt = e.cur.!.ty.!.data.function.ret;
+        if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = ops.poison(e, rt);
+        // 按地址返回的标量、成对的值（宽整数、Windows 上的 128 位整数和它们的可选值）：写进调用方给的 sret
+        if (e.sret) |dst| if (e.cat(rt) != .aggregate and v.a != null) e.store(dst, rt, v);
+        return_value(e, rt, v);
+    }
+
+    fn switch_stmt(self: *Body, span: Span, sw: hir.Switch) void {
+        const e = self.e;
+        const key = self.value(sw.subject).a.!;
+        const dflt = e.new_block("switch.default");
+        const end = e.new_block("switch.end");
+        const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len);
+        defer mem.free(e.a, targets);
+        for *bb in targets { bb.* = e.new_block("switch.case"); }
+        switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
+        for cs, i in sw.cases, [0..) {
+            e.at_end(targets[i]);
+            if (cs.body) |b| {
+                coverage.count_at(e, b, b.span);
+                self.scoped(b);
+            }
+            self.go(end);
+        }
+        e.at_end(dflt);
+        if (sw.otherwise) |o| {
+            coverage.count_at(e, o, o.span);
+            self.scoped(o);
+            self.go(end);
+        } else missing_case(e, span);
+        e.at_end(end);
+        debug.artificial(e);
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    // 表达式的值：放在内存里的给地址（本来是位置的直接给位置，别改它；不是的算进临时的）
+    fn emit(self: *Body, x: *hir.Expr) Val {
+        const e = self.e;
+        return switch (e.cat(x.ty)) {
+            .aggregate => .{ .a = self.place_or_temp(x) },
+            .none => {
+                if (x.data != .undef) _ = self.value(x);
+                return .{};
+            },
+            else => self.value(x),
+        };
+    }
+
+    // 把 x 的值写进 dst（结构体、数组按字段写，不经临时）
+    fn into(self: *Body, x: *hir.Expr, dst: *llvm.Value) void {
+        const e = self.e;
+        if (e.cat(x.ty) != .aggregate) {
+            const v = self.emit(x);
+            if (self.open() and e.cat(x.ty) != .none) e.store(dst, x.ty, v);
+            return;
+        }
+        switch (x.data) {
+            .struct_init => |fields| {
+                const decl = x.ty.data.struct_.fields.items;
+                for f, i in fields, [0..) {
+                    // 编译期才有的字段（type、anyval：#fields / #params 的项）运行时没有内容：不写（只占位置）
+                    if (decl[i].ty.data == .anyval or decl[i].ty.data == .meta) continue;
+                    if (f.data == .undef) continue; // 整块未初始化的字段：不写
+                    self.into(f, e.field_addr(x.ty, dst, i));
+                }
+            },
+            .array_init => |elems| {
+                for el, i in elems, [0..) {
+                    if (el.data == .undef) continue;
+                    self.into(el, ops.array_element(e, x.ty, dst, e.usize_const(i), false, x.span));
+                }
+            },
+            .call, .iface_call, .call_value => _ = self.call(x, dst),
+            .union_init => |u| {
+                ops.init_variant(e, x.ty, dst, u.variant);
+                if (u.payload) |p| self.into(p, ops.variant_addr(e, x.ty, dst, u.variant, false, x.span));
+            },
+            .stmt_expr => |se| {
+                self.block(se.body);
+                if (!self.open()) return;
+                self.into(se.value.!, dst);
+            },
+            .opt_wrap => |v| {
+                self.into(v, e.part_addr(x.ty, dst, 0));
+                if (self.open()) e.write_status(x.ty, dst, e.bool_const(true));
+            },
+            .opt_none => e.fill(dst, 0, x.ty),
+            .err_wrap_ok => |v| {
+                if (v) |item| self.into(item, e.part_addr(x.ty, dst, 0)) else e.fill(dst, 0, x.ty);
+                if (self.open()) e.write_status(x.ty, dst, e.api.const_int(e.int_t(16), 0, 0));
+            },
+            .err_wrap_err => |code| {
+                const cv = self.value(code).a.!;
+                e.fill(dst, 0, x.ty);
+                e.write_status(x.ty, dst, cv);
+            },
+            .if_expr => |i| {
+                const then = e.new_block("if.then");
+                const els = e.new_block("if.else");
+                const end = e.new_block("if.end");
+                _ = self.cond_br(self.value(i.cond).a.!, then, els, i.cond);
+                e.at_end(then);
+                coverage.count_at(e, i.then, i.then.span);
+                self.into(i.then, dst);
+                self.go(end);
+                e.at_end(els);
+                coverage.count_at(e, i.otherwise, i.otherwise.span);
+                self.into(i.otherwise, dst);
+                self.go(end);
+                e.at_end(end);
+            },
+            .cast => |c| self.into(c.value, dst), // 放在内存里的值换个类型（![]u8 → ![]const u8、!T → !T……）：表示一样，照写进去
+            .undef => {}, // 不写：内存里是什么就是什么
+            .intrinsic => |it| { // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
+                const v = self.intrinsic(x, it);
+                if (self.open()) e.store(dst, x.ty, v);
+            },
+            // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place 自己会把不是位置的底下算进临时的
+            else => {
+                const src = self.place(x);
+                if (!self.open()) return;
+                if (hir.is_volatile(x)) { // 读经 *volatile 的结构体、数组：volatile 的 memcpy
+                    e.vol = true;
+                    e.copy(dst, src, x.ty);
+                    e.vol = false;
+                } else e.store(dst, x.ty, .{ .a = src });
+            },
+        }
+    }
+
+    // 结构体 / 数组的值的地址：位置直接给，别的算进临时的
+    fn place_or_temp(self: *Body, x: *hir.Expr) *llvm.Value {
+        if (is_place(x)) return self.place(x);
+        const tmp = self.e.new_slot(x.ty, "tmp");
+        self.into(x, tmp);
+        return tmp;
+    }
+
+    // 位置的地址
+    fn place(self: *Body, x: *hir.Expr) *llvm.Value {
+        const e = self.e;
+        switch (x.data) {
+            .local => |l| return e.locals.get(l).!,
+            .global => |g| return ops.global_address(e, g),
+            .deref => |p| return self.value(p).a.!,
+            .field => |f| return e.field_addr(f.base.ty, self.place_or_temp(f.base), f.index),
+            .payload => |p| return ops.variant_addr(e, p.base.ty, self.place_or_temp(p.base), p.variant, p.checked, x.span),
+            .err_value => |eu| return e.part_addr(eu.ty, self.place_or_temp(eu), 0),
+            .opt_value => |o| return ops.optional_addr(e, o.opt.ty, self.place_or_temp(o.opt), o.checked, hir.is_volatile(o.opt), x.span),
+            .index => |ix| return self.index_place(x, ix),
+            .stmt_expr => |se| {
+                self.block(se.body);
+                if (!self.open()) self.dead();
+                return self.place(se.value.!);
+            },
+            .intrinsic => |it| { // 放在内存里的结果：临时的地址
+                const v = self.intrinsic(x, it);
+                if (e.cat(x.ty) == .aggregate) return v.a.!;
+                const tmp = e.new_slot(x.ty, "tmp");
+                if (self.open()) e.store(tmp, x.ty, v);
+                return tmp;
+            },
+            else => {
+                // 不是位置的值（结构体的临时值上取字段时走到这里）；同一个表达式又回到这里说明 into 和 place 都不认它：编译器的错
+                if (self.materializing == x) #panic("internal error: no way to emit this aggregate expression (a compiler bug)");
+                const outer = self.materializing;
+                self.materializing = x;
+                defer self.materializing = outer;
+                const tmp = e.new_slot(x.ty, "tmp");
+                if (e.cat(x.ty) == .aggregate) self.into(x, tmp) else {
+                    const v = self.value(x);
+                    if (self.open()) e.store(tmp, x.ty, v);
+                }
+                return tmp;
+            },
+        }
+    }
+
+    fn index_place(self: *Body, x: *hir.Expr, ix: hir.Index) *llvm.Value {
+        const e = self.e;
+        const bt = ix.base.ty;
+        switch (bt.data) {
+            .gpu_buffer => |g| {
+                const h = self.value(ix.base).a.!;
+                const i = self.value(ix.index).a.!;
+                if (e.opts.platform.arch != .spirv) return ops.gep1(e, e.mem_type(g.elem), h, i); // AMD：global 里的地址，照普通的指针算
+                // SPIR-V：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32
+                const i32_index = e.api.build_int_cast2(e.b, i, e.int_t(32), 0, "");
+                const p11 = e.api.pointer_type_in_context(e.ctx, 11);
+                return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(h), e.int_t(32) }, &.{ h, i32_index });
+            },
+            .vector => |v| {
+                // 向量的一个分量：第 i 个在 i 倍分量大小的地方；底下不是变量的先放进临时的，SROA 换成 extractelement / insertelement
+                const base = self.place_or_temp(ix.base);
+                const i = self.value(ix.index).a.!;
+                if (ix.checked and e.opts.checks) ops.bounds(e, i, e.usize_const(v.len), x.span);
+                return ops.gep1(e, e.mem_type(v.elem), base, i);
+            },
+            .array => {
+                const base = self.place_or_temp(ix.base);
+                return ops.array_element(e, bt, base, self.value(ix.index).a.!, ix.checked, x.span);
+            },
+            .slice => {
+                const s = self.value(ix.base);
+                const i = self.value(ix.index).a.!;
+                if (ix.checked and e.opts.checks) ops.bounds(e, i, s.b.!, x.span);
+                return ops.gep1(e, e.mem_type(x.ty), s.a.!, i);
+            },
+            else => { // [*]T
+                const p = self.value(ix.base).a.!;
+                return ops.gep1(e, e.mem_type(x.ty), p, self.value(ix.index).a.!);
+            },
+        }
+    }
+
+    // !T 的错误编号（0 是没错）
+    fn err_code_of(self: *Body, eu: *hir.Expr) *llvm.Value {
+        const e = self.e;
+        return switch (e.cat(eu.ty)) {
+            .scalar => self.value(eu).a.!,
+            .pair => self.value(eu).b.!,
+            else => e.read_status(eu.ty, self.place_or_temp(eu), hir.is_volatile(eu)),
+        };
+    }
+
+    // 标量、成对的值（放在内存里的类型给地址，同 emit）
+    fn value(self: *Body, x: *hir.Expr) Val {
+        const e = self.e;
+        switch (x.data) {
+            .int => |v| return .{ .a = e.int_const(e.value_type(x.ty), v) },
+            .float => |v| return .{ .a = float_const(e, x.ty, float_bits(v, x.ty.data.float)) },
+            .float_bits => |bits| return .{ .a = float_const(e, x.ty, bits) },
+            .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), r.to_f64()) },
+            .bool_ => |v| return .{ .a = e.bool_const(v) },
+            .str => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
+            .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
+            .undef => return if (e.cat(x.ty) == .aggregate) .{ .a = e.new_slot(x.ty, "undef") } else ops.poison(e, x.ty),
+            .global => |g| {
+                // 常量在用的地方落地
+                if (g.literal(x.ty)) |init| return self.value(init);
+                return self.load(x);
+            },
+            .local, .field, .deref, .payload, .err_value => return self.load(x),
+            .index => |ix| {
+                if (ix.base.ty.data == .vector and !is_place(ix.base)) { // 向量值的一个分量：debug 档查下标，取出来
+                    const vec = self.value(ix.base).a;
+                    const i = self.value(ix.index).a.!;
+                    if (ix.checked and e.opts.checks) ops.bounds(e, i, e.usize_const(ix.base.ty.data.vector.len), x.span);
+                    return .{ .a = e.api.build_extract_element(e.b, vec, i, "") };
+                }
+                return self.load(x);
+            },
+            .tag_of => |b| return ops.union_tag(e, b.ty, self.place_or_temp(b)),
+            .stmt_expr => |se| {
+                self.block(se.body);
+                if (!self.open()) {
+                    self.dead(); // return / break / continue 当表达式：后面的走不到
+                    return ops.poison(e, x.ty);
+                }
+                if (se.value) |v| return self.emit(v);
+                return .{};
+            },
+            .union_init, .struct_init => return .{ .a = self.place_or_temp(x) },
+            .array_init => |elems| {
+                if (x.ty.data == .vector) return .{ .a = self.vector_init(x, elems) };
+                return .{ .a = self.place_or_temp(x) };
+            },
+            .opt_wrap => |inner| {
+                if (x.ty.data.optional.data == .pointer) return self.value(inner);
+                if (e.cat(x.ty) == .pair) return .{ .a = self.value(inner).a, .b = e.bool_const(true) };
+                return .{ .a = self.place_or_temp(x) };
+            },
+            .opt_none => {
+                if (x.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
+                if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = e.bool_const(false) };
+                return .{ .a = self.place_or_temp(x) };
+            },
+            .opt_has => |o| {
+                if (o.ty.data.optional.data != .pointer and is_place(o)) return .{ .a = e.read_status(o.ty, self.place(o), hir.is_volatile(o)) };
+                return switch (e.cat(o.ty)) {
+                    .scalar => .{ .a = e.api.build_is_not_null(e.b, self.value(o).a, "") },
+                    .pair => .{ .a = self.value(o).b },
+                    else => .{ .a = e.read_status(o.ty, self.place_or_temp(o), hir.is_volatile(o)) },
+                };
+            },
+            .opt_value => |o| {
+                if (e.cat(o.opt.ty) == .aggregate or is_place(x)) return self.load(x);
+                return ops.optional_value(e, self.value(o.opt), o.checked, x.span);
+            },
+            .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
+            .err_wrap_ok => |v| {
+                if (x.ty.data.error_union.payload.data == .void_) {
+                    if (v) |item| _ = self.emit(item);
+                    return .{ .a = e.api.const_int(e.int_t(16), 0, 0) };
+                }
+                if (e.cat(x.ty) == .pair) return .{ .a = self.value(v.!).a, .b = e.api.const_int(e.int_t(16), 0, 0) };
+                return .{ .a = self.place_or_temp(x) };
+            },
+            .err_wrap_err => |code| {
+                if (x.ty.data.error_union.payload.data == .void_) return self.value(code);
+                if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = self.value(code).a };
+                return .{ .a = self.place_or_temp(x) };
+            },
+            .err_is_err => |eu| return .{ .a = e.api.build_i_cmp(e.b, .ne, self.err_code_of(eu), e.api.const_int(e.int_t(16), 0, 0), "") },
+            .err_code => |eu| return .{ .a = self.err_code_of(eu) },
+            .addr_of => |p| return .{ .a = self.place(p) },
+            .len => |b| {
+                if (b.ty.data == .array) {
+                    _ = self.place_or_temp(b); // 要算出下标和地址，但不能为了取长度读整个数组
+                    return .{ .a = e.usize_const(b.ty.data.array.len) };
+                }
+                return .{ .a = self.value(b).b };
+            },
+            .slice => |s| return self.slice(x, s),
+            .call, .iface_call, .call_value => return self.call(x, null),
+            .binary => |bi| {
+                const a = self.value(bi.lhs).a.!;
+                const c = self.value(bi.rhs).a.!;
+                return .{ .a = ops.binop(e, bi.op, x.ty, a, c, bi.rhs.ty, x.span) };
+            },
+            .unary => |u| return .{ .a = ops.unary(e, u.op, x.ty, self.value(u.operand).a.!, x.span) },
+            .compare => |c| {
+                const t = types.scalar_of(c.lhs.ty); // 向量逐个分量比，得 <N x i1>
+                const lhs = self.value(c.lhs);
+                const rhs = self.value(c.rhs);
+                if (t.data == .slice) return .{ .a = ops.str_equal(e, c.op, lhs, rhs) };
+                return .{ .a = ops.scalar_compare(e, c.op, t, lhs.a.!, rhs.a.!) };
+            },
+            .logical => |l| return .{ .a = self.logical(l) },
+            .if_expr => |i| return self.if_value(x, i),
+            .cast => |c| return self.cast(x, c),
+            .make_closure => |m| return .{ .a = e.declare(m.func).func, .b = if (m.ctx) |cx| self.value(cx).a else e.null_ptr() },
+            .fn_ref => |f| { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
+                if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
+                return .{ .a = e.declare(f).func };
+            },
+            .make_iface => |m| return ops.iface_value(e, self.value(m.ptr).a, m.table, m.slots),
+            .size_of => |s| return ops.layout_value(e, s),
+            .enum_name => |v| return ops.enum_name(e, v.ty, self.value(v).a.!),
+            .error_name => |code| return ops.error_text(e, x.ty, self.value(code).a.!),
+            .intrinsic => |it| return self.intrinsic(x, it),
+            .asm => |a| {
+                const al = e.names.allocator();
+                const tys = mem.alloc(al, *Type, a.args.len);
+                const vs = mem.alloc(al, Val, a.args.len);
+                for arg, i in a.args, [0..) {
+                    vs[i] = self.emit(arg);
+                    tys[i] = arg.ty;
+                }
+                return ops.emit_asm(e, a.template, a.constraints, a.side_effects, x.ty, tys, vs);
+            },
+            .expect => |ex| {
+                // 比较的两边检查器存进了隐藏的变量：ok 读它们比，lhs / rhs 再读一遍给失败时打印（不重算子表达式）
+                const ok = self.value(ex.ok).a.!;
+                const lhs: Val = if (ex.lhs) |l| self.value(l) else .{};
+                const rhs: Val = if (ex.rhs) |r| self.value(r) else .{};
+                return .{ .a = ops.emit_assertion(e, x.span, ex.text, ex.kind, ex.op, ok, lhs, rhs) };
+            },
+            .hash => |h| {
+                const input = self.emit(h.a);
+                const other = if (h.b) |rhs| self.value(rhs).a else null;
+                debug.at(e, x.span);
+                return .{ .a = ops.hash_value(e, h.kind, input, other) };
+            },
+            .type_value, .make_type => return ops.poison(e, x.ty), // 只在编译期有：检查挡住了，走不到这里
+        }
+    }
+
+    // 读一个位置（放在内存里的类型给它的地址）
+    fn load(self: *Body, x: *hir.Expr) Val {
+        const e = self.e;
+        const addr = self.place(x);
+        if (e.cat(x.ty) == .aggregate) return .{ .a = addr };
+        return e.load_as(addr, x.ty, hir.is_volatile(x));
+    }
+
+    // .{ … } 当向量：全是常量就是一个常量向量，别的一个个 insertelement
+    fn vector_init(self: *Body, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
+        const e = self.e;
+        const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len);
+        var all_const = true;
+        for el, i in elems, [0..) {
+            xs[i] = self.value(el).a;
+            all_const = all_const and e.api.is_constant(xs[i]) != 0;
+        }
+        if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
+        var v = e.api.get_poison(e.value_type(x.ty));
+        for el, i in xs, [0..) { v = e.api.build_insert_element(e.b, v, el, e.usize_const(i), ""); }
+        return v;
+    }
+
+    fn if_value(self: *Body, x: *hir.Expr, i: hir.IfExpr) Val {
+        const e = self.e;
+        if (e.cat(x.ty) == .aggregate) return .{ .a = self.place_or_temp(x) };
+        const cv = self.value(i.cond).a.!;
+        const then = e.new_block("if.then");
+        const els = e.new_block("if.else");
+        const end = e.new_block("if.end");
+        _ = self.cond_br(cv, then, els, i.cond);
+        var from: [2]?*llvm.BasicBlock = .{ null, null };
+        var vals: [2]Val = .{ .{}, .{} };
+        var n: usize = 0;
+        for side, bb in ([_]*hir.Expr{ i.then, i.otherwise }), ([_]*llvm.BasicBlock{ then, els }) {
+            e.at_end(bb);
+            coverage.count_at(e, side, side.span);
+            const v = self.emit(side);
+            if (!self.open()) { // 走不到后面的一支（return / continue 当表达式）不给值
+                self.go(end);
+                continue;
+            }
+            from[n] = e.api.get_insert_block(e.b);
+            vals[n] = v;
+            n += 1;
+            e.br(end);
+        }
+        e.at_end(end);
+        if (n == 0 or vals[0].a == null) return .{};
+        if (n == 1) return vals[0];
+        var out = Val{ .a = e.phi(e.api.type_of(vals[0].a), &.{ vals[0].a, vals[1].a }, &from) };
+        if (vals[0].b != null) out.b = e.phi(e.api.type_of(vals[0].b), &.{ vals[0].b, vals[1].b }, &from);
+        return out;
+    }
+
+    // and / or：短路
+    fn logical(self: *Body, l: hir.Logical) *llvm.Value {
+        const e = self.e;
+        const a = self.value(l.lhs).a.!;
+        const rhs = e.new_block(if (l.is_and) "and.rhs" else "or.rhs");
+        const end = e.new_block("logic.end");
+        // 短路的那条边（and 的假、or 的真）直接到 end：phi 的来处是它最后跳出的块（开了覆盖率时是插计数的小块）
+        const from = if (l.is_and) self.cond_br(a, rhs, end, l.lhs)[1] else self.cond_br(a, end, rhs, l.lhs)[0];
+        e.at_end(rhs);
+        coverage.count_at(e, l.rhs, l.rhs.span);
+        const c = self.value(l.rhs).a;
+        if (!self.open()) {
+            self.go(end);
+            e.at_end(end);
+            return e.bool_const(!l.is_and);
+        }
+        const rhs_end = e.api.get_insert_block(e.b);
+        e.br(end);
+        e.at_end(end);
+        return e.phi(e.int_t(1), &.{ e.bool_const(!l.is_and), c }, &.{ from, rhs_end });
+    }
+
+    fn slice(self: *Body, x: *hir.Expr, s: hir.SliceOf) Val {
+        const e = self.e;
+        var ptr: *llvm.Value = undefined;
+        var len: ?*llvm.Value = null;
+        var elem: *llvm.Type = undefined;
+        switch (s.base.ty.data) {
+            .array => |a| {
+                ptr = self.place_or_temp(s.base);
+                len = e.usize_const(a.len);
+                elem = e.mem_type(a.elem);
+            },
+            .pointer => |p| { // [*]T：长度不知道，只查 lo <= hi
+                ptr = self.value(s.base).a.!;
+                elem = e.mem_type(p.elem);
+            },
+            else => {
+                const v = self.value(s.base);
+                ptr = v.a.!;
+                len = v.b;
+                elem = e.mem_type(s.base.ty.data.slice.elem);
+            },
+        }
+        const lo = self.value(s.lo).a.!;
+        const hi = if (s.hi) |h| self.value(h).a.! else len.!;
+        return ops.slice_value(e, elem, ptr, len, lo, hi, x.span);
+    }
+
+    fn cast(self: *Body, x: *hir.Expr, c: hir.Cast) Val {
+        const e = self.e;
+        if (e.cat(x.ty) == .aggregate and c.kind != .array_vector) return .{ .a = self.place_or_temp(x) };
+        const v = self.emit(c.value);
+        const from = types.scalar_of(c.value.ty); // 向量按分量的类型转（转换指令逐个分量）
+        const to = types.scalar_of(x.ty);
+        const tt = e.value_type(x.ty);
+        const api = e.api;
+        switch (c.kind) {
+            .int_resize => return ops.resize(e, v, from, to, tt, c.checked, x.span),
+            .int_to_float, .float_to_int, .float_resize => return ops.float_cast(e, v, from, to, tt),
+            .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
+            .int_to_enum => return ops.enum_cast(e, v.a.!, from, to, c.checked, x.span),
+            .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(c.value.ty.data.pointer.elem.data.array.len) },
+            .slice_ptr => return .{ .a = v.a },
+            .closure_ctx => return .{ .a = v.b },
+            .reinterpret => { // decimal / fixed ⇄ 同宽的整数、错误集 → 整数：位一样，LLVM 的类型不一样时 bitcast
+                if (e.cat(x.ty) == .scalar and v.a != null and api.type_of(v.a) != tt) return .{ .a = api.build_bit_cast(e.b, v.a, tt, "") };
+                return v;
+            },
+            .array_vector => { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
+                if (x.ty.data == .vector) return .{ .a = e.load_vector(v.a.!, x.ty, e.align_of(x.ty.data.vector.elem)) };
+                const vf = c.value.ty;
+                const slot = e.new_slot(x.ty, "arr");
+                e.store_vector(slot, vf, v.a.!, e.align_of(vf.data.vector.elem));
+                return .{ .a = slot };
+            },
+            else => return v, // slice_to_const、ptr_cast、const_cast、error_set：表示一样
+        }
+    }
+
+    // ------------------------------------------------------------ 内建
+
+    fn intrinsic(self: *Body, x: *hir.Expr, i: hir.Intrinsic) Val {
+        const e = self.e;
+        if (i.atomic_op()) |op| { // 运行时的实参排在前面，内存序是编译期常量
+            const n = op.arity();
+            var args: [3]Val = undefined;
+            for k in [0..n) { args[k] = self.value(i.args[k]); }
+            return intrinsics.emit_atomic(e, x.span, x.ty, if (n == 0) null else i.args[0].ty, op, args[0..n]);
+        }
+        switch (i.op) {
+            .trap => {
+                intrinsics.trap(e);
+                self.dead();
+                return ops.poison(e, x.ty);
+            },
+            .panic, .panic_error => {
+                const message = self.value(i.args[0]);
+                intrinsics.stop(e, message, i.op == .panic_error, x.span);
+                self.dead();
+                return ops.poison(e, x.ty);
+            },
+            else => {},
+        }
+        const al = e.names.allocator();
+        var n: usize = 0;
+        for k in [0..i.args.len) {
+            if (hir.evaluated_arg(i.op, k, i.args.len)) n += 1;
+        }
+        const vals = mem.alloc(al, Val, n);
+        const tys = mem.alloc(al, *Type, n);
+        const consts = mem.alloc(al, ?i512, n);
+        var j: usize = 0;
+        for arg, k in i.args, [0..) {
+            if (!hir.evaluated_arg(i.op, k, i.args.len)) continue;
+            consts[j] = if (arg.data == .int) arg.data.int else null;
+            vals[j] = self.emit(arg);
+            tys[j] = arg.ty;
+            j += 1;
+        }
+        var call = intrinsics.Call{ .op = i.op, .ty = x.ty, .args = tys, .consts = consts, .span = x.span };
+        if (i.op == .shuffle) {
+            const lanes = i.args[^1].data.array_init;
+            const mask = mem.alloc(al, u32, lanes.len);
+            for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
+            call.mask = mask;
+        }
+        if (i.op == .cpu_supports) call.text = i.args[0].data.str;
+        return intrinsics.emit(e, call, vals);
+    }
+
+    // ------------------------------------------------------------ 调用
+
+    // 直接调、经接口调、调一个值（Fn：函数指针是前一半，上下文是后一半、排在实参前面；*fn 就是函数指针，按 C 的约定调）
+    fn call(self: *Body, x: *hir.Expr, dst: ?*llvm.Value) Val {
+        const e = self.e;
+        debug.at(e, x.span);
+        if (e.dbg) |d| d.call_count += 1;
+        switch (x.data) {
+            .call => |c| {
+                const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
+                const ft = c.callee.ty.!.data.function;
+                if (info.c) |l| return self.c_call(l, ft, info.func, c.args, dst);
+                e.last_call = null;
+                const r = self.call_with(info.ty, info.func, info.sret, ft.ret, c.args, null, dst);
+                if (e.last_call) |ci| e.param_attrs(ci, true, c.callee, info.sret, info.first); // 调用上带着函数的属性
+                return r;
+            },
+            .iface_call => |c| {
+                const v = self.value(c.iface);
+                var sret = false;
+                const fty = e.lower_fn(c.sig.data.function, &sret, null);
+                const fp = ops.iface_method(e, v.b.!, c.slot);
+                return self.call_with(fty, fp, sret, c.sig.data.function.ret, c.args, v.a, dst);
+            },
+            .call_value => |c| {
+                const v = self.value(c.callee);
+                if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
+                    if (cabi.lower(e, c.lowered, false)) |l| return self.c_call(l, c.lowered.data.function, v.a.!, c.args, dst);
+                }
+                var sret = false;
+                const fty = e.lower_fn(c.lowered.data.function, &sret, null);
+                return self.call_with(fty, v.a.!, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
+            },
+            else => unreachable,
+        }
+    }
+
+    fn c_call(self: *Body, l: *const cabi.Lower, ft: types.FnInfo, callee: *llvm.Value, args: []*hir.Expr, dst: ?*llvm.Value) Val {
+        const e = self.e;
+        const vals = mem.alloc(e.names.allocator(), Val, args.len);
+        for a, i in args, [0..) { vals[i] = self.emit(a); }
+        const r = cabi.c_call(e, l, ft, callee, vals, dst);
+        if (ft.ret.data == .noreturn) self.dead();
+        return r;
+    }
+
+    // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
+    fn call_with(self: *Body, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
+        const e = self.e;
+        var args = List(?*llvm.Value).init(e.a);
+        defer args.deinit();
+        var sret: ?*llvm.Value = null;
+        if (has_sret) {
+            sret = dst ?? e.new_slot(ret, "ret");
+            args.push(sret);
+        }
+        if (leading != null) args.push(leading);
+        for a in call_args {
+            switch (e.abi_cat(a.ty)) {
+                .scalar => args.push(self.value(a).a),
+                .pair => {
+                    const v = self.value(a);
+                    args.push(v.a);
+                    args.push(v.b);
+                },
+                .aggregate => { // 参数有 noalias 的约定：调用方拷一份传地址（LLVM 能证明原值没变时去掉拷贝）；成对的值（?i512 这些）整个拷进去
+                    const tmp = e.new_slot(a.ty, "arg");
+                    self.into(a, tmp);
+                    args.push(tmp);
+                },
+                .none => _ = self.emit(a),
+            }
+        }
+        const r = ops.call_ready(e, fty, callee, ret, args.items, sret, dst);
+        if (ret.data == .noreturn) self.dead();
+        return r;
+    }
+};
+
+// 元素就在值里的（数组、向量）：下标取的位置跟着底下的值走；切片、[*]T 的元素在别处，下标总是一个位置
+fn elems_inline(t: *Type) bool {
+    return t.data == .array or t.data == .vector;
+}
+
+// 本来就是一个位置的表达式（读它不用先算进临时的）
+fn is_place(x: *hir.Expr) bool {
+    return switch (x.data) {
+        .local, .global, .deref => true,
+        .field => |f| is_place(f.base),
+        .payload => |p| is_place(p.base),
+        .opt_value => |o| o.opt.ty.data.optional.data != .pointer and is_place(o.opt),
+        .err_value => |eu| is_place(eu),
+        .index => |i| !elems_inline(i.base.ty) or is_place(i.base),
+        else => false,
+    };
+}
+
+// 浮点常量按位模式落地（f16 / bf16 的舍入检查器算好了；f80 / f128 的超出 f64）
+fn float_const(e: *Emitter, t: *Type, bits: u128) *llvm.Value {
+    const width = t.data.float.bits();
+    const ty = e.value_type(t);
+    if (width > 64) return e.const_float_bits(ty, bits);
+    return e.api.const_bit_cast(e.api.const_int(e.int_t(width), bits as u64, 0), ty);
+}
+
+// ---------------------------------------------------------------- 控制流的辅助
+
+fn same_len(e: *Emitter, a: *llvm.Value, b: *llvm.Value, span: Span) void {
+    e.require(e.api.build_i_cmp(e.b, .eq, a, b, ""), || => {
+        const p = e.ptr_t();
+        const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
+        _ = e.call_rt(f, &.{ a, b, e.file_name(span), e.i32_const(e.line(span)) });
+    });
+}
+
+fn err_trace(e: *Emitter, begin: bool, span: Span) void {
+    // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
+    if (!e.opts.checks) return;
+    const p = e.ptr_t();
+    const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
+    e.zext_param(f.func, 0);
+    const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display) });
+    e.zext_arg(call, 0);
+}
+
+fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
+    const kind = "llvm.loop";
+    e.api.set_metadata(br, e.api.get_md_kind_id_in_context(e.ctx, kind.ptr, kind.len as u32), e.api.metadata_as_value(e.ctx, md));
+}
+
+// 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。第 0 个操作数指回自己（先放一个临时的，造好再换）
+fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
+    if (w.unroll == 0 and w.vectorize < 0) return null;
+    const api = e.api;
+    var nodes: [5]?*llvm.Metadata = undefined;
+    var n: usize = 1;
+    if (w.unroll == -1) {
+        nodes[n] = md_pair(e, "llvm.loop.unroll.full", null);
+        n += 1;
+    } else if (w.unroll == 1) {
+        nodes[n] = md_pair(e, "llvm.loop.unroll.disable", null);
+        n += 1;
+    } else if (w.unroll > 1) {
+        nodes[n] = md_pair(e, "llvm.loop.unroll.count", e.i32_const(w.unroll as u32));
+        n += 1;
+    }
+    if (w.vectorize == 0) {
+        nodes[n] = md_pair(e, "llvm.loop.vectorize.width", e.i32_const(1));
+        nodes[n + 1] = md_pair(e, "llvm.loop.interleave.count", e.i32_const(1));
+        n += 2;
+    } else if (w.vectorize == 1) {
+        nodes[n] = md_pair(e, "llvm.loop.vectorize.enable", e.bool_const(true));
+        n += 1;
+        if (w.vector_width != 0) {
+            nodes[n] = md_pair(e, "llvm.loop.vectorize.width", e.i32_const(w.vector_width));
+            n += 1;
+        }
+    }
+    const tmp = api.temporary_md_node(e.ctx, null, 0);
+    nodes[0] = tmp;
+    const md = api.md_node_in_context2(e.ctx, &nodes, n);
+    api.metadata_replace_all_uses_with(tmp, md);
+    return md;
+}
+
+// !{!"名字"} 或 !{!"名字", 值}
+fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
+    var nodes = [_]?*llvm.Metadata{ e.api.md_string_in_context2(e.ctx, name.ptr, name.len), null };
+    if (v != null) nodes[1] = e.api.value_as_metadata(v);
+    return e.api.md_node_in_context2(e.ctx, &nodes, if (v != null) 2 else 1);
+}
+
+fn return_value(e: *Emitter, rt: *Type, v: Val) void {
+    switch (e.abi_cat(rt)) {
+        .scalar => _ = e.api.build_ret(e.b, v.a),
+        .pair => {
+            var agg = e.api.get_poison(e.pair_val_t(rt));
+            agg = e.api.build_insert_value(e.b, agg, v.a, 0, "");
+            agg = e.api.build_insert_value(e.b, agg, v.b, 1, "");
+            _ = e.api.build_ret(e.b, agg);
+        },
+        else => _ = e.api.build_ret_void(e.b),
+    }
+}
+
+// 刚生成的调用（e.last_call）标 musttail，后面紧跟 ret 它的结果；成对的结果拆开的那几条（extractvalue）删掉
+fn finish_tail(e: *Emitter) void {
+    const ci = e.last_call.!;
+    e.api.set_tail_call_kind(ci, .must_tail);
+    const bb = e.api.get_instruction_parent(ci).!;
+    while (e.api.get_last_instruction(bb)) |last| {
+        if (last == ci) break;
+        e.api.instruction_erase_from_parent(last);
+    }
+    e.at_end(bb);
+    if (e.api.get_type_kind(e.api.type_of(ci)) == .void) _ = e.api.build_ret_void(e.b) else _ = e.api.build_ret(e.b, ci);
+}
+
+// switch 的大区间：在默认分支里按顺序比
+const BigRange = struct { bb: *llvm.BasicBlock, r: hir.Range, hint: hir.Hint };
+
+// 分支的 #branch_hint 换成 switch 的权重：同 clang 的 getLikelihoodWeights（likely 2000、不标的 1、unlikely / cold 0）
+fn hint_weight(h: hir.Hint) u32 {
+    return switch (h) {
+        .likely => 2000,
+        .none, .unpredictable => 1,
+        .unlikely, .cold => 0,
+    };
+}
+
+// 调用方准备好目标块，这里只写分支，不生成分支体。小区间展开成常量，大区间仅在常量都没命中时比较上下界
+fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *Type, cases: []const hir.SwitchCase, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint) void {
+    const kt = e.api.type_of(key);
+    const it = types.int_repr(ty);
+    const sg = it != null and it.data.int.is_signed;
+    const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
+    var big = List(BigRange).init(e.a);
+    defer big.deinit();
+    // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
+    var hinted = fallback_hint != .none;
+    for cs in cases { hinted = hinted or cs.hint != .none; }
+    var unpredictable = fallback_hint == .unpredictable;
+    const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
+    var weights = List(u32).init(e.a);
+    defer weights.deinit();
+    weights.push(dflt_w);
+    for cs, i in cases, [0..) {
+        const bb = targets[i];
+        const w = hint_weight(cs.hint);
+        if (cs.hint == .unpredictable) unpredictable = true;
+        for v in cs.values {
+            e.api.add_case(inst, e.int_const(kt, v), bb);
+            weights.push(w);
+        }
+        for name in cs.errors {
+            e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
+            weights.push(w);
+        }
+        for r in cs.ranges {
+            // i512 的闭区间可能横跨整个有符号域，差值回绕为负时一定是大区间
+            const distance = r.hi -% r.lo;
+            if (distance < 0 or distance >= 64) {
+                big.push(.{ .bb, .r, .hint = cs.hint });
+                continue;
+            }
+            var v = r.lo;
+            while (true) {
+                e.api.add_case(inst, e.int_const(kt, v), bb);
+                weights.push(w);
+                if (v == r.hi) break;
+                v += 1;
+            }
+        }
+    }
+    if (hinted) e.branch_weights(inst, weights.items);
+    if (unpredictable) e.mark_unpredictable(inst);
+    if (big.items.len == 0) return;
+    const first = e.new_block("switch.range");
+    e.api.set_successor(inst, 0, first);
+    e.at_end(first);
+    for x, i in big.items, [0..) {
+        const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
+        const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
+        const next = if (i + 1 == big.items.len) dflt else e.new_block("switch.range");
+        const br = e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
+        if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
+        if (next != dflt) e.at_end(next);
+    }
+}
+
+fn missing_case(e: *Emitter, span: Span) void {
+    if (e.opts.checks) e.panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span);
+    _ = e.api.build_unreachable(e.b);
+}

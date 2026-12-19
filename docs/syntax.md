@@ -1268,7 +1268,7 @@ Debug 档在首次返回错误时记录起点。直接写 `return load();`、返
 
 入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
-普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。Debug 输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/bir/error_callback.bsl)。
+普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。Debug 输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/codegen/error_callback.bsl)。
 
 ```text
 error.unavailable
@@ -1556,7 +1556,7 @@ static bs_err geo_demo(bs_Allocator a) {
   把大小和对齐当运行时的参数交给一份不是泛型的本体（`mem.realloc_bytes`、`List` 的 `grow_bytes`）——不再每个类型展开一份。自举的编译器量的：
   泛型实例占机器码的 1/4（1503 KB），`list.grow` 248 份、`mem.try_realloc` 120 份；改了以后机器码少 243 KB（4.1%），函数少 1338 个。
   release 档再开 LLVM 的 MergeFunctions 合并剩下的机器码一样的函数（剩 9 KB）：被合掉的留一个跳过去的入口、符号照旧，调用栈停在合并后的体里时显示留下的那个实例的名字；
-  debug 档不合（调试器里实例的名字、`T` 的类型要对）。自己的后端（目前只出 debug 档）因此也不按 BIR 合并。
+  debug 档不合（调试器里实例的名字、`T` 的类型要对）。
   反射展开的（`std.core.fmt.json` 按字段展开，31 个类型 290 KB）是另一类：每个类型的字段不同，要省得改成按类型生成描述表、一份代码按表走（plan.md 记着）。
 - 实例的函数体用到模板所在模块**不 `pub`** 的函数、全局变量时（自己定的）：它们在自己的 `.c` 里不写 `static`，用到的文件里补一条声明——不进头文件，别的模块的代码照样看不见它们。
 - **泛型类型实例的方法用到才定签名、查体、生成**（第七批，自己定的，同 C++ 类模板的成员函数）：造实例时只定字段，方法登记名字；
@@ -2661,7 +2661,7 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
 
 用户 2026-12-17 定（取代 2026-12-09 加回的 `async` / `await` / `yield`）：语言里没有无栈协程，`async`、`await`、`yield` 不是关键字；协程都是 `std.core.co` 的有栈协程（自己写，切栈在运行时，[std.md](std.md) 第 3.2 节）。
 理由：函数不分同步、异步两种（等 IO 的函数在事件版里就是让出协程，同 Zig 0.17 的 `std.Io` 和它的 fiber 后端），资源照常用 `defer` / `errdefer`、取消就是让出点返回 `error.canceled`，
-调试器里协程的调用栈是完整的（一段独立的栈），编译器和以后自己的后端不用做协程的拆帧。
+调试器里协程的调用栈是完整的（一段独立的栈），编译器不用做协程的拆帧。
 
 ```zig
 import std.core.co;

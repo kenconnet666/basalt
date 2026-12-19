@@ -7,7 +7,6 @@
     "std.sys": { "path": "../../std/sys" },
     "std.thread": { "path": "../../std/thread" },
     "basalt.abi": { "path": "../abi" },
-    "basalt.bir": { "path": "../bir" },
     "basalt.front": { "path": "../front" },
     "basalt.platform": { "path": "../platform" },
   },

@@ -24,7 +24,7 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     return tt.function(ps.items, ret);
 }
 
-// 运行时接口仅允许 self 使用 Self。签名在检查期驻留，生成器和 BIR 验证器都只读。
+// 运行时接口仅允许 self 使用 Self。签名在检查期驻留，生成器只读。
 pub fn iface_slot_sig(w: *World, it: *types.InterfaceInfo, index: usize) *Type {
     const method = it.methods.items[index];
     if (method.slot_sig) |sig| return sig;

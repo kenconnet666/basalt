@@ -103,9 +103,9 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tools\check\components.py') $Core
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check isolated components'
-        python (Join-Path $PSScriptRoot 'tests\bir\compare.py') $Exe
+        python (Join-Path $PSScriptRoot 'tests\codegen\check.py') $Exe
         if ($LASTEXITCODE) { $Failed = 1 }
-        Step 'BIR differential tests'
+        Step 'codegen tests'
         if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'X64') {
             python (Join-Path $PSScriptRoot 'tools\check\hot.py') $Exe
             if ($LASTEXITCODE) { $Failed = 1 }

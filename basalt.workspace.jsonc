@@ -23,7 +23,6 @@
     "selfhost/front",
     "selfhost/pkg",
     "selfhost/cinterop",
-    "selfhost/bir",
     "selfhost/abi",
     "selfhost/link",
     "selfhost/llvm",

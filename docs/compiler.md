@@ -24,11 +24,11 @@ engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
-  bir/         BIR 和自己的后端的对拍：样例程序走 BIR / 自己的 x64 后端和走 LLVM 的结果一样，编译器自己的函数都过 BIR 的校验（compare.py）
+  codegen/     函数体生成的回归（check.py）：样例按 debug、release 编、跑，核对输出、panic 位置、错误追踪、调试器的变量、IR 的要点、模块的增量缓存
 tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，llvm-patches/）、
                check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
-               gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、x64_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
-               ci/（android_run、mac_crash、x64_bisect）、bench/（coroutines：有栈协程的对照程序）
+               gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
+               ci/（android_run、mac_crash）、bench/（coroutines：有栈协程的对照程序）
 editors/       VS Code 和 JetBrains 插件（第九批）
 .github/       GitHub 的 CI（两个平台、交叉编译到别的目标在 QEMU 里跑，plan.md 的“其他操作系统和 CPU 架构”）
 ```
@@ -39,7 +39,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ### 1.1 编译器的包（用户 2026-12-17 定照推荐拆的）
 
 按依赖方向分层，上层只依赖下层（包的 `deps` 写明，别的包经它的 `index.bsl` import：`import basalt.front.types;`）。
-这样“自己的后端不依赖 LLVM”“LLVM、clang 是可选组件”由包的依赖强制保证，不靠自觉；测试按包并行跑。
+这样“前端、检查器不依赖 LLVM”“libclang 是可选组件”由包的依赖强制保证，不靠自觉；测试按包并行跑。
 
 | 包（`selfhost/` 下） | 管什么 | 依赖 |
 |---|---|---|
@@ -48,13 +48,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | `front/` | 装模块（`load`：包、依赖图、import 的落点、按目标挑变体、同文件夹的兄弟）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
 | `pkg/` | 外部包：下载（链接 + 哈希，https 经 std.http / std.tls）、解开（std.compress）、全机器一份的仓库，`basalt add / pack / update / deps / pkgs`；装模块经 `Program.fetcher` 用它，front 不碰网络（2026-12-18 从 front 拆出来） | front |
 | `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
-| `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
-| `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |
-| `mc/` | 各架构的后端共用的目标文件（`object`：ELF / COFF，机器码、重定位、展开信息由后端算好）、随 CPU 变的编号（`machine`：机器号、重定位号、CIE）、调试信息的类型表（`debug`）、CodeView 的类型记录（`codeview`）、后端的外部环境（`env`：符号名、源码位置、错误编号、布局、C 约定的分类）、编译期常量写进数据节（`data`）、一个模块整个由自己的后端出（`unit`：HIR → BIR → 优化，全局变量、入口），各架构经 `backend` 的接口（`Backend`：选指令、@naked 的汇编、C 的转接函数和入口）接进来 | front、platform、abi、bir |
-| `x64/` | 自己的 x86-64 后端：选指令（`select`，宽整数在 `wide`、C 调用在 `ccall`、块的结尾在 `term`）、编码、展开信息（`unwind`：序言算成 CFI 和 UNWIND_INFO），`backend` 是接进 `mc` 的口；`proto/` 是早先验证目标文件写出的原型（调试器的内联帧测试还用它） | bir、abi、mc |
-| `a64/` | 自己的 AArch64 后端（2026-12-18 起，照 x64 的路子）：现在有指令编码（`encode`：后端用到的整数、读写、跳转、标量浮点，标签回填和重定位；测试向量对着 clang，`tools/gen/a64_vectors.py` 生成） | mc |
+| `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边按它生成 | front |
 | `link/` | 自己的链接器（ELF；Windows 的 PE / COFF 和 PDB：`pdb/`；收不了的退回 lld） | 只有 std |
-| `llvm/` | LLVM 的后端（可选组件）：经 llvm-c 生成 IR 和调试信息、C 调用约定的生成（`cabi`）、目标机器和优化管线、覆盖率、SPIR-V | bir、abi、x64 |
+| `llvm/` | 生成：HIR 出 LLVM IR（`emit` 管模块、全局变量和函数的声明，`body` 出函数体，`ops` / `intrinsics` 是运算和内建）、调试信息（`debug`）、C 调用约定的生成（`cabi`）、目标机器和优化管线（`target`）、覆盖率、SPIR-V | abi、front |
 | `driver/` | 构建（`build`、`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
 | `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
 
