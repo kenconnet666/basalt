@@ -1,4 +1,4 @@
-//! memcpy、memmove、memset（x86_64）：rep movsb / stosb。别的架构用 memory.bsl 的
+//! memcpy、memmove、memset（x86_64 的 Linux）：rep movsb / stosb。Windows 的在 memory.windows-x86_64.bsl，别的架构用 memory.bsl 的
 
 // System V 的调用约定：rdi、rsi、rdx，返回值在 rax。rep movsb / stosb：有 ERMS 的 CPU 上大块快，小块也过得去；
 // LLVM 把定长的小拷贝自己展开，调到这里的多是变长的

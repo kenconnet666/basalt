@@ -1,4 +1,5 @@
-//! memcpy、memmove、memset（x86_64 以外的架构；x86_64 的在 memory.x86_64.bsl）。这个模块的函数带 "no-builtins"（运行时的模块）：
+//! memcpy、memmove、memset：不链 C 库时（Linux、Windows）。x86_64 用 rep movsb：memory.linux-x86_64.bsl（System V）、
+//! memory.windows-x86_64.bsl（Win64）。这个模块的函数带 "no-builtins"（运行时的模块）：
 //! 循环不会被换成调它们自己。两边都按 8 字节对齐时一次拷 8 个字节，剩下的逐字节
 
 fn aligned(a: usize, b: usize) bool {
