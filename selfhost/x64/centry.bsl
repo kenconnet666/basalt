@@ -6,7 +6,6 @@
 import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
-import basalt.front.checker.{Span};
 import basalt.front.types.{Type};
 import basalt.abi.cconv;
 import .encode.{Asm, Mem, Reg, Xmm};
@@ -14,6 +13,7 @@ import basalt.mc.object.{Line, Var};
 import .unwind;
 import basalt.mc.env.{Env, Where};
 import basalt.mc.data.{Cx, TestRow, error_cstrings, test_table};
+import basalt.mc.backend.{thunk_body};
 
 // 转接函数编进 env.module，符号名 name（export 的名字，或者 *fn 用的 名字.cfn）
 pub fn c_thunk(arena: *mem.Arena, env0: Env, f: *hir.Function, name: []const u8, global: bool, why: *[]const u8) !void {
@@ -160,20 +160,6 @@ fn same_cell(s: *Sel, a: cconv.Arg, t: *Type, ret: bool) bool {
         },
         else => false,
     };
-}
-
-// 转接函数的 BIR：参数照原样交给 f（basalt 之间的约定；f 是 export 的，调的是 名字.impl），返回它的结果
-fn thunk_body(a: mem.Allocator, f: *hir.Function) ir.Function {
-    const ft = f.ty.!.data.function;
-    var g = ir.Function{ .a, .name = f.symbol, .args = ft.params, .ret = ft.ret };
-    const bb = g.block();
-    const span = Span{};
-    const args = mem.alloc(a, ir.Id, ft.params.len);
-    for p, i in ft.params, [0..) { args[i] = g.put(bb, p, span, .param); }
-    const call = g.put(bb, ft.ret, span, .{ .call = .{ .target = .{ .direct = f }, .sig = f.ty.!, .args } });
-    const end: ir.Term = if (ft.ret.data == .noreturn) .unreachable_ else if (ft.ret.data == .void_) .ret_void else .{ .ret = call };
-    g.finish(bb, span, end);
-    return g;
 }
 
 // 第二步要拷的整块：Win64 按地址传进来的副本（地址存在临时区的第 temp 格）、SysV 按值压在调用方栈上的（第 stack 格起）

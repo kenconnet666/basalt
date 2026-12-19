@@ -5,6 +5,7 @@ import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.types.{Type};
+import basalt.front.checker.{Span};
 import .env.{Env, Where};
 import .data.{Cx, TestRow};
 
@@ -27,3 +28,17 @@ pub const Backend = interface {
     // 测试构建的 C main：测试表、跑测试的运行器
     fn c_test_main(self: *Self, cx: Cx, rows: []const TestRow, bench: bool, where: Where) !void;
 };
+
+// 给 C 调的转接函数的 BIR（各架构的 c_thunk 共用）：参数照原样交给 f（basalt 之间的约定；f 是 export 的，调的是 名字.impl），返回它的结果
+pub fn thunk_body(a: mem.Allocator, f: *hir.Function) ir.Function {
+    const ft = f.ty.!.data.function;
+    var g = ir.Function{ .a, .name = f.symbol, .args = ft.params, .ret = ft.ret };
+    const bb = g.block();
+    const span = Span{};
+    const args = mem.alloc(a, ir.Id, ft.params.len);
+    for p, i in ft.params, [0..) { args[i] = g.put(bb, p, span, .param); }
+    const call = g.put(bb, ft.ret, span, .{ .call = .{ .target = .{ .direct = f }, .sig = f.ty.!, .args } });
+    const end: ir.Term = if (ft.ret.data == .noreturn) .unreachable_ else if (ft.ret.data == .void_) .ret_void else .{ .ret = call };
+    g.finish(bb, span, end);
+    return g;
+}

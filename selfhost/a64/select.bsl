@@ -15,6 +15,7 @@ import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
+import basalt.abi.cconv;
 import basalt.mc.env.{Env};
 import basalt.mc.object.{Line, Frame, cfi_advance};
 import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
@@ -42,6 +43,44 @@ pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Fu
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
     env.module.add(name, global, s.a.bytes(), s.a.relocs.items(), s.frame(), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items() });
+}
+
+// 签名两边传法一样（同 x64/centry.needs_thunk）：每个参数、返回值 C 那边都是直接传的一个标量，和自己收、放的寄存器一样——
+// 自己的约定本来就是 AAPCS64 的寄存器（整数 x0 …、浮点 v0 …），窄的整数收的一方扩展（参数入口、调用的结果都 canon）。
+// 这样的签名不用转接函数（*fn 直接给函数本身），给 C 调的入口也只是“调 名字.impl、返回”
+pub fn plain_c(arena: *mem.Arena, env: Env, sig: *Type) bool {
+    const c = cconv.classify_sig(&env.cconv, sig, false) ?? return false;
+    const ft = sig.data.function;
+    var why: []const u8 = "";
+    var g = ir.Function{ .a = arena.allocator(), .name = "", .args = &.{}, .ret = ft.ret };
+    var s = Sel{ .arena, .env, .f = &g, .a = Asm.init(arena), .why = &why, .panics = arena.list(Panic), .rows = arena.list(Line) };
+    if (!same_cell(&s, c.ret, ft.ret, true)) return false;
+    for p, i in ft.params, [0..) {
+        if (!same_cell(&s, c.args[i], p, false)) return false;
+    }
+    return true;
+}
+
+fn same_cell(s: *Sel, a: cconv.Arg, t: *Type, ret: bool) bool {
+    if (t.data == .void_ or t.data == .noreturn) return ret and a.kind == .ignore;
+    if (a.flatten or a.pad != null or a.inreg) return false;
+    if (a.kind != .direct and (ret or a.kind != .extend)) return false;
+    if (ret and (a.sext or a.zext)) return false; // darwin 上返回的小整数要被调的一方扩展：还不做
+    const k = (s.kind_of(t) catch return false) ?? return false;
+    const part = switch (a.coerce ?? return false) {
+        .one => |p| p,
+        else => return false,
+    };
+    const pointer = t.data == .pointer or (t.data == .optional and t.data.optional.data == .pointer);
+    return switch (part) {
+        .value => |v| v == t and (k == .int or k == .float),
+        .scalar => |sc| switch (sc) {
+            .ptr => pointer,
+            .int => |bits| !pointer and k == .int and (k.int.bits == bits or (k.int.bits == 1 and bits == 8)),
+            .float => |fk| k == .float and t.data == .float and t.data.float == fk,
+        },
+        else => false,
+    };
 }
 
 const Sel = struct {
