@@ -8,7 +8,7 @@ Poly1305 照 poly1305-donna 的 64 位写法：130 位的数拆成 44 + 44 + 42 
 *//
 
 import std.core.mem;
-import .kdf.{timing_safe_eql};
+import ..kdf.{timing_safe_eql};
 
 // 小端的一个 T（从 b 的开头）
 fn le(T: type, b: []const u8) T {
@@ -249,7 +249,7 @@ pub const ChaCha20Poly1305 = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 test "ChaCha20-Poly1305：RFC 8439 的例子（2.5.2 的 Poly1305、2.8.2 的 AEAD），标签或者密文改了一位就解不开" {
     var b: [128]u8 = undefined;

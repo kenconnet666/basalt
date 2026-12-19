@@ -12,7 +12,7 @@ Edwards 曲线的点用扩展坐标 (X:Y:Z:T)；标量模 L 走 mont.bsl。碰�
 *//
 
 import std.core.mem;
-import .sha2.{Sha512};
+import ..hash.sha2.{Sha512};
 import .mont.{Modulus, limbs_le, bytes_le, less};
 
 const Fe = [5]u64;
@@ -463,7 +463,7 @@ pub const Ed25519 = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 fn h32(s: []const u8) [32]u8 {
     var out: [32]u8 = undefined;

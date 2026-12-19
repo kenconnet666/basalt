@@ -25,10 +25,10 @@ import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
 import basalt.syntax.format as formatter;
-import .analysis;
-import .queries;
-import .structure;
-import .completion;
+import ..analysis;
+import ..queries;
+import ..structure;
+import ..completion;
 
 // 请求的记录写进的文件（lsp.Server.trace_to 的 Writer）；打不开就不记
 const TraceFile = struct {

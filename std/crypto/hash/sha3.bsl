@@ -170,7 +170,7 @@ pub const Shake256 = Sponge(VShake256);
 
 // ---------------------------------------------------------------- 测试
 
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 test "SHA-3 / SHAKE：和 hashlib 一样（定长的、挤两次和一次挤完一样）" {
     var b: [128]u8 = undefined;

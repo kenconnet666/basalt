@@ -9,7 +9,7 @@ x86-64-v3 的机器（Haswell / Zen 起）、Apple M1 起和 Neoverse 都有，�
     try Aes128Gcm.decrypt(pt, ct, tag, ad, nonce, key);    // 标签不对是 error.authentication_failed
 *//
 
-import .kdf.{timing_safe_eql};
+import ..kdf.{timing_safe_eql};
 
 const V2 = #Vector(2, u64);
 const V4 = #Vector(4, u32);
@@ -268,7 +268,7 @@ pub const AesGcm(K: type) = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.hash;
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography（OpenSSL）的结果一样，改一位解不开" {
     var b: [128]u8 = undefined;

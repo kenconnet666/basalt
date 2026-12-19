@@ -304,17 +304,7 @@ pub const Evented = struct {
     }
 
     fn futex_wake_local(self: *Evented, addr: *const u32, all: bool) void {
-        var i: usize = 0;
-        while (i < self.waiters.items.len) {
-            if (self.waiters.items[i].addr != addr) {
-                i += 1;
-                continue;
-            }
-            const w = self.waiters.remove(i);
-            self.complete(w.op);
-            if (!all) break;
-        }
-        sync.futex_wake(addr, all); // 不在循环里等的（退回阻塞的做法）
+        sched.wake_waiters(EvOp, &self.waiters, addr, all, |op| => self.complete(op));
     }
 
     // 监听、绑定的套接字交给后端（Windows 接到完成端口上），接不上关掉

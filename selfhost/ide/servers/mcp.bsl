@@ -28,9 +28,9 @@ import basalt.front.checker.{Span};
 import basalt.front.code_index;
 import basalt.front.load;
 import basalt.driver.docgen;
-import .analysis;
-import .queries;
-import .completion;
+import ..analysis;
+import ..queries;
+import ..completion;
 import .mcp_debug.{Debug};
 
 pub const Tools = struct {

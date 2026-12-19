@@ -5,8 +5,6 @@ SHA-1（FIPS 180-4）：只给协议里规定要用它、又不靠它防伪造�
     const d = Sha1.hash("abc");    // [20]u8
 *//
 
-import std.core.mem;
-
 pub const Sha1 = struct {
     pub const digest_len: usize = 20;
     pub const block_len: usize = 64;
@@ -21,23 +19,8 @@ pub const Sha1 = struct {
     }
 
     pub fn update(self: *Sha1, data: []const u8) void {
-        var p = data;
-        self.total += p.len;
-        if (self.buf_len > 0) {
-            const n = #min(64 - self.buf_len, p.len);
-            mem.copy(self.buf[self.buf_len .. self.buf_len + n], p[0..n]);
-            self.buf_len += n;
-            p = p[n..];
-            if (self.buf_len < 64) return;
-            compress(&self.h, &self.buf);
-            self.buf_len = 0;
-        }
-        while (p.len >= 64) {
-            compress(&self.h, p[0..64]);
-            p = p[64..];
-        }
-        mem.copy(self.buf[0..p.len], p);
-        self.buf_len = p.len;
+        self.total += data.len;
+        absorb([5]u32, &self.h, &self.buf, &self.buf_len, data, compress);
     }
 
     pub fn final(self: *Sha1) [20]u8 {

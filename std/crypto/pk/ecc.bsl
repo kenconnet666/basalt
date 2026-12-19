@@ -10,8 +10,8 @@ ECDSA 验签（证书链、TLS 的 ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha3
 *//
 
 import .mont.{Modulus, less};
-import .kdf.{random_bytes, Hmac};
-import .sha2.{Sha256, Sha384};
+import ..kdf.{random_bytes, Hmac};
+import ..hash.sha2.{Sha256, Sha384};
 
 const Fe = [6]u64;
 
@@ -578,7 +578,7 @@ pub const Curve(C: type) = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 // 一条曲线：从固定的秘密推出公钥、和对方（压缩的公钥）做 ECDH、验 OpenSSL 的签名，改了的签名验不过
 fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) !void {

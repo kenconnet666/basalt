@@ -190,7 +190,7 @@ pub const Blake2s256 = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import .kdf.{unhex};
+import ..kdf.{unhex};
 
 test "BLAKE2b / BLAKE2s：和 hashlib 一样（定长的、带密钥的短输出）" {
     var b: [128]u8 = undefined;

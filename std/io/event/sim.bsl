@@ -22,7 +22,6 @@ import std.core.mem;
 import .sched;
 import std.core.time;
 import std.core.co;
-import std.thread.sync;
 import std.core.collections.{List, HashMap, PriorityQueue, RawList};
 import ..fs.{DirEntry, File, Io, LockKind, Op, OpSys, OpenOptions, Stat, no_offset};
 import ..net.{Address, Socket};
@@ -529,17 +528,7 @@ pub const SimIo = struct {
     }
 
     pub fn futex_wake(self: *SimIo, addr: *const u32, all: bool) void {
-        var i: usize = 0;
-        while (i < self.waiters.items.len) {
-            if (self.waiters.items[i].addr != addr) {
-                i += 1;
-                continue;
-            }
-            const w = self.waiters.remove(i);
-            self.wake(w.op);
-            if (!all) break;
-        }
-        sync.futex_wake(addr, all); // 不在模拟里等的
+        sched.wake_waiters(SimOp, &self.waiters, addr, all, |op| => self.wake(op));
     }
 
     pub fn tcp_listen(self: *SimIo, addr: Address) !Socket {

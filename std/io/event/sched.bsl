@@ -6,6 +6,8 @@
 *//
 
 import std.core.co;
+import std.core.collections.{RawList};
+import std.thread.sync;
 import ..fs.{canceled_res, cancelable};
 
 // 就绪队列里的一项：一个有栈协程
@@ -27,6 +29,20 @@ pub const Timer(W: type) = struct {
 
 // 在等 futex 的
 pub const Waiter(W: type) = struct { addr: *const u32, op: *W };
+
+// futex_wake：等 addr 的从 list 里拿掉、交给 wake（all 是假时只叫醒一个）；不在循环里等的照系统的 futex 叫醒（事件版、模拟共用）
+pub fn wake_waiters(W: type, list: *RawList(Waiter(W)), addr: *const u32, all: bool, wake: Fn(*W) void) void {
+    var i: usize = 0;
+    while (i < list.items.len) {
+        if (list.items[i].addr != addr) {
+            i += 1;
+            continue;
+        }
+        wake(list.remove(i).op);
+        if (!all) break;
+    }
+    sync.futex_wake(addr, all);
+}
 
 // 跑就绪的一项：恢复它，做完了（不是主协程的）收掉、live 减一
 pub fn run(r: Ready, main: *co.Fiber, live: *usize) void {

@@ -4,7 +4,7 @@
 import std.core.mem;
 import std.core.io.{BytesWriter};
 import .encode.{Reg};
-import basalt.mc.object.{Frame, SehHandler};
+import basalt.mc.object.{Frame, SehHandler, cfi_advance};
 
 // @naked 的函数的展开信息（assembler.Whole 记下的）：.seh_stackalloc（在哪条指令后面、多少）、.seh_endprologue、.seh_handler 的处理函数（符号号）；
 // .cfi_undefined %rip（展开到这里停）
@@ -38,7 +38,7 @@ pub fn frame(a: mem.Allocator, p: Prologue, epilogue: u32, body: u32, windows: b
     var at_pos: u32 = p.frame_end;
     if (p.saves.len != 0) { // 存的寄存器：在 CFA - (16 + off)（rbx、r12～r15 的 DWARF 编号和硬件编号一样）
         const last = p.saves[p.saves.len - 1].end;
-        advance(&cfi, last - at_pos);
+        cfi_advance(&cfi, last - at_pos);
         at_pos = last;
         for s in p.saves {
             cfi.byte(0x80 | (s.reg as u8)); // DW_CFA_offset
@@ -46,7 +46,7 @@ pub fn frame(a: mem.Allocator, p: Prologue, epilogue: u32, body: u32, windows: b
         }
     }
     // 尾声：弹回 rbp（leave / pop rbp）以后 CFA = rsp + 8
-    advance(&cfi, p.restore - at_pos);
+    cfi_advance(&cfi, p.restore - at_pos);
     cfi.add(&.{ 0x0c, 7, 8 });
     f.cfi = cfi.data();
     return f;
@@ -63,20 +63,6 @@ pub fn naked_frame(a: mem.Allocator, n: NakedUnwind, windows: bool) Frame {
         f.seh = x.data();
     }
     return f;
-}
-
-fn advance(eh: *BytesWriter, delta: u32) void {
-    if (delta < 64) {
-        eh.byte(0x40 | #trunc(u8, delta));
-    } else if (delta < 256) {
-        eh.add(&.{ 0x02, #trunc(u8, delta) }); // advance_loc1
-    } else if (delta < 65536) {
-        eh.byte(0x03); // advance_loc2
-        eh.word(#trunc(u16, delta));
-    } else {
-        eh.byte(0x04);
-        eh.dword(delta);
-    }
 }
 
 fn unwind_info(x: *BytesWriter, p: Prologue) void {

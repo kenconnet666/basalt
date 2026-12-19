@@ -16,7 +16,7 @@ import basalt.front.types;
 import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
 import basalt.mc.env.{Env};
-import basalt.mc.object.{Line, Frame};
+import basalt.mc.object.{Line, Frame, cfi_advance};
 import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
 import .encode;
 
@@ -231,7 +231,7 @@ const Sel = struct {
         cfi.add(&.{ 0x9e, 1 }); // offset x30, 1 * -8
         cfi.byte(0x40 | 1);
         cfi.add(&.{ 0x0c, 29, 16 }); // def_cfa x29, 16
-        advance(&cfi, self.epilogue / 4); // 从第 8 字节到出口的 ldp 以后（出口 + 8）
+        cfi_advance(&cfi, self.epilogue / 4); // 从第 8 字节到出口的 ldp 以后（出口 + 8）
         cfi.add(&.{ 0x0c, 31, 0 }); // def_cfa sp, 0
         return .{ .cfi = cfi.data(), .var_bias = 0, .var_dwarf_reg = 31, .dbg_start = 8 + (if (self.stack != 0) 4 else 0), .epilogue = self.epilogue };
     }
@@ -1036,21 +1036,6 @@ const Sel = struct {
         }
     }
 };
-
-// DW_CFA_advance_loc：往后 units 个代码单位（4 字节）
-fn advance(cfi: *BytesWriter, units: u32) void {
-    if (units < 64) {
-        cfi.byte(0x40 | #trunc(u8, units));
-    } else if (units < 256) {
-        cfi.add(&.{ 0x02, #trunc(u8, units) });
-    } else if (units < 65536) {
-        cfi.byte(0x03);
-        cfi.word(#trunc(u16, units));
-    } else {
-        cfi.byte(0x04);
-        cfi.dword(units);
-    }
-}
 
 // 内存里就是两个 8 字节的（切片、接口、闭包）：成对的值原样读写
 fn two_words(t: *Type) bool {

@@ -13,7 +13,7 @@ Montgomery 运算。签名用私钥的 CRT（模 p、模 q 各算一半再拼）
 *//
 
 import .mont.{Modulus, max_limbs, less};
-import .kdf.{random_bytes};
+import ..kdf.{random_bytes};
 
 pub const RsaPublicKey = struct {
     n: [max_limbs]u64, // 模数，小端的字
@@ -425,8 +425,8 @@ pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPu
 
 // ---------------------------------------------------------------- 测试
 
-import .sha2.{Sha256, Sha384};
-import .kdf.{unhex};
+import ..hash.sha2.{Sha256, Sha384};
+import ..kdf.{unhex};
 
 fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) !void {
     var der: [600]u8 = undefined;

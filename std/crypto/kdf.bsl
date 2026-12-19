@@ -101,7 +101,7 @@ pub fn random_bytes(buf: []u8) void {
 
 // ---------------------------------------------------------------- 测试
 
-import .sha2.{Sha224, Sha256, Sha384, Sha512};
+import .hash.sha2.{Sha224, Sha256, Sha384, Sha512};
 
 // 测试用：十六进制解成字节，放进 buf
 pub fn unhex(buf: []u8, s: []const u8) []u8 {
