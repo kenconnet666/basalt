@@ -1072,7 +1072,7 @@ pub const Program = struct {
         }
         for f in d.files.items {
             // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
-            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
+            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl" or f == "soft_aeabi.bsl")) {
                 const core = self.packages.items[self.std_package as usize].source;
                 if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math"))) continue;
             }
@@ -1120,7 +1120,8 @@ pub const Program = struct {
                 }
                 self.units.items[u].runtime = true;
             }
-            if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 builtins.bsl 自己给 64 位的；wasm 的 128 位走 std 的
+            if (self.bare_runtime == "cortex_m" and !self.aeabi_runtime()) return false; // ARM 的 RTABI 那些：除法、64 位的乘和移位、软浮点
+            if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
         }
         if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
@@ -1618,6 +1619,7 @@ pub const Program = struct {
         if (self.target.os == .windows and !self.native_leaf("crt", "arch.bsl")) return false; // arch.windows-<架构>.bsl
         if (!self.native_leaf("crt", "cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
+        if (self.target.arch == .armv7 and !self.aeabi_runtime()) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
@@ -1677,6 +1679,17 @@ pub const Program = struct {
         abi.standalone = true;
         abi.lazy = true;
         abi.requested = false;
+        return true;
+    }
+
+    // ARM 的运行时 ABI（std.core.math.soft_aeabi：__aeabi_* 的除法、软浮点、转换）：Cortex-M 的裸机、32 位 ARM 的 Linux 不链 C 库时
+    fn aeabi_runtime(self: *Program) bool {
+        const u = self.std_module("core", "math/soft_aeabi.bsl");
+        if (u == no_unit) {
+            self.failure = "can't read std's ARM runtime helpers (std.core.math.soft_aeabi)";
+            return false;
+        }
+        self.units.items[u].runtime = true;
         return true;
     }
 

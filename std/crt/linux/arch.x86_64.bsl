@@ -96,8 +96,8 @@ fn restore_rt() void {
 pub const o_directory: i32 = 0x10000;
 
 // 栈回溯按 .eh_frame 算（unwind.x86_64.bsl）；帧指针链的偏移只有别的架构用
-pub const fp_link: i64 = 0;
-pub const fp_ra: i64 = 8;
+pub const fp_link: isize = 0;
+pub const fp_ra: isize = 8;
 
 // vDSO 里的 clock_gettime
 pub const vdso_clock_gettime: []const u8 = "__vdso_clock_gettime";

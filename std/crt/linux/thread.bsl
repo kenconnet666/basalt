@@ -39,17 +39,17 @@ pub fn current() *Thread {
 const default_stack: usize = 8 << 20;
 const guard: usize = 4096;
 
-export fn pthread_attr_init(attr: *[7]u64) i32 {
+export fn pthread_attr_init(attr: *[7]usize) i32 {
     for i in [0..7) { attr[i] = 0; }
     return 0;
 }
 
-export fn pthread_attr_destroy(attr: *[7]u64) i32 {
+export fn pthread_attr_destroy(attr: *[7]usize) i32 {
     _ = attr;
     return 0;
 }
 
-export fn pthread_attr_setstacksize(attr: *[7]u64, size: usize) i32 {
+export fn pthread_attr_setstacksize(attr: *[7]usize, size: usize) i32 {
     if (size < 16384) return 22; // EINVAL
     attr[0] = size;
     return 0;
@@ -58,7 +58,7 @@ export fn pthread_attr_setstacksize(attr: *[7]u64, size: usize) i32 {
 // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS | PARENT_SETTID | CHILD_CLEARTID
 const thread_flags: usize = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x80000 | 0x100000 | 0x200000;
 
-export fn pthread_create(out: *usize, attr: ?*const [7]u64, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32 {
+export fn pthread_create(out: *usize, attr: ?*const [7]usize, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32 {
     const want = if (attr) |a| (if (a[0] != 0) a[0] else default_stack) else default_stack;
     const stack = align_up(want, 4096);
     const meta = align_up(tls_bytes() + #size_of(Thread) + 16, 4096);

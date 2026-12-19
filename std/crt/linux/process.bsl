@@ -3,6 +3,7 @@
 
 import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
 import .arch.{clone, restorer_addr};
+import .abi;
 import .abi.{KernelAction, SigSet, kernel_action, action_flags, sigset_in, sigset_out, sigset_bytes, sigset_all, sigchld, sig_block, sig_setmask};
 import .mem.{malloc, free};
 
@@ -10,7 +11,7 @@ import .mem.{malloc, free};
 // std 给的 struct sigaction 按 glibc 的通用布局（不链 C 库时各架构都是它）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
 // 内核的按架构（abi.KernelAction）。x86_64 上处理函数返回到 arch 的 restore_rt（调 rt_sigreturn），别的返回到内核给的蹦床（vDSO）
 
-const LibcAction = struct { handler: usize, mask: [16]u64, flags: i32, pad: i32, restorer: usize };
+const LibcAction = struct { handler: usize, mask: abi.LibcSigset, flags: i32, restorer: usize }; // 64 位上 flags 后面自然补 4 字节
 const sa_restorer: u32 = 0x04000000;
 
 export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
@@ -23,7 +24,7 @@ export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
     const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, sigset_bytes, 0, 0);
     if (r < 0) return -1;
     if (old) |o| {
-        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #bit_cast(i32, action_flags(ko)), .pad = 0, .restorer = ko.restorer };
+        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #bit_cast(i32, action_flags(ko)), .restorer = ko.restorer };
         sigset_out(ko.mask, &o.mask);
     }
     return 0;
@@ -196,7 +197,7 @@ export fn ptrace(req: i32, pid: i32, addr: usize, data: usize) i64 {
     return call6(.ptrace, s(req), s(pid), addr, data, 0, 0);
 }
 
-export fn personality(persona: u64) i32 {
+export fn personality(persona: usize) i32 { // unsigned long
     return int(call(.personality, persona, 0, 0));
 }
 
@@ -205,7 +206,7 @@ export fn waitpid(pid: i32, status: ?*anyopaque, options: i32) i32 {
 }
 
 // ---------------------------------------------------------------- posix_spawn
-// posix_spawnattr_t（std 当 [42]u64）：[0] 标志、[1] 进程组。posix_spawn_file_actions_t（[10]u64）：[0] 动作数组、[1] 个数、[2] 容量
+// posix_spawnattr_t（std 给的缓冲区比这大：只用前几个字）：[0] 标志、[1] 进程组。posix_spawn_file_actions_t（[10]usize）：[0] 动作数组、[1] 个数、[2] 容量
 
 const Action = struct { kind: u32, fd: i32, newfd: i32, flags: i32, mode: u32, path: ?[*:0]u8 };
 const act_dup2: u32 = 1;
@@ -213,36 +214,36 @@ const act_open: u32 = 2;
 const act_chdir: u32 = 3;
 const setpgroup: u64 = 2; // POSIX_SPAWN_SETPGROUP
 
-export fn posix_spawnattr_init(attr: *[42]u64) i32 {
+export fn posix_spawnattr_init(attr: *[42]usize) i32 {
     for i in [0..42) { attr[i] = 0; }
     return 0;
 }
 
-export fn posix_spawnattr_destroy(attr: *[42]u64) i32 {
+export fn posix_spawnattr_destroy(attr: *[42]usize) i32 {
     _ = attr;
     return 0;
 }
 
-export fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32 {
-    attr[0] = #bit_cast(u16, flags) as u64;
+export fn posix_spawnattr_setflags(attr: *[42]usize, flags: i16) i32 {
+    attr[0] = #bit_cast(u16, flags) as usize;
     return 0;
 }
 
-export fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32 {
-    attr[1] = #bit_cast(u32, pgroup) as u64;
+export fn posix_spawnattr_setpgroup(attr: *[42]usize, pgroup: i32) i32 {
+    attr[1] = #bit_cast(u32, pgroup) as usize;
     return 0;
 }
 
-export fn posix_spawn_file_actions_init(fa: *[10]u64) i32 {
+export fn posix_spawn_file_actions_init(fa: *[10]usize) i32 {
     for i in [0..10) { fa[i] = 0; }
     return 0;
 }
 
-fn actions(fa: *[10]u64) [*]Action {
+fn actions(fa: *[10]usize) [*]Action {
     return #ptr_from_int([*]Action, fa[0]);
 }
 
-export fn posix_spawn_file_actions_destroy(fa: *[10]u64) i32 {
+export fn posix_spawn_file_actions_destroy(fa: *[10]usize) i32 {
     if (fa[0] != 0) {
         const list = actions(fa);
         for i in [0..fa[1]) {
@@ -256,7 +257,7 @@ export fn posix_spawn_file_actions_destroy(fa: *[10]u64) i32 {
     return 0;
 }
 
-fn add(fa: *[10]u64, a: Action) i32 {
+fn add(fa: *[10]usize, a: Action) i32 {
     if (fa[1] == fa[2]) {
         const cap = if (fa[2] == 0) 4 else fa[2] * 2;
         const fresh = malloc(cap * #size_of(Action)) ?? return 12; // ENOMEM
@@ -281,16 +282,16 @@ fn dup_string(text: [*:0]const u8) ?[*:0]u8 {
     return #ptr_from_int([*:0]u8, #int_from_ptr(out));
 }
 
-export fn posix_spawn_file_actions_adddup2(fa: *[10]u64, fd: i32, newfd: i32) i32 {
+export fn posix_spawn_file_actions_adddup2(fa: *[10]usize, fd: i32, newfd: i32) i32 {
     return add(fa, .{ .kind = act_dup2, .fd = fd, .newfd = newfd, .flags = 0, .mode = 0, .path = null });
 }
 
-export fn posix_spawn_file_actions_addopen(fa: *[10]u64, fd: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
+export fn posix_spawn_file_actions_addopen(fa: *[10]usize, fd: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
     const copy = dup_string(path) ?? return 12;
     return add(fa, .{ .kind = act_open, .fd = fd, .newfd = 0, .flags, .mode, .path = copy });
 }
 
-export fn posix_spawn_file_actions_addchdir_np(fa: *[10]u64, path: [*:0]const u8) i32 {
+export fn posix_spawn_file_actions_addchdir_np(fa: *[10]usize, path: [*:0]const u8) i32 {
     const copy = dup_string(path) ?? return 12;
     return add(fa, .{ .kind = act_chdir, .fd = 0, .newfd = 0, .flags = 0, .mode = 0, .path = copy });
 }
@@ -299,15 +300,15 @@ export fn posix_spawn_file_actions_addchdir_np(fa: *[10]u64, path: [*:0]const u8
 const Spawn = struct {
     file: [*:0]const u8,
     search: bool, // 名字里没有 /：按 PATH 找
-    actions: ?*[10]u64,
-    attr: ?*[42]u64,
+    actions: ?*[10]usize,
+    attr: ?*[42]usize,
     argv: [*]?[*:0]const u8,
     envp: usize, // 环境变量数组的地址（没给是 environ）
     old_mask: SigSet,
     err: i32 = 0, // 子进程走不到 exec 时写的 errno
 };
 
-fn spawn(pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+fn spawn(pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
     const stack_len: usize = 64 * 1024; // 子进程只做几个系统调用、拼 PATH 里的路径
     const stack = map(stack_len) ?? return 11;
     defer unmap(stack, stack_len);
@@ -433,11 +434,11 @@ fn has_slash(file: [*:0]const u8) bool {
     return false;
 }
 
-export fn posix_spawn(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawn(pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
     return spawn(pid, file, false, fa, attr, argv, envp);
 }
 
-export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
     return spawn(pid, file, !has_slash(file), fa, attr, argv, envp);
 }
 

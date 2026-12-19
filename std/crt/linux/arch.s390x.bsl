@@ -102,8 +102,8 @@ pub const vdso_clock_gettime: []const u8 = "__kernel_clock_gettime";
 
 // ---------------------------------------------------------------- 栈回溯（unwind.bsl 顺着 back chain 走：函数都带 "backchain"）
 // 每一帧的 0(r15) 是上一帧的 r15；一个函数存的 r14（返回地址）在它调用方的帧的 112（保存区里 r14 那格）
-pub const fp_link: i64 = 0;
-pub const fp_ra: i64 = 112;
+pub const fp_link: isize = 0;
+pub const fp_ra: isize = 112;
 
 // 入口写成裸的：进来时 r14 是回到调用方的地址，0(r15) 是调用方的调用方的帧
 @naked

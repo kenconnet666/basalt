@@ -5,19 +5,20 @@
 
 import .arch;
 
-const Context = struct { pc: u64 };
+const Context = struct { pc: usize };
 
 const end_of_stack: i32 = 5; // _URC_END_OF_STACK
 
-fn word(at: u64, off: i64) u64 {
-    return #ptr_from_int(*const u64, #bit_cast(u64, #bit_cast(i64, at) + off)).*;
+// 帧记录里的一个字（64 位的 8 字节、32 位的 4 字节）
+fn word(at: usize, off: isize) usize {
+    return #ptr_from_int(*const usize, #bit_cast(usize, #bit_cast(isize, at) + off)).*;
 }
 
-export fn bs_fp_backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, caller_fp: u64, caller_pc: u64) i32 {
+export fn bs_fp_backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, caller_fp: usize, caller_pc: usize) i32 {
     var c = Context{ .pc = caller_pc };
     if (c.pc == 0 or callback(&c, data) != 0) return end_of_stack;
     var fp = caller_fp;
-    while (fp != 0 and fp % 8 == 0) {
+    while (fp != 0 and fp % #size_of(usize) == 0) {
         c.pc = word(fp, arch.fp_ra);
         if (c.pc == 0 or callback(&c, data) != 0) break;
         const up = word(fp, arch.fp_link);
@@ -29,9 +30,9 @@ export fn bs_fp_backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*any
 
 export fn _Unwind_GetIPInfo(c: *Context, before: *i32) usize {
     before.* = 0;
-    return c.pc as usize;
+    return c.pc;
 }
 
 export fn _Unwind_GetIP(c: *Context) usize {
-    return c.pc as usize;
+    return c.pc;
 }

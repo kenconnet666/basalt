@@ -23,12 +23,14 @@ pub fn sigset_one(sig: i32) SigSet {
     return (1 as u64) << ((sig - 1) as u6);
 }
 
-// glibc 的 sigset_t（128 字节）↔ 内核的（前 8 个字节）
-pub fn sigset_in(m: *const [16]u64) SigSet {
+// std 给的 sigset_t（glibc / musl 的：128 字节，按字）↔ 内核的（前 8 个字节）
+pub const LibcSigset = [128 / #size_of(usize)]usize;
+
+pub fn sigset_in(m: *const LibcSigset) SigSet {
     return m[0];
 }
 
-pub fn sigset_out(k: SigSet, m: *[16]u64) void {
+pub fn sigset_out(k: SigSet, m: *LibcSigset) void {
     for i in [0..16) { m[i] = 0; }
     m[0] = k;
 }
@@ -47,4 +49,26 @@ pub fn action_flags(k: KernelAction) u32 {
 // stat：这些架构上内核的 struct stat 就是 std（glibc 的布局）要的，直接写进调用方的
 pub fn fstatat(fd: usize, path: usize, st: usize, flags: usize) isize {
     return raw6(Sys.newfstatat as usize, fd, path, st, flags, 0, 0);
+}
+
+// 带 64 位偏移、时间的系统调用：64 位的架构上直接调（32 位的拆成两个字、换成 time64 的：abi.armv7.bsl）。结果同 raw6（负的是 -errno）
+pub fn lseek(fd: usize, off: i64, whence: usize) i64 {
+    return raw6(Sys.lseek as usize, fd, #bit_cast(usize, off), whence, 0, 0, 0) as i64;
+}
+
+pub fn pread(fd: usize, buf: usize, n: usize, off: i64) isize {
+    return raw6(Sys.pread64 as usize, fd, buf, n, #bit_cast(usize, off), 0, 0);
+}
+
+pub fn pwrite(fd: usize, buf: usize, n: usize, off: i64) isize {
+    return raw6(Sys.pwrite64 as usize, fd, buf, n, #bit_cast(usize, off), 0, 0);
+}
+
+pub fn mmap(addr: usize, len: usize, prot: usize, flags: usize, fd: usize, off: i64) isize {
+    return raw6(Sys.mmap as usize, addr, len, prot, flags, fd, #bit_cast(usize, off));
+}
+
+// req、rem：两个 i64 的 timespec
+pub fn nanosleep(req: usize, rem: usize) isize {
+    return raw6(Sys.nanosleep as usize, req, rem, 0, 0, 0, 0);
 }

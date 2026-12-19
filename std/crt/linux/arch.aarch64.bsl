@@ -82,8 +82,8 @@ pub const o_directory: i32 = 0x4000; // ARM 的和通用的（0x10000）不一�
 
 // ---------------------------------------------------------------- 栈回溯（unwind.bsl 顺着帧指针链走）
 // 帧记录 {上一帧的 x29, 返回地址} 在 x29 指着的地方
-pub const fp_link: i64 = 0;
-pub const fp_ra: i64 = 8;
+pub const fp_link: isize = 0;
+pub const fp_ra: isize = 8;
 
 // 第一帧报的是调 _Unwind_Backtrace 的那个函数里的返回地址（同 libgcc）。导出的函数有没有转接层、本体有没有并进去随优化档变：
 // 入口写成裸的，进来时的 x30 就是回到调用方的地址、x29 是调用方的帧记录，交给 unwind.bsl 的本体
