@@ -15,7 +15,7 @@ import .target as platform;
 
 pub const llvm_windows = "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.ps1 装的自己的包（llvm-mingw 的脚本编的）
 pub const llvm_linux = "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.sh
-pub const llvm_macos = "LLVM-23.1.5-macOS-ARM64"; // tools/toolchain/toolchain.sh 在 macOS 上装的（23.1.7 没出 macOS 的包）
+pub const llvm_macos = "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.sh 在 macOS 上装的
 
 pub const Toolchain = struct {
     clang: []const u8,

@@ -16,12 +16,9 @@ revision=2
 fork_sha=6cbc7d0aeece
 name=basalt-llvm-$llvm_version-$revision # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_linux）
 if [ "$(uname -s)" = Darwin ]; then
-    # macOS 的自己编的包还在 GitHub 上编（toolchain.yml）：编好前先用官方 23.1.5 的包（没出 23.1.7 的 macOS 包；lldb 用包里的，不另装 Python）
-    variant=macos-official
-    name=LLVM-23.1.5-macOS-ARM64
-    package=$name
-    sha256=503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
-    url=https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/$package.tar.zst
+    variant=macos-arm64
+    package=basalt-llvm-$llvm_version-$fork_sha-macos-arm64
+    sha256=facb7433f8b80c99e3ba30811c56622d840b55425b87618b4632114b7aa5c6a8
     sha256_check() { shasum -a 256 -c --status; }
 else
     sha256_check() { sha256sum -c --status; }
@@ -38,7 +35,7 @@ else
     fi
 fi
 
-url=${url:-https://github.com/kenconnet666/llvm-project/releases/download/basalt-$llvm_version-$revision/$package.tar.zst}
+url=https://github.com/kenconnet666/llvm-project/releases/download/basalt-$llvm_version-$revision/$package.tar.zst
 
 root=${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}
 dir=$root/$name

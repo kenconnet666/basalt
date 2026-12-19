@@ -48,15 +48,15 @@
     },
     {
       "name": "macos-debug",
-      "displayName": "macOS debug（Apple Silicon；LLVM 23.1.5 官方包，tools/toolchain/toolchain.sh）",
+      "displayName": "macOS debug（Apple Silicon；自己编的 LLVM 23.1.7 包，tools/toolchain/toolchain.sh）",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/macos-debug",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64/bin/clang++",
-        "CMAKE_C_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64/bin/clang",
-        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64"
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang++",
+        "CMAKE_C_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2"
       }
     },
     {
