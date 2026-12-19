@@ -172,7 +172,7 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 
 ### 系统接口的选择
 
-沿用 [std.md 第 0 节](std.md) 的系统 API 选层原则。自己定的首个比较样例是 Windows 文件操作。现有 [fs_os.windows.bsl](../std/io/fs_os.windows.bsl) 用 `CreateFileW` 和 `FindFirstFileW`，Zig 的 `lib/std/Io/Threaded.zig` 在相应路径直接调 `ntdll.NtCreateFile`、`NtQueryDirectoryFile`。这是可比较的实现，不能据此预设 Basalt 更换接口后一定更快。
+沿用 [std.md 第 0 节](std.md) 的系统 API 选层原则。自己定的首个比较样例是 Windows 文件操作。现有 [fs_os.windows.bsl](../std/io/fs/fs_os.windows.bsl) 用 `CreateFileW` 和 `FindFirstFileW`，Zig 的 `lib/std/Io/Threaded.zig` 在相应路径直接调 `ntdll.NtCreateFile`、`NtQueryDirectoryFile`。这是可比较的实现，不能据此预设 Basalt 更换接口后一定更快。
 
 先拿构建缓存和模块扫描的真实路径，测打开相对路径、枚举大目录、文件不存在和并发创建。核对 Unicode、长路径、重解析点、大小写、共享删除、权限与失败时的句柄释放；区分一次调用变快和整个构建变快。能利用目录句柄或批量返回等能力时，优先在平台层使用它们。直接调用导出接口与硬编码系统调用号是两种做法，后者有版本维护成本。Linux 的 libc、vDSO 和系统调用也按相同标准选择。
 

@@ -6,7 +6,7 @@
 *//
 
 import std.core.co;
-import .fs.{canceled_res, cancelable};
+import ..fs.{canceled_res, cancelable};
 
 // 就绪队列里的一项：一个有栈协程
 pub const Ready = struct {

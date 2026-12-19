@@ -422,7 +422,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
 | `io.SimIo` | 确定性模拟：一个线程上跑协程和任务，时间是虚拟的（都在等时直接跳到最早的计时器），就绪的先后可以按种子打乱，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑（快、每次一样，能进 CI） |
 
-`io.SimIo`（第十五批，`std/io/sim.bsl`，用例 `run/sim_io`；做法自己定的，思路同 FoundationDB 的模拟、TigerBeetle 的 VOPR、Tokio 的 turmoil）：
+`io.SimIo`（第十五批，`std/io/event/sim.bsl`，用例 `run/sim_io`；做法自己定的，思路同 FoundationDB 的模拟、TigerBeetle 的 VOPR、Tokio 的 turmoil）：
 `init(a, .{ .seed, .stack_size, .start_ns })`、`run(f, args)`、`io()`、`now()`、`inject(.{ .op = .write, .path = "log", .after = 2, .times = 1, .err = error.no_space })`。
 `sleep` 挂虚拟的计时器，所有的都在等时时钟跳到最早到期的那个（睡一小时也是一下）；`run` 里 `time.Instant.now()` 读虚拟的时钟（`time.virtual_clock`），
 所以看时间的代码不用改就能在模拟里跑。`.seed` 是 0 时就绪的先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）。
@@ -439,7 +439,7 @@ POSIX 的 `stat` 跟随符号链接，`modified_ns` 在 `i64` 纳秒边界饱和
 POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时释放已经复制的名字并返回相应的 `FsError`，不跟随目录项中的符号链接。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
-第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
+第七批做了的（`std/io/fs/index.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
 核心（调度、计时器、futex 的等待表、常驻线程、别的线程叫醒）在 `evented.bsl`，系统给的异步 IO 在 `evented_os.windows.bsl`（IOCP）/
 `evented_os.posix.bsl`（Linux 的 io_uring；别的 POSIX 系统和起不来时交给常驻线程），经一组 `ev_` 开头的包内函数接上
 （开始一个操作返回 `Start`：交给系统了 / 马上有结果 / 就地做 / 交给常驻线程；做完的经 `ev_next` 交回），以后 macOS 的 kqueue 加成 `.macos` 一份：
@@ -451,14 +451,14 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
   io_uring 起不来（老内核、禁了 io_uring 的容器、qemu-user）时照样能用、不挂住（2026-12-13 改的，用户要“兼容处理不挂住”）：要等的操作都交给常驻线程阻塞地做（在循环的线程上直接做会卡住循环——inotify、管道、套接字的读可能一直等），做完写 eventfd 叫醒，循环在 eventfd 上 `poll` 到计时器到点；不退回 epoll（对普通文件总是就绪，帮不上）。自动的，不用配置；本地和 GitHub 的机器都有 io_uring，`evented.bsl` 的测试块把环换成“没有”跑一遍
 （用户要的是“没有 io_uring 自动降级能用”，不加公共的开关）。
-- 网络的 TCP（`std/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
+- 网络的 TCP（`std/io/net/index.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
 - 取消和超时（用例 `run/cancel`）：`Io.spawn` 返回句柄（事件版是协程、阻塞版是空），`Io.cancel(unit)`；事件版取消时在睡的作废计时器、马上叫醒，
   在等系统的撤掉操作（Windows `CancelIoEx`、Linux `IORING_OP_ASYNC_CANCEL`），等的操作返回 `error.canceled`（`FsError` / `NetError` 加了它，`sleep` 返回 `Canceled!void`），
   已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
   先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
-- 子进程（`std/io/process.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
+- 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
@@ -470,7 +470,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
-- 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
+- 协程用的锁和队列（`std/io/event/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
@@ -478,16 +478,16 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
   Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
-- 文件监视（`std/io/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
+- 文件监视（`std/io/fs/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
   路径相对监视的目录、`/` 分隔）；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
   事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
   已知的问题（2026-12-13 发现）：Windows 的 ReadDirectoryChangesW 只报第一次调它以后的变化，`init` 和第一次 `next` 之间的会丢；
   要改成 `init` 里就挂上第一次（overlapped，Io 的接口加一步），在那以前要紧接着的变化的用 `io.FileCache.watch` 那样建个临时文件确认。
-- 文件系统的缓存（`std/io/file_cache.bsl`，2026-12-13 给常驻的编译器加的）：`io.FileCache` 的 `read` / `stat` / `is_file` / `is_dir` / `read_dir`
+- 文件系统的缓存（`std/io/fs/file_cache.bsl`，2026-12-13 给常驻的编译器加的）：`io.FileCache` 的 `read` / `stat` / `is_file` / `is_dir` / `read_dir`
   结果记下来（读文件按大小和修改时间认，不存在也记），`watch(dir)` 以后 dir 下面没有变化通知就不再碰文件系统（每个目录一个线程等 `io.Watcher`，
   有变化就把这个目录的代数加一）；给出去的内容归缓存，变了以后换下来的旧内容留到 `sweep`。通知是异步的（存盘以后马上读可能还是旧的）。
   `watch` 在目录里建一个临时文件再删掉、等监视报上来才用这个目录（同 watchman 的 cookie；等不到、写不了就照常 stat）。
-- Future 和 select（`std/io/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
+- Future 和 select（`std/io/event/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
   `io.select(io, a, &[_]io.Selectable{ … })` 给先做完的那个的下标。叫醒 select 的计数放在堆上、带引用计数（做完的一方从 Future 上 xchg 到它就持有一份），
   做完的一方不会往已经返回的 select 的栈上写；同一个 Future 同时只能在一个 select 里。
 - 本地的流套接字（用例 `run/net`）：`io.LocalListener.listen(io, path)` / `accept`、`io.LocalStream.connect(io, path)`，读写同 TCP；两个平台都是 AF_UNIX

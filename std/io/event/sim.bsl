@@ -24,6 +24,10 @@ import std.core.time;
 import std.core.co;
 import std.thread.sync;
 import std.core.collections.{List, HashMap, PriorityQueue, RawList};
+import ..fs.{DirEntry, File, Io, LockKind, Op, OpSys, OpenOptions, Stat, no_offset};
+import ..net.{Address, Socket};
+import ..process.{Child, Command};
+import ..fs.{blocking, close_file, do_blocking};
 
 // 在这个线程上跑着的模拟（io.current() 给它）
 threadlocal var running: ?*SimIo = null;

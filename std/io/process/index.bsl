@@ -22,6 +22,10 @@ import std.core.fmt;
 import std.heap;
 import std.core.time;
 import std.core.collections.{List, RawList};
+import ..event.group.{Group};
+import ..fs.{File, Io};
+import ..path.{exe_suffix, list_sep};
+import ..fs.{exists, run_blocking};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };

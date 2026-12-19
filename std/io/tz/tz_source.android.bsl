@@ -3,7 +3,7 @@
 
 import std.core.mem;
 import std.core.time;
-import .fs;
+import ..fs;
 
 const places = [_][]const u8{
     "/apex/com.android.tzdata/etc/tz/tzdata", // Android 10 起：tzdata 的 APEX（能随 Google Play 更新）

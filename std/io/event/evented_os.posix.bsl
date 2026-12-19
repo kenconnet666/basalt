@@ -504,6 +504,12 @@ extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import ..fs.{File, Io, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset};
+import ..net.{Address, Datagram, SockAddr, Socket, UnixAddr};
+import ..process.{Child, Command};
+import ..fs.{blocking, errno, open_file, read_file, run_blocking, sleep_thread, watch_open_path, write_file};
+import ..net.{close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr, unix_sockaddr};
+import ..process.{spawn_child, wait_blocking};
 
 fn add_one(x: u32) u32 {
     return x + 1;
