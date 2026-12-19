@@ -1,4 +1,4 @@
-//! Windows 上不链 C 运行时时和架构有关的（x86_64）：启动时的处理、TLS 目录、栈探测。crt.windows.bsl 调这里；ARM64 的在
+//! Windows 上不链 C 运行时时和架构有关的（x86_64）：启动时的处理、TLS 目录、栈探测。start.windows.bsl 调这里；ARM64 的在
 //! arch.windows-aarch64.bsl，pub 的声明一样。
 
 // 进程入口一开始：引用一下 TLS 目录（_tls_used：链接器按名字把它填进 PE 头，有引用才不会被当成没人用的删掉）；

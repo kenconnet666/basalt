@@ -1623,15 +1623,15 @@ pub const Program = struct {
         if (!self.nocrt) {
             // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
             if (self.hosted_runtime and self.target.arch == .x86_64 and self.target.os == .linux and !self.target.is_musl()) {
-                if (!self.native_leaf("crt", self.crt_path("cpu/cpu_model.bsl", "cpu_model.bsl")) or !self.native_leaf("crt", self.crt_path("cpu/glibc_init.bsl", "glibc/init.bsl"))) return false;
+                if (!self.native_leaf("crt", "cpu/cpu_model.bsl") or !self.native_leaf("crt", "cpu/glibc_init.bsl")) return false;
             }
             return true;
         }
-        if (!self.native_leaf("crt", self.crt_path("start/start.bsl", "crt.bsl"))) return false; // 进程入口：按目标挑 start.windows.bsl 这些
-        if (!self.native_leaf("crt", self.crt_path("libc/common.bsl", "libc.bsl"))) return false;
-        if (!self.native_leaf("crt", self.crt_path("libc/memory.bsl", "memory.bsl"))) return false; // 按目标挑 memory.linux-x86_64.bsl 这些
-        if (self.target.os == .windows and !self.native_leaf("crt", self.crt_path("start/arch.bsl", "arch.bsl"))) return false; // arch.windows-<架构>.bsl
-        if (!self.native_leaf("crt", self.crt_path("cpu/cpu_model.bsl", "cpu_model.bsl"))) return false;
+        if (!self.native_leaf("crt", "start/start.bsl")) return false; // 进程入口：按目标挑 start.windows.bsl 这些
+        if (!self.native_leaf("crt", "libc/common.bsl")) return false;
+        if (!self.native_leaf("crt", "libc/memory.bsl")) return false; // 按目标挑 memory.linux-x86_64.bsl 这些
+        if (self.target.os == .windows and !self.native_leaf("crt", "start/arch.bsl")) return false; // arch.windows-<架构>.bsl
+        if (!self.native_leaf("crt", "cpu/cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
         if (self.target.os == .wasi and !self.nocrt_folder("wasi")) return false;
         if (self.target.arch == .armv7 and !self.aeabi_runtime()) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些
@@ -1658,14 +1658,6 @@ pub const Program = struct {
             }
         }
         return true;
-    }
-
-    // std.crt 2026-12-18 把根下的文件分进了 start/、libc/、cpu/：老的工具链目录（种子换过以前）没有 start/ 时照老的位置读。
-    // 临时：种子换成认新位置的以后（plan 的整理⑤），这个和老的路径一起删掉
-    fn crt_path(self: *Program, new: []const u8, old: []const u8) []const u8 {
-        const id = self.std_package_of("crt", .{});
-        if (id == no_unit) return new;
-        return if (is_file(io.path.join(self.al(), self.packages.items[id].source, "start/start.bsl"))) new else old;
     }
 
     // 不链 C 库时按系统读的那个小 C 库：std/crt/<name>/ 下的全部文件（basalt 写的 read、mmap、pthread_create……）
