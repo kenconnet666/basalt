@@ -5,7 +5,7 @@
 // 现在收：≤ 64 位的整数（含 bool、指针、枚举、错误集）的常量、算术（debug 档查溢出、除以零、移位量，同 x64 的 binary）、比较、
 // f32 / f64 的常量、加减乘除、比较、和整数之间的转换（浮点的槽里是位模式），局部变量和指针的读写、指针和整数之间的转换、
 // 直接调用（AAPCS64：整数的参数、返回值在 x0 …、浮点的在 v0 …，各至多 8 个）、跳转、条件跳转、整数的 switch、返回、
-// 不可达；别的给 error.unsupported、原因在 why（按函数退回 LLVM）
+// 不可达；结构体、数组、联合的值（内存里的样子放在自己的槽里，见 Agg）；别的给 error.unsupported、原因在 why（按函数退回 LLVM）
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, RawList};
@@ -25,10 +25,33 @@ const Int = struct { bits: u32, signed: bool };
 // 成对的值（切片、接口、闭包、载荷是标量的可选值和错误联合）：两格，第二格是长度 / 函数表 / 有没有 / 错误编号；
 // 第一格可以是浮点（fa：载荷是 f32 / f64 的可选值、错误联合）。按 LLVM 拆一等结构体的样子传：两个寄存器（fa 的是 v 和 x）
 const Pair = struct { a: Int, b: Int, fa: ?Fp = null };
-const Kind = union(enum) { int: Int, float: Fp, pair: Pair };
+// 聚合（结构体、数组、联合）：值按它在内存里的样子放在自己的一段槽里（按 8 字节取整，至多 16 对齐）；运算都是读写内存
+// （load_into / store_from / copy_mem）。basalt 之间传的是调用方那份的地址（只读），返回经 x8 给的地址（LLVM 的 sret）
+const Agg = struct { size: u32, align: u32 };
+const Kind = union(enum) { int: Int, float: Fp, pair: Pair, agg: Agg };
 
 fn cells_of(k: Kind) u32 {
-    return if (k == .pair) 2 else 1;
+    return switch (k) {
+        .pair => 2,
+        .agg => |g| (g.size + 7) / 8,
+        else => 1,
+    };
+}
+
+// 能读聚合的值的运算（别的运算碰到聚合退回 LLVM，免得按标量读错）
+fn agg_reads(op: ir.Op) bool {
+    return switch (op) {
+        .store, .slot, .record, .array, .field, .array_item, .array_len, .call, .ref, .freeze, .bind => true,
+        else => false,
+    };
+}
+
+// 能出聚合的值的运算
+fn agg_makes(op: ir.Op) bool {
+    return switch (op) {
+        .load, .record, .array, .field, .array_item, .call, .param, .ref, .freeze, .bind, .poison => true,
+        else => false,
+    };
 }
 const ptr_int = Int{ .bits = 64, .signed = false };
 // panic 的那一路：plain 是 bs_panic(消息, 文件, 行)；index 是 bs_panic_index(下标, 长度, 文件, 行)，下标、长度跳过去以前放在 x16、x17；
@@ -36,6 +59,7 @@ const ptr_int = Int{ .bits = 64, .signed = false };
 const PanicKind = enum { plain, index, slice };
 const Panic = struct { label: Label, kind: PanicKind = .plain, msg: []const u8, span: Span };
 const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
+const edge_temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 }; // 块的边上搬实参用的
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
@@ -98,6 +122,8 @@ const Sel = struct {
     stores: []i32 = &.{}, // .slot（局部变量的存储）：sp + stores[id]
     blocks: []Label = &.{},
     exit: Label = 0,
+    ret_ptr: ?i32 = null, // 返回聚合：调用方给的地址（入口的 x8）存在 sp + ret_ptr
+    scratch: i32 = 0, // 块的参数格数多于临时寄存器时经这一段搬：sp + scratch
     stack: u32 = 0,
     epilogue: u32 = 0,
     last_line: u32 = 0,
@@ -134,20 +160,31 @@ const Sel = struct {
                 return switch ((try self.kind_of(e)) ?? return self.no("a64: optional of void")) {
                     .int => |k| Kind{ .pair = .{ .a = k, .b = flag } },
                     .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = flag, .fa = f } },
-                    .pair => self.no("a64: optional of a pair"),
+                    .pair, .agg => self.no("a64: optional of a pair or an aggregate"),
                 };
             },
+            .struct_ => |st| {
+                if (st.backing) |bk| return self.kind_of(bk); // packed struct：就是它底下的整数
+                return self.agg_of(t);
+            },
+            .array, .union_ => return self.agg_of(t),
             .error_union => |u| {
                 const code = Int{ .bits = 16, .signed = false };
                 if (u.payload.data == .void_) return Kind{ .int = code };
                 return switch ((try self.kind_of(u.payload)) ?? return self.no("a64: error union payload")) {
                     .int => |k| Kind{ .pair = .{ .a = k, .b = code } },
                     .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = code, .fa = f } },
-                    .pair => self.no("a64: error union of a pair"),
+                    .pair, .agg => self.no("a64: error union of a pair or an aggregate"),
                 };
             },
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: type {#tag_name(t.data)}")),
         }
+    }
+
+    fn agg_of(self: *Sel, t: *Type) !?Kind {
+        const al = types.type_align(self.env.layout, t);
+        if (al > 16) return self.no("a64: aggregate aligned to more than 16");
+        return Kind{ .agg = .{ .size = self.size_of(t), .align = al as u32 } };
     }
 
     fn run(self: *Sel, src: *hir.Function, order: []const ir.Id) !void {
@@ -165,11 +202,14 @@ const Sel = struct {
                 else => try self.kind_of(v.ty),
             };
             if (self.kinds[id]) |k| {
+                if (k == .agg and k.agg.align > 8) top = (top + 15) & ~(15 as u32);
                 self.cells[id] = top as i32;
                 top += 8 * cells_of(k);
             }
-            if (v.op == .slot) { // 局部变量的存储：多大都行（聚合的只经地址读写里面的标量），先只认至多 8 对齐的
-                if (types.type_align(self.env.layout, v.ty) > 8) return self.no("a64: local aligned to more than 8");
+            if (v.op == .slot) { // 局部变量的存储：多大都行，至多 16 对齐
+                const la = types.type_align(self.env.layout, v.ty);
+                if (la > 16) return self.no("a64: local aligned to more than 16");
+                if (la > 8) top = (top + 15) & ~(15 as u32);
                 self.stores[id] = top as i32;
                 top += (self.size_of(v.ty) + 7) & ~(7 as u32);
             }
@@ -184,12 +224,36 @@ const Sel = struct {
                 if (op == .address and op.address.base == .slot) continue;
                 ir.value_operands(self.f, id, &ops, al);
                 for o in ops.items {
-                    if (self.kinds[o] == null) return self.no(fmt.alloc_print(al, $"a64: {#tag_name(op)} reads a value without a slot"));
+                    const k = self.kinds[o] ?? return self.no(fmt.alloc_print(al, $"a64: {#tag_name(op)} reads a value without a slot"));
+                    if (k == .agg and !agg_reads(op)) return self.no(fmt.alloc_print(al, $"a64: {#tag_name(op)} of an aggregate"));
                 }
+                if (self.kinds[id]) |k| if (k == .agg and !agg_makes(op)) return self.no(fmt.alloc_print(al, $"a64: {#tag_name(op)} making an aggregate"));
+            }
+            const end = self.f.blocks.items[b].end;
+            switch (end) {
+                .branch => |br| if (self.kinds[br.cond] == null) return self.no("a64: branch on a value without a slot"),
+                .switch_ => |sw| if (self.kinds[sw.subject] == null or self.kinds[sw.subject].! == .agg) return self.no("a64: switch on an aggregate"),
+                else => {},
             }
         }
+        // 块的参数格数多于临时寄存器（聚合）时的暂存：最多的那条边
+        var most: u32 = 0;
+        for b in order {
+            switch (self.f.blocks.items[b].end) {
+                .jump => |e| most = #max(most, self.edge_cells(e)),
+                .branch => |br| most = #max(most, #max(self.edge_cells(br.yes), self.edge_cells(br.no))),
+                else => {},
+            }
+        }
+        if (most > edge_temps.len) {
+            self.scratch = top as i32;
+            top += 8 * most;
+        }
         const ret_ty = src.ty.!.data.function.ret;
-        _ = try self.kind_of(ret_ty);
+        if ((try self.kind_of(ret_ty))) |rk| if (rk == .agg) {
+            self.ret_ptr = top as i32;
+            top += 8;
+        };
         self.stack = (top + 15) & ~(15 as u32);
         if (self.stack > 32752) return self.no("a64: frame larger than 32 KiB");
         self.blocks = mem.alloc(al, Label, self.f.blocks.items.len);
@@ -199,12 +263,17 @@ const Sel = struct {
         self.a.stp(.x29, .x30, .sp, -16, .pre);
         self.a.mov_rr(.x, .x29, .sp);
         if (self.stack != 0) self.adjust_sp(true, self.stack);
-        // 形参：入口块的参数，按顺序在 x0 … x7
+        // 形参：入口块的参数，按顺序在 x0 … x7（返回聚合的地址在 x8）
         self.src = src;
         self.entry = order[0];
+        if (self.ret_ptr) |o| {
+            if (!self.a.store(.x, .x8, .sp, o as i64)) unreachable;
+        }
         const entry = &self.f.blocks.items[order[0]];
         var ni: usize = 0;
         var nf: usize = 0;
+        var aggs = RawList(ir.Id){};
+        defer aggs.deinit(al);
         for id in entry.params.items {
             const k = self.kinds[id] ?? return self.no("a64: parameter without a value"); // void 的形参：C 的约定里不占位置，先不收
             switch (k) {
@@ -236,7 +305,19 @@ const Sel = struct {
                         ni += 2;
                     }
                 },
+                .agg => |g| { // 传的是调用方那份的地址：先存在自己的第一格，整块等寄存器都收完再拷（大的调 memcpy，会冲掉参数寄存器）
+                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer parameters");
+                    if (g.size != 0) {
+                        self.put(id, arg_regs[ni]);
+                        aggs.push(al, id);
+                    }
+                    ni += 1;
+                },
             }
+        }
+        for id in aggs.items {
+            self.get(.x10, id);
+            self.copy_mem(.sp, self.cells[id], .x10, 0, self.kinds[id].!.agg.size);
         }
         for b in order {
             self.a.bind(self.blocks[b]);
@@ -328,6 +409,7 @@ const Sel = struct {
             .int => |i| i,
             .float => self.no("a64: float where an integer is expected"),
             .pair => self.no("a64: pair where an integer is expected"),
+            .agg => self.no("a64: aggregate where an integer is expected"),
         };
     }
 
@@ -459,17 +541,8 @@ const Sel = struct {
                 const init: ?ir.Id = if (x.local.is_param) self.param_value(x.local) else x.init;
                 const size = self.size_of(v.ty);
                 if (init) |i| {
-                    if (self.kinds[i] == null) return self.no("a64: aggregate initial value");
-                    if (self.pair_of(i) != null) {
-                        if (!two_words(v.ty)) return self.no("a64: optional or error union local");
-                        for c in [0..2) {
-                            self.get_cell(.x9, i, c as u32);
-                            self.store_bytes(.x9, .sp, self.stores[id] + 8 * (c as i32), 8);
-                        }
-                    } else {
-                        self.get(.x9, i);
-                        self.store_bytes(.x9, .sp, self.stores[id], size);
-                    }
+                    if (self.kinds[i] == null) return self.no("a64: initial value without a value");
+                    try self.store_from(i, .sp, self.stores[id] as i64);
                 } else if (self.env.checks) {
                     self.a.mov_imm(.x, .x9, 0xAAAAAAAAAAAAAAAA);
                     var off: u32 = 0;
@@ -564,34 +637,55 @@ const Sel = struct {
             },
             .address => |x| try self.address(id, x, v.span),
             .load => |p| {
-                if (self.kinds[id] == null) return self.no("a64: aggregate load");
-                if (self.pair_of(id) != null) {
-                    if (!two_words(v.ty)) return self.no("a64: load of an optional or error union");
-                    self.get(.x10, p);
-                    for c in [0..2) {
-                        if (!self.a.load(.x, .x9, .x10, (c * 8) as i64)) unreachable;
-                        self.put_cell(id, c as u32, .x9);
-                    }
-                    return;
-                }
-                const signed = if (self.kinds[id]) |k| k == .int and k.int.signed else false;
+                if (self.kinds[id] == null) return self.no("a64: load without a value");
                 self.get(.x10, p);
-                self.load_bytes(.x9, .x10, 0, self.size_of(v.ty), signed);
-                self.put(id, .x9);
+                try self.load_into(id, .x10, 0);
             },
             .store => |x| {
-                if (self.pair_of(x.value) != null) {
-                    if (!two_words(self.f.values.items[x.value].ty)) return self.no("a64: store of an optional or error union");
-                    self.get(.x10, x.address);
-                    for c in [0..2) {
-                        self.get_cell(.x9, x.value, c as u32);
-                        if (!self.a.store(.x, .x9, .x10, (c * 8) as i64)) unreachable;
-                    }
-                    return;
-                }
+                if (self.kinds[x.value] == null) return;
                 self.get(.x10, x.address);
-                self.get(.x9, x.value);
-                self.store_bytes(.x9, .x10, 0, self.size_of(self.f.values.items[x.value].ty));
+                try self.store_from(x.value, .x10, 0);
+            },
+            .record => |fields| {
+                const t = v.ty;
+                if (t.data != .struct_ or t.data.struct_.backing != null) return self.no("a64: record of a non-struct");
+                for fv, i in fields, [0..) {
+                    if (self.kinds[fv] == null) continue;
+                    const off = types.field_offset(self.env.layout, t.data.struct_, i);
+                    try self.store_from(fv, .sp, (self.cells[id] as i64) + (off as i64));
+                }
+            },
+            .array => |items| {
+                if (v.ty.data != .array) return self.no("a64: array of a non-array type");
+                const es = self.size_of(v.ty.data.array.elem);
+                for x, i in items, [0..) {
+                    if (self.kinds[x] == null) continue;
+                    try self.store_from(x, .sp, (self.cells[id] as i64) + ((i * es) as i64));
+                }
+            },
+            .field => |x| {
+                const bt = self.f.values.items[x.base].ty;
+                if (self.kinds[x.base].! != .agg or bt.data != .struct_) return self.no("a64: field of a non-struct value");
+                if (self.kinds[id] == null) return;
+                const off = types.field_offset(self.env.layout, bt.data.struct_, x.index);
+                try self.load_into(id, .sp, (self.cells[x.base] as i64) + (off as i64));
+            },
+            .array_item => |x| { // 数组的值里的第 i 个：debug 档查下标
+                const bt = self.f.values.items[x.base].ty;
+                if (self.kinds[x.base].! != .agg or bt.data != .array) return self.no("a64: element of a non-array value");
+                self.addr_into(.x9, .sp, self.cells[x.base] as i64);
+                self.get(.x10, x.index);
+                if (x.checked and self.env.checks) {
+                    self.a.mov_imm(.x, .x17, bt.data.array.len);
+                    self.a.cmp_rr(.x, .x10, .x17);
+                    self.a.mov_rr(.x, .x16, .x10);
+                    const l = self.a.label();
+                    self.panics.push(.{ .label = l, .kind = .index, .msg = "", .span = v.span });
+                    self.a.b_cond(.hs, l);
+                }
+                self.scaled_add(.x9, .x10, self.size_of(bt.data.array.elem));
+                if (self.kinds[id] == null) return;
+                try self.load_into(id, .x9, 0);
             },
             .resize => |x| try self.resize(id, x.value, x.checked, v.span),
             .enum_cast => |x| {
@@ -822,6 +916,86 @@ const Sel = struct {
         self.a.madd(.x, d, i, .x11, d);
     }
 
+    // r = base + off（放不进立即数时经 x16）
+    fn addr_into(self: *Sel, r: Reg, base: Reg, off: i64) void {
+        if (off >= 0 and self.a.add_imm(.x, r, base, off as u64)) return;
+        self.a.mov_imm(.x, .x16, #bit_cast(u64, off));
+        if (base == .sp) {
+            _ = self.a.add_imm(.x, r, .sp, 0);
+            self.a.add_rr(.x, r, r, .x16);
+        } else self.a.add_rr(.x, r, base, .x16);
+    }
+
+    // 拷 size 个字节：dst + doff ← src + soff（先算 x12 = dst + doff，再算 x11 = src + soff：dst 不能是 x11）。
+    // 大的调 memcpy（冲掉 x0 … x18：值都在槽里，这时没有拿着的寄存器）
+    fn copy_mem(self: *Sel, dst: Reg, doff: i64, src: Reg, soff: i64, size: u32) void {
+        if (size == 0) return;
+        self.addr_into(.x12, dst, doff);
+        self.addr_into(.x11, src, soff);
+        if (size > 256) {
+            self.a.mov_rr(.x, .x0, .x12);
+            self.a.mov_rr(.x, .x1, .x11);
+            self.a.mov_imm(.x, .x2, size);
+            self.a.bl_symbol(self.env.module.symbol("memcpy"));
+            return;
+        }
+        var off: u32 = 0;
+        const widths = [_]u32{ 8, 4, 2, 1 };
+        for w in widths {
+            while (off + w <= size) : (off += w) {
+                self.load_bytes(.x9, .x11, off as i32, w, false);
+                self.store_bytes(.x9, .x12, off as i32, w);
+            }
+        }
+    }
+
+    // 内存里 base + off 的一个值读进 id 的槽：标量按大小（有符号的扩展）、两个 8 字节的成对值、聚合整块
+    fn load_into(self: *Sel, id: ir.Id, base: Reg, off: i64) !void {
+        const t = self.f.values.items[id].ty;
+        switch (self.kinds[id] ?? return) {
+            .agg => |g| self.copy_mem(.sp, self.cells[id] as i64, base, off, g.size),
+            .pair => {
+                if (!two_words(t)) return self.no("a64: load of an optional or error union");
+                self.addr_into(.x10, base, off);
+                for c in [0..2) {
+                    if (!self.a.load(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                    self.put_cell(id, c as u32, .x9);
+                }
+            },
+            .int => |ik| {
+                self.addr_into(.x10, base, off);
+                self.load_bytes(.x9, .x10, 0, self.size_of(t), ik.signed);
+                self.put(id, .x9);
+            },
+            .float => {
+                self.addr_into(.x10, base, off);
+                self.load_bytes(.x9, .x10, 0, self.size_of(t), false);
+                self.put(id, .x9);
+            },
+        }
+    }
+
+    // id 的值写到内存里 base + off（base 不能是 x9、x11）
+    fn store_from(self: *Sel, id: ir.Id, base: Reg, off: i64) !void {
+        const t = self.f.values.items[id].ty;
+        switch (self.kinds[id] ?? return) {
+            .agg => |g| self.copy_mem(base, off, .sp, self.cells[id] as i64, g.size),
+            .pair => {
+                if (!two_words(t)) return self.no("a64: store of an optional or error union");
+                self.addr_into(.x10, base, off);
+                for c in [0..2) {
+                    self.get_cell(.x9, id, c as u32);
+                    if (!self.a.store(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                }
+            },
+            .int, .float => {
+                self.addr_into(.x10, base, off);
+                self.get(.x9, id);
+                self.store_bytes(.x9, .x10, 0, self.size_of(t));
+            },
+        }
+    }
+
     fn load_bytes(self: *Sel, rt: Reg, base: Reg, off: i32, size: u32, signed: bool) void {
         const w = Width.of(size);
         const ok = if (signed and size < 8) self.a.load_signed(w, .x, rt, base, off as i64) else self.a.load(w, rt, base, off as i64);
@@ -962,11 +1136,22 @@ const Sel = struct {
         };
         const sig = c.sig.data.function;
         _ = try self.kind_of(sig.ret);
+        if (callee.is_extern) { // C 的约定传聚合不一样（小的拆进寄存器）：还不做
+            for arg in c.args {
+                if (self.kinds[arg] != null and self.kinds[arg].! == .agg) return self.no("a64: aggregate argument to a C function");
+            }
+            if (self.kinds[id] != null and self.kinds[id].! == .agg) return self.no("a64: C function returning an aggregate");
+        }
         var ni: usize = 0;
         var nf: usize = 0;
         for arg in c.args {
             const k = self.kinds[arg] ?? return self.no("a64: argument without a value");
             switch (k) {
+                .agg => { // 传值的地址（调用方的一份：被调的只读）
+                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
+                    self.addr_into(arg_regs[ni], .sp, self.cells[arg] as i64);
+                    ni += 1;
+                },
                 .float => {
                     if (nf == farg_regs.len) return self.no("a64: more than 8 float arguments");
                     self.fget(farg_regs[nf], arg);
@@ -993,8 +1178,10 @@ const Sel = struct {
                 },
             }
         }
+        if (self.kinds[id]) |k| if (k == .agg) self.addr_into(.x8, .sp, self.cells[id] as i64); // 返回聚合：结果直接写进自己的槽
         self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
         if (self.kinds[id]) |k| switch (k) {
+            .agg => {},
             .int => |ik| {
                 self.canon(.x0, ik); // C 的约定只保证低位：按自己的样子扩展
                 self.put(id, .x0);
@@ -1007,9 +1194,40 @@ const Sel = struct {
     // ------------------------------------------------------------ 块的结尾
 
     // 边：实参放进目标块的参数（先都读出来再写：参数之间可能互相是实参），跳过去
+    fn edge_cells(self: *Sel, e: ir.Edge) u32 {
+        var n: u32 = 0;
+        for p in self.f.blocks.items[e.target].params.items {
+            if (self.kinds[p]) |k| n += cells_of(k);
+        }
+        return n;
+    }
+
     fn edge(self: *Sel, e: ir.Edge) !void {
         const params = self.f.blocks.items[e.target].params.items;
-        const temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 };
+        const temps = edge_temps;
+        if (self.edge_cells(e) > temps.len) { // 格数多（聚合）：先都拷进暂存，再拷进参数（参数之间可能互相是实参）
+            var at = self.scratch;
+            for arg, i in e.args, [0..) {
+                const k = self.kinds[params[i]] ?? continue;
+                if (self.kinds[arg] == null) return self.no("a64: block argument without a value");
+                for c in [0..cells_of(k)) {
+                    self.get_cell(.x9, arg, c as u32);
+                    if (!self.a.store(.x, .x9, .sp, at as i64)) unreachable;
+                    at += 8;
+                }
+            }
+            at = self.scratch;
+            for p in params {
+                const k = self.kinds[p] ?? continue;
+                for c in [0..cells_of(k)) {
+                    if (!self.a.load(.x, .x9, .sp, at as i64)) unreachable;
+                    self.put_cell(p, c as u32, .x9);
+                    at += 8;
+                }
+            }
+            self.a.b(self.blocks[e.target]);
+            return;
+        }
         var n: usize = 0;
         for arg, i in e.args, [0..) {
             const k = self.kinds[params[i]] ?? continue; // 没有值的参数（void）不搬
@@ -1055,6 +1273,12 @@ const Sel = struct {
                 self.a.b(self.blocks[sw.otherwise]);
             },
             .ret => |v| {
+                if (self.kinds[v] != null and self.kinds[v].! == .agg) {
+                    if (!self.a.load(.x, .x10, .sp, self.ret_ptr.! as i64)) unreachable;
+                    self.copy_mem(.x10, 0, .sp, self.cells[v] as i64, self.kinds[v].!.agg.size);
+                    self.a.b(self.exit);
+                    return;
+                }
                 if (self.pair_of(v)) |pk| {
                     if (pk.fa) |f| {
                         if (!self.a.fload(f, .v0, .sp, self.cells[v] as i64)) unreachable;
