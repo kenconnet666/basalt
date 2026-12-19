@@ -1111,9 +1111,9 @@ const Sel = struct {
                 self.addr_into(.x9, .sp, self.stores[sl] as i64); // 帧大于 4 KiB 时放不进立即数
             },
             .global => |g| {
-                if (g.is_threadlocal) return self.no("a64: thread-local global");
                 elem = g.ty.!;
-                self.a.address_of(.x9, self.env.module.symbol(self.env.global_name(self.env.ctx, g)), 0);
+                const sym = self.env.module.symbol(self.env.global_name(self.env.ctx, g));
+                if (g.is_threadlocal) self.a.tls_le(.x9, sym) else self.a.address_of(.x9, sym, 0);
             },
             .value => |b| {
                 const t = self.f.values.items[b].ty;

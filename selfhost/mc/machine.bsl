@@ -10,7 +10,7 @@ pub const Machine = enum { x86_64, aarch64 };
 //   tpoff32 是 S + A - TP（Linux 的 local-exec 线程局部变量），secrel32 是相对节开头（Windows 的线程局部变量、调试信息）；
 // AArch64：call26 / jump26 是 BL / B 的 26 位（S + A - P）>> 2，page21 是 ADRP 的页（Page(S + A) - Page(P)），
 //   lo12_add 是 ADD 的低 12 位，lo12_ldst 是读写的低 12 位（再按 scale 右移：log2(宽度)）
-pub const RelocKind = enum { pc32, plt32, abs64, tpoff32, secrel32, call26, jump26, page21, lo12_add, lo12_ldst };
+pub const RelocKind = enum { pc32, plt32, abs64, tpoff32, secrel32, call26, jump26, page21, lo12_add, lo12_ldst, tprel_hi12, tprel_lo12 }; // tprel_*：AArch64 local-exec 的线程局部变量
 pub const Reloc = struct { offset: u32, symbol: u32, kind: RelocKind, addend: i64, scale: u8 = 0 };
 
 pub fn elf_machine(m: Machine) u16 {
@@ -50,6 +50,8 @@ pub fn elf_reloc(m: Machine, r: Reloc) u32 {
                 3 => 286,
                 else => 299, // LDST128
             },
+            .tprel_hi12 => 549, // TLSLE_ADD_TPREL_HI12
+            .tprel_lo12 => 551, // TLSLE_ADD_TPREL_LO12_NC
             else => 0,
         },
     };
