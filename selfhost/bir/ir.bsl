@@ -265,8 +265,14 @@ pub fn term_operands(t: Term, out: *RawList(Id), a: mem.Allocator) void {
 // 普通层的 span 指向局部声明，展开层指向调用点，callee 提供函数名和定义文件。
 pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null };
 pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
-// latch：回到循环开头的那条边带着循环（@unroll / @vectorize 的属性挂在它上面，同老路径的 llvm.loop）
+// latch：回到循环开头的那条边带着循环（每个循环的回边都标；@unroll / @vectorize 的属性挂在它上面，同老路径的 llvm.loop；展开、跳转穿透看它）
 pub const Edge = struct { target: Id, args: []const Id = &.{}, latch: ?*hir.While = null };
+
+// 带循环属性（@unroll / @vectorize）的回边：跳转穿透不穿、展开不动（属性要交给 LLVM 的 loop 元数据）
+pub fn pinned(e: Edge) bool {
+    const w = e.latch ?? return false;
+    return w.unroll != 0 or w.vectorize >= 0;
+}
 // cover：条件的那段源码（--coverage 时两条边各插计数、映射里记分支区域；#unpredictable 的跳转标 !unpredictable）
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge, cover: ?*hir.Expr = null };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。

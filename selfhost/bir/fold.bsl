@@ -1,7 +1,7 @@
 // 常量折叠（release 档，自己的后端在内联以后、跳转穿透以前做）：两边都是常量的整数、bool 运算和比较、一元运算、
 // 不查的类型转换算出来（按结果的位宽回绕，同 release 档的机器码）；x | 0、x << 0、x + 0、x * 1 这类换成 x。
 // 内联进来的按字节拼的读（mem.read 的展开：移位量是 i * 8）、编译期就知道的平台判断（builtin.os == .windows）
-// 折完以后，跳转穿透直接跳过去、选指令把按字节拼的读并成一条。
+// 折完以后，跳转穿透直接跳过去、选指令把按字节拼的读并成一条。刚搭好的结构体、数组（record、array）取字段、常量下标的元素换成那个值。
 // 不折的：查溢出的（结果是 ?T）、除法和取余、饱和、幂、移位量超过位宽的、向量。换成 x 的用 remap.compact 换号
 import std.core.mem;
 import basalt.front.hir;
@@ -113,6 +113,16 @@ const Fold = struct {
                     .bnot => self.set(id, .{ .int = wrap(~x, k) }),
                     else => .none, // neg 在 release 档不查也是回绕，但留给选指令（少见）
                 };
+            },
+            .field => |x| { // 刚搭好的结构体取字段：就是那个字段的值（内联进来的结构体实参、scalarize 拼回来的……）
+                const base = self.f.values.items[self.real(x.base)].op;
+                if (base is .record fs) if (x.index < fs.len) return self.same(id, fs[x.index]);
+                return .none;
+            },
+            .array_item => |x| { // 刚搭好的数组、向量取常量下标的元素（scalarize 拆向量运算时先拼再取）
+                const base = self.f.values.items[self.real(x.base)].op;
+                if (base is .array items) if (self.int(x.index)) |k| if (k >= 0 and k < (items.len as i512)) return self.same(id, items[k as usize]);
+                return .none;
             },
             .resize => |r| {
                 if (r.checked) return .none;

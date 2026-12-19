@@ -659,7 +659,7 @@ const Builder = struct {
 
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
         const body = w.body ?? return error.loop;
-        const attrs: ?*hir.While = if (w.unroll != 0 or w.vectorize >= 0) w else null; // @vectorize(.independent) 的访问组老路径也不生成
+        const attrs: ?*hir.While = w; // 回边都标上循环（属性看 ir.pinned）；@vectorize(.independent) 的访问组老路径也不生成
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len });
         defer _ = self.loops.pop();

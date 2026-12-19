@@ -101,11 +101,11 @@ const Thread = struct {
         const blk = self.passable(p, e) ?? return null;
         switch (blk.end) {
             .jump => |x| {
-                if (x.latch != null or x.target == e.target) return null;
+                if (ir.pinned(x) or x.target == e.target) return null;
                 return .{ .jump = self.subst(blk, e, x) };
             },
             .branch => |br| {
-                if (br.yes.latch != null or br.no.latch != null) return null;
+                if (ir.pinned(br.yes) or ir.pinned(br.no)) return null;
                 const c = arg_of(blk, e, self.alias[br.cond]); // 先顺着 bind 找：条件可能是参数的 bind
                 if (self.known(c)) |v| return .{ .jump = self.subst(blk, e, if (v) br.yes else br.no) };
                 return .{ .branch = .{ .cond = c, .yes = self.subst(blk, e, br.yes), .no = self.subst(blk, e, br.no), .cover = br.cover } };
@@ -119,11 +119,11 @@ const Thread = struct {
         const blk = self.passable(p, e) ?? return null;
         switch (blk.end) {
             .jump => |x| {
-                if (x.latch != null or x.target == e.target) return null;
+                if (ir.pinned(x) or x.target == e.target) return null;
                 return self.subst(blk, e, x);
             },
             .branch => |br| {
-                if (br.yes.latch != null or br.no.latch != null) return null;
+                if (ir.pinned(br.yes) or ir.pinned(br.no)) return null;
                 const v = self.known(arg_of(blk, e, self.alias[br.cond])) ?? return null;
                 return self.subst(blk, e, if (v) br.yes else br.no);
             },
@@ -133,7 +133,7 @@ const Thread = struct {
 
     // e 跳到的块能穿过去时给它：不是入口、不是 p 自己、没有指令，e 不是回边，参数只在它自己的结尾用到
     fn passable(self: Thread, p: Id, e: Edge) ?*const ir.Block {
-        if (e.target == 0 or e.target == p or e.latch != null) return null;
+        if (e.target == 0 or e.target == p or ir.pinned(e)) return null;
         const blk = &self.f.blocks.items[e.target];
         if (blk.body.items.len != 0) return null;
         for x in blk.params.items {
