@@ -111,6 +111,7 @@ pub const Assembler = struct {
             mn = s[0..i];
             ops_text = s[i..].trim();
         }
+        if (try self.x87(mn, ops_text)) return; // x87 的寄存器栈（%st(i)）、fnstsw %ax
         if (mn == "rep" or mn == "repz" or mn == "repe") { // rep 加串操作：整条是固定的编码
             const full = fmt.alloc_print(self.arena.allocator(), $"rep {ops_text}");
             const bytes = fixed(full) ?? return self.fail("unsupported instruction", s);
@@ -126,6 +127,44 @@ pub const Assembler = struct {
             n += 1;
         }
         return self.instruction(mn, ops[0..n], s);
+    }
+
+    // x87：操作数是寄存器栈（%st、%st(i)）的几条，和 fnstsw %ax；认了返回 true（std/crt/libm/x87.bsl 用到的那些）
+    fn x87(self: *Assembler, mn: []const u8, ops_text: []const u8) !bool {
+        if (mn == "fnstsw") {
+            if (ops_text != "%ax") return self.fail("fnstsw only to %ax", mn);
+            self.a.raw(&.{ 0xDF, 0xE0 });
+            return true;
+        }
+        const St = struct { op: []const u8, two: bool, b0: u8, b1: u8 }; // two：写成 %st(i), %st
+        const table = [_]St{
+            .{ .op = "fxch", .two = false, .b0 = 0xD9, .b1 = 0xC8 }, .{ .op = "fstp", .two = false, .b0 = 0xDD, .b1 = 0xD8 },
+            .{ .op = "fld", .two = false, .b0 = 0xD9, .b1 = 0xC0 },  .{ .op = "fadd", .two = true, .b0 = 0xD8, .b1 = 0xC0 },
+            .{ .op = "fsub", .two = true, .b0 = 0xD8, .b1 = 0xE0 },  .{ .op = "fmul", .two = true, .b0 = 0xD8, .b1 = 0xC8 },
+            .{ .op = "fdiv", .two = true, .b0 = 0xD8, .b1 = 0xF0 }, .{ .op = "fucomip", .two = true, .b0 = 0xDF, .b1 = 0xE8 },
+        };
+        for e in table {
+            if (e.op != mn) continue;
+            var src = ops_text;
+            if (e.two) { // %st(i), %st：结果在 st(0)
+                const comma = src.index_of(",") ?? return self.fail("x87 operands", mn);
+                if (src[comma + 1 ..].trim() != "%st" and src[comma + 1 ..].trim() != "%st(0)") return self.fail("x87 destination must be %st", mn);
+                src = src[0..comma].trim();
+            }
+            const i = st_index(src) ?? return self.fail("x87 register", mn);
+            self.a.raw(&.{ e.b0, e.b1 + i });
+            return true;
+        }
+        if (mn == "faddp" or mn == "fmulp") { // faddp %st, %st(i)（不写操作数是 %st(1)）
+            var i: u8 = 1;
+            if (ops_text.len != 0) {
+                const comma = ops_text.index_of(",") ?? return self.fail("x87 operands", mn);
+                i = st_index(ops_text[comma + 1 ..].trim()) ?? return self.fail("x87 register", mn);
+            }
+            self.a.raw(&.{ 0xDE, (if (mn == "faddp") 0xC0 else 0xC8) + i });
+            return true;
+        }
+        return false;
     }
 
     // 整段的汇编的伪指令（见文件开头）
@@ -368,6 +407,8 @@ pub const Assembler = struct {
             switch (op) {
                 .fnstcw => self.a.op_mem(&.{0xD9}, 7, ops[0].mem),
                 .fldcw => self.a.op_mem(&.{0xD9}, 5, ops[0].mem),
+                .fldt => self.a.op_mem(&.{0xDB}, 5, ops[0].mem), // 80 位的读、写
+                .fstpt => self.a.op_mem(&.{0xDB}, 7, ops[0].mem),
                 .stmxcsr => self.a.stmxcsr(ops[0].mem),
                 .ldmxcsr => self.a.ldmxcsr(ops[0].mem),
             }
@@ -592,6 +633,18 @@ fn fixed(mn: []const u8) ?[]const u8 {
         .{ .name = "movsb", .bytes = &.{0xA4} },        .{ .name = "stosb", .bytes = &.{0xAA} },
         .{ .name = "rep movsb", .bytes = &.{ 0xF3, 0xA4 } }, .{ .name = "rep stosb", .bytes = &.{ 0xF3, 0xAA } },
         .{ .name = "rep movsq", .bytes = &.{ 0xF3, 0x48, 0xA5 } }, .{ .name = "rep stosq", .bytes = &.{ 0xF3, 0x48, 0xAB } },
+        // x87（std/crt/libm/x87.bsl）
+        .{ .name = "fsin", .bytes = &.{ 0xD9, 0xFE } },  .{ .name = "fcos", .bytes = &.{ 0xD9, 0xFF } },
+        .{ .name = "fptan", .bytes = &.{ 0xD9, 0xF2 } }, .{ .name = "fpatan", .bytes = &.{ 0xD9, 0xF3 } },
+        .{ .name = "fyl2x", .bytes = &.{ 0xD9, 0xF1 } }, .{ .name = "f2xm1", .bytes = &.{ 0xD9, 0xF0 } },
+        .{ .name = "fscale", .bytes = &.{ 0xD9, 0xFD } }, .{ .name = "frndint", .bytes = &.{ 0xD9, 0xFC } },
+        .{ .name = "fprem", .bytes = &.{ 0xD9, 0xF8 } }, .{ .name = "fprem1", .bytes = &.{ 0xD9, 0xF5 } },
+        .{ .name = "fld1", .bytes = &.{ 0xD9, 0xE8 } },  .{ .name = "fldpi", .bytes = &.{ 0xD9, 0xEB } },
+        .{ .name = "fldln2", .bytes = &.{ 0xD9, 0xED } }, .{ .name = "fldlg2", .bytes = &.{ 0xD9, 0xEC } },
+        .{ .name = "fldl2e", .bytes = &.{ 0xD9, 0xEA } }, .{ .name = "fchs", .bytes = &.{ 0xD9, 0xE0 } },
+        .{ .name = "fabs", .bytes = &.{ 0xD9, 0xE1 } },  .{ .name = "fsqrt", .bytes = &.{ 0xD9, 0xFA } },
+        .{ .name = "fldz", .bytes = &.{ 0xD9, 0xEE } },  .{ .name = "fxam", .bytes = &.{ 0xD9, 0xE5 } },
+        .{ .name = "ftst", .bytes = &.{ 0xD9, 0xE4 } },
     };
     for e in table {
         if (e.name == mn) return e.bytes;
@@ -609,9 +662,18 @@ fn known(base: []const u8) bool {
     return false;
 }
 
-const MemOnly = enum { fnstcw, fldcw, stmxcsr, ldmxcsr };
+const MemOnly = enum { fnstcw, fldcw, stmxcsr, ldmxcsr, fldt, fstpt };
+
+// %st、%st(i) 是寄存器栈的第几个
+fn st_index(s: []const u8) ?u8 {
+    if (s == "%st") return 0;
+    if (s.len == 6 and s.starts_with("%st(") and s[5] == ')' and s[4] >= '0' and s[4] <= '7') return s[4] - '0';
+    return null;
+}
 
 fn mem_only(mn: []const u8) ?MemOnly {
+    if (mn == "fldt") return .fldt;
+    if (mn == "fstpt") return .fstpt;
     if (mn == "fnstcw") return .fnstcw;
     if (mn == "fldcw") return .fldcw;
     if (mn == "stmxcsr") return .stmxcsr;
@@ -913,6 +975,21 @@ test "x64 汇编器：固定的和别的" {
     try #expect(assembles("rep stosb", &.{ 0xf3, 0xaa }));
     try #expect(assembles("fnstcw 4(%rsp)", &.{ 0xd9, 0x7c, 0x24, 0x04 }));
     try #expect(assembles("fldcw 4(%rsp)", &.{ 0xd9, 0x6c, 0x24, 0x04 }));
+    try #expect(assembles("fldt (%rax)", &.{ 0xdb, 0x28 }));
+    try #expect(assembles("fstpt 8(%rdi)", &.{ 0xdb, 0x7f, 0x08 }));
+    try #expect(assembles("fsin", &.{ 0xd9, 0xfe }));
+    try #expect(assembles("fyl2x", &.{ 0xd9, 0xf1 }));
+    try #expect(assembles("fnstsw %ax", &.{ 0xdf, 0xe0 }));
+    try #expect(assembles("fxch %st(1)", &.{ 0xd9, 0xc9 }));
+    try #expect(assembles("fstp %st(1)", &.{ 0xdd, 0xd9 }));
+    try #expect(assembles("fstp %st(0)", &.{ 0xdd, 0xd8 }));
+    try #expect(assembles("fld %st(0)", &.{ 0xd9, 0xc0 }));
+    try #expect(assembles("fadd %st(0), %st", &.{ 0xd8, 0xc0 }));
+    try #expect(assembles("fsub %st(1), %st", &.{ 0xd8, 0xe1 }));
+    try #expect(assembles("faddp", &.{ 0xde, 0xc1 }));
+    try #expect(assembles("fmulp %st, %st(1)", &.{ 0xde, 0xc9 }));
+    try #expect(assembles("fucomip %st(2), %st", &.{ 0xdf, 0xea }));
+    try #expect(assembles("fxam", &.{ 0xd9, 0xe5 }));
     try #expect(assembles("stmxcsr (%rsp)", &.{ 0x0f, 0xae, 0x1c, 0x24 }));
     try #expect(assembles("ldmxcsr 8(%rsp)", &.{ 0x0f, 0xae, 0x54, 0x24, 0x08 }));
     try #expect(assembles("callq *%r12", &.{ 0x41, 0xff, 0xd4 }));

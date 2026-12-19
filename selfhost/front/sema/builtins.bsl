@@ -611,7 +611,8 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 }
                 return error_expr(b, s);
             }
-            if (no_libc and t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {
+            // 不链 C 库时 f80 的 sinl 这些在 std/crt/libm/x87.bsl（x87 的指令）；fmal 没有
+            if (no_libc and t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name == "fma") {
                 rep(b, "S002", arg.span, $"'#{name}' on f80 calls the C library's {name}l, which isn't linked (the program is built without the C library); compute in f64, or link it with \"c\": {{ \"libc\": true }} in package.jsonc");
                 return error_expr(b, s);
             }
