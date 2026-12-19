@@ -719,6 +719,7 @@ const Sel = struct {
                 if (x.checked and self.env.checks) return self.no("a64: checked enum cast");
                 try self.resize(id, x.value, false, v.span);
             },
+            .numeric => |x| try self.numeric(id, x.op, x.args),
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
             .cmp => |x| {
@@ -1074,6 +1075,113 @@ const Sel = struct {
 
     fn store_bytes(self: *Sel, rt: Reg, base: Reg, off: i32, size: u32) void {
         if (!self.a.store(Width.of(size), rt, base, off as i64)) #panic("a64: frame too large");
+    }
+
+    // #ctz / #clz / #pop_count / #min / #max / #abs / #rotl / #rotr / #bit_reverse / #byte_swap（同 x64 的 numeric）：值都是扩好的 64 位，
+    // 只看低 bits 位的先零扩展；浮点的 #sqrt / #abs / #min / #max / #fma（fminnm / fmaxnm：有 NaN 取另一个，-0 比 +0 小，同 llvm.minimumnum）
+    fn numeric(self: *Sel, id: ir.Id, op: hir.Intr, args: []const ir.Id) !void {
+        if (self.float_of(args[0])) |f| {
+            self.fget(.v0, args[0]);
+            switch (op) {
+                .sqrt => self.a.fsqrt(f, .v0, .v0),
+                .abs => self.a.fabs(f, .v0, .v0),
+                .min, .max => {
+                    self.fget(.v1, args[1]);
+                    if (op == .min) self.a.fminnm(f, .v0, .v0, .v1) else self.a.fmaxnm(f, .v0, .v0, .v1);
+                },
+                .fma => {
+                    self.fget(.v1, args[1]);
+                    self.fget(.v2, args[2]);
+                    self.a.fmadd(f, .v0, .v0, .v1, .v2);
+                },
+                else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: float numeric {#tag_name(op)}")),
+            }
+            self.fput(id, .v0);
+            return;
+        }
+        const k = try self.int_of(args[0]);
+        const bits = k.bits;
+        const unsigned = Int{ .bits, .signed = false };
+        self.get(.x9, args[0]);
+        switch (op) {
+            .ctz => { // 第 bits 位置 1：0 的结果是 bits
+                self.canon(.x9, unsigned);
+                if (bits < 64 and !self.a.orr_imm(.x, .x9, .x9, (1 as u64) << #trunc(u6, bits))) unreachable;
+                self.a.rbit(.x, .x9, .x9);
+                self.a.clz(.x, .x9, .x9);
+            },
+            .clz => { // 64 位的 clz 减去高出的 64 - bits 位
+                self.canon(.x9, unsigned);
+                self.a.clz(.x, .x9, .x9);
+                if (bits < 64 and !self.a.sub_imm(.x, .x9, .x9, 64 - bits)) unreachable;
+            },
+            .pop_count => { // 没有 SIMD 的 cnt：按位并行数（SWAR）
+                self.canon(.x9, unsigned);
+                self.a.shift_ri(.x, .lsr, .x10, .x9, 1);
+                if (!self.a.and_imm(.x, .x10, .x10, 0x5555555555555555)) unreachable;
+                self.a.sub_rr(.x, .x9, .x9, .x10);
+                self.a.shift_ri(.x, .lsr, .x10, .x9, 2);
+                if (!self.a.and_imm(.x, .x10, .x10, 0x3333333333333333)) unreachable;
+                if (!self.a.and_imm(.x, .x9, .x9, 0x3333333333333333)) unreachable;
+                self.a.add_rr(.x, .x9, .x9, .x10);
+                self.a.shift_ri(.x, .lsr, .x10, .x9, 4);
+                self.a.add_rr(.x, .x9, .x9, .x10);
+                if (!self.a.and_imm(.x, .x9, .x9, 0x0F0F0F0F0F0F0F0F)) unreachable;
+                self.a.mov_imm(.x, .x10, 0x0101010101010101);
+                self.a.mul(.x, .x9, .x9, .x10);
+                self.a.shift_ri(.x, .lsr, .x9, .x9, 56);
+            },
+            .min, .max => {
+                self.get(.x10, args[1]);
+                self.a.cmp_rr(.x, .x9, .x10);
+                const c: Cond = if (op == .min) (if (k.signed) .lt else .lo) else (if (k.signed) .gt else .hi);
+                self.a.csel(.x, .x9, .x9, .x10, c);
+            },
+            .abs => {
+                if (k.signed) {
+                    self.a.cmp_rr(.x, .x9, .zr);
+                    self.a.csneg(.x, .x9, .x9, .x9, .ge);
+                    self.canon(.x9, k); // 最小的负数取反回绕
+                }
+            },
+            .rotl, .rotr => {
+                self.get(.x10, args[1]);
+                if (bits == 64 or bits == 32) { // 按寄存器的 ror（转的位数按宽度取模）；左转是右转 -n
+                    const sz: encode.Size = if (bits == 64) .x else .w;
+                    if (op == .rotl) self.a.neg(.x, .x10, .x10);
+                    self.a.shift_rr(sz, .ror, .x9, .x9, .x10);
+                    self.canon(.x9, k);
+                } else {
+                    // n % bits；左转 (x << n) | (x >> (bits - n))，右转反过来；n 是 0 时另一边移 bits 位得 0（x 只有 bits 位）
+                    self.canon(.x9, unsigned);
+                    self.a.mov_imm(.x, .x11, bits);
+                    self.a.udiv(.x, .x12, .x10, .x11);
+                    self.a.msub(.x, .x10, .x12, .x11, .x10);
+                    self.a.sub_rr(.x, .x11, .x11, .x10); // bits - n
+                    const first: encode.Shift = if (op == .rotl) .lsl else .lsr;
+                    const second: encode.Shift = if (op == .rotl) .lsr else .lsl;
+                    self.a.shift_rr(.x, first, .x12, .x9, .x10);
+                    self.a.shift_rr(.x, second, .x9, .x9, .x11);
+                    self.a.orr_rr(.x, .x9, .x9, .x12);
+                    self.canon(.x9, k);
+                }
+            },
+            .bit_reverse => { // 64 位倒过来，窄的再右移
+                self.a.rbit(.x, .x9, .x9);
+                if (bits < 64) self.a.shift_ri(.x, .lsr, .x9, .x9, 64 - bits);
+                self.canon(.x9, k);
+            },
+            .byte_swap => {
+                if (bits % 8 != 0) return self.no("a64: byte swap width");
+                if (bits > 8) {
+                    self.a.rev(.x, .x9, .x9);
+                    if (bits < 64) self.a.shift_ri(.x, .lsr, .x9, .x9, 64 - bits);
+                }
+                self.canon(.x9, k);
+            },
+            else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: numeric {#tag_name(op)}")),
+        }
+        self.put(id, .x9); // #ctz 这些的结果是 u32：已经是非负的小数
     }
 
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
