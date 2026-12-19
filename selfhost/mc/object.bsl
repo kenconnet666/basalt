@@ -69,6 +69,21 @@ const Fn = struct { symbol: u32, start: u32, size: u32, frame: Frame, debug: Deb
 pub const SehHandler = struct { at: u32, symbol: u32 };
 pub const Frame = struct { cfi: []const u8 = &.{}, seh: ?[]const u8 = null, seh_handler: ?SehHandler = null, var_bias: i32 = 0, var_dwarf_reg: ?u8 = null, var_cv_reg: u16 = 0, dbg_start: u32 = 0, epilogue: u32 = 0 };
 
+// FDE 的指令里往后挪 units 个代码单位（DW_CFA_advance_loc / loc1 / loc2 / loc4；单位是 CIE 的代码对齐：x86-64 是 1 字节、AArch64 是 4 字节）
+pub fn cfi_advance(cfi: *BytesWriter, units: u32) void {
+    if (units < 64) {
+        cfi.byte(0x40 | #trunc(u8, units));
+    } else if (units < 256) {
+        cfi.add(&.{ 0x02, #trunc(u8, units) });
+    } else if (units < 65536) {
+        cfi.byte(0x03);
+        cfi.word(#trunc(u16, units));
+    } else {
+        cfi.byte(0x04);
+        cfi.dword(units);
+    }
+}
+
 // 行号：从函数开头 offset 起的机器码是 file 的 line 行
 pub const Line = struct { offset: u32, file: []const u8, line: u32 };
 // body：函数体从哪开始（序言、收参数以后；调试器按函数名下断点停在这里，这时形参已经在它的家里了）
