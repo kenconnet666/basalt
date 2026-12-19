@@ -102,6 +102,7 @@ const Sel = struct {
         }
         // 用到的值都得有槽（地址的基址是 .slot 的不算：那是局部变量的存储）
         var ops = RawList(ir.Id){};
+        defer ops.deinit(al);
         for b in order {
             for id in self.f.blocks.items[b].body.items {
                 ops.clear();
