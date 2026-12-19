@@ -38,6 +38,9 @@ import basalt.bir.ir.{cache_version};
 import basalt.mc.object as x64object;
 import basalt.mc.unit as mcunit;
 import basalt.x64.backend as x64backend;
+import basalt.a64.backend as a64backend;
+import basalt.mc.backend.{Backend};
+import basalt.mc.machine.{Machine};
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
 import std.core.collections.{HashMap};
@@ -417,7 +420,7 @@ const Builder = struct {
                 self.on_reload = f.symbol;
             }
         };
-        // 自己的后端：x86_64 的 Linux、Windows 上 debug、release 档都默认走它（own_backend）；release 档要求向量化的循环
+        // 自己的后端：x86_64 的 Linux、Windows 上 debug、release 档都默认走它（own_backend；AArch64 的在做）；release 档要求向量化的循环
         // （@vectorize(.require)）只有 LLVM 做得了，这样的程序整个走 LLVM
         self.x64 = own_backend(opts) and !(opts.release and w.vectorize_required.items.len != 0);
         // LLVM 的 release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
@@ -1090,11 +1093,11 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
     const path = work.w.prog.units.items[unit].path;
     var xarena = mem.Arena.init(work.a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, .x86_64, opts.target.os == .windows);
+    var xmod = x64object.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
     var count: u32 = 0;
     var why: []const u8 = "";
     work.tr.begin(al, "emit x64", "");
-    const done = mcunit.emit(&xarena, work.w, unit, .{ .checks = !opts.release, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches, .optimize = opts.release }, &xmod, x64backend.backend(), &count, &why);
+    const done = mcunit.emit(&xarena, work.w, unit, .{ .checks = !opts.release, .debug = true, .platform = opts.target, .cpu = work.cpu, .benches = opts.benches, .optimize = opts.release }, &xmod, own_backend_of(opts.target), &count, &why);
     work.tr.end();
     done catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
@@ -1112,8 +1115,29 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
 // 自己的后端（toolchain.md 第 3 节的 ⑤⑧）：x86_64 的 Linux、Windows 上 debug、release 档都默认走它（release 档在 BIR 上内联、
 // 跳转穿透、公共子表达式消除；--backend=llvm 换成 LLVM 的 O2 + ThinLTO，留作对拍和性能的参照）；
 // 插桩的（覆盖率、消毒器、模糊测试、PGO）、热重载、再过一遍 O2 的自查、要 LLVM 的优化备注的（--remarks、LSP 的提示）、要看 LLVM 那条路的 IR 的（--emit-llvm、--bir、basalt dump llvm）都要 LLVM 生成全部的函数
+// 有自己的后端的目标：x86_64 的 Linux、Windows；AArch64 的 Linux 还在做（plan ⑨），设了 BASALT_A64 才开
+fn own_target(t: platform.Target) bool {
+    if (t.arch == .x86_64) return t.os == .linux or t.os == .windows;
+    if (t.arch == .aarch64 and t.os == .linux) {
+        const v = (process.env_var(mem.c_allocator(), "BASALT_A64") catch null) ?? return false;
+        mem.free(mem.c_allocator(), v);
+        return true;
+    }
+    return false;
+}
+
+// 这个目标的后端、目标文件的机器
+fn own_backend_of(t: platform.Target) Backend {
+    return if (t.arch == .aarch64) a64backend.backend() else x64backend.backend();
+}
+
+fn own_machine(t: platform.Target) Machine {
+    return if (t.arch == .aarch64) .aarch64 else .x86_64;
+}
+
 fn own_backend(opts: Options) bool {
-    return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and opts.target.arch == .x86_64 and (opts.target.os == .linux or opts.target.os == .windows) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
+    if (opts.target.arch == .aarch64 and opts.release) return false; // AArch64 的还在做（plan ⑨）：release 档按函数混用时 export_all 留下别的系统的死函数，先只开 debug 档
+    return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and own_target(opts.target) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
@@ -1137,8 +1161,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // 自己的后端：收得了的函数机器码进 xmod，LLVM 那边只留声明（emit.define）
     var xarena = mem.Arena.init(a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, .x86_64, opts.target.os == .windows);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .backend = if (work.x64) x64backend.backend() else null, .export_all = work.x64 and opts.release });
+    var xmod = x64object.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .backend = if (work.x64) own_backend_of(opts.target) else null, .export_all = work.x64 and opts.release });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);

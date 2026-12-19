@@ -2,6 +2,9 @@
 {
   "name": "basalt.a64",
   "deps": {
+    "basalt.bir": { "path": "../bir" },
+    "basalt.front": { "path": "../front" },
     "basalt.mc": { "path": "../mc" },
+    "std.diag": { "path": "../../std/diag" },
   },
 }

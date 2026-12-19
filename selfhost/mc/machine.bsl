@@ -69,7 +69,7 @@ pub fn elf_data(m: Machine, k: PlainReloc) u32 {
         .aarch64 => switch (k) {
             .abs64 => 257, // R_AARCH64_ABS64
             .abs32 => 258, // R_AARCH64_ABS32
-            .dtpoff64 => 1028, // R_AARCH64_TLS_DTPREL64
+            .dtpoff64 => 1029, // R_AARCH64_TLS_DTPREL64（0x405）
             .pc32 => 261, // R_AARCH64_PREL32
         },
     };
