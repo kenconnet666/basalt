@@ -474,7 +474,7 @@ const Builder = struct {
         return true;
     }
 
-    // 要 LLVM 生成的模块（不是整个由自己的后端出的）才载：llvm-c 和中间层，目标在不在先报清楚（生成的工作线程各自建自己的 TargetMachine）
+    // 有要生成的模块才载：llvm-c 和中间层，目标在不在先报清楚（生成的工作线程各自建自己的 TargetMachine）
     fn load_llvm(self: *Builder) ?*const emit.Llvm {
         if (self.llvm_lib) |*l| return l;
         self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
@@ -2226,7 +2226,7 @@ fn configure_headers(r: *c_reader_mod.Reader, al: mem.Allocator) ?[]const u8 {
 const no_clang = "the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain/toolchain.ps1 or tools/toolchain/toolchain.sh)";
 
 // 链接才需要驱动。裸机有自己的运行时，热补丁复用已运行程序的符号。
-// 没装 clang 也往下走（clang 是空的）：自己的后端和链接器就够的程序（debug 档、不链 C 库）照样编得出来（toolchain.md 的 ⑦）；
+// 没装 clang 也往下走（clang 是空的）：LLVM 加自己的链接器就够的程序（x86_64 的 Windows、Linux 上不链 C 库的）照样编得出来；
 // 真要起 clang 时（编包里的 C、退回 lld）run_tool、link 再报。musl、Android、macOS、--profile、模糊测试、消毒器离不开它，这里就报
 fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     const dir = toolchain.install_dir(al);

@@ -157,12 +157,12 @@
 | | ⑩ 自己的后端追 LLVM 的 O2 | ❌ | 2026-12-19 停（用户改向后端全靠 LLVM）。停时 Linux 上 15 项基准的几何平均是 LLVM O2 的 3.23 倍（5.5 → 3.23），差距主要在寄存器分配、向量化和指令选择。 |
 | 后端全靠 LLVM | 方向和顺序 | 🟡 | 用户 2026-12-19 定：去掉 BIR 中间层和自己的后端，LLVM 是唯一的机器码后端；上游适当 fork，不 fork 的也自己从源码编，工具链成为一个整体；“需要重编的大目标编一次，只有改上游时才重编”；工具链用 O3 编、基线保守（GitHub CI 和别的用户也用）。步骤照推荐（[toolchain.md](toolchain.md) 第 3 节）。 |
 | | ① 去掉自己的后端 | ✅ | 2026-12-19 合进 master：删了 `selfhost/x64`、`a64`、`mc`，`--backend`、`BASALT_A64` 这些开关和只为它们服务的测试、工具；Windows 用例 336、Linux 350 个过，调试器、组件检查过，第三级和第四级一样。 |
-| | ② HIR 直接出 LLVM IR | 🟡 | `selfhost/llvm/body.bsl`，删 `selfhost/bir`；Windows 用例 336 个、单元测试、`tests/codegen` 过。 |
-| | ③ 链接器 | ⬜ | 统一用进程内的 lld；自己的链接器先留给 debug 档的 x86_64，fork 里修好 lld 在 Windows 上写输出慢以后再定去留。 |
-| | ④ fork 上游 | ⬜ | `kenconnet666/llvm-project` 的 `basalt/<版本>` 分支，`tools/toolchain/llvm-patches/` 的补丁和给上游的 PR 改成提交。 |
-| | ⑤ 整个工具链从源码编 | ⬜ | 一个 CI 工作流按宿主编 LLVM、clang、lld、compiler-rt、libunwind、libc++abi、libc++，Windows 加 mingw-w64；包名按 fork 的提交号、构建选项、宿主定，发过就跳过；`-O3` + ThinLTO，x86_64 按通用基线。 |
+| | ② HIR 直接出 LLVM IR | ✅ | 2026-12-19 合进 master：`selfhost/llvm/body.bsl`，删了 `selfhost/bir`；两个平台全测过、自举两轮一致。顺带补上 BIR 碰巧盖住的两个缺口：crt 的 `fmin` / `fmax`（mips64、s390x、wasm 上 LLVM 会调），armv7 Linux 的 `__gnu_h2f_ieee` / `__gnu_f2h_ieee` 按软浮点约定收发。 |
+| | ③ 链接器 | 🟡 | 统一用进程内的 lld 还是留自己的链接器：2026-12-19 在机器满载时量过 selfhost 的整次构建（缓存全命中）自己的 2.8 s、lld 3.6 s，噪声大，机器空下来再量一次再定；lld 在 Windows 上写输出慢的修正已在 fork 的补丁里。 |
+| | ④ fork 上游 | ✅ | 2026-12-19：`kenconnet666/llvm-project` 的 `basalt/23.x`（`llvmorg-23.1.7` 加 3 个补丁提交，说明里写着原因和对应的上游 PR）。照 Rust / Swift 的规矩：基于上游的 release 分支、上游优先、`cherry-pick -x`。编好的工具链包发在这个 fork 的 releases 上（用户同一天定），`tools/toolchain/llvm-patches/` 在构建改成从 fork 取以后删掉。 |
+| | ⑤ 整个工具链从源码编 | 🟡 | 2026-12-19 在 WSL 里开编：Linux 宿主用 `tools/toolchain/build_llvm.sh`（LLVM、clang、lld、带 Python 的 lldb、compiler-rt、libunwind、libc++abi、libc++，`-O3` + ThinLTO、通用基线、ccache），Windows 宿主用 llvm-mingw 20261202 的脚本、源码换成我们的分支（先编 Linux 上的 llvm-mingw 和 4 个架构的运行时，再 ThinLTO 交叉编 Windows 版，lldb 带 Python）。编好以前照旧用现在装的 llvm-mingw 和 LLVM 官方包（用户同一天定：先用不用重编的版本继续，编出来再换）。另出只含工具的 x86-64-v4 包，`toolchain.ps1` / `.sh` 按 CPU 自动挑（用户要的）。 |
 | | ⑥ 能进程内的都进程内 | ⬜ | 常驻进程里直接调 clang 和 lld，不起子进程。 |
-| | ⑦ 编译器本体的 CPU 档 | ⬜ | 编译器本体现在跟着默认档按 x86-64-v3 编，发布出去以前定在通用基线（GitHub CI 和别的用户的老机器）。 |
+| | ⑦ 编译器本体的 CPU 档 | 🟡 | 2026-12-19：`build.ps1 -Cpu` / `build.sh --cpu=` 按档编编译器本体（`-Cpu x86-64` 验过）；种子出通用基线和 x86-64-v4 两份，`seed.ps1` / `.sh` 下载时有 AVX-512 就挑 v4（用户要的，GitHub CI 的机器每次可能不一样）。新工具链换上以后发新种子。 |
 | | ⑧ 其他平台 | ⬜ | Windows ARM64、macOS、RISC-V 等：剩运行时（`std/crt`）和 CI。 |
 | | ⑨ IR 的生成方式 | ⏸ | 用户 2026-12-19 定：先用现在的路线（经 llvm-c 生成 IR）跑一阵，量“生成 IR”在冷编、热编里的开销、看有没有具体问题再定；有问题时在 fork 里少量改上游（补 llvm-c 缺的接口、改掉慢的地方）和自己写 bitcode（同 Zig 的 `lib/std/zig/llvm/`）之间选，也可能都不需要。 |
 | 完全自举之后：新目标 | 顺序和范围 | ⬜ | 用户 2026-12-18 定：WebAssembly、AMDGPU、SPIR-V（Vulkan）、WebGPU 纳入完全自举之后的计划；NVPTX（CUDA）只记规划，暂时不放进计划。顺序照推荐（自己定的，做的时候再和用户确认）：先 wasm（价值最大：浏览器、沙箱），GPU 以 SPIR-V 为主、加自己出的 WGSL 覆盖 WebGPU，AMDGPU 有具体需要（wave 内建、和 ROCm 互通）时做。底子：目标按三元组参数化、GPU 计算核那条路（`@kernel`、`is_gpu`、`gpu_live`、链 SPIR-V）、32 位目标都有了 |

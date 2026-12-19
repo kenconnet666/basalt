@@ -112,7 +112,7 @@ fn signed(t: *Type) bool {
 }
 
 // 截到 bits 位（有符号的按有符号解释）：数值的标准形式
-// 64 位以内的（几乎全部）在 u64 / i64 里截：i512 的移位在自己的后端上要调 bs_wide_shift（量过，check 里占 1% 左右）
+// 64 位以内的（几乎全部）在 u64 / i64 里截，不用 i512 的移位
 fn wrap(v: i512, bits: u32, sg: bool) i512 {
     if (bits <= 64) {
         if (bits == 0) return 0;

@@ -471,7 +471,7 @@ pub const Emitter = struct {
     }
 
     // basalt 之间的调用约定里的类别：同 cat，只是比 128 位宽的整数（i512 这些）按聚合传——传一份副本的地址、返回走 sret。
-    // 两个后端都照这个约定（自己的后端把它们当聚合；不再依赖 LLVM 把 i512 拆成 8 个 i64 的规矩，SysV 和 Win64 还不一样）
+    // 不依赖 LLVM 把 i512 拆成 8 个 i64 的规矩（SysV 和 Win64 还不一样）
     pub fn abi_cat(self: *Emitter, t: *Type) Cat {
         const k = self.cat(t);
         if (k == .scalar and self.by_ref(t)) return .aggregate;
@@ -482,7 +482,7 @@ pub const Emitter = struct {
                 else => null,
             };
             if (payload) |p| {
-                if (self.by_ref(p)) return .aggregate; // ?f128、?#Vector：载荷自己就按地址传（自己的后端当聚合）
+                if (self.by_ref(p)) return .aggregate; // ?f128、?#Vector：载荷自己就按地址传
                 if (types.int_repr(p)) |r| if (r.data == .int and r.data.int.bits >= 128) return .aggregate;
             }
         }
@@ -490,12 +490,12 @@ pub const Emitter = struct {
     }
 
     // basalt 之间按地址传的：比 128 位宽的整数（各个目标），Windows 上 128 位的也是（LLVM 在 Win64 上把 i128 传地址、
-    // 返回在 xmm0，SysV 上是一对寄存器：两边不一样，自己定成一种，自己的后端照它）；f16 / bf16 / f80 / f128 也是
+    // 返回在 xmm0，SysV 上是一对寄存器：两边不一样，自己定成一种）；f16 / bf16 / f80 / f128 也是
     // （2026-12-18 自己定的：各平台的 C 约定不一样——half 在 xmm、fp128 在 SysV 的 xmm 和 Win64 的内存、x87 的 f80——用得少，
-    // 定成一种传地址，自己的后端当成内存里的聚合；导出给 C 的照旧按 C 的约定，由转接函数换）；向量和矩阵也是（同一天自己定的，理由同上）
+    // 定成一种传地址；导出给 C 的照旧按 C 的约定，由转接函数换）；向量和矩阵也是（同一天自己定的，理由同上）
     pub fn by_ref(self: *Emitter, t: *Type) bool {
         if (t.data == .float and t.data.float != .f32 and t.data.float != .f64) return true;
-        if (t.data == .vector) return true; // 向量、矩阵：各平台按 xmm / ymm / 内存传的规矩不一样（看 CPU 特性），自己的后端当内存里的聚合
+        if (t.data == .vector) return true; // 向量、矩阵：各平台按 xmm / ymm / 内存传的规矩不一样（看 CPU 特性）
         const r = types.int_repr(t) ?? return false;
         if (r.data != .int) return false;
         const bits = r.data.int.bits;
@@ -1127,7 +1127,7 @@ pub const Emitter = struct {
         if (!g.is_extern and !g.is_export) self.hide_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
         // 本模块定义的按偏好对齐放（同 C 的编译器对变量：i386 上 u64 / f64 的 ABI 对齐是 4、变量按 8，8 字节的原子才不会跨开）；
-        // 别处定义的（extern 的、别的模块的）只按 ABI 对齐假设：别的模块可能由自己的后端出（按 ABI 对齐放），AArch64 的
+        // 别处定义的（extern 的、别的模块的）只按 ABI 对齐假设（C 的库只保证 ABI 对齐），AArch64 的
         // 读写的低 12 位重定位要求按访问的宽度对齐，多假设了链接不过。@align(64) 照写的来
         const natural = if (g.is_extern or !defines) self.align_of(t) else self.api.preferred_alignment_of_type(self.dl, self.mem_type(t));
         self.api.set_alignment(gv, #max(natural, g.align));

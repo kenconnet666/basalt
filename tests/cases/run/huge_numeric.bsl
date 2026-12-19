@@ -1,4 +1,4 @@
-// 比 128 位宽的整数的 #pop_count、#ctz、#clz、#min、#max、#rotl、#rotr、#abs、转浮点、转枚举（自己的后端调 std 的 bs_wide_*，和 LLVM 的结果一样）
+// 比 128 位宽的整数的 #pop_count、#ctz、#clz、#min、#max、#rotl、#rotr、#abs、转浮点、转枚举
 // #output: 6 4 55 0 256 256
 // #output: true 3 true true
 // #output: 2 8 true true true

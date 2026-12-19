@@ -528,7 +528,7 @@ fn fma_ieee(F: type, a: F, b: F, c: F) F {
     return #bit_cast(F, #trunc(R, r));
 }
 
-// f80 的 fma（x87 没有融合乘加）：fmal 按 C 的约定接进来在 x87.linux-x86_64.bsl / x87.windows-x86_64.bsl（自己的后端不做 f80 的调用约定和运算），
+// f80 的 fma（x87 没有融合乘加）：fmal 按 C 的约定接进来在 x87.linux-x86_64.bsl / x87.windows-x86_64.bsl，
 // 这里只用整数：参数、结果是 f80 的 10 字节；返回 r（mingw 上 rax 要是结果的地址）
 export fn bs_fma80(r: *[16]u8, a: *const [16]u8, b: *const [16]u8, c: *const [16]u8) *[16]u8 {
     const v = fma80(load80(a), load80(b), load80(c));

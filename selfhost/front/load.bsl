@@ -1671,7 +1671,7 @@ pub const Program = struct {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
         // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）。
-        // 用到才生成（同 wide_div）：f128 的运算自己的后端不收，空程序的 debug 档不该为它载 LLVM
+        // 用到才生成（同 wide_div）：空程序不拖进 f128 的数学函数
         if (self.target.crt_quad_math()) {
             for f in ([_][]const u8{ "quad_tables.bsl", "quad.bsl" }) {
                 if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;

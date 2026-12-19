@@ -1,4 +1,4 @@
-// 链接器里的 .eh_frame：各目标文件的 .eh_frame 接在一起（去掉末尾的结束记录——自己的后端的目标文件每个都写了一个，
+// 链接器里的 .eh_frame：各目标文件的 .eh_frame 接在一起（去掉末尾的结束记录——有的目标文件每个都写了一个，
 // 接在中间展开器读到它就停了），再照它生成 .eh_frame_hdr（按函数起点排好的表，panic 的栈回溯、调试器二分查找 FDE；
 // 格式同 LSB 的 Exception Frames 一节、lld 的 EhFrameHeader）。
 import std.core.mem;

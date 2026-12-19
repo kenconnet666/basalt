@@ -237,7 +237,7 @@ pub fn tok_text(k: Tok) []const u8 {
 }
 
 // 首字节是 c 的关键字在 keywords[keyword_from[c] .. keyword_from[c + 1]]（表按字节排好，有测试看着）：先按首字节分、
-// 再比长度和内容，一个首字节下至多五六个。以前整表二分、每步 memcmp：自己的后端编的编译器 perf 量过词法里这块最热
+// 再比长度和内容，一个首字节下至多五六个。以前整表二分、每步 memcmp：perf 量过词法里这块最热
 const keyword_from = comptime keyword_starts();
 
 fn keyword_starts() [257]u8 {
