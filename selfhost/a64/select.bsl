@@ -1612,7 +1612,32 @@ const Sel = struct {
                 }
                 self.scaled_add(.x9, .x10, self.size_of(elem));
             },
-            else => return self.no("a64: address base"),
+            .variant => |vb| { // 联合（的存储）里第 index 个变体的载荷：debug 档查它是不是现在的（同 x64）
+                const t = self.f.values.items[vb.parent].ty;
+                if (t.data != .union_) return self.no("a64: variant base of a non-union");
+                elem = t.data.union_.variants.items[vb.index].payload;
+                self.get(.x9, vb.parent);
+                if (loc.checked and self.env.checks) {
+                    const tt = t.data.union_.tag ?? return self.no("a64: checked variant of an untagged union");
+                    self.load_bytes(.x10, .x9, 0, self.size_of(tt), false);
+                    self.a.mov_imm(.x, .x11, self.tag_value(tt, vb.index, true));
+                    self.a.cmp_rr(.x, .x10, .x11);
+                    self.a.b_cond(.ne, self.panic_label("read a union variant that isn't the active one", span));
+                }
+                self.addr_into(.x9, .x9, types.union_payload_offset(self.env.layout, t) as i64);
+            },
+            .optional => |b| { // 可选值（的存储）里的载荷：checked 时两档都查有没有（同 x64）
+                const t = self.f.values.items[b].ty;
+                const payload = t.data.optional;
+                if (payload.data == .pointer) return self.no("a64: optional pointer base");
+                elem = payload;
+                self.get(.x9, b);
+                if (loc.checked) {
+                    self.addr_into(.x10, .x9, self.size_of(payload) as i64);
+                    self.load_bytes(.x10, .x10, 0, 1, false);
+                    self.a.cbz(.x, .x10, self.panic_label("unwrapped an empty optional ('.!')", span));
+                }
+            },
         }
         for n in loc.fields {
             if (elem.data != .struct_) return self.no("a64: field of a non-struct");
