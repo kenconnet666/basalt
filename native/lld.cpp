@@ -14,6 +14,7 @@
 #if defined(BASALT_HAS_LLD)
 #include <lld/Common/Driver.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/raw_ostream.h>
@@ -75,8 +76,12 @@ extern "C" BASALT_API int bs_lld_link(int argc, const char *const *argv, char **
         // 只在链接期间开着：开着时进程的崩溃处理换成 LLVM 的（Linux 上它的信号处理不在备用栈上跑，栈溢出报不出来），链完换回运行时自己的
         // （libclang 的 clang_createIndex 也会开它，下次建索引时自己再开）
         llvm::CrashRecoveryContext::Enable();
+        // -plugin-opt=-mattr=…、-mllvm 这些选项设的是进程里全局的 cl::opt，链完不会自己还原：留着会改掉这个进程之后别的目标的代码生成
+        // （交叉的用例设过 -mattr 以后，Windows 的 release 程序浮点参数传错；2026-12-19 CI 碰到的）。链前链后都还原成默认
+        llvm::cl::ResetAllOptionOccurrences();
         lld::Result r = lld::lldMain(llvm::ArrayRef<const char *>(argv, static_cast<size_t>(argc)), os, os, drivers);
         llvm::CrashRecoveryContext::Disable();
+        llvm::cl::ResetAllOptionOccurrences();
         os.flush();
         *output = dup_string(text);
         *can_run_again = r.canRunAgain ? 1 : 0;
