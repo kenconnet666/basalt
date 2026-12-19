@@ -5,7 +5,7 @@
 #     llvm-mingw 不带开发用的头文件和导入库，缓存在 %LOCALAPPDATA%\basalt\toolchain\llvm-sdk-<版本>：
 #     头文件：同版本官方包里的 include\llvm、llvm-c、clang、clang-c，llvm-config.h 改成 mingw 的三元组；
 #     导入库：gendef + llvm-dlltool 从 libLLVM-23.dll、libclang-cpp.dll 的导出表生成；
-#     带全部目标的 libLLVM-23.dll、lld 的静态库和头文件：.github/workflows/llvm-libs.yml 编的 release 资产（套了 tools/toolchain/llvm-patches/ 的补丁）。
+#     带全部目标的 libLLVM-23.dll、lld 的静态库和头文件：.github/workflows/llvm-libs.yml 照官方源码编的 release 资产（不打补丁）。
 # 换版本：改下面的版本、SHA-256（SHA-256 照 GitHub 发布页上资产的 digest）；LLVM 的版本、补丁变了先跑一遍 llvm-libs 工作流。
 param([switch]$Print, [switch]$Sdk)
 $ErrorActionPreference = 'Stop'
@@ -14,18 +14,18 @@ $Version = '20261202'                     # llvm-mingw 20261202，LLVM 23.1.7
 $Name = "llvm-mingw-$Version-ucrt-x86_64"
 $Sha256 = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
 $LlvmVersion = '23.1.7'                   # 和 llvm-mingw 里的 LLVM 一样
-$LlvmPatch = 'p1'                         # tools/toolchain/llvm-patches/ 的版本（.github/workflows/llvm-libs.yml 读它，编出的资产名字带着）：改了补丁就换一个
+$LlvmLibsRev = 'r2'                       # libLLVM / lld 的库的构建版本（.github/workflows/llvm-libs.yml 读它，编出的资产名字带着）：改了构建选项就换一个；r2 起照官方源码、不打补丁（用户 2026-12-18 定不 fork）
 $LlvmName = "clang+llvm-$LlvmVersion-x86_64-pc-windows-msvc"
 $LlvmSha256 = '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322'
-# .github/workflows/llvm-libs.yml 照 llvm-mingw 的选项编、套上 tools/toolchain/llvm-patches/ 的补丁、发在本仓库的 release（标签 llvm-libs-<版本>-<补丁的版本>）：
+# .github/workflows/llvm-libs.yml 照 llvm-mingw 的选项编（官方源码、不打补丁）、发在本仓库的 release（标签 llvm-libs-<版本>-<构建的版本>）：
 # - 带全部目标的 libLLVM-23.dll（用户 2026-12-14 定）：llvm-mingw 自带的只编了它自己要的几个目标（没有 SPIR-V、AMDGPU、WebAssembly、RISC-V……）。
 #   放在 SDK 的 bin\，CMake 拷到编译器旁边（编译器载它；clang.exe、lld 照旧用 llvm-mingw 自带的）；补丁改到的公开头文件随它发、换进 SDK 的 include\
 #   （头文件要和 dll 配套：RWMutex.h 改了 SmartRWMutex 的布局），导入库按它生成（比 llvm-mingw 那个多导出补丁加的函数）
 # - 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带
-$LlvmLibsTag = "llvm-libs-$LlvmVersion-$LlvmPatch"
-$DylibName = "libllvm-$LlvmVersion-$LlvmPatch-all-x86_64-w64-windows-gnu"
+$LlvmLibsTag = "llvm-libs-$LlvmVersion-$LlvmLibsRev"
+$DylibName = "libllvm-$LlvmVersion-$LlvmLibsRev-all-x86_64-w64-windows-gnu"
 $DylibSha256 = 'f090cc7593899feb4f05cab305321fb25e7170919d6ad926007f7027e2602a05'
-$LldName = "lld-$LlvmVersion-$LlvmPatch-x86_64-w64-windows-gnu"
+$LldName = "lld-$LlvmVersion-$LlvmLibsRev-x86_64-w64-windows-gnu"
 $LldSha256 = '7094ea3174a228c4609005c673bbc2b0f0ccbd0859ff1e2c844ac9b4f24ade8f'
 
 $Root = Join-Path $env:LOCALAPPDATA 'basalt\toolchain'
