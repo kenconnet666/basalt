@@ -85,8 +85,8 @@ pub const vdso_clock_gettime: []const u8 = "__vdso_clock_gettime";
 
 // ---------------------------------------------------------------- 栈回溯（unwind.bsl 顺着帧指针链走）
 // $fp 指着这一帧的顶上（进来时的 $sp）：返回地址在 fp - 8，上一帧的 $fp 在 fp - 16
-pub const fp_link: i64 = -16;
-pub const fp_ra: i64 = -8;
+pub const fp_link: isize = -16;
+pub const fp_ra: isize = -8;
 
 // 同 arch.aarch64.bsl：入口写成裸的，进来时的 $ra、$fp 是调用方的
 @naked

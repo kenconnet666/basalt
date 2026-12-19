@@ -199,22 +199,33 @@ fn stem_tag(stem: []const u8) ?[]const u8 {
     return if (is_tag(tag)) tag else null;
 }
 
-// 是不是平台的标签（系统、架构、系统-架构、posix）：文件名里的（名字.标签.bsl），也是文件夹名（std/crt/linux/：整个文件夹只给这个目标）
+// 是不是平台的标签（系统、架构、系统-架构、架构的家族、posix）：文件名里的（名字.标签.bsl），也是文件夹名（std/crt/linux/：整个文件夹只给这个目标）
 pub fn is_tag(tag: []const u8) bool {
-    if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return true;
+    if (tag == "posix" or family_named(tag) or os_named(tag) != null or arch_named(tag) != null) return true;
     const dash = tag.index_of("-") ?? return false;
     return os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null;
 }
 
-// 标签对目标多贴切：对不上是 null；系统-架构 3，系统或者架构 2，posix 1（不带标签的那份算 0）
+// 标签对目标多贴切：对不上是 null；系统-架构 4，系统或者架构 3，架构的家族 2，posix 1（不带标签的那份算 0）
 pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
     if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android or t.os == .wasi) 1 else null; // wasi：wasi-libc 给 POSIX 的那些（没有的另写 名字.wasi.bsl）
-    if (os_named(tag)) |o| return if (t.os == o) 2 else null;
-    if (arch_named(tag)) |r| return if (t.arch == r) 2 else null;
+    if (family_named(tag)) return if (in_family(tag, t.arch)) 2 else null;
+    if (os_named(tag)) |o| return if (t.os == o) 3 else null;
+    if (arch_named(tag)) |r| return if (t.arch == r) 3 else null;
     const dash = tag.index_of("-") ?? return null;
     const o = os_named(tag[0..dash]) ?? return null;
     const r = arch_named(tag[dash + 1 ..]) ?? return null;
-    return if (t.os == o and t.arch == r) 3 else null;
+    return if (t.os == o and t.arch == r) 4 else null;
+}
+
+// 架构的家族（一份代码给几个架构用）：arm 是 32 位的 ARM——armv7 和 Cortex-M 的几档（std/core/math/soft/soft_aeabi.arm.bsl）
+fn family_named(tag: []const u8) bool {
+    return tag == "arm";
+}
+
+fn in_family(tag: []const u8, a: platform.Arch) bool {
+    _ = tag;
+    return a == .armv7 or a == .thumbv6m or a == .thumbv7m or a == .thumbv7em or a == .thumbv8m;
 }
 
 // 照标签挑一个目标（LSP 打开 evented.linux.bsl 时按 Linux 查）：系统、架构没写的照 base
@@ -222,6 +233,8 @@ pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     var t = base;
     if (tag == "posix") {
         if (t.os == .windows or t.os == .none or t.os == .vulkan) t.os = .linux;
+    } else if (family_named(tag)) {
+        if (!in_family(tag, t.arch)) t.arch = .armv7;
     } else if (os_named(tag)) |o| {
         t.os = o;
     } else if (arch_named(tag)) |r| {
@@ -1072,7 +1085,7 @@ pub const Program = struct {
         }
         for f in d.files.items {
             // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
-            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
+            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl" or f == "soft_aeabi.bsl")) {
                 const core = self.packages.items[self.std_package as usize].source;
                 if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math"))) continue;
             }
@@ -1120,7 +1133,8 @@ pub const Program = struct {
                 }
                 self.units.items[u].runtime = true;
             }
-            if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 builtins.bsl 自己给 64 位的；wasm 的 128 位走 std 的
+            if (self.bare_runtime == "cortex_m" and !self.aeabi_runtime()) return false; // ARM 的 RTABI 那些：除法、64 位的乘和移位、软浮点
+            if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
         }
         if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
@@ -1618,6 +1632,7 @@ pub const Program = struct {
         if (self.target.os == .windows and !self.native_leaf("crt", "arch.bsl")) return false; // arch.windows-<架构>.bsl
         if (!self.native_leaf("crt", "cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
+        if (self.target.arch == .armv7 and !self.aeabi_runtime()) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
@@ -1677,6 +1692,17 @@ pub const Program = struct {
         abi.standalone = true;
         abi.lazy = true;
         abi.requested = false;
+        return true;
+    }
+
+    // ARM 的运行时 ABI（std.core.math.soft_aeabi：__aeabi_* 的除法、软浮点、转换）：Cortex-M 的裸机、32 位 ARM 的 Linux 不链 C 库时
+    fn aeabi_runtime(self: *Program) bool {
+        const u = self.std_module("core", "math/soft_aeabi.bsl");
+        if (u == no_unit) {
+            self.failure = "can't read std's ARM runtime helpers (std.core.math.soft_aeabi)";
+            return false;
+        }
+        self.units.items[u].runtime = true;
         return true;
     }
 

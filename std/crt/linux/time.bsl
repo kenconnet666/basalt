@@ -1,8 +1,9 @@
 //! 时间：clock_gettime、time、nanosleep，本地时间（localtime_r：TZif 文件和 POSIX 的 TZ 规则串，见下面“本地时间”）。
 //! clock_gettime 走 vDSO 的 __vdso_clock_gettime（aarch64 是 __kernel_clock_gettime；不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
 
-import .sys.{Lock, Phdr, call, int, s, p, set_errno};
+import .sys.{Lock, Phdr, call, check, int, s, p, set_errno};
 import .arch;
+import .abi;
 import .file.{open, close, read};
 import .mem.{malloc};
 import .process.{getenv};
@@ -23,8 +24,11 @@ pub export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
 
 var vdso_clock_gettime: usize = 0;
 
-const Ehdr = struct { ident: [16]u8, kind: u16, machine: u16, version: u32, entry: u64, phoff: u64, shoff: u64, flags: u32, ehsize: u16, phentsize: u16, phnum: u16, shentsize: u16, shnum: u16, shstrndx: u16 };
-const Sym = struct { name: u32, info: u8, other: u8, shndx: u16, value: u64, size: u64 };
+// vDSO 的 ELF 头、符号：32 位的程序拿到的是 ELF32 的（字段宽度不同，符号的字段次序也不同）
+const Ehdr = struct { ident: [16]u8, kind: u16, machine: u16, version: u32, entry: usize, phoff: usize, shoff: usize, flags: u32, ehsize: u16, phentsize: u16, phnum: u16, shentsize: u16, shnum: u16, shstrndx: u16 };
+const Sym = if (#size_of(usize) == 4) Sym32 else Sym64;
+const Sym64 = struct { name: u32, info: u8, other: u8, shndx: u16, value: u64, size: u64 };
+const Sym32 = struct { name: u32, value: u32, size: u32, info: u8, other: u8, shndx: u16 };
 
 pub fn init_vdso(base: usize) void {
     if (base == 0) return;
@@ -44,7 +48,7 @@ pub fn init_vdso(base: usize) void {
     var hash: usize = 0;
     var symtab: usize = 0;
     var strtab: usize = 0;
-    const dyn: [*]const [2]u64 = #ptr_from_int([*]const [2]u64, base + dynamic);
+    const dyn: [*]const [2]usize = #ptr_from_int([*]const [2]usize, base + dynamic); // d_tag、d_val：各一个字
     var i: usize = 0;
     while (dyn[i][0] != 0) : (i += 1) {
         const at = bias + dyn[i][1] as usize;
@@ -80,7 +84,7 @@ export fn time(out: ?*i64) i64 {
 }
 
 export fn nanosleep(req: *const [2]i64, rem: ?*anyopaque) i32 {
-    return int(call(.nanosleep, #int_from_ptr(req), p(rem), 0));
+    return int(check(abi.nanosleep(#int_from_ptr(req), p(rem))));
 }
 
 export fn usleep(us: u32) i32 {
@@ -92,8 +96,8 @@ export fn usleep(us: u32) i32 {
 // 时区从哪来（同 glibc）：TZ 没设读 /etc/localtime；TZ 是“:文件”或者 /usr/share/zoneinfo 下有这个名字的文件时读文件（TZif，RFC 8536），
 // 不然按 POSIX 的 TZ 规则串（“EST5EDT,M3.2.0/2,M11.1.0/2”）。TZif 最后一个跳变以后按文件结尾的规则串算（只带到某年的“瘦”数据）。
 
-// glibc 的 struct tm（x86_64：56 字节，gmtoff 在 40）
-const Tm = struct { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, pad: i32 = 0, gmtoff: i64, zone: [*:0]const u8 };
+// struct tm（std 的 LocalTime）：九个 int、long 的 gmtoff（64 位上前面补 4 字节）、zone（64 位 56 字节、gmtoff 在 40；32 位 44、在 36）
+const Tm = struct { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: isize, zone: [*:0]const u8 };
 
 const Table = struct {
     count: usize = 0, // 跳变的个数
@@ -400,7 +404,7 @@ fn fill(t: i64, off: i64, dst: bool, name: [*:0]const u8, tm: *Tm) void {
         .wday = #trunc(i32, mod_floor(c.days + 4, 7)),
         .yday = #trunc(i32, c.days - days_from_civil(c.year, 1, 1)),
         .isdst = if (dst) 1 else 0,
-        .gmtoff = off,
+        .gmtoff = off as isize,
         .zone = name,
     };
 }

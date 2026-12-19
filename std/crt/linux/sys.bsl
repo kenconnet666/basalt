@@ -25,8 +25,9 @@ pub fn call6(n: Sys, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize)
 }
 
 // 常见的参数：有符号的、指针
+// 有符号的整数参数（fd、标志）：按字长的补码（32 位上 i64 先收成 isize）
 pub fn s(x: i64) usize {
-    return #bit_cast(usize, x);
+    return #bit_cast(usize, x as isize);
 }
 
 pub fn p(x: ?*const anyopaque) usize {
@@ -76,7 +77,7 @@ pub fn exit_now(code: i32) noreturn {
 }
 
 pub fn map(len: usize) ?usize {
-    const r = raw6(Sys.mmap as usize, 0, len, 3, 2 | abi.map_anonymous, s(-1), 0); // 读写、私有（2）、匿名
+    const r = abi.mmap(0, len, 3, 2 | abi.map_anonymous, s(-1), 0); // 读写、私有（2）、匿名
     return if (failed(r)) null else #bit_cast(usize, r);
 }
 
@@ -113,7 +114,10 @@ pub const Lock = struct {
 // x86_64 是第二种布局（块在 tp 下面，tp 存它自己），aarch64、riscv64 是第一种（块在 tp + align_up(tp_offset, 对齐) 起；
 // tp_offset 是 0 的 TCB 放在 tp 前面）；这个线程的 Thread 存在 tp + arch.thread_slot（thread.bsl）。偏移同 lld 算的
 
-pub const Phdr = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
+// ELF 的程序头：64 位的和 32 位的字段次序不一样（flags 的位置）
+pub const Phdr = if (#size_of(usize) == 4) Phdr32 else Phdr64;
+const Phdr64 = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
+const Phdr32 = struct { kind: u32, offset: u32, vaddr: u32, paddr: u32, filesz: u32, memsz: u32, flags: u32, alignment: u32 };
 pub const pt_tls: u32 = 7;
 pub const pt_phdr: u32 = 6;
 pub const pt_gnu_eh_frame: u32 = 0x6474e550;

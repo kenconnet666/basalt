@@ -7,7 +7,7 @@
 import .sys.{Lock, map, unmap, set_errno};
 
 const header: usize = 16;
-const big_bit: usize = 1 << 63;
+const big_bit: usize = (1 as usize) << (#bits(usize) - 1);
 const sizes = [_]usize{
     16,    32,    48,    64,    80,    96,    112,   128,
     160,   192,   224,   256,   320,   384,   448,   512,

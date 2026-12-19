@@ -28,8 +28,10 @@ export fn openat(dir: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
     return int(call6(.openat, s(dir), #int_from_ptr(path), s(flags), mode, 0, 0));
 }
 
+// 偏移是 64 位的（32 位上拆成两个字：abi）
 export fn lseek(fd: i32, off: i64, whence: i32) i64 {
-    return call(.lseek, s(fd), s(off), s(whence));
+    const r = abi.lseek(s(fd), off, s(whence));
+    return if (r < 0) check(#trunc(isize, r)) as i64 else r;
 }
 
 export fn lseek64(fd: i32, off: i64, whence: i32) i64 {
@@ -37,7 +39,7 @@ export fn lseek64(fd: i32, off: i64, whence: i32) i64 {
 }
 
 export fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
-    return call6(.pread64, s(fd), #int_from_ptr(buf), n, s(off), 0, 0);
+    return check(abi.pread(s(fd), #int_from_ptr(buf), n, off));
 }
 
 export fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
@@ -45,7 +47,7 @@ export fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
 }
 
 export fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
-    return call6(.pwrite64, s(fd), #int_from_ptr(data), n, s(off), 0, 0);
+    return check(abi.pwrite(s(fd), #int_from_ptr(data), n, off));
 }
 
 export fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
@@ -178,7 +180,7 @@ export fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32 {
 // ---------------------------------------------------------------- 内存映射
 
 export fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize { // 失败是 MAP_FAILED（-1）
-    return #bit_cast(usize, call6(.mmap, p(addr), len, s(prot), s(flags), s(fd), s(off)));
+    return #bit_cast(usize, check(abi.mmap(p(addr), len, s(prot), s(flags), s(fd), off)));
 }
 
 export fn mmap64(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize {
