@@ -2045,13 +2045,48 @@ pub const Emitter = struct {
             }
         }
         var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
+        var live = Live{};
+        defer live.deinit(self.a);
         for x in self.x64_fns.items {
-            if (!x.external and self.api.get_first_use(x.func) == null) continue;
+            if (!x.external and !self.used_live(x.func, &live)) continue;
             var len: usize = 0;
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
             roots.push(xm.symbol(name[0..len]));
         }
         xm.finish(roots.items(), &.{});
+    }
+
+    // v 在活着的地方用到了没有：指令在活着的函数里（外部可见的，或者自己被活着的地方用到）；常量（全局变量的初值、函数表）
+    // 一律算活着。只在别的系统的分支里调的函数（LLVM 那边没人调的内部函数调它）不算：自己的后端收了的它当死函数，
+    // 指向那个系统的接口的重定位去掉（同整模块走自己的后端时 Module.finish 的做法）
+    fn used_live(self: *Emitter, v: *llvm.Value, live: *Live) bool {
+        live.visiting.clear();
+        return self.uses_live(v, live);
+    }
+
+    fn uses_live(self: *Emitter, v: *llvm.Value, live: *Live) bool {
+        var u = self.api.get_first_use(v);
+        while (u) |use| : (u = self.api.get_next_use(use)) {
+            const user = self.api.get_user(use);
+            if (self.api.is_a_instruction(user) == null) return true;
+            const bb = self.api.get_instruction_parent(user) ?? return true;
+            const func = self.api.get_basic_block_parent(bb) ?? return true;
+            if (self.function_live(func, live)) return true;
+        }
+        return false;
+    }
+
+    // 只记活着的（递归里正在看的当不活着：这时得出的"不活着"不可靠，不记）
+    fn function_live(self: *Emitter, func: *llvm.Value, live: *Live) bool {
+        if (live.yes.get(func) != null) return true;
+        const l = self.api.get_linkage(func);
+        if (l != .internal and l != .private) return true;
+        if (live.visiting.get(func) != null) return false;
+        if (live.visiting.count > 4096) return true; // 太多的保守算活着
+        live.visiting.put(self.a, func, true);
+        if (!self.uses_live(func, live)) return false;
+        live.yes.put(self.a, func, true);
+        return true;
     }
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
@@ -2063,6 +2098,17 @@ pub const Emitter = struct {
         const slot = self.new_slot(p.ty, p.name);
         self.store(slot, p.ty, v);
         return slot;
+    }
+};
+
+// finish_x64 算哪些函数活着：yes 是确定活着的，visiting 是这一次查着的（防环）
+const Live = struct {
+    yes: HashMap(*llvm.Value, bool) = .{},
+    visiting: HashMap(*llvm.Value, bool) = .{},
+
+    fn deinit(self: *Live, a: mem.Allocator) void {
+        self.yes.deinit(a);
+        self.visiting.deinit(a);
     }
 };
 

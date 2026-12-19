@@ -21,10 +21,18 @@ import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
 import .encode;
 
 const Int = struct { bits: u32, signed: bool };
-const Kind = union(enum) { int: Int, float: Fp };
+// 成对的值（切片、接口、闭包、载荷是标量的可选值和错误联合）：两格，第二格是长度 / 函数表 / 有没有 / 错误编号；
+// 第一格可以是浮点（fa：载荷是 f32 / f64 的可选值、错误联合）。按 LLVM 拆一等结构体的样子传：两个寄存器（fa 的是 v 和 x）
+const Pair = struct { a: Int, b: Int, fa: ?Fp = null };
+const Kind = union(enum) { int: Int, float: Fp, pair: Pair };
+
+fn cells_of(k: Kind) u32 {
+    return if (k == .pair) 2 else 1;
+}
 const ptr_int = Int{ .bits = 64, .signed = false };
-// panic 的那一路：plain 是 bs_panic(消息, 文件, 行)；index 是 bs_panic_index(下标, 长度, 文件, 行)，下标、长度跳过去以前放在 x16、x17
-const PanicKind = enum { plain, index };
+// panic 的那一路：plain 是 bs_panic(消息, 文件, 行)；index 是 bs_panic_index(下标, 长度, 文件, 行)，下标、长度跳过去以前放在 x16、x17；
+// slice 是 bs_panic_slice(lo, hi, 长度, 文件, 行)：在 x16、x17、x15
+const PanicKind = enum { plain, index, slice };
 const Panic = struct { label: Label, kind: PanicKind = .plain, msg: []const u8, span: Span };
 const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
@@ -80,9 +88,24 @@ const Sel = struct {
                 .f64 => Kind{ .float = .d },
                 else => self.no("a64: f16 / bf16 / f80 / f128"),
             },
+            .slice, .interface_, .closure => return Kind{ .pair = .{ .a = ptr_int, .b = ptr_int } },
             .optional => |e| {
                 if (e.data == .pointer) return Kind{ .int = ptr_int };
-                return self.no("a64: optional");
+                const flag = Int{ .bits = 1, .signed = false };
+                return switch ((try self.kind_of(e)) ?? return self.no("a64: optional of void")) {
+                    .int => |k| Kind{ .pair = .{ .a = k, .b = flag } },
+                    .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = flag, .fa = f } },
+                    .pair => self.no("a64: optional of a pair"),
+                };
+            },
+            .error_union => |u| {
+                const code = Int{ .bits = 16, .signed = false };
+                if (u.payload.data == .void_) return Kind{ .int = code };
+                return switch ((try self.kind_of(u.payload)) ?? return self.no("a64: error union payload")) {
+                    .int => |k| Kind{ .pair = .{ .a = k, .b = code } },
+                    .float => |f| Kind{ .pair = .{ .a = ptr_int, .b = code, .fa = f } },
+                    .pair => self.no("a64: error union of a pair"),
+                };
             },
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: type {#tag_name(t.data)}")),
         }
@@ -102,9 +125,9 @@ const Sel = struct {
                 .store, .slot => null,
                 else => try self.kind_of(v.ty),
             };
-            if (self.kinds[id] != null) {
+            if (self.kinds[id]) |k| {
                 self.cells[id] = top as i32;
-                top += 8;
+                top += 8 * cells_of(k);
             }
             if (v.op == .slot) { // 局部变量的存储：多大都行（聚合的只经地址读写里面的标量），先只认至多 8 对齐的
                 if (types.type_align(self.env.layout, v.ty) > 8) return self.no("a64: local aligned to more than 8");
@@ -157,6 +180,23 @@ const Sel = struct {
                     self.fput(id, farg_regs[nf]);
                     nf += 1;
                 },
+                .pair => |pk| {
+                    if (pk.fa) |f| {
+                        if (nf == farg_regs.len or ni == arg_regs.len) return self.no("a64: out of argument registers");
+                        if (!self.a.fstore(f, farg_regs[nf], .sp, self.cells[id] as i64)) unreachable;
+                        self.canon(arg_regs[ni], pk.b);
+                        self.put_cell(id, 1, arg_regs[ni]);
+                        nf += 1;
+                        ni += 1;
+                    } else {
+                        if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
+                        self.canon(arg_regs[ni], pk.a);
+                        self.put_cell(id, 0, arg_regs[ni]);
+                        self.canon(arg_regs[ni + 1], pk.b);
+                        self.put_cell(id, 1, arg_regs[ni + 1]);
+                        ni += 2;
+                    }
+                },
             }
         }
         for b in order {
@@ -206,6 +246,28 @@ const Sel = struct {
         if (!self.a.store(.x, r, .sp, self.cells[id] as i64)) unreachable;
     }
 
+    fn get_cell(self: *Sel, r: Reg, id: ir.Id, i: u32) void {
+        if (!self.a.load(.x, r, .sp, (self.cells[id] + 8 * (i as i32)) as i64)) unreachable;
+    }
+
+    fn put_cell(self: *Sel, id: ir.Id, i: u32, r: Reg) void {
+        if (!self.a.store(.x, r, .sp, (self.cells[id] + 8 * (i as i32)) as i64)) unreachable;
+    }
+
+    // 整个值原样拷（各格）
+    fn copy(self: *Sel, id: ir.Id, from: ir.Id) void {
+        const k = self.kinds[id] ?? return;
+        for i in [0..cells_of(k)) {
+            self.get_cell(.x9, from, i as u32);
+            self.put_cell(id, i as u32, .x9);
+        }
+    }
+
+    fn pair_of(self: *Sel, id: ir.Id) ?Pair {
+        const k = self.kinds[id] ?? return null;
+        return if (k == .pair) k.pair else null;
+    }
+
     // 浮点的值：槽里是位模式（s 在低 4 字节）
     fn fget(self: *Sel, v: Vreg, id: ir.Id) void {
         if (!self.a.fload(self.kinds[id].!.float, v, .sp, self.cells[id] as i64)) unreachable;
@@ -226,6 +288,7 @@ const Sel = struct {
         return switch (k) {
             .int => |i| i,
             .float => self.no("a64: float where an integer is expected"),
+            .pair => self.no("a64: pair where an integer is expected"),
         };
     }
 
@@ -276,6 +339,14 @@ const Sel = struct {
                 self.a.address_of(.x2, m.string(w.file), 0);
                 self.a.mov_imm(.w, .x3, w.line as u64);
                 self.a.bl_symbol(m.symbol("bs_panic_index"));
+            },
+            .slice => {
+                self.a.mov_rr(.x, .x0, .x16);
+                self.a.mov_rr(.x, .x1, .x17);
+                self.a.mov_rr(.x, .x2, .x15);
+                self.a.address_of(.x3, m.string(w.file), 0);
+                self.a.mov_imm(.w, .x4, w.line as u64);
+                self.a.bl_symbol(m.symbol("bs_panic_slice"));
             },
         }
         self.a.brk(1);
@@ -337,32 +408,114 @@ const Sel = struct {
                 if (to == .int) self.canon(.x9, to.int);
                 self.put(id, .x9);
             },
-            .ref, .freeze, .bool_to_int => |x| {
-                self.get(.x9, x);
-                self.put(id, .x9);
-            },
+            .ref, .freeze, .bool_to_int, .assume_zero_end, .widen_error => |x| self.copy(id, x),
             .expect => |x| {
                 self.get(.x9, x.cond);
                 self.put(id, .x9);
             },
             .poison, .unit => {},
-            .bind => |x| if (self.kinds[id] != null) { // 绑定当值就是绑上的那个值
-                self.get(.x9, x.value);
-                self.put(id, .x9);
-            },
+            .bind => |x| self.copy(id, x.value), // 绑定当值就是绑上的那个值
             .slot => |x| {
                 // 形参的存储里是传进来的值（同 bir：形参沿用序言建的槽）；debug 档没初值的填 0xAA（同 bir 的 fill）
                 const init: ?ir.Id = if (x.local.is_param) self.param_value(x.local) else x.init;
                 const size = self.size_of(v.ty);
                 if (init) |i| {
                     if (self.kinds[i] == null) return self.no("a64: aggregate initial value");
-                    self.get(.x9, i);
-                    self.store_bytes(.x9, .sp, self.stores[id], size);
+                    if (self.pair_of(i) != null) {
+                        if (!two_words(v.ty)) return self.no("a64: optional or error union local");
+                        for c in [0..2) {
+                            self.get_cell(.x9, i, c as u32);
+                            self.store_bytes(.x9, .sp, self.stores[id] + 8 * (c as i32), 8);
+                        }
+                    } else {
+                        self.get(.x9, i);
+                        self.store_bytes(.x9, .sp, self.stores[id], size);
+                    }
                 } else if (self.env.checks) {
                     self.a.mov_imm(.x, .x9, 0xAAAAAAAAAAAAAAAA);
                     var off: u32 = 0;
                     while (off < size) : (off += 8) self.store_bytes(.x9, .sp, self.stores[id] + (off as i32), 8); // 存储按 8 字节取整，整格填
                 }
+            },
+            .bytes => |str| { // 字符串字面量：（地址, 长度）
+                self.a.address_of(.x9, self.env.module.string(str), 0);
+                self.put_cell(id, 0, .x9);
+                self.a.mov_imm(.x, .x9, str.len);
+                self.put_cell(id, 1, .x9);
+            },
+            .error_name => |name| {
+                self.a.mov_imm(.x, .x9, self.env.error_code(self.env.ctx, name));
+                self.put(id, .x9);
+            },
+            .layout => |q| { // 没有值的类型（void）是 0（同 ops.layout_value）
+                const empty = q.of.data == .void_ or q.of.data == .noreturn;
+                const n: u64 = if (empty) 0 else if (q.align) types.type_align(self.env.layout, q.of) as u64 else self.size_of(q.of);
+                self.a.mov_imm(.x, .x9, n);
+                self.put(id, .x9);
+            },
+            .len, .closure_ctx => |x| {
+                if (self.pair_of(x) == null) return self.no("a64: len of a non-slice");
+                self.get_cell(.x9, x, 1);
+                self.put(id, .x9);
+            },
+            .ptr => |x| {
+                if (self.pair_of(x) == null) return self.no("a64: ptr of a non-slice");
+                self.get_cell(.x9, x, 0);
+                self.put(id, .x9);
+            },
+            .slice => |x| try self.slice(id, x, v),
+            .array_view => |x| { // 固定数组（的地址）当切片：（地址, 长度）
+                const bt = self.f.values.items[x].ty;
+                const t = if (bt.data == .pointer) bt.data.pointer.elem else bt;
+                if (t.data != .array or bt.data != .pointer) return self.no("a64: array view");
+                self.get(.x9, x);
+                self.put_cell(id, 0, .x9);
+                self.a.mov_imm(.x, .x9, t.data.array.len);
+                self.put_cell(id, 1, .x9);
+            },
+            .some => |x| {
+                if (self.pair_of(id) == null) return self.copy(id, x); // 可选的指针：就是指针
+                self.copy_cell(id, 0, x);
+                self.a.mov_imm(.x, .x9, 1);
+                self.put_cell(id, 1, .x9);
+            },
+            .none, .success => {
+                if (v.op == .success and v.op.success != null) {
+                    if (self.pair_of(id) == null) return self.no("a64: success with a payload");
+                    self.copy_cell(id, 0, v.op.success.!);
+                    self.put_cell(id, 1, .zr);
+                    return;
+                }
+                for i in [0..cells_of(self.kinds[id].!)) { self.put_cell(id, i as u32, .zr); }
+            },
+            .failure => |x| {
+                self.get(.x9, x);
+                if (self.pair_of(id) != null) {
+                    self.put_cell(id, 0, .zr); // 载荷清零（不留上次的）
+                    self.put_cell(id, 1, .x9);
+                } else self.put(id, .x9);
+            },
+            .has, .is_error => |x| { // 可选值：有没有；错误联合：是不是错误（编号不是 0）
+                if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
+                self.a.cmp_rr(.x, .x9, .zr);
+                self.a.cset(.x, .x9, .ne);
+                self.put(id, .x9);
+            },
+            .error_code => |x| {
+                if (self.pair_of(x) != null) self.get_cell(.x9, x, 1) else self.get(.x9, x);
+                self.put(id, .x9);
+            },
+            .payload => |x| {
+                if (self.pair_of(x) == null) return self.no("a64: payload of a non-pair");
+                self.copy_cell(id, 0, x);
+            },
+            .unwrap => |u| {
+                const pair = self.pair_of(u.value) != null;
+                if (u.checked) {
+                    self.get_cell(.x9, u.value, if (pair) 1 else 0);
+                    self.a.cbz(.x, .x9, self.panic_label(if (pair) "unwrapped an empty optional ('.!')" else "unwrapped a null pointer ('.!')", v.span));
+                }
+                self.copy_cell(id, 0, u.value);
             },
             .array_len => |x| {
                 const t = self.f.values.items[x].ty;
@@ -373,12 +526,30 @@ const Sel = struct {
             .address => |x| try self.address(id, x, v.span),
             .load => |p| {
                 if (self.kinds[id] == null) return self.no("a64: aggregate load");
+                if (self.pair_of(id) != null) {
+                    if (!two_words(v.ty)) return self.no("a64: load of an optional or error union");
+                    self.get(.x10, p);
+                    for c in [0..2) {
+                        if (!self.a.load(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                        self.put_cell(id, c as u32, .x9);
+                    }
+                    return;
+                }
                 const signed = if (self.kinds[id]) |k| k == .int and k.int.signed else false;
                 self.get(.x10, p);
                 self.load_bytes(.x9, .x10, 0, self.size_of(v.ty), signed);
                 self.put(id, .x9);
             },
             .store => |x| {
+                if (self.pair_of(x.value) != null) {
+                    if (!two_words(self.f.values.items[x.value].ty)) return self.no("a64: store of an optional or error union");
+                    self.get(.x10, x.address);
+                    for c in [0..2) {
+                        self.get_cell(.x9, x.value, c as u32);
+                        if (!self.a.store(.x, .x9, .x10, (c * 8) as i64)) unreachable;
+                    }
+                    return;
+                }
                 self.get(.x10, x.address);
                 self.get(.x9, x.value);
                 self.store_bytes(.x9, .x10, 0, self.size_of(self.f.values.items[x.value].ty));
@@ -425,6 +596,53 @@ const Sel = struct {
             .call => |c| try self.call(id, c),
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: {#tag_name(v.op)}")),
         }
+    }
+
+    // 两个寄存器收回来的一对（调用的结果）：fa 的第一格在 v0、第二格在 r0
+    fn receive_pair(self: *Sel, id: ir.Id, pk: Pair, r0: Reg, r1: Reg) void {
+        if (pk.fa) |f| {
+            if (!self.a.fstore(f, .v0, .sp, self.cells[id] as i64)) unreachable;
+            self.canon(r0, pk.b);
+            self.put_cell(id, 1, r0);
+            return;
+        }
+        self.canon(r0, pk.a);
+        self.put_cell(id, 0, r0);
+        self.canon(r1, pk.b);
+        self.put_cell(id, 1, r1);
+    }
+
+    // 第一格拷成 id（浮点的照位模式）
+    fn copy_cell(self: *Sel, id: ir.Id, i: u32, from: ir.Id) void {
+        self.get_cell(.x9, from, 0);
+        self.put_cell(id, i, .x9);
+    }
+
+    // a[lo..hi]：debug 档查 lo <= hi <= len（同 x64 的 slice、ops.slice_value；基址是指向数组的指针的用数组的长度）
+    fn slice(self: *Sel, id: ir.Id, x: ir.Slice, v: *const ir.Value) !void {
+        if (v.ty.data != .slice) return self.no("a64: slice of a non-slice type");
+        const elem = v.ty.data.slice.elem;
+        const bt = self.f.values.items[x.base].ty;
+        const from_slice = self.pair_of(x.base) != null;
+        if (!from_slice and !(bt.data == .pointer and bt.data.pointer.elem.data == .array)) return self.no("a64: slice base");
+        self.get(.x16, x.lo);
+        if (from_slice) self.get_cell(.x12, x.base, 1) else self.a.mov_imm(.x, .x12, bt.data.pointer.elem.data.array.len);
+        if (x.hi) |hi| self.get(.x17, hi) else self.a.mov_rr(.x, .x17, .x12);
+        if (self.env.checks) {
+            self.a.mov_rr(.x, .x15, .x12); // 长度（panic 的第三个参数）
+            const bad = self.a.label();
+            self.panics.push(.{ .label = bad, .kind = .slice, .msg = "", .span = v.span });
+            self.a.cmp_rr(.x, .x16, .x17);
+            self.a.b_cond(.hi, bad);
+            self.a.cmp_rr(.x, .x17, .x12);
+            self.a.b_cond(.hi, bad);
+        }
+        if (from_slice) self.get_cell(.x9, x.base, 0) else self.get(.x9, x.base);
+        self.a.mov_rr(.x, .x10, .x16);
+        self.scaled_add(.x9, .x10, self.size_of(elem));
+        self.put_cell(id, 0, .x9);
+        self.a.sub_rr(.x, .x9, .x17, .x16);
+        self.put_cell(id, 1, .x9);
     }
 
     // 形参 l 的值（入口块的参数）
@@ -490,8 +708,31 @@ const Sel = struct {
             },
             .value => |b| {
                 const t = self.f.values.items[b].ty;
-                if (t.data != .pointer) return self.no("a64: address through a non-pointer");
+                if (t.data != .pointer and t.data != .slice) return self.no("a64: address through a non-pointer");
                 elem = ir.element(t) ?? return self.no("a64: address base");
+                if (t.data == .slice) { // 切片：第一格是地址；下标 debug 档按第二格（长度）查
+                    self.get_cell(.x9, b, 0);
+                    if (loc.index) |index| {
+                        self.get(.x10, index);
+                        if (loc.checked and self.env.checks) {
+                            self.get_cell(.x17, b, 1);
+                            self.a.cmp_rr(.x, .x10, .x17);
+                            self.a.mov_rr(.x, .x16, .x10);
+                            const l = self.a.label();
+                            self.panics.push(.{ .label = l, .kind = .index, .msg = "", .span });
+                            self.a.b_cond(.hs, l);
+                        }
+                        self.scaled_add(.x9, .x10, self.size_of(elem));
+                    }
+                    for n in loc.fields {
+                        if (elem.data != .struct_ or elem.data.struct_.backing != null) return self.no("a64: field of a non-struct");
+                        const off = types.field_offset(self.env.layout, elem.data.struct_, n);
+                        if (off != 0 and !self.a.add_imm(.x, .x9, .x9, off)) return self.no("a64: large field offset");
+                        elem = elem.data.struct_.fields.items[n].ty;
+                    }
+                    self.put(id, .x9);
+                    return;
+                }
                 self.get(.x9, b);
                 if (loc.index) |index| {
                     self.get(.x10, index);
@@ -686,14 +927,31 @@ const Sel = struct {
         var nf: usize = 0;
         for arg in c.args {
             const k = self.kinds[arg] ?? return self.no("a64: argument without a value");
-            if (k == .float) {
-                if (nf == farg_regs.len) return self.no("a64: more than 8 float arguments");
-                self.fget(farg_regs[nf], arg);
-                nf += 1;
-            } else {
-                if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
-                self.get(arg_regs[ni], arg);
-                ni += 1;
+            switch (k) {
+                .float => {
+                    if (nf == farg_regs.len) return self.no("a64: more than 8 float arguments");
+                    self.fget(farg_regs[nf], arg);
+                    nf += 1;
+                },
+                .int => {
+                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
+                    self.get(arg_regs[ni], arg);
+                    ni += 1;
+                },
+                .pair => |pk| {
+                    if (pk.fa) |f| {
+                        if (nf == farg_regs.len or ni == arg_regs.len) return self.no("a64: out of argument registers");
+                        if (!self.a.fload(f, farg_regs[nf], .sp, self.cells[arg] as i64)) unreachable;
+                        self.get_cell(arg_regs[ni], arg, 1);
+                        nf += 1;
+                        ni += 1;
+                    } else {
+                        if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
+                        self.get_cell(arg_regs[ni], arg, 0);
+                        self.get_cell(arg_regs[ni + 1], arg, 1);
+                        ni += 2;
+                    }
+                },
             }
         }
         self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
@@ -703,6 +961,7 @@ const Sel = struct {
                 self.put(id, .x0);
             },
             .float => self.fput(id, .v0),
+            .pair => |pk| self.receive_pair(id, pk, .x0, .x1),
         };
     }
 
@@ -711,15 +970,24 @@ const Sel = struct {
     // 边：实参放进目标块的参数（先都读出来再写：参数之间可能互相是实参），跳过去
     fn edge(self: *Sel, e: ir.Edge) !void {
         const params = self.f.blocks.items[e.target].params.items;
-        const temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14 };
-        if (e.args.len > temps.len) return self.no("a64: more than 6 block arguments");
+        const temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 };
+        var n: usize = 0;
         for arg, i in e.args, [0..) {
-            if (self.kinds[params[i]] == null) continue; // 没有值的参数（void）不搬
+            const k = self.kinds[params[i]] ?? continue; // 没有值的参数（void）不搬
             if (self.kinds[arg] == null) return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: block argument {#tag_name(self.f.values.items[arg].op)} without a value"));
-            self.get(temps[i], arg);
+            for c in [0..cells_of(k)) {
+                if (n == temps.len) return self.no("a64: more than 9 cells of block arguments");
+                self.get_cell(temps[n], arg, c as u32);
+                n += 1;
+            }
         }
-        for p, i in params, [0..) {
-            if (self.kinds[p] != null) self.put(p, temps[i]);
+        n = 0;
+        for p in params {
+            const k = self.kinds[p] ?? continue;
+            for c in [0..cells_of(k)) {
+                self.put_cell(p, c as u32, temps[n]);
+                n += 1;
+            }
         }
         self.a.b(self.blocks[e.target]);
     }
@@ -748,7 +1016,15 @@ const Sel = struct {
                 self.a.b(self.blocks[sw.otherwise]);
             },
             .ret => |v| {
-                if (self.float_of(v) != null) self.fget(.v0, v) else self.get(.x0, v);
+                if (self.pair_of(v)) |pk| {
+                    if (pk.fa) |f| {
+                        if (!self.a.fload(f, .v0, .sp, self.cells[v] as i64)) unreachable;
+                        self.get_cell(.x0, v, 1);
+                    } else {
+                        self.get_cell(.x0, v, 0);
+                        self.get_cell(.x1, v, 1);
+                    }
+                } else if (self.float_of(v) != null) self.fget(.v0, v) else self.get(.x0, v);
                 self.a.b(self.exit);
             },
             .ret_void => self.a.b(self.exit),
@@ -774,4 +1050,9 @@ fn advance(cfi: *BytesWriter, units: u32) void {
         cfi.byte(0x04);
         cfi.dword(units);
     }
+}
+
+// 内存里就是两个 8 字节的（切片、接口、闭包）：成对的值原样读写
+fn two_words(t: *Type) bool {
+    return t.data == .slice or t.data == .interface_ or t.data == .closure;
 }
