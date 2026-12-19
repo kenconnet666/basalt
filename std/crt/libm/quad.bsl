@@ -2,7 +2,7 @@
 //! 或 sinl（aarch64、riscv64、loongarch64、s390x 的 Linux：long double 就是四精度），这里按目标导出对应的名字。
 //! 没有现成的可照（musl 的 ld128 只有一部分，logl 这些直接调 f64 的），自己定的写法：
 //! - sqrt、取整：整数运算（sqrt 逐位开方，正确舍入）；
-//! - fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal 也用它，在 x87_core.bsl）；
+//! - fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal 也用它，入口在 x87.<系统>-x86_64.bsl）；
 //! - exp / exp2：x = (64k + j)·ln2/64 + r，结果 2^k · 2^(j/64) · e^r，e^r 是到 r^13 的泰勒级数；
 //! - log / log2 / log10：x = 2^k · m，c 取 m 附近 1/64 的格，ln m = ln c + 2·atanh((m - c)/(m + c))；
 //! - pow：e^(y·ln x)，ln x 用双字算到 2^-130 左右；
@@ -484,7 +484,7 @@ pub fn fma128(a: f128, b: f128, c: f128) f128 {
     return pack128(fma_core(num128(ba), num128(bb), num128(bc), 113));
 }
 
-// f80 的 fma（x87 没有融合乘加）：fmal 按 C 的约定接进来在 x87.bsl / x87.windows.bsl（自己的后端不做 f80 的调用约定和运算），
+// f80 的 fma（x87 没有融合乘加）：fmal 按 C 的约定接进来在 x87.linux-x86_64.bsl / x87.windows-x86_64.bsl（自己的后端不做 f80 的调用约定和运算），
 // 这里只用整数：参数、结果是 f80 的 10 字节；返回 r（mingw 上 rax 要是结果的地址）
 export fn bs_fma80(r: *[16]u8, a: *const [16]u8, b: *const [16]u8, c: *const [16]u8) *[16]u8 {
     const v = fma80(load80(a), load80(b), load80(c));

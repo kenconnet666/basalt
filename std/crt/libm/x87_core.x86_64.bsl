@@ -1,7 +1,7 @@
 //! long double（x87 的 80 位，f80）的数学函数的本体：都用 x87 自己的指令（fsin、fcos、fptan、fpatan、fyl2x、f2xm1、fscale、
 //! frndint、fprem1）。约定：参数在 x87 的寄存器栈上（一元的在 st(0)；二元的见各函数），结果留在 st(0)、栈上只剩它。
 //! 整段写成汇编：自己的后端不做 f80 的 C 调用约定和运算（std 别处也就不用依赖 LLVM 编这些）。按 C 的调用约定接进来的在
-//! x87.bsl（System V）/ x87.windows.bsl（mingw）。精度：x87 的超越函数指令内部按 80 位算，误差在一两个末位（同 glibc 的 i386 版）。
+//! x87.linux-x86_64.bsl（System V）/ x87.windows-x86_64.bsl（mingw）。精度：x87 的超越函数指令内部按 80 位算，误差在一两个末位（同 glibc 的 i386 版）。
 
 // sin、cos、tan：参数超出 ±2^63 时（C2 置位）先按 2π 用 fprem1 约减再算
 @naked

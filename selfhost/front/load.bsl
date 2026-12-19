@@ -1632,7 +1632,7 @@ pub const Program = struct {
             u.lazy = true;
             u.requested = false;
         }
-        // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.bsl，按系统的调用约定接进来）
+        // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.x86_64.bsl，按系统的调用约定接进来的 x87.<系统>-x86_64.bsl；名字带架构：别的架构上查、测整个 crt 时不编它们）
         if (self.target.arch == .x86_64) {
             for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {
                 if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
