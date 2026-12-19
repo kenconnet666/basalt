@@ -1775,7 +1775,7 @@ const Sel = struct {
     }
 
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
-        if (x.checked) return self.no("a64: checked builtin");
+        if (x.checked) return self.checked_arith(id, x);
         if (self.is_wide(id)) return self.binary_wide(id, x, span);
         if (self.f.values.items[id].ty.data == .pointer) return self.no("a64: pointer arithmetic");
         if (self.float_of(id)) |f| { // 浮点只有加减乘除（同 ops.binop）
@@ -1862,6 +1862,64 @@ const Sel = struct {
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: {x.name()}")),
         }
         self.put(id, .x9);
+    }
+
+    // #checked_add / sub / mul（结果 ?T 成对：装得下是 some(结果)，溢出是 null、载荷清零；同 x64）。64 位的按标志 / 高半，窄的按扩回来还是不是它
+    fn checked_arith(self: *Sel, id: ir.Id, x: ir.Binary) !void {
+        const pk = self.pair_of(id) ?? return self.no("a64: checked builtin of a 128-bit integer");
+        if (pk.fa != null) return self.no("a64: checked builtin of a float");
+        const k = pk.a;
+        self.get(.x9, x.lhs);
+        self.get(.x10, x.rhs);
+        switch (x.op) {
+            .add, .sub => {
+                const sub = x.op == .sub;
+                if (k.bits == 64) {
+                    if (sub) self.a.subs_rr(.x, .x9, .x9, .x10) else self.a.adds_rr(.x, .x9, .x9, .x10);
+                    const ok: Cond = if (k.signed) .vc else if (sub) .hs else .lo;
+                    self.a.cset(.x, .x11, ok);
+                } else {
+                    if (sub) self.a.sub_rr(.x, .x9, .x9, .x10) else self.a.add_rr(.x, .x9, .x9, .x10);
+                    self.fits_flag(.x11, .x9, k);
+                }
+            },
+            .mul => {
+                if (k.bits > 32) { // 积可能超过 64 位：高半得是低半扩出来的
+                    self.a.mul(.x, .x12, .x9, .x10);
+                    if (k.signed) {
+                        self.a.smulh(.x13, .x9, .x10);
+                        self.a.shift_ri(.x, .asr, .x14, .x12, 63);
+                        self.a.cmp_rr(.x, .x13, .x14);
+                    } else {
+                        self.a.umulh(.x13, .x9, .x10);
+                        self.a.cmp_rr(.x, .x13, .zr);
+                    }
+                    self.a.cset(.x, .x11, .eq);
+                    self.a.mov_rr(.x, .x9, .x12);
+                    if (k.bits < 64) {
+                        self.fits_flag(.x15, .x9, k);
+                        self.a.and_rr(.x, .x11, .x11, .x15);
+                    }
+                } else {
+                    self.a.mul(.x, .x9, .x9, .x10);
+                    self.fits_flag(.x11, .x9, k);
+                }
+            },
+            else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: checked {x.name()}")),
+        }
+        self.canon(.x9, k);
+        self.a.cmp_rr(.x, .x11, .zr);
+        self.a.csel(.x, .x9, .x9, .zr, .ne); // 溢出时载荷清零
+        self.put_cell(id, 0, .x9);
+        self.put_cell(id, 1, .x11);
+    }
+
+    // flag = r 按 k 扩回来还是不是它（装得下 k 就是 1）
+    fn fits_flag(self: *Sel, flag: Reg, r: Reg, k: Int) void {
+        self.a.mov_rr(.x, .x16, r);
+        self.canon(.x16, k);
+        self.a.cmp_rr(.x, .x16, r);
+        self.a.cset(.x, flag, .eq);
     }
 
     fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {
