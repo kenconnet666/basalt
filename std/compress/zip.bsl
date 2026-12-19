@@ -48,9 +48,9 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
             const len = (le(u16, data, x + 2) as usize);
             if (id == 1) {
                 var f = x + 4;
-                if (size == 0xffffffff) { size = u64_at(data, f); f += 8; }
-                if (packed_size == 0xffffffff) { packed_size = u64_at(data, f); f += 8; }
-                if (local == 0xffffffff) { local = u64_at(data, f); f += 8; }
+                if (size == 0xffffffff) { size = le(u64, data, f); f += 8; }
+                if (packed_size == 0xffffffff) { packed_size = le(u64, data, f); f += 8; }
+                if (local == 0xffffffff) { local = le(u64, data, f); f += 8; }
             }
             x += 4 + len;
         }
@@ -100,10 +100,10 @@ fn find_directory(data: []const u8) !Directory {
     var count: u64 = (le(u16, data, at + 10) as usize);
     var offset: u64 = le(u32, data, at + 16);
     if ((count == 0xffff or offset == 0xffffffff) and at >= 20 and le(u32, data, at - 20) == sig_locator64) {
-        const end64 = u64_at(data, at - 20 + 8) as usize;
+        const end64 = le(u64, data, at - 20 + 8) as usize;
         if (end64 + 56 > data.len or le(u32, data, end64) != sig_end64) return error.bad_archive;
-        count = u64_at(data, end64 + 32);
-        offset = u64_at(data, end64 + 48);
+        count = le(u64, data, end64 + 32);
+        offset = le(u64, data, end64 + 48);
     }
     if (offset > data.len as u64) return error.truncated;
     return .{ .offset = offset as usize, .count };
@@ -112,10 +112,6 @@ fn find_directory(data: []const u8) !Directory {
 // 小端的一个 T（宽度跟着类型）
 fn le(T: type, b: []const u8, at: usize) T {
     return mem.int_at(T, b, at, .little);
-}
-
-fn u64_at(d: []const u8, at: usize) u64 {
-    return mem.read(u64, d[at..].ptr, .little);
 }
 
 // ---------------------------------------------------------------- 测试

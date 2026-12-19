@@ -7,7 +7,7 @@
 import std.core.fmt;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
-pub import .bytes.{BytesReader, FixedWriter, ListWriter};
+pub import .bytes.{BytesReader, BytesWriter, FixedWriter, ListWriter};
 
 // write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
 // out_of_memory：写进要分配的地方（ListWriter）要不到内存

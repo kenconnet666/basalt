@@ -25,7 +25,7 @@ pub const Elf = struct {
     pub fn section(self: *const Elf, name: []const u8) ![]const u8 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            const name_off = try self.u32_at(at);
+            const name_off = try self.read_int(u32, at);
             if (mem.cstr_at(self.names, name_off) != name) continue;
             const sh = try self.header_fields(at);
             return self.section_bytes(sh);
@@ -37,9 +37,9 @@ pub const Elf = struct {
     pub fn section_addr(self: *const Elf, name: []const u8) !?u64 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            const name_off = try self.u32_at(at);
+            const name_off = try self.read_int(u32, at);
             if (mem.cstr_at(self.names, name_off) != name) continue;
-            return if (self.is64) (try self.u64_at(at + 16)) else (try self.u32_at(at + 12)) as u64;
+            return if (self.is64) (try self.read_int(u64, at + 16)) else (try self.read_int(u32, at + 12)) as u64;
         }
         return null;
     }
@@ -48,8 +48,8 @@ pub const Elf = struct {
     pub fn contains_code(self: *const Elf, addr: u64) bool {
         for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
-            if ((self.u32_at(at) catch return false) != 1) continue;
-            const flags = self.u32_at(at + (if (self.is64) 4 else 24)) catch return false;
+            if ((self.read_int(u32, at) catch return false) != 1) continue;
+            const flags = self.read_int(u32, at + (if (self.is64) 4 else 24)) catch return false;
             if (flags & 1 == 0) continue;
             const start = self.word(at + (if (self.is64) 16 else 8)) catch return false;
             const len = self.word(at + (if (self.is64) 40 else 20)) catch return false;
@@ -61,12 +61,12 @@ pub const Elf = struct {
     // 先查完整符号表，再查动态符号表。addr 是扣除加载偏移后的虚拟地址，
     // 返回值借用映像文件。用 sh_link 找各自的字符串表，不依赖节名。
     pub fn function_at(self: *const Elf, addr: u64) ?[]const u8 {
-        const kind = self.u16_at(16) catch return null;
+        const kind = self.read_int(u16, 16) catch return null;
         if (kind != 2 and kind != 3) return null; // ET_EXEC / ET_DYN
         for wanted in ([_]u32{ 2, 11 }) {
             for i in [0..self.shnum) {
                 const at = self.shoff + i * self.shentsize;
-                if ((self.u32_at(at + 4) catch continue) != wanted) continue;
+                if ((self.read_int(u32, at + 4) catch continue) != wanted) continue;
                 if (self.table_function(at, addr) catch continue) |name| return name;
             }
         }
@@ -78,7 +78,7 @@ pub const Elf = struct {
         const stride: usize = if (self.is64) 24 else 16;
         const entsize = try self.word(at + (if (self.is64) 56 else 36));
         if (entsize != stride or table.size % stride != 0) return error.bad_elf;
-        const link = try self.u32_at(at + (if (self.is64) 40 else 24));
+        const link = try self.read_int(u32, at + (if (self.is64) 40 else 24));
         if (link >= self.shnum) return error.bad_elf;
         const strings = try self.header_fields(self.shoff + link * self.shentsize);
         if (strings.kind != 3) return error.bad_elf; // SHT_STRTAB
@@ -91,7 +91,7 @@ pub const Elf = struct {
             const entry = table.offset + offset;
             const ty = data[offset + (if (self.is64) 4 else 12)] & 15;
             if (ty != 2 and ty != 10) continue; // STT_FUNC / STT_GNU_IFUNC
-            const index = try self.u16_at(entry + (if (self.is64) 6 else 14));
+            const index = try self.read_int(u16, entry + (if (self.is64) 6 else 14));
             if (index == 0 or index >= self.shnum) continue;
             var value = try self.word(entry + (if (self.is64) 8 else 4));
             if (self.machine == 40) value &= ~(1 as u64); // ARM Thumb 函数入口的最低位是状态位
@@ -103,7 +103,7 @@ pub const Elf = struct {
             if (section.flags & 6 != 6) continue; // SHF_ALLOC | SHF_EXECINSTR
             const base = try self.word(section_at + (if (self.is64) 16 else 12));
             if (value < base or addr - base >= section.size or size > section.size - (value - base)) continue;
-            const name_off = try self.u32_at(entry);
+            const name_off = try self.read_int(u32, entry);
             const name = mem.cstr_at(names, name_off);
             if (name.len == 0 or name_off + name.len >= names.len) continue;
             if (best == null or value > start) {
@@ -122,8 +122,8 @@ pub const Elf = struct {
     }
 
     fn word(self: *const Elf, off: usize) !u64 {
-        if (self.is64) return self.u64_at(off);
-        return (try self.u32_at(off)) as u64;
+        if (self.is64) return self.read_int(u64, off);
+        return (try self.read_int(u32, off)) as u64;
     }
 
     fn file_size(self: *const Elf, off: usize) !usize {
@@ -172,7 +172,7 @@ pub const Elf = struct {
     fn debug_section(self: *const Elf, a: mem.Allocator, name: []const u8, owned: *RawList([]u8)) ![]const u8 {
         for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
-            if (mem.cstr_at(self.names, try self.u32_at(at)) != name) continue;
+            if (mem.cstr_at(self.names, try self.read_int(u32, at)) != name) continue;
             const sh = try self.header_fields(at);
             if (sh.flags & 0x800 == 0) return self.section_bytes(sh);
             return self.inflate(a, sh, owned);
@@ -206,32 +206,23 @@ pub const Elf = struct {
     pub fn load_bias(self: *const Elf, ehdr_addr: u64) !u64 {
         for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
-            if ((try self.u32_at(at)) != 1) continue; // PT_LOAD
-            const vaddr = if (self.is64) (try self.u64_at(at + 16)) else (try self.u32_at(at + 8)) as u64;
-            const offset = if (self.is64) (try self.u64_at(at + 8)) else (try self.u32_at(at + 4)) as u64;
+            if ((try self.read_int(u32, at)) != 1) continue; // PT_LOAD
+            const vaddr = if (self.is64) (try self.read_int(u64, at + 16)) else (try self.read_int(u32, at + 8)) as u64;
+            const offset = if (self.is64) (try self.read_int(u64, at + 8)) else (try self.read_int(u32, at + 4)) as u64;
             if (offset == 0) return ehdr_addr -% vaddr;
         }
         return error.bad_elf;
     }
 
-    fn u16_at(self: *const Elf, off: usize) !u16 {
-        if (off + 2 > self.data.len) return error.bad_elf;
-        return mem.read_ordered(u16, self.data[off..].ptr, self.order);
-    }
-
-    fn u32_at(self: *const Elf, off: usize) !u32 {
-        if (off + 4 > self.data.len) return error.bad_elf;
-        return mem.read_ordered(u32, self.data[off..].ptr, self.order);
-    }
-
-    fn u64_at(self: *const Elf, off: usize) !u64 {
-        if (off + 8 > self.data.len) return error.bad_elf;
-        return mem.read_ordered(u64, self.data[off..].ptr, self.order);
+    // 按文件的字节序读一个 T，越界是 error.bad_elf
+    fn read_int(self: *const Elf, T: type, off: usize) !T {
+        if (off > self.data.len or self.data.len - off < #bits(T) / 8) return error.bad_elf;
+        return mem.read_ordered(T, self.data[off..].ptr, self.order);
     }
 
     fn header_fields(self: *const Elf, at: usize) !Sh {
         return .{
-            .kind = try self.u32_at(at + 4),
+            .kind = try self.read_int(u32, at + 4),
             .flags = try self.word(at + 8),
             .offset = try self.file_size(at + (if (self.is64) 24 else 16)),
             .size = try self.file_size(at + (if (self.is64) 32 else 20)),
@@ -271,25 +262,25 @@ pub fn parse(data: []const u8) !Elf {
     const is64 = data[4] == 2;
     if (!is64 and data[4] != 1) return error.bad_elf;
     var e = Elf{ .data, .is64, .order, .machine = 0, .shoff = 0, .shnum = 0, .shentsize = 0, .phoff = 0, .phnum = 0, .phentsize = 0, .is_pie = false };
-    e.machine = try e.u16_at(18);
-    e.is_pie = (try e.u16_at(16)) == 3;
+    e.machine = try e.read_int(u16, 18);
+    e.is_pie = (try e.read_int(u16, 16)) == 3;
     var shstrndx: usize = 0;
     if (is64) {
         e.phoff = try e.file_size(0x20);
         e.shoff = try e.file_size(0x28);
-        e.phentsize = (try e.u16_at(0x36)) as usize;
-        e.phnum = (try e.u16_at(0x38)) as usize;
-        e.shentsize = (try e.u16_at(0x3a)) as usize;
-        e.shnum = (try e.u16_at(0x3c)) as usize;
-        shstrndx = (try e.u16_at(0x3e)) as usize;
+        e.phentsize = (try e.read_int(u16, 0x36)) as usize;
+        e.phnum = (try e.read_int(u16, 0x38)) as usize;
+        e.shentsize = (try e.read_int(u16, 0x3a)) as usize;
+        e.shnum = (try e.read_int(u16, 0x3c)) as usize;
+        shstrndx = (try e.read_int(u16, 0x3e)) as usize;
     } else {
-        e.phoff = (try e.u32_at(0x1c)) as usize;
-        e.shoff = (try e.u32_at(0x20)) as usize;
-        e.phentsize = (try e.u16_at(0x2a)) as usize;
-        e.phnum = (try e.u16_at(0x2c)) as usize;
-        e.shentsize = (try e.u16_at(0x2e)) as usize;
-        e.shnum = (try e.u16_at(0x30)) as usize;
-        shstrndx = (try e.u16_at(0x32)) as usize;
+        e.phoff = (try e.read_int(u32, 0x1c)) as usize;
+        e.shoff = (try e.read_int(u32, 0x20)) as usize;
+        e.phentsize = (try e.read_int(u16, 0x2a)) as usize;
+        e.phnum = (try e.read_int(u16, 0x2c)) as usize;
+        e.shentsize = (try e.read_int(u16, 0x2e)) as usize;
+        e.shnum = (try e.read_int(u16, 0x30)) as usize;
+        shstrndx = (try e.read_int(u16, 0x32)) as usize;
     }
     if (e.shnum == 0 or shstrndx >= e.shnum or e.shentsize < (if (is64) 64 else 40) or e.shoff > data.len or e.shnum > (data.len - e.shoff) / e.shentsize) return error.bad_elf;
     if (e.phnum != 0 and (e.phentsize < (if (is64) 56 else 32) or e.phoff > data.len or e.phnum > (data.len - e.phoff) / e.phentsize)) return error.bad_elf;
