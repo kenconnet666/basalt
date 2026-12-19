@@ -43,6 +43,12 @@ for p in "$here"/llvm-patches/*.patch; do
     fi
 done
 
+# 版本信息：clang --version 打出 "basalt clang version …" 和 fork 的地址、提交号（源码是 fork 的检出时）
+vendor=(-DPACKAGE_VENDOR=basalt -DCLANG_VENDOR=basalt -DLLD_VENDOR=basalt)
+if rev=$(git -C "$src" rev-parse HEAD 2>/dev/null); then
+    vendor+=(-DLLVM_FORCE_VC_REPOSITORY=https://github.com/kenconnet666/llvm-project -DLLVM_FORCE_VC_REVISION="$rev")
+fi
+
 launcher=()
 if command -v ccache >/dev/null; then
     launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
@@ -53,7 +59,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG$march" -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG$march" \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "${launcher[@]}" \
-    -DCMAKE_INSTALL_PREFIX="$prefix" "${native[@]}" \
+    -DCMAKE_INSTALL_PREFIX="$prefix" "${native[@]}" "${vendor[@]}" \
     -DLLVM_ENABLE_PROJECTS="clang;lld;lldb" \
     -DLLVM_ENABLE_RUNTIMES="$runtimes" \
     -DLLVM_TARGETS_TO_BUILD=all \
