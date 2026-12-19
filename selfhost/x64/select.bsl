@@ -3181,6 +3181,10 @@ pub const Sel = struct {
             },
             .cmp => |c| self.kinds[c.lhs] == .int, // 切片的 == 调 memcmp
             .unary => self.kinds[id] == .int,
+            .numeric => |nm| self.kinds[id] == .int and nm.args.len != 0 and self.kinds[nm.args[0]] == .int and switch (nm.op) { // 只用 rax、rcx、rdx、r10、r11（numeric）
+                .rotl, .rotr, .byte_swap, .ctz, .clz, .min, .max, .abs => true,
+                else => false,
+            },
             else => false,
         };
     }
