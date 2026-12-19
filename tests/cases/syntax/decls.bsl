@@ -68,3 +68,10 @@ test pub const shared = 1; // #error(P001): a 'test' declaration is only for the
 const Box = struct {
     test const inner = 1; // #error(P001): 'test' declarations go at the top level of a file
 };
+
+test {
+    pub fn shared() void {} // #error(P001): a 'test { … }' declaration is only for the tests: it can't be 'pub'
+    test "里面的测试" {} // #error(P001): test cases and 'test { … }' go at the top level, outside this 'test { … }' block
+}
+
+test fn old_style() void {} // #error(P001): write test-only declarations inside 'test { … }' (not 'test fn' / 'test const' / 'test var')

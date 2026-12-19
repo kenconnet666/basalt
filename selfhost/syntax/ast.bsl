@@ -228,6 +228,7 @@ pub const Import = struct {
     path_span: Span = .{},
     dots: u32 = 0,
     is_pub: bool = false,
+    is_test: bool = false, // 写在 test { … } 里：只在测试构建里有
     is_auto: bool = false,
     glob: bool = false,
     items: []NameSpan = &.{},
@@ -315,7 +316,7 @@ pub const ModuleNeeds = struct {
     hash: bool = false, // #hash 或 @derive(.hash)
     generators: bool = false, // 作为值的惰性查询（std.core.co 的生成器）
     fuzz_input: bool = false, // fuzz 块
-    test_assertions: bool = false, // test、bench、fuzz 块或 test fn 里的断言
+    test_assertions: bool = false, // test、bench、fuzz 块或 test { … } 里的断言
     test_snapshots: bool = false, // 检查快照调用要解析 std.diag.runner.expect_snapshot
     assertions: bool = false, // 普通函数里的 #expect / #expect_error 或断言入口的外部声明
 };

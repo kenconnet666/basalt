@@ -1219,6 +1219,7 @@ pub const Program = struct {
                 for n in decls {
                     switch (n.data) {
                         .import_decl => |imp| {
+                            if (imp.is_test and !self.tests) continue; // test { … } 里的：只在测试构建里读
                             const t = self.resolve(i as u32, imp, self.units.items[i].path);
                             if (t.unit != no_unit) self.units.items[t.unit].requested = true;
                             self.units.items[i].imports.push(a, .{ .decl = imp, .target = t });

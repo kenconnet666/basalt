@@ -240,7 +240,7 @@ bench "解析一万个数" {
   每个测试前 `{"type":"test","event":"started","name","file","line"}`、后 `{"event":"ok"|"failed","name","ms"}`（失败的带位置），最后
   `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是标签没选上的）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
   （读的一方把它们算在正在跑的测试上）。并行跑时一个测试的 started、输出、结果在它跑完后一起打出来，按测试的先后。用例 `run/test_events`。
-- 只给测试用的声明写 `test const` / `test var` / `test fn`（从存档的规格带过来，2026-12-10 自己定的）：只在测试构建里有（普通构建里没有它，也就不报"没用到"）；只在文件顶层，不能 `pub`（P001）。
+- 只给测试用的声明成组写在 `test { … }` 里（用户 2026-12-18 定，syntax.md 第 18 节）：只在测试构建里有（普通构建里没有它，也就不报"没用到"、不进产物）；只在文件顶层，不能 `pub`（P001）。
 - `#expect(条件)` 的值是 `!void`（配 `catch |err| return err` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
   断言失败由 `std.diag.expect` 写入当前测试的输出。浮点按 17 位有效数字显示，字符串从首处差异前最多 40 字节开始，最多展示 120 字节，控制字符按字节转义。长串另报两边长度和首处差异的字节下标。
   `#expect_error(error.x, e)` 要求 `e`（`!T`）返回指定的错误。`e` 只求值一次。失败时显示实际的错误，没出错时显示 `got no error`。

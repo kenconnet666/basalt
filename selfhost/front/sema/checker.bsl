@@ -144,7 +144,7 @@ pub const Allow = struct {
 };
 
 pub const Options = struct {
-    tests: bool = false, // 测试构建：test 块、test const / test fn 才有
+    tests: bool = false, // 测试构建：测试块、test { … } 里的声明才有
     release: bool = false, // builtin.mode：发布档
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
