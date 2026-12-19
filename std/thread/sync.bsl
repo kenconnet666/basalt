@@ -622,10 +622,12 @@ pub const QueueLock = struct {
         var next = #atomic_load(&n.next, .acquire);
         if (next == 0) {
             if (#atomic_cmpxchg(&self.tail, #int_from_ptr(n), 0, .release, .relaxed) == null) return;
-            while (true) { // 有人刚换上队尾、还没挂到我后面：等它挂好
+            var backoff: u32 = 1;
+            while (true) { // 有人刚换上队尾、还没挂到我后面：等它挂好（它在那两条指令中间被换下去时让出 CPU，同 SpinLock）
                 next = #atomic_load(&n.next, .acquire);
                 if (next != 0) break;
-                #spin_hint();
+                for _ in [0..backoff) { #spin_hint(); }
+                if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
             }
         }
         const succ = #ptr_from_int(*Node, next);
@@ -1066,10 +1068,12 @@ pub const SeqLock(T: type) = struct {
 
     pub fn load(self: *const Self) T {
         if (#align_of(T) > #align_of(Word)) #compile_error("SeqLock: T's alignment is over 8 bytes");
+        var backoff: u32 = 1;
         while (true) {
             const v1 = #atomic_load(&self.seq, .acquire);
-            if (v1 & 1 != 0) {
-                #spin_hint();
+            if (v1 & 1 != 0) { // 写者正在改：退避，转够了让出 CPU（写者被换下去时别一直空转，同 SpinLock）
+                for _ in [0..backoff) { #spin_hint(); }
+                if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
                 continue;
             }
             var buf: [n]Word = undefined;
