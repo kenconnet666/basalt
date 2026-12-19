@@ -185,6 +185,8 @@ pub const FnInfo = struct {
     c: ?*cabi.Lower = null, // extern 的 C 函数：按 C 的约定调
 };
 
+// external：真要外部可见的（needed_outside）——release 档的 export_all 让别的也外部可见，但只在别的平台的分支里调的、
+// LLVM 那边也没活着的地方用的不当根（finish_own：当死函数去掉，不然链接时找别的系统的接口）
 const OwnFn = struct { func: *llvm.Value, external: bool };
 
 // 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
@@ -1840,7 +1842,12 @@ pub const Emitter = struct {
     }
 
     fn external(self: *Emitter, f: *hir.Function) bool {
-        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external or self.opts.export_all;
+        return self.needed_outside(f) or self.opts.export_all;
+    }
+
+    // 真要外部可见的（不算 release 档的 export_all）：C 的、导出的、别的模块的、别的模块用到的、测试、全都外部可见的构建
+    fn needed_outside(self: *Emitter, f: *hir.Function) bool {
+        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
     }
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {
@@ -1975,7 +1982,7 @@ pub const Emitter = struct {
         };
         self.own_count += 1;
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
-        self.own_fns.push(self.a, .{ .func = info.func, .external = f.naked or self.external(f) });
+        self.own_fns.push(self.a, .{ .func = info.func, .external = f.naked or self.needed_outside(f) });
         return true;
     }
 
@@ -2045,15 +2052,18 @@ pub const Emitter = struct {
             }
         }
         var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
+        var shared = arena.list(u32); // release 档 export_all 的：活着（从根经调用、内联以前的引用走得到）就外部可见——别的模块内联进去的代码会调到
         var live = Live{};
         defer live.deinit(self.a);
         for x in self.own_fns.items {
-            if (!x.external and !self.used_live(x.func, &live)) continue;
             var len: usize = 0;
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
-            roots.push(xm.symbol(name[0..len]));
+            const sym = xm.symbol(name[0..len]);
+            if (x.external or self.used_live(x.func, &live)) {
+                roots.push(sym);
+            } else if (self.opts.export_all) shared.push(sym);
         }
-        xm.finish(roots.items(), &.{});
+        xm.finish(roots.items(), shared.items());
     }
 
     // v 在活着的地方用到了没有：指令在活着的函数里（外部可见的，或者自己被活着的地方用到）；常量（全局变量的初值、函数表）

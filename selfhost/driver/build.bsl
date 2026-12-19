@@ -1119,10 +1119,10 @@ fn own_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
 // 有自己的后端的目标：x86_64 的 Linux、Windows；AArch64 的 Linux 还在做（plan ⑨），设了 BASALT_A64 才开
 fn own_target(t: platform.Target) bool {
     if (t.arch == .x86_64) return t.os == .linux or t.os == .windows;
-    if (t.arch == .aarch64 and t.os == .linux) {
-        const v = (process.env_var(mem.c_allocator(), "BASALT_A64") catch null) ?? return false;
-        mem.free(mem.c_allocator(), v);
-        return true;
+    if (t.arch == .aarch64 and t.os == .linux) { // AArch64 的 Linux 默认也走自己的后端（plan ⑨）；BASALT_A64=0 换回 LLVM（对拍、查错）
+        const v = (process.env_var(mem.c_allocator(), "BASALT_A64") catch null) ?? return true;
+        defer mem.free(mem.c_allocator(), v);
+        return v != "0";
     }
     return false;
 }
@@ -1137,7 +1137,6 @@ fn own_machine(t: platform.Target) Machine {
 }
 
 fn own_backend(opts: Options) bool {
-    if (opts.target.arch == .aarch64 and opts.release) return false; // AArch64 的还在做（plan ⑨）：release 档按函数混用时 export_all 留下别的系统的死函数，先只开 debug 档
     return opts.own and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and own_target(opts.target) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
