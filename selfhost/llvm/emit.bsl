@@ -2052,15 +2052,18 @@ pub const Emitter = struct {
             }
         }
         var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
+        var shared = arena.list(u32); // release 档 export_all 的：活着（从根经调用、内联以前的引用走得到）就外部可见——别的模块内联进去的代码会调到
         var live = Live{};
         defer live.deinit(self.a);
         for x in self.own_fns.items {
-            if (!x.external and !self.used_live(x.func, &live)) continue;
             var len: usize = 0;
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
-            roots.push(xm.symbol(name[0..len]));
+            const sym = xm.symbol(name[0..len]);
+            if (x.external or self.used_live(x.func, &live)) {
+                roots.push(sym);
+            } else if (self.opts.export_all) shared.push(sym);
         }
-        xm.finish(roots.items(), &.{});
+        xm.finish(roots.items(), shared.items());
     }
 
     // v 在活着的地方用到了没有：指令在活着的函数里（外部可见的，或者自己被活着的地方用到）；常量（全局变量的初值、函数表）
