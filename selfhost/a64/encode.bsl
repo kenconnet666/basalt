@@ -710,6 +710,16 @@ pub const Asm = struct {
         self.emit(0xD53BD040 | rt.n());
     }
 
+    // 线程局部变量的地址，local-exec（程序静态链接，同 x64 和 LLVM 的 PIE）：tpidr_el0 加上它在 TLS 块里的偏移
+    // （add rd, rd, #高 12 位, lsl #12；add rd, rd, #低 12 位：链接器填）
+    pub fn tls_le(self: *Asm, rd: Reg, symbol: u32) void {
+        self.read_tp(rd);
+        self.relocs.push(.{ .offset = self.pos(), .symbol, .kind = .tprel_hi12, .addend = 0 });
+        self.emit(0x91400000 | (rd.n() << 5) | rd.n());
+        self.relocs.push(.{ .offset = self.pos(), .symbol, .kind = .tprel_lo12, .addend = 0 });
+        self.emit(0x91000000 | (rd.n() << 5) | rd.n());
+    }
+
     // ------------------------------------------------------------ 读写内存
 
     // 读 w 宽的整数到 rt（无符号扩展；8 字节的整个读）。偏移按宽度对齐、0 .. 4095 * 宽度的用无符号偏移，
