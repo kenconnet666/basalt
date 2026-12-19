@@ -8,8 +8,6 @@ SHA-2（FIPS 180-4）：SHA-224 / SHA-256（32 位的字、64 轮）和 SHA-384 
     const d2 = Sha256.hash("abc");     // 一次算完
 *//
 
-import std.core.mem;
-
 const V224 = struct {
     pub const out: usize = 28;
     pub const iv = [8]u32{ 0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4 };
@@ -71,23 +69,8 @@ pub const Sha32(V: type) = struct {
     }
 
     pub fn update(self: *Self, data: []const u8) void {
-        var p = data;
-        self.total += p.len;
-        if (self.buf_len > 0) {
-            const n = #min(64 - self.buf_len, p.len);
-            mem.copy(self.buf[self.buf_len .. self.buf_len + n], p[0..n]);
-            self.buf_len += n;
-            p = p[n..];
-            if (self.buf_len < 64) return;
-            compress32(&self.h, &self.buf);
-            self.buf_len = 0;
-        }
-        while (p.len >= 64) {
-            compress32(&self.h, p[0..64]);
-            p = p[64..];
-        }
-        mem.copy(self.buf[0..p.len], p);
-        self.buf_len = p.len;
+        self.total += data.len;
+        absorb([8]u32, &self.h, &self.buf, &self.buf_len, data, compress32);
     }
 
     pub fn final(self: *Self) [V.out]u8 {
@@ -168,23 +151,8 @@ pub const Sha64(V: type) = struct {
     }
 
     pub fn update(self: *Self, data: []const u8) void {
-        var p = data;
-        self.total += p.len;
-        if (self.buf_len > 0) {
-            const n = #min(128 - self.buf_len, p.len);
-            mem.copy(self.buf[self.buf_len .. self.buf_len + n], p[0..n]);
-            self.buf_len += n;
-            p = p[n..];
-            if (self.buf_len < 128) return;
-            compress64(&self.h, &self.buf);
-            self.buf_len = 0;
-        }
-        while (p.len >= 128) {
-            compress64(&self.h, p[0..128]);
-            p = p[128..];
-        }
-        mem.copy(self.buf[0..p.len], p);
-        self.buf_len = p.len;
+        self.total += data.len;
+        absorb([8]u64, &self.h, &self.buf, &self.buf_len, data, compress64);
     }
 
     pub fn final(self: *Self) [V.out]u8 {
