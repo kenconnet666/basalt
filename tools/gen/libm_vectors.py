@@ -161,6 +161,232 @@ FUNCS = [
 ]
 
 
+# ---------------------------------------------------------------- f128（std/crt/libm/quad.bsl）
+
+F128_INF = 0x7FFF << 112
+
+
+def to_f128(v):
+    """mpf（高精度算的）正确舍入到 f128 的位（次正规数、上溢都照 IEEE）"""
+    if mpmath.isnan(v):
+        return F128_INF | (1 << 111)
+    if mpmath.isinf(v):
+        return F128_INF | ((1 << 127) if v < 0 else 0)
+    if v == 0:
+        return 0
+    sign, man, exp, bc = v._mpf_
+    top = exp + bc - 1
+    if top < -16494 - 2:  # 不到最小的次正规数的一半
+        return sign << 127
+    if top > 16384:
+        return (sign << 127) | F128_INF
+    q = max(top - 112, -16382 - 112)  # 舍入到 2^q 的整数倍
+    shift = q - exp
+    if shift > 0:
+        r = man >> shift
+        rem = man - (r << shift)
+        half = 1 << (shift - 1)
+        if rem > half or (rem == half and r & 1):
+            r += 1
+    else:
+        r = man << -shift
+    if r >> 113:
+        r >>= 1
+        q += 1
+    s = sign << 127
+    if r >> 112 == 0:
+        return s | r
+    f = q + 112 + 16383
+    if f >= 0x7FFF:
+        return s | F128_INF
+    return s | (f << 112) | (r - (1 << 112))
+
+
+def from_f128(b):
+    """f128 的位 → 精确的 mpf"""
+    f = (b >> 112) & 0x7FFF
+    frac = b & ((1 << 112) - 1)
+    neg = b >> 127
+    if f == 0x7FFF:
+        return mpmath.nan if frac else (-mpmath.inf if neg else mpmath.inf)
+    with mpmath.workprec(256):
+        v = mpmath.ldexp(mpmath.mpf(frac if f == 0 else frac | (1 << 112)), (1 if f == 0 else f) - 16383 - 112)
+    return -v if neg else v
+
+
+def q128(v):
+    """v 舍入成 f128 的值（mpf）：输入用（转换时精度要够，不然 mpf() 先按默认的 53 位舍入了）"""
+    with mpmath.workprec(20000):
+        return from_f128(to_f128(mpmath.mpf(v)))
+
+
+def rand128(rng, lo, hi, signed=True):
+    """[lo, hi) 里均匀的 f128"""
+    with mpmath.workprec(256):
+        v = mpmath.mpf(lo) + (mpmath.mpf(hi) - lo) * mpmath.mpf(rng.getrandbits(120)) / mpmath.mpf(2) ** 120
+    return q128(-v if signed and rng.random() < 0.5 else v)
+
+
+def rand128_log(rng, lo10, hi10, signed=True):
+    """10^lo10 … 10^hi10 对数分布的 f128（尾数随机）"""
+    with mpmath.workprec(256):
+        v = mpmath.power(10, mpmath.mpf(lo10) + (hi10 - lo10) * mpmath.mpf(rng.getrandbits(64)) / 2 ** 64)
+        v *= 1 + mpmath.mpf(rng.getrandbits(100)) / mpmath.mpf(2) ** 110
+    return q128(-v if signed and rng.random() < 0.5 else v)
+
+
+def correctly_rounded128(fn, args):
+    biggest = max((abs(a) for a in args if mpmath.isfinite(a)), default=mpmath.mpf(1))
+    extra = int(mpmath.log(biggest, 2)) if biggest > 1 else 0
+    with mpmath.workprec(320 + extra):
+        v = fn(*args)
+        if isinstance(v, mpmath.mpc):
+            return None
+        return to_f128(v)
+
+
+def inputs128_trig(rng):
+    xs = [q128(x) for x in (0, 0.5, 1, 2, 3, 1e5, 1e10, 1e22, "1e300", "1e4000", "1.18e4932")]
+    xs.append(from_f128(0x3FC6 << 112))  # 2^-57
+    xs += [rand128(rng, 0, mpmath.pi) for _ in range(80)]
+    with mpmath.workprec(400):
+        for _ in range(50):  # π/2 的整数倍附近（最近的几个 f128）
+            k = rng.choice((rng.randint(1, 2000), rng.randint(1, 10 ** 15)))
+            b = to_f128(k * mpmath.pi / 2) + rng.randint(-2, 2)
+            xs.append(from_f128(b | (rng.getrandbits(1) << 127)))
+    xs += [rand128_log(rng, -10, 3) for _ in range(40)]
+    xs += [rand128_log(rng, 3, 4930) for _ in range(40)]
+    return xs
+
+
+def inputs128_exp(rng):
+    xs = [q128(x) for x in (0, 1, -1, 0.5, "1e-36", "-1e-36", 11356, -11432, 11356.5, -11433.4)]
+    xs += [rand128(rng, 0, 11356) for _ in range(80)]
+    xs += [rand128_log(rng, -30, 0) for _ in range(40)]
+    with mpmath.workprec(256):
+        xs += [q128(k * mpmath.log(2) * (1 + mpmath.mpf(rng.uniform(-1e-30, 1e-30)))) for k in range(-12, 13)]
+    return xs
+
+
+def inputs128_exp2(rng):
+    xs = [q128(x) for x in (0, 1, -1, 0.5, 10, -10.5, "1e-36", 16383.9, -16494.5, -16400)]
+    xs += [rand128(rng, 0, 16383) for _ in range(60)]
+    xs += [rand128(rng, 0, 1) for _ in range(40)]
+    xs += [q128(rng.randint(-60, 60) + rng.choice((0.0, 1 / 256, 1 / 512, 1 / 3))) for _ in range(30)]
+    return xs
+
+
+def inputs128_log(rng):
+    xs = [q128(x) for x in (1, 2, 10, 0.5, 1000, "1e-4940", "1e4930")]
+    xs.append(from_f128(1))  # 最小的次正规数
+    xs += [rand128_log(rng, -4931, 4932, signed=False) for _ in range(80)]
+    with mpmath.workprec(256):
+        xs += [q128(1 + mpmath.power(10, -rng.uniform(1, 33)) * rng.choice((1, -1))) for _ in range(50)]
+    xs += [rand128(rng, 0.5, 2, signed=False) for _ in range(40)]
+    return xs
+
+
+def inputs128_atan(rng):
+    xs = [q128(x) for x in (0, 1, -1, 0.4375, 0.6875, 1.1875, 2.4375, "1e40", "-1e40", 0.015625, 0.0078125)]
+    xs += [rand128_log(rng, -20, 40) for _ in range(80)]
+    xs += [rand128(rng, 0, 3) for _ in range(50)]
+    return xs
+
+
+def inputs128_asin(rng):
+    xs = [q128(x) for x in (0, 1, -1, 0.5, -0.5, 0.975, "1e-20", "-1e-10")]
+    xs += [rand128(rng, 0, 1) for _ in range(80)]
+    with mpmath.workprec(256):
+        xs += [q128((1 - mpmath.power(10, -rng.uniform(0.3, 33))) * rng.choice((1, -1))) for _ in range(40)]
+    xs += [rand128_log(rng, -30, -0.31) for _ in range(30)]
+    return xs
+
+
+def inputs128_atan2(rng):
+    pairs = [(q128(1), q128(1)), (q128(-1), q128(-3)), (q128("1e4000"), q128("1e-4000")), (q128("1e-4000"), q128(-2))]
+    pairs += [(rand128_log(rng, -40, 40), rand128_log(rng, -40, 40)) for _ in range(120)]
+    pairs += [(rand128(rng, 0, 2), rand128(rng, 0, 2)) for _ in range(40)]
+    return pairs
+
+
+def inputs128_pow(rng):
+    pairs = [(q128(2), q128(10)), (q128(2), q128(0.5)), (q128(10), q128(-2)), (q128(-2), q128(3)), (q128(-2), q128(-2))]
+    pairs += [(rand128_log(rng, -30, 30, signed=False), rand128(rng, 0, 60)) for _ in range(80)]
+    pairs += [(q128(-(10 ** rng.uniform(-3, 3))), q128(rng.randint(-40, 40))) for _ in range(30)]
+    with mpmath.workprec(256):
+        for _ in range(40):  # x 接近 1、|y| 很大
+            x = q128(1 + mpmath.power(10, -rng.uniform(2, 30)) * rng.choice((1, -1)))
+            pairs.append((x, rand128_log(rng, 2, 30)))
+        for _ in range(30):  # 结果接近上溢、下溢
+            x = rand128_log(rng, 0.1, 3, signed=False)
+            y = q128(rng.uniform(0.95, 1.0) * 4932 * mpmath.log(10) / mpmath.log(x) * rng.choice((1, -1)))
+            pairs.append((x, y))
+    return pairs
+
+
+def inputs128_sqrt(rng):
+    xs = [q128(x) for x in (1, 2, 4, 0.5, 10, "1e-4940", "1e4930")]
+    xs += [from_f128(1), from_f128(rng.getrandbits(112))]  # 次正规数
+    xs += [rand128_log(rng, -4931, 4932, signed=False) for _ in range(80)]
+    return xs
+
+
+FUNCS128 = [
+    ("sqrt", mpmath.sqrt, inputs128_sqrt),
+    ("exp", mpmath.exp, inputs128_exp),
+    ("exp2", lambda x: mpmath.power(2, x), inputs128_exp2),
+    ("log", mpmath.log, inputs128_log),
+    ("log2", lambda x: mpmath.log(x, 2), inputs128_log),
+    ("log10", mpmath.log10, inputs128_log),
+    ("sin", mpmath.sin, inputs128_trig),
+    ("cos", mpmath.cos, inputs128_trig),
+    ("tan", mpmath.tan, inputs128_trig),
+    ("atan", mpmath.atan, inputs128_atan),
+    ("asin", mpmath.asin, inputs128_asin),
+    ("acos", mpmath.acos, inputs128_asin),
+    ("atan2", mpmath.atan2, inputs128_atan2),
+    ("pow", mpmath.power, inputs128_pow),
+]
+
+
+def inputs128_fma(rng):
+    """{a, b, c}：一般的、互相抵消的（c ≈ -a·b）、结果是次正规数的"""
+    triples = []
+    for _ in range(60):
+        triples.append((rand128_log(rng, -30, 30), rand128_log(rng, -30, 30), rand128_log(rng, -30, 30)))
+    with mpmath.workprec(400):
+        for _ in range(40):
+            a, b = rand128_log(rng, -5, 5), rand128_log(rng, -5, 5)
+            c = from_f128(to_f128(-a * b) + rng.randint(-3, 3))
+            triples.append((a, b, c))
+        for _ in range(20):
+            a, b = rand128_log(rng, -2470, -2460), rand128_log(rng, -2470, -2460)
+            triples.append((a, b, rand128_log(rng, -4940, -4935)))
+    return triples
+
+
+def f128_vectors(rng, out):
+    for name, fn, gen in FUNCS128:
+        rows = []
+        for x in gen(rng):
+            args = x if isinstance(x, tuple) else (x,)
+            y = correctly_rounded128(fn, args)
+            if y is None:
+                continue
+            rows.append(tuple(to_f128(a) for a in args) + (y,))
+        out.append(f"pub const {name}_f128 = [_][{len(rows[0])}]u128{{")
+        for row in rows:
+            out.append("    .{ " + ", ".join(f"0x{v:032x}" for v in row) + " },")
+        out.append("};")
+        out.append("")
+    out.append("pub const fma_f128 = [_][4]u128{")
+    for a, b, c in inputs128_fma(rng):
+        exact = mpmath.fadd(mpmath.fmul(a, b, exact=True), c, exact=True)
+        out.append("    .{ " + ", ".join(f"0x{to_f128(v):032x}" for v in (a, b, c, exact)) + " },")
+    out.append("};")
+    out.append("")
+
+
 def main():
     rng = random.Random(20261217)
     out = [
@@ -191,6 +417,7 @@ def main():
                 out.append("    .{ " + ", ".join(f"0x{v:0{digits}x}" for v in row) + " },")
             out.append("};")
             out.append("")
+    f128_vectors(rng, out)  # 接在后面：前面的随机数序列不变，f64 / f32 的向量照旧
     OUT.write_text("\n".join(out), encoding="utf-8", newline="\n")
     print(f"{OUT}: {sum(1 for l in out if l.startswith('    .'))} vectors")
 

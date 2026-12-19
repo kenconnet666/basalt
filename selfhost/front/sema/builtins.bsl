@@ -599,22 +599,17 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
                 return error_expr(b, s);
             }
-            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：只有 glibc 有（platform.Target.has_quad_math）
+            // f128 的这些都是调 sqrtf128 / sinl 这类（LLVM 不自己展开）：不链 C 库时 std/crt/libm/quad.bsl 给（platform.Target.crt_quad_math），
+            // 链 C 库时要 C 库有（has_quad_math：glibc、bionic）。不链 C 库时 f80 的在 std/crt/libm/x87*.bsl（fmal 也是）
             const t = b.x.c.w.opts.target;
-            const no_libc = b.x.c.w.opts.nocrt and t.os != .windows; // 不链 C 库的构建（std.crt）：C 库的数学函数都没有（Windows 的按需从 UCRT、mingwex 找）
-            if ((!t.has_quad_math() or no_libc) and types.scalar_of(x.ty).data.float == .f128) {
-                const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                if (!t.has_quad_math()) {
+            const quad = if (b.x.c.w.opts.nocrt) t.crt_quad_math() else t.has_quad_math();
+            if (types.scalar_of(x.ty).data.float == .f128) {
+                if (!quad) {
+                    const instead = if (t.is_x86()) "f80 or f64" else "f64";
                     rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
-                } else {
-                    rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which isn't linked (the program is built without the C library); compute in f64, or link it with \"c\": {{ \"libc\": true }} in package.jsonc");
+                    return error_expr(b, s);
                 }
-                return error_expr(b, s);
-            }
-            // 不链 C 库时 f80 的 sinl 这些在 std/crt/libm/x87.bsl（x87 的指令）；fmal 没有
-            if (no_libc and t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name == "fma") {
-                rep(b, "S002", arg.span, $"'#{name}' on f80 calls the C library's {name}l, which isn't linked (the program is built without the C library); compute in f64, or link it with \"c\": {{ \"libc\": true }} in package.jsonc");
-                return error_expr(b, s);
+                b.x.c.w.quad_needed = true;
             }
             // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
             if (t.is_x86() and !t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {
