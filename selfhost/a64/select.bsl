@@ -720,6 +720,16 @@ const Sel = struct {
                 try self.resize(id, x.value, false, v.span);
             },
             .numeric => |x| try self.numeric(id, x.op, x.args),
+            .trace => |begin| { // 错误的返回追踪（同 x64）：bs_err_trace(begin, 文件, 行, 函数名)，release 档没有
+                if (!self.env.checks) return;
+                const w = self.env.where (self.env.ctx, v.span);
+                const m = self.env.module;
+                self.a.mov_imm(.x, .x0, if (begin) 1 else 0);
+                self.a.address_of(.x1, m.string(w.file), 0);
+                self.a.mov_imm(.x, .x2, w.line);
+                self.a.address_of(.x3, m.string(self.src.display), 0);
+                self.a.bl_symbol(m.symbol("bs_err_trace"));
+            },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
             .cmp => |x| {
@@ -785,18 +795,24 @@ const Sel = struct {
         const elem = v.ty.data.slice.elem;
         const bt = self.f.values.items[x.base].ty;
         const from_slice = self.pair_of(x.base) != null;
-        if (!from_slice and !(bt.data == .pointer and bt.data.pointer.elem.data == .array)) return self.no("a64: slice base");
+        const to_array = bt.data == .pointer and bt.data.pointer.elem.data == .array;
+        const many = !from_slice and !to_array and bt.data == .pointer; // [*]T：没有长度，要写到哪儿，只查 lo <= hi
+        if (!from_slice and !to_array and !many) return self.no("a64: slice base");
+        if (many and x.hi == null) return self.no("a64: slice of a many-pointer without an end");
         self.get(.x16, x.lo);
-        if (from_slice) self.get_cell(.x12, x.base, 1) else self.a.mov_imm(.x, .x12, bt.data.pointer.elem.data.array.len);
+        if (from_slice) self.get_cell(.x12, x.base, 1) else if (to_array) self.a.mov_imm(.x, .x12, bt.data.pointer.elem.data.array.len);
         if (x.hi) |hi| self.get(.x17, hi) else self.a.mov_rr(.x, .x17, .x12);
+        if (many) self.a.mov_rr(.x, .x12, .x17);
         if (self.env.checks) {
-            self.a.mov_rr(.x, .x15, .x12); // 长度（panic 的第三个参数）
+            self.a.mov_rr(.x, .x15, .x12); // 长度（panic 的第三个参数；[*]T 的是 hi）
             const bad = self.a.label();
             self.panics.push(.{ .label = bad, .kind = .slice, .msg = "", .span = v.span });
             self.a.cmp_rr(.x, .x16, .x17);
             self.a.b_cond(.hi, bad);
-            self.a.cmp_rr(.x, .x17, .x12);
-            self.a.b_cond(.hi, bad);
+            if (!many) {
+                self.a.cmp_rr(.x, .x17, .x12);
+                self.a.b_cond(.hi, bad);
+            }
         }
         if (from_slice) self.get_cell(.x9, x.base, 0) else self.get(.x9, x.base);
         self.a.mov_rr(.x, .x10, .x16);
