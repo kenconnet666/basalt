@@ -1,4 +1,4 @@
-//! 不链 C 库（toolchain.md 第 3 节的 ④）时各系统共用的 C 库的那几样：atexit、bf16 转换、strlen / wcslen、memcmp；
+//! 不链 C 库（toolchain.md 第 3 节的 ④）时各系统共用的 C 库的那几样：atexit、bf16 转换、strlen / wcslen、strcmp / strncmp、memcmp / bcmp；
 //! #cpu_supports 读的 __cpu_model 在 cpu_model.bsl（链 glibc 的程序也要）。进程入口、memcpy 这些按系统的调用约定在 crt.<系统>.bsl（Linux 的按架构在 linux/arch.<架构>.bsl）。
 
 // atexit：程序自己（C 的写法）登记的；C 标准保证至少 32 个
@@ -37,6 +37,27 @@ export fn strlen(s: [*:0]const u8) usize {
     var n: usize = 0;
     while (s[n] != 0) n += 1;
     return n;
+}
+
+export fn strcmp(a: [*:0]const u8, b: [*:0]const u8) i32 {
+    var i: usize = 0;
+    while (a[i] != 0 and a[i] == b[i]) i += 1;
+    return a[i] as i32 - b[i] as i32;
+}
+
+export fn strncmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
+    for i in [0..n) {
+        if (a[i] != b[i] or a[i] == 0) return a[i] as i32 - b[i] as i32;
+    }
+    return 0;
+}
+
+// LLVM 把只和 0 比的 memcmp 换成 bcmp（Linux、WASI 上）
+export fn bcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
+    for i in [0..n) {
+        if (a[i] != b[i]) return 1;
+    }
+    return 0;
 }
 
 export fn wcslen(s: [*:0]const u16) usize {

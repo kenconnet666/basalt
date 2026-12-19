@@ -327,10 +327,11 @@ pub const Target = struct {
         };
     }
 
-    // 不链 C 库（std.crt）时 f128 的数学函数由 std/crt/libm/quad.bsl 给：LLVM 调的名字（sinf128 / sinl）不和系统的撞的目标。
+    // 不链 C 库（std.crt）时 f128 的数学函数由 std/crt/libm/quad.bsl 给：LLVM 调的名字（sinf128 / sinl）不和系统的撞的目标（WASI 上
+    // long double 本来就是四精度：sinl）。没有融合乘加指令的（wasm、mips64r2）也靠它的 fma / fmaf。
     // aarch64 的 Windows 不给：那里 long double 是 double，LLVM 调的 sinl 和 UCRT 里 double 的 sinl 同名
     pub fn crt_quad_math(self: Target) bool {
-        return self.os == .linux or (self.os == .windows and self.arch == .x86_64);
+        return self.os == .linux or self.os == .wasi or (self.os == .windows and self.arch == .x86_64);
     }
 
     // 没有四精度数学函数的 C 库（报错里用；has_quad_math 是 false 时）
