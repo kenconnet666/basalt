@@ -802,6 +802,14 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .offset => |o| { // 指针加减 count 个元素（同 x64）
+                if (v.ty.data != .pointer) return self.no("a64: offset of a non-pointer");
+                self.get(.x9, o.base);
+                self.get(.x10, o.count);
+                if (o.subtract) self.a.neg(.x, .x10, .x10);
+                self.scaled_add(.x9, .x10, self.size_of(v.ty.data.pointer.elem));
+                self.put(id, .x9);
+            },
             .static_slice => |arr| { // 常量数组当切片：（地址, 长度）；收不了的常量请 LLVM 那边建（同 x64）
                 const sym = data.const_array(.{ .env = &self.env, .arena = self.arena }, arr) ?? self.env.module.symbol(self.env.const_array(self.env.ctx, arr));
                 self.a.address_of(.x9, sym, 0);
