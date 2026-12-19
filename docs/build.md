@@ -316,14 +316,13 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 
 ### 4.2 编译档
 
-| 档 | x86_64 的 Linux、Windows | 别的目标、`--backend=llvm` | 运行时检查 | 调试信息 |
-|---|---|---|---|---|
-| 开发（默认） | 自己的后端（BIR → 机器码，变量都有家） | LLVM `-O0` | 开 | 完整（调试器看 `.bsl`） |
-| `--release` | 自己的后端：BIR 上内联、跳转穿透、公共子表达式消除，寄存器分配 | LLVM 的 O2 + ThinLTO | 关 | 只有行号 |
+| 档 | 生成 | 运行时检查 | 调试信息 |
+|---|---|---|---|
+| 开发（默认） | LLVM `-O0`（局部变量都在栈槽里，调试器都看得到） | 开 | 完整（调试器看 `.bsl`） |
+| `--release` | LLVM 的 O2 + ThinLTO | 关 | 只有行号 |
 
-- 自己的后端收不了的函数照旧交给 LLVM（按函数混用）；release 档要求向量化的循环（`@vectorize(.require)`）、PGO、插桩的（覆盖率、消毒器、模糊测试）、热重载、“再过一遍 O2”的自查整个走 LLVM。
-  x86_64 的 Windows、Linux 上的程序（含带 C / C++ 源码、库的）由自己的链接器链（ELF、PE 和 PDB），别的目标、热重载、插桩的照旧 lld（toolchain.md 第 3 节的 ⑤⑥⑧）。
-  release 档改成默认走自己的后端是 2026-12-18（⑧），构建脚本编的编译器本体也默认由自己的后端和链接器编（`build.ps1 -Llvm` / `build.sh --llvm` 换回 LLVM，`-Pgo` 也走 LLVM）；同一天量过：自己的后端编出的编译器 `check selfhost` 约 2.2 s，LLVM 的约 1.25 s。
+- 机器码都由 LLVM 出（用户 2026-12-19 定，去掉了 BIR 和自己的后端；toolchain.md 第 3 节）。x86_64 的 Windows、Linux 上不链 C 库的程序默认由自己的链接器链（ELF、PE 和 PDB），
+  碰到不认的、别的目标、ThinLTO、热重载、插桩的照旧 lld。构建脚本编的编译器本体是 LLVM 的 release 档（`-Pgo` 再按 PGO 编）。
 
 - 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
 - LLVM 的 release 档的 ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
