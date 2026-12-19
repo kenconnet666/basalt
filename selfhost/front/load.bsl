@@ -1618,6 +1618,12 @@ pub const Program = struct {
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
+        // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.bsl，按系统的调用约定接进来）
+        if (self.target.arch == .x86_64) {
+            for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {
+                if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
+            }
+        }
         return true;
     }
 

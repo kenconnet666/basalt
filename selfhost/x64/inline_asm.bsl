@@ -31,6 +31,7 @@ pub fn inline_asm(self: *Sel, id: ir.Id, template: []const u8, constraints: []co
         if (c.starts_with("~{")) {
             const name = c[2 .. c.len - 1];
             if (name == "memory" or name == "cc" or name == "dirflag" or name == "fpsr" or name == "flags") continue;
+            if (name == "st" or name.starts_with("st(") or name == "fpsw") continue; // x87 的寄存器栈：自己的后端不把值留在上面
             const r = reg_named(name) ?? return self.no(fmt.alloc_print(al, $"asm clobber {name}"));
             fixed_regs |= (1 as u32) << (r as u5);
             continue;
