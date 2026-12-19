@@ -1,10 +1,10 @@
-// AArch64 的后端接进 basalt.mc 的口（mc/backend.bsl 的 Backend）。现在只有选指令（select.bsl 的第一版）；
-// @naked 的汇编、给 C 调的转接函数、C 的 main、测试的 main 还没做，给 error.unsupported（调用的地方照旧走 LLVM）
+// AArch64 的后端接进 basalt.mc 的口（mc/backend.bsl 的 Backend）：选指令（select.bsl 的第一版）；给 C 调的转接函数只收
+// 两边传法一样的签名（select.plain_c）。@naked 的汇编、C 的 main、测试的 main 还没做，给 error.unsupported（调用的地方照旧走 LLVM）
 import std.core.mem;
 import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.types.{Type};
-import basalt.mc.backend.{Backend};
+import basalt.mc.backend.{Backend, thunk_body};
 import basalt.mc.env.{Env, Where};
 import basalt.mc.data.{Cx, TestRow};
 import .select;
@@ -21,16 +21,27 @@ pub const A64 = struct {
         return error.unsupported;
     }
 
+    // 两边传法一样的签名：入口就是一个普通的函数“收参数、调 名字.impl、返回”（参数不用挪），照常选指令；
+    // 留着自己的帧（调用栈里看得到导出的入口，debug 和 release 一样深）。要挪参数的（结构体、按地址传的……）还不做
     pub fn c_thunk(self: *A64, arena: *mem.Arena, env: Env, f: *hir.Function, name: []const u8, global: bool, why: *[]const u8) !void {
-        _ = .{ self, arena, env, f, name, global };
-        why.* = "a64: C thunk";
-        return error.unsupported;
+        _ = self;
+        if (!select.plain_c(arena, env, f.ty.!)) {
+            why.* = "a64: C thunk that moves arguments";
+            return error.unsupported;
+        }
+        var e = env;
+        e.debug = false; // 转接函数没有自己的变量
+        var g = thunk_body(arena.allocator(), f);
+        const order = [_]ir.Id{0};
+        try select.function(arena, e, &g, f, &order, name, global, why);
+        if (global) env.module.pin_last(); // export 的名字：不管 roots 怎么定都是全局的
     }
 
-    // 还不会写转接函数：都说要（*fn 的值照旧由 LLVM 那边给）
+    // *fn 的值：两边传法一样的直接给函数本身（C 的函数、裸函数本来就是）
     pub fn needs_thunk(self: *A64, arena: *mem.Arena, env: Env, f: *hir.Function, sig: *Type) bool {
-        _ = .{ self, arena, env, f, sig };
-        return true;
+        _ = self;
+        if (f.is_extern or f.naked) return false;
+        return !select.plain_c(arena, env, sig);
     }
 
     pub fn c_main(self: *A64, cx: Cx, main: *hir.Function) !void {

@@ -2,6 +2,7 @@
 {
   "name": "basalt.a64",
   "deps": {
+    "basalt.abi": { "path": "../abi" },
     "basalt.bir": { "path": "../bir" },
     "basalt.front": { "path": "../front" },
     "basalt.mc": { "path": "../mc" },
