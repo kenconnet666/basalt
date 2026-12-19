@@ -2,7 +2,7 @@
 覆盖率（--coverage；同 C++ 版 emit_ir 的“覆盖率”一节）：一段代码一个计数——函数入口、if / switch / 条件表达式的每一支、and / or 的右边、
 循环体和 continue 的那段、lambda，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
 都是真的计数，不用映射里的表达式（多几次加法，换来跟着生成走、不用另算控制流；clang 用表达式省计数）。条件跳转的真、假两条边
-各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。计数的位置由 BIR 定（bir/lower.bsl 的 count 指令、跳转上的 cover），这里按它们生成。
+各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。计数的位置由 body.bsl 定（块、分支、跳出以后剩下的语句），这里生成计数和区域。
 
 只插用户自己的包里的文件（Emitter.opts.coverage 按模块给）；贴进来的 fn 的代码在插计数的文件里时也记（区域记在它的文件里）。
 一个模块的函数生成完，驱动把 Emitter.cov_fns 交给中间层（bs_llvm_coverage）写成 LLVM 的覆盖映射、把计数降成计数器；
@@ -91,7 +91,7 @@ pub fn count_at(e: *Emitter, key: *const anyopaque, s: Span) void {
     count(e, key, s, s);
 }
 
-// BIR 的条件跳转：开了覆盖率时同 cond_br 跳到两个插了计数的块、返回它们（调用方在里面跳到各自的去处，块参数按它们记来处）；
+// 条件跳转：开了覆盖率时同 cond_br 跳到两个插了计数的块、返回它们（调用方在里面跳到各自的去处，块参数按它们记来处）；
 // 没开的什么都不生成、返回 null（调用方自己跳，hint 标 #unpredictable）
 pub fn split(e: *Emitter, c: *llvm.Value, cond: ?*hir.Expr) ?[2]*llvm.BasicBlock {
     const st = if (e.cov) |*s| s else null;

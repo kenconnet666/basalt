@@ -7,7 +7,6 @@
     "std.heap": { "path": "../../std/heap" },
     "std.io": { "path": "../../std/io" },
     "std.thread": { "path": "../../std/thread" },
-    "basalt.bir": { "path": "../bir" },
     "basalt.cinterop": { "path": "../cinterop" },
     "basalt.front": { "path": "../front" },
     "basalt.link": { "path": "../link" },

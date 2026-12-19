@@ -284,7 +284,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     apply_attrs(e, l, ft, ci, true);
     e.last_call = ci;
     if (ret_type.data == .noreturn) {
-        _ = api.build_unreachable(e.b); // BIR 的 noreturn 调用就是块的终止
+        _ = api.build_unreachable(e.b); // noreturn 的调用结束这个块（body.bsl 接着开没有前驱的块）
         return .{};
     }
     if (e.cat(ret_type) == .none) return .{};

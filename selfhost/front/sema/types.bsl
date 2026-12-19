@@ -404,7 +404,7 @@ pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
 pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool, is_volatile: bool = false };
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 
-// 只调整指针或切片的访问限定，不改变表示。检查器和 BIR 都要拒绝恢复写权限、丢失 volatile 或凭空增加零结尾保证。
+// 只调整指针或切片的访问限定，不改变表示。检查器要拒绝恢复写权限、丢失 volatile 或凭空增加零结尾保证。
 pub fn can_requalify(from: *Type, to: *Type) bool {
     if (from.data == .pointer and to.data == .pointer) {
         const a = from.data.pointer;

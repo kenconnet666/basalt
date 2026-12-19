@@ -68,8 +68,8 @@ if [ "$test" = 1 ]; then
         step "check the workspace"
         python3 tools/check/components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
         step "check isolated components"
-        python3 tests/bir/compare.py "./build/$preset/basalt" || fail "BIR differential tests" $?
-        step "BIR differential tests"
+        python3 tests/codegen/check.py "./build/$preset/basalt" || fail "codegen tests" $?
+        step "codegen tests"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
             python3 tools/check/hot.py "./build/$preset/basalt" || fail "hot reload tests" $?
             step "hot reload tests"

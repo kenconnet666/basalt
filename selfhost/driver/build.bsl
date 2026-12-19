@@ -34,7 +34,6 @@ import std.core.hash;
 import std.core.time;
 import basalt.cinterop.cheader;
 import basalt.front.hir;
-import basalt.bir.ir.{cache_version};
 import basalt.link.elf as elf_link;
 import basalt.link.pe as pe_link;
 import .fuzz;
@@ -60,7 +59,6 @@ pub const Options = struct {
     hints: bool = false, // 弱警告也打出来
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
-    bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
     // 自己的链接器（selfhost/link，toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序默认用它，碰到不认的退回 lld；--linker=lld 只用 lld
     lld_only: bool = false,
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
@@ -97,7 +95,7 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags, .bir = opts.bir });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
@@ -432,9 +430,7 @@ const Builder = struct {
             .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) ?? return false) else "",
         };
         const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}");
-        // --bir 仍逐函数构图和校验。验证后按模块的未优化位码复用目标文件，与原路径分开。
-        const bir_salt = if (opts.bir) fmt.alloc_print(al, $"/bir:{cache_version}/{self.cpu.name}") else "";
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}") };
+        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}") };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
@@ -454,7 +450,7 @@ const Builder = struct {
     fn generate(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
-        self.plain = !opts.bir and !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
+        self.plain = !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
             opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and self.w.vectorize_required.items.len != 0);
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp");
         // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
@@ -470,7 +466,6 @@ const Builder = struct {
         if (self.reused) return true;
         var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
         defer {
-            for *log in work.bir_logs { log.deinit(work.a); }
         }
         if (!compile_all(&work, &self.objs, al, self)) return false;
         prune_cache(al, self.cache.dir);
@@ -885,7 +880,6 @@ const Work = struct {
     order: []const u32 = &.{}, // 领模块的先后：要生成的函数体大的在前
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
-    bir_logs: []RawList(u8) = &.{},
 };
 
 fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *Builder) bool {
@@ -894,10 +888,6 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
     const results = mem.alloc(al, ?[]const u8, n);
     for *r in results { r.* = null; }
     work.results = results;
-    if (work.opts.bir) {
-        work.bir_logs = mem.alloc(al, RawList(u8), n);
-        for *log in work.bir_logs { log.* = .{}; }
-    }
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     work.order = take_order(al, work.w, n, count > 1);
@@ -911,7 +901,6 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
             if (r) |x| mem.free(a, x);
         }
     }
-    for *log in work.bir_logs { io.print(log.items); }
     if (#atomic_load(&work.failed, .acquire)) return false;
     for r in results {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
@@ -996,7 +985,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
@@ -1213,7 +1202,6 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     vw.remarks = &rs;
     vw.remarks_only = true;
     // 额外的向量化检查复用同一生成路径，诊断只输出主构建的一份。
-    for *log in vw.bir_logs { log.clear(); }
     vw.opts.on_module = null;
     vw.opts.emit_llvm = false;
     const api = &work.l.!.api;

@@ -20,8 +20,8 @@ import .emit.{Emitter};
 const Type = types.Type;
 const Md = llvm.Metadata;
 
-// 调用方按编号保存在当前函数的表里。直接生成按嵌套顺序进出，BIR 按控制流顺序切换，
-// 两者都要能回到完整的调用链，不能只恢复最内层的词法作用域。编号 0 表示没有调用方。
+// 调用方按编号保存在当前函数的表里。生成按嵌套顺序进出，要能回到完整的调用链，
+// 不能只恢复最内层的词法作用域。编号 0 表示没有调用方。
 pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, caller: usize = 0 };
 
 @derive(.eq, .hash)

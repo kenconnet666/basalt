@@ -71,7 +71,7 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
     }
 }
 
-// 一次内建：两条生成路径（HIR 的、BIR 的）都给算好的实参和这些。args 是要算的各实参的类型（#shuffle 的掩码、#cpu_supports 的名字不算），
+// 一次内建：body.bsl 给算好的实参和这些。args 是要算的各实参的类型（#shuffle 的掩码、#cpu_supports 的名字不算），
 // consts 和 args 一一对应：那一格是整数常量时是它的值（#load / #store 的标志、#prefetch 的读写和局部性、定点的小数位数……），
 // mask 是 #shuffle 的掩码，text 是 #cpu_supports 的特性名
 pub const Call = struct {
@@ -204,7 +204,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
         },
         // LLVM 23 通用的 llvm.pdep / pext（x86-64-v3 上选成 BMI2 的 pdep / pext）
         .deposit_bits, .extract_bits => return .{ .a = e.call_intrinsic(if (c.op == .deposit_bits) "llvm.pdep" else "llvm.pext", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
-        .unpredictable => return .{ .a = a0 }, // 当条件时跳转上的 !unpredictable 由 coverage.hint 标（BIR 的跳转带着条件）
+        .unpredictable => return .{ .a = a0 }, // 当条件时跳转上的 !unpredictable 由 coverage.hint 标（跳转带着条件）
         .expect => {
             if (v.len == 3) return .{ .a = e.call_intrinsic("llvm.expect.with.probability", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) }; // 概率是 f64 的常量
             return .{ .a = e.call_intrinsic("llvm.expect", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
@@ -436,7 +436,7 @@ fn bool_nand(e: *Emitter, p: *llvm.Value, rhs: *llvm.Value, mt: *llvm.Type, o: l
     return e.phi(mt, &.{ a, b }, &.{ flip, set });
 }
 
-// 直接路径和 BIR 共用存储表示、对齐检查、平台范围与弱比较交换语义。
+// 存储表示、对齐检查、平台范围与弱比较交换语义。
 pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.AtomicOp, v: []const Val) Val {
     const api = e.api;
     if (op == .fence) {

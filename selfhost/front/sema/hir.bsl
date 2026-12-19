@@ -132,7 +132,7 @@ pub const Local = struct {
     is_mut: bool = false, // var
     is_param: bool = false,
     step_capture: bool = false, // while 的捕获也在该循环的步进表达式中可见
-    needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，BIR 必须在第一次读之前选定存储位置
+    needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，生成时它放栈槽、取它的地址位置
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,
@@ -320,7 +320,7 @@ pub const Intrinsic = struct {
     op: Intr,
     args: []*Expr,
 
-    // 原子内建的运行时实参排在前面，尾部为编译期常量。BIR 不把内存序当 SSA 值。
+    // 原子内建的运行时实参排在前面，尾部为编译期常量。内存序生成时当常量读。
     pub fn atomic_op(self: Intrinsic) ?AtomicOp {
         const a = self.args;
         return switch (self.op) {

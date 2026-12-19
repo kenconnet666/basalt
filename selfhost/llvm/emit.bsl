@@ -7,7 +7,7 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 标量的 ?T / !T、接口值、Fn）拆成两个参数；结构体、数组、联合、内存里的 ?T 传调用方拷贝的地址；返回值标量直接返回，成对的返回两个值的
 结构体，放在内存里的写进调用方给的 sret。debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic。
 
-这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；函数体经 BIR（bir.bsl：HIR → BIR → LLVM），运算的辅助在 ops.bsl。
+这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；函数体在 body.bsl，运算的辅助在 ops.bsl。
 还没移植的写法（C 的调用约定、调试信息、协程、内建、覆盖率……）记进 Emitter.unsupported，生成照常往下走（docs/plan.md 的自举一行）。
 
     var e = Emitter.init(api, a, &world, module, data_layout, .{});
@@ -31,7 +31,7 @@ import .llvm;
 import basalt.abi.cconv;
 import .cabi;
 import .debug;
-import .bir;
+import .body as fn_body; // 函数体（body 常用作局部变量名）
 import .intrinsics;
 import .coverage;
 import basalt.platform.target as platform;
@@ -183,7 +183,6 @@ pub const FnInfo = struct {
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
 
 pub const Options = struct {
-    bir: ?*RawList(u8) = null, // --bir：本模块的 BIR 打在这里，所有工作线程结束后按模块顺序打印
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
@@ -228,7 +227,6 @@ pub const Emitter = struct {
     cov: ?coverage.State = null, // 插计数的函数生成时
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
     func: ?*llvm.Value = null,
-    split_before: ?*llvm.BasicBlock = null, // new_block 插在它前面（bir.generate 设成下一个 BIR 块）
     cur: ?*hir.Function = null,
     sret: ?*llvm.Value = null, // 放在内存里的返回值写到这里
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
@@ -724,15 +722,15 @@ pub const Emitter = struct {
                 best = pt;
             }
         }
-        var body = List(?*llvm.Type).init(self.a);
-        defer body.deinit();
-        body.push(self.mem_type(ut.tag.!));
+        var members = List(?*llvm.Type).init(self.a);
+        defer members.deinit();
+        members.push(self.mem_type(ut.tag.!));
         if (best) |bt| {
-            body.push(bt);
+            members.push(bt);
             const extra = max_size - self.alloc_size(bt);
-            if (extra != 0) body.push(self.api.array_type2(self.int_t(8), extra));
+            if (extra != 0) members.push(self.api.array_type2(self.int_t(8), extra));
         }
-        self.api.struct_set_body(s, body.items.ptr, body.items.len as u32, 0);
+        self.api.struct_set_body(s, members.items.ptr, members.items.len as u32, 0);
         return s;
     }
 
@@ -1514,11 +1512,7 @@ pub const Emitter = struct {
         return self.api.get_basic_block_terminator(bb) != null;
     }
 
-    // 生成一个 BIR 块时拆出来的块（检查的成功 / 失败、switch 的范围）插在下一个 BIR 块前面，按建的先后：
-    // 布局跟着源码走（-O0 的机器码照 IR 的块序），行断点落在最低的地址，不能先落到后面才走的错误路径上
     pub fn new_block(self: *Emitter, name: [*:0]const u8) *llvm.BasicBlock {
-        // 只在同一个函数里插：生成途中会去生成别的函数（C 的转接、闭包的入口）
-        if (self.split_before) |next| if (self.api.get_basic_block_parent(next) == self.func) return self.api.insert_basic_block_in_context(self.ctx, next, name);
         return self.api.append_basic_block_in_context(self.ctx, self.func.!, name);
     }
 
@@ -1865,8 +1859,7 @@ pub const Emitter = struct {
         if (f.captured.len != 0) debug.captured_vars(self, f); // lambda 抓到的变量按原名看
         coverage.begin(self, f);
         coverage.count_at(self, f.body.!, f.body.!.span);
-        // 函数体都经 BIR（HIR → BIR → LLVM）：BIR 收不了的是编译器的错（bir.generate 报出来）
-        _ = bir.generate(self, f);
+        fn_body.generate(self, f);
         if (!self.terminated()) {
             const ret = f.ty.!.data.function.ret;
             if (self.cat(ret) == .none and ret.data != .noreturn and !f.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）

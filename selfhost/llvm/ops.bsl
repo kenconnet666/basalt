@@ -1,5 +1,5 @@
 //*
-BIR 的指令里的运算落成 LLVM（bir.bsl 用；原来是 HIR 直接生成表达式的那一份，那条路删了以后只剩这些辅助）：
+运算落成 LLVM（body.bsl 用）：
 整数的加减乘 debug 档查溢出（release 档标 nsw / nuw）、除以 0 所有档都查、移位的位数 debug 档查；浮点照 IEEE；
 数的转换、比较、联合 / 可选 / 切片 / 接口值的构造和读取、断言、哈希、#asm、按 basalt 的约定调用。
 *//
@@ -688,7 +688,7 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
     }
 }
 
-// 实参都算好了的 #asm（HIR、BIR 两条路径共用）
+// 实参都算好了的 #asm
 pub fn emit_asm(e: *Emitter, template: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type, vals: []const Val) Val {
     const api = e.api;
     const al = e.names.allocator();
