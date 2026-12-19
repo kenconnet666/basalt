@@ -3,7 +3,8 @@
 // 算完存回；值在槽里都是扩展好的 64 位（有符号的符号扩展、无符号的零扩展），比较直接按 64 位比。
 // 帧：stp x29, x30, [sp, #-16]!；mov x29, sp；sub sp, sp, #N …… 出口 mov sp, x29；ldp x29, x30, [sp], #16；ret（返回都跳到出口）。
 // 现在收：≤ 64 位的整数（含 bool、指针、枚举、错误集）的常量、算术（debug 档查溢出、除以零、移位量，同 x64 的 binary）、比较、
-// 局部变量和指针的读写、直接调用（AAPCS64：整数的参数、返回值在 x0 …，至多 8 个）、跳转、条件跳转、整数的 switch、返回、
+// f32 / f64 的常量、加减乘除、比较、和整数之间的转换（浮点的槽里是位模式），局部变量和指针的读写、指针和整数之间的转换、
+// 直接调用（AAPCS64：整数的参数、返回值在 x0 …、浮点的在 v0 …，各至多 8 个）、跳转、条件跳转、整数的 switch、返回、
 // 不可达；别的给 error.unsupported、原因在 why（按函数退回 LLVM）
 import std.core.mem;
 import std.core.fmt;
@@ -16,12 +17,15 @@ import basalt.front.types.{Type};
 import basalt.front.checker.{Span};
 import basalt.mc.env.{Env};
 import basalt.mc.object.{Line, Frame};
-import .encode.{Asm, Reg, Cond, Width, Label};
+import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
+import .encode;
 
 const Int = struct { bits: u32, signed: bool };
+const Kind = union(enum) { int: Int, float: Fp };
 const ptr_int = Int{ .bits = 64, .signed = false };
 const Panic = struct { label: Label, msg: []const u8, span: Span };
 const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
+const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
     var s = Sel{ .arena, .env, .f, .a = Asm.init(arena), .why, .panics = arena.list(Panic), .rows = arena.list(Line) };
@@ -38,7 +42,7 @@ const Sel = struct {
     why: *[]const u8,
     panics: ArenaList(Panic),
     rows: ArenaList(Line),
-    kinds: []?Int = &.{}, // null：没有值（void）
+    kinds: []?Kind = &.{}, // null：没有值（void）
     cells: []i32 = &.{}, // 值的槽：sp + cells[id]
     stores: []i32 = &.{}, // .slot（局部变量的存储）：sp + stores[id]
     blocks: []Label = &.{},
@@ -56,19 +60,24 @@ const Sel = struct {
         return types.type_size(self.env.layout, t) as u32;
     }
 
-    fn int_kind(self: *Sel, t: *Type) !?Int {
+    fn kind_of(self: *Sel, t: *Type) !?Kind {
         switch (t.data) {
             .void_, .noreturn => return null,
-            .bool_ => return Int{ .bits = 1, .signed = false },
-            .pointer => return ptr_int,
-            .error_set => return Int{ .bits = 16, .signed = false },
+            .bool_ => return Kind{ .int = .{ .bits = 1, .signed = false } },
+            .pointer => return Kind{ .int = ptr_int },
+            .error_set => return Kind{ .int = .{ .bits = 16, .signed = false } },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
                 if (info.bits > 64) return self.no("a64: integer wider than 64 bits");
-                return Int{ .bits = info.bits, .signed = info.is_signed };
+                return Kind{ .int = .{ .bits = info.bits, .signed = info.is_signed } };
+            },
+            .float => |fk| return switch (fk) {
+                .f32 => Kind{ .float = .s },
+                .f64 => Kind{ .float = .d },
+                else => self.no("a64: f16 / bf16 / f80 / f128"),
             },
             .optional => |e| {
-                if (e.data == .pointer) return ptr_int;
+                if (e.data == .pointer) return Kind{ .int = ptr_int };
                 return self.no("a64: optional");
             },
             else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: type {#tag_name(t.data)}")),
@@ -78,16 +87,16 @@ const Sel = struct {
     fn run(self: *Sel, src: *hir.Function, order: []const ir.Id) !void {
         const al = self.arena.allocator();
         const n = self.f.values.items.len;
-        self.kinds = mem.alloc(al, ?Int, n);
+        self.kinds = mem.alloc(al, ?Kind, n);
         self.cells = mem.alloc(al, i32, n);
         self.stores = mem.alloc(al, i32, n);
         // 每个值的种类、槽；局部变量的存储另占（按它的大小，8 对齐）
         var top: u32 = 0;
         for v, id in self.f.values.items, [0..) {
             self.kinds[id] = switch (v.op) {
-                .address => ptr_int, // 值是地址（ty 是所指的值）
+                .address => Kind{ .int = ptr_int }, // 值是地址（ty 是所指的值）
                 .store, .slot => null,
-                else => try self.int_kind(v.ty),
+                else => try self.kind_of(v.ty),
             };
             if (self.kinds[id] != null) {
                 self.cells[id] = top as i32;
@@ -95,7 +104,7 @@ const Sel = struct {
             }
             if (v.op == .slot) {
                 const size = self.size_of(v.ty);
-                if (size > 8 or (try self.int_kind(v.ty)) == null) return self.no("a64: local that isn't an integer");
+                if (size > 8 or (try self.kind_of(v.ty)) == null) return self.no("a64: local that isn't a scalar");
                 self.stores[id] = top as i32;
                 top += 8;
             }
@@ -115,7 +124,7 @@ const Sel = struct {
             }
         }
         const ret_ty = src.ty.!.data.function.ret;
-        _ = try self.int_kind(ret_ty);
+        _ = try self.kind_of(ret_ty);
         self.stack = (top + 15) & ~(15 as u32);
         if (self.stack > 32752) return self.no("a64: frame larger than 32 KiB");
         self.blocks = mem.alloc(al, Label, self.f.blocks.items.len);
@@ -127,11 +136,23 @@ const Sel = struct {
         if (self.stack != 0) self.adjust_sp(true, self.stack);
         // 形参：入口块的参数，按顺序在 x0 … x7
         const entry = &self.f.blocks.items[order[0]];
-        if (entry.params.items.len > arg_regs.len) return self.no("a64: more than 8 parameters");
-        for id, i in entry.params.items, [0..) {
+        var ni: usize = 0;
+        var nf: usize = 0;
+        for id in entry.params.items {
             const k = self.kinds[id] ?? return self.no("a64: parameter without a value"); // void 的形参：C 的约定里不占位置，先不收
-            self.canon(arg_regs[i], k); // AAPCS64 不管窄于 64 位的参数的高位：按自己的样子扩展
-            self.put(id, arg_regs[i]);
+            switch (k) {
+                .int => |ik| {
+                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer parameters");
+                    self.canon(arg_regs[ni], ik); // AAPCS64 不管窄于 64 位的参数的高位：按自己的样子扩展
+                    self.put(id, arg_regs[ni]);
+                    ni += 1;
+                },
+                .float => {
+                    if (nf == farg_regs.len) return self.no("a64: more than 8 float parameters");
+                    self.fput(id, farg_regs[nf]);
+                    nf += 1;
+                },
+            }
         }
         for b in order {
             self.a.bind(self.blocks[b]);
@@ -180,8 +201,27 @@ const Sel = struct {
         if (!self.a.store(.x, r, .sp, self.cells[id] as i64)) unreachable;
     }
 
-    fn kind(self: *Sel, id: ir.Id) !Int { // 没有值的当操作数是后端的错
-        return self.kinds[id] ?? return self.no("a64: operand without a value");
+    // 浮点的值：槽里是位模式（s 在低 4 字节）
+    fn fget(self: *Sel, v: Vreg, id: ir.Id) void {
+        if (!self.a.fload(self.kinds[id].!.float, v, .sp, self.cells[id] as i64)) unreachable;
+    }
+
+    fn fput(self: *Sel, id: ir.Id, v: Vreg) void {
+        if (!self.a.fstore(self.kinds[id].!.float, v, .sp, self.cells[id] as i64)) unreachable;
+    }
+
+    fn float_of(self: *Sel, id: ir.Id) ?Fp {
+        const k = self.kinds[id] ?? return null;
+        return if (k == .float) k.float else null;
+    }
+
+    // 整数的操作数（浮点的、没有值的给 error.unsupported）
+    fn int_of(self: *Sel, id: ir.Id) !Int {
+        const k = self.kinds[id] ?? return self.no("a64: operand without a value");
+        return switch (k) {
+            .int => |i| i,
+            .float => self.no("a64: float where an integer is expected"),
+        };
     }
 
     // r 的低 bits 位扩展回 64 位（截断：回绕的运算、移位以后）
@@ -248,6 +288,39 @@ const Sel = struct {
                 self.a.mov_imm(.x, .x9, if (x) 1 else 0);
                 self.put(id, .x9);
             },
+            .float_bits => |bits| {
+                self.a.mov_imm(.x, .x9, #trunc(u64, bits)); // f32 的在低 32 位（小端：s 读低 4 字节）
+                self.put(id, .x9);
+            },
+            .int_from_ptr, .ptr_from_int, .ptr_cast, .const_cast => |x| {
+                self.get(.x9, x);
+                if (self.kinds[id]) |k| if (k == .int) self.canon(.x9, k.int);
+                self.put(id, .x9);
+            },
+            .int_to_float => |x| {
+                const k = try self.int_of(x);
+                const f = self.float_of(id) ?? return self.no("a64: int_to_float target");
+                self.get(.x9, x);
+                if (k.signed) self.a.scvtf(f, .x, .v0, .x9) else self.a.ucvtf(f, .x, .v0, .x9);
+                self.fput(id, .v0);
+            },
+            .float_to_int_sat => |x| try self.float_to_int(id, x),
+            .float_resize => |x| {
+                const from = self.float_of(x) ?? return self.no("a64: float_resize source");
+                const to = self.float_of(id) ?? return self.no("a64: float_resize target");
+                self.fget(.v0, x);
+                if (from != to) self.a.fcvt(to, from, .v0, .v0);
+                self.fput(id, .v0);
+            },
+            .bit_cast => |x| {
+                const from = self.kinds[x] ?? return self.no("a64: bit_cast operand");
+                const to = self.kinds[id] ?? return self.no("a64: bit_cast target");
+                if (from == .float and from.float == .s and to == .int) { // 槽里 f32 只有低 4 字节是它：零扩展再按整数的样子扩展
+                    if (!self.a.load(.w, .x9, .sp, self.cells[x] as i64)) unreachable;
+                } else self.get(.x9, x);
+                if (to == .int) self.canon(.x9, to.int);
+                self.put(id, .x9);
+            },
             .ref, .freeze, .bool_to_int => |x| {
                 self.get(.x9, x);
                 self.put(id, .x9);
@@ -275,9 +348,9 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .load => |p| {
-                const k = try self.kind(id);
+                const signed = if (self.kinds[id]) |k| k == .int and k.int.signed else false;
                 self.get(.x10, p);
-                self.load_bytes(.x9, .x10, 0, self.size_of(v.ty), k.signed);
+                self.load_bytes(.x9, .x10, 0, self.size_of(v.ty), signed);
                 self.put(id, .x9);
             },
             .store => |x| {
@@ -288,13 +361,29 @@ const Sel = struct {
             .resize => |x| {
                 if (x.checked and self.env.checks) return self.no("a64: checked integer resize");
                 self.get(.x9, x.value);
-                self.canon(.x9, try self.kind(id));
+                self.canon(.x9, try self.int_of(id));
                 self.put(id, .x9);
             },
             .binary => |x| try self.binary(id, x, v.span),
             .unary => |x| try self.unary(id, x, v.span),
             .cmp => |x| {
-                const k = try self.kind(x.lhs);
+                if (self.float_of(x.lhs)) |f| { // 无序（NaN）时只有 != 成立：mi / ls / gt / ge 在无序时都不成立
+                    self.fget(.v0, x.lhs);
+                    self.fget(.v1, x.rhs);
+                    self.a.fcmp(f, .v0, .v1);
+                    const fc: Cond = switch (x.op) {
+                        .eq => .eq,
+                        .ne => .ne,
+                        .lt => .mi,
+                        .le => .ls,
+                        .gt => .gt,
+                        .ge => .ge,
+                    };
+                    self.a.cset(.x, .x9, fc);
+                    self.put(id, .x9);
+                    return;
+                }
+                const k = try self.int_of(x.lhs);
                 self.get(.x9, x.lhs);
                 self.get(.x10, x.rhs);
                 self.a.cmp_rr(.x, .x9, .x10);
@@ -314,6 +403,27 @@ const Sel = struct {
         }
     }
 
+    // 浮点转整数：向零截断、越界饱和、NaN 取零（同 llvm.fpto[su]i.sat）。fcvtz[su] 到 32 / 64 位本来就这样；8、16 位的先到 32 位再夹住
+    fn float_to_int(self: *Sel, id: ir.Id, x: ir.Id) !void {
+        const f = self.float_of(x) ?? return self.no("a64: float_to_int source");
+        const k = try self.int_of(id);
+        self.fget(.v0, x);
+        const sz: encode.Size = if (k.bits > 32) .x else .w;
+        if (k.signed) self.a.fcvtzs(sz, f, .x9, .v0) else self.a.fcvtzu(sz, f, .x9, .v0);
+        if (k.bits < 32) {
+            const hi: i64 = if (k.signed) ((1 as i64) << ((k.bits - 1) as u6)) - 1 else ((1 as i64) << (k.bits as u6)) - 1;
+            const lo: i64 = if (k.signed) -((1 as i64) << ((k.bits - 1) as u6)) else 0;
+            if (k.signed) self.a.sext(.x, .x9, .x9, .w);
+            self.a.mov_imm(.x, .x10, #bit_cast(u64, hi));
+            self.a.cmp_rr(.x, .x9, .x10);
+            self.a.csel(.x, .x9, .x10, .x9, .gt);
+            self.a.mov_imm(.x, .x10, #bit_cast(u64, lo));
+            self.a.cmp_rr(.x, .x9, .x10);
+            self.a.csel(.x, .x9, .x10, .x9, .lt);
+        } else if (k.signed and k.bits == 32) self.a.sext(.x, .x9, .x9, .w);
+        self.put(id, .x9);
+    }
+
     fn load_bytes(self: *Sel, rt: Reg, base: Reg, off: i32, size: u32, signed: bool) void {
         const w = Width.of(size);
         const ok = if (signed and size < 8) self.a.load_signed(w, .x, rt, base, off as i64) else self.a.load(w, rt, base, off as i64);
@@ -327,7 +437,20 @@ const Sel = struct {
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
         if (x.checked) return self.no("a64: checked builtin");
         if (self.f.values.items[id].ty.data == .pointer) return self.no("a64: pointer arithmetic");
-        const k = try self.kind(id);
+        if (self.float_of(id)) |f| { // 浮点只有加减乘除（同 ops.binop）
+            self.fget(.v0, x.lhs);
+            self.fget(.v1, x.rhs);
+            switch (x.op) {
+                .add => self.a.fadd(f, .v0, .v0, .v1),
+                .sub => self.a.fsub(f, .v0, .v0, .v1),
+                .mul => self.a.fmul(f, .v0, .v0, .v1),
+                .div => self.a.fdiv(f, .v0, .v0, .v1),
+                else => return self.no(fmt.alloc_print(self.arena.allocator(), $"a64: float {x.name()}")),
+            }
+            self.fput(id, .v0);
+            return;
+        }
+        const k = try self.int_of(id);
         const checks = self.env.checks;
         self.get(.x9, x.lhs);
         self.get(.x10, x.rhs);
@@ -401,7 +524,14 @@ const Sel = struct {
     }
 
     fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {
-        const k = try self.kind(id);
+        if (self.float_of(id)) |f| {
+            if (x.op != .neg and x.op != .neg_wrap) return self.no("a64: float unary");
+            self.fget(.v0, x.operand);
+            self.a.fneg(f, .v0, .v0);
+            self.fput(id, .v0);
+            return;
+        }
+        const k = try self.int_of(id);
         self.get(.x9, x.operand);
         switch (x.op) {
             .neg, .neg_wrap => {
@@ -432,18 +562,30 @@ const Sel = struct {
             .direct => |fp| fp,
             else => return self.no("a64: indirect call"),
         };
-        if (c.args.len > arg_regs.len) return self.no("a64: more than 8 arguments");
         const sig = c.sig.data.function;
-        _ = try self.int_kind(sig.ret);
-        for arg, i in c.args, [0..) {
-            _ = try self.kind(arg);
-            self.get(arg_regs[i], arg);
+        _ = try self.kind_of(sig.ret);
+        var ni: usize = 0;
+        var nf: usize = 0;
+        for arg in c.args {
+            const k = self.kinds[arg] ?? return self.no("a64: argument without a value");
+            if (k == .float) {
+                if (nf == farg_regs.len) return self.no("a64: more than 8 float arguments");
+                self.fget(farg_regs[nf], arg);
+                nf += 1;
+            } else {
+                if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
+                self.get(arg_regs[ni], arg);
+                ni += 1;
+            }
         }
         self.a.bl_symbol(self.env.module.symbol(self.env.callee_name(self.env.ctx, callee)));
-        if (self.kinds[id]) |k| {
-            self.canon(.x0, k); // C 的约定只保证低位：按自己的样子扩展
-            self.put(id, .x0);
-        }
+        if (self.kinds[id]) |k| switch (k) {
+            .int => |ik| {
+                self.canon(.x0, ik); // C 的约定只保证低位：按自己的样子扩展
+                self.put(id, .x0);
+            },
+            .float => self.fput(id, .v0),
+        };
     }
 
     // ------------------------------------------------------------ 块的结尾
@@ -488,7 +630,7 @@ const Sel = struct {
                 self.a.b(self.blocks[sw.otherwise]);
             },
             .ret => |v| {
-                self.get(.x0, v);
+                if (self.float_of(v) != null) self.fget(.v0, v) else self.get(.x0, v);
                 self.a.b(self.exit);
             },
             .ret_void => self.a.b(self.exit),
