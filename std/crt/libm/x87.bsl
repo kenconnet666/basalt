@@ -140,3 +140,20 @@ export fn powl() void {
         \\jmp bs_x87_pow
     );
 }
+
+// a·b + c：x87 没有融合乘加，按整数精确算（quad.bsl 的 bs_fma80：参数、结果按地址传 f80 的位模式）。
+// 栈上留 16 字节放结果（进来时 rsp 是 16 的倍数减 8，减 24 以后对齐）：参数在原来的 8 / 24 / 40(%rsp)
+@naked
+export fn fmal() void {
+    #asm(
+        \\subq $24, %rsp
+        \\movq %rsp, %rdi
+        \\leaq 32(%rsp), %rsi
+        \\leaq 48(%rsp), %rdx
+        \\leaq 64(%rsp), %rcx
+        \\callq bs_fma80
+        \\fldt (%rsp)
+        \\addq $24, %rsp
+        \\retq
+    );
+}

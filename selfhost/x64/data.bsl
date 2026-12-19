@@ -235,15 +235,10 @@ fn constant(cx: Cx, b: *Blob, at: u64, e: *hir.Expr, t: *Type) bool {
     return true;
 }
 
-// f32 / f64 的常量（f16、bf16 这些要换算的交给 LLVM 那边）
+// 浮点的常量：按目标格式的位模式（同 BIR 的 lower：types.float_bits 舍入一次；f80 占 16 字节、高的 6 个是 0）
 fn float(cx: Cx, b: *Blob, at: u64, v: f64, t: *Type) bool {
     if (t.data != .float) return false;
-    switch (t.data.float) {
-        .f32 => b.put(at, #bit_cast(u32, v as f32) as u128, 4),
-        .f64 => b.put(at, #bit_cast(u64, v) as u128, 8),
-        else => return false,
-    }
-    _ = cx;
+    b.put(at, types.float_bits(v, t.data.float), cx.size_of(t));
     return true;
 }
 

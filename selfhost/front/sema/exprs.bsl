@@ -1143,6 +1143,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 if (u.op == .minus) return op_unary(b, "operator-", t, e, n.span);
             }
             if (is_err(e.ty)) return e;
+            if (e.data == .float_bits) { // f80 / f128 里 f64 装不下的常量（编译期求值算不了）：翻符号位，还是常量
+                const sign: u128 = if (e.ty.data.float == .f80) 1 << 79 else 1 << 127;
+                return mk(b, e.ty, n.span, .{ .float_bits = e.data.float_bits ^ sign });
+            }
             if (e.ty.is_int() and e.ty.data.int.is_signed or e.ty.is_float()) {
                 return mk(b, e.ty, n.span, .{ .unary = .{ .op = if (u.op == .minus) .neg else .neg_wrap, .operand = e } });
             }

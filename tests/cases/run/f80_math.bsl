@@ -6,6 +6,7 @@
 // #output: rounding -2 -1 -1 3 -3 0
 // #output: pow -8 true true 1 1 1
 // #output: big true
+// #output: fma true true
 // f80 的数学函数：不链 C 库时是 std/crt/libm/x87.bsl（x87 的指令算），和 f64 的值对照（相对误差 1e-15 以内）；取整、pow 的边界精确
 import std.io;
 
@@ -46,4 +47,10 @@ pub fn main() void {
     var big: f80 = 1e10;
     _ = &big;
     io.println($"big {near(#sin(big), -0.48750602508751067, 1e-9)}"); // fprem1 按 x87 的 π 约减：大参数误差大一些
+    // (1 + 2^-40)(1 - 2^-40) - 1 = -2^-80：积舍入到 64 位尾数是 1，只有融合乘加留得住（不链 C 库时是 quad.bsl 的 bs_fma80）
+    var p: f80 = 1.0 + 9.094947017729282379150390625e-13;
+    var q: f80 = 1.0 - 9.094947017729282379150390625e-13;
+    _ = &p;
+    _ = &q;
+    io.println($"fma {(#fma(p, q, m1) as f64) == -8.271806125530277e-25} {((p * q + m1) as f64) == 0}");
 }
