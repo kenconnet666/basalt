@@ -330,6 +330,8 @@ jobs:
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 240
+    env: # 排查：进程内 clang 是不是浮点用例挂的原因（2026-12-19），查完删
+      BASALT_CLANG_PROCESS: '1'
     steps:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
@@ -362,6 +364,7 @@ jobs:
     # （2026-12-14 量过：关掉以后是 0）。build.ps1 在 ARM64 的宿主上自己关；后面直接跑 basalt-core 的步骤也要
     env:
       MIMALLOC_DISABLE_REDIRECT: '1'
+      BASALT_LLD_PROCESS: '1' # 排查：进程内 lld 是不是浮点用例挂的原因，查完删
     steps:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
