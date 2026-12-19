@@ -342,7 +342,7 @@ jobs:
       - name: 下载工具链包（toolchain.ps1 只认本地的包；缓存里没有时从 fork 的 release 取）
         shell: pwsh
         run: |
-          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), "\$Package = '([^']+)'").Groups[1].Value
+          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), '[$]Package = ''([^'']+)''').Groups[1].Value
           $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
           New-Item -ItemType Directory -Force $dir | Out-Null
           if (-not (Test-Path "$dir\$pkg.zip")) {
@@ -374,7 +374,7 @@ jobs:
       - name: 下载工具链包（toolchain.ps1 只认本地的包；缓存里没有时从 fork 的 release 取）
         shell: pwsh
         run: |
-          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), "\$Package = '([^']+)'").Groups[1].Value
+          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), '[$]Package = ''([^'']+)''').Groups[1].Value
           $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
           New-Item -ItemType Directory -Force $dir | Out-Null
           if (-not (Test-Path "$dir\$pkg.zip")) {
