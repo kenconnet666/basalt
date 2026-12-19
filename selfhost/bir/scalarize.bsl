@@ -9,9 +9,9 @@ import basalt.bir.ir;
 import basalt.front.hir;
 import basalt.front.types.{Type};
 
-// 有向量运算时给出改好的副本，没有给 null
-pub fn run(a: mem.Allocator, f0: *const ir.Function) ?*const ir.Function {
-    if (!has_vector_ops(f0)) return null;
+// 有向量运算时给出改好的副本，没有给 null。native 说后端直接算的（x64 的 vector.bsl）不拆
+pub fn run(a: mem.Allocator, f0: *const ir.Function, native: Fn(ir.Id) bool) ?*const ir.Function {
+    if (!has_vector_ops(f0, native)) return null;
     const f = mem.create(a, ir.Function);
     f.* = f0.*;
     f.values = f0.values.clone(a);
@@ -25,7 +25,7 @@ pub fn run(a: mem.Allocator, f0: *const ir.Function) ?*const ir.Function {
         for k in [0..p.indices.len) { p.indices[k] = null; }
         for id in old {
             p.at = id;
-            p.rewrite(id);
+            if (!native(id)) p.rewrite(id);
             p.body.push(a, id);
         }
         b.body = p.body;
@@ -37,8 +37,9 @@ fn is_vector(t: *Type) bool {
     return t.data == .vector;
 }
 
-fn has_vector_ops(f: *const ir.Function) bool {
-    for v in f.values.items {
+fn has_vector_ops(f: *const ir.Function, native: Fn(ir.Id) bool) bool {
+    for v, id in f.values.items, [0..) {
+        if (native(id as ir.Id)) continue;
         switch (v.op) {
             .binary, .unary, .numeric, .resize, .enum_cast, .int_to_float, .float_to_int_sat, .float_resize, .bool_to_int, .array_vector => if (is_vector(v.ty)) return true,
             .cmp => |c| if (is_vector(f.values.items[c.lhs].ty)) return true,

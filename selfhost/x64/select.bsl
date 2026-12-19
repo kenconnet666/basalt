@@ -67,8 +67,11 @@ pub const sysv_args = [_]Reg{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
 pub const win_args = [_]Reg{ .rcx, .rdx, .r8, .r9 };
 
 pub fn function(arena: *mem.Arena, env: Env, f: *const ir.Function, src: *hir.Function, order: []const ir.Id, name: []const u8, global: bool, why: *[]const u8) !void {
-    const g = scalarize.run(arena.allocator(), f) ?? f; // 向量的运算拆成分量（scalarize.bsl）
-    var s = Sel{ .arena, .env, .f = g, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
+    // 向量的运算：AVX2 能直接算的（vector.bsl）留着，别的拆成分量（scalarize.bsl）
+    const natives = mem.alloc(arena.allocator(), bool, f.values.items.len);
+    for *x, id in natives, [0..) { x.* = native_vector(&env, f, id as ir.Id); }
+    const g = scalarize.run(arena.allocator(), f, |id| => natives[id]) ?? f;
+    var s = Sel{ .arena, .env, .f = g, .natives, .src, .a = Asm.init(arena), .why, .rows = arena.list(Line), .homes = arena.map(*hir.Local, i32), .vars = arena.list(Var), .var_locals = arena.list(?*hir.Local) };
     try s.run(src, order);
     const decl = env.where (env.ctx, .{ .unit = src.unit, .begin = src.decl.name_span.begin, .end = src.decl.name_span.end });
     env.module.add(name, global, s.a.bytes(), s.a.relocs.items(), unwind.frame(arena.allocator(), s.prologue, s.epilogue, s.body, env.windows), .{ .file = decl.file, .line = decl.line, .rows = s.rows.items(), .vars = s.vars.items(), .body = s.body, .ret = s.ret_type, .params = s.param_types });
@@ -82,6 +85,7 @@ pub const Sel = struct {
     arena: *mem.Arena,
     env: Env,
     f: *const ir.Function,
+    natives: []const bool = &.{}, // 直接用 AVX2 算的向量运算（vector.bsl；按 scalarize 以前的编号，后面追加的都不是）
     src: *hir.Function,
     a: Asm,
     why: *[]const u8,
@@ -989,6 +993,7 @@ pub const Sel = struct {
         }
     }
 
+
     // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
     // 这时才写：按两个 32 位的立即数，不动寄存器（这时参数寄存器可能已经装好了）
     pub fn synced_cell(self: *Sel, id: ir.Id) Mem {
@@ -1026,7 +1031,7 @@ pub const Sel = struct {
         const out = mem.alloc(self.arena.allocator(), bool, n);
         for i in [0..n) {
             const k = self.kinds[i];
-            out[i] = k == .pair and k.pair.fa == null and wide(self, i) == null and !taken[i] and self.slots[i] != 0;
+            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按内存读写的经 c_image / c_normalize 同步）
         }
         for i in [0..n) {
             const from = regalloc.copy_of(self.f, i) ?? continue;
@@ -1188,9 +1193,14 @@ pub const Sel = struct {
     }
 
     // 拷 n 个字节：小的按 8、4、2、1 字节展开（经 rax），大的调 memcpy（经 r10、r11 先算好两个地址：基址可能就是参数寄存器）
+    // 16 字节以上的整段经 xmm0 一次 16 个（movdqu；调用点都不在 xmm0 还有用的时候：参数寄存器收完、放之前），剩下的经 rax
     pub fn copy_bytes(self: *Sel, dst: Mem, src: Mem, n: u32) void {
-        if (n <= 128) {
+        if (n <= 256) {
             var at: u32 = 0;
+            while (n - at >= 16) : (at += 16) {
+                self.a.movdqu_load(.xmm0, .{ .base = src.base, .disp = src.disp + at as i32 });
+                self.a.movdqu_store(.{ .base = dst.base, .disp = dst.disp + at as i32 }, .xmm0);
+            }
             while (at < n) {
                 const left = n - at;
                 const w: Width = if (left >= 8) .q else if (left >= 4) .d else if (left >= 2) .w else .b;
@@ -1735,8 +1745,8 @@ pub const Sel = struct {
             return;
         }
         if (!exactly_128(self, id)) return self.no("clmul width");
-        const a = if (self.kinds[args[0]] == .agg) self.storage(args[0]) else self.cell(args[0], 0);
-        const b = if (self.kinds[args[1]] == .agg) self.storage(args[1]) else self.cell(args[1], 0);
+        const a = try c_image(self, args[0]); // 分到寄存器的两格先写回槽
+        const b = try c_image(self, args[1]);
         self.a.movdqu_load(.xmm0, a);
         self.a.movdqu_load(.xmm1, b);
         self.a.fmov(.xmm2, .xmm0);
@@ -1747,7 +1757,8 @@ pub const Sel = struct {
         self.a.pxor(.xmm3, .xmm0);
         self.a.pslldq(.xmm3, 8);
         self.a.pxor(.xmm2, .xmm3);
-        self.a.movdqu_store(if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0), .xmm2);
+        self.a.movdqu_store(try c_image(self, id), .xmm2);
+        c_normalize(self, id); // 分到寄存器的从写好的两格读回去
     }
 
     // 放数据的环境（data.bsl）
@@ -2485,6 +2496,7 @@ pub const Sel = struct {
     }
 
     fn binary(self: *Sel, id: ir.Id, x: ir.Binary, span: Span) !void {
+        if (self.is_native(id)) return vector_binary(self, id, x);
         if (x.checked) return self.checked_op(id, x, span);
         if (huge(self, id)) |h| {
             const checked = self.env.checks and (x.op == .add or x.op == .sub or x.op == .mul);
@@ -2752,7 +2764,12 @@ pub const Sel = struct {
         self.a.jcc(.ne, l);
     }
 
+    fn is_native(self: *const Sel, id: ir.Id) bool {
+        return id < self.natives.len and self.natives[id];
+    }
+
     fn unary(self: *Sel, id: ir.Id, x: ir.Unary, span: Span) !void {
+        if (self.is_native(id)) return vector_unary(self, id, x);
         if (huge(self, id)) |h| return unary_huge(self, id, x, h, span);
         if (self.kinds[id] == .float) { // 取负：翻符号位（0 变 -0，同 fneg）
             if (x.op != .neg and x.op != .neg_wrap) return self.no("float unary");
@@ -2959,6 +2976,7 @@ pub const Sel = struct {
 
     // 只用 xmm0～3、不调函数的浮点运算
     fn float_inline(self: *const Sel, id: ir.Id, op: ir.Op) bool {
+        if (self.is_native(id)) return true; // AVX2 的向量运算只用 xmm0、xmm1（vzeroupper 不动 xmm 的低 128 位）
         return switch (op) {
             .binary, .unary => self.kinds[id] == .float,
             .cmp => |c| self.kinds[c.lhs] == .float,

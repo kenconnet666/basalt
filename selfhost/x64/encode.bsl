@@ -681,6 +681,63 @@ pub const Asm = struct {
         self.byte(0xC0 | ((dst as u8 & 7) << 3) | (b as u8 & 7));
     }
 
+    // ------------------------------------------------------------ AVX / AVX2（VEX 编码；vector.bsl 用）
+
+    // VEX 前缀 + 操作码 + ModRM：map 是 1（0F）、2（0F38）、3（0F3A）；pp 是 0、1（66）、2（F3）、3（F2）；wide 是 W；
+    // l 是 256 位（ymm）；reg 是 ModRM.reg（寄存器或者 /n 的扩展）、vvvv 是第二个源（没有的给 0）、rm 是寄存器或内存
+    pub fn vex(self: *Asm, map: u8, pp: u8, wide: bool, l: bool, op: u8, reg: u8, vvvv: u8, rm: Rm, trailing: u8) void {
+        if (rm == .mem and rm.mem.seg != 0) self.byte(rm.mem.seg);
+        const x: u8 = if (rm == .mem) (if (rm.mem.index) |i| i as u8 else 0) else 0;
+        const b: u8 = switch (rm) {
+            .reg => |r| r,
+            .mem => |m| if (m.base) |bs| bs as u8 else 0,
+        };
+        const nr: u8 = ((reg >> 3) & 1) ^ 1; // R、X、B 是取反的
+        const nx: u8 = ((x >> 3) & 1) ^ 1;
+        const nb: u8 = ((b >> 3) & 1) ^ 1;
+        const tail: u8 = (((vvvv & 0xF) ^ 0xF) << 3) | (if (l) 4 else 0) | pp;
+        if (map == 1 and nx == 1 and nb == 1 and !wide) { // 两字节的 C5
+            self.byte(0xC5);
+            self.byte((nr << 7) | tail);
+        } else {
+            self.byte(0xC4);
+            self.byte((nr << 7) | (nx << 6) | (nb << 5) | map);
+            self.byte((if (wide) 0x80 else 0) | tail);
+        }
+        self.byte(op);
+        self.modrm(reg, rm, trailing);
+    }
+
+    // vmovdqu x/ymm, [m] / [m], x/ymm
+    pub fn vmovdqu_load(self: *Asm, l: bool, dst: Xmm, m: Mem) void {
+        self.vex(1, 2, false, l, 0x6F, dst as u8, 0, .{ .mem = m }, 0);
+    }
+
+    pub fn vmovdqu_store(self: *Asm, l: bool, m: Mem, src: Xmm) void {
+        self.vex(1, 2, false, l, 0x7F, src as u8, 0, .{ .mem = m }, 0);
+    }
+
+    // 三操作数的运算 dst = a op b（b 是寄存器或内存）
+    pub fn vop(self: *Asm, map: u8, pp: u8, wide: bool, l: bool, op: u8, dst: Xmm, a: Xmm, b: Rm) void {
+        self.vex(map, pp, wide, l, op, dst as u8, a as u8, b, 0);
+    }
+
+    // 按立即数移位（66 0F 71 / 72 / 73 /ext ib）：dst（vvvv）= src（rm）移 n 位
+    pub fn vshift_imm(self: *Asm, l: bool, op: u8, ext: u8, dst: Xmm, src: Xmm, n: u8) void {
+        self.vex(1, 1, false, l, op, ext, dst as u8, .{ .reg = src as u8 }, 1);
+        self.byte(n);
+    }
+
+    // vmovd / vmovq xmm, r32 / r64（高位清零）
+    pub fn vmov_from_gpr(self: *Asm, q: bool, dst: Xmm, src: Reg) void {
+        self.vex(1, 1, q, false, 0x6E, dst as u8, 0, .{ .reg = src as u8 }, 0);
+    }
+
+    // vzeroupper：用过 ymm 以后、回到 SSE 的指令（标量浮点）和调用以前，免得切换的代价
+    pub fn vzeroupper(self: *Asm) void {
+        self.code.append_slice(&.{ 0xC5, 0xF8, 0x77 });
+    }
+
     // xmm 和内存之间（0F 10 / 11 movups、0F 28 / 29 movaps、F3 0F 6F / 7F movdqu、66 0F 6F / 7F movdqa）：op 是第二个操作码字节
     pub fn xmm_mem(self: *Asm, prefix: u8, op: u8, x: u8, m: Mem) void {
         self.op_rm(.d, prefix, &.{ 0x0F, op }, x, .{ .mem = m }, 0);
@@ -1017,6 +1074,58 @@ test "x64 编码：算术" {
     at = a.pos();
     a.bswap(.d, .r10);
     try #expect(same(&a, at, &.{ 0x41, 0x0f, 0xca })); // bswap r10d
+}
+
+test "x64 编码：AVX / AVX2（对照 clang 汇编出的字节）" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var a = Asm.init(&arena);
+    var at: u32 = 0;
+    at = a.pos();
+    a.vmovdqu_load(true, .xmm0, Mem.at(.rax, 0));
+    try #expect(same(&a, at, &.{ 0xc5, 0xfe, 0x6f, 0x00 })); // vmovdqu ymm0, [rax]
+    at = a.pos();
+    a.vmovdqu_store(true, Mem.at(.rbp, -0x40), .xmm0);
+    try #expect(same(&a, at, &.{ 0xc5, 0xfe, 0x7f, 0x45, 0xc0 })); // vmovdqu [rbp - 0x40], ymm0
+    at = a.pos();
+    a.vop(1, 1, false, true, 0xFE, .xmm0, .xmm0, .{ .mem = Mem.at(.rsp, 0x10) });
+    try #expect(same(&a, at, &.{ 0xc5, 0xfd, 0xfe, 0x44, 0x24, 0x10 })); // vpaddd ymm0, ymm0, [rsp + 0x10]
+    at = a.pos();
+    a.vop(1, 1, false, false, 0xEF, .xmm1, .xmm1, .{ .reg = 1 });
+    try #expect(same(&a, at, &.{ 0xc5, 0xf1, 0xef, 0xc9 })); // vpxor xmm1, xmm1, xmm1
+    at = a.pos();
+    a.vshift_imm(true, 0x72, 2, .xmm0, .xmm0, 7);
+    try #expect(same(&a, at, &.{ 0xc5, 0xfd, 0x72, 0xd0, 0x07 })); // vpsrld ymm0, ymm0, 7
+    at = a.pos();
+    a.vshift_imm(false, 0x73, 6, .xmm0, .xmm0, 3);
+    try #expect(same(&a, at, &.{ 0xc5, 0xf9, 0x73, 0xf0, 0x03 })); // vpsllq xmm0, xmm0, 3
+    at = a.pos();
+    a.vop(2, 1, false, true, 0x46, .xmm0, .xmm0, .{ .mem = Mem.at(.r12, 0) });
+    try #expect(same(&a, at, &.{ 0xc4, 0xc2, 0x7d, 0x46, 0x04, 0x24 })); // vpsravd ymm0, ymm0, [r12]
+    at = a.pos();
+    a.vop(2, 1, true, true, 0x47, .xmm0, .xmm0, .{ .mem = Mem.at(.r13, 8) });
+    try #expect(same(&a, at, &.{ 0xc4, 0xc2, 0xfd, 0x47, 0x45, 0x08 })); // vpsllvq ymm0, ymm0, [r13 + 8]
+    at = a.pos();
+    a.vop(2, 1, false, true, 0x40, .xmm0, .xmm0, .{ .mem = Mem.at(.rcx, 0) });
+    try #expect(same(&a, at, &.{ 0xc4, 0xe2, 0x7d, 0x40, 0x01 })); // vpmulld ymm0, ymm0, [rcx]
+    at = a.pos();
+    a.vmov_from_gpr(true, .xmm1, .rax);
+    try #expect(same(&a, at, &.{ 0xc4, 0xe1, 0xf9, 0x6e, 0xc8 })); // vmovq xmm1, rax
+    at = a.pos();
+    a.vop(1, 1, false, true, 0xD2, .xmm0, .xmm0, .{ .reg = 1 });
+    try #expect(same(&a, at, &.{ 0xc5, 0xfd, 0xd2, 0xc1 })); // vpsrld ymm0, ymm0, xmm1
+    at = a.pos();
+    a.vop(1, 0, false, true, 0x58, .xmm0, .xmm0, .{ .mem = .{ .base = .r9, .index = .r10, .scale = 4 } });
+    try #expect(same(&a, at, &.{ 0xc4, 0x81, 0x7c, 0x58, 0x04, 0x91 })); // vaddps ymm0, ymm0, [r9 + r10 * 4]
+    at = a.pos();
+    a.vop(1, 1, false, false, 0x5E, .xmm0, .xmm0, .{ .mem = Mem.at(.rax, 0) });
+    try #expect(same(&a, at, &.{ 0xc5, 0xf9, 0x5e, 0x00 })); // vdivpd xmm0, xmm0, [rax]
+    at = a.pos();
+    a.vop(1, 1, false, true, 0x76, .xmm1, .xmm1, .{ .reg = 1 });
+    try #expect(same(&a, at, &.{ 0xc5, 0xf5, 0x76, 0xc9 })); // vpcmpeqd ymm1, ymm1, ymm1
+    at = a.pos();
+    a.vzeroupper();
+    try #expect(same(&a, at, &.{ 0xc5, 0xf8, 0x77 }));
 }
 
 test "x64 编码：双精度移位" {

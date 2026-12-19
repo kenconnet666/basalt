@@ -13,6 +13,7 @@ import basalt.bir.lower as birlower;
 import basalt.bir.verify as birverify;
 import basalt.bir.inline as birinline;
 import basalt.bir.cse as bircse;
+import basalt.bir.dce as birdce;
 import basalt.bir.fold as birfold;
 import basalt.bir.narrow as birnarrow;
 import basalt.bir.thread as birthread;
@@ -55,7 +56,10 @@ pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: b
             why.* = "BIR";
             return error.unsupported;
         };
-        if (env.inline_body != null) bircse.run(&bf, order); // release 档（才设 inline_body）：局部的公共子表达式消除
+        if (env.inline_body != null) { // release 档（才设 inline_body）：局部的公共子表达式消除、删死值
+            bircse.run(&bf, order);
+            _ = birdce.run(&bf, order, env.checks);
+        }
         try env.backend.function(arena, env, &bf, f, order, name, true, why);
     }
     // BASALT_X64_LIST=1：收了的打出来（先拼好再整行写：几个线程同时打时不交错）
@@ -78,7 +82,7 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
     var why: []const u8 = "";
     var bf = lowered(al, env, w, f, cover, &why) catch return false;
     note_refs(env, &bf, f);
-    // BASALT_OPT_OFF=inline,fold,unroll,thread,narrow,sroa,licm：关掉其中几个变换（查是哪个弄错了、量各自的效果）
+    // BASALT_OPT_OFF=inline,fold,unroll,thread,narrow,sroa,licm,dce：关掉其中几个变换（查是哪个弄错了、量各自的效果）
     const off = process.env_var(al, "BASALT_OPT_OFF") catch null ?? "";
     const inlined = !opt_off(off, "inline") and birinline.run(&bf, |c| => body(env.ctx, c), .{});
     var folded = !opt_off(off, "fold") and birfold.run(&bf);
@@ -98,6 +102,7 @@ fn optimized(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bo
         return false;
     };
     bircse.run(&bf, order); // 校验以后（只看走得到的块）：抄进来的和调用方的之间也有重复的
+    if (!opt_off(off, "dce")) _ = birdce.run(&bf, order, env.checks); // 没人用的值去掉（bir/dce.bsl）：内联、sroa、cse 留下的
     env.backend.function(arena, env, &bf, f, order, name, true, &why) catch {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-inline-failed: {f.symbol}: {why}"));
         return false;
