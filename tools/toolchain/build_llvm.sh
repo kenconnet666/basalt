@@ -6,6 +6,7 @@
 # 优化开满（工具链编一次用很久）：-O3、ThinLTO；基线保守：x86_64 按通用的 x86-64（同 LLVM 的官方包，GitHub CI 和别的用户的机器也要能跑），不加 -march。
 # BASALT_LLVM_CPU=x86-64-v4：另编一份给有 AVX-512 的机器（用户 2026-12-19 要的，toolchain.sh / .ps1 安装时按 CPU 自动挑）：只有工具本身带 -march，
 # 不编运行时（compiler-rt、libc++ 这些链进用户程序，得是通用基线）——v4 的包是基线包换掉 bin/ 和 libLLVM。
+# 编的机器没有 AVX-512 时，构建中途要跑的 tblgen 不能带 -march：BASALT_LLVM_NATIVE_TOOLS=<基线的构建目录>/bin 用那边编好的（LLVM_NATIVE_TOOL_DIR）。
 # 编译器用已经装好的 clang、lld（toolchain.sh 装的 LLVM 官方包，或者上一版自己编的）：CC / CXX / LD 环境变量能换。
 # BASALT_LLVM_PYTHON=<Python 的安装目录>：lldb 带 Python（tests/debug 拿 lldb 加 runtime/basalt_lldb.py 的格式化对照；同 LLVM 的官方包，
 # libpython 由 toolchain.sh 另装、链进 lib/）；要装 SWIG。没设时 lldb 不带 Python。
@@ -19,6 +20,8 @@ link_jobs=$(( jobs / 6 > 2 ? jobs / 6 : 2 ))
 cpu=${BASALT_LLVM_CPU:-}
 march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"
 if [ -n "$cpu" ]; then march=" -march=$cpu"; runtimes=""; fi
+native=()
+if [ -n "${BASALT_LLVM_NATIVE_TOOLS:-}" ]; then native=(-DLLVM_NATIVE_TOOL_DIR="$(realpath "$BASALT_LLVM_NATIVE_TOOLS")"); fi
 python=(-DLLDB_ENABLE_PYTHON=OFF)
 if [ -n "${BASALT_LLVM_PYTHON:-}" ]; then
     py=$BASALT_LLVM_PYTHON; pv=$("$py/bin/python3" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
@@ -44,7 +47,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG$march" -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG$march" \
     -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "${launcher[@]}" \
-    -DCMAKE_INSTALL_PREFIX="$prefix" \
+    -DCMAKE_INSTALL_PREFIX="$prefix" "${native[@]}" \
     -DLLVM_ENABLE_PROJECTS="clang;lld;lldb" \
     -DLLVM_ENABLE_RUNTIMES="$runtimes" \
     -DLLVM_TARGETS_TO_BUILD=all \
