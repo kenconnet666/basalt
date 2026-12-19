@@ -1,0 +1,303 @@
+//*
+字面量：结构体、联合、数组（syntax.md 第 5、7、8 节）。.{ … } 由要的类型定它是什么，没有要的类型的是元组、编译器造的结构体。
+从 exprs.bsl 拆出来：收 b: *Body 的自由函数，同一个文件夹里 pub 的直接看得见。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, RawList};
+import basalt.syntax.ast;
+import .hir;
+import .types;
+
+// .{ … }：要的类型定了它是什么；没有要的类型的是元组、编译器造的结构体
+pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
+    const t = expected ?? return anon_literal(b, n, items);
+    if (is_err(t)) return error_expr(b, n.span);
+    if (t.is_untyped()) return anon_literal(b, n, items);
+    return init_value(b, n, t, items);
+}
+
+// T{ … } / [_]T{ … }
+pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
+    var t: *Type = undefined;
+    if (ti.ty.data == .array_type and ti.ty.data.array_type.len.data == .ident and ti.ty.data.array_type.len.data.ident == "_") {
+        const elem = resolve_type(b.ctx(), ti.ty.data.array_type.elem); // [_]T{ … }：长度是元素的个数
+        t = if (is_err(elem)) elem else b.tt().array(elem, ti.items.len as u64);
+    } else {
+        t = resolve_type(b.ctx(), ti.ty);
+    }
+    if (is_err(t)) return error_expr(b, n.span);
+    return init_value(b, n, t, ti.items);
+}
+
+pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr {
+    const tt = b.tt();
+    switch (t.data) {
+        .union_ => |ut| {
+            // Shape{ .circle = 2 }：一个变体和它的载荷
+            if (items.len != 1 or items[0].name.len == 0) {
+                rep(b, "S002", n.span, $"a union is initialized with one variant: '{ut.named.display}{{ .name = … }}'");
+                return error_expr(b, n.span);
+            }
+            const it = items[0];
+            const i = ut.variant_index(it.name);
+            if (i == null) {
+                rep(b, "S012", it.name_span, $"'{ut.named.display}' has no variant '{it.name}'");
+                return error_expr(b, n.span);
+            }
+            member_use(b, it.name_span, t, it.name, false);
+            const pt = ut.variants.items[i].payload;
+            if (pt.data == .void_) {
+                rep(b, "S002", it.name_span, $"'.{it.name}' carries no value; write '.{it.name}'");
+                const text = n_text(b, n.span);
+                if (text.index_of("{")) |brace| { // Shape{ .none = {} } → Shape.none、.{ .none = {} } → .none
+                    const head = text[0..brace].trim();
+                    const with = fmt.alloc_print(b.al(), $"{if (head.len == 0 or head == ".") "" else head}.{it.name}");
+                    fix(b, fmt.alloc_print(b.al(), $"write '{with}'"), n.span, with);
+                }
+                return error_expr(b, n.span);
+            }
+            const v = it.value;
+            return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = expr(b, v, pt) } });
+        },
+        .optional => |elem| { // 期望 ?T / !T：按 T 查再包上
+            if (elem.data == .pointer) {
+                rep(b, "S002", n.span, $"'.{{ … }}' is a value, and {tname(b, t)} wants a pointer: write '&.{{ … }}' (a temporary) or point at a variable");
+                return error_expr(b, n.span);
+            }
+            return coerce(b, init_value(b, n, elem, items), t);
+        },
+        .error_union => |eu| return coerce(b, init_value(b, n, eu.payload, items), t),
+        .struct_ => |si| {
+            if (si.shape == .tuple) return tuple_init(b, n, t, si, items);
+            return struct_init(b, n, t, si, items);
+        },
+        .array => |arr| {
+            var elems = List(*hir.Expr).init(b.al());
+            for it in items {
+                if (it.name.len != 0 or it.spread) {
+                    rep(b, "S002", it.name_span, $"an array is initialized by position: '.{{ 1, 2, 3 }}'");
+                    return error_expr(b, n.span);
+                }
+                const v = it.value;
+                elems.push(expr(b, v, arr.elem));
+            }
+            if (elems.items.len != arr.len) {
+                rep(b, "S002", n.span, $"{tname(b, t)} needs {arr.len} elements, got {elems.items.len}");
+                return error_expr(b, n.span);
+            }
+            return mk(b, t, n.span, .{ .array_init = elems.to_owned_slice() });
+        },
+        .vector => |v| { // 向量、矩阵按列主序写（一列一列，和内存里的样子一样）
+            const elems = mem.alloc(b.al(), *hir.Expr, items.len);
+            for it, i in items, [0..) {
+                if (it.name.len != 0 or it.spread) {
+                    rep(b, "S002", it.name_span, $"a vector is initialized by position: '.{{ 1, 2, 3 }}'");
+                    return error_expr(b, n.span);
+                }
+                elems[i] = expr(b, it.value, v.elem);
+            }
+            if (elems.len != v.len) {
+                rep(b, "S002", n.span, $"{tname(b, t)} needs {v.len} elements, got {elems.len}");
+                return error_expr(b, n.span);
+            }
+            return mk(b, t, n.span, .{ .array_init = elems });
+        },
+        .enum_ => {
+            if (flags_enum(t)) return flags_value(b, t, items, n.span);
+            rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
+            return error_expr(b, n.span);
+        },
+        else => {
+            _ = tt;
+            rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
+            return error_expr(b, n.span);
+        },
+    }
+}
+
+pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: []ast.InitItem) *hir.Expr {
+    const nd = t.named().!;
+    const items = shorthand(b, items0);
+    const fields = mem.alloc(b.al(), ?*hir.Expr, si.fields.items.len);
+    for *f in fields { f.* = null; }
+    const pre = new_block(b, n.span);
+    var base: ?*hir.Expr = null; // ..x：没写的字段照它的（它先算，存进隐藏变量）
+    var const_base: ?[]*hir.Expr = null; // x 是常量结构体：直接拿它的字段（全局变量的初值要合成一个常量）
+    var had_spread = false;
+    for it, k in items, [0..) {
+        if (it.spread) {
+            had_spread = true;
+            if (k != 0) rep(b, "S002", it.name_span, $"'..x' goes first in the literal");
+            const v = check(b, it.value, null);
+            if (is_err(v.ty)) continue;
+            if (v.ty != t) {
+                rep(b, "S002", it.value.span, $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}");
+                continue;
+            }
+            const known = ct_known(v);
+            if (known.data == .struct_init and is_constant(known)) const_base = known.data.struct_init;
+            if (base == null and const_base == null) base = hoist(b, v, pre, "__base");
+            continue;
+        }
+        const value = it.value;
+        if (it.name.len == 0) {
+            rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
+            return error_expr(b, n.span);
+        }
+        const i = si.field_index(it.name);
+        if (i == null) {
+            rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
+            continue;
+        }
+        member_use(b, it.name_span, t, it.name, value.data == .ident and value.span.begin == it.name_span.begin);
+        if (fields[i] != null) {
+            rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
+            continue;
+        }
+        var ft = si.fields.items[i].ty;
+        if (t == b.tt().struct_field_t() and i == 2) { // #StructField 的 .default：.type 检查时就知道的话按它查
+            if (fields[1]) |f1| {
+                if (f1.data == .type_value) ft = f1.data.type_value;
+            }
+        }
+        fields[i] = expr(b, value, ft);
+    }
+    var out = List(*hir.Expr).init(b.al());
+    const decl_fields: []ast.FieldDecl = if (nd.decl) |d| d.data.container_type.fields else &.{};
+    for f, i in fields, [0..) {
+        if (f) |v| {
+            out.push(v);
+            continue;
+        }
+        if (const_base) |cb| {
+            if (i < cb.len) {
+                out.push(cb[i]);
+                continue;
+            }
+        }
+        if (base) |x| {
+            if (si.backing != null) {
+                out.push(from_bits(b, to_bits(b, x, bits_type(b, t)), si.fields.items[i].ty, si.bit_offset.items[i], n.span));
+            } else {
+                out.push(mk(b, si.fields.items[i].ty, n.span, .{ .field = .{ .base = x, .index = i as u32 } }));
+            }
+            continue;
+        }
+        if (si.fields.items[i].default) |d| {
+            out.push(d);
+            continue;
+        }
+        if (i < decl_fields.len and decl_fields[i].value != null) { // 写了默认值、解析字段时报过错：不再连着报
+            out.push(error_expr(b, n.span));
+            continue;
+        }
+        if (!had_spread) rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
+        out.push(error_expr(b, n.span));
+    }
+    if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
+    return with_pre(b, pre, mk(b, t, n.span, .{ .struct_init = out.to_owned_slice() }), n.span);
+}
+
+// .{ .x }：字段同名的简写（语法上是枚举字面量的元组）换成 .{ .x = x }
+fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
+    const out = mem.dupe(b.al(), ast.InitItem, items);
+    for *it in out {
+        if (it.name.len != 0 or it.spread) continue;
+        const v = it.value;
+        if (v.data != .enum_lit) continue;
+        const name = v.data.enum_lit;
+        const span = ast.Span{ .begin = v.span.end - (name.len as u32), .end = v.span.end };
+        const id = mem.create(b.al(), ast.Node);
+        id.* = .{ .span, .data = .{ .ident = name } };
+        it.* = .{ .name, .name_span = span, .value = id };
+    }
+    return out;
+}
+
+// 不是位置（调了函数这些）的值先存进 pre 里的隐藏变量：只算一次
+pub fn hoist(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
+    if (e.data == .local or e.data == .global or is_constant(e)) return e;
+    const h = hidden_local(b, name, e.ty, n_span(b, e));
+    pre.stmts.push(b.al(), var_stmt(b, n_span(b, e), h, e));
+    return local_ref(b, h, n_span(b, e));
+}
+
+// 表达式的位置（字节范围；模块是这个函数的）
+pub fn n_span(b: *Body, e: *hir.Expr) ast.Span {
+    _ = b;
+    return .{ .begin = e.span.begin, .end = e.span.end };
+}
+
+// 元组：按位置，个数要对上，元素按它的类型查
+fn tuple_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []ast.InitItem) *hir.Expr {
+    for it in items {
+        if (it.name.len != 0 or it.spread) {
+            rep(b, "S002", it.name_span, $"a tuple is initialized by position: '.{{ a, b }}'");
+            return error_expr(b, n.span);
+        }
+    }
+    if (items.len != si.fields.items.len) {
+        rep(b, "S002", n.span, $"{tname(b, t)} has {si.fields.items.len} elements, the literal has {items.len}");
+        return error_expr(b, n.span);
+    }
+    const elems = mem.alloc(b.al(), *hir.Expr, items.len);
+    for it, i in items, [0..) { elems[i] = expr(b, it.value, si.fields.items[i].ty); }
+    return mk(b, t, n.span, .{ .struct_init = elems });
+}
+
+// 没有期望的类型时的 .{ … }：都按位置是元组，都带名字（和空的 .{}）是编译器造的结构体；元素要自己有类型
+fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
+    const items = shorthand(b, items0); // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）
+    const named = items.len == 0 or items[0].name.len != 0;
+    var tys = List(*Type).init(b.al());
+    var names: RawList([]const u8) = .{};
+    var vals = List(*hir.Expr).init(b.al());
+    var bad = false;
+    for it in items {
+        if (it.spread) {
+            rep(b, "S006", it.name_span, $"'..x' needs the literal's type: write 'T{{ ..x, … }}' or give the variable a type");
+            bad = true;
+            continue;
+        }
+        const value = it.value;
+        if ((it.name.len == 0) == named) {
+            rep(b, "S002", value.span, $"a struct literal names every field (or none: a tuple)");
+            bad = true;
+            continue;
+        }
+        if (named) {
+            var dup = false;
+            for x in names.items { dup = dup or x == it.name; }
+            if (dup) {
+                rep(b, "S003", it.name_span, $"field '{it.name}' is given twice");
+                bad = true;
+                continue;
+            }
+        }
+        const v = expr(b, value, null);
+        if (is_err(v.ty)) {
+            bad = true;
+            continue;
+        }
+        if (v.ty.is_untyped() or v.ty.data == .void_ or v.ty.data == .noreturn) {
+            const what = if (named) "give the field a type" else "give the tuple element a type";
+            if (v.ty.is_untyped()) {
+                const as_t = if (v.ty.data == .untyped_float) "f64" else "i32";
+                rep(b, "S006", value.span, $"{what}: write '{n_text(b, value.span)} as {as_t}'");
+            } else {
+                rep(b, "S006", value.span, $"{what}");
+            }
+            bad = true;
+            continue;
+        }
+        tys.push(v.ty);
+        names.push(b.al(), it.name);
+        vals.push(v);
+    }
+    if (bad) return error_expr(b, n.span);
+    const elem_tys = tys.to_owned_slice();
+    const t = if (named) b.tt().anon_struct(names.to_owned_slice(b.al()), elem_tys) else b.tt().tuple(elem_tys);
+    return mk(b, t, n.span, .{ .struct_init = vals.to_owned_slice() });
+}
