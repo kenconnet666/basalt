@@ -100,6 +100,7 @@ pub const Module = struct {
     symbols: ArenaList(Symbol),
     by_name: ArenaMap([]const u8, u32),
     strings: ArenaMap([]const u8, u32),
+    literals: ArenaMap([]const u8, u32), // 机器码读的常量（浮点、掩码；literal）：按内容共用
     text: ArenaList(u8),
     rodata: ArenaList(u8),
     relocs: ArenaList(Reloc), // .text 的（偏移已经是节里的）
@@ -120,6 +121,7 @@ pub const Module = struct {
             .symbols = arena.list(Symbol),
             .by_name = arena.map([]const u8, u32),
             .strings = arena.map([]const u8, u32),
+            .literals = arena.map([]const u8, u32),
             .text = arena.list(u8),
             .rodata = arena.list(u8),
             .relocs = arena.list(Reloc),
@@ -165,6 +167,26 @@ pub const Module = struct {
         const name = mem.dupe(self.arena.allocator(), u8, bytes);
         self.symbols.push(.{ .name = "", .defined = true, .section = rodata_section, .value = at as u64, .size = (bytes.len + 1) as u64, .global = false, .func = false });
         self.strings.put(name, id);
+        return id;
+    }
+
+    // 机器码按地址读的常量（浮点常量、SIMD 的掩码……；同 LLVM 的常量池 .rodata.cst*）：放进按 16 对齐的只读数据节，
+    // 本身按 alignment 对齐，同样的内容（和对齐）共用一份；给出本地符号的号
+    pub fn literal(self: *Module, bytes: []const u8, alignment: u32) u32 {
+        const al = self.arena.allocator();
+        const key = mem.alloc(al, u8, bytes.len + 1);
+        mem.copy(key[0..bytes.len], bytes);
+        key[bytes.len] = #trunc(u8, alignment);
+        if (self.literals.get(key)) |id| return id;
+        const sec = self.data_section(.rodata, ".rodata.cst", null);
+        const d = &self.datas.items()[sec - 2];
+        d.alignment = #max(d.alignment, #max(alignment, 16));
+        while (d.bytes.len() % alignment != 0) d.bytes.push(0);
+        const at = d.bytes.len();
+        d.bytes.append_slice(bytes);
+        const id = self.symbols.len() as u32;
+        self.symbols.push(.{ .name = fmt.alloc_print(al, $".Lcst.{id}"), .defined = true, .section = sec, .value = at as u64, .size = bytes.len as u64, .global = false, .func = false });
+        self.literals.put(key, id);
         return id;
     }
 
