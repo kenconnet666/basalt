@@ -7,7 +7,7 @@ import basalt.bir.ir;
 import .encode.{Reg, Mem, Cond};
 
 // 没有实参的边接到终点：空的、只是跳转的块跳过去（循环的头也行：块参数是空的）
-fn thread(self: *Sel, target: ir.Id) ir.Id {
+pub fn thread(self: *Sel, target: ir.Id) ir.Id {
     var t = target;
     var steps: u32 = 0;
     while (steps < 16) : (steps += 1) {

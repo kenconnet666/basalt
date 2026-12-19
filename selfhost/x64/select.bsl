@@ -25,6 +25,7 @@ import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
 import std.io;
 import basalt.mc.env.{Env};
+import basalt.mc.divide;
 import basalt.mc.data as mcdata;
 import basalt.mc.data.{Cx, const_array, error_slices, iface_table};
 
@@ -446,9 +447,10 @@ pub const Sel = struct {
         self.block_end = mem.alloc(al, u32, f.blocks.items.len);
         for *e in self.block_end { e.* = 0; }
         if (self.env.inline_body != null) combine.init(self);
-        for bb, oi in order, [0..) {
+        const emitted = if (self.env.inline_body != null) self.without_forwarders(order) else order;
+        for bb, oi in emitted, [0..) {
             self.cur_block = bb;
-            self.next_block = if (oi + 1 < order.len) order[oi + 1] else 0xffffffff;
+            self.next_block = if (oi + 1 < emitted.len) emitted[oi + 1] else 0xffffffff;
             self.a.bind(self.blocks[bb]);
             const b = &f.blocks.items[bb];
             combine.scan(self, b);
@@ -992,7 +994,6 @@ pub const Sel = struct {
             if (self.cell_reg(id, i as u32)) |r| self.a.store(.q, self.cell(id, i as u32), r);
         }
     }
-
 
     // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
     // 这时才写：按两个 32 位的立即数，不动寄存器（这时参数寄存器可能已经装好了）
@@ -2333,25 +2334,30 @@ pub const Sel = struct {
                 elem = ir.element(t) ?? return self.no("address base");
                 if (t.data == .gpu_buffer) return self.no("gpu buffer");
                 if (loc.index) |index| {
-                    self.get(.rcx, index);
-                    if (loc.checked and self.env.checks and t.data == .slice) {
-                        self.get_cell(.rdx, b, 1);
-                        self.a.alu_rr(.cmp, .q, .rcx, .rdx);
-                        const ok = self.a.label();
-                        self.a.jcc(.b, ok);
-                        self.a.mov_rr(.q, .r10, .rcx);
-                        self.a.mov_rr(.q, .r11, .rdx);
-                        self.a.jmp(self.panic_label(.index, "", span));
-                        self.a.bind(ok);
-                    }
-                    const es = self.size_of(elem);
-                    if (es == 1 or es == 2 or es == 4 or es == 8) { // 一条 lea d, [基址 + 下标 * 大小]（基址在寄存器里就直接用）
-                        const base = self.cell_in_reg(b, 0, .rdx);
-                        self.a.lea(d, .{ .base = base, .index = .rcx, .scale = #trunc(u8, es) });
-                    } else {
-                        self.scale(.rcx, es);
+                    if (self.const_offset(index, self.size_of(elem), loc.checked and self.env.checks and t.data == .slice)) |off| { // 常量下标：基址 + 下标 * 大小
                         self.get_cell(d, b, 0);
-                        self.a.alu_rr(.add, .q, d, .rcx);
+                        if (off != 0) self.a.alu_ri(.add, .q, d, off);
+                    } else {
+                        self.get(.rcx, index);
+                        if (loc.checked and self.env.checks and t.data == .slice) {
+                            self.get_cell(.rdx, b, 1);
+                            self.a.alu_rr(.cmp, .q, .rcx, .rdx);
+                            const ok = self.a.label();
+                            self.a.jcc(.b, ok);
+                            self.a.mov_rr(.q, .r10, .rcx);
+                            self.a.mov_rr(.q, .r11, .rdx);
+                            self.a.jmp(self.panic_label(.index, "", span));
+                            self.a.bind(ok);
+                        }
+                        const es = self.size_of(elem);
+                        if (es == 1 or es == 2 or es == 4 or es == 8) { // 一条 lea d, [基址 + 下标 * 大小]（基址在寄存器里就直接用）
+                            const base = self.cell_in_reg(b, 0, .rdx);
+                            self.a.lea(d, .{ .base = base, .index = .rcx, .scale = #trunc(u8, es) });
+                        } else {
+                            self.scale(.rcx, es);
+                            self.get_cell(d, b, 0);
+                            self.a.alu_rr(.add, .q, d, .rcx);
+                        }
                     }
                 } else self.get_cell(d, b, 0);
             },
@@ -2368,11 +2374,16 @@ pub const Sel = struct {
                 const es = elems_of(t) ?? return self.no("element address of a non-array");
                 elem = es.elem;
                 const index = loc.index ?? return self.no("array base without index");
-                self.get(.rcx, index);
-                if (loc.checked and self.env.checks) self.bounds(.rcx, es.len, span);
-                self.scale(.rcx, self.size_of(elem));
-                self.get(d, b);
-                self.a.alu_rr(.add, .q, d, .rcx);
+                if (self.const_offset(index, self.size_of(elem), loc.checked and self.env.checks and !self.const_below(index, es.len))) |off| {
+                    self.get(d, b);
+                    if (off != 0) self.a.alu_ri(.add, .q, d, off);
+                } else {
+                    self.get(.rcx, index);
+                    if (loc.checked and self.env.checks) self.bounds(.rcx, es.len, span);
+                    self.scale(.rcx, self.size_of(elem));
+                    self.get(d, b);
+                    self.a.alu_rr(.add, .q, d, .rcx);
+                }
             },
             .optional => |b| { // 可选值（的存储）里的载荷：checked 时两档都查有没有（同 ops.optional_addr）
                 const t = self.f.values.items[b].ty;
@@ -2397,6 +2408,94 @@ pub const Sel = struct {
             elem = s.fields.items[n].ty;
         }
         self.put(id, d);
+    }
+
+    // 除以常量（不是 0、有符号的不是 ±1、不是最小值）：2 的幂移位，别的乘魔数取高位再移位（mc/divide.bsl）；余数 = n - 商 * d。
+    // 按 64 位算（值在寄存器里已经按自己的符号扩好），商、余数不会溢出，不用查
+    fn div_by_const(self: *Sel, id: ir.Id, x: ir.Binary, k: Int) bool {
+        const c = if (self.f.values.items[x.rhs].op is .int v) v else return false;
+        if (c == 0 or c == 1) return false;
+        if (k.signed and (c == -1 or c < -(1 as i512 << 63) + 1 or c > (1 as i512 << 63) - 1)) return false;
+        if (!k.signed and (c < 0 or c > (~(0 as u64) as i512))) return false;
+        self.get(.rcx, x.lhs); // n
+        if (k.signed) {
+            const d = #trunc(i64, c);
+            const ad: u64 = if (d < 0) (0 -% #bit_cast(u64, d)) else #bit_cast(u64, d);
+            if (divide.log2_exact(ad)) |sh| { // (n + (n < 0 ? 2^sh - 1 : 0)) >> sh，除数是负的再取负
+                self.a.mov_rr(.q, .rax, .rcx);
+                self.a.shift_ri(.sar, .q, .rax, 63);
+                self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - sh));
+                self.a.alu_rr(.add, .q, .rax, .rcx);
+                self.a.shift_ri(.sar, .q, .rax, #trunc(u8, sh));
+                if (d < 0) self.a.unary(.neg, .q, .{ .reg = 0 });
+            } else {
+                const m = divide.signed(d);
+                self.a.mov_ri(.q, .rax, m.magic);
+                self.a.unary(.imul, .q, .{ .reg = 1 }); // rdx:rax = magic * n（有符号）
+                self.a.mov_rr(.q, .rax, .rdx);
+                if (d > 0 and m.magic < 0) self.a.alu_rr(.add, .q, .rax, .rcx);
+                if (d < 0 and m.magic > 0) self.a.alu_rr(.sub, .q, .rax, .rcx);
+                if (m.shift != 0) self.a.shift_ri(.sar, .q, .rax, #trunc(u8, m.shift));
+                self.a.mov_rr(.q, .rdx, .rax);
+                self.a.shift_ri(.shr, .q, .rdx, 63);
+                self.a.alu_rr(.add, .q, .rax, .rdx);
+            }
+        } else {
+            const d = #trunc(u64, #bit_cast(u512, c));
+            if (divide.log2_exact(d)) |sh| {
+                self.a.mov_rr(.q, .rax, .rcx);
+                if (x.op == .rem) { // 余数就是低 sh 位
+                    if (sh <= 31) {
+                        self.a.alu_ri(.and_, .q, .rax, #trunc(i32, (1 as i64 << sh) - 1));
+                    } else {
+                        self.a.mov_ri(.q, .rdx, #bit_cast(i64, d - 1));
+                        self.a.alu_rr(.and_, .q, .rax, .rdx);
+                    }
+                    self.extend(.rax, k.bits, k.signed);
+                    self.put(id, .rax);
+                    return true;
+                }
+                self.a.shift_ri(.shr, .q, .rax, #trunc(u8, sh));
+            } else {
+                const m = divide.unsigned(d);
+                self.a.mov_ri(.q, .rax, #bit_cast(i64, m.magic));
+                self.a.unary(.mul, .q, .{ .reg = 1 }); // rdx = 高 64 位
+                if (!m.add) {
+                    self.a.mov_rr(.q, .rax, .rdx);
+                    if (m.shift != 0) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, m.shift));
+                } else {
+                    self.a.mov_rr(.q, .rax, .rcx);
+                    self.a.alu_rr(.sub, .q, .rax, .rdx);
+                    self.a.shift_ri(.shr, .q, .rax, 1);
+                    self.a.alu_rr(.add, .q, .rax, .rdx);
+                    if (m.shift > 1) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, m.shift - 1));
+                }
+            }
+        }
+        if (x.op == .rem) { // n - 商 * d
+            self.a.mov_ri(.q, .rdx, if (k.signed) #trunc(i64, c) else #bit_cast(i64, #trunc(u64, #bit_cast(u512, c))));
+            self.a.imul_rr(.q, .rax, .rdx);
+            self.a.mov_rr(.q, .rdx, .rcx);
+            self.a.alu_rr(.sub, .q, .rdx, .rax);
+            self.a.mov_rr(.q, .rax, .rdx);
+        }
+        self.extend(.rax, k.bits, k.signed);
+        self.put(id, .rax);
+        return true;
+    }
+
+    // 下标是常量、不用在运行时查时，下标 * 大小（放得进 32 位的立即数）
+    fn const_offset(self: *const Sel, index: ir.Id, size: u32, needs_check: bool) ?i32 {
+        if (needs_check) return null;
+        const k = if (self.f.values.items[index].op is .int v) v else return null;
+        const off = k * (size as i512);
+        return if (off >= 0 and off <= 0x7fffffff) #trunc(i32, off) else null;
+    }
+
+    // 常量下标在数组的长度以内（编译期就知道不越界：不用查）
+    fn const_below(self: *const Sel, index: ir.Id, len: u64) bool {
+        const k = if (self.f.values.items[index].op is .int v) v else return false;
+        return k >= 0 and k < (len as i512);
     }
 
     // a[lo..hi]：debug 档查 lo <= hi <= len（同 ops.slice_value，len 没有的只查 lo <= hi）
@@ -2544,6 +2643,7 @@ pub const Sel = struct {
         const checks = self.env.checks;
         switch (x.op) {
             .add, .sub, .add_wrap, .sub_wrap, .band, .bor, .bxor => return self.simple_binary(id, x, k, span),
+            .div, .rem => if (self.div_by_const(id, x, k)) return,
             else => {},
         }
         self.get(.rax, x.lhs);
@@ -2932,6 +3032,29 @@ pub const Sel = struct {
             .has => |x| self.kinds[x] == .int or self.kinds[x] == .pair,
             else => false,
         };
+    }
+
+    // release 档生成的块：去掉只是跳转的空块（没有实参的边都接到了终点：term.thread），除非 switch 拿它当目标（跳转表、otherwise
+    // 按块的标签跳）。不然跳到“终点”的 jmp 正好落在下一条（空块不生成代码）
+    fn without_forwarders(self: *Sel, order: []const ir.Id) []const ir.Id {
+        const al = self.arena.allocator();
+        const f = self.f;
+        const keep = mem.alloc(al, bool, f.blocks.items.len);
+        for *k in keep { k.* = false; }
+        for bb in order {
+            const b = &f.blocks.items[bb];
+            keep[bb] = bb == order[0] or b.params.items.len != 0 or b.body.items.len != 0 or b.end != .jump or b.end.jump.args.len != 0 or b.end.jump.target == bb;
+        }
+        for bb in order { keep[thread(self, bb)] = true; } // 接到的终点（thread 至多走 16 步：停在半路的空块也是终点）
+        for bb in order {
+            if (f.blocks.items[bb].end is .switch_ sw) {
+                for c in sw.cases { keep[c.target] = true; }
+                keep[sw.otherwise] = true;
+            }
+        }
+        var out = self.arena.list(ir.Id);
+        for bb in order { if (keep[bb]) out.push(bb); }
+        return out.items();
     }
 
     // 合成进分支的 has：测可选值的指针（或成对的第二格），有值是 ne
