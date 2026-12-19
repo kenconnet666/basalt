@@ -40,7 +40,7 @@ pub fn callee_symbol(a: mem.Allocator, f: *hir.Function) []const u8 {
     return f.symbol;
 }
 
-// 一个函数：HIR → BIR →（release 档内联）→ 机器码，编进 env.module（emit.define_x64 也用）。收不了的给 error.unsupported，原因在 why
+// 一个函数：HIR → BIR →（release 档内联）→ 机器码，编进 env.module（emit.define_own 也用）。收不了的给 error.unsupported，原因在 why
 pub fn define(arena: *mem.Arena, env: Env, w: *World, f: *hir.Function, cover: bool, why: *[]const u8) !void {
     const al = arena.allocator();
     const name = callee_symbol(al, f);
@@ -274,7 +274,7 @@ fn unit_const_array(ctx: *anyopaque, arr: *hir.Expr) []const u8 {
     _ = arr;
     const u = ctx as *Unit;
     u.fail("constant array");
-    return "bs.x64.missing";
+    return "bs.own.missing";
 }
 
 // 函数当 *fn 的值：两边传法一样的给函数本身，不一样的给这个模块自己的 名字.cfn 转接函数（Backend.needs_thunk）

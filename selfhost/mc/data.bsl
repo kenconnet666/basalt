@@ -59,7 +59,7 @@ fn blob(cx: Cx) Blob {
 fn define_rodata(cx: Cx, b: *const Blob, size: u64, alignment: u32) u32 {
     const m = cx.env.module;
     const sec = readonly_section(cx, b);
-    const name = fmt.alloc_print(cx.arena.allocator(), $"bs.x64.data.{m.symbols.len()}");
+    const name = fmt.alloc_print(cx.arena.allocator(), $"bs.own.data.{m.symbols.len()}");
     return m.define_data(name, false, sec, b.bytes.items(), size, alignment, b.relocs.items());
 }
 
@@ -80,7 +80,7 @@ pub fn const_array(cx: Cx, arr: *hir.Expr) ?u32 {
 // 错误名的切片表（同 emit.error_slices）：按编号排的 { 指针, 长度 }；一个模块一份（本地的，内容各模块一样）
 pub fn error_slices(cx: Cx) u32 {
     const m = cx.env.module;
-    const name = "bs.x64.error_slices";
+    const name = "bs.own.error_slices";
     if (m.by_name.get(name)) |s| if (m.symbols.items()[s].defined) return s;
     var b = blob(cx);
     for n, i in cx.env.error_names(cx.env.ctx), [0..) {
@@ -129,13 +129,13 @@ pub fn debug_tables(cx: Cx) void {
 
 fn readonly_section(cx: Cx, b: *const Blob) u32 {
     const m = cx.env.module;
-    return if (b.relocs.len() != 0) m.data_section(.relro, ".data.rel.ro.x64", null) else m.data_section(.rodata, ".rodata.x64", null);
+    return if (b.relocs.len() != 0) m.data_section(.relro, ".data.rel.ro.own", null) else m.data_section(.rodata, ".rodata.own", null);
 }
 
 // 按编号的 C 字符串表（同 emit.error_names）
 pub fn error_cstrings(cx: Cx) u32 {
     const m = cx.env.module;
-    const name = "bs.x64.error_cstrings";
+    const name = "bs.own.error_cstrings";
     if (m.by_name.get(name)) |s| if (m.symbols.items()[s].defined) return s;
     var b = blob(cx);
     for n, i in cx.env.error_names(cx.env.ctx), [0..) { b.addr(i * 8, m.string(n), 0); }

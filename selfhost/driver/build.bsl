@@ -35,7 +35,7 @@ import std.core.time;
 import basalt.cinterop.cheader;
 import basalt.front.hir;
 import basalt.bir.ir.{cache_version};
-import basalt.mc.object as x64object;
+import basalt.mc.object as mcobject;
 import basalt.mc.unit as mcunit;
 import basalt.x64.backend as x64backend;
 import basalt.a64.backend as a64backend;
@@ -69,9 +69,9 @@ pub const Options = struct {
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
     // 自己的后端（selfhost/x64，toolchain.md 第 3 节的 ⑤）：debug 档、x86_64 的 Linux 和 Windows 上默认按函数先试它，收不了的照旧走 LLVM；
-    // --backend=llvm 关掉。x64_report（--backend=x64）：打出收了多少、退回 LLVM 的原因
-    x64: bool = true,
-    x64_report: bool = false,
+    // --backend=llvm 关掉。own_report（--backend=x64）：打出收了多少、退回 LLVM 的原因
+    own: bool = true,
+    own_report: bool = false,
     // 自己的链接器（selfhost/link，toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序默认用它，碰到不认的退回 lld；--linker=lld 只用 lld
     lld_only: bool = false,
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
@@ -261,7 +261,7 @@ const Builder = struct {
     fuzz_target: ?*hir.Function = null,
     on_reload: []const u8 = "",
     thin: bool = false,
-    x64: bool = false, // 这次由自己的后端出（plan 里定）
+    own: bool = false, // 这次由自己的后端出（plan 里定）
     plat: []const u8 = "",
     kind: []const u8 = "",
     suffix: []const u8 = "",
@@ -423,10 +423,10 @@ const Builder = struct {
         };
         // 自己的后端：x86_64 的 Linux、Windows 上 debug、release 档都默认走它（own_backend；AArch64 的在做）；release 档要求向量化的循环
         // （@vectorize(.require)）只有 LLVM 做得了，这样的程序整个走 LLVM
-        self.x64 = own_backend(opts) and !(opts.release and w.vectorize_required.items.len != 0);
+        self.own = own_backend(opts) and !(opts.release and w.vectorize_required.items.len != 0);
         // LLVM 的 release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-        self.thin = opts.release and !self.x64 and !opts.target.is_wasm() and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
+        self.thin = opts.release and !self.own and !opts.target.is_wasm() and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
@@ -450,8 +450,8 @@ const Builder = struct {
         // --bir 仍逐函数构图和校验。验证后按模块的未优化位码复用目标文件，与原路径分开。
         const bir_salt = if (opts.bir) fmt.alloc_print(al, $"/bir:{cache_version}/{self.cpu.name}") else "";
         // --backend=x64：LLVM 那边的模块只剩一部分函数、程序另链自己的后端的目标文件——和不带它的分开缓存（筛选的环境变量也算进去）
-        const x64_salt = if (opts.x64) fmt.alloc_print(al, $"/x64:{process.env_var(al, "BASALT_X64_ONLY") catch null ?? ""}:{process.env_var(al, "BASALT_X64_SKIP") catch null ?? ""}:{process.env_var(al, "BASALT_X64_LIST") catch null ?? ""}") else ""; // 列函数名（BASALT_X64_LIST）也要真编，不能用缓存
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}{x64_salt}") };
+        const own_salt = if (opts.own) fmt.alloc_print(al, $"/x64:{process.env_var(al, "BASALT_X64_ONLY") catch null ?? ""}:{process.env_var(al, "BASALT_X64_SKIP") catch null ?? ""}:{process.env_var(al, "BASALT_X64_LIST") catch null ?? ""}") else ""; // 列函数名（BASALT_X64_LIST）也要真编，不能用缓存
+        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}{own_salt}") };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
@@ -485,8 +485,8 @@ const Builder = struct {
         }
         self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) return true;
-        const x64 = self.x64;
-        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .x64, .x64_report = opts.x64_report };
+        const own = self.own;
+        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr, .own, .own_report = opts.own_report };
         defer {
             for *log in work.bir_logs { log.deinit(work.a); }
         }
@@ -904,11 +904,11 @@ const Work = struct {
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
     bir_logs: []RawList(u8) = &.{},
-    x64: bool = false, // 自己的后端（Options.x64，且是 debug 档、x86_64 的 Linux / Windows）
-    x64_report: bool = false,
-    x64_objs: []?[]const u8 = &.{}, // 每个模块自己的后端出的目标文件（没有收得了的函数时是 null）
-    x64_counts: []u32 = &.{}, // 每个模块自己的后端收了的函数
-    x64_reasons: [][]const []const u8 = &.{}, // 每个模块退回 LLVM 的函数的原因（从 a 分配）
+    own: bool = false, // 自己的后端（Options.own，且是 debug 档、x86_64 的 Linux / Windows）
+    own_report: bool = false,
+    own_objs: []?[]const u8 = &.{}, // 每个模块自己的后端出的目标文件（没有收得了的函数时是 null）
+    own_counts: []u32 = &.{}, // 每个模块自己的后端收了的函数
+    own_reasons: [][]const []const u8 = &.{}, // 每个模块退回 LLVM 的函数的原因（从 a 分配）
 };
 
 fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *Builder) bool {
@@ -917,12 +917,12 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
     const results = mem.alloc(al, ?[]const u8, n);
     for *r in results { r.* = null; }
     work.results = results;
-    work.x64_objs = mem.alloc(al, ?[]const u8, n);
-    for *r in work.x64_objs { r.* = null; }
-    work.x64_counts = mem.alloc(al, u32, n);
-    for *r in work.x64_counts { r.* = 0; }
-    work.x64_reasons = mem.alloc(al, []const []const u8, n);
-    for *r in work.x64_reasons { r.* = &.{}; }
+    work.own_objs = mem.alloc(al, ?[]const u8, n);
+    for *r in work.own_objs { r.* = null; }
+    work.own_counts = mem.alloc(al, u32, n);
+    for *r in work.own_counts { r.* = 0; }
+    work.own_reasons = mem.alloc(al, []const []const u8, n);
+    for *r in work.own_reasons { r.* = &.{}; }
     if (work.opts.bir) {
         work.bir_logs = mem.alloc(al, RawList(u8), n);
         for *log in work.bir_logs { log.* = .{}; }
@@ -931,8 +931,8 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
     const count = #max(1, #min(want, n));
     work.order = take_order(al, work.w, n, count > 1);
     // 先整个模块交给自己的后端（不载 LLVM）；收不了的模块再载 LLVM、照旧生成
-    if (whole_x64(work)) {
-        in_parallel(work, count, x64_loop);
+    if (whole_own(work)) {
+        in_parallel(work, count, own_loop);
         const rest = mem.alloc(al, u32, work.order.len);
         var left: usize = 0;
         for k in work.order {
@@ -953,10 +953,10 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
             if (r) |x| mem.free(a, x);
         }
         // 自己的后端：各模块的目标文件的路径、退回 LLVM 的原因（compile_module 从 a 分配）
-        for r in work.x64_objs {
+        for r in work.own_objs {
             if (r) |x| mem.free(a, x);
         }
-        for rs in work.x64_reasons {
+        for rs in work.own_reasons {
             for r in rs { mem.free(a, r); }
             if (rs.len != 0) mem.free(a, rs);
         }
@@ -966,22 +966,22 @@ fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *B
     // 自己的后端出的目标文件紧跟在同一个模块的后面：链接的顺序和全走 LLVM 时一样（调试器按名字找函数时先找到排在前面的模块里的）
     for r, unit in results, [0..) {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
-        if (unit < work.x64_objs.len) if (work.x64_objs[unit]) |x| objs.push(al, mem.dupe(al, u8, x));
+        if (unit < work.own_objs.len) if (work.own_objs[unit]) |x| objs.push(al, mem.dupe(al, u8, x));
     }
-    if (work.x64 and work.x64_report) x64_summary(work, al);
+    if (work.own and work.own_report) own_summary(work, al);
     return true;
 }
 
 // --backend=x64：收了几个函数、退回 LLVM 的几个，最常见的原因
 const Reason = struct { why: []const u8, n: u32 };
 
-fn x64_summary(work: *Work, al: mem.Allocator) void {
+fn own_summary(work: *Work, al: mem.Allocator) void {
     var counts = HashMap([]const u8, u32){};
     defer counts.deinit(al);
     var taken: u32 = 0;
     var fallback: u32 = 0;
-    for k in work.x64_counts { taken += k; }
-    for rs in work.x64_reasons {
+    for k in work.own_counts { taken += k; }
+    for rs in work.own_reasons {
         for r in rs {
             fallback += 1;
             const n = counts.get(r) ?? 0;
@@ -1033,8 +1033,8 @@ fn in_parallel(work: *Work, count: usize, loop: *fn (*Work) void) void {
     for *t in threads.items { t.join(); }
 }
 
-// 第一遍：每个模块整个交给自己的后端（x64_module），收了的记进 results
-fn x64_loop(work: *Work) void {
+// 第一遍：每个模块整个交给自己的后端（own_module），收了的记进 results
+fn own_loop(work: *Work) void {
     const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
     while (true) {
         const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
@@ -1043,7 +1043,7 @@ fn x64_loop(work: *Work) void {
         var arena = mem.Arena.init(work.a);
         const al = arena.allocator();
         work.tr.begin(al, "module", work.w.prog.units.items[k].prefix);
-        if (x64_module(work, al, k)) |xo| work.results[k] = mem.dupe(work.a, u8, xo);
+        if (own_module(work, al, k)) |xo| work.results[k] = mem.dupe(work.a, u8, xo);
         work.tr.end();
         arena.deinit();
     }
@@ -1080,21 +1080,21 @@ fn work_loop(work: *Work) void {
 
 // debug 档的模块整个交给自己的后端（x64/unit.bsl），不建 LLVM 模块：要 LLVM 那边的东西（插桩、覆盖率、PGO、热重载、看 IR / BIR、模糊测试、
 // 二分查错的 BASALT_X64_ONLY / SKIP）时不走这条
-fn whole_x64(work: *const Work) bool {
+fn whole_own(work: *const Work) bool {
     const opts = work.opts;
-    if (!work.x64 or opts.emit_llvm or opts.bir or opts.coverage or opts.pgo_gen or c.span(work.pgo.data).len != 0 or opts.hot or opts.dump_ir or opts.o2_again) return false;
+    if (!work.own or opts.emit_llvm or opts.bir or opts.coverage or opts.pgo_gen or c.span(work.pgo.data).len != 0 or opts.hot or opts.dump_ir or opts.o2_again) return false;
     if (opts.on_module != null or work.remarks != null or work.fuzz_target != null or opts.sanitize != 0) return false;
     const al = work.a;
     return (process.env_var(al, "BASALT_X64_ONLY") catch null) == null and (process.env_var(al, "BASALT_X64_SKIP") catch null) == null;
 }
 
 // 自己的后端出整个模块的目标文件：收不了的（原因在 BASALT_X64_LIST=1 时打出来）给 null，照旧走 LLVM（按函数混用）
-fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
+fn own_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
     const opts = work.opts;
     const path = work.w.prog.units.items[unit].path;
     var xarena = mem.Arena.init(work.a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
+    var xmod = mcobject.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
     var count: u32 = 0;
     var why: []const u8 = "";
     work.tr.begin(al, "emit x64", "");
@@ -1104,8 +1104,8 @@ fn x64_module(work: *const Work, al: mem.Allocator, unit: u32) ?[]const u8 {
         if ((process.env_var(al, "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(al, $"x64-module: {path}: {why}"));
         return null;
     };
-    work.x64_counts[unit] = count;
-    const xo = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[unit].prefix}.x64.o");
+    work.own_counts[unit] = count;
+    const xo = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[unit].prefix}.own.o");
     io.write_atomic(io.blocking(), al, xo, xmod.write()) catch {
         io.eprintln($"error: can't write {xo}");
         return null;
@@ -1138,7 +1138,7 @@ fn own_machine(t: platform.Target) Machine {
 
 fn own_backend(opts: Options) bool {
     if (opts.target.arch == .aarch64 and opts.release) return false; // AArch64 的还在做（plan ⑨）：release 档按函数混用时 export_all 留下别的系统的死函数，先只开 debug 档
-    return opts.x64 and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and own_target(opts.target) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
+    return opts.own and !opts.pgo_gen and opts.pgo_use.len == 0 and !opts.o2_again and !opts.remarks and own_target(opts.target) and !opts.hot and !opts.coverage and opts.sanitize == 0 and opts.fuzz == null and !opts.emit_llvm and !opts.bir and !opts.dump_ir;
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
@@ -1162,25 +1162,25 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // 自己的后端：收得了的函数机器码进 xmod，LLVM 那边只留声明（emit.define）
     var xarena = mem.Arena.init(a);
     defer xarena.deinit();
-    var xmod = x64object.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .x64 = if (work.x64) &xmod else null, .backend = if (work.x64) own_backend_of(opts.target) else null, .export_all = work.x64 and opts.release });
+    var xmod = mcobject.Module.init(&xarena, own_machine(opts.target), opts.target.os == .windows);
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu, .own = if (work.own) &xmod else null, .backend = if (work.own) own_backend_of(opts.target) else null, .export_all = work.own and opts.release });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
-    if (work.x64) e.finish_x64(&xmod);
-    if (work.x64) {
-        work.x64_counts[unit] = e.x64_count;
-        const reasons = mem.alloc(a, []const u8, e.x64_reasons.items.len);
-        for r, i in e.x64_reasons.items, [0..) { reasons[i] = mem.dupe(a, u8, r); }
-        work.x64_reasons[unit] = reasons;
+    if (work.own) e.finish_own(&xmod);
+    if (work.own) {
+        work.own_counts[unit] = e.own_count;
+        const reasons = mem.alloc(a, []const u8, e.own_reasons.items.len);
+        for r, i in e.own_reasons.items, [0..) { reasons[i] = mem.dupe(a, u8, r); }
+        work.own_reasons[unit] = reasons;
         if (!xmod.empty()) {
-            const xo = fmt.alloc_print(a, $"{work.obj_dir}/{w.prog.units.items[unit].prefix}.x64.o");
+            const xo = fmt.alloc_print(a, $"{work.obj_dir}/{w.prog.units.items[unit].prefix}.own.o");
             io.write_atomic(io.blocking(), al, xo, xmod.write()) catch {
                 io.eprintln($"error: can't write {xo}");
                 return null;
             };
-            work.x64_objs[unit] = xo;
+            work.own_objs[unit] = xo;
         }
     }
     if (e.off_target.items.len != 0 or e.unsupported.items.len != 0) {
