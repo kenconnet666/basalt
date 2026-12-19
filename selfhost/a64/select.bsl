@@ -19,6 +19,7 @@ import basalt.front.checker.{Span};
 import basalt.abi.cconv;
 import basalt.mc.env.{Env};
 import basalt.mc.data;
+import basalt.mc.divide;
 import basalt.mc.object.{Line, Frame, cfi_advance};
 import .encode.{Asm, Reg, Vreg, Fp, Cond, Width, Label};
 import .encode;
@@ -1158,6 +1159,52 @@ const Sel = struct {
         if (k.signed) self.a.sbfx(.x, r, r, 0, k.bits) else self.a.ubfx(.x, r, r, 0, k.bits);
     }
 
+    // 除以常量（不是 0、1，有符号的不是 -1、最小值）：x9 是 n，商放进 x11——2 的幂移位，别的乘魔数取高位再移位
+    // （mc/divide.bsl，同 x64 的 div_by_const；按 64 位算，值已经按自己的符号扩好）
+    fn div_by_const(self: *Sel, x: ir.Binary, k: Int) bool {
+        const c = if (self.f.values.items[x.rhs].op is .int v) v else return false;
+        if (c == 0 or c == 1) return false;
+        if (k.signed and (c == -1 or c < -(1 as i512 << 63) + 1 or c > (1 as i512 << 63) - 1)) return false;
+        if (!k.signed and (c < 0 or c > (~(0 as u64) as i512))) return false;
+        if (k.signed) {
+            const d = #trunc(i64, c);
+            const ad: u64 = if (d < 0) (0 -% #bit_cast(u64, d)) else #bit_cast(u64, d);
+            if (divide.log2_exact(ad)) |sh| { // (n + (n < 0 ? 2^sh - 1 : 0)) >> sh，除数是负的再取负
+                self.a.shift_ri(.x, .asr, .x13, .x9, 63);
+                self.a.shift_ri(.x, .lsr, .x13, .x13, 64 - sh);
+                self.a.add_rr(.x, .x13, .x9, .x13);
+                self.a.shift_ri(.x, .asr, .x11, .x13, sh);
+                if (d < 0) self.a.neg(.x, .x11, .x11);
+                return true;
+            }
+            const m = divide.signed(d);
+            self.a.mov_imm(.x, .x12, #bit_cast(u64, m.magic));
+            self.a.smulh(.x11, .x9, .x12);
+            if (d > 0 and m.magic < 0) self.a.add_rr(.x, .x11, .x11, .x9);
+            if (d < 0 and m.magic > 0) self.a.sub_rr(.x, .x11, .x11, .x9);
+            if (m.shift != 0) self.a.shift_ri(.x, .asr, .x11, .x11, m.shift);
+            self.a.add_shifted(.x, .x11, .x11, .x11, .lsr, 63); // 往零取整：负的加 1
+            return true;
+        }
+        const d = #trunc(u64, #bit_cast(u512, c));
+        if (divide.log2_exact(d)) |sh| {
+            self.a.shift_ri(.x, .lsr, .x11, .x9, sh);
+            return true;
+        }
+        const m = divide.unsigned(d);
+        self.a.mov_imm(.x, .x12, m.magic);
+        self.a.umulh(.x11, .x9, .x12);
+        if (!m.add) {
+            if (m.shift != 0) self.a.shift_ri(.x, .lsr, .x11, .x11, m.shift);
+        } else {
+            self.a.sub_rr(.x, .x13, .x9, .x11);
+            self.a.shift_ri(.x, .lsr, .x13, .x13, 1);
+            self.a.add_rr(.x, .x11, .x13, .x11);
+            if (m.shift > 1) self.a.shift_ri(.x, .lsr, .x11, .x11, m.shift - 1);
+        }
+        return true;
+    }
+
     // r 放不进 bits 位时 panic（msg）
     fn check_fits(self: *Sel, r: Reg, k: Int, msg: []const u8, span: Span) void {
         if (k.bits >= 64) return;
@@ -2204,8 +2251,10 @@ const Sel = struct {
             },
             .div, .rem => {
                 // 除以 0 所有档都查；有符号的 x / -1 按回绕（AArch64 的 sdiv 本来就给回绕的商、不出异常，同 ops.binop）
-                self.a.cbz(.x, .x10, self.panic_label("division by zero", span));
-                if (k.signed) self.a.sdiv(.x, .x11, .x9, .x10) else self.a.udiv(.x, .x11, .x9, .x10);
+                if (!self.div_by_const(x, k)) { // 除以常量的乘魔数（商进 x11）
+                    self.a.cbz(.x, .x10, self.panic_label("division by zero", span));
+                    if (k.signed) self.a.sdiv(.x, .x11, .x9, .x10) else self.a.udiv(.x, .x11, .x9, .x10);
+                }
                 if (x.op == .rem) self.a.msub(.x, .x9, .x11, .x10, .x9) else self.a.mov_rr(.x, .x9, .x11);
                 self.canon(.x9, k);
             },
