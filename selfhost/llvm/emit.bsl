@@ -33,8 +33,8 @@ import .cabi;
 import .debug;
 import .bir;
 import basalt.mc.object as x64object;
-import basalt.x64.select as x64select;
-import basalt.x64.data as x64data;
+import basalt.mc.data as x64data;
+import basalt.mc.env as mcenv;
 import basalt.x64.centry as x64centry;
 import basalt.x64.unit as x64unit;
 import .intrinsics;
@@ -236,7 +236,7 @@ fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
     return e.error_code(name);
 }
 
-fn x64_where(ctx: *anyopaque, s: Span) x64select.Where {
+fn x64_where(ctx: *anyopaque, s: Span) mcenv.Where {
     const e = ctx as *Emitter;
     return .{ .file = e.path_of(s), .line = e.line(s) };
 }
@@ -1978,11 +1978,11 @@ pub const Emitter = struct {
     }
 
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
-    fn x64_env(self: *Emitter, xm: *x64object.Module) x64select.Env {
-        return x64select.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+    fn x64_env(self: *Emitter, xm: *x64object.Module) mcenv.Env {
+        return mcenv.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
     }
 
-    // 这个模块的全局变量先试自己的后端（x64/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
+    // 这个模块的全局变量先试自己的后端（mc/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
     fn global_x64(self: *Emitter, g: *hir.Global) bool {
         const xm = self.opts.x64 ?? return false;
         if (self.opts.hot or self.opts.all_external or self.opts.platform.is_gpu()) return false;

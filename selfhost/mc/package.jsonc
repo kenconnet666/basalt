@@ -3,6 +3,8 @@
   "name": "basalt.mc",
   "deps": {
     "std.diag": { "path": "../../std/diag" },
+    "basalt.abi": { "path": "../abi" },
+    "basalt.bir": { "path": "../bir" },
     "basalt.front": { "path": "../front" },
     "basalt.platform": { "path": "../platform" },
   },

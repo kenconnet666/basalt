@@ -12,6 +12,8 @@ import basalt.abi.cconv;
 import .encode.{Asm, Mem, Reg, Xmm};
 import basalt.mc.object.{Line, Var};
 import .unwind;
+import basalt.mc.env.{Env, Where};
+import basalt.mc.data.{Cx, TestRow, error_cstrings, test_table};
 
 // 转接函数编进 env.module，符号名 name（export 的名字，或者 *fn 用的 名字.cfn）
 pub fn c_thunk(arena: *mem.Arena, env0: Env, f: *hir.Function, name: []const u8, global: bool, why: *[]const u8) !void {

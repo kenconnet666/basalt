@@ -2,7 +2,6 @@
 
 pub import .assembler;
 pub import .centry;
-pub import .data;
 pub import .encode;
 pub import .select;
 pub import .unit;

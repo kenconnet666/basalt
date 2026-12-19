@@ -25,6 +25,8 @@ import .assembler;
 import basalt.mc.object.{Module, DataKind, DataReloc};
 import .unwind.{NakedUnwind};
 import .unwind;
+import basalt.mc.env.{Env, Where};
+import basalt.mc.data.{Cx, TestRow, debug_tables, define_global};
 
 pub const Options = struct {
     checks: bool, // debug 档的检查
