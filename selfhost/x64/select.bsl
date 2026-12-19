@@ -127,6 +127,8 @@ pub const Sel = struct {
     merge_pos: []u32 = &.{},
     folded: ?ir.Id = null, // 并进下一条读写的地址（fold_address）：值本身不生成，读写直接用 [指针 + folded_off]
     folded_off: i32 = 0,
+    folded_index: ?ir.Id = null, // 并进来的地址带的下标（[指针 + 下标 * folded_scale + folded_off]）
+    folded_scale: u8 = 1,
     next_id: ?ir.Id = null, // 块里的下一个值（选当前这个时看）
     cur_block: ir.Id = 0,
     next_block: ir.Id = 0xffffffff, // 按生成的先后下一个块：跳到它的不用 jmp
@@ -1635,9 +1637,11 @@ pub const Sel = struct {
                 self.a.mov_ri(.q, .rax, t.data.array.len as i64);
                 self.put_cell(id, 1, .rax);
             },
-            .address => |loc| if (self.fold_address(id, loc)) |off| {
+            .address => |loc| if (self.fold_address(id, loc)) |fa| {
                 self.folded = id;
-                self.folded_off = off;
+                self.folded_off = fa.off;
+                self.folded_index = fa.index;
+                self.folded_scale = fa.scale;
             } else try self.address(id, loc, v.span),
             .load => |addr| try self.load_value(id, v.ty, self.mem_of(addr)),
             .store => |st| try self.store_value(self.mem_of(st.address), self.f.values.items[st.value].ty, st.value),
@@ -2803,8 +2807,9 @@ pub const Sel = struct {
 
     // 能并进下一条读写的地址：基址是指针（一个格的整数）、没有下标、只选普通结构体的字段，只用一次、用它的正是紧接着的那条 load / store
     // （紧接着：指针的区间在这里就结束了，隔开了它的寄存器可能分给别的值）。给出字段的偏移
-    fn fold_address(self: *Sel, id: ir.Id, loc: ir.Address) ?i32 {
-        if (self.uses[id] != 1 or loc.index != null) return null;
+    fn fold_address(self: *Sel, id: ir.Id, loc: ir.Address) ?Folded {
+        if (self.uses[id] != 1) return null;
+        if (loc.index != null and loc.checked and self.env.checks) return null; // 要查下标：照旧先算地址
         const next = self.next_id ?? return null;
         switch (self.f.values.items[next].op) {
             .load => |a| if (a != id) return null,
@@ -2815,9 +2820,31 @@ pub const Sel = struct {
             .value => |b| b,
             else => return null,
         };
-        if (self.kinds[b] != .int) return null;
-        var elem = ir.element(self.f.values.items[b].ty) ?? return null;
+        const bt = self.f.values.items[b].ty;
+        // 基址：指针（一个格），或者切片（第一格是指针）
+        if (self.kinds[b] != .int and !(self.kinds[b] == .pair and bt.data == .slice)) return null;
+        var elem = ir.element(bt) ?? return null;
         var off: u64 = 0;
+        var index: ?ir.Id = null;
+        var scale: u8 = 1;
+        const moved = switch (self.f.values.items[next].op) { // 读、写的值（聚合的经 copy_bytes 拷：它不认下标，也用 r10）
+            .load => next,
+            .store => |st| st.value,
+            else => unreachable,
+        };
+        if (loc.index) |ix| { // 下标：元素 1 / 2 / 4 / 8 字节的并进寻址；常量的直接并进偏移
+            if (self.kinds[moved] == .agg and self.const_of(ix) == null) return null;
+            const es = self.size_of(elem);
+            if (es != 1 and es != 2 and es != 4 and es != 8) return null;
+            if (self.const_of(ix)) |k| {
+                if (k < 0 or k > 0x7fffffff / (es as i64)) return null;
+                off = (k as u64) * es;
+            } else {
+                if (self.kinds[ix] != .int) return null;
+                index = ix;
+                scale = #trunc(u8, es);
+            }
+        }
         for n in loc.fields {
             if (elem.data != .struct_) return null;
             const s = elem.data.struct_;
@@ -2825,8 +2852,11 @@ pub const Sel = struct {
             off += types.field_offset(self.env.layout, s, n);
             elem = s.fields.items[n].ty;
         }
-        return if (off <= 0x7fffffff) off as i32 else null;
+        return if (off <= 0x7fffffff) Folded{ .off = off as i32, .index, .scale } else null;
     }
+
+    // 并进读写的地址：偏移、下标（null 是没有）和下标的倍数
+    const Folded = struct { off: i32, index: ?ir.Id, scale: u8 };
 
     // load / store 的那块内存：并进来的地址是 [指针 + 偏移]（指针在寄存器里直接用，不然先读进 rdx），别的地址先读进 rdx
     fn mem_of(self: *Sel, addr: ir.Id) Mem {
@@ -2834,9 +2864,10 @@ pub const Sel = struct {
             self.folded = null;
             const off = self.folded_off;
             const b = self.f.values.items[addr].op.address.base.value;
-            if (self.reg_of(b)) |r| return Mem.at(r, off);
-            self.get_cell(.rdx, b, 0);
-            return Mem.at(.rdx, off);
+            const base = self.cell_in_reg(b, 0, .rdx); // 指针、切片的第一格
+            const index = self.folded_index ?? return Mem.at(base, off);
+            self.folded_index = null;
+            return .{ .base = base, .index = self.in_reg(index, .r10), .scale = self.folded_scale, .disp = off }; // 下标经 r10：读写的路上不用它
         }
         self.get(.rdx, addr);
         return Mem.at(.rdx, 0);
