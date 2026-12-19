@@ -49,8 +49,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
 | `bir/` | 中间表示 BIR：HIR 降低、校验、打印 | front |
 | `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边和自己的后端都照它 | front |
-| `mc/` | 各架构的后端共用的目标文件（`object`：ELF / COFF，机器码、重定位、展开信息由后端算好）、随 CPU 变的编号（`machine`：机器号、重定位号、CIE）、调试信息的类型表（`debug`）、CodeView 的类型记录（`codeview`）、后端的外部环境（`env`：符号名、源码位置、错误编号、布局、C 约定的分类）、编译期常量写进数据节（`data`） | front、platform、abi、bir |
-| `x64/` | 自己的 x86-64 后端：选指令（`select`，宽整数在 `wide`、C 调用在 `ccall`、块的结尾在 `term`）、编码、展开信息（`unwind`：序言算成 CFI 和 UNWIND_INFO），目标文件和调试信息经 `mc`；`proto/` 是早先验证目标文件写出的原型（调试器的内联帧测试还用它） | bir、abi、mc |
+| `mc/` | 各架构的后端共用的目标文件（`object`：ELF / COFF，机器码、重定位、展开信息由后端算好）、随 CPU 变的编号（`machine`：机器号、重定位号、CIE）、调试信息的类型表（`debug`）、CodeView 的类型记录（`codeview`）、后端的外部环境（`env`：符号名、源码位置、错误编号、布局、C 约定的分类）、编译期常量写进数据节（`data`）、一个模块整个由自己的后端出（`unit`：HIR → BIR → 优化，全局变量、入口），各架构经 `backend` 的接口（`Backend`：选指令、@naked 的汇编、C 的转接函数和入口）接进来 | front、platform、abi、bir |
+| `x64/` | 自己的 x86-64 后端：选指令（`select`，宽整数在 `wide`、C 调用在 `ccall`、块的结尾在 `term`）、编码、展开信息（`unwind`：序言算成 CFI 和 UNWIND_INFO），`backend` 是接进 `mc` 的口；`proto/` 是早先验证目标文件写出的原型（调试器的内联帧测试还用它） | bir、abi、mc |
 | `a64/` | 自己的 AArch64 后端（2026-12-18 起，照 x64 的路子）：现在有指令编码（`encode`：后端用到的整数、读写、跳转、标量浮点，标签回填和重定位；测试向量对着 clang，`tools/gen/a64_vectors.py` 生成） | mc |
 | `link/` | 自己的链接器（ELF；Windows 的 PE / COFF 和 PDB：`pdb/`；收不了的退回 lld） | 只有 std |
 | `llvm/` | LLVM 的后端（可选组件）：经 llvm-c 生成 IR 和调试信息、C 调用约定的生成（`cabi`）、目标机器和优化管线、覆盖率、SPIR-V | bir、abi、x64 |

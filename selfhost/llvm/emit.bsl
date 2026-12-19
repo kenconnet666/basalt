@@ -35,8 +35,8 @@ import .bir;
 import basalt.mc.object as x64object;
 import basalt.mc.data as x64data;
 import basalt.mc.env as mcenv;
-import basalt.x64.centry as x64centry;
-import basalt.x64.unit as x64unit;
+import basalt.mc.unit as mcunit;
+import basalt.mc.backend.{Backend};
 import .intrinsics;
 import .coverage;
 import basalt.platform.target as platform;
@@ -189,7 +189,7 @@ const X64Fn = struct { func: *llvm.Value, external: bool };
 
 // 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
 fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
-    return x64unit.callee_symbol((ctx as *Emitter).names.allocator(), f);
+    return mcunit.callee_symbol((ctx as *Emitter).names.allocator(), f);
 }
 
 fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
@@ -256,7 +256,8 @@ pub const Options = struct {
     fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
     coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
     hot: bool = false, // run --hot：函数入口留补丁位、可变全局变量外部可见（函数优化完再改成外部可见：target.expose_hot）
-    x64: ?*x64object.Module = null, // --backend=x64：先试自己的后端（selfhost/x64），收得了的函数这里只留声明
+    x64: ?*x64object.Module = null, // 自己的后端：先试它（backend 是这个目标的，驱动挑），收得了的函数这里只留声明
+    backend: ?Backend = null,
 };
 
 pub const Emitter = struct {
@@ -1074,7 +1075,7 @@ pub const Emitter = struct {
     // 语料文件夹、标签）交给 bs_test_main（std.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
     // 或 bs_bench_main（std.core.diag.bench：采样、统计、和基线比）
     fn test_main(self: *Emitter) void {
-        const rows = x64unit.test_rows(&self.names, self.w, self.opts.benches, self, x64_where);
+        const rows = mcunit.test_rows(&self.names, self.w, self.opts.benches, self, x64_where);
         if (self.tests_x64(rows)) return;
         const api = self.api;
         const p = self.ptr_t();
@@ -1966,7 +1967,7 @@ pub const Emitter = struct {
         defer arena.deinit();
         var why: []const u8 = "";
         const env = self.x64_env(xm);
-        const done = if (f.naked) x64unit.naked(&arena, env, f, &why) else x64unit.define(&arena, env, self.w, f, self.cov != null, &why);
+        const done = if (f.naked) mcunit.naked(&arena, env, f, &why) else mcunit.define(&arena, env, self.w, f, self.cov != null, &why);
         done catch {
             self.x64_fallback(f, why);
             return false;
@@ -1979,7 +1980,7 @@ pub const Emitter = struct {
 
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
     fn x64_env(self: *Emitter, xm: *x64object.Module) mcenv.Env {
-        return mcenv.Env{ .module = xm, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+        return mcenv.Env{ .module = xm, .backend = self.opts.backend.!, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
     }
 
     // 这个模块的全局变量先试自己的后端（mc/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
@@ -1999,7 +2000,7 @@ pub const Emitter = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const env = self.x64_env(xm);
-        x64centry.c_main(.{ .env = &env, .arena = &arena }, main) catch return false;
+        env.backend.c_main(.{ .env = &env, .arena = &arena }, main) catch return false;
         return true;
     }
 
@@ -2009,7 +2010,7 @@ pub const Emitter = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const env = self.x64_env(xm);
-        x64centry.c_test_main(.{ .env = &env, .arena = &arena }, rows, self.opts.benches, x64_where(self, .{ .unit = 0 })) catch return false;
+        env.backend.c_test_main(.{ .env = &env, .arena = &arena }, rows, self.opts.benches, x64_where(self, .{ .unit = 0 })) catch return false;
         return true;
     }
 
@@ -2020,7 +2021,8 @@ pub const Emitter = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         var why: []const u8 = "";
-        x64centry.c_thunk(&arena, self.x64_env(xm), f, name, global, &why) catch {
+        const env = self.x64_env(xm);
+        env.backend.c_thunk(&arena, env, f, name, global, &why) catch {
             self.x64_fallback(f, fmt.alloc_print(self.names.allocator(), $"C thunk: {why}"));
             return false;
         };

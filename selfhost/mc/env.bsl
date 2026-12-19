@@ -6,10 +6,12 @@ import basalt.front.checker.{Span};
 import basalt.platform.target as platform;
 import basalt.abi.cconv;
 import .object.{Module};
+import .backend.{Backend};
 
 // 外面给的：目标文件、符号名、源码位置（panic 的消息带文件和行）、错误编号、类型的布局
 pub const Env = struct {
     module: *Module,
+    backend: Backend, // 选指令、汇编、转接函数这些（各架构的后端实现）
     windows: bool,
     checks: bool,
     debug: bool, // 出变量的调试信息

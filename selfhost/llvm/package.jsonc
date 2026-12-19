@@ -11,7 +11,6 @@
     "basalt.front": { "path": "../front" },
     "basalt.mc": { "path": "../mc" },
     "basalt.platform": { "path": "../platform" },
-    "basalt.x64": { "path": "../x64" },
   },
   "c": { "dlopen": true }, // 载 LLVM（sys.Library）：Linux 上要链系统的 C 库（动态加载器在里面）；这个包自己的测试也是
 }
