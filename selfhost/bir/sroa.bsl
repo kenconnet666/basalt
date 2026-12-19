@@ -67,10 +67,13 @@ pub fn run(f: *ir.Function) bool {
         }
     }
     // 地址：从候选的槽接下来的（基址是槽，或者基址是这样的地址的 array：取数组元素是两层地址），记下槽和路径。
-    // 地址的基址一般在同一块里、先定义；按块的先后走到不变
-    const root = mem.alloc(al, usize, n0); // 地址 → 槽的序号（不是从候选的槽接下来的是 none）
+    // 这样的地址取成指针（ref；内联进来的 `fn g(s: *[16]V)` 拿到的 &s）也算：以它为基址（value）的地址接着同一条路径，
+    // 指针本身只许当地址的基址（不然是逃出去了）。地址的基址一般在同一块里、先定义；按块的先后走到不变
+    const root = mem.alloc(al, usize, n0); // 地址、指针 → 槽的序号（不是从候选的槽接下来的是 none）
     const paths = mem.alloc(al, []const u64, n0);
+    const is_ptr = mem.alloc(al, bool, n0); // root 里的是 ref 出来的指针（不是地址）
     for *x in root { x.* = none; }
+    for *x in is_ptr { x.* = false; }
     var grew = true;
     while (grew) {
         grew = false;
@@ -78,6 +81,15 @@ pub fn run(f: *ir.Function) bool {
             for id in blk.body.items {
                 if (root[id] != none) continue;
                 const op = f.values.items[id].op;
+                if (op is .ref r) {
+                    if (r < n0 and root[r] != none and !is_ptr[r]) {
+                        root[id] = root[r];
+                        paths[id] = paths[r];
+                        is_ptr[id] = true;
+                        grew = true;
+                    }
+                    continue;
+                }
                 const loc = if (op is .address l) l else continue;
                 var si: usize = none;
                 var prefix_path: []const u64 = &.{};
@@ -87,10 +99,15 @@ pub fn run(f: *ir.Function) bool {
                         si = slot_of[sl];
                         t = f.values.items[sl].ty;
                     },
-                    .array => |a| if (a < n0 and root[a] != none) {
+                    .array => |a| if (a < n0 and root[a] != none and !is_ptr[a]) {
                         si = root[a];
                         prefix_path = paths[a];
                         t = f.values.items[a].ty;
+                    },
+                    .value => |p| if (p < n0 and root[p] != none and is_ptr[p]) { // 经指针：指着的就是 ref 的那个地址
+                        si = root[p];
+                        prefix_path = paths[p];
+                        t = f.values.items[p].ty.data.pointer.elem;
                     },
                     else => {},
                 }
@@ -130,10 +147,14 @@ pub fn run(f: *ir.Function) bool {
                     if (!ok) slots.items[slot_of[o]].ok = false;
                 }
                 if (root[o] != none) {
-                    const ok = switch (op) {
+                    const ok = if (is_ptr[o]) switch (op) { // 指针只当地址的基址
+                        .address => |l| (if (l.base is .value p) p == o else false) and (l.index == null or l.index.! != o),
+                        else => false,
+                    } else switch (op) {
                         .load => |x| x == o,
                         .store => |x| x.address == o and x.value != o,
                         .address => |l| (if (l.base is .array a) a == o else false) and (l.index == null or l.index.! != o),
+                        .ref => |x| x == o,
                         else => false,
                     };
                     if (!ok) slots.items[root[o]].ok = false;
@@ -243,7 +264,7 @@ pub fn run(f: *ir.Function) bool {
                         cur[pi] = x;
                     }
                 },
-                .address => if (id < n0 and root[id] != none and slots.items[root[id]].ok) drop.push(al, id),
+                .address, .ref => if (id < n0 and root[id] != none and slots.items[root[id]].ok) drop.push(al, id),
                 .load => |a| if (a < n0 and piece_of[a] != none and good[piece_of[a]]) {
                     const pi = piece_of[a];
                     if (cur[pi] != none) {
