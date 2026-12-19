@@ -132,7 +132,7 @@ fn collect(c: *Checker) void {
                     add_symbol(c, false, f.name, c.at(f.name_span), sym);
                 }
             },
-            .import_decl => |imp| if (!(imp.is_test and !opts.tests)) import_one(c, n, imp), // test { … } 里的只在测试构建里有
+            .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n),
             .test_decl => |t| {
                 for a in t.attrs { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）

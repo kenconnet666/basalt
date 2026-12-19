@@ -2548,12 +2548,12 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 ```
 
 - 测试块只在测试构建里生成，和模块在同一个 LLVM 模块里（能调不 `pub` 的函数）；怎么跑、筛选、泄漏和 panic 的处理、`bench` 见 [build.md](build.md) 第 3 节。
-- 只给测试用的声明（辅助函数、夹具、`import std.core.testing`）成组写在 `test { … }` 里（用户 2026-12-18 定，取代一个个写的 `test fn` / `test const` / `test var`，旧写法报 P001、`basalt fix` 改成块）：
-  只在测试构建里有，普通构建里不检查、不生成、不进产物；块里只放 fn / const / var / import，不能 `pub`，不能套测试块或别的 `test { … }`；一个文件可以有几个；普通代码用到块里的名字是找不到的名字。
+- 只给测试用的声明（辅助函数、夹具）成组写在 `test { … }` 里（用户 2026-12-18 定，取代一个个写的 `test fn` / `test const` / `test var`，旧写法报 P001、`basalt fix` 改成块）：
+  只在测试构建里有，普通构建里不检查、不生成、不进产物；块里只放 fn / const / var，不能 `pub`，不能套测试块或别的 `test { … }`；一个文件可以有几个；普通代码用到块里的名字是找不到的名字。
+  import 整个文件一份、写在文件顶上（用户同一天定；写进块里报 P001，改法挪到顶上）；只给测试用的 import 在普通构建里不报没用到。
 
   ```zig
   test {
-      import std.core.testing;
       const fixture = [_]u32{ 1, 2, 3 };
       fn sum(xs: []const u32) u32 { … }
   }

@@ -228,7 +228,6 @@ pub const Import = struct {
     path_span: Span = .{},
     dots: u32 = 0,
     is_pub: bool = false,
-    is_test: bool = false, // 写在 test { … } 里：只在测试构建里有
     is_auto: bool = false,
     glob: bool = false,
     items: []NameSpan = &.{},

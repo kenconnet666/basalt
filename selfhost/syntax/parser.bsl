@@ -431,7 +431,7 @@ const Parser = struct {
         return out.to_owned_slice();
     }
 
-    // test { … }：只在测试构建里有的一组声明（fn、const、var、import），同 test const / test fn 一个个写；测试块写在外面
+    // test { … }：只在测试构建里有的一组声明（fn、const、var）；import 整个文件一份、写在文件顶上（用户 2026-12-18 定）；测试块写在外面
     fn test_block(self: *Parser, decls: *List(*Node)) void {
         self.keyword(); // test
         _ = self.advance(); // {
@@ -458,8 +458,26 @@ const Parser = struct {
                 switch (n.data) {
                     .var_decl => |v| v.is_test = true,
                     .fn_decl => |f| f.is_test = true,
-                    .import_decl => |imp| imp.is_test = true,
-                    else => self.error_at(n.span, "a 'test { … }' block holds declarations (fn, const, var, import)"),
+                    .import_decl => {
+                        // import 整个文件一份：报错，改法是挪到文件顶上（第一条声明前面）
+                        self.report(n.span, mem.dupe(self.diags.a, u8, "imports go at the top of the file, shared with the tests: move it out of 'test { … }'"));
+                        // 插到块前面最后一条 import 的下一行（没有就第一条声明那一行）；两段改法合成一段：插入点到这一行的末尾整个换掉，中间原样留着
+                        var at: u32 = 0;
+                        var has_import = false;
+                        for d in decls.items {
+                            if (d.data == .import_decl) {
+                                at = line_end_of(self.src, d.span.end);
+                                has_import = true;
+                            }
+                        }
+                        if (!has_import and decls.items.len > 0) at = line_start_of(self.src, decls.items[0].span.begin);
+                        const line_begin = line_start_of(self.src, n.span.begin);
+                        const line_end = line_end_of(self.src, n.span.end);
+                        const text = self.src[n.span.begin..n.span.end];
+                        const moved = fmt.alloc_print(self.diags.a, $"{text}\n{self.src[at..line_begin]}");
+                        self.diags.list.items[^1].fix = Fix{ .title = "move the import to the top of the file", .begin = at, .end = line_end, .text = moved };
+                    },
+                    else => self.error_at(n.span, "a 'test { … }' block holds declarations (fn, const, var)"),
                 }
                 decls.push(n);
             }
@@ -2134,3 +2152,16 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
 }
 
 // ---------------------------------------------------------------- 测试
+
+// 位置 i 所在行的开头 / 下一行的开头（含换行）
+fn line_start_of(src: []const u8, i: u32) u32 {
+    var k = i;
+    while (k > 0 and src[k - 1] != '\n') k -= 1;
+    return k;
+}
+
+fn line_end_of(src: []const u8, i: u32) u32 {
+    var k = i;
+    while (k < src.len and src[k] != '\n') k += 1;
+    return if (k < src.len) k + 1 else k;
+}
