@@ -993,12 +993,6 @@ pub const Sel = struct {
         }
     }
 
-    // 反过来：槽里的（调用写进内存的结果）读回分到的寄存器
-    pub fn reload_pair(self: *Sel, id: ir.Id) void {
-        for i in [0..2) {
-            if (self.cell_reg(id, i as u32)) |r| self.a.load(.q, r, self.cell(id, i as u32));
-        }
-    }
 
     // 值在内存里的那格（直接拿它当内存操作数的地方用：C 调用的实参）；分到寄存器的先写回槽里，常量（定义时不写槽，见 value 的 .int）
     // 这时才写：按两个 32 位的立即数，不动寄存器（这时参数寄存器可能已经装好了）
@@ -1037,7 +1031,7 @@ pub const Sel = struct {
         const out = mem.alloc(self.arena.allocator(), bool, n);
         for i in [0..n) {
             const k = self.kinds[i];
-            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按地址交给 bs_wide_* 的先 sync_pair、写完 reload_pair）
+            out[i] = k == .pair and k.pair.fa == null and !taken[i] and self.slots[i] != 0; // 128 位的整数也是（wide.bsl 经 get_cell / put_cell 读写；按内存读写的经 c_image / c_normalize 同步）
         }
         for i in [0..n) {
             const from = regalloc.copy_of(self.f, i) ?? continue;
@@ -1751,8 +1745,8 @@ pub const Sel = struct {
             return;
         }
         if (!exactly_128(self, id)) return self.no("clmul width");
-        const a = if (self.kinds[args[0]] == .agg) self.storage(args[0]) else self.cell(args[0], 0);
-        const b = if (self.kinds[args[1]] == .agg) self.storage(args[1]) else self.cell(args[1], 0);
+        const a = try c_image(self, args[0]); // 分到寄存器的两格先写回槽
+        const b = try c_image(self, args[1]);
         self.a.movdqu_load(.xmm0, a);
         self.a.movdqu_load(.xmm1, b);
         self.a.fmov(.xmm2, .xmm0);
@@ -1763,7 +1757,8 @@ pub const Sel = struct {
         self.a.pxor(.xmm3, .xmm0);
         self.a.pslldq(.xmm3, 8);
         self.a.pxor(.xmm2, .xmm3);
-        self.a.movdqu_store(if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0), .xmm2);
+        self.a.movdqu_store(try c_image(self, id), .xmm2);
+        c_normalize(self, id); // 分到寄存器的从写好的两格读回去
     }
 
     // 放数据的环境（data.bsl）
