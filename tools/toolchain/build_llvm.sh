@@ -7,6 +7,8 @@
 # BASALT_LLVM_CPU=x86-64-v4：另编一份给有 AVX-512 的机器（用户 2026-12-19 要的，toolchain.sh / .ps1 安装时按 CPU 自动挑）：只有工具本身带 -march，
 # 不编运行时（compiler-rt、libc++ 这些链进用户程序，得是通用基线）——v4 的包是基线包换掉 bin/ 和 libLLVM。
 # 编译器用已经装好的 clang、lld（toolchain.sh 装的 LLVM 官方包，或者上一版自己编的）：CC / CXX / LD 环境变量能换。
+# BASALT_LLVM_PYTHON=<Python 的安装目录>：lldb 带 Python（tests/debug 拿 lldb 加 runtime/basalt_lldb.py 的格式化对照；同 LLVM 的官方包，
+# libpython 由 toolchain.sh 另装、链进 lib/）；要装 SWIG。没设时 lldb 不带 Python。
 # 有 ccache 就用（重编只编改到的文件）；BASALT_LLVM_JOBS 限制并行数（默认是核数），链接另限（ThinLTO 一次链接就吃满内存）。
 set -euo pipefail
 src=$(realpath "$1"); build=$(realpath -m "$2"); prefix=$(realpath -m "$3")
@@ -17,6 +19,12 @@ link_jobs=$(( jobs / 6 > 2 ? jobs / 6 : 2 ))
 cpu=${BASALT_LLVM_CPU:-}
 march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"
 if [ -n "$cpu" ]; then march=" -march=$cpu"; runtimes=""; fi
+python=(-DLLDB_ENABLE_PYTHON=OFF)
+if [ -n "${BASALT_LLVM_PYTHON:-}" ]; then
+    py=$BASALT_LLVM_PYTHON; pv=$("$py/bin/python3" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
+    python=(-DLLDB_ENABLE_PYTHON=ON -DPython3_EXECUTABLE="$py/bin/python$pv" -DPython3_INCLUDE_DIR="$py/include/python$pv"
+            -DPython3_LIBRARY="$py/lib/libpython$pv.so" -DLLDB_EMBED_PYTHON_HOME=OFF)
+fi
 
 # 补丁：没套过的才套（git apply --check 能过就是还没套）
 for p in "$here"/llvm-patches/*.patch; do
@@ -46,7 +54,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DLLVM_THINLTO_CACHE_PATH="$build/thinlto-cache" \
     -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DCLANG_INCLUDE_TESTS=OFF -DLLDB_INCLUDE_TESTS=OFF \
-    -DLLDB_ENABLE_PYTHON=OFF -DLLDB_ENABLE_LUA=OFF -DLLDB_ENABLE_LIBEDIT=OFF -DLLDB_ENABLE_CURSES=OFF \
+    "${python[@]}" -DLLDB_ENABLE_LUA=OFF -DLLDB_ENABLE_LIBEDIT=OFF -DLLDB_ENABLE_CURSES=OFF \
     -DCOMPILER_RT_BUILD_SANITIZERS=ON -DCOMPILER_RT_BUILD_PROFILE=ON -DCOMPILER_RT_BUILD_LIBFUZZER=ON \
     -DLIBCXX_INCLUDE_BENCHMARKS=OFF
 

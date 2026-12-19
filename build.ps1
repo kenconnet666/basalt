@@ -86,7 +86,7 @@ if ($Pgo) {
 }
 # 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
 $Core_Args = @("--preload=${Preload}:mi_version")
-$Cpu_Args = if ($Cpu) { @("--cpu=$Cpu") } else { @() }
+$Cpu_Args = @(if ($Cpu) { "--cpu=$Cpu" }) # 外面套 @()：一个元素时 if 的结果会被展开成字符串，摊开（@Cpu_Args）就成了一个个字符
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args @Cpu_Args -o $Core @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release @Cpu_Args -o $Exe
