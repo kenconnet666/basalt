@@ -13,7 +13,7 @@
 # macOS（Apple Silicon，GitHub 的 macos-15 上编，用户 2026-12-19 定）：运行时只编 compiler-rt（libc++ 用系统的），lldb 用 Xcode 的 debugserver
 # （要苹果签名和权限，自己编的跑不起来）；用 Xcode 的 clang 和链接器（ld64 自己做 ThinLTO），不用 lld。
 # 有 ccache 就用（重编只编改到的文件）；BASALT_LLVM_JOBS 限制并行数（默认是核数），链接另限（ThinLTO 一次链接就吃满内存）。
-set -euo pipefail
+set -euo pipefail # 数组照 ${a[@]+"${a[@]}"} 展开：macOS 的 bash 3.2 在 set -u 下展开空数组会报错
 mkdir -p "$2" "$3" # macOS 的 realpath 没有 -m
 src=$(realpath "$1"); build=$(realpath "$2"); prefix=$(realpath "$3")
 os=$(uname -s)
@@ -58,18 +58,18 @@ fi
 cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG$march" -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG$march" \
-    -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "${launcher[@]}" \
-    -DCMAKE_INSTALL_PREFIX="$prefix" "${native[@]}" "${vendor[@]}" \
+    -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" ${launcher[@]+"${launcher[@]}"} \
+    -DCMAKE_INSTALL_PREFIX="$prefix" ${native[@]+"${native[@]}"} ${vendor[@]+"${vendor[@]}"} \
     -DLLVM_ENABLE_PROJECTS="clang;lld;lldb" \
     -DLLVM_ENABLE_RUNTIMES="$runtimes" \
     -DLLVM_TARGETS_TO_BUILD=all \
     -DLLVM_ENABLE_ASSERTIONS=OFF \
     -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON \
-    -DLLVM_ENABLE_LTO=Thin "${host[@]}" -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
+    -DLLVM_ENABLE_LTO=Thin ${host[@]+"${host[@]}"} -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
     -DLLVM_THINLTO_CACHE_PATH="$build/thinlto-cache" \
     -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DCLANG_INCLUDE_TESTS=OFF -DLLDB_INCLUDE_TESTS=OFF \
-    "${python[@]}" -DLLDB_ENABLE_LUA=OFF -DLLDB_ENABLE_LIBEDIT=OFF -DLLDB_ENABLE_CURSES=OFF \
+    ${python[@]+"${python[@]}"} -DLLDB_ENABLE_LUA=OFF -DLLDB_ENABLE_LIBEDIT=OFF -DLLDB_ENABLE_CURSES=OFF \
     -DCOMPILER_RT_BUILD_SANITIZERS=ON -DCOMPILER_RT_BUILD_PROFILE=ON -DCOMPILER_RT_BUILD_LIBFUZZER=ON \
     -DLIBCXX_INCLUDE_BENCHMARKS=OFF
 
