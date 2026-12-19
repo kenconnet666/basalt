@@ -1,6 +1,7 @@
 //! 文件、目录、描述符、内存映射：一个函数一个系统调用，照 C 库的返回值（出错 -1、设 errno）。
 
-import .sys.{call, call6, int, s, p};
+import .sys.{call, call6, check, int, s, p};
+import .abi;
 import .mem.{malloc, free};
 import .arch;
 
@@ -51,9 +52,9 @@ export fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     return pwrite(fd, data, n, off);
 }
 
-// 结构是内核的 struct stat（x86_64、aarch64 上和 glibc 的一样）
+// 结构按 std 要的（glibc 的布局）：大多数架构上就是内核的 struct stat，MIPS 的转一下（abi.fstatat）
 export fn fstatat(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
-    return int(call6(.newfstatat, s(fd), #int_from_ptr(path), #int_from_ptr(st), s(flags), 0, 0));
+    return int(check(abi.fstatat(s(fd), #int_from_ptr(path), #int_from_ptr(st), s(flags))));
 }
 
 export fn fstatat64(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {

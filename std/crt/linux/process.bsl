@@ -3,29 +3,28 @@
 
 import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
 import .arch.{clone, restorer_addr};
+import .abi.{KernelAction, SigSet, kernel_action, action_flags, sigset_in, sigset_out, sigset_bytes, sigset_all, sigchld, sig_block, sig_setmask};
 import .mem.{malloc, free};
 
 // ---------------------------------------------------------------- 信号
-// glibc 的 struct sigaction（x86_64、aarch64 一样）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
-// 内核的：handler、flags、restorer、8 字节的掩码。x86_64 上处理函数返回到 arch 的 restore_rt（调 rt_sigreturn），aarch64 上返回到 vDSO
+// std 给的 struct sigaction 按 glibc 的通用布局（不链 C 库时各架构都是它）：handler、128 字节的掩码、flags（4 + 4 空）、restorer；
+// 内核的按架构（abi.KernelAction）。x86_64 上处理函数返回到 arch 的 restore_rt（调 rt_sigreturn），别的返回到内核给的蹦床（vDSO）
 
 const LibcAction = struct { handler: usize, mask: [16]u64, flags: i32, pad: i32, restorer: usize };
-const KernelAction = struct { handler: usize, flags: u64, restorer: usize, mask: u64 };
-const sa_restorer: u64 = 0x04000000;
+const sa_restorer: u32 = 0x04000000;
 
 export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
-    var k: KernelAction = undefined;
-    var ko: KernelAction = undefined;
+    var k = KernelAction{};
+    var ko = KernelAction{};
     if (act) |a| {
         const restorer = restorer_addr();
-        k = .{ .handler = a.handler, .flags = #bit_cast(u32, a.flags) as u64 | (if (restorer != 0) sa_restorer else 0), .restorer = restorer, .mask = a.mask[0] };
+        k = kernel_action(a.handler, #bit_cast(u32, a.flags) | (if (restorer != 0) sa_restorer else 0), restorer, sigset_in(&a.mask));
     }
-    const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, 8, 0, 0);
+    const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, sigset_bytes, 0, 0);
     if (r < 0) return -1;
     if (old) |o| {
-        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #trunc(i32, ko.flags), .pad = 0, .restorer = ko.restorer };
-        for i in [0..16) { o.mask[i] = 0; }
-        o.mask[0] = ko.mask;
+        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #bit_cast(i32, action_flags(ko)), .pad = 0, .restorer = ko.restorer };
+        sigset_out(ko.mask, &o.mask);
     }
     return 0;
 }
@@ -171,7 +170,7 @@ export fn getauxval(kind: usize) usize {
 // ---------------------------------------------------------------- fork / exec / ptrace
 
 export fn fork() i32 {
-    return int(call6(.clone, 17, 0, 0, 0, 0, 0)); // SIGCHLD：同 fork(2)
+    return int(call6(.clone, sigchld, 0, 0, 0, 0, 0)); // 同 fork(2)
 }
 
 fn environ_addr() usize {
@@ -304,7 +303,7 @@ const Spawn = struct {
     attr: ?*[42]u64,
     argv: [*]?[*:0]const u8,
     envp: usize, // 环境变量数组的地址（没给是 environ）
-    old_mask: u64,
+    old_mask: SigSet,
     err: i32 = 0, // 子进程走不到 exec 时写的 errno
 };
 
@@ -312,12 +311,12 @@ fn spawn(pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]u64, attr: ?*[4
     const stack_len: usize = 64 * 1024; // 子进程只做几个系统调用、拼 PATH 里的路径
     const stack = map(stack_len) ?? return 11;
     defer unmap(stack, stack_len);
-    var all: u64 = ~(0 as u64);
-    var job = Spawn{ .file, .search, .actions = fa, .attr, .argv, .envp = if (envp) |e| #int_from_ptr(e) else environ_addr(), .old_mask = 0 };
+    var all = sigset_all;
+    var job = Spawn{ .file, .search, .actions = fa, .attr, .argv, .envp = if (envp) |e| #int_from_ptr(e) else environ_addr(), .old_mask = sigset_all };
     // 子进程跑起来以前挡住全部信号（父进程的处理函数不能在共用内存的子进程里跑），两边各自恢复
-    _ = raw6(Sys.rt_sigprocmask as usize, 0, #int_from_ptr(&all), #int_from_ptr(&job.old_mask), 8, 0, 0); // SIG_BLOCK
-    const r = clone(0x100 | 0x4000 | 17, stack + stack_len, 0, 0, 0, #int_from_ptr(&job), child_entry()); // CLONE_VM | CLONE_VFORK | SIGCHLD
-    _ = raw6(Sys.rt_sigprocmask as usize, 2, #int_from_ptr(&job.old_mask), 0, 8, 0, 0); // SIG_SETMASK
+    _ = raw6(Sys.rt_sigprocmask as usize, sig_block, #int_from_ptr(&all), #int_from_ptr(&job.old_mask), sigset_bytes, 0, 0);
+    const r = clone(0x100 | 0x4000 | sigchld, stack + stack_len, 0, 0, 0, #int_from_ptr(&job), child_entry()); // CLONE_VM | CLONE_VFORK
+    _ = raw6(Sys.rt_sigprocmask as usize, sig_setmask, #int_from_ptr(&job.old_mask), 0, sigset_bytes, 0, 0);
     if (r < 0) return #trunc(i32, -r);
     if (job.err != 0) {
         var status: i32 = 0;
@@ -372,7 +371,7 @@ fn child_steps(job: *Spawn) i32 {
             }
         }
     }
-    _ = raw6(Sys.rt_sigprocmask as usize, 2, #int_from_ptr(&job.old_mask), 0, 8, 0, 0);
+    _ = raw6(Sys.rt_sigprocmask as usize, sig_setmask, #int_from_ptr(&job.old_mask), 0, sigset_bytes, 0, 0);
     if (!job.search) return exec_raw(job.file, job);
     // 按 PATH 找（没设时同 glibc 的默认）：ENOENT、ENOTDIR 接着找，EACCES 记下来，最后没找到时报它
     const path = find_env(job.envp, "PATH") ?? "/usr/local/bin:/bin:/usr/bin";

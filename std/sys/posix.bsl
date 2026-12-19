@@ -76,8 +76,9 @@ const glibc32 = pages.glibc32;
 
 const at_fdcwd: i32 = if (darwin or wasi) -2 else -100;
 const darwin_inode64 = darwin and builtin.arch == "x86_64";
-// MIPS n64 的 glibc 虽然 off_t 已经是 64 位，但 fstatat / fstatat64 的 st_size 分别在 72 / 80。
-const mips_stat64 = if (mips and linux) builtin.libc == "glibc" else false;
+// MIPS n64 的 glibc 虽然 off_t 已经是 64 位，但 fstatat / fstatat64 的 st_size 分别在 72 / 80。不链 C 库时 std.crt 也按 fstatat64 的
+// 布局填（std/crt/linux/abi.mips64el.bsl）
+const mips_stat64 = if (mips and linux) builtin.libc == "glibc" or builtin.libc == "none" else false;
 
 // 对外沿用 basalt_rt.h 的 BsStat。fstatat 由系统库按内核版本选择入口，兼容没有 statx 的内核。
 pub const Stat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 = 0 };

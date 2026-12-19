@@ -2,6 +2,7 @@
 //! stdout 对着终端按行缓冲、不然攒满再写；stderr 不缓冲（同 glibc）。只有这两个流，fopen 这些不做（std 不用）。
 
 import .sys.{Lock, call, s, get_errno};
+import .abi;
 
 pub const File = struct {
     fd: i32,
@@ -28,7 +29,7 @@ pub fn init() void {
 
 fn is_terminal(fd: i32) bool {
     var termios: [64]u8 = undefined;
-    return call(.ioctl, s(fd), 0x5401, #int_from_ptr(&termios)) == 0; // TCGETS
+    return call(.ioctl, s(fd), abi.tcgets, #int_from_ptr(&termios)) == 0;
 }
 
 // 写满为止；写不进去（管道关了）就丢掉

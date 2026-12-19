@@ -1134,7 +1134,7 @@ pub const Program = struct {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             // 不链 C 库的那几个目标（同 driver 的 nocrt）：没有 compiler-rt / libgcc 的 __udivti3 这些
-            if (((self.target.arch == .x86_64 or self.target.arch == .aarch64 or self.target.arch == .riscv64 or self.target.arch == .loongarch64 or self.target.arch == .powerpc64le or self.target.arch == .s390x) and self.target.os == .linux) or ((self.target.arch == .x86_64 or self.target.arch == .aarch64) and self.target.os == .windows) or self.target.no_ti_builtins()) {
+            if (self.target.own_crt() or self.target.no_ti_builtins()) {
                 if (!self.wide_int_runtime()) return false;
             }
             if (self.target.os == .wasi and !self.runtime_leaf("crt", "wasi/stubs.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩
@@ -1629,8 +1629,10 @@ pub const Program = struct {
             }
             self.quad = self.std_module("crt", "libm/quad.bsl");
             const u = &self.units.items[self.quad];
-            u.lazy = true;
-            u.requested = false;
+            if (u.package != 0) { // 测 std.crt 自己（它是根包）时照常查、跑它的测试
+                u.lazy = true;
+                u.requested = false;
+            }
         }
         // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.x86_64.bsl，按系统的调用约定接进来的 x87.<系统>-x86_64.bsl；名字带架构：别的架构上查、测整个 crt 时不编它们）
         if (self.target.arch == .x86_64) {

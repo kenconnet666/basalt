@@ -1,10 +1,11 @@
 //! 栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调）：按程序的 .eh_frame 一帧帧往上算
 //! （std.diag.sym.eh_frame：调试器也用它）。.eh_frame 经 PT_GNU_EH_FRAME 指着的 .eh_frame_hdr 找（链接时带 --eh-frame-hdr）。
-//! 跨过信号帧：返回地址是 arch 的 restore_rt 时，被打断时的寄存器在栈上的 ucontext 里。x86_64 的；aarch64 的在 unwind.aarch64.bsl。
+//! 跨过信号帧：返回地址是 arch 的 restore_rt 时，被打断时的寄存器在栈上的 ucontext 里。x86_64 的；mips64el 的在 unwind.mips64el.bsl，
+//! 别的架构顺着帧指针链走（unwind.bsl）。
 
 import std.diag.sym.eh_frame;
 import std.diag.sym.unwind.{Mem};
-import .sys.{Phdr, phdrs, phdr_count, load_bias, pt_gnu_eh_frame};
+import .sys.{eh_frame_hdr, load_bias};
 import .arch.{restorer_addr};
 
 const Context = struct { regs: eh_frame.Regs, signal: bool = false };
@@ -19,53 +20,16 @@ fn read_self(ctx: ?*anyopaque, addr: u64, out: []u8) bool {
     return true;
 }
 
-// .eh_frame_hdr 里的数按 4 字节对齐，还是逐字节读（小端）
-fn u32_at(at: usize) u32 {
-    const b: [*]const u8 = #ptr_from_int([*]const u8, at);
-    return b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
-}
-
-fn i32_at(at: usize) i64 {
-    return #bit_cast(i32, u32_at(at)) as i64;
-}
-
-// 程序的 .eh_frame：起点从 .eh_frame_hdr 读（编码是常见的 pcrel / datarel 的 sdata4），终点是表里最后一个 FDE 的末尾；
-// 只算一次（程序是静态链接的，不会再载别的映像）
+// 程序的 .eh_frame：只算一次（程序是静态链接的，不会再载别的映像；几个线程同时第一次算也没关系：结果一样）
 var cached: ?eh_frame.Section = null;
-var cached_ready: u32 = 0; // 0 还没算、1 算好了（几个线程同时第一次算也没关系：结果一样）
+var cached_ready: u32 = 0;
 
 fn section() ?eh_frame.Section {
     if (#atomic_load(&cached_ready, .acquire) == 1) return cached;
-    cached = find_section();
+    const hdr = eh_frame_hdr();
+    cached = if (hdr != 0) eh_frame.from_eh_frame_hdr(hdr, load_bias, 7, 6) else null; // rsp、rbp
     #atomic_store(&cached_ready, 1, .release);
     return cached;
-}
-
-fn find_section() ?eh_frame.Section {
-    const ph: [*]const Phdr = #ptr_from_int([*]const Phdr, phdrs);
-    var hdr: usize = 0;
-    for i in [0..phdr_count) {
-        if (ph[i].kind == pt_gnu_eh_frame) hdr = load_bias + ph[i].vaddr as usize;
-    }
-    if (hdr == 0) return null;
-    const b: [*]const u8 = #ptr_from_int([*]const u8, hdr);
-    if (b[0] != 1 or b[1] != 0x1b or b[2] != 0x03 or b[3] != 0x3b) return null; // 版本、pcrel|sdata4、udata4、datarel|sdata4
-    const start = #bit_cast(usize, #bit_cast(i64, hdr + 4) + i32_at(hdr + 4));
-    const count = u32_at(hdr + 8) as usize;
-    var end = start;
-    for i in [0..count) {
-        const fde = #bit_cast(usize, #bit_cast(i64, hdr) + i32_at(hdr + 12 + i * 8 + 4));
-        const len = u32_at(fde) as usize;
-        if (len == 0xffffffff) return null;
-        end = #max(end, fde + 4 + len);
-    }
-    return .{
-        .data = #ptr_from_int([*]const u8, start)[0 .. (end - start)],
-        .addr = (start - load_bias) as u64,
-        .bias = load_bias as u64,
-        .index = #ptr_from_int([*]const u8, hdr + 12)[0 .. (count * 8)], // 二分查找表（每次分配都抓栈：不能线性扫）
-        .index_base = hdr as u64,
-    };
 }
 
 const mcontext: usize = 40; // ucontext 里 uc_flags、uc_link、uc_stack 以后

@@ -3,6 +3,7 @@
 //! freeaddrinfo 一块块放。
 
 import .sys.{call, call6, int, s, p};
+import .abi;
 import .file.{open, close, read, poll};
 import .time.{clock_gettime};
 import .mem.{malloc, free};
@@ -257,7 +258,12 @@ fn nameservers(out: *[3]Address) usize {
         var words: [16][]const u8 = undefined;
         if (words_of(line, &words) < 2 or !same(words[0], "nameserver")) continue;
         var text = words[1];
-        if (text.index_of("%")) |pct| text = text[0..pct]; // fe80::1%eth0：不认作用域
+        for c, i in text, [0..) { // fe80::1%eth0：不认作用域
+            if (c == '%') {
+                text = text[0..i];
+                break;
+            }
+        }
         if (parse(text)) |a| {
             out[n] = a;
             n += 1;
@@ -321,7 +327,7 @@ fn query(server: Address, name: []const u8, qtype: u16, out: *[4]Address, found:
     for b, i in tail, [0..) { msg[at + i] = b; }
     at += tail.len;
     // 发、等两秒、收
-    const fd = socket(server.family, 2 | 0x80000, 0); // SOCK_DGRAM | SOCK_CLOEXEC
+    const fd = socket(server.family, #trunc(i32, abi.sock_dgram) | 0x80000, 0); // SOCK_CLOEXEC
     if (fd < 0) return false;
     defer _ = close(fd);
     var sa: [28]u8 = undefined;

@@ -313,6 +313,19 @@ pub const Target = struct {
         return self.os == .linux or self.os == .android;
     }
 
+    // 不链 C 库时 std.crt 给入口、TLS、系统调用写的小 C 库的目标（toolchain.md 第 3 节的 ④）：x86_64、aarch64 的 Windows
+    // （std/crt/arch.windows-<架构>.bsl），x86_64、aarch64、riscv64、loongarch64、powerpc64le、s390x、mips64el 的 Linux（std/crt/linux/arch.<架构>.bsl）
+    pub fn own_crt(self: Target) bool {
+        return switch (self.os) {
+            .windows => self.arch == .x86_64 or self.arch == .aarch64,
+            .linux => switch (self.arch) {
+                .x86_64, .aarch64, .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => true,
+                else => false,
+            },
+            else => false,
+        };
+    }
+
     // 不链 C 库（std.crt）时 f128 的数学函数由 std/crt/libm/quad.bsl 给：LLVM 调的名字（sinf128 / sinl）不和系统的撞的目标。
     // aarch64 的 Windows 不给：那里 long double 是 double，LLVM 调的 sinl 和 UCRT 里 double 的 sinl 同名
     pub fn crt_quad_math(self: Target) bool {

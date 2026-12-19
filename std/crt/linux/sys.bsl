@@ -8,6 +8,7 @@
 pub import .syscalls.{Sys};
 pub import .arch.{raw6};
 import .arch;
+import .abi;
 
 // 不设 errno 的（返回 -errno）
 pub fn raw(n: Sys, a: usize, b: usize, c: usize) isize {
@@ -75,7 +76,7 @@ pub fn exit_now(code: i32) noreturn {
 }
 
 pub fn map(len: usize) ?usize {
-    const r = raw6(Sys.mmap as usize, 0, len, 3, 0x22, s(-1), 0); // 读写、私有匿名
+    const r = raw6(Sys.mmap as usize, 0, len, 3, 2 | abi.map_anonymous, s(-1), 0); // 读写、私有（2）、匿名
     return if (failed(r)) null else #bit_cast(usize, r);
 }
 
@@ -126,6 +127,15 @@ var tls_align: usize = 1; // PT_TLS 的 p_align：偏移按它算（同 lld 的 
 pub var phdrs: usize = 0;
 pub var phdr_count: usize = 0;
 pub var load_bias: usize = 0;
+
+// .eh_frame_hdr 运行时的地址（PT_GNU_EH_FRAME；链接时带 --eh-frame-hdr），没有是 0：按 .eh_frame 展开的架构用（unwind.x86_64.bsl 这些）
+pub fn eh_frame_hdr() usize {
+    const ph: [*]const Phdr = #ptr_from_int([*]const Phdr, phdrs);
+    for i in [0..phdr_count) {
+        if (ph[i].kind == pt_gnu_eh_frame) return load_bias + ph[i].vaddr as usize;
+    }
+    return 0;
+}
 
 pub fn tls_init(phdr: usize, phnum: usize) void {
     phdrs = phdr;

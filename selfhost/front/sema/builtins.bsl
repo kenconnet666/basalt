@@ -587,6 +587,7 @@ fn float_fn(name: []const u8) ?FloatFn {
 // 浮点的数学函数：第一个参数定类型（字面量当 f64），后面的落到它上面
 fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: hir.Intr, arity: u32) *hir.Expr {
     const s = n.span;
+    if (op == .fma) b.x.c.w.fma_needed = true; // 没有融合乘加指令的目标上调 fma / fmaf（不链 C 库时 std/crt/libm/quad.bsl 给）
     if (!takes(b, n, name, args.len, arity)) return error_expr(b, s);
     var xs = List(*hir.Expr).init(b.al());
     var ft: ?*Type = null;
