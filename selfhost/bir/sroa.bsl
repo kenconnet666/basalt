@@ -3,7 +3,7 @@
 没逃出去的局部变量（槽）：地址只拿来读、写（不传给函数、不存起来、不当指针算），每处地址是“常量下标 + 几层字段”——
 这样的每一块（按路径分：路径一样的是同一块，一条是另一条前缀的不拆）改成一个 SSA 的值：写换成新的定义，读换成当时的定义
 （freeze），定义合流的地方加块参数（照 Braun 等人的“Simple and Efficient Construction of SSA Form”：只有一个前驱的块顺着前驱找，
-多个前驱的加参数，参数的实参都一样的再去掉）。槽的初值按路径取出来（array_item / field），没有初值的是 uninitialized。
+多个前驱的加参数，参数的实参都一样的再去掉）。槽的初值按路径取出来（array_item / field），没有初值的是 poison（读到的不定）。
 不做的：形参的存储（初值在形参里）、switch 的目标有多个前驱的函数（switch 的边带不了实参）。之后再折一遍常量，读出来的接着能折。
 
     const changed = sroa.run(&f);
@@ -258,7 +258,7 @@ pub fn run(f: *ir.Function) bool {
                                 rebuilt.push(f.a, x);
                             }
                         } else {
-                            x = f.put(b, p.ty, v.span, .uninitialized);
+                            x = f.put(b, p.ty, v.span, .poison); // 没有初值（undefined）：读到的不定（uninitialized 只能占构造里的位置、不能当操作数）
                             rebuilt.push(f.a, x);
                         }
                         cur[pi] = x;
@@ -402,7 +402,7 @@ const Construct = struct {
     memo: [][]Id = &.{}, // 块进来时的值
     params: RawList(Param) = .{},
     todo: RawList(usize) = .{}, // 还没填实参的参数（params 的下标）
-    undef: []Id = &.{}, // 入口没定义的：入口块里的 uninitialized
+    undef: []Id = &.{}, // 入口没定义的：入口块里的 poison
 
     fn init(self: *Construct) void {
         const np = self.pieces.len;
@@ -424,7 +424,7 @@ const Construct = struct {
         return if (d != none) d else self.entry(q, p);
     }
 
-    // 进块 b 时这一块的值：顺着只有一个前驱的链往上找（不递归），碰到多个前驱的块加参数、碰到入口给 uninitialized
+    // 进块 b 时这一块的值：顺着只有一个前驱的链往上找（不递归），碰到多个前驱的块加参数、碰到入口给 poison
     fn entry(self: *Construct, b: Id, p: usize) Id {
         var chain = RawList(Id){};
         defer chain.deinit(self.al);
@@ -461,7 +461,7 @@ const Construct = struct {
     fn undef_value(self: *Construct, p: usize) Id {
         if (self.undef[p] != none) return self.undef[p];
         const span = self.f.blocks.items[0].span;
-        const id = self.f.put(0, self.pieces[p].ty, span, .uninitialized);
+        const id = self.f.put(0, self.pieces[p].ty, span, .poison);
         // put 追加在入口块的末尾：挪到最前面（要支配所有用到它的地方）
         const body = self.f.blocks.items[0].body.items;
         var k = body.len - 1;
