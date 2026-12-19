@@ -1,4 +1,5 @@
-// 寄存器分配（toolchain.md 第 3 节的 ⑤，plan.md 记着做法）：BIR 的临时值分到被调用方保存的寄存器（跨调用不用溢出，不和选指令用的临时寄存器打架），
+// 寄存器分配（toolchain.md 第 3 节的 ⑤，plan.md 记着做法；各架构共用，对寄存器的类型 R 泛型：x64 的通用寄存器、xmm，a64 的……）：
+// BIR 的临时值分到被调用方保存的寄存器（跨调用不用溢出，不和选指令用的临时寄存器打架），
 // 分不到的照旧用槽。做法：按生成的先后把块排成一列、每个值和每个块的结尾编号；数据流算每个块进出时活着的值；一个值的区间是
 // 它的定义、各处使用、它活着进出的块的整段的外包（没有空洞，保守但对）；按区间的开头排、线性扫描，寄存器不够时让结尾最远的那个回到槽里。
 // 只分 select 说可以的值（cells：0 不分；1 是单个格的整数；2 是成对的值（切片、可选值……），要两个寄存器，一起分、一起放）。
@@ -7,15 +8,14 @@
 import std.core.mem;
 import std.core.collections.{List, RawList};
 import basalt.bir.ir;
-import .encode.{Reg};
 
 // 每个值分到的寄存器（null 是用槽）；成对的值第二格的在 regs2；used 是用到的被调用方保存的（序言里存）
-pub const Result = struct { regs: []?Reg, regs2: []?Reg, used: []const Reg };
+pub const Result(R: type) = struct { regs: []?R, regs2: []?R, used: []const R };
 
 // 哪些地方会写掉调用方保存的寄存器：values 按值，ends 按块的结尾，entry 是入口块的开头（收参数）
 pub const Clobbers = struct { values: []const bool, ends: []const bool };
 
-pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const Reg, caller_saved: []const Reg, clobbers: Clobbers, cells: Fn(ir.Id) u32) Result {
+pub fn allocate(R: type, a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, pool: []const R, caller_saved: []const R, clobbers: Clobbers, cells: Fn(ir.Id) u32) Result(R) {
     const n = f.values.items.len;
     const nb = f.blocks.items.len;
     const words = (n + 63) / 64;
@@ -112,8 +112,8 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
         }
     }
     // 线性扫描
-    const regs = mem.alloc(a, ?Reg, n);
-    const regs2 = mem.alloc(a, ?Reg, n);
+    const regs = mem.alloc(a, ?R, n);
+    const regs2 = mem.alloc(a, ?R, n);
     for *r in regs { r.* = null; }
     for *r in regs2 { r.* = null; }
     const width = mem.alloc(a, u32, n);
@@ -131,21 +131,21 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
     }
     var active = List(ir.Id).init(a); // 按结尾排
     defer active.deinit();
-    var free = List(Reg).init(a);
+    var free = List(R).init(a);
     defer free.deinit();
     var k = pool.len;
     while (k > 0) {
         k -= 1;
         free.push(pool[k]);
     }
-    var vfree = List(Reg).init(a); // 空着的调用方保存的
+    var vfree = List(R).init(a); // 空着的调用方保存的
     defer vfree.deinit();
     k = caller_saved.len;
     while (k > 0) {
         k -= 1;
         vfree.push(caller_saved[k]);
     }
-    var used = List(Reg).init(a);
+    var used = List(R).init(a);
     for v in cand.items {
         // 结尾在这个开头以前的都放掉
         var j: usize = 0;
@@ -217,7 +217,7 @@ fn index_of(xs: []const $T, x: T) usize {
 
 // 成对的值（要两个寄存器）排在单格的后面：先分单格的（量过：一起线性扫描时成对的先占了寄存器，没分到的整数多了三倍，指令反而多）。
 // 每个寄存器记下占着它的区间，按开头的先后给每个成对的值找两个在它整个区间里都空着的
-fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: []const u32, last: []const u32, pool: []const Reg, regs: []?Reg, regs2: []?Reg, used: *List(Reg)) void {
+fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: []const u32, last: []const u32, pool: []const $R, regs: []?R, regs2: []?R, used: *List(R)) void {
     const Span = struct { lo: u32, hi: u32 };
     const busy = mem.alloc(a, RawList(Span), pool.len);
     for *b in busy { b.* = .{}; }
@@ -256,7 +256,7 @@ fn pair_pass(a: mem.Allocator, cand: []const ir.Id, width: []const u32, first: [
 }
 
 // 放回它那一组空着的里面
-fn release(r: Reg, caller_saved: []const Reg, free: *List(Reg), vfree: *List(Reg)) void {
+fn release(r: $R, caller_saved: []const R, free: *List(R), vfree: *List(R)) void {
     if (caller_saved.contains(r)) vfree.push(r) else free.push(r);
 }
 

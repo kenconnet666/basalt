@@ -18,7 +18,7 @@ import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import basalt.mc.object.{Line, Var};
 import .unwind.{Prologue, Save};
 import .unwind;
-import .regalloc;
+import basalt.mc.regalloc;
 import basalt.bir.scalarize;
 import .combine;
 import basalt.front.builtins.{cpu_feature_bit};
@@ -333,7 +333,7 @@ pub const Sel = struct {
             // 不碰会写掉它们的指令的值（clobbers）
             const pool: []const Reg = if (self.env.windows) &.{ .rbx, .r12, .r13, .r14, .r15, .rsi, .rdi } else &.{ .rbx, .r12, .r13, .r14, .r15 };
             const caller_saved: []const Reg = if (self.env.windows) &.{ .r8, .r9 } else &.{ .rsi, .rdi, .r8, .r9 };
-            const ra = regalloc.allocate(al, f, order, pool, caller_saved, self.clobbers(al), |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
+            const ra = regalloc.allocate(Reg, al, f, order, pool, caller_saved, self.clobbers(al), |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
             if (stats_on()) self.print_stats(taken);
