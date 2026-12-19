@@ -199,22 +199,33 @@ fn stem_tag(stem: []const u8) ?[]const u8 {
     return if (is_tag(tag)) tag else null;
 }
 
-// 是不是平台的标签（系统、架构、系统-架构、posix）：文件名里的（名字.标签.bsl），也是文件夹名（std/crt/linux/：整个文件夹只给这个目标）
+// 是不是平台的标签（系统、架构、系统-架构、架构的家族、posix）：文件名里的（名字.标签.bsl），也是文件夹名（std/crt/linux/：整个文件夹只给这个目标）
 pub fn is_tag(tag: []const u8) bool {
-    if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return true;
+    if (tag == "posix" or family_named(tag) or os_named(tag) != null or arch_named(tag) != null) return true;
     const dash = tag.index_of("-") ?? return false;
     return os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null;
 }
 
-// 标签对目标多贴切：对不上是 null；系统-架构 3，系统或者架构 2，posix 1（不带标签的那份算 0）
+// 标签对目标多贴切：对不上是 null；系统-架构 4，系统或者架构 3，架构的家族 2，posix 1（不带标签的那份算 0）
 pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
     if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android or t.os == .wasi) 1 else null; // wasi：wasi-libc 给 POSIX 的那些（没有的另写 名字.wasi.bsl）
-    if (os_named(tag)) |o| return if (t.os == o) 2 else null;
-    if (arch_named(tag)) |r| return if (t.arch == r) 2 else null;
+    if (family_named(tag)) return if (in_family(tag, t.arch)) 2 else null;
+    if (os_named(tag)) |o| return if (t.os == o) 3 else null;
+    if (arch_named(tag)) |r| return if (t.arch == r) 3 else null;
     const dash = tag.index_of("-") ?? return null;
     const o = os_named(tag[0..dash]) ?? return null;
     const r = arch_named(tag[dash + 1 ..]) ?? return null;
-    return if (t.os == o and t.arch == r) 3 else null;
+    return if (t.os == o and t.arch == r) 4 else null;
+}
+
+// 架构的家族（一份代码给几个架构用）：arm 是 32 位的 ARM——armv7 和 Cortex-M 的几档（std/core/math/soft/soft_aeabi.arm.bsl）
+fn family_named(tag: []const u8) bool {
+    return tag == "arm";
+}
+
+fn in_family(tag: []const u8, a: platform.Arch) bool {
+    _ = tag;
+    return a == .armv7 or a == .thumbv6m or a == .thumbv7m or a == .thumbv7em or a == .thumbv8m;
 }
 
 // 照标签挑一个目标（LSP 打开 evented.linux.bsl 时按 Linux 查）：系统、架构没写的照 base
@@ -222,6 +233,8 @@ pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     var t = base;
     if (tag == "posix") {
         if (t.os == .windows or t.os == .none or t.os == .vulkan) t.os = .linux;
+    } else if (family_named(tag)) {
+        if (!in_family(tag, t.arch)) t.arch = .armv7;
     } else if (os_named(tag)) |o| {
         t.os = o;
     } else if (arch_named(tag)) |r| {

@@ -637,7 +637,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 浮点的软件实现（`std/core/math/soft/soft_float.bsl` 的 `Soft(F)`：f16 / f32 / f64 / f128 一套，2026-12-13 先做 f128、12-14 泛化）：加减乘除、比较、
 格式之间、和整数互转、整数次幂，照 compiler-rt 的 `fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入，进出都是位模式；
 f32 / f64 在宿主上和硬件逐位对拍，f128 在 x86_64 的 Linux 上和 C 运行时自带的对拍。整数那份是 `soft_int.bsl`（除法、clz / ctz / popcount、
-M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。Cortex-M 的 `__aeabi_*` 由 `std.cortex_m` 的 `builtins.bsl` 用它们导出（syntax.md 第 19.3 节）。`soft_f128_abi.bsl` 用它导出 LLVM 调的
+M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。ARM 的 RTABI 那些（`__aeabi_*`：除法、64 位的乘和移位、软浮点、转换）由 `soft_aeabi.arm.bsl` 用它们导出，Cortex-M 的裸机（syntax.md 第 19.3 节）和 32 位 ARM 的 Linux 不链 C 库时都由编译器读进来。`soft_f128_abi.bsl` 用它导出 LLVM 调的
 `__addtf3` 这些：只在 C 运行时不带的目标（aarch64 的 macOS、Windows）上、源码里有 f128 时由装模块读进来（同十进制读 decimal.bsl），
 别的目标上用自带的。f128 的数学函数（`#sqrt` 这类）：不链 C 库时由 `std/crt/libm/quad.bsl` 给（Linux、x86_64 的 Windows：`Target.crt_quad_math`），
 链 C 库时只在有四精度 libm 的 Linux、安卓上有（`Target.has_quad_math`）。
