@@ -1,4 +1,4 @@
-// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上的程序——几个 ELF 的可重定位目标文件（LLVM 出的、自己的后端出的、
+// 自己的链接器（toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上的程序——几个 ELF 的可重定位目标文件（LLVM 出的、
 // clang 编的 C / C++）链成可执行文件，同 lld 的 `-no-pie --eh-frame-hdr`（参考 lld/ELF、mold）。
 // 做的事：读目标文件；静态库（.a）按符号表按需取成员（pull_archives）；COMDAT 组按名字只留第一个；全局符号强的优先、
 // 重复的强定义报错、没定义的弱符号是 0；按 lld 的样子排段（只读：.rodata、.eh_frame_hdr、.eh_frame；可执行：.text；

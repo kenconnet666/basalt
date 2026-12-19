@@ -121,23 +121,14 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     }
 }
 
-// 自己的后端按段算、乘除移位调 bs_wide_* 的整数：比 128 位宽的，Windows 上 128 位的也是（同 emit.by_ref）
-fn wide_int(w: *World, t: *types.Type) bool {
-    const s = types.scalar_of(t);
-    if (!s.is_int()) return false;
-    const bits = s.data.int.bits;
-    return bits > 128 or (bits == 128 and w.opts.target.os == .windows);
-}
-
 // 看操作数的实际类型，涵盖别名、#Int、向量和泛型。移位量在非二次幂位宽上可能先取模。
-// 两组分开要：LLVM 的宽除法（__udivti3 这些，wide_div_needed），自己的后端按段算的乘除移位（bs_wide_*，wide_ops_needed）
+// LLVM 的宽除法（__udivti3 这些，wide_div_needed）
 fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) void {
-    if (w.wide_div_needed and w.wide_ops_needed) return;
+    if (w.wide_div_needed) return;
     const t = types.scalar_of(lhs);
     if (!t.is_int()) return;
     const bits = t.data.int.bits;
     if (op != .mul and op != .mul_wrap and op != .div and op != .rem and op != .shl and op != .shr) return;
-    if (wide_int(w, t)) w.wide_ops_needed = true;
     if (op == .mul or op == .mul_wrap) return;
     if (op == .div or op == .rem) {
         if (bits > 64 or (bits > 32 and w.opts.target.arch == .i686)) w.wide_div_needed = true; // i686：64 位的也调 __udivdi3 这些
@@ -147,8 +138,7 @@ fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) voi
     }
 }
 
-// 整数和浮点之间转的：65～128 位的整数 LLVM 调 __floattidf、__fixdfti 这些（wide_div_needed 那组，std 的 soft_int_abi 给），
-// 自己的后端放在内存里的（wide_int）调 bs_wide_to_float / bs_wide_from_float（wide_ops_needed）
+// 整数和浮点之间转的：65～128 位的整数 LLVM 调 __floattidf、__fixdfti 这些（wide_div_needed 那组，std 的 soft_int_abi 给）
 fn wide_cast(w: *World, kind: hir.CastKind, from: *types.Type, to: *types.Type) void {
     const it = switch (kind) {
         .int_to_float => from,
@@ -159,7 +149,6 @@ fn wide_cast(w: *World, kind: hir.CastKind, from: *types.Type, to: *types.Type) 
     if (!s.is_int()) return;
     const bits = s.data.int.bits;
     if (bits > 64 and bits <= 128) w.wide_div_needed = true;
-    if (wide_int(w, s)) w.wide_ops_needed = true;
 }
 
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
@@ -168,7 +157,6 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .cast => |c| wide_cast(k.w, c.kind, c.value.ty, e.ty),
         .intrinsic => |it| {
             if (it.op == .div_fix) k.w.wide_div_needed = true;
-            if (it.op == .checked_mul and e.ty.data == .optional and wide_int(k.w, e.ty.data.optional)) k.w.wide_ops_needed = true; // 自己的后端：bs_wide_mul
         },
         .addr_of => |p| mark_storage(p),
         .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),

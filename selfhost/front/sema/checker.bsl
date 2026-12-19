@@ -197,13 +197,10 @@ pub fn check_world(w: *World) void {
     reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
     drain(w);
     run_type_blocks(w); // 上一步造的实例
-    if ((w.wide_div_needed or w.wide_ops_needed) and w.prog.wide_div != no_unit) {
-        // 后端隐式引用的辅助函数不在源码调用图里。先收完泛型、全局初值和编译期展开带来的需求。
-        // 只要用得到的那组：自己的后端的 bs_wide_*、LLVM 的 __udivti3 这些（空程序不拖进宽除法）
+    if (w.wide_div_needed and w.prog.wide_div != no_unit) {
+        // LLVM 隐式引用的辅助函数（__udivti3 这些）不在源码调用图里。先收完泛型、全局初值和编译期展开带来的需求（空程序不拖进宽除法）
         for f in w.functions.items {
-            if (f.unit != w.prog.wide_div or !f.is_export) continue;
-            const ours = f.symbol.starts_with("bs_wide_"); // export 的符号名就是写的名字
-            if ((ours and w.wide_ops_needed) or (!ours and w.wide_div_needed)) want(w, f);
+            if (f.unit == w.prog.wide_div and f.is_export) want(w, f);
         }
         drain(w);
     }
@@ -433,7 +430,6 @@ pub const World = struct {
     wide_div_needed: bool = false, // reach 中由已定型的整数运算标记：LLVM 的宽除法（__udivti3 这些）
     quad_needed: bool = false, // 用了 f128 的数学函数（builtins.float_math）：不链 C 库时要 std/crt/libm/quad.bsl 导出的 sinf128 这些
     fma_needed: bool = false, // 用了 #fma：没有融合乘加指令的目标上 LLVM 调 quad.bsl 导出的 fma / fmaf
-    wide_ops_needed: bool = false, // 自己的后端按段算的乘除移位（bs_wide_*；比 128 位宽的、Windows 上 128 位的整数）
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传

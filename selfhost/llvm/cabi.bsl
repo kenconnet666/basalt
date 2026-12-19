@@ -22,7 +22,7 @@ import basalt.abi.cconv.{Scalar, Part, Coerce, Arg, pieces, is_padding};
 
 const Type = types.Type;
 
-// 分类的上下文（不碰 LLVM）：结果放在 names 的分配器里，还没做的情形记进 Emitter.unsupported；自己的后端也用这一份（emit 给 x64 的 Env）
+// 分类的上下文（不碰 LLVM）：结果放在 names 的分配器里，还没做的情形记进 Emitter.unsupported
 pub fn cx(e: *Emitter) cconv.Cx {
     return .{ .a = e.a, .keep = e.names.allocator(), .platform = e.opts.platform, .cpu = e.opts.cpu, .ctx = e, .on_todo = on_todo };
 }

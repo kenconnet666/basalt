@@ -1,4 +1,4 @@
-// 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上的程序——几个 COFF 目标文件（LLVM 出的、自己的后端出的、
+// 自己的链接器的 Windows 部分（toolchain.md 第 3 节的 ⑥）：x86_64 Windows 上的程序——几个 COFF 目标文件（LLVM 出的、
 // clang 编的 C / C++）加库（系统 DLL 的导入库、mingw 的 C 运行时这些静态库；或者 DLL 本身的导出表），链成 PE32+ 的可执行文件
 // （参考 lld/COFF 的 Writer、DLL、Chunks、MinGW）。
 // 做的事：读目标文件；COMDAT 按 COMDAT 符号只留第一个（ASSOCIATIVE 的跟着它的主节）；目标文件里没定义的到库里找（同 lld 的懒符号）：

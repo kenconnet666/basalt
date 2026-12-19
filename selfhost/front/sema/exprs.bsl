@@ -206,7 +206,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
         base = if (text[1] == 'x') 16 else if (text[1] == 'o') 8 else 2;
         digits = text[2..];
     }
-    // 装得进 u64 的（几乎全部）先在 u64 里算：i512 的乘在自己的后端上要调 bs_wide_mul（量过，check 里占 1% 左右）
+    // 装得进 u64 的（几乎全部）先在 u64 里算，不用 i512 的乘
     var small: u64 = 0;
     var in_u64 = true;
     for ch in digits {
