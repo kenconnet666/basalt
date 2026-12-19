@@ -1,7 +1,6 @@
 // basalt.front：装模块（load：包、import、按目标挑变体）和语义检查（sema：类型、名字、编译期求值、HIR），外部包的下载（packages）。别的包经这里 import（basalt.front.<模块>）
 
 pub import .load;
-pub import .packages;
 pub import .sema.body;
 pub import .sema.builtins;
 pub import .sema.calls;

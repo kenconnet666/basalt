@@ -1,10 +1,7 @@
-// basalt.front（docs/compiler.md 第 2 节）：装模块（load：包、import、按目标挑变体）和语义检查（sema：类型、名字、编译期求值、HIR），外部包的下载（packages）
+// basalt.front（docs/compiler.md 第 2 节）：装模块（load：包、import、按目标挑变体）和语义检查（sema：类型、名字、编译期求值、HIR）；不碰网络（外部包的下载在 basalt.pkg，上层经 Program.fetcher 给）
 {
   "name": "basalt.front",
   "deps": {
-    "std.compress": { "path": "../../std/compress" }, // basalt pack 打 .tar.gz
-    "std.crypto": { "path": "../../std/crypto" },
-    "std.http": { "path": "../../std/http" }, // 下载外部包（https 经 std.tls）
     "std.diag": { "path": "../../std/diag" },
     "std.io": { "path": "../../std/io" },
     "basalt.platform": { "path": "../platform" },

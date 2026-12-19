@@ -6,7 +6,7 @@
 
 和 C++ 版不同的（自己定的，记在 plan.md）：
 - 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
-- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时同 C++ 不带工具链时报 C001（外部包的仓库和下载在 packages.bsl）；
+- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时同 C++ 不带工具链时报 C001（外部包的下载在 basalt.pkg，上层经 fetcher 给）；
 - package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
 
     var p = Program.init(a);
@@ -21,7 +21,6 @@ import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.core.json;
-import .packages;
 import basalt.platform.toolchain;
 import basalt.platform.target as platform;
 import std.core.collections.{List, HashMap, RawList, Set};
@@ -63,6 +62,34 @@ pub const CConfig = struct {
     lib_dirs: [][]const u8 = &.{},
     defines: [][]const u8 = &.{},
 };
+
+// 外部包的下载（链接 + 哈希）：上层给（basalt.pkg 的 packages.fetcher，经 std.http、std.compress）：装模块这一层不碰网络；
+// 没给时缺的依赖报 B002。fetch 给仓库里的哈希（成功）或 null、原因写进 why
+pub const Fetch = struct {
+    ctx: *anyopaque,
+    fetch: *fn (*anyopaque, mem.Allocator, []const u8, []const u8, []const u8, *[]const u8) ?[]const u8,
+};
+
+// 外部包的仓库（全机器一份，pkgs/<哈希>/）
+pub const hash_prefix = "sha256-";
+
+// 外部包的仓库：BASALT_PKGS_DIR，不然是用户的数据目录（io.path.app_dir）下的 pkgs
+pub fn store_dir(a: mem.Allocator) []const u8 {
+    if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
+        if (v.len > 0) return v;
+    }
+    const d = io.path.app_dir(a, .data, "basalt") ?? return "basalt-pkgs";
+    return io.path.join(a, d, "pkgs");
+}
+
+// 哈希 → 仓库里的目录；哈希的样子不对是空串
+pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
+    if (!hash.starts_with(hash_prefix) or hash.len != hash_prefix.len + 64) return "";
+    for c in hash[hash_prefix.len..] {
+        if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return "";
+    }
+    return io.path.join(a, store, hash[hash_prefix.len..]);
+}
 
 // 读 C 头文件模块：头文件翻成 basalt 源码。上层给（basalt.cinterop 的 Reader，要 libclang）：装模块这一层不依赖 libclang
 pub const CHeaders = struct {
@@ -523,6 +550,7 @@ pub const Program = struct {
     memory: RawList(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
     interrupts: RawList([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
     c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
+    fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: RawList(CWrap) = .{},
     c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
@@ -619,7 +647,7 @@ pub const Program = struct {
 
     fn load_packages(self: *Program, entry: []const u8) void {
         const a = self.al();
-        self.store = packages.store_dir(a);
+        self.store = store_dir(a);
         const sd = if (self.std_near_entry) std_dir_for(a, entry) else std_dir(a);
         if (sd.len > 0) self.std_root = io.path.parent(io.path.absolute(a, sd).!);
         const dir = package_dir_of(a, entry);
@@ -982,17 +1010,21 @@ pub const Program = struct {
             }
         }
         if (url != null) {
-            ddir = packages.hash_dir(a, self.store, hash.!.string);
-            if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
+            ddir = hash_dir(a, self.store, hash.!.string);
+            if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（上层给的 fetcher）
+                const fetcher = self.fetcher ?? {
+                    self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' isn't in the package store yet (run 'basalt build' to download it)"));
+                    return no_unit;
+                };
                 io.eprintln($"basalt: fetching '{dname}' from {url.string}");
                 io.blocking().make_path(self.store) catch {};
                 var why: []const u8 = "";
-                const got = packages.fetch(a, self.store, url.string, hash.!.string, &why);
+                const got = fetcher.fetch(fetcher.ctx, a, self.store, url.string, hash.!.string, &why);
                 if (got == null) {
                     self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': {why}"));
                     return no_unit;
                 }
-                ddir = packages.hash_dir(a, self.store, got);
+                ddir = hash_dir(a, self.store, got);
             }
             if (sub != null) ddir = io.path.join(a, ddir, sub.string);
         }

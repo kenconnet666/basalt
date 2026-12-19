@@ -338,6 +338,7 @@ const Builder = struct {
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
         p.c_headers = self.reader.headers();
+        p.fetcher = packages.fetcher();
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
         self.tr.end();
@@ -2363,6 +2364,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     var p = load.Program.init(a);
     defer p.deinit();
     p.c_headers = reader.headers();
+    p.fetcher = packages.fetcher();
     const loaded = p.load(input);
     for d in p.diags.items { print_load_diag(al, d, false); }
     if (!loaded or p.diags.items.len != 0) {
@@ -2610,6 +2612,7 @@ fn is_absolute(p: []const u8) bool {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import basalt.pkg.packages;
 
 @tag(.slow, .serial) // 自举的编译器编一遍自己（第一次一分钟左右，按内容缓存以后几秒）；改了检查器、生成或者驱动时跑 basalt test selfhost/driver --slow -- "自己编自己"
 test "自举：自己编自己，编出来的编译器再编一个用例、跑起来对" {

@@ -29,6 +29,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     io.blocking().make_path(out_dir) catch {};
     var p = load.Program.init(al);
     defer p.deinit();
+    p.fetcher = packages.fetcher();
     p.tests = true; // 按测试构建读：路径能是包的目录，根包的文件都读进来（不只是入口 import 到的）
     if (!p.load(input)) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
@@ -256,6 +257,7 @@ fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
 
 import std.core.testing;
 import std.core.time;
+import basalt.pkg.packages;
 
 test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型的字段和方法，不 pub 的不写" {
     const a = testing.allocator();

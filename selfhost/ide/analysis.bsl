@@ -110,6 +110,7 @@ pub const Analysis = struct {
         p.target = target;
         p.overlay = overlay;
         p.c_headers = self.reader.headers();
+        p.fetcher = packages.fetcher();
         self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target } };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读
@@ -293,6 +294,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
 }
 
 import std.io.process;
+import basalt.pkg.packages;
 
 // ---------------------------------------------------------------- 转储（basalt dump index）
 

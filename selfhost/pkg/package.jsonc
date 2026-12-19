@@ -1,0 +1,12 @@
+// basalt.pkg（docs/compiler.md 第 2 节）：外部包——下载（链接 + 哈希，https 经 std.http / std.tls）、解开（std.compress）、全机器一份的仓库，
+// basalt add / pack / update / deps / pkgs；装模块经 Program.fetcher 用它（basalt.front 不碰网络）
+{
+  "name": "basalt.pkg",
+  "deps": {
+    "std.compress": { "path": "../../std/compress" },
+    "std.crypto": { "path": "../../std/crypto" },
+    "std.http": { "path": "../../std/http" },
+    "std.io": { "path": "../../std/io" },
+    "basalt.front": { "path": "../front" },
+  },
+}

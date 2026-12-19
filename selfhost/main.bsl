@@ -27,7 +27,7 @@ import basalt.driver.debug as debugger;
 import basalt.driver.rewrite;
 import basalt.driver.docgen;
 import basalt.driver.cases as test_cases;
-import basalt.front.packages;
+import basalt.pkg.packages;
 import basalt.driver.workspace;
 import basalt.driver.protocol;
 import basalt.platform.toolchain;
