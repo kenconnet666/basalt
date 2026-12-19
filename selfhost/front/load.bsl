@@ -218,13 +218,14 @@ pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
     return if (t.os == o and t.arch == r) 4 else null;
 }
 
-// 架构的家族（一份代码给几个架构用）：arm 是 32 位的 ARM——armv7 和 Cortex-M 的几档（std/core/math/soft/soft_aeabi.arm.bsl）
+// 架构的家族（一份代码给几个架构用）：arm 是 32 位的 ARM——armv7 和 Cortex-M 的几档（std/core/math/soft/soft_aeabi.arm.bsl）；
+// x86 是 x86_64 和 i686（std/crt/libm/x87_core.x86.bsl）
 fn family_named(tag: []const u8) bool {
-    return tag == "arm";
+    return tag == "arm" or tag == "x86";
 }
 
 fn in_family(tag: []const u8, a: platform.Arch) bool {
-    _ = tag;
+    if (tag == "x86") return a == .x86_64 or a == .i686;
     return a == .armv7 or a == .thumbv6m or a == .thumbv7m or a == .thumbv7em or a == .thumbv8m;
 }
 
@@ -234,7 +235,7 @@ pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     if (tag == "posix") {
         if (t.os == .windows or t.os == .none or t.os == .vulkan) t.os = .linux;
     } else if (family_named(tag)) {
-        if (!in_family(tag, t.arch)) t.arch = .armv7;
+        if (!in_family(tag, t.arch)) t.arch = if (tag == "x86") .x86_64 else .armv7;
     } else if (os_named(tag)) |o| {
         t.os = o;
     } else if (arch_named(tag)) |r| {
@@ -1649,8 +1650,8 @@ pub const Program = struct {
                 u.requested = false;
             }
         }
-        // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.x86_64.bsl，按系统的调用约定接进来的 x87.<系统>-x86_64.bsl；名字带架构：别的架构上查、测整个 crt 时不编它们）
-        if (self.target.arch == .x86_64) {
+        // long double 是 x87 的 80 位的（x86_64、i686）：sinl、powl 这些用 x87 的指令算（libm/x87_core.x86.bsl，按系统的调用约定接进来的 x87.<系统>-<架构>.bsl；名字带架构：别的架构上查、测整个 crt 时不编它们）
+        if (self.target.is_x86()) {
             for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {
                 if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
             }

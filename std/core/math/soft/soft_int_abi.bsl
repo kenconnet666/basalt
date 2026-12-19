@@ -2,6 +2,27 @@
 // 只用 u64 除法和移位相减，不能在这里生成对这些入口自身的调用。
 import .soft_int;
 
+// i386 上 64 位整数的除法（libgcc / compiler-rt 的名字；32 位 ARM 的走 soft_aeabi 的 __aeabi_uldivmod）：不链 C 库时没有 libgcc
+export fn __udivdi3(n: u64, d: u64) u64 {
+    return soft_int.udivmod(u64, n, d, null);
+}
+
+export fn __umoddi3(n: u64, d: u64) u64 {
+    var r: u64 = 0;
+    _ = soft_int.udivmod(u64, n, d, &r);
+    return r;
+}
+
+export fn __divdi3(n: i64, d: i64) i64 {
+    return soft_int.sdivmod(i64, n, d, null);
+}
+
+export fn __moddi3(n: i64, d: i64) i64 {
+    var r: i64 = 0;
+    _ = soft_int.sdivmod(i64, n, d, &r);
+    return r;
+}
+
 export fn __udivti3(n: u128, d: u128) u128 {
     return soft_int.udivmod(u128, n, d, null);
 }

@@ -208,11 +208,11 @@ pub fn check_world(w: *World) void {
         drain(w);
     }
     if (w.prog.quad != no_unit) {
-        // f128 的数学函数用到了才要（LLVM 换成调 sinf128 这些）；bs_fma80 总要：x87 的 fmal 的汇编里引用它（只用整数）
+        // f128 的数学函数用到了才要（LLVM 换成调 sinf128 这些）；x86 上 bs_fma80 总要：x87 的 fmal 的汇编里引用它（只用整数）
         for f in w.functions.items {
             if (f.unit != w.prog.quad or !f.is_export) continue;
             const fma = w.fma_needed and (f.symbol == "fma" or f.symbol == "fmaf");
-            if (w.quad_needed or fma or (f.symbol == "bs_fma80" and w.prog.target.arch == .x86_64)) want(w, f);
+            if (w.quad_needed or fma or (f.symbol == "bs_fma80" and w.prog.target.is_x86())) want(w, f);
         }
         drain(w);
     }

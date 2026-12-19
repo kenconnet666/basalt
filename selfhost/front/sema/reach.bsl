@@ -140,7 +140,7 @@ fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) voi
     if (wide_int(w, t)) w.wide_ops_needed = true;
     if (op == .mul or op == .mul_wrap) return;
     if (op == .div or op == .rem) {
-        if (bits > 64) w.wide_div_needed = true;
+        if (bits > 64 or (bits > 32 and w.opts.target.arch == .i686)) w.wide_div_needed = true; // i686：64 位的也调 __udivdi3 这些
     } else if (w.opts.release and bits & (bits - 1) != 0) {
         const count = types.scalar_of(rhs);
         if (bits > 64 or (count.is_int() and count.data.int.bits > 64)) w.wide_div_needed = true;

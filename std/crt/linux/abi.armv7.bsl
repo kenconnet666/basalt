@@ -1,6 +1,6 @@
 //! 内核接口里各架构不一样的常数和结构，32 位 ARM（EABI）的：同 abi.bsl。常数同通用的；信号集、k_sigaction 按 32 位的字，
 //! 带 64 位偏移、时间的系统调用换成 32 位的写法（_llseek、mmap2、偶数寄存器对齐的 pread64、statx、clock_nanosleep_time64），
-//! std 在 32 位上调的 time64 的名字（__clock_gettime64 这些，同 musl）也在这里转给 crt 的。参考 musl 的 arch/arm/、src/stat/fstatat.c
+//! std 在 32 位上调的 time64 的名字（__clock_gettime64 这些）在 time.bsl、file.bsl。参考 musl 的 arch/arm/、src/stat/fstatat.c
 
 import .arch.{raw6};
 import .syscalls.{Sys};
@@ -96,37 +96,4 @@ pub fn mmap(addr: usize, len: usize, prot: usize, flags: usize, fd: usize, off: 
 
 pub fn nanosleep(req: usize, rem: usize) isize {
     return raw6(Sys.clock_nanosleep_time64 as usize, 0, 0, req, rem, 0, 0); // CLOCK_REALTIME、相对时间
-}
-
-// ---------------------------------------------------------------- std 在 32 位上调的 time64 的名字（同 musl）：转给 crt 的
-
-extern fn clock_gettime(id: i32, ts: *[2]i64) i32;
-extern fn time(out: ?*i64) i64;
-extern fn localtime_r(t: *const i64, tm: *anyopaque) ?*anyopaque;
-@link_name("nanosleep") extern fn nanosleep_c(req: *const [2]i64, rem: ?*anyopaque) i32; // 名字同上面的 pub fn
-extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32;
-@link_name("fstatat") extern fn fstatat_c(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32;
-
-export fn __clock_gettime64(id: i32, ts: *[2]i64) i32 {
-    return clock_gettime(id, ts);
-}
-
-export fn __time64(out: ?*i64) i64 {
-    return time(out);
-}
-
-export fn __localtime64_r(t: *const i64, tm: *anyopaque) ?*anyopaque {
-    return localtime_r(t, tm);
-}
-
-export fn __nanosleep_time64(req: *const [2]i64, rem: ?*anyopaque) i32 {
-    return nanosleep_c(req, rem);
-}
-
-export fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32 {
-    return utimensat(fd, path, times, flags);
-}
-
-export fn __fstatat_time64(fd: i32, path: [*:0]const u8, st: *anyopaque, flags: i32) i32 {
-    return fstatat_c(fd, path, st, flags);
 }
