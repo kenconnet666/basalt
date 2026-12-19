@@ -281,6 +281,27 @@ pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, oth
 // tail：return #tail f(…)，强制尾调用（musttail）后原样返回它的结果
 pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, tail: Call, panic: Id, panic_error: Id, trap };
 
+// 结尾跳到的块：var it = ir.successors(t); while (it.next()) |s| …（跳转一个、条件跳转两个、switch 各分支再加 otherwise）
+pub fn successors(t: Term) Successors {
+    return .{ .t = t };
+}
+
+pub const Successors = struct {
+    t: Term,
+    i: usize = 0,
+
+    pub fn next(self: *Successors) ?Id {
+        const k = self.i;
+        self.i += 1;
+        return switch (self.t) {
+            .jump => |e| if (k == 0) e.target else null,
+            .branch => |b| if (k == 0) b.yes.target else if (k == 1) b.no.target else null,
+            .switch_ => |sw| if (k < sw.cases.len) sw.cases[k].target else if (k == sw.cases.len) sw.otherwise else null,
+            else => null,
+        };
+    }
+};
+
 pub const Block = struct {
     params: RawList(Id) = .{},
     body: RawList(Id) = .{},

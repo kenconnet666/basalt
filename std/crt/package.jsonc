@@ -1,5 +1,6 @@
 // std.crt（docs/std.md 第 0.3 节）：宿主目标上不链 C 库（toolchain.md 第 3 节的 ④）时代替它的——进程入口、TLS、memcpy 这些、
-// C 库函数（Linux 的在 linux/：系统调用写的一个小 C 库；数学函数在 libm/，照 musl / fdlibm）；只在这样的构建里由编译器读进来（load.Program.nocrt），
+// 按文件夹：start/（进程入口，按系统各一份）、libc/（各系统共用的 C 库函数、memcpy 这些）、cpu/（#cpu_supports 的 __cpu_model）、
+// linux/、wasi/（按系统的小 C 库：系统调用 / WASI 的导入写的）、libm/（数学函数，照 musl / fdlibm）；只在这样的构建里由编译器读进来（load.Program.nocrt），
 // 同 std.cortex_m 之于裸机。栈回溯用 std.diag.sym 的 .eh_frame，所以排在 std.diag 上面
 {
     "name": "std.crt",

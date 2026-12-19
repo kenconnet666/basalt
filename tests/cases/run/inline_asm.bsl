@@ -20,19 +20,21 @@ fn div128(hi: u64, lo: u64, d: u64) u64 {
     return #trunc(u64, (((hi as u128) << 64) | (lo as u128)) / (d as u128));
 }
 
-// 1 + 2 + … + n：循环在汇编里（1: … jnz 1b），n 是 0 时跳到后面的名字标签
+// 1 + 2 + … + n：循环在汇编里（1: … jnz 1b），n 是 0 时跳到后面的名字标签。
+// 先把 n 拷进 rcx（输入不能改）再清 rax：输入的寄存器可能就是 rax（输出不是 early clobber，LLVM 会这样挑）
 fn sum_to(n: u64) u64 {
     if (builtin.arch == "x86_64") {
         return #asm(
+            \\movq {1}, %rcx
             \\xorl %eax, %eax
-            \\testq {1}, {1}
+            \\testq %rcx, %rcx
             \\jz done
             \\1:
-            \\addq {1}, %rax
-            \\decq {1}
+            \\addq %rcx, %rax
+            \\decq %rcx
             \\jnz 1b
             \\done:
-        , .{ .out = .{ "={rax}", u64 }, .in = .{.{ "r", n }}, .clobber = .{"cc"} });
+        , .{ .out = .{ "={rax}", u64 }, .in = .{.{ "r", n }}, .clobber = .{ "rcx", "cc" } });
     }
     var s: u64 = 0;
     for i in [1 .. n + 1) { s += i; }

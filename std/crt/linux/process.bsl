@@ -154,7 +154,7 @@ export fn setpgid(pid: i32, pgid: i32) i32 {
     return int(call(.setpgid, s(pid), s(pgid), 0));
 }
 
-// 辅助向量（入口时内核给的，crt.linux.bsl 记下）
+// 辅助向量（入口时内核给的，start.linux.bsl 记下）
 pub var auxv: usize = 0;
 
 export fn getauxval(kind: usize) usize {

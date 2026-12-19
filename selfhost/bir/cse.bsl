@@ -45,11 +45,9 @@ pub fn run(f: *ir.Function, order: []const ir.Id) void {
     const uses = count_uses(f, order, al);
     const preds = mem.alloc(al, u32, f.blocks.items.len);
     for *p in preds { p.* = 0; }
-    var succ = arena.list(ir.Id);
     for bi in order {
-        succ.clear();
-        successors(f.blocks.items[bi].end, &succ);
-        for s in succ.items() { preds[s] += 1; }
+        var it = ir.successors(f.blocks.items[bi].end);
+        while (it.next()) |s| preds[s] += 1;
     }
     var table = Table{ .map = arena.map(Key, Entry), .log = arena.list(Undo) };
     var gen: u32 = 0;
@@ -82,30 +80,13 @@ pub fn run(f: *ir.Function, order: []const ir.Id) void {
                 table.put(k, .{ .id, .gen });
             }
             // 只有一个前驱的后继：带着这张表接着走（回到这里时撤到现在）
-            succ.clear();
-            successors(f.blocks.items[fr.block].end, &succ);
             const mark = table.log.len();
-            for s in succ.items() {
+            var it = ir.successors(f.blocks.items[fr.block].end);
+            while (it.next()) |s| {
                 if (preds[s] == 1 and !visited[s]) stack.push(.{ .block = s, .mark = mark, .gen = gen });
             }
         }
         table.rollback(0);
-    }
-}
-
-// 终结指令跳到的块（同 x64/regalloc.bsl 的）
-fn successors(t: ir.Term, out: *ArenaList(ir.Id)) void {
-    switch (t) {
-        .jump => |e| out.push(e.target),
-        .branch => |b| {
-            out.push(b.yes.target);
-            out.push(b.no.target);
-        },
-        .switch_ => |sw| {
-            for c in sw.cases { out.push(c.target); }
-            out.push(sw.otherwise);
-        },
-        else => {},
     }
 }
 

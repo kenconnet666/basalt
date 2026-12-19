@@ -125,8 +125,8 @@ const lf_method: u16 = 0x150f;
 const lf_nesttype: u16 = 0x1510;
 const lf_onemethod: u16 = 0x1511;
 
-// 换一个下标（rec 里 at 处的 4 字节）：内建的不动，引用这个文件里第 i 条的换成 map[i]；引用还没读到的（不该有）当坏的
-fn fix(rec: []u8, at: usize, map: []const u32) bool {
+// 换一个下标（rec 里 at 处的 4 字节）：内建的不动，引用这个文件里第 i 条的换成 map[i]；引用还没读到的（不该有）当坏的（module.bsl 也用）
+pub fn fix(rec: []u8, at: usize, map: []const u32) bool {
     if (at + 4 > rec.len) return false;
     const t = mem.int_at(u32, rec, at, .little);
     if (t < first_index) return true;

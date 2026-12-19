@@ -79,17 +79,14 @@ pub fn allocate(a: mem.Allocator, f: *const ir.Function, order: []const ir.Id, p
     }
     // 活跃：倒着迭代到不变（出 = 各后继的进；进 = 用到的 ∪ (出 − 定义的)）
     var changed = true;
-    var succ: RawList(ir.Id) = .{};
-    defer succ.deinit(a);
     while (changed) {
         changed = false;
         var k = order.len;
         while (k > 0) {
             k -= 1;
             const b = order[k];
-            succ.clear();
-            successors(f.blocks.items[b].end, &succ, a);
-            for s in succ.items {
+            var it = ir.successors(f.blocks.items[b].end);
+            while (it.next()) |s| {
                 for w in [0..words) { live_out[b][w] |= live_in[s][w]; }
             }
             for w in [0..words) {
@@ -267,22 +264,6 @@ fn insert_by_end(active: *List(ir.Id), v: ir.Id, last: []const u32) void {
     var at = active.items.len;
     while (at > 0 and last[active.items[at - 1]] > last[v]) at -= 1;
     active.insert(at, v);
-}
-
-// 终结指令跳到的块
-fn successors(t: ir.Term, out: *RawList(ir.Id), a: mem.Allocator) void {
-    switch (t) {
-        .jump => |e| out.push(a, e.target),
-        .branch => |b| {
-            out.push(a, b.yes.target);
-            out.push(a, b.no.target);
-        },
-        .switch_ => |sw| {
-            for c in sw.cases { out.push(a, c.target); }
-            out.push(a, sw.otherwise);
-        },
-        else => {},
-    }
 }
 
 fn bitsets(a: mem.Allocator, n: usize, words: usize) [][]u64 {
