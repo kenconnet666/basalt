@@ -1145,6 +1145,17 @@ const Sel = struct {
                 self.put(id, .x9);
             },
             .slice => |x| try self.slice(id, x, v),
+            .fn_ref => |fd| { // 函数当 *fn 的值：按 C 约定的入口（两边传法不一样时是转接函数 名字.cfn，Env.fn_pointer）
+                const sig = ir.callback(v.ty) ?? return self.no("a64: fn_ref type");
+                self.a.address_of(.x9, self.env.module.symbol(self.env.fn_pointer(self.env.ctx, fd, sig)), 0);
+                self.put(id, .x9);
+            },
+            .closure => |cl| { // Fn：（函数, 环境）；函数按 basalt 之间的约定（同 x64）
+                self.a.address_of(.x9, self.env.module.symbol(self.env.callee_name(self.env.ctx, cl.func)), 0);
+                self.put_cell(id, 0, .x9);
+                if (cl.context) |c| self.get(.x9, c) else self.a.mov_imm(.x, .x9, 0);
+                self.put_cell(id, 1, .x9);
+            },
             .has_at => |x| { // 按地址读可选值有没有（同 x64：?*T 看指针，别的看载荷后面那个字节）
                 const t = self.f.values.items[x].ty;
                 if (t.data != .optional) return self.no("a64: has_at of a non-optional");
