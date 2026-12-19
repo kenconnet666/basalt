@@ -20,6 +20,7 @@ Mutex、RwLock 调锁的钩子（std.core.diag.lockhooks：--sanitize=thread 时
 
 import std.core.mem;
 import std.thread.lockhooks;
+import ..fs.{Io};
 
 const unlocked: u32 = 0;
 const locked: u32 = 1;

@@ -21,6 +21,7 @@ Future 表示可稍后等待的并发操作，取结果时释放。每个 Future
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{RawList};
+import ..fs.{Io};
 
 const no_slot: usize = ~(0 as usize);
 

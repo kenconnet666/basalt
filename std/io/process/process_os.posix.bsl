@@ -5,6 +5,7 @@ import std.core.c.{span, dupe_z, free_z};
 import std.heap;
 import std.sys.posix;
 import std.core.collections.{List, RawList};
+import ..fs.{File};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 

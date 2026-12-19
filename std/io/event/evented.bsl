@@ -28,6 +28,12 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
+import ..fs.{File, Io, Op, OpSys, OpenOptions};
+import ..net.{Address, Socket};
+import ..process.{Child, Command};
+import ..fs.{blocking, close_file, do_blocking};
+import ..net.{close_sock, local_listen_sync, tcp_listen_sync, udp_bind_sync};
+import ..process.{kill_child};
 
 // 计时器、等 futex 的、就绪队列的一项：和模拟共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(EvOp);

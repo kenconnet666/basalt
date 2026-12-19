@@ -7,6 +7,13 @@ AcceptEx / ConnectEx 经 WSAIoctl 拿；本地套接字的连接（ConnectEx 不
 
 import std.core.mem;
 import std.core.collections.{HashMap};
+import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_filter};
+import ..net.{Address, Datagram, SockAddr, Socket};
+import ..process.{Child, Command};
+import ..fs.{close_file, open_file, watch_open_path};
+import ..net.{bind_sock, close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr};
+import ..process.{kill_child, spawn_child, wait_blocking};
+import ..win32.{finish_windows};
 
 pub const Backend = struct {
     a: mem.Allocator,

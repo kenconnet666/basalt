@@ -19,13 +19,14 @@ Windows 上 stat 一个文件要 0.3～0.4 ms、开一个读一个 0.6～0.7 ms�
 - 不加锁：查询只给一个线程用（监视的线程只动代数）；监视的线程跟着进程（deinit 不停它们，常驻的服务一直用到退出）
 *//
 
-import .path.{case_insensitive};
+import ..path.{case_insensitive};
 import std.core.mem;
 import std.heap;
 import std.core.fmt;
 import std.core.time;
 import std.thread;
 import std.core.collections.{RawList, HashMap};
+import ..process.{temp_dir};
 
 pub const FileCache = struct {
     a: mem.Allocator,

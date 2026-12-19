@@ -21,7 +21,12 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections;
 import std.sys.posix;
-import .process;
+import std.sys;
+import ..process;
+import ..process.{Child, Command};
+import ..net.{Address, Datagram, Socket};
+import ..net.{close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync};
+import ..process.{kill_child, spawn_child, wait_blocking};
 
 // 起不了新的并发单元（线程 / 协程）
 
@@ -720,7 +725,7 @@ pub const TempDir = struct {
         const base = process.temp_dir(a) catch return error.out_of_memory;
         defer mem.free(a, base);
         var bytes: [8]u8 = undefined;
-        random_bytes(&bytes);
+        sys.random_bytes(&bytes);
         var tag: u64 = 0;
         for b in bytes { tag = (tag << 8) | b; }
         const path = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");

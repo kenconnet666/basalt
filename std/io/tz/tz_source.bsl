@@ -3,8 +3,8 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.time;
-import .fs;
-import .process;
+import ..fs;
+import ..process;
 
 // 系统的 tzdata（TZif，RFC 8536；TZDIR 或者 /usr/share/zoneinfo），解析在 std.core.time
 pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {

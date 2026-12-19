@@ -4,6 +4,8 @@ import std.core.mem;
 import std.heap;
 import std.core.collections.{RawList};
 import std.sys.win32;
+import ..fs.{File};
+import ..win32.{finish_windows};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
