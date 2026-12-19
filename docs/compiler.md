@@ -60,9 +60,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
   basalt 运行时载它带的 `libLLVM-23.dll`（llvm-c）和 `libclang.dll`（读 C 头文件）；薄层编译要的头文件、导入库由 `toolchain.ps1 -Sdk` 补（同版本官方包的头文件、
   `gendef` + `llvm-dlltool` 生成导入库），`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
-- **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开自己从 fork 编的 LLVM 23.1.7（kenconnet666/llvm-project 的 releases，装成 `~/.local/share/basalt/toolchain/basalt-llvm-23.1.7-1`；
-  有 AVX-512 的机器装 v4 的那份）：clang、lld、带 Python 3.14 的 lldb / lldb-dap、compiler-rt、libc++；薄层 `libbasalt.so` 静态链 LLVM 的库，露出 basalt 要的 llvm-c 函数。
-  `build.sh` 会自己调它；要 curl、zstd、cmake、ninja、python3。macOS 暂时照旧用 LLVM 的官方包（docs/toolchain.md 第 3 节）。
+- **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
+  包里没有 `libLLVM.so`：薄层 `libbasalt.so` 静态链 LLVM 的库，露出 basalt 要的 llvm-c 函数。官方的 lldb 是按 Python 3.14 编的、包里不带 libpython：
+  另下一份现成的 CPython 3.14（python-build-standalone），把 `libpython3.14.so.1.0` 链进 LLVM 的 `lib/`。`build.sh` 会自己调它；要 curl、zstd、cmake、ninja、python3。
 - cmake、ninja 用本机装的：只用来编薄层，用户的程序不经过它们。
 - basalt 找工具链的顺序：可执行文件旁边的 `toolchain/`（发布出去的布局）→ 本机缓存 → 报错并提示跑 `tools/toolchain/toolchain.ps1`；运行时和 std 按 `BASALT_HOME`（没设时从可执行文件往上找）。
 

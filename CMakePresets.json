@@ -36,14 +36,14 @@
     },
     {
       "name": "linux-debug",
-      "displayName": "Linux debug（自己从 fork 编的 LLVM 23.1.7，tools/toolchain/toolchain.sh）",
+      "displayName": "Linux debug（LLVM 23.1.7 官方包，tools/toolchain/toolchain.sh）",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux-debug",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-1/bin/clang++",
-        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-1"
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.7-Linux-X64/bin/clang++",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.7-Linux-X64"
       }
     },
     {
