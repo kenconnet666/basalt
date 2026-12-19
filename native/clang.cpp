@@ -94,7 +94,6 @@ int run_cc1(llvm::SmallVectorImpl<const char *> &argv, llvm::raw_ostream &out) {
     if (ci.getHeaderSearchOpts().UseBuiltinIncludes && ci.getHeaderSearchOpts().ResourceDir.empty())
         ci.getHeaderSearchOpts().ResourceDir = clang::GetResourcesPath(argv[0]); // 照工具链里 clang 的路径找 lib/clang/<版本>
     ci.createVirtualFileSystem(llvm::vfs::getRealFileSystem(), buffer);
-    ci.getDiagnosticOpts().ShowColors = false;
     ci.createDiagnostics(new clang::TextDiagnosticPrinter(out, ci.getDiagnosticOpts()), true);
     buffer->FlushDiagnostics(ci.getDiagnostics());
     if (!ok) return 1;
@@ -113,7 +112,7 @@ void print_immediate(clang::driver::Compilation &c, llvm::StringRef file_name, b
     if (!file_name.empty()) out << c.getDriver().GetFilePath(file_name, tc) << "\n";
     if (libgcc) {
         const llvm::Triple triple(tc.ComputeEffectiveClangTriple(c.getArgs()));
-        c.getArgsForToolChain(&tc, clang::driver::BoundArch(triple.getArchName()), clang::driver::Action::OFK_Host);
+        c.getArgsForToolChain(&tc, clang::BoundArch(triple.getArchName()), clang::driver::Action::OFK_Host);
         clang::driver::RegisterEffectiveTriple raii(tc, triple);
         if (tc.GetRuntimeLibType(c.getArgs()) == clang::driver::ToolChain::RLT_CompilerRT)
             out << tc.getCompilerRT(c.getArgs(), "builtins") << "\n";
@@ -149,7 +148,6 @@ int run_driver(int argc, const char *const *argv, std::string &text) {
     const bool immediate = libgcc || !file_name.empty();
 
     clang::DiagnosticOptions diag_opts;
-    diag_opts.ShowColors = false;
     auto *printer = new clang::TextDiagnosticPrinter(out, diag_opts);
     printer->setPrefix("clang");
     clang::DiagnosticsEngine diags(clang::DiagnosticIDs::create(), diag_opts, printer);
@@ -169,7 +167,9 @@ int run_driver(int argc, const char *const *argv, std::string &text) {
     if (c->containsError() || diags.hasErrorOccurred()) return 1;
     for (const clang::driver::Command &job : c->getJobs()) {
         int rc;
-        if (llvm::isa<clang::driver::CC1Command>(job)) {
+        // cc1 / cc1as 那步：驱动有 CC1Main 时造的是 CC1Command，Execute 回到 run_cc1（CC1Command 没有 classof，按参数认）
+        const auto &job_args = job.getArguments();
+        if (!job_args.empty() && llvm::StringRef(job_args[0]).starts_with("-cc1")) {
             std::string err;
             bool failed = false;
             rc = job.Execute({}, &err, &failed);
