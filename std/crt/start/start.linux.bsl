@@ -2,13 +2,13 @@
 //! （basalt 写的一个小 C 库：系统调用、文件、内存、线程……）。程序静态链接（-static -nostdlib -no-pie），没有动态加载器。
 //! 和 Windows 共用的（atexit、strlen）在 libc.bsl，__cpu_model 在 cpu_model.bsl。x86_64、aarch64（和架构有关的在 linux/arch.<架构>.bsl）。
 
-import .libc; // 单独读进来的运行时模块：同一个文件夹的名字要显式导入
-import .cpu_model;
-import .linux.sys;
-import .linux.thread;
-import .linux.stdio;
-import .linux.time;
-import .linux.process;
+import ..libc.common as libc; // 单独读进来的运行时模块：名字要显式导入
+import ..cpu.cpu_model;
+import ..linux.sys;
+import ..linux.thread;
+import ..linux.stdio;
+import ..linux.time;
+import ..linux.process;
 
 extern fn main(argc: i32, argv: ?[*]?[*:0]u8) i32; // 编译器生成的 C 的 main（调 bs_rt_init、程序的 main）
 

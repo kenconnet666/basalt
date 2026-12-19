@@ -3,7 +3,7 @@
 //! 放在子目录里、不算 std.crt 这个包的模块（不链 C 库的构建读这个包时不编它：静态链接没有调 .init_array 的启动代码）
 
 import builtin;
-import ..cpu_model;
+import .cpu_model;
 
 // 导出：只从全局常量的初值引用的私有函数 LLVM 那边不生成定义（同 std.cortex_m 的向量表指的都是导出的函数）
 export fn bs_cpu_model_init() void {

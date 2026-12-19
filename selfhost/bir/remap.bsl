@@ -133,22 +133,6 @@ pub fn term(a: mem.Allocator, t: Term, m: []const Id, bm: []const Id) Term {
     };
 }
 
-// 结尾跳到的块
-pub fn successors(t: Term, out: *RawList(Id), a: mem.Allocator) void {
-    switch (t) {
-        .jump => |e| out.push(a, e.target),
-        .branch => |b| {
-            out.push(a, b.yes.target);
-            out.push(a, b.no.target);
-        },
-        .switch_ => |sw| {
-            for c in sw.cases { out.push(a, c.target); }
-            out.push(a, sw.otherwise);
-        },
-        else => {},
-    }
-}
-
 // 去掉走不到的块和不在（走得到的）块里的值，块和值按原来的先后重新编号。alias 不是 null 时用到值 x 的地方
 // 换成 alias[x]（去掉的 bind 换成它绑的值）。改过跳转（thread.bsl）、拿掉过指令以后用，让校验认得
 pub fn compact(f: *ir.Function, alias: ?[]const Id) void {
@@ -160,16 +144,13 @@ pub fn compact(f: *ir.Function, alias: ?[]const Id) void {
     for *x in bm { x.* = none; }
     var stack = RawList(Id){};
     defer stack.deinit(a);
-    var next = RawList(Id){};
-    defer next.deinit(a);
     const seen = mem.alloc(a, bool, nb);
     for *s in seen { s.* = false; }
     seen[0] = true;
     stack.push(a, 0);
     while (stack.pop()) |b| {
-        next.clear();
-        successors(f.blocks.items[b].end, &next, a);
-        for t in next.items {
+        var it = ir.successors(f.blocks.items[b].end);
+        while (it.next()) |t| {
             if (seen[t]) continue;
             seen[t] = true;
             stack.push(a, t);

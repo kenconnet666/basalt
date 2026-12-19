@@ -4,8 +4,8 @@
 //! 和 Linux 共用的（atexit、strlen……）在 libc.bsl，__cpu_model 在 cpu_model.bsl，数学函数在 libm/，memcpy 这几个在 memory.<目标>.bsl；
 //! 和架构有关的（启动时的处理、TLS 目录、栈探测）在 arch.windows-<架构>.bsl（x86_64、aarch64）。
 
-import .libc; // 单独读进来的运行时模块：同一个文件夹的名字要显式导入
-import .cpu_model;
+import ..libc.common as libc; // 单独读进来的运行时模块：名字要显式导入
+import ..cpu.cpu_model;
 import .arch;
 
 extern fn main(argc: i32, argv: ?*anyopaque) i32; // 编译器生成的 C 的 main（调 bs_rt_init、程序的 main）

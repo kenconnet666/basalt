@@ -1623,15 +1623,15 @@ pub const Program = struct {
         if (!self.nocrt) {
             // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
             if (self.hosted_runtime and self.target.arch == .x86_64 and self.target.os == .linux and !self.target.is_musl()) {
-                if (!self.native_leaf("crt", "cpu_model.bsl") or !self.native_leaf("crt", "glibc/init.bsl")) return false;
+                if (!self.native_leaf("crt", "cpu/cpu_model.bsl") or !self.native_leaf("crt", "cpu/glibc_init.bsl")) return false;
             }
             return true;
         }
-        if (!self.native_leaf("crt", "crt.bsl")) return false; // 按目标挑 crt.windows.bsl 这些
-        if (!self.native_leaf("crt", "libc.bsl")) return false;
-        if (!self.native_leaf("crt", "memory.bsl")) return false; // 按目标挑 memory.linux-x86_64.bsl 这些
-        if (self.target.os == .windows and !self.native_leaf("crt", "arch.bsl")) return false; // arch.windows-<架构>.bsl
-        if (!self.native_leaf("crt", "cpu_model.bsl")) return false;
+        if (!self.native_leaf("crt", "start/start.bsl")) return false; // 进程入口：按目标挑 start.windows.bsl 这些
+        if (!self.native_leaf("crt", "libc/common.bsl")) return false;
+        if (!self.native_leaf("crt", "libc/memory.bsl")) return false; // 按目标挑 memory.linux-x86_64.bsl 这些
+        if (self.target.os == .windows and !self.native_leaf("crt", "start/arch.bsl")) return false; // arch.windows-<架构>.bsl
+        if (!self.native_leaf("crt", "cpu/cpu_model.bsl")) return false;
         if (self.target.os == .linux and !self.nocrt_folder("linux")) return false;
         if (self.target.os == .wasi and !self.nocrt_folder("wasi")) return false;
         if (self.target.arch == .armv7 and !self.aeabi_runtime()) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些

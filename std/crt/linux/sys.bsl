@@ -1,4 +1,4 @@
-//! 不链 C 库的 Linux 程序（std/crt/crt.linux.bsl）的底层：系统调用、errno、线程局部变量的块。
+//! 不链 C 库的 Linux 程序（std/crt/start/start.linux.bsl）的底层：系统调用、errno、线程局部变量的块。
 //! 这个文件夹是 basalt 写的一个小 C 库：导出 std 用到的 C 函数，语义照 C 库（出错返回 -1、设 errno），结构的布局照 glibc 的
 //! （std.sys.posix 按 builtin.libc 挑名字和布局，不链 C 库时是 "none"、按 glibc 的那支走）。只在这样的构建里读进来（load.Program.nocrt）。
 //! 和架构有关的（系统调用号、线程指针、TLS 的布局、clone、入口）在 arch.<架构>.bsl：x86_64、aarch64。参考 musl 的 src/、arch/。

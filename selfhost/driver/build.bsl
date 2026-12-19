@@ -625,7 +625,7 @@ const Builder = struct {
             // 程序自己调的 C 库函数（extern fn strcmp 这些、f80 的数学函数）最后按需从 UCRT 的导入库、mingw 的 libmingwex 找：
             // 不调的程序不导入它们（std 不调）
             if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
-            // Linux：静态链接，入口是 std/crt/crt.linux.bsl 的 _start，C 库的那几样是 std/crt/linux/ 给的
+            // Linux：静态链接，入口是 std/crt/start/start.linux.bsl 的 _start，C 库的那几样是 std/crt/linux/ 给的
             if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
             var tried = false;
             if (own_link) {
@@ -2109,7 +2109,7 @@ fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
 }
 
 // wasm：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld），栈 1 MiB（同 Rust 的 wasm 目标）。
-// wasm32-wasi 不链 C 库（nocrt）时入口是 std/crt/crt.wasi.bsl 的 _start，WASI 的导入由 @wasm_import 标明，不要 sysroot；
+// wasm32-wasi 不链 C 库（nocrt）时入口是 std/crt/start/start.wasi.bsl 的 _start，WASI 的导入由 @wasm_import 标明，不要 sysroot；
 // 链 C 库时链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）。wasm64 是裸的：入口是 std.wasm 的 _start，
 // 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
 fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8, obj_dir: []const u8, nocrt: bool) bool {

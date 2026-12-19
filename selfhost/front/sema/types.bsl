@@ -1473,6 +1473,17 @@ pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: us
     return off;
 }
 
+// 带标签的联合里载荷从哪开始：标签后面按变体里最严的对齐（同 emit.union_type 的布局）
+pub fn union_payload_offset(lay: *const platform.Layout, t: *const Type) u64 {
+    const ut = t.data.union_;
+    var alignment: u64 = 1;
+    for v in ut.variants.items {
+        if (v.payload.data == .void_ or v.payload.data == .error_) continue;
+        alignment = #max(alignment, type_align(lay, v.payload));
+    }
+    return round_up(type_size(lay, ut.tag.!), alignment);
+}
+
 pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
     switch (t.data) {
         .bool_ => return 1,
