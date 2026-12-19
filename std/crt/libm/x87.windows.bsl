@@ -191,3 +191,11 @@ export fn powl() void {
         \\retq
     );
 }
+
+// a·b + c：x87 没有融合乘加，按整数精确算（quad.bsl 的 bs_fma80(结果, a, b, c)：寄存器正好同 mingw 传 fmal 的，返回结果的地址）
+@naked
+export fn fmal() void {
+    #asm(
+        \\jmp bs_fma80
+    );
+}

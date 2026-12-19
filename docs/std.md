@@ -639,7 +639,8 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 f32 / f64 在宿主上和硬件逐位对拍，f128 在 x86_64 的 Linux 上和 C 运行时自带的对拍。整数那份是 `soft_int.bsl`（除法、clz / ctz / popcount、
 M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。Cortex-M 的 `__aeabi_*` 由 `std.cortex_m` 的 `builtins.bsl` 用它们导出（syntax.md 第 19.3 节）。`soft_f128_abi.bsl` 用它导出 LLVM 调的
 `__addtf3` 这些：只在 C 运行时不带的目标（aarch64 的 macOS、Windows）上、源码里有 f128 时由装模块读进来（同十进制读 decimal.bsl），
-别的目标上用自带的。f128 的数学函数（`#sqrt` 这类）照旧只在有四精度 libm 的 Linux、安卓上有（`Target.has_quad_math`）。
+别的目标上用自带的。f128 的数学函数（`#sqrt` 这类）：不链 C 库时由 `std/crt/libm/quad.bsl` 给（Linux、x86_64 的 Windows：`Target.crt_quad_math`），
+链 C 库时只在有四精度 libm 的 Linux、安卓上有（`Target.has_quad_math`）。
 
 `std.core.decimal`（数的类型 ③，`std/core/math/decimal.bsl`）：内建十进制 `d64` / `d128` / `d256` / `d512` 的实现（syntax.md 第 2 节）。样子和运算的规矩写在文件头（自己定的：
 系数 + 7 位小数位数 + 符号，规矩照 C# 的 decimal——加减取大的小数位数、乘法精确、除法精确时取最短不然占满有效数字，装不下从末尾去掉最少的几位、只舍入一次）。

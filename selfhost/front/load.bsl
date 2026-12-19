@@ -1620,6 +1620,12 @@ pub const Program = struct {
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
+        // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）
+        if (self.target.crt_quad_math()) {
+            for f in ([_][]const u8{ "quad_tables.bsl", "quad.bsl" }) {
+                if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
+            }
+        }
         // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.bsl，按系统的调用约定接进来）
         if (self.target.arch == .x86_64) {
             for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {

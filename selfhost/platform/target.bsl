@@ -304,12 +304,19 @@ pub const Target = struct {
     }
 
     // C 库有四精度（f128）的数学函数：x86_64 的 glibc 有 sqrtf128 这些；aarch64 的 Linux、安卓（bionic）上 long double 就是四精度，
-    // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
+    // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（链 C 库时检查器对 f128 的 #sqrt 这类报错；
+    // 不链 C 库时 std.crt 自己给，见 crt_quad_math）
     pub fn has_quad_math(self: Target) bool {
         // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
         if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le and self.arch != .i686 and self.arch != .armv7;
         if (self.arch == .armv7 or self.is_bare()) return false; // ARM 的 long double 就是 double，glibc 也没有 _Float128 的函数；裸机没有 C 库
         return self.os == .linux or self.os == .android;
+    }
+
+    // 不链 C 库（std.crt）时 f128 的数学函数由 std/crt/libm/quad.bsl 给：LLVM 调的名字（sinf128 / sinl）不和系统的撞的目标。
+    // aarch64 的 Windows 不给：那里 long double 是 double，LLVM 调的 sinl 和 UCRT 里 double 的 sinl 同名
+    pub fn crt_quad_math(self: Target) bool {
+        return self.os == .linux or (self.os == .windows and self.arch == .x86_64);
     }
 
     // 没有四精度数学函数的 C 库（报错里用；has_quad_math 是 false 时）
