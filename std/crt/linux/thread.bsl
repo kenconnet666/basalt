@@ -5,6 +5,7 @@
 
 import .sys.{Sys, call, raw, raw6, int, s, p, map, unmap, set_errno, tls_bytes, tls_place, thread_pointer, align_up};
 import .arch.{clone, unmap_and_exit};
+import .mem.{flush_thread_cache};
 import .arch;
 
 pub const Thread = struct {
@@ -87,6 +88,7 @@ fn thread_main(th: *Thread) void {
     const arg: ?*anyopaque = if (th.arg == 0) null else #ptr_from_int(*anyopaque, th.arg);
     const ret = start(arg);
     th.ret = if (ret) |r| #int_from_ptr(r) else 0;
+    flush_thread_cache(); // malloc 按线程攒的块还回去
     if (#atomic_cmpxchg(&th.state, 0, 2, .acq_rel, .acquire) != null) { // 分离了：自己放掉
         _ = raw(.set_tid_address, 0, 0, 0);
         unmap_and_exit(th.map_at, th.map_len);

@@ -1,7 +1,8 @@
 //! malloc 这一族（std.core.mem.system 的系统分配、测试分配器的底层；basalt 的程序平时用 std.heap，这里不求快）。
 //! 小块按档（16 字节到 32 KiB，每翻一倍四档）从 256 KiB 的块里切，放回的进这一档的空闲链表；大块直接 mmap、放的时候还给系统。
 //! 每块前面 16 字节：[块的起点, 信息]——信息是档号 + 1（小块）或映射的字节数 | 最高位（大块）；按对齐要的块头放在对齐后的指针前面，
-//! 起点指回原来的块。一把全局的锁（临时：线程多、分配多的程序要按线程缓存，plan.md 记着）。
+//! 起点指回原来的块。小块按线程缓存（同 glibc 的 tcache）：每档每个线程攒一点（64 KiB 左右，4～64 块），malloc / free 平时不碰锁；
+//! 缓存空了从全局一次拿半满、满了还一半回去（全局的空闲链表和切块由一把锁管）；线程结束时缓存整个还回去（thread.bsl 调 flush_thread_cache）。
 
 import .sys.{Lock, map, unmap, set_errno};
 
@@ -23,6 +24,15 @@ var classes: [sizes.len]Class = undefined;
 var ready = false;
 var lock: Lock = .{};
 
+// 一个线程这一档攒着的块（单链，块的第一个字是下一个）
+const Cache = struct { head: usize = 0, count: u32 = 0 };
+threadlocal var cache: [sizes.len]Cache = #zero([sizes.len]Cache);
+
+// 这一档每个线程最多攒几块：64 KiB 左右，至少 4、最多 64
+fn limit(c: usize) u32 {
+    return #trunc(u32, #max(4, #min(64, 65536 / sizes[c])));
+}
+
 fn class_of(n: usize) ?usize {
     for sz, i in sizes, [0..) {
         if (n <= sz) return i;
@@ -34,10 +44,27 @@ fn word(at: usize, i: usize) *usize {
     return #ptr_from_int(*usize, at + i * 8);
 }
 
-// 一块：返回块的起点（块头在这里，内容在 +16）
+// 一块：返回块的起点（块头在这里，内容在 +16）。先从这个线程的缓存拿；空了从全局拿半满
 fn take(c: usize) ?usize {
-    lock.lock();
-    defer lock.unlock();
+    const t = &cache[c];
+    if (t.head == 0) {
+        lock.lock();
+        defer lock.unlock();
+        for _ in [0 .. limit(c) / 2) {
+            const b = take_locked(c) ?? break;
+            word(b, 0).* = t.head;
+            t.head = b;
+            t.count += 1;
+        }
+        if (t.head == 0) return null;
+    }
+    const b = t.head;
+    t.head = word(b, 0).*;
+    t.count -= 1;
+    return b;
+}
+
+fn take_locked(c: usize) ?usize {
     if (!ready) {
         for i in [0..sizes.len) { classes[i] = .{}; }
         ready = true;
@@ -60,11 +87,34 @@ fn take(c: usize) ?usize {
     return b;
 }
 
+// 放回：进这个线程的缓存；攒多了还一半回全局
 fn give(c: usize, b: usize) void {
+    const t = &cache[c];
+    word(b, 0).* = t.head;
+    t.head = b;
+    t.count += 1;
+    if (t.count <= limit(c)) return;
     lock.lock();
     defer lock.unlock();
+    for _ in [0 .. limit(c) / 2) { give_locked(c, t); }
+}
+
+fn give_locked(c: usize, t: *Cache) void {
+    const b = t.head;
+    t.head = word(b, 0).*;
+    t.count -= 1;
     word(b, 0).* = classes[c].free;
     classes[c].free = b;
+}
+
+// 线程结束：这个线程攒着的都还回全局（别的线程接着用）
+pub fn flush_thread_cache() void {
+    lock.lock();
+    defer lock.unlock();
+    for c in [0..sizes.len) {
+        const t = &cache[c];
+        while (t.head != 0) give_locked(c, t);
+    }
 }
 
 // 要 n 字节、按 align（2 的幂，≥ 16）对齐
