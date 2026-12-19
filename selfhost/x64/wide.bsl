@@ -811,7 +811,7 @@ pub fn float_to_wide(self: *Sel, id: ir.Id, x: ir.Id) !void {
     const info = types.int_repr(t).!.data.int;
     if (info.bits % 64 != 0) return self.no("float to wide int width");
     const d = self.kinds[x].float.double;
-    self.a.fload(d, .xmm0, self.cell(x, 0));
+    self.fget(d, .xmm0, x);
     if (!d) self.a.float_resize(true, .xmm0, .xmm0);
     self.a.xmm_to_gpr(.q, .rax, .xmm0);
     const dst = if (self.kinds[id] == .agg) self.storage(id) else self.cell(id, 0);

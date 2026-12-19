@@ -16,7 +16,7 @@ import basalt.front.checker.{Span};
 import basalt.abi.cconv;
 import .encode.{Asm, Reg, Xmm, Mem, Cond, Width, Label, AesOp};
 import basalt.mc.object.{Line, Var};
-import .unwind.{Prologue, Save};
+import .unwind.{Prologue, Save, XSave};
 import .unwind;
 import basalt.mc.regalloc;
 import basalt.bir.scalarize;
@@ -96,7 +96,8 @@ pub const Sel = struct {
     sret_slot: i32 = 0, // 返回聚合时调用方给的地址存在这
     prologue: Prologue = undefined,
     regs: []?Reg = &.{}, // 分到寄存器的值（regalloc.bsl；null 的用槽）
-    xregs: []?Xmm = &.{}, // 分到 xmm 的浮点值（同上，只用调用方保存的 xmm4…：见 run 里分的地方）
+    xregs: []?Xmm = &.{}, // 分到 xmm 的浮点值（同上：见 run 里分的地方）
+    xsaves: []XSave = &.{}, // Windows 上用到的被调用方保存的 xmm6～15（序言里存整个 128 位）
     regs2: []?Reg = &.{}, // 成对的值第二格分到的寄存器
     current: ir.Id = 0, // 正在选的那条（退回 LLVM 的原因里说是哪种指令）
     saves: []Save = &.{}, // 序言里存、尾声里取的被调用方保存的寄存器
@@ -338,14 +339,21 @@ pub const Sel = struct {
             const ra = regalloc.allocate(Reg, al, f, order, pool, caller_saved, clob, |id| => if (kinds[id] == .int and !taken[id] and !consts[id]) 1 else if (pairs[id]) 2 else 0);
             self.regs = ra.regs;
             self.regs2 = ra.regs2;
-            // 浮点（toolchain.md 第六阶段的第 1 步）：只用调用方保存的 xmm（选指令的临时寄存器是 xmm0～3），给区间里没有会写掉它们的指令
-            // （调用这些，同上面的 clobbers）的值，不用在序言里存。Windows 上调用方保存的只有 xmm4、xmm5；xmm6～15 是被调用方保存的，
-            // 要存整个 128 位、写展开信息（UWOP_SAVE_XMM128），以后做
-            const xpool: []const Xmm = if (self.env.windows) &.{ .xmm4, .xmm5 } else &.{ .xmm4, .xmm5, .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 };
-            const slots = self.slots;
-            self.xregs = regalloc.allocate(Xmm, al, f, order, &.{}, xpool, clob, |id| => if (kinds[id] == .float and !taken[id] and slots[id] != 0) 1 else 0).regs;
-            if (stats_on()) self.print_stats(taken);
             self.realign = self.frame_alignment();
+            // 浮点（toolchain.md 第六阶段的第 1 步；选指令的临时寄存器是 xmm0～3）：调用方保存的给区间里没有会写掉它们的指令（调用这些，
+            // 同上面的 clobbers）的值——System V 上 xmm4～15 都是，Windows 上只有 xmm4、xmm5；Windows 上被调用方保存的 xmm6～15
+            // 跨调用也能用，在序言里存整个 128 位（展开信息 UWOP_SAVE_XMM128；重新对齐的帧不用它们，序言是另一种）
+            const xcaller: []const Xmm = if (self.env.windows) &.{ .xmm4, .xmm5 } else &.{ .xmm4, .xmm5, .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 };
+            const xcallee: []const Xmm = if (self.env.windows and self.realign == 0) &.{ .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15 } else &.{};
+            const slots = self.slots;
+            const xa = regalloc.allocate(Xmm, al, f, order, xcallee, xcaller, self.xmm_clobbers(al, clob), |id| => if (kinds[id] == .float and !taken[id] and slots[id] != 0) 1 else 0);
+            self.xregs = xa.regs;
+            self.xsaves = mem.alloc(al, XSave, xa.used.len);
+            for r, i in xa.used, [0..) {
+                top = mem.align_forward(top + 16, 16) as u32; // rbp 是 16 对齐的：rbp - off 也是
+                self.xsaves[i] = .{ .reg = r, .off = top, .end = 0 };
+            }
+            if (stats_on()) self.print_stats(taken);
             self.saves = mem.alloc(al, Save, ra.used.len);
             for r, i in ra.used, [0..) {
                 if (self.realign != 0) { // push 进去的：不占槽（Linux 上在 rbp - off，见序言）
@@ -395,7 +403,11 @@ pub const Sel = struct {
                 self.a.store(.q, Mem.at(.rbp, -(s.off as i32)), s.reg);
                 s.end = self.a.pos() as u8;
             }
-            self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves };
+            for *s in self.xsaves {
+                self.a.movdqu_store(Mem.at(.rbp, -(s.off as i32)), s.reg);
+                s.end = self.a.pos() as u8;
+            }
+            self.prologue = .{ .push_end, .frame_end, .alloc_end, .stack, .saves = self.saves, .xsaves = self.xsaves };
         }
         if (self.realign != 0) { // 调试信息的变量：按 rsp 算（object.bsl 看 prologue.realign）
             for *v in self.vars.items() { v.offset += stack as i32; }
@@ -462,6 +474,7 @@ pub const Sel = struct {
             self.a.pop(.rbp);
             self.prologue.restore = self.a.pos();
         } else {
+            for s in self.xsaves { self.a.movdqu_load(s.reg, Mem.at(.rbp, -(s.off as i32))); }
             for s in self.saves { self.a.load(.q, s.reg, Mem.at(.rbp, -(s.off as i32))); }
             self.epilogue = self.a.pos();
             if (self.env.windows) { // Windows 的展开器只认 add rsp, n；pop；ret 这样的尾声（不认 leave；展开信息里没有帧寄存器，见 object.unwind_info）
@@ -928,6 +941,12 @@ pub const Sel = struct {
     pub fn xreg_of(self: *const Sel, id: ir.Id) ?Xmm {
         if (self.xregs.len == 0) return null;
         return self.xregs[id];
+    }
+
+    // 值分到的就是 xmm x
+    fn in_xmm(self: *const Sel, id: ir.Id, x: Xmm) bool {
+        const h = self.xreg_of(id) ?? return false;
+        return h == x;
     }
 
     // 浮点值读进 x：分到 xmm 的整个寄存器拷过去，不然从槽里读（d：f64，不然 f32）
@@ -2441,10 +2460,22 @@ pub const Sel = struct {
                 .div => .div,
                 else => return self.no_op(x.name()),
             };
-            self.fget(d, .xmm0, x.lhs);
-            self.fget(d, .xmm1, x.rhs);
-            self.a.farith(op, d, .xmm0, .xmm1);
-            self.fput(d, id, .xmm0);
+            // 结果直接算进它分到的 xmm（没分到用 xmm0）；右边在 xmm 里就直接用。结果的寄存器正好是右边的：可交换的换两边，不然右边先拷进 xmm1
+            const dst = self.xreg_of(id) ?? Xmm.xmm0;
+            var lhs = x.lhs;
+            var rhs = x.rhs;
+            if (self.in_xmm(rhs, dst) and !self.in_xmm(lhs, dst) and (op == .add or op == .mul)) {
+                lhs = x.rhs;
+                rhs = x.lhs;
+            }
+            var r = self.xreg_of(rhs) ?? Xmm.xmm1;
+            if (r == dst and !self.in_xmm(lhs, dst)) {
+                self.a.fmov(.xmm1, r);
+                r = .xmm1;
+            } else if (self.xreg_of(rhs) == null) self.fget(d, .xmm1, rhs);
+            self.fget(d, dst, lhs);
+            self.a.farith(op, d, dst, r);
+            if (self.xreg_of(id) == null) self.fput(d, id, .xmm0);
             return;
         }
         if (v.ty.data == .pointer) { // [*]T 的加减按元素偏移
@@ -2845,6 +2876,29 @@ pub const Sel = struct {
             };
         }
         return .{ .values, .ends };
+    }
+
+    // 会写掉 xmm4～15 的（调用方保存的 xmm 的 clobbers）：同上，只是浮点的运算不算——它们只用 xmm0～3、不调函数
+    // （上面的规则是给 rsi、rdi、r8、r9 定的，浮点的运算都算进去了）
+    fn xmm_clobbers(self: *Sel, al: mem.Allocator, clob: regalloc.Clobbers) regalloc.Clobbers {
+        const values = mem.alloc(al, bool, clob.values.len);
+        for v, id in self.f.values.items, [0..) {
+            values[id] = clob.values[id] and !self.float_inline(id, v.op);
+        }
+        return .{ .values, .ends = clob.ends };
+    }
+
+    // 只用 xmm0～3、不调函数的浮点运算
+    fn float_inline(self: *const Sel, id: ir.Id, op: ir.Op) bool {
+        return switch (op) {
+            .binary, .unary => self.kinds[id] == .float,
+            .cmp => |c| self.kinds[c.lhs] == .float,
+            .float_resize => true,
+            .int_to_float => |x| self.kinds[x] == .int,
+            .float_to_int_sat => self.kinds[id] == .int,
+            .numeric => |nm| nm.args.len != 0 and self.kinds[nm.args[0]] == .float,
+            else => false,
+        };
     }
 
     fn agg_args(self: *const Sel, args: []const ir.Id) bool {

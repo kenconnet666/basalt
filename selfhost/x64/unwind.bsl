@@ -3,7 +3,7 @@
 // 从 object.bsl 挪出来：目标文件的写出不管是哪个架构
 import std.core.mem;
 import std.core.io.{BytesWriter};
-import .encode.{Reg};
+import .encode.{Reg, Xmm};
 import basalt.mc.object.{Frame, SehHandler, cfi_advance};
 
 // @naked 的函数的展开信息（assembler.Whole 记下的）：.seh_stackalloc（在哪条指令后面、多少）、.seh_endprologue、.seh_handler 的处理函数（符号号）；
@@ -14,10 +14,12 @@ pub const NakedUnwind = struct { seh: bool = false, allocs: []const SehAlloc = &
 // 序言里几条指令结束的位置（相对函数开头）：push rbp、mov rbp, rsp、sub rsp, N（Windows 的展开码要）；epilogue 是尾声的开头，
 // restore 是尾声里弹回 rbp 的那条（leave / pop rbp）结束的位置（CFA 从这里起按 rsp 算）。
 // realign 不是 0：帧重新对齐过（select.realigned_prologue）：存的寄存器是 push 的，Windows 上 rbp 是帧寄存器，变量按 rsp 算
-pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{}, realign: u32 = 0, restore: u32 = 0 };
+pub const Prologue = struct { push_end: u8, frame_end: u8, alloc_end: u8, stack: u32, saves: []const Save = &.{}, xsaves: []const XSave = &.{}, realign: u32 = 0, restore: u32 = 0 };
 
 // 序言里存的被调用方保存的寄存器（寄存器分配用到的）：存在 rbp - off（Windows 上重新对齐的帧在 push 的位置），那条指令在 end 结束
 pub const Save = struct { reg: Reg, off: u32, end: u8 };
+// Windows 上被调用方保存的 xmm6～15：整个 128 位存在 rbp - off（16 对齐），end 是存完的位置（UWOP_SAVE_XMM128）
+pub const XSave = struct { reg: Xmm, off: u32, end: u8 };
 
 // 普通函数（有序言：push rbp; mov rbp, rsp; sub rsp, N; 存寄存器）的帧；body 是函数体开始的位置
 pub fn frame(a: mem.Allocator, p: Prologue, epilogue: u32, body: u32, windows: bool) Frame {
@@ -67,9 +69,26 @@ pub fn naked_frame(a: mem.Allocator, n: NakedUnwind, windows: bool) Frame {
 
 fn unwind_info(x: *BytesWriter, p: Prologue) void {
     if (p.realign != 0) return realigned_unwind(x, p);
-    var codes: [24]u16 = undefined; // 存 7 个寄存器（Windows 上 rbx、r12～r15、rsi、rdi，各至多 3 格）+ 分配（至多 3 格）
+    var codes: [56]u16 = undefined; // 存 7 个寄存器（Windows 上 rbx、r12～r15、rsi、rdi）、10 个 xmm（各至多 3 格）+ 分配（至多 3 格）
     var count: usize = 0;
-    // 展开码按在序言里的位置从后往前：先是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是相对分配以后的 rsp 的偏移 / 8），再分配、push rbp
+    // 展开码按在序言里的位置从后往前：先是存 xmm 的（UWOP_SAVE_XMM128：下一格是相对分配以后的 rsp 的偏移 / 16），
+    // 再是存寄存器的 mov（UWOP_SAVE_NONVOL：下一格是偏移 / 8），再分配、push rbp
+    var kx = p.xsaves.len;
+    while (kx > 0) {
+        kx -= 1;
+        const s = p.xsaves[kx];
+        const off = p.stack - s.off;
+        if (off / 16 <= 0xffff) {
+            codes[count] = (s.end as u16) | ((8 | (((s.reg as u8) as u16) << 4)) << 8);
+            codes[count + 1] = (off / 16) as u16;
+            count += 2;
+        } else { // UWOP_SAVE_XMM128_FAR：后两格是不缩放的 32 位偏移
+            codes[count] = (s.end as u16) | ((9 | (((s.reg as u8) as u16) << 4)) << 8);
+            codes[count + 1] = #trunc(u16, off);
+            codes[count + 2] = #trunc(u16, off >> 16);
+            count += 3;
+        }
+    }
     var k = p.saves.len;
     while (k > 0) {
         k -= 1;
@@ -103,7 +122,7 @@ fn unwind_info(x: *BytesWriter, p: Prologue) void {
         }
     }
     x.byte(1); // 版本 1、没有处理函数
-    x.byte(if (p.saves.len != 0) p.saves[p.saves.len - 1].end else p.alloc_end); // 序言多长
+    x.byte(if (p.xsaves.len != 0) p.xsaves[p.xsaves.len - 1].end else if (p.saves.len != 0) p.saves[p.saves.len - 1].end else p.alloc_end); // 序言多长
     const slots = count + 1;
     x.byte(slots as u8);
     x.byte(0); // 没有帧寄存器
