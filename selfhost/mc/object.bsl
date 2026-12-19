@@ -234,7 +234,7 @@ pub const Module = struct {
         self.fns.push(.{ .symbol = id, .start, .size = code.len as u32, .frame = kept, .debug = .{ .file = debug.file, .line = debug.line, .rows, .vars, .body = debug.body, .ret = debug.ret, .params } });
     }
 
-    // 定下哪些函数要（emit.finish_x64）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
+    // 定下哪些函数要（emit.finish_own）：roots 是外面要的函数的符号号（导出、别的模块用、LLVM 那边的函数调的），沿着函数之间的调用找全；
     // 要的里面 roots 是全局符号、别的是本地的；不要的（只在别的平台的分支里调的这些）也是本地的，指向外部符号的重定位去掉——
     // 那段机器码没人调，链接时不该因为它找不到 Windows 的函数（同 LLVM 删掉没用的内部函数）
     // shared：这些函数要的话也是全局符号（release 档：这个模块自己的函数，别的模块内联进去的代码会直接调它们；

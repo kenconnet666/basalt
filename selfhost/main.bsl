@@ -375,10 +375,10 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         } else if (x == "--bir" and what == "build") {
             opts.bir = true;
         } else if (x == "--backend=x64") { // 自己的 x86-64 后端（toolchain.md 第 3 节的 ⑤）：debug 档默认就走它，写明了的另外打出收了多少、退回 LLVM 的原因
-            opts.x64 = true;
-            opts.x64_report = true;
+            opts.own = true;
+            opts.own_report = true;
         } else if (x == "--backend=llvm") { // debug 档也全走 LLVM
-            opts.x64 = false;
+            opts.own = false;
         } else if (x == "--linker=lld") { // 不用自己的链接器
             opts.lld_only = true;
         } else if (x == "--emit-llvm") {

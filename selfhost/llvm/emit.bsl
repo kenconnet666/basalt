@@ -32,8 +32,8 @@ import basalt.abi.cconv;
 import .cabi;
 import .debug;
 import .bir;
-import basalt.mc.object as x64object;
-import basalt.mc.data as x64data;
+import basalt.mc.object as mcobject;
+import basalt.mc.data as mcdata;
 import basalt.mc.env as mcenv;
 import basalt.mc.unit as mcunit;
 import basalt.mc.backend.{Backend};
@@ -185,41 +185,41 @@ pub const FnInfo = struct {
     c: ?*cabi.Lower = null, // extern 的 C 函数：按 C 的约定调
 };
 
-const X64Fn = struct { func: *llvm.Value, external: bool };
+const OwnFn = struct { func: *llvm.Value, external: bool };
 
 // 自己的后端要的：调一个函数用的符号名（export 的体是 名字.impl，同 declare）、源码位置（panic 带文件和行）
-fn x64_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
+fn own_callee(ctx: *anyopaque, f: *hir.Function) []const u8 {
     return mcunit.callee_symbol((ctx as *Emitter).names.allocator(), f);
 }
 
-fn x64_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
+fn own_global(ctx: *anyopaque, g: *hir.Global) []const u8 {
     const e = ctx as *Emitter;
     _ = e.global(g); // 定义它（模块的全局变量都先建好了；别的模块的给个声明）
     return g.symbol;
 }
 
-// 常量数组：LLVM 那边建一个（同 const_array），起个这个模块里唯一的名字给自己的后端引用（finish_x64 再改成外部可见）
-fn x64_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
+// 常量数组：LLVM 那边建一个（同 const_array），起个这个模块里唯一的名字给自己的后端引用（finish_own 再改成外部可见）
+fn own_const_array(ctx: *anyopaque, cs: *hir.Expr) []const u8 {
     const e = ctx as *Emitter;
     const g = e.const_array(cs);
     var n: usize = 0;
     const old = e.api.get_value_name2(g, &n);
     const prefix = e.w.prog.units.items[e.unit].prefix;
     if (old != null and n != 0 and c.span(old).starts_with(prefix)) return mem.dupe(e.names.allocator(), u8, c.span(old));
-    const name = fmt.alloc_print(e.names.allocator(), $"{prefix}.x64.const.{e.const_arrays.count}");
+    const name = fmt.alloc_print(e.names.allocator(), $"{prefix}.own.const.{e.const_arrays.count}");
     e.api.set_value_name2(g, name.ptr, name.len);
     return name;
 }
 
 // 函数当 *fn 的值：同 bir 的 fn_ref（cabi.c_fn_ptr：两边传法一样给函数本身，不一样给 名字.cfn 的转接函数）
-fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
+fn own_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     const e = ctx as *Emitter;
     if (cabi.needs_thunk(e, f, sig)) { // 自己的后端建这个模块自己的一份（本地的；LLVM 那边的全局变量的初值另有它自己的 cabi.c_fn_ptr）
         const name = fmt.alloc_print(e.names.allocator(), $"{f.symbol}.cfn");
-        if (e.opts.x64) |xm| {
+        if (e.opts.own) |xm| {
             if (xm.by_name.get(name)) |s| if (xm.symbols.items()[s].defined) return name;
         }
-        if (e.thunk_x64(f, name, false)) return name;
+        if (e.thunk_own(f, name, false)) return name;
     }
     const v = cabi.c_fn_ptr(e, f, sig);
     var n: usize = 0;
@@ -227,16 +227,16 @@ fn x64_fn_pointer(ctx: *anyopaque, f: *hir.Function, sig: *Type) []const u8 {
     return mem.dupe(e.names.allocator(), u8, name[0..n]);
 }
 
-fn x64_error_names(ctx: *anyopaque) []const []const u8 {
+fn own_error_names(ctx: *anyopaque) []const []const u8 {
     return (ctx as *Emitter).error_list;
 }
 
-fn x64_error_code(ctx: *anyopaque, name: []const u8) u16 {
+fn own_error_code(ctx: *anyopaque, name: []const u8) u16 {
     const e = ctx as *Emitter;
     return e.error_code(name);
 }
 
-fn x64_where(ctx: *anyopaque, s: Span) mcenv.Where {
+fn own_where(ctx: *anyopaque, s: Span) mcenv.Where {
     const e = ctx as *Emitter;
     return .{ .file = e.path_of(s), .line = e.line(s) };
 }
@@ -256,7 +256,7 @@ pub const Options = struct {
     fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
     coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
     hot: bool = false, // run --hot：函数入口留补丁位、可变全局变量外部可见（函数优化完再改成外部可见：target.expose_hot）
-    x64: ?*x64object.Module = null, // 自己的后端：先试它（backend 是这个目标的，驱动挑），收得了的函数这里只留声明
+    own: ?*mcobject.Module = null, // 自己的后端：先试它（backend 是这个目标的，驱动挑），收得了的函数这里只留声明
     backend: ?Backend = null,
 };
 
@@ -273,11 +273,11 @@ pub const Emitter = struct {
     fns: HashMap(*hir.Function, FnInfo) = .{},
     named: HashMap(*Type, *llvm.Type) = .{}, // 结构体、联合的命名类型
     slots: HashMap(*Type, []u32) = .{}, // 有 @align 的结构体：字段 → IR 里的元素下标
-    x64_count: u32 = 0, // --backend=x64：自己的后端收了的函数
-    x64_reasons: RawList([]const u8) = .{}, // 退回 LLVM 的原因（每个函数一条）
-    x64_fns: RawList(X64Fn) = .{}, // 自己的后端收了的函数（顺序同 x64object.Module 里的）
+    own_count: u32 = 0, // --backend=x64：自己的后端收了的函数
+    own_reasons: RawList([]const u8) = .{}, // 退回 LLVM 的原因（每个函数一条）
+    own_fns: RawList(OwnFn) = .{}, // 自己的后端收了的函数（顺序同 mcobject.Module 里的）
     globals: HashMap(*hir.Global, *llvm.Value) = .{},
-    x64_globals: HashMap(*hir.Global, bool) = .{}, // 自己的后端定义了的全局变量：这边只是声明，不再定义
+    own_globals: HashMap(*hir.Global, bool) = .{}, // 自己的后端定义了的全局变量：这边只是声明，不再定义
     strings: HashMap([]const u8, *llvm.Value) = .{},
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
     error_codes: HashMap([]const u8, u16) = .{},
@@ -314,14 +314,14 @@ pub const Emitter = struct {
 
     pub fn deinit(self: *Emitter) void {
         self.api.dispose_builder(self.b);
-        self.x64_fns.deinit(self.a);
-        self.x64_reasons.deinit(self.a); // 原因的字符串在 names 里
+        self.own_fns.deinit(self.a);
+        self.own_reasons.deinit(self.a); // 原因的字符串在 names 里
         self.cov_fns.deinit(self.a);
         self.fns.deinit(self.a);
         self.named.deinit(self.a);
         self.slots.deinit(self.a);
         self.globals.deinit(self.a);
-        self.x64_globals.deinit(self.a);
+        self.own_globals.deinit(self.a);
         self.strings.deinit(self.a);
         self.const_arrays.deinit(self.a);
         self.error_codes.deinit(self.a);
@@ -390,7 +390,7 @@ pub const Emitter = struct {
         } else if (self.w.opts.tests) {
             self.test_main();
         } else if (self.w.main) |m| {
-            if (!self.main_x64(m)) self.main_wrapper(m);
+            if (!self.main_own(m)) self.main_wrapper(m);
         }
         if (self.opts.debug_info and self.opts.checks and !self.w.prog.object_library) self.debug_tables();
     }
@@ -418,7 +418,7 @@ pub const Emitter = struct {
             if (f.kernel != null) {
                 if (self.opts.platform.arch == .amdgcn) self.amd_kernel_entry(f) else self.kernel_entry(f);
             }
-            if (f.is_export and !f.naked and !self.thunk_x64(f, f.symbol, true)) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）；先试自己的后端
+            if (f.is_export and !f.naked and !self.thunk_own(f, f.symbol, true)) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）；先试自己的后端
                 if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
         }
@@ -1075,8 +1075,8 @@ pub const Emitter = struct {
     // 语料文件夹、标签）交给 bs_test_main（std.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
     // 或 bs_bench_main（std.core.diag.bench：采样、统计、和基线比）
     fn test_main(self: *Emitter) void {
-        const rows = mcunit.test_rows(&self.names, self.w, self.opts.benches, self, x64_where);
-        if (self.tests_x64(rows)) return;
+        const rows = mcunit.test_rows(&self.names, self.w, self.opts.benches, self, own_where);
+        if (self.tests_own(rows)) return;
         const api = self.api;
         const p = self.ptr_t();
         const i32_t = self.int_t(32);
@@ -1144,11 +1144,11 @@ pub const Emitter = struct {
     // 调试器用的（runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；debug 档、入口模块一份，
     // 没人引用也留着（llvm.used）
     fn debug_tables(self: *Emitter) void {
-        if (self.opts.x64) |xm| {
+        if (self.opts.own) |xm| {
             var arena = mem.Arena.init(self.a);
             defer arena.deinit();
-            const env = self.x64_env(xm);
-            x64data.debug_tables(.{ .env = &env, .arena = &arena });
+            const env = self.own_env(xm);
+            mcdata.debug_tables(.{ .env = &env, .arena = &arena });
             return;
         }
         const api = self.api;
@@ -1170,7 +1170,7 @@ pub const Emitter = struct {
     pub fn global(self: *Emitter, g: *hir.Global) *llvm.Value {
         const defines = g.unit == self.unit and !g.is_extern;
         if (self.globals.get(g)) |gv| {
-            if (defines and self.api.get_initializer(gv) == null and self.x64_globals.get(g) == null) self.define_global(g, gv);
+            if (defines and self.api.get_initializer(gv) == null and self.own_globals.get(g) == null) self.define_global(g, gv);
             return gv;
         }
         const t = g.ty.!;
@@ -1181,12 +1181,12 @@ pub const Emitter = struct {
             self.globals.put(self.a, g, sv);
             return sv;
         }
-        if (defines and self.global_x64(g)) { // 自己的后端定义了（数据节、调试信息）：这边只声明
+        if (defines and self.global_own(g)) { // 自己的后端定义了（数据节、调试信息）：这边只声明
             const decl = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
             self.api.set_alignment(decl, self.align_of(t));
             if (g.is_threadlocal) self.api.set_thread_local(decl, 1);
             self.globals.put(self.a, g, decl);
-            self.x64_globals.put(self.a, g, true);
+            self.own_globals.put(self.a, g, true);
             return decl;
         }
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
@@ -1897,8 +1897,8 @@ pub const Emitter = struct {
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
         const info = self.declare(f).*;
-        if (self.opts.x64) |xm| {
-            if (self.define_x64(xm, f, info)) return;
+        if (self.opts.own) |xm| {
+            if (self.define_own(xm, f, info)) return;
         }
         self.func = info.func;
         self.cur = f;
@@ -1952,7 +1952,7 @@ pub const Emitter = struct {
     }
 
     // 自己的后端（toolchain.md 第 3 节的 ⑤）：HIR → BIR → x86-64 的机器码进 xm；收不了的记下原因、照旧走 LLVM
-    fn define_x64(self: *Emitter, xm: *x64object.Module, f: *hir.Function, info: FnInfo) bool {
+    fn define_own(self: *Emitter, xm: *mcobject.Module, f: *hir.Function, info: FnInfo) bool {
         if (f.is_extern) return false;
         // 找哪个函数生成错了用（二分）：BASALT_X64_ONLY=子串 只收符号名里带它的，BASALT_X64_SKIP=子串 不收带它的
         if (process.env_var(self.names.allocator(), "BASALT_X64_ONLY") catch null) |only| { // 逗号分开的几个：带哪个都行
@@ -1967,71 +1967,71 @@ pub const Emitter = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         var why: []const u8 = "";
-        const env = self.x64_env(xm);
+        const env = self.own_env(xm);
         const done = if (f.naked) mcunit.naked(&arena, env, f, &why) else mcunit.define(&arena, env, self.w, f, self.cov != null, &why);
         done catch {
-            self.x64_fallback(f, why);
+            self.own_fallback(f, why);
             return false;
         };
-        self.x64_count += 1;
+        self.own_count += 1;
         self.api.set_linkage(info.func, .external); // 体在自己的目标文件里：LLVM 那边是声明
-        self.x64_fns.push(self.a, .{ .func = info.func, .external = f.naked or self.external(f) });
+        self.own_fns.push(self.a, .{ .func = info.func, .external = f.naked or self.external(f) });
         return true;
     }
 
     // 给自己的后端的环境：符号名、源码位置、错误编号、类型的布局、C 的约定（selfhost/x64 不碰 LLVM，要的经这些回调问）
-    fn x64_env(self: *Emitter, xm: *x64object.Module) mcenv.Env {
-        return mcenv.Env{ .module = xm, .backend = self.opts.backend.!, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = x64_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = x64_callee, .global_name = x64_global, .error_code = x64_error_code, .const_array = x64_const_array, .fn_pointer = x64_fn_pointer, .where = x64_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
+    fn own_env(self: *Emitter, xm: *mcobject.Module) mcenv.Env {
+        return mcenv.Env{ .module = xm, .backend = self.opts.backend.!, .windows = self.opts.platform.os == .windows, .checks = self.opts.checks, .debug = self.dbg != null, .error_names = own_error_names, .layout = &self.w.types.layout, .ctx = self, .callee_name = own_callee, .global_name = own_global, .error_code = own_error_code, .const_array = own_const_array, .fn_pointer = own_fn_pointer, .where = own_where, .cconv = cabi.cx(self), .cpu_features = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).features };
     }
 
     // 这个模块的全局变量先试自己的后端（mc/data.bsl 的 define_global）：热重载、LLJIT（要全都外部可见）、GPU 照旧 LLVM
-    fn global_x64(self: *Emitter, g: *hir.Global) bool {
-        const xm = self.opts.x64 ?? return false;
+    fn global_own(self: *Emitter, g: *hir.Global) bool {
+        const xm = self.opts.own ?? return false;
         if (self.opts.hot or self.opts.all_external or self.opts.platform.is_gpu()) return false;
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const env = self.x64_env(xm);
-        return x64data.define_global(.{ .env = &env, .arena = &arena }, g, true); // 全局（hidden）：这个模块 LLVM 那边的代码、初值也可能引用（名字带模块前缀，不会撞）
+        const env = self.own_env(xm);
+        return mcdata.define_global(.{ .env = &env, .arena = &arena }, g, true); // 全局（hidden）：这个模块 LLVM 那边的代码、初值也可能引用（名字带模块前缀，不会撞）
     }
 
     // C 的 main 先给自己的后端（x64/centry.bsl 的 c_main）；裸机的（bs_main、中断向量表）照旧 LLVM
-    fn main_x64(self: *Emitter, main: *hir.Function) bool {
-        const xm = self.opts.x64 ?? return false;
+    fn main_own(self: *Emitter, main: *hir.Function) bool {
+        const xm = self.opts.own ?? return false;
         if (self.opts.platform.is_bare()) return false;
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const env = self.x64_env(xm);
+        const env = self.own_env(xm);
         env.backend.c_main(.{ .env = &env, .arena = &arena }, main) catch return false;
         return true;
     }
 
     // 测试构建的 C main 先给自己的后端（x64/centry.bsl 的 c_test_main）
-    fn tests_x64(self: *Emitter, rows: []const x64data.TestRow) bool {
-        const xm = self.opts.x64 ?? return false;
+    fn tests_own(self: *Emitter, rows: []const mcdata.TestRow) bool {
+        const xm = self.opts.own ?? return false;
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const env = self.x64_env(xm);
-        env.backend.c_test_main(.{ .env = &env, .arena = &arena }, rows, self.opts.benches, x64_where(self, .{ .unit = 0 })) catch return false;
+        const env = self.own_env(xm);
+        env.backend.c_test_main(.{ .env = &env, .arena = &arena }, rows, self.opts.benches, own_where(self, .{ .unit = 0 })) catch return false;
         return true;
     }
 
     // 给 C 调的转接函数（export 的名字、*fn 的 名字.cfn）先试自己的后端（x64/centry.bsl）；收不了的给 false，照旧 cabi.c_thunk
-    pub fn thunk_x64(self: *Emitter, f: *hir.Function, name: []const u8, global: bool) bool {
-        const xm = self.opts.x64 ?? return false;
+    pub fn thunk_own(self: *Emitter, f: *hir.Function, name: []const u8, global: bool) bool {
+        const xm = self.opts.own ?? return false;
         if (f.is_extern or f.naked) return false;
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         var why: []const u8 = "";
-        const env = self.x64_env(xm);
+        const env = self.own_env(xm);
         env.backend.c_thunk(&arena, env, f, name, global, &why) catch {
-            self.x64_fallback(f, fmt.alloc_print(self.names.allocator(), $"C thunk: {why}"));
+            self.own_fallback(f, fmt.alloc_print(self.names.allocator(), $"C thunk: {why}"));
             return false;
         };
         return true;
     }
 
     // 一个模块生成完：自己的后端调了的 LLVM 那边的内部函数改成外部可见（hidden）；自己的函数里哪些要全局、哪些死了（object.finish）
-    pub fn finish_x64(self: *Emitter, xm: *x64object.Module) void {
+    pub fn finish_own(self: *Emitter, xm: *mcobject.Module) void {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         for name in xm.undefined_names() {
@@ -2047,7 +2047,7 @@ pub const Emitter = struct {
         var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
         var live = Live{};
         defer live.deinit(self.a);
-        for x in self.x64_fns.items {
+        for x in self.own_fns.items {
             if (!x.external and !self.used_live(x.func, &live)) continue;
             var len: usize = 0;
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
@@ -2089,8 +2089,8 @@ pub const Emitter = struct {
         return true;
     }
 
-    fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
-        self.x64_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
+    fn own_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
+        self.own_reasons.push(self.a, mem.dupe(self.names.allocator(), u8, why));
         if ((process.env_var(self.names.allocator(), "BASALT_X64_LIST") catch null) != null) io.eprintln(fmt.alloc_print(self.names.allocator(), $"x64-llvm: {f.symbol}: {why}"));
     }
 
@@ -2101,7 +2101,7 @@ pub const Emitter = struct {
     }
 };
 
-// finish_x64 算哪些函数活着：yes 是确定活着的，visiting 是这一次查着的（防环）
+// finish_own 算哪些函数活着：yes 是确定活着的，visiting 是这一次查着的（防环）
 const Live = struct {
     yes: HashMap(*llvm.Value, bool) = .{},
     visiting: HashMap(*llvm.Value, bool) = .{},

@@ -191,6 +191,7 @@ const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
+    in_test_block: bool = false, // 在 test { … } 里：出错恢复停在块的 } 前面
     cond_name: ?*Capture = null, // 刚查过的条件里 x is T name 的 name
     keywords: RawList(Span) = .{},
     attr_args: RawList(Span) = .{},
@@ -201,6 +202,10 @@ const Parser = struct {
         var decls = List(*Node).init(self.a);
         while (self.cur() != .eof) {
             const before = self.pos;
+            if (self.is_ident("test") and self.peek(1) == .l_brace) {
+                self.test_block(&decls);
+                continue;
+            }
             if (self.top_decl()) |n| decls.push(n);
             if (self.pos == before) _ = self.advance(); // 保底前进
         }
@@ -379,6 +384,7 @@ const Parser = struct {
         while (self.cur() != .eof) {
             const k = self.cur();
             if (depth == 0 and (k == .kw_const or k == .kw_var or k == .kw_fn or k == .kw_pub or k == .kw_import) and self.newline_before()) break;
+            if (depth == 0 and k == .r_brace and self.in_test_block) break; // test { … } 的 }：留给块
             depth += bracket_delta(k);
             if (depth < 0) depth = 0;
             _ = self.advance();
@@ -425,6 +431,61 @@ const Parser = struct {
         return out.to_owned_slice();
     }
 
+    // test { … }：只在测试构建里有的一组声明（fn、const、var）；import 整个文件一份、写在文件顶上（用户 2026-12-18 定）；测试块写在外面
+    fn test_block(self: *Parser, decls: *List(*Node)) void {
+        self.keyword(); // test
+        _ = self.advance(); // {
+        self.test_context = true;
+        defer self.test_context = false;
+        const outer = self.in_test_block;
+        self.in_test_block = true;
+        defer self.in_test_block = outer;
+        while (self.cur() != .r_brace and self.cur() != .eof) {
+            const before = self.pos;
+            if (self.is_ident("test") and (self.peek(1) == .l_brace or self.peek(1) == .string_lit)) { // 整个读掉再报，外面的块照常关上
+                const at = self.cur_span();
+                if (self.peek(1) == .l_brace) self.test_block(decls) else _ = self.test_decl(self.pos);
+                self.test_context = true;
+                self.error_at(at, "test cases and 'test { … }' go at the top level, outside this 'test { … }' block");
+                self.silenced = false; // 整个读掉了：接着读下一句
+                continue;
+            }
+            if (self.cur() == .kw_pub) {
+                self.error_at(self.cur_span(), "a 'test { … }' declaration is only for the tests: it can't be 'pub'");
+                self.silenced = false; // 声明本身照常读
+            }
+            if (self.top_decl()) |n| {
+                switch (n.data) {
+                    .var_decl => |v| v.is_test = true,
+                    .fn_decl => |f| f.is_test = true,
+                    .import_decl => {
+                        // import 整个文件一份：报错，改法是挪到文件顶上（第一条声明前面）
+                        self.report(n.span, mem.dupe(self.diags.a, u8, "imports go at the top of the file, shared with the tests: move it out of 'test { … }'"));
+                        // 插到块前面最后一条 import 的下一行（没有就第一条声明那一行）；两段改法合成一段：插入点到这一行的末尾整个换掉，中间原样留着
+                        var at: u32 = 0;
+                        var has_import = false;
+                        for d in decls.items {
+                            if (d.data == .import_decl) {
+                                at = line_end_of(self.src, d.span.end);
+                                has_import = true;
+                            }
+                        }
+                        if (!has_import and decls.items.len > 0) at = line_start_of(self.src, decls.items[0].span.begin);
+                        const line_begin = line_start_of(self.src, n.span.begin);
+                        const line_end = line_end_of(self.src, n.span.end);
+                        const text = self.src[n.span.begin..n.span.end];
+                        const moved = fmt.alloc_print(self.diags.a, $"{text}\n{self.src[at..line_begin]}");
+                        self.diags.list.items[^1].fix = Fix{ .title = "move the import to the top of the file", .begin = at, .end = line_end, .text = moved };
+                    },
+                    else => self.error_at(n.span, "a 'test { … }' block holds declarations (fn, const, var)"),
+                }
+                decls.push(n);
+            }
+            if (self.pos == before) _ = self.advance(); // 保底前进
+        }
+        if (!self.accept(.r_brace)) _ = self.error_expected("'}' to close the 'test { … }' block");
+    }
+
     // test const / test var / test fn：只在测试构建里有的声明
     fn test_only_ahead(self: *const Parser) bool {
         const k = self.peek(1);
@@ -448,6 +509,22 @@ const Parser = struct {
                     .var_decl => |v| v.is_test = true,
                     .fn_decl => |f| f.is_test = true,
                     else => {},
+                }
+                // 只给测试用的声明统一写在 test { … } 里（用户 2026-12-18 定）：报错并给改法（包成块）
+                if (!self.silenced) {
+                    const head = Span{ .begin = self.t[start].begin, .end = self.t[start].end };
+                    const span = d.span;
+                    self.report(head, mem.dupe(self.diags.a, u8, "write test-only declarations inside 'test { … }' (not 'test fn' / 'test const' / 'test var')"));
+                    const decl_text = self.src[self.t[start + 1].begin..span.end];
+                    var body = RawList(u8){};
+                    defer body.deinit(self.diags.a);
+                    for line in decl_text.split("\n") {
+                        if (body.items.len != 0) body.push(self.diags.a, '\n');
+                        if (line.len != 0) body.append_slice(self.diags.a, "    ");
+                        body.append_slice(self.diags.a, line);
+                    }
+                    const text = fmt.alloc_print(self.diags.a, $"test {{\n{body.items}\n}}");
+                    self.diags.list.items[^1].fix = Fix{ .title = "put it in a 'test { … }' block", .begin = head.begin, .end = span.end, .text };
                 }
             }
             if (self.silenced) self.recover_top();
@@ -2075,3 +2152,16 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
 }
 
 // ---------------------------------------------------------------- 测试
+
+// 位置 i 所在行的开头 / 下一行的开头（含换行）
+fn line_start_of(src: []const u8, i: u32) u32 {
+    var k = i;
+    while (k > 0 and src[k - 1] != '\n') k -= 1;
+    return k;
+}
+
+fn line_end_of(src: []const u8, i: u32) u32 {
+    var k = i;
+    while (k < src.len and src[k] != '\n') k += 1;
+    return if (k < src.len) k + 1 else k;
+}
