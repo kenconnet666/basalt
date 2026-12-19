@@ -310,11 +310,22 @@ pub const Pre = struct {
 // clang 自己定义、这边不一定有的名字（__has_include、__GNUC_MINOR__ 这些）：#if 里碰到没定义的就认不了
 fn unknown_internal(name: []const u8) bool {
     if (name == "__cplusplus" or name == "__OBJC__" or name == "__ASSEMBLER__") return false; // 读 C 时都没有
+    for k in modelled { // 系统、架构的宏：predefine 按目标给，没给就是没有
+        if (k == name) return false;
+    }
     return name.starts_with("__") or (name.len >= 2 and name[0] == '_' and name[1] >= 'A' and name[1] <= 'Z');
 }
 
+// predefine 按目标定义或者不定义的系统、架构的宏
+const modelled = [_][]const u8{
+    "_WIN32", "_WIN64", "__MINGW32__", "__MINGW64__", "__linux__", "__linux", "__gnu_linux__", "__unix__", "__unix", "__APPLE__", "__MACH__",
+    "__ELF__", "__LP64__", "_LP64", "__x86_64__", "__x86_64", "__amd64__", "__amd64", "__aarch64__", "__ARM_64BIT_STATE", "__riscv",
+    "__loongarch__", "__loongarch64",
+};
+
 // 预定义的宏（clang 读 C 时给的常用的那几个；没列的在 #if 里碰到时退回 libclang）
 fn predefine(p: *Pre, triple: []const u8) !void {
+    if (triple.index_of("android") != null) return error.unsupported; // __ANDROID__、Bionic 的那些没有照着给
     const windows = triple.index_of("windows") != null or triple.index_of("mingw") != null;
     const linux = triple.index_of("linux") != null;
     const apple = triple.index_of("macos") != null or triple.index_of("darwin") != null;
