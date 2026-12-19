@@ -11,6 +11,8 @@ pub const sigchld: usize = 17;
 pub const sig_block: usize = 0; // rt_sigprocmask 的 how
 pub const sig_unblock: usize = 1;
 pub const sig_setmask: usize = 2;
+// open 的 O_LARGEFILE：32 位的进程不带它时文件过了 2 GiB 读写报 EFBIG（glibc 的 open64、musl 的 open 都自动加）；64 位的内核对 64 位的进程本来就不限
+pub const o_largefile: i32 = 0;
 pub const sock_dgram: usize = 2;
 pub const tcgets: usize = if (builtin.arch == "powerpc64le") 0x402c7413 else 0x5401; // PowerPC 的 ioctl 号带方向和大小
 

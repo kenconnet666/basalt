@@ -21,11 +21,11 @@ pub export fn close(fd: i32) i32 {
 
 // C 的 open(path, flags, ...)：模式是可变参数，在 x86_64、aarch64 的 Linux 上和第三个定长参数在同一个寄存器
 pub export fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
-    return int(call6(.openat, s(at_fdcwd), #int_from_ptr(path), s(flags), mode, 0, 0));
+    return int(call6(.openat, s(at_fdcwd), #int_from_ptr(path), s(flags | abi.o_largefile), mode, 0, 0));
 }
 
 export fn openat(dir: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
-    return int(call6(.openat, s(dir), #int_from_ptr(path), s(flags), mode, 0, 0));
+    return int(call6(.openat, s(dir), #int_from_ptr(path), s(flags | abi.o_largefile), mode, 0, 0));
 }
 
 // 偏移是 64 位的（32 位上拆成两个字：abi）
