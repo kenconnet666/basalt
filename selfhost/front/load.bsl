@@ -500,6 +500,7 @@ pub const Program = struct {
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
     generators: bool = false, // 读过 std.core.co 了（源码里有作为值的惰性查询时读进来：它是 co.generator 给的生成器，sema/query.bsl）
     wide_div: u32 = no_unit, // 先读辅助入口的签名，检查过的函数体用到宽除法时才生成
+    quad: u32 = no_unit, // 不链 C 库时 f128 的数学函数（std/crt/libm/quad.bsl）：同 wide_div，用到才生成（检查器的 quad_needed）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
     soft_f16: bool = false,
@@ -1620,11 +1621,16 @@ pub const Program = struct {
         for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
             if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
         }
-        // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）
+        // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）。
+        // 用到才生成（同 wide_div）：f128 的运算自己的后端不收，空程序的 debug 档不该为它载 LLVM
         if (self.target.crt_quad_math()) {
             for f in ([_][]const u8{ "quad_tables.bsl", "quad.bsl" }) {
                 if (!self.native_leaf("crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
             }
+            self.quad = self.std_module("crt", "libm/quad.bsl");
+            const u = &self.units.items[self.quad];
+            u.lazy = true;
+            u.requested = false;
         }
         // long double 是 x87 的 80 位的（x86_64）：sinl、powl 这些用 x87 的指令算（libm/x87_core.bsl，按系统的调用约定接进来）
         if (self.target.arch == .x86_64) {

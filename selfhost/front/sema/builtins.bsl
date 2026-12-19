@@ -603,10 +603,13 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
             // 链 C 库时要 C 库有（has_quad_math：glibc、bionic）。不链 C 库时 f80 的在 std/crt/libm/x87*.bsl（fmal 也是）
             const t = b.x.c.w.opts.target;
             const quad = if (b.x.c.w.opts.nocrt) t.crt_quad_math() else t.has_quad_math();
-            if (!quad and types.scalar_of(x.ty).data.float == .f128) {
-                const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
-                return error_expr(b, s);
+            if (types.scalar_of(x.ty).data.float == .f128) {
+                if (!quad) {
+                    const instead = if (t.is_x86()) "f80 or f64" else "f64";
+                    rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
+                    return error_expr(b, s);
+                }
+                b.x.c.w.quad_needed = true;
             }
             // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
             if (t.is_x86() and !t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {

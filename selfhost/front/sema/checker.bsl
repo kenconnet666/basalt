@@ -207,6 +207,14 @@ pub fn check_world(w: *World) void {
         }
         drain(w);
     }
+    if (w.prog.quad != no_unit) {
+        // f128 的数学函数用到了才要（LLVM 换成调 sinf128 这些）；bs_fma80 总要：x87 的 fmal 的汇编里引用它（只用整数）
+        for f in w.functions.items {
+            if (f.unit != w.prog.quad or !f.is_export) continue;
+            if (w.quad_needed or (f.symbol == "bs_fma80" and w.prog.target.arch == .x86_64)) want(w, f);
+        }
+        drain(w);
+    }
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
     check_infallible(w);
@@ -420,6 +428,7 @@ pub const World = struct {
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     wide_div_needed: bool = false, // reach 中由已定型的整数运算标记：LLVM 的宽除法（__udivti3 这些）
+    quad_needed: bool = false, // 用了 f128 的数学函数（builtins.float_math）：不链 C 库时要 std/crt/libm/quad.bsl 导出的 sinf128 这些
     wide_ops_needed: bool = false, // 自己的后端按段算的乘除移位（bs_wide_*；比 128 位宽的、Windows 上 128 位的整数）
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
