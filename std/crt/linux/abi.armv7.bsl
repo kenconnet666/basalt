@@ -10,6 +10,8 @@ pub const sigchld: usize = 17;
 pub const sig_block: usize = 0; // rt_sigprocmask 的 how
 pub const sig_unblock: usize = 1;
 pub const sig_setmask: usize = 2;
+// open 的 O_LARGEFILE：32 位的进程不带它时文件过了 2 GiB 读写报 EFBIG（glibc 的 open64、musl 的 open 都自动加）；ARM 的值
+pub const o_largefile: i32 = 0x20000;
 pub const sock_dgram: usize = 2;
 pub const tcgets: usize = 0x5401;
 

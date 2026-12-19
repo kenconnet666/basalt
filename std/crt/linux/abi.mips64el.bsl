@@ -8,6 +8,8 @@ pub const sigchld: usize = 18;
 pub const sig_block: usize = 1; // rt_sigprocmask 的 how
 pub const sig_unblock: usize = 2;
 pub const sig_setmask: usize = 3;
+// open 的 O_LARGEFILE：32 位的进程不带它时文件过了 2 GiB 读写报 EFBIG（glibc 的 open64、musl 的 open 都自动加）；64 位的
+pub const o_largefile: i32 = 0;
 pub const sock_dgram: usize = 1; // MIPS 上 SOCK_STREAM 是 2、SOCK_DGRAM 是 1
 pub const tcgets: usize = 0x540d;
 

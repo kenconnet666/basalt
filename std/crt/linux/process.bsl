@@ -356,7 +356,7 @@ fn child_steps(job: *Spawn) i32 {
                     if (r < 0) return #trunc(i32, -r);
                 },
                 act_open => {
-                    const fd = raw6(Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags), a.mode, 0, 0);
+                    const fd = raw6(Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags | abi.o_largefile), a.mode, 0, 0);
                     if (fd < 0) return #trunc(i32, -fd);
                     if (fd != a.fd) {
                         const d = raw(.dup3, #bit_cast(usize, fd), s(a.fd), 0);
