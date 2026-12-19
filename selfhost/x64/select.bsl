@@ -308,6 +308,15 @@ pub const Sel = struct {
             most_local = #max(most_local, local);
         }
         top = #max(top, most_local);
+        // 局部变量存储的整个地址（address slot，不带下标、字段）就是那块存储：当 .frame 共用它的位置，用到时现算 lea、
+        // 读写时直接是 [rbp + 偏移]，不占寄存器、不存槽（lowering 每处用到都新建一个这样的地址）
+        for v, i in f.values.items, [0..) {
+            const loc = if (v.op is .address l) l else continue;
+            const s = if (loc.base is .slot sl) sl else continue;
+            if (loc.index != null or loc.fields.len != 0 or self.kinds[s] != .frame) continue;
+            self.kinds[i] = self.kinds[s];
+            self.slots[i] = self.slots[s];
+        }
         self.share_slots(order, dedicated);
         if (self.env.debug) {
             top = self.place_homes(src, top);
@@ -1680,7 +1689,9 @@ pub const Sel = struct {
                 self.a.mov_ri(.q, .rax, t.data.array.len as i64);
                 self.put_cell(id, 1, .rax);
             },
-            .address => |loc| if (self.fold_address(id, loc)) |fa| {
+            .address => |loc| if (self.kinds[id] == .frame) {
+                // 局部变量存储的整个地址：用到时现算（run 里换成 .frame 的）
+            } else if (self.fold_address(id, loc)) |fa| {
                 self.folded = id;
                 self.folded_off = fa.off;
                 self.folded_index = fa.index;
@@ -2484,6 +2495,12 @@ pub const Sel = struct {
         return true;
     }
 
+    // 值是放得进 i64 的整数常量时给出它（const_of 只认一个格、不写槽的那些）
+    fn int_const(self: *const Sel, id: ir.Id) ?i64 {
+        const k = if (self.f.values.items[id].op is .int v) v else return null;
+        return if (k >= -(1 as i512 << 63) and k < (1 as i512 << 63)) #trunc(i64, k) else null;
+    }
+
     // 下标是常量、不用在运行时查时，下标 * 大小（放得进 32 位的立即数）
     fn const_offset(self: *const Sel, index: ir.Id, size: u32, needs_check: bool) ?i32 {
         if (needs_check) return null;
@@ -2644,6 +2661,13 @@ pub const Sel = struct {
         switch (x.op) {
             .add, .sub, .add_wrap, .sub_wrap, .band, .bor, .bxor => return self.simple_binary(id, x, k, span),
             .div, .rem => if (self.div_by_const(id, x, k)) return,
+            .shl, .shr => if (self.const_of(x.rhs) ?? self.int_const(x.rhs)) |c| if (c >= 0 and c < (k.bits as i64)) { // 常量的移位量（在位数以内）：立即数的移位
+                self.get(.rax, x.lhs);
+                if (c != 0) self.a.shift_ri(if (x.op == .shl) .shl else if (k.signed) .sar else .shr, .q, .rax, #trunc(u8, c as u64));
+                if (x.op == .shl) self.extend(.rax, k.bits, k.signed);
+                self.put(id, .rax);
+                return;
+            },
             else => {},
         }
         self.get(.rax, x.lhs);
@@ -2965,14 +2989,20 @@ pub const Sel = struct {
             .store => |st| if (st.address != id or st.value == id) return null,
             else => return null,
         }
-        const b = switch (loc.base) {
-            .value => |b| b,
+        var elem: *Type = undefined;
+        switch (loc.base) {
+            .value => |b| { // 基址：指针（一个格），或者切片（第一格是指针）
+                const bt = self.f.values.items[b].ty;
+                if (self.kinds[b] != .int and !(self.kinds[b] == .pair and bt.data == .slice)) return null;
+                elem = ir.element(bt) ?? return null;
+            },
+            .array => |b| { // 局部数组（.frame 的整块地址）的元素
+                if (self.kinds[b] != .frame or loc.index == null) return null;
+                const es = elems_of(self.f.values.items[b].ty) ?? return null;
+                elem = es.elem;
+            },
             else => return null,
-        };
-        const bt = self.f.values.items[b].ty;
-        // 基址：指针（一个格），或者切片（第一格是指针）
-        if (self.kinds[b] != .int and !(self.kinds[b] == .pair and bt.data == .slice)) return null;
-        var elem = ir.element(bt) ?? return null;
+        }
         var off: u64 = 0;
         var index: ?ir.Id = null;
         var scale: u8 = 1;
@@ -3012,12 +3042,18 @@ pub const Sel = struct {
         if (self.folded != null and self.folded.! == addr) {
             self.folded = null;
             const off = self.folded_off;
-            const b = self.f.values.items[addr].op.address.base.value;
-            const base = self.cell_in_reg(b, 0, .rdx); // 指针、切片的第一格
-            const index = self.folded_index ?? return Mem.at(base, off);
+            var m = switch (self.f.values.items[addr].op.address.base) {
+                .array => |b| self.frame_at(self.slots[b] + off), // 局部数组的元素：[rbp + 存储的偏移 + …]
+                .value => |b| Mem.at(self.cell_in_reg(b, 0, .rdx), off), // 指针、切片的第一格
+                else => unreachable,
+            };
+            const index = self.folded_index ?? return m;
             self.folded_index = null;
-            return .{ .base = base, .index = self.in_reg(index, .r10), .scale = self.folded_scale, .disp = off }; // 下标经 r10：读写的路上不用它
+            m.index = self.in_reg(index, .r10); // 下标经 r10：读写的路上不用它
+            m.scale = self.folded_scale;
+            return m;
         }
+        if (self.kinds[addr] == .frame) return self.frame_at(self.slots[addr]); // 局部变量的整块
         self.get(.rdx, addr);
         return Mem.at(.rdx, 0);
     }
