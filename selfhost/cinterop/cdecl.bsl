@@ -1123,7 +1123,7 @@ fn first_pass_macro(tr: *Tr, m: cpp.Macro, consts: *ArenaList([]const u8)) void 
     consts.push(name);
 }
 
-const Case = struct { dir: []const u8, header: []const u8, strip: []const []const u8 };
+const Case = struct { dir: []const u8, header: []const u8, strip: []const []const u8, x86_only: bool = false };
 
 test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字一样，认不了的退回" {
     var arena = mem.Arena.init(testing.allocator());
@@ -1139,10 +1139,11 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
     const cases = [_]Case{
         .{ .dir = "tests/cimport", .header = "decls.h", .strip = &.{ "dc_", "DC_" } },
         .{ .dir = "tests/cases/run/hooks", .header = "wire.h", .strip = &.{} },
-        .{ .dir = "tests/cases/run/float_kinds", .header = "floats.h", .strip = &.{"fk_"} },
+        .{ .dir = "tests/cases/run/float_kinds", .header = "floats.h", .strip = &.{"fk_"}, .x86_only = true }, // long double 是 x87 的、__float128：同用例只在 x86_64 上
     };
     var bad: u32 = 0;
     for k in cases {
+        if (k.x86_only and platform.host.arch != .x86_64) continue;
         const flags = [_][]const u8{fmt.alloc_print(a, $"-I{root}{k.dir}")};
         const headers = [_][]const u8{k.header};
         const want = cimport.import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple, .headers = &headers, .flags = &flags, .strip_prefix = k.strip });
