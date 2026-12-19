@@ -147,14 +147,16 @@ const Sel = struct {
             .error_set => return Kind{ .int = .{ .bits = 16, .signed = false } },
             .int, .enum_ => {
                 const info = types.int_repr(t).!.data.int;
-                if (info.bits > 64) return self.no("a64: integer wider than 64 bits");
+                if (info.bits > 128) return self.agg_of(t); // basalt 之间按地址传（emit.by_ref）：当内存里的聚合，只搬不算
+                if (info.bits > 64) return self.no("a64: 128-bit integer");
                 return Kind{ .int = .{ .bits = info.bits, .signed = info.is_signed } };
             },
             .float => |fk| return switch (fk) {
                 .f32 => Kind{ .float = .s },
                 .f64 => Kind{ .float = .d },
-                else => self.no("a64: f16 / bf16 / f80 / f128"),
+                else => self.agg_of(t), // f16 / bf16 / f80 / f128：按地址传（emit.by_ref），只搬不算
             },
+            .vector => return self.agg_of(t), // 向量、矩阵：同上
             .slice, .interface_, .closure => return Kind{ .pair = .{ .a = ptr_int, .b = ptr_int } },
             .optional => |e| {
                 if (e.data == .pointer) return Kind{ .int = ptr_int };
