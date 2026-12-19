@@ -1,6 +1,6 @@
 // 进程内的 lld（docs/daemon.md 第 1.1 节；用户 2026-12-13 定工具链必要时可以重编、做进程内链接）：
 // 编译器已经载着 LLVM 时链接不再起 ld.lld 进程（起进程、再载一遍 LLVM 约 0.19 s，2026-12-13 量的）。lld::lldMain 本来就给当库用、能在一个进程里反复调
-// （致命错误、崩溃由 CrashRecoveryContext 接住，canRunAgain 说还能不能再调）；它有全局状态：同时只能有一个在链，调的人加锁。
+// （致命错误、崩溃由 CrashRecoveryContext 接住，canRunAgain 说还能不能再调）；它有全局状态：同时只能有一个在链（这里加锁）。
 // 只编宿主的驱动（工具链只带宿主的 sysroot，别的风格本来链不了）：Windows 是 MinGW（经它的 COFF），Linux 是 ELF，macOS 是 Mach-O；
 // 别的风格返回 -1，调的人照旧起进程。lld 的库：Linux / macOS 用官方包里的；Windows 的 llvm-mingw 没带，.github/workflows/llvm-libs.yml 编
 // （CMakeLists.txt 找得到时定义 BASALT_HAS_LLD）
@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #if defined(BASALT_HAS_LLD)
@@ -65,6 +66,8 @@ extern "C" BASALT_API int bs_lld_link(int argc, const char *const *argv, char **
     *can_run_again = 1;
 #if defined(BASALT_HAS_LLD)
     if (argc > 0 && have_driver(argc, argv)) {
+        static std::mutex lock; // lld 有全局状态：同时只链一个（编译器那边、bs_clang_main 经驱动链接都会调）
+        std::lock_guard<std::mutex> g(lock);
         std::string text;
         llvm::raw_string_ostream os(text);
         // lld 的致命错误（fatal、CHECK：写不了输出、坏的目标文件……）在库用法下要靠 CrashRecoveryContext 跳回 lldMain（lld 自己的 lld.cpp

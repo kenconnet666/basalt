@@ -88,8 +88,13 @@ BASALT_API void bs_hot_make_patch(void *module, const char *keep);
 
 /* 进程内的 lld（native/lld.cpp）：argv 同 lld 进程的命令行（argv[0] 定风格：ld.lld 是 ELF、加 -m i386pep 这类是 MinGW，ld64.lld 是 Mach-O），
    lld 打的输出放进 *output（bs_free 放），返回退出码；*can_run_again 是 0 时 lld 的全局状态坏了，这个进程别再调。
-   同时只能有一个在链（调的人加锁）。只编了宿主的风格；库里没编进 lld、或者不是宿主的风格时返回 -1（调的人照旧起 lld 进程） */
+   同时只链一个（里面加锁：bs_clang_main 经驱动链接时也调它）。只编了宿主的风格；库里没编进 lld、或者不是宿主的风格时返回 -1（调的人照旧起 lld 进程） */
 BASALT_API int bs_lld_link(int argc, const char *const *argv, char **output, int *can_run_again);
+
+/* 进程内的 clang（native/clang.cpp）：argv 同 clang 进程的命令行，argv[0] 是工具链里 clang 的路径（资源目录、mingw / sysroot 照它找）。
+   诊断和 -print-file-name / -print-libgcc-file-name 的结果放进 *output（bs_free 放），返回退出码；同时只跑一个（里面加锁）。
+   cc1 在本进程里跑，链接那步是 lld 的转给 bs_lld_link，别的步骤（cc1as、系统的链接器）起进程。库里没编进 clang 时返回 -1（调的人照旧起 clang 进程） */
+BASALT_API int bs_clang_main(int argc, const char *const *argv, char **output);
 
 #ifdef __cplusplus
 }

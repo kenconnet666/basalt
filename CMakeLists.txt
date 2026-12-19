@@ -125,6 +125,17 @@ else()
     endif()
 endif()
 
+# 进程内的 clang（native/clang.cpp，用户 2026-12-19 定 clang 整个进程内）：Linux / macOS 用工具链包里 clang 的库（它的 CMake 包带着依赖），
+# Windows 等带 SDK 的 llvm-mingw 包（--full-llvm）。找不到时 bs_clang_main 返回 -1，编译器照旧起 clang 进程
+if(NOT WIN32)
+    find_package(Clang CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
+    if(Clang_FOUND)
+        target_include_directories(basalt_lib SYSTEM PRIVATE ${CLANG_INCLUDE_DIRS})
+        target_link_libraries(basalt_lib PRIVATE clangFrontendTool clangCodeGen clangDriver clangFrontend clangSerialization clangOptions)
+        target_compile_definitions(basalt_lib PRIVATE BASALT_HAS_CLANG)
+    endif()
+endif()
+
 if(BASALT_ASAN) # 预设 win-asan / linux-asan
     target_compile_options(basalt_lib PRIVATE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(basalt_lib PRIVATE -fsanitize=address)
