@@ -602,6 +602,11 @@ const Eval = struct {
     }
 };
 
+// 整数转浮点：值都在 64 位以内（无符号的大的按 u64）；不经 128 位的转换（那要宽整数的运行时）
+fn int_float(v: i128) f64 {
+    return if (v < 0) (v as i64) as f64 else (v as u64) as f64;
+}
+
 fn truthy(v: Val) bool {
     return if (v.kind == .float) v.f != 0 else v.v != 0;
 }
@@ -622,13 +627,14 @@ fn wrap(v: i128, t: Int) i128 {
 fn convert(v: Val, to: Val) !Val {
     if (v.kind == .str) return error.unsupported;
     if (to.kind == .float) {
-        var f = if (v.kind == .float) v.f else v.v as f64;
+        var f = if (v.kind == .float) v.f else int_float(v.v);
         if (to.fname == "f32") f = (f as f32) as f64;
         return .{ .kind = .float, .f, .fname = to.fname };
     }
     if (v.kind == .float) {
         if (v.f != v.f) return error.unsupported;
-        return .{ .kind = .int, .v = wrap(v.f as i128, to.int), .int = to.int };
+        if (v.f >= 9.2e18 or v.f <= -9.2e18) return error.unsupported;
+        return .{ .kind = .int, .v = wrap((v.f as i64) as i128, to.int), .int = to.int };
     }
     return .{ .kind = .int, .v = wrap(v.v, to.int), .int = to.int };
 }
@@ -655,8 +661,8 @@ fn binop(op: []const u8, l0: Val, r0: Val) !Val {
         return .{ .kind = .int, .v = if (v) 1 else 0 };
     }
     if (l.kind == .float or r.kind == .float) {
-        const lf = if (l.kind == .float) l.f else l.v as f64;
-        const rf = if (r.kind == .float) r.f else r.v as f64;
+        const lf = if (l.kind == .float) l.f else int_float(l.v);
+        const rf = if (r.kind == .float) r.f else int_float(r.v);
         const name = if (l.kind == .float and r.kind == .float) (if (l.fname == "f64" or r.fname == "f64") "f64" else l.fname) else if (l.kind == .float) l.fname else r.fname;
         if (name != "f32" and name != "f64") return error.unsupported;
         var res: f64 = 0;
