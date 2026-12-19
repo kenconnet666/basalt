@@ -334,6 +334,26 @@ the other branch isn't checked or compiled:
 
 The target is this machine unless '--target=' says otherwise.
 
+@@ S034
+Error: ordinary code uses a test-only declaration.
+
+'test fn', 'test const' and 'test var' exist only when the tests are built ('basalt test'); a normal build
+doesn't check or generate them, so ordinary code using one would build under 'basalt test' and then fail
+under 'basalt build'. Only test blocks and other 'test' declarations (with their methods and initial values)
+can use them:
+
+    test fn sample() []const u8 {
+        return "a,b";
+    }
+
+    test "split" {
+        try #expect(count(sample()) == 2);   // fine: in a test
+    }
+
+    fn parse_default() usize {
+        return count(sample());               // S034: drop 'test' from 'sample', or move this into the tests
+    }
+
 @@ S031
 Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).
 Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an

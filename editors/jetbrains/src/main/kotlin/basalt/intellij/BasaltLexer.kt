@@ -231,10 +231,10 @@ class BasaltLexer : LexerBase() {
         val name = text(i, end)
         val type = when {
             name in BasaltTokens.KEYWORDS || name in BasaltTokens.MODIFIER_WORDS -> BasaltTokens.KEYWORD
-            // 上下文关键字（同一行里看）：test / bench / fuzz "名字"、test { … }、scope [(参数)] 名字 = / :、take 名字、
+            // 上下文关键字（同一行里看）：test / bench / fuzz "名字"、test const / var / fn、scope [(参数)] 名字 = / :、take 名字、
             // 查询开头的 from 名字 in（查询里别的 12 个词要跨记号的状态，这里不认，照名字着色）
             (name == "test" || name == "bench" || name == "fuzz") && nextNonSpace(end) == '"' -> BasaltTokens.KEYWORD
-            name == "test" && nextNonSpace(end) == '{' -> BasaltTokens.KEYWORD // test { … }：只给测试用的声明
+            name == "test" && nextWord(end) in TEST_DECL_WORDS -> BasaltTokens.KEYWORD
             name == "from" && startsQuery(end) -> BasaltTokens.KEYWORD
             BasaltTokens.isPrimitiveType(name) -> BasaltTokens.PRIMITIVE_TYPE
             prev == PREV_FN -> BasaltTokens.FUNCTION_DECLARATION
@@ -393,6 +393,7 @@ class BasaltLexer : LexerBase() {
         const val PREV_IMPORT = 3 // import：后面的 .x 是相对路径，不是枚举字面量
 
         // test 后面跟这些词时是只给测试用的声明（规格 S 16.4）
+        private val TEST_DECL_WORDS = setOf("const", "var", "fn", "threadlocal")
 
         private val OPERATORS = setOf(
             "=>", "...", "..", ".*", ".?", "?.",

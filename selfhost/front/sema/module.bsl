@@ -117,6 +117,7 @@ fn collect(c: *Checker) void {
         switch (n.data) {
             .var_decl => |v| {
                 if (v.is_test and !opts.tests) continue; // test const：只在测试构建里有
+                if (v.is_test) c.test_spans.push(c.al(), n.span);
                 if (v.pattern != null) {
                     c.err("S005", c.at(n.span), "destructuring goes inside a function");
                     continue;
@@ -125,6 +126,7 @@ fn collect(c: *Checker) void {
             },
             .fn_decl => |f| {
                 if (f.is_test and !opts.tests) continue;
+                if (f.is_test) c.test_spans.push(c.al(), n.span);
                 const sym = Symbol{ .name = f.name, .kind = .fn_, .decl = n, .is_pub = f.is_pub, .generic = is_generic_fn(f) };
                 if (is_operator_name(f.name) and symbol_op(f.name[8..])) {
                     add_op(c, .{ ..sym, .span = c.at(f.name_span) });
@@ -135,6 +137,7 @@ fn collect(c: *Checker) void {
             .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n),
             .test_decl => |t| {
+                c.test_spans.push(c.al(), n.span);
                 for a in t.attrs { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）
                     if (a.name == "tag") {
                         var names = a.args.len != 0;
