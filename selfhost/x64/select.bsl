@@ -3077,10 +3077,32 @@ pub const Sel = struct {
         if (self.uses[id] != 1 or b.end != .branch or b.end.branch.cond != id) return false;
         if (b.body.items.len == 0 or b.body.items[b.body.items.len - 1] != id) return false;
         return switch (self.f.values.items[id].op) {
-            .cmp => |x| self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null,
+            .cmp => |x| (self.kinds[x.lhs] == .int and self.kinds[x.rhs] == .int and huge(self, x.lhs) == null and wide(self, x.lhs) == null) or
+                (self.kinds[x.lhs] == .float and (x.op != .eq and x.op != .ne or x.lhs == x.rhs)), // 浮点：一个条件码就能跳的（float_flags）
             .has => |x| self.kinds[x] == .int or self.kinds[x] == .pair,
             else => false,
         };
+    }
+
+    // 合成进分支的浮点比较：ucomis 以后按一个条件码跳（a > b 是 a、>= 是 ae，小于换两边；x != x 是 p（无序）、x == x 是 np）。
+    // 在 xmm 里的直接比，不先拷进 xmm0、xmm1
+    pub fn float_flags(self: *Sel, x: ir.Compare) Cond {
+        const d = self.kinds[x.lhs].float.double;
+        if (x.lhs == x.rhs and (x.op == .eq or x.op == .ne)) {
+            const r = self.xreg_of(x.lhs) ?? Xmm.xmm0;
+            if (self.xreg_of(x.lhs) == null) self.fget(d, .xmm0, x.lhs);
+            self.a.ucomi(d, r, r);
+            return if (x.op == .ne) .p else .np;
+        }
+        const swap = x.op == .lt or x.op == .le; // a < b 就是 b > a
+        const a = if (swap) x.rhs else x.lhs;
+        const b = if (swap) x.lhs else x.rhs;
+        const ra = self.xreg_of(a) ?? Xmm.xmm0;
+        if (self.xreg_of(a) == null) self.fget(d, .xmm0, a);
+        const rb = self.xreg_of(b) ?? Xmm.xmm1;
+        if (self.xreg_of(b) == null) self.fget(d, .xmm1, b);
+        self.a.ucomi(d, ra, rb);
+        return if (x.op == .gt or x.op == .lt) .a else .ae;
     }
 
     // release 档生成的块：去掉只是跳转的空块（没有实参的边都接到了终点：term.thread），除非 switch 拿它当目标（跳转表、otherwise

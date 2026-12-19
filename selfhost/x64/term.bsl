@@ -281,7 +281,8 @@ pub fn term(self: *Sel, t: ir.Term) !void {
                 self.fused = null;
                 const cc = switch (self.f.values.items[b.cond].op) {
                     .has => |x| self.has_flags(x),
-                    else => try self.int_compare(self.f.values.items[b.cond].op.cmp),
+                    .cmp => |x| if (self.kinds[x.lhs] == .float) self.float_flags(x) else try self.int_compare(x),
+                    else => unreachable,
                 };
                 branch_to(self, cc, b.yes, b.no);
             } else {
