@@ -212,6 +212,7 @@ const Sel = struct {
     exit: Label = 0,
     ret_ptr: ?i32 = null, // 返回聚合：调用方给的地址（入口的 x8）存在 sp + ret_ptr
     scratch: i32 = 0, // 块的参数格数多于临时寄存器时经这一段搬：sp + scratch
+    c_copies: i32 = 0, // 按地址传给 C 函数的聚合的副本（被调的可以改它）：sp + c_copies 起
     stack: u32 = 0,
     epilogue: u32 = 0,
     last_line: u32 = 0,
@@ -295,6 +296,8 @@ const Sel = struct {
             };
         }
         var top = self.outgoing_size();
+        self.c_copies = top as i32;
+        top += self.c_copies_size();
         for v, id in self.f.values.items, [0..) {
             if (self.kinds[id]) |k| {
                 if (k == .agg and k.agg.align > 8) top = (top + 15) & ~(15 as u32);
@@ -589,8 +592,47 @@ const Sel = struct {
         }
     }
 
+    // 按 C 的约定（extern 的函数、*fn）、又有聚合的实参或结果的调用：C 那边传聚合不一样（小的拆进寄存器），按 cabi 的位置（c_call）；
+    // 标量的两边一样
+    fn by_c_plan(self: *Sel, res: ?ir.Id, c: ir.Call) bool {
+        const c_conv = switch (c.target) {
+            .direct => |fp| fp.is_extern,
+            .indirect => true,
+            else => false,
+        };
+        if (!c_conv) return false;
+        if (res) |r| if (self.is_agg(r)) return true;
+        for arg in c.args { if (self.is_agg(arg)) return true; }
+        return false;
+    }
+
+    // 函数里按 C 的约定的调用要的副本区最多多大（每个调用的按地址传的聚合各占一份，16 对齐）
+    fn c_copies_size(self: *Sel) u32 {
+        var most: u32 = 0;
+        for v, id in self.f.values.items, [0..) {
+            if (v.op != .call or !self.by_c_plan(id, v.op.call)) continue;
+            const p = cabi.plan(&self.env.cconv, v.op.call.sig) ?? continue;
+            var n: u32 = 0;
+            for arg, i in v.op.call.args, [0..) {
+                if (i < p.args.len and p.args[i] == .indirect and self.is_agg(arg)) n += (self.kinds[arg].!.agg.size + 15) & ~(15 as u32);
+            }
+            most = #max(most, n);
+        }
+        return most;
+    }
+
     fn c_call(self: *Sel, res: ?ir.Id, c: ir.Call) !void {
         const p = cabi.plan(&self.env.cconv, c.sig) ?? return self.no("a64: C call that doesn't fit in registers");
+        // 按地址传的先拷进副本区（大的调 memcpy，会冲掉参数寄存器：在放寄存器以前）
+        const copies = mem.alloc(self.arena.allocator(), i32, c.args.len);
+        var at = self.c_copies;
+        for arg, i in c.args, [0..) {
+            if (p.args[i] != .indirect) continue;
+            const g = if (self.kinds[arg]) |k| (if (k == .agg) k.agg else return self.no("a64: non-aggregate passed by address to a C function")) else continue;
+            self.copy_mem(.sp, at, .sp, self.cells[arg], g.size);
+            copies[i] = at;
+            at += ((g.size + 15) & ~(15 as u32)) as i32;
+        }
         for arg, i in c.args, [0..) {
             const k = self.kinds[arg] ?? continue;
             switch (p.args[i]) {
@@ -618,7 +660,7 @@ const Sel = struct {
                     if (k != .agg) return self.no("a64: C call f128 argument");
                     if (!self.a.load_q(farg_regs[r], .sp, self.cells[arg] as i64)) unreachable;
                 },
-                .indirect => return self.no("a64: aggregate passed by address to a C function"),
+                .indirect => |r| self.addr_into(arg_regs[r], .sp, copies[i] as i64),
             }
         }
         const id = res ?? return self.call_target(c.target);
@@ -2386,19 +2428,14 @@ const Sel = struct {
     // 直接调用：整数的实参按顺序放 x0 … x7，结果在 x0
     // res：结果的值（块结尾的 call_exit 没有）
     fn call(self: *Sel, res: ?ir.Id, c: ir.Call) !void {
-        if (c.variadic) return self.no("a64: variadic call");
+        if (c.variadic) { // 变参：Linux 的 AAPCS64 里多给的和具名的排法一样（检查时按 C 的默认提升做好了）；Darwin 的多给的全上栈，还没做
+            if (self.env.cconv.platform.os != .linux) return self.no("a64: variadic call");
+            for arg in c.args { if (self.is_agg(arg)) return self.no("a64: aggregate passed to a variadic C function"); }
+            if (res) |r| if (self.is_agg(r)) return self.no("a64: variadic C function returning an aggregate");
+        }
         const sig = c.sig.data.function;
         _ = try self.kind_of(sig.ret);
-        const c_conv = switch (c.target) { // 按 C 的约定的：extern 的函数、*fn
-            .direct => |fp| fp.is_extern,
-            .indirect => true,
-            else => false,
-        };
-        if (c_conv) { // C 的约定传聚合不一样（小的拆进寄存器）：按 cabi 的位置；标量的两边一样
-            var agg = if (res) |r| self.is_agg(r) else false;
-            for arg in c.args { agg = agg or self.is_agg(arg); }
-            if (agg) return self.c_call(res, c);
-        }
+        if (self.by_c_plan(res, c)) return self.c_call(res, c);
         var spots = Spots{};
         switch (c.target) { // 接口的方法：上下文是第一个参数；Fn：环境是第一个参数
             .method => |m| {
