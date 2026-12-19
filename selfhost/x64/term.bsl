@@ -134,9 +134,10 @@ fn edge(self: *Sel, e: ir.Edge) void {
 }
 
 // 一个值放在哪：分到的寄存器，或者槽里的一段字节；常量、局部变量的存储（值是地址，现算）不占地方
-const Place2 = union(enum) { none, reg: Reg, regs: [2]Reg, mem: struct { at: i32, len: i32 } };
+const Place2 = union(enum) { none, reg: Reg, regs: [2]Reg, xmm: Xmm, mem: struct { at: i32, len: i32 } };
 
 fn place_of(self: *Sel, id: ir.Id) Place2 {
+    if (self.xreg_of(id)) |x| return .{ .xmm = x };
     if (self.reg_of(id)) |r| return if (self.regs2[id]) |r2| .{ .regs = .{ r, r2 } } else .{ .reg = r };
     if (self.const_of(id) != null or self.kinds[id] == .frame or self.slots[id] == 0) return .none;
     const k = self.kinds[id];
@@ -151,6 +152,7 @@ fn overlaps(self: *Sel, dst: ir.Id, src: ir.Id) bool {
     return switch (a) {
         .reg => |r| holds(b, r),
         .regs => |rs| holds(b, rs[0]) or holds(b, rs[1]),
+        .xmm => |x| b == .xmm and b.xmm == x,
         .mem => |m| b == .mem and m.at < b.mem.at + b.mem.len and b.mem.at < m.at + m.len,
         .none => false,
     };
@@ -172,6 +174,7 @@ fn same_place(self: *Sel, dst: ir.Id, src: ir.Id) bool {
     return switch (a) {
         .reg => |r| b == .reg and b.reg == r,
         .regs => |rs| b == .regs and b.regs[0] == rs[0] and b.regs[1] == rs[1],
+        .xmm => |x| b == .xmm and b.xmm == x,
         .mem => |m| b == .mem and b.mem.at == m.at and b.mem.len == m.len,
         .none => false,
     };
@@ -306,7 +309,7 @@ pub fn term(self: *Sel, t: ir.Term) !void {
             }
             switch (self.kinds[v]) {
                 .int => self.get(.rax, v),
-                .float => self.a.fload(true, .xmm0, self.cell(v, 0)),
+                .float => self.fget(true, .xmm0, v),
                 .pair => |p| {
                     if (p.fa != null) {
                         self.a.fload(true, .xmm0, self.cell(v, 0));

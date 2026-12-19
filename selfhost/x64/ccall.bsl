@@ -256,6 +256,7 @@ pub fn c_normalize(self: *Sel, id: ir.Id) void {
             self.put(id, .rax);
         },
         .agg => canon(self, id),
+        .float => if (self.xreg_of(id)) |x| self.a.fload(true, x, self.cell(id, 0)), // 分到 xmm 的从刚写好的那格读回去
         .pair => for i in [0..2) { // 分到寄存器的从刚写好的两格读回去
             if (self.cell_reg(id, i as u32)) |r| self.a.load(.q, r, self.cell(id, i as u32));
         },
