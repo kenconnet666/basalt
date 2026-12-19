@@ -754,11 +754,11 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 | 文档注释（贴在声明上面的 `//` 或 `//*` … `*//`） | 第 1 节 |
 | 类型转换的规则 | 第 2.1 节 |
 
-## 9. 钩子：给直接调的 C / C++ 库用的接口（用户 2026-12-09 定；12-10 改成不 fork）
+## 9. 钩子：给直接调的 C / C++ 库用的接口（用户 2026-12-09 定；12-10 改成不 fork，12-18 定一律不 fork）
 
 中小的底层自己用 basalt 写，大的 C / C++ 库直接调（[build.md](build.md) 第 5.1 节，用户 2026-12-10 定）。和 C++ 只经 C 接口互通，
 **直接调的库经钩子共用我们的线程池、内存、锁**：basalt 把这些操作导出成 C 的钩子，库用它们自己留的钩子接上（[syntax.md](syntax.md) 第 17.5 节）；
-钩子不够的地方先忍着用，只有缺了非要不可的才 fork。两层：
+钩子不够的地方在调用这边补，补不上的自己用 basalt 写，不 fork（用户 2026-12-18 定）。两层：
 - **basalt 这边的钩子**：std 导出的 C 函数和函数表（`basalt_std.h`，第 9.1 节），加上给 C++ 的几个只有头文件的适配器（`basalt_std.hpp`，第 9.2 节）。
 - **每个库的接线**：把库自己的钩子（函数指针、回调结构体、虚接口、宏）填上我们的函数，几十行 C / C++，放在包里（第 9.3 节）。手写，不生成。
 
@@ -804,9 +804,9 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 ### 9.3 每一类接入点怎么接
 
 "有现成钩子的"一栏里，标了✓的是 2026-12-09 对着 `C:\code\refs` 里的源码核实过的；表里列的 yyjson、PCRE2、libuv、enkiTS 现在自己写（第 1 节），留着当钩子写法的参考。
-"改什么"一栏只在不得不 fork 时用。
+"改什么"一栏不再用（不 fork），留着当缺了钩子时在调用这边怎么补的参考。
 
-| 接入点 | 改什么（fork 时） | 有现成钩子、不用改源码的 |
+| 接入点 | 缺钩子时要补的 | 有现成钩子、不用改源码的 |
 |---|---|---|
 | 分配器 | `malloc` / `free` 改成 `bs_alloc` / `bs_free`，用调用方传进来的 `bs_Allocator`（加一个上下文参数）；只能全局换的用 `bs_c_malloc` 这组；C++ 库实在没有钩子就用 `basalt_new_delete.hpp` | C：yyjson（`yyjson_alc`）✓、zstd（`ZSTD_customMem`）、FreeType（`FT_Memory`）、miniaudio、PCRE2（general context）✓、SQLite（`SQLITE_CONFIG_MALLOC`）、stb（`STBI_MALLOC` 宏）、libuv（`uv_replace_allocator`）、meshoptimizer（`meshopt_setAllocator`）✓、HarfBuzz（`hb_malloc_impl` 这组宏）✓、flecs（`ecs_os_api_t` 的 `malloc_` 这组）✓；C++：Jolt（`JPH::Allocate` / `AlignedAllocate` 这几个全局函数指针）✓、enkiTS（`CustomAllocator`）✓、Recast / Detour（`rcAllocSetCustom` / `dtAllocSetCustom`）✓、ozz-animation（`SetDefaulAllocator`）✓、VMA（`VMA_SYSTEM_ALIGNED_MALLOC` 宏、`VkAllocationCallbacks`）✓ |
 | 线程、线程池 | 开线程改成 `bs_thread_spawn`；自带的线程池改成 `bs_tasks_spawn` / `bs::parallel_for`（整个进程一个池子，不会几个库各开一堆线程抢 CPU） | Jolt（继承 `JobSystemWithBarrier`，`QueueJob` / `QueueJobs` 投到 `bs_tasks`，例子在 syntax.md 第 17.5 节）✓、flecs（`ecs_os_api_t` 的 `thread_new_` / `task_new_`）✓ |

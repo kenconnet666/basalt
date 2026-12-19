@@ -25,7 +25,7 @@ tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
   bir/         BIR 和自己的后端的对拍：样例程序走 BIR / 自己的 x64 后端和走 LLVM 的结果一样，编译器自己的函数都过 BIR 的校验（compare.py）
-tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake，llvm-patches/）、
+tools/         toolchain/（toolchain.ps1 / .sh 下载、校验固定版本的工具链，seed.ps1 / .sh 种子，unlock_exe.cmake）、
                check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、x64_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash、x64_bisect）、bench/（coroutines：有栈协程的对照程序）

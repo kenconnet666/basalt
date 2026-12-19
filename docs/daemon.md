@@ -4,7 +4,7 @@
 
 - 生成 C 的这一版整个存档到 `C:\code\basalt-c`（标签 `c-final`；存档时两个平台的 CI 全过，工作区里 7 个没提交的改动原样带过去）。
 - 做一个**常驻进程**：编译、测试、打包、lint 和格式化、LSP 这一串工具都由它管。
-- **优化指标不卡死**，只做合适的处理；**可以大幅重构、可以 fork 改代码，但要合适**，不为指标丢掉重要的东西。
+- **优化指标不卡死**，只做合适的处理；**可以大幅重构，但要合适**（用户 2026-12-18 定不 fork），不为指标丢掉重要的东西。
 - 同一天先问过"fork clang / LLVM 组自己的流水线、常驻进程带着它们"，用户要先验证；验证结论在第 2 节，第 1 节的做法是按它自己定的。
 - 看完验证接着定（原话"用 c++ 重头做，不需要 c 语言的中间产物，继续多做一些测试"）：**编译器用 C++ 从头写，直接出 LLVM IR**。
   这条路的验证在第 2.2 节；从头做的具体方案在第 5 节（自己拟的，等用户定）。
@@ -26,11 +26,11 @@
   - 入口留补丁位（函数属性 `patchable-function-entry`，同 clang 的 `-fpatchable-function-entry=18,16`）、开发档不内联、关 `--icf`（几个函数共用地址时改一个等于改几个）、`static` 函数在热重载构建里换成外部可见的名字。
   - lld 没有真正的增量链接（`/incremental` 只是兼容开关）：热重载不重链 exe，只出补丁。
   - Windows 上补丁访问 exe 的线程局部变量要跨模块的 SECREL，lld 做不了：用存档的补丁专用链接器，或者开发档用 `-femulated-tls`。
-- **lld 在进程内跑**（用户 2026-12-13 定工具链必要时可以重编、fork 留钩子）：薄层的 `bs_lld_link`（`native/lld.cpp`）调 `lld::lldMain`，
+- **lld 在进程内跑**（用户 2026-12-13 定工具链必要时可以重编、留钩子）：薄层的 `bs_lld_link`（`native/lld.cpp`）调 `lld::lldMain`，
   编译器已经载着 LLVM 时不再起 lld 进程（起进程、再载一遍 LLVM 约 0.19 s）。lld 有全局状态：同时只链一个（锁），致命错误、崩溃由 `CrashRecoveryContext` 接住
   （只在链接期间开着；没开时 lld 的致命错误直接 `_exit`，常驻进程跟着退出，2026-12-14 碰到的）、`canRunAgain` 是假时这个进程以后都起 lld 进程。
-  写不进输出（最常见的是旧的 exe 还在跑：Windows 上不能覆盖、也挪不开，哪个 lld 都链不上）自己编的 lld 报普通的错误（`tools/toolchain/llvm-patches/0002`），进程内的 lld 接着用。lld 的库：Linux 用官方包里的；Windows 的 llvm-mingw 把 lld 静态链在 `ld.lld.exe` 里、不带库，
-  `.github/workflows/llvm-libs.yml` 照 llvm-mingw 的选项编同一版的 lld 静态库（和带全部目标的 `libLLVM-23.dll` 一棵构建树、同一套补丁，`tools/toolchain/llvm-patches/`），`tools/toolchain/toolchain.ps1 -Sdk` 下载。
+  写不进输出（最常见的是旧的 exe 还在跑：Windows 上不能覆盖、也挪不开，哪个 lld 都链不上）官方的 lld 当致命错误（`canRunAgain` 是假），这个进程以后都起 lld 进程（2026-12-14 打过补丁改成普通的错误，12-18 定不 fork 后去掉了；上游的 llvm/llvm-project#252594 合进去以后自然有）。lld 的库：Linux 用官方包里的；Windows 的 llvm-mingw 把 lld 静态链在 `ld.lld.exe` 里、不带库，
+  `.github/workflows/llvm-libs.yml` 照 llvm-mingw 的选项编同一版的 lld 静态库（和带全部目标的 `libLLVM-23.dll` 一棵构建树，照官方源码、不打补丁），`tools/toolchain/toolchain.ps1 -Sdk` 下载。
   库里没编进 lld 时照旧起进程。热补丁以后可以换存档的补丁专用链接器（`patchlink_win32.c`、`patchlink_linux.c`、`pdb_win32.c`，链一个补丁约 10 ms）。
 
 ### 1.2 分层：平时改代码不重编工具链
@@ -252,7 +252,7 @@ Windows：这台机器（Xeon E5-2686 v4，36 个逻辑核），llvm-mingw 20261
 补丁链接器用存档的还是 LLVM 的 JITLink 待验证，同篇第 5 节）。还剩：
 
 1. **崩溃隔离**：先在进程里编 + 崩了重起（建议），还是一开始就把编译放进子进程。
-   直接出 IR 以后，进 clang 的只剩读 C 头文件和编运行时 / fork 的 C 库，崩的机会更少；我们自己生成的 IR 先过校验器（第 2.2 节），生成器的 bug 变成一条报错，不进后端。
+   直接出 IR 以后，进 clang 的只剩读 C 头文件和编直接调的 C 库，崩的机会更少；我们自己生成的 IR 先过校验器（第 2.2 节），生成器的 bug 变成一条报错，不进后端。
    2026-12-10：用户让按计划一直做下去、没单独回答这条，按建议做进程内 + 崩了重起（自己定的）；常驻进程挪到和 LSP 一起做（plan.md）。
 
 ## 5. 从头做（用户 2026-12-09 定）

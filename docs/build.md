@@ -468,8 +468,8 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
   - 运行时的接口头文件（`basalt_rt.h`）、Tracy、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
   - LLVM 编的编译器（Windows，`-Llvm` / `-Pgo`）用 mimalloc 换掉整个进程的 ucrt `malloc`（用户 2026-12-13 定换 LLVM 用的分配器；basalt 自己的代码用进程堆，`check` 时量不出差别，自己的工具链编的编译器不预载）：`CMakeLists.txt` 按 v3.7.2 的源码包（钉了 SHA-256）编 `mimalloc.dll`、带上它自己的 `mimalloc-redirect.dll`，`build.ps1` 编 `basalt.exe` 时 `--preload=libmimalloc.dll.a:mi_version` 让它排在导入表的第一个（redirect 只接进程启动时就载上的，晚了不接；lld 按库的成员被拉进来的先后排导入表，`--preload` 在最前面放一个只引用那个符号的小目标文件、紧跟着导入库）。量过：selfhost 不用缓存的 debug 构建墙上 4.1 s → 3.4 s、CPU 少两成；release 档 CPU 少一成（release 档的大头是 lld 进程里的 ThinLTO，那边还没换）。
-- **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
-  fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
+- **只认 MSVC 的代码**：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）、或者只给了 MSVC 预编译的 C++ 库的，
+  只用它的 C / COM 接口；用不了的自己用 basalt 写（参考原库）或者不用（用户 2026-12-18 定不 fork，取代 12-09 的“fork 一份改成能用 llvm-mingw 编”）。
 - 和 MSVC 编的东西在同一个进程里（别人的 DLL）：只经 C 接口 / COM 接口交互（这两种的调用约定和虚表布局两边一样）；内存谁分配谁释放，C++ 异常不跨边界。
 - 第三方 C / C++ 源码编的时候加 `-fms-extensions`：`__try` / `__except`、`#pragma comment(lib, …)`（lld 先找 `x.lib`、再找 `libx.a`）这些 MSVC 的写法照样能用。
 
@@ -497,18 +497,8 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 | SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
 
 - 运行时都在 std 里（panic、崩溃处理、切栈、符号化、热重载、覆盖率计数的写出），链接 basalt 程序不编任何 C（2026-12-17）。
-- 还要 fork 的只有两种：只认 MSVC 的（第 5 节），和缺了非要不可的钩子的。fork 时照下表的规矩：
-
-| 规矩 | 做法 |
-|---|---|
-| 只加不改 | 上游的 C 接口和行为一个字不改（别人照上游的文档用照样对）；新东西都放在钩子、编译开关和 `*_bs` 入口里（syntax.md 第 17.7 节） |
-| 先用钩子和宏 | 库本来就留了换分配器、换锁、换文件读写的钩子或编译期开关的，先用它们，钩子不够的地方再动源码 |
-| 改动做成小提交 | fork 仓库里是"上游某个版本 + 几个小提交"；根目录放一份 `BASALT.md`：基于哪个上游版本、改了什么、每处为什么 |
-| 跟上游 | 上游发新版时把这几个提交重放上去；安全相关的库（TLS、SQLite……）只接钩子、改动最少，上游一出安全修复就跟进 |
-| 回馈上游 | 通用的改动（补 llvm-mingw 的分支、补 `userdata`、补分配器钩子）提 PR 给上游，合进去了就从 fork 里去掉 |
-| 许可 | 保留原始的署名和许可声明，fork 照上游的许可发布 |
-| 引用 | fork 做成包（`package.jsonc` 里记上游地址和版本），和别的外部包一样用链接 + 哈希引用 |
-| 热重载 | 编进不热重载的 `deps` DLL（第 4.4 节） |
+- **不 fork**（用户 2026-12-18 定，取代“还要 fork 的只有两种：只认 MSVC 的、缺了非要不可的钩子的”）：只认 MSVC 的照第 5 节；缺了非要不可的钩子的，
+  在调用这边补（包一层、换一种用法），补不上的自己用 basalt 写（参考原库）。工具链也一样：libLLVM / lld 的库照官方源码编、不打补丁（第 6 节）。
 
 - C++ 库（用户 2026-12-09 定）：用它们自己留的钩子（Jolt 的 `JPH::Allocate` / `JobSystem`、VMA 的分配和锁宏……）接上 `basalt_std.h` / `basalt_std.hpp`，
   共用进程的线程池、内存、锁。和 basalt 只经 C 接口互通，不生成 C++ 转接层；C++ 的源文件进程内用 clang++ 编、链 libc++（第五批）。
@@ -540,11 +530,11 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - 全机器共享的目标文件缓存和它的清理策略；依赖的泛型实例按编译档挪到单独的文件；发布构建合成一个大文件编（只留 ThinLTO）。
 - 热重载里结构体布局变了按字段搬状态（布局一变就重新 `init`）、跨重载的函数表（`#fn_id`；旧版本不卸载以后也用不着）。
 - 同一个包几个版本并存（改成一个版本 + `overrides`）。
-- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；做了的是编 lld 的静态库和带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`，进程内链接、GPU 的后端；套了 `tools/toolchain/llvm-patches/` 的补丁）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
+- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编、留好钩子；做了的是编 lld 的静态库和带全部目标的 libLLVM（`.github/workflows/llvm-libs.yml`，进程内链接、GPU 的后端；用户 2026-12-18 定不 fork 以后照官方源码编、不打补丁，原来 12-14 打的三个提速的补丁去掉了，量过的代价见 daemon.md 第 1.1 节）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。
   整编 LLVM / clang 暂不做（自己定的，用户同一天问过“按 CPU 档重编有没有意义”）：llvm-mingw 的发布版已经是 ThinLTO + PGO 编的；
   编译器是指针追逐、分支多的整数代码，按 x86-64-v3 重编公开的测量里只快 1～3%，自己重编丢了 PGO 反而更慢；小程序的时间在起进程、读包、链接上。
   真要榨工具链本身时的先后：用 basalt 的编译负载重做 PGO、Linux 上 BOLT（不支持 PE）、最后才是按 CPU 档——等常驻进程做完、大程序里 LLVM 成了大头再看。常驻进程照旧链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`。
 - 同一个文件夹别的文件**不是 `pub`** 的声明也直接看得见（只放开 `pub` 的；第 1 节）。
-- MSVC 目标（`windows-msvc`）：Windows 只用 llvm-mingw；只认 MSVC 的库 fork 改（第 5 节）。
-- 把第三方 C 库尽量 fork 进来接上我们的系统（用户 2026-12-10 改：中小的自己写、大的经钩子直接调，第 5.1 节）。
+- MSVC 目标（`windows-msvc`）：Windows 只用 llvm-mingw；只认 MSVC 的库只用 C / COM 接口（第 5 节）。
+- fork 第三方库、给工具链打补丁（用户 2026-12-10 改成中小的自己写、大的经钩子直接调；2026-12-18 定一律不 fork，第 5.1 节）。
 - 以前就不做的：不做签名摘要、不发布预编译产物（用户 2026-12-07）；不做在常驻测试进程里打补丁的 `test --watch`（用户 2026-12-08）。
