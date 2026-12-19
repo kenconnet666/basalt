@@ -996,7 +996,7 @@ fn own_summary(work: *Work, al: mem.Allocator) void {
     var text = List(u8).init(al);
     defer text.deinit();
     for e, i in top.items, [0..) {
-        if (i == 8) break;
+        if (i == 20) break;
         text.append_slice(fmt.alloc_print(al, $" {e.why} ×{e.n};"));
     }
     io.eprintln($"x64: {taken} functions by the own backend, {fallback} by LLVM;{text.items}");
