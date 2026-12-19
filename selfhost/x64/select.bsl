@@ -25,6 +25,7 @@ import basalt.front.builtins.{cpu_feature_bit};
 import std.io.process;
 import std.io;
 import basalt.mc.env.{Env};
+import basalt.mc.divide;
 import basalt.mc.data as mcdata;
 import basalt.mc.data.{Cx, const_array, error_slices, iface_table};
 
@@ -2409,6 +2410,80 @@ pub const Sel = struct {
         self.put(id, d);
     }
 
+    // 除以常量（不是 0、有符号的不是 ±1、不是最小值）：2 的幂移位，别的乘魔数取高位再移位（mc/divide.bsl）；余数 = n - 商 * d。
+    // 按 64 位算（值在寄存器里已经按自己的符号扩好），商、余数不会溢出，不用查
+    fn div_by_const(self: *Sel, id: ir.Id, x: ir.Binary, k: Int) bool {
+        const c = if (self.f.values.items[x.rhs].op is .int v) v else return false;
+        if (c == 0 or c == 1) return false;
+        if (k.signed and (c == -1 or c < -(1 as i512 << 63) + 1 or c > (1 as i512 << 63) - 1)) return false;
+        if (!k.signed and (c < 0 or c > (~(0 as u64) as i512))) return false;
+        self.get(.rcx, x.lhs); // n
+        if (k.signed) {
+            const d = #trunc(i64, c);
+            const ad: u64 = if (d < 0) (0 -% #bit_cast(u64, d)) else #bit_cast(u64, d);
+            if (divide.log2_exact(ad)) |sh| { // (n + (n < 0 ? 2^sh - 1 : 0)) >> sh，除数是负的再取负
+                self.a.mov_rr(.q, .rax, .rcx);
+                self.a.shift_ri(.sar, .q, .rax, 63);
+                self.a.shift_ri(.shr, .q, .rax, #trunc(u8, 64 - sh));
+                self.a.alu_rr(.add, .q, .rax, .rcx);
+                self.a.shift_ri(.sar, .q, .rax, #trunc(u8, sh));
+                if (d < 0) self.a.unary(.neg, .q, .{ .reg = 0 });
+            } else {
+                const m = divide.signed(d);
+                self.a.mov_ri(.q, .rax, m.magic);
+                self.a.unary(.imul, .q, .{ .reg = 1 }); // rdx:rax = magic * n（有符号）
+                self.a.mov_rr(.q, .rax, .rdx);
+                if (d > 0 and m.magic < 0) self.a.alu_rr(.add, .q, .rax, .rcx);
+                if (d < 0 and m.magic > 0) self.a.alu_rr(.sub, .q, .rax, .rcx);
+                if (m.shift != 0) self.a.shift_ri(.sar, .q, .rax, #trunc(u8, m.shift));
+                self.a.mov_rr(.q, .rdx, .rax);
+                self.a.shift_ri(.shr, .q, .rdx, 63);
+                self.a.alu_rr(.add, .q, .rax, .rdx);
+            }
+        } else {
+            const d = #trunc(u64, #bit_cast(u512, c));
+            if (divide.log2_exact(d)) |sh| {
+                self.a.mov_rr(.q, .rax, .rcx);
+                if (x.op == .rem) { // 余数就是低 sh 位
+                    if (sh <= 31) {
+                        self.a.alu_ri(.and_, .q, .rax, #trunc(i32, (1 as i64 << sh) - 1));
+                    } else {
+                        self.a.mov_ri(.q, .rdx, #bit_cast(i64, d - 1));
+                        self.a.alu_rr(.and_, .q, .rax, .rdx);
+                    }
+                    self.extend(.rax, k.bits, k.signed);
+                    self.put(id, .rax);
+                    return true;
+                }
+                self.a.shift_ri(.shr, .q, .rax, #trunc(u8, sh));
+            } else {
+                const m = divide.unsigned(d);
+                self.a.mov_ri(.q, .rax, #bit_cast(i64, m.magic));
+                self.a.unary(.mul, .q, .{ .reg = 1 }); // rdx = 高 64 位
+                if (!m.add) {
+                    self.a.mov_rr(.q, .rax, .rdx);
+                    if (m.shift != 0) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, m.shift));
+                } else {
+                    self.a.mov_rr(.q, .rax, .rcx);
+                    self.a.alu_rr(.sub, .q, .rax, .rdx);
+                    self.a.shift_ri(.shr, .q, .rax, 1);
+                    self.a.alu_rr(.add, .q, .rax, .rdx);
+                    if (m.shift > 1) self.a.shift_ri(.shr, .q, .rax, #trunc(u8, m.shift - 1));
+                }
+            }
+        }
+        if (x.op == .rem) { // n - 商 * d
+            self.a.mov_ri(.q, .rdx, if (k.signed) #trunc(i64, c) else #bit_cast(i64, #trunc(u64, #bit_cast(u512, c))));
+            self.a.imul_rr(.q, .rax, .rdx);
+            self.a.mov_rr(.q, .rdx, .rcx);
+            self.a.alu_rr(.sub, .q, .rdx, .rax);
+            self.a.mov_rr(.q, .rax, .rdx);
+        }
+        self.extend(.rax, k.bits, k.signed);
+        self.put(id, .rax);
+        return true;
+    }
+
     // 下标是常量、不用在运行时查时，下标 * 大小（放得进 32 位的立即数）
     fn const_offset(self: *const Sel, index: ir.Id, size: u32, needs_check: bool) ?i32 {
         if (needs_check) return null;
@@ -2568,6 +2643,7 @@ pub const Sel = struct {
         const checks = self.env.checks;
         switch (x.op) {
             .add, .sub, .add_wrap, .sub_wrap, .band, .bor, .bxor => return self.simple_binary(id, x, k, span),
+            .div, .rem => if (self.div_by_const(id, x, k)) return,
             else => {},
         }
         self.get(.rax, x.lhs);
