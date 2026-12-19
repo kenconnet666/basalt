@@ -1,0 +1,5 @@
+// basalt.a64（docs/compiler.md 第 2 节）：自己的 AArch64 后端（照 basalt.x64 的路子：先指令编码，再选指令、目标文件、调试信息）
+{
+  "name": "basalt.a64",
+  "deps": {},
+}
