@@ -126,9 +126,9 @@ const Fold = struct {
                 return .none;
             },
             .resize => |r| {
-                if (r.checked) return .none;
                 const k = int_type(v.ty) ?? return .none;
                 const x = self.int(r.value) ?? return .none;
+                if (r.checked and wrap(x, k) != x) return .none; // 带检查的：装得下才折（装不下的留给 debug 档在运行时报）
                 return self.set(id, .{ .int = wrap(x, k) });
             },
             else => return .none,
