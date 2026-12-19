@@ -376,6 +376,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
+| `@wasm_import("模块", "名字")` | `extern fn` | WebAssembly 的导入从这个模块取这个名字（LLVM 的 `wasm-import-module` / `wasm-import-name`；WASI 的 `wasi_snapshot_preview1`）；不写时 wasm-ld 当作模块 `env` 里、和函数同名的导入 |
 | `@interrupt(.SysTick)` | 函数（没有参数） | Cortex-M 的异常处理（第 19.3 节）：导出成那个名字（`SysTick`、`PendSV`、`HardFault`……，同 cortex-m-rt），链接脚本里它代替默认的 `DefaultHandler` |
 | `@naked` | 函数（参数是标量，返回 `void` / `noreturn`） | 没有序言、尾声（LLVM 的 `naked` + `noinline`，同 Zig 的 `callconv(.naked)`、clang 的 `__attribute__((naked))`；第 19.3 节）：体只能是 `#asm`，参数、返回值由汇编按调用约定自己从寄存器取、放（`#asm` 的输入不能引用参数）；`export` 的不另造 C 的转接函数 |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |

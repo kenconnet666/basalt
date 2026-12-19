@@ -322,6 +322,7 @@ pub const Target = struct {
                 .x86_64, .aarch64, .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .i686 => true,
                 else => false,
             },
+            .wasi => self.arch == .wasm32, // std/crt/crt.wasi.bsl + wasi/：WASI 的导入写的，不要 wasi-libc
             else => false,
         };
     }

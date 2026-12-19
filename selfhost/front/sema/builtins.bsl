@@ -226,7 +226,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "wasm_memory_size", "wasm_memory_grow", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -1470,6 +1470,17 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "write_mxcsr") {
         if (!takes(b, n, name, args.len, 1) or !arch_only(b, name, .x86_64, s)) return error_expr(b, s);
         return intrinsic(b, tt.void_t, s, .write_mxcsr, &.{expr(b, args[0], tt.int_t(32, false, false))});
+    }
+    // WebAssembly 的线性内存（64 KiB 一页）：现在有几页、多要 n 页（返回原来的页数，要不到是 usize 的最大值）——没有 C 库时的堆
+    if (name == "wasm_memory_size" or name == "wasm_memory_grow") {
+        const grow = name == "wasm_memory_grow";
+        if (!takes(b, n, name, args.len, if (grow) 1 else 0)) return error_expr(b, s);
+        if (!b.x.c.w.opts.target.is_wasm()) {
+            rep(b, "S033", s, $"'#{name}' exists only on WebAssembly");
+            return error_expr(b, s);
+        }
+        if (grow) return intrinsic(b, tt.usize_t(), s, .wasm_memory_grow, &.{expr(b, args[0], tt.usize_t())});
+        return intrinsic(b, tt.usize_t(), s, .wasm_memory_size, &.{});
     }
     if (name == "read_fpcr") { // aarch64 的 FPCR（舍入方式、FZ……）：按线程的
         if (!takes(b, n, name, args.len, 0) or !arch_only(b, name, .aarch64, s)) return error_expr(b, s);

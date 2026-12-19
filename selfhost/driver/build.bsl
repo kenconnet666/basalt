@@ -644,7 +644,7 @@ const Builder = struct {
                 }
             }
             if (opts.target.is_wasm()) { // wasm：wasm-ld 链（不经 clang 的驱动：llvm-mingw 的 clang 没编进 WebAssembly）
-                linked = link_wasm(al, self.tc, opts.target, self.objs.items, exe, self.obj_dir);
+                linked = link_wasm(al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt);
                 tried = true;
             }
             if (!linked and !tried) linked = link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt);
@@ -2084,9 +2084,10 @@ fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
 }
 
 // wasm：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld），栈 1 MiB（同 Rust 的 wasm 目标）。
-// wasm32-wasi 链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）；wasm64 是裸的：入口是 std.wasm 的 _start，
+// wasm32-wasi 不链 C 库（nocrt）时入口是 std/crt/crt.wasi.bsl 的 _start，WASI 的导入由 @wasm_import 标明，不要 sysroot；
+// 链 C 库时链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）。wasm64 是裸的：入口是 std.wasm 的 _start，
 // 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
-fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8, obj_dir: []const u8) bool {
+fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8, obj_dir: []const u8, nocrt: bool) bool {
     if (tc.clang.len == 0) {
         io.eprintln($"error: linking for {t.name()} needs {no_clang}");
         return false;
@@ -2096,7 +2097,9 @@ fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, obj
     argv.append_slice(&.{ fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm" });
     argv.append_slice(objs);
     argv.append_slice(&.{ "-z", "stack-size=1048576", "-o", exe });
-    if (t.os == .wasi) {
+    if (t.os == .wasi and nocrt) {
+        argv.push("--entry=_start");
+    } else if (t.os == .wasi) {
         const sysroot = wasi_sysroot(al) ?? {
             io.eprintln("error: linking for wasm32-wasi needs the WASI sysroot (wasi-sdk's wasi-sysroot: set BASALT_WASI_SYSROOT, or put it at <toolchain>/wasi-sysroot)");
             return false;

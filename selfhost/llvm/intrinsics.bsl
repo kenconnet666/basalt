@@ -243,6 +243,8 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             return .{};
         },
         .read_fpcr => return .{ .a = e.call_intrinsic("llvm.aarch64.get.fpcr", &.{}, &.{}) },
+        .wasm_memory_size => return .{ .a = e.call_intrinsic("llvm.wasm.memory.size", &.{e.usize_t()}, &.{e.i32_const(0)}) }, // 第 0 块内存
+        .wasm_memory_grow => return .{ .a = e.call_intrinsic("llvm.wasm.memory.grow", &.{e.usize_t()}, &.{ e.i32_const(0), a0 }) },
         .write_fpcr => {
             _ = e.call_intrinsic("llvm.aarch64.set.fpcr", &.{}, &.{a0});
             return .{};
