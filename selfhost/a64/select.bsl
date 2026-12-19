@@ -47,7 +47,7 @@ fn agg_reads(op: ir.Op) bool {
     return switch (op) {
         .store, .slot, .record, .array, .field, .array_item, .array_len, .call, .ref, .freeze, .bind => true,
         .some, .success, .has, .is_error, .error_code, .payload, .unwrap => true, // 可选值、错误联合（Sel.tag_of）
-        .project, .bit_cast => true, // 联合；按内存里的样子换类型
+        .project, .tag, .variant, .bit_cast => true, // 联合（读标签、载荷是聚合的变体）；按内存里的样子换类型
         else => false,
     };
 }
@@ -67,6 +67,66 @@ const ptr_int = Int{ .bits = 64, .signed = false };
 const PanicKind = enum { plain, index, slice };
 const Panic = struct { label: Label, kind: PanicKind = .plain, msg: []const u8, span: Span };
 const arg_regs = [_]Reg{ .x0, .x1, .x2, .x3, .x4, .x5, .x6, .x7 };
+
+// 自己的约定里一个参数（一到两格）的位置：x / v 寄存器的号，或者栈上（相对调用时的 sp 的字节）。
+// 照 LLVM 在 AArch64 上排 emit 给的参数（AAPCS64，Linux）：整数、指针（聚合传地址）、浮点各按各的寄存器排，用完的上栈，
+// 栈上的一个占 8 字节；成对的两格是两个参数、各排各的；128 位整数是一对 x 寄存器、双数号起，放不下就整个上栈（16 对齐）、
+// 之后的整数也都上栈（同 LLVM 的 CC_AArch64_Custom_Block）
+const Spot = union(enum) { x: u32, v: u32, stack: u32 };
+const ArgSpots = struct { a: Spot, b: Spot = .{ .x = 0 } };
+
+const Spots = struct {
+    ni: u32 = 0,
+    nf: u32 = 0,
+    nsaa: u32 = 0, // 栈上用到哪了
+
+    fn int(self: *Spots) Spot {
+        if (self.ni == arg_regs.len) return self.slot(8);
+        self.ni += 1;
+        return .{ .x = self.ni - 1 };
+    }
+
+    fn float(self: *Spots) Spot {
+        if (self.nf == farg_regs.len) return self.slot(8);
+        self.nf += 1;
+        return .{ .v = self.nf - 1 };
+    }
+
+    fn slot(self: *Spots, al: u32) Spot {
+        self.nsaa = (self.nsaa + al - 1) & ~(al - 1);
+        self.nsaa += 8;
+        return .{ .stack = self.nsaa - 8 };
+    }
+
+    fn of(self: *Spots, k: Kind) ArgSpots {
+        return switch (k) {
+            .int, .agg => .{ .a = self.int() },
+            .float => .{ .a = self.float() },
+            .pair => |pk| if (pk.fa != null) .{ .a = self.float(), .b = self.int() } else .{ .a = self.int(), .b = self.int() },
+            .wide => self.pair_of_x(),
+        };
+    }
+
+    fn pair_of_x(self: *Spots) ArgSpots {
+        const n = (self.ni + 1) & ~(1 as u32);
+        if (n + 2 <= arg_regs.len) {
+            self.ni = n + 2;
+            return .{ .a = .{ .x = n }, .b = .{ .x = n + 1 } };
+        }
+        self.ni = arg_regs.len as u32;
+        const a = self.slot(16);
+        return .{ .a = a, .b = self.slot(8) };
+    }
+};
+
+// 放实参用的寄存器：上栈的先放进 x9 / v16 再存
+fn spot_reg(at: Spot) Reg {
+    return if (at == .x) arg_regs[at.x] else .x9;
+}
+
+fn spot_vreg(at: Spot) Vreg {
+    return if (at == .v) farg_regs[at.v] else .v16;
+}
 const edge_temps = [_]Reg{ .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x17 }; // 块的边上搬实参用的
 const farg_regs = [_]Vreg{ .v0, .v1, .v2, .v3, .v4, .v5, .v6, .v7 };
 
@@ -226,14 +286,16 @@ const Sel = struct {
         self.kinds = mem.alloc(al, ?Kind, n);
         self.cells = mem.alloc(al, i32, n);
         self.stores = mem.alloc(al, i32, n);
-        // 每个值的种类、槽；局部变量的存储另占（按它的大小，8 对齐）
-        var top: u32 = 0;
+        // 每个值的种类、槽；局部变量的存储另占（按它的大小，8 对齐）。帧的最底下是调别的函数时栈上传的参数（调用时的 sp 起）
         for v, id in self.f.values.items, [0..) {
             self.kinds[id] = switch (v.op) {
                 .address => Kind{ .int = ptr_int }, // 值是地址（ty 是所指的值）
                 .store, .slot => null,
                 else => try self.kind_of(v.ty),
             };
+        }
+        var top = self.outgoing_size();
+        for v, id in self.f.values.items, [0..) {
             if (self.kinds[id]) |k| {
                 if (k == .agg and k.agg.align > 8) top = (top + 15) & ~(15 as u32);
                 self.cells[id] = top as i32;
@@ -303,56 +365,43 @@ const Sel = struct {
             if (!self.a.store(.x, .x8, .sp, o as i64)) unreachable;
         }
         const entry = &self.f.blocks.items[order[0]];
-        var ni: usize = 0;
-        var nf: usize = 0;
+        var spots = Spots{};
         var aggs = RawList(ir.Id){};
         defer aggs.deinit(al);
         for id in entry.params.items {
             const k = self.kinds[id] ?? return self.no("a64: parameter without a value"); // void 的形参：C 的约定里不占位置，先不收
+            const at = spots.of(k);
             switch (k) {
                 .int => |ik| {
-                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer parameters");
-                    self.canon(arg_regs[ni], ik); // AAPCS64 不管窄于 64 位的参数的高位：按自己的样子扩展
-                    self.put(id, arg_regs[ni]);
-                    ni += 1;
+                    const r = self.incoming(at.a);
+                    self.canon(r, ik); // AAPCS64 不管窄于 64 位的参数的高位：按自己的样子扩展
+                    self.put(id, r);
                 },
-                .float => {
-                    if (nf == farg_regs.len) return self.no("a64: more than 8 float parameters");
-                    self.fput(id, farg_regs[nf]);
-                    nf += 1;
-                },
+                .float => |f| self.fput(id, self.incoming_f(at.a, f)),
                 .pair => |pk| {
                     if (pk.fa) |f| {
-                        if (nf == farg_regs.len or ni == arg_regs.len) return self.no("a64: out of argument registers");
-                        if (!self.a.fstore(f, farg_regs[nf], .sp, self.cells[id] as i64)) unreachable;
-                        self.canon(arg_regs[ni], pk.b);
-                        self.put_cell(id, 1, arg_regs[ni]);
-                        nf += 1;
-                        ni += 1;
+                        if (!self.a.fstore(f, self.incoming_f(at.a, f), .sp, self.cells[id] as i64)) unreachable;
                     } else {
-                        if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
-                        self.canon(arg_regs[ni], pk.a);
-                        self.put_cell(id, 0, arg_regs[ni]);
-                        self.canon(arg_regs[ni + 1], pk.b);
-                        self.put_cell(id, 1, arg_regs[ni + 1]);
-                        ni += 2;
+                        const r = self.incoming(at.a);
+                        self.canon(r, pk.a);
+                        self.put_cell(id, 0, r);
                     }
+                    const r = self.incoming(at.b);
+                    self.canon(r, pk.b);
+                    self.put_cell(id, 1, r);
                 },
                 .wide => |wk| { // 一对 x 寄存器，双数号起（同 LLVM 的 i128）
-                    ni = (ni + 1) & ~(1 as usize);
-                    if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
-                    self.put_cell(id, 0, arg_regs[ni]);
-                    if (wk.bits < 128) self.canon(arg_regs[ni + 1], .{ .bits = wk.bits - 64, .signed = wk.signed });
-                    self.put_cell(id, 1, arg_regs[ni + 1]);
-                    ni += 2;
+                    self.put_cell(id, 0, self.incoming(at.a));
+                    const r = self.incoming(at.b);
+                    if (wk.bits < 128) self.canon(r, .{ .bits = wk.bits - 64, .signed = wk.signed });
+                    self.put_cell(id, 1, r);
                 },
                 .agg => |g| { // 传的是调用方那份的地址：先存在自己的第一格，整块等寄存器都收完再拷（大的调 memcpy，会冲掉参数寄存器）
-                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer parameters");
+                    const r = self.incoming(at.a);
                     if (g.size != 0) {
-                        self.put(id, arg_regs[ni]);
+                        self.put(id, r);
                         aggs.push(al, id);
                     }
-                    ni += 1;
                 },
             }
         }
@@ -965,6 +1014,72 @@ const Sel = struct {
     }
 
     // 浮点的值：槽里是位模式（s 在低 4 字节）
+    // 散列（同 x64 的 Sel.hash、intrinsics 的 bs_hash_*）：整数按 64 位（128 位的两段异或）、浮点按 f64 的位（±0 当 0）
+    // 和种子异或再乘混；字节调 bs_hash_bytes；mix 是两个散列值合起来
+    fn hash(self: *Sel, id: ir.Id, kind: hir.HashKind, input: ir.Id, other: ?ir.Id) !void {
+        const k = self.kinds[input] ?? return self.no("a64: hash of a value without a slot");
+        switch (kind) {
+            .u64_ => {
+                switch (k) {
+                    .int => |ik| {
+                        self.get(.x9, input);
+                        if (ik.bits < 64) self.a.ubfx(.x, .x9, .x9, 0, ik.bits);
+                    },
+                    .wide => |wk| {
+                        if (wk.bits != 128) return self.no("a64: hash of a wide int");
+                        self.get_cell(.x9, input, 0);
+                        self.get_cell(.x10, input, 1);
+                        self.a.eor_rr(.x, .x9, .x9, .x10);
+                    },
+                    else => return self.no("a64: hash of a wide int"),
+                }
+                self.hash_u64();
+            },
+            .f64_ => {
+                const f = switch (k) {
+                    .float => |f| f,
+                    else => return self.no("a64: hash of a wide float"),
+                };
+                if (f != .s and f != .d) return self.no("a64: hash of a half float");
+                self.fget(.v0, input);
+                if (f == .s) self.a.fcvt(.d, .s, .v0, .v0);
+                self.a.fmov_to_gp(.d, .x9, .v0);
+                self.a.shift_ri(.x, .lsl, .x10, .x9, 1); // 清掉符号位以后是 0 的（±0）按 0
+                _ = self.a.cmp_imm(.x, .x10, 0);
+                self.a.csel(.x, .x9, .x10, .x9, .eq);
+                self.hash_u64();
+            },
+            .bytes => {
+                self.get_cell(.x0, input, 0);
+                self.get_cell(.x1, input, 1);
+                self.a.bl_symbol(self.env.module.symbol("bs_hash_bytes"));
+                self.a.mov_rr(.x, .x9, .x0);
+            },
+            .mix => {
+                self.get(.x9, input);
+                self.get(.x10, other.!);
+                self.a.eor_rr(.x, .x9, .x9, .x10);
+                self.mix64(0x4b33a62ed433d4a3);
+            },
+        }
+        self.put(id, .x9);
+    }
+
+    fn hash_u64(self: *Sel) void {
+        self.a.address_of(.x10, self.env.module.symbol("bs_hash_seed"), 0);
+        if (!self.a.load(.x, .x10, .x10, 0)) unreachable;
+        self.a.eor_rr(.x, .x9, .x9, .x10);
+        self.mix64(0x8bb84b93962eacc9);
+    }
+
+    // x9 = 低 64 位 ^ 高 64 位（x9 * k 的 128 位乘积）
+    fn mix64(self: *Sel, k: u64) void {
+        self.a.mov_imm(.x, .x10, k);
+        self.a.mul(.x, .x11, .x9, .x10);
+        self.a.umulh(.x12, .x9, .x10);
+        self.a.eor_rr(.x, .x9, .x11, .x12);
+    }
+
     fn fget(self: *Sel, v: Vreg, id: ir.Id) void {
         if (!self.a.fload(self.kinds[id].!.float, v, .sp, self.cells[id] as i64)) unreachable;
     }
@@ -1225,6 +1340,11 @@ const Sel = struct {
                 }
                 self.put(id, .x9);
             },
+            .tag => |x| { // 联合的值的标签（在开头）
+                if (self.f.values.items[x].ty.data != .union_ or !self.is_agg(x)) return self.no("a64: tag of a non-union");
+                self.load_into(id, .sp, self.cells[x] as i64);
+            },
+            .hash => |h| try self.hash(id, h.kind, h.input, h.other),
             .tag_at => |x| { // 按地址读联合的标签（在开头）
                 if (self.f.values.items[x].ty.data != .union_) return self.no("a64: tag of a non-union");
                 self.get(.x10, x);
@@ -2279,57 +2399,51 @@ const Sel = struct {
             for arg in c.args { agg = agg or self.is_agg(arg); }
             if (agg) return self.c_call(res, c);
         }
-        var ni: usize = 0;
-        var nf: usize = 0;
+        var spots = Spots{};
         switch (c.target) { // 接口的方法：上下文是第一个参数；Fn：环境是第一个参数
             .method => |m| {
                 self.get_cell(.x0, m.receiver, 0);
-                ni = 1;
+                spots.ni = 1;
             },
             .closure => |cb| {
                 self.get_cell(.x0, cb, 1);
-                ni = 1;
+                spots.ni = 1;
             },
             else => {},
         }
         for arg in c.args {
             const k = self.kinds[arg] ?? return self.no("a64: argument without a value");
+            const at = spots.of(k);
             switch (k) {
                 .agg => { // 传值的地址（调用方的一份：被调的只读）
-                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
-                    self.addr_into(arg_regs[ni], .sp, self.cells[arg] as i64);
-                    ni += 1;
+                    const r = spot_reg(at.a);
+                    self.addr_into(r, .sp, self.cells[arg] as i64);
+                    self.outgoing(at.a, r);
                 },
-                .wide => { // 一对 x 寄存器，双数号起
-                    ni = (ni + 1) & ~(1 as usize);
-                    if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
-                    self.get_cell(arg_regs[ni], arg, 0);
-                    self.get_cell(arg_regs[ni + 1], arg, 1);
-                    ni += 2;
-                },
-                .float => {
-                    if (nf == farg_regs.len) return self.no("a64: more than 8 float arguments");
-                    self.fget(farg_regs[nf], arg);
-                    nf += 1;
+                .float => |f| {
+                    const v = spot_vreg(at.a);
+                    self.fget(v, arg);
+                    self.outgoing_f(at.a, f, v);
                 },
                 .int => {
-                    if (ni == arg_regs.len) return self.no("a64: more than 8 integer arguments");
-                    self.get(arg_regs[ni], arg);
-                    ni += 1;
+                    const r = spot_reg(at.a);
+                    self.get(r, arg);
+                    self.outgoing(at.a, r);
                 },
-                .pair => |pk| {
-                    if (pk.fa) |f| {
-                        if (nf == farg_regs.len or ni == arg_regs.len) return self.no("a64: out of argument registers");
-                        if (!self.a.fload(f, farg_regs[nf], .sp, self.cells[arg] as i64)) unreachable;
-                        self.get_cell(arg_regs[ni], arg, 1);
-                        nf += 1;
-                        ni += 1;
+                .wide, .pair => {
+                    const fa = if (k == .pair) k.pair.fa else null;
+                    if (fa) |f| {
+                        const v = spot_vreg(at.a);
+                        if (!self.a.fload(f, v, .sp, self.cells[arg] as i64)) unreachable;
+                        self.outgoing_f(at.a, f, v);
                     } else {
-                        if (ni + 2 > arg_regs.len) return self.no("a64: out of argument registers");
-                        self.get_cell(arg_regs[ni], arg, 0);
-                        self.get_cell(arg_regs[ni + 1], arg, 1);
-                        ni += 2;
+                        const r = spot_reg(at.a);
+                        self.get_cell(r, arg, 0);
+                        self.outgoing(at.a, r);
                     }
+                    const r = spot_reg(at.b);
+                    self.get_cell(r, arg, 1);
+                    self.outgoing(at.b, r);
                 },
             }
         }
@@ -2349,6 +2463,56 @@ const Sel = struct {
     }
 
     // ------------------------------------------------------------ 块的结尾
+
+    // 栈上传的参数：调用时的 sp 起（帧的最底下，outgoing_size 留的）；进来的在 x29 + 16 起（存过的 x29、x30 上面）
+    fn outgoing(self: *Sel, at: Spot, r: Reg) void {
+        if (at == .stack) if (!self.a.store(.x, r, .sp, at.stack as i64)) unreachable;
+    }
+
+    fn outgoing_f(self: *Sel, at: Spot, f: Fp, v: Vreg) void {
+        if (at == .stack) if (!self.a.fstore(f, v, .sp, at.stack as i64)) unreachable;
+    }
+
+    fn incoming(self: *Sel, at: Spot) Reg {
+        switch (at) {
+            .x => |n| return arg_regs[n],
+            .stack => |off| {
+                if (!self.a.load(.x, .x9, .x29, 16 + (off as i64))) unreachable;
+                return .x9;
+            },
+            .v => unreachable,
+        }
+    }
+
+    fn incoming_f(self: *Sel, at: Spot, f: Fp) Vreg {
+        switch (at) {
+            .v => |n| return farg_regs[n],
+            .stack => |off| {
+                if (!self.a.fload(f, .v16, .x29, 16 + (off as i64))) unreachable;
+                return .v16;
+            },
+            .x => unreachable,
+        }
+    }
+
+    // 函数里的调用在栈上传的参数最多占多少（16 对齐）：帧的最底下留这么多
+    fn outgoing_size(self: *Sel) u32 {
+        var most: u32 = 0;
+        for v in self.f.values.items {
+            if (v.op == .call) most = #max(most, self.stack_args(v.op.call));
+        }
+        for b in self.f.blocks.items {
+            if (b.end == .call_exit) most = #max(most, self.stack_args(b.end.call_exit));
+        }
+        return (most + 15) & ~(15 as u32);
+    }
+
+    fn stack_args(self: *Sel, c: ir.Call) u32 {
+        var spots = Spots{};
+        if (c.target == .method or c.target == .closure) spots.ni = 1;
+        for arg in c.args { _ = spots.of(self.kinds[arg] ?? continue); }
+        return spots.nsaa;
+    }
 
     // 边：实参放进目标块的参数（先都读出来再写：参数之间可能互相是实参），跳过去
     fn edge_cells(self: *Sel, e: ir.Edge) u32 {
