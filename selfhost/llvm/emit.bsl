@@ -2045,13 +2045,41 @@ pub const Emitter = struct {
             }
         }
         var roots = arena.list(u32); // 外面要的：按符号（模块里还有转接函数，按位置对不上）
+        var live = HashMap(*llvm.Value, bool){};
+        defer live.deinit(self.a);
         for x in self.x64_fns.items {
-            if (!x.external and self.api.get_first_use(x.func) == null) continue;
+            if (!x.external and !self.used_live(x.func, &live, 0)) continue;
             var len: usize = 0;
             const name = self.api.get_value_name2(x.func, &len) ?? continue;
             roots.push(xm.symbol(name[0..len]));
         }
         xm.finish(roots.items(), &.{});
+    }
+
+    // v 在活着的地方用到了没有：指令在活着的函数里（外部可见的，或者自己被活着的地方用到）；常量（全局变量的初值、函数表）
+    // 一律算活着。只在别的系统的分支里调的函数（LLVM 那边没人调的内部函数调它）不算：自己的后端收了的它当死函数，
+    // 指向那个系统的接口的重定位去掉（同整模块走自己的后端时 Module.finish 的做法）
+    fn used_live(self: *Emitter, v: *llvm.Value, live: *HashMap(*llvm.Value, bool), depth: u32) bool {
+        var u = self.api.get_first_use(v);
+        while (u) |use| : (u = self.api.get_next_use(use)) {
+            const user = self.api.get_user(use);
+            if (self.api.is_a_instruction(user) == null) return true;
+            const bb = self.api.get_instruction_parent(user) ?? return true;
+            const func = self.api.get_basic_block_parent(bb) ?? return true;
+            if (self.function_live(func, live, depth)) return true;
+        }
+        return false;
+    }
+
+    fn function_live(self: *Emitter, func: *llvm.Value, live: *HashMap(*llvm.Value, bool), depth: u32) bool {
+        if (live.get(func)) |known| return known;
+        const l = self.api.get_linkage(func);
+        if (l != .internal and l != .private) return true;
+        if (depth > 64) return true; // 太深的保守算活着
+        live.put(self.a, func, false); // 正在看：环上的不算
+        const yes = self.used_live(func, live, depth + 1);
+        live.put(self.a, func, yes);
+        return yes;
     }
 
     fn x64_fallback(self: *Emitter, f: *hir.Function, why: []const u8) void {
