@@ -15,6 +15,7 @@
 # macOS（Apple Silicon，GitHub 的 macos-15 上编，用户 2026-12-19 定）：运行时只编 compiler-rt（libc++ 用系统的），lldb 用 Xcode 的 debugserver
 # （要苹果签名和权限，自己编的跑不起来）；用 Xcode 的 clang 和链接器（ld64 自己做 ThinLTO），不用 lld。
 # 有 ccache 就用（重编只编改到的文件）；BASALT_LLVM_JOBS 限制并行数（默认是核数），链接另限（ThinLTO 一次链接就吃满内存）。
+# 下一次重编时（用户 2026-12-19 定）：只编用得到的工具——cmake 加 -DLLVM_DISTRIBUTION_COMPONENTS=<清单>，装用 install-distribution；现在是整套 install
 set -euo pipefail # 数组照 ${a[@]+"${a[@]}"} 展开：macOS 的 bash 3.2 在 set -u 下展开空数组会报错
 mkdir -p "$2" "$3" # macOS 的 realpath 没有 -m
 src=$(realpath "$1"); build=$(realpath "$2"); prefix=$(realpath "$3")

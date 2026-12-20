@@ -24,7 +24,6 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import std.core.hash.{crc32_update};
 import std.io.process;
-import std.thread.sync;
 import std.core.math;
 import basalt.front.hir;
 import basalt.front.types;
@@ -172,8 +171,6 @@ fn note_failure(path: []const u8) void {
 pub const Cat = enum { none, scalar, pair, aggregate };
 
 // 一个值：标量是 a；成对的是 a、b；放在内存里的是 a = 地址
-var rat_lock = sync.Mutex{};
-
 pub const Val = struct { a: ?*llvm.Value = null, b: ?*llvm.Value = null };
 
 // 成对的值的一半：内存里的类型、值的类型（bool 在内存里是 i8、不整字节的整数扩到整字节）
@@ -829,12 +826,13 @@ pub const Emitter = struct {
         return self.api.const_bit_cast(self.api.const_int_of_arbitrary_precision(self.int_t(width), 2, &words), ty);
     }
 
-    // 有理数字面量转 f64：RatBig 的运算从世界的常量区（World.consts，几个出码的线程共用）分配临时的大整数，不是线程安全的：
-    // 同时转的两个线程会把对方的中间值写坏（Windows 的 CI 上浮点常量的指数位被清成 1，用例按位码缓存留下坏对象；2026-12-19），所以加锁
+    // 有理数字面量转 f64：RatBig 的运算从自己绑的 arena 分配临时的大整数，字面量绑在世界的常量区（World.consts，几个出码的线程共用、
+    // 不是线程安全的）：拷一份到这个线程自己的 arena 上再算，不碰共用的（Windows CI 上浮点常量的指数位被清成 1；2026-12-19）
     pub fn rat_to_f64(r: *const math.RatBig) f64 {
-        var g = rat_lock.lock();
-        defer g.deinit();
-        return r.to_f64();
+        var local = mem.Arena.init(mem.c_allocator());
+        defer local.deinit();
+        const copy = math.RatBig{ .num = math.IntBig.from_slice(&local, r.num.mag, r.num.neg), .den = math.IntBig.from_slice(&local, r.den.mag, false) };
+        return copy.to_f64();
     }
 
     // 编译期常量 → 内存里的样子（全局变量的初值）
