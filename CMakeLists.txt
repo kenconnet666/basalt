@@ -81,6 +81,8 @@ elseif(APPLE)
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
     list(TRANSFORM BASALT_LLVM_C PREPEND "LINKER:-u,_")
     target_link_options(basalt_lib PRIVATE ${BASALT_LLVM_C})
+    # 苹果的 ld 链全部目标的 LLVM 加 clang 的静态库时中止（退出码 134、没有报错；2026-12-19 CI）：换包里的 ld64.lld
+    target_link_options(basalt_lib PRIVATE -fuse-ld=lld)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)

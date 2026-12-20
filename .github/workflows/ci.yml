@@ -454,7 +454,7 @@ jobs:
         run: |
           bash tools/ci/fetch_toolchain.sh
           cmake --preset macos-debug
-          cmake --build --preset macos-debug
+          cmake --build --preset macos-debug --verbose
       - uses: actions/download-artifact@v8
         with:
           name: mac-seed-objs
