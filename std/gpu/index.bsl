@@ -29,6 +29,31 @@ pub fn RwBuffer(T: type) type {
     return #GpuBuffer(T, true);
 }
 
+// 纹理和采样器（图形着色器，模块变量，和 uniform 同一套写法）：
+//   @group(0) @binding(1) var tex: gpu.Texture2D(f32) = undefined;
+//   @group(0) @binding(2) var samp: gpu.Sampler() = undefined;     … gpu.sample(tex, samp, uv)
+// 种子（编 selfhost 的上一版编译器）还不认 #GpuTexture / #GpuSampler：这里不在加载模块时求值它们（Texture2D 是函数、Sampler 也是函数、
+// sample 的参数写成泛型），换新种子以后可以直接写
+pub fn Texture2D(T: type) type {
+    return #GpuTexture(T);
+}
+
+pub fn Sampler() type {
+    return #GpuSampler();
+}
+
+// 采样：隐式 LOD（@fragment 里），uv 是 0..1 的纹理坐标；结果是 RGBA
+@inline(.always)
+pub fn sample(tex: $Tex, samp: $S, uv: #Vector(2, f32)) #Vector(4, f32) {
+    return #gpu_sample(tex, samp, uv);
+}
+
+// 指定 LOD 的采样（@vertex 里也能用）
+@inline(.always)
+pub fn sample_level(tex: $Tex, samp: $S, uv: #Vector(2, f32), lod: f32) #Vector(4, f32) {
+    return #gpu_sample_level(tex, samp, uv, lod);
+}
+
 // 着色器的 uniform 块（模块变量，按 std140 的布局：成员对齐到 16、结构体大小补到 16 的倍数）：只读、就一个 T，下标 0 取它：
 //   @group(0) @binding(0) var camera: gpu.Uniform(Camera) = undefined;     … camera[0].view
 pub fn Uniform(T: type) type {
@@ -89,6 +114,7 @@ pub fn position(v: #Vector(4, f32)) void {
 // 宿主那边（载 Vulkan、缓冲、下发）：host.bsl
 pub import .host.{Device, DeviceBuffer, Kernel};
 // AMD 的 GPU 经 HIP（hip.bsl）：同样的写法，缓冲、计算核另外的类型
+import builtin;
 import .hip;
 pub const HipDevice = hip.Device;
 pub fn HipBuffer(T: type) type {

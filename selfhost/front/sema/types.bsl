@@ -421,6 +421,7 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
 
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
+pub const GpuTexInfo = struct { elem: ?*Type }; // gpu.Texture2D(T)（elem = T）、gpu.Sampler（elem = null）：着色器的资源句柄
 pub const GpuBufferInfo = struct { elem: *Type, writable: bool, uniform: bool = false }; // gpu.Buffer(T) / gpu.RwBuffer(T) / gpu.Uniform(T)（uniform：一个 T，按 std140 的布局，只读；下标 0 取它）
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
@@ -449,6 +450,7 @@ pub const Data = union(enum) {
     interface_: *InterfaceInfo,
     closure: *Type, // 签名（function）
     vector: VectorInfo,
+    gpu_tex: GpuTexInfo, // 纹理、采样器的句柄（只在 @group @binding 的模块变量里）
     gpu_buffer: GpuBufferInfo, // GPU 的存储缓冲（syntax.md 第 19.2 节）：句柄，下标是元素
     meta, // type
     anyval, // #StructField 的 .default
@@ -539,6 +541,8 @@ pub const TypeTable = struct {
     arrays: HashMap(ArrayKey, *Type) = .{},
     vectors: HashMap(VecKey, *Type) = .{},
     gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
+    gpu_texs: HashMap(*Type, *Type) = .{}, // 纹理：按分量类型
+    gpu_sampler: ?*Type = null,
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
     error_unions: HashMap(*Type, *Type) = .{},
@@ -697,6 +701,20 @@ pub const TypeTable = struct {
         if (self.vectors.get(k)) |t| return t;
         const t = self.make(.{ .vector = .{ .elem, .len, .rows } });
         self.vectors.put(self.al(), k, t);
+        return t;
+    }
+
+    // 纹理 gpu.Texture2D(T)、采样器 gpu.Sampler（elem 是 null）
+    pub fn gpu_tex(self: *TypeTable, elem: ?*Type) *Type {
+        const e = elem ?? {
+            if (self.gpu_sampler) |t| return t;
+            const t = self.make(.{ .gpu_tex = .{ .elem = null } });
+            self.gpu_sampler = t;
+            return t;
+        };
+        if (self.gpu_texs.get(e)) |t| return t;
+        const t = self.make(.{ .gpu_tex = .{ .elem = e } });
+        self.gpu_texs.put(self.al(), e, t);
         return t;
     }
 
@@ -1176,6 +1194,15 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
             put(a, out, "]");
             write_name(a, out, x.elem, key);
         },
+        .gpu_tex => |g| {
+            if (g.elem) |e| {
+                put(a, out, "gpu.Texture2D(");
+                write_name(a, out, e, key);
+                put(a, out, ")");
+            } else {
+                put(a, out, "gpu.Sampler");
+            }
+        },
         .gpu_buffer => |g| {
             put(a, out, if (g.uniform) "gpu.Uniform(" else if (g.writable) "gpu.RwBuffer(" else "gpu.Buffer(");
             write_name(a, out, g.elem, key);
@@ -1239,6 +1266,7 @@ pub fn has_error(t: ?*const Type) bool {
         .pointer => |p| return has_error(p.elem),
         .vector => |v| return has_error(v.elem),
         .gpu_buffer => |g| return has_error(g.elem),
+        .gpu_tex => |g| return if (g.elem) |e| has_error(e) else false,
         .slice => |s| return has_error(s.elem),
         .array => |r| return has_error(r.elem),
         .optional => |e| return has_error(e),
@@ -1419,7 +1447,7 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
         .float => |k| return if (k == .f80) lay.f80_size else k.size(),
         .decimal => |k| return k.bits() / 8,
         .fixed => |f| return type_size(lay, f.int),
-        .pointer, .gpu_buffer => return lay.ptr, // 缓冲：句柄（不进内存，按指针算）
+        .pointer, .gpu_buffer, .gpu_tex => return lay.ptr, // 缓冲、纹理、采样器：句柄（不进内存，按指针算）
         .slice, .closure => return 2 * lay.ptr,
         .array => |r| return type_size(lay, r.elem) * r.len,
         .vector => |v| { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
@@ -1491,7 +1519,7 @@ pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
         .float => |k| return if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
         .decimal => |k| return int_align(lay, k.bits()),
         .fixed => |f| return type_align(lay, f.int),
-        .pointer, .slice, .closure, .interface_, .gpu_buffer => return lay.ptr,
+        .pointer, .slice, .closure, .interface_, .gpu_buffer, .gpu_tex => return lay.ptr,
         .array => |r| return type_align(lay, r.elem),
         .vector => |v| { // 向量：大小往上取 2 的幂；矩阵按分量对齐
             if (v.rows > 0) return type_align(lay, v.elem);
