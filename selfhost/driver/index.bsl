@@ -7,6 +7,7 @@ pub import .commands.debug;
 pub import .commands.docgen;
 pub import .commands.explain;
 pub import .commands.rewrite;
+pub import .commands.wasm_test;
 pub import .daemon.client;
 pub import .daemon.protocol;
 pub import .daemon.server;

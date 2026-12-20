@@ -27,6 +27,7 @@ import basalt.driver.debug as debugger;
 import basalt.driver.rewrite;
 import basalt.driver.docgen;
 import basalt.driver.cases as test_cases;
+import basalt.driver.wasm_test;
 import basalt.pkg.packages;
 import basalt.driver.workspace;
 import basalt.driver.protocol;
@@ -143,7 +144,7 @@ fn usage(self_name: []const u8) u8 {
         \\                                              BASALT_DAEMON=0 or CI: run each command in a fresh basalt-core)
         \\  build <file.bsl> [options]                  build; prints the program's path
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
-        \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks
+        \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks (wasm targets: one process per test; --runner="cmd args")
         \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
         \\  debug <file.bsl> [--batch] [-- args…]       build and debug (type help for commands, --batch reads a script from stdin)
         \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
@@ -323,6 +324,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     defer fuzz_args.deinit();
     var debug_opts: debugger.Options = .{};
     var minimize = false;
+    var runner: RawList([]const u8) = .{}; // --runner=
+    defer runner.deinit(a);
     var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
@@ -369,6 +372,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             pass.push(a, x);
         } else if (x == "--bless" and what == "test") {
             pass.push(a, x);
+        } else if (x.starts_with("--runner=") and what == "test") { // wasm 的测试在哪个命令里跑（"命令 参数"，空格隔开）；默认 wasm32-wasi 用 wasmtime、裸的 wasm 用 Node
+            var it = x["--runner=".len..].split(" ");
+            while (it.next()) |p| {
+                if (p.len != 0) runner.push(a, p);
+            }
         } else if ((x.starts_with("--time=") or x.starts_with("--save=") or x.starts_with("--baseline=")) and what == "bench") { // 交给基准的运行器
             pass.push(a, x);
         } else if (x == "--linker=lld") { // 不用自己的链接器
@@ -467,6 +475,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         const rc = if (minimize) fuzz.minimize(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, null) else fuzz.run(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, fuzz_args.items, null);
         return if (rc < 0) 1 else #trunc(u8, rc as u32);
     }
+    if (what == "test" and opts.target.is_wasm()) return wasm_test.run(a, r.exe, opts.target, runner.items, pass.items); // 一个测试起一个进程
     var argv = List([]const u8).init(a);
     defer argv.deinit();
     argv.push(r.exe);

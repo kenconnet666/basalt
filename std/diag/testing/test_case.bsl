@@ -46,10 +46,13 @@ pub const Test = struct {
 };
 
 // 名字里含任一个片段才跑（没有片段时全跑）
+// --exact：名字片段按整个名字比（wasm 的 basalt test 一个测试起一个进程，按名字单跑）
+pub var exact_names: bool = false;
+
 pub fn selected(name: []const u8, filters: []const []const u8) bool {
     if (filters.len == 0) return true;
     for f in filters {
-        if (name.index_of(f) != null) return true;
+        if (if (exact_names) name == f else name.index_of(f) != null) return true;
     }
     return false;
 }

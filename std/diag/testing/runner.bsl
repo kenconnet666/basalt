@@ -23,6 +23,7 @@ import std.core.collections.{List, RawList, HashMap};
 import std.core.sort;
 import std.diag.testing.test_tags.{TagFilter, has};
 import .test_case.{Test, selected, Options};
+import .test_case.exact_names;
 import ..runtime;
 import ..runtime.test_alloc;
 import std.core.co.{Stack};
@@ -460,6 +461,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var as_json = false;
     var by_tag = TagFilter{};
     defer by_tag.deinit(a);
+    var list_only = false;
     var threads: usize = 0;
     var times_path: []const u8 = ""; // 上次各测试用了多久（basalt test 给的 --times-file）
     var timeout_s: u64 = 0;
@@ -477,6 +479,10 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         } else if (by_tag.arg(a, arg)) { // --tags=…、--slow
         } else if (arg == "--bless") {
             bless = true;
+        } else if (arg == "--list") { // 只打要跑的测试名（一行一个）
+            list_only = true;
+        } else if (arg == "--exact") { // 名字片段按整个名字比
+            exact_names = true;
         } else if (arg.starts_with("--test-threads=")) {
             threads = fmt.parse_int(usize, arg["--test-threads=".len..], 10) catch 0;
         } else if (arg.starts_with("--times-file=")) {
@@ -516,6 +522,12 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             if (!selected(full, filters.items)) continue;
             jobs.push(a, .{ .t, .name = c.dupe_z(a, full), .which = k, .serial });
         }
+    }
+    if (list_only) {
+        const out = io.stdout();
+        for j in jobs.items { out.print($"{j.name}\n") catch {}; }
+        bs_flush_stdout();
+        return 0;
     }
     // 先后：并行的按测试表的先后，再是 @serial 的
     const order = mem.alloc(a, usize, jobs.items.len);
