@@ -243,6 +243,7 @@ pub const Intr = enum {
     powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
     gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     gpu_sample, gpu_sample_level, // 纹理采样（@fragment 里）
+    gpu_load, // 纹理按整数坐标取像素（不用采样器；OpImageFetch / textureLoad）
     gpu_vertex_index, gpu_instance_index, gpu_frag_coord, gpu_set_position, // 图形着色器的内建输入、输出（@vertex / @fragment 里用）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     wasm_memory_size, wasm_memory_grow, // WebAssembly 的线性内存（64 KiB 一页）：llvm.wasm.memory.size / grow

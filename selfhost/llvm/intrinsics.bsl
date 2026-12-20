@@ -200,6 +200,17 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             }
             return .{ .a = e.call_intrinsic("llvm.spv.resource.sample", &tys, &.{ v[0].a, v[1].a, v[2].a, offset }) };
         },
+        .gpu_load => { // llvm.spv.resource.load.level(纹理句柄, 整数坐标, lod, 偏移)：OpImageFetch；偏移全 0
+            if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
+                e.not_on_target("texture loads (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");
+                return .{ .a = api.get_poison(e.mem_type(c.ty)) };
+            }
+            const ret_t = e.value_type(c.ty);
+            const tex_dim = c.args[0].data.gpu_tex.dim;
+            const off_t = api.vector_type(e.int_t(32), if (tex_dim == 1) 3 else 2);
+            const tys = [_]?*llvm.Type{ ret_t, api.type_of(v[0].a), api.type_of(v[1].a), api.type_of(v[2].a), off_t };
+            return .{ .a = e.call_intrinsic("llvm.spv.resource.load.level", &tys, &.{ v[0].a, v[1].a, v[2].a, api.const_null(off_t) }) };
+        },
         .gpu_set_position => { // 输出的内建变量 Position（BuiltIn 0）
             if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
                 e.not_on_target("the graphics shader builtins (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");

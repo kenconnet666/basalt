@@ -186,4 +186,4 @@ pub fn find(list: []const Doc, name: []const u8) ?Doc {
     return null;
 }
 
-// 文档里还找不到出处的（要补）：@binding、@fragment、@vertex、#GpuBuffer、#GpuSampler、#GpuTexture、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_sample、#gpu_sample_level、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr
+// 文档里还找不到出处的（要补）：@binding、@fragment、@vertex、#GpuBuffer、#GpuSampler、#GpuTexture、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_load、#gpu_sample、#gpu_sample_level、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr

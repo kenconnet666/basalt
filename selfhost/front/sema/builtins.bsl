@@ -226,7 +226,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "read_fpcr", "write_fpcr", "wasm_memory_size", "wasm_memory_grow", "black_box", "asm", "GpuBuffer", "GpuTexture", "GpuSampler", "gpu_sample", "gpu_sample_level", "gpu_id", "gpu_barrier", "gpu_vertex_index", "gpu_instance_index", "gpu_frag_coord", "gpu_set_position",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "wasm_memory_size", "wasm_memory_grow", "black_box", "asm", "GpuBuffer", "GpuTexture", "GpuSampler", "gpu_sample", "gpu_load", "gpu_sample_level", "gpu_id", "gpu_barrier", "gpu_vertex_index", "gpu_instance_index", "gpu_frag_coord", "gpu_set_position",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -609,6 +609,23 @@ fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Nod
         return intrinsic(b, vec4, s, .gpu_sample_level, &.{ tex, samp, uv, lod });
     }
     return intrinsic(b, vec4, s, .gpu_sample, &.{ tex, samp, uv });
+}
+
+// #gpu_load(tex, coord, lod)：按整数坐标取一个像素（不用采样器，不插值）：tex 是 gpu.Texture2D(f32) 这些、coord 是 #Vector(2, i32)
+//（3D 和 2D 数组是 #Vector(3, i32)，数组的第三个是层）、lod 是 i32；结果是 #Vector(4, f32)
+fn gpu_load_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (!takes(b, n, "gpu_load", args.len, 3)) return error_expr(b, s);
+    const tex = expr(b, args[0], null);
+    if (is_err(tex.ty)) return error_expr(b, s);
+    if (tex.ty.data != .gpu_tex or tex.ty.data.gpu_tex.elem == null) {
+        rep(b, "S002", args[0].span, $"the first argument of '#gpu_load' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
+        return error_expr(b, s);
+    }
+    const coord = expr(b, args[1], tt.vector(tt.int_t(32, true, false), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
+    const lod = expr(b, args[2], tt.int_t(32, true, false));
+    return intrinsic(b, tt.vector(tt.float_t(.f32), 4, 0), s, .gpu_load, &.{ tex, coord, lod });
 }
 
 // 图形着色器的内建（std.gpu 包着它们）：#gpu_vertex_index() / #gpu_instance_index() 是 u32（@vertex 里），#gpu_frag_coord() 是 #Vector(4, f32)
@@ -1231,6 +1248,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
     if (name == "gpu_id" or name == "gpu_barrier") return gpu_builtin(b, n, name, args); // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     if (name == "gpu_sample" or name == "gpu_sample_level") return gpu_sample_builtin(b, n, name, args); // 纹理采样
+    if (name == "gpu_load") return gpu_load_builtin(b, n, args); // 纹理按整数坐标取像素
     if (name == "gpu_vertex_index" or name == "gpu_instance_index" or name == "gpu_frag_coord" or name == "gpu_set_position") return gpu_stage_builtin(b, n, name, args); // 图形着色器的内建输入、输出
     if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
