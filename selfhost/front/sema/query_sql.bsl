@@ -27,6 +27,7 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    group_vars: usize = 1, // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
@@ -227,10 +228,13 @@ const Cx = struct {
                         if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
                         if ((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) {
                             const lam = c.args[0].data.lambda;
-                            if (lam.params.len == 1 and lam.body != null) {
-                                self.extra.push(self.al(), .{ .name = lam.params[0].pattern.name, .idx = 0 });
+                            if (lam.params.len == self.group_vars and lam.body != null) {
+                                const mark = self.extra.items.len;
+                                for p, pi in lam.params, [0..) {
+                                    self.extra.push(self.al(), .{ .name = p.pattern.name, .idx = pi });
+                                }
                                 const body = self.ser(lam.body.!);
-                                self.extra.items = self.extra.items[0 .. self.extra.items.len - 1];
+                                self.extra.items = self.extra.items[0..mark];
                                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
                             }
                         }
@@ -437,6 +441,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var havings = RawList(u32){}; // group 以后的 where
     var group_key: ?*ast.Node = null; // group … by 键：键的表达式（分组前的范围变量上）
     var group_node: u32 = 0; // 键的节点号 + 1
+    var group_names = RawList([]const u8){}; // 分组前的范围变量名
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
         switch (c.kind) {
@@ -445,8 +450,9 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             },
             .group => { // group 值 by 键 into g：GROUP BY 键；以后的 where 是 HAVING、orderby / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
                 const gv = c.expr.!;
-                if (cx.group_name != null or gv.data != .ident or gv.data.ident != cx.vars.items[0]) {
-                    rep(b, "S002", c.span, $"'group {n_text(b, gv.span)} by …': a query on a SQL source groups its own range variable once (group {cx.vars.items[0]} by … into g)");
+                const gv_ok = gv.data == .ident and cx.var_index(gv.data.ident) != null;
+                if (cx.group_name != null or !gv_ok) {
+                    rep(b, "S002", c.span, $"'group {n_text(b, gv.span)} by …': a query on a SQL source groups one of its range variables, once (group {cx.vars.items[0]} by … into g)");
                     cx.failed = true;
                     continue;
                 }
@@ -458,6 +464,11 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 group_key = c.key_l.!;
                 group_node = cx.ser(c.key_l.!) + 1;
                 cx.group_name = c.name;
+                cx.group_vars = cx.vars.items.len;
+                for nm in cx.vars.items {
+                    group_names.push(cx.al(), nm); // 键的 lambda 的参数：分组前的范围变量
+                }
+                cx.vars.items = cx.vars.items[0..1];
                 cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
             },
             .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
@@ -563,22 +574,37 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var call_args = RawList(*ast.Node){};
     call_args.push(cx.al(), tree);
     call_args.push(cx.al(), cx.addr(cx.anon(params.to_owned_slice(cx.al()))));
+    const wrapped = mem.alloc(cx.al(), *ast.Node, srcs.len); // 可空的连接源用 .left() 包一下（lambda 里是 ?实体）
     for js, k in srcs, [0..) {
-        call_args.push(cx.al(), if (nulls[k + 1]) cx.call(cx.field(js, "left"), &.{}) else js);
+        wrapped[k] = if (nulls[k + 1]) cx.call(cx.field(js, "left"), &.{}) else js;
     }
-    call_args.push(cx.al(), lam);
-    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
+    var method: []const u8 = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
     var main_src = if (nulls[0]) cx.call(cx.field(cx.src, "left"), &.{}) else cx.src; // 可空的数据源（right join 前面的）：lambda 里是 ?实体
-    if (group_key) |gk| { // 分组：源.group_by(|o| => 键)，select 的 lambda 的参数 g 是 GroupView（g.key、g.count() 的类型从它来）
-        if (srcs.len != 0) {
-            rep(b, "S002", n.span, $"'group' with 'join' isn't supported on a SQL source yet");
+    if (group_key) |gk| { // 分组：源.group_by(|o| => 键)（有 join：源.group_join(连接的源, |o, b| => 键)），select 的 lambda 的参数 g 是 GroupView（g.key、g.count() 的类型从它来）
+        if (srcs.len > 1) {
+            rep(b, "S002", n.span, $"'group' on a SQL source takes at most one 'join'");
             return error_expr(b, n.span);
         }
-        const gcap = mem.create(cx.al(), ast.Capture);
-        gcap.* = .{ .name = first.name, .span = first.name_span };
-        const klam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = gcap }}), .body = gk } });
-        main_src = cx.call(cx.field(main_src, "group_by"), mem.dupe(cx.al(), *ast.Node, &.{klam}));
+        const gnames = group_names.to_owned_slice(cx.al());
+        var gparams = RawList(ast.LambdaParam){};
+        for nm, i in gnames, [0..) {
+            const gcap = mem.create(cx.al(), ast.Capture);
+            gcap.* = .{ .name = nm, .span = if (i == 0) first.name_span else n.span };
+            gparams.push(cx.al(), .{ .pattern = gcap });
+        }
+        const klam = cx.mk(.{ .lambda = .{ .params = gparams.to_owned_slice(cx.al()), .body = gk } });
+        if (srcs.len == 0) {
+            main_src = cx.call(cx.field(main_src, "group_by"), mem.dupe(cx.al(), *ast.Node, &.{klam}));
+        } else {
+            main_src = cx.call(cx.field(main_src, "group_join"), mem.dupe(cx.al(), *ast.Node, &.{ wrapped[0], klam }));
+        }
+        method = "run_query";
+    } else {
+        for w in wrapped {
+            call_args.push(cx.al(), w);
+        }
     }
+    call_args.push(cx.al(), lam);
     var call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
     if (agg) |name| call_n = cx.call(cx.field(call_n, name), &.{});
     return check(b, call_n, null);
