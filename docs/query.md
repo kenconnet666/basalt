@@ -150,6 +150,26 @@ q.bsl:12:30: error[Q003]: this call can't be translated to SQL (sqlite): 'my_fn'
   方言支持 JSON 聚合时翻译器可以选一条语句的做法。结果类型是 `.{ name, posts: []struct{…} }`，不用写 DTO。
 - **形状推导**：`select .{ … }` 是没写类型的结构体，字段类型由表达式推出，可空沿导航传递。
 
+## 6.1 结果类型的推导（用户 2026-12-20 按建议定）
+
+结果类型都是推出来的，不写 DTO。三种情形、三种写法，不加新的语言特性：
+
+| 情形 | 做法 |
+|---|---|
+| 局部用，不命名 | 直接用推出来的没写类型的结构体（按结构判同：同名同类型的字段就是同一个类型，`select .{ .id = u.id, .name = u.name }` 和手写的 `struct { id: i64, name: []const u8 }` 是一个类型） |
+| 跨函数、要命名 | `const Card = #TypeOf(行)`，或者让 `select` 直接造具名结构体：`select Card{ .id = u.id, .name = u.name }` |
+| 泛型函数接任意形状 | `fn show(row: $R)` 配 `#fields(R)` 反射 |
+
+三件要做的事（都不碰语言核心）：
+
+1. **约定 `Item`**：每个序列类型（查询值、`Plan(Row)`、`seq` 的各节、`co.Generator(T)`）有 `pub const Item = T;`，再给内建 `#Item(x)` 取任意序列 / 计划 / 迭代器的元素类型
+   （现在要写 `#elem(#return_type(#TypeOf(I.next)))`，`seq.bsl` 里就是这么取的）。`Plan(Row).Item = Row`。**编译器的小改动，先做。**
+2. **按形状读**：`std.core.shape` 放 `Selected(X)`（编译期循环 `#fields(X)`、用 `#Struct` 把 `Node(T)` 换成 `T`），`json.read(a, text, |j| => .{ .id = j.i64("id"), … })`
+   的结果类型由 lambda 推（现有的 `Fn(T) $R` 机制），第一个使用者是 JSON，以后 CSV、配置、命令行参数共用。读取器只取用到的字段，其余跳过（同数据库 `select` 的投影下推）。
+   做法照 easy-query-ts 的 `Selected<X>`，用 comptime 的循环代替映射类型。
+3. **和数据库 `select` 的分工**：数据库的 `select` 是把**带类型的表达式树**交给翻译器（`u.id` 本来就有类型），结果类型就是表达式的类型，不需要 `Node(T)`；
+   JSON 没有静态结构，所以要读取器 DSL。两套机制各管各的、互不拖累。
+
 ## 7. 动态条件和参数
 
 `where` 里 `?bool` 的条件是运行时才知道有没有：翻译器把 `WHERE` 拆成片段，每个可选条件一个标志位；
