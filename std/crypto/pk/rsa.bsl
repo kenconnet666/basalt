@@ -14,6 +14,8 @@ Montgomery 运算。签名用私钥的 CRT（模 p、模 q 各算一半再拼）
 
 import .mont.{Modulus, max_limbs, less};
 import ..kdf.{random_bytes};
+import ..hash.sha1.{Sha1};
+import std.core.base64;
 
 pub const RsaPublicKey = struct {
     n: [max_limbs]u64, // 模数，小端的字
@@ -39,6 +41,46 @@ pub const RsaPublicKey = struct {
         return pk;
     }
 
+    // X.509 的 SubjectPublicKeyInfo：SEQUENCE { SEQUENCE { OID rsaEncryption, NULL }, BIT STRING { PKCS#1 的 RSAPublicKey } }（PEM 的 BEGIN PUBLIC KEY）
+    pub fn from_spki_der(der: []const u8) !RsaPublicKey {
+        var r = Der{ .s = der };
+        var seq = Der{ .s = try r.take(0x30) };
+        if (r.s.len != 0) return error.bad_encoding;
+        _ = try seq.take(0x30); // 算法（rsaEncryption）：这里只认 RSA，不查 OID 的具体值，后面解不出 RSAPublicKey 就是 bad_encoding
+        const bits = try seq.take(0x03);
+        if (seq.s.len != 0 or bits.len < 2 or bits[0] != 0) return error.bad_encoding;
+        return from_pkcs1_der(bits[1..]);
+    }
+
+    // PEM：BEGIN PUBLIC KEY（SPKI）或者 BEGIN RSA PUBLIC KEY（PKCS#1），base64 的正文
+    pub fn from_pem(pem: []const u8) !RsaPublicKey {
+        var b64 = #zero([4096]u8);
+        var n: usize = 0;
+        var spki = false;
+        var line_start: usize = 0;
+        var i: usize = 0;
+        while (i <= pem.len) {
+            if (i == pem.len or pem[i] == '\n') {
+                var line = pem[line_start..i];
+                if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+                if (line.len > 0 and line[0] == '-') {
+                    if (line.len > 11 and line[11] == 'P') spki = true; // -----BEGIN PUBLIC KEY-----（RSA PUBLIC KEY 的第 11 个字符是 R）
+                } else {
+                    if (n + line.len > b64.len) return error.bad_encoding;
+                    for c in line {
+                        b64[n] = c;
+                        n += 1;
+                    }
+                }
+                line_start = i + 1;
+            }
+            i += 1;
+        }
+        var der = #zero([3072]u8);
+        const len = base64.decode(&der, b64[0..n]) catch return error.bad_encoding;
+        return if (spki) from_spki_der(der[0..len]) else from_pkcs1_der(der[0..len]);
+    }
+
     // PKCS#1 的 RSAPublicKey：SEQUENCE { INTEGER n, INTEGER e }
     pub fn from_pkcs1_der(der: []const u8) !RsaPublicKey {
         var r = Der{ .s = der };
@@ -50,6 +92,30 @@ pub const RsaPublicKey = struct {
         return from_components(n, e);
     }
 };
+
+// RSAES-OAEP 加密（RFC 8017 第 7.1.1 节，标签是空的，MGF1 和哈希用同一个 H）：msg 最长 k - 2·hLen - 2 个字节，密文写进 out（k 个字节），返回它。
+// MySQL 的 caching_sha2_password 完整认证（不走 TLS 时）用它（H 是 SHA-1）
+pub fn encrypt_oaep(H: type, out: []u8, msg: []const u8, pk: *const RsaPublicKey) ![]u8 {
+    const k = pk.k;
+    const hl = H.digest_len;
+    if (out.len < k or msg.len + 2 * hl + 2 > k) return error.message_too_long;
+    var em = #zero([8 * max_limbs]u8);
+    const db_len = k - hl - 1;
+    // DB = lHash || 00…00 || 01 || msg，放在 em[1 + hl ..]
+    const db = em[1 + hl .. k];
+    const lhash = H.hash("");
+    for i in [0..hl) { db[i] = lhash[i]; }
+    db[db_len - msg.len - 1] = 1;
+    for i in [0..msg.len) { db[db_len - msg.len + i] = msg[i]; }
+    // 随机的种子放在 em[1 .. 1 + hl]：maskedDB = DB xor MGF1(seed)；maskedSeed = seed xor MGF1(maskedDB)
+    var seed: [64]u8 = undefined;
+    random_bytes(seed[0..hl]);
+    for i in [0..hl) { em[1 + i] = seed[i]; }
+    mgf1_xor(H, db, em[1 .. 1 + hl]);
+    mgf1_xor(H, em[1 .. 1 + hl], db);
+    try public_op(out[0..k], em[0..k], pk);
+    return out[0..k];
+}
 
 // 读 DER 的一个元素（只认短的、和最多 2 个字节的长度）
 const Der = struct {
@@ -164,6 +230,30 @@ pub const RsaPrivateKey = struct {
         try load(&sk.dq, dq);
         try load(&sk.qinv, qinv);
         return sk;
+    }
+
+    /// RSAES-OAEP 解密（空标签）：明文拷进 out，返回它（给测试和收密文的一方用）
+    pub fn decrypt_oaep(self: *const RsaPrivateKey, H: type, out: []u8, ct: []const u8) ![]u8 {
+        const k = self.pk.k;
+        const hl = H.digest_len;
+        if (ct.len != k or k < 2 * hl + 2) return error.bad_encoding;
+        var em = #zero([8 * max_limbs]u8);
+        try self.private_op(em[0..k], ct);
+        if (em[0] != 0) return error.bad_encoding;
+        const seed = em[1 .. 1 + hl];
+        const db = em[1 + hl .. k];
+        mgf1_xor(H, seed, db);
+        mgf1_xor(H, db, seed);
+        const lhash = H.hash("");
+        var bad: u8 = 0;
+        for i in [0..hl) { bad |= db[i] ^ lhash[i]; }
+        var i: usize = hl;
+        while (i < db.len and db[i] == 0) i += 1;
+        if (bad != 0 or i >= db.len or db[i] != 1) return error.bad_encoding;
+        const n = db.len - i - 1;
+        if (out.len < n) return error.bad_encoding;
+        for j in [0..n) { out[j] = db[i + 1 + j]; }
+        return out[0..n];
     }
 
     // m^d mod n（m 是 k 个字节的大端，要小于 n），结果写进 out（k 个字节）
@@ -483,4 +573,46 @@ test "RSA 签名：PKCS#1 v1.5 的和 cryptography（OpenSSL）逐字节一样�
     for i in [0..48) { d384[i] = #trunc(u8, i * 5); }
     var p3: [512]u8 = undefined;
     try verify_pss(Sha384, try sign_pss(Sha384, &p3, &d384, &sk), &d384, &sk.pk);
+}
+
+test "RSA-OAEP（SHA-1）：加密再解密得回原文、每次的密文不一样、改了密文解不开、太长的报错" {
+    const sk = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048.der"));
+    var c1: [256]u8 = undefined;
+    var c2: [256]u8 = undefined;
+    const msg = "caching_sha2 password xor nonce";
+    const ct1 = try encrypt_oaep(Sha1, &c1, msg, &sk.pk);
+    const ct2 = try encrypt_oaep(Sha1, &c2, msg, &sk.pk);
+    try #expect(ct1.len == 256 and ct1[0..] != ct2[0..]); // 随机的种子
+    var back: [128]u8 = undefined;
+    const m1 = try sk.decrypt_oaep(Sha1, &back, ct1);
+    try #expect(m1 == msg);
+    var bad = c1;
+    bad[100] ^= 1;
+    try #expect(oaep_fails(&sk, &bad));
+    var big: [300]u8 = undefined;
+    try #expect(oaep_too_long(&sk.pk, big[0..300]));
+}
+
+fn oaep_fails(sk: *const RsaPrivateKey, ct: []const u8) bool {
+    var back: [128]u8 = undefined;
+    _ = sk.decrypt_oaep(Sha1, &back, ct) catch return true;
+    return false;
+}
+
+fn oaep_too_long(pk: *const RsaPublicKey, msg: []const u8) bool {
+    var out: [256]u8 = undefined;
+    _ = encrypt_oaep(Sha1, &out, msg, pk) catch return true;
+    return false;
+}
+
+test "RSA 公钥的 PEM：SPKI（BEGIN PUBLIC KEY）和 PKCS#1（BEGIN RSA PUBLIC KEY）读出来是同一把，用它加密、私钥解得开" {
+    const sk = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048.der"));
+    const a = try RsaPublicKey.from_pem(#embed_file("testdata/rsa2048_pub.pem"));
+    const b = try RsaPublicKey.from_pem(#embed_file("testdata/rsa2048_pub_pkcs1.pem"));
+    try #expect(a.k == 256 and a.e == 65537 and b.k == 256 and b.e == 65537);
+    try #expect(a.n[0] == sk.pk.n[0] and a.n[3] == sk.pk.n[3] and b.n[0] == sk.pk.n[0] and b.n[3] == sk.pk.n[3]);
+    var c: [256]u8 = undefined;
+    var back: [64]u8 = undefined;
+    const ct = try encrypt_oaep(Sha1, &c, "from a pem", &a);
+    try #expect((try sk.decrypt_oaep(Sha1, &back, ct)) == "from a pem");
 }

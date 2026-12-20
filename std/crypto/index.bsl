@@ -17,7 +17,7 @@ pub import .pk.curve25519.{X25519, Ed25519};
 pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
 pub import .cipher.aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TLS 没有时只协商 ChaCha20-Poly1305）
 pub import .pk.ecc.{P256, P384, Curve};
-pub import .pk.rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss};
+pub import .pk.rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss, encrypt_oaep};
 pub import .hash.sha1.{Sha1};
 pub import .hash.sha3;
 pub import .hash.blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
