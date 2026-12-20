@@ -24,6 +24,8 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import std.core.hash.{crc32_update};
 import std.io.process;
+import std.thread.sync;
+import std.core.math;
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.checker.{World, Span};
@@ -170,6 +172,8 @@ fn note_failure(path: []const u8) void {
 pub const Cat = enum { none, scalar, pair, aggregate };
 
 // 一个值：标量是 a；成对的是 a、b；放在内存里的是 a = 地址
+var rat_lock = sync.Mutex{};
+
 pub const Val = struct { a: ?*llvm.Value = null, b: ?*llvm.Value = null };
 
 // 成对的值的一半：内存里的类型、值的类型（bool 在内存里是 i8、不整字节的整数扩到整字节）
@@ -825,13 +829,21 @@ pub const Emitter = struct {
         return self.api.const_bit_cast(self.api.const_int_of_arbitrary_precision(self.int_t(width), 2, &words), ty);
     }
 
+    // 有理数字面量转 f64：RatBig 的运算从世界的常量区（World.consts，几个出码的线程共用）分配临时的大整数，不是线程安全的：
+    // 同时转的两个线程会把对方的中间值写坏（Windows 的 CI 上浮点常量的指数位被清成 1，用例按位码缓存留下坏对象；2026-12-19），所以加锁
+    pub fn rat_to_f64(r: *const math.RatBig) f64 {
+        var g = rat_lock.lock();
+        defer g.deinit();
+        return r.to_f64();
+    }
+
     // 编译期常量 → 内存里的样子（全局变量的初值）
     pub fn constant(self: *Emitter, e: *hir.Expr, t: *Type) *llvm.Value {
         switch (e.data) {
             .int => |v| return self.mem_int(t, v),
             .float => |v| return self.api.const_real(self.mem_type(t), v),
             .float_bits => |v| return self.const_float_bits(self.mem_type(t), v),
-            .rat => |r| return self.api.const_real(self.mem_type(t), r.to_f64()),
+            .rat => |r| return self.api.const_real(self.mem_type(t), Emitter.rat_to_f64(r)),
             .bool_ => |v| return self.api.const_int(self.int_t(8), if (v) 1 else 0, 0),
             .str => |s| {
                 var xs = [_]?*llvm.Value{ self.string_global(s), self.usize_const(s.len) };

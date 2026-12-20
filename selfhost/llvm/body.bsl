@@ -556,7 +556,7 @@ const Body = struct {
             .int => |v| return .{ .a = e.int_const(e.value_type(x.ty), v) },
             .float => |v| return .{ .a = float_const(e, x.ty, float_bits(v, x.ty.data.float)) },
             .float_bits => |bits| return .{ .a = float_const(e, x.ty, bits) },
-            .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), r.to_f64()) },
+            .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), Emitter.rat_to_f64(r)) },
             .bool_ => |v| return .{ .a = e.bool_const(v) },
             .str => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
             .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
