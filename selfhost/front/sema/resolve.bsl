@@ -989,7 +989,7 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     return x.tt().fixed(it, f as u32);
 }
 
-// #GpuTexture(T[, 维度])：纹理（T 是分量的类型，现在只认 f32；维度 0 = 2D（默认）、1 = 3D、2 = 2D 数组）；#GpuSampler()：采样器
+// #GpuTexture(T[, 维度])：纹理（T 是分量的类型：f32、i32、u32；整数的只能 gpu.load，不能采样；维度 0 = 2D（默认）、1 = 3D、2 = 2D 数组）；#GpuSampler()：采样器
 // （std.gpu 的 Texture2D(T) / Texture3D(T) / Texture2DArray(T) / Sampler）
 fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     if (b.args.len != 1 and b.args.len != 2) {
@@ -1005,8 +1005,9 @@ fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     const elem = resolve_type(x, b.args[0]);
     if (is_error(elem)) return elem;
-    if (!elem.is_float() or elem.data.float.bits() != 32) {
-        report(x, "S002", b.args[0].span, $"a texture's components are f32 for now, found {x.name(elem)}");
+    const ok = (elem.is_float() and elem.data.float.bits() == 32) or (elem.is_int() and elem.data.int.bits == 32);
+    if (!ok) {
+        report(x, "S002", b.args[0].span, $"a texture's components are f32, i32 or u32, found {x.name(elem)}");
         return x.error_t();
     }
     return x.tt().gpu_tex(elem, dim);

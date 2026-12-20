@@ -386,6 +386,14 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture_load.bsl --target=wgsl-webgpu --out-dir=basalt-out/tlw
           grep -q 'textureLoad(' "$(find basalt-out/tlw -name '*.wgsl' | head -1)"
           echo ok
+      - name: 整数纹理（u32 / i32，gpu.load）编成 SPIR-V、WGSL
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture_int.bsl --target=spirv-vulkan --out-dir=basalt-out/ti
+          [ "$(head -c4 "$(find basalt-out/ti -name '*.spv' | head -1)" | od -An -tx1 | tr -d ' ')" = "03022307" ]
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture_int.bsl --target=wgsl-webgpu --out-dir=basalt-out/tiw
+          grep -q 'texture_2d<u32>' "$(find basalt-out/tiw -name '*.wgsl' | head -1)"
+          grep -q 'texture_2d<i32>' "$(find basalt-out/tiw -name '*.wgsl' | head -1)"
+          echo ok
       - name: 图形着色器译成 WGSL，看顶点、片元入口都在
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/triangle.bsl --target=wgsl-webgpu --out-dir=basalt-out/wg

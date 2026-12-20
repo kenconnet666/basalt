@@ -677,7 +677,8 @@ pub const Emitter = struct {
             var tps = [_]?*llvm.Type{self.value_type(e)};
             // Dim（1 = 2D、2 = 3D）、Depth（2 = 未知）、Arrayed、MS、Sampled（1）、Format（0 = 未知）
             var ints = [_]u32{ if (g.dim == 1) 2 else 1, 2, if (g.dim == 2) 1 else 0, 0, 1, 0 };
-            const name = "spirv.Image";
+            // 有符号整数的纹理是 spirv.SignedImage（像素类型 i32，同 clang 的 HLSL 的 Texture2D<int>），无符号的和浮点的是 spirv.Image
+            const name = if (e.is_int() and e.data.int.is_signed) "spirv.SignedImage" else "spirv.Image";
             return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 6);
         }
         const name = "spirv.Sampler";

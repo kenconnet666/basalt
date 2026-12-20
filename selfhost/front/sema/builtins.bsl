@@ -601,6 +601,10 @@ fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Nod
         rep(b, "S002", args[0].span, $"the first argument of '#{name}' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
         return error_expr(b, s);
     }
+    if (!tex.ty.data.gpu_tex.elem.!.is_float()) {
+        rep(b, "S002", args[0].span, $"an integer texture can't be sampled (no filtering): read it with gpu.load(tex, coord, lod)");
+        return error_expr(b, s);
+    }
     const samp = expr(b, args[1], tt.gpu_tex(null, 0));
     // 坐标：2D 是 #Vector(2, f32)；3D、2D 数组是 #Vector(3, f32)（数组的第三个是层）
     const uv = expr(b, args[2], tt.vector(tt.float_t(.f32), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
@@ -611,8 +615,8 @@ fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Nod
     return intrinsic(b, vec4, s, .gpu_sample, &.{ tex, samp, uv });
 }
 
-// #gpu_load(tex, coord, lod)：按整数坐标取一个像素（不用采样器，不插值）：tex 是 gpu.Texture2D(f32) 这些、coord 是 #Vector(2, i32)
-//（3D 和 2D 数组是 #Vector(3, i32)，数组的第三个是层）、lod 是 i32；结果是 #Vector(4, f32)
+// #gpu_load(tex, coord, lod)：按整数坐标取一个像素（不用采样器，不插值）：tex 是 gpu.Texture2D(f32 / i32 / u32) 这些、coord 是 #Vector(2, i32)
+//（3D 和 2D 数组是 #Vector(3, i32)，数组的第三个是层）、lod 是 i32；结果是 #Vector(4, 纹理的分量类型)
 fn gpu_load_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
@@ -625,7 +629,7 @@ fn gpu_load_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const coord = expr(b, args[1], tt.vector(tt.int_t(32, true, false), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
     const lod = expr(b, args[2], tt.int_t(32, true, false));
-    return intrinsic(b, tt.vector(tt.float_t(.f32), 4, 0), s, .gpu_load, &.{ tex, coord, lod });
+    return intrinsic(b, tt.vector(tex.ty.data.gpu_tex.elem.!, 4, 0), s, .gpu_load, &.{ tex, coord, lod }); // 像素是纹理的分量类型（f32、i32、u32）的四元组
 }
 
 // 图形着色器的内建（std.gpu 包着它们）：#gpu_vertex_index() / #gpu_instance_index() 是 u32（@vertex 里），#gpu_frag_coord() 是 #Vector(4, f32)
@@ -1014,6 +1018,7 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
             .optional => |x| x,
             .error_union => |x| x.payload,
             .vector => |x| x.elem, // 向量、矩阵的分量
+            .gpu_tex => |g| g.elem, // 纹理的分量类型（采样器没有）
             else => null,
         };
         if (e == null) {
