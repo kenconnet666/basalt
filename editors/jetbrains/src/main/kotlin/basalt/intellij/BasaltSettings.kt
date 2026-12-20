@@ -1,4 +1,4 @@
-// 设置：basalt 可执行文件在哪、彩虹括号开不开。不填时按顺序找：项目里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH。
+// 设置：basalt 可执行文件在哪、彩虹括号开不开。不填时按顺序找：项目里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH → 上一次在别的项目里找到的。
 // Settings | Languages & Frameworks | basalt；改了立刻重启语言服务。
 package basalt.intellij
 
@@ -37,6 +37,7 @@ import java.nio.file.Path
 class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data()) {
     class Data : BaseState() {
         var executablePath by string()
+        var lastFound by string() // 最近一次在某个项目的构建输出里找到的 basalt：别的项目（比如用 basalt 写的库，自己没有编译器仓库）退到它
         var rainbowBrackets by property(true)
     }
 
@@ -59,9 +60,15 @@ class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data(
         // 只认 basalt 和 basalt-core 都在的：只有 basalt 的是自举以前的布局（12-12 以前），不认得现在的 std；
         // 正在重编的那个一时缺文件，也不退到另一个（调的人先看 rebuilding，等它编完）。2026-12-14 撞上过：debug 正在链时服务被重启，
         // 退到了 12-11 的 build/win-release/basalt.exe，整个文件报了几十个错
-        buildDirs(project).filter { complete(it) }.maxByOrNull { stamp(it) }?.let { return it.resolve(name) }
-        val path = System.getenv("PATH") ?: return null
-        return path.split(File.pathSeparatorChar).filter { it.isNotBlank() }.map { Path.of(it, name) }.firstOrNull { Files.isRegularFile(it) }
+        buildDirs(project).filter { complete(it) }.maxByOrNull { stamp(it) }?.let {
+            val found = it.resolve(name)
+            state.lastFound = found.toString()
+            return found
+        }
+        val path = System.getenv("PATH").orEmpty()
+        path.split(File.pathSeparatorChar).filter { it.isNotBlank() }.map { Path.of(it, name) }.firstOrNull { Files.isRegularFile(it) }?.let { return it }
+        // 都没有：用上一次在别的项目里找到的（同时开着几个 CLion 项目、库项目里没有编译器仓库时就是这种情况；2026-12-20 用户的截图）
+        return state.lastFound?.let { Path.of(it) }?.takeIf { Files.isRegularFile(it) }
     }
 
     /**
@@ -112,7 +119,7 @@ class BasaltConfigurable : BoundConfigurable("basalt") {
             textFieldWithBrowseButton(FileChooserDescriptorFactory.singleFile().withTitle("Select basalt Executable"))
                 .bindText(settings::executablePath)
                 .align(AlignX.FILL)
-                .comment("Runs <code>basalt lsp</code>. Empty: the project's build/&lt;preset&gt;/ output (release or debug, the newer), then PATH.")
+                .comment("Runs <code>basalt lsp</code>. Empty: the project's build/&lt;preset&gt;/ output (release or debug, the newer), then PATH, then the one last found in another project.")
         }
         row {
             checkBox("Rainbow brackets")
