@@ -23,7 +23,8 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
 const Cx = struct {
     b: *Body,
     span: ast.Span,
-    src: *ast.Node, // 数据源表达式（#TypeOf 用它取类型）
+    src: *ast.Node, // 数据源表达式
+    entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
     vars: []const []const u8,
     nodes: RawList(*ast.Node) = .{},
     params: RawList(*ast.Node) = .{},
@@ -86,8 +87,8 @@ const Cx = struct {
         return (self.nodes.items.len - 1) as u32;
     }
 
-    fn fail(self: *Cx, at: ast.Span, what: []const u8) void {
-        if (!self.failed) rep(self.b, "S002", at, $"this can't be translated to SQL: {what}");
+    fn fail(self: *Cx, at: ast.Span, what: fmt.Interp) void {
+        if (!self.failed) rep(self.b, "S012", at, what);
         self.failed = true;
     }
 
@@ -119,6 +120,26 @@ const Cx = struct {
         }
     }
 
+    // 一条字段链（u.a.b）的类型，沿路对着结构体的字段查名字：写错了编译期报错。关系（实体里的 relations 常量）的目标这里不展开，往下不再查；不知道类型给 null
+    fn chain_type(self: *Cx, n: *ast.Node) ?*Type {
+        switch (n.data) {
+            .ident => return self.entity,
+            .field => |f| {
+                const bt = self.chain_type(f.base) ?? return null;
+                if (bt.data == .struct_) {
+                    if (bt.data.struct_.field_index(f.name)) |i| {
+                        const ft = bt.data.struct_.fields.items[i].ty;
+                        return if (ft.data == .optional) ft.data.optional else ft;
+                    }
+                }
+                if (type_member(self.b.x.c.w, bt, "relations") != null) return null;
+                self.fail(f.name_span, $"'{tname(self.b, bt)}' has no field '{f.name}'");
+                return null;
+            },
+            else => return null,
+        }
+    }
+
     // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）
     fn param(self: *Cx, n: *ast.Node) u32 {
         self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
@@ -144,6 +165,7 @@ const Cx = struct {
         switch (n.data) {
             .ident => |name| return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))}),
             .field => |f| {
+                _ = self.chain_type(n);
                 const base = self.ser(f.base);
                 return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)) });
             },
@@ -186,7 +208,8 @@ const Cx = struct {
             },
             else => {},
         }
-        self.fail(n.span, n_text(self.b, n.span));
+        if (!self.failed) rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}");
+        self.failed = true;
         return 0;
     }
 };
@@ -214,6 +237,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var names = RawList([]const u8){};
     names.push(b.al(), first.name);
     var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names.to_owned_slice(b.al()) };
+    if (type_member(b.x.c.w, check(b, first.expr.!, null).ty, "Entity")) |m| cx.entity = m.ty;
     if (q.into != .none or q.group_key != null) {
         rep(b, "S002", q.into_span, $"a query on a SQL source is run with the source's adapter (e.g. 'sqlite.all(…)'): drop 'collect …' / 'group …'");
         return error_expr(b, n.span);
@@ -230,7 +254,10 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(id)), cx.item("desc", cx.mk(.{ .bool_lit = k.desc })) })));
                 }
             },
-            else => cx.fail(c.span, "this clause isn't supported on a SQL source yet (from, where, orderby, select)"),
+            else => {
+                rep(b, "S002", c.span, $"this clause isn't supported on a SQL source yet (from, where, orderby, select)");
+                cx.failed = true;
+            },
         }
     }
     const sel = q.select ?? {

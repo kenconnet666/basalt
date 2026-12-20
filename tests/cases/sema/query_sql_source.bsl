@@ -1,0 +1,33 @@
+// 查询在 SQL 数据源上的编译期检查（selfhost/front/sema/query_sql.bsl）：字段名对着实体查，翻不了的写法报错
+const Person = struct { id: i64, name: []const u8, age: ?i32 };
+
+fn Src(E: type) type {
+    return struct {
+        pub const Entity = E;
+        pub fn param(self: *const Src(E), v: $T) i64 {
+            _ = self;
+            return v as i64;
+        }
+        pub fn run_query(self: *const Src(E), tree: struct { nodes: []const u8 = &.{} }, params: []const i64, f: Fn(E) $R) R {
+            _ = self;
+            _ = tree;
+            _ = params;
+            _ = f;
+            return undefined;
+        }
+    };
+}
+
+fn helper(x: i64) i64 {
+    return x;
+}
+
+fn uses() void {
+    const people = Src(Person){};
+    const a = from p in people where p.agee > 3 select p; // #error(S012): 'Person' has no field 'agee'
+    const b = from p in people where helper(p.id) > 3 select p; // #error(S002): this can't be translated to SQL: helper(p.id)
+    const c = from p in people select p collect list(a); // #error(S002): a query on a SQL source is run with the source's adapter
+    _ = a;
+    _ = b;
+    _ = c;
+}
