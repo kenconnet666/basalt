@@ -1001,9 +1001,11 @@ fn tk_less(x: *const Tk, y: *const Tk) bool {
 pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Encoding) protocol.SemanticTokens {
     var toks = List(Tk).init(a); // 同一处只留先记的那个（泛型实例、贴进来的代码里同一处会记几次）
     defer toks.deinit();
+    const src = an.text_of(unit).bytes;
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
-        if (r.use.unit == unit) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
+        // @名字 的名字不着语义色：整个 @名字 留给词法的注解色（否则 @ 和名字两个颜色）
+        if (r.use.unit == unit and !(r.use.begin > 0 and src[r.use.begin - 1] == '@')) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
         if (r.decl.unit == unit and r.decl.end > r.decl.begin) toks.push(.{ .begin = r.decl.begin, .end = r.decl.end, .ty = token_type(r.kind), .mods = mods | m_declaration, .seq = toks.items.len as u32 });
     }
     // 没用到的声明（refs 里没有它）也着色
