@@ -1,0 +1,159 @@
+# 查询（LINQ）：内存查询和编译期翻成 SQL（2026-12-20 设计，待做）
+
+用户 2026-12-20 定：LINQ 参考 C# 的写法；**翻译不了的写法是编译错误**；范围变量保持 `from u in users`（不加隐含的 `it`）；
+`into` 的收集器改叫 `collect`（`select x into y` 只保留“继续查询”一个意思）。
+参考：C# 的查询表达式（语言规范 12.23）、用户自己的 TS 版 ORM `C:\Users\lionheart\IdeaProjects\easy-query-ts`（`docs/features`、`packages/test/test` 的 SQL 对照测试）。
+现状（已做完的内存部分）见 [syntax.md](syntax.md) 第 14 节；旧的 ORM 设想在 `C:\code\basalt-llvm\docs\orm.md`（类型推导那部分照旧有效）。
+
+## 1. 要什么
+
+| 要的 | 做法 |
+|---|---|
+| 一种写法，两种数据源 | 数据源是内存里的序列：展开成循环（不分配）；数据源是数据库的表：编译期翻成 SQL |
+| 写错在编译期报 | 列名、类型、翻译不了的调用，都是编译错误，带源码位置和原因 |
+| 同一条查询能拿内存数据测 | 内存和 SQL 的语义对齐（第 5 节：空值、比较、字符串函数） |
+| 不求全 | 写入、实体追踪、缓存、分库分表都不放进 LINQ（第 9 节） |
+
+## 2. 语法（和 C# 的对照）
+
+子句：`from`、`let`、`where`、`join … on … equals …`（内连接）、`orderby 键 [descending], …`、`group 值 by 键 [into g]`、`select 值 [into y]`、`collect 收集器`。
+都是上下文关键字（第 14 节的规则不变：只有表达式以 `from 名字 in` 开头才按查询解析）。`ascending` 是默认，不再作关键字。
+
+与现状相比的改动：
+
+1. **`collect` 取代 `into` 的收集器**：`… select x collect list(a)`、`collect sum`、`collect count`、`collect first`、`collect map(a)`、`collect set(a)`。
+   `into` 只剩“继续查询”：`select x into y` 和 `group … into g`（C# 同款）。范围变量叫 `count`、`sum` 不再撞车。迁移：`basalt fix` 批量改。
+2. **`group … by … into g` 可以继续写**（现在只能收尾）：
+   ```zig
+   from u in users
+       group u by u.city into g
+       where g.count() > 1                              // 内存：分组后再筛；SQL：HAVING count(*) > 1
+       orderby g.key
+       select .{ .city = g.key, .n = g.count(), .oldest = g.max(|x| => x.age) }
+       collect list(a)
+   ```
+   `g` 是 `Group(K, V)`：`g.key`；聚合方法 `count()`、`sum(f)`、`min(f)`、`max(f)`、`avg(f)`、`any(f)`、`all(f)`、`first(f)`；`from x in g` 能再遍历成员。
+3. **`where` 的条件可以是 `?bool`**：`null` 表示“没有这个条件”，写动态条件不用拼接：
+   `where if (min_age) |a| u.age >= a else null`。内存里 `null` 当 `true`；SQL 里按运行时有没有值挑片段（第 7 节）。
+4. 暂不做：`join … into g`（分组连接）和 `left join`——有导航（第 4 节）以后大多数联接写成 `u.company.name`；没外键的左连接以后再加 `left join` 子句。
+5. 不加 `skip` / `take` / `distinct` 子句：它们是计划对象和 `seq` 的方法（第 6 节）。聚合不用占关键字，只在 `collect` 后面认。
+
+## 3. 数据源：两类，按类型分
+
+| 类型 | 查询怎么处理 |
+|---|---|
+| 内存里能遍历的（数组、切片、`lo..hi`、`List`、带 `next()` 的迭代器、带 `iter()` 的容器） | 展开成循环，现在的实现（`selfhost/front/sema/query.bsl`） |
+| 提供 `translate` 的（数据库的表、视图） | 不展开，把整个查询的表达式树在编译期交给它 |
+
+```zig
+// 数据源类型提供（std.db 里的表就是）：comptime 收到整条查询，回一个计划类型；翻不了就 #compile_error
+pub fn translate(comptime q: #QueryExpr) type
+```
+
+翻译函数是库代码，不是编译器的一部分：SQLite、PG、MySQL 各自一份（方言就是数据源类型的一个参数，`Db(Postgres)`），
+共用 `std.db.sql` 里的渲染器和白名单。
+
+## 4. 实体和关系：结构体加编译期声明
+
+```zig
+pub const User = struct {
+    pub const table = "t_user";
+    @primary_key @generated id: i64,
+    name: []const u8,
+    age: ?i32,
+    company_id: ?i64,
+    pub const company = orm.one(Company, .{ .local = .company_id, .remote = .id });          // 外键可空 → 导航可空
+    pub const posts = orm.many(Post, .{ .local = .id, .remote = .user_id });
+    pub const big_posts = orm.many(Post, .{ .local = .id, .remote = .user_id }, .{ .where = |p| => p.amount > 100 }); // 固定条件
+    pub const roles = orm.many_to_many(Role, .{ .through = UserRole, .through_local = .user_id, .through_remote = .role_id });
+};
+```
+
+- `.local` / `.remote` 的类型是字段名枚举：写错是编译错误；类型对不上（`?i64` 对 `i32`）报“外键 company_id 是 ?i64，Company.id 是 i32”。
+- 复合外键写字段名数组；`orm.path(Menu, .{ .roles, .menus })` 经几个导航到目标（去重）。
+- 关系上的固定条件：多对一放进 `LEFT JOIN … ON`（不满足时导航为空、不过滤主表的行），一对多放进子查询（来自 easy-query-ts 的 `relation-filter` 测试）。
+
+查询里的使用（`from u in db.users` 的 `u` 是行引用，字段和导航都按类型检查）：
+
+| 写法 | SQL |
+|---|---|
+| `u.company.name` | `LEFT JOIN t_company t1 ON t1.id = t0.company_id`，同一个导航只 join 一次；结果 `?[]const u8` |
+| `u.posts.any(\|p\| => p.title.starts_with("orm"))` | `EXISTS (SELECT 1 FROM t_post … WHERE t2.user_id = t0.id AND …)` |
+| `u.posts.count()`、`.sum(f)`、`.min(f)`、`.max(f)`、`.avg(f)`、`.none(f)` | 相关的标量子查询；空集合 `count` 是 0、`sum` / `min` / `max` 是 `null`（返回 `?T`） |
+| `u.posts.where(f).count()`、`u.big_posts.count()` | 条件叠加在关系上 |
+| `from p in u.posts orderby p.id select .{ .title = p.title }` | 嵌套投影：一对多的列表（第 6 节） |
+
+- **同一个一对多导航上的几个聚合**，翻译器合成**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(amount) … GROUP BY user_id)`，不发一串相关子查询（easy-query-ts 的 `groupJoin`，由翻译器自动选，用户不用写）。
+- **子查询的边界**（照搬 easy-query-ts 的规则，翻译器因此简单）：`in (子查询)` 和标量子查询是**独立**的、不能引用外层的行；
+  要引用外层的一律用导航的 `any` / `count` / …。
+- **同一份导航在内存里也能用**：内存数据的 `User` 若有 `posts: []Post` 字段，`u.posts.any(…)` 是普通的 `seq` 方法，一条查询两边通用。
+
+## 5. 语义：内存和 SQL 对齐
+
+编译期在查询的表达式里，**可空值按 SQL 的规则传播**（只在查询里；普通代码照旧：可空要先判断）：
+
+| 写法 | 规则 |
+|---|---|
+| `u.company.name`，`company` 可空 | 结果 `?T`（`NULL` 传播） |
+| `u.age >= 18`，`age` 是 `?i32` | 允许；`age` 为 `null` 时结果是“未知”，`where` 里当 `false`。内存展开成 `age != null and age.? >= 18` |
+| `u.age == null`、`u.age != null` | `IS NULL` / `IS NOT NULL`（TS 版要求写 `isNull()`，我们 `== null` 本来就是可空的判断） |
+| `a and b`、`a or b`、`not a` | 三值逻辑照 SQL；内存里按同一张真值表展开 |
+| `x in [1, 2, 3]`、`x in 子查询` | `IN (…)`；空列表是常量 `1 = 0`（`not in` 空是 `1 = 1`） |
+| `s.starts_with(p)`、`ends_with`、`contains`、`like` | `LIKE ? ESCAPE '\'`，参数里的 `%` `_` `\` 转义，前后缀的 `%` 在渲染时加 |
+| `a ?? b` | `COALESCE(a, b)` |
+| `if c then a else b` | `CASE WHEN … THEN … ELSE … END` |
+| `+ - * /`、`%`、`abs`、`min` / `max`（两个值） | 算术；整数除是整数除；`decimal` 类型走数值文字（不经浮点） |
+| 字符串：`len`、`lower`、`upper`、`trim`、`substr`、拼接 | 白名单里的函数，方言不同的在渲染器里换（`LENGTH` / `LEN`） |
+| 时间：`year()`、`month()`、`day()`，日期加减 | 白名单；按方言渲染 |
+
+**白名单之外的一切都是编译错误**（用户 2026-12-20 定），报错带源码位置和原因，例如：
+
+```
+q.bsl:12:30: error[Q003]: this call can't be translated to SQL (sqlite): 'my_fn'
+    where u.age >= my_fn(u.name)
+                   ^^^^^^^^^^^^^
+  note: a query on a database table can call: (列出这个方言支持的函数)
+  note: the same query on an in-memory slice has no such limit
+```
+
+编译错误的目录（照 easy-query-ts 的类型负例测试，`types.check.ts`）：数字和字符串比较、`like` 用在非字符串、不存在的列、一对多导航直接取列、
+对非数值列 `sum`、从非日期取年份、字符串做算术、对没声明关系的类型用导航、参数类型不能绑定、方言不支持的写法（没有 `RETURNING` 等）。
+捕获的外层变量（`min_age`）变成绑定参数；类型不能绑定（切片的切片、指针）时报错。
+
+## 6. 查询值、计划对象、终结
+
+没有 `collect` 的查询是**值**：
+
+| 数据源 | 查询值 | 怎么用 |
+|---|---|---|
+| 内存 | 惰性序列（有栈的生成器；热的地方写 `for` 或 `collect` 展开成循环） | 现状，不变 |
+| 数据库 | `Plan(Row)`：SQL 文本和参数个数是编译期常量；运行时只填参数 | `.take(n)`、`.skip(n)`、`.distinct()`、`.to_list(io, a)`、`.first(io)`、`.count(io)`、`.to_page(io, a, page, size)`（带总数）、`.stream(io)` |
+
+- `collect list(a)` 对数据库是 `Plan(Row).to_list`（需要 `io`：`collect list(io, a)`）；内存里 `collect` 的聚合展开成循环里的累加。
+- `skip` / `take` 在内存里是 `seq` 的方法，在数据库里是 `OFFSET` / `LIMIT`：同名，**不加关键字**。
+- `prepare` 不需要：SQL 本来就是常量。
+- **嵌套投影**：`select .{ .name = u.name, .posts = from p in u.posts select … }` 在编译期定好计划：主查询一条，一对多的子列表再发**一条**按 `IN (父键…)` 的查询拼回（避免 N+1）；
+  方言支持 JSON 聚合时翻译器可以选一条语句的做法。结果类型是 `.{ name, posts: []struct{…} }`，不用写 DTO。
+- **形状推导**：`select .{ … }` 是没写类型的结构体，字段类型由表达式推出，可空沿导航传递。
+
+## 7. 动态条件和参数
+
+`where` 里 `?bool` 的条件是运行时才知道有没有：翻译器把 `WHERE` 拆成片段，每个可选条件一个标志位；
+运行时只按标志拼已经渲染好的片段（常量字符串的连接，没有逐字符的构造），参数按同一个顺序绑定。
+同一条语句的组合数有上限（超过 8 个可选条件报错，让用户拆查询）。
+
+## 8. 分批做
+
+| 批 | 内容 | 验证 |
+|---|---|---|
+| 1 | 内存侧：`collect`（取代 `into` 的收集器，`basalt fix` 迁移）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl` 补；`basalt fix` 的迁移用例 |
+| 2 | `#QueryExpr`：编译器把查询的表达式树（带位置、类型）编译期交给 `translate`；`orm.one / many` 声明 | sema 用例：树的形状、错误位置 |
+| 3 | `std.db`：SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定），SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
+| 4 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
+| 5 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
+| 后续 | 写入（`insert` / `update` / `delete` / `save` 一棵树）、拦截器（租户、逻辑删除）、`validators(Entity)`、DDL 与迁移快照——都不是 LINQ，是 `std.db` 的方法 API | |
+
+## 9. 不做
+
+实体追踪和工作单元（easy-query-ts 也明确不做）；运行时拼 SQL 的字符串构建器（SQL 是编译期常量）；翻译不了时悄悄退回内存里过滤；
+LINQ 里的写入；`join … into g`、`left join`（第 2 节，导航够用以后再说）。
