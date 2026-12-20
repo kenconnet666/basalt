@@ -31,4 +31,10 @@
       <option name="FOREGROUND" value="bd63c5"/>
     </value>
   </option>
+  <!-- 模块里的 const（C++ 的全局变量 / 常量）：ReSharper.CPP_GLOBAL_VARIABLE_IDENTIFIER -->
+  <option name="BASALT_CONSTANT">
+    <value>
+      <option name="FOREGROUND" value="bdb76b"/>
+    </value>
+  </option>
 </list>

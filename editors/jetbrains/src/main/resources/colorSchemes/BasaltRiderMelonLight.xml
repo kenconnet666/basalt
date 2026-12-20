@@ -50,6 +50,13 @@
       <option name="FOREGROUND" value="0F54D6"/>
     </value>
   </option>
+  <!-- 模块里的 const（C++ 的全局变量 / 常量）：ReSharper.CPP_GLOBAL_VARIABLE_IDENTIFIER -->
+  <option name="BASALT_CONSTANT">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="1B6600"/>
+    </value>
+  </option>
   <!-- 类型参数 T（C++ 模板的类型参数、C# 的类型参数）：ReSharper.TYPE_PARAMETER_IDENTIFIER -->
   <option name="BASALT_TYPE_PARAMETER">
     <value>

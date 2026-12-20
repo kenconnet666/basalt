@@ -24,6 +24,7 @@ MAPPING = {
     'BASALT_INTERPOLATION': ['ReSharper.FORMAT_STRING_ITEM'],
     'BASALT_FORMAT_SPEC': ['ReSharper.FORMAT_STRING_ITEM'],
     'BASALT_BUILTIN': ['ReSharper.CPP_PREPROCESSOR_MACRO_IDENTIFIER'],
+    'BASALT_CONSTANT': ['ReSharper.CPP_GLOBAL_VARIABLE_IDENTIFIER', 'ReSharper.CONSTANT_IDENTIFIER'],
     'BASALT_TYPE_PARAMETER': ['ReSharper.CPP_TEMPLATE_TYPE_PARAMETER_IDENTIFIER', 'ReSharper.TYPE_PARAMETER_IDENTIFIER'],
 }
 
@@ -35,6 +36,7 @@ WHAT = {
     'BASALT_INTERPOLATION': '插值字符串的 {…}（C# 的格式项）',
     'BASALT_FORMAT_SPEC': '插值里的格式（C# 的格式项）',
     'BASALT_BUILTIN': '#内建（C++ 的宏）',
+    'BASALT_CONSTANT': '模块里的 const（C++ 的全局变量 / 常量）',
     'BASALT_TYPE_PARAMETER': '类型参数 T（C++ 模板的类型参数、C# 的类型参数）',
 }
 
