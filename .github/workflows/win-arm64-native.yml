@@ -28,6 +28,23 @@ jobs:
       - name: 构建 ARM64 原生的编译器
         shell: pwsh
         run: .\build.ps1 -Arm64
+      - name: 失败时的诊断：构建目录的 DLL、它们的导入表、LoadLibrary 的结果
+        if: failure()
+        shell: pwsh
+        run: |
+          $b = 'build\win-arm64-debug'
+          Get-ChildItem $b -Filter *.dll | Select-Object Name, Length
+          $tc = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\basalt-llvm-23.1.7-2-aarch64\bin'
+          foreach ($d in 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll', 'basalt.dll') {
+            "== $d"
+            & "$tc\llvm-objdump.exe" -p "$b\$d" | Select-String 'DLL Name|file format'
+          }
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class L { [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string p); }'
+          foreach ($d in 'libunwind.dll', 'libc++.dll', 'libLLVM-23.dll') {
+            $r = [L]::LoadLibraryW((Resolve-Path "$b\$d").Path)
+            '{0}: handle={1} error={2}' -f $d, $r, [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+          }
+          'arch: ' + [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
       - name: 原生跑用例
         shell: pwsh
         run: |
