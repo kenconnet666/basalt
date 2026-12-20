@@ -395,14 +395,12 @@ jobs:
 
   # Windows ARM64（plan.md “其他操作系统和 CPU 架构”一行）：编译器和工具链照旧是 x64 的（Windows 11 ARM 上靠模拟跑），
   # 用例按 aarch64-windows 交叉编（llvm-mingw 带着 aarch64 的 sysroot）、在这台机器上原生地跑。移植中：不挡 CI
+  # Windows ARM64（plan.md “其他操作系统和 CPU 架构”一行）：**ARM64 原生的 basalt**（2026-12-20 换的，用户定）：薄层用 aarch64 的工具链包编，
+  # x64 的种子（经模拟跑）交叉出 ARM64 的第一级，第一级在这台机器上原生地再编自己、原生跑用例。
+  # 原来“x64 编译器经模拟跑”的做法留在手动的 win-arm64-emulated.yml
   windows-arm64:
     runs-on: windows-11-arm
     timeout-minutes: 240
-    continue-on-error: true
-    # x64 的 basalt 在这里经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃，退出码是崩溃处理的 102、工作其实做完了
-    # （2026-12-14 量过：关掉以后是 0）。build.ps1 在 ARM64 的宿主上自己关；后面直接跑 basalt-core 的步骤也要
-    env:
-      MIMALLOC_DISABLE_REDIRECT: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 26（LTS；table64 在 Node 22 不认）
@@ -410,29 +408,32 @@ jobs:
           node-version: 26
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
-      - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
+      - name: 缓存下载好的工具链包
         uses: actions/cache@v6
         with:
           path: ~\AppData\Local\basalt\toolchain\downloads
-          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain/toolchain.ps1') }}
-      - name: 下载工具链包（toolchain.ps1 只认本地的包；缓存里没有时从 fork 的 release 取）
+          key: toolchain-windows-both-${{ hashFiles('tools/toolchain/toolchain.ps1') }}
+      - name: 下载工具链包（x64：种子要它的 DLL、build.ps1 总装；aarch64：薄层和原生的编译器用）
         shell: pwsh
         run: |
-          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), '[$]Package = ''([^'']+)''').Groups[1].Value
           $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          if (-not (Test-Path "$dir\$pkg.zip")) {
-            Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
+          foreach ($pkg in 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64', 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-aarch64') {
+            if (-not (Test-Path "$dir\$pkg.zip")) {
+              Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
+            }
           }
-      - name: 构建编译器（x64）
+      - name: 装 aarch64 的工具链包
         shell: pwsh
-        run: .\build.ps1
-      - name: 用例按 aarch64-windows 编、在这台机器上跑
+        run: .\tools\toolchain\toolchain.ps1 -Arch aarch64
+      - name: 构建 ARM64 原生的编译器
+        shell: pwsh
+        run: .\build.ps1 -Arm64
+      - name: 原生跑用例
         shell: pwsh
         run: |
-          .\build\win-debug\basalt-core.exe test-cases --target=aarch64-windows | Where-Object { $_ -notmatch '^ok ' }
+          .\build\win-arm64-debug\basalt-core.exe test-cases | Where-Object { $_ -notmatch '^ok ' }
           $code = $LASTEXITCODE
-          # 用例都过了、进程却不是 0 退出时（x64 的编译器在 ARM64 上经模拟跑）看得出是什么：负的是 Windows 的异常码
           if ($code) { 'test-cases exited with {0} (0x{0:X8})' -f $code; exit 1 }
 
   # macOS（Apple Silicon）的探路（用户 2026-12-13 定：交叉编到 macOS 不现实，开 PR 靠这里的 CI 做兼容）。
