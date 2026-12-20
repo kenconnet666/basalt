@@ -5,7 +5,7 @@ S3=math.sqrt(3)
 def P(pts): return ' '.join('%.2f,%.2f'%q for q in pts)
 def prism(cx,cy,r,h,c,line='#14161a',lw=1.2):
     """六棱柱（等轴测）：(cx,cy) 是底面中心，h 是高；c = (顶, 左, 前, 右) 四个面的颜色"""
-    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.5) for a in range(0,360,60)]
+    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.88) for a in range(0,360,60)]
     b=hexv(cy); t=hexv(cy-h)
     o=[]
     # 下半的三个侧面：0-60 右、60-120 前、120-180 左（屏幕 y 向下）
@@ -41,7 +41,7 @@ def mark(size,grains=True,rock=ROCK,line='#14161a',defs=True,detail=True):
         o+=g; tops.append((x*u,(y+16-h)*u))
     if grains:
         ax,ay=tops[0]
-        o+=grain(ax-8*u,ay-2*u,12*u); o+=grain(ax+18*u,ay+4*u,8.4*u); o+=grain(ax-27*u,ay+5*u,6*u); o+=grain(ax+5*u,ay+11*u,4.4*u); o+=grain(ax+30*u,ay-5*u,3.6*u)
+        o+=grain(ax-8*u,ay-2*u,12*u); o+=grain(ax+18*u,ay+6*u,8.4*u); o+=grain(ax-27*u,ay+7*u,6*u); o+=grain(ax+5*u,ay+15*u,4.4*u); o+=grain(ax+30*u,ay-5*u,3.6*u)
     return ''.join(d)+'\n  '+'\n  '.join(o)
 def svg(size,body,w=None,title='basalt'):
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w or size}" height="{size}" viewBox="0 0 {w or size} {size}">\n  <title>{title}</title>\n  {body}\n</svg>\n'

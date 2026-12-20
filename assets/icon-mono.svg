@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">
   <title>basalt</title>
   
-  <polygon points="3.72,8.53 0.44,5.69 0.44,8.31 3.72,11.15" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="10.28,8.53 3.72,8.53 3.72,11.15 10.28,11.15" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="13.56,5.69 10.28,8.53 10.28,11.15 13.56,8.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="13.56,5.69 10.28,8.53 3.72,8.53 0.44,5.69 3.72,2.85 10.28,2.85" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="3.72,10.69 0.44,5.69 0.44,8.31 3.72,13.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="10.28,10.69 3.72,10.69 3.72,13.31 10.28,13.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="13.56,5.69 10.28,10.69 10.28,13.31 13.56,8.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="13.56,5.69 10.28,10.69 3.72,10.69 0.44,5.69 3.72,0.69 10.28,0.69" fill="#6E6E6E" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
 </svg>
