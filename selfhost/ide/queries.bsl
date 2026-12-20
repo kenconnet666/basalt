@@ -192,6 +192,10 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
         self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
         of_type = r.of_type;
+        if (r.kind == .field or r.kind == .param or r.kind == .local or r.kind == .constant or r.kind == .variable) {
+            // 字段、参数、变量：悬停写着的类型（?Allocator、[]const u8）就是声明那一行里写的，名字（Allocator）也要能点过去
+            if (an.known(r.decl) and r.decl.end > r.decl.begin) regions.push(a, decl_line_region(an, r.decl));
+        }
         if (r.kind == .function or r.kind == .method) {
             if (fn_named_at(an, a, r.decl)) |n| {
                 text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
@@ -241,6 +245,14 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
     hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, self, enc);
     return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } }, .range = an.range(at, enc) };
+}
+
+// 声明的名字起、到这一行末尾（名字后面写的类型在里面）
+fn decl_line_region(an: *const Analysis, decl: Span) Span {
+    const text = an.text_of(decl.unit).bytes;
+    var e = decl.end;
+    while (e < text.len and text[e] != '\n') e += 1;
+    return .{ .unit = decl.unit, .begin = decl.begin, .end = e };
 }
 
 // 悬停的文字里写到的名字：Markdown 的链接引用定义（渲染时不显示，VS Code 照旧），[名字]: 去处 "种类 修饰…"。
