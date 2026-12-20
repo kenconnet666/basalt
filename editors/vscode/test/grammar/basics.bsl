@@ -158,7 +158,7 @@ fuzz "parse" |data| {}
 pub const Shape = interface { fn area(self: Self) u32; };
 //                ^^^^^^^^^ storage.type.basalt
 
-const n = from u in users where u.age >= 18 select u into count;
+const n = from u in users where u.age >= 18 select u collect count;
 //        ^^^^ keyword.other.query.basalt
 //               ^^ keyword.other.query.basalt
 //                        ^^^^^ keyword.other.query.basalt

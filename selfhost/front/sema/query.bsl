@@ -1,8 +1,8 @@
 //*
 查询写法（syntax.md 第 14 节，同 C++ 的 check/query.cpp）：整个查询展开成循环——from / join 是一层循环，where 是 if，
 let / select … into y 是局部变量；for y in (查询) 的体放在最里层（break 跳出整个、continue 到最里层的下一个）；
-into list(a) 收进 List（出错时放掉收了的、交出错误）；orderby 先把当时的范围变量收成记录、用 std.core.sort.sort_by 排好（稳定）
-再接着查；group … by … into map(a) 收成 HashMap(K, RawList(V))；聚合（into count / sum / min …）展开成循环里的累加；
+collect list(a) 收进 List（出错时放掉收了的、交出错误）；orderby 先把当时的范围变量收成记录、用 std.core.sort.sort_by 排好（稳定）
+再接着查；group … by … collect map(a) 收成 HashMap(K, RawList(V))；聚合（collect count / sum / min …）展开成循环里的累加；
 不收的查询当值是一个惰性的序列（std.core.co 的有栈生成器）。
 *//
 
@@ -221,7 +221,16 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
             });
         },
         .where => {
-            const cond = expr(b, c.expr.!, tt.bool_t);
+            // 条件是 bool，或者 ?bool：null 表示“没有这个条件”（动态条件不用拼接：where if (min_age) |a| u.age >= a else null）
+            var cond = check(b, c.expr.!, null);
+            if (cond.ty.data == .optional and cond.ty.data.optional == tt.bool_t) {
+                const h = hoist(b, cond, out, "__where");
+                const none = mk(b, tt.bool_t, c.span, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, c.span, .{ .opt_has = h }) } });
+                const value = mk(b, tt.bool_t, c.span, .{ .opt_value = .{ .opt = h, .checked = false } });
+                cond = mk(b, tt.bool_t, c.span, .{ .logical = .{ .lhs = none, .rhs = value, .is_and = false } });
+            } else {
+                cond = coerce(b, cond, tt.bool_t);
+            }
             const then = new_block(b, c.span);
             query_clauses(b, r, i + 1, last, then);
             out.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond, .then = st(b, c.span, .{ .block = then }), .otherwise = null } }));
@@ -241,7 +250,7 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
             r.vars.items = r.vars.items[0..nvars];
             b.pop_scope();
         },
-        .orderby => rep(b, "S002", c.span, $"'orderby' collects and sorts first: end the query with 'into list(a)'"),
+        .orderby => rep(b, "S002", c.span, $"'orderby' collects and sorts first: end the query with 'collect list(a)'"),
     }
 }
 
@@ -252,7 +261,7 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
         return null;
     }
     if (q.group_key != null) {
-        rep(b, "S002", q.select_span, $"'group … by …' ends the query with 'into map(a)'");
+        rep(b, "S002", q.select_span, $"'group … by …' ends the query with 'collect map(a)'");
         return null;
     }
     if (f.captures.len > 1) {
@@ -284,14 +293,14 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
     return st(b, n.span, .{ .while_ = all });
 }
 
-// 查询当值：into list(a) / set(a) / group … into map(a)，或者聚合；没有 into 的是惰性的序列
+// 查询当值：collect list(a) / set(a) / group … collect map(a)，或者聚合；没有 into 的是惰性的序列
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     switch (q.into) {
         .count, .sum, .min, .max, .first, .last, .any, .all, .avg => {
             if (q.group_key != null) {
-                rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
+                rep(b, "S002", q.into_span, $"'group … by …' collects with 'collect map(a)'");
                 return error_expr(b, n.span);
             }
             return query_aggregate(b, n, q);
@@ -300,11 +309,11 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         else => {},
     }
     if (q.group_key != null and q.into != .map) {
-        rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
+        rep(b, "S002", q.into_span, $"'group … by …' collects with 'collect map(a)'");
         return error_expr(b, n.span);
     }
     if (q.group_key == null and q.into == .map) {
-        rep(b, "S002", q.into_span, $"'into map(a)' collects groups: write 'group e by key into map(a)'");
+        rep(b, "S002", q.into_span, $"'collect map(a)' collects groups: write 'group e by key collect map(a)'");
         return error_expr(b, n.span);
     }
     return query_collect(b, n, q);
@@ -316,7 +325,7 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
 fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
     if (q.group_key != null) {
-        rep(b, "S002", q.select_span, $"'group … by …' ends the query with 'into map(a)'");
+        rep(b, "S002", q.select_span, $"'group … by …' ends the query with 'collect map(a)'");
         return error_expr(b, s);
     }
     const outer_fn = b.func;
@@ -397,14 +406,14 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     return std_call(b, "std.core.co", "generator", "std.core.co", &.{hir.Value{ .ty = item }}, &.{ null, opts, fp, tup }, s) ?? error_expr(b, s);
 }
 
-// 聚合（into count / sum / min / max / first / last / any / all / avg，syntax.md 第 14.1 节）：不分配，展开成循环里的累加；
+// 聚合（collect count / sum / min / max / first / last / any / all / avg，syntax.md 第 14.1 节）：不分配，展开成循环里的累加；
 // min / max / first / last / avg 的结果是 ?T（没有元素时是 null）；first / any / all 知道结果就跳出
 fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
     for c in q.clauses {
         if (c.kind == .orderby) {
-            rep(b, "S002", c.span, $"'orderby' collects and sorts first: it goes with 'into list(a)'");
+            rep(b, "S002", c.span, $"'orderby' collects and sorts first: it goes with 'collect list(a)'");
             return error_expr(b, s);
         }
     }
@@ -426,7 +435,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             .sum => {
                 const x = v.!;
                 if (!x.ty.is_numeric()) {
-                    rep(b, "S002", q.select.!.span, $"'into sum' adds numbers, found {tname(b, x.ty)}");
+                    rep(b, "S002", q.select.!.span, $"'collect sum' adds numbers, found {tname(b, x.ty)}");
                     return;
                 }
                 if (acc == null) acc = agg_start(b, pre, x.ty, zero_of(b, x.ty, s), s);
@@ -435,7 +444,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             .avg => {
                 const x = v.!;
                 if (!x.ty.is_numeric()) {
-                    rep(b, "S002", q.select.!.span, $"'into avg' averages numbers, found {tname(b, x.ty)}");
+                    rep(b, "S002", q.select.!.span, $"'collect avg' averages numbers, found {tname(b, x.ty)}");
                     return;
                 }
                 const f64t = tt.f64_t();
@@ -478,7 +487,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 const cur = mk(b, x0.ty, s, .{ .opt_value = .{ .opt = local_ref(b, acc.!, s), .checked = false } });
                 const better = (if (q.into == .min) value_lt(b, x, cur, s) else value_lt(b, cur, x, s));
                 if (better == null) {
-                    rep(b, "S012", q.select.!.span, $"{tname(b, x0.ty)} has no 'operator<' ('into min' / 'into max' compare with <)");
+                    rep(b, "S012", q.select.!.span, $"{tname(b, x0.ty)} has no 'operator<' ('collect min' / 'collect max' compare with <)");
                     return;
                 }
                 const empty = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, acc.!, s) }) } });
@@ -517,7 +526,7 @@ fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, s: ast.Span) void {
     if (!is_err(c.ty)) into.stmts.push(b.al(), st(b, s, .{ .expr = c }));
 }
 
-// into list(a) / set(a) / group … by … into map(a)：收进 std 的容器（RawList(T) / Set(T) / HashMap(K, RawList(V))，
+// collect list(a) / set(a) / group … by … collect map(a)：收进 std 的容器（RawList(T) / Set(T) / HashMap(K, RawList(V))，
 // 分配失败停下，同 push）；
 // orderby 前面的子句展开时把范围变量收成记录（push 进临时的 List），排好以后一个个记录接着查后面的
 fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
@@ -529,7 +538,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const a = if (q.alloc) |x| check(b, x, null) else error_expr(b, s);
     if (is_err(a.ty)) return error_expr(b, s);
     if (ai == null or a.ty != ai) {
-        rep(b, "S002", q.alloc.!.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
+        rep(b, "S002", q.alloc.!.span, $"'collect list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
     const pre = new_block(b, s);
@@ -570,7 +579,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
         const v = query_select(b, q);
         if (is_err(v.ty)) return;
-        const set = q.into == .set; // into set(a)：Set(T)，重复的只留一个
+        const set = q.into == .set; // collect set(a)：Set(T)，重复的只留一个
         if (coll == null) {
             const lt = (if (set) std_instance(b, "std.core.collections.hash_map", "Set", &.{v.ty}, s) else std_instance(b, "std.core.collections.list", "RawList", &.{v.ty}, s)) ?? return;
             coll = coll_start(b, pre, lt, s);

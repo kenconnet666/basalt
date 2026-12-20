@@ -1490,16 +1490,8 @@ const Parser = struct {
         return item;
     }
 
-    // 下一个词是不是查询的子句（into 后面的名字后面跟着子句时是续接，不是聚合）
-    fn clause_next(self: *const Parser) bool {
-        for w in ([_][]const u8{ "from", "let", "where", "join", "orderby", "select", "group" }) {
-            if (self.is_ident_at(1, w)) return true;
-        }
-        return false;
-    }
-
-    // into list(a) / map(a) / set(a) / count / sum / …
-    fn into_target(self: *Parser, q: *Query) bool {
+    // collect list(a) / map(a) / set(a) / count / sum / …（2026-12-20：收集器改用 collect；into 只剩“继续查询”）
+    fn collect_target(self: *Parser, q: *Query) bool {
         q.into_span = self.cur_span();
         const what = self.cur_text();
         if ((what == "list" or what == "map" or what == "set") and self.peek(1) == .l_paren) {
@@ -1507,17 +1499,32 @@ const Parser = struct {
             _ = self.advance();
             const alloc_args = self.args();
             q.alloc = if (alloc_args.len == 0) null else alloc_args[0];
-            if (alloc_args.len != 1) self.error_at(q.into_span, "'into list(a)' / 'into map(a)' / 'into set(a)' takes the allocator");
+            if (alloc_args.len != 1) self.error_at(q.into_span, "'collect list(a)' / 'collect map(a)' / 'collect set(a)' takes the allocator");
             return true;
         }
         const aggs = [_]Into{ .count, .sum, .min, .max, .first, .last, .any, .all, .avg };
-        if (self.cur() == .identifier and !self.clause_next()) {
+        if (self.cur() == .identifier) {
             for k in aggs {
                 if (what == #tag_name(k)) {
                     q.into = k;
                     _ = self.advance();
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    // 旧写法 into list(a) / into sum：into 只继续查询（select x into y）；收集写 collect。认出来、报一条带改法的错、照新写法接着解析
+    fn into_collector_moved(self: *Parser) bool {
+        const what = self.cur_text();
+        const collectors = [_][]const u8{ "list", "map", "set", "count", "sum", "min", "max", "first", "last", "any", "all", "avg" };
+        for k in collectors {
+            if (what == k) {
+                const paren = (k == "list" or k == "map" or k == "set");
+                if (paren and self.peek(1) != .l_paren) return false;
+                if (!paren and (self.is_ident_at(1, "from") or self.is_ident_at(1, "let") or self.is_ident_at(1, "where") or self.is_ident_at(1, "join") or self.is_ident_at(1, "orderby") or self.is_ident_at(1, "select") or self.is_ident_at(1, "group"))) return false; // into sum where …：范围变量叫 sum 的续接（现在也是续接）
+                return true;
             }
         }
         return false;
@@ -1575,9 +1582,16 @@ const Parser = struct {
                 q.select_span = self.cur_span();
                 self.keyword();
                 const e = self.expr(0);
-                if (self.is_ident("into")) {
+                if (self.is_ident("collect")) {
                     self.keyword();
-                    if (self.into_target(q)) {
+                    if (!self.collect_target(q)) _ = self.error_expected("a collector (list(a), map(a), set(a), count, sum, min, max, first, last, any, all, avg)");
+                    q.select = e;
+                    break;
+                } else if (self.is_ident("into")) {
+                    self.keyword();
+                    if (self.into_collector_moved()) {
+                        self.error_at(self.cur_span(), "'into' continues the query ('select x into y'); collect with 'collect list(a)' / 'collect sum' …");
+                        _ = self.collect_target(q);
                         q.select = e;
                         break;
                     }
@@ -1594,9 +1608,17 @@ const Parser = struct {
                 q.select = self.expr(0);
                 if (!self.is_ident("by")) _ = self.error_expected("'by'") else self.keyword();
                 q.group_key = self.expr(0);
-                if (self.is_ident("into")) {
+                if (self.is_ident("collect")) {
                     self.keyword();
-                    if (!self.into_target(q)) _ = self.error_expected("'map(a)'");
+                    if (!self.collect_target(q)) _ = self.error_expected("'map(a)'");
+                } else if (self.is_ident("into")) {
+                    self.keyword();
+                    if (self.into_collector_moved()) {
+                        self.error_at(self.cur_span(), "'into' continues the query; collect the groups with 'collect map(a)'");
+                        _ = self.collect_target(q);
+                    } else {
+                        _ = self.error_expected("'collect map(a)' (a group can't continue the query yet)");
+                    }
                 }
                 break;
             } else {

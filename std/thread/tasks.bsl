@@ -568,7 +568,7 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
 // 自己的一份（body 收这一块的范围和那一份的指针，块里照常写查询），全部做完按块的先后 merge 进结果——结果是确定的，收集的保序。
 // init 要是“单位元”（求和的 0、空的 List）：它既是每块的起点、也是结果的起点。body、merge 写在括号里的 lambda（body 交给别的线程）
 //     const total = tasks.parallel_reduce(pool, xs.len, .{}, 0 as u64, |r, acc| => {
-//         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x into sum;
+//         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x collect sum;
 //     }, |acc, part| => {
 //         acc.* += part;
 //     });
