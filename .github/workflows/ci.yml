@@ -331,7 +331,6 @@ jobs:
           for k in scale_add reverse_tiles axpy step histogram; do readelf -s "$co" | grep -q " $k.kd$"; done
       - name: 宿主经 HIP 下发的程序（std.gpu 的 HipDevice）：#gpu_module 按 amdgcn-amdhsa 编、整个程序编得过（没有 AMD 的卡，不跑）
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/amdgpu/hip_dispatch.bsl --out-dir=basalt-out/amd-host
-          echo "ok $co"
       - name: 图形着色器编成 SPIR-V（顶点、片元），看魔数（spirv-val 在本机跑：tests/spirv/triangle.bsl）
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/triangle.bsl --target=spirv-vulkan --out-dir=basalt-out/spv

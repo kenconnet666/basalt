@@ -3,7 +3,7 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{index_expr, index_member, index_builtin, index_callee, index_untyped_global, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -373,6 +373,7 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
     if (t == null) return error_expr(b, span); // 只解析声明（不查函数体、初值）时没写类型的是空的
     if (t.is_untyped()) { // 没定类型的常量总带着算好的初值
         const init = g.init.!;
+        index_untyped_global(b, span, g);
         return mk(b, init.ty, span, init.data);
     }
     return mk(b, t, span, .{ .global = g });
