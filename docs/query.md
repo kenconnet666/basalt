@@ -197,6 +197,43 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 - **值对象**（easy-query-ts 的 `embed`）：结构体里的结构体字段就是值对象，列名默认带字段名前缀（`address_city`），`@prefix("geo_")` 换；全可空时整个可省。
 - 树（`toTree`、递归 CTE）：库函数。
 
+## 6.3 联接和各种查询的写法（2026-12-20）
+
+**选择原则**：有关系声明就用导航（隐式 `LEFT JOIN` / `EXISTS`）；没有外键、或要把一对多展平成“父子对”时才写显式 `join`。
+
+| 联接 | 写法 | 范围变量的类型 | SQL |
+|---|---|---|---|
+| 内连接 | `join o in orders on u.id equals o.user_id` | `o: Order` | `INNER JOIN` |
+| 左连接 | `left join o in orders on …` | **`o: ?Order`** | `LEFT JOIN`；内存里没匹配就给 `null` |
+| 右连接 | `right join o in orders on …`（此前的范围变量变 `?T`） | `u: ?User` | `RIGHT JOIN` |
+| 全连接 | `full join`（两边都 `?T`；方言不支持时编译错误） | | `FULL JOIN` |
+| 交叉连接 | 两个 `from` | 都非空 | `CROSS JOIN`，条件写 `where` |
+| 自连接 | 同一个表两个名字：`from c in depts join p in depts on c.parent_id equals p.id` | | 两个别名 |
+| 多键 | `on .{ u.tenant, u.id } equals .{ o.tenant, o.user_id }` | | `ON … AND …` |
+| 非等值 / 任意条件 | `join o in orders on o.created_at >= u.joined_at`（`on` 后面是 `bool`，不写 `equals`） | | 原样进 `ON`；内存里是循环加条件 |
+
+- `ON` 必须有条件：条件全被 `?bool` 跳过时是编译错误（免得悄悄变成笛卡尔积，来自 easy-query-ts 的 `joins` 文档）。
+- 关系上的固定条件（`big_posts`）进 `ON`，`left join` 因此不会丢主表的行。联接以后导航照样能用（`o.user.name`）。
+- **分组连接**：`join o in orders on u.id equals o.user_id into g`，`g` 是这个键下的一组（`count` / `sum(f)` / `min` / `max` / `avg` / `any` / `all` / `first`，也能再遍历）；
+  几个聚合共用**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(total) … GROUP BY user_id)`（easy-query-ts 的 `groupJoin`），不膨胀行数、不发一串相关子查询；
+  没有订单的用户 `count` 是 0、`sum` 是 `null`。有关系声明时 `u.orders.count()` 与它等价，翻译器选同一种做法；分组连接给**没声明外键**的关系用。
+  要“每个订单一行的左连接”写 `left join`，不学 C# 的 `into g` 加 `DefaultIfEmpty()`。内存里按键建哈希表。
+
+| 查询 | 写法 | SQL |
+|---|---|---|
+| 排序、分页、去重 | 查询值（计划对象）接 `.take(n).skip(m)`、`.distinct()`、`.to_page(io, a, page, size)` | `ORDER BY … LIMIT n OFFSET m`；`to_page` 另发 `COUNT(*)` 拿总数 |
+| 分组加 HAVING | `group o by o.user_id into g where g.count() > 3 orderby … select .{ … }` | `GROUP BY … HAVING … ORDER BY …` |
+| IN 子查询（独立，不能引用外层） | `where u.id in (from p in posts select p.user_id)` | `IN (SELECT …)` |
+| EXISTS / NOT EXISTS | 导航：`u.posts.any(f)`、`u.posts.none()` | `EXISTS` / `NOT EXISTS` |
+| 标量子查询 | `select p.amount collect avg` 先算成一个值，作为绑定参数；翻译器认出来时内联成标量子查询 | |
+| 联合 | `q1.union(q2)`、`.union_all`：两边按列名对齐，结果是派生表，可以接 `orderby` / `take` | `UNION` |
+| 派生表、窗口函数 | 查询值当数据源：`from t in (from p in posts select .{ …, .rn = win.row_number(…) }) where t.rn == 1`；窗口函数是库函数，不加关键字 | `FROM (SELECT … ROW_NUMBER() OVER …) t` |
+| 递归（树、层级） | `db.with_recursive(...)`（库函数） | 递归 CTE |
+| 行锁 | `(from … select u).for_update().first(io)` | `FOR UPDATE` |
+
+内存里同一份写法能跑（除了方言专属的窗口、CTE、锁）：`join` 是又一层循环加比键，分组连接建哈希表，`left join` 没匹配时给 `null`。
+所以同一批数据能拿内存和 SQLite 各跑一遍、结果必须一致（批 4 的差分测试）。
+
 ## 7. 动态条件和参数
 
 `where` 里 `?bool` 的条件是运行时才知道有没有：翻译器把 `WHERE` 拆成片段，每个可选条件一个标志位；
@@ -208,7 +245,7 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 | 批 | 仓库 | 内容 | 验证 |
 |---|---|---|---|
 | 1 | 本仓库 | 内存侧：`collect`（取代 `into` 的收集器，旧写法报带改法的错）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl`、`sema/query.bsl` 补 |
-| 2 | 本仓库 | 口子：`#QueryExpr`（函数调用节点带被调函数的体）、`translate` 协议、查询里的可空传播、关系成员的类型协议；`left join` / `right join` 子句（范围变量是 `?T`） | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
+| 2 | 本仓库 | 联接：`left join` / `right join` / `full join`、`join … into g`、`on` 接任意 `bool`；口子：`#QueryExpr`（函数调用节点带被调函数的体）、`translate` 协议、查询里的可空传播、关系成员的类型协议；`left join` / `right join` 子句（范围变量是 `?T`） | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
 | 3 | 新仓库 | `std.db`：`orm.one / many`、SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定）、SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
 | 4 | 新仓库 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
 | 5 | 新仓库 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
