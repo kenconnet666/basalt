@@ -221,7 +221,16 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
             });
         },
         .where => {
-            const cond = expr(b, c.expr.!, tt.bool_t);
+            // 条件是 bool，或者 ?bool：null 表示“没有这个条件”（动态条件不用拼接：where if (min_age) |a| u.age >= a else null）
+            var cond = check(b, c.expr.!, null);
+            if (cond.ty.data == .optional and cond.ty.data.optional == tt.bool_t) {
+                const h = hoist(b, cond, out, "__where");
+                const none = mk(b, tt.bool_t, c.span, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, c.span, .{ .opt_has = h }) } });
+                const value = mk(b, tt.bool_t, c.span, .{ .opt_value = .{ .opt = h, .checked = false } });
+                cond = mk(b, tt.bool_t, c.span, .{ .logical = .{ .lhs = none, .rhs = value, .is_and = false } });
+            } else {
+                cond = coerce(b, cond, tt.bool_t);
+            }
             const then = new_block(b, c.span);
             query_clauses(b, r, i + 1, last, then);
             out.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond, .then = st(b, c.span, .{ .block = then }), .otherwise = null } }));

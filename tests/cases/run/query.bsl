@@ -6,6 +6,7 @@
 // #output: adults: ada cy
 // #output: pairs: 20 40
 // #output: list: 2 36 70
+// #output: optional where: 3 2 2
 // #output: again: 37 71
 // #output: set: 3 sum 12
 // #output: into: 2 4 more 6
@@ -57,6 +58,13 @@ pub fn main() !void {
     const a = mem.c_allocator();
     var adults = from u in users where u.age >= 18 select u.age collect list(a);
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
+    // where 的条件是 ?bool：null 表示没有这个条件（动态条件）
+    const min_age: ?u32 = null;
+    const max_age: ?u32 = 40;
+    const none_set = from u in users where if (min_age) |m| u.age >= m else null select u.age collect count;
+    const only_young = from u in users where if (min_age) |m| u.age >= m else null where if (max_age) |m| u.age <= m else null select u.age collect count;
+    const both = from u in users where if (min_age) |m| u.age >= m else null where u.age >= 18 select u.age collect count;
+    io.println($"optional where: {none_set} {only_young} {both}");
     io.print("again:");
     for x in (from n in adults select n + 1) { io.print($" {x}"); }
     io.println("");
