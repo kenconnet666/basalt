@@ -123,6 +123,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+        with:
+          node-version: 24
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
@@ -392,6 +395,9 @@ jobs:
       MIMALLOC_DISABLE_REDIRECT: '1'
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+        with:
+          node-version: 24
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
       - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
@@ -542,6 +548,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+        with:
+          node-version: 24
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
