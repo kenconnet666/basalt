@@ -1,0 +1,32 @@
+# macOS 薄层的链接探路（手动跑：gh workflow run mac-probe.yml）：不放在 ci.yml 里，免得每次推 master 都被取消。
+# 编薄层、失败时单独重跑链接命令、把 LLVM ERROR 那几行打出来；成功的话接着说链接成了（后面的种子链接、测试在 ci.yml 的 macos-arm64）
+name: mac-probe
+on: workflow_dispatch
+
+jobs:
+  link:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: 装构建要的工具
+        run: brew install ninja zstd
+      - uses: actions/cache@v6
+        with:
+          path: ~/.local/share/basalt/toolchain/downloads
+          key: toolchain-macos-arm64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
+      - name: 编薄层、失败时重跑链接
+        run: |
+          bash tools/ci/fetch_toolchain.sh
+          cmake --preset macos-debug
+          cmake --build --preset macos-debug --verbose > /tmp/build.log 2>&1 && rc=0 || rc=$?
+          tail -c 3000 /tmp/build.log | cut -c1-300
+          echo "rc=$rc"
+          if [ $rc != 0 ]; then
+            ninja -C build/macos-debug -t commands libbasalt.dylib | tail -1 > /tmp/link.sh
+            (cd build/macos-debug && bash /tmp/link.sh > /tmp/link.out 2>&1; echo "link rc=$?" >> /tmp/link.out) || true
+            grep -a -B3 -A8 'LLVM ERROR\|error:\|fatal\|Assertion' /tmp/link.out | head -60 | cut -c1-300
+            tail -c 2500 /tmp/link.out | cut -c1-300
+            exit $rc
+          fi
+          ls -la build/macos-debug/libbasalt.dylib
