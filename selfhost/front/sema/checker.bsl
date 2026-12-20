@@ -161,10 +161,10 @@ pub const Options = struct {
     gpu_build: ?GpuHook = null,
 };
 
-// #gpu_module 的钩子：(ctx, 计算核模块的路径, 结果的分配器) → .spv 的字节；编不过的是 null（构建自己打出诊断）
+// #gpu_module 的钩子：(ctx, 计算核模块的路径, 目标的名字, 结果的分配器) → .spv / .hsaco 的字节；编不过的是 null（构建自己打出诊断）
 pub const GpuHook = struct {
     ctx: *anyopaque,
-    f: *fn (*anyopaque, []const u8, mem.Allocator) ?[]const u8,
+    f: *fn (*anyopaque, []const u8, []const u8, mem.Allocator) ?[]const u8,
 };
 
 // ---------------------------------------------------------------- 整个程序
