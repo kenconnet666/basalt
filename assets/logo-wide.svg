@@ -1,26 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="430" height="128" viewBox="0 0 430 128">
   <title>basalt</title>
   
-  <polygon points="54.50,50.23 45.00,42.00 45.00,86.00 54.50,94.23" fill="#3a3f4a" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="73.50,50.23 54.50,50.23 54.50,94.23 73.50,94.23" fill="#2d313a" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="83.00,42.00 73.50,50.23 73.50,94.23 83.00,86.00" fill="#1f2229" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="83.00,42.00 73.50,50.23 54.50,50.23 45.00,42.00 54.50,33.77 73.50,33.77" fill="#4b515d" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="26.00,73.45 16.50,65.23 16.50,94.23 26.00,102.45" fill="#353a44" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="45.00,73.45 26.00,73.45 26.00,102.45 45.00,102.45" fill="#292d35" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="54.50,65.23 45.00,73.45 45.00,102.45 54.50,94.23" fill="#1c1f25" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="54.50,65.23 45.00,73.45 26.00,73.45 16.50,65.23 26.00,57.00 45.00,57.00" fill="#454b57" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="83.00,83.45 73.50,75.23 73.50,94.23 83.00,102.45" fill="#31353f" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="102.00,83.45 83.00,83.45 83.00,102.45 102.00,102.45" fill="#262a31" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="111.50,75.23 102.00,83.45 102.00,102.45 111.50,94.23" fill="#191c21" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="111.50,75.23 102.00,83.45 83.00,83.45 73.50,75.23 83.00,67.00 102.00,67.00" fill="#40454f" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
-  <polygon points="61.00,35.80 65.50,38.40 61.00,41.00 56.50,38.40" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="56.50,38.40 61.00,41.00 61.00,46.20 56.50,43.60" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="65.50,38.40 65.50,43.60 61.00,46.20 61.00,41.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="71.00,40.90 74.12,42.70 71.00,44.50 67.88,42.70" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="67.88,42.70 71.00,44.50 71.00,48.10 67.88,46.30" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="74.12,42.70 74.12,46.30 71.00,48.10 71.00,44.50" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="55.00,42.40 57.25,43.70 55.00,45.00 52.75,43.70" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="52.75,43.70 55.00,45.00 55.00,47.60 52.75,46.30" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <polygon points="57.25,43.70 57.25,46.30 55.00,47.60 55.00,45.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
-  <text x="150" y="84" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#3d424d">basalt</text>
+  <polygon points="44.00,75.32 24.00,58.00 24.00,76.00 44.00,93.32" fill="#3a3f4a" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
+  <polygon points="84.00,75.32 44.00,75.32 44.00,93.32 84.00,93.32" fill="#2d313a" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
+  <polygon points="104.00,58.00 84.00,75.32 84.00,93.32 104.00,76.00" fill="#1f2229" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
+  <polygon points="104.00,58.00 84.00,75.32 44.00,75.32 24.00,58.00 44.00,40.68 84.00,40.68" fill="#4b515d" stroke="#14161a" stroke-width="1.20" stroke-linejoin="round"/>
+  <polygon points="58.00,47.00 65.79,51.50 58.00,56.00 50.21,51.50" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="50.21,51.50 58.00,56.00 58.00,65.00 50.21,60.50" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="65.79,51.50 65.79,60.50 58.00,65.00 58.00,56.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="77.00,54.80 82.37,57.90 77.00,61.00 71.63,57.90" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="71.63,57.90 77.00,61.00 77.00,67.20 71.63,64.10" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="82.37,57.90 82.37,64.10 77.00,67.20 77.00,61.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="44.00,57.60 47.81,59.80 44.00,62.00 40.19,59.80" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="40.19,59.80 44.00,62.00 44.00,66.40 40.19,64.20" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="47.81,59.80 47.81,64.20 44.00,66.40 44.00,62.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="68.00,62.80 70.77,64.40 68.00,66.00 65.23,64.40" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="65.23,64.40 68.00,66.00 68.00,69.20 65.23,67.60" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="70.77,64.40 70.77,67.60 68.00,69.20 68.00,66.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <text x="150" y="84" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#2b2f38">ba<tspan fill="#f4f8fb" stroke="#6f8294" stroke-width="1.6" paint-order="stroke" stroke-linejoin="round">salt</tspan></text>
 </svg>

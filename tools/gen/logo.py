@@ -1,5 +1,5 @@
 # 生成 assets/ 下的 logo 和各处用的图标：python -I tools/gen/logo.py（在仓库根跑）
-# basalt 标志：三根高低不同的玄武岩柱（六棱柱，黑石头，细线勾边），最高的一根柱顶放着几粒立方的盐晶
+# basalt 标志：一根扁平的玄武岩柱（六棱柱，黑石头，细线勾边），柱顶放着几粒立方的盐晶
 import math
 S3=math.sqrt(3)
 def P(pts): return ' '.join('%.2f,%.2f'%q for q in pts)
@@ -27,27 +27,27 @@ ROCK=[('#4b515d','#3a3f4a','#2d313a','#1f2229'),   # 顶、左、前、右
 ROCK_LIGHT=[('#6a7282','#515968','#3f4551','#2b2f38')]*3  # 深色背景上的小图标：整体提亮
 def mark(size,grains=True,rock=ROCK,line='#14161a',defs=True,detail=True):
     u=size/128; o=[]; d=[]
-    r=19*u; ys=-2*u+8*u
+    r=40*u; ys=-2*u+8*u
     # 后高前低：A 中后、B 左、C 右（三根）
-    cols=[(64,70,44,0),(64-1.5*19,70+0.433*19,29,1),(64+1.5*19,70+0.433*19,19,2)]
+    cols=[(64,60,18,0)]  # 一根扁平的柱子
     tops=[]
     for (x,y,h,k) in cols:
         # A 在最后先画；B、C 次之；D 最前
         pass
-    order=[0,1,2]
+    order=[0]
     for i in order:
         x,y,h,k=cols[i]
         g,t=prism(x*u,(y+16)*u,r,h*u,rock[k],line=line,lw=max(1.2*u,0.45))
         o+=g; tops.append((x*u,(y+16-h)*u))
     if grains:
-        ax,ay=tops[0]  # 只在最高的一根柱子上放盐
-        o+=grain(ax-3*u,ay-1*u,5.2*u); o+=grain(ax+7*u,ay+2.5*u,3.6*u); o+=grain(ax-9*u,ay+3*u,2.6*u)
+        ax,ay=tops[0]
+        o+=grain(ax-6*u,ay-2*u,9*u); o+=grain(ax+13*u,ay+3*u,6.2*u); o+=grain(ax-20*u,ay+4*u,4.4*u); o+=grain(ax+4*u,ay+8*u,3.2*u)
     return ''.join(d)+'\n  '+'\n  '.join(o)
 def svg(size,body,w=None,title='basalt'):
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w or size}" height="{size}" viewBox="0 0 {w or size} {size}">\n  <title>{title}</title>\n  {body}\n</svg>\n'
 def put(n,s): open('assets/'+n,'w',encoding='utf-8',newline='').write(s)
 put('logo.svg','<!-- basalt 的标志：玄武岩柱（六棱柱）+ 黑石头 + 盐晶（立方的盐粒），细线勾边 -->\n'+svg(128,mark(128)))
-put('logo-wide.svg',svg(128,mark(128)+'\n  <text x="150" y="84" font-family="Inter, \'Segoe UI\', \'Helvetica Neue\', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#3d424d">basalt</text>',w=430))
+put('logo-wide.svg',svg(128,mark(128)+'\n  <text x="150" y="84" font-family="Inter, \'Segoe UI\', \'Helvetica Neue\', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#2b2f38">ba<tspan fill="#f4f8fb" stroke="#6f8294" stroke-width="1.6" paint-order="stroke" stroke-linejoin="round">salt</tspan></text>',w=430))
 put('icon-40.svg',svg(40,mark(40,detail=True,defs=False)))
 put('icon-16.svg',svg(16,mark(16,grains=False,detail=False,defs=False)))
 put('icon-16-dark.svg',svg(16,mark(16,grains=False,detail=False,defs=False,rock=ROCK_LIGHT,line='#c9d1db')))

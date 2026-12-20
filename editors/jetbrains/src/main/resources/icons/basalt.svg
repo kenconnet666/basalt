@@ -1,16 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>basalt</title>
   
-  <polygon points="6.81,6.28 5.62,5.25 5.62,10.75 6.81,11.78" fill="#3a3f4a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="9.19,6.28 6.81,6.28 6.81,11.78 9.19,11.78" fill="#2d313a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="10.38,5.25 9.19,6.28 9.19,11.78 10.38,10.75" fill="#1f2229" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="10.38,5.25 9.19,6.28 6.81,6.28 5.62,5.25 6.81,4.22 9.19,4.22" fill="#4b515d" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="3.25,9.18 2.06,8.15 2.06,11.78 3.25,12.81" fill="#353a44" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="5.62,9.18 3.25,9.18 3.25,12.81 5.62,12.81" fill="#292d35" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="6.81,8.15 5.62,9.18 5.62,12.81 6.81,11.78" fill="#1c1f25" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="6.81,8.15 5.62,9.18 3.25,9.18 2.06,8.15 3.25,7.12 5.62,7.12" fill="#454b57" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="10.38,10.43 9.19,9.40 9.19,11.78 10.38,12.81" fill="#31353f" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="12.75,10.43 10.38,10.43 10.38,12.81 12.75,12.81" fill="#262a31" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="13.94,9.40 12.75,10.43 12.75,12.81 13.94,11.78" fill="#191c21" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="13.94,9.40 12.75,10.43 10.38,10.43 9.19,9.40 10.37,8.37 12.75,8.37" fill="#40454f" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="5.50,8.29 3.00,6.12 3.00,9.88 5.50,12.04" fill="#3a3f4a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="10.50,8.29 5.50,8.29 5.50,12.04 10.50,12.04" fill="#2d313a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="13.00,6.12 10.50,8.29 10.50,12.04 13.00,9.88" fill="#1f2229" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="13.00,6.12 10.50,8.29 5.50,8.29 3.00,6.12 5.50,3.96 10.50,3.96" fill="#4b515d" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
 </svg>
