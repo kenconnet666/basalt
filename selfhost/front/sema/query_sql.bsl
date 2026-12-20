@@ -312,13 +312,14 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
     var joins = RawList(ast.InitItem){}; // Tree.joins 的元素
-    var left_var: ?[]const u8 = null; // left join 的范围变量：select 里它的字段访问当 ?. 走
+    var nullable = RawList(bool){}; // 每个范围变量在 lambda 里是不是 ?实体（left join 的右边、right join 前面的）：select 里它们的字段访问当 ?. 走
+    nullable.push(cx.al(), false);
     var join_srcs = RawList(*ast.Node){}; // 连接的数据源表达式（run_join 的参数）
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
         switch (c.kind) {
             .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
-            .join, .left_join => { // join / left join o in 另一个 SQL 源 on kl equals kr
+            .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
                 const ok = (src.data == .ident or src.data == .field) and is_sql_source(b, check(b, src, null).ty);
                 if (!ok) {
@@ -326,12 +327,17 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     cx.failed = true;
                     continue;
                 }
+                if (c.kind == .right_join) { // right join：前面的变量都可能没配上
+                    for *nb in nullable.items {
+                        nb.* = true;
+                    }
+                }
                 cx.vars.push(cx.al(), c.name);
+                nullable.push(cx.al(), c.kind == .left_join);
                 const vi = cx.vars.items.len - 1;
                 const on = cx.bin("eq", c.key_l.!, c.key_r.!);
-                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of(if (c.kind == .left_join) "left" else "inner")), cx.item("on", cx.int(on)) })));
+                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of(if (c.kind == .left_join) "left" else if (c.kind == .right_join) "right" else "inner")), cx.item("on", cx.int(on)) })));
                 join_srcs.push(cx.al(), src);
-                if (c.kind == .left_join) left_var = c.name;
             },
             .orderby => {
                 for k in c.keys {
@@ -384,11 +390,10 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = sel } });
     const srcs = join_srcs.to_owned_slice(cx.al());
-    if (left_var != null and srcs.len != 1) {
-        rep(b, "S002", n.span, $"a 'left join' on a SQL source can't be combined with another join yet");
-        return error_expr(b, n.span);
+    const nulls = nullable.to_owned_slice(cx.al()); // 每个范围变量可不可空
+    for nm, i in cx.vars.items, [0..) {
+        if (nulls[i]) mark_opt(sel, nm);
     }
-    if (left_var) |lv| mark_opt(sel, lv);
     if (srcs.len > 2) {
         rep(b, "S002", n.span, $"a query on a SQL source joins at most two other sources so far");
         return error_expr(b, n.span);
@@ -396,11 +401,12 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var call_args = RawList(*ast.Node){};
     call_args.push(cx.al(), tree);
     call_args.push(cx.al(), cx.addr(cx.anon(params.to_owned_slice(cx.al()))));
-    for js in srcs {
-        call_args.push(cx.al(), js);
+    for js, k in srcs, [0..) {
+        call_args.push(cx.al(), if (nulls[k + 1]) cx.call(cx.field(js, "left"), &.{}) else js);
     }
     call_args.push(cx.al(), lam);
-    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) (if (left_var != null) "run_left_join" else "run_join") else "run_join3";
-    const call_n = cx.call(cx.field(cx.src, method), call_args.to_owned_slice(cx.al()));
+    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
+    const main_src = if (nulls[0]) cx.call(cx.field(cx.src, "left"), &.{}) else cx.src; // 可空的数据源（right join 前面的）：lambda 里是 ?实体
+    const call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
     return check(b, call_n, null);
 }

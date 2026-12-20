@@ -28,7 +28,7 @@ fn uses() void {
     const a = from p in people where p.agee > 3 select p; // #error(S012): 'Person' has no field 'agee'
     const b = from p in people where helper(p.id) > 3 select p; // #error(S002): this can't be translated to SQL: helper(p.id)
     const c = from p in people select p collect list(a); // #error(S002): a query on a SQL source is run with the source's adapter
-    const d = from p in people left join q in people on p.id equals q.id join r in people on p.id equals r.id select p; // #error(S002): a 'left join' on a SQL source can't be combined with another join yet
+    const d = from p in people join q in people on p.id equals q.id join r in people on p.id equals r.id join s in people on p.id equals s.id select p; // #error(S002): a query on a SQL source joins at most two other sources so far
     const e = from p in people join q in plain on p.id equals q select p; // #error(S002): a join on a SQL source takes another SQL source
     _ = a;
     _ = b;
