@@ -506,6 +506,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 26（macOS 自带的是 22，table64 不认）
+        with:
+          node-version: 26
       - name: 装构建要的工具
         run: brew install ninja zstd
       - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.sh 里的版本）
