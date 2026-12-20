@@ -1,5 +1,6 @@
 // AddressSanitizer（--sanitize=address，第八批）：[*]T 不查边界，堆上越界写一个字节由 ASan 查到（报告指到 .bsl 的行）；
 // heap.Gpa 在消毒时直接找系统，Gpa 分配的块越界也查得到；退出码 1
+// #not: aarch64-windows（mingw 的 aarch64 包没有 ASan 运行时库（libclang_rt.asan_dynamic））
 // #sanitize: address
 // #exit: 1
 // #output: gpa ok 16

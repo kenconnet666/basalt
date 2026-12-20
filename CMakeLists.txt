@@ -38,38 +38,41 @@ if(WIN32)
         # 经 unlock_exe.cmake 拷：常驻进程、编辑器的 basalt lsp 载着旧的 DLL 时直接写不进去（换成带全部目标的 libLLVM 时撞上过）
         add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -DSRC=${from} -DEXE=$<TARGET_FILE_DIR:basalt_lib>/${dll} -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake VERBATIM)
     endforeach()
-    # LLVM 用的分配器换成 mimalloc（用户 2026-12-13 定；VTune 量过：selfhost 不用缓存时 CPU 23 s 里 ucrt 的堆分配占 3.7 s）：
-    # 编 mimalloc.dll（override），旁边放它自带的 mimalloc-redirect.dll；basalt.exe 链接时把导入库放在最前面（build.ps1 的 --preload），
-    # 进程一起来就把 ucrtbase 的 malloc / free 换掉——后载的 libLLVM、libclang 的分配都走它（启动以后再载 mimalloc 不行，redirect 不接）
-    enable_language(C)
-    include(FetchContent)
-    set(MI_BUILD_SHARED ON CACHE BOOL "" FORCE)
-    set(MI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
-    set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
-    set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
-    set(MI_WIN_REDIRECT ON CACHE BOOL "" FORCE)
-    set(MI_NO_LIB_SUFFIX ON CACHE BOOL "" FORCE) # debug 预设下也叫 mimalloc.dll（不加 -debug）
-    set(MI_NO_DEBUG ON CACHE BOOL "" FORCE) # 不开它自己的断言：要的是快的分配器，查的是我们的代码
-    # 编出来的编译器总是 x64 的（llvm-mingw 的 clang 默认的目标）：Windows 11 ARM 的机器上 CMake 按宿主认出 ARM64，
-    # mimalloc 照它挑架构（-mcpu=armv8.1-a、链 mimalloc-redirect-arm64），和 x64 的编译、链接对不上——按目标改回 AMD64
-    if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
-        set(CMAKE_SYSTEM_PROCESSOR AMD64)
+    option(BASALT_ARM64_NATIVE "ARM64 原生的薄层（用 aarch64 的工具链包编）：不用 mimalloc 的 redirect（它按 x64 配的；原生的不用换 ucrt 的 malloc）" OFF)
+    if(NOT BASALT_ARM64_NATIVE)
+        # LLVM 用的分配器换成 mimalloc（用户 2026-12-13 定；VTune 量过：selfhost 不用缓存时 CPU 23 s 里 ucrt 的堆分配占 3.7 s）：
+        # 编 mimalloc.dll（override），旁边放它自带的 mimalloc-redirect.dll；basalt.exe 链接时把导入库放在最前面（build.ps1 的 --preload），
+        # 进程一起来就把 ucrtbase 的 malloc / free 换掉——后载的 libLLVM、libclang 的分配都走它（启动以后再载 mimalloc 不行，redirect 不接）
+        enable_language(C)
+        include(FetchContent)
+        set(MI_BUILD_SHARED ON CACHE BOOL "" FORCE)
+        set(MI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
+        set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+        set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
+        set(MI_WIN_REDIRECT ON CACHE BOOL "" FORCE)
+        set(MI_NO_LIB_SUFFIX ON CACHE BOOL "" FORCE) # debug 预设下也叫 mimalloc.dll（不加 -debug）
+        set(MI_NO_DEBUG ON CACHE BOOL "" FORCE) # 不开它自己的断言：要的是快的分配器，查的是我们的代码
+        # 编出来的编译器总是 x64 的（llvm-mingw 的 clang 默认的目标）：Windows 11 ARM 的机器上 CMake 按宿主认出 ARM64，
+        # mimalloc 照它挑架构（-mcpu=armv8.1-a、链 mimalloc-redirect-arm64），和 x64 的编译、链接对不上——按目标改回 AMD64
+        if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
+            set(CMAKE_SYSTEM_PROCESSOR AMD64)
+        endif()
+        FetchContent_Declare(mimalloc
+            URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
+            URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb)
+        FetchContent_MakeAvailable(mimalloc)
+        target_compile_options(mimalloc PRIVATE -O2) # debug 预设也按优化的编（放在后面，盖掉 -O0）
+        target_link_options(mimalloc PRIVATE -Wl,--no-insert-timestamp) # 重编了字节不变：下面的复制不白白改名、覆盖
+        add_dependencies(basalt_lib mimalloc)
+        # 放到 basalt.dll 旁边：编辑器开着的 basalt lsp 载着它们时先改名再复制（tools/toolchain/unlock_exe.cmake）
+        set(BASALT_DLL_DIR $<TARGET_FILE_DIR:basalt_lib>)
+        add_custom_command(TARGET basalt_lib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DSRC=$<TARGET_FILE:mimalloc> -DEXE=${BASALT_DLL_DIR}/mimalloc.dll -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake
+            COMMAND ${CMAKE_COMMAND} -DSRC=${mimalloc_SOURCE_DIR}/bin/mimalloc-redirect.dll -DEXE=${BASALT_DLL_DIR}/mimalloc-redirect.dll -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_LINKER_FILE:mimalloc> ${BASALT_DLL_DIR}
+            VERBATIM)
     endif()
-    FetchContent_Declare(mimalloc
-        URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
-        URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb)
-    FetchContent_MakeAvailable(mimalloc)
-    target_compile_options(mimalloc PRIVATE -O2) # debug 预设也按优化的编（放在后面，盖掉 -O0）
-    target_link_options(mimalloc PRIVATE -Wl,--no-insert-timestamp) # 重编了字节不变：下面的复制不白白改名、覆盖
-    add_dependencies(basalt_lib mimalloc)
-    # 放到 basalt.dll 旁边：编辑器开着的 basalt lsp 载着它们时先改名再复制（tools/toolchain/unlock_exe.cmake）
-    set(BASALT_DLL_DIR $<TARGET_FILE_DIR:basalt_lib>)
-    add_custom_command(TARGET basalt_lib POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -DSRC=$<TARGET_FILE:mimalloc> -DEXE=${BASALT_DLL_DIR}/mimalloc.dll -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake
-        COMMAND ${CMAKE_COMMAND} -DSRC=${mimalloc_SOURCE_DIR}/bin/mimalloc-redirect.dll -DEXE=${BASALT_DLL_DIR}/mimalloc-redirect.dll -P ${CMAKE_SOURCE_DIR}/tools/toolchain/unlock_exe.cmake
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_LINKER_FILE:mimalloc> ${BASALT_DLL_DIR}
-        VERBATIM)
 elseif(APPLE)
     enable_language(C) # LLVM 的 CMake 包在 macOS 上要查 C 的头文件（FindLibEdit 的 check_include_file）
     # LLVM 官方的 macOS 包同 Linux 的：静态链 LLVM 的库（libbasalt.dylib）；ld64 没有版本脚本，用 -u 把绑定用到的 LLVM C 接口链进来
