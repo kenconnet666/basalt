@@ -68,4 +68,29 @@ pub fn main() !void {
         }
         io.println($"async {if (ok) "ok" else "wrong"}");
     }
+    // 事件计时 + 第二条流：两个事件夹住一次异步下发，elapsed_ms 是个不小于 0 的数；另一条流里的下发和默认流里的互不挡着，各自 wait
+    if (src.managed) {
+        var t0 = try dev.new_event();
+        defer t0.deinit();
+        var t1 = try dev.new_event();
+        defer t1.deinit();
+        var s2 = try dev.new_stream();
+        defer s2.deinit();
+        var o1 = try dev.buffer(f32, n);
+        defer o1.deinit();
+        var o2 = try dev.buffer(f32, n);
+        defer o2.deinit();
+        try t0.record();
+        try scale.dispatch_async(.{ o1, src }, .{ n / 64, 1, 1 });
+        try t1.record();
+        try scale.dispatch_on(&s2, .{ o2, src }, .{ n / 64, 1, 1 });
+        try t1.wait();
+        try s2.wait();
+        try dev.wait();
+        const ms = try t1.elapsed_ms(&t0);
+        ok = ms >= 0.0;
+        for v, i in o1.items, [0..) { if (v != (i as f32) * 2 + 1) ok = false; }
+        for v, i in o2.items, [0..) { if (v != (i as f32) * 2 + 1) ok = false; }
+        io.println($"events and streams {if (ok) "ok" else "wrong"}");
+    }
 }

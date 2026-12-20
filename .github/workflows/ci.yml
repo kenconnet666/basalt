@@ -357,6 +357,13 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture.bsl --target=wgsl-webgpu --out-dir=basalt-out/txw
           grep -q 'textureSample(' "$(find basalt-out/txw -name '*.wgsl' | head -1)"
           echo ok
+      - name: 带缓冲参数的辅助函数译成 WGSL（按调用的缓冲各出一份）
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/helper.bsl --target=wgsl-webgpu --out-dir=basalt-out/hp
+          w=$(find basalt-out/hp -name '*.wgsl' | head -1)
+          grep -q 'fn f_helper_twice__f_helper_run__l_out' "$w"
+          grep -q 'fn f_helper_sum3__f_helper_run__l_src' "$w"
+          echo ok
       - name: 图形着色器译成 WGSL，看顶点、片元入口都在
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/triangle.bsl --target=wgsl-webgpu --out-dir=basalt-out/wg

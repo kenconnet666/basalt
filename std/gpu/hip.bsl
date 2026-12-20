@@ -14,6 +14,7 @@
 - 设备：HIP 运行时（Windows 的 amdhip64_7.dll（驱动带的，不用装 SDK）、Linux 的 libamdhip64.so；载不到是 error.no_hip，没有 AMD 的 GPU 是 error.no_gpu）。
 - 缓冲：优先用统一内存（hipMallocManaged：宿主和设备看到同一份，items 直接指着它，下发不拷、等完成就读得到）；
   驱动不给的话（载不到这个函数或者分配失败）退回设备上的内存（hipMalloc）加宿主那份 items，下发时整份拷上去、跑完整份拷回来。
+- 事件和多流（2026-12-20）：`dev.new_event()`（`record()` 排进默认流、`wait()` 等它发生、`elapsed_ms(start)` 两个事件之间的毫秒数——计时）、`dev.new_stream()`（`k.dispatch_on(&stream, args, groups)` 往指定的流里排、`stream.wait()`；`stream.wait_for(&event)` 让流等别的流里的事件）。
 - 下发：dispatch 等下发完成（hipDeviceSynchronize）；dispatch_async 只排进设备的流就返回（缓冲得是统一内存），之后 Device.wait() 等流里的都完成——
   这样宿主能在 GPU 算的时候做别的、几次下发也按先后在流里排着。
 *//
@@ -49,6 +50,12 @@ const Fns = struct {
     stream_create: *fn (*?*anyopaque) i32,
     stream_sync: *fn (?*anyopaque) i32,
     stream_destroy: *fn (?*anyopaque) i32,
+    event_create: *fn (*?*anyopaque) i32,
+    event_record: *fn (?*anyopaque, ?*anyopaque) i32,
+    event_sync: *fn (?*anyopaque) i32,
+    event_elapsed: *fn (*f32, ?*anyopaque, ?*anyopaque) i32,
+    event_destroy: *fn (?*anyopaque) i32,
+    stream_wait_event: *fn (?*anyopaque, ?*anyopaque, u32) i32,
 };
 
 pub const Device = struct {
@@ -77,6 +84,12 @@ pub const Device = struct {
             .stream_create = try lib.require(*fn (*?*anyopaque) i32, "hipStreamCreate"),
             .stream_sync = try lib.require(*fn (?*anyopaque) i32, "hipStreamSynchronize"),
             .stream_destroy = try lib.require(*fn (?*anyopaque) i32, "hipStreamDestroy"),
+            .event_create = try lib.require(*fn (*?*anyopaque) i32, "hipEventCreate"),
+            .event_record = try lib.require(*fn (?*anyopaque, ?*anyopaque) i32, "hipEventRecord"),
+            .event_sync = try lib.require(*fn (?*anyopaque) i32, "hipEventSynchronize"),
+            .event_elapsed = try lib.require(*fn (*f32, ?*anyopaque, ?*anyopaque) i32, "hipEventElapsedTime"),
+            .event_destroy = try lib.require(*fn (?*anyopaque) i32, "hipEventDestroy"),
+            .stream_wait_event = try lib.require(*fn (?*anyopaque, ?*anyopaque, u32) i32, "hipStreamWaitEvent"),
         };
         if (f.init(0) != 0) return error.no_gpu;
         var count: i32 = 0;
@@ -90,6 +103,20 @@ pub const Device = struct {
     // 等流里排着的下发都完成（dispatch_async 之后、读统一内存的缓冲之前）
     pub fn wait(self: *Device) !void {
         try check(self.f.stream_sync(self.stream));
+    }
+
+    /// 另开一条流（多流：不同流里的下发可以同时在设备上跑，流内按先后）
+    pub fn new_stream(self: *Device) !Stream {
+        var h: ?*anyopaque = null;
+        try check(self.f.stream_create(&h));
+        return .{ .dev = self, .handle = h };
+    }
+
+    /// 事件（计时、流之间排先后）
+    pub fn new_event(self: *Device) !Event {
+        var h: ?*anyopaque = null;
+        try check(self.f.event_create(&h));
+        return .{ .dev = self, .handle = h };
     }
 
     pub fn deinit(self: *Device) void {
@@ -154,6 +181,58 @@ pub const DeviceBuffer(T: type) = struct {
     }
 };
 
+/// 一条流：dispatch_on 往里排下发，wait 等它里面的都完成
+pub const Stream = struct {
+    dev: *Device,
+    handle: ?*anyopaque,
+
+    pub fn wait(self: *Stream) !void {
+        try check(self.dev.f.stream_sync(self.handle));
+    }
+
+    /// 这条流里后面排的，要等事件（在别的流里 record 的）发生了才开始
+    pub fn wait_for(self: *Stream, e: *Event) !void {
+        try check(self.dev.f.stream_wait_event(self.handle, e.handle, 0));
+    }
+
+    pub fn deinit(self: *Stream) void {
+        if (self.handle != null) _ = self.dev.f.stream_destroy(self.handle);
+        self.handle = null;
+    }
+};
+
+/// 事件：record 排进流里，流走到这里时发生；两个事件之间的毫秒数用 elapsed_ms
+pub const Event = struct {
+    dev: *Device,
+    handle: ?*anyopaque,
+
+    /// 在设备的默认流（dispatch_async 用的）里排一个
+    pub fn record(self: *Event) !void {
+        try check(self.dev.f.event_record(self.handle, self.dev.stream));
+    }
+
+    pub fn record_on(self: *Event, s: *Stream) !void {
+        try check(self.dev.f.event_record(self.handle, s.handle));
+    }
+
+    /// 等它发生
+    pub fn wait(self: *Event) !void {
+        try check(self.dev.f.event_sync(self.handle));
+    }
+
+    /// 从 start 到这个事件的毫秒数（两个都要已经发生；先 wait）
+    pub fn elapsed_ms(self: *Event, start: *Event) !f32 {
+        var ms: f32 = 0;
+        try check(self.dev.f.event_elapsed(&ms, start.handle, self.handle));
+        return ms;
+    }
+
+    pub fn deinit(self: *Event) void {
+        if (self.handle != null) _ = self.dev.f.event_destroy(self.handle);
+        self.handle = null;
+    }
+};
+
 pub const Kernel = struct {
     dev: *Device,
     module: ?*anyopaque,
@@ -177,7 +256,16 @@ pub const Kernel = struct {
         try self.run(args, groups, true);
     }
 
+    /// 排进指定的流（Device.new_stream）就返回；缓冲得是统一内存；之后 Stream.wait()
+    pub fn dispatch_on(self: *Kernel, s: *Stream, args: $A, groups: [3]u32) !void {
+        try self.run_on(args, groups, true, s.handle);
+    }
+
     fn run(self: *Kernel, args: $A, groups: [3]u32, async_: bool) !void {
+        try self.run_on(args, groups, async_, self.dev.stream);
+    }
+
+    fn run_on(self: *Kernel, args: $A, groups: [3]u32, async_: bool, stream: ?*anyopaque) !void {
         comptime {
             if (#fields(A).len > max_args) #compile_error("a dispatch takes at most 32 arguments");
         }
@@ -197,7 +285,7 @@ pub const Kernel = struct {
             n += 1;
         }
         const f = &self.dev.f;
-        try check(f.launch(self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0, if (async_) self.dev.stream else null, &params, null));
+        try check(f.launch(self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0, if (async_) stream else null, &params, null));
         if (async_) return; // 参数在下发时已经拷进命令里：params 这个栈数组可以放掉
         try check(f.synchronize());
         for fd in #fields(A) {

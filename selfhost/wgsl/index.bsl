@@ -4,7 +4,7 @@ WebGPU 的着色器语言 WGSL（文本）：从 HIR 直接出（LLVM 没有 WGS
 os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 要 enable f16；WGSL 没有 8 / 16 / 64 位整数，用到报错）、向量、数组、
 结构体、存储缓冲、@shared、屏障、控制流（if / while / for 展开的 while / break / continue / return）、数学内建。
 和 SPIR-V 那条路的差别（WebGPU 的规则）：没有 push constant——数参数放进一个 uniform 的结构体（绑定在缓冲后面）；
-存储缓冲、uniform 是模块里的全局变量（名字带入口的名字）；存储缓冲不能当函数参数（辅助函数里用缓冲报错）。
+存储缓冲、uniform 是模块里的全局变量（名字带入口的名字）；存储缓冲不能当函数参数：带缓冲参数的辅助函数按调用时传的缓冲各出一份（缓冲参数指着调用处的那个模块级变量）。
 *//
 
 import std.core.mem;
@@ -15,6 +15,11 @@ import basalt.front.types;
 import basalt.front.types.{Type};
 import basalt.front.checker.{World};
 
+// 缓冲参数的辅助函数按调用时传的缓冲各出一份（WGSL 的存储缓冲不能当函数参数，指针参数要 unrestricted_pointer_parameters 这个还没普及的特性）：
+// 辅助函数里的缓冲参数指着调用处给的那个模块级变量
+const Alias = struct { local: *hir.Local, name: []const u8 };
+const Spec = struct { f: *hir.Function, name: []const u8, aliases: []const Alias };
+
 const Gen = struct {
     a: mem.Allocator,
     w: *World,
@@ -24,6 +29,9 @@ const Gen = struct {
     // 当前入口：缓冲参数是哪个模块级的变量、数参数从哪个 uniform 取
     kernel: ?*hir.Function = null,
     structs: RawList(*const Type) = .{},
+    aliases: RawList(Alias) = .{}, // 正在生成的辅助函数的份里，缓冲参数 → 调用处给的缓冲
+    specs: RawList(Spec) = .{}, // 要生成的（调用处发现的）和已经发现的
+    spec_next: usize = 0,
     atomic_params: RawList(*hir.Local) = .{}, // 被原子内建访问过的缓冲参数：WGSL 里元素是 atomic<T>，读写也要经 atomicLoad / atomicStore
 
     fn put(self: *Gen, s: []const u8) void {
@@ -170,6 +178,11 @@ const Gen = struct {
             .float => |v| return self.float_lit(v, e.ty),
             .bool_ => |v| return if (v) "true" else "false",
             .local => |l| {
+                if (l.is_param and l.ty.data == .gpu_buffer) {
+                    for al in self.aliases.items {
+                        if (al.local == l) return al.name;
+                    }
+                }
                 if (l.is_param) {
                     if (self.kernel) |k| {
                         if (l.ty.data == .gpu_buffer) return self.param_buffer_name(k, l);
@@ -226,6 +239,7 @@ const Gen = struct {
             .call => |c| {
                 var args: RawList(u8) = .{};
                 defer args.deinit(self.a);
+                if (has_buffer_param(c.callee)) return self.specialized_call(c.callee, c.args);
                 for a, i in c.args, [0..) {
                     if (i != 0) args.append_slice(self.a, ", ");
                     args.append_slice(self.a, self.expr(a));
@@ -473,22 +487,67 @@ const Gen = struct {
 
     fn helper(self: *Gen, f: *hir.Function, out: *RawList(u8)) void {
         _ = out;
+        if (has_buffer_param(f)) return; // 带缓冲参数的：按调用处各出一份（specialized_call / emit_spec）
+        self.emit_function(f, fn_name_of(self, f));
+    }
+
+    fn emit_function(self: *Gen, f: *hir.Function, name: []const u8) void {
         const ret = f.ty.!.data.function.ret;
         var params: RawList(u8) = .{};
         defer params.deinit(self.a);
-        for p, i in f.params, [0..) {
-            if (p.ty.data == .gpu_buffer) {
-                self.fail(fmt.alloc_print(self.a, $"'{f.display}': storage buffers can't be passed to a function in WGSL"));
-                continue;
-            }
-            if (i != 0) params.append_slice(self.a, ", ");
+        var first = true;
+        for p in f.params {
+            if (p.ty.data == .gpu_buffer) continue; // 份里指着调用处的缓冲
+            if (!first) params.append_slice(self.a, ", ");
+            first = false;
             params.append_slice(self.a, fmt.alloc_print(self.a, $"{self.local_name(p)}: {self.ty(p.ty)}"));
         }
         const r = if (ret.data == .void_) "" else fmt.alloc_print(self.a, $" -> {self.ty(ret)}");
-        self.put(fmt.alloc_print(self.a, $"fn {self.fn_name(f)}({params.items}){r} {{\n"));
+        self.put(fmt.alloc_print(self.a, $"fn {name}({params.items}){r} {{\n"));
         self.kernel = null;
         self.block(f.body.!, 1);
         self.put("}\n\n");
+    }
+
+    // 调用带缓冲参数的辅助函数：缓冲实参（调用处看得见的模块级变量或入口的缓冲）名字拼进份的名字，数实参照常传
+    fn specialized_call(self: *Gen, callee: *hir.Function, args: []const *hir.Expr) []const u8 {
+        var aliases: RawList(Alias) = .{};
+        var name: RawList(u8) = .{};
+        name.append_slice(self.a, self.fn_name(callee));
+        var plain: RawList(u8) = .{};
+        defer plain.deinit(self.a);
+        var first = true;
+        for p, i in callee.params, [0..) {
+            const text = self.expr(args[i]);
+            if (p.ty.data == .gpu_buffer) {
+                aliases.push(self.a, .{ .local = p, .name = text });
+                name.append_slice(self.a, "__");
+                name.append_slice(self.a, text);
+            } else {
+                if (!first) plain.append_slice(self.a, ", ");
+                first = false;
+                plain.append_slice(self.a, text);
+            }
+        }
+        const full = name.to_owned_slice(self.a);
+        var known = false;
+        for sp in self.specs.items {
+            if (sp.name == full) known = true;
+        }
+        if (!known) self.specs.push(self.a, .{ .f = callee, .name = full, .aliases = aliases.to_owned_slice(self.a) });
+        return fmt.alloc_print(self.a, $"{full}({plain.items})");
+    }
+
+    // 还没出的份一个个出（出的时候又会发现新的）
+    fn emit_specs(self: *Gen) void {
+        while (self.spec_next < self.specs.items.len) {
+            const sp = self.specs.items[self.spec_next];
+            self.spec_next += 1;
+            self.aliases.clear();
+            for al in sp.aliases { self.aliases.push(self.a, al); }
+            self.emit_function(sp.f, sp.name);
+            self.aliases.clear();
+        }
     }
 
     // 体的文本（入口的体先生成一遍：被原子内建访问的缓冲要先知道，声明里元素是 atomic<T>）
@@ -631,6 +690,7 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
         if (f.body == null) continue;
         if (f.kernel != null) fnbuf.entry(f) else if (f.stage != 0) fnbuf.stage_entry(f);
     }
+    fnbuf.emit_specs();
     // 结构体声明要在使用之前（WGSL 不要求，但先放）
     var head = Gen{ .a, .w };
     head.structs = fnbuf.structs;
@@ -644,6 +704,17 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     all.append_slice(a, fnbuf.out.items);
     for e in g.errors.items { fnbuf.errors.push(a, e); }
     return .{ .text = all.to_owned_slice(a), .errors = fnbuf.errors.to_owned_slice(a) };
+}
+
+fn has_buffer_param(f: *hir.Function) bool {
+    for p in f.params {
+        if (p.ty.data == .gpu_buffer) return true;
+    }
+    return false;
+}
+
+fn fn_name_of(g: *Gen, f: *hir.Function) []const u8 {
+    return g.fn_name(f);
 }
 
 fn std_text_has(hay: []const u8, needle: []const u8) bool {
