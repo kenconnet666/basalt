@@ -482,7 +482,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             return if (s.kind == .type) resolve_type(x, n) else null;
         },
         .field, .call => return as_type_name(x, n),
-        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed" or b.name == "GpuBuffer") resolve_type(x, n) else null,
+        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed" or b.name == "GpuBuffer" or b.name == "GpuSampler" or b.name == "GpuTexture") resolve_type(x, n) else null,
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
             if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
@@ -724,6 +724,8 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "Part") return x.tt().part_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
             if (b.name == "GpuBuffer") return gpu_buffer_type(x, n, b);
+            if (b.name == "GpuSampler") return x.tt().gpu_tex(null);
+            if (b.name == "GpuTexture") return gpu_texture_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
             if (b.name == "Fixed") return fixed_type(x, n, b);
             if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
@@ -985,6 +987,21 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     return x.tt().fixed(it, f as u32);
+}
+
+// #GpuTexture(T)：2D 纹理（T 是分量的类型，现在只认 f32）；#GpuSampler()：采样器（std.gpu 的 Texture2D(T) / Sampler）
+fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
+    if (b.args.len != 1) {
+        report(x, "S010", n.span, $"'#GpuTexture' takes the component type: '#GpuTexture(f32)'");
+        return x.error_t();
+    }
+    const elem = resolve_type(x, b.args[0]);
+    if (is_error(elem)) return elem;
+    if (!elem.is_float() or elem.data.float.bits() != 32) {
+        report(x, "S002", b.args[0].span, $"a texture's components are f32 for now, found {x.name(elem)}");
+        return x.error_t();
+    }
+    return x.tt().gpu_tex(elem);
 }
 
 // #GpuBuffer(T, 可写[, uniform])：GPU 的存储缓冲（syntax.md 第 19.2 节；std.gpu 的 Buffer(T) / RwBuffer(T) / Uniform(T) 写成它）
@@ -2802,10 +2819,10 @@ pub fn is_interp(t: *Type) bool {
 // @group / @binding 的资源变量：类型是 gpu.Buffer / RwBuffer / Uniform，两个属性都要写；反过来缓冲类型的模块变量也要有绑定
 fn check_resource(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     const t = g.ty ?? return;
-    const is_buf = t.data == .gpu_buffer;
+    const is_buf = t.data == .gpu_buffer or t.data == .gpu_tex;
     if (g.has_group or g.has_binding) {
         if (!is_buf) {
-            report(x, "S025", v.name_span, $"'@group' / '@binding' place a shader resource: the variable's type is gpu.Buffer(T), gpu.RwBuffer(T) or gpu.Uniform(T), not {x.name(t)}");
+            report(x, "S025", v.name_span, $"'@group' / '@binding' place a shader resource: the variable's type is gpu.Buffer(T), gpu.RwBuffer(T), gpu.Uniform(T), gpu.Texture2D(f32) or gpu.Sampler, not {x.name(t)}");
         } else if (!(g.has_group and g.has_binding)) {
             report(x, "S025", v.name_span, $"a shader resource needs both '@group(n)' and '@binding(n)'");
         }

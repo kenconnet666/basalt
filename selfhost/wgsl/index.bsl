@@ -68,6 +68,7 @@ const Gen = struct {
                 return self.struct_name(t);
             },
             .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
+            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"texture_2d<{self.ty(e)}>") else "sampler",
             else => {
                 self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
                 return "i32";
@@ -289,6 +290,8 @@ const Gen = struct {
     fn intrinsic(self: *Gen, e: *hir.Expr, n: hir.Intrinsic) []const u8 {
         const args = n.args;
         switch (n.op) {
+            .gpu_sample => return fmt.alloc_print(self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.expr(args[2])})"),
+            .gpu_sample_level => return fmt.alloc_print(self.a, $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.expr(args[2])}, {self.expr(args[3])})"),
             .gpu_global_id => return "gid",
             .gpu_local_id => return "lid",
             .gpu_group_id => return "wid",
@@ -600,6 +603,10 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     for gl in w.globals.items {
         const at = gl.binding ?? continue;
         const bt = gl.ty ?? continue;
+        if (bt.data == .gpu_tex) { // 纹理、采样器：@group(g) @binding(b) var 名字: texture_2d<f32>; / sampler;
+            g.put(fmt.alloc_print(a, $"@group({at[0]}) @binding({at[1]}) var {g.global_name(gl)}: {g.ty(bt)};\n"));
+            continue;
+        }
         if (bt.data != .gpu_buffer) continue;
         const info = bt.data.gpu_buffer;
         const space = if (info.uniform) "uniform" else if (info.writable) "storage, read_write" else "storage, read";

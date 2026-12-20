@@ -350,6 +350,13 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/uniform.bsl --target=wgsl-webgpu --out-dir=basalt-out/ubw
           grep -q 'var<uniform>' "$(find basalt-out/ubw -name '*.wgsl' | head -1)"
           echo ok
+      - name: 纹理和采样器编成 SPIR-V、WGSL
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture.bsl --target=spirv-vulkan --out-dir=basalt-out/tx
+          [ "$(head -c4 "$(find basalt-out/tx -name '*.spv' | head -1)" | od -An -tx1 | tr -d ' ')" = "03022307" ]
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture.bsl --target=wgsl-webgpu --out-dir=basalt-out/txw
+          grep -q 'textureSample(' "$(find basalt-out/txw -name '*.wgsl' | head -1)"
+          echo ok
       - name: 图形着色器译成 WGSL，看顶点、片元入口都在
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/triangle.bsl --target=wgsl-webgpu --out-dir=basalt-out/wg

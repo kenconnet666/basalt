@@ -632,6 +632,7 @@ pub const Emitter = struct {
             .struct_ => |s| if (s.backing) |bt| self.value_type(bt) else self.mem_type(t),
             .vector => |v| self.api.vector_type(self.value_type(v.elem), v.len), // 矩阵也是 <R*C x T>
             .gpu_buffer => |g| self.gpu_buffer_type(g),
+            .gpu_tex => |g| self.gpu_tex_type(g),
             else => self.mem_type(t),
         };
     }
@@ -653,6 +654,7 @@ pub const Emitter = struct {
             .error_set => self.int_t(16),
             .error_union => |u| if (u.payload.data == .void_) self.int_t(16) else self.pair2(self.mem_type(u.payload), self.int_t(16)), // { T, 错误编号 }
             .gpu_buffer => |g| self.gpu_buffer_type(g),
+            .gpu_tex => |g| self.gpu_tex_type(g),
             else => self.int_t(8),
         };
     }
@@ -665,6 +667,18 @@ pub const Emitter = struct {
         var ints = [_]u32{ if (g.uniform) 2 else 12, if (g.writable) 1 else 0 };
         const name = "spirv.VulkanBuffer";
         return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 2);
+    }
+
+    // 纹理、采样器的句柄类型：target("spirv.Image", float, 1（2D）, 2（深度未知）, 0, 0, 1（采样的）, 0) / target("spirv.Sampler")（同 clang 的 HLSL 的 Texture2D、SamplerState）
+    pub fn gpu_tex_type(self: *Emitter, g: types.GpuTexInfo) *llvm.Type {
+        if (g.elem) |e| {
+            var tps = [_]?*llvm.Type{self.value_type(e)};
+            var ints = [_]u32{ 1, 2, 0, 0, 1, 0 };
+            const name = "spirv.Image";
+            return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 6);
+        }
+        const name = "spirv.Sampler";
+        return self.api.target_ext_type_in_context(self.ctx, name.ptr, null, 0, null, 0);
     }
 
     // 着色器资源（模块变量 @group(g) @binding(b) var x: gpu.Buffer(T) / Uniform(T)）的句柄：用到的地方现造（同计算核入口里造参数的句柄）
