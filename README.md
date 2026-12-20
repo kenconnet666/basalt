@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo-wide.svg" alt="basalt" width="360"></p>
+
 # basalt
 
 basalt 是一门贴近 LLVM IR 的现代高性能编程语言。每个写法对着一段确定的 IR，看代码就能知道机器会做什么，性能和手写的底层代码同级；

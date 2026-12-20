@@ -19,6 +19,7 @@
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.lsp</depends>
     <depends optional="true" config-file="basalt-spellchecker.xml">com.intellij.modules.spellchecker</depends>
+    <depends optional="true" config-file="basalt-json.xml">com.intellij.modules.json</depends>
     <!-- 测试结果视图（BasaltTestView.kt）：平台的测试控制台 -->
     <depends>com.intellij.platform.testRunner</depends>
 

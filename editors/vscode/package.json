@@ -2,8 +2,9 @@
   "name": "basalt",
   "displayName": "basalt",
   "description": "basalt language support: highlighting, diagnostics, hover, go to definition, references, outline and formatting from basalt lsp; run, test and debug .bsl programs",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "basalt",
+  "icon": "icons/logo.png",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
@@ -37,6 +38,10 @@
           "dark": "./icons/basalt_dark.svg"
         }
       }
+    ],
+    "jsonValidation": [
+      { "fileMatch": "package.jsonc", "url": "./schemas/package.schema.json" },
+      { "fileMatch": "basalt.workspace.jsonc", "url": "./schemas/workspace.schema.json" }
     ],
     "grammars": [
       {

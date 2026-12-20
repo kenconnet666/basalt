@@ -1,0 +1,9 @@
+<!-- package.jsonc 的 JSONC 容忍和 schema（BasaltJson.kt）：plugin.xml 里可选地依赖 com.intellij.modules.json，有它才装 -->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij.json">
+        <jsonStandardComplianceProvider implementation="basalt.intellij.BasaltJsoncCompliance"/>
+    </extensions>
+    <extensions defaultExtensionNs="JavaScript.JsonSchema">
+        <ProviderFactory implementation="basalt.intellij.BasaltSchemaProviderFactory"/>
+    </extensions>
+</idea-plugin>

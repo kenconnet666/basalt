@@ -1,0 +1,353 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/kenconnet666/basalt/master/schemas/package.schema.json",
+  "title": "basalt package.jsonc",
+  "description": "有 package.jsonc 的目录是一个包（docs/build.md 第 2 节）。允许注释和尾随逗号。",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+      "description": "包名：代码里能用的名字，用 . 连起来"
+    },
+    "version": {
+      "type": "string",
+      "description": "包的版本"
+    },
+    "prefix": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "description": "符号名的前缀（默认是包名）；两个包前缀相同会撞名"
+    },
+    "basalt": {
+      "type": "string",
+      "description": "要的最低工具链版本，如 \"0.1\"",
+      "examples": [
+        "0.1"
+      ]
+    },
+    "deps": {
+      "type": "object",
+      "description": "依赖：名字 → 来源",
+      "additionalProperties": {
+        "type": "object",
+        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "本地包的目录（相对本文件）"
+          },
+          "url": {
+            "type": "string",
+            "description": "源码包的链接（.tar.gz / .tar / .zip；GitHub release 的产物或源码包）"
+          },
+          "hash": {
+            "type": "string",
+            "description": "解开后内容的哈希（basalt add / basalt pack 打出来的）"
+          },
+          "dir": {
+            "type": "string",
+            "description": "包在压缩包里的子目录"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "warnings": {
+      "type": "object",
+      "description": "警告的级别",
+      "properties": {
+        "unused_result": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "unused_import": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "unused": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "unreachable": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "deprecated": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "deinit": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "naming": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "doc": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "style": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "c": {
+      "type": "object",
+      "description": "和 C 的互通：C 源文件、头文件模块、链接的库",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "一起编的 C 源文件（相对包的目录）"
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "头文件的搜索目录（相对包的目录）"
+        },
+        "defines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "description": "NAME → 值（数、字符串、true / false）"
+        },
+        "libs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "要链的库"
+        },
+        "lib_dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "库的搜索目录"
+        },
+        "hooks": {
+          "type": "boolean",
+          "description": "C 库经 std.hooks 用我们的分配器 / 锁 / 日志"
+        },
+        "libc": {
+          "type": "boolean",
+          "description": "直接用系统的 C 库，不走 std.crt"
+        },
+        "dlopen": {
+          "type": "boolean",
+          "description": "运行时载动态库（std.sys.Library）"
+        },
+        "modules": {
+          "type": "object",
+          "description": "起了名字的 C 头文件模块",
+          "additionalProperties": {
+            "type": "object",
+            "description": "一个起了名字的 C 头文件模块：import 名字;",
+            "properties": {
+              "headers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "要导入的头文件"
+              },
+              "strip_prefix": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "去掉的名字前缀，如 [\"sqlite3_\", \"SQLITE_\"]"
+              },
+              "defines": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              },
+              "link": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "这个模块要链的库"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "string",
+      "description": "没写 --target= 时的目标，如 \"spirv-vulkan\"、\"thumbv7em-none-eabihf\"",
+      "examples": [
+        "spirv-vulkan",
+        "wasm32-wasi",
+        "thumbv7em-none-eabihf"
+      ]
+    },
+    "memory": {
+      "type": "object",
+      "description": "裸机的内存区域；必须有 FLASH 和 RAM",
+      "properties": {
+        "FLASH": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "起始地址，如 \"0x2000_0000\""
+            },
+            "length": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "长度，如 \"64K\""
+            }
+          },
+          "required": [
+            "origin",
+            "length"
+          ],
+          "additionalProperties": false
+        },
+        "RAM": {
+          "type": "object",
+          "properties": {
+            "origin": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "起始地址，如 \"0x2000_0000\""
+            },
+            "length": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "description": "长度，如 \"64K\""
+            }
+          },
+          "required": [
+            "origin",
+            "length"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "FLASH",
+        "RAM"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "description": "起始地址，如 \"0x2000_0000\""
+          },
+          "length": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "description": "长度，如 \"64K\""
+          }
+        },
+        "required": [
+          "origin",
+          "length"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "interrupts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "芯片的中断名，按编号；\"\" 留空一个编号"
+    },
+    "overrides": {
+      "type": "object",
+      "description": "整个依赖树里换掉某个包（只在根包有效）",
+      "additionalProperties": {
+        "type": "object",
+        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "本地包的目录（相对本文件）"
+          },
+          "url": {
+            "type": "string",
+            "description": "源码包的链接（.tar.gz / .tar / .zip；GitHub release 的产物或源码包）"
+          },
+          "hash": {
+            "type": "string",
+            "description": "解开后内容的哈希（basalt add / basalt pack 打出来的）"
+          },
+          "dir": {
+            "type": "string",
+            "description": "包在压缩包里的子目录"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": true
+}

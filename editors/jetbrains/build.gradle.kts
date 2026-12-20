@@ -30,6 +30,8 @@ dependencies {
         bundledModule("intellij.libraries.eclipse.lsp4j.jsonrpc")
         // 拼写检查（BasaltSpelling.kt；plugin.xml 里可选地依赖它）
         bundledModule("intellij.spellchecker")
+        // package.jsonc 的 JSONC 容忍和 schema（BasaltJson.kt）
+        bundledPlugin("com.intellij.modules.json")
         // 原生调试器（CLion 自带的 Native Debugging Support）：调试的内容模块 basalt.debug 用（debug/BasaltDebug.kt）
         bundledModule("intellij.platform.debugger")
         bundledModule("intellij.platform.dap")
@@ -43,6 +45,9 @@ dependencies {
         // 词法测试是普通的 JUnit，平台的类本来就在类路径上
     }
 }
+
+// 包配置的 schema 放在仓库根的 schemas/（VS Code 插件同一份），打进插件的根
+sourceSets.main { resources.srcDir("../../schemas") }
 
 intellijPlatform {
     pluginConfiguration {
