@@ -170,6 +170,33 @@ q.bsl:12:30: error[Q003]: this call can't be translated to SQL (sqlite): 'my_fn'
 3. **和数据库 `select` 的分工**：数据库的 `select` 是把**带类型的表达式树**交给翻译器（`u.id` 本来就有类型），结果类型就是表达式的类型，不需要 `Node(T)`；
    JSON 没有静态结构，所以要读取器 DSL。两套机制各管各的、互不拖累。
 
+## 6.2 复用、计算属性、临时属性（照 easy-query-ts 的 `defineComputed` / `defineView` / `defineScope` / `include`，2026-12-20）
+
+easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一件事：查询里调用的纯函数，翻译器把函数体内联进表达式树**。
+内存里它就是普通函数（直接执行），SQL 里被翻译；翻译不了的写法照第 5 节报编译错误，位置指到函数体里。
+
+| easy-query-ts | 我们的写法 | 说明 |
+|---|---|---|
+| **计算属性** `defineComputed(User, { label, stage, postCount, companyName })`：像列一样用在 `where` / `orderBy` / `select` / `table` 筛选里 | 实体上的**方法**（可选 `@computed`）：`pub fn stage(self: User) []const u8 { return if (self.age == null) "未知" else if (self.age.? >= 18) "成年" else "未成年"; }`、`pub fn post_count(self: User) i64 { return self.posts.count(); }`、`pub fn label(self: User) []const u8 { return $"{self.name}#{self.id}"; }` | 查询里 `u.stage()` 内联成 `CASE WHEN …`；`u.post_count()` 成相关子查询；内存里同一个方法直接跑。名字和字段、导航重名是错误 |
+| **临时属性** `include(u => ({ stage: u.stage }))`：整行外加几个算出来的值 | `let stage = u.stage()` 是查询里的临时变量；要“整行加几个值”写 `select .{ ..u, .stage = u.stage() }`（展开整行再加字段，结果是新的匿名结构体） | `let` 翻译器只把用到的算出来；展开要语言支持结构体的“展开”写法（`..`），没有时先写 `select .{ .id = u.id, … }` |
+| **视图** `defineView(User, u => ({ id, company: u.company.name, posts: u.posts.toList(PostCard) }))`：可复用、可嵌套的投影 | 普通函数 `fn user_card(u: User) UserCard { return .{ .id = u.id, .company = u.company.name, .posts = from p in u.posts select post_card(p) }; }`，查询里 `select user_card(u)` | 内联；嵌套的视图就是函数调用函数；结果类型就是函数的返回类型（第 6.1 节） |
+| **scope** `defineScope<{ tenantId: number }>(row => row.tenantId.eq(id))`：只声明依赖的列的结构类型 | 泛型函数 `fn of_tenant(row: $R, id: i64) bool where #has_field(R, "tenant_id") { return row.tenant_id == id; }`，查询里 `where of_tenant(u, 7)` | 没有这个字段的类型用它是编译错误（同它的类型负例）；多个 scope 就是多个 `where` |
+| 自动带上的条件（租户、逻辑删除）`interceptor` | 数据源类型上的编译期声明（`@scope` 或 `Table(User, .{ .scopes = … })`），翻译器每次都加 | 新仓库；和上面的 scope 是同一种函数，只是自动加 |
+| **可复用的 SQL 片段** `asTable()` 派生表、`union`、CTE | 查询值可以当数据源：`from t in (from p in posts select … )`；函数返回查询值就是复用：`fn adults(users: Source(User)) Query(User)` | 翻译器把内层查询合并进外层（没有 `LIMIT` 和聚合的直接并 `WHERE`），不能并的才生成派生表 |
+| DTO 驱动的筛选 `filterBy(form, { title: 'startsWith', … })`、`table(request)`（前端表格的筛选 / 排序 / 分页白名单）、search 协议 | `where` 的条件接 `?bool`（第 2 节）：`where if (form.title) \|t\| p.title.starts_with(t) else null`；整套“按表单对象筛选”是库函数（遍历 `#fields(Form)` 生成这些 `?bool` 条件） | 新仓库，不进编译器 |
+
+编译器要给的就一样东西：**`#QueryExpr` 里的函数调用节点带着被调函数的体**（被调函数是“单个 return 表达式”的纯函数、或标了 `@computed`），翻译器递归处理。除此以外这些都是库。
+
+### 联接、关系种类（补充第 2、4 节）
+
+- **`left join` / `right join` 进语言**：有了查询里的可空传播，`from u in users left join o in orders on u.id equals o.user_id select .{ u.name, o.total }` 里 `o` 的类型是 `?Order`（`right join` 则此前的范围变量变 `?T`），`o.total` 是 `?i64`。
+  比 C# 的 `join … into g` 加 `DefaultIfEmpty()` 直白；SQL 里是 `LEFT JOIN`，内存里是循环里没匹配就给 `null`。`ON` 必须有条件（条件全被跳过时报错，免得悄悄变成笛卡尔积，来自它的 `joins` 文档）。**第 3 批就做**，不再是“后续”。
+- 内连接要求导航非空时，在关系上声明 `required`（得 `INNER JOIN`、导航不可空）。
+- 关系的种类补上：`one_of_many(Book, .books, .{ .order_by = |b| => b.year desc })`（从一对多里取最新 / 最贵的一条当一对一）、`many_on(Book, |reader, book| => book.id.in_csv(reader.book_ids))`
+  （任意条件的关系：逗号分隔的外键列、路径前缀的树；条件是对两个行引用的表达式，同样被翻译）、`path` / `path_one`（经几个导航到目标）、关系上的 `where`（固定条件）、关联键为空串时不查子项。
+- **值对象**（easy-query-ts 的 `embed`）：结构体里的结构体字段就是值对象，列名默认带字段名前缀（`address_city`），`@prefix("geo_")` 换；全可空时整个可省。
+- 树（`toTree`、递归 CTE）：库函数。
+
 ## 7. 动态条件和参数
 
 `where` 里 `?bool` 的条件是运行时才知道有没有：翻译器把 `WHERE` 拆成片段，每个可选条件一个标志位；
@@ -181,7 +208,7 @@ q.bsl:12:30: error[Q003]: this call can't be translated to SQL (sqlite): 'my_fn'
 | 批 | 仓库 | 内容 | 验证 |
 |---|---|---|---|
 | 1 | 本仓库 | 内存侧：`collect`（取代 `into` 的收集器，旧写法报带改法的错）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl`、`sema/query.bsl` 补 |
-| 2 | 本仓库 | 口子：`#QueryExpr`、`translate` 协议、查询里的可空传播、关系成员的类型协议 | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
+| 2 | 本仓库 | 口子：`#QueryExpr`（函数调用节点带被调函数的体）、`translate` 协议、查询里的可空传播、关系成员的类型协议；`left join` / `right join` 子句（范围变量是 `?T`） | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
 | 3 | 新仓库 | `std.db`：`orm.one / many`、SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定）、SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
 | 4 | 新仓库 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
 | 5 | 新仓库 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
