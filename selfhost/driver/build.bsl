@@ -2038,7 +2038,7 @@ fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, obj
 }
 
 // 裸的 wasm 从宿主导入的函数（std/wasm/host.bsl；tools/ci/wasm_run.mjs 给）：一行一个
-const wasm_host_imports = "basalt_write\nbasalt_exit\n";
+const wasm_host_imports = "basalt_write\nbasalt_exit\nbasalt_args\nsin\ncos\ntan\nasin\nacos\natan\nsinh\ncosh\ntanh\nexp\nexpm1\nlog\nlog2\nlog10\nlog1p\ncbrt\nexp2\natan2\npow\nhypot\nfmod\nsinf\ncosf\ntanf\nasinf\nacosf\natanf\nsinhf\ncoshf\ntanhf\nexpf\nexpm1f\nlogf\nlog2f\nlog10f\nlog1pf\ncbrtf\nexp2f\natan2f\npowf\nhypotf\nfmodf\n";
 
 // wasi-sdk 的 sysroot：BASALT_WASI_SYSROOT，不然工具链目录里的 wasi-sysroot
 fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {

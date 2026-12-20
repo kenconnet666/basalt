@@ -22,8 +22,23 @@ const env = {
     let done = 0;
     while (done < bytes.length) done += writeSync(fd === 2 ? 2 : 1, bytes, done, bytes.length - done);
   },
+  // libm（裸的 wasm 没有 C 库：LLVM 把 sin / exp 这些降成对它们的调用，宿主用 JS 的 Math 给；f 结尾的是单精度，结果舍入到 float）
+  ...Object.fromEntries(
+    [['sin', Math.sin], ['cos', Math.cos], ['tan', Math.tan], ['asin', Math.asin], ['acos', Math.acos], ['atan', Math.atan],
+     ['sinh', Math.sinh], ['cosh', Math.cosh], ['tanh', Math.tanh], ['exp', Math.exp], ['expm1', Math.expm1], ['log', Math.log],
+     ['log2', Math.log2], ['log10', Math.log10], ['log1p', Math.log1p], ['cbrt', Math.cbrt], ['exp2', (x) => 2 ** x],
+     ['atan2', Math.atan2], ['pow', Math.pow], ['hypot', Math.hypot], ['fmod', (x, y) => x % y]]
+      .flatMap(([name, fn]) => [[name, fn], [name + 'f', (...a) => Math.fround(fn(...a))]]),
+  ),
   basalt_exit(code) {
     throw new Exit(code);
+  },
+  // 命令行参数（node wasm_run.mjs 程序.wasm 参数…里 .wasm 后面的）：参数之间 NUL 隔开（每个后面都有）写进 buf，返回写了多少字节
+  basalt_args(buf, cap) {
+    const bytes = Buffer.concat(process.argv.slice(3).map((a) => Buffer.concat([Buffer.from(a, 'utf8'), Buffer.from([0])])));
+    const n = Math.min(bytes.length, Number(cap));
+    new Uint8Array(memory.buffer, Number(buf), n).set(bytes.subarray(0, n));
+    return typeof buf === 'bigint' ? BigInt(n) : n;
   },
 };
 

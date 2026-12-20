@@ -1111,16 +1111,21 @@ pub const Emitter = struct {
         api.set_initializer(table, init);
         api.set_global_constant(table, 1);
         api.set_linkage(table, .internal);
+        const bare = self.opts.platform.is_bare(); // 裸机：int bs_main(void)，没有命令行（裸的 wasm 的运行器自己问宿主要）、没有 bs_rt_init
         var ps = [_]?*llvm.Type{ i32_t, p };
-        const f = self.c_entry(self.main_symbol(), api.function_type(i32_t, &ps, 2, 0));
+        const f = self.c_entry(if (bare) "bs_main" else self.main_symbol(), api.function_type(i32_t, &ps, if (bare) 0 else 2, 0));
         self.common_attrs(f);
         self.func = f;
         self.at_end(self.new_block("entry"));
         debug.no_location(self);
-        const init_rt = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, p }, false);
-        _ = self.call_rt(init_rt, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        if (!bare) {
+            const init_rt = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, p }, false);
+            _ = self.call_rt(init_rt, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        }
         const run = self.runtime(if (self.opts.benches) "bs_bench_main" else "bs_test_main", i32_t, &.{ p, i32_t, i32_t, p, p }, false);
-        _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
+        const argc = if (bare) self.i32_const(0) else api.get_param(f, 0);
+        const argv = if (bare) self.null_ptr() else api.get_param(f, 1);
+        _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.len as u32), argc, argv, self.error_names() }));
         self.func = null;
     }
 

@@ -1169,7 +1169,14 @@ pub const Program = struct {
             if (self.bare_runtime == "cortex_m" and !self.aeabi_runtime()) return false; // ARM 的 RTABI 那些：除法、64 位的乘和移位、软浮点
             if (self.target.is_wasm() and !self.wide_int_runtime()) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
         }
-        if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
+        if (self.test_runner and self.bare_runtime == "wasm") { // 裸的 wasm 的测试运行器：单线程、没有 io（std/wasm/testing.bsl）
+            const u = self.std_module("wasm", "testing.bsl");
+            if (u == no_unit) {
+                self.failure = "can't read std's bare wasm test runner (std.wasm.testing)";
+                return false;
+            }
+            self.units.items[u].runtime = true;
+        } else if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
             return false;
         }
