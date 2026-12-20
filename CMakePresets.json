@@ -14,6 +14,17 @@
       }
     },
     {
+      "name": "win-arm64-debug",
+      "displayName": "Windows ARM64 原生 debug（aarch64 的工具链包：toolchain.ps1 -Arch aarch64）",
+      "inherits": "win-debug",
+      "binaryDir": "${sourceDir}/build/win-arm64",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64/bin/clang++.exe",
+        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64",
+        "BASALT_ARM64_NATIVE": "ON"
+      }
+    },
+    {
       "name": "win-release",
       "displayName": "Windows release（llvm-mingw）",
       "inherits": "win-debug",
@@ -76,6 +87,7 @@
   ],
   "buildPresets": [
     { "name": "win-debug", "configurePreset": "win-debug" },
+    { "name": "win-arm64-debug", "configurePreset": "win-arm64-debug" },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "win-release", "configurePreset": "win-release" },
     { "name": "win-asan", "configurePreset": "win-asan" },

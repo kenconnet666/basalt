@@ -7,6 +7,8 @@
 #   .\build.ps1 -Test -Slow      另外跑慢的自查：用例按 release 编后再过一遍 O2（test-cases --o2-again，两个平台各一分多钟；用户 2026-12-17 定平时不跑）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
 #   .\build.ps1 -Cpu x86-64     编译器本体按这个 CPU 档编（默认是目标的默认档 x86-64-v3；发布的种子按 x86-64 和 x86-64-v4 各编一份，seed.ps1 下载时按 CPU 挑）
+#   .\build.ps1 -Arm64          Windows ARM64 的机器上编 ARM64 原生的 basalt（build\win-arm64）：薄层用 ARM64 的工具链包（toolchain.ps1 -Arch aarch64）编，
+#                                x64 的种子（经模拟跑）交叉出 ARM64 的第一级，第一级在本机原生地再编自己；没有 mimalloc 的 redirect
 #   .\build.ps1 -Pgo             编译器本体按 PGO 编（docs/build.md 第 4.6 节）：打发布的包、换种子以前用，日常的构建不用（走 LLVM）
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
@@ -15,6 +17,7 @@ param(
     [switch]$Linux,
     [switch]$Slow,
     [switch]$Pgo,
+    [switch]$Arm64,
     [string]$Cpu = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -34,6 +37,10 @@ if ($Linux) {
 
 $Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print # 工具链（开发用的头文件、导入库都在里面）；BASALT_TOOLCHAIN_DIR 能改它装在哪
 $Preset = "win-$Config"
+if ($Arm64) { # ARM64 原生：薄层用 aarch64 的包编（x64 的包也装着：种子要它的 DLL）
+    $Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch aarch64
+    $Preset = 'win-arm64-debug'
+}
 # 每一步用了多久（CI 的日志里看哪一步慢）
 $Clock = [Diagnostics.Stopwatch]::StartNew()
 function Step([string]$Name) {
@@ -66,11 +73,13 @@ $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
 # 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/toolchain/unlock_exe.cmake）
 foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\toolchain\unlock_exe.cmake') }
-& $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
+& $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Stage1Target -o $Stage1
 if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
 # basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
 $Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
+$Stage1Target = @()
+if ($Arm64) { $Stage1Target = @('--target=aarch64-windows') } # x64 的种子交叉出 ARM64 的第一级
 $UsePgo = @()
 if ($Pgo) {
     # PGO（docs/build.md 第 4.6 节）：插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost），按数据编正式的。
@@ -90,7 +99,7 @@ if ($Pgo) {
     Step 'PGO: build with counters, train'
 }
 # 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
-$Core_Args = @("--preload=${Preload}:mi_version")
+$Core_Args = @(if (-not $Arm64) { "--preload=${Preload}:mi_version" }) # ARM64 原生的没有 mimalloc
 $Cpu_Args = @(if ($Cpu) { "--cpu=$Cpu" }) # 外面套 @()：一个元素时 if 的结果会被展开成字符串，摊开（@Cpu_Args）就成了一个个字符
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args @Cpu_Args -o $Core @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }

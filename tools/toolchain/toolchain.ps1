@@ -6,12 +6,17 @@
 # 包是自己从 fork 编的（kenconnet666/llvm-project 的 releases 也有同一份，用户 2026-12-19 定）：llvm-mingw 20261202 的脚本、源码换成 fork 的 basalt/23.x，
 # clang、lld、带 Python 的 lldb / lldb-dap，全部目标的 libLLVM-23.dll，mingw-w64 的头文件和 CRT，开发文件（--full-llvm）。
 # 换版本：改下面的包名、SHA-256（tools/toolchain/pack_llvm.sh 打出的 .sha256）。
-param([switch]$Print, [switch]$Sdk, [string]$Zip)
+param([switch]$Print, [switch]$Sdk, [string]$Zip, [ValidateSet('x64', 'aarch64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
 
 $Name = 'basalt-llvm-23.1.7-2' # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_windows）
 $Package = 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64'
 $Sha256 = 'c5b81958faf768b31a59da6cf299b58e03bb402f55065a5157750fdf58e36f8c'
+if ($Arch -eq 'aarch64') { # ARM64 原生的宿主包（2026-12-20 做的）：目录名带 -aarch64（ARM64 原生的 basalt 按这个名字找它）
+    $Name = 'basalt-llvm-23.1.7-2-aarch64'
+    $Package = 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-aarch64'
+    $Sha256 = '3f48a625eafee22d5663280899596c57897f65c17a0565299df8917d2ad1f894'
+}
 
 $Root = if ($env:BASALT_TOOLCHAIN_DIR) { $env:BASALT_TOOLCHAIN_DIR } else { Join-Path $env:LOCALAPPDATA 'basalt\toolchain' }
 $Dir = Join-Path $Root $Name
