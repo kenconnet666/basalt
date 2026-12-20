@@ -45,3 +45,9 @@ pub fn main() void {
     const xs = [_]u32{1};
     uses(mem.c_allocator(), &xs);
 }
+
+fn right_join_position(xs: []const u32, ys: []const u32) void {
+    for r in (from x in xs where x > 0 right join y in ys on x equals y select y) { // #error(S002): 'right join' must directly follow the first 'from'
+        _ = r;
+    }
+}

@@ -1523,7 +1523,7 @@ const Parser = struct {
             if (what == k) {
                 const paren = (k == "list" or k == "map" or k == "set");
                 if (paren and self.peek(1) != .l_paren) return false;
-                if (!paren and (self.is_ident_at(1, "from") or self.is_ident_at(1, "let") or self.is_ident_at(1, "where") or self.is_ident_at(1, "join") or self.is_ident_at(1, "left") or self.is_ident_at(1, "orderby") or self.is_ident_at(1, "select") or self.is_ident_at(1, "group"))) return false; // into sum where …：范围变量叫 sum 的续接（现在也是续接）
+                if (!paren and (self.is_ident_at(1, "from") or self.is_ident_at(1, "let") or self.is_ident_at(1, "where") or self.is_ident_at(1, "join") or self.is_ident_at(1, "left") or self.is_ident_at(1, "right") or self.is_ident_at(1, "orderby") or self.is_ident_at(1, "select") or self.is_ident_at(1, "group"))) return false; // into sum where …：范围变量叫 sum 的续接（现在也是续接）
                 return true;
             }
         }
@@ -1539,16 +1539,17 @@ const Parser = struct {
         while (true) {
             const cs = self.pos;
             var c = QueryClause{};
-            if (self.is_ident("from") or self.is_ident("join") or (self.is_ident("left") and self.is_ident_at(1, "join"))) {
+            if (self.is_ident("from") or self.is_ident("join") or ((self.is_ident("left") or self.is_ident("right")) and self.is_ident_at(1, "join"))) {
                 const left = self.is_ident("left");
-                if (left) self.keyword();
+                const right = self.is_ident("right");
+                if (left or right) self.keyword();
                 const join = self.is_ident("join");
                 self.keyword();
-                c.kind = if (left) .left_join else if (join) .join else .from;
+                c.kind = if (left) .left_join else if (right) .right_join else if (join) .join else .from;
                 c.name = self.expect_ident(&c.name_span);
                 if (!self.is_ident("in")) _ = self.error_expected("'in'") else self.keyword();
                 c.expr = self.loop_range(0); // 查询的数据源和 for 用同一种区间
-                if (join or left) {
+                if (join or left or right) {
                     if (!self.is_ident("on")) _ = self.error_expected("'on'") else self.keyword();
                     c.key_l = self.expr(0);
                     if (!self.is_ident("equals")) _ = self.error_expected("'equals'") else self.keyword();

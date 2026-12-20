@@ -210,7 +210,8 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 |---|---|---|---|
 | 内连接 | `join o in orders on u.id equals o.user_id` | `o: Order` | `INNER JOIN` |
 | 左连接 | `left join o in orders on …` | **`o: ?Order`** | `LEFT JOIN`；内存里没匹配就给 `null` |
-| 右连接 | `right join o in orders on …`（此前的范围变量变 `?T`） | `u: ?User` | `RIGHT JOIN` |
+| 右连接（2026-12-20 内存的做了） | `from u in users right join o in orders on u.id equals o.user_id`（`u` 变 `?T`） | `u: ?User` | `RIGHT JOIN` |
+| | 内存的做法：循环倒过来（外层遍历右边、内层遍历左边，一个也没配上 `u = null`）；只能紧跟第一个 `from`，左边的数据源要能重复遍历（数组、切片、`List`、区间） | | |
 | 全连接 | `full join`（两边都 `?T`；方言不支持时编译错误） | | `FULL JOIN` |
 | 交叉连接 | 两个 `from` | 都非空 | `CROSS JOIN`，条件写 `where` |
 | 自连接 | 同一个表两个名字：`from c in depts join p in depts on c.parent_id equals p.id` | | 两个别名 |

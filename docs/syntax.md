@@ -1943,6 +1943,7 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 - `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `collect list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
 - `left join y in ys on kx equals ky`（2026-12-20）：`y` 是 `?T`；对右边每个元素比键，配上的走后面的子句（`y` 是那个元素），一个也没配上就把 `y` 绑成 `null` 再走一遍后面的，所以一个左边元素配上几个就几行、没配上也有一行。键里的 `y` 是没包 `?T` 的。**查询里 `y.x` 就是 `y?.x`**（`y` 是 null 整个是 null，类型自动是 `?F`，已经可空的不再包一层），只在查询表达式里隐式传播，普通代码仍写 `?.` / `??`（query.md 第 6.3 节，学 EasyQuery-TS）。`tests/cases/run/query_left_join.bsl`
+- `right join y in ys on kx equals ky`（2026-12-20）：只能紧跟第一个 `from x in xs`；`x` 是 `?T`（右边的 `y` 一个也没配上对的 `x` 就是 `null`），`y` 的每个元素都出现；循环倒过来（外层 `ys`、内层 `xs`），所以 `xs` 要能重复遍历（数组、切片、`List`、区间）；用例 `tests/cases/run/query_right_join.bsl`。
 - 查询的 `where` 里 `?T` 比 `T`（2026-12-20）：`x.age >= 18`（`age: ?i32`）没有值算不成立、有值按 `i32` 比，`==` / `!=` 也一样；判断没有值写 `== null`。只在 `where` 条件里；见 query.md 第 5 节。
 - `group e by k collect map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `collect map(a)`）。
 

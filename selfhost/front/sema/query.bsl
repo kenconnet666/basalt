@@ -199,9 +199,10 @@ fn declare_query_var(b: *Body, name: []const u8, span: ast.Span, ty: *Type) *hir
 }
 
 // join 的体：两边的键相等才往下走（left join 还要记下“配上了”）
-fn join_match(b: *Body, r: *QueryRun, c: *const ast.QueryClause, i: usize, last: usize, body: *hir.Block, matched: ?*hir.Local) void {
+// raw_name：键里要当没包 ?T 的那个变量（left join 是 join 自己的变量，right join 是左边的）
+fn join_match(b: *Body, r: *QueryRun, c: *const ast.QueryClause, i: usize, last: usize, body: *hir.Block, matched: ?*hir.Local, raw_name: []const u8) void {
     const nnames = b.names.items.len;
-    if (matched != null) b.names.push(b.al(), .{ .name = c.name, .local = r.raw.! }); // 键里的 o 是没包 ?T 的
+    if (matched != null) b.names.push(b.al(), .{ .name = raw_name, .local = r.raw.! }); // 键里的 o 是没包 ?T 的
     var kl = check(b, c.key_l.!, null);
     var kr = check(b, c.key_r.!, null);
     b.names.items = b.names.items[0..nnames];
@@ -224,6 +225,33 @@ fn join_match(b: *Body, r: *QueryRun, c: *const ast.QueryClause, i: usize, last:
     body.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond = eq, .then = st(b, c.span, .{ .block = then }), .otherwise = null } }));
 }
 
+// from x in xs right join y in ys on kx equals ky（clauses[0]、[1]）：循环倒过来——外层 ys 的每个 y，内层 xs 的每个 x（?T），键对上才往下走；
+// y 一个也没配上就把 x 绑成 null 再走一遍后面的。xs 每个 y 都要重新走一遍，所以得是能重复遍历的（数组、切片、List、区间）
+fn right_join(b: *Body, r: *QueryRun, last: usize, out: *hir.Block) void {
+    const c0 = &r.q.clauses[0];
+    const c1 = &r.q.clauses[1];
+    const s = c1.span;
+    const tt = b.tt();
+    _ = query_source(b, r, c1, out, false, |body| => {
+        const matched = hidden_local(b, "__matched", tt.bool_t, s);
+        matched.is_mut = true;
+        body.stmts.push(b.al(), var_stmt(b, s, matched, mk(b, tt.bool_t, s, .{ .bool_ = false })));
+        if (!query_source(b, r, c0, body, true, |inner| => join_match(b, r, c1, 1, last, inner, matched, c0.name))) return;
+        const none = new_block(b, s);
+        b.push_scope();
+        const x = declare_query_var(b, c0.name, c0.name_span, r.elem_ty.!);
+        x.query_nullable = true;
+        none.stmts.push(b.al(), var_stmt(b, s, x, mk(b, x.ty, s, .opt_none)));
+        const nvars = r.vars.items.len;
+        r.vars.push(b.al(), x);
+        query_clauses(b, r, 2, last, none);
+        r.vars.items = r.vars.items[0..nvars];
+        b.pop_scope();
+        const unmatched = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = local_ref(b, matched, s) } });
+        body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = unmatched, .then = st(b, s, .{ .block = none }), .otherwise = null } }));
+    });
+}
+
 // clauses[i..last) 展开进 out；都展开完时调 r.tail（最里层，select 之后）
 fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block) void {
     if (i == last) {
@@ -233,16 +261,23 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
     const tt = b.tt();
     const c = &r.q.clauses[i];
     switch (c.kind) {
-        .from => _ = query_source(b, r, c, out, false, |body| => query_clauses(b, r, i + 1, last, body)),
+        .from => {
+            if (i == 0 and i + 1 < last and r.q.clauses[i + 1].kind == .right_join) {
+                right_join(b, r, last, out);
+                return;
+            }
+            _ = query_source(b, r, c, out, false, |body| => query_clauses(b, r, i + 1, last, body));
+        },
+        .right_join => rep(b, "S002", c.span, $"'right join' must directly follow the first 'from' (from x in xs right join y in ys on …)"),
         .join => { // join y in ys on kx equals ky：又一层循环，先比两边的键
-            _ = query_source(b, r, c, out, false, |body| => join_match(b, r, c, i, last, body, null));
+            _ = query_source(b, r, c, out, false, |body| => join_match(b, r, c, i, last, body, null, c.name));
         },
         .left_join => { // left join y in ys on kx equals ky：y 是 ?T；一个也没配上就把 y 绑成 null 再走一遍后面的
             const s = c.span;
             const matched = hidden_local(b, "__matched", tt.bool_t, s);
             matched.is_mut = true;
             out.stmts.push(b.al(), var_stmt(b, s, matched, mk(b, tt.bool_t, s, .{ .bool_ = false })));
-            if (!query_source(b, r, c, out, true, |body| => join_match(b, r, c, i, last, body, matched))) return;
+            if (!query_source(b, r, c, out, true, |body| => join_match(b, r, c, i, last, body, matched, c.name))) return;
             const none = new_block(b, s);
             b.push_scope();
             const x = declare_query_var(b, c.name, c.name_span, r.elem_ty.!);
