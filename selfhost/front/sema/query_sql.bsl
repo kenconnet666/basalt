@@ -250,6 +250,37 @@ const Cx = struct {
     }
 };
 
+// select 里以 left join 的变量 v 为根的字段访问：v.x 当 v?.x 走（v 在 lambda 里是 ?实体；查询里取可空变量的字段遇到 null 整个是 null）
+fn mark_opt(n: *ast.Node, v: []const u8) void {
+    switch (n.data) {
+        .field => |f| {
+            if (f.base.data == .ident and f.base.data.ident == v) {
+                n.data.field.opt = true;
+            } else {
+                mark_opt(f.base, v);
+            }
+        },
+        .binary => |x| {
+            mark_opt(x.lhs, v);
+            mark_opt(x.rhs, v);
+        },
+        .unary => |x| mark_opt(x.operand, v),
+        .as_expr => |x| mark_opt(x.value, v),
+        .call => |c| {
+            mark_opt(c.callee, v);
+            for a in c.args {
+                mark_opt(a, v);
+            }
+        },
+        .anon_init => |items| {
+            for it in items {
+                mark_opt(it.value, v);
+            }
+        },
+        else => {},
+    }
+}
+
 // Tree.nodes 的元素们
 fn node_items(cx: *Cx) []const ast.InitItem {
     var items = RawList(ast.InitItem){};
@@ -281,12 +312,13 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
     var joins = RawList(ast.InitItem){}; // Tree.joins 的元素
+    var left_var: ?[]const u8 = null; // left join 的范围变量：select 里它的字段访问当 ?. 走
     var join_srcs = RawList(*ast.Node){}; // 连接的数据源表达式（run_join 的参数）
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
         switch (c.kind) {
             .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
-            .join => { // join o in 另一个 SQL 源 on kl equals kr：内连接
+            .join, .left_join => { // join / left join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
                 const ok = (src.data == .ident or src.data == .field) and is_sql_source(b, check(b, src, null).ty);
                 if (!ok) {
@@ -297,12 +329,9 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 cx.vars.push(cx.al(), c.name);
                 const vi = cx.vars.items.len - 1;
                 const on = cx.bin("eq", c.key_l.!, c.key_r.!);
-                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of("inner")), cx.item("on", cx.int(on)) })));
+                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of(if (c.kind == .left_join) "left" else "inner")), cx.item("on", cx.int(on)) })));
                 join_srcs.push(cx.al(), src);
-            },
-            .left_join => {
-                rep(b, "S002", c.span, $"'left join' on a SQL source isn't supported yet (the joined variable would be ?T): use 'join', or a relation's 'any' / 'count'");
-                cx.failed = true;
+                if (c.kind == .left_join) left_var = c.name;
             },
             .orderby => {
                 for k in c.keys {
@@ -355,6 +384,11 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = sel } });
     const srcs = join_srcs.to_owned_slice(cx.al());
+    if (left_var != null and srcs.len != 1) {
+        rep(b, "S002", n.span, $"a 'left join' on a SQL source can't be combined with another join yet");
+        return error_expr(b, n.span);
+    }
+    if (left_var) |lv| mark_opt(sel, lv);
     if (srcs.len > 2) {
         rep(b, "S002", n.span, $"a query on a SQL source joins at most two other sources so far");
         return error_expr(b, n.span);
@@ -366,7 +400,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         call_args.push(cx.al(), js);
     }
     call_args.push(cx.al(), lam);
-    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
+    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) (if (left_var != null) "run_left_join" else "run_join") else "run_join3";
     const call_n = cx.call(cx.field(cx.src, method), call_args.to_owned_slice(cx.al()));
     return check(b, call_n, null);
 }

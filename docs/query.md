@@ -63,9 +63,9 @@
 不用范围变量的子表达式整个当**参数**（`源.param(e)`，运行时取值）；树是匿名字面量，按 `run_query` 的参数类型（`Tree`）转换，数据源类型不用被编译器按名字找。
 结果类型 R 由最后那个 lambda `|u| => 选的值` 推出（`Fn(E) $R`）；select 一个范围变量就是整个实体（空的选列表），`select .{ … }` 的每个值是一列、按位置解码。
 翻不了的写法（调自己的函数、switch、闭包、join / let / group 等还没支持的子句）是编译错误 S002。
-**已做**：外面的变量当参数；字段名对着实体的结构体编译期查（关系名放行）；一对多、多对多关系的 `any(|p| => …)` / `count()`（相关子查询）；显式 `join`（内连接，最多连两个别的 SQL 源，对应 `run_join` / `run_join3`，lambda 的参数类型取各源的 `Entity`）；`take` / `skip` 是结果上的方法。
+**已做**：外面的变量当参数；字段名对着实体的结构体编译期查（关系名放行）；一对多、多对多关系的 `any(|p| => …)` / `count()`（相关子查询）；显式 `join`（内连接，最多连两个别的 SQL 源，对应 `run_join` / `run_join3`，lambda 的参数类型取各源的 `Entity`）和 `left join`（只能单独一个 join，对应 `run_left_join`：连接变量在 lambda 里是 `?Entity`，select 里它的字段访问编译器标成 `?.`）；`take` / `skip` 是结果上的方法。
 **编译期校验（已做）**：数据源的 `run_query` / `run_join` 把树收成 `comptime` 参数，里面编译期跑一个不分配的校验（basalt-query 的 `check_tree`）：字段名、关系名拼错、对一对多关系直接导航都是编译错误（S029）。这靠编译期求值能通过函数指针调用具名函数（2026-12-20，`tests/cases/run/comptime_fn_ptr.bsl`；闭包不行）。
-**还没做的**：① 编译期就把树翻成 Plan（要编译期能用分配器：解释器还不支持接口调用）；② `left join` 到 SQL 源（连接变量要是 `?T`）；③ `select` 里的嵌套投影。
+**还没做的**：① 编译期就把树翻成 Plan（要编译期能用分配器：解释器还不支持接口调用）；② `left join` 和别的 join 组合、`right join` 到 SQL 源；③ `select` 里的嵌套投影。
 
 翻译函数是库代码，不是编译器的一部分：SQLite、PG、MySQL 各自一份（方言就是数据源类型的一个参数，`Db(Postgres)`），
 共用 `std.db.sql` 里的渲染器和白名单。
