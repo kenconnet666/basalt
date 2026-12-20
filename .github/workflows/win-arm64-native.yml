@@ -48,6 +48,6 @@ jobs:
       - name: 原生跑用例
         shell: pwsh
         run: |
-          .\build\win-arm64\basalt-core.exe test-cases | Where-Object { $_ -notmatch '^ok ' }
+          .\build\win-arm64-debug\basalt-core.exe test-cases | Where-Object { $_ -notmatch '^ok ' }
           $code = $LASTEXITCODE
           if ($code) { 'test-cases exited with {0} (0x{0:X8})' -f $code; exit 1 }

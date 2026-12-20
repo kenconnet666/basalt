@@ -17,7 +17,7 @@
       "name": "win-arm64-debug",
       "displayName": "Windows ARM64 原生 debug（aarch64 的工具链包：toolchain.ps1 -Arch aarch64）",
       "inherits": "win-debug",
-      "binaryDir": "${sourceDir}/build/win-arm64",
+      "binaryDir": "${sourceDir}/build/win-arm64-debug",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64/bin/clang++.exe",
         "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64",
