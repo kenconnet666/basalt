@@ -25,7 +25,7 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
-    vars: []const []const u8,
+    vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     nodes: RawList(*ast.Node) = .{},
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
@@ -87,14 +87,21 @@ const Cx = struct {
         return (self.nodes.items.len - 1) as u32;
     }
 
+    fn bad(self: *Cx, at: ast.Span, what: []const u8) void {
+        if (!self.failed) rep(self.b, "S002", at, $"this can't be translated to SQL: {what}");
+        self.failed = true;
+    }
+
     fn fail(self: *Cx, at: ast.Span, what: fmt.Interp) void {
         if (!self.failed) rep(self.b, "S012", at, what);
         self.failed = true;
     }
 
     fn var_index(self: *Cx, name: []const u8) ?usize {
-        for v, i in self.vars, [0..) {
-            if (v == name) return i;
+        var i = self.vars.items.len;
+        while (i > 0) { // 内层的先找（同名时盖住外层）
+            i -= 1;
+            if (self.vars.items[i] == name) return i;
         }
         return null;
     }
@@ -123,7 +130,7 @@ const Cx = struct {
     // 一条字段链（u.a.b）的类型，沿路对着结构体的字段查名字：写错了编译期报错。关系（实体里的 relations 常量）的目标这里不展开，往下不再查；不知道类型给 null
     fn chain_type(self: *Cx, n: *ast.Node) ?*Type {
         switch (n.data) {
-            .ident => return self.entity,
+            .ident => |name| return if ((self.var_index(name) ?? 1) == 0) self.entity else null, // 只有 from 的那个知道类型；any / count 的 lambda 参数的类型要读关系，这里不查
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
@@ -197,6 +204,35 @@ const Cx = struct {
                 if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
             },
             .call => |c| {
+                // u.posts.any() / u.posts.any(|p| => 条件) / u.posts.count()：一对多关系的相关子查询；lambda 的参数是内层的范围变量
+                if (c.callee.data == .field and c.args.len <= 1) {
+                    const f = c.callee.data.field;
+                    if ((f.name == "any" or f.name == "count") and f.base.data == .field and self.uses_var(f.base)) {
+                        const rel = f.base.data.field;
+                        const owner = self.ser(rel.base);
+                        const vi = self.vars.items.len;
+                        var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
+                        if (c.args.len == 1) {
+                            const lam = switch (c.args[0].data) {
+                                .lambda => |l| l,
+                                else => {
+                                    self.bad(c.args[0].span, "the argument of any / count is a lambda: |p| => condition");
+                                    return 0;
+                                },
+                            };
+                            if (lam.params.len != 1 or lam.body == null) {
+                                self.bad(c.args[0].span, "the lambda of any / count takes one parameter");
+                                return 0;
+                            }
+                            self.vars.push(self.al(), lam.params[0].pattern.name);
+                            cond = self.ser(lam.body.!) + 1;
+                        } else {
+                            self.vars.push(self.al(), "");
+                        }
+                        self.vars.items = self.vars.items[0..vi];
+                        return self.push_node(if (f.name == "any") "exists" else "count", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                    }
+                }
                 // x.contains("字面") / starts_with / ends_with：LIKE；字面文本必须是字符串字面量（要用变量时先拼好再传：以后再支持）
                 if (c.callee.data == .field and c.args.len == 1) {
                     const f = c.callee.data.field;
@@ -236,7 +272,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const first = &q.clauses[0];
     var names = RawList([]const u8){};
     names.push(b.al(), first.name);
-    var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names.to_owned_slice(b.al()) };
+    var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names };
     if (type_member(b.x.c.w, check(b, first.expr.!, null).ty, "Entity")) |m| cx.entity = m.ty;
     if (q.into != .none or q.group_key != null) {
         rep(b, "S002", q.into_span, $"a query on a SQL source is run with the source's adapter (e.g. 'sqlite.all(…)'): drop 'collect …' / 'group …'");

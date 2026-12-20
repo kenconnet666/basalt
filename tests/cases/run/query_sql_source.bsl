@@ -1,9 +1,9 @@
 // 查询在“SQL 数据源”上（类型带 Entity 和 run_query）：不展开成循环，where / orderby / select 翻成节点树字面量、外面的变量按参数交给 run_query；
 // 结果类型从 select 推（这里是匿名结构体）。数据源在这里是个桩：只数节点、记参数，真正的翻译在 basalt-query
-// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada
+// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1
 import std.io;
 
-const Kind = enum { var_, field, int, text, boolean, null_, param, bin, not, is_null, is_not_null, contains, starts_with, ends_with };
+const Kind = enum { var_, field, int, text, boolean, null_, param, bin, not, is_null, is_not_null, contains, starts_with, ends_with, exists, count };
 const Op = enum { eq, ne, lt, le, gt, ge, and_, or_, add, sub, mul, div };
 const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", op: Op = .eq };
 const OrderTerm = struct { node: u32, desc: bool = false };
@@ -39,5 +39,12 @@ pub fn main() void {
     const min_age: i32 = 21;
     const limit: i64 = 5;
     const q = from p in people where p.age >= min_age and p.id < limit orderby p.name descending select .{ .name = p.name, .age = p.age };
-    io.println($"nodes={q.tree.nodes.len} params={q.params.len} wheres={q.tree.wheres.len} orders={q.tree.orders.len} select={q.tree.select.len} | {q.params[0]} ada");
+    io.print($"nodes={q.tree.nodes.len} params={q.params.len} wheres={q.tree.wheres.len} orders={q.tree.orders.len} select={q.tree.select.len} | {q.params[0]} ada | ");
+    // u.posts.any(|t| => t.id == 1)：一对多的相关子查询，lambda 的参数是内层的范围变量
+    const q2 = from p in people where p.posts.any(|t| => t.id == 1) select p;
+    var exists: usize = 0;
+    for n in q2.tree.nodes {
+        if (n.kind == .exists) exists += 1;
+    }
+    io.println($"nodes={q2.tree.nodes.len} exists={exists}");
 }
