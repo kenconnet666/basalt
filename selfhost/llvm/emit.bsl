@@ -140,6 +140,13 @@ pub fn failure_text(a: mem.Allocator, err: anyerror) []const u8 {
 
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
+    // Windows 上 libLLVM 先按名字载：进程里已经有同名的（C 的导入读头文件载的工具链里的 libclang.dll 会把它自己旁边的那份 libLLVM 先载进来）
+    // 就用它，没有时在程序所在的目录找。按全路径载会得到第二份 LLVM：这边建的模块、浮点常量指着这份的数据（fltSemantics 的地址），
+    // basalt.dll 的 C++（按名字导入、用的是第一份）去写 bitcode 时认不出来，浮点常量的指数位被写成最小值（2026-12-19，Windows CI 上
+    // 几个带浮点的用例挂：调试过程在 docs/plan.md）
+    if (builtin.os == .windows and name.starts_with("libLLVM")) {
+        if (sys.Library.open(name)) |lib| { return lib; } else |_| {}
+    }
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
     defer { if (near != null) mem.free(a, near); }
     const self = process.exe_path(a) catch return error.out_of_memory;
