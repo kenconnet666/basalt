@@ -81,8 +81,6 @@ elseif(APPLE)
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
     list(TRANSFORM BASALT_LLVM_C PREPEND "LINKER:-u,_")
     target_link_options(basalt_lib PRIVATE ${BASALT_LLVM_C})
-    # 苹果的 ld 链全部目标的 LLVM 加 clang 的静态库时中止（退出码 134、没有报错；2026-12-19 CI）：换包里的 ld64.lld
-    target_link_options(basalt_lib PRIVATE -fuse-ld=lld)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
@@ -126,7 +124,11 @@ endif()
 
 # 进程内的 clang（native/clang.cpp，用户 2026-12-19 定 clang 整个进程内）：用工具链包里 clang 的库，它的 CMake 包带着依赖
 # （Linux / macOS 的库都是静态的；Windows 的链着 libLLVM-23.dll，和薄层是同一份 LLVM）。找不到时 bs_clang_main 返回 -1，编译器照旧起 clang 进程
-find_package(Clang CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
+# macOS 上先不链：全部目标的 LLVM 加 clang 的静态库，GitHub 的 macos-15（7 GB 内存）上链接被中止（退出码 134、没有报错，应是内存不够；
+# 2026-12-19 CI），那里的 clang 照旧起进程
+if(NOT APPLE)
+    find_package(Clang CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
+endif()
 if(Clang_FOUND)
     target_include_directories(basalt_lib SYSTEM PRIVATE ${CLANG_INCLUDE_DIRS})
     target_link_libraries(basalt_lib PRIVATE clangFrontendTool clangCodeGen clangDriver clangFrontend clangSerialization clangOptions)
