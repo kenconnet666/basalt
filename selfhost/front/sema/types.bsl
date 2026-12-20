@@ -421,7 +421,7 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
 
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
-pub const GpuBufferInfo = struct { elem: *Type, writable: bool }; // gpu.Buffer(T) / gpu.RwBuffer(T)
+pub const GpuBufferInfo = struct { elem: *Type, writable: bool, uniform: bool = false }; // gpu.Buffer(T) / gpu.RwBuffer(T) / gpu.Uniform(T)（uniform：一个 T，按 std140 的布局，只读；下标 0 取它）
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
 pub const ErrorUnionInfo = struct { payload: *Type }; // !T：错误都是 anyerror
@@ -514,7 +514,7 @@ const ArrayKey = struct { elem: *Type, len: u64 };
 @derive(.eq, .hash)
 const VecKey = struct { elem: *Type, len: u32, rows: u32 };
 @derive(.eq, .hash)
-const GpuBufferKey = struct { elem: *Type, writable: bool };
+const GpuBufferKey = struct { elem: *Type, writable: bool, uniform: bool };
 @derive(.eq, .hash)
 const FixedKey = struct { int: *Type, frac: u32 };
 @derive(.eq, .hash)
@@ -701,10 +701,10 @@ pub const TypeTable = struct {
     }
 
     // GPU 的存储缓冲：gpu.Buffer(T)（只读）、gpu.RwBuffer(T)
-    pub fn gpu_buffer(self: *TypeTable, elem: *Type, writable: bool) *Type {
-        const k = GpuBufferKey{ .elem, .writable };
+    pub fn gpu_buffer(self: *TypeTable, elem: *Type, writable: bool, uniform: bool) *Type {
+        const k = GpuBufferKey{ .elem, .writable, .uniform };
         if (self.gpu_buffers.get(k)) |t| return t;
-        const t = self.make(.{ .gpu_buffer = .{ .elem, .writable } });
+        const t = self.make(.{ .gpu_buffer = .{ .elem, .writable, .uniform } });
         self.gpu_buffers.put(self.al(), k, t);
         return t;
     }
@@ -1177,7 +1177,7 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
             write_name(a, out, x.elem, key);
         },
         .gpu_buffer => |g| {
-            put(a, out, if (g.writable) "gpu.RwBuffer(" else "gpu.Buffer(");
+            put(a, out, if (g.uniform) "gpu.Uniform(" else if (g.writable) "gpu.RwBuffer(" else "gpu.Buffer(");
             write_name(a, out, g.elem, key);
             put(a, out, ")");
         },
