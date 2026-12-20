@@ -24,10 +24,15 @@ fn helper(x: i64) i64 {
 
 fn uses() void {
     const people = Src(Person){};
+    const plain = [_]i64{ 1, 2 };
     const a = from p in people where p.agee > 3 select p; // #error(S012): 'Person' has no field 'agee'
     const b = from p in people where helper(p.id) > 3 select p; // #error(S002): this can't be translated to SQL: helper(p.id)
     const c = from p in people select p collect list(a); // #error(S002): a query on a SQL source is run with the source's adapter
+    const d = from p in people left join q in people on p.id equals q.id select p; // #error(S002): 'left join' on a SQL source isn't supported yet
+    const e = from p in people join q in plain on p.id equals q select p; // #error(S002): a join on a SQL source takes another SQL source
     _ = a;
     _ = b;
     _ = c;
+    _ = d;
+    _ = e;
 }

@@ -7,7 +7,7 @@ const Kind = enum { var_, field, int, text, boolean, null_, param, bin, not, is_
 const Op = enum { eq, ne, lt, le, gt, ge, and_, or_, add, sub, mul, div };
 const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", op: Op = .eq };
 const OrderTerm = struct { node: u32, desc: bool = false };
-const Tree = struct { nodes: []const Node, wheres: []const u32, orders: []const OrderTerm, select: []const u32 };
+const Tree = struct { nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const OrderTerm, select: []const u32 };
 
 const Person = struct { id: i64, name: []const u8, age: ?i32 };
 

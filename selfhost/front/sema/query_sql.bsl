@@ -280,10 +280,30 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
+    var joins = RawList(ast.InitItem){}; // Tree.joins 的元素
+    var join_srcs = RawList(*ast.Node){}; // 连接的数据源表达式（run_join 的参数）
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
         switch (c.kind) {
             .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
+            .join => { // join o in 另一个 SQL 源 on kl equals kr：内连接
+                const src = c.expr.!;
+                const ok = (src.data == .ident or src.data == .field) and is_sql_source(b, check(b, src, null).ty);
+                if (!ok) {
+                    rep(b, "S002", src.span, $"a join on a SQL source takes another SQL source (a name or a field: 'join o in db.orders on …')");
+                    cx.failed = true;
+                    continue;
+                }
+                cx.vars.push(cx.al(), c.name);
+                const vi = cx.vars.items.len - 1;
+                const on = cx.bin("eq", c.key_l.!, c.key_r.!);
+                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of("inner")), cx.item("on", cx.int(on)) })));
+                join_srcs.push(cx.al(), src);
+            },
+            .left_join => {
+                rep(b, "S002", c.span, $"'left join' on a SQL source isn't supported yet (the joined variable would be ?T): use 'join', or a relation's 'any' / 'count'");
+                cx.failed = true;
+            },
             .orderby => {
                 for k in c.keys {
                     const id = cx.ser(k.expr);
@@ -317,6 +337,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     // Tree 字面量
     const tree = cx.anon(&.{
         cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))),
+        cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))),
         cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))),
         cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
         cx.item("select", index_list(&cx, select_ids.to_owned_slice(cx.al()))),
@@ -326,9 +347,26 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         params.push(cx.al(), cx.item("", p));
     }
     // |u| => 选的值：结果类型从它来（select u 就是实体自己）
-    const cap = mem.create(cx.al(), ast.Capture);
-    cap.* = .{ .name = first.name, .span = first.name_span };
-    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = sel } });
-    const call_n = cx.call(cx.field(cx.src, "run_query"), mem.dupe(cx.al(), *ast.Node, &.{ tree, cx.addr(cx.anon(params.to_owned_slice(cx.al()))), lam }));
+    var lparams = RawList(ast.LambdaParam){};
+    for nm, i in cx.vars.items, [0..) {
+        const cap = mem.create(cx.al(), ast.Capture);
+        cap.* = .{ .name = nm, .span = if (i == 0) first.name_span else n.span };
+        lparams.push(cx.al(), .{ .pattern = cap });
+    }
+    const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = sel } });
+    const srcs = join_srcs.to_owned_slice(cx.al());
+    if (srcs.len > 2) {
+        rep(b, "S002", n.span, $"a query on a SQL source joins at most two other sources so far");
+        return error_expr(b, n.span);
+    }
+    var call_args = RawList(*ast.Node){};
+    call_args.push(cx.al(), tree);
+    call_args.push(cx.al(), cx.addr(cx.anon(params.to_owned_slice(cx.al()))));
+    for js in srcs {
+        call_args.push(cx.al(), js);
+    }
+    call_args.push(cx.al(), lam);
+    const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
+    const call_n = cx.call(cx.field(cx.src, method), call_args.to_owned_slice(cx.al()));
     return check(b, call_n, null);
 }
