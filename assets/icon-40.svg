@@ -1,10 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
   <title>basalt</title>
-  <polygon points="20.00,1.25 3.76,10.63 3.76,29.38 20.00,38.75 36.24,29.38 36.24,10.62" fill="#2b2f38" stroke="#14161a" stroke-width="0.75" stroke-linejoin="round"/>
-  <polygon points="20.00,5.00 7.01,12.50 7.01,27.50 20.00,35.00 32.99,27.50 32.99,12.50" fill="none" stroke="#4a505c" stroke-width="0.50" stroke-linejoin="round"/>
-  <rect x="12.97" y="14.22" width="6.56" height="6.56" rx="0.79" fill="#ffffff" stroke="#7d8da0" stroke-width="0.4375" stroke-linejoin="round" transform="rotate(14 16.25 17.50)"/>
-  <rect x="22.03" y="19.53" width="4.69" height="4.69" rx="0.56" fill="#ffffff" stroke="#7d8da0" stroke-width="0.4375" stroke-linejoin="round" transform="rotate(-18 24.38 21.88)"/>
-  <rect x="12.19" y="24.06" width="3.12" height="3.12" rx="0.38" fill="#ffffff" stroke="#7d8da0" stroke-width="0.4375" stroke-linejoin="round" transform="rotate(32 13.75 25.62)"/>
-  <rect x="19.53" y="26.41" width="2.19" height="2.19" rx="0.26" fill="#ffffff" stroke="#7d8da0" stroke-width="0.4375" stroke-linejoin="round" transform="rotate(8 20.62 27.50)"/>
-  <rect x="26.25" y="12.50" width="2.50" height="2.50" rx="0.30" fill="#ffffff" stroke="#7d8da0" stroke-width="0.4375" stroke-linejoin="round" transform="rotate(-30 27.50 13.75)"/>
+  
+  <polygon points="11.41,23.38 2.81,15.94 2.81,24.06 11.41,31.50" fill="#3a3f4a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="28.59,23.38 11.41,23.38 11.41,31.50 28.59,31.50" fill="#2d313a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="37.19,15.94 28.59,23.38 28.59,31.50 37.19,24.06" fill="#1f2229" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="37.19,15.94 28.59,23.38 11.41,23.38 2.81,15.94 11.41,8.50 28.59,8.50" fill="#4b515d" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="17.50,11.56 20.75,13.44 17.50,15.31 14.25,13.44" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="14.25,13.44 17.50,15.31 17.50,19.06 14.25,17.19" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="20.75,13.44 20.75,17.19 17.50,19.06 17.50,15.31" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="25.62,14.56 27.90,15.88 25.62,17.19 23.35,15.88" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="23.35,15.88 25.62,17.19 25.62,19.81 23.35,18.50" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="27.90,15.88 27.90,18.50 25.62,19.81 25.62,17.19" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="11.56,15.62 13.19,16.56 11.56,17.50 9.94,16.56" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="9.94,16.56 11.56,17.50 11.56,19.38 9.94,18.44" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="13.19,16.56 13.19,18.44 11.56,19.38 11.56,17.50" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="21.56,18.00 22.75,18.69 21.56,19.38 20.37,18.69" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="20.37,18.69 21.56,19.38 21.56,20.75 20.37,20.06" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="22.75,18.69 22.75,20.06 21.56,20.75 21.56,19.38" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="29.38,13.25 30.35,13.81 29.38,14.38 28.40,13.81" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="28.40,13.81 29.38,14.38 29.38,15.50 28.40,14.94" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
+  <polygon points="30.35,13.81 30.35,14.94 29.38,15.50 29.38,14.38" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
 </svg>

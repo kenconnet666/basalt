@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>basalt</title>
-  <polygon points="8.00,0.50 1.50,4.25 1.50,11.75 8.00,15.50 14.50,11.75 14.50,4.25" fill="#5a6270" stroke="#c9d1db" stroke-width="0.50" stroke-linejoin="round"/>
-  <circle cx="8" cy="8" r="2.2" fill="#fff"/>
+  
+  <polygon points="4.25,7.75 0.50,4.50 0.50,11.50 4.25,14.75" fill="#515968" stroke="#c9d1db" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="11.75,7.75 4.25,7.75 4.25,14.75 11.75,14.75" fill="#3f4551" stroke="#c9d1db" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="15.50,4.50 11.75,7.75 11.75,14.75 15.50,11.50" fill="#2b2f38" stroke="#c9d1db" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="15.50,4.50 11.75,7.75 4.25,7.75 0.50,4.50 4.25,1.25 11.75,1.25" fill="#6a7282" stroke="#c9d1db" stroke-width="0.40" stroke-linejoin="round"/>
 </svg>
