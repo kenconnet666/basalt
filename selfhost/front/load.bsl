@@ -2210,7 +2210,7 @@ test "只有作为值的惰性查询才隐式引入 std.core.co" {
     defer mem.free(a, main);
     const sources = [_][]const u8{
         "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
-        "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
+        "fn f(xs: []u32) void { _ = from x in xs select x collect count; }",
         "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
     };
     for src, i in sources, [0..) {

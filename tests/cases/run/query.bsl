@@ -1,8 +1,8 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
 // where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for y in (查询) 的 break 跳出整个、continue 到最里层的下一个；
-// into list(a) 收进 RawList(T)（分配失败停下，同 push）；orderby 先收成记录、排好（稳定）再接着查；
-// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, RawList(V))；into set(a) 收成 Set(T)；
-// 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
+// collect list(a) 收进 RawList(T)（分配失败停下，同 push）；orderby 先收成记录、排好（稳定）再接着查；
+// join 是又一层循环加比键；group … by … collect map(a) 收成 HashMap(K, RawList(V))；collect set(a) 收成 Set(T)；
+// 聚合 collect count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
 // #output: adults: ada cy
 // #output: pairs: 20 40
 // #output: list: 2 36 70
@@ -34,7 +34,7 @@ const Countdown = struct {
 };
 
 fn collect_big(a: mem.Allocator, xs: []const u32) collections.RawList(u32) {
-    return from x in xs where x > 1 select x into list(a);
+    return from x in xs where x > 1 select x collect list(a);
 }
 
 pub fn main() !void {
@@ -55,7 +55,7 @@ pub fn main() !void {
     io.println("");
 
     const a = mem.c_allocator();
-    var adults = from u in users where u.age >= 18 select u.age into list(a);
+    var adults = from u in users where u.age >= 18 select u.age collect list(a);
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
     for x in (from n in adults select n + 1) { io.print($" {x}"); }
@@ -88,8 +88,8 @@ pub fn main() !void {
     io.println($"big: {big.items.len} {big.items[0]} {big.items[1]}");
     big.deinit(a);
 
-    var names = from u in users where u.age >= 18 orderby u.name select u.name into list(a);
-    var old_first = from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
+    var names = from u in users where u.age >= 18 orderby u.name select u.name collect list(a);
+    var old_first = from u in users let years = u.age orderby years descending, u.name select u.name collect list(a);
     io.println($"sorted: {names.items[0]} {names.items[1]} / {old_first.items[0]} {old_first.items[1]} {old_first.items[2]}");
 
     const orders = [_]Order{ .{ .user = "ada", .item = "tea" }, .{ .user = "cy", .item = "map" }, .{ .user = "ada", .item = "pen" } };
@@ -97,7 +97,7 @@ pub fn main() !void {
     for p in (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) { io.print($" {p.0}:{p.1}"); }
     io.println("");
 
-    var by_city = from u in users group u.name by u.city into map(a);
+    var by_city = from u in users group u.name by u.city collect map(a);
     const release: Fn() void = || => {
         var it = by_city.iter();
         while (it.next()) |e| e.value.deinit(a);
@@ -106,17 +106,17 @@ pub fn main() !void {
     const paris = by_city.get_ptr("paris").!;
     io.println($"group: london {london.items.len} {london.items[0]} {london.items[1]} / paris {paris.items.len} {paris.items[0]}");
 
-    const n_adults = from u in users where u.age >= 18 select u into count;
-    const age_sum = from u in users select u.age into sum;
-    const youngest = from u in users select u.age into min;
-    const oldest = from u in users select u.age into max;
-    const nobody = from u in users where u.age > 100 select u.age into max;
-    const first_l = from u in users where u.city.len == 6 select u.name into first;
-    const last_l = from u in users select u.name into last;
-    const any_kid = from u in users select u.age < 18 into any;
-    const all_kids = from u in users select u.age < 18 into all;
-    const mean = from u in users select u.age into avg;
-    var cities = from u in users select u.city into set(a);
+    const n_adults = from u in users where u.age >= 18 select u collect count;
+    const age_sum = from u in users select u.age collect sum;
+    const youngest = from u in users select u.age collect min;
+    const oldest = from u in users select u.age collect max;
+    const nobody = from u in users where u.age > 100 select u.age collect max;
+    const first_l = from u in users where u.city.len == 6 select u.name collect first;
+    const last_l = from u in users select u.name collect last;
+    const any_kid = from u in users select u.age < 18 collect any;
+    const all_kids = from u in users select u.age < 18 collect all;
+    const mean = from u in users select u.age collect avg;
+    var cities = from u in users select u.city collect set(a);
     io.println($"agg: {n_adults} {age_sum} {youngest.!} {oldest.!} {nobody == null} {first_l.!} {last_l.!} {any_kid} {all_kids} {mean.!:.1} {cities.len()}");
     cities.deinit(a);
     release(); by_city.deinit(a);

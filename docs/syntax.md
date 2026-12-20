@@ -1888,7 +1888,7 @@ static void app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 label
 
 ## 14. 查询写法（LINQ）
 
-14 个词（`from in where select orderby ascending descending group by into join on equals let`）是**上下文关键字**（用户 2026-12-09 定，同 C#）：只有表达式以 `from 名字 in` 开头时按查询解析，
+15 个词（`from in where select orderby ascending descending group by into collect join on equals let`）是**上下文关键字**（用户 2026-12-09 定，同 C#；2026-12-20 加 `collect`：收集器写 `collect list(a)` / `collect sum`，`into` 只留“继续查询”一个意思（`select x into y`，同 C#），旧的 `into list(a)` 报带改法的错；设计见 [query.md](query.md)）：只有表达式以 `from 名字 in` 开头时按查询解析，
 子句里的词只在查询里面认；别的地方都是普通的名字（`tasks.group`、`io.select`、`t.join()`、参数 `from`、ORM 的 `q.where(…)`）。`where` 在泛型约束（第 12.1 节）里也是这样，只在函数签名后面认。查询**直接展开成循环**。
 
 ```zig
@@ -1897,15 +1897,15 @@ for name in (from u in users where u.age >= 18 select u.name) {
     io.print($"{name}\n");
 }
 
-// 2) 要结果：into list(a) 收进 RawList；orderby 先收再排
+// 2) 要结果：collect list(a) 收进 RawList；orderby 先收再排
 const adults = from u in users
     where u.age >= 18
     orderby u.name
     select u
-    into list(a);
+    collect list(a);
 
 // 3) group by：按键分组（运行时的哈希表）
-const by_city = from u in users group u by u.city into map(a);
+const by_city = from u in users group u by u.city collect map(a);
 ```
 
 ```c
@@ -1939,27 +1939,27 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 - 数据源：数组、切片、`lo..hi`、`List` / `RawList`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
 - `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
 - `for y in (查询)` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
-- `into list(a)` 的结果是 `RawList(T)`（`T` 是 `select` 的值的类型）：用 `push` 收，分配失败停下（同 `push`，std.md 第 0.1 节）。`RawList` 来自 `std.core.collections`（用了 std 就有）。
-- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
+- `collect list(a)` 的结果是 `RawList(T)`（`T` 是 `select` 的值的类型）：用 `push` 收，分配失败停下（同 `push`，std.md 第 0.1 节）。`RawList` 来自 `std.core.collections`（用了 std 就有）。
+- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `collect list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
-- `group e by k into map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `into map(a)`）。
+- `group e by k collect map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `collect map(a)`）。
 
 ### 14.1 查询当值、聚合、方法链、翻成 SQL
 
 用户 2026-12-09 按建议定（直接出 IR 以后加的）：
 
 ```zig
-// 1) 查询当值：没有 into、不在 for 里的查询是一个惰性的序列（有栈的生成器，第 19.1 节），能返回、能先存着
+// 1) 查询当值：没有 collect、不在 for 里的查询是一个惰性的序列（有栈的生成器，第 19.1 节），能返回、能先存着
 fn adults(users: []const User) co.Generator([]const u8) {
     return from u in users where u.age >= 18 select u.name;
 }
 for name in adults(users) { io.println($"{name}"); }
 
-// 2) 聚合也用 into，不分配
-const n = from u in users where u.age >= 18 select u into count;
-const total = from o in orders select o.amount into sum;
-const oldest = from u in users select u.age into max;           // ?T：没有元素时是 null
-const any_admin = from u in users select u.is_admin into any;
+// 2) 聚合也用 collect，不分配
+const n = from u in users where u.age >= 18 select u collect count;
+const total = from o in orders select o.amount collect sum;
+const oldest = from u in users select u.age collect max;           // ?T：没有元素时是 null
+const any_admin = from u in users select u.is_admin collect any;
 
 // 3) 方法链和查询均可使用。zip、take_while 等组合由库提供。
 const pairs = try seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a);
@@ -1969,16 +1969,16 @@ const rows = try from u in db.users
     where u.age >= min_age and u.name.starts_with("张")
     orderby u.id
     select .{ u.id, u.name }
-    into list(a); // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
+    collect list(a); // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
 ```
 
 - **查询当值**：编译器把展开出来的循环写成一个生成器的体（`所在函数.q序号`，`fn (y: *co.Yielder(T), ctx) !void`，`select` 的地方 `try y.put(值)`），
   结果是 `co.generator(T, .{}, 体, .{ctx})` 给的 `co.Generator(T)`（有栈，第 19.1 节）：用到的外层变量放进一个按值传的上下文结构体（造好以后外层改了不影响它，它可能活得比这一帧久）。
-  用完 `deinit`（接 `for` 的由循环放）。每个是一段协程的栈（按页提交，创建、放掉都比手写循环贵）：热的地方直接接 `for`（照旧展开成循环、不起协程）或者用 `into`。
-  `group … by` 和 `orderby` 只在 `into` 的查询里。
-- **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
-  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `Set(T)`。
-  自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
+  用完 `deinit`（接 `for` 的由循环放）。每个是一段协程的栈（按页提交，创建、放掉都比手写循环贵）：热的地方直接接 `for`（照旧展开成循环、不起协程）或者用 `collect`。
+  `group … by` 和 `orderby` 只在 `collect` 的查询里。
+- **聚合**：`collect count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`collect` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
+  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`collect set(a)` 是 `Set(T)`。
+  自己定的：聚合也要写 `select`（`select u collect count`，和别的 `collect` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
 - **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（`co.Generator`、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
   接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。
   每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——每一节一段协程的栈太贵；lambda 要留到 `next()` 里调）；
@@ -2098,7 +2098,7 @@ static void geo_print_fields(geo_Point p) {
     泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。
   - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
-- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x into sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
+- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x collect sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
 
 ### 16.1 编译期解析字符串 DSL
 

@@ -226,7 +226,7 @@
       },
       "end": "(?=;|\\)\\s*\\|)",
       "patterns": [
-        { "name": "keyword.other.query.basalt", "match": "\\b(?:from|in|where|select|orderby|ascending|descending|group|by|into|join|on|equals|let)\\b" },
+        { "name": "keyword.other.query.basalt", "match": "\\b(?:from|in|where|select|orderby|ascending|descending|group|by|into|collect|join|on|equals|let)\\b" },
         { "include": "$self" }
       ]
     },

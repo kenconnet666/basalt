@@ -6,10 +6,10 @@ const P = struct { x: u32 };
 fn uses(a: mem.Allocator, xs: []const u32) void {
     var v = from x in xs select x; // 查询当值：惰性的序列 co.Generator(u32)
     v.deinit();
-    for y in (from x in xs select x into list(a)) { // #error(S002): a loop takes the query itself
+    for y in (from x in xs select x collect list(a)) { // #error(S002): a loop takes the query itself
         _ = y;
     }
-    for y in (from x in xs orderby x select x) { // #error(S002): 'orderby' collects and sorts first: end the query with 'into list(a)'
+    for y in (from x in xs orderby x select x) { // #error(S002): 'orderby' collects and sorts first: end the query with 'collect list(a)'
         _ = y;
     }
     for y in (from p in P{ .x = 1 } select p) { // #error(S002): a query takes an array, a slice
@@ -22,21 +22,21 @@ fn uses(a: mem.Allocator, xs: []const u32) void {
     for x in (from x in xs select x) { // #error(S003): 'x' shadows a local
         _ = x;
     }
-    const g = from x in xs group x by x into list(a); // #error(S002): 'group … by …' collects 'into map(a)'
+    const g = from x in xs group x by x collect list(a); // #error(S002): 'group … by …' collects with 'collect map(a)'
     _ = g;
-    const o = from p in [_]P{} orderby p select p.x into list(a); // #error(S012): P has no 'operator<'
+    const o = from p in [_]P{} orderby p select p.x collect list(a); // #error(S012): P has no 'operator<'
     var sorted = o;
-    for y in (from x in xs group x by x) { // #error(S002): 'group … by …' ends the query with 'into map(a)'
+    for y in (from x in xs group x by x) { // #error(S002): 'group … by …' ends the query with 'collect map(a)'
         _ = y;
     }
     for y in (from x in xs join p in [_]P{} on x equals p select x) { // #error(S002): operands don't match: u32 and P
         _ = y;
     }
-    const s = from p in [_]P{} select p into sum; // #error(S002): 'into sum' adds numbers, found P
+    const s = from p in [_]P{} select p collect sum; // #error(S002): 'collect sum' adds numbers, found P
     _ = s;
-    const m = from p in [_]P{} select p into max; // #error(S012): P has no 'operator<'
+    const m = from p in [_]P{} select p collect max; // #error(S012): P has no 'operator<'
     _ = m;
-    const c = from x in xs orderby x select x into count; // #error(S002): 'orderby' collects and sorts first
+    const c = from x in xs orderby x select x collect count; // #error(S002): 'orderby' collects and sorts first
     _ = c;
     sorted.deinit(a);
 }
