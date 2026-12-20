@@ -64,6 +64,12 @@ pub fn sample_level(tex: $Tex, samp: $S, uv: $C, lod: f32) #Vector(4, f32) {
     return #gpu_sample_level(tex, samp, uv, lod);
 }
 
+// 按整数坐标取一个像素（不用采样器、不插值；计算着色器里常用）：coord 是 #Vector(2, i32)（3D 和 2D 数组是 #Vector(3, i32)），lod 是 mip 层
+@inline(.always)
+pub fn load(tex: $Tex, coord: $C, lod: i32) #Vector(4, f32) {
+    return #gpu_load(tex, coord, lod);
+}
+
 // 着色器的 uniform 块（模块变量，按 std140 的布局：成员对齐到 16、结构体大小补到 16 的倍数）：只读、就一个 T，下标 0 取它：
 //   @group(0) @binding(0) var camera: gpu.Uniform(Camera) = undefined;     … camera[0].view
 pub fn Uniform(T: type) type {

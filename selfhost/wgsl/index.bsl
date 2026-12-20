@@ -313,6 +313,7 @@ const Gen = struct {
         switch (n.op) {
             .gpu_sample => return fmt.alloc_print(self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])})"),
             .gpu_sample_level => return fmt.alloc_print(self.a, $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])}, {self.expr(args[3])})"),
+            .gpu_load => return fmt.alloc_print(self.a, $"textureLoad({self.expr(args[0])}, {self.tex_coord(args[0], args[1])}, {self.expr(args[2])})"),
             .gpu_global_id => return "gid",
             .gpu_local_id => return "lid",
             .gpu_group_id => return "wid",
