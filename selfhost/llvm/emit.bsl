@@ -660,10 +660,20 @@ pub const Emitter = struct {
     // GPU 的存储缓冲的句柄：target("spirv.VulkanBuffer", [0 x T], 12（StorageBuffer）, 可写)（同 clang 的 HLSL 的 RWStructuredBuffer）
     pub fn gpu_buffer_type(self: *Emitter, g: types.GpuBufferInfo) *llvm.Type {
         if (self.opts.platform.arch == .amdgcn) return self.api.pointer_type_in_context(self.ctx, 1); // AMD：global（addrspace(1)）里的地址
-        var tps = [_]?*llvm.Type{self.api.array_type2(self.mem_type(g.elem), 0)};
-        var ints = [_]u32{ 12, if (g.writable) 1 else 0 };
+        // uniform 块：Uniform（2），内容是一个 T（[1 x T]：getpointer 下标 0 取它；std140 的布局由后端按成员对齐出）
+        var tps = [_]?*llvm.Type{self.api.array_type2(self.mem_type(g.elem), if (g.uniform) 1 else 0)};
+        var ints = [_]u32{ if (g.uniform) 2 else 12, if (g.writable) 1 else 0 };
         const name = "spirv.VulkanBuffer";
         return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 2);
+    }
+
+    // 着色器资源（模块变量 @group(g) @binding(b) var x: gpu.Buffer(T) / Uniform(T)）的句柄：用到的地方现造（同计算核入口里造参数的句柄）
+    pub fn resource_handle(self: *Emitter, g: *hir.Global) *llvm.Value {
+        if (self.opts.platform.arch != .spirv) self.todo("shader resources (@group / @binding) are for the SPIR-V target");
+        const b = g.binding.!;
+        const ht = self.value_type(g.ty.!);
+        const name_ptr = self.api.build_global_string_ptr(self.b, self.z(g.name), "");
+        return self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{ self.i32_const(b[0]), self.i32_const(b[1]), self.i32_const(1), self.i32_const(0), name_ptr });
     }
 
     pub fn pair2(self: *Emitter, x: *llvm.Type, y: *llvm.Type) *llvm.Type {

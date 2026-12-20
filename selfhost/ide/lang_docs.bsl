@@ -16,6 +16,7 @@ pub const attributes = [_]Doc{
     .{ .name = "export", .line = 377, .text = "`@export(\"name\")` —— 函数、全局变量 —— 外部名字就是 `name`，走 C 的调用约定（给 C 调）" },
     .{ .name = "flags", .line = 395, .text = "`@flags` —— 枚举 —— 位标志，第 7.1 节" },
     .{ .name = "float_mode", .line = 390, .text = "`@float_mode(.fast)` / `@float_mode(.strict)` —— 函数、循环 —— 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意）" },
+    .{ .name = "group", .line = 2732, .text = "`@group(g) @binding(b) var x: gpu.Uniform(T) = undefined;`（模块里，图形着色器的 uniform 块，2026-12-20；`gpu.Buffer(T)` / `RwBuffer(T)` 也能这么写成模块变量，不只是计算核的参数） —— 资源变量不是内存里的变量：用到的地方现造句柄（`llvm.spv.resource.handlefrombinding(g, b, 1, 0)`）。uniform 是 `target(\"spirv.VulkanBuffer\", [1 x T], 2, 0)`，`x[0]` 取那一个 T（`llvm.spv.resource.getpointer`，addrspace(12)）；布局是 std140：成员对齐到 16、结构体大小补到 16 的倍数（所以示例里都用 `#Vector(4, f32)`）。WGSL 是 `@group(g) @binding(b) var<uniform> x: T;`，`x[0]` 就是 `x`。`tests/spirv/uniform.bsl`：SPIR-V 过 spirv-val，WGSL 在真 WebGPU 里画对" },
     .{ .name = "hot", .line = 376, .text = "`@cold` / `@hot` —— 很少走 / 很热的函数 —— `cold` / `hot`（调它的分支跟着标权重）" },
     .{ .name = "inline", .line = 375, .text = "`@inline(.always)` / `@inline(.never)` —— 函数 —— 只影响代码生成。前者请求优化器在可行时内联，后者阻止内联。默认由优化器选择。两者都不改变 `return` 所属函数" },
     .{ .name = "interrupt", .line = 380, .text = "`@interrupt(.SysTick)` —— 函数（没有参数） —— Cortex-M 的异常处理（第 19.3 节）：导出成那个名字（`SysTick`、`PendSV`、`HardFault`……，同 cortex-m-rt），链接脚本里它代替默认的 `DefaultHandler`" },
@@ -24,7 +25,7 @@ pub const attributes = [_]Doc{
     .{ .name = "naked", .line = 381, .text = "`@naked` —— 函数（参数是标量，返回 `void` / `noreturn`） —— 没有序言、尾声（LLVM 的 `naked` + `noinline`，同 Zig 的 `callconv(.naked)`、clang 的 `__attribute__((naked))`；第 19.3 节）：体只能是 `#asm`，参数、返回值由汇编按调用约定自己从寄存器取、放（`#asm` 的输入不能引用参数）；`export` 的不另造 C 的转接函数" },
     .{ .name = "releases", .line = 385, .text = "`@releases` —— 方法 —— 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算）" },
     .{ .name = "section", .line = 378, .text = "`@section(\".x\")` —— 函数、全局变量 —— `section \".x\"`" },
-    .{ .name = "shared", .line = 2732, .text = "`@shared var x: T = undefined;`（模块里，只在 GPU 的模块） —— addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址" },
+    .{ .name = "shared", .line = 2733, .text = "`@shared var x: T = undefined;`（模块里，只在 GPU 的模块） —— addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址" },
     .{ .name = "tag", .line = 391, .text = "`@tag(.ci, .net)` —— 测试块 —— 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节）" },
     .{ .name = "target", .line = 388, .text = "`@target(\"avx512f\")` —— 函数 —— `\"target-features\"=\"+avx512f\"`（第 6.2 节）" },
     .{ .name = "unroll", .line = 392, .text = "`@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` —— 循环（写在 `for` / `while` 前面） —— `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点…" },
@@ -109,7 +110,7 @@ pub const builtins = [_]Doc{
     .{ .name = "fn_free", .line = 1885, .text = "上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。" },
     .{ .name = "frame_address", .line = 1491, .text = "`#return_address()` / `#frame_address()` —— 返回地址 / 帧地址 —— `llvm.returnaddress` / `frameaddress`" },
     .{ .name = "gather", .line = 775, .text = "`#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` —— `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批）" },
-    .{ .name = "gpu_module", .line = 2773, .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。" },
+    .{ .name = "gpu_module", .line = 2774, .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。" },
     .{ .name = "has_field", .line = 1471, .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量" },
     .{ .name = "has_method", .line = 1471, .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量" },
     .{ .name = "hash", .line = 561, .text = "`#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，" },
@@ -184,4 +185,4 @@ pub fn find(list: []const Doc, name: []const u8) ?Doc {
     return null;
 }
 
-// 文档里还找不到出处的（要补）：@fragment、@vertex、#GpuBuffer、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr
+// 文档里还找不到出处的（要补）：@binding、@fragment、@vertex、#GpuBuffer、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr

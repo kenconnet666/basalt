@@ -190,6 +190,7 @@ const Gen = struct {
                 }
             },
             .index => |ix| {
+                if (ix.base.ty.data == .gpu_buffer and ix.base.ty.data.gpu_buffer.uniform) return self.expr(ix.base); // uniform 块就是一个值：camera[0] 是 camera
                 if (self.atomic_buffer(ix.base)) return fmt.alloc_print(self.a, $"atomicLoad(&{self.expr(ix.base)}[{self.expr(ix.index)}])");
                 return fmt.alloc_print(self.a, $"{self.expr(ix.base)}[{self.expr(ix.index)}]");
             },
@@ -595,6 +596,16 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     defer body.deinit(a);
     g.put("var<private> vertex_index_v: u32;\nvar<private> instance_index_v: u32;\nvar<private> frag_coord_v: vec4<f32>;\nvar<private> position_v: vec4<f32>;\n");
     g.put("var<private> gid: vec3<u32>;\nvar<private> lid: vec3<u32>;\nvar<private> wid: vec3<u32>;\nvar<private> nwg: vec3<u32>;\n");
+    // 着色器资源（模块变量 @group(g) @binding(b) var x: gpu.Buffer(T) / RwBuffer(T) / Uniform(T)）：用到不用到都声明（WGSL 允许没用的）
+    for gl in w.globals.items {
+        const at = gl.binding ?? continue;
+        const bt = gl.ty ?? continue;
+        if (bt.data != .gpu_buffer) continue;
+        const info = bt.data.gpu_buffer;
+        const space = if (info.uniform) "uniform" else if (info.writable) "storage, read_write" else "storage, read";
+        const shape = if (info.uniform) g.ty(info.elem) else fmt.alloc_print(a, $"array<{g.ty(info.elem)}>");
+        g.put(fmt.alloc_print(a, $"@group({at[0]}) @binding({at[1]}) var<{space}> {g.global_name(gl)}: {shape};\n"));
+    }
     // 共享变量（工作组内存）
     for gl in w.globals.items {
         if (!gl.shared or gl.ty == null) continue;

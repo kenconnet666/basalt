@@ -987,10 +987,10 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     return x.tt().fixed(it, f as u32);
 }
 
-// #GpuBuffer(T, 可写)：GPU 的存储缓冲（syntax.md 第 19.2 节；std.gpu 的 Buffer(T) / RwBuffer(T) 写成它）
+// #GpuBuffer(T, 可写[, uniform])：GPU 的存储缓冲（syntax.md 第 19.2 节；std.gpu 的 Buffer(T) / RwBuffer(T) / Uniform(T) 写成它）
 fn gpu_buffer_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
-    if (b.args.len != 2 or b.args[1].data != .bool_lit) {
-        report(x, "S010", n.span, $"'#GpuBuffer' takes the element type and whether it's writable: '#GpuBuffer(f32, true)'");
+    if ((b.args.len != 2 and b.args.len != 3) or b.args[1].data != .bool_lit or (b.args.len == 3 and b.args[2].data != .bool_lit)) {
+        report(x, "S010", n.span, $"'#GpuBuffer' takes the element type and whether it's writable (and optionally whether it's a uniform block): '#GpuBuffer(f32, true)'");
         return x.error_t();
     }
     const elem = resolve_type(x, b.args[0]);
@@ -999,7 +999,12 @@ fn gpu_buffer_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         report(x, "S002", b.args[0].span, $"a GPU buffer holds numbers, vectors, arrays or structs, found {x.name(elem)}");
         return x.error_t();
     }
-    return x.tt().gpu_buffer(elem, b.args[1].data.bool_lit);
+    const uniform = b.args.len == 3 and b.args[2].data.bool_lit;
+    if (uniform and b.args[1].data.bool_lit) {
+        report(x, "S002", n.span, $"a uniform block is read-only");
+        return x.error_t();
+    }
+    return x.tt().gpu_buffer(elem, b.args[1].data.bool_lit, uniform);
 }
 
 // #Vector(8, f32) / #Matrix(4, 4, f32)
@@ -2727,6 +2732,18 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
             } else {
                 g.shared = true;
             }
+        } else if (a.name == "group" or a.name == "binding") { // @group(0) @binding(1) var camera: gpu.Uniform(Camera);：着色器的资源
+            if (!x.c.w.opts.target.is_gpu()) {
+                report(x, "S025", a.span, $"'@{a.name}' places a shader resource (a GPU module: build it with --target=spirv-vulkan or wgsl-webgpu)");
+            } else if (a.args.len != 1 or const_int(x, a.args[0], 0) == null) {
+                report(x, "S025", a.span, $"'@{a.name}' takes a number: '@{a.name}(0)'");
+            } else {
+                const n = const_int(x, a.args[0], 0).! as u32;
+                var at = g.binding ?? .{ 0, 0 };
+                if (a.name == "group") at[0] = n else at[1] = n;
+                g.binding = at;
+                if (a.name == "group") g.has_group = true else g.has_binding = true;
+            }
         } else if (a.name == "align") {
             g.align = attr_align(x, a);
         } else if (a.name == "section") {
@@ -2782,6 +2799,21 @@ pub fn is_interp(t: *Type) bool {
     return nd.name == "std.core.fmt.Interp";
 }
 
+// @group / @binding 的资源变量：类型是 gpu.Buffer / RwBuffer / Uniform，两个属性都要写；反过来缓冲类型的模块变量也要有绑定
+fn check_resource(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
+    const t = g.ty ?? return;
+    const is_buf = t.data == .gpu_buffer;
+    if (g.has_group or g.has_binding) {
+        if (!is_buf) {
+            report(x, "S025", v.name_span, $"'@group' / '@binding' place a shader resource: the variable's type is gpu.Buffer(T), gpu.RwBuffer(T) or gpu.Uniform(T), not {x.name(t)}");
+        } else if (!(g.has_group and g.has_binding)) {
+            report(x, "S025", v.name_span, $"a shader resource needs both '@group(n)' and '@binding(n)'");
+        }
+    } else if (is_buf) {
+        report(x, "S025", v.name_span, $"a module variable of type {x.name(t)} is a shader resource: give it '@group(n) @binding(n)'");
+    }
+}
+
 // 全局变量；owner 不为空时是类型里的（符号名是 类型.名字）。只解析声明：初值不查，没写类型的不知道类型
 fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     const c = x.c;
@@ -2817,6 +2849,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     if (val.data == .undefined_lit) {
         if (t == null) report(x, "S006", val.span, $"'undefined' needs a type: write 'var x: T = undefined;'");
         g.ty = t ?? x.error_t();
+        check_resource(x, g, v);
         return;
     }
     global_init(x, g, v, val, t);

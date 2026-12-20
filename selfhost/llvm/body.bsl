@@ -510,10 +510,11 @@ const Body = struct {
                 const h = self.value(ix.base).a.!;
                 const i = self.value(ix.index).a.!;
                 if (e.opts.platform.arch != .spirv) return ops.gep1(e, e.mem_type(g.elem), h, i); // AMD：global 里的地址，照普通的指针算
-                // SPIR-V：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32
+                // SPIR-V：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）、uniform 块（addrspace(12)）里的地址，下标是 i32
                 const i32_index = e.api.build_int_cast2(e.b, i, e.int_t(32), 0, "");
-                const p11 = e.api.pointer_type_in_context(e.ctx, 11);
-                return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(h), e.int_t(32) }, &.{ h, i32_index });
+                const space: u32 = if (g.uniform) 12 else 11;
+                const ps = e.api.pointer_type_in_context(e.ctx, space);
+                return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ ps, e.api.type_of(h), e.int_t(32) }, &.{ h, i32_index });
             },
             .vector => |v| {
                 // 向量的一个分量：第 i 个在 i 倍分量大小的地方；底下不是变量的先放进临时的，SROA 换成 extractelement / insertelement
@@ -562,6 +563,7 @@ const Body = struct {
             .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
             .undef => return if (e.cat(x.ty) == .aggregate) .{ .a = e.new_slot(x.ty, "undef") } else ops.poison(e, x.ty),
             .global => |g| {
+                if (g.binding != null) return .{ .a = e.resource_handle(g) }; // 着色器的资源（@group @binding）：用到的地方按绑定取句柄
                 // 常量在用的地方落地
                 if (g.literal(x.ty)) |init| return self.value(init);
                 return self.load(x);

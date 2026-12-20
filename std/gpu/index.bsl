@@ -29,6 +29,12 @@ pub fn RwBuffer(T: type) type {
     return #GpuBuffer(T, true);
 }
 
+// 着色器的 uniform 块（模块变量，按 std140 的布局：成员对齐到 16、结构体大小补到 16 的倍数）：只读、就一个 T，下标 0 取它：
+//   @group(0) @binding(0) var camera: gpu.Uniform(Camera) = undefined;     … camera[0].view
+pub fn Uniform(T: type) type {
+    return #GpuBuffer(T, false, true);
+}
+
 // 这个线程在整个下发里的编号（SPIR-V 的 GlobalInvocationId）
 @inline(.always)
 pub fn global_id() #Vector(3, u32) {

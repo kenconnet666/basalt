@@ -343,6 +343,13 @@ jobs:
           f=$(find basalt-out/spv -name '*.spv' | head -1)
           [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' ')" = "03022307" ]
           echo "ok $f"
+      - name: uniform 块（模块变量 @group @binding）编成 SPIR-V、WGSL
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/uniform.bsl --target=spirv-vulkan --out-dir=basalt-out/ub
+          [ "$(head -c4 "$(find basalt-out/ub -name '*.spv' | head -1)" | od -An -tx1 | tr -d ' ')" = "03022307" ]
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/uniform.bsl --target=wgsl-webgpu --out-dir=basalt-out/ubw
+          grep -q 'var<uniform>' "$(find basalt-out/ubw -name '*.wgsl' | head -1)"
+          echo ok
       - name: 图形着色器译成 WGSL，看顶点、片元入口都在
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/triangle.bsl --target=wgsl-webgpu --out-dir=basalt-out/wg
