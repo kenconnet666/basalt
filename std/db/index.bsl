@@ -15,15 +15,35 @@ import std.core.fmt;
 import std.core.time;
 import std.core.bytes;
 
-/// 按位置把当前一行解码成 Row
+/// 按位置把当前一行解码成 Row。带 `is_nested` 声明的字段（查询里嵌套投影的占位，basalt-query 的 Nested）不占列：留着默认值，由后面的子查询填
 pub fn decode(Row: type, src: $S) !Row {
     var out: Row = undefined;
     var i: i32 = 0;
     for f in #fields(Row) {
+        if (#has_decl(f.type, "is_nested")) {
+            #field(out, f.name) = .{};
+            continue;
+        }
         #field(out, f.name) = try src.column(f.type, i);
         i += 1;
     }
     return out;
+}
+
+/// 一行解码的结果加上跟在后面的“键”列（嵌套投影时查询多选的父键 / 子查询多选的外键）
+pub fn Keyed(Row: type, Key: type) type {
+    return struct { row: Row, key: Key };
+}
+
+/// 同 decode，再把紧接着的一列（不算嵌套占位）读成 Key
+pub fn decode_keyed(Row: type, Key: type, src: $S) !Keyed(Row, Key) {
+    var n: i32 = 0;
+    for f in #fields(Row) {
+        if (!#has_decl(f.type, "is_nested")) n += 1;
+    }
+    const row = try decode(Row, src);
+    const key = try src.column(Key, n);
+    return .{ .row = row, .key = key };
 }
 
 /// 文本协议的一个值转成 T；cell 是 null 表示 NULL
@@ -95,4 +115,19 @@ test "文本值转 Date / DateTime / Uuid（有 parse 的类型）" {
     try #expect(u.version() == 4);
     const none = try parse_text(?time.Date, null);
     try #expect(none == null);
+}
+
+const NestedStub = struct {
+    items: []const i64 = &.{},
+    pub const is_nested = true;
+};
+
+test "decode 跳过嵌套占位、decode_keyed 读后面的键列" {
+    const Row = struct { name: []const u8, kids: NestedStub, age: i64 };
+    const cells = [_]?[]const u8{ "ada", "36", "7" };
+    const src = FakeRow{ .cells = cells[0..] };
+    const r = try decode(Row, &src);
+    try #expect(r.name == "ada" and r.age == 36 and r.kids.items.len == 0);
+    const k = try decode_keyed(Row, i64, &src);
+    try #expect(k.row.age == 36 and k.key == 7);
 }

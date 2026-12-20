@@ -20,11 +20,14 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
     return type_member(b.x.c.w, t, "Entity") != null and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
+const ExtraVar = struct { name: []const u8, idx: usize };
+
 const Cx = struct {
     b: *Body,
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     nodes: RawList(*ast.Node) = .{},
     params: RawList(*ast.Node) = .{},
@@ -98,6 +101,11 @@ const Cx = struct {
     }
 
     fn var_index(self: *Cx, name: []const u8) ?usize {
+        var j = self.extra.items.len;
+        while (j > 0) {
+            j -= 1;
+            if (self.extra.items[j].name == name) return self.extra.items[j].idx;
+        }
         var i = self.vars.items.len;
         while (i > 0) { // 内层的先找（同名时盖住外层）
             i -= 1;
@@ -281,6 +289,77 @@ fn mark_opt(n: *ast.Node, v: []const u8) void {
     }
 }
 
+// select 里的一项是子查询（.posts = from p in u.posts [where …] [orderby …] select …）：序列化进 Tree.nested（terms），
+// 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
+fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usize) ?*ast.Node {
+    const b = cx.b;
+    const nq = it.value.data.query;
+    const c0 = &nq.clauses[0];
+    const src = c0.expr ?? return null;
+    const root_name = cx.vars.items[0];
+    if (c0.kind != .from or src.data != .field or src.data.field.base.data != .ident or src.data.field.base.data.ident != root_name) {
+        rep(b, "S002", it.value.span, $"a nested projection reads a relation of the selected entity: from p in {root_name}.posts select …");
+        cx.failed = true;
+        return null;
+    }
+    if (nq.into != .none or nq.group_key != null) {
+        rep(b, "S002", it.value.span, $"a nested projection can't end with collect / group");
+        cx.failed = true;
+        return null;
+    }
+    const rel = src.data.field.name;
+    const vi = 4 + k;
+    cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi });
+    const owner = cx.ser(src.data.field.base);
+    var wheres = RawList(u32){};
+    var orders = RawList(ast.InitItem){};
+    for *c, i in nq.clauses, [0..) {
+        if (i == 0) continue;
+        switch (c.kind) {
+            .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
+            .orderby => {
+                for key in c.keys {
+                    orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(cx.ser(key.expr))), cx.item("desc", cx.mk(.{ .bool_lit = key.desc })) })));
+                }
+            },
+            else => {
+                rep(b, "S002", c.span, $"a nested projection supports where and orderby (and select)");
+                cx.failed = true;
+            },
+        }
+    }
+    const nsel = nq.select ?? {
+        rep(b, "S002", nq.select_span, $"a nested projection needs 'select'");
+        cx.failed = true;
+        return null;
+    };
+    var ids = RawList(u32){};
+    switch (nsel.data) {
+        .anon_init => |its| {
+            for x in its {
+                ids.push(cx.al(), cx.ser(x.value));
+            }
+        },
+        else => ids.push(cx.al(), cx.ser(nsel)),
+    }
+    cx.extra.items = cx.extra.items[0 .. cx.extra.items.len - 1];
+    terms.push(cx.al(), cx.item("", cx.anon(&.{
+        cx.item("field", cx.str(it.name)),
+        cx.item("owner", cx.int(owner)),
+        cx.item("rel", cx.str(rel)),
+        cx.item("var_", cx.int(vi)),
+        cx.item("select", index_list(cx, ids.to_owned_slice(cx.al()))),
+        cx.item("wheres", index_list(cx, wheres.to_owned_slice(cx.al()))),
+        cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
+    })));
+    // 替身：源.rel("posts").nest(|p| => nsel)
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = c0.name, .span = c0.name_span };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = nsel } });
+    const rel_call = cx.call(cx.field(cx.src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
+    return cx.call(cx.field(rel_call, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
 // Tree.nodes 的元素们
 fn node_items(cx: *Cx) []const ast.InitItem {
     var items = RawList(ast.InitItem){};
@@ -356,27 +435,44 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         return error_expr(b, n.span);
     };
     var select_ids = RawList(u32){};
+    var nested = RawList(ast.InitItem){}; // Tree.nested 的元素
+    var nested_count: usize = 0;
+    var body = sel; // lambda 的体：select 的表达式；有嵌套投影时是换了替身的那份
     switch (sel.data) {
         .ident => |nm| {
             if (nm != first.name) select_ids.push(cx.al(), cx.ser(sel)); // select u：全部的列（空），别的变量不支持
         },
         .anon_init => |its| {
+            var new_items = RawList(ast.InitItem){}; // lambda 里的 select 体（嵌套投影换成占位的替身）
+            var any_nested = false;
             for it in its {
-                select_ids.push(cx.al(), cx.ser(it.value));
+                if (it.value.data == .query) {
+                    const stand_in = nested_item(&cx, it, &nested, nested_count) ?? continue;
+                    nested_count += 1;
+                    any_nested = true;
+                    var changed = it;
+                    changed.value = stand_in;
+                    new_items.push(cx.al(), changed);
+                } else {
+                    select_ids.push(cx.al(), cx.ser(it.value));
+                    new_items.push(cx.al(), it);
+                }
             }
+            if (any_nested) body = cx.mk(.{ .anon_init = new_items.to_owned_slice(cx.al()) });
         },
         else => select_ids.push(cx.al(), cx.ser(sel)),
     }
     if (cx.failed) return error_expr(b, n.span);
 
     // Tree 字面量
-    const tree = cx.anon(&.{
-        cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))),
-        cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))),
-        cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))),
-        cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
-        cx.item("select", index_list(&cx, select_ids.to_owned_slice(cx.al()))),
-    });
+    var tree_items = RawList(ast.InitItem){};
+    tree_items.push(cx.al(), cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))));
+    tree_items.push(cx.al(), cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))));
+    if (nested_count != 0) tree_items.push(cx.al(), cx.item("nested", cx.addr(cx.anon(nested.to_owned_slice(cx.al())))));
+    tree_items.push(cx.al(), cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))));
+    tree_items.push(cx.al(), cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))));
+    tree_items.push(cx.al(), cx.item("select", index_list(&cx, select_ids.to_owned_slice(cx.al()))));
+    const tree = cx.anon(tree_items.to_owned_slice(cx.al()));
     var params = RawList(ast.InitItem){};
     for p in cx.params.items {
         params.push(cx.al(), cx.item("", p));
@@ -388,11 +484,11 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         cap.* = .{ .name = nm, .span = if (i == 0) first.name_span else n.span };
         lparams.push(cx.al(), .{ .pattern = cap });
     }
-    const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = sel } });
+    const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = body } });
     const srcs = join_srcs.to_owned_slice(cx.al());
     const nulls = nullable.to_owned_slice(cx.al()); // 每个范围变量可不可空
     for nm, i in cx.vars.items, [0..) {
-        if (nulls[i]) mark_opt(sel, nm);
+        if (nulls[i]) mark_opt(body, nm);
     }
     if (srcs.len > 2) {
         rep(b, "S002", n.span, $"a query on a SQL source joins at most two other sources so far");
