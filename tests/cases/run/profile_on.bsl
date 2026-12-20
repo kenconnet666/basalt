@@ -1,6 +1,7 @@
 // std.core.prof 开了 --profile（第八批）：编进 Tracy 的客户端（runtime/third_party/tracy），区段、帧、曲线、消息报过去；
 // std 自己报线程名（thread.spawn 的 .name）和 heap.Gpa 的分配、日志的每一行当消息报过去、std.core.sync 的锁（等、拿到、试、放，
 // 读写锁的读和写）、有栈协程的切换（纤程：协程里的区段跨过让出）；没有界面连上时照常跑完
+// #not: aarch64-windows（Tracy 的客户端要 _ReadStatusReg / ARM64_CNTVCT_EL0（MSVC 的内建），llvm-mingw 的 ARM64 没有）
 // #output: info: logged to tracy too
 // #profile
 // #output: child 42

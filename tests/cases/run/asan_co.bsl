@@ -1,5 +1,6 @@
 // 有栈协程在 AddressSanitizer 下（--sanitize=address）：切栈时告诉 ASan（__sanitizer_start_switch_fiber / finish_switch_fiber），
 // 协程的栈上用局部变量、递归、来回让出都不误报；协程里真的越界照样报出来、指到 .bsl 的行
+// #not: aarch64-windows（同 asan.bsl：mingw 的 aarch64 包没有 ASan 运行时库）
 // #sanitize: address
 // #exit: 1
 // #output: depth 30 sum 465 rounds 31
