@@ -81,8 +81,10 @@ elseif(APPLE)
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
     list(TRANSFORM BASALT_LLVM_C PREPEND "LINKER:-u,_")
     target_link_options(basalt_lib PRIVATE ${BASALT_LLVM_C})
-    # Xcode 15 起的新链接器（ld-prime）在大的静态库上有中止的报告（Go 的 golang/go#67854 的做法是改回旧的）：先试旧的
-    target_link_options(basalt_lib PRIVATE LINKER:-ld_classic)
+    # 自己编的 LLVM 的静态库是 ThinLTO 的 bitcode（build_llvm.sh 的 -DLLVM_ENABLE_LTO=Thin）：苹果的 ld 带的 libLTO 是 Xcode 的老版本、读不了 LLVM 23 的
+    # bitcode，直接中止（退出码 134、没有报错；2026-12-19 CI 的崩溃报告：clang 把链接器的 SIGABRT 转抛了一遍）。换包里的 ld64.lld（同一个 LLVM），
+    # 并限制后端的并行数（GitHub 的 macos-15 只有 7 GB 内存）。下次重编时 macOS 的库不开 LTO（目标文件的库，链接快、什么链接器都能读）
+    target_link_options(basalt_lib PRIVATE -fuse-ld=lld LINKER:--thinlto-jobs=2)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
