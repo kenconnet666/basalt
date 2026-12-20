@@ -92,9 +92,17 @@ class BasaltLspIntegrationProvider : LspIntegrationProvider {
         // 重启服务；新的服务起来以后开着的编辑器重新着色（语义着色、诊断是高亮那一遍问服务要的，文件没改时不会再要）
         private fun restart(project: Project) {
             LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(BasaltLspIntegrationProvider::class.java)
-            for (seconds in longArrayOf(2, 6)) {
+            refreshHighlighting(project, longArrayOf(2, 6))
+        }
+
+        /**
+         * 过几秒让开着的编辑器重新高亮一遍：服务刚起来（IDE 启动、同时开着几个项目、新开的库项目）时第一遍高亮常常早于服务就绪，
+         * 语义着色（变量、方法、字段的颜色）没要到，文件不改就不会再要（2026-12-20 用户的截图：basalt-postgres 里只有类型和关键字有色）
+         */
+        fun refreshHighlighting(project: Project, delaysSeconds: LongArray = longArrayOf(1, 4, 10)) {
+            for (seconds in delaysSeconds) {
                 AppExecutorUtil.getAppScheduledExecutorService().schedule({
-                    ApplicationManager.getApplication().invokeLater({ DaemonCodeAnalyzer.getInstance(project).restart() }, project.disposed)
+                    ApplicationManager.getApplication().invokeLater({ if (!project.isDisposed) DaemonCodeAnalyzer.getInstance(project).restart() }, project.disposed)
                 }, seconds, TimeUnit.SECONDS)
             }
         }
@@ -168,7 +176,10 @@ object BasaltSemanticTokens : LspSemanticTokensSupport() {
 
 /** basalt 重编了就重启服务：切到 / 打开 .bsl 的编辑器页时（项目级）、IDE 窗口重新拿到焦点时（在终端里重编完切回来） */
 class BasaltRebuildWatcher(private val project: Project) : FileEditorManagerListener {
-    override fun fileOpened(source: FileEditorManager, file: VirtualFile) = check(file)
+    override fun fileOpened(source: FileEditorManager, file: VirtualFile) {
+        check(file)
+        if (file.fileType == BasaltFileType && !project.isDisposed) BasaltLspIntegrationProvider.refreshHighlighting(project)
+    }
 
     override fun selectionChanged(event: FileEditorManagerEvent) {
         event.newFile?.let(::check)

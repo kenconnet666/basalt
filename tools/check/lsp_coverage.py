@@ -35,6 +35,7 @@ import time
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORKSPACE = ROOT  # 编辑器打开的项目目录（--root 换：库项目、别的包里量的和 IDE 里一样）
 
 # selfhost/syntax/lexer.bsl 的关键字表（.{ .text = "fn", .kind = .kw_fn }）
 KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost/syntax/lexer.bsl').read_text(encoding='utf-8')))
@@ -100,11 +101,11 @@ class Lsp:
     """basalt lsp 的进程：另起一个线程一直读它的输出（Windows 的管道缓冲很小：这边写请求时它在写诊断，两边都不读就互相等死）"""
 
     def __init__(self, cmd, log):
-        self.p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.p = subprocess.Popen(cmd, cwd=WORKSPACE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         self.id = 0
         self.replies = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
-        self.call('initialize', {'processId': None, 'rootUri': ROOT.as_uri(), 'capabilities': {}})
+        self.call('initialize', {'processId': None, 'rootUri': WORKSPACE.as_uri(), 'capabilities': {}})
         self.send('initialized', {}, notify=True)
 
     def _pump(self):
@@ -294,10 +295,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('paths', nargs='*', default=['std'])
     ap.add_argument('--exe', default=None)
+    ap.add_argument('--root', default=None, help='语言服务的工作区目录（默认是本仓库）：量别的项目（basalt-postgres 这种库）时填它')
     ap.add_argument('--server', default=None, help='起服务器的整条命令（默认 <exe> lsp）')
     ap.add_argument('--show', type=int, default=0, help='每个文件每样列出前 N 个缺的')
     ap.add_argument('--min', type=float, default=0, help='有文件哪一样低于它时退出码 1')
     a = ap.parse_args()
+    global WORKSPACE
+    if a.root: WORKSPACE = pathlib.Path(a.root).resolve()
     exe = pathlib.Path(a.exe) if a.exe else next((p for p in [ROOT / 'build/win-debug/basalt.exe', ROOT / 'build/linux-debug/basalt'] if p.exists()), None)
     if not exe and not a.server:
         sys.exit('basalt not built: pass --exe')
