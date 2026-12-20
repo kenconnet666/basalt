@@ -217,7 +217,7 @@ fn wrap_int(v: i512, t: *const Type) i512 {
 // 认的内建（# 后面的名字；LSP 的补全列它们），按 syntax.md 第 11 节的表（同 C++ 的 builtin_names）
 pub const builtin_names = [_][]const u8{
     // 类型和编译期
-    "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
+    "TypeOf", "Item", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_decl", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "gpu_module", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
     "attr", "attrs", "decls", "params", "doc", "Decl", "DeclKind", "Param", "parts", "hole", "Part", "write",
@@ -933,6 +933,37 @@ pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const
 }
 
 // 类型自省（第五批）：都是检查时就知道的常量
+// 序列、迭代器、容器的元素类型（#Item）：切片、数组取元素；指针先解引用；类型自己声明了 `pub const Item` 的（co.Generator、Plan、查询值）用它；
+// 带 next() 的取它返回的 ?T 里的 T；带 iter() 的容器先取迭代器；List / RawList 取 items 的元素。认不出给 null
+fn item_type(b: *Body, t: *Type, depth: u32) ?*Type {
+    if (depth > 8) return null;
+    switch (t.data) {
+        .slice => |x| return x.elem,
+        .array => |x| return x.elem,
+        .pointer => |p| return item_type(b, p.elem, depth + 1),
+        else => {},
+    }
+    if (t.named() == null) return null;
+    const w = b.x.c.w;
+    if (type_member(w, t, "Item")) |m| {
+        if (m.kind == .type) return m.ty;
+    }
+    if (method_of(w, t, "next")) |f| {
+        const sig = f.ty ?? return null;
+        if (sig.data == .function and sig.data.function.ret.data == .optional) return sig.data.function.ret.data.optional;
+        return null;
+    }
+    if (method_of(w, t, "iter")) |f| {
+        const sig = f.ty ?? return null;
+        if (sig.data == .function) return item_type(b, sig.data.function.ret, depth + 1);
+        return null;
+    }
+    if (t.data == .struct_) {
+        if (t.data.struct_.field_index("items")) |i| return item_type(b, t.data.struct_.fields.items[i].ty, depth + 1);
+    }
+    return null;
+}
+
 fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
     const tt = b.tt();
     if (name == "type_kind") {
@@ -1256,6 +1287,17 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return error_expr(b, s);
         }
         return with_pre(b, pre, h, s);
+    }
+    if (name == "Item") { // #Item(x)：序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型；x 是值或者类型（同 std.core.collections.seq.Item）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const e = check(b, args[0], null);
+        if (is_err(e.ty)) return error_expr(b, s);
+        const t = if (e.data == .type_value) e.data.type_value else e.ty;
+        const item = item_type(b, t, 0) ?? {
+            rep(b, "S002", args[0].span, $"#Item takes a slice, an array, an iterator (next()), a container (iter(), or an 'items' slice) or a type with 'pub const Item', found {tname(b, t)}");
+            return error_expr(b, s);
+        };
+        return type_value(b, item, s);
     }
     if (name == "TypeOf") { // #TypeOf(e)：e 的类型（不求值）；没有自己类型的字面量是错
         if (args.len != 1) {

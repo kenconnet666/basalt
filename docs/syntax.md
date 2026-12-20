@@ -1468,6 +1468,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
+| `#Item(x)`（2026-12-20） | 序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型（x 是值或者类型）：切片、数组取元素，指针先解引用，类型自己写了 `pub const Item` 的用它（`co.Generator`、`Plan`、查询值），带 `next()` 的取 `?T` 里的 T，带 `iter()` 的先取迭代器，`List` / `RawList` 取 `items` 的元素；认不出是 S002 | 同 `std.core.collections.seq.Item` |
 | `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
 | `#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` | 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） | 就是 `.{ .名字 = 载荷 }` |
 | `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
