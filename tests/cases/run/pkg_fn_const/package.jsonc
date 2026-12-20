@@ -1,0 +1,6 @@
+{
+  "name": "app",
+  "deps": {
+    "fnconst": { "path": "../_deps/fnconst" },
+  },
+}

@@ -62,7 +62,7 @@ pub fn reach_globals(w: *World) void {
         if (w.reached_globals.contains(g)) continue;
         _ = w.reached_globals.put(w.a, g);
         if (g.init) |e| {
-            const walk = Walk{ .w, .visit = |f| => reach(w, f), .globals = true, .from = g.unit };
+            const walk = Walk{ .w, .visit = |f| => if (f.body_pending) want(w, f) else reach(w, f), .globals = true, .from = g.unit }; // 初值里放着别的包的函数（体还没查）：排进它那个包的队列
             walk_expr(&walk, e);
         }
     }
