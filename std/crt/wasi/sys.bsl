@@ -2,6 +2,7 @@
 //! 参数和环境变量、preopen 的目录（WASI 没有“当前目录”，路径都相对某个宿主给的目录：同 wasi-libc 的 preopens.c）。
 //! WASI preview1 没有线程：这里都不加锁。
 
+import std.core.mem;
 import .wasi;
 import .wasi.{Errno};
 
@@ -26,130 +27,30 @@ pub fn check(e: Errno) i32 {
 }
 
 // ---------------------------------------------------------------- 堆
-// 每块前面 16 字节的头：[0] 可用的字节数，[1] 对齐分配时离原块的距离（0 是普通的块）。小块按 2 的幂分档（16 … 4096），
-// 放掉的进各档的空闲链；大块按 64 KiB 的页取整，放掉的进一条链、首次适配。新的从 __heap_base 起往后切，不够了 memory.grow
-
-const header: usize = 16;
-const page: usize = 65536;
-const classes: usize = 9; // 16 << 0 … 16 << 8
-const Free = struct { next: ?*Free };
-
-extern var __heap_base: u8; // wasm-ld 给：数据段和栈以后
-
-var top: usize = 0;
-var end: usize = 0;
-var small: [classes]?*Free = .{ null, null, null, null, null, null, null, null, null };
-var large: ?*Free = null;
-
-fn class_of(n: usize) usize {
-    var c: usize = 0;
-    while ((16 as usize) << (c as u5) < n) c += 1;
-    return c;
-}
-
-fn words(block: usize) [*]usize {
-    return #ptr_from_int([*]usize, block - header);
-}
-
-// 从尾巴上切 n 字节（含头），不够了按页多要
-fn carve(n: usize) ?usize {
-    if (top == 0) {
-        top = (#int_from_ptr(&__heap_base) + 15) & ~(15 as usize);
-        end = #wasm_memory_size() * page;
-    }
-    if (end - top < n) {
-        const pages = (n - (end - top) + page - 1) / page;
-        if (#wasm_memory_grow(pages) == ~(0 as usize)) return null;
-        end += pages * page;
-    }
-    const at = top + header;
-    top += n;
-    return at;
-}
+// 堆在 std.core.mem 的 wasm_heap.bsl（同裸的 wasm64-none 共用）：这里是 C 库的名字
 
 pub export fn malloc(n: usize) ?[*]u8 {
-    const want = if (n == 0) 1 else n;
-    var at: usize = 0;
-    var size: usize = 0;
-    if (want <= (16 as usize) << ((classes - 1) as u5)) {
-        const c = class_of(want);
-        size = (16 as usize) << (c as u5);
-        if (small[c]) |f| {
-            small[c] = f.next;
-            at = #int_from_ptr(f);
-        } else {
-            at = carve(size + header) ?? return null;
-        }
-    } else {
-        size = (want + header + page - 1) / page * page - header;
-        var prev: ?*Free = null;
-        var cur = large;
-        while (cur) |f| : (cur = f.next) {
-            if (words(#int_from_ptr(f))[0] >= size) {
-                if (prev) |p| p.next = f.next else large = f.next;
-                return #ptr_from_int([*]u8, #int_from_ptr(f));
-            }
-            prev = f;
-        }
-        at = carve(size + header) ?? return null;
-    }
-    const h = words(at);
-    h[0] = size;
-    h[1] = 0;
-    return #ptr_from_int([*]u8, at);
+    return mem.wasm_heap.heap_alloc(n);
 }
 
 pub export fn free(p: ?[*]u8) void {
-    const q = p ?? return;
-    const at = #int_from_ptr(q);
-    const h = words(at);
-    if (h[1] != 0) return free(#ptr_from_int([*]u8, at - h[1])); // 对齐分配的：放掉原来那块
-    const f = #ptr_from_int(*Free, at);
-    if (h[0] <= (16 as usize) << ((classes - 1) as u5)) {
-        const c = class_of(h[0]);
-        f.next = small[c];
-        small[c] = f;
-    } else {
-        f.next = large;
-        large = f;
-    }
+    mem.wasm_heap.heap_free(p);
 }
 
 export fn calloc(count: usize, n: usize) ?[*]u8 {
-    const total = #checked_mul(count, n) ?? return null;
-    const p = malloc(total) ?? return null;
-    for i in [0..total) { p[i] = 0; }
-    return p;
-}
-
-pub fn usable(p: [*]u8) usize {
-    return words(#int_from_ptr(p))[0];
+    return mem.wasm_heap.heap_calloc(count, n);
 }
 
 export fn malloc_usable_size(p: ?[*]u8) usize {
-    return if (p) |q| usable(q) else 0;
+    return if (p) |q| mem.wasm_heap.heap_usable(q) else 0;
 }
 
 export fn realloc(p: ?[*]u8, n: usize) ?[*]u8 {
-    const old = p ?? return malloc(n);
-    if (n <= usable(old)) return old;
-    const fresh = malloc(n) ?? return null;
-    const keep = usable(old);
-    for i in [0..keep) { fresh[i] = old[i]; }
-    free(old);
-    return fresh;
+    return mem.wasm_heap.heap_realloc(p, n);
 }
 
-// 按 align 对齐（2 的幂）：多要 align 字节，挪到对齐的地方，头里记下离原块多远
 export fn aligned_alloc(alignment: usize, n: usize) ?[*]u8 {
-    if (alignment <= 16) return malloc(n);
-    const raw = malloc(n + alignment + header) ?? return null;
-    const base = #int_from_ptr(raw);
-    const at = (base + header + alignment - 1) & ~(alignment - 1);
-    const h = words(at);
-    h[0] = n;
-    h[1] = at - base;
-    return #ptr_from_int([*]u8, at);
+    return mem.wasm_heap.heap_aligned(alignment, n);
 }
 
 export fn posix_memalign(out: *?[*]u8, alignment: usize, n: usize) i32 {

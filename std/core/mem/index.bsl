@@ -12,6 +12,7 @@ pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
 pub import .leb128;
+pub import .wasm_heap;
 
 // 分配器：有这三个方法的类型都算（按结构满足），`&x as Allocator` 转成接口值。按字节、给回大小和对齐（调试分配器拿它查对不对）。
 // 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个。

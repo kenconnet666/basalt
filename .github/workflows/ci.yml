@@ -325,6 +325,8 @@ jobs:
           co=$(find basalt-out/amd -name '*.hsaco' | head -1)
           readelf -h "$co" | grep -q 'AMD GPU'
           for k in scale_add reverse_tiles axpy step histogram; do readelf -s "$co" | grep -q " $k.kd$"; done
+      - name: 宿主经 HIP 下发的程序（std.gpu 的 HipDevice）：#gpu_module 按 amdgcn-amdhsa 编、整个程序编得过（没有 AMD 的卡，不跑）
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/amdgpu/hip_dispatch.bsl --out-dir=basalt-out/amd-host
           echo "ok $co"
       - name: 计算核译成 WGSL（WebGPU），看每个入口都在
         run: |
@@ -466,8 +468,8 @@ jobs:
             # 链接命令单独重跑一遍、带上链接器的详细输出（ninja 里这条命令中止了、没留下任何报错）
             ninja -C build/macos-debug -t commands libbasalt.dylib | tail -1 > /tmp/link.sh
             sed -i.bak 's# -o libbasalt.dylib# -Wl,-v -o libbasalt.dylib#' /tmp/link.sh
-            (cd build/macos-debug && bash -x /tmp/link.sh > /tmp/link.out 2>&1; echo "link rc=$?" >> /tmp/link.out)
-            tail -c 3000 /tmp/link.out | cut -c1-300
+            (cd build/macos-debug && bash -x /tmp/link.sh > /tmp/link.out 2>&1; echo "link rc=$?" >> /tmp/link.out) || true
+            grep -a -B2 -A6 'LLVM ERROR\|error:\|fatal' /tmp/link.out | head -40 | cut -c1-300; tail -c 1500 /tmp/link.out | cut -c1-300
             xcrun ld -v 2>&1 | head -3
             exit $rc
           fi

@@ -10,7 +10,8 @@
         wasm.print("hello from wasm64\n");
     }
 
-还没有的（plan.md 的 WebAssembly 一行）：堆（memory.grow 的分配器）、浏览器里的宿主。
+堆：std.core.mem 的系统分配器（c_allocator）在这个目标上是线性内存里的堆（memory.grow 多要页，std/core/mem/wasm_heap.bsl）。
+还没有的（plan.md 的 WebAssembly 一行）：浏览器里的宿主。
 *//
 
 import .host;
