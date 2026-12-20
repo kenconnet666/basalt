@@ -330,6 +330,8 @@ jobs:
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 240
+    env: # 临时：Windows 上用例并行编译时有 11 个带浮点的用例的位码里浮点常量的指数位被写坏（plan.md “浮点常量被写坏”），并行数 1 时不出；查清楚前串行跑
+      BASALT_TEST_JOBS: '1'
     steps:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
@@ -362,6 +364,7 @@ jobs:
     # （2026-12-14 量过：关掉以后是 0）。build.ps1 在 ARM64 的宿主上自己关；后面直接跑 basalt-core 的步骤也要
     env:
       MIMALLOC_DISABLE_REDIRECT: '1'
+      BASALT_TEST_JOBS: '1' # 同 windows-x64
     steps:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
