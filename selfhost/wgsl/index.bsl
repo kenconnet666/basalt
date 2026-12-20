@@ -292,6 +292,9 @@ const Gen = struct {
             .gpu_local_id => return "lid",
             .gpu_group_id => return "wid",
             .gpu_num_groups => return "nwg",
+            .gpu_vertex_index => return "vertex_index_v",
+            .gpu_instance_index => return "instance_index_v",
+            .gpu_frag_coord => return "frag_coord_v",
             .sqrt, .floor, .ceil, .trunc, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .abs, .min, .max, .atan2, .pow, .fma => {
                 const name: []const u8 = switch (n.op) {
                     .sqrt => "sqrt",
@@ -381,6 +384,8 @@ const Gen = struct {
             .expr => |e| {
                 if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_barrier) {
                     self.line(depth, "workgroupBarrier();");
+                } else if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_set_position) {
+                    self.line(depth, fmt.alloc_print(self.a, $"position_v = {self.expr(e.data.intrinsic.args[0])};"));
                 } else if (e.data == .call) {
                     self.line(depth, fmt.alloc_print(self.a, $"{self.expr(e)};"));
                 } else {
@@ -532,6 +537,48 @@ const Gen = struct {
         self.put("}\n\n");
     }
 
+    // @vertex / @fragment：体照辅助函数生成（helper），入口 名字__entry 包一层：输入按 @location(0、1……) 进，输出放进结构体（@vertex 多一个 @builtin(position)）
+    fn stage_entry(self: *Gen, f: *hir.Function) void {
+        const vertex = f.stage == 1;
+        const name = self.fn_name(f);
+        const sig = f.ty.!.data.function;
+        var in_params: RawList(u8) = .{};
+        var call_args: RawList(u8) = .{};
+        defer in_params.deinit(self.a);
+        defer call_args.deinit(self.a);
+        for p, i in sig.params, [0..) {
+            if (i != 0) { in_params.append_slice(self.a, ", "); call_args.append_slice(self.a, ", "); }
+            in_params.append_slice(self.a, fmt.alloc_print(self.a, $"@location({i}) in{i}: {self.ty(p)}"));
+            call_args.append_slice(self.a, fmt.alloc_print(self.a, $"in{i}"));
+        }
+        const builtins = if (vertex) "@builtin(vertex_index) vi_in: u32, @builtin(instance_index) ii_in: u32" else "@builtin(position) fc_in: vec4<f32>";
+        if (sig.params.len != 0) in_params.append_slice(self.a, ", ");
+        in_params.append_slice(self.a, builtins);
+        // 输出的结构体
+        self.put(fmt.alloc_print(self.a, $"struct {name}__Out {{\n"));
+        if (vertex) self.put("    @builtin(position) position: vec4<f32>,\n");
+        const ret = sig.ret;
+        if (ret.data == .struct_) {
+            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    @location({j}) o{j}: {self.ty(fd.ty)},\n")); }
+        } else if (ret.data != .void_) {
+            self.put(fmt.alloc_print(self.a, $"    @location(0) o0: {self.ty(ret)},\n"));
+        }
+        self.put("};\n\n");
+        self.put(fmt.alloc_print(self.a, $"@{if (vertex) "vertex" else "fragment"}\nfn {name}__entry({in_params.items}) -> {name}__Out {{\n"));
+        if (vertex) self.put("    vertex_index_v = vi_in;\n    instance_index_v = ii_in;\n") else self.put("    frag_coord_v = fc_in;\n");
+        self.put(fmt.alloc_print(self.a, $"    var out: {name}__Out;\n"));
+        if (ret.data == .struct_) {
+            self.put(fmt.alloc_print(self.a, $"    let r = {name}({call_args.items});\n"));
+            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    out.o{j} = r.{fd.name};\n")); }
+        } else if (ret.data != .void_) {
+            self.put(fmt.alloc_print(self.a, $"    out.o0 = {name}({call_args.items});\n"));
+        } else {
+            self.put(fmt.alloc_print(self.a, $"    {name}({call_args.items});\n"));
+        }
+        if (vertex) self.put("    out.position = position_v;\n");
+        self.put("    return out;\n}\n\n");
+    }
+
     fn atomic_buffer_param(self: *Gen, p: *hir.Local) bool {
         for l in self.atomic_params.items { if (l == p) return true; }
         return false;
@@ -546,6 +593,7 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     var uses_f16 = false;
     var body: RawList(u8) = .{};
     defer body.deinit(a);
+    g.put("var<private> vertex_index_v: u32;\nvar<private> instance_index_v: u32;\nvar<private> frag_coord_v: vec4<f32>;\nvar<private> position_v: vec4<f32>;\n");
     g.put("var<private> gid: vec3<u32>;\nvar<private> lid: vec3<u32>;\nvar<private> wid: vec3<u32>;\nvar<private> nwg: vec3<u32>;\n");
     // 共享变量（工作组内存）
     for gl in w.globals.items {
@@ -562,8 +610,8 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
         fnbuf.helper(f, &body);
     }
     for f in w.functions.items {
-        if (f.kernel == null or f.body == null) continue;
-        fnbuf.entry(f);
+        if (f.body == null) continue;
+        if (f.kernel != null) fnbuf.entry(f) else if (f.stage != 0) fnbuf.stage_entry(f);
     }
     // 结构体声明要在使用之前（WGSL 不要求，但先放）
     var head = Gen{ .a, .w };
