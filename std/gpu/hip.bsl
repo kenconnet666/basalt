@@ -12,8 +12,8 @@
     // out.items 里就是结果
 
 - 设备：HIP 运行时（Windows 的 amdhip64_7.dll（驱动带的，不用装 SDK）、Linux 的 libamdhip64.so；载不到是 error.no_hip，没有 AMD 的 GPU 是 error.no_gpu）。
-- 缓冲：设备上的内存（hipMalloc）加宿主那份 items（宿主直接读写）；下发时整份拷上去、跑完整份拷回来——先这样简单，
-  以后按需要换成统一内存或者只拷改过的。
+- 缓冲：优先用统一内存（hipMallocManaged：宿主和设备看到同一份，items 直接指着它，下发不拷、等完成就读得到）；
+  驱动不给的话（载不到这个函数或者分配失败）退回设备上的内存（hipMalloc）加宿主那份 items，下发时整份拷上去、跑完整份拷回来。
 - 下发一次等一次（hipDeviceSynchronize）。
 *//
 
@@ -37,6 +37,7 @@ const Fns = struct {
     set_device: *fn (i32) i32,
     device_count: *fn (*i32) i32,
     malloc: *fn (*?*anyopaque, usize) i32,
+    malloc_managed: ?*fn (*?*anyopaque, usize, u32) i32, // 统一内存（可能没有）
     free: *fn (?*anyopaque) i32,
     memcpy: *fn (?*anyopaque, ?*const anyopaque, usize, i32) i32,
     module_load_data: *fn (*?*anyopaque, *const anyopaque) i32,
@@ -60,6 +61,7 @@ pub const Device = struct {
             .set_device = try lib.require(*fn (i32) i32, "hipSetDevice"),
             .device_count = try lib.require(*fn (*i32) i32, "hipGetDeviceCount"),
             .malloc = try lib.require(*fn (*?*anyopaque, usize) i32, "hipMalloc"),
+            .malloc_managed = lib.symbol(*fn (*?*anyopaque, usize, u32) i32, "hipMallocManaged"),
             .free = try lib.require(*fn (?*anyopaque) i32, "hipFree"),
             .memcpy = try lib.require(*fn (?*anyopaque, ?*const anyopaque, usize, i32) i32, "hipMemcpy"),
             .module_load_data = try lib.require(*fn (*?*anyopaque, *const anyopaque) i32, "hipModuleLoadData"),
@@ -85,6 +87,14 @@ pub const Device = struct {
         const bytes = #max(n * #size_of(T), 4);
         var b = DeviceBuffer(T){ .dev = self, .ptr = null, .items = &.{} };
         errdefer b.deinit();
+        if (self.f.malloc_managed) |mm| { // 统一内存（hipMemAttachGlobal）：items 直接指着它
+            if (mm(&b.ptr, bytes, 1) == 0) {
+                b.managed = true;
+                b.items = (b.ptr.! as [*]T)[0..n];
+                return b;
+            }
+            b.ptr = null;
+        }
         try check(self.f.malloc(&b.ptr, bytes));
         b.items = mem.alloc(self.a, T, n);
         return b;
@@ -109,20 +119,21 @@ pub const DeviceBuffer(T: type) = struct {
     dev: *Device,
     ptr: ?*anyopaque,
     items: []T,
+    managed: bool = false, // 统一内存：items 就是设备能读写的那份，不用拷
 
     pub fn deinit(self: *Self) void {
-        if (self.items.len != 0) mem.free(self.dev.a, self.items);
+        if (self.items.len != 0 and !self.managed) mem.free(self.dev.a, self.items);
         if (self.ptr != null) _ = self.dev.f.free(self.ptr);
         self.* = undefined;
     }
 
     fn upload(self: *Self) !void {
-        if (self.items.len == 0) return;
+        if (self.items.len == 0 or self.managed) return;
         try check(self.dev.f.memcpy(self.ptr, self.items.ptr as *const anyopaque, self.items.len * #size_of(T), memcpy_host_to_device));
     }
 
     fn download(self: *Self) !void {
-        if (self.items.len == 0) return;
+        if (self.items.len == 0 or self.managed) return;
         try check(self.dev.f.memcpy(self.items.ptr as *anyopaque, self.ptr, self.items.len * #size_of(T), memcpy_device_to_host));
     }
 };

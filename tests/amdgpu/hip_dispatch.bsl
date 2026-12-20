@@ -17,6 +17,7 @@ pub fn main() !void {
     };
     defer dev.deinit();
     var src = try dev.buffer(f32, n);
+    io.println($"unified memory: {src.managed}");
     defer src.deinit();
     var out = try dev.buffer(f32, n);
     defer out.deinit();
