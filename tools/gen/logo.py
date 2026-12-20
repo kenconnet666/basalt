@@ -29,7 +29,7 @@ def mark(size,grains=True,rock=ROCK,line='#14161a',defs=True,detail=True):
     u=size/128; o=[]; d=[]
     r=(60 if size < 32 else 55)*u  # 小图标：柱子更高更满，文件树里才看得清
     # 后高前低：A 中后、B 左、C 右（三根）
-    cols=[(64, 67, 38, 0)] if size < 32 else [(64, 61, 26, 0)]  # 一根柱子：占满画布、不要太扁
+    cols=[(64, 60, 24, 0)] if size < 32 else [(64, 56, 16, 0)]  # 一根柱子：占满画布、不要太扁
     tops=[]
     for (x,y,h,k) in cols:
         # A 在最后先画；B、C 次之；D 最前
