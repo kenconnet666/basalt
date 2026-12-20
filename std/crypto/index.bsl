@@ -19,5 +19,6 @@ pub import .cipher.aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TL
 pub import .pk.ecc.{P256, P384, Curve};
 pub import .pk.rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss, encrypt_oaep};
 pub import .hash.sha1.{Sha1};
+pub import .hash.md5.{Md5}; // 只给 PostgreSQL 的 md5 认证这类协议用
 pub import .hash.sha3;
 pub import .hash.blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
