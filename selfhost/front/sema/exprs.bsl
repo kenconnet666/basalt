@@ -50,6 +50,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (n.data) {
         .field, .index, .slice, .deref, .unwrap_error, .call => {
+            mark_query_nullable(b, n);
             if (pending_opt_link(b, n)) |link| return opt_chain(b, n, link);
         },
         else => {},
@@ -1387,6 +1388,32 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
 }
 
 // ---------------------------------------------------------------- 字段、下标、切片
+
+// left join 的范围变量（?T）：查询里 o.x 就是 o?.x（取字段遇到 null 整个是 null，和 SQL 一致；用户 2026-12-20 定向 EasyQuery 看齐）
+fn mark_query_nullable(b: *Body, n0: *ast.Node) void {
+    var n = n0;
+    var first: ?*ast.Node = null; // 最里面（最左边）的那个 .field
+    while (true) {
+        switch (n.data) {
+            .field => |f| {
+                first = n;
+                n = f.base;
+            },
+            .call => |c| n = c.callee,
+            .index => |ix| n = ix.base,
+            .slice => |se| n = se.base,
+            .deref, .unwrap_error => |x| n = x,
+            .ident => |name| {
+                const l = first ?? return;
+                if (b.find_local(name)) |loc| {
+                    if (loc.query_nullable) l.data.field.opt = true;
+                }
+                return;
+            },
+            else => return,
+        }
+    }
+}
 
 // n 的成员链里最里面（最左边）那一环还没处理的 ?.
 fn pending_opt_link(b: *Body, n0: *ast.Node) ?*ast.Node {

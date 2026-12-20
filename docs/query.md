@@ -191,6 +191,9 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 
 - **`left join` / `right join` 进语言**：有了查询里的可空传播，`from u in users left join o in orders on u.id equals o.user_id select .{ u.name, o.total }` 里 `o` 的类型是 `?Order`（`right join` 则此前的范围变量变 `?T`），`o.total` 是 `?i64`。
   比 C# 的 `join … into g` 加 `DefaultIfEmpty()` 直白；SQL 里是 `LEFT JOIN`，内存里是循环里没匹配就给 `null`。`ON` 必须有条件（条件全被跳过时报错，免得悄悄变成笛卡尔积，来自它的 `joins` 文档）。**第 3 批就做**，不再是“后续”。
+- **查询里对 `?T` 取字段的规则（用户 2026-12-20 定：学 EasyQuery-TS）**：`left join` 的范围变量是 `?T`，查询表达式里 `o.total` 就是 `o?.total`——`o` 是 null 整个是 null，类型自动变 `?i64`（字段本来可空的不再包一层，`o.user.name` 整条链同理）；
+  只在查询表达式里隐式传播，普通代码仍要显式写 `?.` / `??`。C# 的 LINQ 在内存里是 `NullReferenceException`、翻成 SQL 后又变成 NULL，同一句话两种行为；EasyQuery-TS 里 left join 那张表的列类型就是 `T | null`、没配上整行是 `null`，内存和 SQL 一致——我们照它。
+  所以内存里和 SQL 里必须同一个行为，以后用同一批查询在内存和真数据库上做差分测试。
 - 内连接要求导航非空时，在关系上声明 `required`（得 `INNER JOIN`、导航不可空）。
 - 关系的种类补上：`one_of_many(Book, .books, .{ .order_by = |b| => b.year desc })`（从一对多里取最新 / 最贵的一条当一对一）、`many_on(Book, |reader, book| => book.id.in_csv(reader.book_ids))`
   （任意条件的关系：逗号分隔的外键列、路径前缀的树；条件是对两个行引用的表达式，同样被翻译）、`path` / `path_one`（经几个导航到目标）、关系上的 `where`（固定条件）、关联键为空串时不查子项。
