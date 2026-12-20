@@ -5,6 +5,20 @@
 参考：C# 的查询表达式（语言规范 12.23）、用户自己的 TS 版 ORM `C:\Users\lionheart\IdeaProjects\easy-query-ts`（`docs/features`、`packages/test/test` 的 SQL 对照测试）。
 现状（已做完的内存部分）见 [syntax.md](syntax.md) 第 14 节；旧的 ORM 设想在 `C:\code\basalt-llvm\docs\orm.md`（类型推导那部分照旧有效）。
 
+## 0. 仓库的边界（用户 2026-12-20 定）
+
+**本仓库**做内存查询和留给数据库的口子；**SQL 翻译、方言、驱动、实体关系**放以后新开的仓库（作为 basalt 的包依赖本仓库）。口子就这四个：
+
+| 口子 | 内容 | 在哪做 |
+|---|---|---|
+| 查询语法和内存展开 | 第 2 节的子句、`collect`、`group … into g` 继续、`where` 接 `?bool`；展开成循环 / 生成器 | 本仓库（编译器） |
+| 可翻译数据源的协议 | 数据源的类型有 `pub fn translate(comptime q: #QueryExpr) type` 时，查询不展开、整棵树交给它 | 本仓库（编译器） |
+| `#QueryExpr` | 编译期的查询表达式树：节点种类、类型、源码位置、捕获的外层变量（绑定参数）；第 3 节 | 本仓库（编译器），带 `#compile_error` 指到节点的位置 |
+| 查询里的语义规则 | 第 5 节的可空传播、比较、三值逻辑（内存展开和翻译器共用同一张表）；关系成员的类型协议（第 4 节：成员是个带 `relation_type()` 的编译期常量时，`u.company` 按它给的类型检查） | 本仓库（编译器） |
+| 其余：`orm.one / many`、`translate`（SQLite / PG / MySQL）、渲染器和函数白名单、驱动、`Plan(Row)`、SQL 对照测试、写入 API、拦截器、校验器、DDL | 第 4、6、7、8 节 | **新仓库** |
+
+本仓库自己的测试用一个**假的数据源**（测试里的 `translate`，把树渲染成字符串）验证口子：树的形状、类型、位置、绑定参数、编译错误的位置都能断言，不依赖任何数据库。
+
 ## 1. 要什么
 
 | 要的 | 做法 |
@@ -144,14 +158,14 @@ q.bsl:12:30: error[Q003]: this call can't be translated to SQL (sqlite): 'my_fn'
 
 ## 8. 分批做
 
-| 批 | 内容 | 验证 |
-|---|---|---|
-| 1 | 内存侧：`collect`（取代 `into` 的收集器，`basalt fix` 迁移）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl` 补；`basalt fix` 的迁移用例 |
-| 2 | `#QueryExpr`：编译器把查询的表达式树（带位置、类型）编译期交给 `translate`；`orm.one / many` 声明 | sema 用例：树的形状、错误位置 |
-| 3 | `std.db`：SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定），SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
-| 4 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
-| 5 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
-| 后续 | 写入（`insert` / `update` / `delete` / `save` 一棵树）、拦截器（租户、逻辑删除）、`validators(Entity)`、DDL 与迁移快照——都不是 LINQ，是 `std.db` 的方法 API | |
+| 批 | 仓库 | 内容 | 验证 |
+|---|---|---|---|
+| 1 | 本仓库 | 内存侧：`collect`（取代 `into` 的收集器，旧写法报带改法的错）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl`、`sema/query.bsl` 补 |
+| 2 | 本仓库 | 口子：`#QueryExpr`、`translate` 协议、查询里的可空传播、关系成员的类型协议 | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
+| 3 | 新仓库 | `std.db`：`orm.one / many`、SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定）、SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
+| 4 | 新仓库 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
+| 5 | 新仓库 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
+| 后续 | 新仓库 | 写入（`insert` / `update` / `delete` / `save` 一棵树）、拦截器（租户、逻辑删除）、`validators(Entity)`、DDL 与迁移快照——都不是 LINQ，是 `std.db` 的方法 API | |
 
 ## 9. 不做
 
