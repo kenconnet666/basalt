@@ -910,3 +910,203 @@ fn utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
     out.push(a, (0x80 | (cp & 0x3F)) as u8);
     return;
 }
+
+// ---------------------------------------------------------------- 按形状读（query.md 第 6.1 节第 2 点，用户 2026-12-20 定）
+
+// 共享的失败记录：读器的方法读不出来（缺字段、类型不对）时返回零值、把第一个错误记在这里，read 最后一起报——lambda 里不用处处写 try
+const ShapeState = struct { err: ?anyerror = null };
+
+/// 一个 JSON 值的读取器：json.read 的 lambda 的参数。结果的形状就是 lambda 写出来的结构体，类型由 lambda 推（不写 DTO）：
+///     const u = try json.read(a, text, |j| => .{ .id = j.i64("id"), .name = j.str("name"), .city = j.obj("addr").str("city"), .tags = j.list("tags", |t| => t.string()) });
+/// 方法：i64 / int(key, T) / f64 / str / boolean 取必需的成员；maybe_… 取可选的（缺或 null 是 null）；obj(key) 取子对象；
+/// list(key, |x| => …) 把数组的每一项读成结果；each(|x| => …) 读自己这个数组；has(key)；本身是标量时 string() / integer() / number() / flag()。
+pub const Reader = struct {
+    a: mem.Allocator,
+    v: Value,
+    st: *ShapeState,
+
+    fn fail(self: Reader, e: anyerror) void {
+        if (self.st.err == null) self.st.err = e;
+    }
+
+    fn member(self: Reader, key: []const u8) ?Value {
+        if (self.v != .object) {
+            self.fail(error.type_mismatch);
+            return null;
+        }
+        return self.v.get(key);
+    }
+
+    fn required(self: Reader, key: []const u8) Value {
+        const m = self.member(key) ?? {
+            self.fail(error.missing_field);
+            return .nil;
+        };
+        return m;
+    }
+
+    pub fn has(self: Reader, key: []const u8) bool {
+        if (self.v != .object) return false;
+        const m = self.v.get(key) ?? return false;
+        return m != .nil;
+    }
+
+    // ---- 本身是标量
+    pub fn integer(self: Reader) i64 {
+        if (self.v == .integer) return self.v.integer;
+        self.fail(error.type_mismatch);
+        return 0;
+    }
+
+    pub fn number(self: Reader) f64 {
+        if (self.v == .float) return self.v.float;
+        if (self.v == .integer) return self.v.integer as f64;
+        self.fail(error.type_mismatch);
+        return 0;
+    }
+
+    pub fn string(self: Reader) []const u8 {
+        if (self.v == .string) return self.v.string;
+        self.fail(error.type_mismatch);
+        return "";
+    }
+
+    pub fn flag(self: Reader) bool {
+        if (self.v == .boolean) return self.v.boolean;
+        self.fail(error.type_mismatch);
+        return false;
+    }
+
+    // ---- 对象的必需成员
+    pub fn i64(self: Reader, key: []const u8) i64 {
+        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.integer();
+    }
+
+    /// 任意整数类型：装不下报 overflow
+    pub fn int(self: Reader, key: []const u8, T: type) T {
+        const x = self.i64(key);
+        if (!fits_int(T, x)) {
+            self.fail(error.overflow);
+            return 0;
+        }
+        return x as T;
+    }
+
+    pub fn f64(self: Reader, key: []const u8) f64 {
+        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.number();
+    }
+
+    pub fn str(self: Reader, key: []const u8) []const u8 {
+        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.string();
+    }
+
+    pub fn boolean(self: Reader, key: []const u8) bool {
+        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.flag();
+    }
+
+    // ---- 可选的成员：缺或者 null 是 null
+    pub fn maybe_i64(self: Reader, key: []const u8) ?i64 {
+        if (!self.has(key)) return null;
+        return self.i64(key);
+    }
+
+    pub fn maybe_f64(self: Reader, key: []const u8) ?f64 {
+        if (!self.has(key)) return null;
+        return self.f64(key);
+    }
+
+    pub fn maybe_str(self: Reader, key: []const u8) ?[]const u8 {
+        if (!self.has(key)) return null;
+        return self.str(key);
+    }
+
+    pub fn maybe_bool(self: Reader, key: []const u8) ?bool {
+        if (!self.has(key)) return null;
+        return self.boolean(key);
+    }
+
+    // ---- 子对象、数组
+    pub fn obj(self: Reader, key: []const u8) Reader {
+        return .{ .a = self.a, .v = self.required(key), .st = self.st };
+    }
+
+    /// 数组成员的每一项读成 f 的结果（结果切片从 a 分配）
+    pub fn list(self: Reader, key: []const u8, f: Fn(Reader) $R) []R {
+        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.each(f);
+    }
+
+    /// 自己是数组：每一项读成 f 的结果
+    pub fn each(self: Reader, f: Fn(Reader) $R) []R {
+        if (self.v != .array) {
+            self.fail(error.type_mismatch);
+            return mem.alloc(self.a, R, 0);
+        }
+        const out = mem.alloc(self.a, R, self.v.array.len);
+        for x, i in self.v.array, [0..) {
+            out[i] = f(Reader{ .a = self.a, .v = x, .st = self.st });
+        }
+        return out;
+    }
+};
+
+fn fits_int(T: type, v: i64) bool {
+    if (#is_signed(T)) {
+        if (#bits(T) >= 64) return true;
+        const lim: i64 = 1 << (#bits(T) - 1);
+        return v >= -lim and v < lim;
+    }
+    if (v < 0) return false;
+    if (#bits(T) >= 63) return true;
+    return v < (1 << #bits(T));
+}
+
+/// 按形状读：lambda 里用读取器 j 取要的字段、写出结果的形状，结果类型由它推；只读用到的字段，别的字段不管。
+/// 缺必需字段、类型不对、整数装不下是错误（error.missing_field / type_mismatch / overflow）；整段 JSON 先解析成 Value（都从 a 分配，用 Arena 一起放）
+pub fn read(a: mem.Allocator, text: []const u8, f: Fn(Reader) $R) !R {
+    const v = try parse(Value, a, text, .{});
+    var st = ShapeState{};
+    const r = f(Reader{ .a = a, .v = v, .st = &st });
+    if (st.err) |e| return e;
+    return r;
+}
+
+import std.core.testing;
+
+test "json.read：按形状读，结果类型由 lambda 推" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "{\"id\": 7, \"name\": \"ada\", \"score\": 2.5, \"ok\": true, \"addr\": {\"city\": \"Oslo\"}, \"tags\": [\"x\", \"y\"], \"extra\": [1, 2, 3], \"age\": null}";
+    const u = try read(a, text, |j| => .{
+        .id = j.i64("id"),
+        .name = j.str("name"),
+        .score = j.f64("score"),
+        .ok = j.boolean("ok"),
+        .city = j.obj("addr").str("city"),
+        .tags = j.list("tags", |t| => t.string()),
+        .age = j.maybe_i64("age"),
+        .nick = j.maybe_str("nick"),
+        .small = j.int("id", u8),
+    });
+    try #expect(u.id == 7 and u.name == "ada" and u.score == 2.5 and u.ok and u.city == "Oslo");
+    try #expect(u.tags.len == 2 and u.tags[1] == "y" and u.age == null and u.nick == null and u.small == 7);
+}
+
+test "json.read：对象数组、错误" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = try read(a, "[{\"n\": 1}, {\"n\": 2, \"z\": 0}]", |j| => j.each(|r| => r.i64("n") * 10));
+    try #expect(rows.len == 2 and rows[0] == 10 and rows[1] == 20);
+    const failed = read(a, "{\"id\": \"no\"}", |j| => .{ .id = j.i64("id") });
+    try #expect(read_failed(failed));
+    const missing = read(a, "{}", |j| => .{ .id = j.i64("id") });
+    try #expect(read_failed(missing));
+    const big = read(a, "{\"id\": 300}", |j| => .{ .id = j.int("id", u8) });
+    try #expect(read_failed(big));
+}
+
+fn read_failed(r: $R) bool {
+    _ = r catch return true;
+    return false;
+}
