@@ -174,12 +174,16 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
     }
     const al = b.al();
     const name = "__try_err"; // 源码里写不出来的名字不会撞
+    // 合成的名字（用处和捕获）不占源码的位置：宽度是 0，代码索引不记它们（以前 span 是整个 try 表达式：语义着色里整句话成了一个
+    // “只读变量”的记号，盖在里面真正的名字上，编辑器里 #expect、运算符、括号这些的颜色都不对）
+    var none = n.span;
+    none.end = none.begin;
     const used = mem.create(al, ast.Node);
-    used.* = .{ .span = n.span, .data = .{ .ident = name } };
+    used.* = .{ .span = none, .data = .{ .ident = name } };
     const ret = mem.create(al, ast.Node);
     ret.* = .{ .span = n.span, .data = .{ .return_expr = used } };
     const cap = mem.create(al, ast.Capture);
-    cap.* = .{ .name, .span = n.span };
+    cap.* = .{ .name, .span = none };
     return catch_expr(b, n, .{ .lhs = value, .rhs = ret, .capture = cap, .op_span = n.span }, expected);
 }
 

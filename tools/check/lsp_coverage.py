@@ -18,6 +18,7 @@
 - 同色：用处的着色和它的声明一样（同一个东西各处一个颜色；只比种类，不比 declaration 这些修饰）
 - 悬停对：悬停里有这个名字（说的是它）
 - 选区：textDocument/selectionRange 一层层往外、每层都包着光标（每 5 个名字问一个）
+- 重叠：语义着色的记号互相不盖（盖了的话编辑器里里面的名字颜色乱：2026-12-19 `try` 合成的变量记号盖住整句话）
 请求一批发出去再一起收（快）。打印每个文件每样的覆盖、最常缺的名字。
 """
 import argparse
@@ -40,7 +41,7 @@ KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost
 BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128', 'd64', 'd128', 'd256', 'd512',
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
-KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select']
+KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select', 'overlap']
 
 
 def utf16(s):
@@ -173,6 +174,23 @@ def tokens(data):
         line += dl
         col = col + dc if dl == 0 else dc
         out[(line, col)] = (ty, mods)
+    return out
+
+
+def overlapped(data, text_lines):
+    """语义着色记号里被前一个盖住一截的：(行, 列, 宽, 文字)；同一处只算一个"""
+    out = []
+    line = col = 0
+    prev_end = (-1, -1)
+    for i in range(0, len(data), 5):
+        dl, dc, n, ty, mods = data[i:i + 5]
+        line += dl
+        col = col + dc if dl == 0 else dc
+        if (line, col) < prev_end:
+            out.append((line, col, n, text_lines[line][col:col + n] if line < len(text_lines) else ''))
+        end = (line, col + n)
+        if end > prev_end:
+            prev_end = end
     return out
 
 
@@ -320,7 +338,8 @@ def main():
             here = str(f.resolve()).lower()
             rel = f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.as_posix()  # 仓库外的（临时写的小文件）显示全路径
             lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
-            toks = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or [])
+            raw = (lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or []
+            toks = tokens(raw)
             file_tokens[here] = toks
             ns = names(text)
             reqs = []
@@ -393,6 +412,11 @@ def main():
             decls = [d for d in uses_of if d[0] == here]
             refs = lsp.batch([('textDocument/references', {'textDocument': {'uri': uri}, 'position': {'line': d[1], 'character': d[2]},
                                                            'context': {'includeDeclaration': True}}) for d in decls])
+            ov = overlapped(raw, text.split('\n'))
+            n['overlap'] += len(toks)
+            h['overlap'] += len(toks) - len(ov)
+            for ln, c, wd, t in ov:
+                miss['overlap'].append((ln, c, t[:24].replace('\n', ' ')))
             for d, r in zip(decls, refs):
                 got = {(x['range']['start']['line'], x['range']['start']['character']) for x in (r or []) if location(x) and location(x)[0] == here}
                 for (ln, c) in uses_of[d]:
