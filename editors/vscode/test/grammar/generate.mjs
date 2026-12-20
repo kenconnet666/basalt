@@ -90,11 +90,11 @@ const CASES = [
   ['pub import .helper;', [
     ['import', 'keyword.control.import.basalt'],
   ]],
-  ['fn max($T: type, a: T) T { return x orelse .none; }', [
+  ['fn max($T: type, a: T) T { return x ?? .none; }', [
     ['fn', 'storage.type.function.basalt'],
     ['$T', 'entity.name.type.parameter.basalt'],
     ['type', 'support.type.primitive.basalt'],
-    ['orelse', 'keyword.operator.word.basalt'],
+    ['??', 'keyword.operator.word.basalt'],
     ['none', 'constant.other.enum.basalt'],
   ]],
   ['const r = 1..n;', [
@@ -142,8 +142,8 @@ const CASES = [
   ]],
   // 这些名字都能作为普通标识符
   ['    using(x); defer(x); errdefer(y); scope == 1; take(y);', [
-    ['defer', 'entity.name.function.call.basalt'],
-    ['errdefer', 'entity.name.function.call.basalt'],
+    ['defer', 'keyword.control.defer.basalt'],
+    ['errdefer', 'keyword.control.defer.basalt'],
     ['using', 'entity.name.function.call.basalt'],
     ['scope', 'source.basalt - keyword.control.scope.basalt'],
     ['take', 'entity.name.function.call.basalt'],

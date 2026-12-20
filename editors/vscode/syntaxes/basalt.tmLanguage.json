@@ -231,13 +231,14 @@
       ]
     },
     "keywords": {
-      "comment": "保留关键字（和 compiler/syntax/token.h 的 X(kw_…) 一致，test/keywords.ts 查）和上下文关键字（只在合适的位置算）",
+      "comment": "保留关键字（和 selfhost/syntax/lexer.bsl 的 kw_… 一致，test/keywords.ts 查）和上下文关键字（只在合适的位置算）",
       "patterns": [
         { "name": "keyword.control.conditional.basalt", "match": "\\b(?:if|else|switch)\\b" },
         { "name": "keyword.control.repeat.basalt", "match": "\\b(?:for|while)\\b" },
         { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|unreachable)\\b" },
         { "name": "keyword.control.import.basalt", "match": "\\bimport\\b" },
-        { "name": "keyword.control.exception.basalt", "match": "\\bcatch\\b" },
+        { "name": "keyword.control.exception.basalt", "match": "\\b(?:try|catch)\\b" },
+        { "name": "keyword.control.defer.basalt", "match": "\\b(?:defer|errdefer)\\b" },
         { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|as)\\b|\\?\\?" },
         { "name": "storage.type.function.basalt", "match": "\\bfn\\b" },
         { "name": "storage.type.basalt", "match": "\\b(?:const|var|struct|enum|union|error|opaque|interface|distinct)\\b" },

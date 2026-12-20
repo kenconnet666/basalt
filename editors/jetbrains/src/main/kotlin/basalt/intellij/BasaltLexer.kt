@@ -62,9 +62,9 @@ object BasaltTokens {
 
     /** 保留关键字（和编译器的词法器 selfhost/syntax/lexer.bsl 的 keywords 表一致，测试对过） */
     val KEYWORDS: Set<String> = setOf(
-        "and", "as", "break", "catch", "comptime", "const", "continue", "distinct", "else", "enum",
+        "and", "as", "break", "catch", "comptime", "const", "continue", "defer", "distinct", "else", "enum", "errdefer",
         "error", "export", "extern", "false", "fn", "for", "if", "import", "interface", "null", "opaque",
-        "or", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "undefined", "union",
+        "or", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "try", "undefined", "union",
         "unreachable", "var", "volatile", "while",
     )
 

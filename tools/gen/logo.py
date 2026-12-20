@@ -5,7 +5,7 @@ S3=math.sqrt(3)
 def P(pts): return ' '.join('%.2f,%.2f'%q for q in pts)
 def prism(cx,cy,r,h,c,line='#14161a',lw=1.2):
     """六棱柱（等轴测）：(cx,cy) 是底面中心，h 是高；c = (顶, 左, 前, 右) 四个面的颜色"""
-    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.78) for a in range(0,360,60)]
+    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.62) for a in range(0,360,60)]
     b=hexv(cy); t=hexv(cy-h)
     o=[]
     # 下半的三个侧面：0-60 右、60-120 前、120-180 左（屏幕 y 向下）
@@ -41,6 +41,9 @@ def mark(size,grains=True,rock=ROCK,line='#14161a',defs=True,detail=True):
         o+=g; tops.append((x*u,(y+16-h)*u))
     if grains:
         ax,ay=tops[0]
+        if size < 32: # 小图标：只放两粒、画大一点
+            o+=grain(ax-9*u,ay-1*u,24*u); o+=grain(ax+22*u,ay+6*u,16*u)
+            return ''.join(d)+'\n  '+'\n  '.join(o)
         o+=grain(ax-8*u,ay-2*u,12*u); o+=grain(ax+18*u,ay+6*u,8.4*u); o+=grain(ax-27*u,ay+7*u,6*u); o+=grain(ax+5*u,ay+15*u,4.4*u); o+=grain(ax+30*u,ay-5*u,3.6*u)
     return ''.join(d)+'\n  '+'\n  '.join(o)
 def svg(size,body,w=None,title='basalt'):
@@ -49,8 +52,8 @@ def put(n,s): open('assets/'+n,'w',encoding='utf-8',newline='').write(s)
 put('logo.svg','<!-- basalt 的标志：玄武岩柱（六棱柱）+ 黑石头 + 盐晶（立方的盐粒），细线勾边 -->\n'+svg(128,mark(128)))
 put('logo-wide.svg',svg(128,mark(128)+'\n  <text x="150" y="84" font-family="Inter, \'Segoe UI\', \'Helvetica Neue\', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#8a95a5">ba<tspan fill="#ffffff" stroke="#8a95a5" stroke-width="2" paint-order="stroke" stroke-linejoin="round">salt</tspan></text>',w=430))
 put('icon-40.svg',svg(40,mark(40,detail=True,defs=False)))
-put('icon-16.svg',svg(16,mark(16,grains=False,detail=False,defs=False)))
-put('icon-16-dark.svg',svg(16,mark(16,grains=False,detail=False,defs=False,rock=ROCK_LIGHT,line='#c9d1db')))
+put('icon-16.svg',svg(16,mark(16,detail=False,defs=False)))
+put('icon-16-dark.svg',svg(16,mark(16,detail=False,defs=False,rock=ROCK_LIGHT,line='#c9d1db')))
 # 单色：柱子的轮廓，IDE 按主题染色
 mono=mark(14,grains=False,detail=False,defs=False,rock=[('#6E6E6E',)*4]*3).replace('<ellipse','<ellipse display="none"')
 put('icon-mono.svg',svg(14,mono))

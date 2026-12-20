@@ -2,10 +2,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>basalt</title>
   
-  <polygon points="36.50,93.15 9.00,56.00 9.00,72.00 36.50,109.15" fill="#3a3f4a" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
-  <polygon points="91.50,93.15 36.50,93.15 36.50,109.15 91.50,109.15" fill="#2d313a" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
-  <polygon points="119.00,56.00 91.50,93.15 91.50,109.15 119.00,72.00" fill="#1f2229" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
-  <polygon points="119.00,56.00 91.50,93.15 36.50,93.15 9.00,56.00 36.50,18.85 91.50,18.85" fill="#4b515d" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
+  <polygon points="36.50,85.53 9.00,56.00 9.00,72.00 36.50,101.53" fill="#3a3f4a" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
+  <polygon points="91.50,85.53 36.50,85.53 36.50,101.53 91.50,101.53" fill="#2d313a" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
+  <polygon points="119.00,56.00 91.50,85.53 91.50,101.53 119.00,72.00" fill="#1f2229" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
+  <polygon points="119.00,56.00 91.50,85.53 36.50,85.53 9.00,56.00 36.50,26.47 91.50,26.47" fill="#4b515d" stroke="#14161a" stroke-width="0.90" stroke-linejoin="round"/>
   <polygon points="56.00,42.00 66.39,48.00 56.00,54.00 45.61,48.00" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
   <polygon points="45.61,48.00 56.00,54.00 56.00,66.00 45.61,60.00" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
   <polygon points="66.39,48.00 66.39,60.00 56.00,66.00 56.00,54.00" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>

@@ -96,7 +96,7 @@ const x = 1; //* 行注释
 //                         ^^ support.type.primitive.basalt
 //                              ^^^^^^^^^^^ support.function.builtin.basalt
 
-pub import std.core.{RawList, mem.Allocator as A};
+pub import std.core.{List, mem.Allocator as A};
 // <--- storage.modifier.basalt
 //  ^^^^^^ keyword.control.import.basalt
 //                                       ^^ keyword.operator.word.basalt
@@ -104,12 +104,12 @@ pub import std.core.{RawList, mem.Allocator as A};
 pub import .helper;
 //  ^^^^^^ keyword.control.import.basalt
 
-fn max($T: type, a: T) T { return x orelse .none; }
+fn max($T: type, a: T) T { return x ?? .none; }
 // <-- storage.type.function.basalt
 //     ^^ entity.name.type.parameter.basalt
 //         ^^^^ support.type.primitive.basalt
-//                                  ^^^^^^ keyword.operator.word.basalt
-//                                          ^^^^ constant.other.enum.basalt
+//                                  ^^ keyword.operator.word.basalt
+//                                      ^^^^ constant.other.enum.basalt
 
 const r = 1..n;
 //        ^ constant.numeric.integer.decimal.basalt
@@ -158,7 +158,7 @@ fuzz "parse" |data| {}
 pub const Shape = interface { fn area(self: Self) u32; };
 //                ^^^^^^^^^ storage.type.basalt
 
-const n = from u in users where u.age >= 18 select u collect count;
+const n = from u in users where u.age >= 18 select u into count;
 //        ^^^^ keyword.other.query.basalt
 //               ^^ keyword.other.query.basalt
 //                        ^^^^^ keyword.other.query.basalt
@@ -171,8 +171,8 @@ const by = on + group;
 //              ^^^^^ source.basalt - keyword.other.query.basalt
 
     using(x); defer(x); errdefer(y); scope == 1; take(y);
-//            ^^^^^ entity.name.function.call.basalt
-//                      ^^^^^^^^ entity.name.function.call.basalt
+//            ^^^^^ keyword.control.defer.basalt
+//                      ^^^^^^^^ keyword.control.defer.basalt
 //  ^^^^^ entity.name.function.call.basalt
 //                                   ^^^^^ source.basalt - keyword.control.scope.basalt
 //                                               ^^^^ entity.name.function.call.basalt
