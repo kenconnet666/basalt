@@ -611,7 +611,7 @@ const Gen = struct {
         defer call_args.deinit(self.a);
         for p, i in sig.params, [0..) {
             if (i != 0) { in_params.append_slice(self.a, ", "); call_args.append_slice(self.a, ", "); }
-            in_params.append_slice(self.a, fmt.alloc_print(self.a, $"@location({i}) in{i}: {self.ty(p)}"));
+            in_params.append_slice(self.a, fmt.alloc_print(self.a, $"@location({i}){if (!vertex and is_int_io(p)) " @interpolate(flat)" else ""} in{i}: {self.ty(p)}"));
             call_args.append_slice(self.a, fmt.alloc_print(self.a, $"in{i}"));
         }
         const builtins = if (vertex) "@builtin(vertex_index) vi_in: u32, @builtin(instance_index) ii_in: u32" else "@builtin(position) fc_in: vec4<f32>";
@@ -622,9 +622,9 @@ const Gen = struct {
         if (vertex) self.put("    @builtin(position) position: vec4<f32>,\n");
         const ret = sig.ret;
         if (ret.data == .struct_) {
-            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    @location({j}) o{j}: {self.ty(fd.ty)},\n")); }
+            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    @location({j}){if (vertex and is_int_io(fd.ty)) " @interpolate(flat)" else ""} o{j}: {self.ty(fd.ty)},\n")); }
         } else if (ret.data != .void_) {
-            self.put(fmt.alloc_print(self.a, $"    @location(0) o0: {self.ty(ret)},\n"));
+            self.put(fmt.alloc_print(self.a, $"    @location(0){if (vertex and is_int_io(ret)) " @interpolate(flat)" else ""} o0: {self.ty(ret)},\n"));
         }
         self.put("};\n\n");
         self.put(fmt.alloc_print(self.a, $"@{if (vertex) "vertex" else "fragment"}\nfn {name}__entry({in_params.items}) -> {name}__Out {{\n"));
@@ -704,6 +704,15 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     all.append_slice(a, fnbuf.out.items);
     for e in g.errors.items { fnbuf.errors.push(a, e); }
     return .{ .text = all.to_owned_slice(a), .errors = fnbuf.errors.to_owned_slice(a) };
+}
+
+// 着色器接口变量的类型是整数（或整数的向量）：跨阶段传的 WGSL 要 @interpolate(flat)
+fn is_int_io(t: *const Type) bool {
+    return switch (t.data) {
+        .int => true,
+        .vector => |v| v.elem.data == .int,
+        else => false,
+    };
 }
 
 fn has_buffer_param(f: *hir.Function) bool {

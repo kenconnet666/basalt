@@ -419,7 +419,7 @@ pub const Emitter = struct {
 
     // 着色器的接口变量（Vulkan 的 SPIR-V）：Input（地址空间 7）、Output（8）的全局变量，带 Location 或者 BuiltIn 的装饰
     // （!spirv.Decorations !{!{i32 30, i32 位置}} / !{!{i32 11, i32 内建的号}}，同 clang 的 HLSL）；同名的只建一次
-    pub fn io_global(self: *Emitter, name: []const u8, t: *llvm.Type, space: u32, decoration: u32, value: u32) *llvm.Value {
+    pub fn io_global(self: *Emitter, name: []const u8, t: *llvm.Type, space: u32, decoration: u32, value: u32, flat: bool) *llvm.Value {
         const api = self.api;
         const z = self.z(name);
         if (api.get_named_global(self.m, z)) |g| return g;
@@ -428,8 +428,10 @@ pub const Emitter = struct {
         api.set_visibility(g, .hidden);
         api.set_thread_local(g, 1);
         var pair = [_]?*llvm.Metadata{ api.value_as_metadata(self.i32_const(decoration)), api.value_as_metadata(self.i32_const(value)) };
-        var inner = [_]?*llvm.Metadata{api.md_node_in_context2(self.ctx, &pair, 2)};
-        const outer = api.md_node_in_context2(self.ctx, &inner, 1);
+        // flat：整数的片元输入、顶点输出要 Flat 装饰（SPIR-V 的 14，没有操作数；Vulkan 的 VUID-StandaloneSpirv-Flat-04744）
+        var flat_dec = [_]?*llvm.Metadata{api.value_as_metadata(self.i32_const(14))};
+        var inner = [_]?*llvm.Metadata{ api.md_node_in_context2(self.ctx, &pair, 2), api.md_node_in_context2(self.ctx, &flat_dec, 1) };
+        const outer = api.md_node_in_context2(self.ctx, &inner, if (flat) 2 else 1);
         const kind = "spirv.Decorations";
         api.global_set_metadata(g, api.get_md_kind_id_in_context(self.ctx, kind.ptr, kind.len as u32), outer);
         return g;
@@ -456,7 +458,7 @@ pub const Emitter = struct {
         }
         for p, i in sig.params, [0..) {
             const t = self.mem_type(p);
-            const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.in{i}"), t, 7, 30, i as u32);
+            const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.in{i}"), t, 7, 30, i as u32, f.stage != 1 and is_int_io(p));
             const v = api.build_load2(self.b, t, g, "");
             if (p.data == .vector) { // 向量按聚合传（basalt 之间的调用约定）：放进栈槽、传地址
                 const tmp = api.build_alloca(self.b, t, "");
@@ -474,12 +476,12 @@ pub const Emitter = struct {
                 for fd, j in sig.ret.data.struct_.fields.items, [0..) {
                     const ft = self.mem_type(fd.ty);
                     const v = if (info.sret) api.build_load2(self.b, ft, api.build_struct_gep2(self.b, rt, slot, j as u32, ""), "") else api.build_extract_value(self.b, call, j as u32, "");
-                    const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out{j}"), ft, 8, 30, j as u32);
+                    const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out{j}"), ft, 8, 30, j as u32, f.stage == 1 and is_int_io(fd.ty));
                     _ = api.build_store(self.b, v, g);
                 }
             } else {
                 const v = if (info.sret) api.build_load2(self.b, rt, slot, "") else call;
-                const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out0"), rt, 8, 30, 0);
+                const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out0"), rt, 8, 30, 0, f.stage == 1 and is_int_io(sig.ret));
                 _ = api.build_store(self.b, v, g);
             }
         }
@@ -3376,4 +3378,13 @@ test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字�
     )) as usize);
     const want = 10 + 3 + 5 + 6 + (#size_of(HostGpu) as f32) * 100 + (#offset_of(HostGpu, "b") as f32) * 10000;
     try #expect(f(1) == want);
+}
+
+// 着色器接口变量的类型是整数（或整数的向量）：跨阶段传的要 flat 插值
+fn is_int_io(t: *types.Type) bool {
+    return switch (t.data) {
+        .int => true,
+        .vector => |v| v.elem.data == .int,
+        else => false,
+    };
 }

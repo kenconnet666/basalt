@@ -182,7 +182,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                 .gpu_vertex_index => "__vertex_index",
                 .gpu_instance_index => "__instance_index",
                 else => "__frag_coord",
-            }, t, 7, 11, id);
+            }, t, 7, 11, id, false);
             return .{ .a = api.build_load2(e.b, t, g, "") };
         },
         .gpu_sample, .gpu_sample_level => { // llvm.spv.resource.sample / samplelevel(纹理句柄, 采样器句柄, 坐标[, lod], 偏移)：偏移是 <2 x i32> 全 0
@@ -205,7 +205,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                 return .{};
             }
             const t = api.type_of(a0.!);
-            const g = e.io_global("__position", t, 8, 11, 0);
+            const g = e.io_global("__position", t, 8, 11, 0, false);
             _ = api.build_store(e.b, a0.!, g);
             return .{};
         },
