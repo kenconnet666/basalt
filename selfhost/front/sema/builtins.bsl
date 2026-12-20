@@ -226,7 +226,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "read_fpcr", "write_fpcr", "wasm_memory_size", "wasm_memory_grow", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "wasm_memory_size", "wasm_memory_grow", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier", "gpu_vertex_index", "gpu_instance_index", "gpu_frag_coord", "gpu_set_position",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -564,6 +564,21 @@ fn gpu_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir
         return error_expr(b, s);
     };
     return intrinsic(b, tt.vector(tt.int_t(32, false, false), 3, 0), s, op, &.{});
+}
+
+// 图形着色器的内建（std.gpu 包着它们）：#gpu_vertex_index() / #gpu_instance_index() 是 u32（@vertex 里），#gpu_frag_coord() 是 #Vector(4, f32)
+//（@fragment 里：窗口坐标），#gpu_set_position(v) 写 @vertex 的裁剪空间位置（#Vector(4, f32)）
+fn gpu_stage_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    const vec4 = tt.vector(tt.float_t(.f32), 4, 0);
+    if (name == "gpu_set_position") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return intrinsic(b, tt.void_t, s, .gpu_set_position, &.{expr(b, args[0], vec4)});
+    }
+    if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+    if (name == "gpu_frag_coord") return intrinsic(b, vec4, s, .gpu_frag_coord, &.{});
+    return intrinsic(b, tt.int_t(32, false, false), s, if (name == "gpu_vertex_index") .gpu_vertex_index else .gpu_instance_index, &.{});
 }
 
 // 浮点的数学函数：名字 → 内建、几个参数
@@ -1170,6 +1185,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     const tt = b.tt();
     if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
     if (name == "gpu_id" or name == "gpu_barrier") return gpu_builtin(b, n, name, args); // GPU 的线程号、屏障（syntax.md 第 19.2 节）
+    if (name == "gpu_vertex_index" or name == "gpu_instance_index" or name == "gpu_frag_coord" or name == "gpu_set_position") return gpu_stage_builtin(b, n, name, args); // 图形着色器的内建输入、输出
     if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);

@@ -356,6 +356,7 @@ pub const Emitter = struct {
             if (f.kernel != null) {
                 if (self.opts.platform.arch == .amdgcn) self.amd_kernel_entry(f) else self.kernel_entry(f);
             }
+            if (f.stage != 0) self.shader_entry(f);
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
                 if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
@@ -413,6 +414,76 @@ pub const Emitter = struct {
         _ = api.build_ret_void(self.b);
         fields.deinit();
         args.deinit();
+        self.func = saved;
+    }
+
+    // 着色器的接口变量（Vulkan 的 SPIR-V）：Input（地址空间 7）、Output（8）的全局变量，带 Location 或者 BuiltIn 的装饰
+    // （!spirv.Decorations !{!{i32 30, i32 位置}} / !{!{i32 11, i32 内建的号}}，同 clang 的 HLSL）；同名的只建一次
+    pub fn io_global(self: *Emitter, name: []const u8, t: *llvm.Type, space: u32, decoration: u32, value: u32) *llvm.Value {
+        const api = self.api;
+        const z = self.z(name);
+        if (api.get_named_global(self.m, z)) |g| return g;
+        const g = api.add_global_in_address_space(self.m, t, z, space);
+        api.set_linkage(g, .external);
+        api.set_visibility(g, .hidden);
+        api.set_thread_local(g, 1);
+        var pair = [_]?*llvm.Metadata{ api.value_as_metadata(self.i32_const(decoration)), api.value_as_metadata(self.i32_const(value)) };
+        var inner = [_]?*llvm.Metadata{api.md_node_in_context2(self.ctx, &pair, 2)};
+        const outer = api.md_node_in_context2(self.ctx, &inner, 1);
+        const kind = "spirv.Decorations";
+        api.global_set_metadata(g, api.get_md_kind_id_in_context(self.ctx, kind.ptr, kind.len as u32), outer);
+        return g;
+    }
+
+    // @vertex / @fragment 的入口（syntax.md 第 19.2 节）：没有参数的 void 名字()，带 hlsl.shader；参数从 Input 变量（Location 按先后）读，
+    // 返回值写进 Output 变量（结构体的每个字段一个位置，标量 / 向量是位置 0）再调体
+    fn shader_entry(self: *Emitter, f: *hir.Function) void {
+        const api = self.api;
+        const sig = f.ty.!.data.function;
+        const saved = self.func;
+        const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
+        self.str_attr(ef, "hlsl.shader", if (f.stage == 1) "vertex" else "pixel");
+        self.func = ef;
+        self.at_end(self.new_block("entry"));
+        const info = self.declare(f).*;
+        var args = List(?*llvm.Value).init(self.a);
+        defer args.deinit();
+        const has_ret = sig.ret.data != .void_;
+        var slot: ?*llvm.Value = null;
+        if (info.sret) {
+            slot = api.build_alloca(self.b, self.mem_type(sig.ret), "ret");
+            args.push(slot);
+        }
+        for p, i in sig.params, [0..) {
+            const t = self.mem_type(p);
+            const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.in{i}"), t, 7, 30, i as u32);
+            const v = api.build_load2(self.b, t, g, "");
+            if (p.data == .vector) { // 向量按聚合传（basalt 之间的调用约定）：放进栈槽、传地址
+                const tmp = api.build_alloca(self.b, t, "");
+                _ = api.build_store(self.b, v, tmp);
+                args.push(tmp);
+            } else {
+                args.push(v);
+            }
+        }
+        const call = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
+        if (info.sret) self.mark_sret(call, sig.ret);
+        if (has_ret) {
+            const rt = self.mem_type(sig.ret);
+            if (sig.ret.data == .struct_) {
+                for fd, j in sig.ret.data.struct_.fields.items, [0..) {
+                    const ft = self.mem_type(fd.ty);
+                    const v = if (info.sret) api.build_load2(self.b, ft, api.build_struct_gep2(self.b, rt, slot, j as u32, ""), "") else api.build_extract_value(self.b, call, j as u32, "");
+                    const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out{j}"), ft, 8, 30, j as u32);
+                    _ = api.build_store(self.b, v, g);
+                }
+            } else {
+                const v = if (info.sret) api.build_load2(self.b, rt, slot, "") else call;
+                const g = self.io_global(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.out0"), rt, 8, 30, 0);
+                _ = api.build_store(self.b, v, g);
+            }
+        }
+        _ = api.build_ret_void(self.b);
         self.func = saved;
     }
 

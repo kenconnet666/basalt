@@ -2624,6 +2624,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
         } else if (n == "kernel") {
             kernel_attr(x, func, f, a);
+        } else if (n == "vertex" or n == "fragment") {
+            stage_attr(x, func, f, a, if (n == "vertex") 1 else 2);
         } else if (user_attr(x, a, "a function")) |v| {
             udas.push(v);
         }
@@ -2672,6 +2674,40 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     if (push > 128) report(x, "S025", f.name_span, $"a kernel's numbers (push constants) take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}");
     if (sig.ret.data != .void_) report(x, "S025", f.name_span, $"a kernel returns void (results go into a gpu.RwBuffer)");
     func.kernel = sizes;
+}
+
+// @vertex / @fragment：图形着色器的入口（syntax.md 第 19.2 节）。参数是这个阶段的输入（顶点输入、插值来的输入），位置按先后（0、1……）；
+// 返回值是输出（一个标量 / 向量，或者字段都是标量 / 向量的结构体），位置也按先后；@vertex 的位置用 #gpu_set_position(v)（gpu.position）写
+fn stage_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr, stage: u8) void {
+    if (!x.c.w.opts.target.is_gpu()) {
+        report(x, "S025", a.span, $"'@{a.name}' is an entry point of a GPU module (build it with --target=spirv-vulkan)");
+        return;
+    }
+    if (a.args.len != 0) {
+        report(x, "S025", a.span, $"'@{a.name}' takes no arguments");
+        return;
+    }
+    if (!f.is_pub) report(x, "S025", f.name_span, $"a shader entry is pub (the host loads it by name)");
+    const sig = func.ty.!.data.function;
+    for p, i in sig.params, [0..) {
+        const at = if (i < f.params.len) f.params[i].span else f.name_span;
+        if (!shader_io_ok(p)) report(x, "S025", at, $"a shader input is a number or a vector of numbers (32-bit), not {x.name(p)}");
+    }
+    const ret = sig.ret;
+    if (ret.data == .struct_) {
+        for fd in ret.data.struct_.fields.items {
+            if (!shader_io_ok(fd.ty)) report(x, "S025", f.name_span, $"a shader output struct has numbers and vectors of numbers (32-bit) as fields, not {x.name(fd.ty)}");
+        }
+    } else if (ret.data != .void_ and !shader_io_ok(ret)) {
+        report(x, "S025", f.name_span, $"a shader returns void, a number or vector of numbers, or a struct of those, not {x.name(ret)}");
+    }
+    func.stage = stage;
+}
+
+fn shader_io_ok(t: *Type) bool {
+    if (t.data == .vector) return t.data.vector.rows == 0 and shader_io_ok(t.data.vector.elem);
+    const size = push_size(t) ?? return false;
+    return size == 4;
 }
 
 // 计算核的数参数（push constant）一个占几个字节：32 / 64 位的整数和浮点；别的不行

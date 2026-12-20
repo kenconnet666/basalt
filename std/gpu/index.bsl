@@ -59,5 +59,26 @@ pub fn barrier() void {
     #gpu_barrier();
 }
 
+// 图形着色器（@vertex / @fragment，syntax.md 第 19.2 节）：@vertex 里的顶点编号、实例编号，@fragment 里的窗口坐标，@vertex 写的裁剪空间位置
+@inline(.always)
+pub fn vertex_index() u32 {
+    return #gpu_vertex_index();
+}
+
+@inline(.always)
+pub fn instance_index() u32 {
+    return #gpu_instance_index();
+}
+
+@inline(.always)
+pub fn frag_coord() #Vector(4, f32) {
+    return #gpu_frag_coord();
+}
+
+@inline(.always)
+pub fn position(v: #Vector(4, f32)) void {
+    #gpu_set_position(v);
+}
+
 // 宿主那边（载 Vulkan、缓冲、下发）：host.bsl
 pub import .host.{Device, DeviceBuffer, Kernel};

@@ -355,7 +355,7 @@ pub fn gpu_live(w: *World) void {
         }
     } };
     for f in w.functions.items {
-        if (f.kernel != null) walk.visit(f);
+        if (f.kernel != null or f.stage != 0) walk.visit(f);
     }
     while (work.pop()) |f| {
         if (f.body) |bd| walk_block(&walk, bd);

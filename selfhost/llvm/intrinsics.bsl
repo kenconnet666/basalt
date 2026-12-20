@@ -167,6 +167,34 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             }
             return .{ .a = vec };
         },
+        .gpu_vertex_index, .gpu_instance_index, .gpu_frag_coord => { // 内建的输入变量（BuiltIn 装饰）：VertexIndex 42、InstanceIndex 43、FragCoord 15
+            if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
+                e.not_on_target("the graphics shader builtins (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");
+                return .{ .a = api.get_poison(e.mem_type(c.ty)) };
+            }
+            const t = e.mem_type(c.ty);
+            const id: u32 = switch (c.op) {
+                .gpu_vertex_index => 42,
+                .gpu_instance_index => 43,
+                else => 15,
+            };
+            const g = e.io_global(switch (c.op) {
+                .gpu_vertex_index => "__vertex_index",
+                .gpu_instance_index => "__instance_index",
+                else => "__frag_coord",
+            }, t, 7, 11, id);
+            return .{ .a = api.build_load2(e.b, t, g, "") };
+        },
+        .gpu_set_position => { // 输出的内建变量 Position（BuiltIn 0）
+            if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
+                e.not_on_target("the graphics shader builtins (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");
+                return .{};
+            }
+            const t = api.type_of(a0.!);
+            const g = e.io_global("__position", t, 8, 11, 0);
+            _ = api.build_store(e.b, a0.!, g);
+            return .{};
+        },
         .gpu_barrier => {
             if (!e.opts.platform.is_gpu()) {
                 e.not_on_target("the GPU's barrier (#gpu_barrier, std.gpu) exists only in a GPU module (--target=spirv-vulkan)");

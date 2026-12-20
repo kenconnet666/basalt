@@ -61,6 +61,7 @@ pub const Function = struct {
     cold: bool = false,
     hot: bool = false,
     kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
+    stage: u8 = 0, // @vertex（1）/ @fragment（2）：图形着色器的入口（参数是顶点输入 / 插值来的输入，位置按先后；syntax.md 第 19.2 节）
     naked: bool = false, // @naked：没有序言、尾声，体里只有 #asm（syntax.md 第 19.3 节：异常的跳板、按特殊约定返回的运行时函数）
     section: []const u8 = "",
     wasm_module: []const u8 = "", // @wasm_import("模块", "名字")：extern fn 是 wasm 的导入（WASI 的 wasi_snapshot_preview1），不是模块 env 里的
@@ -237,6 +238,7 @@ pub const Intr = enum {
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
     powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
     gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
+    gpu_vertex_index, gpu_instance_index, gpu_frag_coord, gpu_set_position, // 图形着色器的内建输入、输出（@vertex / @fragment 里用）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     wasm_memory_size, wasm_memory_grow, // WebAssembly 的线性内存（64 KiB 一页）：llvm.wasm.memory.size / grow
     black_box,

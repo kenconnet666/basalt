@@ -372,7 +372,7 @@ const Builder = struct {
         if (opts.target.is_gpu()) { // GPU 的模块：入口是 @kernel，没有 main（syntax.md 第 19.2 节）
             var kernels: usize = 0;
             for f in w.functions.items {
-                if (f.kernel != null) kernels += 1;
+                if (f.kernel != null or f.stage != 0) kernels += 1;
             }
             if (w.main != null) {
                 io.eprintln($"error: {self.input}: a GPU module's entry points are '@kernel' functions, not main");
