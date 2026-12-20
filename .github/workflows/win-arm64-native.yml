@@ -45,6 +45,12 @@ jobs:
             '{0}: handle={1} error={2}' -f $d, $r, [Runtime.InteropServices.Marshal]::GetLastWin32Error()
           }
           'arch: ' + [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          # PE 头的 Machine：0xAA64 是 ARM64、0x8664 是 x64、0xA641 是 ARM64EC
+          foreach ($f in 'basalt-stage1.exe', 'basalt.dll', 'libLLVM-23.dll') {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path "$b\$f").Path)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            '{0}: machine=0x{1:X4} size={2}' -f $f, [BitConverter]::ToUInt16($bytes, $pe + 4), $bytes.Length
+          }
       - name: 原生跑用例
         shell: pwsh
         run: |
