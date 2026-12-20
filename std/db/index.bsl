@@ -3,7 +3,7 @@
 
 - `decode(Row, src)`：按位置把当前一行解码成结构体——Row 的字段顺序就是 select 的列顺序，每个字段向 src 要 `column(T, i)`；
   src 是驱动自己的行 / 语句（SQLite 的 `Stmt`、PG / MySQL 的结果行适配器），只要有 `fn column(self, T: type, i: i32) !T`；
-- `parse_text(T, cell)`：文本协议里的一个值（PostgreSQL 的简单查询、MySQL 的 COM_QUERY 给的都是文本）转成 T：bool、整数、浮点、文本 / 字节（不拷）、`?T`（cell 是 null 就是 null）。
+- `parse_text(T, cell)`（Date / DateTime / Uuid 这类带 `parse` 的类型自动认）：文本协议里的一个值（PostgreSQL 的简单查询、MySQL 的 COM_QUERY 给的都是文本）转成 T：bool、整数、浮点、文本 / 字节（不拷）、`?T`（cell 是 null 就是 null）。
 
 错误统一这几个名字（驱动各自还有连接、协议的错误）：`type_mismatch`（这一列的类型和字段对不上）、`out_of_range`（值放不进目标类型）、`null_value`（NULL 给了不可空的字段）、`bad_value`（文本不是这个类型的写法）。
 
@@ -12,6 +12,8 @@
 *//
 
 import std.core.fmt;
+import std.core.time;
+import std.core.bytes;
 
 /// 按位置把当前一行解码成 Row
 pub fn decode(Row: type, src: $S) !Row {
@@ -39,6 +41,8 @@ pub fn parse_text(T: type, cell: ?[]const u8) !T {
         return fmt.parse_int(T, s, 10) catch |e| return if (e == error.overflow) error.out_of_range else error.bad_value;
     } else if (#type_kind(T) == .float) {
         return fmt.parse_float(T, s) catch return error.bad_value;
+    } else if (#has_method(T, "parse")) {
+        return T.parse(s) catch return error.bad_value; // Date、DateTime、Uuid 这类：文本有标准写法
     } else {
         return s; // 文本 / 字节：指着驱动的缓冲，只到下一次读之前有效
     }
@@ -80,4 +84,15 @@ test "按位置解码一行" {
     const src = FakeRow{ .cells = cells[0..] };
     const r = try decode(Row, &src);
     try #expect(r.name == "ada" and r.age == null and r.ok);
+}
+
+test "文本值转 Date / DateTime / Uuid（有 parse 的类型）" {
+    const d = try parse_text(time.Date, "2024-05-06");
+    try #expect(d.year == 2024 and d.month == 5 and d.day == 6);
+    const t = try parse_text(time.DateTime, "2026-12-20 10:00:00+00");
+    try #expect(t.hour == 10 and t.offset == 0);
+    const u = try parse_text(bytes.Uuid, "550e8400-e29b-41d4-a716-446655440000");
+    try #expect(u.version() == 4);
+    const none = try parse_text(?time.Date, null);
+    try #expect(none == null);
 }

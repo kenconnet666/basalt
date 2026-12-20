@@ -114,7 +114,7 @@ pub const DateTime = struct {
     }
 
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
-    // 日期之间的 T 也认空格。月日时分秒超范围、格式不对是 error.syntax
+    // 日期之间的 T 也认空格；偏移写 ±HH:MM、±HHMM 或 ±HH。月日时分秒超范围、格式不对是 error.syntax
     pub fn parse(s: []const u8) !DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
@@ -142,8 +142,12 @@ pub const DateTime = struct {
         } else if (!p.done()) {
             const sign: i32 = if (p.eat('+')) 1 else if (p.eat('-')) -1 else return error.syntax;
             const oh = try p.digits(2);
-            try p.expect(':');
-            const om = try p.digits(2);
+            // 分钟：±HH:MM、±HHMM，PostgreSQL 的 timestamptz 文本常只有 ±HH（+00）
+            var om: u64 = 0;
+            if (!p.done()) {
+                _ = p.eat(':');
+                om = try p.digits(2);
+            }
             if (oh > 23 or om > 59) return error.syntax;
             d.offset = sign * ((oh * 3600 + om * 60) as i32);
         }
@@ -158,6 +162,50 @@ pub const DateTime = struct {
         const a = if (self.offset < 0) -self.offset else self.offset;
         const sign: []const u8 = if (self.offset < 0) "-" else "+";
         return w.print($"{sign}{a / 3600:02}:{a % 3600 / 60:02}");
+    }
+};
+
+// 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
+pub const Date = struct {
+    year: i32,
+    month: u8,
+    day: u8,
+
+    // 1970-01-01 起的天数（可以是负的）
+    pub fn from_days(days: i64) Date {
+        const d = DateTime.from_unix(days * 86400);
+        return .{ .year = d.year, .month = d.month, .day = d.day };
+    }
+
+    pub fn to_days(self: Date) i64 {
+        const t = DateTime{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 };
+        return floor_div(t.to_unix(), 86400);
+    }
+
+    // 星期几：0 是星期一，6 是星期日
+    pub fn weekday(self: Date) u8 {
+        const w = (self.to_days() + 3) - floor_div(self.to_days() + 3, 7) * 7;
+        return w as u8;
+    }
+
+    pub fn add_days(self: Date, n: i64) Date {
+        return Date.from_days(self.to_days() + n);
+    }
+
+    pub fn today_utc() Date {
+        return Date.from_days(floor_div(unix_now(), 86400));
+    }
+
+    // 2024-05-06；月日超范围（含 2 月 30 日）、格式不对是 error.syntax
+    pub fn parse(s: []const u8) !Date {
+        if (s.len != 10) return error.syntax;
+        const d = try DateTime.parse(s);
+        return .{ .year = d.year, .month = d.month, .day = d.day };
+    }
+
+    pub fn format(self: Date, w: io.Writer, spec: fmt.Spec) !void {
+        _ = spec;
+        try w.print($"{self.year:04}-{self.month:02}-{self.day:02}");
     }
 };
 
@@ -591,4 +639,32 @@ test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不�
     mem.copy(d[data .. data + 8], "TZifTZif");
     try #expect(android_tzdata_entry(&d, "Asia/Shanghai").! == "TZif" and android_tzdata_entry(&d, "America/New_York").! == "TZif");
     try #expect(android_tzdata_entry(&d, "Europe/Paris") == null and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null);
+}
+
+fn parse_fails(r: $R) bool {
+    _ = r catch return true;
+    return false;
+}
+
+test "Date：解析、格式、天数往返、星期、加天数" {
+    const d = try Date.parse("2024-02-29");
+    try #expect(d.year == 2024 and d.month == 2 and d.day == 29);
+    try #expect(Date.from_days(d.to_days()).day == 29 and Date.from_days(0).year == 1970);
+    try #expect(d.weekday() == 3); // 2024-02-29 是星期四
+    const next = d.add_days(1);
+    try #expect(next.month == 3 and next.day == 1);
+    try #expect(Date.from_days(-1).year == 1969 and Date.from_days(-1).month == 12 and Date.from_days(-1).day == 31);
+    try #expect(parse_fails(Date.parse("2023-02-29")) and parse_fails(Date.parse("2024-5-6")) and parse_fails(Date.parse("2024-05-06T01:02:03")));
+    var buf: [16]u8 = undefined;
+    try #expect((try fmt.buf_print(&buf, $"{d}")) == "2024-02-29");
+}
+
+test "DateTime.parse：时区偏移 ±HH、±HHMM、±HH:MM" {
+    const a = try DateTime.parse("2026-12-20 10:00:00+00");
+    try #expect(a.offset == 0 and a.hour == 10);
+    const b = try DateTime.parse("2026-12-20T10:00:00+0530");
+    try #expect(b.offset == 5 * 3600 + 30 * 60);
+    const c = try DateTime.parse("2026-12-20T10:00:00-08:00");
+    try #expect(c.offset == -8 * 3600);
+    try #expect(parse_fails(DateTime.parse("2026-12-20T10:00:00+8")));
 }

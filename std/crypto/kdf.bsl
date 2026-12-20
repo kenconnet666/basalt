@@ -9,6 +9,7 @@ HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest
 *//
 
 import std.io;
+import std.core.bytes;
 
 pub const Hmac(H: type) = struct {
     pub const mac_len: usize = H.digest_len;
@@ -127,6 +128,19 @@ pub fn random_bytes(buf: []u8) void {
     io.random_bytes(buf);
 }
 
+// 随机的 UUID（v4）和按时间有序的（v7，unix_ms 是现在的 Unix 毫秒），随机位用系统的密码学安全随机数
+pub fn uuid_v4() bytes.Uuid {
+    var r: [16]u8 = undefined;
+    io.random_bytes(&r);
+    return bytes.Uuid.v4(r);
+}
+
+pub fn uuid_v7(unix_ms: u64) bytes.Uuid {
+    var r: [16]u8 = undefined;
+    io.random_bytes(&r);
+    return bytes.Uuid.v7(unix_ms, r);
+}
+
 // ---------------------------------------------------------------- 测试
 
 import .hash.sha2.{Sha224, Sha256, Sha384, Sha512};
@@ -215,4 +229,12 @@ test "PBKDF2-HMAC-SHA256（RFC 7914 的例子）" {
     var long: [40]u8 = undefined; // 跨两个块
     Pbkdf2(Sha256).derive(&long, "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096);
     try #expect(long[0..] == unhex(&b, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"));
+}
+
+test "UUID：系统随机数填的 v4 / v7" {
+    const a = uuid_v4();
+    const b = uuid_v4();
+    try #expect(a.version() == 4 and !a.eq(b));
+    const c = uuid_v7(1_700_000_000_000);
+    try #expect(c.version() == 7);
 }
