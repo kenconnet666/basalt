@@ -36,10 +36,10 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
-      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认、24 起认；runner 自带的是 22
+      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认；用 26（LTS）；runner 自带的是 22
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置（~/.local/share/basalt/toolchain，CMakePresets.json 的 Linux 预设写死了它）链过去
       - name: 腾出磁盘、准备工具链目录
         run: |
@@ -123,9 +123,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 26（LTS；table64 在 Node 22 不认）
         with:
-          node-version: 24
+          node-version: 26
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
@@ -245,10 +245,10 @@ jobs:
           tar -xJf wasmtime.tar.xz
           echo "BASALT_WASI_SYSROOT=$(ls -d "$RUNNER_TEMP"/wasi-sysroot-*)" >> "$GITHUB_ENV"
           echo "WASMTIME=$(ls -d "$RUNNER_TEMP"/wasmtime-*-linux)/wasmtime" >> "$GITHUB_ENV"
-      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认、24 起认；runner 自带的是 22
+      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认；用 26（LTS）；runner 自带的是 22
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
       - name: 用例按 wasm32-wasi 编、经 wasmtime 跑
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=wasm32-wasi "--runner=$WASMTIME run --dir=." | grep -v '^ok '
@@ -359,10 +359,10 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
-      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认、24 起认；runner 自带的是 22
+      # 裸的 wasm64（memory64）的用例经 Node 跑：用到函数指针表（分配器接口这些）的要 table64，Node 22 不认；用 26（LTS）；runner 自带的是 22
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: 26
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
       - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
@@ -395,9 +395,9 @@ jobs:
       MIMALLOC_DISABLE_REDIRECT: '1'
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 26（LTS；table64 在 Node 22 不认）
         with:
-          node-version: 24
+          node-version: 26
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
       - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.ps1 里的版本）
@@ -548,9 +548,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 24（table64）
+      - uses: actions/setup-node@v5 # bare/wasm64* 的用例经 Node 跑，要 26（LTS；table64 在 Node 22 不认）
         with:
-          node-version: 24
+          node-version: 26
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
