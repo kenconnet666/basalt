@@ -326,6 +326,13 @@ jobs:
           readelf -h "$co" | grep -q 'AMD GPU'
           for k in scale_add reverse_tiles axpy step histogram; do readelf -s "$co" | grep -q " $k.kd$"; done
           echo "ok $co"
+      - name: 计算核译成 WGSL（WebGPU），看每个入口都在
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/cases/run/gpu_dispatch/kernels/scale.bsl --target=wgsl-webgpu --out-dir=basalt-out/wgsl
+          w=$(find basalt-out/wgsl -name '*.wgsl' | head -1)
+          for k in scale_add reverse_tiles axpy step histogram; do grep -q "^fn f_.*_$k(" "$w"; done
+          grep -q 'array<atomic<u32>>' "$w"
+          echo "ok $w"
 
   windows-x64:
     runs-on: windows-2025

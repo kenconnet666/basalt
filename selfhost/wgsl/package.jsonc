@@ -1,0 +1,8 @@
+// basalt.wgsl（docs/compiler.md 第 2 节）：WebGPU 的 WGSL 后端（文本，从 HIR 直接出，不经 LLVM；用户 2026-12-18 定 WebGPU 纳入计划）
+{
+  "name": "basalt.wgsl",
+  "deps": {
+    "std.diag": { "path": "../../std/diag" },
+    "basalt.front": { "path": "../front" },
+  },
+}

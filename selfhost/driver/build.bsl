@@ -18,6 +18,7 @@ import std.io;
 import std.io.process;
 import std.core.collections.{List, RawList, Set};
 import std.thread.sync;
+import basalt.wgsl as wgsl;
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.platform.target as platform;
@@ -208,6 +209,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     b.reader.stamp = compiler_stamp(b.al());
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
+    if (b.opts.target.os == .webgpu) return b.wgsl_output(); // WGSL 是文本，从 HIR 直接出（selfhost/wgsl），不经 LLVM
     if (!b.plan() or !b.generate()) return .{ .ok = false };
     const al = b.al();
     if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
@@ -492,6 +494,25 @@ const Builder = struct {
     }
 
     // GPU：各模块的 bitcode 链成一个、出 .spv（gpu_link）；没有运行时、C、链接器
+    // WebGPU 的 WGSL：从 HIR 出文本、写成 .wgsl（用到的 WGSL 写不出的东西报错、不出文件）
+    fn wgsl_output(self: *Builder) Result {
+        const al = self.al();
+        const opts = self.opts;
+        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
+        const path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/wgsl-webgpu-{if (opts.release) "release" else "debug"}/{self.p.units.items[0].prefix}{opts.target.exe_suffix()}");
+        io.blocking().make_path(io.path.parent(path)) catch {};
+        const r = wgsl.emit(self.a, &self.w);
+        if (r.errors.len != 0) {
+            for e in r.errors { io.eprintln($"error: {self.input}: {e}"); }
+            return .{ .ok = false };
+        }
+        io.write_atomic(io.blocking(), al, path, r.text) catch {
+            io.eprintln($"error: can't write {path}");
+            return .{ .ok = false };
+        };
+        return .{ .ok = true, .exe = mem.dupe(self.a, u8, path) };
+    }
+
     fn gpu_output(self: *Builder) Result {
         const al = self.al();
         const opts = self.opts;

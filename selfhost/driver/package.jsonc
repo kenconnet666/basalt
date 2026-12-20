@@ -14,5 +14,6 @@
     "basalt.pkg": { "path": "../pkg" },
     "basalt.platform": { "path": "../platform" },
     "basalt.syntax": { "path": "../syntax" },
+    "basalt.wgsl": { "path": "../wgsl" },
   },
 }

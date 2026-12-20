@@ -19,7 +19,7 @@ pub fn win64_direct_record(size: u64) bool {
     return size == 1 or size == 2 or size == 4 or size == 8;
 }
 
-pub const Os = enum { windows, linux, macos, android, wasi, vulkan, amdhsa, none }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；wasi：WebAssembly 的系统接口（wasi-libc，wasmtime 这些跑）；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）；amdhsa：AMD 的 GPU（ROCm / HIP 装载的代码对象）；none：裸机（syntax.md 第 19.3 节）
+pub const Os = enum { windows, linux, macos, android, wasi, vulkan, amdhsa, webgpu, none }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；wasi：WebAssembly 的系统接口（wasi-libc，wasmtime 这些跑）；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）；amdhsa：AMD 的 GPU（ROCm / HIP 装载的代码对象）；none：裸机（syntax.md 第 19.3 节）
 
 // Cortex-M 的异常（向量表第 2～15 格里有名字的，名字同 Rust 的 cortex-m-rt）：@interrupt(.名字) 认这些；裸机的链接脚本把没写处理的
 // 指到 DefaultHandler（selfhost/driver/bare.bsl），std.cortex_m 的 rt.bsl 按格放它们
@@ -53,7 +53,7 @@ pub const Target = struct {
             .macos => "libSystem",
             .android => "bionic",
             .wasi => "wasi-libc",
-            .vulkan, .amdhsa, .none => "none",
+            .vulkan, .amdhsa, .webgpu, .none => "none",
         };
     }
 
@@ -223,7 +223,7 @@ pub const Target = struct {
 
     // 没有系统的 GPU 目标（syntax.md 第 19.2 节）：没有运行时、没有 main，出 .spv；函数都内联、哪个档都先跑 O2 的 IR 优化
     pub fn is_gpu(self: Target) bool {
-        return self.os == .vulkan or self.os == .amdhsa;
+        return self.os == .vulkan or self.os == .amdhsa or self.os == .webgpu;
     }
 
     // 裸机（syntax.md 第 19.3 节）：没有 C 的运行时、没有系统；入口、panic、错误报告由 std 的嵌入式包给（bare_runtime），
@@ -342,7 +342,7 @@ pub const Target = struct {
             .macos => "macOS's libSystem",
             .linux, .android => "this target's C library (its long double is double)",
             .wasi => "WASI's C library",
-            .vulkan, .amdhsa => "a GPU",
+            .vulkan, .amdhsa, .webgpu => "a GPU",
             .none => "a bare-metal target",
         };
     }
@@ -380,6 +380,7 @@ pub const Target = struct {
             .wasi => "WASI",
             .vulkan => "Vulkan",
             .amdhsa => "AMD HSA",
+            .webgpu => "WebGPU",
             .none => "bare metal",
         };
     }
@@ -390,6 +391,7 @@ pub const Target = struct {
             .wasi => ".wasm",
             .vulkan => ".spv",
             .amdhsa => ".hsaco", // HSA 的代码对象（ELF）
+            .webgpu => ".wgsl", // WGSL 是文本（WebGPU 的着色器语言）
             .none => if (self.arch == .wasm64) ".wasm" else ".elf", // 交给 qemu、烧录工具、调试器的 ELF（objcopy 成 .bin / .hex 另做）
             .linux, .macos, .android => "",
         };
@@ -403,6 +405,7 @@ pub const Target = struct {
             .wasi => ".wasm", // 没有动态库：走不到这里
             .vulkan => ".spv", // GPU 的模块只出 .spv
             .amdhsa => ".hsaco",
+            .webgpu => ".wgsl",
             .none => ".elf", // 裸机没有动态库：走不到这里
         };
     }
@@ -412,7 +415,7 @@ pub const Target = struct {
     pub fn basalt_lib(self: Target) []const u8 {
         return switch (self.os) {
             .windows => "basalt.dll",
-            .linux, .android, .wasi, .vulkan, .amdhsa, .none => "libbasalt.so", // 编译器不跑在 GPU、裸机上：走不到 vulkan、none
+            .linux, .android, .wasi, .vulkan, .amdhsa, .webgpu, .none => "libbasalt.so", // 编译器不跑在 GPU、裸机上：走不到 vulkan、none
             .macos => "libbasalt.dylib",
         };
     }
@@ -479,7 +482,7 @@ pub const Target = struct {
                 else => "armv7-unknown",
             },
             .wasm32 => "wasm32-wasi",
-            .spirv => "spirv-vulkan",
+            .spirv => if (self.os == .webgpu) "wgsl-webgpu" else "spirv-vulkan",
             .amdgcn => "amdgcn-amdhsa",
             .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m, .wasm64 => "thumb-none", // 只有裸机：上面返回了
         };
@@ -662,7 +665,7 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 // --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
-pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, wasm32-wasi, spirv-vulkan, amdgcn-amdhsa, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android, thumbv6m-none, thumbv7m-none, thumbv7em-none, thumbv8m.main-none, wasm64-none";
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, wasm32-wasi, spirv-vulkan, wgsl-webgpu, amdgcn-amdhsa, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android, thumbv6m-none, thumbv7m-none, thumbv7em-none, thumbv8m.main-none, wasm64-none";
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
@@ -674,6 +677,7 @@ pub fn parse(s: []const u8) ?Target {
     if (s == "wasm32-wasi" or s.starts_with("wasm32-wasip1") or s == "wasm32-unknown-wasi") return .{ .arch = .wasm32, .os = .wasi }; // WebAssembly + WASI
     if (s == "wasm64-unknown-unknown") return .{ .arch = .wasm64, .os = .none }; // 同 Rust 的写法
     if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan };
+    if (s == "wgsl-webgpu" or s == "wgsl") return .{ .arch = .spirv, .os = .webgpu }; // WebGPU 的 WGSL（文本，自己从 HIR 出；arch 借 spirv 的“GPU 的逻辑寻址”那一支，不经 LLVM）
     if (s == "amdgcn-amdhsa" or s.starts_with("amdgcn-amd-amdhsa")) return .{ .arch = .amdgcn, .os = .amdhsa }; // AMD 的 GPU // GPU 的计算核（syntax.md 第 19.2 节）
     if (s.index_of("-none") != null) { // 裸机（syntax.md 第 19.3 节）：thumbv7em-none-eabihf / thumbv7em-none
         const a = s[0 .. s.index_of("-") ?? s.len];
