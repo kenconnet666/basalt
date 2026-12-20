@@ -86,6 +86,34 @@ pub const Hkdf(H: type) = struct {
     }
 };
 
+// PBKDF2（RFC 8018，PRF 是 HMAC）：口令和盐派生 out.len 个字节（SCRAM、口令存储用）；iterations 次迭代
+pub const Pbkdf2(H: type) = struct {
+    pub fn derive(out: []u8, password: []const u8, salt: []const u8, iterations: u32) void {
+        const base = Hmac(H).init(password); // 口令的 ipad / opad 只算一次，每次迭代拷一份
+        var done: usize = 0;
+        var block: u32 = 1;
+        while (done < out.len) {
+            var m = base;
+            m.update(salt);
+            const be = [4]u8{ (block >> 24) as u8, ((block >> 16) & 0xff) as u8, ((block >> 8) & 0xff) as u8, (block & 0xff) as u8 };
+            m.update(&be);
+            var u = m.final();
+            var t = u;
+            var i: u32 = 1;
+            while (i < iterations) : (i += 1) {
+                var mi = base;
+                mi.update(&u);
+                u = mi.final();
+                for k in [0..H.digest_len) { t[k] ^= u[k]; }
+            }
+            const n = #min(out.len - done, H.digest_len);
+            for k in [0..n) { out[done + k] = t[k]; }
+            done += n;
+            block += 1;
+        }
+    }
+};
+
 // 两段一样长、内容一样；比的时间只看长度、不看内容（比 MAC、标签用）
 pub fn timing_safe_eql(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
@@ -175,4 +203,16 @@ test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
     random_bytes(&r1);
     random_bytes(&r2);
     try #expect(!(r1[0..] == r2[0..]));
+}
+
+test "PBKDF2-HMAC-SHA256（RFC 7914 的例子）" {
+    var b: [64]u8 = undefined;
+    var out: [32]u8 = undefined;
+    Pbkdf2(Sha256).derive(&out, "password", "salt", 1);
+    try #expect(out[0..] == unhex(&b, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"));
+    Pbkdf2(Sha256).derive(&out, "password", "salt", 4096);
+    try #expect(out[0..] == unhex(&b, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"));
+    var long: [40]u8 = undefined; // 跨两个块
+    Pbkdf2(Sha256).derive(&long, "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096);
+    try #expect(long[0..] == unhex(&b, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"));
 }
