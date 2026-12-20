@@ -456,8 +456,29 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text });
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
     }
-    if (name == "gpu_module") { // #gpu_module("k.bsl")：那个模块按 spirv-vulkan 编成的 .spv 的字节（syntax.md 第 19.2 节：构建时编、嵌进程序）
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+    if (name == "gpu_module") { // #gpu_module("k.bsl") / #gpu_module("k.bsl", "amdgcn-amdhsa")：那个模块按 spirv-vulkan（或写的目标）编成的 .spv / .hsaco 的字节（syntax.md 第 19.2 节：构建时编、嵌进程序）
+        if (args.len != 1 and args.len != 2) {
+            rep(b, "S010", n.span, $"'#gpu_module' takes 1 or 2 arguments, got {args.len}");
+            return error_expr(b, s);
+        }
+        var gpu_target: []const u8 = "spirv-vulkan";
+        if (args.len == 2) {
+            const te = ct_known(expr(b, args[1], tt.slice(tt.u8_t(), true)));
+            if (is_err(te.ty)) return error_expr(b, s);
+            if (te.data != .str) {
+                rep(b, "S019", args[1].span, $"the target must be known at compile time");
+                return error_expr(b, s);
+            }
+            const known = platform.parse(te.data.str) ?? {
+                rep(b, "S004", args[1].span, $"unknown target '{te.data.str}'");
+                return error_expr(b, s);
+            };
+            if (!known.is_gpu()) {
+                rep(b, "S033", args[1].span, $"'{te.data.str}' is not a GPU target");
+                return error_expr(b, s);
+            }
+            gpu_target = te.data.str;
+        }
         const pe = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
         if (is_err(pe.ty)) return error_expr(b, s);
         if (pe.data != .str) {
@@ -471,7 +492,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         }
         const hook = b.x.c.w.opts.gpu_build;
         if (hook == null) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // LSP 的分析：不编（计算核的文件自己按包的 "target" 查）
-        const spv = hook.f(hook.ctx, path, b.x.c.w.a);
+        const spv = hook.f(hook.ctx, path, gpu_target, b.x.c.w.a);
         if (spv == null) {
             rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
             return error_expr(b, s);

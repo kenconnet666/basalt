@@ -61,3 +61,10 @@ pub fn barrier() void {
 
 // 宿主那边（载 Vulkan、缓冲、下发）：host.bsl
 pub import .host.{Device, DeviceBuffer, Kernel};
+// AMD 的 GPU 经 HIP（hip.bsl）：同样的写法，缓冲、计算核另外的类型
+import .hip;
+pub const HipDevice = hip.Device;
+pub fn HipBuffer(T: type) type {
+    return hip.DeviceBuffer(T);
+}
+pub const HipKernel = hip.Kernel;

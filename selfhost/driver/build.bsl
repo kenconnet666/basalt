@@ -91,11 +91,11 @@ pub const Options = struct {
 // #gpu_module("k.bsl") 的钩子（syntax.md 第 19.2 节）：计算核的模块在这个进程里按 spirv-vulkan 另编一遍（同一个输出目录、缓存，
 // 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）。
 // basalt check：只按 spirv-vulkan 查一遍（查过是空的字节）
-fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const u8 {
+fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a: mem.Allocator) ?[]const u8 {
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse(target_name) ?? return null, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
