@@ -68,8 +68,10 @@ pub const Money = struct {
 };
 ```
 
-## 4. 待定
+## 4. 已定（用户 2026-12-20 答的，都按推荐）
 
-1. `std.db` 现在就开：先在本仓库建最小的（协议接口、`Row` 解码、错误种类、类型钩子），用 SQLite 驱动验证形状，再长出 PG 和 MySQL（建议）；
-2. `std.core` 补的字节序读写、`Uuid`、`Date` / `DateTime` 放 `std.core` 的哪个文件夹；
-3. SQLite 的时间默认存法（ISO 文本：可读好调试；整数毫秒：更快更省）。
+1. `std.db` 现在就开：先在本仓库建最小的（协议接口、`Row` 解码、错误种类、类型钩子），用 SQLite 驱动验证形状，再长出 PG 和 MySQL；
+2. `std.core` 补的零件：`Date` / `DateTime` / `Instant` 放 `std/core/time/`，`Uuid` 和字节序读写放新建的 `std/core/bytes/`，放不下的再议；
+3. SQLite 的时间默认存 ISO 8601 文本（可读、好调试，和 PG / MySQL 的行为一致），列属性可以改成整数毫秒。
+
+待查：LINQ 里对 `?T` 取字段（left join 要用）怎么传播 null——用户要先看 C# 的 LINQ 和 EasyQuery-TS 各是什么行为再定。

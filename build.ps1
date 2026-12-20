@@ -35,7 +35,7 @@ if ($Linux) {
     exit $LASTEXITCODE
 }
 
-$Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print # 工具链（开发用的头文件、导入库都在里面）；BASALT_TOOLCHAIN_DIR 能改它装在哪
+$Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch x64 # 工具链（开发用的头文件、导入库都在里面）；BASALT_TOOLCHAIN_DIR 能改它装在哪
 $Preset = "win-$Config"
 if ($Arm64) { # ARM64 原生：薄层用 aarch64 的包编（x64 的包也装着：种子要它的 DLL）
     $Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch aarch64
@@ -140,7 +140,7 @@ if ($Test) {
             if ($LASTEXITCODE) { $Failed = 1 }
             Step 'test-cases --o2-again'
         }
-        $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print) 'bin\lldb.exe'
+        $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch x64) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'debug info tests'

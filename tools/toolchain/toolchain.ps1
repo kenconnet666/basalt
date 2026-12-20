@@ -6,7 +6,7 @@
 # 包是自己从 fork 编的（kenconnet666/llvm-project 的 releases 也有同一份，用户 2026-12-19 定）：llvm-mingw 20261202 的脚本、源码换成 fork 的 basalt/23.x，
 # clang、lld、带 Python 的 lldb / lldb-dap，全部目标的 libLLVM-23.dll，mingw-w64 的头文件和 CRT，开发文件（--full-llvm）。
 # 换版本：改下面的包名、SHA-256（tools/toolchain/pack_llvm.sh 打出的 .sha256）。
-param([switch]$Print, [switch]$Sdk, [string]$Zip, [ValidateSet('x64', 'aarch64')][string]$Arch = 'x64')
+param([switch]$Print, [switch]$Sdk, [string]$Zip, [ValidateSet('x64', 'aarch64')][string]$Arch = $(if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'aarch64' } else { 'x64' }))
 $ErrorActionPreference = 'Stop'
 
 $Name = 'basalt-llvm-23.1.7-2' # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_windows）
