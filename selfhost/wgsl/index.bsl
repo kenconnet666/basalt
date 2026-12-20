@@ -1,0 +1,585 @@
+//*
+WebGPU 的着色器语言 WGSL（文本）：从 HIR 直接出（LLVM 没有 WGSL 后端，用户 2026-12-18 定的 WebGPU 目标，推荐自己出 WGSL，plan.md）。
+目标 wgsl-webgpu（arch spirv 的“GPU 的逻辑寻址”那一支：@kernel、gpu.Buffer、gpu.global_id() 这些检查规则和 spirv-vulkan 的一样，
+os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 要 enable f16；WGSL 没有 8 / 16 / 64 位整数，用到报错）、向量、数组、
+结构体、存储缓冲、@shared、屏障、控制流（if / while / for 展开的 while / break / continue / return）、数学内建。
+和 SPIR-V 那条路的差别（WebGPU 的规则）：没有 push constant——数参数放进一个 uniform 的结构体（绑定在缓冲后面）；
+存储缓冲、uniform 是模块里的全局变量（名字带入口的名字）；存储缓冲不能当函数参数（辅助函数里用缓冲报错）。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{RawList};
+import basalt.front.hir;
+import basalt.front.types;
+import basalt.front.types.{Type};
+import basalt.front.checker.{World};
+
+const Gen = struct {
+    a: mem.Allocator,
+    w: *World,
+    out: RawList(u8) = .{},
+    capture: ?*RawList(u8) = null, // 非空时 put 写这里（入口的体先生成一遍）
+    errors: RawList([]const u8) = .{},
+    // 当前入口：缓冲参数是哪个模块级的变量、数参数从哪个 uniform 取
+    kernel: ?*hir.Function = null,
+    structs: RawList(*const Type) = .{},
+    atomic_params: RawList(*hir.Local) = .{}, // 被原子内建访问过的缓冲参数：WGSL 里元素是 atomic<T>，读写也要经 atomicLoad / atomicStore
+
+    fn put(self: *Gen, s: []const u8) void {
+        if (self.capture) |c| c.append_slice(self.a, s) else self.out.append_slice(self.a, s);
+    }
+
+    fn line(self: *Gen, depth: usize, s: []const u8) void {
+        for _ in [0..depth) { self.put("    "); }
+        self.put(s);
+        self.put("\n");
+    }
+
+    fn fail(self: *Gen, what: []const u8) void {
+        self.errors.push(self.a, what);
+    }
+
+    // WGSL 的类型名；不认的记错、给 "i32"
+    fn ty(self: *Gen, t: *const Type) []const u8 {
+        switch (t.data) {
+            .bool_ => return "bool",
+            .int => |i| {
+                if (i.is_size) return if (i.is_signed) "i32" else "u32"; // usize / isize：GPU 的下标、长度，WGSL 里 32 位
+                if (i.bits == 32) return if (i.is_signed) "i32" else "u32";
+                if (i.bits < 32 and i.bits >= 1) return if (i.is_signed) "i32" else "u32"; // 窄的整数（u8、i16）在 WGSL 里用 32 位的装，运算不回绕（先这样）
+                self.fail(fmt.alloc_print(self.a, $"WGSL has no {types.type_name(self.a, t)} (integers are 32 bit)"));
+                return "i32";
+            },
+            .float => |k| {
+                if (k == .f32) return "f32";
+                if (k == .f16) return "f16";
+                self.fail(fmt.alloc_print(self.a, $"WGSL has no {types.type_name(self.a, t)} (f32 and f16 only)"));
+                return "f32";
+            },
+            .vector => |v| {
+                const e = self.ty(v.elem);
+                if (v.rows > 0) return fmt.alloc_print(self.a, $"mat{v.len}x{v.rows}<{e}>");
+                return fmt.alloc_print(self.a, $"vec{v.len}<{e}>");
+            },
+            .array => |arr| return fmt.alloc_print(self.a, $"array<{self.ty(arr.elem)}, {arr.len}>"),
+            .struct_ => {
+                self.note_struct(t);
+                return self.struct_name(t);
+            },
+            .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
+            else => {
+                self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
+                return "i32";
+            },
+        }
+    }
+
+    fn struct_name(self: *Gen, t: *const Type) []const u8 {
+        var s = types.type_name(self.a, t);
+        var out: RawList(u8) = .{};
+        for ch in s {
+            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')) ch else '_');
+        }
+        return out.to_owned_slice(self.a);
+    }
+
+    fn note_struct(self: *Gen, t: *const Type) void {
+        for d in self.structs.items { if (d == t) return; }
+        self.structs.push(self.a, t);
+    }
+
+    // 局部变量在 WGSL 里的名字：前面加 l_，避开保留字
+    fn local_name(self: *Gen, l: *hir.Local) []const u8 {
+        var out: RawList(u8) = .{};
+        out.append_slice(self.a, "l_");
+        for ch in l.name {
+            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+        }
+        return out.to_owned_slice(self.a);
+    }
+
+    fn fn_name(self: *Gen, f: *hir.Function) []const u8 {
+        var out: RawList(u8) = .{};
+        out.append_slice(self.a, "f_");
+        for ch in f.symbol {
+            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+        }
+        return out.to_owned_slice(self.a);
+    }
+
+    fn global_name(self: *Gen, g: *hir.Global) []const u8 {
+        var out: RawList(u8) = .{};
+        out.append_slice(self.a, "g_");
+        for ch in g.symbol {
+            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+        }
+        return out.to_owned_slice(self.a);
+    }
+
+    fn param_buffer_name(self: *Gen, k: *hir.Function, l: *hir.Local) []const u8 {
+        return fmt.alloc_print(self.a, $"{self.fn_name(k)}__{self.local_name(l)}");
+    }
+
+    fn float_lit(self: *Gen, v: f64, t: *const Type) []const u8 {
+        const suffix = if (t.data == .float and t.data.float == .f16) "h" else "f";
+        // 整数值的浮点常量也要带小数点
+        var text = fmt.alloc_print(self.a, $"{v}");
+        var has_dot = false;
+        for ch in text { if (ch == '.' or ch == 'e' or ch == 'E') has_dot = true; }
+        if (!has_dot) text = fmt.alloc_print(self.a, $"{text}.0");
+        return fmt.alloc_print(self.a, $"{text}{suffix}");
+    }
+
+    fn binop(op: hir.BinOp) ?[]const u8 {
+        return switch (op) {
+            .add, .add_wrap => "+",
+            .sub, .sub_wrap => "-",
+            .mul, .mul_wrap => "*",
+            .div => "/",
+            .rem => "%",
+            .band => "&",
+            .bor => "|",
+            .bxor => "^",
+            .shl => "<<",
+            .shr => ">>",
+            else => null,
+        };
+    }
+
+    fn cmpop(op: hir.CmpOp) []const u8 {
+        return switch (op) {
+            .eq => "==",
+            .ne => "!=",
+            .lt => "<",
+            .le => "<=",
+            .gt => ">",
+            .ge => ">=",
+        };
+    }
+
+    // 表达式的 WGSL 文本
+    fn expr(self: *Gen, e: *hir.Expr) []const u8 {
+        switch (e.data) {
+            .int => |v| {
+                if (e.ty.data == .int and !e.ty.data.int.is_signed) return fmt.alloc_print(self.a, $"{v}u");
+                if (e.ty.data == .float) return self.float_lit(v as f64, e.ty);
+                return fmt.alloc_print(self.a, $"{v}i");
+            },
+            .float => |v| return self.float_lit(v, e.ty),
+            .bool_ => |v| return if (v) "true" else "false",
+            .local => |l| {
+                if (l.is_param) {
+                    if (self.kernel) |k| {
+                        if (l.ty.data == .gpu_buffer) return self.param_buffer_name(k, l);
+                        return fmt.alloc_print(self.a, $"{self.fn_name(k)}__params.{self.local_name(l)}");
+                    }
+                }
+                return self.local_name(l);
+            },
+            .global => |g| return self.global_name(g),
+            .field => |f| {
+                const base = self.expr(f.base);
+                switch (f.base.ty.data) {
+                    .vector => return fmt.alloc_print(self.a, $"{base}.{vector_component(f.index)}"),
+                    .struct_ => |s| return fmt.alloc_print(self.a, $"{base}.{s.fields.items[f.index].name}"),
+                    else => {
+                        self.fail("field access on an unsupported type");
+                        return base;
+                    },
+                }
+            },
+            .index => |ix| {
+                if (self.atomic_buffer(ix.base)) return fmt.alloc_print(self.a, $"atomicLoad(&{self.expr(ix.base)}[{self.expr(ix.index)}])");
+                return fmt.alloc_print(self.a, $"{self.expr(ix.base)}[{self.expr(ix.index)}]");
+            },
+            .binary => |b| {
+                const op = binop(b.op) ?? {
+                    self.fail(fmt.alloc_print(self.a, $"the operator {b.op} has no WGSL form"));
+                    return "0";
+                };
+                return fmt.alloc_print(self.a, $"({self.expr(b.lhs)} {op} {self.expr(b.rhs)})");
+            },
+            .compare => |c| return fmt.alloc_print(self.a, $"({self.expr(c.lhs)} {cmpop(c.op)} {self.expr(c.rhs)})"),
+            .logical => |l| return fmt.alloc_print(self.a, $"({self.expr(l.lhs)} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})"),
+            .unary => |u| {
+                const x = self.expr(u.operand);
+                return switch (u.op) {
+                    .neg, .neg_wrap => fmt.alloc_print(self.a, $"(-{x})"),
+                    .not => fmt.alloc_print(self.a, $"(!{x})"),
+                    .bnot => fmt.alloc_print(self.a, $"(~{x})"),
+                };
+            },
+            .cast => |c| {
+                switch (c.kind) {
+                    .int_resize, .int_to_float, .float_to_int, .float_resize, .bool_to_int => return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({self.expr(c.value)})"),
+                    .slice_to_const, .const_cast, .error_set => return self.expr(c.value),
+                    else => {
+                        self.fail("this kind of cast has no WGSL form");
+                        return self.expr(c.value);
+                    },
+                }
+            },
+            .if_expr => |x| return fmt.alloc_print(self.a, $"select({self.expr(x.otherwise)}, {self.expr(x.then)}, {self.expr(x.cond)})"),
+            .call => |c| {
+                var args: RawList(u8) = .{};
+                defer args.deinit(self.a);
+                for a, i in c.args, [0..) {
+                    if (i != 0) args.append_slice(self.a, ", ");
+                    args.append_slice(self.a, self.expr(a));
+                }
+                return fmt.alloc_print(self.a, $"{self.fn_name(c.callee)}({args.items})");
+            },
+            .struct_init => |xs| {
+                var args: RawList(u8) = .{};
+                defer args.deinit(self.a);
+                for x, i in xs, [0..) {
+                    if (i != 0) args.append_slice(self.a, ", ");
+                    args.append_slice(self.a, self.expr(x));
+                }
+                return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({args.items})");
+            },
+            .array_init => |xs| {
+                var args: RawList(u8) = .{};
+                defer args.deinit(self.a);
+                for x, i in xs, [0..) {
+                    if (i != 0) args.append_slice(self.a, ", ");
+                    args.append_slice(self.a, self.expr(x));
+                }
+                return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({args.items})");
+            },
+            .intrinsic => |n| return self.intrinsic(e, n),
+            else => {
+                self.fail("an expression the WGSL backend doesn't support yet");
+                return "0";
+            },
+        }
+    }
+
+    // 表达式是不是原子缓冲（本入口的缓冲参数、被原子内建访问过的）
+    fn atomic_buffer(self: *Gen, e: *hir.Expr) bool {
+        if (e.data != .local) return false;
+        for l in self.atomic_params.items { if (l == e.data.local) return true; }
+        return false;
+    }
+
+    // 原子内建的第一个实参 &b[i]：记下 b 是原子缓冲，给出 &name[i]
+    fn atomic_target(self: *Gen, addr: *hir.Expr) []const u8 {
+        if (addr.data == .addr_of and addr.data.addr_of.data == .index) {
+            const ix = addr.data.addr_of.data.index;
+            if (ix.base.data == .local and ix.base.data.local.ty.data == .gpu_buffer) {
+                if (!self.atomic_buffer(ix.base)) self.atomic_params.push(self.a, ix.base.data.local);
+                return fmt.alloc_print(self.a, $"&{self.expr(ix.base)}[{self.expr(ix.index)}]");
+            }
+        }
+        self.fail("an atomic operation on something other than a buffer element");
+        return "0";
+    }
+
+    fn vector_component(i: u32) []const u8 {
+        return switch (i) {
+            0 => "x",
+            1 => "y",
+            2 => "z",
+            else => "w",
+        };
+    }
+
+    fn intrinsic(self: *Gen, e: *hir.Expr, n: hir.Intrinsic) []const u8 {
+        const args = n.args;
+        switch (n.op) {
+            .gpu_global_id => return "gid",
+            .gpu_local_id => return "lid",
+            .gpu_group_id => return "wid",
+            .gpu_num_groups => return "nwg",
+            .sqrt, .floor, .ceil, .trunc, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .abs, .min, .max, .atan2, .pow, .fma => {
+                const name: []const u8 = switch (n.op) {
+                    .sqrt => "sqrt",
+                    .floor => "floor",
+                    .ceil => "ceil",
+                    .trunc => "trunc",
+                    .sin => "sin",
+                    .cos => "cos",
+                    .tan => "tan",
+                    .asin => "asin",
+                    .acos => "acos",
+                    .atan => "atan",
+                    .exp => "exp",
+                    .exp2 => "exp2",
+                    .log => "log",
+                    .log2 => "log2",
+                    .abs => "abs",
+                    .min => "min",
+                    .max => "max",
+                    .atan2 => "atan2",
+                    .pow => "pow",
+                    else => "fma",
+                };
+                var list: RawList(u8) = .{};
+                defer list.deinit(self.a);
+                for x, i in args, [0..) {
+                    if (i != 0) list.append_slice(self.a, ", ");
+                    list.append_slice(self.a, self.expr(x));
+                }
+                return fmt.alloc_print(self.a, $"{name}({list.items})");
+            },
+            .splat => return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({self.expr(args[0])})"),
+            .atomic_load => return fmt.alloc_print(self.a, $"atomicLoad({self.atomic_target(args[0])})"),
+            .atomic_store => {
+                self.fail("a bare atomic store expression (use it as a statement)");
+                return "0";
+            },
+            .atomic_rmw => {
+                const op = n.atomic_op().!.rmw.op;
+                const name: []const u8 = switch (op) {
+                    .add => "atomicAdd",
+                    .sub => "atomicSub",
+                    .and_ => "atomicAnd",
+                    .or_ => "atomicOr",
+                    .xor => "atomicXor",
+                    .min => "atomicMin",
+                    .max => "atomicMax",
+                    .xchg => "atomicExchange",
+                    else => {
+                        self.fail(fmt.alloc_print(self.a, $"the atomic operation {op} has no WGSL form"));
+                        return "0";
+                    },
+                };
+                return fmt.alloc_print(self.a, $"{name}({self.atomic_target(args[0])}, {self.expr(args[1])})");
+            },
+            .round => return fmt.alloc_print(self.a, $"round({self.expr(args[0])})"),
+            .pop_count => return fmt.alloc_print(self.a, $"countOneBits({self.expr(args[0])})"),
+            .clz => return fmt.alloc_print(self.a, $"countLeadingZeros({self.expr(args[0])})"),
+            .ctz => return fmt.alloc_print(self.a, $"countTrailingZeros({self.expr(args[0])})"),
+            .bit_reverse => return fmt.alloc_print(self.a, $"reverseBits({self.expr(args[0])})"),
+            .black_box => return self.expr(args[0]),
+            else => {
+                self.fail(fmt.alloc_print(self.a, $"the builtin {n.op} has no WGSL form"));
+                _ = e;
+                return "0";
+            },
+        }
+    }
+
+    // ---------------------------------------------------------------- 语句
+
+    fn block(self: *Gen, b: *hir.Block, depth: usize) void {
+        for s in b.stmts.items { self.stmt(s, depth); }
+    }
+
+    fn body(self: *Gen, s: ?*hir.Stmt, depth: usize) void {
+        const st = s ?? return;
+        if (st.data == .block) {
+            self.block(st.data.block, depth);
+        } else {
+            self.stmt(st, depth);
+        }
+    }
+
+    fn stmt(self: *Gen, s: *hir.Stmt, depth: usize) void {
+        switch (s.data) {
+            .expr => |e| {
+                if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_barrier) {
+                    self.line(depth, "workgroupBarrier();");
+                } else if (e.data == .call) {
+                    self.line(depth, fmt.alloc_print(self.a, $"{self.expr(e)};"));
+                } else {
+                    self.line(depth, fmt.alloc_print(self.a, $"_ = {self.expr(e)};"));
+                }
+            },
+            .var_ => |v| {
+                const name = self.local_name(v.local);
+                const t = self.ty(v.local.ty);
+                if (v.init) |i| {
+                    self.line(depth, fmt.alloc_print(self.a, $"var {name}: {t} = {self.expr(i)};"));
+                } else {
+                    self.line(depth, fmt.alloc_print(self.a, $"var {name}: {t};"));
+                }
+            },
+            .assign => |x| {
+                if (x.lhs.data == .index and self.atomic_buffer(x.lhs.data.index.base)) {
+                    const ix = x.lhs.data.index;
+                    self.line(depth, fmt.alloc_print(self.a, $"atomicStore(&{self.expr(ix.base)}[{self.expr(ix.index)}], {self.expr(x.rhs)});"));
+                } else {
+                    self.line(depth, fmt.alloc_print(self.a, $"{self.expr(x.lhs)} = {self.expr(x.rhs)};"));
+                }
+            },
+            .compound_assign => |x| {
+                const op = binop(x.op) ?? {
+                    self.fail(fmt.alloc_print(self.a, $"the operator {x.op} has no WGSL form"));
+                    return;
+                };
+                self.line(depth, fmt.alloc_print(self.a, $"{self.expr(x.lhs)} {op}= {self.expr(x.rhs)};"));
+            },
+            .block => |b| {
+                self.line(depth, "{");
+                self.block(b, depth + 1);
+                self.line(depth, "}");
+            },
+            .if_ => |i| {
+                self.line(depth, fmt.alloc_print(self.a, $"if ({self.expr(i.cond)}) {{"));
+                self.body(i.then, depth + 1);
+                if (i.otherwise) |o| {
+                    self.line(depth, "} else {");
+                    self.body(o, depth + 1);
+                }
+                self.line(depth, "}");
+            },
+            .while_ => |w| {
+                self.line(depth, "loop {");
+                if (w.cond) |c| self.line(depth + 1, fmt.alloc_print(self.a, $"if (!({self.expr(c)})) {{ break; }}"));
+                self.body(w.body, depth + 1);
+                if (w.cont) |c| {
+                    self.line(depth + 1, "continuing {");
+                    self.stmt(c, depth + 2);
+                    self.line(depth + 1, "}");
+                }
+                if (w.once) self.line(depth + 1, "break;");
+                self.line(depth, "}");
+            },
+            .break_ => self.line(depth, "break;"),
+            .continue_ => self.line(depth, "continue;"),
+            .return_ => |r| {
+                if (r.value) |v| self.line(depth, fmt.alloc_print(self.a, $"return {self.expr(v)};")) else self.line(depth, "return;");
+            },
+            .unreachable_ => self.line(depth, "// unreachable"),
+            else => self.fail("a statement the WGSL backend doesn't support yet"),
+        }
+    }
+
+    // ---------------------------------------------------------------- 函数
+
+    fn declare_structs(self: *Gen) void {
+        var i: usize = 0;
+        while (i < self.structs.items.len) : (i += 1) { // 声明时可能又碰到别的结构体：接着排
+            const t = self.structs.items[i];
+            const info = t.data.struct_;
+            self.put(fmt.alloc_print(self.a, $"struct {self.struct_name(t)} {{\n"));
+            for f in info.fields.items {
+                self.put(fmt.alloc_print(self.a, $"    {f.name}: {self.ty(f.ty)},\n"));
+            }
+            self.put("};\n\n");
+        }
+    }
+
+    fn helper(self: *Gen, f: *hir.Function, out: *RawList(u8)) void {
+        _ = out;
+        const ret = f.ty.!.data.function.ret;
+        var params: RawList(u8) = .{};
+        defer params.deinit(self.a);
+        for p, i in f.params, [0..) {
+            if (p.ty.data == .gpu_buffer) {
+                self.fail(fmt.alloc_print(self.a, $"'{f.display}': storage buffers can't be passed to a function in WGSL"));
+                continue;
+            }
+            if (i != 0) params.append_slice(self.a, ", ");
+            params.append_slice(self.a, fmt.alloc_print(self.a, $"{self.local_name(p)}: {self.ty(p.ty)}"));
+        }
+        const r = if (ret.data == .void_) "" else fmt.alloc_print(self.a, $" -> {self.ty(ret)}");
+        self.put(fmt.alloc_print(self.a, $"fn {self.fn_name(f)}({params.items}){r} {{\n"));
+        self.kernel = null;
+        self.block(f.body.!, 1);
+        self.put("}\n\n");
+    }
+
+    // 体的文本（入口的体先生成一遍：被原子内建访问的缓冲要先知道，声明里元素是 atomic<T>）
+    fn kernel_body(self: *Gen, f: *hir.Function) []const u8 {
+        var buf: RawList(u8) = .{};
+        defer buf.deinit(self.a);
+        self.capture = &buf;
+        self.kernel = f;
+        self.block(f.body.!, 1);
+        self.kernel = null;
+        self.capture = null;
+        return mem.dupe(self.a, u8, buf.items);
+    }
+
+    fn entry(self: *Gen, f: *hir.Function) void {
+        const k = f.kernel.!;
+        const name = self.fn_name(f);
+        self.atomic_params.clear();
+        const errors_before = self.errors.items.len;
+        _ = self.kernel_body(f); // 第一遍：找原子缓冲
+        while (self.errors.items.len > errors_before) _ = self.errors.pop();
+        const text = self.kernel_body(f);
+        // 模块级的资源：缓冲按先后绑定 0、1……，数参数放进一个 uniform 的结构体（绑定在缓冲后面）
+        var binding: u32 = 0;
+        var numbers: RawList(*hir.Local) = .{};
+        defer numbers.deinit(self.a);
+        for p in f.params {
+            if (p.ty.data == .gpu_buffer) {
+                const g = p.ty.data.gpu_buffer;
+                const mode = if (g.writable) "read_write" else "read";
+                const elem = g.elem;
+                const t = if (self.atomic_buffer_param(p)) fmt.alloc_print(self.a, $"array<atomic<{self.ty(elem)}>>") else self.ty(p.ty);
+                self.put(fmt.alloc_print(self.a, $"@group(0) @binding({binding}) var<storage, {mode}> {self.param_buffer_name(f, p)}: {t};\n"));
+                binding += 1;
+            } else {
+                numbers.push(self.a, p);
+            }
+        }
+        if (numbers.items.len != 0) {
+            self.put(fmt.alloc_print(self.a, $"struct {name}__Params {{\n"));
+            for p in numbers.items { self.put(fmt.alloc_print(self.a, $"    {self.local_name(p)}: {self.ty(p.ty)},\n")); }
+            self.put("};\n");
+            self.put(fmt.alloc_print(self.a, $"@group(0) @binding({binding}) var<uniform> {name}__params: {name}__Params;\n"));
+        }
+        self.put("\n");
+        self.put(fmt.alloc_print(self.a, $"@compute @workgroup_size({k[0]}, {k[1]}, {k[2]})\n"));
+        self.put(fmt.alloc_print(self.a, $"fn {name}(@builtin(global_invocation_id) gid_in: vec3<u32>, @builtin(local_invocation_id) lid_in: vec3<u32>, @builtin(workgroup_id) wid_in: vec3<u32>, @builtin(num_workgroups) nwg_in: vec3<u32>) {{\n"));
+        self.put("    gid = gid_in;\n    lid = lid_in;\n    wid = wid_in;\n    nwg = nwg_in;\n"); // 线程号放进模块级的私有变量：辅助函数（std.gpu 的 global_id() 这些）里也读得到
+        self.put(text);
+        self.put("}\n\n");
+    }
+
+    fn atomic_buffer_param(self: *Gen, p: *hir.Local) bool {
+        for l in self.atomic_params.items { if (l == p) return true; }
+        return false;
+    }
+};
+
+pub const Result = struct { text: []const u8, errors: []const []const u8 };
+
+// 一个模块里的全部 @kernel（和它们走得到的函数、共享变量）→ WGSL 的文本
+pub fn emit(a: mem.Allocator, w: *World) Result {
+    var g = Gen{ .a, .w };
+    var uses_f16 = false;
+    var body: RawList(u8) = .{};
+    defer body.deinit(a);
+    g.put("var<private> gid: vec3<u32>;\nvar<private> lid: vec3<u32>;\nvar<private> wid: vec3<u32>;\nvar<private> nwg: vec3<u32>;\n");
+    // 共享变量（工作组内存）
+    for gl in w.globals.items {
+        if (!gl.shared or gl.ty == null) continue;
+        g.put(fmt.alloc_print(a, $"var<workgroup> {g.global_name(gl)}: {g.ty(gl.ty.!)};\n"));
+    }
+    g.put("\n");
+    // 辅助函数先、入口后（WGSL 的函数可以乱序，但读起来顺）
+    var fnbuf = Gen{ .a, .w };
+    fnbuf.structs = g.structs;
+    for f in w.functions.items {
+        if (f.kernel != null or f.body == null or f.comptime_only or f.body_pending) continue;
+        if (!w.gpu_live.contains(f)) continue;
+        fnbuf.helper(f, &body);
+    }
+    for f in w.functions.items {
+        if (f.kernel == null or f.body == null) continue;
+        fnbuf.entry(f);
+    }
+    // 结构体声明要在使用之前（WGSL 不要求，但先放）
+    var head = Gen{ .a, .w };
+    head.structs = fnbuf.structs;
+    head.declare_structs();
+    for e in head.errors.items { fnbuf.errors.push(a, e); }
+    if (std_text_has(fnbuf.out.items, "f16")) uses_f16 = true;
+    var all = RawList(u8){};
+    if (uses_f16) all.append_slice(a, "enable f16;\n\n");
+    all.append_slice(a, head.out.items);
+    all.append_slice(a, g.out.items);
+    all.append_slice(a, fnbuf.out.items);
+    for e in g.errors.items { fnbuf.errors.push(a, e); }
+    return .{ .text = all.to_owned_slice(a), .errors = fnbuf.errors.to_owned_slice(a) };
+}
+
+fn std_text_has(hay: []const u8, needle: []const u8) bool {
+    return hay.index_of(needle) != null;
+}

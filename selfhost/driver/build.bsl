@@ -18,6 +18,7 @@ import std.io;
 import std.io.process;
 import std.core.collections.{List, RawList, Set};
 import std.thread.sync;
+import basalt.wgsl as wgsl;
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.platform.target as platform;
@@ -91,11 +92,11 @@ pub const Options = struct {
 // #gpu_module("k.bsl") 的钩子（syntax.md 第 19.2 节）：计算核的模块在这个进程里按 spirv-vulkan 另编一遍（同一个输出目录、缓存，
 // 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）。
 // basalt check：只按 spirv-vulkan 查一遍（查过是空的字节）
-fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const u8 {
+fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a: mem.Allocator) ?[]const u8 {
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse(target_name) ?? return null, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
@@ -208,6 +209,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     b.reader.stamp = compiler_stamp(b.al());
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
+    if (b.opts.target.os == .webgpu) return b.wgsl_output(); // WGSL 是文本，从 HIR 直接出（selfhost/wgsl），不经 LLVM
     if (!b.plan() or !b.generate()) return .{ .ok = false };
     const al = b.al();
     if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
@@ -492,6 +494,25 @@ const Builder = struct {
     }
 
     // GPU：各模块的 bitcode 链成一个、出 .spv（gpu_link）；没有运行时、C、链接器
+    // WebGPU 的 WGSL：从 HIR 出文本、写成 .wgsl（用到的 WGSL 写不出的东西报错、不出文件）
+    fn wgsl_output(self: *Builder) Result {
+        const al = self.al();
+        const opts = self.opts;
+        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
+        const path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/wgsl-webgpu-{if (opts.release) "release" else "debug"}/{self.p.units.items[0].prefix}{opts.target.exe_suffix()}");
+        io.blocking().make_path(io.path.parent(path)) catch {};
+        const r = wgsl.emit(self.a, &self.w);
+        if (r.errors.len != 0) {
+            for e in r.errors { io.eprintln($"error: {self.input}: {e}"); }
+            return .{ .ok = false };
+        }
+        io.write_atomic(io.blocking(), al, path, r.text) catch {
+            io.eprintln($"error: can't write {path}");
+            return .{ .ok = false };
+        };
+        return .{ .ok = true, .exe = mem.dupe(self.a, u8, path) };
+    }
+
     fn gpu_output(self: *Builder) Result {
         const al = self.al();
         const opts = self.opts;

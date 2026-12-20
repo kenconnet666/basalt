@@ -109,7 +109,7 @@ pub const builtins = [_]Doc{
     .{ .name = "fn_free", .line = 1885, .text = "上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。" },
     .{ .name = "frame_address", .line = 1491, .text = "`#return_address()` / `#frame_address()` —— 返回地址 / 帧地址 —— `llvm.returnaddress` / `frameaddress`" },
     .{ .name = "gather", .line = 775, .text = "`#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` —— `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批）" },
-    .{ .name = "gpu_module", .line = 2774, .text = "② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant（数）、结构体元素、原子操作（做了，2026-12-14）；" },
+    .{ .name = "gpu_module", .line = 2773, .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。" },
     .{ .name = "has_field", .line = 1471, .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量" },
     .{ .name = "has_method", .line = 1471, .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量" },
     .{ .name = "hash", .line = 561, .text = "`#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，" },
