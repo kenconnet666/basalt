@@ -22,6 +22,7 @@ pub const Toolchain = struct {
     runtime: []const u8, // runtime/ 目录
     root: []const u8, // 工具链的目录（llvm-mingw / LLVM 官方包、libclang 在它下面）
     musl: ?Musl = null, // 跟随本次构建的目标和 clang，不能跨目标共用
+    sysroot_flags: []const []const u8 = &.{}, // 编 C、链接时加的（安卓：NDK 的 --sysroot= 和 -resource-dir=：Bionic 的头文件、crt、安卓版的 compiler-rt；驱动是我们自己的 clang）
     lld: ?[]const u8 = null, // 链接时换成这个 ld.lld（安卓：NDK 的 clang 当驱动，链接器用我们的——release 档的目标文件是新版 LLVM 的位码）
 };
 

@@ -1436,6 +1436,15 @@ fn android_clang(al: mem.Allocator) ?[]const u8 {
     return null;
 }
 
+// NDK 的 clang 资源目录：<llvm>/lib/clang/<版本>（版本号是个数字目录）
+fn ndk_resource_dir(al: mem.Allocator, llvm_dir: []const u8) ?[]const u8 {
+    const base = fmt.alloc_print(al, $"{llvm_dir}/lib/clang");
+    for e in (io.blocking().read_dir(al, base) catch &.{}) {
+        if (e.name.len != 0 and e.name[0] >= '0' and e.name[0] <= '9') return fmt.alloc_print(al, $"{base}/{e.name}");
+    }
+    return null;
+}
+
 // --cpu= 的档：空的是目标的默认档；native 问 LLVM 这台机器的 CPU 名字和特性（只对宿主）；记下来，几个构建同时跑也只问一次
 var native_cpu: ?platform.Cpu = null;
 
@@ -1477,6 +1486,7 @@ fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, c
     // --gc-sections 丢掉的段里时 lld 报“relocation refers to a symbol in a discarded section”（run/package_c 的 C++，2026-12-14）
     if (t.arch == .loongarch64) argv.push(al, "-mno-relax");
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk });
+    argv.append_slice(al, tc.sysroot_flags);
     if (tc.musl) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }); // 只用 musl 的头文件
 }
 
@@ -2075,6 +2085,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     var argv = List([]const u8).init(al);
     defer argv.deinit();
     argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "-g", "-o", fmt.alloc_print(al, $"{stand_in}{sfx}"), placeholder });
+    argv.append_slice(tc.sysroot_flags);
     argv.append_slice(extra.items);
     if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
         argv.push("-fuse-ld=lld");
@@ -2334,14 +2345,19 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
         tc.runtime = found_runtime;
     }
     if (opts.target.os == .android) {
-        // NDK 的 clang 提供 Bionic 的 sysroot 和 compiler-rt，位码仍用配套的 ld.lld 链。
+        // 驱动和链接器是我们自己的 clang / lld（位码是新版 LLVM 的）；只借 NDK 的 Bionic sysroot（头文件、crt、libc）
+        // 和资源目录（安卓版的 compiler-rt、libunwind：我们的包里没有）
         const found_clang = android_clang(al);
         if (found_clang == null) {
             io.eprintln("error: linking for Android needs the Android NDK (set ANDROID_NDK_HOME)");
             return null;
         }
-        tc.clang = found_clang;
-        tc.lld = io.path.sibling(al, cc.path, fmt.alloc_print(al, $"ld.lld{io.path.exe_suffix}"));
+        const llvm_dir = io.path.parent(io.path.parent(found_clang)); // <ndk>/toolchains/llvm/prebuilt/<host>
+        const resource = ndk_resource_dir(al, llvm_dir) ?? {
+            io.eprintln($"error: no clang resource directory (lib/clang/<version>) in {llvm_dir}: is the Android NDK complete?");
+            return null;
+        };
+        tc.sysroot_flags = mem.dupe(al, []const u8, &.{ fmt.alloc_print(al, $"--sysroot={llvm_dir}/sysroot"), fmt.alloc_print(al, $"-resource-dir={resource}") });
     }
     return tc;
 }
