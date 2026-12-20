@@ -18,7 +18,7 @@ name=basalt-llvm-$llvm_version-$revision # 装好的目录名（selfhost/platfor
 if [ "$(uname -s)" = Darwin ]; then
     variant=macos-arm64
     package=basalt-llvm-$llvm_version-$fork_sha-macos-arm64
-    sha256=facb7433f8b80c99e3ba30811c56622d840b55425b87618b4632114b7aa5c6a8
+    sha256=33091e8ed446bfb6a05e401175f1aa01ce214c205f06dcc6ec811bb14a99635a # 2026-12-20 重编：LLVM 的库不开 LTO（目标文件，苹果的 ld 和 ld64.lld 都能读；旧的是 ThinLTO 位码）
     sha256_check() { shasum -a 256 -c --status; }
 else
     sha256_check() { sha256sum -c --status; }
