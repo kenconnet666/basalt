@@ -1180,6 +1180,13 @@ pub const Program = struct {
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
+            // system.bsl 在 wasm 上走线性内存里的堆（mem/wasm_heap.bsl，只依赖 builtin）：它也独立加载，不然相对 import 会带上 std.core.mem 的 index（整个堆、分配器）
+            const heap_unit = self.std_module("core", "mem/wasm_heap.bsl");
+            if (heap_unit == no_unit) {
+                self.failure = "can't read hosted runtime module std/core/mem/wasm_heap.bsl";
+                return false;
+            }
+            self.units.items[heap_unit].standalone = true;
             // 不链 C 库的那几个目标（同 driver 的 nocrt）：没有 compiler-rt / libgcc 的 __udivti3 这些
             if (self.target.own_crt() or self.target.no_ti_builtins()) {
                 if (!self.wide_int_runtime()) return false;
