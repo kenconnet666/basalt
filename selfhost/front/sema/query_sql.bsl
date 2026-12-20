@@ -27,6 +27,7 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     nodes: RawList(*ast.Node) = .{},
@@ -180,6 +181,13 @@ const Cx = struct {
         switch (n.data) {
             .ident => |name| return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))}),
             .field => |f| {
+                if (self.group_name) |g| {
+                    if (f.base.data == .ident and f.base.data.ident == g) {
+                        if (f.name == "key") return self.push_node("group_key", &.{});
+                        self.bad(n.span, "after 'group … into g' take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
+                        return 0;
+                    }
+                }
                 _ = self.chain_type(n);
                 const base = self.ser(f.base);
                 return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)) });
@@ -212,6 +220,24 @@ const Cx = struct {
                 if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
             },
             .call => |c| {
+                // g.count() / g.sum(|x| => e) / min / max / avg：group … into g 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
+                if (self.group_name) |g| {
+                    if (c.callee.data == .field and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == g) {
+                        const m = c.callee.data.field.name;
+                        if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
+                        if ((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) {
+                            const lam = c.args[0].data.lambda;
+                            if (lam.params.len == 1 and lam.body != null) {
+                                self.extra.push(self.al(), .{ .name = lam.params[0].pattern.name, .idx = 0 });
+                                const body = self.ser(lam.body.!);
+                                self.extra.items = self.extra.items[0 .. self.extra.items.len - 1];
+                                return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
+                            }
+                        }
+                        self.bad(n.span, "after 'group … into g' the aggregates are g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
+                        return 0;
+                    }
+                }
                 // u.posts.any() / u.posts.any(|p| => 条件) / u.posts.count()：一对多关系的相关子查询；lambda 的参数是内层的范围变量
                 if (c.callee.data == .field and c.args.len <= 1) {
                     const f = c.callee.data.field;
@@ -384,8 +410,22 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     names.push(b.al(), first.name);
     var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names };
     if (type_member(b.x.c.w, check(b, first.expr.!, null).ty, "Entity")) |m| cx.entity = m.ty;
-    if (q.into != .none or q.group_key != null) {
-        rep(b, "S002", q.into_span, $"a query on a SQL source is run with the source's adapter (e.g. 'sqlite.all(…)'): drop 'collect …' / 'group …'");
+    // collect count / sum / min / max / avg / first：Query 上的同名方法（聚合只剩一行一列、first 是 LIMIT 1）；别的收集器（list、map、set、last、any、all）和 group 在 SQL 源上还没有
+    const agg: ?[]const u8 = switch (q.into) {
+        .none => null,
+        .count => "count",
+        .sum => "sum",
+        .min => "min",
+        .max => "max",
+        .avg => "avg",
+        .first => "first",
+        else => {
+            rep(b, "S002", q.into_span, $"this collector isn't supported on a SQL source: use count, sum, min, max, avg or first (a query without 'collect' is run with the adapter, e.g. 'sqlite.fetch(…)')");
+            return error_expr(b, n.span);
+        },
+    };
+    if (q.group_key != null) {
+        rep(b, "S002", q.into_span, $"end a grouped query on a SQL source with 'group … into g' and a 'select' (the older 'group … collect map(a)' form isn't supported)");
         return error_expr(b, n.span);
     }
     var wheres = RawList(u32){};
@@ -394,10 +434,32 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var nullable = RawList(bool){}; // 每个范围变量在 lambda 里是不是 ?实体（left join 的右边、right join 前面的）：select 里它们的字段访问当 ?. 走
     nullable.push(cx.al(), false);
     var join_srcs = RawList(*ast.Node){}; // 连接的数据源表达式（run_join 的参数）
+    var havings = RawList(u32){}; // group 以后的 where
+    var group_key: ?*ast.Node = null; // group … by 键：键的表达式（分组前的范围变量上）
+    var group_node: u32 = 0; // 键的节点号 + 1
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
         switch (c.kind) {
-            .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
+            .where => {
+                if (cx.group_name != null) havings.push(cx.al(), cx.ser(c.expr.!)) else wheres.push(cx.al(), cx.ser(c.expr.!));
+            },
+            .group => { // group 值 by 键 into g：GROUP BY 键；以后的 where 是 HAVING、orderby / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
+                const gv = c.expr.!;
+                if (cx.group_name != null or gv.data != .ident or gv.data.ident != cx.vars.items[0]) {
+                    rep(b, "S002", c.span, $"'group {n_text(b, gv.span)} by …': a query on a SQL source groups its own range variable once (group {cx.vars.items[0]} by … into g)");
+                    cx.failed = true;
+                    continue;
+                }
+                if (orders.items.len != 0) {
+                    rep(b, "S002", c.span, $"'orderby' before 'group' means nothing in SQL: put it after 'group … into g' (order by g.key or an aggregate)");
+                    cx.failed = true;
+                    continue;
+                }
+                group_key = c.key_l.!;
+                group_node = cx.ser(c.key_l.!) + 1;
+                cx.group_name = c.name;
+                cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
+            },
             .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
                 const ok = (src.data == .ident or src.data == .field) and is_sql_source(b, check(b, src, null).ty);
@@ -469,6 +531,10 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     tree_items.push(cx.al(), cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))));
     tree_items.push(cx.al(), cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))));
     if (nested_count != 0) tree_items.push(cx.al(), cx.item("nested", cx.addr(cx.anon(nested.to_owned_slice(cx.al())))));
+    if (group_node != 0) {
+        tree_items.push(cx.al(), cx.item("group", cx.int(group_node)));
+        tree_items.push(cx.al(), cx.item("having", index_list(&cx, havings.to_owned_slice(cx.al()))));
+    }
     tree_items.push(cx.al(), cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))));
     tree_items.push(cx.al(), cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))));
     tree_items.push(cx.al(), cx.item("select", index_list(&cx, select_ids.to_owned_slice(cx.al()))));
@@ -502,7 +568,18 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     call_args.push(cx.al(), lam);
     const method = if (srcs.len == 0) "run_query" else if (srcs.len == 1) "run_join" else "run_join3";
-    const main_src = if (nulls[0]) cx.call(cx.field(cx.src, "left"), &.{}) else cx.src; // 可空的数据源（right join 前面的）：lambda 里是 ?实体
-    const call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
+    var main_src = if (nulls[0]) cx.call(cx.field(cx.src, "left"), &.{}) else cx.src; // 可空的数据源（right join 前面的）：lambda 里是 ?实体
+    if (group_key) |gk| { // 分组：源.group_by(|o| => 键)，select 的 lambda 的参数 g 是 GroupView（g.key、g.count() 的类型从它来）
+        if (srcs.len != 0) {
+            rep(b, "S002", n.span, $"'group' with 'join' isn't supported on a SQL source yet");
+            return error_expr(b, n.span);
+        }
+        const gcap = mem.create(cx.al(), ast.Capture);
+        gcap.* = .{ .name = first.name, .span = first.name_span };
+        const klam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = gcap }}), .body = gk } });
+        main_src = cx.call(cx.field(main_src, "group_by"), mem.dupe(cx.al(), *ast.Node, &.{klam}));
+    }
+    var call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
+    if (agg) |name| call_n = cx.call(cx.field(call_n, name), &.{});
     return check(b, call_n, null);
 }

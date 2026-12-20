@@ -15,8 +15,9 @@ import std.core.fmt;
 import std.core.time;
 import std.core.bytes;
 
-/// 按位置把当前一行解码成 Row。带 `is_nested` 声明的字段（查询里嵌套投影的占位，basalt-query 的 Nested）不占列：留着默认值，由后面的子查询填
+/// 按位置把当前一行解码成 Row（Row 不是结构体时是一列的结果，读第 0 列）。带 `is_nested` 声明的字段（查询里嵌套投影的占位，basalt-query 的 Nested）不占列：留着默认值，由后面的子查询填
 pub fn decode(Row: type, src: $S) !Row {
+    if (#type_kind(Row) != .struct_) return src.column(Row, 0); // 一列的结果（select p.name、聚合）：行类型就是那一列的类型
     var out: Row = undefined;
     var i: i32 = 0;
     for f in #fields(Row) {
@@ -38,8 +39,12 @@ pub fn Keyed(Row: type, Key: type) type {
 /// 同 decode，再把紧接着的一列（不算嵌套占位）读成 Key
 pub fn decode_keyed(Row: type, Key: type, src: $S) !Keyed(Row, Key) {
     var n: i32 = 0;
-    for f in #fields(Row) {
-        if (!#has_decl(f.type, "is_nested")) n += 1;
+    if (#type_kind(Row) != .struct_) {
+        n = 1;
+    } else {
+        for f in #fields(Row) {
+            if (!#has_decl(f.type, "is_nested")) n += 1;
+        }
     }
     const row = try decode(Row, src);
     const key = try src.column(Key, n);
@@ -130,4 +135,12 @@ test "decode 跳过嵌套占位、decode_keyed 读后面的键列" {
     try #expect(r.name == "ada" and r.age == 36 and r.kids.items.len == 0);
     const k = try decode_keyed(Row, i64, &src);
     try #expect(k.row.age == 36 and k.key == 7);
+}
+
+test "decode：Row 不是结构体时读第 0 列" {
+    const cells = [_]?[]const u8{ "42", "x" };
+    const src = FakeRow{ .cells = cells[0..] };
+    try #expect((try decode(i64, &src)) == 42);
+    const k = try decode_keyed(i64, []const u8, &src);
+    try #expect(k.row == 42 and k.key == "x");
 }
