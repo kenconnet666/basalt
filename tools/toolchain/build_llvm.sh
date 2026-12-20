@@ -15,7 +15,7 @@
 # macOS（Apple Silicon，GitHub 的 macos-15 上编，用户 2026-12-19 定）：运行时只编 compiler-rt（libc++ 用系统的），lldb 用 Xcode 的 debugserver
 # （要苹果签名和权限，自己编的跑不起来）；用 Xcode 的 clang 和链接器（ld64 自己做 ThinLTO），不用 lld。
 # 有 ccache 就用（重编只编改到的文件）；BASALT_LLVM_JOBS 限制并行数（默认是核数），链接另限（ThinLTO 一次链接就吃满内存）。
-# 下一次重编时：macOS 的库不开 LTO（-DLLVM_ENABLE_LTO=OFF；现在的静态库是 ThinLTO 的 bitcode，苹果的 ld 读不了、要换 ld64.lld 链，慢又吃内存）。
+# macOS 的库不开 LTO（2026-12-20 起：旧包的静态库是 ThinLTO 的 bitcode，苹果的 ld 读不了，换 ld64.lld 链撞 "Unsupported stack probing method"）。
 # 下一次重编时（用户 2026-12-19 定）：只编用得到的工具——cmake 加 -DLLVM_DISTRIBUTION_COMPONENTS=<清单>，装用 install-distribution；现在是整套 install
 set -euo pipefail # 数组照 ${a[@]+"${a[@]}"} 展开：macOS 的 bash 3.2 在 set -u 下展开空数组会报错
 mkdir -p "$2" "$3" # macOS 的 realpath 没有 -m
@@ -26,7 +26,8 @@ jobs=${BASALT_LLVM_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 link_jobs=${BASALT_LLVM_LINK_JOBS:-$(( jobs / 6 > 2 ? jobs / 6 : 2 ))} # 内存少的机器（GitHub 的 macos-15 只有 7 GB）设成 1
 cpu=${BASALT_LLVM_CPU:-}
 march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"; host=(-DLLVM_USE_LINKER=lld)
-if [ "$os" = Darwin ]; then runtimes="compiler-rt"; host=(-DLLDB_USE_SYSTEM_DEBUGSERVER=ON); fi
+lto=Thin # macOS 不开（用户 2026-12-20 定）：ThinLTO 的 bitcode 库在苹果的 ld 里读不了，换 ld64.lld 链又在 LTO 代码生成里撞 "Unsupported stack probing method"
+if [ "$os" = Darwin ]; then runtimes="compiler-rt"; host=(-DLLDB_USE_SYSTEM_DEBUGSERVER=ON); lto=OFF; fi
 if [ -n "$cpu" ]; then march=" -march=$cpu"; runtimes=""; fi
 native=()
 if [ -n "${BASALT_LLVM_NATIVE_TOOLS:-}" ]; then native=(-DLLVM_NATIVE_TOOL_DIR="$(realpath "$BASALT_LLVM_NATIVE_TOOLS")"); fi
@@ -61,7 +62,7 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
     -DLLVM_TARGETS_TO_BUILD=all \
     -DLLVM_ENABLE_ASSERTIONS=OFF \
     -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_LINK_LLVM_DYLIB=OFF \
-    -DLLVM_ENABLE_LTO=Thin ${host[@]+"${host[@]}"} -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
+    -DLLVM_ENABLE_LTO=$lto ${host[@]+"${host[@]}"} -DLLVM_PARALLEL_LINK_JOBS="$link_jobs" \
     -DLLVM_THINLTO_CACHE_PATH="$build/thinlto-cache" \
     -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DCLANG_INCLUDE_TESTS=OFF -DLLDB_INCLUDE_TESTS=OFF \
