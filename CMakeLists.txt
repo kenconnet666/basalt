@@ -81,6 +81,8 @@ elseif(APPLE)
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
     list(TRANSFORM BASALT_LLVM_C PREPEND "LINKER:-u,_")
     target_link_options(basalt_lib PRIVATE ${BASALT_LLVM_C})
+    # Xcode 15 起的新链接器（ld-prime）在大的静态库上有中止的报告（Go 的 golang/go#67854 的做法是改回旧的）：先试旧的
+    target_link_options(basalt_lib PRIVATE LINKER:-ld_classic)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
