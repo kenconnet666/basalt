@@ -14,7 +14,8 @@
 - 设备：HIP 运行时（Windows 的 amdhip64_7.dll（驱动带的，不用装 SDK）、Linux 的 libamdhip64.so；载不到是 error.no_hip，没有 AMD 的 GPU 是 error.no_gpu）。
 - 缓冲：优先用统一内存（hipMallocManaged：宿主和设备看到同一份，items 直接指着它，下发不拷、等完成就读得到）；
   驱动不给的话（载不到这个函数或者分配失败）退回设备上的内存（hipMalloc）加宿主那份 items，下发时整份拷上去、跑完整份拷回来。
-- 下发一次等一次（hipDeviceSynchronize）。
+- 下发：dispatch 等下发完成（hipDeviceSynchronize）；dispatch_async 只排进设备的流就返回（缓冲得是统一内存），之后 Device.wait() 等流里的都完成——
+  这样宿主能在 GPU 算的时候做别的、几次下发也按先后在流里排着。
 *//
 
 import builtin;
@@ -45,12 +46,16 @@ const Fns = struct {
     module_get_function: *fn (*?*anyopaque, ?*anyopaque, [*:0]const u8) i32,
     launch: *fn (?*anyopaque, u32, u32, u32, u32, u32, u32, u32, ?*anyopaque, ?[*]?*anyopaque, ?[*]?*anyopaque) i32,
     synchronize: *fn () i32,
+    stream_create: *fn (*?*anyopaque) i32,
+    stream_sync: *fn (?*anyopaque) i32,
+    stream_destroy: *fn (?*anyopaque) i32,
 };
 
 pub const Device = struct {
     a: mem.Allocator,
     lib: sys.Library,
     f: Fns,
+    stream: ?*anyopaque = null, // dispatch_async 排队的流
 
     pub fn init(a: mem.Allocator) !Device {
         const name = if (builtin.os == .windows) "amdhip64_7.dll" else "libamdhip64.so";
@@ -69,15 +74,26 @@ pub const Device = struct {
             .module_get_function = try lib.require(*fn (*?*anyopaque, ?*anyopaque, [*:0]const u8) i32, "hipModuleGetFunction"),
             .launch = try lib.require(*fn (?*anyopaque, u32, u32, u32, u32, u32, u32, u32, ?*anyopaque, ?[*]?*anyopaque, ?[*]?*anyopaque) i32, "hipModuleLaunchKernel"),
             .synchronize = try lib.require(*fn () i32, "hipDeviceSynchronize"),
+            .stream_create = try lib.require(*fn (*?*anyopaque) i32, "hipStreamCreate"),
+            .stream_sync = try lib.require(*fn (?*anyopaque) i32, "hipStreamSynchronize"),
+            .stream_destroy = try lib.require(*fn (?*anyopaque) i32, "hipStreamDestroy"),
         };
         if (f.init(0) != 0) return error.no_gpu;
         var count: i32 = 0;
         if (f.device_count(&count) != 0 or count == 0) return error.no_gpu;
         try check(f.set_device(0));
-        return .{ .a, .lib, .f };
+        var stream: ?*anyopaque = null;
+        try check(f.stream_create(&stream));
+        return .{ .a, .lib, .f, .stream };
+    }
+
+    // 等流里排着的下发都完成（dispatch_async 之后、读统一内存的缓冲之前）
+    pub fn wait(self: *Device) !void {
+        try check(self.f.stream_sync(self.stream));
     }
 
     pub fn deinit(self: *Device) void {
+        if (self.stream != null) _ = self.f.stream_destroy(self.stream);
         self.lib.deinit();
         self.* = undefined;
     }
@@ -152,6 +168,16 @@ pub const Kernel = struct {
     // 下发：args 是元组（.{ out, src, 2.0 as f32 }），缓冲（DeviceBuffer 或者它的指针）和数按先后成为计算核的参数；
     // groups 是三个方向的工作组数；缓冲整份拷上去、跑完等完整份拷回来
     pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) !void {
+        try self.run(args, groups, false);
+    }
+
+    // 异步下发：排进设备的流就返回（缓冲都得是统一内存：不然没法在 GPU 算的时候读写宿主那份，error.hip_not_managed）；
+    // 之后 Device.wait() 等完成。几次下发按先后在流里排着，后一次看得到前一次的结果
+    pub fn dispatch_async(self: *Kernel, args: $A, groups: [3]u32) !void {
+        try self.run(args, groups, true);
+    }
+
+    fn run(self: *Kernel, args: $A, groups: [3]u32, async_: bool) !void {
         comptime {
             if (#fields(A).len > max_args) #compile_error("a dispatch takes at most 32 arguments");
         }
@@ -161,6 +187,7 @@ pub const Kernel = struct {
         for fd in #fields(A) {
             if (comptime is_buffer(fd.type)) {
                 const b = buffer_ptr(&#field(local_args, fd.name));
+                if (async_ and !b.managed) return error.hip_not_managed;
                 try b.upload();
                 params[n] = (&b.ptr) as *anyopaque;
             } else {
@@ -170,7 +197,8 @@ pub const Kernel = struct {
             n += 1;
         }
         const f = &self.dev.f;
-        try check(f.launch(self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0, null, &params, null));
+        try check(f.launch(self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0, if (async_) self.dev.stream else null, &params, null));
+        if (async_) return; // 参数在下发时已经拷进命令里：params 这个栈数组可以放掉
         try check(f.synchronize());
         for fd in #fields(A) {
             if (comptime is_buffer(fd.type)) try buffer_ptr(&#field(local_args, fd.name)).download();

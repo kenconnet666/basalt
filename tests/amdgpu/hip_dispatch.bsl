@@ -52,4 +52,20 @@ pub fn main() !void {
         if (v != ((base + 63 - (i - base)) as f32)) ok = false;
     }
     io.println($"reverse_tiles {if (ok) "ok" else "wrong"}");
+
+    // 异步：两次下发排进同一个流（先 scale_add 把 src 变成 2i+1 写进 mid，再 reverse_tiles 把 mid 组内倒过来写进 out），一次 wait 等完成
+    if (src.managed) {
+        var mid = try dev.buffer(f32, n);
+        defer mid.deinit();
+        try scale.dispatch_async(.{ mid, src }, .{ n / 64, 1, 1 });
+        try rev.dispatch_async(.{ out, mid }, .{ n / 64, 1, 1 });
+        try dev.wait();
+        ok = true;
+        for v, i in out.items, [0..) {
+            const tile = i / 64 * 64;
+            const j = tile + (63 - (i - tile));
+            if (v != (j as f32) * 2 + 1) ok = false;
+        }
+        io.println($"async {if (ok) "ok" else "wrong"}");
+    }
 }
