@@ -1,3 +1,36 @@
-fatal: ambiguous argument 'ports\win-arm64-native;.github\workflows\win-arm64-native.yml': unknown revision or path not in the working tree.
-Use '--' to separate paths from revisions, like this:
-'git <command> [<revision>...] -- [<file>...]'
+# Windows ARM64 原生的 basalt（手动跑：gh workflow run win-arm64-native.yml）：薄层用 aarch64 的工具链包编，
+# x64 的种子（经模拟跑）交叉出 ARM64 的第一级，第一级在这台机器上原生地再编自己、跑用例。迭代用，不挡 ci.yml。
+name: win-arm64-native
+on: workflow_dispatch
+
+jobs:
+  native:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: 装构建要的工具
+        run: choco install ninja -y --no-progress
+      - name: 下载工具链包（x64：种子要它的 DLL、build.ps1 总装；aarch64：薄层和原生的编译器用）
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($pkg in 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64', 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-aarch64') {
+            if (-not (Test-Path "$dir\$pkg.zip")) {
+              Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
+            }
+          }
+          Get-ChildItem $dir | Select-Object Name, Length
+      - name: 装 aarch64 的工具链包
+        shell: pwsh
+        run: .\tools\toolchain\toolchain.ps1 -Arch aarch64
+      - name: 构建 ARM64 原生的编译器
+        shell: pwsh
+        run: .\build.ps1 -Arm64
+      - name: 原生跑用例
+        shell: pwsh
+        run: |
+          .\build\win-arm64\basalt-core.exe test-cases | Where-Object { $_ -notmatch '^ok ' }
+          $code = $LASTEXITCODE
+          if ($code) { 'test-cases exited with {0} (0x{0:X8})' -f $code; exit 1 }
