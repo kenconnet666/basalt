@@ -5,7 +5,7 @@ S3=math.sqrt(3)
 def P(pts): return ' '.join('%.2f,%.2f'%q for q in pts)
 def prism(cx,cy,r,h,c,line='#14161a',lw=1.2):
     """六棱柱（等轴测）：(cx,cy) 是底面中心，h 是高；c = (顶, 左, 前, 右) 四个面的颜色"""
-    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.88) for a in range(0,360,60)]
+    def hexv(y): return [(cx+r*math.cos(math.radians(a)), y+r*math.sin(math.radians(a))*0.78) for a in range(0,360,60)]
     b=hexv(cy); t=hexv(cy-h)
     o=[]
     # 下半的三个侧面：0-60 右、60-120 前、120-180 左（屏幕 y 向下）

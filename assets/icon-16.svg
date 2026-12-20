@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
   <title>basalt</title>
   
-  <polygon points="4.25,12.22 0.50,6.50 0.50,9.50 4.25,15.22" fill="#3a3f4a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="11.75,12.22 4.25,12.22 4.25,15.22 11.75,15.22" fill="#2d313a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="15.50,6.50 11.75,12.22 11.75,15.22 15.50,9.50" fill="#1f2229" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
-  <polygon points="15.50,6.50 11.75,12.22 4.25,12.22 0.50,6.50 4.25,0.78 11.75,0.78" fill="#4b515d" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="4.25,11.57 0.50,6.50 0.50,9.50 4.25,14.57" fill="#3a3f4a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="11.75,11.57 4.25,11.57 4.25,14.57 11.75,14.57" fill="#2d313a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="15.50,6.50 11.75,11.57 11.75,14.57 15.50,9.50" fill="#1f2229" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="15.50,6.50 11.75,11.57 4.25,11.57 0.50,6.50 4.25,1.43 11.75,1.43" fill="#4b515d" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
 </svg>
