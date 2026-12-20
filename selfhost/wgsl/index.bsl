@@ -76,7 +76,7 @@ const Gen = struct {
                 return self.struct_name(t);
             },
             .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
-            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else "texture_2d"}<{self.ty(e)}>") else "sampler",
+            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else if (g.dim == 3) "texture_1d" else "texture_2d"}<{self.ty(e)}>") else "sampler",
             else => {
                 self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
                 return "i32";

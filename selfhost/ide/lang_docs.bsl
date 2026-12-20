@@ -39,6 +39,7 @@ pub const builtins = [_]Doc{
     .{ .name = "Enum", .line = 2163, .text = "### 16.2 类型函数里造类型：`#Struct` / `#Union` / `#Enum`" },
     .{ .name = "EnumField", .line = 436, .text = "或者 `#fields(T)` 给的记录（`#StructField` / `#EnumField` 的 `.attrs` 带着字段、变体、成员上的）。" },
     .{ .name = "Fixed", .line = 124, .text = "`#Fixed(i32, 16)`（二进制定点） —— 没有 C 的对应（不能过 C 的接口）；IR 里就是那个整数类型，`*` / `/` 是 `llvm.smul.fix` / `sdiv.fix`（见下面的列表）" },
+    .{ .name = "GpuTexture", .line = 2739, .text = "`@group(g) @binding(b) var t: gpu.Texture2D(f32) = undefined;`、`var s: gpu.Sampler() = undefined;`、`gpu.sample(t, s, uv)` / `gpu.sample_level(t, s, uv, lod)` / `gpu.load(t, coord, lod)`（纹理和采样器，图形着色器，2026-12-20；`load` 按整数坐标 `#Vector(2, i32)`（3D 和数组是 3 个分量）取一个像素、不用采样器，`OpImageFetch` / `textureLoad`，`tests/spirv/texture_load.bsl`）。纹理的分量类型：`f32`（能 `sample`）、`i32` / `u32`（整数纹理，只能 `gpu.load`，不插值；`load` 返回 `#Vector(4, 分量类型)`；SPIR-V：有符号的是 `spirv.SignedImage`，WGSL：`texture_2d<i32>` / `<u32>`；`tests/spirv/texture_int.bsl`）。1D 纹理 `gpu.Texture1D(T)`（`#GpuTexture(T, 3)`）：坐标是标量（采样 f32、`load` i32），SPIR-V 是 `…" },
     .{ .name = "Int", .line = 2091, .text = "反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。" },
     .{ .name = "Item", .line = 1471, .text = "`#Item(x)`（2026-12-20） —— 序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型（x 是值或者类型）：切片、数组取元素，指针先解引用，类型自己写了 `pub const Item` 的用它（`co.Generator`、`Plan`、查询值），带 `next()` 的取 `?T` 里的 T，带 `iter()` 的先取迭代器，`List` / `RawList` 取 `items` 的元素；认不出是 S002 —— 同 `std.core.collections.seq.Item`" },
     .{ .name = "Matrix", .line = 821, .text = "`#Matrix(4, 4, f32)` —— 内存里是按列主序的 `[16 x float]`（按分量对齐，放进结构体里和 C / GLSL 的布局一样）、值是 `<16 x float>`（同 clang 的 `matrix_type`）；分量是整数或浮点，最多 256 个" },
@@ -187,4 +188,4 @@ pub fn find(list: []const Doc, name: []const u8) ?Doc {
     return null;
 }
 
-// 文档里还找不到出处的（要补）：@binding、@fragment、@vertex、#GpuBuffer、#GpuSampler、#GpuTexture、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_load、#gpu_sample、#gpu_sample_level、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr
+// 文档里还找不到出处的（要补）：@binding、@fragment、@vertex、#GpuBuffer、#GpuSampler、#atomic_cmpxchg_weak、#checked_mul、#checked_sub、#expect_snapshot、#gpu_barrier、#gpu_frag_coord、#gpu_id、#gpu_instance_index、#gpu_load、#gpu_sample、#gpu_sample_level、#gpu_set_position、#gpu_vertex_index、#has_default、#read_fpcr、#reduce_max、#reduce_min、#reduce_mul、#reduce_xor、#write_fpcr

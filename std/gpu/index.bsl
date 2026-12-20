@@ -43,6 +43,11 @@ pub fn Texture3D(T: type) type {
     return #GpuTexture(T, 1);
 }
 
+/// 1D 纹理：坐标是标量（f32；load 是 i32）
+pub fn Texture1D(T: type) type {
+    return #GpuTexture(T, 3);
+}
+
 /// 2D 纹理数组：坐标是 #Vector(3, f32)，第三个分量是层
 pub fn Texture2DArray(T: type) type {
     return #GpuTexture(T, 2);

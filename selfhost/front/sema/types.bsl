@@ -421,7 +421,7 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
 
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
-pub const GpuTexInfo = struct { elem: ?*Type, dim: u8 = 0 }; // dim：0 = 2D、1 = 3D、2 = 2D 数组（x、y、层）； // gpu.Texture2D(T)（elem = T）、gpu.Sampler（elem = null）：着色器的资源句柄
+pub const GpuTexInfo = struct { elem: ?*Type, dim: u8 = 0 }; // dim：0 = 2D、1 = 3D、2 = 2D 数组（x、y、层）、3 = 1D（坐标是标量）； // gpu.Texture2D(T)（elem = T）、gpu.Sampler（elem = null）：着色器的资源句柄
 pub const GpuBufferInfo = struct { elem: *Type, writable: bool, uniform: bool = false }; // gpu.Buffer(T) / gpu.RwBuffer(T) / gpu.Uniform(T)（uniform：一个 T，按 std140 的布局，只读；下标 0 取它）
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
@@ -1197,7 +1197,7 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
         },
         .gpu_tex => |g| {
             if (g.elem) |e| {
-                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else "gpu.Texture2D(");
+                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else if (g.dim == 3) "gpu.Texture1D(" else "gpu.Texture2D(");
                 write_name(a, out, e, key);
                 put(a, out, ")");
             } else {

@@ -587,6 +587,12 @@ fn gpu_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir
     return intrinsic(b, tt.vector(tt.int_t(32, false, false), 3, 0), s, op, &.{});
 }
 
+// 纹理坐标的类型：1D 是标量，2D 是二维向量，3D 和 2D 数组是三维向量（数组的第三个分量是层）
+fn tex_coord_type(b: *Body, comp: *Type, dim: u8) *Type {
+    if (dim == 3) return comp;
+    return b.tt().vector(comp, if (dim == 0) 2 else 3, 0);
+}
+
 // #gpu_sample(tex, samp, uv)：隐式 LOD 的采样（@fragment 里），#gpu_sample_level(tex, samp, uv, lod)：指定 LOD；
 // tex 是 gpu.Texture2D(f32)、samp 是 gpu.Sampler、uv 是 #Vector(2, f32)、lod 是 f32；结果是 #Vector(4, f32)
 fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
@@ -607,7 +613,7 @@ fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Nod
     }
     const samp = expr(b, args[1], tt.gpu_tex(null, 0));
     // 坐标：2D 是 #Vector(2, f32)；3D、2D 数组是 #Vector(3, f32)（数组的第三个是层）
-    const uv = expr(b, args[2], tt.vector(tt.float_t(.f32), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
+    const uv = expr(b, args[2], tex_coord_type(b, tt.float_t(.f32), tex.ty.data.gpu_tex.dim));
     if (level) {
         const lod = expr(b, args[3], tt.float_t(.f32));
         return intrinsic(b, vec4, s, .gpu_sample_level, &.{ tex, samp, uv, lod });
@@ -627,7 +633,7 @@ fn gpu_load_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         rep(b, "S002", args[0].span, $"the first argument of '#gpu_load' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
         return error_expr(b, s);
     }
-    const coord = expr(b, args[1], tt.vector(tt.int_t(32, true, false), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
+    const coord = expr(b, args[1], tex_coord_type(b, tt.int_t(32, true, false), tex.ty.data.gpu_tex.dim));
     const lod = expr(b, args[2], tt.int_t(32, true, false));
     return intrinsic(b, tt.vector(tex.ty.data.gpu_tex.elem.!, 4, 0), s, .gpu_load, &.{ tex, coord, lod }); // 像素是纹理的分量类型（f32、i32、u32）的四元组
 }
