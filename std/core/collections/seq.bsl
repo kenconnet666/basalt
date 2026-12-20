@@ -18,11 +18,24 @@ filter 这样的不再是循环套循环，能向量化（Rust 的 try_fold 一�
 *//
 
 import std.core.mem;
+import std.core.testing;
 import std.core.collections.list.{RawList};
 
-// 迭代器 I 的元素类型：I.next() 给 ?T，这里是 T
-pub fn Item(I: type) type {
-    return #elem(#return_type(#TypeOf(I.next)));
+// 序列、迭代器、容器的元素类型（用户 2026-12-20 定的 Item 约定，query.md 第 6.1 节）：
+// 切片、数组取元素；指向它们的指针先解引用；带 next() 的（迭代器、Seq、生成器、查询当值）是 next() 的 ?T 里的 T；
+// 带 iter() 的容器（Set、HashMap）先取迭代器；List / RawList 取 items 的元素。查询、数据库的计划类型也走这里：`Item(#TypeOf(查询值))`
+pub fn Item(S: type) type {
+    const k = #type_kind(S);
+    if (k == .slice or k == .array) return #elem(S);
+    if (k == .pointer) return Item(#elem(S));
+    if (comptime #has_method(S, "next")) return #elem(#return_type(#TypeOf(S.next)));
+    if (comptime #has_method(S, "iter")) return Item(#return_type(#TypeOf(S.iter)));
+    if (comptime #has_field(S, "items")) { // List / RawList：它的 items
+        for f in #fields(S) {
+            if (f.name == "items") return Item(f.type);
+        }
+    }
+    #compile_error($"{#type_name(S)} has no element type: it is not a slice, an array, an iterator (next()) or a container (iter())");
 }
 
 // 把迭代器包成序列：生成器、容器的 iter()、查询当值、自己写的带 next() 的结构体
@@ -546,3 +559,22 @@ pub const Chain(I: type, J: type) = struct {
         drop(&self.a);
     }
 };
+
+test "Item：切片、数组、带 next() 的迭代器、带 iter() 的容器的元素类型" {
+    const a = testing.allocator();
+    try #expect(Item([]const u32) == u32);
+    try #expect(Item([4]i64) == i64);
+    try #expect(Item(*const [4]i64) == i64);
+    const Countdown = struct {
+        n: u8,
+        pub fn next(self: *Self) ?u8 {
+            if (self.n == 0) return null;
+            self.n -= 1;
+            return self.n;
+        }
+    };
+    try #expect(Item(Countdown) == u8);
+    var xs = RawList(u16){};
+    defer xs.deinit(a);
+    try #expect(Item(RawList(u16)) == u16);
+}

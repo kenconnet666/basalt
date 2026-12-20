@@ -251,6 +251,7 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
             b.pop_scope();
         },
         .orderby => rep(b, "S002", c.span, $"'orderby' collects and sorts first: end the query with 'collect list(a)'"),
+        .group => rep(b, "S002", c.span, $"'group … into' collects the groups first: end the query with 'collect list(a)' / 'collect set(a)' / 'collect map(a)'"),
     }
 }
 
@@ -529,6 +530,214 @@ fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, s: ast.Span) void {
 // collect list(a) / set(a) / group … by … collect map(a)：收进 std 的容器（RawList(T) / Set(T) / HashMap(K, RawList(V))，
 // 分配失败停下，同 push）；
 // orderby 前面的子句展开时把范围变量收成记录（push 进临时的 List），排好以后一个个记录接着查后面的
+// 收进 List / Set / Map 的查询按“段”展开：orderby 和 group … into g 是段的分界——前一段把当时的范围变量（或键和值）收进临时的表，
+// 排好序 / 分好组以后，后一段在一条条记录（一组组）上接着查；后面还有分界就再来一段。final_tail 是最后一段里 select 的地方
+const Phases = struct {
+    b: *Body,
+    q: *const ast.Query,
+    s: ast.Span,
+    av: *hir.Expr,
+    pre: *hir.Block,
+    all: *hir.While,
+    final_tail: Fn(*hir.Block, *QueryRun) void,
+    temps: RawList(*hir.Local) = .{}, // 要在整个查询后 deinit 的临时表
+};
+
+// 从第 start 个子句起的一段：找下一个分界（orderby / group 继续），没有就一口气查到 select；vars 是这一段开头就看得见的范围变量。
+// out 是这一段的循环体（往里收记录 / 查 select）；after 是 out 所在的循环**之后**的位置：分界要把“排序 / 分组完再一条条接着查”放在那里，
+// 放进循环体里就每转一圈重复一遍
+fn phase(cx: *Phases, start: usize, out: *hir.Block, after: *hir.Block, vars: []const *hir.Local, inner: ?*hir.While) void {
+    const q = cx.q;
+    var brk = q.clauses.len;
+    for i in [start..q.clauses.len) {
+        const k = q.clauses[i].kind;
+        if (k == .orderby or k == .group) {
+            brk = i;
+            break;
+        }
+    }
+    var r = QueryRun{ .q, .all = cx.all, .inner = inner, .tail = cx.final_tail };
+    for v in vars { r.vars.push(cx.b.al(), v); }
+    if (brk == q.clauses.len) {
+        query_clauses(cx.b, &r, start, q.clauses.len, out);
+        return;
+    }
+    const bc = &q.clauses[brk];
+    if (bc.kind == .orderby) phase_order(cx, start, brk, out, after, vars, inner) else phase_group(cx, start, brk, out, after, vars, inner);
+}
+
+// 重新绑定范围变量（orderby 后、group 后）以前，上一段那几个的名字先藏起来：它们已经收进记录 / 分组了，新绑的同名变量不算遮蔽；
+// 这一段查完用 restore_names 还原
+const Hidden = struct { at: usize, name: []const u8 };
+
+fn hide_names(b: *Body, vars: []const *hir.Local) RawList(Hidden) {
+    var saved: RawList(Hidden) = .{};
+    for i in [0..b.names.items.len) {
+        for v in vars {
+            if (b.names.items[i].local == v) {
+                saved.push(b.al(), .{ .at = i, .name = b.names.items[i].name });
+                b.names.items[i].name = "";
+                break;
+            }
+        }
+    }
+    return saved;
+}
+
+fn restore_names(b: *Body, saved: *RawList(Hidden)) void {
+    for h in saved.items { b.names.items[h.at].name = h.name; }
+}
+
+// 一个循环（i 从 0 到 n）：先在 out 里放好 i，返回循环和循环体
+const IndexLoop = struct { loop: *hir.While, body: *hir.Block, i: *hir.Local };
+
+fn index_loop(cx: *Phases, out: *hir.Block, n: *hir.Expr) IndexLoop {
+    const b = cx.b;
+    const s = cx.s;
+    const tt = b.tt();
+    const loop = new_while(b);
+    const body = new_block(b, s);
+    const i = hidden_local(b, "__i", tt.usize_t(), s);
+    i.is_mut = true;
+    const cnt = hidden_local(b, "__n", tt.usize_t(), s);
+    out.stmts.push(b.al(), var_stmt(b, s, cnt, n));
+    out.stmts.push(b.al(), var_stmt(b, s, i, mk(b, tt.usize_t(), s, .{ .int = 0 })));
+    loop.cond = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, i, s), .rhs = local_ref(b, cnt, s) } });
+    loop.cont = st(b, s, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } });
+    return .{ .loop, .body, .i };
+}
+
+// orderby：当时的范围变量收成记录、排好（稳定），再一条条记录接着查
+fn phase_order(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *hir.Block, vars: []const *hir.Local, inner: ?*hir.While) void {
+    const b = cx.b;
+    const q = cx.q;
+    const s = cx.s;
+    const av = cx.av;
+    const tt = b.tt();
+    const oc = &q.clauses[brk];
+    var recs: ?*hir.Local = null; // orderby 的临时记录
+    var rec_t: ?*Type = null;
+    var recs_t: ?*Type = null;
+    var names: RawList([]const u8) = .{};
+    var spans: RawList(ast.Span) = .{};
+    var r = QueryRun{ .q, .all = cx.all, .inner = inner, .tail = |body, run| => {
+        var types_l = List(*Type).init(b.al());
+        var vals = List(*hir.Expr).init(b.al());
+        names.items = names.items[0..0];
+        spans.items = spans.items[0..0];
+        for l in run.vars.items { // 收进记录就是用到了（只在 orderby 的键里用的也不报 S103）
+            l.used = true;
+            names.push(b.al(), l.name);
+            spans.push(b.al(), .{ .begin = l.span.begin, .end = l.span.end });
+            types_l.push(l.ty);
+            vals.push(local_ref(b, l, s));
+        }
+        rec_t = tt.anon_struct(names.items, types_l.items);
+        types_l.deinit();
+        recs_t = std_instance(b, "std.core.collections.list", "RawList", &.{rec_t.!}, s);
+        const rt = recs_t;
+        if (rt == null) {
+            vals.deinit();
+            return;
+        }
+        const rl = hidden_local(b, "__records", rt, s);
+        rl.is_mut = true;
+        recs = rl;
+        cx.pre.stmts.push(b.al(), var_stmt(b, s, rl, empty_init(b, rt, s))); // 在整个查询前面（出错跳出也放得掉）
+        query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice() }) }, s), s);
+    } };
+    for v in vars { r.vars.push(b.al(), v); }
+    query_clauses(b, &r, start, brk, out);
+    if (recs) |rl| {
+        cx.temps.push(b.al(), rl);
+        const items_t = recs_t.!.data.struct_;
+        const ii = items_t.field_index("items").!;
+        if (order_fn(b, oc, rec_t.!, names.items, spans.items)) |less| {
+            const items = mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } });
+            const fp = mk(b, tt.pointer(less.ty.!, false, false, false), s, .{ .fn_ref = less });
+            query_step(b, after, std_call(b, "std.core.collections.sort", "sort_by", "std.core.collections", &.{}, &.{ av, items, fp }, oc.span), s);
+        }
+        // 一个个记录：范围变量重新绑成记录的字段，接着查后面的子句
+        const items = hoist(b, mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } }), after, "__sorted");
+        const il = index_loop(cx, after, mk(b, tt.usize_t(), s, .{ .len = items }));
+        const rec = mk(b, rec_t.!, s, .{ .index = .{ .base = items, .index = local_ref(b, il.i, s), .checked = false } });
+        b.push_scope();
+        var hidden = hide_names(b, vars);
+        defer hidden.deinit(b.al());
+        var rebound = List(*hir.Local).init(b.al());
+        for nm, k in names.items, [0..) {
+            const ft = rec_t.!.data.struct_.fields.items[k].ty;
+            const l = declare_query_var(b, nm, spans.items[k], ft);
+            l.used = true; // 编译器重新绑的（用户写的那个已经查过）
+            il.body.stmts.push(b.al(), var_stmt(b, s, l, mk(b, ft, s, .{ .field = .{ .base = rec, .index = k as u32 } })));
+            rebound.push(l);
+        }
+        const post = new_block(b, s); // 这个循环之后要做的（后面还有分界时）
+        phase(cx, brk + 1, il.body, post, rebound.items, il.loop);
+        b.pop_scope();
+        restore_names(b, &hidden);
+        rebound.deinit();
+        il.loop.body = st(b, s, .{ .block = il.body });
+        after.stmts.push(b.al(), st(b, s, .{ .while_ = il.loop }));
+        after.stmts.push(b.al(), st(b, s, .{ .block = post }));
+    }
+    spans.deinit(b.al());
+    names.deinit(b.al());
+}
+
+// group 值 by 键 into g：前一段把（键，值）收进 Grouping(K, V)，再一组组（g 是 Group(K, V)）接着查
+fn phase_group(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *hir.Block, vars: []const *hir.Local, inner: ?*hir.While) void {
+    const b = cx.b;
+    const q = cx.q;
+    const s = cx.s;
+    const av = cx.av;
+    const tt = b.tt();
+    const gc = &q.clauses[brk];
+    var grouping: ?*hir.Local = null;
+    var r = QueryRun{ .q, .all = cx.all, .inner = inner, .tail = |body, run| => {
+        const k = check(b, gc.key_l.!, null);
+        const v = check(b, gc.expr.!, null);
+        if (k.ty.is_untyped()) {
+            rep(b, "S006", gc.key_l.!.span, $"give the key a type: '{n_text(b, gc.key_l.!.span)} as u32'");
+            return;
+        }
+        if (v.ty.is_untyped()) {
+            rep(b, "S006", gc.expr.!.span, $"give the grouped value a type: '{n_text(b, gc.expr.!.span)} as u32'");
+            return;
+        }
+        if (is_err(k.ty) or is_err(v.ty)) return;
+        _ = run;
+        if (grouping == null) {
+            const gt = std_instance(b, "std.core.collections.grouping", "Grouping", &.{ k.ty, v.ty }, gc.span) ?? return;
+            const gl = hidden_local(b, "__grouping", gt, s);
+            gl.is_mut = true;
+            cx.pre.stmts.push(b.al(), var_stmt(b, s, gl, empty_init(b, gt, s)));
+            grouping = gl;
+        }
+        query_step(b, body, method_call(b, local_ref(b, grouping.!, s), "push", &.{ av, k, v }, s), s);
+    } };
+    for v in vars { r.vars.push(b.al(), v); }
+    query_clauses(b, &r, start, brk, out);
+    const gl = grouping ?? return; // 查出键、值的地方报过错了
+    cx.temps.push(b.al(), gl);
+    const n = method_call(b, local_ref(b, gl, s), "len", &.{}, s) ?? return;
+    const il = index_loop(cx, after, n);
+    const g = method_call(b, local_ref(b, gl, s), "at", &.{local_ref(b, il.i, s)}, s) ?? return;
+    b.push_scope();
+    var hidden = hide_names(b, vars);
+    defer hidden.deinit(b.al());
+    const gv = declare_query_var(b, gc.name, gc.name_span, g.ty);
+    il.body.stmts.push(b.al(), var_stmt(b, s, gv, g));
+    const post = new_block(b, s);
+    phase(cx, brk + 1, il.body, post, &.{gv}, il.loop);
+    b.pop_scope();
+    restore_names(b, &hidden);
+    il.loop.body = st(b, s, .{ .block = il.body });
+    after.stmts.push(b.al(), st(b, s, .{ .while_ = il.loop }));
+    after.stmts.push(b.al(), st(b, s, .{ .block = post }));
+    _ = tt;
+}
+
 fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
@@ -586,90 +795,14 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
         query_step(b, body, method_call(b, local_ref(b, coll.!, s), if (set) "put" else "push", &.{ av, v }, s), s);
     };
-    var order_at = q.clauses.len;
-    for c, i in q.clauses, [0..) {
-        if (c.kind != .orderby) continue;
-        if (order_at != q.clauses.len) rep(b, "S002", c.span, $"one 'orderby' per query (list all the keys in it)") else order_at = i;
-    }
-    var recs: ?*hir.Local = null; // orderby 的临时记录
-    if (order_at == q.clauses.len) {
-        var r = QueryRun{ .q, .all, .tail = final_tail };
-        query_clauses(b, &r, 0, q.clauses.len, top);
-    } else {
-        const oc = &q.clauses[order_at];
-        var rec_t: ?*Type = null;
-        var recs_t: ?*Type = null;
-        var names: RawList([]const u8) = .{};
-        var spans: RawList(ast.Span) = .{};
-        var r = QueryRun{ .q, .all, .tail = |body, run| => {
-            var types_l = List(*Type).init(b.al());
-            var vals = List(*hir.Expr).init(b.al());
-            names.items = names.items[0..0];
-            spans.items = spans.items[0..0];
-            for l in run.vars.items { // 收进记录就是用到了（只在 orderby 的键里用的也不报 S103）
-                l.used = true;
-                names.push(b.al(), l.name);
-                spans.push(b.al(), .{ .begin = l.span.begin, .end = l.span.end });
-                types_l.push(l.ty);
-                vals.push(local_ref(b, l, s));
-            }
-            rec_t = tt.anon_struct(names.items, types_l.items);
-            types_l.deinit();
-            recs_t = std_instance(b, "std.core.collections.list", "RawList", &.{rec_t.!}, s);
-            const rt = recs_t;
-            if (rt == null) {
-                vals.deinit();
-                return;
-            }
-            const rl = hidden_local(b, "__records", rt, s);
-            rl.is_mut = true;
-            recs = rl;
-            pre.stmts.push(b.al(), var_stmt(b, s, rl, empty_init(b, rt, s))); // 在整个查询前面（出错跳出也放得掉）
-            query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice() }) }, s), s);
-        } };
-        query_clauses(b, &r, 0, order_at, top);
-        if (recs) |rl| {
-            const items_t = recs_t.!.data.struct_;
-            const ii = items_t.field_index("items").!;
-            if (order_fn(b, oc, rec_t.!, names.items, spans.items)) |less| {
-                const items = mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } });
-                const fp = mk(b, tt.pointer(less.ty.!, false, false, false), s, .{ .fn_ref = less });
-                query_step(b, top, std_call(b, "std.core.collections.sort", "sort_by", "std.core.collections", &.{}, &.{ av, items, fp }, oc.span), s);
-            }
-            // 一个个记录：范围变量重新绑成记录的字段，接着查后面的子句
-            const loop = new_while(b);
-            const body = new_block(b, s);
-            const items = hoist(b, mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } }), top, "__sorted");
-            const i = hidden_local(b, "__i", tt.usize_t(), s);
-            i.is_mut = true;
-            const cnt = hidden_local(b, "__n", tt.usize_t(), s);
-            top.stmts.push(b.al(), var_stmt(b, s, cnt, mk(b, tt.usize_t(), s, .{ .len = items })));
-            top.stmts.push(b.al(), var_stmt(b, s, i, mk(b, tt.usize_t(), s, .{ .int = 0 })));
-            loop.cond = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, i, s), .rhs = local_ref(b, cnt, s) } });
-            loop.cont = st(b, s, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } });
-            const rec = mk(b, rec_t.!, s, .{ .index = .{ .base = items, .index = local_ref(b, i, s), .checked = false } });
-            b.push_scope();
-            var r2 = QueryRun{ .q, .all, .inner = loop, .tail = final_tail };
-            for nm, k in names.items, [0..) {
-                const ft = rec_t.!.data.struct_.fields.items[k].ty;
-                const l = declare_query_var(b, nm, spans.items[k], ft);
-                l.used = true; // 编译器重新绑的（用户写的那个已经查过）
-                body.stmts.push(b.al(), var_stmt(b, s, l, mk(b, ft, s, .{ .field = .{ .base = rec, .index = k as u32 } })));
-                r2.vars.push(b.al(), l);
-            }
-            query_clauses(b, &r2, order_at + 1, q.clauses.len, body);
-            b.pop_scope();
-            loop.body = st(b, s, .{ .block = body });
-            top.stmts.push(b.al(), st(b, s, .{ .while_ = loop }));
-        }
-        spans.deinit(b.al());
-        names.deinit(b.al());
-    }
+    var cx = Phases{ .b, .q, .s, .av, .pre, .all, .final_tail };
+    phase(&cx, 0, top, top, &.{}, null);
     all.body = st(b, s, .{ .block = top });
     pre.stmts.push(b.al(), st(b, s, .{ .while_ = all }));
-    if (recs) |rl| { // 排序的临时记录：放掉（放在整个查询后面）
-        if (method_call(b, local_ref(b, rl, s), "deinit", &.{av}, s)) |free| pre.stmts.push(b.al(), st(b, s, .{ .expr = free }));
+    for t in cx.temps.items { // 排序的临时记录、分组的临时表：放掉（放在整个查询后面）
+        if (method_call(b, local_ref(b, t, s), "deinit", &.{av}, s)) |free| pre.stmts.push(b.al(), st(b, s, .{ .expr = free }));
     }
+    cx.temps.deinit(b.al());
     const cl = coll;
     if (cl == null) return error_expr(b, s); // 查出值的地方报过错了
     return stmt_expr(b, cl.ty, s, pre, local_ref(b, cl, s));

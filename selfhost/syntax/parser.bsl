@@ -1605,22 +1605,34 @@ const Parser = struct {
             } else if (self.is_ident("group")) {
                 q.select_span = self.cur_span();
                 self.keyword();
-                q.select = self.expr(0);
+                const value = self.expr(0);
                 if (!self.is_ident("by")) _ = self.error_expected("'by'") else self.keyword();
-                q.group_key = self.expr(0);
+                const key = self.expr(0);
                 if (self.is_ident("collect")) {
+                    q.select = value;
+                    q.group_key = key;
                     self.keyword();
                     if (!self.collect_target(q)) _ = self.error_expected("'map(a)'");
+                    break;
                 } else if (self.is_ident("into")) {
                     self.keyword();
                     if (self.into_collector_moved()) {
+                        q.select = value;
+                        q.group_key = key;
                         self.error_at(self.cur_span(), "'into' continues the query; collect the groups with 'collect map(a)'");
                         _ = self.collect_target(q);
-                    } else {
-                        _ = self.error_expected("'collect map(a)' (a group can't continue the query yet)");
+                        break;
                     }
+                    // group 值 by 键 into g …：分组以后接着查（g 是一组）
+                    c.kind = .group;
+                    c.expr = value;
+                    c.key_l = key;
+                    c.name = self.expect_ident(&c.name_span);
+                } else {
+                    q.select = value;
+                    q.group_key = key;
+                    break;
                 }
-                break;
             } else {
                 _ = self.error_expected("a query clause (from, let, where, join, orderby, select, group)");
                 break;

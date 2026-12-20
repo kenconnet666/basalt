@@ -81,7 +81,7 @@ pub const OrderKey = struct {
     desc: bool = false,
 };
 
-pub const ClauseKind = enum { from, let, where, join, orderby, into };
+pub const ClauseKind = enum { from, let, where, join, orderby, into, group }; // group：group 值 by 键 into g（继续查询的分组：expr 是值、key_l 是键、name 是 g）
 
 pub const QueryClause = struct {
     kind: ClauseKind = .from,
