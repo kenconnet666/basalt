@@ -68,6 +68,8 @@ if (-not (Test-Path $Seed) -or -not $Fresh) { # 没有种子、或者不是 tool
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 $env:BASALT_HOME = $PSScriptRoot
 $env:BASALT_STD = Join-Path $PSScriptRoot 'std\core'
+$Stage1Target = @()
+if ($Arm64) { $Stage1Target = @('--target=aarch64-windows') } # x64 的种子交叉出 ARM64 的第一级
 $Stage1 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage1.exe"
 $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
@@ -78,8 +80,6 @@ if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
 # basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
 $Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
-$Stage1Target = @()
-if ($Arm64) { $Stage1Target = @('--target=aarch64-windows') } # x64 的种子交叉出 ARM64 的第一级
 $UsePgo = @()
 if ($Pgo) {
     # PGO（docs/build.md 第 4.6 节）：插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost），按数据编正式的。
