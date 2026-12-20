@@ -11,7 +11,7 @@
 *//
 
 pub import .hash.sha2.{Sha224, Sha256, Sha384, Sha512, Sha32, Sha64};
-pub import .kdf.{Hmac, Hkdf, timing_safe_eql, random_bytes};
+pub import .kdf.{Hmac, Hkdf, Pbkdf2, timing_safe_eql, random_bytes};
 pub import .cipher.chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
 pub import .pk.curve25519.{X25519, Ed25519};
 pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};

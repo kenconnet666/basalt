@@ -5,7 +5,7 @@
 // #exit: 1
 // #output: depth 30 sum 465 rounds 31
 // #output: AddressSanitizer: stack-buffer-overflow
-// #output: asan_co.bsl:32
+// #output: asan_co.bsl:33
 import std.io;
 import std.core.co;
 

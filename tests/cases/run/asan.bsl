@@ -5,7 +5,7 @@
 // #exit: 1
 // #output: gpa ok 16
 // #output: AddressSanitizer: heap-buffer-overflow
-// #output: asan.bsl:22
+// #output: asan.bsl:23
 import std.core.mem;
 import std.heap;
 import std.io;
