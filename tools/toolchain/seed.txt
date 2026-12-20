@@ -3,6 +3,6 @@
 # tools/toolchain/seed.ps1 -Pack / tools/toolchain/seed.sh --pack 打包，发一个新的 release，改这里（docs/compiler.md 第 3 节）
 # 各平台可以再发一份 x86-64-v4 的（build.ps1 -Cpu x86-64-v4 / build.sh --cpu=x86-64-v4 编，包名和这里的平台名带 -v4）：下载时有 AVX-512 就用它，没有用通用基线的那份
 # （通用基线：build.ps1 -Cpu x86-64；GitHub CI 和别的用户的老机器也要能跑）
-tag seed-2026-12-19
-windows-x86_64 a3e3806cdf5f372d10c5b755acb251d10091b8b0f0cc6a33a1fe3b5aaed8e31c
-linux-x86_64 8b2624d83d6b3dac9ec9df486c0c088e5299b9ebff1571b3fa5217e794c09389
+tag seed-2026-12-19b
+windows-x86_64 1ba57923da628dde5cbdb43ae1e629f450b362092ea8955f8779639599a299b1
+linux-x86_64 dc494728536beb7a063cbc4474c7f8eaa347b859c49b4640cfafc09463231260

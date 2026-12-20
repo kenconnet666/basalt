@@ -32,9 +32,4 @@ if (-not (Test-Path (Join-Path $Dir 'bin\clang.exe'))) {
     Remove-Item -Recurse -Force $Tmp
     if (-not (Test-Path (Join-Path $Dir 'bin\clang.exe'))) { throw "解开以后没找到 $Dir\bin\clang.exe" }
 }
-# 种子 seed-2026-12-19 还按 llvm-mingw 的目录名找 clang、lld，按 llvm-sdk-<版本>\bin 找 libclang.dll：没有这两个目录时放联接指过来，换过认新名字的种子以后删
-foreach ($Old in 'llvm-mingw-20261202-ucrt-x86_64', 'llvm-sdk-23.1.7') {
-    $Link = Join-Path $Root $Old
-    if (-not (Test-Path $Link)) { New-Item -ItemType Junction -Path $Link -Target $Dir | Out-Null }
-}
 if ($Print -or $Sdk) { $Dir }

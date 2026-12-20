@@ -67,8 +67,4 @@ if [ ! -x "$dir/bin/clang" ] || [ "$(cat "$dir/variant" 2>/dev/null)" != "$varia
     mv "$tmp/$package" "$dir"
     rm -rf "$tmp" "$root/$name.old.$$"
 fi
-# 种子 seed-2026-12-19 还按官方包的目录名找 clang、lld：没有这个目录时放链接指过来，换过认新名字的种子以后删
-if [ "$(uname -s)" != Darwin ] && [ ! -e "$root/LLVM-$llvm_version-Linux-X64" ]; then
-    ln -s "$name" "$root/LLVM-$llvm_version-Linux-X64"
-fi
 if [ $print = 1 ]; then echo "$dir"; fi
