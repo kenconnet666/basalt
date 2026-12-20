@@ -70,6 +70,8 @@ pub const Money = struct {
 
 ## 4. 已定（用户 2026-12-20 答的，都按推荐）
 
+做到哪了（2026-12-20）：`std/db/`（`decode`、`parse_text`）已建；`basalt-sqlite`（`Db` / `Stmt`、绑参、解码、事务，SQLite 3.55.0）、`basalt-postgres`（线协议、SCRAM-SHA-256、简单查询，对 PG 19 实测）、`basalt-mysql`（协议、native / caching_sha2 快速认证、文本查询，对 MySQL 9.7 实测）都能连、能查、能解码成结构体；预编译 / 二进制协议、TLS、连接池、类型钩子、日期时间、Uuid 还没做。
+
 1. `std.db` 现在就开：先在本仓库建最小的（协议接口、`Row` 解码、错误种类、类型钩子），用 SQLite 驱动验证形状，再长出 PG 和 MySQL；
 2. `std.core` 补的零件：`Date` / `DateTime` / `Instant` 放 `std/core/time/`，`Uuid` 和字节序读写放新建的 `std/core/bytes/`，放不下的再议；
 3. SQLite 的时间默认存 ISO 8601 文本（可读、好调试，和 PG / MySQL 的行为一致），列属性可以改成整数毫秒。

@@ -1,0 +1,6 @@
+// std.db（docs/db.md 第 2 节，2026-12-20）：数据库驱动共用的小零件——按位置把一行解码成结构体、文本协议里的值转成 basalt 的类型；
+// 具体的驱动（basalt-sqlite / basalt-postgres / basalt-mysql）各是自己的仓库，不进 std
+{
+  "name": "std.db",
+  "deps": {},
+}
