@@ -1,17 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">
   <title>basalt</title>
   
-  <ellipse display="none" cx="7.0" cy="10.828125" rx="5.46875" ry="1.859375" fill="#ff5a1f" opacity="0.85"/>
-  <polygon points="5.96,4.40 4.92,3.50 4.92,8.31 5.96,9.21" fill="#6E6E6E"/>
-  <polygon points="8.04,4.40 5.96,4.40 5.96,9.21 8.04,9.21" fill="#6E6E6E"/>
-  <polygon points="9.08,3.50 8.04,4.40 8.04,9.21 9.08,8.31" fill="#6E6E6E"/>
-  <polygon points="9.08,3.50 8.04,4.40 5.96,4.40 4.92,3.50 5.96,2.60 8.04,2.60" fill="#6E6E6E"/>
-  <polygon points="2.84,6.94 1.80,6.04 1.80,9.21 2.84,10.11" fill="#6E6E6E"/>
-  <polygon points="4.92,6.94 2.84,6.94 2.84,10.11 4.92,10.11" fill="#6E6E6E"/>
-  <polygon points="5.96,6.04 4.92,6.94 4.92,10.11 5.96,9.21" fill="#6E6E6E"/>
-  <polygon points="5.96,6.04 4.92,6.94 2.84,6.94 1.80,6.04 2.84,5.14 4.92,5.14" fill="#6E6E6E"/>
-  <polygon points="9.08,8.03 8.04,7.13 8.04,9.21 9.08,10.11" fill="#6E6E6E"/>
-  <polygon points="11.16,8.03 9.08,8.03 9.08,10.11 11.16,10.11" fill="#6E6E6E"/>
-  <polygon points="12.20,7.13 11.16,8.03 11.16,10.11 12.20,9.21" fill="#6E6E6E"/>
-  <polygon points="12.20,7.13 11.16,8.03 9.08,8.03 8.04,7.13 9.08,6.23 11.16,6.23" fill="#6E6E6E"/>
+  <polygon points="5.96,5.49 4.92,4.59 4.92,9.41 5.96,10.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="8.04,5.49 5.96,5.49 5.96,10.31 8.04,10.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="9.08,4.59 8.04,5.49 8.04,10.31 9.08,9.41" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="9.08,4.59 8.04,5.49 5.96,5.49 4.92,4.59 5.96,3.69 8.04,3.69" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="2.84,8.03 1.80,7.13 1.80,10.31 2.84,11.21" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="4.92,8.03 2.84,8.03 2.84,11.21 4.92,11.21" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="5.96,7.13 4.92,8.03 4.92,11.21 5.96,10.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="5.96,7.13 4.92,8.03 2.84,8.03 1.80,7.13 2.84,6.23 4.92,6.23" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="9.08,9.13 8.04,8.23 8.04,10.31 9.08,11.21" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="11.16,9.13 9.08,9.13 9.08,11.21 11.16,11.21" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="12.20,8.23 11.16,9.13 11.16,11.21 12.20,10.31" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="12.20,8.23 11.16,9.13 9.08,9.13 8.04,8.23 9.08,7.33 11.16,7.33" fill="#6E6E6E" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
 </svg>
