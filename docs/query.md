@@ -57,12 +57,13 @@
 | 类型 | 查询怎么处理 |
 |---|---|
 | 内存里能遍历的（数组、切片、`lo..hi`、`List`、带 `next()` 的迭代器、带 `iter()` 的容器） | 展开成循环，现在的实现（`selfhost/front/sema/query.bsl`） |
-| 提供 `translate` 的（数据库的表、视图） | 不展开，把整个查询的表达式树在编译期交给它 |
+| 带 `Entity` 和 `run_query` 的（数据库的表、视图；2026-12-20 实现，`selfhost/front/sema/query_sql.bsl`） | 不展开成循环：`from … where … orderby … select` 改写成 `源.run_query(树, &.{ 源.param(外面的变量), … }, \|u\| => 选的值)` |
 
-```zig
-// 数据源类型提供（std.db 里的表就是）：comptime 收到整条查询，回一个计划类型；翻不了就 #compile_error
-pub fn translate(comptime q: #QueryExpr) type
-```
+**现在的协议（取代了原来的 `translate(comptime q: #QueryExpr)` 草案）**：编译器把 where / orderby / select 里用到范围变量的部分翻成一棵**平铺的节点数组**（`Tree`，basalt-query 的 `query/translate.bsl`；字段 `u.x`、导航 `u.a.b`、比较、`and`/`or`/`!`、`== null`、算术、`contains`/`starts_with`/`ends_with` 对字符串字面量），
+不用范围变量的子表达式整个当**参数**（`源.param(e)`，运行时取值）；树是匿名字面量，按 `run_query` 的参数类型（`Tree`）转换，数据源类型不用被编译器按名字找。
+结果类型 R 由最后那个 lambda `|u| => 选的值` 推出（`Fn(E) $R`）；select 一个范围变量就是整个实体（空的选列表），`select .{ … }` 的每个值是一列、按位置解码。
+翻不了的写法（调自己的函数、switch、闭包、join / let / group 等还没支持的子句）是编译错误 S002。
+**还没做的**：① 编译期就把树翻成 Plan（现在 `translate` 在运行时调，树是常量，字段名写错到运行时才发现）；② 查询模式的空值规则（`?i32` 比 `i32`）；③ `take` / `skip`、`join`、`any` / `count` 导航。
 
 翻译函数是库代码，不是编译器的一部分：SQLite、PG、MySQL 各自一份（方言就是数据源类型的一个参数，`Db(Postgres)`），
 共用 `std.db.sql` 里的渲染器和白名单。
