@@ -258,7 +258,9 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
         },
         .where => {
             // 条件是 bool，或者 ?bool：null 表示“没有这个条件”（动态条件不用拼接：where if (min_age) |a| u.age >= a else null）
+            b.query_cmp += 1;
             var cond = check(b, c.expr.!, null);
+            b.query_cmp -= 1;
             if (cond.ty.data == .optional and cond.ty.data.optional == tt.bool_t) {
                 const h = hoist(b, cond, out, "__where");
                 const none = mk(b, tt.bool_t, c.span, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, c.span, .{ .opt_has = h }) } });
