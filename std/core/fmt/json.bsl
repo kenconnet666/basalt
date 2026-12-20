@@ -920,66 +920,105 @@ const ShapeState = struct { err: ?anyerror = null };
 ///     const u = try json.read(a, text, |j| => .{ .id = j.i64("id"), .name = j.str("name"), .city = j.obj("addr").str("city"), .tags = j.list("tags", |t| => t.string()) });
 /// 方法：i64 / int(key, T) / f64 / str / boolean 取必需的成员；maybe_… 取可选的（缺或 null 是 null）；obj(key) 取子对象；
 /// list(key, |x| => …) 把数组的每一项读成结果；each(|x| => …) 读自己这个数组；has(key)；本身是标量时 string() / integer() / number() / flag()。
+/// 不建树：读取器只持有原文里这个值的片段，取成员时在原文里扫一遍对象、不要的值跳过（不分配），要的那个再解析——只读用到的字段，没用到的部分语法对不对不查。
 pub const Reader = struct {
     a: mem.Allocator,
-    v: Value,
+    src: []const u8, // 这个值的原文（从第一个非空白字节起，后面可能还有别的）
     st: *ShapeState,
 
     fn fail(self: Reader, e: anyerror) void {
         if (self.st.err == null) self.st.err = e;
     }
 
-    fn member(self: Reader, key: []const u8) ?Value {
-        if (self.v != .object) {
+    // 在原文里找对象成员 key 的值的原文片段（重复的键取最后一个，同 parse 成结构体）；这个值不是对象、没有这个键、扫不下去都是 null（后者记错误）
+    fn find(self: Reader, key: []const u8, required: bool) ?[]const u8 {
+        var p = Parser{ .s = self.src, .a = self.a, .opts = .{} };
+        p.ws();
+        p.expect('{') catch {
             self.fail(error.type_mismatch);
             return null;
+        };
+        var found: ?[]const u8 = null;
+        p.ws();
+        if (p.peek() == '}') {
+            p.i += 1;
+        } else {
+            while (true) {
+                p.ws();
+                const k = p.string() catch |e| {
+                    self.fail(e);
+                    return null;
+                };
+                p.ws();
+                p.expect(':') catch |e| {
+                    self.fail(e);
+                    return null;
+                };
+                p.ws();
+                const start = p.i;
+                p.skip() catch |e| {
+                    self.fail(e);
+                    return null;
+                };
+                if (k == key) found = self.src[start..p.i];
+                p.ws();
+                const c = p.peek();
+                p.i += 1;
+                if (c == ',') continue;
+                if (c == '}') break;
+                self.fail(error.syntax);
+                return null;
+            }
         }
-        return self.v.get(key);
+        if (found == null and required) self.fail(error.missing_field);
+        return found;
     }
 
-    fn required(self: Reader, key: []const u8) Value {
-        const m = self.member(key) ?? {
-            self.fail(error.missing_field);
-            return .nil;
+    fn child(self: Reader, text: []const u8) Reader {
+        return .{ .a = self.a, .src = text, .st = self.st };
+    }
+
+    fn is_null(self: Reader) bool {
+        var p = Parser{ .s = self.src, .a = self.a, .opts = .{} };
+        p.ws();
+        return p.peek() == 'n';
+    }
+
+    // 本身解析成 T（标量）：类型不对记 type_mismatch
+    fn scalar(self: Reader, T: type, zero: T) T {
+        var p = Parser{ .s = self.src, .a = self.a, .opts = .{} };
+        return p.read(T) catch |e| {
+            self.fail(if (e == error.wrong_type) error.type_mismatch else e);
+            return zero;
         };
-        return m;
     }
 
     pub fn has(self: Reader, key: []const u8) bool {
-        if (self.v != .object) return false;
-        const m = self.v.get(key) ?? return false;
-        return m != .nil;
+        const t = self.find(key, false) ?? return false;
+        return !self.child(t).is_null();
     }
 
     // ---- 本身是标量
     pub fn integer(self: Reader) i64 {
-        if (self.v == .integer) return self.v.integer;
-        self.fail(error.type_mismatch);
-        return 0;
+        return self.scalar(i64, 0);
     }
 
     pub fn number(self: Reader) f64 {
-        if (self.v == .float) return self.v.float;
-        if (self.v == .integer) return self.v.integer as f64;
-        self.fail(error.type_mismatch);
-        return 0;
+        return self.scalar(f64, 0);
     }
 
     pub fn string(self: Reader) []const u8 {
-        if (self.v == .string) return self.v.string;
-        self.fail(error.type_mismatch);
-        return "";
+        return self.scalar([]const u8, "");
     }
 
     pub fn flag(self: Reader) bool {
-        if (self.v == .boolean) return self.v.boolean;
-        self.fail(error.type_mismatch);
-        return false;
+        return self.scalar(bool, false);
     }
 
     // ---- 对象的必需成员
     pub fn i64(self: Reader, key: []const u8) i64 {
-        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.integer();
+        const t = self.find(key, true) ?? return 0;
+        return self.child(t).integer();
     }
 
     /// 任意整数类型：装不下报 overflow
@@ -993,15 +1032,18 @@ pub const Reader = struct {
     }
 
     pub fn f64(self: Reader, key: []const u8) f64 {
-        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.number();
+        const t = self.find(key, true) ?? return 0;
+        return self.child(t).number();
     }
 
     pub fn str(self: Reader, key: []const u8) []const u8 {
-        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.string();
+        const t = self.find(key, true) ?? return "";
+        return self.child(t).string();
     }
 
     pub fn boolean(self: Reader, key: []const u8) bool {
-        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.flag();
+        const t = self.find(key, true) ?? return false;
+        return self.child(t).flag();
     }
 
     // ---- 可选的成员：缺或者 null 是 null
@@ -1027,25 +1069,47 @@ pub const Reader = struct {
 
     // ---- 子对象、数组
     pub fn obj(self: Reader, key: []const u8) Reader {
-        return .{ .a = self.a, .v = self.required(key), .st = self.st };
+        const t = self.find(key, true) ?? return self.child("null");
+        return self.child(t);
     }
 
     /// 数组成员的每一项读成 f 的结果（结果切片从 a 分配）
     pub fn list(self: Reader, key: []const u8, f: Fn(Reader) $R) []R {
-        return Reader{ .a = self.a, .v = self.required(key), .st = self.st }.each(f);
+        const t = self.find(key, true) ?? return mem.alloc(self.a, R, 0);
+        return self.child(t).each(f);
     }
 
     /// 自己是数组：每一项读成 f 的结果
     pub fn each(self: Reader, f: Fn(Reader) $R) []R {
-        if (self.v != .array) {
+        var out = collections.RawList(R){};
+        var p = Parser{ .s = self.src, .a = self.a, .opts = .{} };
+        p.ws();
+        p.expect('[') catch {
             self.fail(error.type_mismatch);
             return mem.alloc(self.a, R, 0);
+        };
+        p.ws();
+        if (p.peek() == ']') {
+            p.i += 1;
+        } else {
+            while (true) {
+                p.ws();
+                const start = p.i;
+                p.skip() catch |e| {
+                    self.fail(e);
+                    break;
+                };
+                out.push(self.a, f(self.child(self.src[start..p.i])));
+                p.ws();
+                const c = p.peek();
+                p.i += 1;
+                if (c == ',') continue;
+                if (c == ']') break;
+                self.fail(error.syntax);
+                break;
+            }
         }
-        const out = mem.alloc(self.a, R, self.v.array.len);
-        for x, i in self.v.array, [0..) {
-            out[i] = f(Reader{ .a = self.a, .v = x, .st = self.st });
-        }
-        return out;
+        return out.to_owned_slice(self.a);
     }
 };
 
@@ -1060,12 +1124,12 @@ fn fits_int(T: type, v: i64) bool {
     return v < (1 << #bits(T));
 }
 
-/// 按形状读：lambda 里用读取器 j 取要的字段、写出结果的形状，结果类型由它推；只读用到的字段，别的字段不管。
-/// 缺必需字段、类型不对、整数装不下是错误（error.missing_field / type_mismatch / overflow）；整段 JSON 先解析成 Value（都从 a 分配，用 Arena 一起放）
+/// 按形状读：lambda 里用读取器 j 取要的字段、写出结果的形状，结果类型由它推；只读用到的字段，别的字段不管（不建树、不分配没用到的值）。
+/// 缺必需字段、类型不对、整数装不下是错误（error.missing_field / type_mismatch / overflow）；用到的部分语法不对是 syntax 这类解析错误
+/// （分配都从 a，用 Arena 一起放）。没读到的部分的语法不检查：要整段校验先 json.parse(json.Value, …)
 pub fn read(a: mem.Allocator, text: []const u8, f: Fn(Reader) $R) !R {
-    const v = try parse(Value, a, text, .{});
     var st = ShapeState{};
-    const r = f(Reader{ .a = a, .v = v, .st = &st });
+    const r = f(Reader{ .a = a, .src = text, .st = &st });
     if (st.err) |e| return e;
     return r;
 }
