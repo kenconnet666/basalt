@@ -179,6 +179,14 @@ pub fn index_untyped_global(b: *Body, span: ast.Span, g: *hir.Global) void {
     ix.ref(b.at(span), c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"const {g.name}: {tname(c, init.ty)}"), .constant, false, false);
 }
 
+// 没定类型的局部常量（const n = 13）用到的地方：同上，值直接代入了，单独记一条引用
+pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    if (l.hidden) return;
+    ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{l.name}: {tname(c, ty)}"), .local, l.is_mut, false);
+}
+
 fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
     const decl_at = c.at_unit(f.unit, f.decl.name_span);
     const sig = if (f.ty) |t| tname(c, t) else "?";

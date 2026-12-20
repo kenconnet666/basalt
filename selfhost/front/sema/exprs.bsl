@@ -3,7 +3,7 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, index_callee, index_untyped_global, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -252,7 +252,10 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
     if (b.find_local(name)) |l| {
         l.used = true;
-        if (b.ct_values.get(l)) |v| return mk(b, v.ty, n.span, v.data); // 没定类型的局部常量：值，位置换成这里
+        if (b.ct_values.get(l)) |v| { // 没定类型的局部常量：值，位置换成这里
+            index_untyped_local(b, n.span, l, v.ty);
+            return mk(b, v.ty, n.span, v.data);
+        }
         if (b.narrowed(l, n.span)) |v| return v;
         return mk(b, l.ty, n.span, .{ .local = l });
     }
