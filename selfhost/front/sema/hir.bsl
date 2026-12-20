@@ -137,6 +137,7 @@ pub const Local = struct {
     is_param: bool = false,
     step_capture: bool = false, // while 的捕获也在该循环的步进表达式中可见
     needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，生成时它放栈槽、取它的地址位置
+    query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,

@@ -20,6 +20,8 @@ const QueryRun = struct {
     all: *hir.While,
     inner: ?*hir.While = null,
     vars: RawList(*hir.Local) = .{},
+    raw: ?*hir.Local = null, // left join：范围变量没包成 ?T 的那个（比较键时 o 指它：键里的 o.user_id 是 u32，不是 ?u32）
+    elem_ty: ?*Type = null, // query_source 最近一次绑的范围变量的类型（left join 没匹配上时要自己声明同类型的 null）
     tail: Fn(*hir.Block, *QueryRun) void, // 第二个参数是这次展开自己（最里层的循环、范围变量）
 };
 
@@ -79,7 +81,7 @@ fn query_select(b: *Body, q: *const ast.Query) *hir.Expr {
 }
 
 // 一个 from / join 的数据源：一层循环，c.name 绑上当前的元素（在新的作用域里），inner 往循环体里接着写
-fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Block, inner: Fn(*hir.Block) void) bool {
+fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Block, nullable: bool, inner: Fn(*hir.Block) void) bool {
     const s = c.span;
     const tt = b.tt();
     const loop = new_while(b);
@@ -161,7 +163,15 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
         }
     }
     b.push_scope();
+    if (nullable) { // left join：范围变量是 ?T；没包的那个另存一份给比较键用
+        const raw = hidden_local(b, "__raw", elem.ty, s);
+        body.stmts.push(b.al(), var_stmt(b, s, raw, elem));
+        r.raw = raw;
+        elem = mk(b, tt.optional(elem.ty), s, .{ .opt_wrap = local_ref(b, raw, s) });
+    }
+    r.elem_ty = elem.ty;
     const x = declare_query_var(b, c.name, c.name_span, elem.ty);
+    x.query_nullable = nullable;
     body.stmts.push(b.al(), var_stmt(b, s, x, elem));
     const nvars = r.vars.items.len;
     r.vars.push(b.al(), x);
@@ -188,6 +198,32 @@ fn declare_query_var(b: *Body, name: []const u8, span: ast.Span, ty: *Type) *hir
     return l;
 }
 
+// join 的体：两边的键相等才往下走（left join 还要记下“配上了”）
+fn join_match(b: *Body, r: *QueryRun, c: *const ast.QueryClause, i: usize, last: usize, body: *hir.Block, matched: ?*hir.Local) void {
+    const nnames = b.names.items.len;
+    if (matched != null) b.names.push(b.al(), .{ .name = c.name, .local = r.raw.! }); // 键里的 o 是没包 ?T 的
+    var kl = check(b, c.key_l.!, null);
+    var kr = check(b, c.key_r.!, null);
+    b.names.items = b.names.items[0..nnames];
+    if (is_err(kl.ty) or is_err(kr.ty)) return;
+    const w = b.x.c.w;
+    const mark = w.mark();
+    if (!unify(b, &kl, &kr, c.span)) {
+        w.rewind(mark);
+        rep(b, "S002", .{ .begin = c.key_l.!.span.begin, .end = c.key_r.!.span.end }, $"the keys of 'join' don't match: operands don't match: {tname(b, kl.ty)} and {tname(b, kr.ty)}");
+        return;
+    }
+    const eq = value_eq(b, kl, kr, c.span);
+    if (eq == null) {
+        rep(b, "S002", c.key_l.!.span, $"the keys of 'join' can't be compared with == ({tname(b, kl.ty)})");
+        return;
+    }
+    const then = new_block(b, c.span);
+    if (matched) |m| then.stmts.push(b.al(), st(b, c.span, .{ .assign = .{ .lhs = local_ref(b, m, c.span), .rhs = mk(b, b.tt().bool_t, c.span, .{ .bool_ = true }) } }));
+    query_clauses(b, r, i + 1, last, then);
+    body.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond = eq, .then = st(b, c.span, .{ .block = then }), .otherwise = null } }));
+}
+
 // clauses[i..last) 展开进 out；都展开完时调 r.tail（最里层，select 之后）
 fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block) void {
     if (i == last) {
@@ -197,28 +233,28 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
     const tt = b.tt();
     const c = &r.q.clauses[i];
     switch (c.kind) {
-        .from => _ = query_source(b, r, c, out, |body| => query_clauses(b, r, i + 1, last, body)),
+        .from => _ = query_source(b, r, c, out, false, |body| => query_clauses(b, r, i + 1, last, body)),
         .join => { // join y in ys on kx equals ky：又一层循环，先比两边的键
-            _ = query_source(b, r, c, out, |body| => {
-                var kl = check(b, c.key_l.!, null);
-                var kr = check(b, c.key_r.!, null);
-                if (is_err(kl.ty) or is_err(kr.ty)) return;
-                const w = b.x.c.w;
-                const mark = w.mark();
-                if (!unify(b, &kl, &kr, c.span)) {
-                    w.rewind(mark);
-                    rep(b, "S002", .{ .begin = c.key_l.!.span.begin, .end = c.key_r.!.span.end }, $"the keys of 'join' don't match: operands don't match: {tname(b, kl.ty)} and {tname(b, kr.ty)}");
-                    return;
-                }
-                const eq = value_eq(b, kl, kr, c.span);
-                if (eq == null) {
-                    rep(b, "S002", c.key_l.!.span, $"the keys of 'join' can't be compared with == ({tname(b, kl.ty)})");
-                    return;
-                }
-                const then = new_block(b, c.span);
-                query_clauses(b, r, i + 1, last, then);
-                body.stmts.push(b.al(), st(b, c.span, .{ .if_ = .{ .cond = eq, .then = st(b, c.span, .{ .block = then }), .otherwise = null } }));
-            });
+            _ = query_source(b, r, c, out, false, |body| => join_match(b, r, c, i, last, body, null));
+        },
+        .left_join => { // left join y in ys on kx equals ky：y 是 ?T；一个也没配上就把 y 绑成 null 再走一遍后面的
+            const s = c.span;
+            const matched = hidden_local(b, "__matched", tt.bool_t, s);
+            matched.is_mut = true;
+            out.stmts.push(b.al(), var_stmt(b, s, matched, mk(b, tt.bool_t, s, .{ .bool_ = false })));
+            if (!query_source(b, r, c, out, true, |body| => join_match(b, r, c, i, last, body, matched))) return;
+            const none = new_block(b, s);
+            b.push_scope();
+            const x = declare_query_var(b, c.name, c.name_span, r.elem_ty.!);
+            x.query_nullable = true;
+            none.stmts.push(b.al(), var_stmt(b, s, x, mk(b, x.ty, s, .opt_none)));
+            const nvars = r.vars.items.len;
+            r.vars.push(b.al(), x);
+            query_clauses(b, r, i + 1, last, none);
+            r.vars.items = r.vars.items[0..nvars];
+            b.pop_scope();
+            const unmatched = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = local_ref(b, matched, s) } });
+            out.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = unmatched, .then = st(b, s, .{ .block = none }), .otherwise = null } }));
         },
         .where => {
             // 条件是 bool，或者 ?bool：null 表示“没有这个条件”（动态条件不用拼接：where if (min_age) |a| u.age >= a else null）
