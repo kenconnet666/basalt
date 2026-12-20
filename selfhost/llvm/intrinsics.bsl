@@ -191,7 +191,8 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                 return .{ .a = api.get_poison(e.mem_type(c.ty)) };
             }
             const ret_t = e.value_type(c.ty);
-            const off_t = api.vector_type(e.int_t(32), 2);
+            const tex_dim = c.args[0].data.gpu_tex.dim;
+            const off_t = api.vector_type(e.int_t(32), if (tex_dim == 1) 3 else 2); // 偏移：3D 是三个分量，2D 和 2D 数组是两个（层不带偏移）
             const offset = api.const_null(off_t);
             const tys = [_]?*llvm.Type{ ret_t, api.type_of(v[0].a), api.type_of(v[1].a), api.type_of(v[2].a), off_t };
             if (c.op == .gpu_sample_level) {

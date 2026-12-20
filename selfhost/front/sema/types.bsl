@@ -421,7 +421,7 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
 
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
-pub const GpuTexInfo = struct { elem: ?*Type }; // gpu.Texture2D(T)（elem = T）、gpu.Sampler（elem = null）：着色器的资源句柄
+pub const GpuTexInfo = struct { elem: ?*Type, dim: u8 = 0 }; // dim：0 = 2D、1 = 3D、2 = 2D 数组（x、y、层）； // gpu.Texture2D(T)（elem = T）、gpu.Sampler（elem = null）：着色器的资源句柄
 pub const GpuBufferInfo = struct { elem: *Type, writable: bool, uniform: bool = false }; // gpu.Buffer(T) / gpu.RwBuffer(T) / gpu.Uniform(T)（uniform：一个 T，按 std140 的布局，只读；下标 0 取它）
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
@@ -541,7 +541,7 @@ pub const TypeTable = struct {
     arrays: HashMap(ArrayKey, *Type) = .{},
     vectors: HashMap(VecKey, *Type) = .{},
     gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
-    gpu_texs: HashMap(*Type, *Type) = .{}, // 纹理：按分量类型
+    gpu_texs: HashMap(u64, *Type) = .{}, // 纹理：按（分量类型, 维度）
     gpu_sampler: ?*Type = null,
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
@@ -705,16 +705,17 @@ pub const TypeTable = struct {
     }
 
     // 纹理 gpu.Texture2D(T)、采样器 gpu.Sampler（elem 是 null）
-    pub fn gpu_tex(self: *TypeTable, elem: ?*Type) *Type {
+    pub fn gpu_tex(self: *TypeTable, elem: ?*Type, dim: u8) *Type {
         const e = elem ?? {
             if (self.gpu_sampler) |t| return t;
-            const t = self.make(.{ .gpu_tex = .{ .elem = null } });
+            const t = self.make(.{ .gpu_tex = .{ .elem = null, .dim = 0 } });
             self.gpu_sampler = t;
             return t;
         };
-        if (self.gpu_texs.get(e)) |t| return t;
-        const t = self.make(.{ .gpu_tex = .{ .elem = e } });
-        self.gpu_texs.put(self.al(), e, t);
+        const key = (#int_from_ptr(e) as u64) * 4 + (dim as u64);
+        if (self.gpu_texs.get(key)) |t| return t;
+        const t = self.make(.{ .gpu_tex = .{ .elem = e, .dim = dim } });
+        self.gpu_texs.put(self.al(), key, t);
         return t;
     }
 
@@ -1196,7 +1197,7 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
         },
         .gpu_tex => |g| {
             if (g.elem) |e| {
-                put(a, out, "gpu.Texture2D(");
+                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else "gpu.Texture2D(");
                 write_name(a, out, e, key);
                 put(a, out, ")");
             } else {

@@ -724,7 +724,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "Part") return x.tt().part_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
             if (b.name == "GpuBuffer") return gpu_buffer_type(x, n, b);
-            if (b.name == "GpuSampler") return x.tt().gpu_tex(null);
+            if (b.name == "GpuSampler") return x.tt().gpu_tex(null, 0);
             if (b.name == "GpuTexture") return gpu_texture_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
             if (b.name == "Fixed") return fixed_type(x, n, b);
@@ -989,11 +989,19 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     return x.tt().fixed(it, f as u32);
 }
 
-// #GpuTexture(T)：2D 纹理（T 是分量的类型，现在只认 f32）；#GpuSampler()：采样器（std.gpu 的 Texture2D(T) / Sampler）
+// #GpuTexture(T[, 维度])：纹理（T 是分量的类型，现在只认 f32；维度 0 = 2D（默认）、1 = 3D、2 = 2D 数组）；#GpuSampler()：采样器
+// （std.gpu 的 Texture2D(T) / Texture3D(T) / Texture2DArray(T) / Sampler）
 fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
-    if (b.args.len != 1) {
-        report(x, "S010", n.span, $"'#GpuTexture' takes the component type: '#GpuTexture(f32)'");
+    if (b.args.len != 1 and b.args.len != 2) {
+        report(x, "S010", n.span, $"'#GpuTexture' takes the component type and optionally the dimension: '#GpuTexture(f32)'");
         return x.error_t();
+    }
+    var dim: u8 = 0;
+    if (b.args.len == 2) {
+        dim = switch (b.args[1].data) {
+            .int_lit => |t| if (t == "1") 1 else if (t == "2") 2 else 0,
+            else => 0,
+        };
     }
     const elem = resolve_type(x, b.args[0]);
     if (is_error(elem)) return elem;
@@ -1001,7 +1009,7 @@ fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         report(x, "S002", b.args[0].span, $"a texture's components are f32 for now, found {x.name(elem)}");
         return x.error_t();
     }
-    return x.tt().gpu_tex(elem);
+    return x.tt().gpu_tex(elem, dim);
 }
 
 // #GpuBuffer(T, 可写[, uniform])：GPU 的存储缓冲（syntax.md 第 19.2 节；std.gpu 的 Buffer(T) / RwBuffer(T) / Uniform(T) 写成它）

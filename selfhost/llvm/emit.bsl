@@ -675,7 +675,8 @@ pub const Emitter = struct {
     pub fn gpu_tex_type(self: *Emitter, g: types.GpuTexInfo) *llvm.Type {
         if (g.elem) |e| {
             var tps = [_]?*llvm.Type{self.value_type(e)};
-            var ints = [_]u32{ 1, 2, 0, 0, 1, 0 };
+            // Dim（1 = 2D、2 = 3D）、Depth（2 = 未知）、Arrayed、MS、Sampled（1）、Format（0 = 未知）
+            var ints = [_]u32{ if (g.dim == 1) 2 else 1, 2, if (g.dim == 2) 1 else 0, 0, 1, 0 };
             const name = "spirv.Image";
             return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 6);
         }

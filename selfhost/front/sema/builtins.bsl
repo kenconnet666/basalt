@@ -594,11 +594,16 @@ fn gpu_sample_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Nod
     const tt = b.tt();
     const level = name == "gpu_sample_level";
     if (!takes(b, n, name, args.len, if (level) 4 else 3)) return error_expr(b, s);
-    const vec2 = tt.vector(tt.float_t(.f32), 2, 0);
     const vec4 = tt.vector(tt.float_t(.f32), 4, 0);
-    const tex = expr(b, args[0], tt.gpu_tex(tt.float_t(.f32)));
-    const samp = expr(b, args[1], tt.gpu_tex(null));
-    const uv = expr(b, args[2], vec2);
+    const tex = expr(b, args[0], null);
+    if (is_err(tex.ty)) return error_expr(b, s);
+    if (tex.ty.data != .gpu_tex or tex.ty.data.gpu_tex.elem == null) {
+        rep(b, "S002", args[0].span, $"the first argument of '#{name}' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
+        return error_expr(b, s);
+    }
+    const samp = expr(b, args[1], tt.gpu_tex(null, 0));
+    // 坐标：2D 是 #Vector(2, f32)；3D、2D 数组是 #Vector(3, f32)（数组的第三个是层）
+    const uv = expr(b, args[2], tt.vector(tt.float_t(.f32), if (tex.ty.data.gpu_tex.dim == 0) 2 else 3, 0));
     if (level) {
         const lod = expr(b, args[3], tt.float_t(.f32));
         return intrinsic(b, vec4, s, .gpu_sample_level, &.{ tex, samp, uv, lod });

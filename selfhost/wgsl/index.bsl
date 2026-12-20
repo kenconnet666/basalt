@@ -76,7 +76,7 @@ const Gen = struct {
                 return self.struct_name(t);
             },
             .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
-            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"texture_2d<{self.ty(e)}>") else "sampler",
+            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else "texture_2d"}<{self.ty(e)}>") else "sampler",
             else => {
                 self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
                 return "i32";
@@ -292,6 +292,13 @@ const Gen = struct {
         return "0";
     }
 
+    // 纹理的坐标实参：2D、3D 照原样；2D 数组的 WGSL 是“二维坐标, 层”两个实参（我们的第三个分量是层）
+    fn tex_coord(self: *Gen, tex: *hir.Expr, coord: *hir.Expr) []const u8 {
+        const c = self.expr(coord);
+        if (tex.ty.data == .gpu_tex and tex.ty.data.gpu_tex.dim == 2) return fmt.alloc_print(self.a, $"{c}.xy, i32({c}.z)");
+        return c;
+    }
+
     fn vector_component(i: u32) []const u8 {
         return switch (i) {
             0 => "x",
@@ -304,8 +311,8 @@ const Gen = struct {
     fn intrinsic(self: *Gen, e: *hir.Expr, n: hir.Intrinsic) []const u8 {
         const args = n.args;
         switch (n.op) {
-            .gpu_sample => return fmt.alloc_print(self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.expr(args[2])})"),
-            .gpu_sample_level => return fmt.alloc_print(self.a, $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.expr(args[2])}, {self.expr(args[3])})"),
+            .gpu_sample => return fmt.alloc_print(self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])})"),
+            .gpu_sample_level => return fmt.alloc_print(self.a, $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])}, {self.expr(args[3])})"),
             .gpu_global_id => return "gid",
             .gpu_local_id => return "lid",
             .gpu_group_id => return "wid",

@@ -38,19 +38,29 @@ pub fn Texture2D(T: type) type {
     return #GpuTexture(T);
 }
 
+/// 3D 纹理：坐标是 #Vector(3, f32)
+pub fn Texture3D(T: type) type {
+    return #GpuTexture(T, 1);
+}
+
+/// 2D 纹理数组：坐标是 #Vector(3, f32)，第三个分量是层
+pub fn Texture2DArray(T: type) type {
+    return #GpuTexture(T, 2);
+}
+
 pub fn Sampler() type {
     return #GpuSampler();
 }
 
 // 采样：隐式 LOD（@fragment 里），uv 是 0..1 的纹理坐标；结果是 RGBA
 @inline(.always)
-pub fn sample(tex: $Tex, samp: $S, uv: #Vector(2, f32)) #Vector(4, f32) {
+pub fn sample(tex: $Tex, samp: $S, uv: $C) #Vector(4, f32) {
     return #gpu_sample(tex, samp, uv);
 }
 
 // 指定 LOD 的采样（@vertex 里也能用）
 @inline(.always)
-pub fn sample_level(tex: $Tex, samp: $S, uv: #Vector(2, f32), lod: f32) #Vector(4, f32) {
+pub fn sample_level(tex: $Tex, samp: $S, uv: $C, lod: f32) #Vector(4, f32) {
     return #gpu_sample_level(tex, samp, uv, lod);
 }
 
