@@ -41,6 +41,7 @@ pub const Val = union(enum) {
     ptr: Ref, // 指着的格子（at 为空是空指针）
     slice: Ref,
     ty: *Type, // 这个值就是一个类型
+    func: *hir.Function, // 函数指针（*const fn）：指着一个具名的函数；能调，不能调闭包
 };
 
 // 指着的第一个格子、切片的长度、从 at 到底子（数组的格子）结尾还有几个（[*]T 的下标、再切片时查界用）
@@ -674,8 +675,18 @@ const Interp = struct {
                 self.fail(e.span, "it calls through an interface value");
                 return .undef;
             },
-            .make_closure, .call_value, .fn_ref => {
-                self.fail(e.span, "it calls through an 'Fn' or a function pointer");
+            .fn_ref => |f| return .{ .func = f },
+            .call_value => |c| {
+                if (c.closure) {
+                    self.fail(e.span, "it calls a closure (an 'Fn' value that captures variables)");
+                    return .undef;
+                }
+                const callee = self.eval(c.callee);
+                if (self.stop() or !self.need(callee == .func, callee, e.span)) return .undef;
+                return self.call_fn(callee.func, c.args, e.span);
+            },
+            .make_closure => {
+                self.fail(e.span, "it makes a closure (an 'Fn' value that captures variables)");
                 return .undef;
             },
             .hash => {
@@ -1491,14 +1502,18 @@ const Interp = struct {
     // ------------------------------------------------------------ 调用
 
     fn call(self: *Interp, c: hir.Call, s: Span) Val {
-        const func = c.callee;
+        return self.call_fn(c.callee, c.args, s);
+    }
+
+    // 调一个函数：实参是表达式（先求值）；直接调用和通过函数指针调用都走这里
+    fn call_fn(self: *Interp, func: *hir.Function, call_args: []*hir.Expr, s: Span) Val {
         func.ct_called = true;
         if (func.is_extern) {
             self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'"));
             return .undef;
         }
-        const args = self.cells(c.args.len);
-        for a, i in c.args, [0..) {
+        const args = self.cells(call_args.len);
+        for a, i in call_args, [0..) {
             args[i] = self.copy(self.eval(a));
             if (self.stop()) return .undef;
         }
@@ -1711,6 +1726,7 @@ const Interp = struct {
             .bool_ => |b| return self.mk(t, s, .{ .bool_ = b }),
             .err => |n| return self.mk(t, s, .{ .error_const = n ?? "" }),
             .ty => |x| return self.mk(self.w.types.meta_t, s, .{ .type_value = x }),
+            .func => |f| return self.mk(t, s, .{ .fn_ref = f }),
             .slice => |r| {
                 if (t.data != .slice) {
                     self.fail(s, "the result has a shape that can't be kept from compile time");
