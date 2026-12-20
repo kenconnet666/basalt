@@ -332,6 +332,14 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
 
 // 查询当值：collect list(a) / set(a) / group … collect map(a)，或者聚合；没有 into 的是惰性的序列
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
+    if (q.clauses.len != 0 and q.clauses[0].kind == .from) { // 数据源是 SQL 的（带 Entity 和 run_query）：不展开成循环，翻成节点树（query_sql.bsl）
+        if (q.clauses[0].expr) |e| {
+            if (e.data == .ident or e.data == .field) {
+                const t = check(b, e, null).ty;
+                if (!is_err(t) and is_sql_source(b, t)) return query_sql(b, n, q);
+            }
+        }
+    }
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     switch (q.into) {

@@ -1,0 +1,271 @@
+//*
+查询写法在 SQL 数据源上（docs/query.md 第 8 节，用户 2026-12-20 定的方案 A）：数据源类型带 `Entity`、`Tree`、`param` 和 `run_query`
+时，from … where … orderby … select 不展开成循环，而是把 where / orderby / select 的表达式翻成一棵平铺的节点树（Tree 的字面量，常量），
+范围变量以外的子表达式（参数）按普通表达式检查，交给 `源.run_query(树, &参数们, |u| => 选的值)`。
+翻不了的写法（调自己的函数、switch、闭包……）直接是编译错误。树的约定在 basalt-query 的 query/translate.bsl。
+
+    from u in users where u.age >= min_age and u.name.starts_with("a") orderby u.name select u.name
+    ⇒ users.run_query(.{ .nodes = … }, &.{ users.param(min_age) }, |u| => u.name)
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{RawList};
+import basalt.syntax.ast;
+import .hir;
+
+// 数据源是不是 SQL 的：类型上有 Entity 和 run_query；树是匿名字面量，按 run_query 的参数类型（Tree）转换
+pub fn is_sql_source(b: *Body, t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return type_member(b.x.c.w, t, "Entity") != null and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
+}
+
+const Cx = struct {
+    b: *Body,
+    span: ast.Span,
+    src: *ast.Node, // 数据源表达式（#TypeOf 用它取类型）
+    vars: []const []const u8,
+    nodes: RawList(*ast.Node) = .{},
+    params: RawList(*ast.Node) = .{},
+    failed: bool = false,
+
+    fn al(self: *Cx) mem.Allocator {
+        return self.b.al();
+    }
+
+    fn mk(self: *Cx, d: ast.Data) *ast.Node {
+        const n = mem.create(self.al(), ast.Node);
+        n.* = .{ .span = self.span, .data = d };
+        return n;
+    }
+
+    fn ident(self: *Cx, name: []const u8) *ast.Node {
+        return self.mk(.{ .ident = name });
+    }
+
+    fn field(self: *Cx, base: *ast.Node, name: []const u8) *ast.Node {
+        return self.mk(.{ .field = .{ .base = base, .name = name, .name_span = self.span } });
+    }
+
+    fn enum_of(self: *Cx, name: []const u8) *ast.Node {
+        return self.mk(.{ .enum_lit = name });
+    }
+
+    fn str(self: *Cx, s: []const u8) *ast.Node {
+        return self.mk(.{ .string_lit = s });
+    }
+
+    fn int(self: *Cx, v: usize) *ast.Node {
+        return self.mk(.{ .int_lit = fmt.alloc_print(self.al(), $"{v}") });
+    }
+
+    fn call(self: *Cx, callee: *ast.Node, args: []*ast.Node) *ast.Node {
+        return self.mk(.{ .call = .{ .callee = callee, .args } });
+    }
+
+    fn addr(self: *Cx, x: *ast.Node) *ast.Node {
+        return self.mk(.{ .unary = .{ .op = .amp, .operand = x } });
+    }
+
+    fn item(self: *Cx, name: []const u8, value: *ast.Node) ast.InitItem {
+        return .{ .name, .name_span = self.span, .value };
+    }
+
+    fn anon(self: *Cx, items: []const ast.InitItem) *ast.Node {
+        return self.mk(.{ .anon_init = mem.dupe(self.al(), ast.InitItem, items) });
+    }
+
+    // 一个节点：.{ .kind = .xxx, … }，返回它在数组里的序号
+    fn push_node(self: *Cx, kind: []const u8, extra: []const ast.InitItem) u32 {
+        var items = RawList(ast.InitItem){};
+        items.push(self.al(), self.item("kind", self.enum_of(kind)));
+        for e in extra {
+            items.push(self.al(), e);
+        }
+        self.nodes.push(self.al(), self.anon(items.to_owned_slice(self.al())));
+        return (self.nodes.items.len - 1) as u32;
+    }
+
+    fn fail(self: *Cx, at: ast.Span, what: []const u8) void {
+        if (!self.failed) rep(self.b, "S002", at, $"this can't be translated to SQL: {what}");
+        self.failed = true;
+    }
+
+    fn var_index(self: *Cx, name: []const u8) ?usize {
+        for v, i in self.vars, [0..) {
+            if (v == name) return i;
+        }
+        return null;
+    }
+
+    // 子树里有没有用到范围变量
+    fn uses_var(self: *Cx, n: *ast.Node) bool {
+        switch (n.data) {
+            .ident => |name| return self.var_index(name) != null,
+            .field => |f| return self.uses_var(f.base),
+            .binary => |x| return self.uses_var(x.lhs) or self.uses_var(x.rhs),
+            .unary => |x| return self.uses_var(x.operand),
+            .call => |c| {
+                if (self.uses_var(c.callee)) return true;
+                for a in c.args {
+                    if (self.uses_var(a)) return true;
+                }
+                return false;
+            },
+            .as_expr => |x| return self.uses_var(x.value),
+            .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
+            .lambda, .switch_expr, .if_expr, .block, .query => return true, // 不翻：按用到范围变量处理，报“翻不了”
+            else => return false,
+        }
+    }
+
+    // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）
+    fn param(self: *Cx, n: *ast.Node) u32 {
+        self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
+        return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
+    }
+
+    fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
+        const a = self.ser(l);
+        const bb = self.ser(r);
+        return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
+    fn ser(self: *Cx, n: *ast.Node) u32 {
+        if (!self.uses_var(n)) {
+            switch (n.data) {
+                .int_lit => |t| return self.push_node("int", &.{self.item("n", self.mk(.{ .int_lit = t }))}),
+                .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
+                .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
+                .null_lit => return self.push_node("null_", &.{}),
+                else => return self.param(n),
+            }
+        }
+        switch (n.data) {
+            .ident => |name| return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))}),
+            .field => |f| {
+                const base = self.ser(f.base);
+                return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)) });
+            },
+            .binary => |x| {
+                const is_null_rhs = x.rhs.data == .null_lit;
+                switch (x.op) {
+                    .eq_eq => {
+                        if (is_null_rhs) return self.push_node("is_null", &.{self.item("a", self.int(self.ser(x.lhs)))});
+                        return self.bin("eq", x.lhs, x.rhs);
+                    },
+                    .bang_eq => {
+                        if (is_null_rhs) return self.push_node("is_not_null", &.{self.item("a", self.int(self.ser(x.lhs)))});
+                        return self.bin("ne", x.lhs, x.rhs);
+                    },
+                    .lt => return self.bin("lt", x.lhs, x.rhs),
+                    .lt_eq => return self.bin("le", x.lhs, x.rhs),
+                    .gt => return self.bin("gt", x.lhs, x.rhs),
+                    .gt_eq => return self.bin("ge", x.lhs, x.rhs),
+                    .kw_and => return self.bin("and_", x.lhs, x.rhs),
+                    .kw_or => return self.bin("or_", x.lhs, x.rhs),
+                    .plus => return self.bin("add", x.lhs, x.rhs),
+                    .minus => return self.bin("sub", x.lhs, x.rhs),
+                    .star => return self.bin("mul", x.lhs, x.rhs),
+                    .slash => return self.bin("div", x.lhs, x.rhs),
+                    else => {},
+                }
+            },
+            .unary => |x| {
+                if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
+            },
+            .call => |c| {
+                // x.contains("字面") / starts_with / ends_with：LIKE；字面文本必须是字符串字面量（要用变量时先拼好再传：以后再支持）
+                if (c.callee.data == .field and c.args.len == 1) {
+                    const f = c.callee.data.field;
+                    if ((f.name == "contains" or f.name == "starts_with" or f.name == "ends_with") and c.args[0].data == .string_lit) {
+                        const a = self.ser(f.base);
+                        return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("s", self.str(c.args[0].data.string_lit)) });
+                    }
+                }
+            },
+            else => {},
+        }
+        self.fail(n.span, n_text(self.b, n.span));
+        return 0;
+    }
+};
+
+// Tree.nodes 的元素们
+fn node_items(cx: *Cx) []const ast.InitItem {
+    var items = RawList(ast.InitItem){};
+    for nd in cx.nodes.items {
+        items.push(cx.al(), cx.item("", nd));
+    }
+    return items.to_owned_slice(cx.al());
+}
+
+// 构造 Tree 字面量里的 [n]u32 序号数组：&.{ 1, 2 }
+fn index_list(cx: *Cx, ids: []const u32) *ast.Node {
+    var items = RawList(ast.InitItem){};
+    for i in ids {
+        items.push(cx.al(), cx.item("", cx.int(i)));
+    }
+    return cx.addr(cx.anon(items.to_owned_slice(cx.al())));
+}
+
+pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
+    const first = &q.clauses[0];
+    var names = RawList([]const u8){};
+    names.push(b.al(), first.name);
+    var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names.to_owned_slice(b.al()) };
+    if (q.into != .none or q.group_key != null) {
+        rep(b, "S002", q.into_span, $"a query on a SQL source is run with the source's adapter (e.g. 'sqlite.all(…)'): drop 'collect …' / 'group …'");
+        return error_expr(b, n.span);
+    }
+    var wheres = RawList(u32){};
+    var orders = RawList(ast.InitItem){};
+    for *c, i in q.clauses, [0..) {
+        if (i == 0) continue;
+        switch (c.kind) {
+            .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
+            .orderby => {
+                for k in c.keys {
+                    const id = cx.ser(k.expr);
+                    orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(id)), cx.item("desc", cx.mk(.{ .bool_lit = k.desc })) })));
+                }
+            },
+            else => cx.fail(c.span, "this clause isn't supported on a SQL source yet (from, where, orderby, select)"),
+        }
+    }
+    const sel = q.select ?? {
+        rep(b, "S002", q.select_span, $"a query on a SQL source needs 'select'");
+        return error_expr(b, n.span);
+    };
+    var select_ids = RawList(u32){};
+    switch (sel.data) {
+        .ident => |nm| {
+            if (nm != first.name) select_ids.push(cx.al(), cx.ser(sel)); // select u：全部的列（空），别的变量不支持
+        },
+        .anon_init => |its| {
+            for it in its {
+                select_ids.push(cx.al(), cx.ser(it.value));
+            }
+        },
+        else => select_ids.push(cx.al(), cx.ser(sel)),
+    }
+    if (cx.failed) return error_expr(b, n.span);
+
+    // Tree 字面量
+    const tree = cx.anon(&.{
+        cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))),
+        cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))),
+        cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
+        cx.item("select", index_list(&cx, select_ids.to_owned_slice(cx.al()))),
+    });
+    var params = RawList(ast.InitItem){};
+    for p in cx.params.items {
+        params.push(cx.al(), cx.item("", p));
+    }
+    // |u| => 选的值：结果类型从它来（select u 就是实体自己）
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = first.name, .span = first.name_span };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = sel } });
+    const call_n = cx.call(cx.field(cx.src, "run_query"), mem.dupe(cx.al(), *ast.Node, &.{ tree, cx.addr(cx.anon(params.to_owned_slice(cx.al()))), lam }));
+    return check(b, call_n, null);
+}
