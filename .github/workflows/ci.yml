@@ -357,6 +357,20 @@ jobs:
       - name: 构建、测试
         shell: pwsh
         run: .\build.ps1 -Test
+      - name: 排查浮点常量（查完删）
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($m in @(), @('--release'), @('--release', '--cpu=x86-64-v3')) {
+            "== $m"
+            .\build\win-debug\basalt.exe run tools/ci/diag_float.bsl @m
+          }
+          "== 失败用例再跑一次（缓存里的）"
+          .\build\win-debug\basalt.exe test-cases math many_args | Select-Object -Last 3
+          Remove-Item -Recurse -Force basalt-out\selfhost-cases-windows\cache\obj -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force basalt-out\selfhost-cases-windows\tests_cases_run_math.bsl, basalt-out\selfhost-cases-windows\tests_cases_run_many_args.bsl -ErrorAction SilentlyContinue
+          "== 清了对象缓存再跑"
+          .\build\win-debug\basalt.exe test-cases math many_args | Select-Object -Last 3
 
   # Windows ARM64（plan.md “其他操作系统和 CPU 架构”一行）：编译器和工具链照旧是 x64 的（Windows 11 ARM 上靠模拟跑），
   # 用例按 aarch64-windows 交叉编（llvm-mingw 带着 aarch64 的 sysroot）、在这台机器上原生地跑。移植中：不挡 CI
