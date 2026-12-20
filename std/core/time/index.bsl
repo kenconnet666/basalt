@@ -114,7 +114,7 @@ pub const DateTime = struct {
     }
 
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
-    // 日期之间的 T 也认空格；偏移写 ±HH:MM、±HHMM 或 ±HH。月日时分秒超范围、格式不对是 error.syntax
+    // 日期之间的 T 也认空格；偏移写 ±HH:MM 或 ±HH（PG 的）。月日时分秒超范围、格式不对是 error.syntax
     pub fn parse(s: []const u8) !DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
@@ -142,10 +142,10 @@ pub const DateTime = struct {
         } else if (!p.done()) {
             const sign: i32 = if (p.eat('+')) 1 else if (p.eat('-')) -1 else return error.syntax;
             const oh = try p.digits(2);
-            // 分钟：±HH:MM、±HHMM，PostgreSQL 的 timestamptz 文本常只有 ±HH（+00）
+            // 分钟：±HH:MM（RFC 3339），PostgreSQL 的 timestamptz 文本常只有 ±HH（+00），也认；±HHMM（没有冒号）是语法错误
             var om: u64 = 0;
             if (!p.done()) {
-                _ = p.eat(':');
+                try p.expect(':');
                 om = try p.digits(2);
             }
             if (oh > 23 or om > 59) return error.syntax;
@@ -659,11 +659,12 @@ test "Date：解析、格式、天数往返、星期、加天数" {
     try #expect((try fmt.buf_print(&buf, $"{d}")) == "2024-02-29");
 }
 
-test "DateTime.parse：时区偏移 ±HH、±HHMM、±HH:MM" {
+test "DateTime.parse：时区偏移 ±HH:MM、±HH（±HHMM 不认）" {
     const a = try DateTime.parse("2026-12-20 10:00:00+00");
     try #expect(a.offset == 0 and a.hour == 10);
-    const b = try DateTime.parse("2026-12-20T10:00:00+0530");
+    const b = try DateTime.parse("2026-12-20T10:00:00+05:30");
     try #expect(b.offset == 5 * 3600 + 30 * 60);
+    try #expect(parse_fails(DateTime.parse("2026-12-20T10:00:00+0530")));
     const c = try DateTime.parse("2026-12-20T10:00:00-08:00");
     try #expect(c.offset == -8 * 3600);
     try #expect(parse_fails(DateTime.parse("2026-12-20T10:00:00+8")));
