@@ -218,7 +218,7 @@ fn wrap_int(v: i512, t: *const Type) i512 {
 pub const builtin_names = [_][]const u8{
     // 类型和编译期
     "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
-    "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
+    "has_field", "union_init", "has_method", "has_decl", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "gpu_module", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
     "attr", "attrs", "decls", "params", "doc", "Decl", "DeclKind", "Param", "parts", "hole", "Part", "write",
     // 运算和转换
@@ -1344,6 +1344,13 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             else => rep(b, "S002", args[0].span, $"#has_field takes a struct or a tagged union type, found {tname(b, t)}"),
         }
         return mk(b, tt.bool_t, s, .{ .bool_ = has });
+    }
+    if (name == "has_decl") { // #has_decl(T, 名字)：类型里有没有这个常量 / 类型声明（pub const 名字 = …）；不是具名类型就是 false。ORM 按它看实体写没写 relations
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.ctx(), args[0]);
+        const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        return mk(b, tt.bool_t, s, .{ .bool_ = t.named() != null and type_member(b.x.c.w, t, nm) != null });
     }
     if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
