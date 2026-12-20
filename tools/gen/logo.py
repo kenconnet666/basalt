@@ -37,7 +37,7 @@ def mark(size,grains=True,rock=ROCK,line='#14161a',defs=True,detail=True):
     order=[0]
     for i in order:
         x,y,h,k=cols[i]
-        g,t=prism(x*u,(y+16)*u,r,h*u,rock[k],line=line,lw=max(1.2*u,0.45))
+        g,t=prism(x*u,(y+16)*u,r,h*u,rock[k],line=line,lw=max(0.9*u,0.4))
         o+=g; tops.append((x*u,(y+16-h)*u))
     if grains:
         ax,ay=tops[0]
@@ -47,7 +47,7 @@ def svg(size,body,w=None,title='basalt'):
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="{w or size}" height="{size}" viewBox="0 0 {w or size} {size}">\n  <title>{title}</title>\n  {body}\n</svg>\n'
 def put(n,s): open('assets/'+n,'w',encoding='utf-8',newline='').write(s)
 put('logo.svg','<!-- basalt 的标志：玄武岩柱（六棱柱）+ 黑石头 + 盐晶（立方的盐粒），细线勾边 -->\n'+svg(128,mark(128)))
-put('logo-wide.svg',svg(128,mark(128)+'\n  <text x="150" y="84" font-family="Inter, \'Segoe UI\', \'Helvetica Neue\', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#2b2f38">ba<tspan fill="#f4f8fb" stroke="#6f8294" stroke-width="1.6" paint-order="stroke" stroke-linejoin="round">salt</tspan></text>',w=430))
+put('logo-wide.svg',svg(128,mark(128)+'\n  <text x="150" y="84" font-family="Inter, \'Segoe UI\', \'Helvetica Neue\', Arial, sans-serif" font-size="66" font-weight="700" letter-spacing="1" fill="#8a95a5">ba<tspan fill="#ffffff" stroke="#8a95a5" stroke-width="2" paint-order="stroke" stroke-linejoin="round">salt</tspan></text>',w=430))
 put('icon-40.svg',svg(40,mark(40,detail=True,defs=False)))
 put('icon-16.svg',svg(16,mark(16,grains=False,detail=False,defs=False)))
 put('icon-16-dark.svg',svg(16,mark(16,grains=False,detail=False,defs=False,rock=ROCK_LIGHT,line='#c9d1db')))

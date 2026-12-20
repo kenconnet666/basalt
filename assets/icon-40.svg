@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
   <title>basalt</title>
   
-  <polygon points="13.75,23.54 7.50,18.12 7.50,23.75 13.75,29.16" fill="#3a3f4a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="26.25,23.54 13.75,23.54 13.75,29.16 26.25,29.16" fill="#2d313a" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="32.50,18.12 26.25,23.54 26.25,29.16 32.50,23.75" fill="#1f2229" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
-  <polygon points="32.50,18.12 26.25,23.54 13.75,23.54 7.50,18.12 13.75,12.71 26.25,12.71" fill="#4b515d" stroke="#14161a" stroke-width="0.45" stroke-linejoin="round"/>
+  <polygon points="13.75,23.54 7.50,18.12 7.50,23.75 13.75,29.16" fill="#3a3f4a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="26.25,23.54 13.75,23.54 13.75,29.16 26.25,29.16" fill="#2d313a" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="32.50,18.12 26.25,23.54 26.25,29.16 32.50,23.75" fill="#1f2229" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
+  <polygon points="32.50,18.12 26.25,23.54 13.75,23.54 7.50,18.12 13.75,12.71 26.25,12.71" fill="#4b515d" stroke="#14161a" stroke-width="0.40" stroke-linejoin="round"/>
   <polygon points="18.12,14.69 20.56,16.09 18.12,17.50 15.69,16.09" fill="#ffffff" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
   <polygon points="15.69,16.09 18.12,17.50 18.12,20.31 15.69,18.91" fill="#d6e4ee" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
   <polygon points="20.56,16.09 20.56,18.91 18.12,20.31 18.12,17.50" fill="#a6bccd" stroke="#6f8294" stroke-width="0.5" stroke-linejoin="round"/>
