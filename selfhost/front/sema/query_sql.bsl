@@ -384,6 +384,7 @@ const Cx = struct {
         }
         var parts = RawList(u32){};
         var orders = RawList(ast.InitItem){};
+        var frame: ?*ast.Node = null; // .rows(…) / .range(…)：最后写的那个（从外往里走，先看到的就是）
         var o = c.args[c.args.len - 1];
         while (true) { // 从外往里走：最后写的在最外面
             const ok = o.data == .call and o.data.call.callee.data == .field;
@@ -393,6 +394,13 @@ const Cx = struct {
             }
             const of = o.data.call.callee.data.field;
             if (of.name == "over" and o.data.call.args.len == 0 and self.is_win_module(of.base)) break;
+            if ((of.name == "rows" or of.name == "range") and o.data.call.args.len == 2) {
+                const lo = self.frame_bound(o.data.call.args[0]) ?? return 0;
+                const hi = self.frame_bound(o.data.call.args[1]) ?? return 0;
+                if (frame == null) frame = self.anon(&.{ self.item("kind", self.enum_of(of.name)), self.item("from", lo), self.item("to", hi) });
+                o = of.base;
+                continue;
+            }
             if (o.data.call.args.len != 1 or !(of.name == "partition_by" or of.name == "order_by" or of.name == "order_by_desc")) {
                 self.bad(o.span, "a window takes partition_by(…), order_by(…) and order_by_desc(…)");
                 return 0;
@@ -413,8 +421,26 @@ const Cx = struct {
             self.item("value", self.int(value)),
             self.item("partition", index_list(self, parts.to_owned_slice(self.al()))),
             self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
+            self.item("frame", frame ?? self.anon(&.{})),
         })));
         return self.push_node("window", &.{self.item("n", self.int(self.windows.items.len - 1))});
+    }
+
+    // 框的一个边界：.unbounded_preceding / .current_row / .unbounded_following，或者 .{ .preceding = 2 } / .{ .following = 2 }（n 是字面量）
+    fn frame_bound(self: *Cx, n: *ast.Node) ?*ast.Node {
+        switch (n.data) {
+            .enum_lit => |name| {
+                if (name == "unbounded_preceding" or name == "current_row" or name == "unbounded_following") return self.anon(&.{self.item("kind", self.enum_of(name))});
+            },
+            .anon_init => |its| {
+                if (its.len == 1 and (its[0].name == "preceding" or its[0].name == "following") and its[0].value.data == .int_lit) {
+                    return self.anon(&.{ self.item("kind", self.enum_of(its[0].name)), self.item("n", self.mk(.{ .int_lit = its[0].value.data.int_lit })) });
+                }
+            },
+            else => {},
+        }
+        self.bad(n.span, "a window frame bound is .unbounded_preceding, .current_row, .unbounded_following, .{ .preceding = n } or .{ .following = n } (n a literal)");
+        return null;
     }
 
     // 整数字面量的节点

@@ -242,7 +242,7 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 | EXISTS / NOT EXISTS | 导航：`u.posts.any(f)`、`u.posts.none()` | `EXISTS` / `NOT EXISTS` |
 | 标量子查询 | `select p.amount collect avg` 先算成一个值，作为绑定参数；翻译器认出来时内联成标量子查询 | |
 | 联合 | `q1.union(q2)`、`.union_all`：两边按列名对齐，结果是派生表，可以接 `orderby` / `take` | `UNION` |
-| 派生表、窗口函数 | 窗口函数（已做，2026-12-21）是 basalt-query 的 `query.win` 模块：`win.row_number(win.over().partition_by(p.user_id).order_by_desc(p.id))`、`win.sum(p.amount, win.over()…)`、`rank` / `dense_rank` / `count` / `avg` / `min` / `max` / `lag` / `lead`，编译器按模块（单元前缀 query.win）认出来翻成 `… OVER (…)`；不加关键字。查询值当数据源也做了（2026-12-21）：`from t in (from p in posts select .{ … }) where t.rn == 1 select …`，或者先 `const ranked = from …;` 再 `from t in ranked`——basalt-query 的 `Query` 带 `Entity` 和 `run_query`，编译器就当它是 SQL 源（from 后面可以直接写一条 SQL 源上的查询）；外层 plan 时内层的计划成派生表 `(SELECT … AS 字段名) t0`，内层的参数各用各的 | `FROM (SELECT … ROW_NUMBER() OVER …) t` |
+| 派生表、窗口函数 | 窗口函数（已做，2026-12-21）是 basalt-query 的 `query.win` 模块：`win.row_number(win.over().partition_by(p.user_id).order_by_desc(p.id))`、`win.sum(p.amount, win.over()…)`、`rank` / `dense_rank` / `count` / `avg` / `min` / `max` / `lag` / `lead`，框 `.rows(.{ .preceding = 1 }, .current_row)` / `.range(…)`，编译器按模块（单元前缀 query.win）认出来翻成 `… OVER (…)`；不加关键字。查询值当数据源也做了（2026-12-21）：`from t in (from p in posts select .{ … }) where t.rn == 1 select …`，或者先 `const ranked = from …;` 再 `from t in ranked`——basalt-query 的 `Query` 带 `Entity` 和 `run_query`，编译器就当它是 SQL 源（from 后面可以直接写一条 SQL 源上的查询）；外层 plan 时内层的计划成派生表 `(SELECT … AS 字段名) t0`，内层的参数各用各的 | `FROM (SELECT … ROW_NUMBER() OVER …) t` |
 | 递归（树、层级） | `db.with_recursive(...)`（库函数） | 递归 CTE |
 | 行锁 | `(from … select u).for_update().first(io)` | `FOR UPDATE` |
 
