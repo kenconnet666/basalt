@@ -126,7 +126,7 @@ pub const User = struct {
 | `if (c) a else b`（不带捕获） | `CASE WHEN … THEN … ELSE … END`（已做）；带捕获的 `if (x) \|v\| …` 翻不了 |
 | `+ - * /`、`%`、`x.abs()`、`x.min(y)` / `x.max(y)`（两个值） | 算术（已做）；`min` / `max` 是 `LEAST` / `GREATEST`（SQLite 的两参数 `min` / `max`）；整数除是整数除；`decimal` 类型走数值文字（不经浮点） |
 | 字符串：`s.len`、`s.to_lower_ascii(a)` / `to_upper_ascii(a)`、`s.trim()` / `trim_start()` / `trim_end()` | 已做：std 里真实的方法（内存里照常跑），SQL 里 `len` 是字节数（`octet_length`，MySQL 的 `length`），大小写的分配器实参在 SQL 里不用；截取 `s[i..j]` / `s[i..]` 翻成 `substr`（SQL 按字符，只有 ASCII 时和内存里按字节切的一样，用户 2026-12-21 同意；起点、长度没用到列时在 basalt 里算好当参数）；拼接写 `fmt.alloc_print(a, $"{p.name}#{p.id}")`，SQLite / PG 是 `\|\|`、MySQL 是 `CONCAT`（插值里不能带格式），任何一段是 NULL 结果就是 NULL |
-| 时间：`d.year` / `month` / `day`（`DateTime` 还有 `hour` / `minute` / `second`）、`d.add_days(n)`、`d.to_days()` | 已做：std.core.time 的 Date / DateTime 的字段和方法；SQL 按方言的模板写（SQLite `strftime` / `date` / `julianday`，PG `EXTRACT` / 日期加整数，MySQL `YEAR()` / `DATE_ADD` / `DATEDIFF`） |
+| 时间：`d.year` / `month` / `day`（`DateTime` 还有 `hour` / `minute` / `second`）、`d.add_days(n)`、`d.to_days()`、截断 `dates.trunc(dt, .month)` / `dates.trunc_date(d, .week)`（basalt-query 的 query.dates，内存里照常算） | 已做：std.core.time 的 Date / DateTime 的字段和方法；SQL 按方言的模板写（SQLite `strftime` / `date` / `julianday`，PG `EXTRACT` / 日期加整数，MySQL `YEAR()` / `DATE_ADD` / `DATEDIFF`） |
 
 **白名单之外的一切都是编译错误**（用户 2026-12-20 定），报错带源码位置和原因，例如：
 

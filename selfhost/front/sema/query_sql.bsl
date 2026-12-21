@@ -359,6 +359,11 @@ const Cx = struct {
 
     // n 是不是 basalt-query 的 query.win 模块（import query.win; 绑的 win）
     fn is_win_module(self: *Cx, n: *ast.Node) bool {
+        return self.is_module(n, "query.win");
+    }
+
+    // n 是不是单元前缀为 prefix 的模块（import 绑的名字）
+    fn is_module(self: *Cx, n: *ast.Node, prefix: []const u8) bool {
         const name = switch (n.data) {
             .ident => |x| x,
             else => return false,
@@ -366,7 +371,7 @@ const Cx = struct {
         if (self.var_index(name) != null) return false;
         const s = lookup(self.b.x.c, name, self.b.at(n.span)) ?? return false;
         if (s.kind != .module or s.unit == no_unit) return false;
-        return self.b.x.c.w.prog.units.items[s.unit].prefix == "query.win";
+        return self.b.x.c.w.prog.units.items[s.unit].prefix == prefix;
     }
 
     fn is_win_call(self: *Cx, c: ast.Call) bool {
@@ -581,6 +586,20 @@ const Cx = struct {
             },
             .call => |c| {
                 if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
+                // query.dates 的 trunc(d, .month) / trunc_date(d, .week)：日期截断（单位是字面量）
+                if (c.callee.data == .field and c.args.len == 2 and (c.callee.data.field.name == "trunc" or c.callee.data.field.name == "trunc_date") and self.is_module(c.callee.data.field.base, "query.dates")) {
+                    code_index.index_callee(self.b, c.callee);
+                    const unit = switch (c.args[1].data) {
+                        .enum_lit => |u| u,
+                        else => {
+                            self.bad(c.args[1].span, "the unit is a literal: .year, .quarter, .month, .week, .day (or .hour for a DateTime)");
+                            return 0;
+                        },
+                    };
+                    const date_only = c.callee.data.field.name == "trunc_date";
+                    const a = self.ser(c.args[0]);
+                    return self.call_node(fmt.alloc_print(self.al(), $"{if (date_only) "trunc_" else "ts_trunc_"}{unit}"), a, a);
+                }
                 // fmt.alloc_print(a, $"{p.name}#{p.id}")：拼接（SQLite / PG 的 ||，MySQL 的 CONCAT）；插值里不能带格式（{x:02} 这些）
                 if (c.callee.data == .field and c.callee.data.field.name == "alloc_print" and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == "fmt" and c.args.len == 2 and c.args[1].data == .istring) {
                     var acc: ?u32 = null;
