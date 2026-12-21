@@ -618,6 +618,33 @@ const Cx = struct {
                 }
                 return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))});
             },
+            .istring => |parts| { // $"用户 {u.name}，{u.age} 岁"：文字和洞（转成文本）一段段拼起来
+                var acc: ?u32 = null;
+                for part in parts {
+                    if (part.text.len != 0) {
+                        const t = self.push_node("text", &.{self.item("s", self.str(part.text))});
+                        acc = if (acc) |x| self.call_node("concat", x, t) else t;
+                    }
+                    if (part.expr) |e| {
+                        if (part.spec.len != 0) {
+                            self.bad(part.span, "a format spec ({x:…}) in a query's text template");
+                            return 0;
+                        }
+                        const v = self.ser(e);
+                        const t = self.call_node("cast_text", v, v);
+                        acc = if (acc) |x| self.call_node("concat", x, t) else t;
+                    }
+                }
+                return acc ?? self.push_node("text", &.{self.item("s", self.str(""))});
+            },
+            .as_expr => |x| { // u.age as f64：CAST(… AS 各家的类型名)；整数 / 浮点 / 文本（[]const u8）/ 十进制
+                const kind = cast_kind(x.ty) ?? {
+                    self.bad(n.span, "'as' in a query converts to an integer, a float, a decimal or []const u8");
+                    return 0;
+                };
+                const v = self.ser(x.value);
+                return self.call_node(kind, v, v);
+            },
             .field => |f| {
                 if (self.group_name) |g| {
                     if (f.base.data == .ident and f.base.data.ident == g) {
@@ -970,6 +997,24 @@ fn src_of(cx: *Cx, name: []const u8) ?*ast.Node {
     return null;
 }
 
+// 查询里 x as T 的 T：整数 → cast_int、浮点 → cast_float、十进制 → cast_decimal、[]const u8 → cast_text；别的给 null
+fn cast_kind(t: *ast.Node) ?[]const u8 {
+    switch (t.data) {
+        .ident => |nm| {
+            if (nm == "f64" or nm == "f32") return "cast_float";
+            if (nm == "d64" or nm == "d128" or nm == "d256" or nm == "d512") return "cast_decimal";
+            const ints = [_][]const u8{ "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize" };
+            if (ints[0..].contains(nm)) return "cast_int";
+            return null;
+        },
+        .slice_type => |sl| {
+            if (sl.elem.data == .ident and sl.elem.data.ident == "u8") return "cast_text";
+            return null;
+        },
+        else => return null,
+    }
+}
+
 // (from p in u.posts … select 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
 fn scalar_query(c: ast.Call) ?*ast.Node {
     if (c.callee.data != .field) return null;
@@ -1023,6 +1068,7 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             return p;
         },
         .field => return nav_stand_in(cx, v) ?? v,
+        .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
         .binary => |x| { // u.company.name ?? "-"：两边各自换
             const l = select_stand_in(cx, x.lhs);
             const r = select_stand_in(cx, x.rhs);
