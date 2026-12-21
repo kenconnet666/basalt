@@ -32,6 +32,9 @@ fn uses() void {
     const e = from p in people join q in plain on p.id equals q select p; // #error(S002): a join on a SQL source takes another SQL source
     // ?? / if / % / 字符串和数的方法翻得了（basalt-query 的真库测试）；带捕获的 if 翻不了
     const g = from p in people where (if (p.age) |v| v > 3 else false) select p; // #error(S002): this can't be translated to SQL
+    // 嵌套投影是另一条查询：条件里不能读外层的行
+    const h = from p in people select .{ .kids = from k in p.kids where k.name == p.name select k.id }; // #error(S002): a nested projection runs as its own query and can't read the outer row's 'p'
+    _ = h;
     _ = g;
     _ = a;
     _ = b;

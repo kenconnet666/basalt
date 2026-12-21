@@ -45,6 +45,7 @@ const Cx = struct {
     subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
+    in_nested: bool = false, // 正在序列化嵌套投影的 where / orderby / select：外层的范围变量不在那条子查询里
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
 
     fn al(self: *Cx) mem.Allocator {
@@ -513,6 +514,10 @@ const Cx = struct {
         switch (n.data) {
             .ident => |name| {
                 self.note_var_use(n, name);
+                if (self.in_nested and self.vars.items.contains(name)) {
+                    rep(self.b, "S002", n.span, $"a nested projection runs as its own query and can't read the outer row's '{name}': filter the outer query, or select the value next to the list");
+                    self.failed = true;
+                }
                 return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))});
             },
             .field => |f| {
@@ -885,6 +890,8 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
         index_local_at(b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(cx.al(), $"{c0.name}: {tname(b, t)}") else c0.name);
     }
     const owner = cx.ser(src.data.field.base);
+    cx.in_nested = true;
+    defer cx.in_nested = false;
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
     for *c, i in nq.clauses, [0..) {

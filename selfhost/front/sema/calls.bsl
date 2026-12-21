@@ -867,6 +867,10 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     for v in vars.items {
         const bound_v = env.get(v);
         if (bound_v == null) {
+            for c0 in checked { // 推不出来是因为实参本身报过错（比如翻不成 SQL 的查询）：不再跟一个 S026
+                const c = c0 ?? continue;
+                if (types.has_error(c.ty)) return null;
+            }
             var who: []const u8 = v;
             for p in f.params {
                 var mine: RawList([]const u8) = .{};
