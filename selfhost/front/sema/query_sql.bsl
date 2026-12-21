@@ -581,6 +581,7 @@ const Cx = struct {
                 .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
                 .null_lit => return self.push_node("null_", &.{}),
                 .float_lit => return self.param(self.as_f64(n)), // 1.5：当参数，类型给成 f64（字面量自己推不出来）
+                .enum_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}), // .published：枚举列存成员名的文本（basalt-query 的 value_of），和名字比
                 .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）；-1.5 同上
                     if (x.op == .minus and x.operand.data == .int_lit) {
                         const lit = self.mk(.{ .int_lit = x.operand.data.int_lit });

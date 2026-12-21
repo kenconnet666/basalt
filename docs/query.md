@@ -110,6 +110,7 @@ pub const User = struct {
 | `(from p in u.posts orderby p.id descending select p.title).first()` / `.at(1)` | 标量子查询：`(SELECT 值 … ORDER BY … LIMIT 1 OFFSET i)`，`?T`（没有行是 null），select、where 里都能用；`i` 是整数字面量（2026-12-21） |
 | `u.latest_post.title`（`one_of_many(Post, .{ .to, .order_by, .descending })`） | 一对多里排序取第一行当一对一：LEFT JOIN，ON 里“主键 = (SELECT 主键 … ORDER BY … LIMIT 1)”（2026-12-21，basalt-query 的关系） |
 | `from t in (from p in posts orderby p.id select …).take(2) …` | 查询上返回同类的方法（`take` / `skip` / `distinct_rows` / `with_deleted`……）的结果也能当源：派生表里的 take 在外层排序之前生效（2026-12-21） |
+| `d.status == .published`（枚举字面量） | 成员名的文本（basalt-query 把枚举列存成成员名；2026-12-21） |
 | select 里套着的对象 `.stats = .{ .posts = …, .max = … }` | 按叶子拆成一列一列，解码时按 `#is_anon` 拼回（2026-12-21）；嵌套投影要写在最外层 |
 
 - **同一个一对多导航上的几个聚合**，翻译器合成**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(amount) … GROUP BY user_id)`，不发一串相关子查询（easy-query-ts 的 `groupJoin`，由翻译器自动选，用户不用写）。
