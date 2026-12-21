@@ -39,9 +39,15 @@ const Cx = struct {
         return self.b.al();
     }
 
+    // 合成出来的节点（字段、枚举字面量、字面量的字段名）的位置：查询开头的零长度位置。用整条查询的位置的话，LSP 的索引会把它们
+    // 登记在查询开头（from 的位置被标成字段），盖掉真正的 from 关键字、select 后面的名字被标成枚举成员
+    fn synth(self: *Cx) ast.Span {
+        return .{ .begin = self.span.begin, .end = self.span.begin };
+    }
+
     fn mk(self: *Cx, d: ast.Data) *ast.Node {
         const n = mem.create(self.al(), ast.Node);
-        n.* = .{ .span = self.span, .data = d };
+        n.* = .{ .span = self.synth(), .data = d };
         return n;
     }
 
@@ -50,7 +56,7 @@ const Cx = struct {
     }
 
     fn field(self: *Cx, base: *ast.Node, name: []const u8) *ast.Node {
-        return self.mk(.{ .field = .{ .base = base, .name = name, .name_span = self.span } });
+        return self.mk(.{ .field = .{ .base = base, .name = name, .name_span = self.synth() } });
     }
 
     fn enum_of(self: *Cx, name: []const u8) *ast.Node {
@@ -74,7 +80,7 @@ const Cx = struct {
     }
 
     fn item(self: *Cx, name: []const u8, value: *ast.Node) ast.InitItem {
-        return .{ .name, .name_span = self.span, .value };
+        return .{ .name, .name_span = self.synth(), .value };
     }
 
     fn anon(self: *Cx, items: []const ast.InitItem) *ast.Node {
@@ -145,6 +151,7 @@ const Cx = struct {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
                     if (bt.data.struct_.field_index(f.name)) |i| {
+                        member_use(self.b, f.name_span, bt, f.name, false); // 用户写的 p.age：字段名登记给 LSP（着色、跳转、悬停）
                         const ft = bt.data.struct_.fields.items[i].ty;
                         return if (ft.data == .optional) ft.data.optional else ft;
                     }

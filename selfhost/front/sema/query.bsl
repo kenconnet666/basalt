@@ -701,15 +701,18 @@ fn phase_order(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *h
     var recs_t: ?*Type = null;
     var names: RawList([]const u8) = .{};
     var spans: RawList(ast.Span) = .{};
+    var nullable: RawList(bool) = .{}; // 和 names 一一对应：这个范围变量是不是 left join 的（过了分界要还原 query_nullable）
     var r = QueryRun{ .q, .all = cx.all, .inner = inner, .tail = |body, run| => {
         var types_l = List(*Type).init(b.al());
         var vals = List(*hir.Expr).init(b.al());
         names.items = names.items[0..0];
         spans.items = spans.items[0..0];
+        nullable.items = nullable.items[0..0];
         for l in run.vars.items { // 收进记录就是用到了（只在 orderby 的键里用的也不报 S103）
             l.used = true;
             names.push(b.al(), l.name);
             spans.push(b.al(), .{ .begin = l.span.begin, .end = l.span.end });
+            nullable.push(b.al(), l.query_nullable);
             types_l.push(l.ty);
             vals.push(local_ref(b, l, s));
         }
@@ -721,10 +724,14 @@ fn phase_order(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *h
             vals.deinit();
             return;
         }
-        const rl = hidden_local(b, "__records", rt, s);
-        rl.is_mut = true;
-        recs = rl;
-        cx.pre.stmts.push(b.al(), var_stmt(b, s, rl, empty_init(b, rt, s))); // 在整个查询前面（出错跳出也放得掉）
+        // 这一步会被展开不止一遍（left join 配上的循环里一遍、没配上时再一遍）：记录表只建一个，都往里放
+        if (recs == null) {
+            const fresh = hidden_local(b, "__records", rt, s);
+            fresh.is_mut = true;
+            recs = fresh;
+            cx.pre.stmts.push(b.al(), var_stmt(b, s, fresh, empty_init(b, rt, s))); // 在整个查询前面（出错跳出也放得掉）
+        }
+        const rl = recs.!;
         query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice() }) }, s), s);
     } };
     for v in vars { r.vars.push(b.al(), v); }
@@ -750,6 +757,7 @@ fn phase_order(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *h
             const ft = rec_t.!.data.struct_.fields.items[k].ty;
             const l = declare_query_var(b, nm, spans.items[k], ft);
             l.used = true; // 编译器重新绑的（用户写的那个已经查过）
+            l.query_nullable = nullable.items[k]; // left join 的变量过了分界还是“取字段遇 null 整个是 null”
             il.body.stmts.push(b.al(), var_stmt(b, s, l, mk(b, ft, s, .{ .field = .{ .base = rec, .index = k as u32 } })));
             rebound.push(l);
         }
@@ -764,6 +772,7 @@ fn phase_order(cx: *Phases, start: usize, brk: usize, out: *hir.Block, after: *h
     }
     spans.deinit(b.al());
     names.deinit(b.al());
+    nullable.deinit(b.al());
 }
 
 // group 值 by 键 into g：前一段把（键，值）收进 Grouping(K, V)，再一组组（g 是 Group(K, V)）接着查
