@@ -37,6 +37,7 @@ const Cx = struct {
     group_vars: usize = 1,
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
+    group_fields: RawList([]const u8) = .{}, // 多列的键（group p by .{ .a = …, .b = … }）：各列的名字（g.key.a 按它找第几列）
     group_decl: ast.Span = .{}, // into g 里 g 写在哪（g 的用处登记给 LSP 时指过去）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
@@ -596,14 +597,17 @@ const Cx = struct {
                 .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
                 .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
                 .null_lit => return self.push_node("null_", &.{}),
-                .float_lit => return self.param(self.as_f64(n)), // 1.5：当参数，类型给成 f64（字面量自己推不出来）
+                .float_lit => |t| return self.push_node("float_lit", &.{self.item("f", self.mk(.{ .float_lit = t }))}), // 1.5：字面量直接写进 SQL（GROUP BY 和 SELECT 里的同一个式子文本一样）
                 .enum_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}), // .published：枚举列存成员名的文本（basalt-query 的 value_of），和名字比
                 .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）；-1.5 同上
                     if (x.op == .minus and x.operand.data == .int_lit) {
                         const lit = self.mk(.{ .int_lit = x.operand.data.int_lit });
                         return self.push_node("int", &.{self.item("n", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
                     }
-                    if (x.op == .minus and x.operand.data == .float_lit) return self.param(self.as_f64(n));
+                    if (x.op == .minus and x.operand.data == .float_lit) {
+                        const lit = self.mk(.{ .float_lit = x.operand.data.float_lit });
+                        return self.push_node("float_lit", &.{self.item("f", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
+                    }
                     return self.param(n);
                 },
                 else => return self.param(n),
@@ -647,9 +651,23 @@ const Cx = struct {
             },
             .field => |f| {
                 if (self.group_name) |g| {
+                    // g.key.a：多列的键里的一列（n = 第几列 + 1）
+                    if (f.base.data == .field and f.base.data.field.name == "key" and f.base.data.field.base.data == .ident and f.base.data.field.base.data.ident == g) {
+                        for nm, i in self.group_fields.items, [0..) {
+                            if (nm == f.name) return self.push_node("group_key", &.{self.item("n", self.int(i + 1))});
+                        }
+                        self.bad(n.span, "the group key has no such column");
+                        return 0;
+                    }
                     if (f.base.data == .ident and f.base.data.ident == g) {
                         self.note_group_use(f.base, f.name, f.name_span);
-                        if (f.name == "key") return self.push_node("group_key", &.{});
+                        if (f.name == "key") {
+                            if (self.group_fields.items.len != 0) {
+                                self.bad(n.span, "a key of several columns is read a column at a time: g.key.name");
+                                return 0;
+                            }
+                            return self.push_node("group_key", &.{});
+                        }
                         self.bad(n.span, "after 'group … into g' take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
                         return 0;
                     }
@@ -1382,6 +1400,8 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var havings = RawList(u32){}; // group 以后的 where
     var group_key: ?*ast.Node = null; // group … by 键：键的表达式（分组前的范围变量上）
     var group_node: u32 = 0; // 键的节点号 + 1
+    var group_keys = RawList(u32){}; // 多列的键：各列的节点号
+    var group_mode: ?[]const u8 = null; // rollup / cube
     var group_names = RawList([]const u8){}; // 分组前的范围变量名
     for *c, i in q.clauses, [0..) {
         if (i == 0) continue;
@@ -1404,7 +1424,33 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     continue;
                 }
                 group_key = c.key_l.!;
-                group_node = cx.ser(c.key_l.!) + 1;
+                // grouping.rollup(.{ … }) / cube(.{ … })：小计、总计（GROUP BY ROLLUP / CUBE）；键是 .{ … } 时一列一列分组
+                var kx = c.key_l.!;
+                if (kx.data == .call and kx.data.call.args.len == 1 and kx.data.call.callee.data == .field and cx.is_module(kx.data.call.callee.data.field.base, "query.grouping")) {
+                    const how = kx.data.call.callee.data.field.name;
+                    if (how != "rollup" and how != "cube") {
+                        rep(b, "S002", kx.span, $"query.grouping has rollup(.{{ … }}) and cube(.{{ … }})");
+                        cx.failed = true;
+                        continue;
+                    }
+                    group_mode = how;
+                    code_index.index_callee(b, kx.data.call.callee);
+                    kx = kx.data.call.args[0];
+                    if (kx.data != .anon_init) {
+                        rep(b, "S002", kx.span, $"rollup / cube take the key columns as .{{ .a = …, .b = … }}");
+                        cx.failed = true;
+                        continue;
+                    }
+                }
+                if (kx.data == .anon_init) {
+                    for it in kx.data.anon_init {
+                        group_keys.push(cx.al(), cx.ser(it.value));
+                        cx.group_fields.push(cx.al(), it.name);
+                    }
+                    group_node = group_keys.items[0] + 1;
+                } else {
+                    group_node = cx.ser(kx) + 1;
+                }
                 cx.group_name = c.name;
                 cx.group_decl = c.name_span;
                 cx.group_vars = cx.vars.items.len;
@@ -1513,6 +1559,8 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (cx.windows.items.len != 0) tree_items.push(cx.al(), cx.item("windows", cx.addr(cx.anon(cx.windows.to_owned_slice(cx.al())))));
     if (group_node != 0) {
         tree_items.push(cx.al(), cx.item("group", cx.int(group_node)));
+        if (group_keys.items.len != 0) tree_items.push(cx.al(), cx.item("group_keys", index_list(&cx, group_keys.to_owned_slice(cx.al()))));
+        if (group_mode) |m| tree_items.push(cx.al(), cx.item("group_mode", cx.enum_of(m)));
         tree_items.push(cx.al(), cx.item("having", index_list(&cx, havings.to_owned_slice(cx.al()))));
     }
     tree_items.push(cx.al(), cx.item("wheres", index_list(&cx, wheres.to_owned_slice(cx.al()))));

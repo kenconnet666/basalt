@@ -1,11 +1,11 @@
 // 查询在“SQL 数据源”上（类型带 Entity 和 run_query）：不展开成循环，where / orderby / select 翻成节点树字面量、外面的变量按参数交给 run_query；
 // 结果类型从 select 推（这里是匿名结构体）。数据源在这里是个桩：只数节点、记参数，真正的翻译在 basalt-query
-// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1 | float params=2 v=2 -3
+// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1 | float params=0 lits=2.5 -3.5
 import std.io;
 
-const Kind = enum { var_, field, int, text, boolean, null_, param, bin, not, is_null, is_not_null, contains, starts_with, ends_with, exists, count };
+const Kind = enum { var_, field, int, float_lit, text, boolean, null_, param, bin, not, is_null, is_not_null, contains, starts_with, ends_with, exists, count };
 const Op = enum { eq, ne, lt, le, gt, ge, and_, or_, add, sub, mul, div };
-const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", op: Op = .eq };
+const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, f: f64 = 0, s: []const u8 = "", op: Op = .eq };
 const OrderTerm = struct { node: u32, desc: bool = false };
 const Tree = struct { nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const OrderTerm, select: []const u32 };
 
@@ -47,7 +47,15 @@ pub fn main() void {
         if (n.kind == .exists) exists += 1;
     }
     io.print($"nodes={q2.tree.nodes.len} exists={exists} | ");
-    // 浮点字面量当参数，类型给成 f64（字面量自己推不出来）；负的同样
+    // 浮点字面量是 float_lit 节点（直接写进 SQL，不当参数）；负的同样
     const q3 = from p in people where p.id > 2.5 and p.id > -3.5 select p;
-    io.println($"float params={q3.params.len} v={q3.params[0]} {q3.params[1]}");
+    io.print($"float params={q3.params.len} lits=");
+    var sep = false;
+    for nd in q3.tree.nodes {
+        if (nd.kind != .float_lit) continue;
+        if (sep) io.print(" ");
+        io.print($"{nd.f}");
+        sep = true;
+    }
+    io.println("");
 }

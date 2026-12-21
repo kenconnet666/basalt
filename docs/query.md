@@ -110,6 +110,9 @@ pub const User = struct {
 | `(from p in u.posts orderby p.id descending select p.title).first()` / `.at(1)` | 标量子查询：`(SELECT 值 … ORDER BY … LIMIT 1 OFFSET i)`，`?T`（没有行是 null），select、where 里都能用；`i` 是整数字面量（2026-12-21） |
 | `u.latest_post.title`（`one_of_many(Post, .{ .to, .order_by, .descending })`） | 一对多里排序取第一行当一对一：LEFT JOIN，ON 里“主键 = (SELECT 主键 … ORDER BY … LIMIT 1)”（2026-12-21，basalt-query 的关系） |
 | `from t in (from p in posts orderby p.id select …).take(2) …` | 查询上返回同类的方法（`take` / `skip` / `distinct_rows` / `with_deleted`……）的结果也能当源：派生表里的 take 在外层排序之前生效（2026-12-21） |
+| `group p by .{ .u = p.user_id, .big = p.amount > 100.0 } into g` | 多列的键：一列一列 GROUP BY，`g.key.u` 取那一列（2026-12-21） |
+| `group p by grouping.rollup(.{ … }) into g` / `grouping.cube(…)` | 小计、总计（basalt-query 的 query.grouping）：`g.key` 的每一列都是可空的；PG `ROLLUP(…)` / `CUBE(…)`、MySQL `… WITH ROLLUP`（没有 CUBE）、SQLite 都没有（2026-12-21） |
+| 数、布尔的字面量（`> 100.0`、`== 1`、`true`） | 直接写进 SQL 文本（不当参数）：GROUP BY 和 SELECT 里同一个式子文本才一样（2026-12-21） |
 | `p.settings.tags[0]`（JSON 列里数组的元素） | 下标是整数字面量，接在 JSON 路径后面（SQLite / MySQL `$.tags[0]`、PG `#>> '{tags,0}'`）；`p.settings.tags.count()` 在 select 里也行（2026-12-21） |
 | `u.age as f64` / `as i64` / `as d64` / `as []const u8` | `CAST(… AS 各家的类型名)`（2026-12-21；SQLite REAL / INTEGER / NUMERIC / TEXT，PG double precision / bigint / numeric / text，MySQL DOUBLE / SIGNED / DECIMAL(38, 10) / CHAR） |
 | `$"用户 {u.name}，{u.age} 岁"`（文字模板） | 文字和洞（`CAST(… AS 文本)`）一段段拼起来（2026-12-21）；洞里不能写格式 `{x:…}` |
