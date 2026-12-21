@@ -1565,6 +1565,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         }
         return bit_read(b, base, b.tt().bool_t, #ctz(et.members.items[i].value as u128) as u32, true, span);
     }
+    if (t.named() != null) named_ready(b.x.c.w, t); // 编译期求值在声明还没全解析完时就查函数体：用到的类型先解析完（字段才都在）
     switch (t.data) {
         .union_ => |ut| { // s.circle：读载荷，debug 档先查标签
             if (ut.variant_index(name)) |i| {
