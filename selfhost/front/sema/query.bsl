@@ -368,11 +368,23 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
     return st(b, n.span, .{ .while_ = all });
 }
 
+// e 是不是一条 SQL 源上的查询（它自己的 from 是 SQL 源）：只有这样才把它当外层查询的数据源（内存里的查询照旧展开成循环）
+fn is_sql_query(b: *Body, e: *ast.Node) bool {
+    const iq = e.data.query;
+    if (iq.clauses.len == 0 or iq.clauses[0].kind != .from) return false;
+    const src = iq.clauses[0].expr ?? return false;
+    if (src.data == .query) return is_sql_query(b, src);
+    if (src.data != .ident and src.data != .field) return false;
+    const t = check(b, src, null).ty;
+    return !is_err(t) and is_sql_source(b, t);
+}
+
 // 查询当值：collect list(a) / set(a) / group … collect map(a)，或者聚合；没有 into 的是惰性的序列
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (q.clauses.len != 0 and q.clauses[0].kind == .from) { // 数据源是 SQL 的（带 Entity 和 run_query）：不展开成循环，翻成节点树（query_sql.bsl）
         if (q.clauses[0].expr) |e| {
-            if (e.data == .ident or e.data == .field) {
+            // from t in (from p in posts select …)：内层查询的值（basalt-query 的 Query）也带 Entity 和 run_query，当派生表
+            if (e.data == .ident or e.data == .field or (e.data == .query and is_sql_query(b, e))) {
                 const t = check(b, e, null).ty;
                 if (!is_err(t) and is_sql_source(b, t)) return query_sql(b, n, q);
             }
