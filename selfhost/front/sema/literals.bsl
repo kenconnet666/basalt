@@ -165,6 +165,12 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         const i = si.field_index(it.name);
         if (i == null) {
             rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
+            if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支、占位实例里猜错的类型：值照样试查，字段名暂定登记
+                shadow_expr(b, value);
+                code_index.set_tentative(b.x.c, true);
+                code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"), .field, .{});
+                code_index.set_tentative(b.x.c, false);
+            }
             continue;
         }
         member_use(b, it.name_span, t, it.name, value.data == .ident and value.span.begin == it.name_span.begin);

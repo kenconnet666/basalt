@@ -430,7 +430,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
     })));
     // 替身：源.rel("posts").nest(|p| => nsel)
     const cap = mem.create(cx.al(), ast.Capture);
-    cap.* = .{ .name = c0.name, .span = c0.name_span };
+    cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
     const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = nsel } });
     const rel_call = cx.call(cx.field(cx.src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
     return cx.call(cx.field(rel_call, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
@@ -607,7 +607,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var lparams = RawList(ast.LambdaParam){};
     for nm, i in cx.vars.items, [0..) {
         const cap = mem.create(cx.al(), ast.Capture);
-        cap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span) };
+        cap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span), .quiet = true }; // 范围变量：只用在 on / group 里也算用了
         lparams.push(cx.al(), .{ .pattern = cap });
     }
     const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = body } });
@@ -638,7 +638,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         var gparams = RawList(ast.LambdaParam){};
         for nm, i in gnames, [0..) {
             const gcap = mem.create(cx.al(), ast.Capture);
-            gcap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span) };
+            gcap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span), .quiet = true };
             gparams.push(cx.al(), .{ .pattern = gcap });
         }
         const klam = cx.mk(.{ .lambda = .{ .params = gparams.to_owned_slice(cx.al()), .body = gk } });

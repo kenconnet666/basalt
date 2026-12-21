@@ -661,7 +661,7 @@ const Builder = struct {
             // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
             for dll in ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) {
                 const to = io.path.sibling(al, exe, dll);
-                if (io.exists(io.blocking(), to)) continue;
+                if (cache_entry_ok(to)) continue; // 拷过了（断电留下的全 0 的重拷）
                 const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, self.tc.clang, dll)) catch {
                     io.eprintln($"error: can't read {dll} from the toolchain");
                     return .failed;
@@ -1032,7 +1032,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
-    if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
+    if (!opts.emit_llvm and !fresh and cache_entry_ok(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
@@ -1354,6 +1354,22 @@ fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt: []c
 }
 
 // 目标文件旁边写一份 IR（x.o → x.ll）
+// 缓存里的目标文件能不能用：在、不是空的、开头不全是 0。写缓存是先写临时文件再改名（io.write_atomic），但改名前没刷盘：
+// 断电时改名先落了盘、数据没落，留下一个长度对、内容全是 0 的文件，命中缓存就一直链接失败（2026-12-21 重启以后 4000 多个）。
+// 每个都刷盘太慢（每个几毫秒），改成用的时候读开头 16 个字节核对，坏的删掉当没命中、重新编
+fn cache_entry_ok(path: []const u8) bool {
+    const fs = io.blocking();
+    const f = fs.open(path, .{ .read = true }) catch return false;
+    var head: [16]u8 = undefined;
+    const n = f.read(fs, &head) catch 0;
+    f.close(fs);
+    for b in head[0..n] {
+        if (b != 0) return true;
+    }
+    fs.delete(path) catch {};
+    return false;
+}
+
 fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []const u8) void {
     const name = fmt.alloc_print(a, $"{obj[0 .. ^2]}.ll");
     const ll = c.dupe_z(a, name);
@@ -1801,7 +1817,7 @@ fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, 
     }
     const dir = fmt.alloc_print(al, $"{cache_root}/preload");
     const obj = fmt.alloc_print(al, $"{dir}/{t.name()}-{sym}.o");
-    if (io.exists(io.blocking(), obj)) return obj;
+    if (cache_entry_ok(obj)) return obj;
     io.blocking().make_path(dir) catch {};
     const src = fmt.alloc_print(al, $"{dir}/{t.name()}-{sym}.c");
     io.write_file(io.blocking(), src, fmt.alloc_print(al, $"extern char {sym};\nchar *bs_preload_{sym} = &{sym};\n")) catch {

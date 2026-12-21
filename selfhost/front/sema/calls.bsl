@@ -1088,7 +1088,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         if (cap.by_ref) rep(b, "S005", cap.span, $"a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')");
         const l = mem.create(b.al(), hir.Local);
         const pname = if (cap.destructure) fmt.alloc_print(b.al(), $"__arg{i}") else cap.name;
-        l.* = .{ .name = pname, .ty = t, .span = b.at(cap.span), .is_param = true, .hidden = cap.destructure, .param_index = ps.items.len as u32 };
+        l.* = .{ .name = pname, .ty = t, .span = b.at(cap.span), .is_param = true, .hidden = cap.destructure, .param_index = ps.items.len as u32, .used = cap.quiet };
         if (cap.destructure) {
             patterns.push(.{ .cap, .local = l }); // |.{ .x, .y }|：体的开头拆
         } else if (cap.name != "_") {

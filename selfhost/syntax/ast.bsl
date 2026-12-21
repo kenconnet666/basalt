@@ -59,6 +59,7 @@ pub const Capture = struct {
     destructure: bool = false,
     positional: bool = false,
     fields: []PatField = &.{},
+    quiet: bool = false, // 编译器合成的（SQL 查询的范围变量当 lambda 的参数）：这个 lambda 里没用到不报 S103（用在 on、group 这些别的子句里）
 };
 
 pub const LambdaParam = struct {
