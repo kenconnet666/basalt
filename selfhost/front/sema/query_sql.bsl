@@ -886,6 +886,7 @@ const Cx = struct {
                                 target = r.target;
                             } else if (bt.data == .struct_) { // 不是关系、是结构体的字段：JSON 列里的数组（o.body.items.any(|i| => …)），lambda 的参数是数组的元素
                                 if (bt.data.struct_.field_index(rel.name)) |fi| {
+                                    member_use(self.b, rel.name_span, bt, rel.name, false); // 字段名登记给 LSP（跳转、悬停、着色）
                                     var ft = bt.data.struct_.fields.items[fi].ty;
                                     if (ft.data == .optional) ft = ft.data.optional;
                                     if (ft.data == .slice and ft.data.slice.elem.data == .struct_) target = ft.data.slice.elem;
