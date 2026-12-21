@@ -145,7 +145,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 rep(b, "S005", n.span, $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)");
                 return error_expr(b, n.span);
             }
-            const t = local_type(b.ctx(), n, f.display, f.symbol, f.decl.name_span); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
+            const t = local_type(b.ctx(), n, f.display, f.symbol, f.decl.name_span, f.owner); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
             if (b.x.c.w.opts.index != null and in_placeholder(b)) force_type_members(b.x.c.w, t); // LSP 的占位实例：返回的类型里没人用的方法也查（着色、悬停、跳转）
             return type_value(b, t, n.span);
         },

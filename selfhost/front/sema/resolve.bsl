@@ -412,7 +412,8 @@ pub fn settle_pending(w: *World) void {
 // 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
 // symbol 是 C 里的名字（带着所在的函数，不和别处的重名）；泛型 / 类型函数的实例里带着实例的绑定（字段能写 T）。
 // 函数里的局部常量、局部类型它看不到（字段、方法按模块和绑定解析），要用的放到模块级
-pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span) *Type {
+// outer：套在哪个类型里（类型的成员函数造的类型：里面直接写的名字也查那个类型，Adapter 里的 Bound(Q) 能写 Session）
+pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span, outer: ?*Type) *Type {
     switch (val.data) {
         .interface_type => |ie| return new_interface(x, val, ie, display),
         .distinct_type => |base_n| return distinct_type(x, base_n, display),
@@ -421,6 +422,7 @@ pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u
             const nd = t.named().!;
             nd.name = symbol;
             nd.env = x.env;
+            nd.outer = outer;
             resolve_named(x.c, t);
             return t;
         },
@@ -744,6 +746,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // Partial(Style)：类型函数，编译期跑
             if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // Iterator(.{ .Item = u32 })
+            if (call.callee.data == .ident and type_fn_named(x, call.callee.data.ident)) return type_fn_type(x, n); // 套着的类型里的类型函数（Adapter 里的 Bound(Q)）：一样编译期跑
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },

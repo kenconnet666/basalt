@@ -1143,7 +1143,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             // const Local = struct { … };：函数里声明的类型，同局部的类型别名（不生成变量，当类型、当值用都是它）
             const f = b.func;
             const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}") else v.name;
-            const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span);
+            const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span, null);
             const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));
             return st(b, n.span, .{ .block = new_block(b, n.span) });
