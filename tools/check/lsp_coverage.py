@@ -169,6 +169,7 @@ class Lsp:
         self.p = subprocess.Popen(cmd, cwd=WORKSPACE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         self.id = 0
         self.lock = threading.Lock()  # 写管道、编号
+        self.docs_lock = threading.Lock()  # 文档的引用计数和它的 didOpen / didClose 一起（不然两个线程的开、关在线上会倒过来：服务端以为关了）
         self.cv = threading.Condition()  # 回复
         self.got = {}
         self.dead = False
@@ -233,18 +234,16 @@ class Lsp:
         return self.batch([(method, params)])[0]
 
     def open(self, uri, text):
-        with self.lock:
+        with self.docs_lock:
             self.docs[uri] += 1
-            first = self.docs[uri] == 1
-        if first:
-            self.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
+            if self.docs[uri] == 1:
+                self.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
 
     def close_doc(self, uri):
-        with self.lock:
+        with self.docs_lock:
             self.docs[uri] -= 1
-            last = self.docs[uri] == 0
-        if last:
-            self.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
+            if self.docs[uri] == 0:
+                self.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
 
     def close(self):
         try:

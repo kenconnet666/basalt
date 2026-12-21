@@ -601,7 +601,9 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
                 }
             }
         }
-        const shown = if (name.len == 0) c.span_text(parts.items[k]) else name;
+        const written = c.span_text(parts.items[k]);
+        // 依赖在 package.jsonc 里另起了名字（import query_sqlite; 那个包的模块是 query.sqlite）：写出两个名字的关系
+        const shown = if (name.len == 0) written else if (name.ends_with(written)) name else fmt.alloc_print(c.al(), $"{written} = {name}");
         ix.ref(parts.items[k], if (found) to else .{}, fmt.alloc_print(c.al(), $"module {shown}"), .module, false, false);
         name = if (name.last_index_of(".")) |dot| name[0..dot] else "";
     }

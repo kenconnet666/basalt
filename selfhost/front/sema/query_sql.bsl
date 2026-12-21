@@ -22,6 +22,10 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
 }
 
 const ExtraVar = struct { name: []const u8, idx: usize };
+// any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
+const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
+// 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
+const Relation = struct { decl: Span, target: ?*Type, shown: []const u8 };
 
 const Cx = struct {
     b: *Body,
@@ -35,6 +39,7 @@ const Cx = struct {
     group_decl: ast.Span = .{}, // into g 里 g 写在哪（g 的用处登记给 LSP 时指过去）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
+    lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
@@ -117,6 +122,11 @@ const Cx = struct {
     // LSP 才有它的着色、悬停、跳转和引用（内存路径里它是真的局部变量，自己登记）
     fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
         if (self.b.x.c.w.opts.index == null) return;
+        if (self.lambda_var(name)) |lv| {
+            const shown = if (lv.ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
+            index_local_at(self.b, n.span, lv.span, shown);
+            return;
+        }
         const decl = self.decl_span(name) ?? return;
         const ty = if ((self.var_index(name) ?? 1) == 0) self.entity else null;
         const text = if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
@@ -129,6 +139,47 @@ const Cx = struct {
         if (self.group_decl.end > self.group_decl.begin) index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query");
         const is_key = member == "key";
         index_builtin(self.b.x.c, self.b.at(member_span), if (is_key) "g.key: the group's key" else fmt.alloc_print(self.al(), $"g.{member}(…): {member} over the group"), if (is_key) .field else .method, self.b.at(member_span));
+    }
+
+    fn lambda_var(self: *Cx, name: []const u8) ?LambdaVar {
+        var i = self.lambda_vars.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.lambda_vars.items[i].name == name) return self.lambda_vars.items[i];
+        }
+        return null;
+    }
+
+    // 实体类型 t 的 relations 里叫 name 的那一项（pub const relations = comptime .{ .posts = has_many(Post, …) }）；不是关系给 null
+    fn relation_of(self: *Cx, t: *Type, name: []const u8) ?Relation {
+        const s = type_member(self.b.x.c.w, t, "relations") ?? return null;
+        const d = s.decl ?? return null;
+        if (d.data != .var_decl) return null;
+        var v = d.data.var_decl.value ?? return null;
+        if (v.data == .comptime_expr) v = v.data.comptime_expr;
+        if (v.data != .anon_init) return null;
+        const unit = s.span.unit;
+        for it in v.data.anon_init {
+            if (it.name != name) continue;
+            var target: ?*Type = null;
+            if (it.value.data == .call and it.value.data.call.args.len != 0) { // has_many(Post, …) 的 Post：在实体所在的模块里解析
+                const m = &self.b.x.c.w.mods[unit];
+                const mark = m.w.mark();
+                const rt = resolve_type(.{ .c = m }, it.value.data.call.args[0]);
+                m.w.rewind(mark);
+                if (rt.data == .struct_) target = rt;
+            }
+            const vs = it.value.span;
+            const shown = self.b.x.c.span_text(.{ .unit = unit, .begin = vs.begin, .end = vs.end });
+            return .{ .decl = .{ .unit = unit, .begin = it.name_span.begin, .end = it.name_span.end }, .target, .shown = if (shown.len > 60) shown[0..60] else shown };
+        }
+        return null;
+    }
+
+    // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
+    fn note_relation(self: *Cx, span: ast.Span, name: []const u8, r: Relation) void {
+        if (self.b.x.c.w.opts.index == null or span.end <= span.begin) return;
+        index_builtin(self.b.x.c, self.b.at(span), fmt.alloc_print(self.al(), $"relation {name} = {r.shown}"), .field, r.decl);
     }
 
     // 范围变量在 from / join 子句里写名字的位置（lambda 的参数、LSP 的跳转都指它）
@@ -178,6 +229,7 @@ const Cx = struct {
     fn chain_type(self: *Cx, n: *ast.Node) ?*Type {
         switch (n.data) {
             .ident => |name| {
+                if (self.lambda_var(name)) |lv| return lv.ty; // any / count 的 lambda 参数：关系的目标实体
                 const vi = self.var_index(name) ?? return null;
                 if (vi == 0) return self.entity;
                 if (vi <= self.join_entities.items.len) return self.join_entities.items[vi - 1]; // join 进来的变量：它的源的 Entity
@@ -191,6 +243,10 @@ const Cx = struct {
                         const ft = bt.data.struct_.fields.items[i].ty;
                         return if (ft.data == .optional) ft.data.optional else ft;
                     }
+                }
+                if (self.relation_of(bt, f.name)) |r| { // u.company.name：导航到关系的目标实体，往下接着查字段
+                    self.note_relation(f.name_span, f.name, r);
+                    return r.target;
                 }
                 if (type_member(self.b.x.c.w, bt, "relations") != null) return null;
                 self.fail(f.name_span, $"'{tname(self.b, bt)}' has no field '{f.name}'");
@@ -361,6 +417,17 @@ const Cx = struct {
                     const f = c.callee.data.field;
                     if ((f.name == "any" or f.name == "count") and f.base.data == .field and self.uses_var(f.base)) {
                         const rel = f.base.data.field;
+                        // LSP：关系名、any / count、lambda 参数和它的类型（关系的目标实体）
+                        var target: ?*Type = null;
+                        if (self.chain_type(rel.base)) |bt| {
+                            if (self.relation_of(bt, rel.name)) |r| {
+                                self.note_relation(rel.name_span, rel.name, r);
+                                target = r.target;
+                            }
+                        }
+                        if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
+                            index_builtin(self.b.x.c, self.b.at(f.name_span), if (f.name == "any") "any(|x| => condition): there is a related row that matches (EXISTS)" else "count(): how many related rows (a subquery)", .method, self.b.at(f.name_span));
+                        }
                         const owner = self.ser(rel.base);
                         const vi = self.vars.items.len;
                         var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
@@ -377,7 +444,14 @@ const Cx = struct {
                                 return 0;
                             }
                             self.vars.push(self.al(), lam.params[0].pattern.name);
+                            const cap = lam.params[0].pattern;
+                            const lv = LambdaVar{ .name = cap.name, .span = cap.span, .ty = target };
+                            self.lambda_vars.push(self.al(), lv);
+                            if (self.b.x.c.w.opts.index != null and cap.span.end > cap.span.begin) {
+                                index_local_at(self.b, cap.span, cap.span, if (target) |t| fmt.alloc_print(self.al(), $"{cap.name}: {tname(self.b, t)}") else cap.name);
+                            }
                             cond = self.ser(lam.body.!) + 1;
+                            _ = self.lambda_vars.pop();
                         } else {
                             self.vars.push(self.al(), "");
                         }
@@ -463,6 +537,19 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
     const rel = src.data.field.name;
     const vi = 4 + k;
     cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi });
+    // LSP：关系名指到实体的 relations 那一项，内层的范围变量（p）有声明、类型是关系的目标实体（p.title 的字段也能查）
+    var target: ?*Type = null;
+    if (cx.chain_type(src.data.field.base)) |bt| {
+        if (cx.relation_of(bt, rel)) |r| {
+            cx.note_relation(src.data.field.name_span, rel, r);
+            target = r.target;
+        }
+    }
+    cx.lambda_vars.push(cx.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
+    defer _ = cx.lambda_vars.pop();
+    if (b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
+        index_local_at(b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(cx.al(), $"{c0.name}: {tname(b, t)}") else c0.name);
+    }
     const owner = cx.ser(src.data.field.base);
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
