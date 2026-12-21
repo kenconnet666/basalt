@@ -1991,7 +1991,8 @@ pub fn is_constant(e: *const hir.Expr) bool {
         .opt_wrap, .const_slice => |x| is_constant(x),
         .cast => |c| switch (c.kind) {
             .int_resize => c.value.data == .int,
-            .slice_ptr, .slice_to_const => c.value.data == .str, // "…" 当 [*:0]const u8：字面量的地址链接时就定了
+            .slice_ptr, .slice_to_const => c.value.data == .str or c.value.data == .const_slice and is_constant(c.value), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
+            .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value),
             else => false,
         },
         else => false,

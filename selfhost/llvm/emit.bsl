@@ -970,6 +970,7 @@ pub const Emitter = struct {
             },
             .cast => |x| {
                 if (x.kind == .slice_ptr and x.value.data == .str) return self.string_global(x.value.data.str); // "…" 当 [*:0]const u8：字面量的地址
+                if (x.kind == .slice_ptr and x.value.data == .const_slice) return self.const_array(x.value.data.const_slice); // 编译期算出的 *const T：常量数组的地址
                 return self.constant(x.value, t);
             },
             .struct_init => |fields| {

@@ -671,9 +671,29 @@ const Interp = struct {
                 self.fail(e.span, "'#expect' only runs in tests");
                 return .undef;
             },
-            .make_iface, .iface_call => {
-                self.fail(e.span, "it calls through an interface value");
-                return .undef;
+            .make_iface => |m| { // 接口值：[指向的值, 各槽的函数…]（编译期不分虚表，调用时按槽找函数）
+                const p = self.eval(m.ptr);
+                if (self.stop()) return .undef;
+                const xs = self.cells(1 + m.slots.len);
+                xs[0] = p;
+                for f, i in m.slots, [0..) { xs[1 + i] = if (f) |fn_| .{ .func = fn_ } else .undef; }
+                return .{ .agg = xs };
+            },
+            .iface_call => |c| {
+                const iv = self.eval(c.iface);
+                if (self.stop() or !self.need(iv == .agg, iv, e.span)) return .undef;
+                const slot = c.slot as usize + 1;
+                if (slot >= iv.agg.len or iv.agg[slot] != .func) {
+                    self.fail(e.span, "it calls an interface method that has no implementation at compile time");
+                    return .undef;
+                }
+                const vals = self.cells(1 + c.args.len);
+                vals[0] = iv.agg[0];
+                for a, i in c.args, [0..) {
+                    vals[1 + i] = self.copy(self.eval(a));
+                    if (self.stop()) return .undef;
+                }
+                return self.call_vals(iv.agg[slot].func, vals, e.span);
             },
             .fn_ref => |f| return .{ .func = f },
             .call_value => |c| {
@@ -1517,6 +1537,17 @@ const Interp = struct {
             args[i] = self.copy(self.eval(a));
             if (self.stop()) return .undef;
         }
+        return self.call_vals(func, args, s);
+    }
+
+    // 实参已经求好值的调用（接口调用、内建的分配函数也走这里）
+    fn call_vals(self: *Interp, func: *hir.Function, args: []Val, s: Span) Val {
+        func.ct_called = true;
+        if (func.is_extern) {
+            self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'"));
+            return .undef;
+        }
+        if (self.mem_builtin(func, args, s)) |r| return r;
         if (!self.hooks.ensure_body(func) or func.body == null) {
             self.failf(s, fmt.alloc_print(self.a, $"'{func.display}' has no body that can run (it has errors, or it's external)"));
             return .undef;
@@ -1548,6 +1579,49 @@ const Interp = struct {
         _ = self.frames.pop();
         if (self.failed) return .undef;
         return r;
+    }
+
+    // std.core.mem 里按类型的分配函数在编译期是内建：分配器的实现是按字节的，这里的值是格子，所以直接在求值的 arena 上分配格子，
+    // 分配器参数只是个占位（接口值照样造得出来）；放掉的格子随求值的 arena 一起放（free / destroy 什么也不做）。不是这些函数给 null
+    fn mem_builtin(self: *Interp, func: *hir.Function, args: []Val, s: Span) ?Val {
+        if (!func.symbol.starts_with("std.core.mem.")) return null;
+        _ = s;
+        const name = func.decl.name;
+        if (name == "free" or name == "destroy") return .void_;
+        // 元素类型从返回类型 !*T / ![]T / ?[*]u8 取（泛型实例里类型参数已经烘进去，不在实参里）
+        const ret = if (func.ty) |ft| (if (ft.data == .function) ft.data.function.ret else null) else null;
+        if (name == "try_alloc" or name == "try_realloc") { // (a, T, n) / (a, s, n) → ![]T
+            if (ret == null or ret.!.data != .error_union or ret.!.data.error_union.payload.data != .slice or args.len < 2) return null;
+            const nv = args[args.len - 1];
+            if (nv != .int) return null;
+            const elem = ret.!.data.error_union.payload.data.slice.elem;
+            const n = nv.int as usize;
+            const xs = self.cells(n);
+            var keep: usize = 0;
+            var src: ?[*]Val = null;
+            if (name == "try_realloc" and args[1] == .slice) {
+                keep = #min(n, args[1].slice.len as usize);
+                src = args[1].slice.at;
+            }
+            for i in [0..n) { xs[i] = if (i < keep and src != null) src.![i] else self.undef_of(elem); }
+            return self.agg2(.{ .err = null }, .{ .slice = .{ .at = xs.ptr, .len = n as u64, .room = n as u64 } });
+        }
+        if (name == "try_create") { // (a, T) → !*T
+            if (ret == null or ret.!.data != .error_union or ret.!.data.error_union.payload.data != .pointer) return null;
+            const c = self.cell(self.undef_of(ret.!.data.error_union.payload.data.pointer.elem));
+            return self.agg2(.{ .err = null }, .{ .ptr = .{ .at = c as [*]Val, .len = 0, .room = 1 } });
+        }
+        if (name == "realloc_bytes") { // (a, old, len, n, elem, align) → ?[*]u8：List / RawList 扩容走这里；一个元素一个格子，elem 和 align 用不着
+            if (args.len != 6 or args[2] != .int or args[3] != .int) return null;
+            const len = args[2].int as usize;
+            const n = args[3].int as usize;
+            const xs = self.cells(n);
+            const keep = #min(n, len);
+            const src: ?[*]Val = if (args[1] == .ptr) args[1].ptr.at else if (args[1] == .slice) args[1].slice.at else null;
+            for i in [0..n) { xs[i] = if (i < keep and src != null) src.![i] else .undef; }
+            return .{ .ptr = .{ .at = xs.ptr, .len = 0, .room = n as u64 } };
+        }
+        return null;
     }
 
     // ------------------------------------------------------------ 语句
@@ -1745,7 +1819,19 @@ const Interp = struct {
             },
             .ptr => |r| {
                 if (t.data == .optional and r.at == null) return self.mk(t, s, .opt_none);
-                self.fail(s, "the result holds a pointer (only values can be kept from compile time)");
+                // 指向单个值的 *const T：值做成只有一个元素的常量数组，指针指着它（生成时是一个私有的常量全局；每个指针各拷一份，
+                // 不保持别名，所以只认 *const）；可选的指针包一层 opt_wrap
+                const pt = if (t.data == .optional) t.data.optional else t;
+                if (r.at != null and pt.data == .pointer and !pt.data.pointer.many and pt.data.pointer.is_const) {
+                    const tt = self.w.types;
+                    const elem = pt.data.pointer.elem;
+                    const arr = self.array_of(r.at.![0..1], elem, tt.array(elem, 1), s) ?? return null;
+                    const cs = self.mk(tt.slice(elem, true), s, .{ .const_slice = arr });
+                    const sp = self.mk(tt.pointer(elem, true, true, false), s, .{ .cast = .{ .kind = .slice_ptr, .value = cs } });
+                    const pc = self.mk(pt, s, .{ .cast = .{ .kind = .ptr_cast, .value = sp } });
+                    return if (t.data == .optional) self.mk(t, s, .{ .opt_wrap = pc }) else pc;
+                }
+                self.fail(s, "the result holds a pointer (only a '*const T' to one value can be kept from compile time)");
                 return null;
             },
             .agg => |items| switch (t.data) {
