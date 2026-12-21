@@ -178,7 +178,11 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
             if (has_self(mf.decl) == with_self) return call_direct(b, n, mf, null, c);
         }
         if (nd.generic_fns.get(name)) |gf| {
-            if (has_self(gf) == with_self) return generic_call(b, n, gf, nd.unit, t, c, null);
+            if (has_self(gf) == with_self) {
+                // LSP：名字先登记（实参推不出类型时 generic_call 提前返回，不会走到登记被调函数那一步）
+                if (b.x.c.w.opts.index != null) code_index.index_builtin(b.x.c, b.at(c.callee.span), fmt.alloc_print(b.al(), $"fn {nd.display}.{gf.name}"), .method, b.x.c.at_unit(nd.unit, gf.name_span));
+                return generic_call(b, n, gf, nd.unit, t, c, null);
+            }
         }
         tp = nd.outer;
     }
@@ -495,7 +499,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {
         rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}");
-        return error_expr(b, n.span);
+        return call_failed(b, n, c);
     }
     const m = &w.mods[unit];
     // 模板的绑定：所在类型实例的，加上前面已经给了的类型参数、编译期参数（mem.dupe(a, []const u8, &.{ x })：xs 的类型 []const T 知道了，
@@ -538,7 +542,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
         }
         if (p.is_comptime) {
-            fixed[i] = comptime_arg(b, ct_value(b, check(b, a, want)), a.span) ?? return error_expr(b, n.span);
+            fixed[i] = comptime_arg(b, ct_value(b, check(b, a, want)), a.span) ?? return call_failed(b, n, c);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;
         }
@@ -567,16 +571,16 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         if (!p.is_comptime) continue;
         const dv = p.value ?? {
             rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
-            return error_expr(b, n.span);
+            return call_failed(b, n, c);
         };
         const pt = resolve_type(tpl, p.ty);
-        if (is_err(pt)) return error_expr(b, n.span);
-        const e = param_default(tpl, pt, dv) ?? return error_expr(b, n.span);
-        fixed[i] = comptime_arg(b, e, dv.span) ?? return error_expr(b, n.span);
+        if (is_err(pt)) return call_failed(b, n, c);
+        const e = param_default(tpl, pt, dv) ?? return call_failed(b, n, c);
+        fixed[i] = comptime_arg(b, e, dv.span) ?? return call_failed(b, n, c);
         tpl_env.put(b.al(), p.name, fixed[i].!);
     }
-    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return error_expr(b, n.span);
-    const sig = inst.ty ?? return error_expr(b, n.span);
+    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return call_failed(b, n, c);
+    const sig = inst.ty ?? return call_failed(b, n, c);
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);
     if (wants_paste(b, inst)) {
         var pre = List(?*hir.Expr).init(b.al());
@@ -597,11 +601,11 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             args.push(expr(b, c.args[i - first], pt));
         } else if (p.value != null) {
             const d = call_default(b, inst, rt, i, n.span);
-            if (d == null) return error_expr(b, n.span); // 默认值报过错
+            if (d == null) return call_failed(b, n, c); // 默认值报过错
             args.push(d);
         } else {
             rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
-            return error_expr(b, n.span);
+            return call_failed(b, n, c);
         }
         rt += 1;
     }
@@ -943,6 +947,7 @@ pub fn outer_local(b: *Body, name: []const u8, span: ast.Span) ?*hir.Expr {
 // l 在 b 这一段里怎么拿：自己的就是它，外层的经上下文（捕获一律取地址，改了外面看得见）
 pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (owns(b, l) or b.frame == null) return local_ref(b, l, span);
+    code_index.index_captured(b, span, l); // 经上下文拿的：结果不是 .local，登记时认不出，这里按原来的变量登记
     const fr = b.frame.!;
     const ctx = fr.ctx;
     if (ctx == null) {
@@ -975,6 +980,21 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
 // lambda 里要拆的参数（|.{ .x, .y }|）：参数是一个隐藏的局部变量，体的开头拆
 const ParamPattern = struct { cap: *ast.Capture, local: *hir.Local };
 
+// 不知道函数类型的 lambda（调用出错了、占位实例里猜的类型参数）：LSP 时照样试查体——参数当捕获声明（写了类型的按写的），
+// 体里用到的外层局部变量、字段、函数照常登记；不开索引时什么都不做
+fn lambda_untyped(b: *Body, n: *ast.Node, lam: ast.Lambda) *hir.Expr {
+    const body = lam.body ?? return error_expr(b, n.span);
+    if (b.x.c.w.opts.index == null or b.func == null) return error_expr(b, n.span);
+    const caps = mem.alloc(b.al(), ast.Capture, lam.params.len);
+    const cap_types = mem.alloc(b.al(), ?*Type, lam.params.len);
+    for p, i in lam.params, [0..) {
+        caps[i] = p.pattern.*;
+        cap_types[i] = if (p.ty) |t| resolve_type(b.ctx(), t) else null;
+    }
+    shadow_loop_typed(b, body, caps, cap_types);
+    return error_expr(b, n.span);
+}
+
 // |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
 pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.Expr {
     return lambda_with(b, n, lam, expected0, null, null);
@@ -985,10 +1005,10 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     const found_expected = expected0;
     if (found_expected == null) {
         rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
-        return error_expr(b, n.span);
+        return lambda_untyped(b, n, lam);
     }
     var expected = found_expected;
-    if (is_err(expected)) return error_expr(b, n.span);
+    if (is_err(expected)) return lambda_untyped(b, n, lam);
     if (expected.data == .optional) expected = expected.data.optional; // ?Fn(…)：按 Fn 查、调用方再包上
     const tt = b.tt();
     var sig: ?*Type = null;
@@ -1002,7 +1022,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     const s = sig;
     if (s == null) {
         rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
-        return error_expr(b, n.span);
+        return lambda_untyped(b, n, lam);
     }
     const want = s.data.function;
     if (lam.params.len != want.params.len) {
@@ -1357,7 +1377,7 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
 }
 
 // 插值字符串和参数类型随调用点变化的泛型回调需要在调用处特化。
-const PastedBody = struct { name: []const u8, node: *ast.Node, sig: *Type };
+const PastedBody = struct { name: []const u8, node: *ast.Node, sig: *Type, used: bool = false }; // used：fn 的体里调到过它（展开过）
 
 pub const Paste = struct {
     func: *hir.Function,
@@ -1370,7 +1390,10 @@ pub const Paste = struct {
 
 pub fn find_pasted(pf: *Paste, name: []const u8) ?*PastedBody {
     for *pb in pf.bodies.items {
-        if (pb.name == name) return pb;
+        if (pb.name == name) {
+            pb.used = true;
+            return pb;
+        }
     }
     return null;
 }
@@ -1487,7 +1510,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
         }
         const l = mem.create(b.al(), hir.Local);
         // 参数的声明属于被展开的函数。实参表达式 v 保留调用方自己的源码位置。
-        l.* = .{ .name = p.name, .ty = v.ty, .span = b.x.c.at_unit(func.unit, p.span) };
+        l.* = .{ .name = p.name, .ty = v.ty, .span = b.x.c.at_unit(func.unit, p.span), .pasted_param = true };
         const binding = var_stmt(b, p.span, l, v);
         binding.span = l.span;
         blk.stmts.push(b.al(), binding);
@@ -1517,6 +1540,10 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit }));
     // fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
     retarget(b, errors_at_start.diags, func, n.span);
+    // 一次都没展开的回调（fn 的体在调到它之前就出错了：占位实例里猜的类型参数）：LSP 时照样试查 lambda 的体
+    for pb in pf.bodies.items {
+        if (!pb.used and pb.node.data == .lambda) _ = lambda_untyped(b, pb.node, pb.node.data.lambda);
+    }
     const value = if (pf.result) |r| local_ref(b, r, n.span) else mk(b, if (is_err(ret)) tt.error_t else ret, n.span, .undef);
     return stmt_expr(b, value.ty, n.span, blk, value);
 }

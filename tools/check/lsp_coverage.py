@@ -24,6 +24,7 @@
 import argparse
 import collections
 import json
+import os
 import pathlib
 import queue
 import re
@@ -299,6 +300,10 @@ def main():
     ap.add_argument('--server', default=None, help='起服务器的整条命令（默认 <exe> lsp）')
     ap.add_argument('--show', type=int, default=0, help='每个文件每样列出前 N 个缺的')
     ap.add_argument('--min', type=float, default=0, help='有文件哪一样低于它时退出码 1')
+    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
+                    help='并行几个 basalt lsp（文件轮流分给它们，各自一个进程；默认 CPU 的核数，跑满。一个进程分析整个工作区，内存按每个一两 GB 算）')
+    ap.add_argument('--state-out', default=None, help=argparse.SUPPRESS)  # 子进程：统计写成 JSON 交给父进程合并
+    ap.add_argument('--log-suffix', default='', help=argparse.SUPPRESS)
     a = ap.parse_args()
     global WORKSPACE
     if a.root: WORKSPACE = pathlib.Path(a.root).resolve()
@@ -312,7 +317,10 @@ def main():
     for p in a.paths:
         p = (ROOT / p).resolve()
         files += sorted(p.rglob('*.bsl')) if p.is_dir() else [p]
-    log_path = ROOT / 'basalt-out' / 'lsp_coverage.log'
+    if a.jobs > 1 and len(files) > 1 and not a.state_out:
+        run_parallel(a, files)
+        return
+    log_path = ROOT / 'basalt-out' / ('lsp_coverage%s.log' % a.log_suffix)
     log_path.parent.mkdir(exist_ok=True)
     lsp = Lsp(cmd, open(log_path, 'wb'))
     file_tokens = {}  # 声明所在文件的着色（同色要比）：路径 → {(行, 列): (种类, 修饰)}
@@ -454,7 +462,15 @@ def main():
                 file_tokens.clear()
     finally:
         lsp.close()
-    print('total (%d files, %.0fs):' % (len(files), time.time() - t0))
+    if a.state_out:  # 子进程：统计交给父进程汇总
+        state = {'total': total, 'hits': hits, 'missed': {k: dict(v) for k, v in missed.items()}, 'hover_only': dict(hover_only), 'crashed': crashed, 'low': low}
+        pathlib.Path(a.state_out).write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        return
+    report(len(files), time.time() - t0, total, hits, missed, hover_only, crashed, low, a.min)
+
+
+def report(nfiles, secs, total, hits, missed, hover_only, crashed, low, min_pct):
+    print('total (%d files, %.0fs):' % (nfiles, secs))
     if crashed:
         print('  CRASHED (%d files — basalt lsp exited): ' % len(crashed) + ', '.join(crashed))
     for kind in KINDS:
@@ -462,8 +478,52 @@ def main():
                                                          ', '.join('%s×%d' % kv for kv in missed[kind].most_common(15))))
     print('  hover but no definition (built-ins?): ' + ', '.join('%s×%d' % kv for kv in hover_only.most_common(25)))
     if low:
-        print('below %.0f%%: %s' % (a.min, ', '.join(low)))
+        print('below %.0f%%: %s' % (min_pct, ', '.join(low)))
         sys.exit(1)
+
+
+def run_parallel(a, files):
+    """文件轮流分给 a.jobs 个子进程（各自一个 basalt lsp），转发它们每个文件的结果行，最后合并统计"""
+    import tempfile
+    t0 = time.time()
+    jobs = min(a.jobs, len(files))
+    chunks = [files[k::jobs] for k in range(jobs)]
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix='lsp_cov_'))
+    procs = []
+    for k, chunk in enumerate(chunks):
+        args = [sys.executable, '-I', str(pathlib.Path(__file__).resolve()), '--jobs', '1', '--state-out', str(tmp / ('%d.json' % k)), '--log-suffix', '.%d' % k,
+                '--show', str(a.show), '--min', str(a.min)]
+        if a.exe: args += ['--exe', str(pathlib.Path(a.exe).resolve())]
+        if a.root: args += ['--root', a.root]
+        if a.server: args += ['--server', a.server]
+        args += [str(f) for f in chunk]
+        procs.append(subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+    lock = threading.Lock()
+
+    def relay(p):
+        for line in p.stdout:
+            with lock:
+                sys.stdout.write(line.decode('utf-8', 'replace'))
+                sys.stdout.flush()
+    threads = [threading.Thread(target=relay, args=(p,), daemon=True) for p in procs]
+    for t in threads: t.start()
+    for p in procs: p.wait()
+    for t in threads: t.join()
+    total, hits = collections.Counter(), collections.Counter()
+    missed = {k: collections.Counter() for k in KINDS}
+    hover_only = collections.Counter()
+    crashed, low = [], []
+    for k in range(jobs):
+        f = tmp / ('%d.json' % k)
+        if not f.exists():
+            crashed.append('(worker %d exited without results)' % k)
+            continue
+        st = json.loads(f.read_text(encoding='utf-8'))
+        total.update(st['total']); hits.update(st['hits'])
+        for kind, c in st['missed'].items(): missed[kind].update(c)
+        hover_only.update(st['hover_only'])
+        crashed += st['crashed']; low += st['low']
+    report(len(files), time.time() - t0, total, hits, missed, hover_only, crashed, low, a.min)
 
 
 if __name__ == '__main__':

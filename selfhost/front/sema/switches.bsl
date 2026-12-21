@@ -9,6 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .code_index.{index_guessed_member};
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
@@ -219,6 +220,14 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         sty = tt.error_t;
     } else if (!usable and !is_err(sty)) {
         rep(b, "S002", sw.operand.span, $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
+    }
+    if (!usable) { // LSP 的占位实例里猜的类型参数：分支里的 .名字 照样着色（暂定）
+        for pr in sw.prongs {
+            for it in pr.items {
+                if (it.data != .enum_lit) continue;
+                if (name_span_at_end(b, it.span, it.data.enum_lit)) |at| index_guessed_member(b, at, sty, it.data.enum_lit, .enum_member);
+            }
+        }
     }
     var guarded_any = false;
     for pr in sw.prongs { guarded_any = guarded_any or pr.guard != null; }

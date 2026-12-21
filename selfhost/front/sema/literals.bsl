@@ -13,7 +13,10 @@ import .types;
 // .{ … }：要的类型定了它是什么；没有要的类型的是元组、编译器造的结构体
 pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
     const t = expected ?? return anon_literal(b, n, items);
-    if (is_err(t)) return error_expr(b, n.span);
+    if (is_err(t)) { // 期望的类型出过错（占位实例里猜的类型参数）：LSP 时照样试查，里面的名字要着色
+        if (b.x.c.w.opts.index != null) shadow_expr(b, n);
+        return error_expr(b, n.span);
+    }
     if (t.is_untyped()) return anon_literal(b, n, items);
     return init_value(b, n, t, items);
 }
@@ -27,7 +30,12 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     } else {
         t = resolve_type(b.ctx(), ti.ty);
     }
-    if (is_err(t)) return error_expr(b, n.span);
+    if (is_err(t)) {
+        if (b.x.c.w.opts.index != null) { // LSP：值里的名字照样试查
+            for it in ti.items { shadow_expr(b, it.value); }
+        }
+        return error_expr(b, n.span);
+    }
     return init_value(b, n, t, ti.items);
 }
 

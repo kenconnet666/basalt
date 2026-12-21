@@ -32,6 +32,9 @@ import std.lsp.protocol;
 pub const Session = struct {
     a: mem.Allocator,
     overlay: HashMap([]const u8, []u8) = .{}, // 文件的键（load.file_key）→ 文字
+    // 代数：编辑器里的文字真的变了（set_file 的新旧不一样）、磁盘上的变了（invalidate）就加一。
+    // 同一代里查出的分析对它装进来的每个文件都一样：打开同一个包里的别的文件可以直接用（Analysis.covers）
+    generation: u64 = 0,
 
     pub fn init(a: mem.Allocator) Session {
         return .{ .a };
@@ -51,6 +54,12 @@ pub const Session = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const key = io.path.absolute(arena.allocator(), path).!;
+        if (self.overlay.get(key)) |cur| {
+            if (text) |t| {
+                if (cur == t) return; // 一样的文字（打开一个没改过的文件）：不算变
+            }
+        }
+        self.generation += 1;
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
@@ -61,9 +70,16 @@ pub const Session = struct {
         self.overlay.put(self.a, k, v);
     }
 
-    // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（destroy 放掉）
+    // 磁盘上的文件变了（存盘、外面改的）：以前的分析都不能再给新打开的文件用
+    pub fn invalidate(self: *Session) void {
+        self.generation += 1;
+    }
+
+    // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）
     pub fn analyze(self: *Session, path: []const u8) *Analysis {
-        return Analysis.run(self.a, path, &self.overlay, null);
+        const an = Analysis.run(self.a, path, &self.overlay, null);
+        an.generation = self.generation;
+        return an;
     }
 
     // 补全：path 的文字换成 text（光标处的名字换成了探针）再查一遍，探针记下那里能写的名字（不记索引）
@@ -91,6 +107,8 @@ pub const Analysis = struct {
     path: []const u8, // 入口（调用的人给的写法）
     loaded: bool = false,
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
+    generation: u64 = 0, // 查的时候 Session 是哪一代
+    holders: u32 = 1, // 几处拿着它（编辑器里几个打开的文件共用一份）：release 减到 0 才放
 
     fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) *Analysis {
         const self = mem.create(gpa, Analysis);
@@ -122,6 +140,25 @@ pub const Analysis = struct {
         self.lines = mem.alloc(al, []u32, p.units.items.len);
         for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text); }
         return self;
+    }
+
+    // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的
+    pub fn covers(self: *const Analysis, tmp: mem.Allocator, path: []const u8) bool {
+        if (!self.loaded) return false;
+        const u = self.unit_of(tmp, path) ?? return false;
+        if (self.prog.units.items[u].lazy) return false;
+        const base = load.package_target(tmp, path) ?? platform.host;
+        return load.target_of_file(tmp, path, base).eql(self.prog.target);
+    }
+
+    // 多一处拿着（共用给别的打开的文件）
+    pub fn retain(self: *Analysis) void {
+        _ = #atomic_rmw(&self.holders, .add, 1, .acq_rel);
+    }
+
+    // 少一处拿着，没人拿了放掉
+    pub fn release(self: *Analysis) void {
+        if (#atomic_rmw(&self.holders, .sub, 1, .acq_rel) == 1) self.destroy();
     }
 
     pub fn destroy(self: *Analysis) void {

@@ -181,16 +181,20 @@ pub const Server = struct {
             if (self.watch) srv.call_detached("client/registerCapability", watch_registration) catch {};
         } else if (m == "textDocument/didOpen") {
             const id = msg.params(UriOnly) catch return;
-            self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
+            if (!self.reuse_on_open(srv, msg.a, id.text_document.uri)) {
+                self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
+            }
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "textDocument/didChange") {
             const id = msg.params(UriOnly) catch return;
             self.changed(srv, msg.a, id.text_document.uri);
         } else if (m == "textDocument/didSave") { // 别的文件可能跟着变了（没打开的从磁盘读）；备注按存下的重收
             const id = msg.params(UriOnly) catch return;
+            self.invalidate();
             self.changed(srv, msg.a, id.text_document.uri);
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
+            self.invalidate();
             const uris = srv.docs.uris(msg.a);
             for u in uris { self.changed(srv, msg.a, u); }
         } else if (m == "textDocument/didClose") {
@@ -453,6 +457,43 @@ pub const Server = struct {
 
     // ------------------------------------------------------------ 分析
 
+    fn invalidate(self: *Server) void {
+        var g = self.session_lock.lock(self.fs);
+        self.session.invalidate();
+        g.deinit();
+    }
+
+    // 打开一个文件：文字和会话里的一样（没改过）、已经有一份同一代的分析装着它（同一个包里先打开的文件查出来的），
+    // 就共用那份、不再从头查整个程序（打开、切换文件快；LSP 扫描时每个文件不用各查一遍）。用不了的给 false，照常 reanalyze
+    fn reuse_on_open(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) bool {
+        const path = lsp.uri_to_path(a, uri);
+        const doc = (srv.docs.get(a, uri)) ?? return false;
+        var sg = self.session_lock.lock(self.fs);
+        self.session.set_file(path, doc.text.bytes); // 一样的文字不加代数
+        const gen = self.session.generation;
+        sg.deinit();
+        var found: ?*analysis.Analysis = null;
+        var tg = self.table_lock.lock(self.fs);
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            const an = e.value.an;
+            if (an.generation == gen and an.covers(a, path)) {
+                an.retain();
+                found = an;
+                break;
+            }
+        }
+        tg.deinit();
+        const an = found ?? return false;
+        const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch {
+            an.release();
+            return false;
+        };
+        self.install(path, an, doc.version);
+        self.diags.analyzed(srv, a, diags) catch {};
+        return true;
+    }
+
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
         const path = lsp.uri_to_path(a, uri);
@@ -463,7 +504,7 @@ pub const Server = struct {
         g.deinit();
 
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
-            an.destroy();
+            an.release();
             return err;
         };
         self.install(path, an, doc.version);
@@ -555,7 +596,7 @@ pub const Server = struct {
     }
 
     fn free_entry(self: *Server, e: *Entry) void {
-        e.an.destroy();
+        e.an.release(); // 别的打开的文件可能还共用着它
         mem.free(self.a, e.path);
         mem.destroy(self.a, e);
     }

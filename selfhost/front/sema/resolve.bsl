@@ -56,7 +56,9 @@ pub const Ctx = struct {
     }
 
     fn text(self: Ctx, s: ast.Span) []const u8 {
-        return self.c.src().text[s.begin..s.end];
+        const t = self.c.src().text;
+        if (s.begin > s.end or s.end > t.len) return ""; // 位置不在这个文件里（别的模块的声明配错了检查器）：给空的，不读界外
+        return t[s.begin..s.end];
     }
 };
 
@@ -632,7 +634,16 @@ fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
         .field => |f| {
             if (module_named(x, f.base)) |m| { // geo.area
                 const s = module_member(x, m, f.base, f.name, f.name_span, true) ?? return .{};
-                return if (s.kind == .fn_) .{ .sym = s } else .{};
+                if (s.kind != .fn_) return .{};
+                if (x.c.w.opts.index != null) { // pub const print = host.print; 的 print：着色、悬停、跳到函数
+                    resolve(x.c, s);
+                    if (s.func) |func| {
+                        code_index.index_fn_use(x.c, x.c.at(f.name_span), func);
+                    } else {
+                        code_index.index_builtin(x.c, x.c.at(f.name_span), fmt.alloc_print(x.al(), $"fn {s.name}"), .function, s.span);
+                    }
+                }
+                return .{ .sym = s };
             }
             const t = alias_type(x, f.base);
             if (t == null) return .{}; // F.dot：类型里的函数
