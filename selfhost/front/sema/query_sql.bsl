@@ -889,7 +889,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
 }
 
 fn is_win_func(name: []const u8) bool {
-    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead" };
+    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead", "first_value", "last_value" };
     for x in names {
         if (x == name) return true;
     }
