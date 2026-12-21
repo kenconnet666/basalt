@@ -18,8 +18,9 @@ fn Src(E: type) type {
     };
 }
 
-fn helper(x: i64) i64 {
-    return x;
+fn helper(x: i64) i64 { // 体不止一句 return：不内联，照旧翻不了（体是一句 return 的会内联成 SQL）
+    const y = x + 1;
+    return y;
 }
 
 fn uses() void {

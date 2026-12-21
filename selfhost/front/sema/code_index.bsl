@@ -1144,27 +1144,31 @@ pub fn force_type_members(w: *checker.World, t: *Type) void {
     var seen: Set(u64) = .{};
     defer seen.deinit(w.a);
     force_members(w, t, &seen);
-    placeholder_generics(w, t, 0);
+    _ = placeholder_generics(w, t, 0);
 }
 
 // 类型上的泛型方法（pub fn sum(self, f: Fn(E) $R)、pub fn rows(…, Row: type)）各造占位实例，套着的类型（Adapter 里的 Ops）也一样
-fn placeholder_generics(w: *checker.World, t: *Type, depth: u32) void {
-    if (depth > 8) return;
-    const nd = t.named() ?? return;
-    if (nd.unit >= w.mods.len) return;
+// 造了新的是 true（都造过了是 false：调用的人别当成还有活）
+fn placeholder_generics(w: *checker.World, t: *Type, depth: u32) bool {
+    if (depth > 8) return false;
+    const nd = t.named() ?? return false;
+    if (nd.unit >= w.mods.len) return false;
     const m = &w.mods[nd.unit];
+    var made = false;
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
         const f = e.value;
         if (f.body == null or m.placeholder_done.put(m.al(), #int_from_ptr(f))) continue;
         placeholder_fn(m, f, t);
+        made = true;
     }
     for mb in nd.members.items {
         if (mb.kind != .type) continue;
         const inner = mb.ty ?? continue;
         const ind = inner.named() ?? continue;
-        if (ind.outer == t) placeholder_generics(w, inner, depth + 1);
+        if (ind.outer == t and placeholder_generics(w, inner, depth + 1)) made = true;
     }
+    return made;
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
@@ -1302,10 +1306,8 @@ pub fn instantiate_unused(m: *Checker) bool {
             if (mb.kind != .type) continue;
             const inner = mb.ty ?? continue;
             const ind = inner.named() ?? continue;
-            if (ind.outer == t and ind.generic_fns.len() > 0) {
-                placeholder_generics(m.w, inner, 1);
-                any = true;
-            }
+            // 真造了新的才算（原来每轮都算：Adapter 里套着 Ops 的包，占位的几轮永远停不下来，LSP 卡死、内存涨到几十 GB）
+            if (ind.outer == t and ind.generic_fns.len() > 0 and placeholder_generics(m.w, inner, 1)) any = true;
         }
     }
     return any;

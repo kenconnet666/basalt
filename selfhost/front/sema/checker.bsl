@@ -227,7 +227,9 @@ pub fn check_world(w: *World) void {
         for *m in w.mods { code_index.resolve_unused_members(m); } // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
         drain(w);
         var made = true;
-        while (made and !w.cancelled()) {
+        var rounds: u32 = 0;
+        while (made and !w.cancelled() and rounds < 64) { // 64 轮兜底：每个泛型最多造一次，正常几轮就停（12-21 有过永远说“造了”的错，LSP 卡死）
+            rounds += 1;
             made = false;
             for *m in w.mods {
                 if (code_index.instantiate_unused(m)) made = true;

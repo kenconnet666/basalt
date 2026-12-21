@@ -13,6 +13,7 @@ import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .hir;
+import .code_index;
 
 // 数据源是不是 SQL 的：类型上有 Entity 和 run_query；树是匿名字面量，按 run_query 的参数类型（Tree）转换
 pub fn is_sql_source(b: *Body, t: *Type) bool {
@@ -28,7 +29,8 @@ const Cx = struct {
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
-    group_vars: usize = 1, // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
+    group_vars: usize = 1,
+    inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     group_decl: ast.Span = .{}, // into g 里 g 写在哪（g 的用处登记给 LSP 时指过去）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
@@ -198,6 +200,72 @@ const Cx = struct {
         }
     }
 
+    // 查询里调用户的函数：体是一句 return（前面可以有 comptime { … } 的检查）、参数个数对得上时，复制返回的表达式、参数换成实参。
+    // 体里只认参数、字面量、字段、运算、方法调用（别的名字在调用处不一定找得到：不内联，照旧报“翻不了”）。
+    // 复制出的节点用零长度的位置（函数体在别的文件：原位置拿到这里会登记错地方），换进去的实参是调用处的节点、位置照旧
+    fn inline_call(self: *Cx, c: ast.Call) ?*ast.Node {
+        const name = switch (c.callee.data) {
+            .ident => |x| x,
+            else => return null,
+        };
+        if (self.var_index(name) != null) return null;
+        const s = lookup(self.b.x.c, name, self.b.at(c.callee.span)) ?? return null;
+        if (s.kind != .fn_) return null;
+        const d = s.decl ?? return null;
+        if (d.data != .fn_decl) return null;
+        const f = d.data.fn_decl;
+        if (f.params.len != c.args.len) return null;
+        const body = f.body ?? return null;
+        if (body.data != .block) return null;
+        var ret: ?*ast.Node = null;
+        for st in body.data.block.stmts {
+            switch (st.data) {
+                .comptime_expr => {},
+                .return_expr => |v| {
+                    if (ret != null) return null;
+                    ret = v ?? return null;
+                },
+                else => return null,
+            }
+        }
+        const e = self.subst(ret ?? return null, f.params, c.args) ?? return null;
+        code_index.index_callee(self.b, c.callee); // LSP：函数名着色、跳到函数
+        return e;
+    }
+
+    fn subst(self: *Cx, n: *ast.Node, params: []const ast.Param, args: []*ast.Node) ?*ast.Node {
+        switch (n.data) {
+            .ident => |x| {
+                for p, i in params, [0..) {
+                    if (p.name == x) return args[i];
+                }
+                return null;
+            },
+            .int_lit, .float_lit, .string_lit, .bool_lit, .null_lit, .enum_lit, .char_lit => return self.mk(n.data),
+            .field => |f| {
+                const base = self.subst(f.base, params, args) ?? return null;
+                return self.mk(.{ .field = .{ .base, .name = f.name, .name_span = self.synth(), .opt = f.opt } });
+            },
+            .binary => |x| {
+                const l = self.subst(x.lhs, params, args) ?? return null;
+                const r = self.subst(x.rhs, params, args) ?? return null;
+                return self.mk(.{ .binary = .{ .op = x.op, .op_span = self.synth(), .lhs = l, .rhs = r } });
+            },
+            .unary => |x| {
+                const o = self.subst(x.operand, params, args) ?? return null;
+                return self.mk(.{ .unary = .{ .op = x.op, .operand = o } });
+            },
+            .call => |cc| {
+                // x.starts_with("…")：方法；f(…)：别的用户函数，名字照抄（翻的时候再内联它，在调用处找不到的报“翻不了”）
+                const callee = if (cc.callee.data == .ident) self.ident(cc.callee.data.ident) else (self.subst(cc.callee, params, args) ?? return null);
+                const out = mem.alloc(self.al(), *ast.Node, cc.args.len);
+                for x, i in cc.args, [0..) { out[i] = self.subst(x, params, args) ?? return null; }
+                return self.mk(.{ .call = .{ .callee, .args = out } });
+            },
+            else => return null,
+        }
+    }
+
     // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）
     fn param(self: *Cx, n: *ast.Node) u32 {
         self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
@@ -323,6 +391,15 @@ const Cx = struct {
                     if ((f.name == "contains" or f.name == "starts_with" or f.name == "ends_with") and c.args[0].data == .string_lit) {
                         const a = self.ser(f.base);
                         return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("s", self.str(c.args[0].data.string_lit)) });
+                    }
+                }
+                // 用户的函数（fn of_tenant(row: $R, id: i64) bool { return row.tenant_id == id; }）：体只是一句 return 的，参数换成实参
+                // （复制一份表达式）再翻——设计文档 5.3 的可复用条件，@Scope 也靠它
+                if (self.inline_depth < 16) { // 体里又调用户的函数：接着内联（递归的函数到 16 层为止，报“翻不了”）
+                    if (self.inline_call(c)) |e| {
+                        self.inline_depth += 1;
+                        defer self.inline_depth -= 1;
+                        return self.ser(e);
                     }
                 }
             },
