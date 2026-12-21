@@ -2144,6 +2144,8 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 
 - 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
 - `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
+- 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `Entity(table("t").fields(.{ .id = Cols.i64_().primary() }))`），交给编译期的解释器算成常量
+  （2026-12-21，自己定的，同 Zig 的 comptime 参数；用例 `run/comptime_builder`）；算出来要是整数、bool、字符串或者由它们组成的结构体、数组。
 - 属性（2026-12-21，自己定的：ORM 的实体改成构建链以后，链在编译期变成属性，读属性的代码不用改）：`#StructField` 的 `.attrs` 收一组库定义的属性的编号——
   `#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量）；`#Struct(字段, #attr_set(.{ … }))`
   的第二个参数是类型上的属性。`#attr(f, T)` / `#attr(类型, T)` 照常读（用例 `run/struct_attrs_built`）。

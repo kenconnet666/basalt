@@ -637,7 +637,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } });
 }
 
-// 编译期参数的值（实参或者默认值，已经折过）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
+// 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
 // 不是的报 S019，报过错的给 null
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     switch (e.data) {
@@ -646,11 +646,16 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
         .str => |v| return .{ .str = .{ .text = v, .at = e.span } },
         else => {
             if (is_err(e.ty)) return null;
-            if (!(is_constant(e) and const_key(b.al(), e) != null)) {
+            // 调了函数的（构建链：query.table("t").fields(.{ .id = col.i64().pk() })）：交给编译期的解释器算成常量（同 Zig 的 comptime 参数）
+            var k = e;
+            if (!is_constant(k)) {
+                if (ct_eval(b, e, b.at(at), true)) |v| k = v;
+            }
+            if (!(is_constant(k) and const_key(b.al(), k) != null)) {
                 rep(b, "S019", at, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
                 return null;
             }
-            return .{ .expr = e };
+            return .{ .expr = k };
         },
     }
 }
