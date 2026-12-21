@@ -586,6 +586,11 @@ const Cx = struct {
             },
             .call => |c| {
                 if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
+                // query.nulls 的 same(a, b)：空值也能比的相等
+                if (c.callee.data == .field and c.args.len == 2 and c.callee.data.field.name == "same" and self.is_module(c.callee.data.field.base, "query.nulls")) {
+                    code_index.index_callee(self.b, c.callee);
+                    return self.call_node("same", self.ser(c.args[0]), self.ser(c.args[1]));
+                }
                 // query.dates 的 trunc(d, .month) / trunc_date(d, .week)：日期截断（单位是字面量）
                 if (c.callee.data == .field and c.args.len == 2 and (c.callee.data.field.name == "trunc" or c.callee.data.field.name == "trunc_date") and self.is_module(c.callee.data.field.base, "query.dates")) {
                     code_index.index_callee(self.b, c.callee);
