@@ -347,7 +347,7 @@ pub const Emitter = struct {
                 self.dispatch(f);
                 continue;
             }
-            if (f.body == null or f.comptime_only or f.body_pending) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
+            if (f.body == null or f.comptime_only or f.body_pending or hir.compile_time_sig(f)) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
             if (f.has_errors) { // 报过错（构建在检查完有错时就停了，这里兜底）：HIR 不完整，生成不了
                 self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has errors"));
                 continue;

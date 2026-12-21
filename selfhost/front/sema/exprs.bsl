@@ -384,6 +384,10 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
         index_untyped_global(b, span, g);
         return mk(b, init.ty, span, init.data);
     }
+    if (types.comptime_only(t) and !g.is_mut and g.init != null) { // 只在编译期有的常量（放着类型、枚举字面量的结构体）：用的地方直接是它的值，取字段在检查时折掉
+        const init = g.init.!;
+        return mk(b, init.ty, span, init.data);
+    }
     return mk(b, t, span, .{ .global = g });
 }
 
@@ -391,8 +395,9 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
 fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected;
-    if (t == null or t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
-        if (t == null) rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
+    // 没有期望的类型（泛型的参数、$T 的匿名结构体的字段）：枚举字面量，只在编译期有（同 Zig；ORM 的 query.one(Company, .{ .from = .company_id })）
+    if (t == null) return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
+    if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
         if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
             if (name_span_at_end(b, n.span, name)) |at| {
                 set_tentative(b.x.c, true);
@@ -2005,6 +2010,11 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     }
     if (to.is_fixed()) { // 定点：只有字面量（舍入到最近的一格，sema/fixed_point.bsl）
         if (to_fixed(b, e, to)) |r| return r;
+    }
+    if (from.data == .enum_literal and e.data == .str) { // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字
+        if (to.data == .enum_literal) return e;
+        var node = ast.Node{ .span = .{ .begin = e.span.begin, .end = e.span.end }, .data = .{ .enum_lit = e.data.str } };
+        return enum_lit(b, &node, e.data.str, to);
     }
     switch (to.data) {
         .error_union => |tu| {

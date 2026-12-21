@@ -456,9 +456,12 @@ fn prefixed(c: *Checker, name: []const u8) []const u8 {
     return fmt.alloc_print(c.al(), $"{prefix}.{name}");
 }
 
-// 泛型的实例起了别名（const IntList = RawList(i32);）：导出给 C 时叫这个名字
+// 泛型的实例起了别名（const IntList = RawList(i32);）：导出给 C 时叫这个名字。
+// 类型函数用 #Struct / #Union / #Enum 造的类型（没有 struct { … } 的声明）：报错、悬停、#type_name 里也叫第一个别名
+// （const User = query.Entity(…)：叫 User，不是 Entity(EntitySpec(…))；2026-12-21 自己定的，ORM 的 Schema 按名字认实体）
 fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
     const nd = t.named() ?? return;
+    if (nd.decl == null and nd.display.index_of_byte('(') != null) nd.display = mem.dupe(c.w.a, u8, name);
     if (nd.alias.len != 0 or nd.name.index_of_byte('(') == null) return;
     const prefix = c.src().prefix;
     if (!nd.name.starts_with(prefix) or nd.name.len <= prefix.len or nd.name[prefix.len] != '.') return;

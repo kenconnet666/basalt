@@ -35,6 +35,17 @@ pub fn emit_unit(f: *const Function) u32 {
     return f.home ?? f.unit;
 }
 
+// 签名里有只在编译期有的类型（类型、放着类型 / 枚举字面量的结构体）：只在编译期调（query.one(Company, .{ .from = .company_id })），不生成
+pub fn compile_time_sig(f: *const Function) bool {
+    const t = f.ty ?? return false;
+    if (t.data != .function) return false;
+    if (comptime_only(t.data.function.ret)) return true;
+    for p in t.data.function.params {
+        if (comptime_only(p)) return true;
+    }
+    return false;
+}
+
 pub const Function = struct {
     decl: *ast.FnDecl,
     owner: ?*Type = null, // 方法：所属的类型

@@ -456,6 +456,7 @@ pub const Data = union(enum) {
     anyval, // #StructField 的 .default
     untyped_int,
     untyped_float,
+    enum_literal, // 没有类型可落的 .名字（同 Zig 的 enum literal）：只在编译期有，#tag_name 读名字，碰到枚举时转成它的成员
     error_, // 出过错的地方：和什么都兼容
 };
 
@@ -529,6 +530,7 @@ pub const TypeTable = struct {
     bool_t: *Type,
     untyped_int_t: *Type,
     untyped_float_t: *Type,
+    enum_literal_t: *Type,
     error_t: *Type,
     meta_t: *Type,
     anyval_t: *Type,
@@ -576,6 +578,7 @@ pub const TypeTable = struct {
             .bool_t = undefined,
             .untyped_int_t = undefined,
             .untyped_float_t = undefined,
+            .enum_literal_t = undefined,
             .error_t = undefined,
             .meta_t = undefined,
             .anyval_t = undefined,
@@ -588,6 +591,7 @@ pub const TypeTable = struct {
         t.bool_t = t.make(.bool_);
         t.untyped_int_t = t.make(.untyped_int);
         t.untyped_float_t = t.make(.untyped_float);
+        t.enum_literal_t = t.make(.enum_literal);
         t.error_t = t.make(.error_);
         t.meta_t = t.make(.meta);
         t.anyval_t = t.make(.anyval);
@@ -1165,6 +1169,7 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
         .bool_ => put(a, out, "bool"),
         .untyped_int => put(a, out, "integer literal"),
         .untyped_float => put(a, out, "float literal"),
+        .enum_literal => put(a, out, "enum literal"),
         .error_ => put(a, out, "<error>"),
         .meta => put(a, out, "type"),
         .anyval => put(a, out, "anyval"),
@@ -1352,14 +1357,14 @@ pub fn is_string(t: *const Type) bool {
 // 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
 pub fn comptime_only(t: *const Type) bool {
     switch (t.data) {
-        .meta, .anyval => return true,
+        .meta, .anyval, .enum_literal => return true,
         .array => |r| return comptime_only(r.elem),
         .slice => |s| return comptime_only(s.elem),
         .pointer => |p| return comptime_only(p.elem),
         .optional => |e| return comptime_only(e),
         .struct_ => |s| {
             for f in s.fields.items {
-                if (f.ty.data == .meta or f.ty.data == .anyval) return true;
+                if (f.ty.data == .meta or f.ty.data == .anyval or f.ty.data == .enum_literal) return true;
             }
             return false;
         },
@@ -1441,7 +1446,7 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
 
 pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
     switch (t.data) {
-        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => return 0,
+        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .enum_literal, .function, .meta, .anyval => return 0,
         .interface_ => return 2 * lay.ptr,
         .bool_ => return 1,
         .int => |i| return round_up((i.bits + 7) / 8, int_align(lay, i.bits)),

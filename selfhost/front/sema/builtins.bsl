@@ -292,6 +292,10 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         var a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
+        if (name == "tag_name" and a.ty.data == .enum_literal) { // 枚举字面量：名字（编译期里它的值就是名字的字节）
+            if (a.data == .str) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = a.data.str });
+            return mk(b, tt.slice(tt.u8_t(), true), s, .{ .cast = .{ .kind = .slice_to_const, .value = a } }); // 表示一样
+        }
         if (name == "error_name") {
             if (a.ty.data == .error_set) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = a });
             rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, a.ty)}");

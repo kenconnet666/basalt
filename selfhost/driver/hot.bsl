@@ -391,7 +391,7 @@ fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
 fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) bool {
     const al = if (patch != null) patch.al else session.al;
     for f in world.functions.items {
-        if (f.ty == null or f.comptime_only or f.body_pending or (f.body == null and f.versions.items.len == 0)) continue;
+        if (f.ty == null or f.comptime_only or f.body_pending or hir.compile_time_sig(f) or (f.body == null and f.versions.items.len == 0)) continue;
         const key = signature(al, f);
         if (session.signatures.get(f.symbol)) |old| {
             if (patch != null) {

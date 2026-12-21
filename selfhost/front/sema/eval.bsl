@@ -1849,6 +1849,12 @@ const Interp = struct {
                 return self.mk(t, s, .{ .fn_ref = f });
             },
             .slice => |r| {
+                if (t.data == .enum_literal) { // 枚举字面量：编译期里的值是名字的字节
+                    const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
+                    const bytes = mem.alloc(self.w.a, u8, items.len);
+                    for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
+                    return self.mk(t, s, .{ .str = bytes });
+                }
                 if (t.data != .slice) {
                     self.fail(s, "the result has a shape that can't be kept from compile time");
                     return null;

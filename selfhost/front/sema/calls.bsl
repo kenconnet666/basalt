@@ -564,8 +564,8 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
         if (want) |t| {
             checked[i] = check(b, a, t);
-        } else if ((a.data != .anon_init or p.ty.!.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit and a.data != .lambda) {
-            const e = check(b, a, null); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
+        } else if ((a.data != .anon_init or p.ty.!.data == .infer_type) and (a.data != .enum_lit or p.ty.!.data == .infer_type) and a.data != .null_lit and a.data != .lambda) {
+            const e = check(b, a, null); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体），.名字 是枚举字面量
             checked[i] = e;
             // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
             // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
@@ -643,7 +643,10 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     switch (e.data) {
         .int => |v| return .{ .int = .{ .v = v as i128, .ty = e.ty } },
         .bool_ => |v| return .{ .bool_ = v },
-        .str => |v| return .{ .str = .{ .text = v, .at = e.span } },
+        .str => |v| {
+            if (e.ty.data == .enum_literal) return .{ .expr = e }; // 枚举字面量：带着类型（$C 照它推），体里它是常量、能落到枚举上
+            return .{ .str = .{ .text = v, .at = e.span } };
+        },
         else => {
             if (is_err(e.ty)) return null;
             // 调了函数的（构建链：query.table("t").fields(.{ .id = col.i64().pk() })）：交给编译期的解释器算成常量（同 Zig 的 comptime 参数）
