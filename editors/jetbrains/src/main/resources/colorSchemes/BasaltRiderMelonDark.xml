@@ -29,6 +29,13 @@
       <option name="FOREGROUND" value="FFD49E"/>
     </value>
   </option>
+  <!-- 结构体字段（C++ 的 struct 成员）：ReSharper.CPP_STRUCT_FIELD_IDENTIFIER -->
+  <option name="BASALT_FIELD">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="FFD49E"/>
+    </value>
+  </option>
   <!-- 插值字符串的 {…}（C# 的格式项）：ReSharper.FORMAT_STRING_ITEM -->
   <option name="BASALT_INTERPOLATION">
     <value>

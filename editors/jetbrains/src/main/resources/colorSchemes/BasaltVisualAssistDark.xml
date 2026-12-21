@@ -25,6 +25,12 @@
       <option name="FOREGROUND" value="b9771e"/>
     </value>
   </option>
+  <!-- 结构体字段（C++ 的 struct 成员）：ReSharper.CPP_STRUCT_FIELD_IDENTIFIER -->
+  <option name="BASALT_FIELD">
+    <value>
+      <option name="FOREGROUND" value="bdb76b"/>
+    </value>
+  </option>
   <!-- #内建（C++ 的宏）：ReSharper.CPP_PREPROCESSOR_MACRO_IDENTIFIER -->
   <option name="BASALT_BUILTIN">
     <value>
