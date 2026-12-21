@@ -24,6 +24,7 @@ pub import .edits.{Edits, Edit}; // 一批改动（照 magic-string）：text.Ed
 pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.lines / unified
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
+pub import .url; // URL 解析（RFC 3986）和百分号编码：text.url.parse("postgres://u:p@h:5432/db?x=1")
 import std.core.mem;
 import std.core.collections;
 
