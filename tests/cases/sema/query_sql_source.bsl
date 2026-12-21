@@ -35,6 +35,9 @@ fn uses() void {
     // 嵌套投影是另一条查询：条件里不能读外层的行
     const h = from p in people select .{ .kids = from k in p.kids where k.name == p.name select k.id }; // #error(S002): a nested projection runs as its own query and can't read the outer row's 'p'
     _ = h;
+    // select 里套着的对象按列拆开；嵌套投影要写在 select 的最外层
+    const i = from p in people select .{ .o = .{ .kids = from k in p.kids select k.id } }; // #error(S002): a nested projection goes at the top level of select
+    _ = i;
     _ = g;
     _ = a;
     _ = b;

@@ -227,7 +227,7 @@ fn wrap_int(v: i512, t: *const Type) i512 {
 // 认的内建（# 后面的名字；LSP 的补全列它们），按 syntax.md 第 11 节的表（同 C++ 的 builtin_names）
 pub const builtin_names = [_][]const u8{
     // 类型和编译期
-    "TypeOf", "Item", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
+    "TypeOf", "Item", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "is_anon", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_decl", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "gpu_module", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
     "attr", "attrs", "decls", "params", "doc", "Decl", "DeclKind", "Param", "parts", "hole", "Part", "write",
@@ -1077,6 +1077,9 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
         }
         return mk(b, tt.untyped_int_t, s, .{ .int = bits });
     }
+    if (name == "is_anon") { // #is_anon(T)：编译器造的结构体（没写类型的结构体字面量、元组）；别的类型都是 false
+        return mk(b, tt.bool_t, s, .{ .bool_ = t.data == .struct_ and t.data.struct_.shape != .declared });
+    }
     const it = types.int_repr(t);
     if (it == null) { // is_signed
         rep(b, "S002", s, $"#is_signed takes an integer, found {tname(b, t)}");
@@ -1306,7 +1309,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "gpu_sample" or name == "gpu_sample_level") return gpu_sample_builtin(b, n, name, args); // 纹理采样
     if (name == "gpu_load") return gpu_load_builtin(b, n, args); // 纹理按整数坐标取像素
     if (name == "gpu_vertex_index" or name == "gpu_instance_index" or name == "gpu_frag_coord" or name == "gpu_set_position") return gpu_stage_builtin(b, n, name, args); // 图形着色器的内建输入、输出
-    if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
+    if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "is_anon" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
         if (is_err(t)) return error_expr(b, s);

@@ -104,6 +104,9 @@ pub const User = struct {
 | `u.posts.count()`、`.sum(f)`、`.min(f)`、`.max(f)`、`.avg(f)`、`.none(f)` | 相关的标量子查询；空集合 `count` 是 0、`sum` / `min` / `max` 是 `null`（返回 `?T`） |
 | `u.posts.where(f).count()`、`u.big_posts.count()` | 条件叠加在关系上 |
 | `from p in u.posts orderby p.id select .{ .title = p.title }` | 嵌套投影：一对多的列表（第 6 节） |
+| select 里 `u.company.name`（多对一的导航） | LEFT JOIN 出来的列，结果是 `?T`（2026-12-21；lambda 里换成替身 `源.rel("company").nav_of(\|t\| => t.name)`，只为推类型） |
+| select 里 `u.posts.count()` / `count(\|p\| => …)` / `any(…)` / `sum(\|p\| => …)` / `min` / `max` / `avg` | 标量子查询（2026-12-21）；聚合是 `?R`（没有相关的行是 null）、`avg` 是 `?f64`；聚合只认 select 的那个实体的关系 |
+| select 里套着的对象 `.stats = .{ .posts = …, .max = … }` | 按叶子拆成一列一列，解码时按 `#is_anon` 拼回（2026-12-21）；嵌套投影要写在最外层 |
 
 - **同一个一对多导航上的几个聚合**，翻译器合成**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(amount) … GROUP BY user_id)`，不发一串相关子查询（easy-query-ts 的 `groupJoin`，由翻译器自动选，用户不用写）。
 - **子查询的边界**（照搬 easy-query-ts 的规则，翻译器因此简单）：`in (子查询)` 和标量子查询是**独立**的、不能引用外层的行；
@@ -118,7 +121,7 @@ pub const User = struct {
 |---|---|
 | `u.company.name`，`company` 可空 | 结果 `?T`（`NULL` 传播） |
 | `u.age >= 18`，`age` 是 `?i32` | 允许；`age` 为 `null` 时结果是“未知”，`where` 里当 `false`。内存展开成 `age != null and age.? >= 18` |
-| JSON 列（`@Column(.{ .store = .json })`）里的字段：`p.settings.level` | 按路径取值（2026-12-21）：SQLite `json_extract`、PG `#>>` 再按叶子的类型 CAST、MySQL `JSON_EXTRACT` 再 CAST / `JSON_UNQUOTE`；编译器给字段节点带叶子的类型；JSON 数组 `o.body.items.any(|i| => …)` / `.count()` 是元素当表的子查询（json_each / jsonb_array_elements / JSON_TABLE） |
+| JSON 列（`@Column(.{ .store = .json })`）里的字段：`p.settings.level` | 按路径取值（2026-12-21）：SQLite `json_extract`、PG `#>>` 再按叶子的类型 CAST、MySQL `JSON_EXTRACT` 再 CAST / `JSON_UNQUOTE`；编译器给字段节点带叶子的类型；JSON 数组 `o.body.items.any(\|i\| => …)` / `.count()` 是元素当表的子查询（json_each / jsonb_array_elements / JSON_TABLE） |
 | `nulls.same(a, b)`（basalt-query 的 query.nulls） | 空值也能比的相等：SQLite `IS`、PG `IS NOT DISTINCT FROM`、MySQL `<=>`（内存里 null 和 null 相等；`==` 照旧是 `=`） |
 | `u.age == null`、`u.age != null` | `IS NULL` / `IS NOT NULL`（TS 版要求写 `isNull()`，我们 `== null` 本来就是可空的判断） |
 | `a and b`、`a or b`、`not a` | 三值逻辑照 SQL；内存里按同一张真值表展开 |
