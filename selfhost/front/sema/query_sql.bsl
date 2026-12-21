@@ -943,7 +943,9 @@ const Cx = struct {
                         const m = c.callee.data.field.name;
                         self.note_group_use(c.callee.data.field.base, m, c.callee.data.field.name_span);
                         if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
-                        if ((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) {
+                        // g.join_text(|x| => x.title, "|")：拼成一段文字（GROUP_CONCAT / string_agg），分隔符是字符串字面量
+                        const joins = m == "join_text" and c.args.len == 2 and c.args[0].data == .lambda and c.args[1].data == .string_lit;
+                        if (((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) or joins) {
                             const lam = c.args[0].data.lambda;
                             if (lam.params.len == self.group_vars and lam.body != null) {
                                 const mark = self.extra.items.len;
@@ -952,6 +954,7 @@ const Cx = struct {
                                 }
                                 const body = self.ser(lam.body.!);
                                 self.extra.items = self.extra.items[0..mark];
+                                if (joins) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("s2", self.str(c.args[1].data.string_lit)) });
                                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
                             }
                         }
@@ -960,7 +963,7 @@ const Cx = struct {
                     }
                 }
                 // u.posts.any() / u.posts.any(|p| => 条件) / u.posts.count()：一对多关系的相关子查询；lambda 的参数是内层的范围变量
-                if (c.callee.data == .field and c.args.len <= 1) {
+                if (c.callee.data == .field and (c.args.len <= 1 or is_rel_agg(c))) {
                     const f = c.callee.data.field;
                     const rel_agg = is_rel_agg(c); // u.posts.sum(|p| => p.amount) / min / max / avg：关系上的聚合（标量子查询）
                     const is_all = f.name == "all" and c.args.len == 1; // u.posts.all(|p| => 条件)：NOT EXISTS (… AND NOT 条件)（没有相关的行也算满足）
@@ -987,7 +990,7 @@ const Cx = struct {
                         const owner = self.ser(rel.base);
                         const vi = self.vars.items.len;
                         var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
-                        if (c.args.len == 1) {
+                        if (c.args.len == 1 or rel_agg) { // join_text 的第二个参数是分隔符
                             const lam = switch (c.args[0].data) {
                                 .lambda => |l| l,
                                 else => {
@@ -1013,7 +1016,10 @@ const Cx = struct {
                             self.vars.push(self.al(), "");
                         }
                         self.vars.items = self.vars.items[0..vi];
-                        if (rel_agg) return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) }); // b：值的节点号 + 1
+                        if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
+                            const sep = if (f.name == "join_text") c.args[1].data.string_lit else "";
+                            return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)) });
+                        }
                         const sub = self.push_node(if (f.name == "count") "count" else "exists", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
                         return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
                     }
@@ -1201,8 +1207,10 @@ fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
 
 // u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
 fn is_rel_agg(c: ast.Call) bool {
-    if (c.callee.data != .field or c.args.len != 1 or c.args[0].data != .lambda) return false;
+    if (c.callee.data != .field or c.args.len == 0 or c.args[0].data != .lambda) return false;
     const nm = c.callee.data.field.name;
+    if (nm == "join_text") return c.args.len == 2 and c.args[1].data == .string_lit; // u.posts.join_text(|p| => p.title, "、")
+    if (c.args.len != 1) return false;
     return nm == "sum" or nm == "min" or nm == "max" or nm == "avg" or nm == "count_distinct";
 }
 
