@@ -557,6 +557,22 @@ const Cx = struct {
         return !is_err(t) and method_of(self.b.x.c.w, t, "as_sub") != null;
     }
 
+    // x in 子查询：子查询只选一个值（不是整行、不是几列）——写在这里的看 select，存在变量里的看结果行的类型
+    fn one_column_query(self: *Cx, n: *ast.Node) bool {
+        if (n.data == .query) {
+            const q = n.data.query;
+            const sel = q.select ?? return true;
+            if (sel.data == .anon_init) return false;
+            if (sel.data == .ident and q.clauses.len != 0 and sel.data.ident == q.clauses[0].name) return false;
+            return true;
+        }
+        const t = check(self.b, n, null).ty;
+        if (is_err(t)) return true;
+        const m = type_member(self.b.x.c.w, t, "Row") ?? return true;
+        const rt = m.ty ?? return true;
+        return rt.data != .struct_;
+    }
+
     // 两个节点号的二元运算
     fn bin_ids(self: *Cx, op: []const u8, a: u32, bb: u32) u32 {
         return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
@@ -688,6 +704,11 @@ const Cx = struct {
                     }
                     cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
                 } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
+                    if (!self.one_column_query(x.set)) {
+                        rep(self.b, "S002", x.set.span, $"the subquery after 'in' selects exactly one value (select p.id), not a row or several columns");
+                        self.failed = true;
+                        return 0;
+                    }
                     self.subs.push(self.al(), x.set);
                     return self.push_node("in_sub", &.{ self.item("a", self.int(v)), self.item("n", self.int(self.subs.items.len - 1)), self.item("b", self.int(if (x.negated) 1 else 0)) });
                 } else {
