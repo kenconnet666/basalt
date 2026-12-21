@@ -291,6 +291,28 @@ const Interp = struct {
         return .{ .slice = .{ .at = xs.ptr, .len = s.len, .room = s.len } };
     }
 
+    // .attrs 的编号 → 属性的列表（0 是没有）
+    fn attr_list(self: *Interp, v: Val) []*hir.Expr {
+        if (v != .int or v.int <= 0) return &.{};
+        const sets = self.w.attr_sets.items;
+        const i = v.int as usize;
+        return if (i < sets.len) sets[i] else &.{};
+    }
+
+    // #attr_set(.{ a, b, … })：每个值落成常量（按元组的各项的类型），记进 World.attr_sets，给编号
+    fn attr_set(self: *Interp, v: Val, t: *Type, s: Span) Val {
+        if (v != .agg or t.data != .struct_) return .undef;
+        const fs = t.data.struct_.fields.items;
+        const out = mem.alloc(self.w.a, *hir.Expr, fs.len);
+        for f, i in fs, [0..) {
+            out[i] = self.to_hir(v.agg[i], f.ty, s) ?? return .undef;
+        }
+        const w = self.w;
+        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
+        w.attr_sets.push(w.a, out);
+        return .{ .int = (w.attr_sets.items.len - 1) as i512 };
+    }
+
     // 编译期跑的代码里的 a ++ b（两个字节的切片）：新的一串
     fn str_concat(self: *Interp, x: Val, y: Val) Val {
         if (x != .slice or y != .slice) return .undef;
@@ -761,8 +783,9 @@ const Interp = struct {
                     }
                     const ft = f.agg[1].ty;
                     const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
-                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null;
-                    fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def });
+                    const udas = if (f.agg.len > 3) self.attr_list(f.agg[3]) else &.{}; // .attrs：#fields 抄来的、#attr_set 造的
+                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null and udas.len == 0;
+                    fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def, .udas = udas });
                 }
                 if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
                     var elems = List(*Type).init(self.a);
@@ -773,6 +796,11 @@ const Interp = struct {
                 const t = tt.new_struct();
                 made_named(t, m, at, span.unit);
                 t.data.struct_.fields = fields;
+                if (m.attrs) |ae| { // #Struct 的第二个参数：类型上的属性
+                    const av = self.eval(ae);
+                    if (self.stop()) return .undef;
+                    t.named().!.udas = self.attr_list(av);
+                }
                 return .{ .ty = t };
             },
             .enum_ => {
@@ -1227,6 +1255,7 @@ const Interp = struct {
             if (self.stop()) return .undef;
         }
         if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
+        if (x.op == .attr_set) return self.attr_set(vs[0], x.args[0].ty, s);
         const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;
         if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍

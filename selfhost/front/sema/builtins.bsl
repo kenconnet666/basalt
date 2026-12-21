@@ -1093,9 +1093,27 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
     const s = n.span;
     const tt = b.tt();
     if (name == "Vector" or name == "Matrix" or name == "Int" or name == "Fixed" or name == "GpuBuffer" or name == "GpuTexture" or name == "GpuSampler") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
-    // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造
-    if (name == "Struct" or name == "Union" or name == "Enum") {
+    // #attr_set(.{ 属性的值, … })：一组库定义的属性（编译期跑的代码里造），给编号——#StructField 的 .attrs、#Struct 的第二个参数收它；
+    // 类型函数按构建链造实体时用（basalt-query 的 query.Entity：col.i64().pk() → Pk 属性）
+    if (name == "attr_set") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        if (!in_type_fn(b) and b.ct_block_depth == 0) {
+            rep(b, "S019", s, $"#attr_set only works in code run while compiling (type functions, comptime {{ … }})");
+            return error_expr(b, s);
+        }
+        const v = check(b, args[0], null);
+        if (is_err(v.ty)) return error_expr(b, s);
+        if (v.ty.data != .struct_) {
+            rep(b, "S002", args[0].span, $"#attr_set takes the attribute values as .{{ a, b, … }}");
+            return error_expr(b, s);
+        }
+        const xs = mem.dupe(b.al(), *hir.Expr, &.{v});
+        return mk(b, tt.int_t(32, false, false), s, .{ .intrinsic = .{ .op = .attr_set, .args = xs } });
+    }
+    // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造。
+    // #Struct 的第二个参数（可选）是类型上的属性（#attr_set 给的编号）
+    if (name == "Struct" or name == "Union" or name == "Enum") {
+        if (!(name == "Struct" and args.len == 2) and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
         if (!in_type_fn(b)) {
             rep(b, "S019", s, $"#{name} only works in type functions (functions that return 'type'): the type is named after the function's instance");
             return error_expr(b, s);
@@ -1113,6 +1131,11 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         const mt = mem.create(b.al(), hir.MakeType);
         const f = b.func.!;
         mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display, .name_span = f.decl.name_span };
+        if (args.len == 2) {
+            const at = coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false));
+            if (is_err(at.ty)) return error_expr(b, s);
+            mt.attrs = at;
+        }
         return mk(b, tt.meta_t, s, .{ .make_type = mt });
     }
     // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（只是提示）；locality 0～3

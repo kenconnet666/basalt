@@ -233,10 +233,11 @@ pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []?*Functio
 pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
 
 pub const MakeKind = enum { struct_, union_, enum_ };
-pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8, name_span: ast.Span = .{} }; // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
+pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8, name_span: ast.Span = .{}, attrs: ?*Expr = null }; // attrs：#Struct 的第二个参数，类型上的属性（#attr_set 给的编号） // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
 
 // 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
 pub const Intr = enum {
+    attr_set, // #attr_set(.{ 属性的值, … })：编译期跑的代码里造一组库定义的属性，给编号（#StructField 的 .attrs、#Struct 的第二个参数用）
     str_concat, // 编译期跑的代码里（comptime { … }、类型函数）的 a ++ b：两边是解释器里的字符串（检查时还不是常量，比如属性里的值），解释器拼
     checked_add, checked_sub, checked_mul,
     mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
