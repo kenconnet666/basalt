@@ -17,7 +17,7 @@ import std.core.bytes;
 
 /// 按位置把当前一行解码成 Row（Row 不是结构体时是一列的结果，读第 0 列）。带 `is_nested` 声明的字段（查询里嵌套投影的占位，basalt-query 的 Nested）不占列：留着默认值，由后面的子查询填
 pub fn decode(Row: type, src: $S) !Row {
-    if (#type_kind(Row) != .struct_) return src.column(Row, 0); // 一列的结果（select p.name、聚合）：行类型就是那一列的类型
+    if (#type_kind(Row) != .struct_) return read_column(Row, src, 0); // 一列的结果（select p.name、聚合）：行类型就是那一列的类型
     var out: Row = undefined;
     var i: i32 = 0;
     for f in #fields(Row) {
@@ -25,10 +25,31 @@ pub fn decode(Row: type, src: $S) !Row {
             #field(out, f.name) = .{};
             continue;
         }
-        #field(out, f.name) = try src.column(f.type, i);
+        #field(out, f.name) = try read_column(f.type, src, i);
         i += 1;
     }
     return out;
+}
+
+/// 读第 i 列成 F。F 是用户自己的类型时靠钩子：`pub const DbType = i64;`（库里存的是什么）、`pub fn from_db(x: DbType) F` 或 `!F`（读回来，没有失败路径的不用写 !）；
+/// 写的一侧是 `pub fn to_db(self) DbType`（query.value_of 认）。可选的（?F）NULL 是 null，不进钩子
+pub fn read_column(F: type, src: $S, i: i32) !F {
+    if (#type_kind(F) == .optional) {
+        const E = #elem(F);
+        if (#has_decl(E, "DbType")) {
+            const raw = (try src.column(?E.DbType, i)) ?? return null;
+            return try from_db_of(E, raw);
+        }
+    } else if (#has_decl(F, "DbType")) {
+        return try from_db_of(F, try src.column(F.DbType, i));
+    }
+    return src.column(F, i);
+}
+
+// from_db 返回 F 或者 !F 都认（没有失败路径的不用写 !）
+fn from_db_of(F: type, raw: F.DbType) !F {
+    if (#type_kind(#return_type(#TypeOf(F.from_db))) == .error_union) return try F.from_db(raw);
+    return F.from_db(raw);
 }
 
 /// 一行解码的结果加上跟在后面的“键”列（嵌套投影时查询多选的父键 / 子查询多选的外键）
@@ -47,7 +68,7 @@ pub fn decode_keyed(Row: type, Key: type, src: $S) !Keyed(Row, Key) {
         }
     }
     const row = try decode(Row, src);
-    const key = try src.column(Key, n);
+    const key = try read_column(Key, src, n);
     return .{ .row = row, .key = key };
 }
 
@@ -80,6 +101,54 @@ const FakeRow = struct {
         return parse_text(T, self.cells[i as usize]);
     }
 };
+
+// 类型钩子：分（i64）存的金额
+const Money = struct {
+    cents: i64,
+    pub const DbType = i64;
+    pub fn from_db(x: i64) !Money {
+        if (x < 0) return error.bad_value;
+        return .{ .cents = x };
+    }
+    pub fn to_db(self: Money) i64 {
+        return self.cents;
+    }
+};
+
+fn decode_fails(Row: type, row: *const FakeRow) bool {
+    _ = decode(Row, row) catch return true;
+    return false;
+}
+
+// from_db 不会失败的写法：返回 Self、不带 !
+const Celsius = struct {
+    deci: i32,
+    pub const DbType = i32;
+    pub fn from_db(x: i32) Celsius {
+        return .{ .deci = x };
+    }
+    pub fn to_db(self: Celsius) i32 {
+        return self.deci;
+    }
+};
+
+test "类型钩子：from_db 返回 Self（不带 !）也行" {
+    const Row = struct { t: Celsius, u: ?Celsius };
+    const row = FakeRow{ .cells = &.{ "215", null } };
+    const r = try decode(Row, &row);
+    try #expect(r.t.deci == 215 and r.u == null);
+}
+
+test "类型钩子：DbType + from_db 读回来；可选的 NULL 是 null；from_db 报错原样出来" {
+    const Row = struct { name: []const u8, price: Money, off: ?Money, note: ?Money };
+    const row = FakeRow{ .cells = &.{ "tea", "1250", "300", null } };
+    const r = try decode(Row, &row);
+    try #expect(r.name == "tea" and r.price.cents == 1250 and r.off.!.cents == 300 and r.note == null);
+    const bad = FakeRow{ .cells = &.{ "x", "-5", null, null } };
+    try #expect(decode_fails(Row, &bad));
+    const one = FakeRow{ .cells = &.{"777"} };
+    try #expect((try decode(Money, &one)).cents == 777); // 一列的结果
+}
 
 test "文本值转类型" {
     try #expect((try parse_text(i32, "-42")) == -42);

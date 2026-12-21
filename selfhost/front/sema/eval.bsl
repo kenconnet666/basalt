@@ -1591,10 +1591,10 @@ const Interp = struct {
         // 元素类型从返回类型 !*T / ![]T / ?[*]u8 取（泛型实例里类型参数已经烘进去，不在实参里）
         const ret = if (func.ty) |ft| (if (ft.data == .function) ft.data.function.ret else null) else null;
         if (name == "try_alloc" or name == "try_realloc") { // (a, T, n) / (a, s, n) → ![]T
-            if (ret == null or ret.!.data != .error_union or ret.!.data.error_union.payload.data != .slice or args.len < 2) return null;
+            if (ret == null or ret.data != .error_union or ret.data.error_union.payload.data != .slice or args.len < 2) return null;
             const nv = args[args.len - 1];
             if (nv != .int) return null;
-            const elem = ret.!.data.error_union.payload.data.slice.elem;
+            const elem = ret.data.error_union.payload.data.slice.elem;
             const n = nv.int as usize;
             const xs = self.cells(n);
             var keep: usize = 0;
@@ -1603,12 +1603,12 @@ const Interp = struct {
                 keep = #min(n, args[1].slice.len as usize);
                 src = args[1].slice.at;
             }
-            for i in [0..n) { xs[i] = if (i < keep and src != null) src.![i] else self.undef_of(elem); }
+            for i in [0..n) { xs[i] = if (i < keep and src != null) src[i] else self.undef_of(elem); }
             return self.agg2(.{ .err = null }, .{ .slice = .{ .at = xs.ptr, .len = n as u64, .room = n as u64 } });
         }
         if (name == "try_create") { // (a, T) → !*T
-            if (ret == null or ret.!.data != .error_union or ret.!.data.error_union.payload.data != .pointer) return null;
-            const c = self.cell(self.undef_of(ret.!.data.error_union.payload.data.pointer.elem));
+            if (ret == null or ret.data != .error_union or ret.data.error_union.payload.data != .pointer) return null;
+            const c = self.cell(self.undef_of(ret.data.error_union.payload.data.pointer.elem));
             return self.agg2(.{ .err = null }, .{ .ptr = .{ .at = c as [*]Val, .len = 0, .room = 1 } });
         }
         if (name == "realloc_bytes") { // (a, old, len, n, elem, align) → ?[*]u8：List / RawList 扩容走这里；一个元素一个格子，elem 和 align 用不着
@@ -1618,7 +1618,7 @@ const Interp = struct {
             const xs = self.cells(n);
             const keep = #min(n, len);
             const src: ?[*]Val = if (args[1] == .ptr) args[1].ptr.at else if (args[1] == .slice) args[1].slice.at else null;
-            for i in [0..n) { xs[i] = if (i < keep and src != null) src.![i] else .undef; }
+            for i in [0..n) { xs[i] = if (i < keep and src != null) src[i] else .undef; }
             return .{ .ptr = .{ .at = xs.ptr, .len = 0, .room = n as u64 } };
         }
         return null;

@@ -70,7 +70,7 @@ pub const Money = struct {
 
 ## 4. 已定（用户 2026-12-20 答的，都按推荐）
 
-做到哪了（2026-12-20）：`std/db/`（`decode`、`parse_text`）已建；`basalt-sqlite`（`Db` / `Stmt`、绑参、解码、事务，SQLite 3.55.0）、`basalt-postgres`（线协议、SCRAM-SHA-256、简单查询，对 PG 19 实测）、`basalt-mysql`（协议、native / caching_sha2 快速认证、文本查询，对 MySQL 9.7 实测）都能连、能查、能解码成结构体；预编译 / 二进制协议、TLS、连接池、类型钩子、日期时间、Uuid 还没做。
+做到哪了（2026-12-20）：`std/db/`（`decode`、`parse_text`）已建；`basalt-sqlite`（`Db` / `Stmt`、绑参、解码、事务，SQLite 3.55.0）、`basalt-postgres`（线协议、SCRAM-SHA-256、简单查询，对 PG 19 实测）、`basalt-mysql`（协议、native / caching_sha2 快速认证、文本查询，对 MySQL 9.7 实测）都能连、能查、能解码成结构体；TLS、连接池、日期时间、Uuid 后来都做了；**类型钩子做了（2026-12-20，用户定约定）**：用户自己的类型写 `pub const DbType = i64;`（库里存什么，标量类型）、`pub fn to_db(self) DbType`（写：`query.value_of` 认）、`pub fn from_db(x: DbType) Self` 或 `!Self`（读：`std.db.read_column` 认；没有失败路径的不用写 `!`），可选的 `?Self` 的 NULL 是 null、不进钩子，单列的结果也走钩子，SQLite / PG / MySQL 都测过；语句缓存（三个库都做，用户 2026-12-21 定）在做，MySQL 要实现二进制预备语句协议。
 
 1. `std.db` 现在就开：先在本仓库建最小的（协议接口、`Row` 解码、错误种类、类型钩子），用 SQLite 驱动验证形状，再长出 PG 和 MySQL；
 2. `std.core` 补的零件：`Date` / `DateTime` / `Instant` 放 `std/core/time/`，`Uuid` 和字节序读写放新建的 `std/core/bytes/`，放不下的再议；
