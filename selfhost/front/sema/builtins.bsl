@@ -1094,9 +1094,10 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
     const tt = b.tt();
     if (name == "Vector" or name == "Matrix" or name == "Int" or name == "Fixed" or name == "GpuBuffer" or name == "GpuTexture" or name == "GpuSampler") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
     // #attr_set(.{ 属性的值, … })：一组库定义的属性（编译期跑的代码里造），给编号——#StructField 的 .attrs、#Struct 的第二个参数收它；
+    // 第二个参数（可选）是已有的一组的编号：在它后面接着加（按条件一个个加属性）。
     // 类型函数按构建链造实体时用（basalt-query 的 query.Entity：col.i64().pk() → Pk 属性）
     if (name == "attr_set") {
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        if (args.len != 2 and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
         if (!in_type_fn(b) and b.ct_block_depth == 0) {
             rep(b, "S019", s, $"#attr_set only works in code run while compiling (type functions, comptime {{ … }})");
             return error_expr(b, s);
@@ -1107,7 +1108,9 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
             rep(b, "S002", args[0].span, $"#attr_set takes the attribute values as .{{ a, b, … }}");
             return error_expr(b, s);
         }
-        const xs = mem.dupe(b.al(), *hir.Expr, &.{v});
+        const base = if (args.len == 2) coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false)) else mk(b, tt.int_t(32, false, false), s, .{ .int = 0 });
+        if (is_err(base.ty)) return error_expr(b, s);
+        const xs = mem.dupe(b.al(), *hir.Expr, &.{ v, base });
         return mk(b, tt.int_t(32, false, false), s, .{ .intrinsic = .{ .op = .attr_set, .args = xs } });
     }
     // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造。

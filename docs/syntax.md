@@ -2147,7 +2147,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 - 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `Entity(table("t").fields(.{ .id = Cols.i64_().primary() }))`），交给编译期的解释器算成常量
   （2026-12-21，自己定的，同 Zig 的 comptime 参数；用例 `run/comptime_builder`）；算出来要是整数、bool、字符串或者由它们组成的结构体、数组。
 - 属性（2026-12-21，自己定的：ORM 的实体改成构建链以后，链在编译期变成属性，读属性的代码不用改）：`#StructField` 的 `.attrs` 收一组库定义的属性的编号——
-  `#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量）；`#Struct(字段, #attr_set(.{ … }))`
+  `#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量；第二个参数给已有的一组时接在它后面，按条件一个个加）；`#Struct(字段, #attr_set(.{ … }))`
   的第二个参数是类型上的属性。`#attr(f, T)` / `#attr(类型, T)` 照常读（用例 `run/struct_attrs_built`）。
 - `#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。
 - `#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。

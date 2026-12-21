@@ -299,13 +299,15 @@ const Interp = struct {
         return if (i < sets.len) sets[i] else &.{};
     }
 
-    // #attr_set(.{ a, b, … })：每个值落成常量（按元组的各项的类型），记进 World.attr_sets，给编号
-    fn attr_set(self: *Interp, v: Val, t: *Type, s: Span) Val {
+    // #attr_set(.{ a, b, … }, 已有的)：每个值落成常量（按元组的各项的类型），接在已有的那一组后面，记进 World.attr_sets，给编号
+    fn attr_set(self: *Interp, v: Val, t: *Type, base: Val, s: Span) Val {
         if (v != .agg or t.data != .struct_) return .undef;
         const fs = t.data.struct_.fields.items;
-        const out = mem.alloc(self.w.a, *hir.Expr, fs.len);
+        const old = self.attr_list(base);
+        const out = mem.alloc(self.w.a, *hir.Expr, old.len + fs.len);
+        for e, i in old, [0..) { out[i] = e; }
         for f, i in fs, [0..) {
-            out[i] = self.to_hir(v.agg[i], f.ty, s) ?? return .undef;
+            out[old.len + i] = self.to_hir(v.agg[i], f.ty, s) ?? return .undef;
         }
         const w = self.w;
         if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
@@ -650,7 +652,7 @@ const Interp = struct {
             .opt_has => |o| {
                 const v = self.eval(o);
                 if (self.stop()) return .undef;
-                if (pointer_like(o.ty.data.optional)) return .{ .bool_ = v == .ptr and v.ptr.at != null };
+                if (pointer_like(o.ty.data.optional)) return .{ .bool_ = v == .func or (v == .ptr and v.ptr.at != null) }; // 函数指针的值是 .func
                 if (!self.need(v == .agg, v, e.span)) return .undef;
                 return .{ .bool_ = v.agg[0] == .bool_ and v.agg[0].bool_ };
             },
@@ -1255,7 +1257,7 @@ const Interp = struct {
             if (self.stop()) return .undef;
         }
         if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
-        if (x.op == .attr_set) return self.attr_set(vs[0], x.args[0].ty, s);
+        if (x.op == .attr_set) return self.attr_set(vs[0], x.args[0].ty, vs[1], s);
         const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;
         if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
@@ -1842,7 +1844,10 @@ const Interp = struct {
             .bool_ => |b| return self.mk(t, s, .{ .bool_ = b }),
             .err => |n| return self.mk(t, s, .{ .error_const = n ?? "" }),
             .ty => |x| return self.mk(self.w.types.meta_t, s, .{ .type_value = x }),
-            .func => |f| return self.mk(t, s, .{ .fn_ref = f }),
+            .func => |f| { // 可选的函数指针（?*const fn）：非空的包一层 opt_wrap
+                if (t.data == .optional) return self.mk(t, s, .{ .opt_wrap = self.mk(t.data.optional, s, .{ .fn_ref = f }) });
+                return self.mk(t, s, .{ .fn_ref = f });
+            },
             .slice => |r| {
                 if (t.data != .slice) {
                     self.fail(s, "the result has a shape that can't be kept from compile time");
