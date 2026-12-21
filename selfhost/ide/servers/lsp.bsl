@@ -29,6 +29,7 @@ import std.jsonrpc;
 import std.lsp;
 import basalt.syntax.format as formatter;
 import ..analysis;
+import basalt.front.checker.{Span};
 import ..queries;
 import ..structure;
 import ..completion;
@@ -317,7 +318,10 @@ pub const Server = struct {
             if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
         } else if (m == "textDocument/references") {
             const p = req.params_or_fail(lsp.protocol.ReferenceParams) ?? return;
-            req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
+            const at = an.offset(unit, p.position, enc);
+            const found = queries.references(an, a, unit, at, p.context.include_declaration, enc);
+            const decl = queries.decl_at(an, unit, at);
+            req.reply(if (decl) |d| self.merge_references(a, an, d, found, enc) else found) catch {};
         } else if (m == "textDocument/documentSymbol") {
             req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/foldingRange") {
@@ -363,7 +367,9 @@ pub const Server = struct {
             }
         } else if (m == "textDocument/rename") {
             const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
-            switch (queries.rename(an, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
+            const others = self.other_analyses(a, an); // 跨包：别的分析里调它的地方一起改
+            defer for x in others { x.release(); };
+            switch (queries.rename_across(an, others, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
                 .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                 .edit => |x| req.reply(x) catch {},
             }
@@ -691,6 +697,43 @@ pub const Server = struct {
         const e = mem.create(self.a, Entry);
         e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version };
         self.replace(path, e);
+    }
+
+    // 找引用：再看别的活着的分析（开着的文档的、留着的）里同一个声明的用处、合进来（跨包：在 std 里问，selfhost 里的用处在
+    // 以 selfhost 为根的分析里），按位置去重。各分析借着查（retain / release），查的时候不拿表的锁
+    fn merge_references(self: *Server, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, found: []lsp.protocol.Location, enc: lsp.Encoding) []lsp.protocol.Location {
+        const others = self.other_analyses(a, an);
+        var out = List(lsp.protocol.Location).init(a);
+        out.append_slice(found);
+        for x in others {
+            for l in queries.references_elsewhere(an, x, a, decl, enc) {
+                var dup = false;
+                for y in out.items { dup = dup or (y.uri == l.uri and y.range.start.line == l.range.start.line and y.range.start.character == l.range.start.character); }
+                if (!dup) out.push(l);
+            }
+            x.release();
+        }
+        return out.to_owned_slice();
+    }
+
+    // 除了 an 以外活着的分析（开着的文档的、留着的），各借一份（用完各自 release）
+    fn other_analyses(self: *Server, a: mem.Allocator, an: *const analysis.Analysis) []*analysis.Analysis {
+        var others = List(*analysis.Analysis).init(a);
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            const x = e.value.an;
+            if (x == an or others.items.contains(x)) continue;
+            x.retain();
+            others.push(x);
+        }
+        for x in self.kept.items {
+            if (x == an or others.items.contains(x)) continue;
+            x.retain();
+            others.push(x);
+        }
+        return others.to_owned_slice();
     }
 
     // 随便哪个开着的文档的分析（按名字找符号用；引用加一，用完 release）

@@ -2292,6 +2292,7 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *
         code_index.index_sig_params(x.c, f); // 没有体的方法的参数也着色、悬停（有体的默认实现按具体的类型展开时另记）
     }
     for a in ie.assoc { it.assoc.push(x.al(), a.name); }
+    code_index.index_interface(x, ie, name);
     return t;
 }
 

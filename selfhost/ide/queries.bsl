@@ -587,6 +587,16 @@ pub fn references(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32,
     return out.to_owned_slice();
 }
 
+// 别的分析里同一个声明的用处（跨包：std 的函数在 selfhost 里的用处只记在以 selfhost 为根的分析里，在 std 的文件里问找引用时看不到）。
+// decl 是 an 里的声明；other 里按文件找回同一个位置——那个文件在两份分析里的文字得一样（偏移才对得上），不一样的不合并
+pub fn references_elsewhere(an: *const Analysis, other: *const Analysis, a: mem.Allocator, decl: Span, enc: Encoding) []protocol.Location {
+    const ou = other.unit_of(a, an.path_of(decl.unit)) ?? return &.{};
+    if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) return &.{};
+    var out = List(protocol.Location).init(a);
+    for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) { out.push(other.location(a, s, enc).!); }
+    return out.to_owned_slice();
+}
+
 // ---------------------------------------------------------------- 参数提示
 
 // cur 是文档现在的文字（可能比分析新），offset 在它里面；analyzed 是分析里这个文档的模块
@@ -832,6 +842,51 @@ pub const RenameResult = union(enum) {
     why: []const u8,
     edit: protocol.WorkspaceEdit,
 };
+
+// 同 rename，再把别的分析里同一个声明的用处一起改（跨包：在 std 里改名，selfhost 里调它的地方跟着改；同 references_elsewhere 的条件）
+pub fn rename_across(an: *const Analysis, others: []*Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8, enc: Encoding) RenameResult {
+    const edits = switch (rename_edits(an, a, unit, offset, new_name)) {
+        .why => |w| return .{ .why = w },
+        .edits => |list| list,
+    };
+    const decl = decl_at(an, unit, offset) ?? return .{ .edit = workspace_edit(an, a, edits, enc) };
+    var files = List(json.Member).init(a);
+    var seen: Set([]const u8) = .{}; // 文件 + 偏移：几份分析里的同一处只改一次
+    defer seen.deinit(a);
+    for e in edits { add_edit(an, a, &files, &seen, e.at, e.text, enc); }
+    for other in others {
+        const ou = other.unit_of(a, an.path_of(decl.unit)) ?? continue;
+        if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) continue;
+        var shorthand: Set(u64) = .{};
+        defer shorthand.deinit(a);
+        for r in other.index.refs.items {
+            if (r.shorthand) _ = shorthand.put(a, key(r.use));
+        }
+        const old = an.span_text(decl);
+        for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+            const text = if (shorthand.contains(key(s))) fmt.alloc_print(a, $"{old} = {new_name}") else new_name;
+            add_edit(other, a, &files, &seen, s, text, enc);
+        }
+    }
+    return .{ .edit = .{ .changes = .{ .object = files.to_owned_slice() } } };
+}
+
+// 一处改动放进按文件分的表（同一个文件、同一个偏移的只放一次）
+fn add_edit(an: *const Analysis, a: mem.Allocator, files: *List(json.Member), seen: *Set([]const u8), at: Span, text: []const u8, enc: Encoding) void {
+    const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
+    if (seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
+    const v = text_edit_value(an, a, at, text, enc);
+    for *f in files.items {
+        if (f.key == uri) {
+            var list = List(json.Value).init(a);
+            list.append_slice(f.value.array);
+            list.push(v);
+            f.value = .{ .array = list.to_owned_slice() };
+            return;
+        }
+    }
+    files.push(.{ .key = uri, .value = .{ .array = mem.dupe(a, json.Value, &.{v}) } });
+}
 
 pub fn rename(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8, enc: Encoding) RenameResult {
     return switch (rename_edits(an, a, unit, offset, new_name)) {

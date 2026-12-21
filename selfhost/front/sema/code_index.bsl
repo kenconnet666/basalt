@@ -55,12 +55,18 @@ pub fn index_label_ref(c: *Checker, use: Span, decl: Span, name: []const u8) voi
 
 pub const AliasUse = struct { decl: Span, name: []const u8 };
 
-// use 处的名字经常量别名 s（const 声明，不是 import 绑的名字）找到的：记下，收尾时跳到别名
+// use 处的名字经别名 s 找到的（常量别名 pub const write = bs_write;、改了名的 import … as x）：记下，收尾时跳到别名
 pub fn note_alias(c: *Checker, use: Span, s: *const Symbol) void {
     const ix = c.w.opts.index ?? return;
     const d = s.decl ?? return;
-    if (d.data != .var_decl or use.end <= use.begin) return;
-    ix.via_alias.put(ix.a, pos_key(use), .{ .decl = s.span, .name = s.name });
+    if (use.end <= use.begin) return;
+    if (d.data == .var_decl) {
+        ix.via_alias.put(ix.a, pos_key(use), .{ .decl = s.span, .name = s.name });
+    } else if (d.data == .import_decl and d.data.import_decl.alias.len != 0 and d.data.import_decl.alias != s.member) {
+        // import .tx.begin as begin_tx：用 begin_tx 的地方跳到 as 后面的名字（那里再跳到 begin），悬停写 begin_tx = …
+        const imp = d.data.import_decl;
+        ix.via_alias.put(ix.a, pos_key(use), .{ .decl = .{ .unit = s.span.unit, .begin = imp.alias_span.begin, .end = imp.alias_span.end }, .name = imp.alias });
+    }
 }
 
 // 接下来的登记是暂定的（on）/ 正式的
@@ -482,6 +488,63 @@ pub fn index_fn(c: *Checker, f: *ast.FnDecl, is_method: bool) void {
 }
 
 // 只有签名的参数（接口的方法）：声明，悬停是源码里写的 名字: 类型
+// 接口的声明：关联常量（const Rows: type）、方法名登记成声明（悬停是 接口.名字），方法签名里的类型名登记（关联类型指到接口里的那一行；
+// 别的按类型解析，解析不了的不报）。原来接口里只有参数名有着色
+pub fn index_interface(x: resolve.Ctx, ie: ast.Interface, display: []const u8) void {
+    const c = x.c;
+    const ix = c.w.opts.index ?? return;
+    var assoc_at = RawList(Span){};
+    defer assoc_at.deinit(c.al());
+    for d in ie.assoc {
+        const at = index_name_in(c, c.at(d.span), d.name) ?? Span{};
+        assoc_at.push(c.al(), at);
+        if (at.end <= at.begin) continue;
+        const is_type = d.ty != null and module.is_type_kw(d.ty);
+        const kind: SymbolKind = if (is_type) .type else .constant;
+        const shown = if (d.ty) |t| c.span_text(.{ .unit = c.unit, .begin = t.span.begin, .end = t.span.end }) else "";
+        ix.decls.push(ix.a, .{ .name = at, .kind });
+        ix.ref(at, at, fmt.alloc_print(c.al(), $"const {display}.{d.name}: {shown}"), kind, false, false);
+    }
+    for mn in ie.methods {
+        const f = mn.data.fn_decl;
+        if (index_name_in(c, c.at(f.name_span), f.name)) |at| {
+            ix.decls.push(ix.a, .{ .name = at, .kind = .method });
+            ix.ref(at, at, fmt.alloc_print(c.al(), $"fn {display}.{f.name}"), .method, false, false);
+        }
+        for p in f.params { iface_type_names(x, ie, assoc_at.items, p.ty); }
+        iface_type_names(x, ie, assoc_at.items, f.ret);
+    }
+}
+
+// 接口方法签名里的类型：一层层拆到名字；是关联类型的指到它，别的按类型解析（报的错丢掉）
+fn iface_type_names(x: resolve.Ctx, ie: ast.Interface, assoc_at: []const Span, n0: ?*ast.Node) void {
+    const n = n0 ?? return;
+    const c = x.c;
+    switch (n.data) {
+        .ptr_type => |p| iface_type_names(x, ie, assoc_at, p.elem),
+        .slice_type => |sl| iface_type_names(x, ie, assoc_at, sl.elem),
+        .array_type => |ar| iface_type_names(x, ie, assoc_at, ar.elem),
+        .optional_type, .error_union_type => |e| iface_type_names(x, ie, assoc_at, e),
+        .ident => |name| {
+            for d, i in ie.assoc, [0..) {
+                if (d.name == name and assoc_at[i].end > assoc_at[i].begin) {
+                    c.w.opts.index.!.ref(c.at(n.span), assoc_at[i], fmt.alloc_print(c.al(), $"const {name}"), .type, false, false);
+                    return;
+                }
+            }
+            if (name == "Self") return;
+            const mark = c.w.mark();
+            defer c.w.rewind(mark);
+            _ = resolve.resolve_type(x, n);
+        },
+        else => {
+            const mark = c.w.mark();
+            defer c.w.rewind(mark);
+            _ = resolve.resolve_type(x, n);
+        },
+    }
+}
+
 pub fn index_sig_params(c: *Checker, f: *ast.FnDecl) void {
     if (c.w.opts.index == null) return;
     for p in f.params { param_self(c, c.at(p.span), p); }
@@ -1033,6 +1096,14 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder {#tag_name(shape)}>");
     if (m.fn_instances.contains(key)) return;
+    if (shape == .struct_) { // where C: Conn 的两边：只为登记（着色、跳转），报的错丢掉
+        const mark = m.w.mark();
+        for wi in f.where {
+            _ = resolve.resolve_type(x, wi.subject);
+            _ = resolve.resolve_type(x, wi.iface);
+        }
+        m.w.rewind(mark);
+    }
     const func = resolve.new_function(x, f, owner, true);
     func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder {#tag_name(shape)}>");
     m.fn_instances.put(a, key, func);
