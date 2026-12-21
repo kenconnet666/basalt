@@ -62,14 +62,15 @@ pub fn parse_float(T: type, s: []const u8) !T {
     return float_bits(T, pack(#bits(T), eisel_lemire(#bits(T), d, s), d.negative));
 }
 
+// T 也可以是 distinct 的浮点（const Meters = distinct f64）：算完 as 回 T
 fn pow10(T: type, i: usize) T {
-    if (#bits(T) == 64) return pow10_f64[i];
-    return pow10_f32[i];
+    if (#bits(T) == 64) return pow10_f64[i] as T;
+    return pow10_f32[i] as T;
 }
 
 fn float_bits(T: type, bits: u64) T {
-    if (#bits(T) == 64) return #bit_cast(f64, bits);
-    return #bit_cast(f32, #trunc(u32, bits));
+    if (#bits(T) == 64) return #bit_cast(f64, bits) as T;
+    return #bit_cast(f32, #trunc(u32, bits)) as T;
 }
 
 const one: u64 = 1;

@@ -503,6 +503,7 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
             return .{ .a = api.build_fp_ext(e.b, wide, tt, "") };
         }
     }
+    if (from.data.float == to.data.float) return v; // 同一种浮点（distinct 和它底下的类型：f64 as Meters）：不用转
     const fb = from.data.float.bits();
     const tb = to.data.float.bits();
     if (fb < tb) return .{ .a = api.build_fp_ext(e.b, v.a, tt, "") };

@@ -1954,6 +1954,19 @@ fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
     return false;
 }
 
+// to 是不是 from 包了几层 ? / ! 的样子（?D、!D、!?D）
+fn wraps(to: *Type, from: *Type) bool {
+    var t = to;
+    while (true) {
+        t = switch (t.data) {
+            .optional => |x| x,
+            .error_union => |eu| eu.payload,
+            else => return false,
+        };
+        if (t == from) return true;
+    }
+}
+
 pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 ?? return e;
     const from = e.ty;
@@ -1975,8 +1988,8 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (is_err(payload.ty)) return payload;
         return mk_at(b, to, e.span, .{ .union_init = .{ .variant = which, .payload } });
     }
-    // distinct 的值包成它自己的 ?D / !D：照常（下面的 switch 包），不算混用
-    const wraps_self = (to.data == .optional and to.data.optional == from) or (to.data == .error_union and to.data.error_union.payload == from);
+    // distinct 的值包成它自己的 ?D / !D / !?D：照常（下面的 switch 包），不算混用
+    const wraps_self = wraps(to, from);
     if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped() and !wraps_self) {
         const ns = tname_pair(b, to, from);
         b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')"));
