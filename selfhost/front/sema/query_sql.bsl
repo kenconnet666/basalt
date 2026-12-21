@@ -519,9 +519,15 @@ const Cx = struct {
                         }
                     }
                 }
-                _ = self.chain_type(n);
+                // n：叶子的类型（1 文本、2 整数、3 浮点、4 布尔，别的 0）——JSON 列里取值时 PostgreSQL / MySQL 要按它转类型
+                const leaf: usize = if (self.chain_type(n)) |t| (if (is_string(t)) 1 else switch (t.data) {
+                    .int => 2,
+                    .float => 3,
+                    .bool_ => 4,
+                    else => 0,
+                }) else 0;
                 const base = self.ser(f.base);
-                return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)) });
+                return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)), self.item("n", self.int(leaf)) });
             },
             .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
                 if (x.otherwise) |other| {

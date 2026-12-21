@@ -118,6 +118,7 @@ pub const User = struct {
 |---|---|
 | `u.company.name`，`company` 可空 | 结果 `?T`（`NULL` 传播） |
 | `u.age >= 18`，`age` 是 `?i32` | 允许；`age` 为 `null` 时结果是“未知”，`where` 里当 `false`。内存展开成 `age != null and age.? >= 18` |
+| JSON 列（`@Column(.{ .store = .json })`）里的字段：`p.settings.level` | 按路径取值（2026-12-21）：SQLite `json_extract`、PG `#>>` 再按叶子的类型 CAST、MySQL `JSON_EXTRACT` 再 CAST / `JSON_UNQUOTE`；编译器给字段节点带叶子的类型 |
 | `nulls.same(a, b)`（basalt-query 的 query.nulls） | 空值也能比的相等：SQLite `IS`、PG `IS NOT DISTINCT FROM`、MySQL `<=>`（内存里 null 和 null 相等；`==` 照旧是 `=`） |
 | `u.age == null`、`u.age != null` | `IS NULL` / `IS NOT NULL`（TS 版要求写 `isNull()`，我们 `== null` 本来就是可空的判断） |
 | `a and b`、`a or b`、`not a` | 三值逻辑照 SQL；内存里按同一张真值表展开 |
