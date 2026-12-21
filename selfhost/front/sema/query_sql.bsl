@@ -564,8 +564,9 @@ const Cx = struct {
         const f = c.callee.data.field;
         code_index.index_callee(self.b, c.callee);
         const takes_value = !(f.name == "row_number" or f.name == "rank" or f.name == "dense_rank" or f.name == "count");
-        if (c.args.len != (if (takes_value) 2 else 1)) {
-            self.bad(c.callee.span, if (takes_value) "this window function takes a value and a window: win.sum(p.amount, win.over()…)" else "this window function takes a window: win.row_number(win.over()…)");
+        const nth = f.name == "nth_value"; // win.nth_value(p.title, 2, win.over()…)：第几行是整数字面量
+        if (c.args.len != (if (nth) 3 else if (takes_value) 2 else 1) or (nth and c.args[1].data != .int_lit)) {
+            self.bad(c.callee.span, if (nth) "nth_value takes a value, a row number (a literal, from 1) and a window: win.nth_value(p.title, 2, win.over()…)" else if (takes_value) "this window function takes a value and a window: win.sum(p.amount, win.over()…)" else "this window function takes a window: win.row_number(win.over()…)");
             return 0;
         }
         var parts = RawList(u32){};
@@ -605,6 +606,7 @@ const Cx = struct {
         self.windows.push(self.al(), self.item("", self.anon(&.{
             self.item("func", self.enum_of(f.name)),
             self.item("value", self.int(value)),
+            self.item("nth", if (nth) self.mk(.{ .int_lit = c.args[1].data.int_lit }) else self.int(0)),
             self.item("partition", index_list(self, parts.to_owned_slice(self.al()))),
             self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
             self.item("frame", frame ?? self.anon(&.{})),
@@ -1551,7 +1553,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
 }
 
 fn is_win_func(name: []const u8) bool {
-    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead", "first_value", "last_value" };
+    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead", "first_value", "last_value", "nth_value" };
     for x in names {
         if (x == name) return true;
     }
