@@ -27,6 +27,7 @@ import basalt.driver.build;
 import basalt.platform.target as platform;
 
 import std.lsp.protocol;
+import std.core.testing;
 
 // 编辑器里打开着的文件（没存盘的那份）；分析从它读，没有的从磁盘读
 pub const Session = struct {
@@ -35,12 +36,28 @@ pub const Session = struct {
     // 代数：编辑器里的文字真的变了（set_file 的新旧不一样）、磁盘上的变了（invalidate）就加一。
     // 同一代里查出的分析对它装进来的每个文件都一样：打开同一个包里的别的文件可以直接用（Analysis.covers）
     generation: u64 = 0,
+    // 各份分析共用的解析结果（share_parses 打开；单独分配：会话按值传，分析拿着它的地址）。
+    // 只给会话比它的分析活得长的用（LSP 服务端）：分析放掉时还借的条目，会话先没了就是用放掉的内存
+    parses: ?*load.SharedParses = null,
 
     pub fn init(a: mem.Allocator) Session {
         return .{ .a };
     }
 
+    // 之后的分析共用解析结果（几份分析不再各解析一遍 std）
+    pub fn share_parses(self: *Session) void {
+        if (self.parses != null) return;
+        const sp = mem.create(self.a, load.SharedParses);
+        sp.* = load.SharedParses.init(self.a);
+        self.parses = sp;
+    }
+
+    // 共用解析结果时：分析都放掉以后才调
     pub fn deinit(self: *Session) void {
+        if (self.parses) |sp| {
+            sp.deinit();
+            mem.destroy(self.a, sp);
+        }
         var it = self.overlay.iter();
         while (it.next()) |e| {
             mem.free(self.a, e.key);
@@ -94,7 +111,7 @@ pub const Session = struct {
     // 一次分析要的东西：入口、这一刻没存盘的文字（拷一份）和代数。拿着会话的锁调 begin、放了锁再 job.run：
     // 查的时候不占着会话，几份分析能同时查（同 gopls 每次编辑的 Snapshot、typescript-go 的 overlay 快照）
     pub fn begin(self: *Session, path: []const u8) Job {
-        var job = Job{ .a = self.a, .path = mem.dupe(self.a, u8, path), .generation = self.generation };
+        var job = Job{ .a = self.a, .path = mem.dupe(self.a, u8, path), .generation = self.generation, .parses = self.parses };
         var it = self.overlay.iter();
         while (it.next()) |e| (job.overlay.put(self.a, mem.dupe(self.a, u8, e.key), mem.dupe(self.a, u8, e.value)));
         return job;
@@ -110,7 +127,7 @@ pub const Session = struct {
         var it = self.overlay.iter();
         while (it.next()) |e| (ov.put(al, e.key, e.value));
         ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
-        return Analysis.run(self.a, path, &ov, p);
+        return Analysis.run(self.a, path, &ov, p, self.parses, null);
     }
 };
 
@@ -119,10 +136,12 @@ pub const Job = struct {
     a: mem.Allocator,
     path: []u8,
     generation: u64,
+    parses: ?*load.SharedParses,
+    cancel: ?*const bool = null, // 别的线程置上时这份分析尽早停下（结果的 cancelled 是真：别用）
     overlay: HashMap([]const u8, []u8) = .{},
 
     pub fn run(self: *Job) *Analysis {
-        const an = Analysis.run(self.a, self.path, &self.overlay, null);
+        const an = Analysis.run(self.a, self.path, &self.overlay, null, self.parses, self.cancel);
         an.generation = self.generation;
         return an;
     }
@@ -151,8 +170,9 @@ pub const Analysis = struct {
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
     generation: u64 = 0, // 查的时候 Session 是哪一代
     holders: u32 = 1, // 几处拿着它（编辑器里几个打开的文件共用一份）：release 减到 0 才放
+    cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
 
-    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) *Analysis {
+    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe, parses: ?*load.SharedParses, cancel: ?*const bool) *Analysis {
         const self = mem.create(gpa, Analysis);
         self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
         const al = self.arena.allocator();
@@ -169,15 +189,17 @@ pub const Analysis = struct {
         p.std_near_entry = true; // 查工作树里的文件用那份工作树的 std
         p.target = target;
         p.overlay = overlay;
+        p.shared = parses;
         p.c_headers = self.reader.headers();
         p.fetcher = packages.fetcher();
-        self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target } };
+        self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target, .cancel } };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读
         if (self.loaded) {
             self.w.setup();
             check_world(&self.w);
-            self.w.adjust_warnings();
+            self.cancelled = self.w.cancelled();
+            if (!self.cancelled) self.w.adjust_warnings();
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len);
         for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text); }
@@ -408,4 +430,35 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
     }
     return 0;
+}
+
+test "共用解析结果：同一个会话的两份分析借同一份语法树、改了的文件换新的；置上取消标记的分析标成 cancelled" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-shared-parses-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    try io.write_file(io.blocking(), path, "pub fn add(x: i32) i32 {\n    return x + 1;\n}\n");
+    var s = Session.init(ga);
+    s.share_parses();
+    defer s.deinit();
+    const x = s.analyze(path);
+    defer x.release();
+    const y = s.analyze(path);
+    defer y.release();
+    const u = x.unit_of(a, path).!;
+    try #expect(x.prog.units.items[u].text.ptr == y.prog.units.items[y.unit_of(a, path).!].text.ptr);
+    s.set_file(path, "pub fn add(x: i32) i32 {\n    return x + 2;\n}\n");
+    const z = s.analyze(path);
+    defer z.release();
+    try #expect(z.prog.units.items[z.unit_of(a, path).!].text.ptr != x.prog.units.items[u].text.ptr);
+    var job = s.begin(path);
+    defer job.deinit();
+    const stop = true;
+    job.cancel = &stop;
+    const c = job.run();
+    defer c.release();
+    try #expect(c.cancelled);
 }

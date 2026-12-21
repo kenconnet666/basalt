@@ -366,6 +366,7 @@ fn drop_repeats(w: *World, first: usize) void {
 
 pub fn check_bodies(c: *Checker) void {
     while (c.next_body < c.bodies.items.len) {
+        if (c.w.cancelled()) return; // 一个函数体一查：取消了马上停（drain 也看它，不会一直转）
         const func = c.bodies.items[c.next_body];
         c.next_body += 1;
         if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);

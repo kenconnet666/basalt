@@ -108,8 +108,11 @@ pub const Server = struct {
     // 打开文件时同时查几份（initializationOptions.parallelAnalyses）：1 是在读的循环里当场查（默认）
     parallel_max: u32 = 1,
     opening: RawList([]u8) = .{}, // 在别的线程查着的打开的文档（URI；queue_lock 管）
+    running: RawList(Running) = .{}, // 正在查的分析和它的取消标记（queue_lock 管）：同一个文档又改了、关了就置上
     analyzing: u32 = 0, // 正在查的打开（原子）
     openers: u32 = 0, // 还活着的查打开的线程（原子；stop 等它们）
+
+    const Running = struct { uri: []u8, flag: *bool };
 
     const Entry = struct {
         path: []u8,
@@ -119,7 +122,9 @@ pub const Server = struct {
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator) Server {
-        return .{ .a, .fs, .session = analysis.Session.init(a), .diags = .{ .a, .fs } };
+        var s = analysis.Session.init(a);
+        s.share_parses(); // 会话比它的分析活得长（deinit 先放掉表里的分析再放会话）：几份分析共用解析结果
+        return .{ .a, .fs, .session = s, .diags = .{ .a, .fs } };
     }
 
     pub fn deinit(self: *Server) void {
@@ -128,6 +133,7 @@ pub const Server = struct {
         self.kept.deinit(self.a);
         for u in self.opening.items { mem.free(self.a, u); }
         self.opening.deinit(self.a);
+        self.running.deinit(self.a); // 线程都停了：都摘掉了
         for u in self.dirty.items { mem.free(self.a, u); }
         self.dirty.deinit(self.a);
         for u in self.remarks_due.items { mem.free(self.a, u); }
@@ -223,6 +229,7 @@ pub const Server = struct {
             for u in uris { self.changed(srv, msg.a, u); }
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
+            self.cancel_running(id.text_document.uri);
             const path = lsp.uri_to_path(msg.a, id.text_document.uri);
             var g = self.session_lock.lock(self.fs);
             self.session.set_file(path, null);
@@ -369,6 +376,7 @@ pub const Server = struct {
 
     // 文档要重查：防抖时记下、后台的线程等安静了再查；debounce_ms 是 0（或者起不了线程）时当场查
     fn changed(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
+        self.cancel_running(uri); // 正在查的旧一版不用查完了（同 rust-analyzer：改了就取消）
         if (self.debounce_ms == 0 or !self.ensure_worker(srv)) {
             self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
             return;
@@ -534,6 +542,38 @@ pub const Server = struct {
         if (!srv.docs.contains(uri)) self.replace(lsp.uri_to_path(a, uri), null); // 查的时候关掉了：不留在表里
     }
 
+    // 记下一份正在查的分析，给它一个取消标记
+    fn start_running(self: *Server, uri: []const u8) *bool {
+        const flag = mem.create(self.a, bool);
+        flag.* = false;
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        self.running.push(self.a, .{ .uri = mem.dupe(self.a, u8, uri), .flag });
+        return flag;
+    }
+
+    fn stop_running(self: *Server, flag: *bool) void {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        for r, i in self.running.items, [0..) {
+            if (r.flag == flag) {
+                const x = self.running.swap_remove(i);
+                mem.free(self.a, x.uri);
+                mem.destroy(self.a, x.flag);
+                return;
+            }
+        }
+    }
+
+    // 这个文档正在查的分析都取消（查它的线程看到标记就停、结果丢掉）
+    fn cancel_running(self: *Server, uri: []const u8) void {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        for r in self.running.items {
+            if (r.uri == uri) #atomic_store(r.flag, true, .release);
+        }
+    }
+
     fn is_opening(self: *Server, uri: []const u8) bool {
         var g = self.queue_lock.lock(self.fs);
         defer g.deinit();
@@ -603,7 +643,14 @@ pub const Server = struct {
         var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
         g.deinit();
         defer job.deinit();
+        const flag = self.start_running(uri);
+        job.cancel = flag;
         const an = job.run();
+        self.stop_running(flag);
+        if (an.cancelled) { // 查的时候文档又改了（关了）：结果不全，新的一版排着队
+            an.release();
+            return;
+        }
 
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
             an.release();

@@ -155,6 +155,8 @@ pub const Options = struct {
     cpu: ?platform.Cpu = null, // --cpu= 的档（空的是目标的默认档）：#lanes 的宽度、#cpu_supports 在检查时就知道的那些
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
+    // LSP：别的线程置上时尽早停下（文档又改了：这份分析作废，用的人看 World.cancelled 别装它）。同 rust-analyzer 的取消
+    cancel: ?*const bool = null,
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
     // #gpu_module("k.bsl") 的计算核模块怎么编（syntax.md 第 19.2 节）：驱动给的钩子按 spirv-vulkan 另起一次构建、给 .spv 的字节；
     // 没有钩子（LSP、basalt check）时不编，值是空的
@@ -189,6 +191,7 @@ pub fn check_world(w: *World) void {
     for *m in w.mods { resolve_decls(m); }
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
+    if (w.cancelled()) return;
     for *m in w.mods { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
         for n, i in m.ct_decls.items, [0..) { run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null); }
     }
@@ -213,6 +216,7 @@ pub fn check_world(w: *World) void {
         }
         drain(w);
     }
+    if (w.cancelled()) return;
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
     check_infallible(w);
@@ -223,7 +227,7 @@ pub fn check_world(w: *World) void {
         for *m in w.mods { code_index.resolve_unused_members(m); } // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
         drain(w);
         var made = true;
-        while (made) {
+        while (made and !w.cancelled()) {
             made = false;
             for *m in w.mods {
                 if (code_index.instantiate_unused(m)) made = true;
@@ -258,7 +262,7 @@ fn find_main(c: *Checker) void {
 
 fn drain(w: *World) void {
     var more = true;
-    while (more) {
+    while (more and !w.cancelled()) {
         more = false;
         for *m in w.mods {
             if (m.next_body < m.bodies.items.len) {
@@ -529,6 +533,12 @@ pub const World = struct {
 
     // 试着做一件事前记下诊断的位置，不行时退回去（同 C++ 的 D.count() / D.truncate()）
     pub const Mark = struct { diags: usize, errors: u32 };
+
+    // LSP 的分析被取消了（Options.cancel）：结果不全，不能用
+    pub fn cancelled(self: *const World) bool {
+        const p = self.opts.cancel ?? return false;
+        return #atomic_load(p, .acquire);
+    }
 
     pub fn mark(self: *const World) Mark {
         return .{ .diags = self.diags.items.len, .errors = self.errors };

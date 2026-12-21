@@ -24,6 +24,7 @@ import std.core.json;
 import basalt.platform.toolchain;
 import basalt.platform.target as platform;
 import std.core.collections.{List, HashMap, RawList, Set};
+import std.thread.sync;
 import basalt.syntax.lexer.{Diags, Fix};
 import basalt.syntax.ast;
 import basalt.syntax.parser;
@@ -517,6 +518,81 @@ pub const ParseCache = struct {
     }
 };
 
+// LSP：几份分析（各自一个 Program）共用的解析结果（同 typescript-go 的 ParseCache：按文件和内容认，引用计数）。
+// 每份分析原来把整个 std 各解析一遍；语法树解析完不再改（检查器另外生成 HIR），几个线程同时读没事。
+// 查表、换条目拿锁，解析在锁外（几份分析同时查时不排队）；条目的文字是自己拷的一份（语法树里的名字指着它）。
+// 文件改了换上新的条目，旧的等借着它的分析都放掉（refs 到 0）才放；没人借的现行条目留着给下一份分析
+pub const SharedParses = struct {
+    a: mem.Allocator,
+    lock: sync.Mutex = .{},
+    entries: HashMap([]const u8, *Entry) = .{}, // 文件的键 → 现行的那份
+
+    pub const Entry = struct { arena: mem.Arena, text: []const u8, module: ast.Module, diags: Diags, refs: u32 = 1, current: bool = true };
+
+    pub fn init(a: mem.Allocator) SharedParses {
+        return .{ .a };
+    }
+
+    // 借着的分析都放掉以后调
+    pub fn deinit(self: *SharedParses) void {
+        var it = self.entries.iter();
+        while (it.next()) |e| {
+            mem.free(self.a, e.key);
+            self.free_entry(e.value);
+        }
+        self.entries.deinit(self.a);
+    }
+
+    // key 这个文件、文字是 text 的解析结果：借一份（用完 release）
+    pub fn acquire(self: *SharedParses, key: []const u8, text: []const u8) *Entry {
+        if (self.borrow(key, text)) |e| return e;
+        const p = mem.create(self.a, Entry);
+        p.* = .{ .arena = mem.Arena.init(self.a), .text = "", .module = undefined, .diags = undefined };
+        const al = p.arena.allocator();
+        p.text = mem.dupe(al, u8, text);
+        p.diags = Diags{ .a = al };
+        p.module = parser.parse(al, p.text, &p.diags);
+        var g = self.lock.lock();
+        defer g.deinit();
+        if (self.entries.get_ptr(key)) |slot| {
+            const old = slot.*;
+            if (old.text == text) { // 别的分析同时解析了同样的：用它的，这份丢掉
+                old.refs += 1;
+                self.free_entry(p);
+                return old;
+            }
+            old.current = false;
+            slot.* = p;
+            if (old.refs == 0) self.free_entry(old);
+        } else {
+            self.entries.put(self.a, mem.dupe(self.a, u8, key), p);
+        }
+        return p;
+    }
+
+    // 现行的那份文字一样就借它
+    fn borrow(self: *SharedParses, key: []const u8, text: []const u8) ?*Entry {
+        var g = self.lock.lock();
+        defer g.deinit();
+        const e = self.entries.get(key) ?? return null;
+        if (e.text != text) return null;
+        e.refs += 1;
+        return e;
+    }
+
+    pub fn release(self: *SharedParses, e: *Entry) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        e.refs -= 1;
+        if (e.refs == 0 and !e.current) self.free_entry(e);
+    }
+
+    fn free_entry(self: *SharedParses, e: *Entry) void {
+        e.arena.deinit();
+        mem.destroy(self.a, e);
+    }
+};
+
 pub const Program = struct {
     arena: mem.Arena,
     packages: RawList(Package) = .{},
@@ -552,6 +628,8 @@ pub const Program = struct {
     c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
     fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
+    shared: ?*SharedParses = null, // LSP：解析结果借共用的（几份分析各解析一遍 std 太费）；借的在 deinit 时还
+    borrowed: RawList(*SharedParses.Entry) = .{},
     c_wraps: RawList(CWrap) = .{},
     c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
     // 装的时候用的
@@ -575,6 +653,9 @@ pub const Program = struct {
     }
 
     pub fn deinit(self: *Program) void {
+        if (self.shared) |sp| {
+            for e in self.borrowed.items { sp.release(e); }
+        }
         self.arena.deinit(); // 全部从 Arena 分配
     }
 
@@ -1376,7 +1457,14 @@ pub const Program = struct {
         self.by_key.put(a, key, id);
         const shown = io.path.display(a, file);
         var m: ast.Module = undefined;
-        if (parse_cache != null and unsaved == null) {
+        var unit_text = text;
+        if (self.shared) |sp| { // 语法树指着条目自己的那份文字：单元的文字也用它
+            const e = sp.acquire(key, text);
+            self.borrowed.push(a, e);
+            self.parse_diags(shown, &e.diags);
+            m = e.module;
+            unit_text = e.text;
+        } else if (parse_cache != null and unsaved == null) {
             const p = parse_cache.!.get(key, text);
             self.parse_diags(shown, &p.diags);
             m = p.module;
@@ -1392,7 +1480,7 @@ pub const Program = struct {
             .prefix = self.prefix_of(key, pkg, entry),
             .package = pkg,
             .module = m,
-            .text,
+            .text = unit_text,
             .is_index = io.path.file_name(file) == "index.bsl",
             .lazy = pkg != 0,
         });
