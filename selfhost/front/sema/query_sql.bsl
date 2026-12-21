@@ -220,6 +220,15 @@ const Cx = struct {
             },
             .as_expr => |x| return self.uses_var(x.value),
             .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
+            .slice => |x| return self.uses_var(x.base) or self.uses_var(x.lo) or (if (x.hi) |h| self.uses_var(h) else false),
+            .istring => |parts| {
+                for part in parts {
+                    if (part.expr) |e| {
+                        if (self.uses_var(e)) return true;
+                    }
+                }
+                return false;
+            },
             // if (c) a else b：三段都没用到范围变量就整个当参数（运行时算好）；带捕获的、没有 else 的翻不了
             .if_expr => |x| {
                 const other = x.otherwise ?? return true;
@@ -341,6 +350,22 @@ const Cx = struct {
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
 
+    // x as i64（合成的算式当参数时要有类型：字面量的算式推不出来）
+    fn as_i64(self: *Cx, x: *ast.Node) *ast.Node {
+        return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
+    }
+
+    // 整数字面量的节点
+    fn int_node(self: *Cx, v: usize) u32 {
+        return self.push_node("int", &.{self.item("n", self.int(v))});
+    }
+
+    // 拼接：acc 后面接上 x（第一段就是 x 自己）
+    fn concat_with(self: *Cx, acc: ?u32, x: u32) u32 {
+        const a = acc ?? return x;
+        return self.call_node("concat", a, x);
+    }
+
     // 白名单里的函数：一个参数时 b = a
     fn call_node(self: *Cx, func: []const u8, a: u32, bb: u32) u32 {
         return self.push_node("call", &.{ self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
@@ -443,8 +468,45 @@ const Cx = struct {
             },
             .unary => |x| {
                 if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
+                if (x.op == .minus) return self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(self.int_node(0))), self.item("b", self.int(self.ser(x.operand))) });
+            },
+            .slice => |x| { // s[i..j] / s[i..]：按字符的 substr(s, i + 1, j - i)（只有 ASCII 时和内存里按字节切的一样）
+                if (self.chain_type(x.base)) |bt| {
+                    if (is_string(bt)) {
+                        // 起点、长度没用到列时在 basalt 里算好、当一个 i64 参数（SQL 里写 $1 + $2，PostgreSQL 认不出两个类型未知的参数相加）
+                        const str_n = self.ser(x.base);
+                        const one = self.mk(.{ .int_lit = "1" });
+                        const start = if (self.uses_var(x.lo))
+                            self.push_node("bin", &.{ self.item("op", self.enum_of("add")), self.item("a", self.int(self.ser(x.lo))), self.item("b", self.int(self.int_node(1))) })
+                        else
+                            self.ser(self.as_i64(self.mk(.{ .binary = .{ .op = .plus, .op_span = .{}, .lhs = x.lo, .rhs = one } })));
+                        var len: u32 = 0; // 节点号 + 1，0 是到结尾
+                        if (x.hi) |h| {
+                            len = 1 + if (self.uses_var(h) or self.uses_var(x.lo))
+                                self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(self.ser(h))), self.item("b", self.int(self.ser(x.lo))) })
+                            else
+                                self.ser(self.as_i64(self.mk(.{ .binary = .{ .op = .minus, .op_span = .{}, .lhs = h, .rhs = x.lo } })));
+                        }
+                        return self.push_node("substr", &.{ self.item("a", self.int(str_n)), self.item("b", self.int(start)), self.item("n", self.int(len)) });
+                    }
+                }
             },
             .call => |c| {
+                // fmt.alloc_print(a, $"{p.name}#{p.id}")：拼接（SQLite / PG 的 ||，MySQL 的 CONCAT）；插值里不能带格式（{x:02} 这些）
+                if (c.callee.data == .field and c.callee.data.field.name == "alloc_print" and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == "fmt" and c.args.len == 2 and c.args[1].data == .istring) {
+                    var acc: ?u32 = null;
+                    for part in c.args[1].data.istring {
+                        if (part.text.len != 0) acc = self.concat_with(acc, self.push_node("text", &.{self.item("s", self.str(part.text))}));
+                        if (part.expr) |e| {
+                            if (part.spec.len != 0) {
+                                self.bad(part.span, "a query can't format with a spec here: write {x} without ':…'");
+                                return 0;
+                            }
+                            acc = self.concat_with(acc, self.ser(e));
+                        }
+                    }
+                    return acc ?? self.push_node("text", &.{self.item("s", self.str(""))});
+                }
                 // g.count() / g.sum(|x| => e) / min / max / avg：group … into g 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
                 if (self.group_name) |g| {
                     if (c.callee.data == .field and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == g) {
@@ -607,19 +669,30 @@ fn mark_opt(n: *ast.Node, v: []const u8) void {
 
 // select 里的一项是子查询（.posts = from p in u.posts [where …] [orderby …] select …）：序列化进 Tree.nested（terms），
 // 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
+// select 里的一项是不是嵌套投影：from … select …，或者 (from … select …).take(n)（每个父行最多 n 条）
+fn nested_query(v: *ast.Node) ?*ast.Node {
+    if (v.data == .query) return v;
+    if (v.data == .call and v.data.call.args.len == 1 and v.data.call.callee.data == .field) {
+        const f = v.data.call.callee.data.field;
+        if (f.name == "take" and f.base.data == .query) return f.base;
+    }
+    return null;
+}
+
 fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usize) ?*ast.Node {
     const b = cx.b;
-    const nq = it.value.data.query;
+    const qn = nested_query(it.value).!;
+    const nq = qn.data.query;
     const c0 = &nq.clauses[0];
     const src = c0.expr ?? return null;
     const root_name = cx.vars.items[0];
     if (c0.kind != .from or src.data != .field or src.data.field.base.data != .ident or src.data.field.base.data.ident != root_name) {
-        rep(b, "S002", it.value.span, $"a nested projection reads a relation of the selected entity: from p in {root_name}.posts select …");
+        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity: from p in {root_name}.posts select …");
         cx.failed = true;
         return null;
     }
     if (nq.into != .none or nq.group_key != null) {
-        rep(b, "S002", it.value.span, $"a nested projection can't end with collect / group");
+        rep(b, "S002", qn.span, $"a nested projection can't end with collect / group");
         cx.failed = true;
         return null;
     }
@@ -680,6 +753,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
         cx.item("select", index_list(cx, ids.to_owned_slice(cx.al()))),
         cx.item("wheres", index_list(cx, wheres.to_owned_slice(cx.al()))),
         cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
+        cx.item("limit", cx.int(if (qn != it.value) cx.ser(as_limit(cx, it.value.data.call.args[0])) + 1 else 0)),
     })));
     // 替身：源.rel("posts").nest(|p| => nsel)
     const cap = mem.create(cx.al(), ast.Capture);
@@ -687,6 +761,12 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
     const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = nsel } });
     const rel_call = cx.call(cx.field(cx.src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
     return cx.call(cx.field(rel_call, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
+// take(n) 的 n：字面量直接用，别的当 i64 参数（字面量的算式推不出类型）
+fn as_limit(cx: *Cx, n: *ast.Node) *ast.Node {
+    if (n.data == .int_lit) return n;
+    return cx.as_i64(n);
 }
 
 // Tree.nodes 的元素们
@@ -821,7 +901,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             var new_items = RawList(ast.InitItem){}; // lambda 里的 select 体（嵌套投影换成占位的替身）
             var any_nested = false;
             for it in its {
-                if (it.value.data == .query) {
+                if (nested_query(it.value) != null) {
                     const stand_in = nested_item(&cx, it, &nested, nested_count) ?? continue;
                     nested_count += 1;
                     any_nested = true;
