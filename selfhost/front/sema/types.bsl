@@ -1364,12 +1364,26 @@ pub fn comptime_only(t: *const Type) bool {
         .optional => |e| return comptime_only(e),
         .struct_ => |s| {
             for f in s.fields.items {
-                if (f.ty.data == .meta or f.ty.data == .anyval or f.ty.data == .enum_literal) return true;
+                if (field_comptime_only(f.ty)) return true;
             }
             return false;
         },
         else => return false,
     }
+}
+
+// 结构体的字段：按值套着的（结构体、数组、可空）往里看（关系图 .{ .User = .{ .posts = Relation } }）；
+// 指针、切片只看元素本身（自己指自己的链表不绕圈）
+fn field_comptime_only(t: *const Type) bool {
+    return switch (t.data) {
+        .meta, .anyval, .enum_literal => true,
+        .struct_ => comptime_only(t),
+        .array => |r| field_comptime_only(r.elem),
+        .optional => |e| field_comptime_only(e),
+        .slice => |sl| sl.elem.data == .meta or sl.elem.data == .anyval,
+        .pointer => |p| p.elem.data == .meta or p.elem.data == .anyval,
+        else => false,
+    };
 }
 
 // ---------------------------------------------------------------- 布局（同 C++ 的：照生成时的 LLVM 类型和 x86-64 的 DataLayout）

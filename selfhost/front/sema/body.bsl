@@ -1187,10 +1187,12 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S002", v.name_span, $"a variable can't have type {tname(b, ty)}");
         ty = b.tt().error_t;
     }
-    if (ty.data == .enum_literal and !in_type_fn(b)) { // 没写类型的 .名字：原来是 S006（要有可落的类型）
+    // 类型函数、comptime { … }、签名里只有编译期类型的函数（只在编译期调）整块在编译期跑：只在编译期有的值也能放进变量
+    const at_ct = in_type_fn(b) or b.ct_block_depth != 0 or (b.func != null and compile_time_sig(b.func.!));
+    if (ty.data == .enum_literal and !at_ct) { // 没写类型的 .名字：原来是 S006（要有可落的类型）
         rep(b, "S006", v.name_span, $"'{v.name}' needs a type for its enum literal: 'const {v.name}: E = .name;'");
         ty = b.tt().error_t;
-    } else if (types.comptime_only(ty) and !in_type_fn(b)) { // 类型、#fields 的项：类型函数以外不能存进变量
+    } else if (types.comptime_only(ty) and !at_ct) { // 类型、#fields 的项：编译期跑的代码以外不能存进变量
         rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')");
         ty = b.tt().error_t;
     }

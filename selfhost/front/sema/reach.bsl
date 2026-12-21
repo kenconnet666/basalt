@@ -336,6 +336,7 @@ pub fn report_escapes(w: *World) void {
     }
     for e in w.escapes.items {
         if (e.func.ct_called and !live.contains(e.func)) continue;
+        if (compile_time_sig(e.func)) continue; // 签名里只有编译期类型：只在编译期跑，返回的局部在编译期是常量
         w.add(.error_, "S031", e.at, e.message);
         if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here"));
     }

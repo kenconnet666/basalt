@@ -553,6 +553,9 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // const User = schema.Infer(s);：类型函数，编译期跑
             if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // const U32Iter = Iter(.{ .Item = u32 });
+            // 同 resolve_type：套着的类型里的类型函数（const Session = SessionOf(Sch); 在 Adapter 里）、类型上的类型函数（A.SessionOf(App)）
+            if (call.callee.data == .ident and enclosing_type_fn(x, call.callee.data.ident)) return type_fn_type(x, n);
+            if (member_type_fn(x, call.callee)) return type_fn_type(x, n);
             return null;
         },
         .self_type => return x.owner,
@@ -623,6 +626,29 @@ pub fn type_fn_named(x: Ctx, name: []const u8) bool {
         if (nd.generic_fns.get(name)) |d| {
             if (!takes_self(d)) return true;
         }
+        tp = nd.outer;
+    }
+    return false;
+}
+
+// T.名字(…) 的 T 是类型、名字是它上面不收 self、返回 type 的函数（类型函数）
+fn member_type_fn(x: Ctx, n: *ast.Node) bool {
+    if (n.data != .field) return false;
+    const t = alias_type(x, n.data.field.base) ?? return false;
+    const nd = t.named() ?? return false;
+    const name = n.data.field.name;
+    if (nd.methods.get(name)) |f| return !takes_self(f.decl) and is_type_kw(f.decl.ret);
+    if (nd.generic_fns.get(name)) |d| return !takes_self(d) and is_type_kw(d.ret);
+    return false;
+}
+
+// 套着的类型里叫 name、返回 type 的函数（类型函数；inner_of(n) 这种返回值的不算）：as_type_name 拿它判断写的是不是类型
+fn enclosing_type_fn(x: Ctx, name: []const u8) bool {
+    var tp = x.owner;
+    while (tp) |t| {
+        const nd = t.named() ?? break;
+        if (nd.methods.get(name)) |f| return !takes_self(f.decl) and is_type_kw(f.decl.ret);
+        if (nd.generic_fns.get(name)) |d| return !takes_self(d) and is_type_kw(d.ret);
         tp = nd.outer;
     }
     return false;
@@ -750,6 +776,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // Partial(Style)：类型函数，编译期跑
             if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // Iterator(.{ .Item = u32 })
             if (call.callee.data == .ident and type_fn_named(x, call.callee.data.ident)) return type_fn_type(x, n); // 套着的类型里的类型函数（Adapter 里的 Bound(Q)）：一样编译期跑
+            if (member_type_fn(x, call.callee)) return type_fn_type(x, n); // 类型上的类型函数（A.SessionOf(App)，A 是类型或它的别名）
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },

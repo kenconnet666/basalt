@@ -32,6 +32,7 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
@@ -158,8 +159,12 @@ const Cx = struct {
         return null;
     }
 
-    // 实体类型 t 的 relations 里叫 name 的那一项（pub const relations = comptime .{ .posts = has_many(Post, …) }）；不是关系给 null
+    // 实体类型 t 叫 name 的关系：数据源带着 Schema 时是 Schema.graph.<实体名>.<name>（query.many(Post, …) 落成的 Relation 常量），
+    // 不然是实体上 relations 里的那一项（pub const relations = comptime .{ .posts = has_many(Post, …) }）；不是关系给 null
     fn relation_of(self: *Cx, t: *Type, name: []const u8) ?Relation {
+        if (self.schema) |g| {
+            if (self.schema_relation(g, t, name)) |r| return r;
+        }
         const s = type_member(self.b.x.c.w, t, "relations") ?? return null;
         const d = s.decl ?? return null;
         if (d.data != .var_decl) return null;
@@ -182,6 +187,18 @@ const Cx = struct {
             return .{ .decl = .{ .unit = unit, .begin = it.name_span.begin, .end = it.name_span.end }, .target, .shown = if (shown.len > 60) shown[0..60] else shown };
         }
         return null;
+    }
+
+    // Schema 的关系图里 t 的 name：图是编译期的常量（放着类型），取出来就是折好的 struct_init，按字段名一层层找
+    fn schema_relation(self: *Cx, g: *Type, t: *Type, name: []const u8) ?Relation {
+        const owner_name = (t.named() ?? return null).display;
+        const graph = type_member_value(self.b, g, "graph", self.span, .{}, null);
+        const owner = const_field(graph, owner_name) ?? return null;
+        const r = const_field(owner, name) ?? return null;
+        const te = const_field(r, "target") ?? return null;
+        const target: ?*Type = if (te.data == .type_value and te.data.type_value.data == .struct_) te.data.type_value else null;
+        const tn = if (target) |x| tname(self.b, x) else "?";
+        return .{ .decl = r.span, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
     }
 
     // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
@@ -280,7 +297,7 @@ const Cx = struct {
                     self.note_relation(f.name_span, f.name, r);
                     return r.target;
                 }
-                if (type_member(self.b.x.c.w, bt, "relations") != null) return null;
+                if (self.schema == null and type_member(self.b.x.c.w, bt, "relations") != null) return null;
                 self.fail(f.name_span, $"'{tname(self.b, bt)}' has no field '{f.name}'");
                 return null;
             },
@@ -1438,7 +1455,9 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var names = RawList([]const u8){};
     names.push(b.al(), first.name);
     var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names, .clauses = q.clauses };
-    if (type_member(b.x.c.w, check(b, first.expr.!, null).ty, "Entity")) |m| cx.entity = m.ty;
+    const root_t = check(b, first.expr.!, null).ty;
+    if (type_member(b.x.c.w, root_t, "Entity")) |m| cx.entity = m.ty;
+    if (type_member(b.x.c.w, root_t, "Schema")) |m| cx.schema = m.ty; // query.NoSchema 没有 graph：照旧读实体上的 relations
     // collect count / sum / min / max / avg / first：Query 上的同名方法（聚合只剩一行一列、first 是 LIMIT 1）；别的收集器（list、map、set、last、any、all）和 group 在 SQL 源上还没有
     const agg: ?[]const u8 = switch (q.into) {
         .none => null,
@@ -1702,4 +1721,13 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
     if (agg) |name| call_n = cx.call(cx.field(call_n, name), &.{});
     return check(b, call_n, null);
+}
+
+// 折好的常量结构体（struct_init）里叫 name 的字段的值；不是常量结构体、没有这个字段给 null
+fn const_field(e: *hir.Expr, name: []const u8) ?*hir.Expr {
+    if (e.data != .struct_init or e.ty.data != .struct_) return null;
+    for f, i in e.ty.data.struct_.fields.items, [0..) {
+        if (f.name == name and i < e.data.struct_init.len) return e.data.struct_init[i];
+    }
+    return null;
 }
