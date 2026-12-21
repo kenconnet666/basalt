@@ -350,6 +350,14 @@ const Cx = struct {
                 for x, i in cc.args, [0..) { out[i] = self.subst(x, params, args) ?? return null; }
                 return self.mk(.{ .call = .{ .callee, .args = out } });
             },
+            .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
+                const out = mem.alloc(self.al(), ast.InitItem, its.len);
+                for x, i in its, [0..) {
+                    if (x.spread) return null;
+                    out[i] = .{ .name = x.name, .name_span = self.synth(), .value = self.subst(x.value, params, args) ?? return null };
+                }
+                return self.mk(.{ .anon_init = out });
+            },
             else => return null,
         }
     }
@@ -1215,6 +1223,16 @@ fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
         }
         return;
     }
+    if (v.data == .call and cx.inline_depth < 16) { // 视图：post_card(p) 的体是 .{ … }——内联、展开成各列（basalt-query 按 @View 的字段读回）
+        if (cx.inline_call(v.data.call)) |body| {
+            if (body.data == .anon_init) {
+                cx.inline_depth += 1;
+                defer cx.inline_depth -= 1;
+                flat_select(cx, body, ids);
+                return;
+            }
+        }
+    }
     if (v.data != .anon_init) {
         ids.push(cx.al(), cx.ser(v));
         return;
@@ -1573,7 +1591,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             body = nb;
         },
         else => {
-            select_ids.push(cx.al(), cx.ser(sel));
+            flat_select(&cx, sel, &select_ids); // 一个值；视图（post_card(p)）、整个实体展开成各列
             body = select_stand_in(&cx, sel);
         },
     }

@@ -110,6 +110,7 @@ pub const User = struct {
 | `(from p in u.posts orderby p.id descending select p.title).first()` / `.at(1)` | 标量子查询：`(SELECT 值 … ORDER BY … LIMIT 1 OFFSET i)`，`?T`（没有行是 null），select、where 里都能用；`i` 是整数字面量（2026-12-21） |
 | `u.latest_post.title`（`one_of_many(Post, .{ .to, .order_by, .descending })`） | 一对多里排序取第一行当一对一：LEFT JOIN，ON 里“主键 = (SELECT 主键 … ORDER BY … LIMIT 1)”（2026-12-21，basalt-query 的关系） |
 | `from t in (from p in posts orderby p.id select …).take(2) …` | 查询上返回同类的方法（`take` / `skip` / `distinct_rows` / `with_deleted`……）的结果也能当源：派生表里的 take 在外层排序之前生效（2026-12-21） |
+| select 里调体是 `.{ … }` 的用户函数：`select post_card(p)`（视图） | 内联、展开成各列（2026-12-21）；basalt-query 按 `@View` 的结构体读回。视图的体照常类型检查：里面不能写导航、嵌套投影 |
 | select 里整个实体：`.user = u`、`.company = u.company`、嵌套投影的 `select p` | 展开成那个实体的每一列（2026-12-21）；basalt-query 解码时按字段接着读回实体（标了 @Table 的结构体），`?实体` 看主键是 NULL 就是 null——对照 easy-query 的 include |
 | `group p by .{ .u = p.user_id, .big = p.amount > 100.0 } into g` | 多列的键：一列一列 GROUP BY，`g.key.u` 取那一列（2026-12-21） |
 | `group p by grouping.rollup(.{ … }) into g` / `grouping.cube(…)` | 小计、总计（basalt-query 的 query.grouping）：`g.key` 的每一列都是可空的；PG `ROLLUP(…)` / `CUBE(…)`、MySQL `… WITH ROLLUP`（没有 CUBE）、SQLite 都没有（2026-12-21） |
