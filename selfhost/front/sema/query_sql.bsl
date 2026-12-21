@@ -379,8 +379,11 @@ const Cx = struct {
         }
     }
 
-    // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）
-    fn param(self: *Cx, n: *ast.Node) u32 {
+    // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）。可空的 x.! 传 x 本身（null 就是 SQL 的 NULL）：
+    // 参数在跑查询之前一起取值，f.title == null or p.title.starts_with(f.title.!) 里 null 的那一截在计划时才折掉，先解开会 panic
+    fn param(self: *Cx, n0: *ast.Node) u32 {
+        var n = n0;
+        if (n.data == .unwrap_error and check(self.b, n.data.unwrap_error, null).ty.data == .optional) n = n.data.unwrap_error;
         self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
@@ -971,12 +974,15 @@ const Cx = struct {
                         return self.call_node(if (f.name == "min") "least" else "greatest", self.ser(f.base), self.ser(c.args[0]));
                     }
                 }
-                // x.contains("字面") / starts_with / ends_with：LIKE；字面文本必须是字符串字面量（要用变量时先拼好再传：以后再支持）
+                // x.contains("字面") / starts_with / ends_with：LIKE；字面的在编译期拼好模式，别的（外面的变量：f.title.!）是参数，
+                // 渲染时按它的值转义再加 %（n = 1，b 是参数的节点）
                 if (c.callee.data == .field and c.args.len == 1) {
                     const f = c.callee.data.field;
-                    if ((f.name == "contains" or f.name == "starts_with" or f.name == "ends_with") and c.args[0].data == .string_lit) {
+                    if (f.name == "contains" or f.name == "starts_with" or f.name == "ends_with") {
                         const a = self.ser(f.base);
-                        return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("s", self.str(c.args[0].data.string_lit)) });
+                        if (c.args[0].data == .string_lit) return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("s", self.str(c.args[0].data.string_lit)) });
+                        const arg = self.ser(c.args[0]);
+                        return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("b", self.int(arg)), self.item("n", self.int(1)) });
                     }
                 }
                 // 用户的函数（fn of_tenant(row: $R, id: i64) bool { return row.tenant_id == id; }）：体只是一句 return 的，参数换成实参
