@@ -508,6 +508,17 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         b.names.push(c.al(), .{ .name = p.name, .local = p });
     }
     const f = func.decl;
+    // 泛型参数（$T）也不许和这个模块里的名字重名：fn f(args: $A) 里 A 盖住了模块的 A，后面 A.xxx 的报错会指到不相干的地方
+    for dp in f.params {
+        var tvars = RawList([]const u8){};
+        defer tvars.deinit(c.al());
+        infer_vars(dp.ty, &tvars, c.al());
+        for tv in tvars.items {
+            if (hide_symbol(c, tv)) |s| {
+                if (s.kind != .builtin_module) c.err("S003", b.at(dp.span), fmt.alloc_print(c.al(), $"type parameter '${tv}' shadows a declaration of this module; give it another name"));
+            }
+        }
+    }
     const body = f.body.!;
     const blk = new_block(&b, body.span);
     if (func.naked) naked_body(&b, func, body);
