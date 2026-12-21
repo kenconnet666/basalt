@@ -241,6 +241,13 @@ const Cx = struct {
                 if (vi <= self.join_entities.items.len) return self.join_entities.items[vi - 1]; // join 进来的变量：它的源的 Entity
                 return null; // any / count 的 lambda 参数的类型要读关系，这里不查
             },
+            .call => |c| { // d.add_days(n)：还是同一种日期，接着能取 .year 这些
+                if (c.callee.data == .field and c.callee.data.field.name == "add_days") {
+                    const bt = self.chain_type(c.callee.data.field.base) ?? return null;
+                    if (is_date_type(bt)) return bt;
+                }
+                return null;
+            },
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
@@ -352,6 +359,13 @@ const Cx = struct {
                 .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
                 .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
                 .null_lit => return self.push_node("null_", &.{}),
+                .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）
+                    if (x.op == .minus and x.operand.data == .int_lit) {
+                        const lit = self.mk(.{ .int_lit = x.operand.data.int_lit });
+                        return self.push_node("int", &.{self.item("n", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
+                    }
+                    return self.param(n);
+                },
                 else => return self.param(n),
             }
         }
@@ -367,6 +381,15 @@ const Cx = struct {
                         if (f.name == "key") return self.push_node("group_key", &.{});
                         self.bad(n.span, "after 'group … into g' take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
                         return 0;
+                    }
+                }
+                // d.year / month / day（DateTime 还有 hour / minute / second）：取日期的一部分
+                if (is_date_part(f.name)) {
+                    if (self.chain_type(f.base)) |bt| {
+                        if (is_date_type(bt)) {
+                            const a = self.ser(f.base);
+                            return self.call_node(f.name, a, a);
+                        }
                     }
                 }
                 // s.len：字节数（同内存里的 len）
@@ -502,6 +525,15 @@ const Cx = struct {
                         const a = self.ser(f.base);
                         return self.call_node(func, a, a);
                     }
+                    // d.add_days(n)、d.to_days()：std.core.time.Date 的方法
+                    if ((f.name == "add_days" and c.args.len == 1) or (f.name == "to_days" and c.args.len == 0)) {
+                        if (self.chain_type(f.base)) |bt| {
+                            if (is_date_type(bt)) {
+                                const a = self.ser(f.base);
+                                return self.call_node(f.name, a, if (c.args.len == 1) self.ser(c.args[0]) else a);
+                            }
+                        }
+                    }
                     if (c.args.len == 1 and (f.name == "min" or f.name == "max")) {
                         return self.call_node(if (f.name == "min") "least" else "greatest", self.ser(f.base), self.ser(c.args[0]));
                     }
@@ -531,6 +563,16 @@ const Cx = struct {
         return 0;
     }
 };
+
+// std.core.time 的 Date / DateTime：查询里取它们的字段、调 add_days / to_days 翻成日期函数
+fn is_date_type(t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return nd.name == "std.core.time.Date" or nd.name == "std.core.time.DateTime";
+}
+
+fn is_date_part(name: []const u8) bool {
+    return name == "year" or name == "month" or name == "day" or name == "hour" or name == "minute" or name == "second";
+}
 
 // select 里以 left join 的变量 v 为根的字段访问：v.x 当 v?.x 走（v 在 lambda 里是 ?实体；查询里取可空变量的字段遇到 null 整个是 null）
 fn mark_opt(n: *ast.Node, v: []const u8) void {
