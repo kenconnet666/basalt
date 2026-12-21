@@ -19,8 +19,8 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import .lexer.{Tok, Token, Diags, Fix, tok_text};
 import .ast.{
-    Span, Node, Data, Module, Attr, IStringPart, InitItem, PatField, Capture, LambdaParam, Prong, OrderKey, QueryClause, Query,
-    FieldDecl, Param, WhereItem, NameSpan, VarDecl, FnDecl, TestDecl, Import, While, For, ContainerKind, Into,
+    Span, Node, Data, Module, Attr, IStringPart, InitItem, PatField, Capture, LambdaParam, Prong,
+    FieldDecl, Param, WhereItem, NameSpan, VarDecl, FnDecl, TestDecl, Import, While, For, ContainerKind,
 };
 import .lexer;
 import .ast;
@@ -1490,165 +1490,6 @@ const Parser = struct {
         if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as 'in [lo..hi]'");
         return item;
     }
-
-    // collect list(a) / map(a) / set(a) / count / sum / …（2026-12-20：收集器改用 collect；into 只剩“继续查询”）
-    fn collect_target(self: *Parser, q: *Query) bool {
-        q.into_span = self.cur_span();
-        const what = self.cur_text();
-        if ((what == "list" or what == "map" or what == "set") and self.peek(1) == .l_paren) {
-            q.into = if (what == "list") .list else if (what == "map") .map else .set;
-            self.keyword(); // 收集器的名字（list / map / set）也是当关键字用的上下文关键字：着色用
-            const alloc_args = self.args();
-            q.alloc = if (alloc_args.len == 0) null else alloc_args[0];
-            if (alloc_args.len != 1) self.error_at(q.into_span, "'collect list(a)' / 'collect map(a)' / 'collect set(a)' takes the allocator");
-            return true;
-        }
-        const aggs = [_]Into{ .count, .sum, .min, .max, .first, .last, .any, .all, .avg };
-        if (self.cur() == .identifier) {
-            for k in aggs {
-                if (what == #tag_name(k)) {
-                    q.into = k;
-                    self.keyword(); // count / sum / min …：同上
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    // 旧写法 into list(a) / into sum：into 只继续查询（select x into y）；收集写 collect。认出来、报一条带改法的错、照新写法接着解析
-    fn into_collector_moved(self: *Parser) bool {
-        const what = self.cur_text();
-        const collectors = [_][]const u8{ "list", "map", "set", "count", "sum", "min", "max", "first", "last", "any", "all", "avg" };
-        for k in collectors {
-            if (what == k) {
-                const paren = (k == "list" or k == "map" or k == "set");
-                if (paren and self.peek(1) != .l_paren) return false;
-                if (!paren and (self.is_ident_at(1, "from") or self.is_ident_at(1, "let") or self.is_ident_at(1, "where") or self.is_ident_at(1, "join") or self.is_ident_at(1, "left") or self.is_ident_at(1, "right") or self.is_ident_at(1, "orderby") or self.is_ident_at(1, "select") or self.is_ident_at(1, "group"))) return false; // into sum where …：范围变量叫 sum 的续接（现在也是续接）
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // from x in xs [from … | let v = e | where c | join y in ys on kx equals ky | orderby k [descending], … | select e into y]…
-    //   (select e [into list(a)] | group e by k [into map(a)])
-    fn query(self: *Parser, start: usize) *Node {
-        var clauses = List(QueryClause).init(self.a);
-        const q = mem.create(self.a, Query);
-        q.* = .{ .clauses = &.{} };
-        while (true) {
-            const cs = self.pos;
-            var c = QueryClause{};
-            if (self.is_ident("from") or self.is_ident("join") or ((self.is_ident("left") or self.is_ident("right")) and self.is_ident_at(1, "join"))) {
-                const left = self.is_ident("left");
-                const right = self.is_ident("right");
-                if (left or right) self.keyword();
-                const join = self.is_ident("join");
-                self.keyword();
-                c.kind = if (left) .left_join else if (right) .right_join else if (join) .join else .from;
-                c.name = self.expect_ident(&c.name_span);
-                if (!self.is_ident("in")) _ = self.error_expected("'in'") else self.keyword();
-                c.expr = self.loop_range(0); // 查询的数据源和 for 用同一种区间
-                if (join or left or right) {
-                    if (!self.is_ident("on")) _ = self.error_expected("'on'") else self.keyword();
-                    c.key_l = self.expr(0);
-                    if (!self.is_ident("equals")) _ = self.error_expected("'equals'") else self.keyword();
-                    c.key_r = self.expr(0);
-                }
-            } else if (self.is_ident("let")) {
-                self.keyword();
-                c.kind = .let;
-                c.name = self.expect_ident(&c.name_span);
-                _ = self.expect(.eq);
-                c.expr = self.expr(0);
-            } else if (self.is_ident("where")) {
-                self.keyword();
-                c.kind = .where;
-                c.expr = self.expr(0);
-            } else if (self.is_ident("orderby")) {
-                self.keyword();
-                c.kind = .orderby;
-                var keys = List(OrderKey).init(self.a);
-                while (true) {
-                    var k = OrderKey{ .expr = self.expr(0) };
-                    if (self.is_ident("descending")) {
-                        k.desc = true;
-                        self.keyword();
-                    } else if (self.is_ident("ascending")) {
-                        self.keyword();
-                    }
-                    keys.push(k);
-                    if (!self.accept(.comma)) break;
-                }
-                c.keys = keys.to_owned_slice();
-            } else if (self.is_ident("select")) {
-                q.select_span = self.cur_span();
-                self.keyword();
-                const e = self.expr(0);
-                if (self.is_ident("collect")) {
-                    self.keyword();
-                    if (!self.collect_target(q)) _ = self.error_expected("a collector (list(a), map(a), set(a), count, sum, min, max, first, last, any, all, avg)");
-                    q.select = e;
-                    break;
-                } else if (self.is_ident("into")) {
-                    self.keyword();
-                    if (self.into_collector_moved()) {
-                        self.error_at(self.cur_span(), "'into' continues the query ('select x into y'); collect with 'collect list(a)' / 'collect sum' …");
-                        _ = self.collect_target(q);
-                        q.select = e;
-                        break;
-                    }
-                    c.kind = .into; // select e into y …：续接
-                    c.expr = e;
-                    c.name = self.expect_ident(&c.name_span);
-                } else {
-                    q.select = e;
-                    break;
-                }
-            } else if (self.is_ident("group")) {
-                q.select_span = self.cur_span();
-                self.keyword();
-                const value = self.expr(0);
-                if (!self.is_ident("by")) _ = self.error_expected("'by'") else self.keyword();
-                const key = self.expr(0);
-                if (self.is_ident("collect")) {
-                    q.select = value;
-                    q.group_key = key;
-                    self.keyword();
-                    if (!self.collect_target(q)) _ = self.error_expected("'map(a)'");
-                    break;
-                } else if (self.is_ident("into")) {
-                    self.keyword();
-                    if (self.into_collector_moved()) {
-                        q.select = value;
-                        q.group_key = key;
-                        self.error_at(self.cur_span(), "'into' continues the query; collect the groups with 'collect map(a)'");
-                        _ = self.collect_target(q);
-                        break;
-                    }
-                    // group 值 by 键 into g …：分组以后接着查（g 是一组）
-                    c.kind = .group;
-                    c.expr = value;
-                    c.key_l = key;
-                    c.name = self.expect_ident(&c.name_span);
-                } else {
-                    q.select = value;
-                    q.group_key = key;
-                    break;
-                }
-            } else {
-                _ = self.error_expected("a query clause (from, let, where, join, orderby, select, group)");
-                break;
-            }
-            c.span = self.since(cs);
-            clauses.push(c);
-            if (self.pos == cs) break;
-        }
-        q.clauses = clauses.to_owned_slice();
-        return self.make(self.since(start), .{ .query = q });
-    }
-
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // for
         if (self.cur() == .l_paren) {
@@ -1665,13 +1506,6 @@ const Parser = struct {
         if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
         const comptime_source = self.accept(.kw_comptime);
         while (true) {
-            // 直接消费的查询没有生成器帧，圆括号将查询的末尾和循环体分开。
-            if (self.cur() == .l_paren and self.is_ident_at(1, "from") and self.peek(2) == .identifier and self.is_ident_at(3, "in")) {
-                _ = self.advance();
-                operands.push(self.query(self.pos));
-                _ = self.expect(.r_paren);
-                break;
-            }
             const item = self.loop_range(no_init);
             operands.push(item);
             if (!self.accept(.comma)) break;
@@ -1738,12 +1572,6 @@ const Parser = struct {
                 if (self.is_ident("packed") and self.peek(1) == .kw_struct) { // packed struct(u8) { … }
                     self.keyword();
                     return self.container_type(.struct_, true);
-                }
-                if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
-                    const result = self.query(start);
-                    // 只有作为值且没有 into 的查询是 std.core.co 的生成器。for 直接遍历，不起协程。
-                    if (result.data.query.into == .none) self.needs.generators = true;
-                    return result;
                 }
                 var name = self.cur_text();
                 _ = self.advance();

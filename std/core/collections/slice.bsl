@@ -176,7 +176,7 @@ pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     return out;
 }
 
-pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bool) void {
+pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);
 }
 

@@ -5,6 +5,7 @@
 // #output: collect 3334 first 0 last 9999 ordered true
 // #output: solo 4950
 import std.io;
+import std.core.seq;
 import std.core.mem;
 import std.thread.tasks;
 import std.core.collections.{RawList};
@@ -18,11 +19,11 @@ pub fn main() !void {
     defer mem.free(a, xs);
     for *x, i in xs, [0..) { x.* = i as u64; }
     const total = tasks.parallel_reduce(pool, xs.len, .{ .min_range = 1000 }, 0 as u64, |r, acc| => {
-        acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x collect sum;
+        acc.* += seq.items(xs[r.start..r.end]).filter(|x| => x % 3 == 0).sum();
     }, |acc, part| => {
         acc.* += part;
     });
-    const seq_total = from x in xs where x % 3 == 0 select x collect sum;
+    const seq_total = seq.items(xs[0..]).filter(|x| => x % 3 == 0).sum();
     io.println($"sum {total} same {total == seq_total}");
 
     // 每块收进自己的 List，按块的先后接起来（保序）

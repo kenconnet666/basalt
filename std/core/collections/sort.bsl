@@ -1,6 +1,6 @@
 //*
 排序（docs/std.md 第 5 节）：稳定的归并排序（相等的保持原来的先后），要一块和它一样大的缓冲（从分配器要）；
-16 个以内的段用插入排序。比较是 less(a, b)：a 要排在 b 前面时为真。查询写法的 orderby 也用它（syntax.md 第 14 节）。
+16 个以内的段用插入排序。比较是 less(a, b)：a 要排在 b 前面时为真；less 是 Fn：函数的名字或者 lambda（可以带捕获：seq 的 order_by 按键比）。查询写法的 orderby 也用它（syntax.md 第 14 节）。
 
     try sort.sort_by(a, people, by_age);   // fn by_age(x: *const Person, y: *const Person) bool { return x.age < y.age; }
 *//
@@ -10,7 +10,7 @@ import std.core.mem;
 const run: usize = 16;
 
 // 按 less 排好（稳定）
-pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) void {
+pub fn sort_by(a: mem.Allocator, items: []$T, less: Fn(*const T, *const T) bool) void {
     if (items.len <= run) {
         insertion(items, less);
         return;
@@ -39,7 +39,7 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) boo
     mem.free(a, buf);
 }
 
-fn insertion(items: []$T, less: *fn (*const T, *const T) bool) void {
+fn insertion(items: []$T, less: Fn(*const T, *const T) bool) void {
     var i: usize = 1;
     while (i < items.len) : (i += 1) {
         const x = items[i];
@@ -50,7 +50,7 @@ fn insertion(items: []$T, less: *fn (*const T, *const T) bool) void {
 }
 
 // 两段排好的合成一段：相等时先拿左边的（稳定）
-fn merge(left: []$T, right: []T, out: []T, less: *fn (*const T, *const T) bool) void {
+fn merge(left: []$T, right: []T, out: []T, less: Fn(*const T, *const T) bool) void {
     var i: usize = 0;
     var j: usize = 0;
     var k: usize = 0;

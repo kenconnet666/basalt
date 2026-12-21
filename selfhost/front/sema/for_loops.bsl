@@ -249,7 +249,6 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     }
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
-    if (f.operands.len == 1 and f.operands[0].data == .query) return query_for(b, n, f, f.operands[0].data.query);
     const tt = b.tt();
     const outer = new_block(b, n.span);
     b.push_scope();

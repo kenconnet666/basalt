@@ -1,0 +1,1101 @@
+//*
+序列（内存里的数据处理；用户 2026-12-21 定去掉 from … select 以后它是唯一的写法，照 Java Stream、Kotlin Sequence、Rust Iterator、
+C# 的方法语法补齐）：把迭代器（next() 给 ?T 的）包成 Seq，链上接一节节，最后接 for，或者用出口跑完。
+- 不分配的一节：filter / map / filter_map / flat_map / take / skip / take_while / skip_while / step_by / enumerate / zip / chain /
+  inspect / scan / dedup；源头：items(切片)、range、of(迭代器)、rev(切片)、chunks(切片, n)、windows(切片, n)；
+- 要分配的一节（分配器写在调用处）：order_by / order_by_desc / then_by / then_by_desc（sort.bsl）、group_by、unique / unique_by、
+  join / left_join（group.bsl）；
+- 出口：collect / to_list / to_set / to_map / partition / join_text（分配）、count / sum / avg / fold / reduce / min / max / min_by / max_by /
+  any / all / none / contains / find / position / first / last / nth / single / for_each。
+
+    var names = seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name).collect(a) catch |err| return err;
+    names.deinit(a);
+    for e in seq.of(m.iter()).take(3) { … }
+    const n = seq.of(count(100)).filter(|x| => x % 3 == 0).count();   // 生成器也行：结束时放掉它的帧
+
+每一节都是带 next() 的结构体，lambda 是存在里面的 Fn 值：release 档内联以后就是一个循环（没有间接调用、没有分配）。
+跑完的方法（count / sum / fold ……）走内部迭代：每一节的 each(f) 把循环交给源头（切片就是一个计数的循环），
+filter 这样的不再是循环套循环，能向量化（Rust 的 try_fold 一样）；for 用 next()。没有 each 的迭代器退回 next()。
+跨模块（用户的代码 → std）的内联要等 release 档的 ThinLTO（plan.md）。
+边界：
+- Seq 拿走它包的迭代器（生成器归它管），每个适配器拿走前面那一截；跑完（collect / count ……）、for 结束或提前 break、deinit 时放掉整条链。
+- 带捕获的 lambda 的上下文在写它的函数的栈上：链要在这个函数里用完，不要把链返回出去、存进活得更久的地方。
+- 迭代器给的是值（切片的元素拷一份）；要改元素用 for *x in xs。
+*//
+
+import std.core.mem;
+import std.core.testing;
+import std.core.collections.list.{RawList};
+import std.core.collections.hash_map.{HashMap, Set};
+import std.core.collections.grouping.{Grouping};
+
+// 序列、迭代器、容器的元素类型（用户 2026-12-20 定的 Item 约定，query.md 第 6.1 节）：
+// 切片、数组取元素；指向它们的指针先解引用；带 next() 的（迭代器、Seq、生成器、查询当值）是 next() 的 ?T 里的 T；
+// 带 iter() 的容器（Set、HashMap）先取迭代器；List / RawList 取 items 的元素。查询、数据库的计划类型也走这里：`Item(#TypeOf(查询值))`
+pub fn Item(S: type) type {
+    const k = #type_kind(S);
+    if (k == .slice or k == .array) return #elem(S);
+    if (k == .pointer) return Item(#elem(S));
+    if (comptime #has_method(S, "next")) return #elem(#return_type(#TypeOf(S.next)));
+    if (comptime #has_method(S, "iter")) return Item(#return_type(#TypeOf(S.iter)));
+    if (comptime #has_field(S, "items")) { // List / RawList：它的 items
+        for f in #fields(S) {
+            if (f.name == "items") return Item(f.type);
+        }
+    }
+    #compile_error($"{#type_name(S)} has no element type: it is not a slice, an array, an iterator (next()) or a container (iter())");
+}
+
+// 把迭代器包成序列：生成器、容器的 iter()、查询当值、自己写的带 next() 的结构体
+pub fn of(it: $I) Seq(I) {
+    return .{ .inner = it };
+}
+
+// 切片的元素（按值给出）
+pub fn items(xs: []const $T) Seq(SliceIter(T)) {
+    return .{ .inner = .{ .xs = xs } };
+}
+
+// [lo, hi) 的整数
+pub fn range(lo: usize, hi: usize) Seq(Range) {
+    return .{ .inner = .{ .i = lo, .end = hi } };
+}
+
+// chain 的另一段：元素类型要是 T（在签名里查，不对就报这一条，不连带出 Chain 里的错）
+fn SameItem(T: type, J: type) type {
+    if (Item(J) != T) #compile_error($"seq.chain: both sides give the same type, found {T} and {Item(J)}");
+    return J;
+}
+
+// 有 deinit 的放掉（生成器的帧），没有的什么都不做
+pub fn drop(it: *$I) void {
+    if (#has_method(I, "deinit")) it.deinit();
+}
+
+// 内部迭代：把剩下的一个个交给 f，f 返回 false 就停；返回有没有走完（被 f 叫停是 false）。
+// 迭代器有 each 就用它（循环在源头里），没有就不停 next()
+pub fn drive(it: *$I, f: Fn(Item(I)) bool) bool {
+    if (#has_method(I, "each")) return it.each(f);
+    while (it.next()) |x| if (!f(x)) return false;
+    return true;
+}
+
+pub const Seq(I: type) = struct {
+    inner: I,
+
+    const T = Item(I);
+
+    pub fn next(self: *Self) ?T {
+        return self.inner.next();
+    }
+
+    pub fn each(self: *Self, f: Fn(T) bool) bool {
+        return drive(&self.inner, f);
+    }
+
+    // 放掉整条链（for 结束时自动调）
+    pub fn deinit(self: *Self) void {
+        drop(&self.inner);
+    }
+
+    // ---- 适配器：拿走这条链，接上一节 ----
+
+    // 只留 f 说是的
+    @releases
+    pub fn filter(self: Self, f: Fn(T) bool) Seq(Filter(I)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 每个换成 f(x)；R 从 lambda 推出来
+    @releases
+    pub fn map(self: Self, f: Fn(T) $R) Seq(Map(I, R)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 最多前 n 个（拿够了就不再往前要）
+    @releases
+    pub fn take(self: Self, n: usize) Seq(Take(I)) {
+        return .{ .inner = .{ .src = self.inner, .left = n } };
+    }
+
+    // 跳过前 n 个
+    @releases
+    pub fn skip(self: Self, n: usize) Seq(Skip(I)) {
+        return .{ .inner = .{ .src = self.inner, .left = n } };
+    }
+
+    // f 说是的时候一直给，第一个不是的就结束
+    @releases
+    pub fn take_while(self: Self, f: Fn(T) bool) Seq(TakeWhile(I)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 开头 f 说是的都跳过，之后的全给
+    @releases
+    pub fn skip_while(self: Self, f: Fn(T) bool) Seq(SkipWhile(I)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 带上序号：.{ .index, .value }
+    @releases
+    pub fn enumerate(self: Self) Seq(Enumerate(I)) {
+        return .{ .inner = .{ .src = self.inner } };
+    }
+
+    // 两边一对一对地给：.{ .a, .b }，短的一边完了就结束（other 是迭代器或者 Seq，也归这条链）
+    @releases
+    pub fn zip(self: Self, other: $J) Seq(Zip(I, J)) {
+        return .{ .inner = .{ .a = self.inner, .b = other } };
+    }
+
+    // 先给完自己的，再给 other 的（元素类型要一样）
+    @releases
+    pub fn chain(self: Self, other: $J) Seq(Chain(I, SameItem(T, J))) {
+        return .{ .inner = .{ .a = self.inner, .b = other } };
+    }
+
+    // 每个换成 f(x)，是 null 的丢掉（Rust 的 filter_map、Kotlin 的 mapNotNull）
+    @releases
+    pub fn filter_map(self: Self, f: Fn(T) ?$R) Seq(FilterMap(I, R)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 每个换成 f(x) 给的一串（切片或者迭代器），接起来（Java 的 flatMap、C# 的 SelectMany）
+    @releases
+    pub fn flat_map(self: Self, f: Fn(T) $J) Seq(FlatMap(I, J)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 每隔 n 个取一个（第一个总取；Rust 的 step_by）
+    @releases
+    pub fn step_by(self: Self, n: usize) Seq(StepBy(I)) {
+        return .{ .inner = .{ .src = self.inner, .n = if (n == 0) 1 else n } };
+    }
+
+    // 经过时看一眼（调试、记日志；Java 的 peek、Rust 的 inspect）
+    @releases
+    pub fn inspect(self: Self, f: Fn(T) void) Seq(Inspect(I)) {
+        return .{ .inner = .{ .src = self.inner, .f = f } };
+    }
+
+    // 一路折、每一步的结果都给出来（Rust 的 scan、Kotlin 的 runningFold 不含初值）
+    @releases
+    pub fn scan(self: Self, init: $A, f: Fn(A, T) A) Seq(Scan(I, A)) {
+        return .{ .inner = .{ .src = self.inner, .acc = init, .f = f } };
+    }
+
+    // 连着一样的只留第一个（用 ==；Rust 的 dedup）
+    @releases
+    pub fn dedup(self: Self) Seq(Dedup(I)) {
+        return .{ .inner = .{ .src = self.inner } };
+    }
+
+    // ---- 要分配的一节（分配器写在调用处）----
+
+    // 按 f 的键排（稳定；收进 a 的 List，第一次取的时候排）
+    @releases
+    pub fn order_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Sorted(T, By(T, K, NoKey(T)))) {
+        return .{ .inner = .{ .a = a, .items = self.collect(a), .keys = .{ .prev = .{}, .f = f, .desc = false } } };
+    }
+
+    @releases
+    pub fn order_by_desc(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Sorted(T, By(T, K, NoKey(T)))) {
+        return .{ .inner = .{ .a = a, .items = self.collect(a), .keys = .{ .prev = .{}, .f = f, .desc = true } } };
+    }
+
+    // 前面的键一样时再按 f 比（紧跟在 order_by / then_by 后面）
+    @releases
+    pub fn then_by(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
+        return .{ .inner = .{ .a = self.inner.a, .items = self.inner.items, .keys = .{ .prev = self.inner.keys, .f = f, .desc = false } } };
+    }
+
+    @releases
+    pub fn then_by_desc(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
+        return .{ .inner = .{ .a = self.inner.a, .items = self.inner.items, .keys = .{ .prev = self.inner.keys, .f = f, .desc = true } } };
+    }
+
+    // 按键分组（键按第一次出现的先后）：给 Group（.key、.items、count / sum(|x| => …) / min / max / avg ……）
+    @releases
+    pub fn group_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Groups(K, T)) {
+        var g = Grouping(K, T){};
+        var s = self;
+        while (s.next()) |x| g.push(a, f(x), x);
+        s.deinit();
+        return .{ .inner = .{ .a = a, .g = g } };
+    }
+
+    // 去重：留第一次出现的（distinct 是关键字：叫 unique，同 Rust 的 itertools）
+    @releases
+    pub fn unique(self: Self, a: mem.Allocator) Seq(Distinct(I, T)) {
+        return .{ .inner = .{ .a = a, .src = self.inner } };
+    }
+
+    @releases
+    pub fn unique_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Distinct(I, K)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .key = f } };
+    }
+
+    // 哈希连接：other 按 kr 的键收进表，自己按 kl 的键去配，配上的给 .{ .a = 自己的, .b = 另一边的 }
+    @releases
+    pub fn join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(Join(I, Item(J), K, false)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
+    }
+
+    // 同 join，没配上的也给一次（.b 是 null）
+    @releases
+    pub fn left_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(Join(I, Item(J), K, true)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
+    }
+
+    // ---- 跑完：拿结果、放掉整条链 ----
+
+    // 同 collect（C#、Kotlin 的叫法）
+    @releases
+    pub fn to_list(self: Self, a: mem.Allocator) RawList(T) {
+        return self.collect(a);
+    }
+
+    // 收进集合（重复的留一个）
+    @releases
+    pub fn to_set(self: Self, a: mem.Allocator) Set(T) {
+        var s = self;
+        defer s.deinit();
+        var out = Set(T){};
+        while (s.next()) |x| _ = out.put(a, x);
+        return out;
+    }
+
+    // 按 f 的键收成表（同一个键后来的盖掉先来的；Kotlin 的 associateBy、C# 的 ToDictionary）
+    @releases
+    pub fn to_map(self: Self, a: mem.Allocator, f: Fn(T) $K) HashMap(K, T) {
+        var s = self;
+        defer s.deinit();
+        var out = HashMap(K, T){};
+        while (s.next()) |x| out.put(a, f(x), x);
+        return out;
+    }
+
+    // 按 f 分成两堆：是的、不是的（Kotlin 的 partition）
+    @releases
+    pub fn partition(self: Self, a: mem.Allocator, f: Fn(T) bool) Partition(T) {
+        var s = self;
+        defer s.deinit();
+        var out = Partition(T){};
+        while (s.next()) |x| {
+            if (f(x)) out.yes.push(a, x) else out.no.push(a, x);
+        }
+        return out;
+    }
+
+    // 文本接起来，中间夹 sep（元素是 []const u8；Java 的 joining、Kotlin 的 joinToString）
+    @releases
+    pub fn join_text(self: Self, a: mem.Allocator, sep: []const u8) []u8 {
+        var s = self;
+        defer s.deinit();
+        var out: RawList(u8) = .{};
+        var first_one = true;
+        while (s.next()) |x| {
+            if (!first_one) out.append_slice(a, sep);
+            first_one = false;
+            out.append_slice(a, x);
+        }
+        return out.to_owned_slice(a);
+    }
+
+    // 平均数（空的是 null；元素是数）
+    @releases
+    pub fn avg(self: Self) ?f64 {
+        var s = self;
+        defer s.deinit();
+        var total: f64 = 0;
+        var n: usize = 0;
+        _ = drive(&s.inner, |x| => {
+            total += x as f64;
+            n += 1;
+            return true;
+        });
+        return if (n == 0) null else total / (n as f64);
+    }
+
+    // 拿第一个当初值一路折（空的是 null；Rust 的 reduce）
+    @releases
+    pub fn reduce(self: Self, f: Fn(T, T) T) ?T {
+        var s = self;
+        defer s.deinit();
+        var acc = s.next() ?? return null;
+        _ = drive(&s.inner, |x| => {
+            acc = f(acc, x);
+            return true;
+        });
+        return acc;
+    }
+
+    // 按 f 的键最小 / 最大的那个（一样的给第一个）
+    @releases
+    pub fn min_by(self: Self, f: Fn(T) $K) ?T {
+        var s = self;
+        defer s.deinit();
+        var out = s.next() ?? return null;
+        var best = f(out);
+        _ = drive(&s.inner, |x| => {
+            const k = f(x);
+            if (order_of(K, k, best) < 0) {
+                out = x;
+                best = k;
+            }
+            return true;
+        });
+        return out;
+    }
+
+    @releases
+    pub fn max_by(self: Self, f: Fn(T) $K) ?T {
+        var s = self;
+        defer s.deinit();
+        var out = s.next() ?? return null;
+        var best = f(out);
+        _ = drive(&s.inner, |x| => {
+            const k = f(x);
+            if (order_of(K, k, best) > 0) {
+                out = x;
+                best = k;
+            }
+            return true;
+        });
+        return out;
+    }
+
+    // 一个都没有 f 说是的（空的是 true；Java 的 noneMatch）
+    @releases
+    pub fn none(self: Self, f: Fn(T) bool) bool {
+        return !self.any(f);
+    }
+
+    // 有没有等于 x 的（用 ==）
+    @releases
+    pub fn contains(self: Self, x: T) bool {
+        return self.any(|y| => y == x);
+    }
+
+    // 第一个 f 说是的在第几个（从 0 数）
+    @releases
+    pub fn position(self: Self, f: Fn(T) bool) ?usize {
+        var s = self;
+        defer s.deinit();
+        var i: usize = 0;
+        var out: ?usize = null;
+        _ = drive(&s.inner, |x| => {
+            if (f(x)) {
+                out = i;
+                return false;
+            }
+            i += 1;
+            return true;
+        });
+        return out;
+    }
+
+    // 第 n 个（从 0 数）
+    @releases
+    pub fn nth(self: Self, n: usize) ?T {
+        var s = self;
+        defer s.deinit();
+        var i: usize = 0;
+        while (s.next()) |x| {
+            if (i == n) return x;
+            i += 1;
+        }
+        return null;
+    }
+
+    // 正好一个：没有报 no_items，多于一个报 many_items（C# 的 Single）
+    @releases
+    pub fn single(self: Self) !T {
+        var s = self;
+        defer s.deinit();
+        const x = s.next() ?? return error.no_items;
+        if (s.next() != null) return error.many_items;
+        return x;
+    }
+
+    // 每个交给 f（Java 的 forEach）
+    @releases
+    pub fn for_each(self: Self, f: Fn(T) void) void {
+        var s = self;
+        defer s.deinit();
+        _ = drive(&s.inner, |x| => {
+            f(x);
+            return true;
+        });
+    }
+
+    // ---- 跑完：拿结果、放掉整条链 ----
+
+    // 收进新的 List（调用方 deinit 它）
+    @releases
+    pub fn collect(self: Self, a: mem.Allocator) RawList(T) {
+        var s = self;
+        var out: RawList(T) = .{};
+        while (s.next()) |x| out.push(a, x);
+        s.deinit();
+        return out;
+    }
+
+    // 有几个
+    @releases
+    pub fn count(self: Self) usize {
+        var s = self;
+        defer s.deinit();
+        var n: usize = 0;
+        _ = drive(&s.inner, |_| => {
+            n += 1;
+            return true;
+        });
+        return n;
+    }
+
+    // 从 init 开始，acc = f(acc, x) 一路折下来
+    @releases
+    pub fn fold(self: Self, init: $A, f: Fn(A, T) A) A {
+        var s = self;
+        defer s.deinit();
+        var acc = init;
+        _ = drive(&s.inner, |x| => {
+            acc = f(acc, x);
+            return true;
+        });
+        return acc;
+    }
+
+    // 加起来（T 要能 +；空的是 0）
+    @releases
+    pub fn sum(self: Self) T {
+        var s = self;
+        defer s.deinit();
+        var acc = #zero(T);
+        _ = drive(&s.inner, |x| => {
+            acc = acc + x;
+            return true;
+        });
+        return acc;
+    }
+
+    // 有一个 f 说是就是 true（找到就停）
+    @releases
+    pub fn any(self: Self, f: Fn(T) bool) bool {
+        var s = self;
+        defer s.deinit();
+        return !drive(&s.inner, |x| => !f(x));
+    }
+
+    // 全都 f 说是才是 true（空的是 true；碰到不是的就停）
+    @releases
+    pub fn all(self: Self, f: Fn(T) bool) bool {
+        var s = self;
+        defer s.deinit();
+        return drive(&s.inner, f);
+    }
+
+    // 第一个 f 说是的
+    @releases
+    pub fn find(self: Self, f: Fn(T) bool) ?T {
+        var s = self;
+        defer s.deinit();
+        var out: ?T = null;
+        _ = drive(&s.inner, |x| => {
+            if (!f(x)) return true;
+            out = x;
+            return false;
+        });
+        return out;
+    }
+
+    // 第一个
+    @releases
+    pub fn first(self: Self) ?T {
+        var s = self;
+        defer s.deinit();
+        return s.next();
+    }
+
+    // 最后一个
+    @releases
+    pub fn last(self: Self) ?T {
+        var s = self;
+        defer s.deinit();
+        var out: ?T = null;
+        _ = drive(&s.inner, |x| => {
+            out = x;
+            return true;
+        });
+        return out;
+    }
+
+    // 最小的（用 <；一样小的给第一个）
+    @releases
+    pub fn min(self: Self) ?T {
+        var s = self;
+        defer s.deinit();
+        var out = s.next() ?? return null;
+        _ = drive(&s.inner, |x| => {
+            if (x < out) out = x;
+            return true;
+        });
+        return out;
+    }
+
+    // 最大的（用 <；一样大的给第一个）
+    @releases
+    pub fn max(self: Self) ?T {
+        var s = self;
+        defer s.deinit();
+        var out = s.next() ?? return null;
+        _ = drive(&s.inner, |x| => {
+            if (out < x) out = x;
+            return true;
+        });
+        return out;
+    }
+};
+
+// ---- 源头 ----
+
+// 切片倒着给
+pub fn rev(xs: []const $T) Seq(RevIter(T)) {
+    return .{ .inner = .{ .xs = xs, .i = xs.len } };
+}
+
+// 切片切成每段 n 个（最后一段可能不满；不分配，给子切片；Rust 的 chunks、Kotlin 的 chunked）
+pub fn chunks(xs: []const $T, n: usize) Seq(Chunks(T)) {
+    return .{ .inner = .{ .xs = xs, .n = if (n == 0) 1 else n } };
+}
+
+// 切片上滑动的窗口，每个 n 个（Rust 的 windows、Kotlin 的 windowed）
+pub fn windows(xs: []const $T, n: usize) Seq(Windows(T)) {
+    return .{ .inner = .{ .xs = xs, .n = if (n == 0) 1 else n } };
+}
+
+pub const RevIter(T: type) = struct {
+    xs: []const T,
+    i: usize,
+
+    pub fn next(self: *Self) ?T {
+        if (self.i == 0) return null;
+        self.i -= 1;
+        return self.xs[self.i];
+    }
+};
+
+pub const Chunks(T: type) = struct {
+    xs: []const T,
+    n: usize,
+    i: usize = 0,
+
+    pub fn next(self: *Self) ?[]const T {
+        if (self.i >= self.xs.len) return null;
+        const end = #min(self.i + self.n, self.xs.len);
+        defer self.i = end;
+        return self.xs[self.i..end];
+    }
+};
+
+pub const Windows(T: type) = struct {
+    xs: []const T,
+    n: usize,
+    i: usize = 0,
+
+    pub fn next(self: *Self) ?[]const T {
+        if (self.i + self.n > self.xs.len) return null;
+        defer self.i += 1;
+        return self.xs[self.i .. self.i + self.n];
+    }
+};
+
+// partition 给的两堆
+pub const Partition(T: type) = struct {
+    yes: RawList(T) = .{},
+    no: RawList(T) = .{},
+
+    pub fn deinit(self: *Self, a: mem.Allocator) void {
+        self.yes.deinit(a);
+        self.no.deinit(a);
+    }
+};
+
+pub const FilterMap(I: type, R: type) = struct {
+    src: I,
+    f: Fn(Item(I)) ?R,
+
+    pub fn next(self: *Self) ?R {
+        while (self.src.next()) |x| {
+            if (self.f(x)) |y| return y;
+        }
+        return null;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+// flat_map 的一串：切片包成 SliceIter，迭代器原样
+pub fn IterOf(J: type) type {
+    if (comptime #type_kind(J) == .slice) {
+        return SliceIter(#elem(J));
+    } else {
+        return J;
+    }
+}
+
+fn iter_of(x: $J) IterOf(J) {
+    if (comptime #type_kind(J) == .slice) {
+        return .{ .xs = x };
+    } else {
+        return x;
+    }
+}
+
+pub const FlatMap(I: type, J: type) = struct {
+    src: I,
+    f: Fn(Item(I)) J,
+    cur: ?IterOf(J) = null,
+
+    pub fn next(self: *Self) ?Item(J) {
+        while (true) {
+            if (self.cur) |*c| {
+                if (c.next()) |y| return y;
+                drop(c);
+                self.cur = null;
+            }
+            const x = self.src.next() ?? return null;
+            self.cur = iter_of(self.f(x));
+        }
+    }
+
+    pub fn deinit(self: *Self) void {
+        if (self.cur) |*c| drop(c);
+        drop(&self.src);
+    }
+};
+
+pub const StepBy(I: type) = struct {
+    src: I,
+    n: usize,
+    started: bool = false,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (self.started) {
+            for _ in [0..self.n - 1) {
+                _ = self.src.next() ?? return null;
+            }
+        }
+        self.started = true;
+        return self.src.next();
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Inspect(I: type) = struct {
+    src: I,
+    f: Fn(Item(I)) void,
+
+    pub fn next(self: *Self) ?Item(I) {
+        const x = self.src.next() ?? return null;
+        self.f(x);
+        return x;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Scan(I: type, A: type) = struct {
+    src: I,
+    acc: A,
+    f: Fn(A, Item(I)) A,
+
+    pub fn next(self: *Self) ?A {
+        const x = self.src.next() ?? return null;
+        self.acc = self.f(self.acc, x);
+        return self.acc;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Dedup(I: type) = struct {
+    src: I,
+    prev: ?Item(I) = null,
+
+    pub fn next(self: *Self) ?Item(I) {
+        while (self.src.next()) |x| {
+            if (self.prev) |p| {
+                if (p == x) continue;
+            }
+            self.prev = x;
+            return x;
+        }
+        return null;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const SliceIter(T: type) = struct {
+    xs: []const T,
+    i: usize = 0,
+
+    pub fn next(self: *Self) ?T {
+        if (self.i >= self.xs.len) return null;
+        const x = self.xs[self.i];
+        self.i += 1;
+        return x;
+    }
+
+    pub fn each(self: *Self, f: Fn(T) bool) bool {
+        var i = self.i;
+        while (i < self.xs.len) : (i += 1) {
+            if (!f(self.xs[i])) {
+                self.i = i + 1;
+                return false;
+            }
+        }
+        self.i = i;
+        return true;
+    }
+};
+
+pub const Range = struct {
+    i: usize,
+    end: usize,
+
+    pub fn next(self: *Range) ?usize {
+        if (self.i >= self.end) return null;
+        const x = self.i;
+        self.i += 1;
+        return x;
+    }
+
+    pub fn each(self: *Range, f: Fn(usize) bool) bool {
+        var i = self.i;
+        while (i < self.end) : (i += 1) {
+            if (!f(i)) {
+                self.i = i + 1;
+                return false;
+            }
+        }
+        self.i = i;
+        return true;
+    }
+};
+
+// ---- 适配器的每一节（Seq 的方法造它们；字段是公开的，自己拼也行） ----
+
+pub const Filter(I: type) = struct {
+    src: I,
+    f: Fn(Item(I)) bool,
+
+    pub fn next(self: *Self) ?Item(I) {
+        while (self.src.next()) |x| if (self.f(x)) return x;
+        return null;
+    }
+
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        return drive(&self.src, |x| => if (self.f(x)) f(x) else true);
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Map(I: type, R: type) = struct {
+    src: I,
+    f: Fn(Item(I)) R,
+
+    pub fn next(self: *Self) ?R {
+        const x = self.src.next() ?? return null;
+        return self.f(x);
+    }
+
+    pub fn each(self: *Self, f: Fn(R) bool) bool {
+        return drive(&self.src, |x| => f(self.f(x)));
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Take(I: type) = struct {
+    src: I,
+    left: usize,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (self.left == 0) return null;
+        self.left -= 1;
+        return self.src.next();
+    }
+
+    // 拿够了停下不算被 f 叫停（chain 的前一段是 take 时还要接着给后一段）
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        if (self.left == 0) return true;
+        var stopped = false;
+        _ = drive(&self.src, |x| => {
+            self.left -= 1;
+            if (!f(x)) {
+                stopped = true;
+                return false;
+            }
+            return self.left > 0;
+        });
+        return !stopped;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const Skip(I: type) = struct {
+    src: I,
+    left: usize,
+
+    pub fn next(self: *Self) ?Item(I) {
+        while (self.left > 0) {
+            self.left -= 1;
+            _ = self.src.next() ?? return null;
+        }
+        return self.src.next();
+    }
+
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        while (self.left > 0) {
+            self.left -= 1;
+            _ = self.src.next() ?? return true;
+        }
+        return drive(&self.src, f);
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const TakeWhile(I: type) = struct {
+    src: I,
+    f: Fn(Item(I)) bool,
+    done: bool = false,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (self.done) return null;
+        const x = self.src.next() ?? return null;
+        if (self.f(x)) return x;
+        self.done = true;
+        return null;
+    }
+
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        if (self.done) return true;
+        var stopped = false;
+        _ = drive(&self.src, |x| => {
+            if (!self.f(x)) {
+                self.done = true;
+                return false;
+            }
+            if (f(x)) return true;
+            stopped = true;
+            return false;
+        });
+        return !stopped;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+pub const SkipWhile(I: type) = struct {
+    src: I,
+    f: Fn(Item(I)) bool,
+    started: bool = false,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (self.started) return self.src.next();
+        while (self.src.next()) |x| {
+            if (!self.f(x)) {
+                self.started = true;
+                return x;
+            }
+        }
+        return null;
+    }
+
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        return drive(&self.src, |x| => {
+            if (!self.started) {
+                if (self.f(x)) return true;
+                self.started = true;
+            }
+            return f(x);
+        });
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+// enumerate 给的：序号和元素
+pub const Indexed(T: type) = struct {
+    index: usize,
+    value: T,
+};
+
+pub const Enumerate(I: type) = struct {
+    src: I,
+    i: usize = 0,
+
+    pub fn next(self: *Self) ?Indexed(Item(I)) {
+        const x = self.src.next() ?? return null;
+        defer self.i += 1;
+        return .{ .index = self.i, .value = x };
+    }
+
+    pub fn each(self: *Self, f: Fn(Indexed(Item(I))) bool) bool {
+        return drive(&self.src, |x| => {
+            const i = self.i;
+            self.i += 1;
+            return f(.{ .index = i, .value = x });
+        });
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+// zip 给的：两边各一个
+pub const Pair(A: type, B: type) = struct {
+    a: A,
+    b: B,
+};
+
+pub const Zip(I: type, J: type) = struct {
+    a: I,
+    b: J,
+
+    pub fn next(self: *Self) ?Pair(Item(I), Item(J)) {
+        const x = self.a.next() ?? return null;
+        const y = self.b.next() ?? return null;
+        return .{ .a = x, .b = y };
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.b);
+        drop(&self.a);
+    }
+};
+
+pub const Chain(I: type, J: type) = struct {
+    a: I,
+    b: J,
+    first_done: bool = false,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (!self.first_done) {
+            if (self.a.next()) |x| return x;
+            self.first_done = true;
+        }
+        return self.b.next();
+    }
+
+    pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
+        if (!self.first_done) {
+            if (!drive(&self.a, f)) return false;
+            self.first_done = true;
+        }
+        return drive(&self.b, f);
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.b);
+        drop(&self.a);
+    }
+};
+
+test "Item：切片、数组、带 next() 的迭代器、带 iter() 的容器的元素类型" {
+    const a = testing.allocator();
+    try #expect(Item([]const u32) == u32);
+    try #expect(Item([4]i64) == i64);
+    try #expect(Item(*const [4]i64) == i64);
+    const Countdown = struct {
+        n: u8,
+        pub fn next(self: *Self) ?u8 {
+            if (self.n == 0) return null;
+            self.n -= 1;
+            return self.n;
+        }
+    };
+    try #expect(Item(Countdown) == u8);
+    var xs = RawList(u16){};
+    defer xs.deinit(a);
+    try #expect(Item(RawList(u16)) == u16);
+}
+
+test "不分配的一节：filter_map / flat_map / step_by / scan / dedup / inspect，源头 rev / chunks / windows" {
+    const xs = [_]i32{ 1, 2, 2, 3, 3, 3, 4 };
+    try #expect(items(xs[0..]).dedup().count() == 4);
+    try #expect(items(xs[0..]).filter_map(|x| => if (x % 2 == 0) (x * 10) as ?i32 else null).sum() == 80);
+    const nested = [_][]const i32{ xs[0..2], xs[5..7] };
+    try #expect(items(nested[0..]).flat_map(|s| => s).sum() == 10);
+    try #expect(range(0, 10).step_by(3).sum() == 18); // 0 3 6 9
+    try #expect(items(xs[0..3]).scan(0 as i32, |acc, x| => acc + x).last().! == 5);
+    var seen: i32 = 0;
+    _ = items(xs[0..3]).inspect(|x| => {
+        seen += x;
+    }).count();
+    try #expect(seen == 5);
+    try #expect(rev(xs[0..]).first().! == 4);
+    try #expect(chunks(xs[0..], 3).count() == 3 and chunks(xs[0..], 3).last().!.len == 1);
+    try #expect(windows(xs[0..], 3).count() == 5 and windows(xs[0..], 3).nth(1).![2] == 3);
+}
+
+test "出口：to_set / to_map / partition / join_text / avg / reduce / min_by / max_by / none / contains / position / nth / single / for_each" {
+    const a = testing.allocator();
+    const xs = [_]i32{ 5, 3, 8, 3 };
+    var set = items(xs[0..]).to_set(a);
+    defer set.deinit(a);
+    try #expect(set.len() == 3);
+    var m = items(xs[0..]).to_map(a, |x| => x % 2);
+    defer m.deinit(a);
+    try #expect(m.get(0).! == 8 and m.get(1).! == 3);
+    var p = items(xs[0..]).partition(a, |x| => x > 4);
+    defer p.deinit(a);
+    try #expect(p.yes.items.len == 2 and p.no.items.len == 2);
+    const words = [_][]const u8{ "a", "bb", "c" };
+    const joined = items(words[0..]).join_text(a, ", ");
+    defer mem.free(a, joined);
+    try #expect(joined == "a, bb, c");
+    try #expect(items(xs[0..]).avg().! == 4.75 and items(xs[0..0]).avg() == null);
+    try #expect(items(xs[0..]).reduce(|x, y| => x * y).! == 360);
+    try #expect(items(words[0..]).max_by(|w| => w.len).! == "bb" and items(words[0..]).min_by(|w| => w).! == "a");
+    try #expect(items(xs[0..]).none(|x| => x > 10) and items(xs[0..]).contains(8) and !items(xs[0..]).contains(9));
+    try #expect(items(xs[0..]).position(|x| => x == 8).! == 2 and items(xs[0..]).nth(3).! == 3 and items(xs[0..]).nth(9) == null);
+    try #expect((try items(xs[0..1]).single()) == 5);
+    try #expect_error(error.many_items, items(xs[0..]).single());
+    try #expect_error(error.no_items, items(xs[0..0]).single());
+    var total: i32 = 0;
+    items(xs[0..]).for_each(|x| => {
+        total += x;
+    });
+    try #expect(total == 19);
+}

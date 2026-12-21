@@ -6,7 +6,8 @@ SQL 数据源上的子句方法拼成一个查询（ast.Query），照旧交给 
     ⇒ (from u in db.from(User) where u.age > n orderby u.name select .{ .id = u.id }).to_list()
 
 子句方法：where（group_by 以后是 HAVING）、order_by / order_by_desc（开始排序）、then_by / then_by_desc（再加一个键）、
-join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(另一个源)（每一对；条件写在后面的 where，下一个 lambda 多一个参数）、group_by(|u| => 键)（后面的 lambda 的参数是分组 g）、select（最后一个）。
+join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(另一个源)（每一对；条件写在后面的 where，下一个 lambda 多一个参数）、group_by(|u| => 键)（后面的 lambda 的参数是分组 g）、select。
+select 后面再接子句是派生表（在投影的结果上再查：(….select(…)).where(…)）。
 lambda 的参数就是范围变量：里面是真的实体类型、原生的运算符；同一条查询里名字要一样（自己定的：翻译按名字认范围变量，
 不一样的名字没有好处、只让翻译和 LSP 的跳转变复杂）。链里子句方法以外的（take、with_deleted、to_list……）是运行时的方法，
 接在拼好的查询值上。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
@@ -94,11 +95,6 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
     var failed = false;
     var cross_at: ?usize = null; // cross_join 的子句：变量的名字等下一个 lambda 的最后一个参数定
     for l in links {
-        if (sel != null) {
-            rep(b, "S002", l.name_span, $"'select' ends a query: put '{l.name}' before it");
-            failed = true;
-            break;
-        }
         if (l.name == "cross_join") {
             if (l.args.len != 1 or cross_at != null) {
                 rep(b, "S002", l.name_span, $"'cross_join' takes another source");

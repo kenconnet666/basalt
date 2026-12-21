@@ -10,7 +10,6 @@
     { "include": "#numbers" },
     { "include": "#error-literal" },
     { "include": "#function-declaration" },
-    { "include": "#query" },
     { "include": "#keywords" },
     { "include": "#prefixed-names" },
     { "include": "#types" },
@@ -215,20 +214,6 @@
         "1": { "name": "storage.type.function.basalt" },
         "2": { "name": "entity.name.function.basalt" }
       }
-    },
-    "query": {
-      "comment": "查询写法（syntax.md 第 14 节）：14 个词是上下文关键字，只在 from 名字 in 开头的表达式里算；到 ; 或者 for (…) |x| 的 ) | 为止",
-      "begin": "\\b(from)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(in)\\b",
-      "beginCaptures": {
-        "1": { "name": "keyword.other.query.basalt" },
-        "2": { "name": "variable.other.basalt" },
-        "3": { "name": "keyword.other.query.basalt" }
-      },
-      "end": "(?=;|\\)\\s*\\|)",
-      "patterns": [
-        { "name": "keyword.other.query.basalt", "match": "\\b(?:from|in|where|select|orderby|ascending|descending|group|by|into|collect|join|on|equals|let)\\b" },
-        { "include": "$self" }
-      ]
     },
     "keywords": {
       "comment": "保留关键字（和 selfhost/syntax/lexer.bsl 的 kw_… 一致，test/keywords.ts 查）和上下文关键字（只在合适的位置算）",

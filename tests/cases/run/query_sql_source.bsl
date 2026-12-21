@@ -38,17 +38,17 @@ pub fn main() void {
     const people = Stub(Person){};
     const min_age: i32 = 21;
     const limit: i64 = 5;
-    const q = from p in people where p.age >= min_age and p.id < limit orderby p.name descending select .{ .name = p.name, .age = p.age };
+    const q = people.where(|p| => p.age >= min_age and p.id < limit).order_by_desc(|p| => p.name).select(|p| => .{ .name = p.name, .age = p.age });
     io.print($"nodes={q.tree.nodes.len} params={q.params.len} wheres={q.tree.wheres.len} orders={q.tree.orders.len} select={q.tree.select.len} | {q.params[0]} ada | ");
     // u.posts.any(|t| => t.id == 1)：一对多的相关子查询，lambda 的参数是内层的范围变量
-    const q2 = from p in people where p.posts.any(|t| => t.id == 1) select p;
+    const q2 = people.where(|p| => p.posts.any(|t| => t.id == 1)).select(|p| => p);
     var exists: usize = 0;
     for n in q2.tree.nodes {
         if (n.kind == .exists) exists += 1;
     }
     io.print($"nodes={q2.tree.nodes.len} exists={exists} | ");
     // 浮点字面量是 float_lit 节点（直接写进 SQL，不当参数）；负的同样
-    const q3 = from p in people where p.id > 2.5 and p.id > -3.5 select p;
+    const q3 = people.where(|p| => p.id > 2.5 and p.id > -3.5).select(|p| => p);
     io.print($"float params={q3.params.len} lits=");
     var sep = false;
     for nd in q3.tree.nodes {

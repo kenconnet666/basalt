@@ -685,7 +685,7 @@ acc += v;
 - **复合赋值单独重载**：写了 `operator+=`（第一个参数是 `*T`、返回 `void`，不是这个样子报 S002）就用它，矩阵、大向量、字符串拼接不用拷；没写就照旧 `a = a + b`（左边不是变量时先取地址存进隐藏的变量，只算一次）。
 - **多个下标**：`operator[]` 可以收几个参数，`g[x, y]`（图像、网格、矩阵）；返回指针时能赋值、取地址，同一个下标。
 - **切片**：`operator[..]` 让容器也能写 `xs[lo..hi]`、`xs[lo..]`（缺的那一边传 `0` / 长度，长度取容器的 `len()`）。
-- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。查询的 `from u in` 仍用原语法（第 14 节）。
+- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。
 - 不加的：`operator()`（看不出调了什么，用方法）、`operator.`（同理）、三路比较 `<=>`（`==` + `<` 和 `@derive(.order)` 够用）、赋值 `=` 重载、隐式转换运算符。
 
 ### 6.1 表达式式的 DSL
@@ -1891,110 +1891,51 @@ static void app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 label
 - 拷的是值本身：`label` 是切片，拷的是指针和长度，指向的字符串谁管照 C 的规矩（要拷内容就先 `mem.dupe`）；拷进去的值在 lambda 里改不了（上下文是 `const` 的）。
 - 捕获列表只写在 `#fn_box` 里；没列的外层变量在 `#fn_box` 的 lambda 里用不了（编译错误）。
 
-## 14. 查询写法（LINQ）
+## 14. 链式的数据处理（内存：std.core.seq；数据库：编译器翻译调用链）
 
-15 个词（`from in where select orderby ascending descending group by into collect join on equals let`）是**上下文关键字**（用户 2026-12-09 定，同 C#；2026-12-20 加 `collect`：收集器写 `collect list(a)` / `collect sum`，`into` 只留“继续查询”一个意思（`select x into y`，同 C#），旧的 `into list(a)` 报带改法的错；设计见 [query.md](query.md)）：只有表达式以 `from 名字 in` 开头时按查询解析，
-子句里的词只在查询里面认；别的地方都是普通的名字（`tasks.group`、`io.select`、`t.join()`、参数 `from`、ORM 的 `q.where(…)`）。`where` 在泛型约束（第 12.1 节）里也是这样，只在函数签名后面认。查询**直接展开成循环**。
+用户 2026-12-21 定：**去掉 `from … select` 的查询写法**，内存和数据库都写成链（照 Java Stream、Kotlin Sequence、Rust Iterator、
+C# 的方法语法、easy-query-ts）。同一件事只有一种写法；lambda 的参数是真的类型、用原生的运算符。
 
-```zig
-// 1) 接 for：一个循环，什么都不分配
-for name in (from u in users where u.age >= 18 select u.name) {
-    io.print($"{name}\n");
-}
-
-// 2) 要结果：collect list(a) 收进 RawList；orderby 先收再排
-const adults = from u in users
-    where u.age >= 18
-    orderby u.name
-    select u
-    collect list(a);
-
-// 3) group by：按键分组（运行时的哈希表）
-const by_city = from u in users group u by u.city collect map(a);
-```
-
-```c
-/* 1) */
-for (size_t i1 = 0; i1 < users.len; i1++) {
-    app_User u = users.ptr[i1];
-    if (u.age >= 18) {
-        const bs_slice_const_u8 name = u.name;
-        /* io.print($"{name}\n")：展开同第 15 节 */
-    }
-}
-
-/* 2)（不带 orderby 的样子） */
-std_collections_list_RawList_app_User adults = (std_collections_list_RawList_app_User){ 0 };
-for (size_t i2 = 0; i2 < users.len; i2++) {
-    app_User u = users.ptr[i2];
-    if (u.age >= 18) std_collections_list_RawList_app_User_push(&adults, a, u);   /* 分配失败停下 */
-}
-
-/* 3) */
-std_HashMap_bs_slice_const_u8_std_List_app_User t4 = { 0 };
-for (size_t i3 = 0; i3 < users.len; i3++) {
-    app_User u = users.ptr[i3];
-    bs_slice_const_u8 t5 = u.city;
-    bs_opt_std_List_app_User_ptr t6 = std_HashMap_…_get_ptr(&t4, t5);
-    if (!t6.has) { std_HashMap_…_put(&t4, a, t5, (std_List_app_User){ 0 }); t6 = std_HashMap_…_get_ptr(&t4, t5); }
-    std_List_app_User_push(t6.value, a, u);
-}
-```
-
-- 数据源：数组、切片、`lo..hi`、`List` / `RawList`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
-- `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
-- `for y in (查询)` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
-- `collect list(a)` 的结果是 `RawList(T)`（`T` 是 `select` 的值的类型）：用 `push` 收，分配失败停下（同 `push`，std.md 第 0.1 节）。`RawList` 来自 `std.core.collections`（用了 std 就有）。
-- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `collect list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
-- `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
-- `left join y in ys on kx equals ky`（2026-12-20）：`y` 是 `?T`；对右边每个元素比键，配上的走后面的子句（`y` 是那个元素），一个也没配上就把 `y` 绑成 `null` 再走一遍后面的，所以一个左边元素配上几个就几行、没配上也有一行。键里的 `y` 是没包 `?T` 的。**查询里 `y.x` 就是 `y?.x`**（`y` 是 null 整个是 null，类型自动是 `?F`，已经可空的不再包一层），只在查询表达式里隐式传播，普通代码仍写 `?.` / `??`（query.md 第 6.3 节，学 EasyQuery-TS）。`tests/cases/run/query_left_join.bsl`
-- `right join y in ys on kx equals ky`（2026-12-20）：只能紧跟第一个 `from x in xs`；`x` 是 `?T`（右边的 `y` 一个也没配上对的 `x` 就是 `null`），`y` 的每个元素都出现；循环倒过来（外层 `ys`、内层 `xs`），所以 `xs` 要能重复遍历（数组、切片、`List`、区间）；用例 `tests/cases/run/query_right_join.bsl`。
-- 查询的 `where` 里 `?T` 比 `T`（2026-12-20）：`x.age >= 18`（`age: ?i32`）没有值算不成立、有值按 `i32` 比，`==` / `!=` 也一样；判断没有值写 `== null`。只在 `where` 条件里；见 query.md 第 5 节。
-- `group e by k collect map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `collect map(a)`）。
-
-### 14.1 查询当值、聚合、方法链、翻成 SQL
-
-用户 2026-12-09 按建议定（直接出 IR 以后加的）：
+### 14.1 内存：std.core.seq
 
 ```zig
-// 1) 查询当值：没有 collect、不在 for 里的查询是一个惰性的序列（有栈的生成器，第 19.1 节），能返回、能先存着
-fn adults(users: []const User) co.Generator([]const u8) {
-    return from u in users where u.age >= 18 select u.name;
-}
-for name in adults(users) { io.println($"{name}"); }
-
-// 2) 聚合也用 collect，不分配
-const n = from u in users where u.age >= 18 select u collect count;
-const total = from o in orders select o.amount collect sum;
-const oldest = from u in users select u.age collect max;           // ?T：没有元素时是 null
-const any_admin = from u in users select u.is_admin collect any;
-
-// 3) 方法链和查询均可使用。zip、take_while 等组合由库提供。
-const pairs = try seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a);
-
-// 4) 数据源是数据库的表：编译期翻成 SQL（ORM 那批）
-const rows = try from u in db.users
-    where u.age >= min_age and u.name.starts_with("张")
-    orderby u.id
-    select .{ u.id, u.name }
-    collect list(a); // 编译期就是 "select id, name from users where age >= ? and name like ? order by id"
+const seq = std.core.seq;
+for name in seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name) { … }          // 不分配：release 档就是一个循环
+const top = seq.items(users).order_by(a, |u| => u.city).then_by_desc(|u| => u.age).take(3).to_list(a);
+for g in seq.items(users).group_by(a, |u| => u.city) { io.println($"{g.key} {g.count()} {g.sum(|u| => u.age)}"); }
+for p in seq.items(users).join(a, orders, |u| => u.name, |o| => o.user) { … p.a … p.b … }
+const names = seq.items(users).map(|u| => u.name).join_text(a, ", ");
 ```
 
-- **查询当值**：编译器把展开出来的循环写成一个生成器的体（`所在函数.q序号`，`fn (y: *co.Yielder(T), ctx) !void`，`select` 的地方 `try y.put(值)`），
-  结果是 `co.generator(T, .{}, 体, .{ctx})` 给的 `co.Generator(T)`（有栈，第 19.1 节）：用到的外层变量放进一个按值传的上下文结构体（造好以后外层改了不影响它，它可能活得比这一帧久）。
-  用完 `deinit`（接 `for` 的由循环放）。每个是一段协程的栈（按页提交，创建、放掉都比手写循环贵）：热的地方直接接 `for`（照旧展开成循环、不起协程）或者用 `collect`。
-  `group … by` 和 `orderby` 只在 `collect` 的查询里。
-- **聚合**：`collect count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`collect` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
-  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`collect set(a)` 是 `Set(T)`。
-  自己定的：聚合也要写 `select`（`select u collect count`，和别的 `collect` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
-- **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（`co.Generator`、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
-  接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。
-  每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——每一节一段协程的栈太贵；lambda 要留到 `next()` 里调）；
-  跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
-  release 档生成得一样（都向量化，88 条指令）；只用 `next()`（不走 `each`）时是 30 条、不向量化。跨模块（用户的代码 → std）内联要等 release 档的 ThinLTO。
-  边界：`Seq` 拿走它包的迭代器（生成器归链管，跑完、`for` 结束或 `break`、`deinit` 时放掉）；带捕获的 lambda 的上下文在写它的函数的栈上，链要在这个函数里用完。
-- **翻成 SQL**：数据源的类型提供一个编译期的翻译函数 `pub fn translate(comptime q: #QueryExpr) #QueryPlan`（名字和形状做时再定）时，查询不展开成循环，
-  而是把整个查询的表达式树在编译期交给它（像 C# 的 IQueryable，但在编译期）：库用 `comptime` 翻成 SQL 和绑定参数，`select` 推出结果的类型，写错列名是编译错误。放到 ORM 那批做。
+- 源头：`items(切片)`、`range(lo, hi)`、`of(迭代器)`（带 `next()` 的：容器的 `iter()`、生成器）、`rev(切片)`、`chunks(切片, n)`、`windows(切片, n)`。
+- 不分配的一节：`filter` / `map` / `filter_map` / `flat_map` / `take` / `skip` / `take_while` / `skip_while` / `step_by` / `enumerate` / `zip` /
+  `chain` / `inspect` / `scan` / `dedup`。
+- 要分配的一节，分配器写在调用处（不藏分配）：`order_by` / `order_by_desc` 后面接 `then_by` / `then_by_desc`（稳定排序，键是文本的按字节比、
+  可空的 null 在前）；`group_by`（键按第一次出现的先后，组是 `Group`：`.key`、`.items`、`count` / `sum(|x| => …)` / `min` / `max` / `avg`）；
+  `unique` / `unique_by`（`distinct` 是关键字）；`join` / `left_join`（哈希连接，给 `.{ .a, .b }`，left 的 `.b` 是 `?U`）。
+- 出口：`collect` / `to_list` / `to_set` / `to_map(a, 键)` / `partition` / `join_text`（分配）；`count` / `sum` / `avg` / `fold` / `reduce` /
+  `min` / `max` / `min_by` / `max_by` / `any` / `all` / `none` / `contains` / `find` / `position` / `first` / `last` / `nth` / `single` / `for_each`。
+- 生命周期：链拿走它包的迭代器，跑完、`for` 结束或者 `deinit` 时放掉整条链（排序收的 List、分组表、连接表一起放）；带捕获的 lambda 的上下文
+  在写它的函数的栈上，链要在这个函数里用完；`group_by` 的组的成员是借的，链放掉以后失效。
+
+### 14.2 数据库：编译器翻译调用链（basalt-query）
+
+SQL 数据源（类型带 `Entity` 和 `run_query`：`db.from(User)`、`query.Source(User){}`）上的**子句方法**由编译器拼成查询（`selfhost/front/sema/query_chain.bsl`），
+照旧在编译期翻成 SQL 的计划，外面的变量当参数；翻译不了的写法（调用户的普通函数以外的、带捕获的 if、switch……）是编译错误：
+
+```zig
+const rows = try db.from(User).where(|u| => u.age >= min_age and u.company.name == "acme").order_by(|u| => u.name)
+    .select(|u| => .{ .name = u.name, .titles = u.posts.where(|p| => p.published).select(|p| => p.title) }).to_list();
+_ = try db.from(User).where(|u| => u.age < 18).set(.{ .status = "minor" });
+```
+
+- 子句：`where`（`group_by` 以后是 HAVING）、`order_by` / `order_by_desc`、`then_by` / `then_by_desc`、`join` / `left_join` / `right_join(源, |a, b| => a.x == b.y)`、
+  `cross_join(源)`（条件写在后面的 `where`）、`group_by(|u| => 键)`（后面的 lambda 的参数是分组 `g`：`g.key`、`g.count()`、`g.sum(|x| => …)`）、`select`。
+- lambda 的参数就是范围变量：同一条查询里名字要一样（自己定的：翻译按名字认范围变量）；join 以后多一个参数（`|u, p|`）。
+- lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询；
+  `(….select(…)).where(…)` 是派生表（在投影的结果上再查）。
+- 链里子句以外的（`take`、`skip`、`distinct_rows`、`with_deleted`、`no_interceptor`、`for_update`、出口 `to_list` / `first` / `count` / `set` / `delete` ……）
+  是运行时的方法，接在拼好的查询值上。
 
 ## 15. 插值字符串
 
@@ -2108,7 +2049,7 @@ static void geo_print_fields(geo_Point p) {
     泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。
   - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
-- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x collect sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
+- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写链（`acc.* += seq.items(xs[r.start..r.end]).filter(|x| => …).sum();`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
 
 ### 16.1 编译期解析字符串 DSL
 
@@ -2698,7 +2639,7 @@ pub fn main() !void {
 ```
 
 - `co.generator(T, opts, f, args)`：`f(y, args…)` 跑在自己的栈上，`next()` 跑到下一个 `y.put(x)`、给出 `x`，体做完是 `null`；体返回别的错误时 `next()` 给 `null`、`err()` 拿到它；栈要不到时停下（同 `mem.alloc`）。
-  提前放掉还挂着的（`deinit`、`for` 里 `break`）：停着的 `put` 返回 `error.canceled`，体经 `defer` / `errdefer` 收尾退出。查询当值就是它（第 14.1 节）。
+  提前放掉还挂着的（`deinit`、`for` 里 `break`）：停着的 `put` 返回 `error.canceled`，体经 `defer` / `errdefer` 收尾退出。（查询写法去掉以后，惰性的序列是 std.core.seq 的链，第 14.1 节。）
 - 热的循环里要零开销的序列，写带 `next()` 的迭代器结构体（`std.core.seq` 的做法），不用生成器。
 - 并发等 IO：`io.Group`、`io.future`、`io.select`、`io.with_timeout`，事件版里每个是一个有栈协程（[std.md](std.md) 第 3.3 节）；协程绑在创建它的线程上，多核用多个循环或任务池。
 
@@ -2965,7 +2906,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 
 | 概念 | 写法 | 说明 |
 |---|---|---|
-| 遍历 | `for`、LINQ、`seq` 方法链 | 查询见第 14 节，方法链也可直接写 `filter`、`map` 和 `collect`。管道 `\|>` 继续支持。 |
+| 遍历 | `for`、`seq` 方法链 | 链式的数据处理见第 14 节（2026-12-21 去掉了 LINQ 的查询写法）。管道 `\|>` 继续支持。 |
 | 类型参数 | `T: type` | `comptime T: type`（同一个意思）第十五批删了（S115，改法去掉 `comptime`） |
 | 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 第十五批删了（S115），写 `import x.{a, b}` |
 | 字符串、切片 | `str.trim(s)`、`s.trim()` | 调用同一个函数 |
