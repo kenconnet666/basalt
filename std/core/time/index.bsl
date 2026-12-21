@@ -113,6 +113,58 @@ pub const DateTime = struct {
         return d;
     }
 
+    // ---- 加减、差、哪一天（ORM 的查询里同名的方法翻成 SQL 的日期函数）：偏移照旧
+
+    pub fn add_seconds(self: DateTime, n: i64) DateTime {
+        return DateTime.from_unix(self.to_unix() + n).in_offset(self.offset);
+    }
+
+    pub fn add_minutes(self: DateTime, n: i64) DateTime {
+        return self.add_seconds(n * 60);
+    }
+
+    pub fn add_hours(self: DateTime, n: i64) DateTime {
+        return self.add_seconds(n * 3600);
+    }
+
+    pub fn add_days(self: DateTime, n: i64) DateTime {
+        return self.add_seconds(n * 86400);
+    }
+
+    /// 加几个月：日子超过那个月的天数时取月底（1 月 31 日加一个月是 2 月 28 / 29 日，同 PostgreSQL、MySQL）
+    pub fn add_months(self: DateTime, n: i64) DateTime {
+        var d = self;
+        const ym = shift_month(self.year, self.month, n);
+        d.year = ym.year;
+        d.month = ym.month;
+        d.day = self.day.min(days_in_month(ym.year, ym.month));
+        return d;
+    }
+
+    pub fn add_years(self: DateTime, n: i64) DateTime {
+        return self.add_months(n * 12);
+    }
+
+    /// 到 later 过了几秒（later 在前面时是负的）
+    pub fn seconds_until(self: DateTime, later: DateTime) i64 {
+        return later.to_unix() - self.to_unix();
+    }
+
+    /// 这个偏移下的那一天
+    pub fn date(self: DateTime) Date {
+        return .{ .year = self.year, .month = self.month, .day = self.day };
+    }
+
+    /// 星期几：星期一是 0（同 Date.weekday）
+    pub fn weekday(self: DateTime) u8 {
+        return self.date().weekday();
+    }
+
+    /// 一年里的第几天（1 月 1 日是 1）
+    pub fn day_of_year(self: DateTime) u16 {
+        return self.date().day_of_year();
+    }
+
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格；偏移写 ±HH:MM 或 ±HH（PG 的）。月日时分秒超范围、格式不对是 error.syntax
     pub fn parse(s: []const u8) !DateTime {
@@ -190,6 +242,26 @@ pub const Date = struct {
 
     pub fn add_days(self: Date, n: i64) Date {
         return Date.from_days(self.to_days() + n);
+    }
+
+    /// 加几个月：日子超过那个月的天数时取月底（同 DateTime.add_months）
+    pub fn add_months(self: Date, n: i64) Date {
+        const ym = shift_month(self.year, self.month, n);
+        return .{ .year = ym.year, .month = ym.month, .day = self.day.min(days_in_month(ym.year, ym.month)) };
+    }
+
+    pub fn add_years(self: Date, n: i64) Date {
+        return self.add_months(n * 12);
+    }
+
+    /// 到 later 隔了几天（later 在前面时是负的）
+    pub fn days_until(self: Date, later: Date) i64 {
+        return later.to_days() - self.to_days();
+    }
+
+    /// 一年里的第几天（1 月 1 日是 1）
+    pub fn day_of_year(self: Date) u16 {
+        return (self.to_days() - Date{ .year = self.year, .month = 1, .day = 1 }.to_days() + 1) as u16;
     }
 
     pub fn today_utc() Date {
@@ -558,6 +630,12 @@ pub fn posix_tz(s: []const u8) ?Rule {
     return r;
 }
 
+// 年月往后（往前）挪 n 个月
+fn shift_month(y: i32, m: u8, n: i64) struct { year: i32, month: u8 } {
+    const total = (y as i64) * 12 + ((m as i64) - 1) + n;
+    return .{ .year = floor_div(total, 12) as i32, .month = (floor_mod(total, 12) + 1) as u8 };
+}
+
 fn days_in_month(y: i32, m: u8) u8 {
     const leap = (y % 4 == 0 and y % 100 != 0) or y % 400 == 0; // 负的年份余数是 0 也照样对
     const days = [_]u8{ 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -668,4 +746,19 @@ test "DateTime.parse：时区偏移 ±HH:MM、±HH（±HHMM 不认）" {
     const c = try DateTime.parse("2026-12-20T10:00:00-08:00");
     try #expect(c.offset == -8 * 3600);
     try #expect(parse_fails(DateTime.parse("2026-12-20T10:00:00+8")));
+}
+
+test "日期的加减：月底取月底、跨年；差；星期；一年里第几天" {
+    const t = try DateTime.parse("2026-01-31T03:04:05Z");
+    const m = t.add_months(1);
+    try #expect(m.month == 2 and m.day == 28 and m.hour == 3);
+    try #expect(t.add_years(1).year == 2027);
+    try #expect(t.add_hours(5).add_minutes(30).hour == 8);
+    try #expect(t.seconds_until(t.add_minutes(90)) == 5400);
+    try #expect(t.day_of_year() == 31 and t.weekday() == 5);
+    const d = Date{ .year = 2024, .month = 3, .day = 31 };
+    try #expect(d.add_months(-1).day == 29 and d.add_months(-1).month == 2);
+    try #expect(d.add_months(-15).year == 2022 and d.add_months(-15).month == 12);
+    try #expect(d.days_until(Date{ .year = 2024, .month = 4, .day = 2 }) == 2);
+    try #expect(d.day_of_year() == 91);
 }

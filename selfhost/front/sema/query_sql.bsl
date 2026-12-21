@@ -676,6 +676,61 @@ const Cx = struct {
         return self.push_node("call", &.{ self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
     }
 
+    // x 是 Date / DateTime 时给它的类型：字段链（e.at）、或者日期的加减接着加减（e.at.add_hours(2).add_minutes(30)：类型同它的基）
+    fn date_type_of(self: *Cx, x: *ast.Node) ?*Type {
+        if (self.chain_type(x)) |t| return if (is_date_type(t)) t else null;
+        if (x.data != .call or x.data.call.callee.data != .field) return null;
+        const f = x.data.call.callee.data.field;
+        if (!f.name.starts_with("add_")) return null;
+        return self.date_type_of(f.base);
+    }
+
+    // 日期的方法翻成节点：时分秒的加减都换成加秒（ts_add_seconds，n 乘好）、年换成 12 个月；Date 的差是 to_days 相减；不认识的给 null
+    fn date_call(self: *Cx, f: ast.FieldExpr, c: ast.Call, ts: bool) ?u32 {
+        const nm = f.name;
+        if (c.args.len == 0) {
+            if (nm == "to_days" and !ts) {
+                const a = self.ser(f.base);
+                return self.call_node("to_days", a, a);
+            }
+            if (nm == "day_of_year" or nm == "weekday") {
+                const a = self.ser(f.base);
+                return self.call_node(nm, a, a);
+            }
+            return null;
+        }
+        if (c.args.len != 1) return null;
+        const arg = c.args[0];
+        const per: []const u8 = if (nm == "add_seconds") "1" else if (nm == "add_minutes") "60" else if (nm == "add_hours") "3600" else if (nm == "add_days" and ts) "86400" else "";
+        if (per.len != 0) {
+            if (!ts) return null;
+            const a = self.ser(f.base);
+            const n = if (per.len == 1) self.ser(arg) else self.bin("mul", arg, self.mk(.{ .int_lit = per }));
+            return self.call_node("ts_add_seconds", a, n);
+        }
+        if (nm == "add_days") {
+            const a = self.ser(f.base);
+            return self.call_node("add_days", a, self.ser(arg));
+        }
+        if (nm == "add_months" or nm == "add_years") {
+            const a = self.ser(f.base);
+            const n = if (nm == "add_years") self.bin("mul", arg, self.mk(.{ .int_lit = "12" })) else self.ser(arg);
+            return self.call_node(if (ts) "ts_add_months" else "add_months", a, n);
+        }
+        if (nm == "seconds_until" and ts) {
+            const a = self.ser(f.base);
+            return self.call_node("ts_seconds_between", a, self.ser(arg));
+        }
+        if (nm == "days_until" and !ts) {
+            const a = self.ser(f.base);
+            const from = self.call_node("to_days", a, a);
+            const o = self.ser(arg);
+            const to = self.call_node("to_days", o, o);
+            return self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(to)), self.item("b", self.int(from)) });
+        }
+        return null;
+    }
+
     fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
         const a = self.ser(l);
         const bb = self.ser(r);
@@ -1035,14 +1090,9 @@ const Cx = struct {
                         const a = self.ser(f.base);
                         return self.call_node(func, a, a);
                     }
-                    // d.add_days(n)、d.to_days()：std.core.time.Date 的方法
-                    if ((f.name == "add_days" and c.args.len == 1) or (f.name == "to_days" and c.args.len == 0)) {
-                        if (self.chain_type(f.base)) |bt| {
-                            if (is_date_type(bt)) {
-                                const a = self.ser(f.base);
-                                return self.call_node(f.name, a, if (c.args.len == 1) self.ser(c.args[0]) else a);
-                            }
-                        }
+                    // std.core.time 的 Date / DateTime 的方法：加减（add_days / add_hours / add_months …）、差（days_until / seconds_until）、星期、第几天
+                    if (self.date_type_of(f.base)) |bt| {
+                        if (self.date_call(f, c, bt.named().!.name == "std.core.time.DateTime")) |nn| return nn;
                     }
                     if (c.args.len == 1 and (f.name == "min" or f.name == "max")) {
                         return self.call_node(if (f.name == "min") "least" else "greatest", self.ser(f.base), self.ser(c.args[0]));
