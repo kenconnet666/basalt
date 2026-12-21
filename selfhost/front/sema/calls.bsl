@@ -15,7 +15,10 @@ import .code_index;
 
 // 调用查不下去（找不到函数、模块没读进来）：实参不查了，但里面用到的变量照样算用过（不连带报“没用过”）
 fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
-    for x in c.args { mark_used_in(b, x); }
+    for x in c.args {
+        mark_used_in(b, x);
+        if (b.x.c.w.opts.index != null) shadow_expr(b, x); // LSP：实参里的名字照样试查（着色、跳转）
+    }
     return error_expr(b, n.span);
 }
 
@@ -97,12 +100,16 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
                 if (func == null) {
                     if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
+                    code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
                     return call_failed(b, n, c);
                 }
                 return call_direct(b, n, func, null, c);
             }
             const base = field_base(b, c.callee, f);
-            if (is_err(base.ty)) return call_failed(b, n, c);
+            if (is_err(base.ty)) {
+                code_index.index_guessed_member(b, f.name_span, base.ty, f.name, .method);
+                return call_failed(b, n, c);
+            }
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
             if (base.ty.data == .pointer and !base.ty.data.pointer.many and base.ty.data.pointer.elem.data == .interface_) {
                 const iv = base.ty.data.pointer.elem;
@@ -140,6 +147,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     ((base.ty.data == .int or base.ty.data == .float) and !base.ty.is_untyped() and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
                 const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)" else "";
                 rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
+                code_index.index_guessed_member(b, f.name_span, t, f.name, .method);
                 return call_failed(b, n, c);
             }
             const sig = func.ty ?? return call_failed(b, n, c);

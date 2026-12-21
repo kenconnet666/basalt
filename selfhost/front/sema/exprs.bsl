@@ -3,7 +3,7 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{force_type_members, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{force_type_members, index_guessed_member, is_placeholder_type, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -371,6 +371,7 @@ pub fn type_member_value(b: *Body, t: *Type, name: []const u8, span: ast.Span, n
         if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
     }
     rep(b, "S012", name_span, $"'{tname(b, t)}' has no member '{name}'");
+    if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
     return error_expr(b, span);
 }
 
@@ -1574,7 +1575,10 @@ pub fn name_span_at_end(b: *Body, span: ast.Span, name: []const u8) ?ast.Span {
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
     var t = base.ty;
-    if (is_err(t)) return error_expr(b, span);
+    if (is_err(t)) {
+        index_guessed_member(b, name_span, t, name, .field); // LSP 的占位实例里推不出类型的值：成员名照样着色
+        return error_expr(b, span);
+    }
     if (t.data == .optional) {
         rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.!.{name}'");
         return error_expr(b, span);
@@ -1637,6 +1641,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
             } else {
                 rep(b, "S012", name_span, $"'{si.named.display}' has no field '{name}'");
+                index_guessed_member(b, name_span, t, name, .field);
             }
             return error_expr(b, span);
         },
@@ -1671,6 +1676,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         else => {},
     }
     rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'");
+    index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
 }
 
@@ -1734,7 +1740,13 @@ fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
 
 fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     var base = check(b, ix.base, null);
-    if (is_err(base.ty)) return base;
+    if (is_err(base.ty)) {
+        if (b.x.c.w.opts.index != null) { // LSP：下标里的名字照样试查（out[i] 的 out 推不出类型时 i 也要着色）
+            shadow_expr(b, ix.index);
+            for m in ix.more { shadow_expr(b, m); }
+        }
+        return base;
+    }
     if (base.ty.data == .pointer and !base.ty.data.pointer.many) {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.data == .vector or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });

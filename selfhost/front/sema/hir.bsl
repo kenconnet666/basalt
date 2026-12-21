@@ -139,6 +139,7 @@ pub const Local = struct {
     needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，生成时它放栈槽、取它的地址位置
     query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
+    guessed: bool = false, // LSP 的占位实例里推不出类型的 const / var（类型参数猜错了样子）：不登记，另一份实例推得出时由它登记（种类、悬停才对）
     index_name: []const u8 = "", // 隐藏的局部变量代表用户写的某个名字时（left join 键里的 o）：LSP 按这个名字登记用处，声明处是 span
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,

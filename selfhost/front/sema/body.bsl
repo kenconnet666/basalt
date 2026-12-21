@@ -556,6 +556,16 @@ fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (at != null) b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'"), .{ .unit = l.span.unit, .begin = at, .end = at }, "_");
 }
 
+// const / var 声明的局部；LSP 的占位实例里推不出类型的登记成暂定的（hir.Local.guessed、CodeIndex.tentative）
+fn declare_var(b: *Body, v: *ast.VarDecl, ty: *Type) *hir.Local {
+    const guessed = is_err(ty) and in_placeholder(b);
+    if (guessed) code_index.set_tentative(b.x.c, true);
+    const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
+    if (guessed) code_index.set_tentative(b.x.c, false);
+    l.guessed = guessed;
+    return l;
+}
+
 // 在 LSP 给没人用的泛型造的占位实例里（code_index.bsl 的 placeholder_fn）：类型参数是猜的
 pub fn in_placeholder(b: *const Body) bool {
     const f = b.func ?? return false;
@@ -566,8 +576,8 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
     const l = mem.create(b.al(), hir.Local);
     l.* = .{ .name, .ty, .span = b.at(span), .is_mut };
     if (name == "_") return l;
-    // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方；LSP 的占位实例里推不出类型的不记（另一份实例推得出时由它记，种类才对）
-    if (!(is_err(ty) and in_placeholder(b))) code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
+    // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方
+    code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
     if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true) else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
     b.locals.push(b.al(), l);
     if (b.find_local(name)) |prev| {
@@ -1124,7 +1134,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')");
         ty = b.tt().error_t;
     }
-    const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
+    const l = declare_var(b, v, ty);
     if (v.ty == null) code_index.index_hint(b.x.c, b.at(v.name_span), ty); // LSP 的行内提示：推出来的类型
     for a in v.attrs {
         if (a.name == "align") l.align = attr_align(b.x, a) else other_attr(b.x.c, a, "a local variable");
@@ -1530,7 +1540,7 @@ fn comptime_local(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S019", v.name_span, $"a comptime var needs an initial value (write '= undefined' to fill it in later)");
     }
     const ty = t ?? b.tt().error_t;
-    const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
+    const l = declare_var(b, v, ty);
     var c: ?*hir.Expr = null;
     if (init != null and !is_err(ty) and !is_err(init.ty)) c = if (is_constant(init)) init else ct_eval(b, init, b.at(v.value.!.span), false);
     b.ct_values.put(b.al(), l, c ?? error_expr(b, n.span)); // 算不了：读到的地方不再连带报错

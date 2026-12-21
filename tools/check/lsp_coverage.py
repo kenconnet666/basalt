@@ -286,7 +286,7 @@ def doc_above(path, line, col):
     out = []
     i = line - 1
     while i >= 0 and ls[i].strip().startswith('//') and not ls[i].strip().startswith('//*'):
-        out.insert(0, ls[i].strip()[2:].strip())
+        out.insert(0, re.sub(r'^///?', '', ls[i].strip()).strip())  # /// 写的同 //
         i -= 1
     return [x for x in out if x]
 

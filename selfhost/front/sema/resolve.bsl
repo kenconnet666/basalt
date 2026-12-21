@@ -527,6 +527,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
                 s = module_member(x, m, f.base, f.name, f.name_span, true);
             } else if (as_type_name(x, f.base)) |bt| {
                 if (bt.named() != null) s = type_member(x.c.w, bt, f.name);
+                if (s == null) code_index.index_guessed_type(x.c, x.c.at(f.name_span), bt, f.name); // Q.Row：类型参数里的类型（LSP 的占位实例里猜不中，照样着色）
             }
             const m = s ?? return null;
             if (m.kind != .type) return null;
@@ -849,6 +850,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
             }
         }
         if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
+        code_index.index_guessed_type(x.c, x.c.at(f.name_span), bt, name);
         return x.error_t();
     }
     // 函数体里 f.type、#fields(T)[0].type（编译期的类型值）：当值查、要是一个类型（同 #TypeOf）

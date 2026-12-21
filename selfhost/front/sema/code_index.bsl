@@ -34,6 +34,16 @@ pub const Decl = struct { name: Span, kind: SymbolKind, is_mut: bool = false };
 
 pub const Hint = struct { at: Span, label: []const u8 };
 
+fn pos_key(s: Span) u64 {
+    return (s.unit as u64) << 32 | s.begin as u64;
+}
+
+// 接下来的登记是暂定的（on）/ 正式的
+pub fn set_tentative(c: *Checker, on: bool) void {
+    const ix = c.w.opts.index ?? return;
+    ix.tentative = on;
+}
+
 pub const CodeIndex = struct {
     a: mem.Allocator, // 说明的字符串都从它分配（检查的 arena 放掉以后还在）
     types: RawList(ExprType) = .{},
@@ -41,10 +51,18 @@ pub const CodeIndex = struct {
     decls: RawList(Decl) = .{},
     hints: RawList(Hint) = .{},
     dropped: bool = false, // 刚才那条 ref 被丢掉了（typed 不要把类型挂到上一条无关的引用上）
+    // 暂定的登记（占位实例里推不出类型的局部 hir.Local.guessed）：全部查完后位置上还没有别的登记才补上（settle_tentative）。
+    // 另一份占位实例推得出类型时用那份的（种类、悬停才对），两份都推不出（鸭子类型）时用这里的
+    tentative: bool = false,
+    tentative_refs: RawList(Ref) = .{},
+    tentative_decls: RawList(Decl) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
         for t in self.types.items { mem.free(self.a, t.ty); }
         for r in self.refs.items { mem.free(self.a, r.detail); }
+        for r in self.tentative_refs.items { mem.free(self.a, r.detail); }
+        self.tentative_refs.deinit(self.a);
+        self.tentative_decls.deinit(self.a);
         for h in self.hints.items { mem.free(self.a, h.label); }
         self.types.deinit(self.a);
         self.refs.deinit(self.a);
@@ -57,14 +75,35 @@ pub const CodeIndex = struct {
         // （一个 begin == end 的引用正好等于光标所在的位置：点 from 会跳到合成的 Tree.nodes 字段）
         self.dropped = use.end <= use.begin;
         if (self.dropped) return;
-        self.refs.push(self.a, .{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail), .kind, .is_mut, .shorthand });
+        const r = Ref{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail), .kind, .is_mut, .shorthand };
+        if (self.tentative) self.tentative_refs.push(self.a, r) else self.refs.push(self.a, r);
+    }
+
+    // 暂定的登记里位置上还没有别的登记的补进正式的（检查完、占位实例都查过以后）
+    pub fn settle_tentative(self: *CodeIndex) void {
+        var taken: Set(u64) = .{};
+        defer taken.deinit(self.a);
+        for r in self.refs.items { _ = taken.put(self.a, pos_key(r.use)); }
+        for d in self.decls.items { _ = taken.put(self.a, pos_key(d.name)); }
+        for r in self.tentative_refs.items {
+            if (taken.contains(pos_key(r.use))) {
+                mem.free(self.a, r.detail);
+            } else {
+                self.refs.push(self.a, r);
+            }
+        }
+        for d in self.tentative_decls.items {
+            if (!taken.contains(pos_key(d.name))) self.decls.push(self.a, d);
+        }
+        self.tentative_refs.clear();
+        self.tentative_decls.clear();
     }
 
     // 刚记的那条引用的值的类型（悬停时展开）
     fn typed(self: *CodeIndex, c: *Checker, t: ?*Type) void {
         if (self.dropped) return;
         const d = type_decl(c, t ?? return) ?? return;
-        const items = self.refs.items;
+        const items = if (self.tentative) self.tentative_refs.items else self.refs.items;
         items[^1].of_type = d;
     }
 };
@@ -116,7 +155,8 @@ pub fn index_name_in(c: *const Checker, span: Span, name: []const u8) ?Span {
 pub fn index_decl(c: *Checker, span: Span, name: []const u8, kind: SymbolKind, is_mut: bool) void {
     const ix = c.w.opts.index ?? return;
     if (name.len == 0 or name == "_") return;
-    if (index_name_in(c, span, name)) |at| ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut });
+    const at = index_name_in(c, span, name) ?? return;
+    if (ix.tentative) ix.tentative_decls.push(ix.a, .{ .name = at, .kind, .is_mut }) else ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut });
 }
 
 pub fn index_decl_type(c: *Checker, t: *Type) void {
@@ -159,7 +199,9 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     switch (x.data) {
         .local => |l| {
             if (l.hidden and l.index_name.len == 0) return;
-            if (l.ty.data == .error_ and body.in_placeholder(b)) return; // 占位实例里推不出类型的：另一份实例推得出时由它登记（种类、悬停才对）
+            const was = ix.tentative;
+            if (l.guessed) ix.tentative = true; // 占位实例里推不出类型的：暂定（另一份实例推得出时用那份的）
+            defer ix.tentative = was;
             var detail = fmt.alloc_print(c.al(), $"{if (l.index_name.len != 0) l.index_name else l.name}: {tname(c, visible)}");
             if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with '{l.name}.deinit(…)', or hand it on");
             ix.ref(at, l.span, detail, if (l.is_param) .param else if (l.ty.data == .meta) .type else .local, l.is_mut, false); // 局部的类型别名当值用（f(X, …)）：同声明处着类型色
@@ -204,6 +246,37 @@ pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Ty
     const ix = c.w.opts.index ?? return;
     if (name_span.end <= name_span.begin) return;
     ix.ref(b.at(name_span), b.at(name_span), fmt.alloc_print(c.al(), $"field {name}: {tname(c, ty)}"), .field, false, false);
+}
+
+// LSP 的占位实例里取类型参数的成员（鸭子类型的 backend.ensure_history()、q.Row）：占位的类型没有它，实例里才知道。
+// 照样登记成方法 / 字段（着色、悬停写明是类型参数的成员；没有声明可跳）
+// 占位实例的类型参数（placeholder_type 造的：名字是 前缀.<T#n>）
+pub fn is_placeholder_type(t: *Type) bool {
+    if (t.distinct_name) |d| return d.name.index_of(".<") != null;
+    const nd = t.named() ?? return false;
+    return nd.name.index_of(".<") != null and nd.name.ends_with(">");
+}
+
+// 类型参数里的类型（签名里的 Q.Row）：占位的类型没有它，照样着色（暂定）
+pub fn index_guessed_type(c: *Checker, use: Span, bt: *Type, name: []const u8) void {
+    const ix = c.w.opts.index ?? return;
+    if (!is_placeholder_type(bt)) return;
+    const was = ix.tentative;
+    ix.tentative = true;
+    defer ix.tentative = was;
+    index_builtin(c, use, fmt.alloc_print(c.al(), $"type {tname(c, bt)}.{name} (known in an instance)"), .type, .{});
+}
+
+// t 是出过错的（推不出类型的值再取成员：main.len）也登记，说明写“类型不知道”
+pub fn index_guessed_member(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, kind: SymbolKind) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    if (!body.in_placeholder(b)) return;
+    const of = if (t.data == .error_) "a value whose type depends on the type parameters" else fmt.alloc_print(c.al(), $"type parameter {tname(c, t)}");
+    const was = ix.tentative;
+    ix.tentative = true; // 暂定：另一份占位实例查得出时用那份的
+    defer ix.tentative = was;
+    index_builtin(c, b.at(name_span), fmt.alloc_print(c.al(), $"{name}: a member of {of} (known in an instance)"), kind, .{});
 }
 
 // 局部的类型别名（const X = #Int(.signed, 80);、const Color = enum { … };）在类型的位置上用到：跳到那个局部常量，着类型色
@@ -301,22 +374,37 @@ fn ctor_kind(v: *ast.VarDecl) SymbolKind {
     return if (val.data.container_type.kind == .enum_) .enum_ else .struct_;
 }
 
-// import .geo.{Vec2}、import .geo.Vec2：名字 → 目标模块里的声明（import .geo.area as a 的名字不在末尾，不记）
+// import .geo.{Vec2}、import .geo.Vec2、import .geo.area as a：名字 → 目标模块里的声明
 fn import_alias(c: *Checker, s: *Symbol) void {
     const ix = c.w.opts.index.!;
     const t = s.target ?? return;
     if (t.span.end <= t.span.begin) return;
+    const k = target_kind(t);
+    if (s.decl) |d| { // import .tx.begin as begin_tx：路径最后一段和 as 后面的名字都指到目标
+        if (d.data == .import_decl and d.data.import_decl.alias.len != 0) {
+            const imp = d.data.import_decl;
+            const ps = c.at(imp.path_span);
+            const last = Span{ .unit = ps.unit, .begin = ps.end - #min(s.member.len as u32, ps.end - ps.begin), .end = ps.end };
+            if (c.span_text(last) == s.member) ix.ref(last, t.span, s.member, k, false, false);
+            ix.ref(c.at(imp.alias_span), t.span, fmt.alloc_print(c.al(), $"{imp.alias} = {s.member}"), k, false, false);
+            return;
+        }
+    }
     const n = #min(s.member.len as u32, s.span.end - s.span.begin);
     const name = Span{ .unit = s.span.unit, .begin = s.span.end - n, .end = s.span.end };
     if (c.span_text(name) != s.member) return;
-    const k: SymbolKind = switch (t.kind) {
+    ix.ref(name, t.span, s.member, k, false, false);
+}
+
+// import 绑的名字指到的符号的种类（着色）
+fn target_kind(t: *const Symbol) SymbolKind {
+    return switch (t.kind) {
         .fn_ => .function,
         .global => if (t.global) |g| (if (g.is_mut) .variable else .constant) else .constant,
         .type => if (t.ty) |ty| kind_of_type(ty) else .type,
         .ctor => ctor_symbol_kind(t),
         else => .type,
     };
-    ix.ref(name, t.span, s.member, k, false, false);
 }
 
 // 类型构造器的符号的种类（同声明处 index_symbol 记的 ctor_kind）：用到、import 它的地方和声明一个颜色

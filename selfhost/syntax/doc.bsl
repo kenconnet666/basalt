@@ -297,7 +297,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     return d;
 }
 
-// 整行是一个 // 注释（不是块注释开头的 //* 那一行）时给出 // 后面的文字（去掉一个空格）
+// 整行是一个 // 注释（不是块注释开头的 //* 那一行；/// 也算）时给出 // 后面的文字（去掉一个空格）
 fn line_comment(line: []const u8) ?[]const u8 {
     var b: usize = 0;
     var e = line.len;
@@ -306,6 +306,7 @@ fn line_comment(line: []const u8) ?[]const u8 {
     var t = line[b..e];
     if (!t.starts_with("//") or t == "//*") return null;
     t = t[2..];
+    if (t.starts_with("/") and !t.starts_with("//")) t = t[1..]; // /// 写的（照 Rust、Zig 的习惯）同 //
     if (t.starts_with(" ")) t = t[1..];
     return t;
 }
@@ -610,6 +611,10 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
     const g = LineIndex.init(a, g_text);
     try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
+    const s_text = "/// 开始一个事务\n///\n/// 第二段\npub fn begin() void {}\n"; // /// 写的同 //
+    const s = LineIndex.init(a, s_text);
+    const sd = doc_before(a, &s, find(s_text, "pub fn")) ?? unreachable;
+    try #expect(sd.summary == "开始一个事务" and sd.body == "第二段");
 }
 
 test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段（C++ 的用例照搬）" {

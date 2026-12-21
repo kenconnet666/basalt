@@ -230,6 +230,7 @@ pub fn check_world(w: *World) void {
             }
             drain(w);
         }
+        if (w.opts.index) |ix| ix.settle_tentative(); // 占位实例里推不出类型的暂定登记：位置上还空着的补上
         w.rewind(mark);
     }
     for *m in w.mods { finish_module(m); } // 没用到的 import、文档注释的标签、删掉的写法
