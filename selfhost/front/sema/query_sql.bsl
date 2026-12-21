@@ -1677,7 +1677,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
         const klam = cx.mk(.{ .lambda = .{ .params = gparams.to_owned_slice(cx.al()), .body = gk } });
         if (srcs.len == 0) {
-            main_src = cx.call(cx.field(main_src, "group_by"), mem.dupe(cx.al(), *ast.Node, &.{klam}));
+            main_src = cx.call(cx.field(main_src, "grouped_by"), mem.dupe(cx.al(), *ast.Node, &.{klam}));
         } else {
             main_src = cx.call(cx.field(main_src, "group_join"), mem.dupe(cx.al(), *ast.Node, &.{ wrapped[0], klam }));
         }

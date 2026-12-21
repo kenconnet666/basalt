@@ -23,6 +23,13 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
 }
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
+    // SQL 数据源上的子句链（db.from(User).where(|u| => …).select(…)）：拼成查询，照查询翻译（query_chain.bsl）
+    if (c.callee.data == .field and is_clause_method(c.callee.data.field.name) and chain_to_query(b, n)) {
+        return switch (n.data) {
+            .query => |q| query_value(b, n, q),
+            else => error_expr(b, n.span),
+        };
+    }
     // 写在值的位置上的 RawList(u8)、schema.Object(F, T)：类型构造器造出的类型当值；RawList(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
         const t = instantiate_type(b.ctx(), cs, c.args, n.span);

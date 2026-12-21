@@ -379,8 +379,8 @@ pub fn is_source_expr(e: *ast.Node) bool {
 }
 
 // basalt-query 的 Src / Query 上返回同类源的方法（当 from 的源时认）
-fn is_source_method(name: []const u8) bool {
-    const names = [_][]const u8{ "skipping", "take", "skip", "distinct_rows", "with_deleted", "no_interceptor", "use_interceptor", "with_interceptors", "union_all", "union_distinct" };
+pub fn is_source_method(name: []const u8) bool {
+    const names = [_][]const u8{ "from", "skipping", "take", "skip", "distinct_rows", "with_deleted", "no_interceptor", "use_interceptor", "with_interceptors", "union_all", "union_distinct" };
     return names[0..].contains(name);
 }
 
