@@ -42,6 +42,7 @@ const Cx = struct {
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
+    subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
@@ -460,6 +461,16 @@ const Cx = struct {
         return self.call_node("concat", a, x);
     }
 
+    // 是不是一条查询的值（basalt-query 的 Query：有 as_sub）：一条查询，或者存着查询的变量
+    fn is_subquery(self: *Cx, n: *ast.Node) bool {
+        if (n.data == .query) return true;
+        if (n.data != .ident and n.data != .field) return false;
+        if (n.data == .ident and self.var_index(n.data.ident) != null) return false;
+        if (self.uses_var(n)) return false;
+        const t = check(self.b, n, null).ty;
+        return !is_err(t) and method_of(self.b.x.c.w, t, "as_sub") != null;
+    }
+
     // 两个节点号的二元运算
     fn bin_ids(self: *Cx, op: []const u8, a: u32, bb: u32) u32 {
         return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
@@ -583,6 +594,9 @@ const Cx = struct {
                         parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
                     }
                     cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+                } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
+                    self.subs.push(self.al(), x.set);
+                    return self.push_node("in_sub", &.{ self.item("a", self.int(v)), self.item("n", self.int(self.subs.items.len - 1)), self.item("b", self.int(if (x.negated) 1 else 0)) });
                 } else {
                     if (self.uses_var(x.set)) {
                         self.bad(x.set.span, "on a SQL source 'in' takes a range or a list of values from outside the query (x in ids)");
@@ -1148,6 +1162,17 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         }
     }
     call_args.push(cx.al(), lam);
+    if (cx.subs.items.len != 0) { // x in 子查询：子查询的计划当最后一个参数（as_sub：编译期的计划和它自己的参数）
+        if (group_key != null) {
+            rep(b, "S002", n.span, $"'in' a subquery isn't supported together with 'group' on a SQL source yet");
+            return error_expr(b, n.span);
+        }
+        var subs = RawList(ast.InitItem){};
+        for sq in cx.subs.items {
+            subs.push(cx.al(), cx.item("", cx.call(cx.field(sq, "as_sub"), &.{})));
+        }
+        call_args.push(cx.al(), cx.addr(cx.anon(subs.to_owned_slice(cx.al()))));
+    }
     var call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
     if (agg) |name| call_n = cx.call(cx.field(call_n, name), &.{});
     return check(b, call_n, null);
