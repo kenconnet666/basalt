@@ -1076,6 +1076,29 @@ fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     return cx.call(cx.field(rel_call, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
+// select 里的一项是不是整个实体：范围变量 / 嵌套投影的变量本身，或者最后一步是关系的链（u.company）；给实体的类型。
+// JSON 列（p.settings：最后一步是结构体的字段，不是关系）不算——照旧是一列
+fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
+    if (cx.group_name != null) return null; // 分组以后 select 的是 g.key、聚合，不会是整个实体
+    switch (v.data) {
+        .ident => |nm| {
+            _ = src_of(cx, nm) ?? return null;
+            const t = cx.chain_type(v) ?? return null;
+            return if (t.data == .struct_ and t.data.struct_.shape == .declared) t else null;
+        },
+        .field => |f| {
+            var root = f.base; // 链的头是范围变量 / 嵌套投影的变量才看（g.key.u 这种分组以后的不算）
+            while (root.data == .field) root = root.data.field.base;
+            if (root.data != .ident or src_of(cx, root.data.ident) == null) return null;
+            const bt = cx.chain_type(f.base) ?? return null;
+            const r = cx.relation_of(bt, f.name) ?? return null;
+            const t = r.target ?? return null;
+            return if (t.data == .struct_) t else null;
+        },
+        else => return null,
+    }
+}
+
 // u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
 fn is_rel_agg(c: ast.Call) bool {
     if (c.callee.data != .field or c.args.len != 1 or c.args[0].data != .lambda) return false;
@@ -1186,6 +1209,12 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
 
 // select 的一项：套着的对象（.stats = .{ .posts = u.posts.count(), … }）按叶子拆成一列一列（次序同字段，解码时按 #is_anon 拼回），别的是一列
 fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
+    if (entity_of(cx, v)) |et| { // 整个实体（.user = u、.company = u.company、嵌套投影的 select p）：展开成它的每一列（解码时按字段接着读回实体）
+        for sf in et.data.struct_.fields.items {
+            ids.push(cx.al(), cx.ser(cx.field(v, sf.name)));
+        }
+        return;
+    }
     if (v.data != .anon_init) {
         ids.push(cx.al(), cx.ser(v));
         return;
@@ -1313,7 +1342,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
             body = nb;
         },
         else => {
-            ids.push(cx.al(), cx.ser(nsel));
+            flat_select(cx, nsel, &ids); // select p：整个实体展开成列
             body = select_stand_in(cx, nsel);
         },
     }
