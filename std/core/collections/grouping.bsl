@@ -20,6 +20,15 @@ pub const Group(K: type, V: type) = struct {
         return self.items.len;
     }
 
+    /// 满足条件的成员个数。left join 之后没配上的是一个 null 成员，count() 也会数它：只数配上的写 g.count_if(|x| => x != null)
+    pub fn count_if(self: Self, f: Fn(V) bool) usize {
+        var n: usize = 0;
+        for x in self.items {
+            if (f(x)) n += 1;
+        }
+        return n;
+    }
+
     pub fn any(self: Self, f: Fn(V) bool) bool {
         for x in self.items {
             if (f(x)) return true;

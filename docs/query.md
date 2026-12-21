@@ -49,7 +49,7 @@
    `g` 是 `Group(K, V)`：`g.key`；聚合方法 `count()`、`sum(f)`、`min(f)`、`max(f)`、`avg(f)`、`any(f)`、`all(f)`、`first(f)`；`from x in g` 能再遍历成员。
 3. **`where` 的条件可以是 `?bool`**：`null` 表示“没有这个条件”，写动态条件不用拼接：
    `where if (min_age) |a| u.age >= a else null`。内存里 `null` 当 `true`；SQL 里按运行时有没有值挑片段（第 7 节）。
-4. 暂不做：`join … into g`（分组连接）和 `left join`——有导航（第 4 节）以后大多数联接写成 `u.company.name`；没外键的左连接以后再加 `left join` 子句。
+4. 暂不做：`join … into g`（分组连接，2026-12-21 又定不做，见 6.3）和 `left join`——有导航（第 4 节）以后大多数联接写成 `u.company.name`；没外键的左连接以后再加 `left join` 子句。
 5. 不加 `skip` / `take` / `distinct` 子句：它们是计划对象和 `seq` 的方法（第 6 节）。聚合不用占关键字，只在 `collect` 后面认。
 
 ## 3. 数据源：两类，按类型分
@@ -227,10 +227,12 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 
 - `ON` 必须有条件：条件全被 `?bool` 跳过时是编译错误（免得悄悄变成笛卡尔积，来自 easy-query-ts 的 `joins` 文档）。
 - 关系上的固定条件（`big_posts`）进 `ON`，`left join` 因此不会丢主表的行。联接以后导航照样能用（`o.user.name`）。
-- **分组连接**：`join o in orders on u.id equals o.user_id into g`，`g` 是这个键下的一组（`count` / `sum(f)` / `min` / `max` / `avg` / `any` / `all` / `first`，也能再遍历）；
-  几个聚合共用**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(total) … GROUP BY user_id)`（easy-query-ts 的 `groupJoin`），不膨胀行数、不发一串相关子查询；
-  没有订单的用户 `count` 是 0、`sum` 是 `null`。有关系声明时 `u.orders.count()` 与它等价，翻译器选同一种做法；分组连接给**没声明外键**的关系用。
-  要“每个订单一行的左连接”写 `left join`，不学 C# 的 `into g` 加 `DefaultIfEmpty()`。内存里按键建哈希表。
+- **分组连接 `join … into g` 不做（用户 2026-12-21 定）**：每个左边带一组右边，用下面三种写法之一：
+  ① 有关系声明就用导航：`u.orders.count()` / `u.orders.any(…)`（SQL 里是 `EXISTS` / `COUNT` 子查询）或嵌套投影 `.orders = from o in u.orders select …`（一条主查询加一条 `IN` 子查询拼回，没订单是空列表）——最直接，推荐；
+  ② 没声明外键的关系：`left join` 再 `group o by u.name into g`（见下）；
+  ③ 只要每个订单一行：`left join`（不学 C# 的 `into g` 加 `DefaultIfEmpty()`）。
+- **`left join` 再 `group … into g` 的口径**（`run/query_left_join_group`）：没配上的左边在 `left join` 以后是**一个 `null` 成员**，所以 `g.count()` 数的是成员个数——没有订单的用户是 1，不是 0；
+  只数配上的写 `g.count_if(|x| => x != null)`；取值的聚合把 `null` 成员当 0（`g.sum(|x| => x?.total ?? 0)`），或者 `g.all(|x| => x == null)` 找出没配上的。SQL 数据源里同理：`COUNT(*)` 数那一行，要数配上的用关系的 `count()`。
 
 | 查询 | 写法 | SQL |
 |---|---|---|
