@@ -264,7 +264,7 @@ const page = 4096;                 // 模块里、函数里都行
 const ratio = 0.5;
 fn f() void {
     const n = 4;
-    var buf: [n]u8 = undefined;    // 编译期就知道：能当数组的长度
+    var buf: [n]u8 = undefined;    // 编译期就知道：能当数组的长度（调了函数的 [count(T)]u8 交给编译期的解释器算，同 Zig，不用写 comptime）
     const small: u8 = n;           // 用到的地方按那里的类型落地；装不下报在这里（S007）
     const big: u64 = page * 1024;
 }
@@ -1939,8 +1939,10 @@ _ = try db.from(User).where(|u| => u.age < 18).set(.{ .status = "minor" });
 - lambda 的参数就是范围变量：同一条查询里名字要一样（自己定的：翻译按名字认范围变量）；join 以后多一个参数（`|u, p|`）。
 - lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询；
   `(….select(…)).where(…)` 是派生表（在投影的结果上再查）。
-- 链里子句以外的（`take`、`skip`、`distinct_rows`、`with_deleted`、`no_interceptor`、`for_update`、出口 `to_list` / `first` / `count` / `set` / `delete` ……）
-  是运行时的方法，接在拼好的查询值上。
+- 链里子句以外的（`take`、`skip`、`where_key`、`distinct_rows`、`with_deleted`、`no_interceptor`、`for_update`、出口 `to_list` / `first` / `count` / `set` / `delete` ……）
+  是运行时的方法，接在拼好的查询值上。修饰写在子句中间也行（`db.from(User).where_key(1).select(…)`：编译器收起来、按写的先后接在后面，同 easy-query 的 whereKey
+  写在哪都行）；只有一处例外：已经接了子句以后、直接接在投影（`….select(…)`）上的修饰属于那张派生表（`(….select(…)).take(2).order_by(…)`：take 在外层排序之前）。
+  数据源上直接写出口或修饰是整行的查询（`db.from(User).count()`、`db.from(User).where_key(1).first()`）。（2026-12-21，自己定的）
 
 ## 15. 插值字符串
 

@@ -10,7 +10,8 @@ join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(�
 select 后面再接子句是派生表（在投影的结果上再查：(….select(…)).where(…)）。
 lambda 的参数就是范围变量：里面是真的实体类型、原生的运算符；同一条查询里名字要一样（自己定的：翻译按名字认范围变量，
 不一样的名字没有好处、只让翻译和 LSP 的跳转变复杂）。链里子句方法以外的（take、with_deleted、to_list……）是运行时的方法，
-接在拼好的查询值上。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
+接在拼好的查询值上：修饰（take、skip、where_key、with_deleted、no_interceptor……）写在子句中间也行（同 easy-query：whereKey 写在哪都行），
+编译器收起来、按写的先后接在拼好的查询后面；数据源上直接写出口或修饰（db.from(User).count()、db.from(User).where_key(1).first()）是整行的查询。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
 （x in db.from(E)….select(…)：子查询）也一样拼。
 *//
 
@@ -23,6 +24,20 @@ pub fn is_clause_method(name: []const u8) bool {
         name == "select" or name == "join" or name == "left_join" or name == "right_join" or name == "cross_join" or name == "group_by";
 }
 
+/// 查询值上的运行时修饰（Bound / Query 上返回同类的方法）：链里写在子句中间的收起来接到最后
+pub fn is_runtime_modifier(name: []const u8) bool {
+    return name == "take" or name == "skip" or name == "where_key" or name == "where_keys" or name == "distinct_rows" or name == "with_deleted" or
+        name == "no_interceptor" or name == "use_interceptor" or name == "with_interceptors" or name == "for_update" or name == "for_share" or
+        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows";
+}
+
+/// 查询值的出口（读、按条件写）：直接写在数据源上（db.from(User).count()）时数据源先当整行的查询
+pub fn is_exit_method(name: []const u8) bool {
+    return name == "to_list" or name == "stream" or name == "first" or name == "first_or_error" or name == "single" or name == "count" or
+        name == "any" or name == "page" or name == "to_map" or name == "explain" or name == "to_sql" or name == "delete" or name == "hard_delete" or
+        name == "update" or name == "set" or name == "update_json" or name == "all";
+}
+
 // 链上的一个子句方法的调用
 const Link = struct { name: []const u8, name_span: ast.Span, args: []*ast.Node, span: ast.Span };
 
@@ -30,35 +45,69 @@ const Link = struct { name: []const u8, name_span: ast.Span, args: []*ast.Node, 
 pub fn chain_to_query(b: *Body, n: *ast.Node) bool {
     var links = RawList(Link){};
     defer links.deinit(b.al());
-    const root = collect(b, n, &links);
-    if (links.items.len == 0) return false;
+    var mods = RawList(Link){};
+    defer mods.deinit(b.al());
+    const root = collect(b, n, &links, &mods);
+    if (links.items.len == 0 and mods.items.len == 0) return false;
+    if (links.items.len == 0 and root.data == .query) return false; // 拼好的查询上只有修饰：普通的方法调用（不然接回去的修饰又进来，一层层套派生表）
     if (!is_sql_root(b, root)) return false;
+    if (links.items.len == 0 and is_query_value(b, root)) return false; // 查询值（Query / Bound：带 Row）上的修饰是它自己的方法
     rewrite(b, n, root, links.items, &.{});
+    if (n.data != .query) return true; // 出过错
+    var cur = n.data;
+    for m in mods.items { // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
+        const inner = mem.create(b.al(), ast.Node);
+        inner.* = .{ .span = n.span, .data = cur };
+        const callee = mem.create(b.al(), ast.Node);
+        callee.* = .{ .span = .{ .begin = n.span.begin, .end = m.name_span.end }, .data = .{ .field = .{ .base = inner, .name = m.name, .name_span = m.name_span } } };
+        cur = .{ .call = .{ .callee = callee, .args = m.args } };
+    }
+    n.data = cur;
     return true;
 }
 
+/// 出口直接写在数据源上（db.from(User).count()）：数据源换成整行的查询（base 原地改写），不是数据源不动
+pub fn bare_source_to_query(b: *Body, base: *ast.Node) void {
+    if (base.data == .query or !is_sql_root(b, base) or is_query_value(b, base)) return;
+    const root = mem.create(b.al(), ast.Node);
+    root.* = base.*;
+    rewrite(b, base, root, &.{}, &.{});
+}
+
 // 从外往里收集子句方法的调用（links 按写的先后：里面的在前），给链的根
-fn collect(b: *Body, n: *ast.Node, links: *RawList(Link)) *ast.Node {
+fn collect(b: *Body, n: *ast.Node, links: *RawList(Link), mods: *RawList(Link)) *ast.Node {
     var cur = n;
     while (cur.data == .call) {
         const c = cur.data.call;
         if (c.callee.data != .field) break;
         const f = c.callee.data.field;
+        if (is_runtime_modifier(f.name)) { // 修饰：收起来，拼好以后接回去
+            // 已经收了子句、修饰又直接接在投影（….select(…)）上：那是派生表里的（(….select(…)).take(2).order_by(…)：take 在外层排序之前），照旧当根
+            if (links.items.len != 0 and ends_in_select(f.base)) break;
+            mods.push(b.al(), .{ .name = f.name, .name_span = f.name_span, .args = c.args, .span = cur.span });
+            cur = f.base;
+            continue;
+        }
         if (!is_clause_method(f.name)) break;
         if (f.name == "select" and links.items.len != 0) break; // (….select(…)).where(…)：里面那条查询是派生表，当根
         links.push(b.al(), .{ .name = f.name, .name_span = f.name_span, .args = c.args, .span = cur.span });
         cur = f.base;
     }
-    var i: usize = 0;
-    var j = links.items.len;
-    while (i + 1 < j) {
-        j -= 1;
-        const t = links.items[i];
-        links.items[i] = links.items[j];
-        links.items[j] = t;
-        i += 1;
-    }
+    links.items.reverse();
+    mods.items.reverse();
     return cur;
+}
+
+// 越过修饰以后是 select 的调用（一条投影过的查询）
+fn ends_in_select(n0: *ast.Node) bool {
+    var n = n0;
+    while (true) {
+        if (n.data != .call or n.data.call.callee.data != .field) return n.data == .query;
+        const nm = n.data.call.callee.data.field.name;
+        if (nm == "select") return true;
+        if (!is_runtime_modifier(nm)) return false;
+        n = n.data.call.callee.data.field.base;
+    }
 }
 
 // 根是 SQL 数据源（类型带 Entity 和 run_query：db.from(User)、局部变量里的 query.Source(User){}、它们的字段）。
@@ -67,6 +116,13 @@ fn is_sql_root(b: *Body, root: *ast.Node) bool {
     if (!root_shape(b, root)) return false;
     const t = check(b, root, null).ty;
     return !is_err(t) and is_sql_source(b, t);
+}
+
+// 查询值（Query / Bound，带 Row）：能当派生表的源，但它上面的修饰、出口是它自己的方法，不改写
+fn is_query_value(b: *Body, n: *ast.Node) bool {
+    var t = check(b, n, null).ty;
+    if (t.data == .pointer) t = t.data.pointer.elem;
+    return type_member(b.x.c.w, t, "Row") != null;
 }
 
 // 写法上像数据源：局部变量（和它的字段）、db.from(E)、源或查询上返回同类的方法（.take(2)、.skipping(…)）、另一条链（派生表）
@@ -234,8 +290,10 @@ fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
     if (n.data == .call and n.data.call.callee.data == .field and is_clause_method(n.data.call.callee.data.field.name)) {
         var links = RawList(Link){};
         defer links.deinit(b.al());
-        const root = collect(b, n, &links);
-        if (rooted_in(root, scope) or (!mentions(b, root, scope) and is_sql_root(b, root))) {
+        var mods = RawList(Link){}; // lambda 里的链不收修饰（嵌套投影的 take 这些还没有）：有就照普通的方法调用
+        defer mods.deinit(b.al());
+        const root = collect(b, n, &links, &mods);
+        if (mods.items.len == 0 and (rooted_in(root, scope) or (!mentions(b, root, scope) and is_sql_root(b, root)))) {
             rewrite(b, n, root, links.items, scope);
             return;
         }

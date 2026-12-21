@@ -2317,7 +2317,12 @@ pub const ConstInt = struct { v: ?i512, failed: bool };
 pub fn const_int_in(b: *Body, n: *ast.Node, want: ?*Type) ConstInt {
     var e = expr(b, n, want);
     if (fold(b, e, n.span)) |f| e = f;
-    return .{ .v = const_int(e), .failed = is_err(e.ty) };
+    var v = const_int(e);
+    // 调了函数的（[pk_count(E)]#StructField）：交给编译期的解释器算（同 Zig：数组长度本来就在编译期算，不用再写 comptime）
+    if (v == null and !is_err(e.ty) and e.data == .call) {
+        if (ct_eval(b, e, b.at(n.span), true)) |k| v = const_int(k);
+    }
+    return .{ .v = v, .failed = is_err(e.ty) };
 }
 
 pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {

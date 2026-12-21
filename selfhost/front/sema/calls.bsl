@@ -24,11 +24,17 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // SQL 数据源上的子句链（db.from(User).where(|u| => …).select(…)）：拼成查询，照查询翻译（query_chain.bsl）
-    if (c.callee.data == .field and is_clause_method(c.callee.data.field.name) and chain_to_query(b, n)) {
-        return switch (n.data) {
-            .query => |q| query_value(b, n, q),
-            else => error_expr(b, n.span),
-        };
+    // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来；出口直接写在数据源上（db.from(User).count()）时数据源当整行的查询
+    if (c.callee.data == .field) {
+        const nm = c.callee.data.field.name;
+        if ((is_clause_method(nm) or is_runtime_modifier(nm)) and chain_to_query(b, n)) {
+            return switch (n.data) {
+                .query => |q| query_value(b, n, q),
+                .call => |cc| call(b, n, cc, expected),
+                else => error_expr(b, n.span),
+            };
+        }
+        if (is_exit_method(nm)) bare_source_to_query(b, c.callee.data.field.base);
     }
     // 写在值的位置上的 RawList(u8)、schema.Object(F, T)：类型构造器造出的类型当值；RawList(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
@@ -761,6 +767,9 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     inst.making = false;
     const t = if (r != null and r.data == .type_value) r.data.type_value else tt.error_t;
     inst.type_result = t;
+    // 没造成类型：报的错可能正在被退回去（推断泛型参数的类型时试着解析），实例留着的话之后都悄悄拿到出错的类型、错没了；
+    // 拿掉它，下次用到时重造、体重查、错照报
+    if (is_err(t) and inst.inst_key.len != 0) _ = b.x.c.w.mods[inst.inst_mod].fn_instances.remove(inst.inst_key);
     return type_value(b, t, at);
 }
 
@@ -923,6 +932,8 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     func.made_in = b.func;
     func.bounds = bounds.to_owned_slice();
     m.fn_instances.put(a, key, func);
+    func.inst_key = key;
+    func.inst_mod = m.unit;
     const first_diag = m.w.diags.items.len;
     resolve_signature(m.w, func);
     if (m.w.diags.items.len > first_diag) { // 签名里的错也指到调用处
