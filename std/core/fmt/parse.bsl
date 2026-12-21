@@ -2,10 +2,12 @@
 解析数（docs/std.md 第 5 节）：parse_int 自己写；浮点照 fast_float 的算法写（Daniel Lemire 等，github.com/fastfloat/fast_float，
 Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效数字），能用一次精确的乘除（Clinger）就用，
 不然 Eisel-Lemire（w 乘 5^q 的 128 位近似；19 位以内一定算得准，Mushtak 和 Lemire 证过）。f32 和 f64 各自直接舍入（不经 f64 再转）。
-有效数字截断后两端舍入结果不同时，借 float_wide 的定长整数精确比较中点。小数点永远是 .，不看区域设置。
+有效数字截断后两端舍入结果不同时，借 float_wide 的定长整数精确比较中点。f16 / bf16 / f80 / f128 走 float_decimal 的慢路径（十进制大数，正确舍入）。
+小数点永远是 .，不看区域设置。
 *//
 
 import .float_wide as wide;
+import .float_decimal;
 
 // 出错时：error.invalid_number 不是这个写法，error.overflow 装不下
 
@@ -45,12 +47,14 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) !T {
     return v;
 }
 
-// 浮点（T 是 f32 或 f64，同 parse_int(T, …) 按类型给）：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；
-// 最近的那个，一样近取偶数；f32 直接舍入到 f32（不经 f64，免得舍入两次）
+// 浮点（T 是 f16、bf16、f32、f64、f80、f128 或它们的 distinct，同 parse_int(T, …) 按类型给）：[+-]数字[.数字][e[+-]数字]、inf、nan；
+// 太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数；每种都直接舍入到自己（不经 f64，免得舍入两次）
 pub fn parse_float(T: type, s: []const u8) !T {
-    if (#bits(T) != 32 and #bits(T) != 64) #compile_error("fmt.parse_float takes f32 or f64");
+    const b = #bits(T);
+    if (b != 16 and b != 32 and b != 64 and b != 80 and b != 128) #compile_error("fmt.parse_float takes a float type");
     if (special(s)) |v| return v as T;
     const d = scan(s) ?? return error.invalid_number;
+    if (comptime b != 32 and b != 64) return slow_float(T, s, d.negative);
     // w 和 10^|q| 都是精确的 T（尾数装得下 w、10 的幂在表里）：一次乘除就是正确舍入
     const exact: i64 = if (#bits(T) == 64) 22 else 10;
     const mant: u64 = if (#bits(T) == 64) one << 53 else one << 24;
@@ -60,6 +64,27 @@ pub fn parse_float(T: type, s: []const u8) !T {
         return if (d.negative) -v else v;
     }
     return float_bits(T, pack(#bits(T), eisel_lemire(#bits(T), d, s), d.negative));
+}
+
+// f16 / bf16 / f80 / f128：慢路径给位模式，补上符号位
+fn slow_float(T: type, s: []const u8, negative: bool) T {
+    const f = format_of(T);
+    const body = if (s[0] == '+' or s[0] == '-') s[1..] else s;
+    var bits = float_decimal.parse_bits(body, f);
+    if (negative) bits |= (1 as u128) << ((f.mantissa_bits + f.exponent_bits) as u7);
+    if (comptime #bits(T) == 128) return #bit_cast(T, bits);
+    return #bit_cast(T, #trunc(#Int(.unsigned, #bits(T)), bits));
+}
+
+// 16 位的两种按 1.0 的位模式分（distinct 的也认）
+fn format_of(T: type) wide.Format {
+    if (comptime #bits(T) == 16) {
+        return if (#bit_cast(u16, 1.0 as T) == 0x3f80) wide.bf16_format else wide.f16_format;
+    } else if (comptime #bits(T) == 80) {
+        return wide.f80_format;
+    } else {
+        return wide.f128_format;
+    }
 }
 
 // T 也可以是 distinct 的浮点（const Meters = distinct f64）：算完 as 回 T
@@ -77,14 +102,22 @@ const one: u64 = 1;
 const pow10_f64 = [23]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
 const pow10_f32 = [11]f32{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10 };
 
-// inf、nan（前面可以有正负号）
+// inf、infinity、nan（前面可以有正负号，不分大小写，同 Rust；PostgreSQL 写出来是 Infinity、NaN）
 fn special(s: []const u8) ?f64 {
     const body = if (s.len > 0 and (s[0] == '+' or s[0] == '-')) s[1..] else s;
-    if (body.len != 3) return null;
     const inf: f64 = #bit_cast(f64, 0x7ff0000000000000 as u64);
-    if (body[0] == 'i' and body[1] == 'n' and body[2] == 'f') return if (s[0] == '-') -inf else inf;
-    if (body[0] == 'n' and body[1] == 'a' and body[2] == 'n') return inf - inf;
+    if (same_word(body, "inf") or same_word(body, "infinity")) return if (s[0] == '-') -inf else inf;
+    if (same_word(body, "nan")) return inf - inf;
     return null;
+}
+
+// 不分大小写比 ASCII 的词（word 是小写）
+fn same_word(s: []const u8, word: []const u8) bool {
+    if (s.len != word.len) return false;
+    for c, i in s, [0..) {
+        if ((c | 0x20) != word[i]) return false;
+    }
+    return true;
 }
 
 // 写法拆出来的 ±w × 10^q：w 最多 19 位有效数字，多出来的截掉（truncated：截掉的里面有不是 0 的）

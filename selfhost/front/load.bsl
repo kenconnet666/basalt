@@ -1199,7 +1199,7 @@ pub const Program = struct {
         }
         for f in d.files.items {
             // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
-            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl" or f == "soft_aeabi.bsl")) {
+            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f80_abi.bsl" or f == "soft_f16_abi.bsl" or f == "soft_aeabi.bsl")) {
                 const core = self.packages.items[self.std_package as usize].source;
                 if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math"))) continue;
             }
@@ -1376,6 +1376,10 @@ pub const Program = struct {
                     self.soft_f128_read = true;
                     const u = self.std_module("core", "math/soft_f128_abi.bsl");
                     if (u != no_unit) self.units.items[u].runtime = true;
+                    if (self.target.x87_long_double()) { // f80 ↔ f128 的两个转换（f80 只在 x86 上有）
+                        const x = self.std_module("core", "math/soft_f80_abi.bsl");
+                        if (x != no_unit) self.units.items[x].runtime = true;
+                    }
                     if (self.target.arch == .powerpc64le) { // PowerPC 上的名字是 __addkf3 这些：转给 tf 的
                         const k = self.std_module("core", "math/soft_f128_kf.bsl");
                         if (k != no_unit) self.units.items[k].runtime = true;

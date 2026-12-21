@@ -465,6 +465,22 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
 
 // bf16 和 f32 的指数布局相同。先取舍入位的奇偶再加偏置，中点取偶。
 // NaN 单独保留符号和高位载荷，强制安静位，避免截成无穷。
+// 比 f32 宽的浮点按“向奇数舍入”变成 f32：不精确时先往 0 靠一格、再把最低位置 1。f32 比 bf16 多 16 位，
+// 接着 narrow_bf16 的就近舍入和一次舍入到 bf16 的结果一样（不会两次舍入出错）。NaN 原样（fptrunc 给的就是 NaN）
+fn to_f32_odd(e: *Emitter, x: *llvm.Value) *llvm.Value {
+    const api = e.api;
+    const single = api.float_type_in_context(e.ctx);
+    const wt = api.type_of(x);
+    const f = api.build_fp_trunc(e.b, x, single, "");
+    const back = api.build_fp_ext(e.b, f, wt, "");
+    const inexact = api.build_f_cmp(e.b, .one, x, back, "");
+    const over = api.build_f_cmp(e.b, .ogt, e.call_intrinsic("llvm.fabs", &.{wt}, &.{back}), e.call_intrinsic("llvm.fabs", &.{wt}, &.{x}), "");
+    const fb = api.build_bit_cast(e.b, f, e.int_t(32), "");
+    const toward0 = api.build_select(e.b, over, api.build_sub(e.b, fb, e.i32_const(1), ""), fb, "");
+    const odd = api.build_select(e.b, inexact, api.build_or(e.b, toward0, e.i32_const(1), ""), fb, "");
+    return api.build_bit_cast(e.b, odd, single, "");
+}
+
 fn narrow_bf16(e: *Emitter, operand: *llvm.Value, tt: *llvm.Type) Val {
     const api = e.api;
     const bits = api.build_bit_cast(e.b, operand, e.int_t(32), "");
@@ -487,6 +503,12 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
         const sg = to.data.int.is_signed;
         if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, v.a.!, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
         return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
+    }
+    // f64 / f80 / f128 → bf16：各平台都先向奇数舍入到 f32 再转（编译器运行时没有 __truncdfbf2 这类库函数，LLVM 的 fptrunc 会去调它）
+    if (to.data.float == .bf16 and from.data.float.bits() > 32 and api.get_type_kind(tt) != .vector) {
+        const single = to_f32_odd(e, v.a.!);
+        if (e.opts.platform.soft_bf16()) return narrow_bf16(e, single, tt);
+        return .{ .a = api.build_fp_trunc(e.b, single, tt, "") };
     }
     if (e.opts.platform.soft_bf16() and api.get_type_kind(tt) != .vector) {
         const single = api.float_type_in_context(e.ctx);

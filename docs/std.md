@@ -632,7 +632,8 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 `arg` / `norm` / `exp` / `sqrt`（主值）/ `from_polar`；除法用 Smith 的算法；乘法照公式（自己定的：不做 C99 附录 G 对无穷、NaN 的修正）；写出来是 `3+4i`。
 二进制定点 `#Fixed` 是语言内建的（syntax.md 第 2 节），`std/core/math/fixed.bsl` 只管写出来（最短的、读回来一样的十进制）。
 
-半精度转换共用 [Soft](../std/core/math/soft/soft_float.bsl) 的 `trunc` 和 `extend`。操作数和结果用整数位模式表示。由 `f64` 舍入到 `f16` 或 `bf16` 时直接舍入一次，避免中间的 `f32` 把略高于中点的数变成中点。`bf16` 和 `f32` 的指数范围相同，次正规数扩展时只移动尾数，缩窄时按最近偶数舍入。编译器的常量求值也走这套实现。
+半精度转换共用 [Soft](../std/core/math/soft/soft_float.bsl) 的 `trunc` 和 `extend`。操作数和结果用整数位模式表示。由 `f64` 舍入到 `f16` 或 `bf16` 时直接舍入一次，避免中间的 `f32` 把略高于中点的数变成中点。编译器生成的 `f64` / `f80` / `f128` → `bf16` 各平台都不调 `__truncdfbf2` 这类库函数：
+先向奇数舍入到 `f32`（不精确时往 0 靠一格再把最低位置 1），再就近舍入到 `bf16`，和一次舍入的结果一样。运行时的 `soft_f128_abi.bsl` 也补了 `f80` ↔ `f128` 的 `__extendxftf2` / `__trunctfxf2`。`bf16` 和 `f32` 的指数范围相同，次正规数扩展时只移动尾数，缩窄时按最近偶数舍入。编译器的常量求值也走这套实现。
 
 浮点的软件实现（`std/core/math/soft/soft_float.bsl` 的 `Soft(F)`：f16 / f32 / f64 / f128 一套，2026-12-13 先做 f128、12-14 泛化）：加减乘除、比较、
 格式之间、和整数互转、整数次幂，照 compiler-rt 的 `fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入，进出都是位模式；
@@ -683,7 +684,9 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `f16` / `bf16` / `f80` / `f128` 走泛型的 `write_float`（`fmt/float_wide.bsl`）：最短的写法是 Ryu 的通用版（128 位，Zig 的移植），改了一处 generic_128.c 的错
   （判断“去掉的数字全是 0”用了 q − 1，恰好在一半上的值舍错了，比如 `bf16` 的 962560 写成 962000；全部的 `f16` / `bf16` 和几千个随机的 `f80` / `f128` 和精确算的对过）；
   定点格式化先把尾数乘以 5 的精度次幂，再合并二进制指数做一次移位和舍入。`f16` / `bf16` / `f32` 精确扩展到 `f64`，常规位宽和宽浮点分别按最大输出长度留栈空间。
-  `fmt.parse_int(T, s, base)` 和 `fmt.parse_float(T, s)`（T 是 f32 / f64） 返回数字与 `!fmt.ParseError` 的联合，调用方可用 `catch` 处理失败。解析整数用 `fmt.parse_int(T, s, base)`（base 为 0 时按前缀 `0x` / `0o` / `0b`）。浮点按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`），f32 / f64 各自直接舍入。
+  `fmt.parse_int(T, s, base)` 和 `fmt.parse_float(T, s)`（T 是任一种浮点或它的 distinct） 返回数字与 `!fmt.ParseError` 的联合，调用方可用 `catch` 处理失败。解析整数用 `fmt.parse_int(T, s, base)`（base 为 0 时按前缀 `0x` / `0o` / `0b`；任意位宽）。浮点 f32 / f64 按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`），
+  f16 / bf16 / f80 / f128 走慢路径（`fmt/float_decimal.bsl`：Simple Decimal Conversion，十进制大数移位后舍入，照 Zig 的移植、按格式参数化），每种都直接舍入一次；
+  `inf` / `infinity` / `nan` 不分大小写（同 Rust；PostgreSQL 写出来是 `Infinity` / `NaN`）。
   超过 19 位有效数字且截断区间两端落在不同候选时，用同一套 32 位格子的整数运算精确展开相邻值的中点，与原文逐位比较。栈空间有固定上界，输入再长也不用复制。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；整数解析溢出返回 `error.overflow`，浮点溢出为带符号的无穷，下溢按就近取偶舍入到次正规数或带符号的零。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
