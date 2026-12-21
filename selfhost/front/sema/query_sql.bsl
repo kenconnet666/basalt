@@ -33,6 +33,7 @@ const Cx = struct {
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
+    join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
@@ -933,6 +934,20 @@ fn mark_opt(n: *ast.Node, v: []const u8) void {
 // select 里的一项是子查询（.posts = from p in u.posts [where …] [orderby …] select …）：序列化进 Tree.nested（terms），
 // 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
 // select 里的一项是不是嵌套投影：from … select …，或者 (from … select …).take(n)（每个父行最多 n 条）
+// 范围变量 name 的源（lambda 里替身的源）：from 的、join 的、嵌套投影的变量；别的（any 的 lambda 参数）给 null
+fn src_of(cx: *Cx, name: []const u8) ?*ast.Node {
+    for e in cx.extra.items {
+        if (e.name == name) return e.src;
+    }
+    for v, i in cx.vars.items, [0..) {
+        if (v != name) continue;
+        if (i == 0) return cx.src;
+        if (i - 1 < cx.join_srcs.items.len) return cx.join_srcs.items[i - 1];
+        return null;
+    }
+    return null;
+}
+
 // (from p in u.posts … select 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
 fn scalar_query(c: ast.Call) ?*ast.Node {
     if (c.callee.data != .field) return null;
@@ -949,11 +964,7 @@ fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     const src = c0.expr ?? return null;
     if (src.data != .field or src.data.field.base.data != .ident) return null;
     const bn = src.data.field.base.data.ident;
-    var owner_src: ?*ast.Node = if (bn == cx.vars.items[0]) cx.src else null;
-    for e in cx.extra.items {
-        if (e.name == bn) owner_src = e.src;
-    }
-    const os = owner_src ?? {
+    const os = src_of(cx, bn) ?? {
         rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: (from p in {cx.vars.items[0]}.posts … select …).first()");
         cx.failed = true;
         return null;
@@ -1013,12 +1024,12 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
             if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
             if (!is_rel_agg(c)) return v;
-            if (rel.base.data != .ident or rel.base.data.ident != cx.vars.items[0]) {
-                rep(cx.b, "S002", v.span, $"an aggregate over a relation in select works on the selected entity's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))");
+            const os = (if (rel.base.data == .ident) src_of(cx, rel.base.data.ident) else null) ?? {
+                rep(cx.b, "S002", v.span, $"an aggregate over a relation in select works on a range variable's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))");
                 cx.failed = true;
                 return v;
-            }
-            const rel_call = cx.call(cx.field(cx.src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel.name)}));
+            };
+            const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel.name)}));
             return cx.call(cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
         },
         else => return v,
@@ -1036,14 +1047,7 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
         at = at.data.field.base;
     }
     if (at.data != .ident) return null;
-    var src: *ast.Node = cx.src; // select 的那个实体；嵌套投影里的 p.user.name 从它那一项的源接着 .rel
-    if (at.data.ident != cx.vars.items[0]) {
-        var found: ?*ast.Node = null;
-        for e in cx.extra.items {
-            if (e.name == at.data.ident) found = e.src;
-        }
-        src = found ?? return null;
-    }
+    var src = src_of(cx, at.data.ident) ?? return null; // 范围变量（from、join 的）、嵌套投影的变量：从它的源接着 .rel
     var lo: usize = 0; // 收的是从外往里：倒过来成 company、name 的次序
     var hi = segs.items.len;
     while (lo + 1 < hi) {
@@ -1336,6 +1340,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 const on = cx.push_node("boolean", &.{cx.item("n", cx.int(1))});
                 joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of("inner")), cx.item("on", cx.int(on)) })));
                 join_srcs.push(cx.al(), src);
+                cx.join_srcs.push(cx.al(), src);
             },
             .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
@@ -1357,6 +1362,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 const on = cx.bin("eq", c.key_l.!, c.key_r.!);
                 joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of(if (c.kind == .left_join) "left" else if (c.kind == .right_join) "right" else "inner")), cx.item("on", cx.int(on)) })));
                 join_srcs.push(cx.al(), src);
+                cx.join_srcs.push(cx.al(), src);
             },
             .orderby => {
                 for k in c.keys {
