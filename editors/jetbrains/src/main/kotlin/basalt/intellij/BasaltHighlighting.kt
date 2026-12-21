@@ -266,7 +266,8 @@ class RainbowLevels private constructor(private val offsets: IntArray, private v
         }
     }
 
-    private class Open(val close: Char, val offset: Int, val colored: Boolean)
+    // range：这一层里出现过 ..（数学区间 [0..n)、(a..b]）：左右括号可以不一样，) 和 ] 都能合上它
+    private class Open(val close: Char, val offset: Int, val colored: Boolean, var range: Boolean = false)
 
     companion object {
         fun of(text: CharSequence): RainbowLevels {
@@ -274,7 +275,8 @@ class RainbowLevels private constructor(private val offsets: IntArray, private v
             val found = ArrayList<Long>() // 位置 << 8 | 层数，最后按位置排
             fun open(offset: Int, close: Char, colored: Boolean) = stack.add(Open(close, offset, colored))
             fun close(offset: Int, ch: Char, colored: Boolean) {
-                val at = stack.indexOfLast { it.close == ch }
+                val top = stack.lastOrNull()
+                val at = if (top != null && top.range && (ch == ')' || ch == ']')) stack.size - 1 else stack.indexOfLast { it.close == ch }
                 if (at < 0) return // 多出来的右括号
                 while (stack.size > at + 1) stack.removeAt(stack.size - 1) // 中间没合上的不上色
                 val o = stack.removeAt(at)
@@ -282,8 +284,12 @@ class RainbowLevels private constructor(private val offsets: IntArray, private v
                 if (o.colored) found.add(o.offset.toLong() shl 8 or depth.coerceAtMost(255))
                 if (colored) found.add(offset.toLong() shl 8 or depth.coerceAtMost(255))
             }
-            fun token(type: IElementType, start: Int) {
+            fun token(type: IElementType, start: Int, end: Int) {
                 when (type) {
+                    BasaltTokens.OPERATOR -> if (end - start == 2 && text[start] == '.' && text[start + 1] == '.') {
+                        val top = stack.lastOrNull()
+                        if (top != null && (top.close == ')' || top.close == ']')) top.range = true
+                    }
                     BasaltTokens.LPAREN -> open(start, ')', true)
                     BasaltTokens.LBRACKET -> open(start, ']', true)
                     BasaltTokens.LBRACE -> open(start, '}', true)
@@ -301,11 +307,11 @@ class RainbowLevels private constructor(private val offsets: IntArray, private v
                     val parts = BasaltStringLexer()
                     parts.start(text, lexer.tokenStart, lexer.tokenEnd, 0)
                     while (true) {
-                        token(parts.tokenType ?: break, parts.tokenStart)
+                        token(parts.tokenType ?: break, parts.tokenStart, parts.tokenEnd)
                         parts.advance()
                     }
                 } else {
-                    token(type, lexer.tokenStart)
+                    token(type, lexer.tokenStart, lexer.tokenEnd)
                 }
                 lexer.advance()
             }

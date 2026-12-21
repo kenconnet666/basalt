@@ -331,4 +331,12 @@ class BasaltLexerTest {
         assertEquals("", rainbow("(]"))
         assertEquals("(0 )0", rainbow("([)]"))
     }
+
+    @Test
+    fun `彩虹括号：数学区间的左右括号不一样也是一对`() {
+        assertEquals("[0 )0 {0 [1 ]1 }0", rainbow("for i in [0..rest) { xs[i] }"))
+        assertEquals("(0 ]0", rainbow("(a..b]"))
+        assertEquals("f0 (0 [1 )1 )0".drop(3), rainbow("f([0..n))"))
+        assertEquals("", rainbow("[a, b)")) // 没有 .. 的不算区间
+    }
 }
