@@ -659,6 +659,12 @@ const Cx = struct {
                             if (self.relation_of(bt, rel.name)) |r| {
                                 self.note_relation(rel.name_span, rel.name, r);
                                 target = r.target;
+                            } else if (bt.data == .struct_) { // 不是关系、是结构体的字段：JSON 列里的数组（o.body.items.any(|i| => …)），lambda 的参数是数组的元素
+                                if (bt.data.struct_.field_index(rel.name)) |fi| {
+                                    var ft = bt.data.struct_.fields.items[fi].ty;
+                                    if (ft.data == .optional) ft = ft.data.optional;
+                                    if (ft.data == .slice and ft.data.slice.elem.data == .struct_) target = ft.data.slice.elem;
+                                }
                             }
                         }
                         if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
