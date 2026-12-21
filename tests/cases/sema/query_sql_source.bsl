@@ -38,6 +38,10 @@ fn uses() void {
     // select 里套着的对象按列拆开；嵌套投影要写在 select 的最外层
     const i = from p in people select .{ .o = .{ .kids = from k in p.kids select k.id } }; // #error(S002): a nested projection goes at the top level of select
     _ = i;
+    // 标量子查询的 at(i)：i 是整数字面量（主查询的计划在编译期定）
+    const nth: i64 = 1;
+    const j = from p in people select .{ .k = (from k in p.kids orderby k.id select k.name).at(nth) }; // #error(S002): this can't be translated to SQL: at(i) takes an integer literal
+    _ = j;
     _ = g;
     _ = a;
     _ = b;

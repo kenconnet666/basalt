@@ -42,6 +42,7 @@ const Cx = struct {
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
+    scalars: RawList(ast.InitItem) = .{}, // (from p in u.posts … select 值).first() / .at(i) 这些标量子查询（Tree.scalars）
     subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
@@ -357,6 +358,72 @@ const Cx = struct {
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
 
+    // 标量子查询：一对多关系里排好序的第一行（first）/ 第 i 行（at(i)，i 是整数字面量、从 0 数）的一个值，没有就是 NULL——
+    // (SELECT 值 FROM 目标 WHERE 外键 = 父键 [AND 条件] [ORDER BY …] LIMIT 1 OFFSET i)；内层的范围变量同 any 的 lambda 参数
+    fn scalar_sub(self: *Cx, qn: *ast.Node, c: ast.Call) u32 {
+        const nq = qn.data.query;
+        const c0 = &nq.clauses[0];
+        const src = c0.expr ?? {
+            self.bad(qn.span, "(from p in u.posts … select value).first() reads a relation of a range variable");
+            return 0;
+        };
+        if (c0.kind != .from or src.data != .field or !self.uses_var(src.data.field.base) or nq.into != .none or nq.group_key != null) {
+            self.bad(qn.span, "(from p in u.posts … select value).first() reads a relation of a range variable");
+            return 0;
+        }
+        const rel = src.data.field;
+        var target: ?*Type = null;
+        if (self.chain_type(rel.base)) |bt| {
+            if (self.relation_of(bt, rel.name)) |r| {
+                self.note_relation(rel.name_span, rel.name, r);
+                target = r.target;
+            }
+        }
+        var offset = self.mk(.{ .int_lit = "0" }); // 第几行（从 0 数）：整数字面量（主查询的计划在编译期定，OFFSET 要是常量）
+        if (c.args.len == 1) {
+            if (c.args[0].data == .int_lit) offset = c.args[0] else self.bad(c.args[0].span, "at(i) takes an integer literal");
+        }
+        const owner = self.ser(rel.base);
+        const vi = self.vars.items.len;
+        self.vars.push(self.al(), c0.name);
+        self.lambda_vars.push(self.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
+        if (self.b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
+            index_local_at(self.b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(self.al(), $"{c0.name}: {tname(self.b, t)}") else c0.name);
+        }
+        var wheres = RawList(u32){};
+        var orders = RawList(ast.InitItem){};
+        for *cl, i in nq.clauses, [0..) {
+            if (i == 0) continue;
+            switch (cl.kind) {
+                .where => wheres.push(self.al(), self.ser(cl.expr.!)),
+                .orderby => {
+                    for key in cl.keys {
+                        orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(self.ser(key.expr))), self.item("desc", self.mk(.{ .bool_lit = key.desc })) })));
+                    }
+                },
+                else => self.bad(cl.span, "a scalar subquery supports where and orderby (and select)"),
+            }
+        }
+        var value: u32 = 0;
+        if (nq.select) |sel| {
+            if (sel.data == .anon_init) self.bad(sel.span, "a scalar subquery selects one value") else value = self.ser(sel);
+        } else {
+            self.bad(qn.span, "a scalar subquery needs 'select'");
+        }
+        _ = self.lambda_vars.pop();
+        self.vars.items = self.vars.items[0..vi];
+        self.scalars.push(self.al(), self.item("", self.anon(&.{
+            self.item("owner", self.int(owner)),
+            self.item("rel", self.str(rel.name)),
+            self.item("var_", self.int(vi)),
+            self.item("value", self.int(value)),
+            self.item("wheres", index_list(self, wheres.to_owned_slice(self.al()))),
+            self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
+            self.item("offset", offset),
+        })));
+        return self.push_node("scalar_sub", &.{self.item("n", self.int(self.scalars.items.len - 1))});
+    }
+
     // 嵌套投影的子查询里：name 是不是外层的范围变量（select 的实体、外一层嵌套投影的变量）
     fn outer_name(self: *Cx, name: []const u8) bool {
         for v, i in self.vars.items, [0..) {
@@ -656,6 +723,7 @@ const Cx = struct {
                 }
             },
             .call => |c| {
+                if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // (from p in u.posts … select 值).first() / .at(i)
                 if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
                 // query.nulls 的 same(a, b)：空值也能比的相等
                 if (c.callee.data == .field and c.args.len == 2 and c.callee.data.field.name == "same" and self.is_module(c.callee.data.field.base, "query.nulls")) {
@@ -717,7 +785,8 @@ const Cx = struct {
                 if (c.callee.data == .field and c.args.len <= 1) {
                     const f = c.callee.data.field;
                     const rel_agg = is_rel_agg(c); // u.posts.sum(|p| => p.amount) / min / max / avg：关系上的聚合（标量子查询）
-                    if ((f.name == "any" or f.name == "count" or rel_agg) and f.base.data == .field and self.uses_var(f.base)) {
+                    const is_all = f.name == "all" and c.args.len == 1; // u.posts.all(|p| => 条件)：NOT EXISTS (… AND NOT 条件)（没有相关的行也算满足）
+                    if ((f.name == "any" or f.name == "count" or is_all or rel_agg) and f.base.data == .field and self.uses_var(f.base)) {
                         const rel = f.base.data.field;
                         // LSP：关系名、any / count、lambda 参数和它的类型（关系的目标实体）
                         var target: ?*Type = null;
@@ -759,13 +828,15 @@ const Cx = struct {
                                 index_local_at(self.b, cap.span, cap.span, if (target) |t| fmt.alloc_print(self.al(), $"{cap.name}: {tname(self.b, t)}") else cap.name);
                             }
                             cond = self.ser(lam.body.!) + 1;
+                            if (is_all) cond = self.push_node("not", &.{self.item("a", self.int(cond - 1))}) + 1;
                             _ = self.lambda_vars.pop();
                         } else {
                             self.vars.push(self.al(), "");
                         }
                         self.vars.items = self.vars.items[0..vi];
                         if (rel_agg) return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) }); // b：值的节点号 + 1
-                        return self.push_node(if (f.name == "any") "exists" else "count", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                        const sub = self.push_node(if (f.name == "count") "count" else "exists", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                        return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
                     }
                 }
                 // 白名单里的方法（内存里是 std 的 str / num 的方法，同一句两边一样）：s.trim() / trim_start / trim_end、x.abs()、
@@ -862,11 +933,44 @@ fn mark_opt(n: *ast.Node, v: []const u8) void {
 // select 里的一项是子查询（.posts = from p in u.posts [where …] [orderby …] select …）：序列化进 Tree.nested（terms），
 // 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
 // select 里的一项是不是嵌套投影：from … select …，或者 (from … select …).take(n)（每个父行最多 n 条）
-// u.posts.sum(|p| => …) / min / max / avg：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
+// (from p in u.posts … select 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
+fn scalar_query(c: ast.Call) ?*ast.Node {
+    if (c.callee.data != .field) return null;
+    const f = c.callee.data.field;
+    if (f.base.data != .query) return null;
+    if ((f.name == "first" and c.args.len == 0) or (f.name == "at" and c.args.len == 1)) return f.base;
+    return null;
+}
+
+// 标量子查询在 lambda 里的替身：源.rel("posts").nav_of(|p| => 值)（?值：没有行时是 null）；认 select 的实体、嵌套投影的变量的关系
+fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
+    const nq = qn.data.query;
+    const c0 = nq.clauses[0];
+    const src = c0.expr ?? return null;
+    if (src.data != .field or src.data.field.base.data != .ident) return null;
+    const bn = src.data.field.base.data.ident;
+    var owner_src: ?*ast.Node = if (bn == cx.vars.items[0]) cx.src else null;
+    for e in cx.extra.items {
+        if (e.name == bn) owner_src = e.src;
+    }
+    const os = owner_src ?? {
+        rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: (from p in {cx.vars.items[0]}.posts … select …).first()");
+        cx.failed = true;
+        return null;
+    };
+    const sel = nq.select ?? return null;
+    const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(src.data.field.name)}));
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = select_stand_in(cx, sel) } });
+    return cx.call(cx.field(rel_call, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
+// u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
 fn is_rel_agg(c: ast.Call) bool {
     if (c.callee.data != .field or c.args.len != 1 or c.args[0].data != .lambda) return false;
     const nm = c.callee.data.field.name;
-    return nm == "sum" or nm == "min" or nm == "max" or nm == "avg";
+    return nm == "sum" or nm == "min" or nm == "max" or nm == "avg" or nm == "count_distinct";
 }
 
 // select 的体（lambda 里，只为推结果的类型）：关系上的 count() / any(…) / sum(…)…… 在内存里没有对应的东西，换成同类型的替身——
@@ -899,14 +1003,15 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             return p;
         },
         .call => |c| {
+            if (scalar_query(c)) |qn| return scalar_stand_in(cx, qn) ?? v;
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
             if (f.base.data != .field) return v;
             const rel = f.base.data.field;
             const bt = cx.chain_type(rel.base) ?? return v;
             if (cx.relation_of(bt, rel.name) == null) return v;
-            if (f.name == "count" and c.args.len <= 1) return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
-            if (f.name == "any" and c.args.len <= 1) return cx.mk(.{ .bool_lit = false });
+            if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+            if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
             if (!is_rel_agg(c)) return v;
             if (rel.base.data != .ident or rel.base.data.ident != cx.vars.items[0]) {
                 rep(cx.b, "S002", v.span, $"an aggregate over a relation in select works on the selected entity's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))");
@@ -1309,6 +1414,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     tree_items.push(cx.al(), cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))));
     tree_items.push(cx.al(), cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))));
     if (nested_count != 0) tree_items.push(cx.al(), cx.item("nested", cx.addr(cx.anon(nested.to_owned_slice(cx.al())))));
+    if (cx.scalars.items.len != 0) tree_items.push(cx.al(), cx.item("scalars", cx.addr(cx.anon(cx.scalars.to_owned_slice(cx.al())))));
     if (cx.windows.items.len != 0) tree_items.push(cx.al(), cx.item("windows", cx.addr(cx.anon(cx.windows.to_owned_slice(cx.al())))));
     if (group_node != 0) {
         tree_items.push(cx.al(), cx.item("group", cx.int(group_node)));

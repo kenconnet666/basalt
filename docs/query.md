@@ -106,6 +106,8 @@ pub const User = struct {
 | `from p in u.posts orderby p.id select .{ .title = p.title }` | 嵌套投影：一对多的列表（第 6 节） |
 | select 里 `u.company.name`（多对一的导航） | LEFT JOIN 出来的列，结果是 `?T`（2026-12-21；lambda 里换成替身 `源.rel("company").nav_of(\|t\| => t.name)`，只为推类型） |
 | select 里 `u.posts.count()` / `count(\|p\| => …)` / `any(…)` / `sum(\|p\| => …)` / `min` / `max` / `avg` | 标量子查询（2026-12-21）；聚合是 `?R`（没有相关的行是 null）、`avg` 是 `?f64`；聚合只认 select 的那个实体的关系 |
+| `u.posts.all(\|p\| => …)` / `u.posts.count_distinct(\|p\| => …)` | `NOT EXISTS (… AND NOT 条件)`（没有相关的行也算满足）/ `COUNT(DISTINCT …)` 的标量子查询（2026-12-21） |
+| `(from p in u.posts orderby p.id descending select p.title).first()` / `.at(1)` | 标量子查询：`(SELECT 值 … ORDER BY … LIMIT 1 OFFSET i)`，`?T`（没有行是 null），select、where 里都能用；`i` 是整数字面量（2026-12-21） |
 | select 里套着的对象 `.stats = .{ .posts = …, .max = … }` | 按叶子拆成一列一列，解码时按 `#is_anon` 拼回（2026-12-21）；嵌套投影要写在最外层 |
 
 - **同一个一对多导航上的几个聚合**，翻译器合成**一个**分组的 `LEFT JOIN (SELECT user_id, count(*), sum(amount) … GROUP BY user_id)`，不发一串相关子查询（easy-query-ts 的 `groupJoin`，由翻译器自动选，用户不用写）。
