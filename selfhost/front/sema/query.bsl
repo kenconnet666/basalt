@@ -368,13 +368,22 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
     return st(b, n.span, .{ .while_ = all });
 }
 
+// 数据源的写法：名字、字段，或者 源.skipping("…")（这张表上关掉拦截器，可以连着写）
+pub fn is_source_expr(e: *ast.Node) bool {
+    return switch (e.data) {
+        .ident, .field => true,
+        .call => |c| c.args.len == 1 and c.callee.data == .field and c.callee.data.field.name == "skipping" and is_source_expr(c.callee.data.field.base),
+        else => false,
+    };
+}
+
 // e 是不是一条 SQL 源上的查询（它自己的 from 是 SQL 源）：只有这样才把它当外层查询的数据源（内存里的查询照旧展开成循环）
 fn is_sql_query(b: *Body, e: *ast.Node) bool {
     const iq = e.data.query;
     if (iq.clauses.len == 0 or iq.clauses[0].kind != .from) return false;
     const src = iq.clauses[0].expr ?? return false;
     if (src.data == .query) return is_sql_query(b, src);
-    if (src.data != .ident and src.data != .field) return false;
+    if (!is_source_expr(src)) return false;
     const t = check(b, src, null).ty;
     return !is_err(t) and is_sql_source(b, t);
 }
@@ -384,7 +393,7 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (q.clauses.len != 0 and q.clauses[0].kind == .from) { // 数据源是 SQL 的（带 Entity 和 run_query）：不展开成循环，翻成节点树（query_sql.bsl）
         if (q.clauses[0].expr) |e| {
             // from t in (from p in posts select …)：内层查询的值（basalt-query 的 Query）也带 Entity 和 run_query，当派生表
-            if (e.data == .ident or e.data == .field or (e.data == .query and is_sql_query(b, e))) {
+            if (is_source_expr(e) or (e.data == .query and is_sql_query(b, e))) {
                 const t = check(b, e, null).ty;
                 if (!is_err(t) and is_sql_source(b, t)) return query_sql(b, n, q);
             }

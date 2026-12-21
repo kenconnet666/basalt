@@ -975,7 +975,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             },
             .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
-                const ok = (src.data == .ident or src.data == .field) and is_sql_source(b, check(b, src, null).ty);
+                const ok = is_source_expr(src) and is_sql_source(b, check(b, src, null).ty);
                 if (!ok) {
                     rep(b, "S002", src.span, $"a join on a SQL source takes another SQL source (a name or a field: 'join o in db.orders on …')");
                     cx.failed = true;
