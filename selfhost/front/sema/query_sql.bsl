@@ -21,7 +21,7 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
     return type_member(b.x.c.w, t, "Entity") != null and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
-const ExtraVar = struct { name: []const u8, idx: usize };
+const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = null }; // src：lambda 里它的替身的源（源.rel("posts")，两层的再 .rel("comments")）
 // any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
 const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
 // 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
@@ -46,6 +46,8 @@ const Cx = struct {
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
     in_nested: bool = false, // 正在序列化嵌套投影的 where / orderby / select：外层的范围变量不在那条子查询里
+    nested_self: []const u8 = "", // 那条嵌套投影自己的范围变量
+    nested_outer: usize = 0, // vars 里这个下标以前的是外层的（后面的是条件里 any 的 lambda 参数）
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
 
     fn al(self: *Cx) mem.Allocator {
@@ -355,6 +357,17 @@ const Cx = struct {
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
 
+    // 嵌套投影的子查询里：name 是不是外层的范围变量（select 的实体、外一层嵌套投影的变量）
+    fn outer_name(self: *Cx, name: []const u8) bool {
+        for v, i in self.vars.items, [0..) {
+            if (v == name) return i < self.nested_outer;
+        }
+        for e in self.extra.items {
+            if (e.name == name) return name != self.nested_self;
+        }
+        return false;
+    }
+
     // x as i64（合成的算式当参数时要有类型：字面量的算式推不出来）
     fn as_i64(self: *Cx, x: *ast.Node) *ast.Node {
         return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
@@ -514,7 +527,7 @@ const Cx = struct {
         switch (n.data) {
             .ident => |name| {
                 self.note_var_use(n, name);
-                if (self.in_nested and self.vars.items.contains(name)) {
+                if (self.in_nested and self.outer_name(name)) {
                     rep(self.b, "S002", n.span, $"a nested projection runs as its own query and can't read the outer row's '{name}': filter the outer query, or select the value next to the list");
                     self.failed = true;
                 }
@@ -908,7 +921,7 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
 }
 
 // 经过关系的字段链（u.company.name、u.company.owner.name、整个 u.company）：多对一的导航，SQL 里是 LEFT JOIN 出来的列；
-// lambda 里换成 源.rel("company").rel("owner").nav_of(|t| => t.name)（?R：没有关联的行时是 null）。只认 select 的那个实体起头的链
+// lambda 里换成 源.rel("company").rel("owner").nav_of(|t| => t.name)（?R：没有关联的行时是 null）。认 select 的那个实体、嵌套投影的变量起头的链
 fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     var segs = RawList([]const u8){};
     defer segs.deinit(cx.al());
@@ -917,7 +930,15 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
         segs.push(cx.al(), at.data.field.name);
         at = at.data.field.base;
     }
-    if (at.data != .ident or at.data.ident != cx.vars.items[0]) return null;
+    if (at.data != .ident) return null;
+    var src: *ast.Node = cx.src; // select 的那个实体；嵌套投影里的 p.user.name 从它那一项的源接着 .rel
+    if (at.data.ident != cx.vars.items[0]) {
+        var found: ?*ast.Node = null;
+        for e in cx.extra.items {
+            if (e.name == at.data.ident) found = e.src;
+        }
+        src = found ?? return null;
+    }
     var lo: usize = 0; // 收的是从外往里：倒过来成 company、name 的次序
     var hi = segs.items.len;
     while (lo + 1 < hi) {
@@ -928,7 +949,6 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
         lo += 1;
     }
     var t = cx.chain_type(at) ?? return null;
-    var src = cx.src;
     var i: usize = 0;
     while (i < segs.items.len) {
         const r = cx.relation_of(t, segs.items[i]) ?? break;
@@ -973,15 +993,24 @@ fn nested_query(v: *ast.Node) ?*ast.Node {
     return null;
 }
 
-fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usize) ?*ast.Node {
+fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: *usize) ?*ast.Node {
     const b = cx.b;
     const qn = nested_query(it.value).!;
     const nq = qn.data.query;
     const c0 = &nq.clauses[0];
     const src = c0.expr ?? return null;
     const root_name = cx.vars.items[0];
-    if (c0.kind != .from or src.data != .field or src.data.field.base.data != .ident or src.data.field.base.data.ident != root_name) {
-        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity: from p in {root_name}.posts select …");
+    // 关系的基：select 的那个实体，或者外一层嵌套投影的范围变量（两层：.comments = from c in p.comments select …）
+    var owner_src: ?*ast.Node = null;
+    if (c0.kind == .from and src.data == .field and src.data.field.base.data == .ident) {
+        const bn = src.data.field.base.data.ident;
+        if (bn == root_name) owner_src = cx.src;
+        for e in cx.extra.items {
+            if (e.name == bn) owner_src = e.src;
+        }
+    }
+    if (owner_src == null) {
+        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): from p in {root_name}.posts select …");
         cx.failed = true;
         return null;
     }
@@ -991,8 +1020,15 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
         return null;
     }
     const rel = src.data.field.name;
-    const vi = 4 + k;
-    cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi });
+    if (count.* >= 4) { // 范围变量号 4..7 留给嵌套投影（ORM 的 check_tree 按 8 个算）
+        rep(b, "S002", qn.span, $"a query has at most 4 nested projections");
+        cx.failed = true;
+        return null;
+    }
+    const vi = 4 + count.*;
+    count.* += 1;
+    const my_src = cx.call(cx.field(owner_src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
+    cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi, .src = my_src });
     // LSP：关系名指到实体的 relations 那一项，内层的范围变量（p）有声明、类型是关系的目标实体（p.title 的字段也能查）
     var target: ?*Type = null;
     if (cx.chain_type(src.data.field.base)) |bt| {
@@ -1007,8 +1043,17 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
         index_local_at(b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(cx.al(), $"{c0.name}: {tname(b, t)}") else c0.name);
     }
     const owner = cx.ser(src.data.field.base);
+    const was_in = cx.in_nested; // 两层时外一层的要恢复
+    const was_self = cx.nested_self;
+    const was_outer = cx.nested_outer;
     cx.in_nested = true;
-    defer cx.in_nested = false;
+    cx.nested_self = c0.name;
+    cx.nested_outer = cx.vars.items.len;
+    defer {
+        cx.in_nested = was_in;
+        cx.nested_self = was_self;
+        cx.nested_outer = was_outer;
+    }
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
     for *c, i in nq.clauses, [0..) {
@@ -1032,13 +1077,29 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
         return null;
     };
     var ids = RawList(u32){};
+    var body = nsel; // lambda 里的体：再一层的嵌套投影、关系上的聚合换成替身
     switch (nsel.data) {
         .anon_init => |its| {
+            var new_items = RawList(ast.InitItem){};
             for x in its {
-                flat_select(cx, x.value, &ids);
+                var changed = x;
+                if (nested_query(x.value) != null) { // 两层：子行里再有一对多的列表
+                    changed.value = nested_item(cx, x, terms, count) ?? continue;
+                } else {
+                    flat_select(cx, x.value, &ids);
+                    changed.value = select_stand_in(cx, x.value);
+                }
+                new_items.push(cx.al(), changed);
             }
+            const nb = mem.create(cx.al(), ast.Node);
+            nb.* = nsel.*;
+            nb.data = .{ .anon_init = new_items.to_owned_slice(cx.al()) };
+            body = nb;
         },
-        else => ids.push(cx.al(), cx.ser(nsel)),
+        else => {
+            ids.push(cx.al(), cx.ser(nsel));
+            body = select_stand_in(cx, nsel);
+        },
     }
     cx.extra.items = cx.extra.items[0 .. cx.extra.items.len - 1];
     terms.push(cx.al(), cx.item("", cx.anon(&.{
@@ -1054,9 +1115,8 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
     // 替身：源.rel("posts").nest(|p| => nsel)
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
-    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = select_stand_in(cx, nsel) } });
-    const rel_call = cx.call(cx.field(cx.src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
-    return cx.call(cx.field(rel_call, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
+    return cx.call(cx.field(my_src, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
 fn is_win_func(name: []const u8) bool {
@@ -1221,8 +1281,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             var new_items = RawList(ast.InitItem){}; // lambda 里的 select 体（嵌套投影换成占位的替身）
             for it in its {
                 if (nested_query(it.value) != null) {
-                    const stand_in = nested_item(&cx, it, &nested, nested_count) ?? continue;
-                    nested_count += 1;
+                    const stand_in = nested_item(&cx, it, &nested, &nested_count) ?? continue;
                     var changed = it;
                     changed.value = stand_in;
                     new_items.push(cx.al(), changed);
