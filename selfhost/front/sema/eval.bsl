@@ -741,7 +741,9 @@ const Interp = struct {
                 if (self.stop() or !self.need(callee == .func, callee, e.span)) return .undef;
                 return self.call_fn(callee.func, c.args, e.span);
             },
-            .make_closure => {
+            .make_closure => |mc| {
+                // 不带上下文的（函数名当 Fn：query.many(Post, .{ .where = big_post })）就是一个函数值：能放、能传，调它照旧不行
+                if (mc.ctx == null) return .{ .func = mc.func };
                 self.fail(e.span, "it makes a closure (an 'Fn' value that captures variables)");
                 return .undef;
             },

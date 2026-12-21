@@ -28,7 +28,7 @@ pub fn is_clause_method(name: []const u8) bool {
 pub fn is_runtime_modifier(name: []const u8) bool {
     return name == "take" or name == "skip" or name == "where_key" or name == "where_keys" or name == "distinct_rows" or name == "with_deleted" or
         name == "no_interceptor" or name == "use_interceptor" or name == "with_interceptors" or name == "for_update" or name == "for_share" or
-        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows";
+        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version";
 }
 
 /// 查询值的出口（读、按条件写）：直接写在数据源上（db.from(User).count()）时数据源先当整行的查询

@@ -27,12 +27,18 @@ const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
 // 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
 const Relation = struct { decl: Span, target: ?*Type, shown: []const u8 };
 
+// 第一个关系上固定的条件的范围变量号（再往后一个一个加）：编译期的校验不查这些号的字段（条件函数在声明时查过了）
+const filter_var_base: usize = 32;
+
 const Cx = struct {
     b: *Body,
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
     schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
+    filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
+    filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
+    remap_var: ?[2]usize = null, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
@@ -198,7 +204,65 @@ const Cx = struct {
         const te = const_field(r, "target") ?? return null;
         const target: ?*Type = if (te.data == .type_value and te.data.type_value.data == .struct_) te.data.type_value else null;
         const tn = if (target) |x| tname(self.b, x) else "?";
-        return .{ .decl = written_at(self.al(), g, owner_name, name) ?? r.span, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
+        const entry = schema_item(self.al(), g, owner_name, name);
+        if (entry) |en| self.note_filter(owner_name, name, en);
+        const decl: Span = if (entry) |en| .{ .unit = en.unit, .begin = en.item.name_span.begin, .end = en.item.name_span.end } else r.span;
+        return .{ .decl = decl, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
+    }
+
+    // 关系上固定的条件（query.many(Post, .{ .to = .user_id, .where = big_post })：条件是一个体只有一句 return 的函数）：
+    // 第一次用到这个关系时把函数内联、参数换成一个专用的范围变量，序列化成节点，记进 Tree.rel_filters（运行时连这个关系时并进 ON / 子查询的条件）
+    fn note_filter(self: *Cx, owner: []const u8, name: []const u8, en: SchemaItem) void {
+        const call = en.item.value;
+        if (call.data != .call or call.data.call.args.len < 2 or call.data.call.args[1].data != .anon_init) return;
+        var fname: []const u8 = "";
+        var fspan: ast.Span = .{};
+        for it in call.data.call.args[1].data.anon_init {
+            if (it.name == "where" and it.value.data == .ident) {
+                fname = it.value.data.ident;
+                fspan = it.value.span;
+            }
+        }
+        if (fname.len == 0) return;
+        const key = fmt.alloc_print(self.al(), $"{owner}.{name}");
+        for k in self.filter_keys.items {
+            if (k == key) return;
+        }
+        self.filter_keys.push(self.al(), key);
+        const m = &self.b.x.c.w.mods[en.unit];
+        const s = lookup(m, fname, m.at(fspan)) ?? {
+            self.bad(fspan, "the relation's 'where' names a function that isn't there");
+            return;
+        };
+        const d = s.decl ?? return;
+        if (s.kind != .fn_ or d.data != .fn_decl or d.data.fn_decl.params.len != 1) {
+            self.bad(fspan, "a relation's 'where' is a function of the target row: fn big(p: Post) bool { return p.amount > 100; }");
+            return;
+        }
+        const f = d.data.fn_decl;
+        var ret: ?*ast.Node = null;
+        if (f.body) |body| {
+            if (body.data == .block and body.data.block.stmts.len == 1 and body.data.block.stmts[0].data == .return_expr) ret = body.data.block.stmts[0].data.return_expr;
+        }
+        const r = ret ?? {
+            self.bad(fspan, "a relation's 'where' function is one 'return' of a condition (it's turned into SQL)");
+            return;
+        };
+        const vname = fmt.alloc_print(self.al(), $"__rel_filter{self.filters.items.len}");
+        const arg = self.mk(.{ .ident = vname });
+        const cond = self.subst(r, f.params, mem.dupe(self.al(), *ast.Node, &.{arg})) ?? {
+            self.bad(fspan, "a relation's 'where' function may only use its parameter and literals");
+            return;
+        };
+        const vi = filter_var_base + self.filters.items.len;
+        const mark = self.vars.items.len;
+        self.vars.push(self.al(), vname);
+        const saved = self.remap_var;
+        self.remap_var = .{ mark, vi };
+        const node = self.ser(cond);
+        self.remap_var = saved;
+        self.vars.items = self.vars.items[0..mark];
+        self.filters.push(self.al(), self.item("", self.anon(&.{ self.item("owner", self.str(owner)), self.item("rel", self.str(name)), self.item("var_", self.int(vi)), self.item("cond", self.int(node)) })));
     }
 
     // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
@@ -648,7 +712,11 @@ const Cx = struct {
                     rep(self.b, "S002", n.span, $"a nested projection runs as its own query and can't read the outer row's '{name}': filter the outer query, or select the value next to the list");
                     self.failed = true;
                 }
-                return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))});
+                var vn = self.var_index(name).!;
+                if (self.remap_var) |rm| {
+                    if (rm[0] == vn) vn = rm[1];
+                }
+                return self.push_node("var_", &.{self.item("n", self.int(vn))});
             },
             .istring => |parts| { // $"用户 {u.name}，{u.age} 岁"：文字和洞（转成文本）一段段拼起来
                 var acc: ?u32 = null;
@@ -1647,6 +1715,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     tree_items.push(cx.al(), cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))));
     if (nested_count != 0) tree_items.push(cx.al(), cx.item("nested", cx.addr(cx.anon(nested.to_owned_slice(cx.al())))));
     if (cx.scalars.items.len != 0) tree_items.push(cx.al(), cx.item("scalars", cx.addr(cx.anon(cx.scalars.to_owned_slice(cx.al())))));
+    if (cx.filters.items.len != 0) tree_items.push(cx.al(), cx.item("rel_filters", cx.addr(cx.anon(cx.filters.to_owned_slice(cx.al())))));
     if (cx.windows.items.len != 0) tree_items.push(cx.al(), cx.item("windows", cx.addr(cx.anon(cx.windows.to_owned_slice(cx.al())))));
     if (group_node != 0) {
         tree_items.push(cx.al(), cx.item("group", cx.int(group_node)));
@@ -1738,8 +1807,10 @@ fn const_field(e: *hir.Expr, name: []const u8) ?*hir.Expr {
     return null;
 }
 
-// 关系在 Schema 的实参里写在哪：.{ .User = .{ .posts = … } } 里 posts 那一项的名字（App 起别名时记下的右边；没记下给 null）
-fn written_at(a: mem.Allocator, g: *Type, owner: []const u8, name: []const u8) ?Span {
+// Schema 的实参里 .{ .Owner = .{ .name = query.many(…) } } 那一项（App 起别名时记下的右边；没记下给 null）：LSP 跳到它、关系上的条件从它读
+const SchemaItem = struct { item: ast.InitItem, unit: u32 };
+
+fn schema_item(a: mem.Allocator, g: *Type, owner: []const u8, name: []const u8) ?SchemaItem {
     const nd = g.named() ?? return null;
     const init = nd.alias_init ?? return null;
     var nodes: RawList(*ast.Node) = .{};
@@ -1750,7 +1821,7 @@ fn written_at(a: mem.Allocator, g: *Type, owner: []const u8, name: []const u8) ?
         for it in n.data.anon_init {
             if (it.name != owner or it.value.data != .anon_init) continue;
             for r in it.value.data.anon_init {
-                if (r.name == name) return .{ .unit = nd.alias_unit, .begin = r.name_span.begin, .end = r.name_span.end };
+                if (r.name == name) return .{ .item = r, .unit = nd.alias_unit };
             }
         }
     }
