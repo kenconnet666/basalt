@@ -491,7 +491,7 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
         if ((chosen != null and chosen == body) or skipped.items.contains(body)) continue;
         skipped.push(body);
         mark_used_in(b, body);
-        shadow(b, body, true, prongs[cp.pi].prong.captures); // 捕获也登记上（LSP 的着色、跳转）
+        shadow(b, body, true, prongs[cp.pi].prong.captures, &.{}); // 捕获也登记上（LSP 的着色、跳转）
     }
     const t = taken ?? return null;
     const pr = &prongs[cps[t].pi].prong;

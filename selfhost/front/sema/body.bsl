@@ -234,12 +234,13 @@ pub const Body = struct {
         return mk(self, ty, span, .{ .payload = .{ .base = local_ref(self, l, span), .variant = k, .checked = false } });
     }
 
-    // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型
-    pub fn local_type(self: *Body, name: []const u8) ?*Type {
+    // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）
+    pub fn local_type(self: *Body, name: []const u8, use: ast.Span) ?*Type {
         const l = self.find_local(name) ?? return null;
         const e = const_init(self, l) ?? return null;
         if (e.data != .type_value) return null;
         l.used = true;
+        code_index.index_local_type(self, use, l, e.data.type_value);
         return e.data.type_value;
     }
 
@@ -555,11 +556,18 @@ fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (at != null) b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'"), .{ .unit = l.span.unit, .begin = at, .end = at }, "_");
 }
 
+// 在 LSP 给没人用的泛型造的占位实例里（code_index.bsl 的 placeholder_fn）：类型参数是猜的
+pub fn in_placeholder(b: *const Body) bool {
+    const f = b.func ?? return false;
+    return f.symbol.index_of("<placeholder ") != null;
+}
+
 pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: bool) *hir.Local {
     const l = mem.create(b.al(), hir.Local);
     l.* = .{ .name, .ty, .span = b.at(span), .is_mut };
     if (name == "_") return l;
-    code_index.index_decl(b.x.c, b.at(span), name, .local, is_mut);
+    // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方；LSP 的占位实例里推不出类型的不记（另一份实例推得出时由它记，种类才对）
+    if (!(is_err(ty) and in_placeholder(b))) code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
     if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true) else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
     b.locals.push(b.al(), l);
     if (b.find_local(name)) |prev| {
@@ -877,11 +885,18 @@ fn can_fail(ret: *Type) bool {
     return ret.data == .error_union or is_err(ret);
 }
 
+// 函数以外的 return（全局常量的初值里 `f() catch { return; }`，编辑器里敲到一半常见）：报错，值照样查（LSP 的索引），不生成语句
+fn return_outside(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
+    rep(b, "S013", n.span, $"'return' is only allowed inside a function");
+    if (value) |v| _ = expr(b, v, null);
+    return null;
+}
+
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'defer' block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
     if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
-    const func = b.func.!;
+    const func = b.func ?? return return_outside(b, n, value);
     const ret = func.ty.!.data.function.ret;
     const v = value;
     if (v == null) {
@@ -2135,19 +2150,25 @@ fn ct_leaves(b: *Body, e: *hir.Expr) bool {
 // 报的错、要生成和要查体的函数、登记的局部变量都去掉（同 C++ 版的 shadow_check）；按运行时的分支查（里面改不了 comptime var，
 // 不然会改掉真走的代码看到的值）
 pub fn shadow_check(b: *Body, n: *ast.Node) void {
-    shadow(b, n, true, &.{});
+    shadow(b, n, true, &.{}, &.{});
 }
 
 pub fn shadow_expr(b: *Body, n: *ast.Node) void {
-    shadow(b, n, false, &.{});
+    shadow(b, n, false, &.{}, &.{});
 }
 
 // 反射循环 一遍都不转时的体：捕获登记成类型是错误的局部变量
 pub fn shadow_loop(b: *Body, n: *ast.Node, caps: []ast.Capture) void {
-    shadow(b, n, true, caps);
+    shadow(b, n, true, caps, &.{});
 }
 
-pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
+// 捕获的类型知道的（编译期展开一遍都不转的 for f in #fields(T)：f 是 #StructField）：照它声明，体里 f.name 这些照样登记
+pub fn shadow_loop_typed(b: *Body, n: *ast.Node, caps: []ast.Capture, cap_types: []const ?*Type) void {
+    shadow(b, n, true, caps, cap_types);
+}
+
+// cap_types：捕获的类型（下标对上 caps；没给的、null 的是错误类型）
+pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_types: []const ?*Type) void {
     const w = b.x.c.w;
     if (b.func) |f| f.pruned = true;
     if (w.opts.index == null and w.opts.probe == null) return;
@@ -2164,8 +2185,9 @@ pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     b.runtime_depth += 1;
     if (is_stmt) {
         b.push_scope();
-        for *cap in caps {
-            if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, b.tt().error_t, false);
+        for *cap, k in caps, [0..) {
+            const t: *Type = if (k < cap_types.len) cap_types[k] ?? b.tt().error_t else b.tt().error_t;
+            if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, t, false);
         }
         const w0 = new_while(b); // 体里的 break / continue 有地方去
         w0.once = true;

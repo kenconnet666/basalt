@@ -279,7 +279,11 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
 
 // 这个模块的全部声明（三步的第二步：所有模块都收完名字以后）
 pub fn resolve_decls(c: *Checker) void {
-    for *s in c.symbols.items { resolve(c, s); }
+    for *s in c.symbols.items {
+        // 类型构造器收名字时就是 done（模板用到才展开），resolve 不经过它：LSP 的声明在这里记（没在这个文件实例化的 Atomic(T) 声明处也有着色、悬停）
+        if (s.kind == .ctor) code_index.index_symbol(c, s);
+        resolve(c, s);
+    }
     name_module_ops(c);
 }
 
@@ -497,7 +501,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     switch (n.data) {
         .ident => |name| {
             if (x.scope) |sb| {
-                if (sb.local_type(name)) |t| return t; // 函数体里的局部类型、类型别名（const Color = enum { … }; Color.red）
+                if (sb.local_type(name, n.span)) |t| return t; // 函数体里的局部类型、类型别名（const Color = enum { … }; Color.red）
             }
             if (is_local(x, name)) return null; // 局部变量盖住同名的类型（var u1 = …; u1.address）
             if (bound(x, name)) |b| {
@@ -632,7 +636,9 @@ fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
             const t = alias_type(x, f.base);
             if (t == null) return .{}; // F.dot：类型里的函数
             if (t.named() == null) return .{};
-            return .{ .func = method_of(x.c.w, t, f.name) };
+            const func = method_of(x.c.w, t, f.name) ?? return .{};
+            code_index.index_fn_use(x.c, x.c.at(f.name_span), func); // F.dot 的 dot：着色、悬停、跳到方法
+            return .{ .func = func };
         },
         else => return .{},
     }
@@ -672,7 +678,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             if (x.tt().builtin(name)) |t| return t;
             if (x.scope) |sb| {
-                if (sb.local_type(name)) |t| return t; // 函数体里的 const W = #Int(.unsigned, 64);
+                if (sb.local_type(name, n.span)) |t| return t; // 函数体里的 const W = #Int(.unsigned, 64);
             }
             if (member_here(x, name)) |m| { // const Item = T;
                 if (m.kind == .type) {
@@ -941,6 +947,8 @@ fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     const which = b.args[0].data.enum_lit;
+    const ws = b.args[0].span;
+    if (x.c.w.opts.index != null) code_index.index_builtin(x.c, x.c.at(.{ .begin = ws.end - which.len as u32, .end = ws.end }), fmt.alloc_print(x.al(), $".{which} (#Int)"), .enum_member, .{}); // LSP：.signed / .unsigned
     if (which != "signed" and which != "unsigned") {
         report(x, "S010", b.args[0].span, usage);
         return x.error_t();
@@ -1057,6 +1065,8 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
                 report(x, "S026", b.args[i].span, $"'${name}' only goes in a generic function's parameter types");
                 return x.error_t();
             }
+            const ns = b.args[i].span;
+            code_index.index_binding(x.c, .{ .unit = x.c.unit, .begin = ns.end - name.len as u32, .end = ns.end }, name, bv.*); // $N 的 N
             got = bv.int.v;
         } else {
             const r = type_int(x, b.args[i], x.tt().usize_t());

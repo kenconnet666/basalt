@@ -3,7 +3,7 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{force_type_members, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -145,7 +145,9 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 rep(b, "S005", n.span, $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)");
                 return error_expr(b, n.span);
             }
-            return type_value(b, local_type(b.ctx(), n, f.display, f.symbol, n.span), n.span);
+            const t = local_type(b.ctx(), n, f.display, f.symbol, f.decl.name_span); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
+            if (b.x.c.w.opts.index != null and in_placeholder(b)) force_type_members(b.x.c.w, t); // LSP 的占位实例：返回的类型里没人用的方法也查（着色、悬停、跳转）
+            return type_value(b, t, n.span);
         },
         .range, .switch_range => {
             rep(b, "S002", n.span, $"a range 'a..b' goes in a 'for', a slice ('xs[a..b]') or a switch prong, not where a value is expected");
@@ -278,6 +280,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         return error_expr(b, n.span);
     }
     if (bound(b.x, name)) |v| {
+        index_binding(b.x.c, b.at(n.span), name, v.*); // comptime 参数 / 泛型的绑定在函数体里用到：登记给 LSP（悬停显示绑的值，跳到参数的声明）
         return switch (v.*) {
             .int => |iv| mk(b, iv.ty, n.span, .{ .int = iv.v as i512 }),
             .bool_ => |x| mk(b, b.tt().bool_t, n.span, .{ .bool_ = x }),
@@ -918,7 +921,7 @@ pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir
         rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
         return null;
     }
-    member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, ty, name, false);
+    if (name_span_at_end(b, item.span, name)) |at| member_use(b, at, ty, name, false);
     variant.* = i as u32;
     const tag_t = ut.tag.!;
     return mk(b, tag_t, item.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
@@ -971,7 +974,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             rep(b, "S012", second.span, $"'{ut.named.display}' has no variant '{name}'");
             return false_;
         }
-        member_use(b, .{ .begin = second.span.end - name.len as u32, .end = second.span.end }, x.ty, name, false);
+        if (name_span_at_end(b, second.span, name)) |at| member_use(b, at, x.ty, name, false);
         const tag_t = ut.tag.!;
         const tag = mk_at(b, tag_t, x.span, .{ .tag_of = x });
         const v = mk(b, tag_t, second.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
@@ -983,7 +986,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const w = bits_type(b, x.ty);
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
     }
-    const opname = fmt.alloc_print(b.al(), $"operator{n_text(b, bin.op_span)}");
+    const opname = cmp_operator_name(c); // 按比较的种类取名，不靠源码里运算符的位置取文本（内建方法展开出来的代码里那个位置不一定在这个文件里：LSP 里会读野指针）
     if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural()) return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
     if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
@@ -1016,7 +1019,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     const ok = t.is_numeric() or (eq_ne and (t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.data == .error_set or types.is_string(t)));
     if (!ok) {
-        rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{n_text(b, bin.op_span)}'");
+        rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'");
         return false_;
     }
     if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的
@@ -1132,7 +1135,31 @@ fn optional_of(b: *Body, t: *Type) *Type {
 }
 
 pub fn n_text(b: *Body, s: ast.Span) []const u8 {
-    return b.x.c.src().text[s.begin..s.end];
+    const text = b.x.c.src().text;
+    if (s.begin > s.end or s.end > text.len) return ""; // 位置不在这个文件里（合成出来的代码）：给空文本，不去读界外
+    return text[s.begin..s.end];
+}
+
+fn cmp_operator_text(c: hir.CmpOp) []const u8 {
+    return switch (c) {
+        .eq => "==",
+        .ne => "!=",
+        .lt => "<",
+        .le => "<=",
+        .gt => ">",
+        .ge => ">=",
+    };
+}
+
+fn cmp_operator_name(c: hir.CmpOp) []const u8 {
+    return switch (c) {
+        .eq => "operator==",
+        .ne => "operator!=",
+        .lt => "operator<",
+        .le => "operator<=",
+        .gt => "operator>",
+        .ge => "operator>=",
+    };
 }
 
 fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
@@ -1534,6 +1561,15 @@ fn static_array_base(e: *hir.Expr) bool {
     };
 }
 
+// 名字写在节点末尾（.name、Enum.name）时它的位置：节点比名字短（合成出来的零长度节点）就没有，别倒推出一个落在前面文本上的区间
+// span 末尾写着的名字 name 的位置（.red、Color.red 的 red）；末尾不是它（合成的、内建折出来的值：#type_kind(T) 给的 .int 带着调用的位置）给 null
+pub fn name_span_at_end(b: *Body, span: ast.Span, name: []const u8) ?ast.Span {
+    if (span.end < span.begin + name.len as u32) return null;
+    const at = ast.Span{ .begin = span.end - name.len as u32, .end = span.end };
+    if (n_text(b, at) != name) return null;
+    return at;
+}
+
 // v.name（字段、变体的载荷、len、ptr）：经指针的自动解引用；常量的结构体直接折成字段
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
@@ -1675,7 +1711,7 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
         return error_expr(b, span);
     }
     deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));
-    member_use(b, .{ .begin = span.end - name.len as u32, .end = span.end }, t, name, false);
+    if (name_span_at_end(b, span, name)) |at| member_use(b, at, t, name, false);
     return mk(b, t, span, .{ .int = et.members.items[i].value as i512 });
 }
 
@@ -1687,7 +1723,7 @@ fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
         rep(b, "S012", span, $"'{ut.named.display}' has no variant '{name}'");
         return error_expr(b, span);
     }
-    member_use(b, .{ .begin = span.end - name.len as u32, .end = span.end }, t, name, false);
+    if (name_span_at_end(b, span, name)) |at| member_use(b, at, t, name, false);
     const pt = ut.variants.items[i].payload;
     if (pt.data != .void_) {
         rep(b, "S002", span, $"'.{name}' carries {tname(b, pt)}: write '{ut.named.display}{{ .{name} = … }}'");

@@ -70,3 +70,7 @@ pub fn main() void {
     _ = ok_paths(1) + missing(1);
     zero_ends("a", "b", "c");
 }
+
+// 函数以外的 return（敲到一半的全局初值）：报错，不崩（LSP 里崩过）
+const maybe: ?i32 = 3;
+const outside = maybe ?? return; // #error(S013): only allowed inside a function

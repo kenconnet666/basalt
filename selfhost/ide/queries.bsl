@@ -19,6 +19,7 @@ import basalt.front.code_index.{Ref, Decl, SymbolKind};
 import basalt.front.types;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
+import .keyword_docs;
 
 import std.lsp.protocol;
 
@@ -176,8 +177,13 @@ pub fn doc_of(an: *const Analysis, a: mem.Allocator, decl: Span, kind: SymbolKin
 
 pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Hover {
     if (lang_name_at(an, unit, offset)) |ln| { // 编译器自带的 @属性、#内建：文档里那一行
-        const shown = fmt.alloc_print(a, $"```basalt\n{if (ln.attr) "@" else "#"}{ln.doc.name}\n```\n---\n{ln.doc.text}\n\n（docs/syntax.md 第 {ln.doc.line} 行）");
+        const head = if (ln.option.len != 0) fmt.alloc_print(a, $"@{ln.doc.name}(.{ln.option})") else fmt.alloc_print(a, $"{if (ln.attr) "@" else "#"}{ln.doc.name}");
+        const shown = fmt.alloc_print(a, $"```basalt\n{head}\n```\n---\n{ln.doc.text}\n\n（docs/syntax.md 第 {ln.doc.line} 行）");
         return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } }, .range = an.range(ln.span, enc) };
+    }
+    if (keyword_at(an, unit, offset)) |k| { // from / where / orderby / collect / test …：解析器记下的当关键字用的名字：一句话说明
+        const shown = fmt.alloc_print(a, $"```basalt\n{k.doc.word}\n```\n---\n{k.doc.text}");
+        return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } }, .range = an.range(k.span, enc) };
     }
     var text: []const u8 = "";
     var docs: []const u8 = "";
@@ -490,7 +496,20 @@ pub fn definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32,
 }
 
 // 光标所在的编译器自带的 @属性 / #内建（lang_docs 里有出处的；库定义的属性不算，走索引）
-const LangName = struct { attr: bool, doc: lang_docs.Doc, span: Span };
+const LangName = struct { attr: bool, doc: lang_docs.Doc, span: Span, option: []const u8 = "" }; // option：光标在属性的选项上（@inline(.always) 的 always）
+
+// 光标在解析器记下的上下文关键字上（Module.keywords 的位置）：给 keyword_docs 里那一条
+const KeywordAt = struct { doc: keyword_docs.Doc, span: Span };
+
+fn keyword_at(an: *const Analysis, unit: u32, offset: u32) ?KeywordAt {
+    const text = an.prog.units.items[unit].text;
+    for k in an.prog.units.items[unit].module.keywords {
+        if (offset < k.begin or offset > k.end or k.end > text.len) continue;
+        const d = keyword_docs.find(text[k.begin..k.end]) ?? continue;
+        return .{ .doc = d, .span = .{ .unit, .begin = k.begin, .end = k.end } };
+    }
+    return null;
+}
 
 fn lang_name_at(an: *const Analysis, unit: u32, offset: u32) ?LangName {
     const t = an.prog.units.items[unit].text;
@@ -500,11 +519,36 @@ fn lang_name_at(an: *const Analysis, unit: u32, offset: u32) ?LangName {
     while (b > 0 and ascii.is_ident(t[b - 1])) b -= 1;
     var e = at;
     while (e < t.len and ascii.is_ident(t[e])) e += 1;
+    if (b > 0 and e > b and t[b - 1] == '.') return attr_option_at(t, unit, b, e);
     if (b == 0 or e == b or (t[b - 1] != '@' and t[b - 1] != '#')) return null;
     const attr = t[b - 1] == '@';
     if (attr and e < t.len and t[e] == '.') return null; // @orm.column：库定义的属性
     const d = lang_docs.find(if (attr) lang_docs.attributes[0..] else lang_docs.builtins[0..], t[b..e]) ?? return null;
     return .{ .attr, .doc = d, .span = .{ .unit, .begin = (b - 1) as u32, .end = e as u32 } };
+}
+
+// 光标在编译器自带属性的选项上（@inline(.always)、@layout(.c)、@allow(.unused) 的名字 [b, e)）：往回找同一行里没配上的 '('，它前面是 @属性名。
+// 给那个属性的文档（悬停写成 @inline(.always)，跳转到属性那一行）
+fn attr_option_at(t: []const u8, unit: u32, b: usize, e: usize) ?LangName {
+    var i = b - 1; // 指着 '.'
+    var depth: u32 = 0;
+    while (i > 0) {
+        i -= 1;
+        const ch = t[i];
+        if (ch == '\n') return null;
+        if (ch == ')') {
+            depth += 1;
+        } else if (ch == '(') {
+            if (depth == 0) break;
+            depth -= 1;
+        }
+    }
+    if (t[i] != '(') return null;
+    var nb = i;
+    while (nb > 0 and ascii.is_ident(t[nb - 1])) nb -= 1;
+    if (nb == 0 or nb == i or t[nb - 1] != '@') return null;
+    const d = lang_docs.find(lang_docs.attributes[0..], t[nb..i]) ?? return null;
+    return .{ .attr = true, .doc = d, .span = .{ .unit, .begin = b as u32, .end = e as u32 }, .option = t[b..e] };
 }
 
 // 文档里那一行：工具链的 std 的上一级的 docs/syntax.md（编译器的仓库里是；发布的包里没有文档时不跳）
@@ -1002,15 +1046,16 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
     var toks = List(Tk).init(a); // 同一处只留先记的那个（泛型实例、贴进来的代码里同一处会记几次）
     defer toks.deinit();
     const src = an.text_of(unit).bytes;
-    for r in an.index.refs.items {
-        const mods = token_mods(r.kind, r.is_mut);
-        // @名字 的名字不着语义色：整个 @名字 留给词法的注解色（否则 @ 和名字两个颜色）
-        if (r.use.unit == unit and !(r.use.begin > 0 and src[r.use.begin - 1] == '@')) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
-        if (r.decl.unit == unit and r.decl.end > r.decl.begin) toks.push(.{ .begin = r.decl.begin, .end = r.decl.end, .ty = token_type(r.kind), .mods = mods | m_declaration, .seq = toks.items.len as u32 });
-    }
+    // 声明先记（同一处先记的留下）：声明处的颜色按声明本身的种类（类型函数 pub fn Src(…) type 是函数，引用它造的类型时带着的声明位置也指到这个名字）；
     // 没用到的声明（refs 里没有它）也着色
     for d in an.index.decls.items {
         if (d.name.unit == unit) toks.push(.{ .begin = d.name.begin, .end = d.name.end, .ty = token_type(d.kind), .mods = token_mods(d.kind, d.is_mut) | m_declaration, .seq = toks.items.len as u32 });
+    }
+    for r in an.index.refs.items {
+        const mods = token_mods(r.kind, r.is_mut);
+        // @名字 的名字不着语义色：整个 @名字 留给词法的注解色（否则 @ 和名字两个颜色）
+        if (r.use.unit == unit and r.use.end <= src.len and !(r.use.begin > 0 and src[r.use.begin - 1] == '@')) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
+        if (r.decl.unit == unit and r.decl.end > r.decl.begin) toks.push(.{ .begin = r.decl.begin, .end = r.decl.end, .ty = token_type(r.kind), .mods = mods | m_declaration, .seq = toks.items.len as u32 });
     }
     // 当关键字用的上下文关键字（解析器记下的；test、where、from … select）：TextMate 的语法分不清它们和同名的变量
     for k in an.prog.units.items[unit].module.keywords { toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_keyword, .mods = 0, .seq = toks.items.len as u32 }); }
@@ -1021,6 +1066,7 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
     var col: u32 = 0;
     var last: ?u32 = null;
     for t in toks.items {
+        if (t.end <= t.begin) continue; // 零长度的（合成出来的代码登记的）不算，也不能占住这个位置：同一处的真标记（from 关键字这类）要留下
         if (last != null and last == t.begin) continue;
         last = t.begin;
         const b = an.position(unit, t.begin, enc);

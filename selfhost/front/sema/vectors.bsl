@@ -7,6 +7,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{tok_text};
 import .hir;
 import .types;
+import .code_index.{index_builtin};
 
 // 运算符逐个分量（标量广播）、矩阵乘、比较得到 bool 向量、下标和分量（v.x、v.xyz）、as、#where 和向量的内建。
 // 矩阵是按列主序的一串分量（同 clang 的 matrix_type）
@@ -177,9 +178,11 @@ pub fn swizzle(b: *Body, base: *hir.Expr, vt: *Type, name: []const u8, name_span
         }
         idx[k] = mk(b, u32_t, name_span, .{ .int = i });
     }
+    const got = if (idx.len == 1) v.elem else tt.vector(v.elem, name.len as u32, 0);
+    index_builtin(b.x.c, b.at(name_span), fmt.alloc_print(b.al(), $"{if (idx.len == 1) "lane" else "lanes"} {name}: {tname(b, got)} (of {tname(b, vt)})"), .field, .{}); // LSP：着色、悬停（没有声明可跳）
     if (idx.len == 1) return mk(b, v.elem, span, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), name_span, .{ .int = idx[0].data.int }), .checked = false } });
     const mask = mk(b, tt.array(u32_t, idx.len), name_span, .{ .array_init = idx });
-    return intrinsic(b, tt.vector(v.elem, name.len as u32, 0), span, .shuffle, &.{ base, mask });
+    return intrinsic(b, got, span, .shuffle, &.{ base, mask });
 }
 
 // v[i]：一个分量；矩阵 m[r, c]：第 r 行第 c 列，按列主序是第 c * R + r 个。常量下标编译期查；运行时的 debug 档查

@@ -164,7 +164,8 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
     }
     b.push_scope();
     if (nullable) { // left join：范围变量是 ?T；没包的那个另存一份给比较键用
-        const raw = hidden_local(b, "__raw", elem.ty, s);
+        const raw = hidden_local(b, "__raw", elem.ty, c.name_span); // 键里的 o 指它：声明处登记成用户写的 o
+        raw.index_name = c.name;
         body.stmts.push(b.al(), var_stmt(b, s, raw, elem));
         r.raw = raw;
         elem = mk(b, tt.optional(elem.ty), s, .{ .opt_wrap = local_ref(b, raw, s) });

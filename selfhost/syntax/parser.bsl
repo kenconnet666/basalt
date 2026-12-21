@@ -1496,7 +1496,7 @@ const Parser = struct {
         const what = self.cur_text();
         if ((what == "list" or what == "map" or what == "set") and self.peek(1) == .l_paren) {
             q.into = if (what == "list") .list else if (what == "map") .map else .set;
-            _ = self.advance();
+            self.keyword(); // 收集器的名字（list / map / set）也是当关键字用的上下文关键字：着色用
             const alloc_args = self.args();
             q.alloc = if (alloc_args.len == 0) null else alloc_args[0];
             if (alloc_args.len != 1) self.error_at(q.into_span, "'collect list(a)' / 'collect map(a)' / 'collect set(a)' takes the allocator");
@@ -1507,7 +1507,7 @@ const Parser = struct {
             for k in aggs {
                 if (what == #tag_name(k)) {
                     q.into = k;
-                    _ = self.advance();
+                    self.keyword(); // count / sum / min …：同上
                     return true;
                 }
             }

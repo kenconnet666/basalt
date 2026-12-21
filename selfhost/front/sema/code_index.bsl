@@ -40,6 +40,7 @@ pub const CodeIndex = struct {
     refs: RawList(Ref) = .{},
     decls: RawList(Decl) = .{},
     hints: RawList(Hint) = .{},
+    dropped: bool = false, // 刚才那条 ref 被丢掉了（typed 不要把类型挂到上一条无关的引用上）
 
     pub fn deinit(self: *CodeIndex) void {
         for t in self.types.items { mem.free(self.a, t.ty); }
@@ -52,11 +53,16 @@ pub const CodeIndex = struct {
     }
 
     fn ref(self: *CodeIndex, use: Span, at: Span, detail: []const u8, kind: SymbolKind, is_mut: bool, shorthand: bool) void {
+        // 零长度的位置是合成出来的代码登记的（没有源码对应）：不登记。登记了的话悬停、跳转、找引用按光标位置查时会命中它
+        // （一个 begin == end 的引用正好等于光标所在的位置：点 from 会跳到合成的 Tree.nodes 字段）
+        self.dropped = use.end <= use.begin;
+        if (self.dropped) return;
         self.refs.push(self.a, .{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail), .kind, .is_mut, .shorthand });
     }
 
     // 刚记的那条引用的值的类型（悬停时展开）
     fn typed(self: *CodeIndex, c: *Checker, t: ?*Type) void {
+        if (self.dropped) return;
         const d = type_decl(c, t ?? return) ?? return;
         const items = self.refs.items;
         items[^1].of_type = d;
@@ -123,6 +129,7 @@ pub fn index_decl_type(c: *Checker, t: *Type) void {
 pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
+    if (n.span.end <= n.span.begin) return; // 合成出来的节点（零长度）：不登记（悬停、跳转按光标位置查会命中它）
     if (e.ty.data != .error_) ix.types.push(ix.a, .{ .span = b.at(n.span), .ty = mem.dupe(ix.a, u8, tname(c, e.ty)) });
     if (n.data == .binary and e.data == .call) { // 重载的运算符、符号运算符：运算符本身指到它调的 operator 函数（悬停、跳到定义、着色）
         const f = e.data.call.callee;
@@ -151,10 +158,11 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     }
     switch (x.data) {
         .local => |l| {
-            if (l.hidden) return;
-            var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, visible)}");
+            if (l.hidden and l.index_name.len == 0) return;
+            if (l.ty.data == .error_ and body.in_placeholder(b)) return; // 占位实例里推不出类型的：另一份实例推得出时由它登记（种类、悬停才对）
+            var detail = fmt.alloc_print(c.al(), $"{if (l.index_name.len != 0) l.index_name else l.name}: {tname(c, visible)}");
             if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with '{l.name}.deinit(…)', or hand it on");
-            ix.ref(at, l.span, detail, if (l.is_param) .param else .local, l.is_mut, false);
+            ix.ref(at, l.span, detail, if (l.is_param) .param else if (l.ty.data == .meta) .type else .local, l.is_mut, false); // 局部的类型别名当值用（f(X, …)）：同声明处着类型色
             ix.typed(c, visible);
         },
         .global => |g| {
@@ -183,8 +191,32 @@ pub fn index_untyped_global(b: *Body, span: ast.Span, g: *hir.Global) void {
 pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    if (l.hidden) return;
-    ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{l.name}: {tname(c, ty)}"), .local, l.is_mut, false);
+    if (l.hidden and l.index_name.len == 0) return;
+    const shown = if (l.index_name.len != 0) l.index_name else l.name;
+    ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{shown}: {tname(c, ty)}"), .local, l.is_mut, false);
+}
+
+// 一个局部名字的用处，按位置登记（decl 是声明处的位置、text 是悬停的文字）：SQL 数据源的范围变量（from p 的 p）不是真的局部变量，
+// 它的用处没有 hir.Local 可指（query_sql.bsl 用）
+// 匿名结构体字面量（.{ .user = 1 }）里的字段名：它自己就是声明（字段没有别处声明），登记成字段、悬停写 名字: 类型
+pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Type) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    if (name_span.end <= name_span.begin) return;
+    ix.ref(b.at(name_span), b.at(name_span), fmt.alloc_print(c.al(), $"field {name}: {tname(c, ty)}"), .field, false, false);
+}
+
+// 局部的类型别名（const X = #Int(.signed, 80);、const Color = enum { … };）在类型的位置上用到：跳到那个局部常量，着类型色
+pub fn index_local_type(b: *Body, use: ast.Span, l: *hir.Local, t: *Type) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    ix.ref(b.at(use), l.span, fmt.alloc_print(c.al(), $"type {l.name} = {tname(c, t)}"), .type, false, false); // 种类同声明处（body.bsl 的 declare_local）
+}
+
+pub fn index_local_at(b: *Body, use: ast.Span, decl: ast.Span, text: []const u8) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    ix.ref(b.at(use), b.at(decl), text, .local, false, false);
 }
 
 fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
@@ -281,9 +313,16 @@ fn import_alias(c: *Checker, s: *Symbol) void {
         .fn_ => .function,
         .global => if (t.global) |g| (if (g.is_mut) .variable else .constant) else .constant,
         .type => if (t.ty) |ty| kind_of_type(ty) else .type,
+        .ctor => ctor_symbol_kind(t),
         else => .type,
     };
     ix.ref(name, t.span, s.member, k, false, false);
+}
+
+// 类型构造器的符号的种类（同声明处 index_symbol 记的 ctor_kind）：用到、import 它的地方和声明一个颜色
+fn ctor_symbol_kind(s: *const Symbol) SymbolKind {
+    const d = s.decl ?? return .type;
+    return if (d.data == .var_decl) ctor_kind(d.data.var_decl) else .type;
 }
 
 // 函数（方法）的名字和参数；编译期的类型参数（T: type）记成 type_param
@@ -370,7 +409,7 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
             const detail = if (s.name.len != 0 and s.name != shown) fmt.alloc_print(c.al(), $"type {s.name} = {shown}") else fmt.alloc_print(c.al(), $"type {shown}");
             ix.ref(use, s.span, detail, kind_of_type(t), false, false);
         },
-        .ctor => ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {c.span_text(s.span)}(…)"), .type, false, false),
+        .ctor => ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {s.name}(…)"), ctor_symbol_kind(s), false, false),
         else => {},
     }
 }
@@ -437,10 +476,23 @@ pub fn index_module_use(c: *Checker, use: Span, name: []const u8, s: *Symbol) vo
     ix.ref(use, to, fmt.alloc_print(c.al(), $"module {if (known) units[s.unit].prefix else name}"), .module, false, false);
 }
 
+// 泛型实例的签名 / 函数体里的名字：检查它的检查器不一定是节点所在文件的（泛型方法的实例是在实例化处的检查器里查的，位置却是模板所在文件的偏移）。
+// use 这一段文本在它标的单元里就是 name 就照原样；不是的话找文本在这个位置正好是 name 的单元（先找类型声明所在的），都没有就不登记（登记了只会指错地方、
+// 位置超出文件长度时 LSP 出着色还会读到界外）
+fn node_unit(c: *Checker, use: Span, name: []const u8) ?Span {
+    const units = c.w.prog.units.items;
+    if (use.unit < units.len and use.end <= units[use.unit].text.len and units[use.unit].text[use.begin..use.end] == name) return use;
+    for u, i in units, [0..) {
+        if (use.end <= u.text.len and u.text[use.begin..use.end] == name) return .{ .unit = i as u32, .begin = use.begin, .end = use.end };
+    }
+    return null;
+}
+
 // 泛型里的 T、comptime n 用到的地方 → 它在模板的参数里的声明（按位置找：use 所在的泛型函数 / 类型构造器的参数）。
 // 悬停显示绑的是什么
-pub fn index_binding(c: *Checker, use: Span, name: []const u8, v: hir.Value) void {
+pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) void {
     const ix = c.w.opts.index ?? return;
+    const use = node_unit(c, use0, name) ?? return;
     const at = param_decl(c, use, name) ?? Span{};
     switch (v) {
         .ty => |t| {
@@ -482,6 +534,38 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span
 fn param_named(unit: u32, params: []ast.Param, name: []const u8) ?Span {
     for p in params {
         if (p.name == name) return .{ .unit, .begin = p.span.begin, .end = p.span.begin + name.len as u32 };
+    }
+    for p in params { // 推断变量：参数的类型里第一次写 $T 的那个 T
+        if (infer_named(unit, p.ty, name)) |at| return at;
+    }
+    return null;
+}
+
+fn infer_named(unit: u32, n0: ?*ast.Node, name: []const u8) ?Span {
+    const n = n0 ?? return null;
+    switch (n.data) {
+        .infer_type => |v| return if (v == name) Span{ .unit, .begin = n.span.end - name.len as u32, .end = n.span.end } else null,
+        .ptr_type => |p| return infer_named(unit, p.elem, name),
+        .slice_type => |sl| return infer_named(unit, sl.elem, name),
+        .array_type => |x| return infer_named(unit, x.len, name) ?? infer_named(unit, x.elem, name),
+        .optional_type, .error_union_type => |e| return infer_named(unit, e, name),
+        .call => |c| {
+            for x in c.args {
+                if (infer_named(unit, x, name)) |at| return at;
+            }
+        },
+        .builtin_call => |c| {
+            for x in c.args {
+                if (infer_named(unit, x, name)) |at| return at;
+            }
+        },
+        .fn_type => |ft| {
+            for x in ft.params {
+                if (infer_named(unit, x, name)) |at| return at;
+            }
+            return infer_named(unit, ft.ret, name);
+        },
+        else => {},
     }
     return null;
 }
@@ -686,15 +770,21 @@ fn members_of(m: *Checker, t: *Type, depth: u32) void {
 // ---------------------------------------------------------------- 没人实例化的泛型
 
 // 泛型的体只在实例里查：没人用的泛型、泛型类型里没人调的方法从来没查过，跳转、悬停、着色都没有。LSP 时给它们造占位的实例：
-// 类型参数和推断变量是没有字段的结构体（显示成参数名 K、V），编译期的整数给 1、布尔给 false、字符串给空的，别的给不出就不造。
-// 照 rust-analyzer 拿占位类型查泛型体的做法（同 C++ 版 generics.cpp 的 instantiate_unused）；不同的是占位的类型什么都不能做
-// （basalt 的泛型不写约束），用到 K 的方法、运算的地方必然报错，所以这些实例里报的错 check_world 都丢掉，只要索引
+// 编译期的整数给 1、布尔给 false、枚举给第一个成员、字符串给空的，别的类型给它的 undefined 常量。
+// 照 rust-analyzer 拿占位类型查泛型体的做法（同 C++ 版 generics.cpp 的 instantiate_unused）；不同的是 basalt 的泛型不写约束，
+// 占位的类型参数（显示成参数名 K、V）只能猜它的样子：泛型函数各造两份——没有字段的结构体（#type_kind(T) == .struct_ 那一支、存取拷贝）
+// 和数（#bits(T)、比较、算术那一支），索引取两份的并集。用到猜不中的地方必然报错，这些实例里报的错 check_world 都丢掉，只要索引
 
-fn placeholder_type(c: *Checker, name: []const u8) *Type {
+// 占位的类型参数的样子
+const Shape = enum { struct_, number };
+
+fn placeholder_type(c: *Checker, name: []const u8, shape: Shape) *Type {
+    c.placeholders += 1;
+    const full = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>");
+    if (shape == .number) return c.w.types.make_distinct(c.w.types.int_t(64, true, false), full, name);
     const t = c.w.types.new_struct();
     const nd = t.named().!;
-    c.placeholders += 1;
-    nd.name = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>");
+    nd.name = full;
     nd.display = name;
     nd.unit = c.unit;
     nd.state = .resolved;
@@ -702,19 +792,34 @@ fn placeholder_type(c: *Checker, name: []const u8) *Type {
 }
 
 // 一个编译期参数的占位绑定；给不出的是 null
-fn placeholder_value(x: resolve.Ctx, p: ast.Param) ?hir.Value {
-    if (module.is_type_kw(p.ty)) return .{ .ty = placeholder_type(x.c, p.name) };
+fn placeholder_value(x: resolve.Ctx, p: ast.Param, shape: Shape) ?hir.Value {
+    if (module.is_type_kw(p.ty)) return .{ .ty = placeholder_type(x.c, p.name, shape) };
     if (!p.is_comptime or module.has_infer(p.ty)) return null;
     const t = resolve.resolve_type(x, p.ty);
     return switch (t.data) {
         .int => .{ .int = .{ .v = 1, .ty = t } },
         .bool_ => .{ .bool_ = false },
-        .slice => |sl| if (sl.elem.data == .int) hir.Value{ .str = .{ .text = "" } } else null,
-        else => null,
+        .enum_ => |en| if (en.members.items.len > 0) hir.Value{ .int = .{ .v = en.members.items[0].value as i128, .ty = t } } else null, // comptime order: Order：给第一个成员
+        .slice => |sl| if (sl.elem.data == .int) hir.Value{ .str = .{ .text = "" } } else undef_value(x, t),
+        else => undef_value(x, t),
     };
 }
 
+// 别的类型（comptime tree: Tree 这种结构体）：这个类型的 undefined 常量，体里用到它的地方照常查、登记（算不出的报错丢掉）
+fn undef_value(x: resolve.Ctx, t: *Type) ?hir.Value {
+    if (t.data == .error_) return null;
+    const e = mem.create(x.c.al(), hir.Expr);
+    e.* = .{ .ty = t, .span = .{}, .data = .undef };
+    return .{ .expr = e };
+}
+
+// 泛型函数的两份占位实例（结构体样子的、数样子的类型参数）
 fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
+    placeholder_fn_as(m, f, owner, .struct_);
+    placeholder_fn_as(m, f, owner, .number);
+}
+
+fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) void {
     const a = m.al();
     const env = mem.create(a, hir.Env);
     env.* = .{};
@@ -727,22 +832,81 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const x = resolve.Ctx{ .c = m, .owner, .env };
     for p in f.params {
         if (!p.is_comptime and !module.is_type_kw(p.ty)) continue;
-        if (placeholder_value(x, p)) |v| env.put(a, p.name, v);
+        if (placeholder_value(x, p, shape)) |v| env.put(a, p.name, v);
     }
     var vars: RawList([]const u8) = .{};
     defer vars.deinit(a);
     for p in f.params { calls.infer_vars(p.ty, &vars, a); }
+    var ints: RawList([]const u8) = .{}; // 写在整数位置上的（#Vector($N, $T) 的 N、[$N]T 的 N）：给整数，不给类型
+    var nums: RawList([]const u8) = .{}; // 向量、矩阵的元素（#Vector($N, $T) 的 T）：空结构体当不了元素，给显示成 T 的 distinct f32
+    defer ints.deinit(a);
+    defer nums.deinit(a);
+    for p in f.params { value_vars(p.ty, &ints, &nums, a); }
     for v in vars.items {
-        if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) });
+        if (env.contains(v) or ints.items.contains(v)) continue;
+        if (nums.items.contains(v)) {
+            m.placeholders += 1;
+            env.put(a, v, .{ .ty = m.w.types.make_distinct(m.w.types.f32_t(), fmt.alloc_print(a, $"{m.src().prefix}.<{v}#{m.placeholders}>"), v) });
+        } else {
+            env.put(a, v, .{ .ty = placeholder_type(m, v, shape) });
+        }
+    }
+    for v in ints.items {
+        if (!env.contains(v)) env.put(a, v, .{ .int = .{ .v = 1, .ty = m.w.types.usize_t() } });
     }
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
-    const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>");
+    const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder {#tag_name(shape)}>");
     if (m.fn_instances.contains(key)) return;
     const func = resolve.new_function(x, f, owner, true);
-    func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder>");
+    func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder {#tag_name(shape)}>");
     m.fn_instances.put(a, key, func);
     resolve.resolve_signature(m.w, func);
+}
+
+// 类型模式里的推断变量按位置分：整数位置上的（#Vector($N, $T) 的 N、#Matrix($R, $C, $T) 的 R、C、[$N]T 的 N）进 ints，
+// 向量、矩阵的元素（那个 T）进 nums
+fn value_vars(n0: ?*ast.Node, ints: *RawList([]const u8), nums: *RawList([]const u8), a: mem.Allocator) void {
+    const n = n0 ?? return;
+    switch (n.data) {
+        .builtin_call => |c| {
+            const dims: usize = if (c.name == "Vector") 1 else if (c.name == "Matrix") 2 else 0;
+            for x, i in c.args, [0..) {
+                if (dims != 0 and x.data == .infer_type) {
+                    if (i < dims) ints.push(a, x.data.infer_type) else nums.push(a, x.data.infer_type);
+                } else {
+                    value_vars(x, ints, nums, a);
+                }
+            }
+        },
+        .array_type => |x| {
+            if (x.len.data == .infer_type) ints.push(a, x.len.data.infer_type);
+            value_vars(x.elem, ints, nums, a);
+        },
+        .ptr_type => |p| value_vars(p.elem, ints, nums, a),
+        .slice_type => |sl| value_vars(sl.elem, ints, nums, a),
+        .optional_type, .error_union_type => |e| value_vars(e, ints, nums, a),
+        .call => |c| {
+            for x in c.args { value_vars(x, ints, nums, a); }
+        },
+        else => {},
+    }
+}
+
+// 类型函数的占位实例返回的类型（exprs.bsl 的 return struct { … }）：方法都定下签名
+pub fn force_type_members(w: *checker.World, t: *Type) void {
+    var seen: Set(u64) = .{};
+    defer seen.deinit(w.a);
+    force_members(w, t, &seen);
+    const nd = t.named() ?? return;
+    if (nd.unit >= w.mods.len) return;
+    const m = &w.mods[nd.unit];
+    var gi = nd.generic_fns.iter(); // 泛型方法（pub fn sum(self, f: Fn(E) $R)）：挂在这个类型上造一份
+    while (gi.next()) |e| {
+        const f = e.value;
+        if (f.body == null or m.placeholder_done.put(m.al(), #int_from_ptr(f))) continue;
+        placeholder_fn(m, f, t);
+    }
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
@@ -803,7 +967,7 @@ pub fn instantiate_unused(m: *Checker) bool {
                 var given: RawList(hir.Value) = .{};
                 var ok = true;
                 for p in v.params {
-                    const b = placeholder_value(.{ .c = m }, p);
+                    const b = placeholder_value(.{ .c = m }, p, .struct_); // 类型的实例只造一份：结构体样子的
                     if (b == null) {
                         ok = p.value != null; // 给不出的有默认值：它和后面的都用默认值
                         break;

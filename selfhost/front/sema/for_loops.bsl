@@ -38,6 +38,8 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     for *x in open { x.* = null; }
     var count: ?usize = null;
     var ok = true;
+    const elem_types = mem.alloc(b.al(), ?*types.Type, f.operands.len); // 各个序列的元素类型（一遍都不转时给捕获用）
+    for *x in elem_types { x.* = null; }
     for op, k in f.operands, [0..) {
         if (op.data is .range r) {
             const start = r.lo;
@@ -61,6 +63,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 continue;
             }
             const t = if (f.operands.len == 1 and !lo.ty.is_untyped()) lo.ty else tt.usize_t();
+            elem_types[k] = t;
             if (!t.is_int()) {
                 rep(b, "S002", op.span, $"a range needs integers, found {tname(b, t)}");
                 ok = false;
@@ -78,6 +81,11 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             }
         } else {
             const e = check(b, op, null);
+            elem_types[k] = switch (e.ty.data) {
+                .array => |at| at.elem,
+                .slice => |sl| sl.elem,
+                else => null,
+            };
             if (is_err(e.ty) or !elements_of(b, e, op.span, outer, &seqs[k])) {
                 ok = false;
                 continue;
@@ -108,7 +116,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     }
     if (total == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，里面的名字算用过；LSP 照样试查一遍要里面的名字（捕获的类型不知道）
         mark_used_in(b, f.body);
-        shadow_loop(b, f.body, f.captures);
+        shadow_loop_typed(b, f.body, f.captures, elem_types);
     }
     const all = new_while(b); // break 的去处
     all.once = true;

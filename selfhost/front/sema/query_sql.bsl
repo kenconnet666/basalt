@@ -27,13 +27,16 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     group_vars: usize = 1, // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
+    group_decl: ast.Span = .{}, // into g 里 g 写在哪（g 的用处登记给 LSP 时指过去）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     nodes: RawList(*ast.Node) = .{},
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
+    clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
 
     fn al(self: *Cx) mem.Allocator {
         return self.b.al();
@@ -108,6 +111,32 @@ const Cx = struct {
         self.failed = true;
     }
 
+    // 范围变量的用处（where / orderby / select 里的 p）：SQL 路径里它不是真的局部变量，直接按位置登记“用处 → from p 里的 p”，
+    // LSP 才有它的着色、悬停、跳转和引用（内存路径里它是真的局部变量，自己登记）
+    fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        const decl = self.decl_span(name) ?? return;
+        const ty = if ((self.var_index(name) ?? 1) == 0) self.entity else null;
+        const text = if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
+        index_local_at(self.b, n.span, decl, text);
+    }
+
+    // g.key / g.count() / g.sum(…)：g 登记成指向 `into g` 的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
+    fn note_group_use(self: *Cx, base: *ast.Node, member: []const u8, member_span: ast.Span) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        if (self.group_decl.end > self.group_decl.begin) index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query");
+        const is_key = member == "key";
+        index_builtin(self.b.x.c, self.b.at(member_span), if (is_key) "g.key: the group's key" else fmt.alloc_print(self.al(), $"g.{member}(…): {member} over the group"), if (is_key) .field else .method, self.b.at(member_span));
+    }
+
+    // 范围变量在 from / join 子句里写名字的位置（lambda 的参数、LSP 的跳转都指它）
+    fn decl_span(self: *Cx, name: []const u8) ?ast.Span {
+        for c in self.clauses {
+            if (c.name == name and c.name_span.end > c.name_span.begin) return c.name_span;
+        }
+        return null;
+    }
+
     fn var_index(self: *Cx, name: []const u8) ?usize {
         var j = self.extra.items.len;
         while (j > 0) {
@@ -146,7 +175,12 @@ const Cx = struct {
     // 一条字段链（u.a.b）的类型，沿路对着结构体的字段查名字：写错了编译期报错。关系（实体里的 relations 常量）的目标这里不展开，往下不再查；不知道类型给 null
     fn chain_type(self: *Cx, n: *ast.Node) ?*Type {
         switch (n.data) {
-            .ident => |name| return if ((self.var_index(name) ?? 1) == 0) self.entity else null, // 只有 from 的那个知道类型；any / count 的 lambda 参数的类型要读关系，这里不查
+            .ident => |name| {
+                const vi = self.var_index(name) ?? return null;
+                if (vi == 0) return self.entity;
+                if (vi <= self.join_entities.items.len) return self.join_entities.items[vi - 1]; // join 进来的变量：它的源的 Entity
+                return null; // any / count 的 lambda 参数的类型要读关系，这里不查
+            },
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
@@ -187,10 +221,14 @@ const Cx = struct {
             }
         }
         switch (n.data) {
-            .ident => |name| return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))}),
+            .ident => |name| {
+                self.note_var_use(n, name);
+                return self.push_node("var_", &.{self.item("n", self.int(self.var_index(name).!))});
+            },
             .field => |f| {
                 if (self.group_name) |g| {
                     if (f.base.data == .ident and f.base.data.ident == g) {
+                        self.note_group_use(f.base, f.name, f.name_span);
                         if (f.name == "key") return self.push_node("group_key", &.{});
                         self.bad(n.span, "after 'group … into g' take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
                         return 0;
@@ -232,6 +270,7 @@ const Cx = struct {
                 if (self.group_name) |g| {
                     if (c.callee.data == .field and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == g) {
                         const m = c.callee.data.field.name;
+                        self.note_group_use(c.callee.data.field.base, m, c.callee.data.field.name_span);
                         if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
                         if ((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) {
                             const lam = c.args[0].data.lambda;
@@ -419,7 +458,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const first = &q.clauses[0];
     var names = RawList([]const u8){};
     names.push(b.al(), first.name);
-    var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names };
+    var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names, .clauses = q.clauses };
     if (type_member(b.x.c.w, check(b, first.expr.!, null).ty, "Entity")) |m| cx.entity = m.ty;
     // collect count / sum / min / max / avg / first：Query 上的同名方法（聚合只剩一行一列、first 是 LIMIT 1）；别的收集器（list、map、set、last、any、all）和 group 在 SQL 源上还没有
     const agg: ?[]const u8 = switch (q.into) {
@@ -458,6 +497,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             .group => { // group 值 by 键 into g：GROUP BY 键；以后的 where 是 HAVING、orderby / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
                 const gv = c.expr.!;
                 const gv_ok = gv.data == .ident and cx.var_index(gv.data.ident) != null;
+                if (gv_ok) cx.note_var_use(gv, gv.data.ident); // group o by …：o 的用处登记给 LSP
                 if (cx.group_name != null or !gv_ok) {
                     rep(b, "S002", c.span, $"'group {n_text(b, gv.span)} by …': a query on a SQL source groups one of its range variables, once (group {cx.vars.items[0]} by … into g)");
                     cx.failed = true;
@@ -471,6 +511,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 group_key = c.key_l.!;
                 group_node = cx.ser(c.key_l.!) + 1;
                 cx.group_name = c.name;
+                cx.group_decl = c.name_span;
                 cx.group_vars = cx.vars.items.len;
                 for nm in cx.vars.items {
                     group_names.push(cx.al(), nm); // 键的 lambda 的参数：分组前的范围变量
@@ -492,6 +533,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     }
                 }
                 cx.vars.push(cx.al(), c.name);
+                cx.join_entities.push(cx.al(), if (type_member(b.x.c.w, check(b, src, null).ty, "Entity")) |m| m.ty else null);
                 nullable.push(cx.al(), c.kind == .left_join);
                 const vi = cx.vars.items.len - 1;
                 const on = cx.bin("eq", c.key_l.!, c.key_r.!);
@@ -565,7 +607,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var lparams = RawList(ast.LambdaParam){};
     for nm, i in cx.vars.items, [0..) {
         const cap = mem.create(cx.al(), ast.Capture);
-        cap.* = .{ .name = nm, .span = if (i == 0) first.name_span else n.span };
+        cap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span) };
         lparams.push(cx.al(), .{ .pattern = cap });
     }
     const lam = cx.mk(.{ .lambda = .{ .params = lparams.to_owned_slice(cx.al()), .body = body } });
@@ -596,7 +638,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         var gparams = RawList(ast.LambdaParam){};
         for nm, i in gnames, [0..) {
             const gcap = mem.create(cx.al(), ast.Capture);
-            gcap.* = .{ .name = nm, .span = if (i == 0) first.name_span else n.span };
+            gcap.* = .{ .name = nm, .span = cx.decl_span(nm) ?? (if (i == 0) first.name_span else n.span) };
             gparams.push(cx.al(), .{ .pattern = gcap });
         }
         const klam = cx.mk(.{ .lambda = .{ .params = gparams.to_owned_slice(cx.al()), .body = gk } });

@@ -318,6 +318,8 @@ def main():
     file_tokens = {}  # 声明所在文件的着色（同色要比）：路径 → {(行, 列): (种类, 修饰)}
 
     def tokens_of(path):
+        if path not in file_tokens and not path.endswith('.bsl'):  # 跳到文档（@inline 跳 docs/syntax.md）：不当源码打开
+            file_tokens[path] = {}
         if path not in file_tokens:
             u = pathlib.Path(path).as_uri()
             try:
@@ -335,117 +337,126 @@ def main():
     hover_only = collections.Counter()  # 有悬停、跳不过去的（多半是内建的）
     low = []
     t0 = time.time()
+    crashed = []  # 让 lsp 崩溃（退出）的文件：记下来，重启 lsp 接着量别的
     try:
         for f in files:
-            text = f.read_text(encoding='utf-8')
-            uri = f.as_uri()
-            here = str(f.resolve()).lower()
-            rel = f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.as_posix()  # 仓库外的（临时写的小文件）显示全路径
-            lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
-            raw = (lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or []
-            toks = tokens(raw)
-            file_tokens[here] = toks
-            ns = names(text)
-            reqs = []
-            for (ln, c, w) in ns:
-                pos = {'textDocument': {'uri': uri}, 'position': {'line': ln, 'character': c}}
-                reqs.append(('textDocument/hover', pos))
-                reqs.append(('textDocument/definition', pos))
-            res = lsp.batch(reqs)
-            picks = list(range(0, len(ns), 5))
-            sels = lsp.batch([('textDocument/selectionRange', {'textDocument': {'uri': uri}, 'positions': [{'line': ns[k][0], 'character': ns[k][1]}]}) for k in picks])
-            sel_of = {k: (r[0] if r else None) for k, r in zip(picks, sels)}
-            n = collections.Counter()
-            h = collections.Counter()
-            miss = collections.defaultdict(list)
-            uses_of = collections.defaultdict(list)  # 声明 → 跳到它的用处（本文件里的）
-            for k, (ln, c, w) in enumerate(ns):
-                hv, df = hover_text(res[2 * k]), location(res[2 * k + 1])
-                at = (ln, c, w)
-                for kind, ok in (('token', (ln, c) in toks), ('hover', bool(hv))):
-                    n[kind] += 1
-                    if ok:
-                        h[kind] += 1
-                    else:
-                        miss[kind].append(at)
-                if hv:
-                    n['hovername'] += 1
-                    if w in hv:
-                        h['hovername'] += 1
-                    else:
-                        miss['hovername'].append(at)
-                if k in sel_of:
-                    n['select'] += 1
-                    if sel_of[k] and selection_ok(sel_of[k], ln, c):
-                        h['select'] += 1
-                    else:
-                        miss['select'].append(at)
-                if df:
-                    n['definition'] += 1
-                    h['definition'] += 1
-                    n['target'] += 1
-                    if lands_on(df[0], df[1], df[2], w):
-                        h['target'] += 1
-                    else:
-                        miss['target'].append(at)
-                    use_t = toks.get((ln, c))
-                    decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
-                    if use_t and decl_t:
-                        n['color'] += 1
-                        if use_t[0] == decl_t[0]:
-                            h['color'] += 1
+            try:
+                text = f.read_text(encoding='utf-8')
+                uri = f.as_uri()
+                here = str(f.resolve()).lower()
+                rel = f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.as_posix()  # 仓库外的（临时写的小文件）显示全路径
+                lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
+                raw = (lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or []
+                toks = tokens(raw)
+                file_tokens[here] = toks
+                ns = names(text)
+                reqs = []
+                for (ln, c, w) in ns:
+                    pos = {'textDocument': {'uri': uri}, 'position': {'line': ln, 'character': c}}
+                    reqs.append(('textDocument/hover', pos))
+                    reqs.append(('textDocument/definition', pos))
+                res = lsp.batch(reqs)
+                picks = list(range(0, len(ns), 5))
+                sels = lsp.batch([('textDocument/selectionRange', {'textDocument': {'uri': uri}, 'positions': [{'line': ns[k][0], 'character': ns[k][1]}]}) for k in picks])
+                sel_of = {k: (r[0] if r else None) for k, r in zip(picks, sels)}
+                n = collections.Counter()
+                h = collections.Counter()
+                miss = collections.defaultdict(list)
+                uses_of = collections.defaultdict(list)  # 声明 → 跳到它的用处（本文件里的）
+                for k, (ln, c, w) in enumerate(ns):
+                    hv, df = hover_text(res[2 * k]), location(res[2 * k + 1])
+                    at = (ln, c, w)
+                    for kind, ok in (('token', (ln, c) in toks), ('hover', bool(hv))):
+                        n[kind] += 1
+                        if ok:
+                            h[kind] += 1
                         else:
-                            miss['color'].append((ln, c, '%s(%s≠%s)' % (w, use_t[0], decl_t[0])))
-                    if df != (here, ln, c):
-                        uses_of[df].append((ln, c))
-                    # 局部变量、参数（悬停是 名字: 类型）不带文档：上面的注释只是注释，参数的说明在函数的 @param
-                    local = re.match(r'```basalt\n\w+: ', hv) is not None
-                    doc = [] if local else doc_above(df[0], df[1], df[2])
-                    if doc:
-                        n['doc'] += 1
-                        if doc[0][:20] in hv:
-                            h['doc'] += 1
+                            miss[kind].append(at)
+                    if hv:
+                        n['hovername'] += 1
+                        if w in hv:
+                            h['hovername'] += 1
                         else:
-                            miss['doc'].append(at)
-                elif hv:
-                    hover_only[w] += 1
-                else:
-                    n['definition'] += 1
-                    miss['definition'].append(at)
-            # 找引用：本文件里的声明（被跳到过的）一个问一次
-            decls = [d for d in uses_of if d[0] == here]
-            refs = lsp.batch([('textDocument/references', {'textDocument': {'uri': uri}, 'position': {'line': d[1], 'character': d[2]},
-                                                           'context': {'includeDeclaration': True}}) for d in decls])
-            ov = overlapped(raw, text.split('\n'))
-            n['overlap'] += len(toks)
-            h['overlap'] += len(toks) - len(ov)
-            for ln, c, wd, t in ov:
-                miss['overlap'].append((ln, c, t[:24].replace('\n', ' ')))
-            for d, r in zip(decls, refs):
-                got = {(x['range']['start']['line'], x['range']['start']['character']) for x in (r or []) if location(x) and location(x)[0] == here}
-                for (ln, c) in uses_of[d]:
-                    n['references'] += 1
-                    if (ln, c) in got:
-                        h['references'] += 1
+                            miss['hovername'].append(at)
+                    if k in sel_of:
+                        n['select'] += 1
+                        if sel_of[k] and selection_ok(sel_of[k], ln, c):
+                            h['select'] += 1
+                        else:
+                            miss['select'].append(at)
+                    if df:
+                        n['definition'] += 1
+                        h['definition'] += 1
+                        n['target'] += 1
+                        if not df[0].endswith('.bsl') or lands_on(df[0], df[1], df[2], w):  # 跳到文档里讲它的那一行（@属性的选项）：不比名字
+                            h['target'] += 1
+                        else:
+                            miss['target'].append(at)
+                        use_t = toks.get((ln, c))
+                        decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
+                        if use_t and decl_t:
+                            n['color'] += 1
+                            if use_t[0] == decl_t[0]:
+                                h['color'] += 1
+                            else:
+                                miss['color'].append((ln, c, '%s(%s≠%s)' % (w, use_t[0], decl_t[0])))
+                        if df != (here, ln, c):
+                            uses_of[df].append((ln, c))
+                        # 局部变量、参数（悬停是 名字: 类型）不带文档：上面的注释只是注释，参数的说明在函数的 @param
+                        local = re.match(r'```basalt\n\w+: ', hv) is not None
+                        doc = [] if local else doc_above(df[0], df[1], df[2])
+                        if doc:
+                            n['doc'] += 1
+                            if doc[0][:20] in hv:
+                                h['doc'] += 1
+                            else:
+                                miss['doc'].append(at)
+                    elif hv:
+                        hover_only[w] += 1
                     else:
-                        miss['references'].append((ln, c, text.split('\n')[ln][c:].split('(')[0].split('.')[0][:24]))
-            lsp.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
-            cols = []
-            for kind in KINDS:
-                pct = 100.0 * h[kind] / n[kind] if n[kind] else 100.0
-                cols.append('%s %5.1f%%' % (kind[:5], pct))
-                total[kind] += n[kind]
-                hits[kind] += h[kind]
-                missed[kind].update(w.split('(')[0] for _, _, w in miss[kind])
-                if pct < a.min and rel not in low:
-                    low.append(rel)
-            print('  '.join(cols) + '  %4d names  %s' % (len(ns), rel), flush=True)
-            for kind in KINDS:
-                for ln, c, w in miss[kind][:a.show]:
-                    print('      no %-10s %s:%d:%d  %s' % (kind, rel, ln + 1, c + 1, w))
+                        n['definition'] += 1
+                        miss['definition'].append(at)
+                # 找引用：本文件里的声明（被跳到过的）一个问一次
+                decls = [d for d in uses_of if d[0] == here]
+                refs = lsp.batch([('textDocument/references', {'textDocument': {'uri': uri}, 'position': {'line': d[1], 'character': d[2]},
+                                                               'context': {'includeDeclaration': True}}) for d in decls])
+                ov = overlapped(raw, text.split('\n'))
+                n['overlap'] += len(toks)
+                h['overlap'] += len(toks) - len(ov)
+                for ln, c, wd, t in ov:
+                    miss['overlap'].append((ln, c, t[:24].replace('\n', ' ')))
+                for d, r in zip(decls, refs):
+                    got = {(x['range']['start']['line'], x['range']['start']['character']) for x in (r or []) if location(x) and location(x)[0] == here}
+                    for (ln, c) in uses_of[d]:
+                        n['references'] += 1
+                        if (ln, c) in got:
+                            h['references'] += 1
+                        else:
+                            miss['references'].append((ln, c, text.split('\n')[ln][c:].split('(')[0].split('.')[0][:24]))
+                lsp.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
+                cols = []
+                for kind in KINDS:
+                    pct = 100.0 * h[kind] / n[kind] if n[kind] else 100.0
+                    cols.append('%s %5.1f%%' % (kind[:5], pct))
+                    total[kind] += n[kind]
+                    hits[kind] += h[kind]
+                    missed[kind].update(w.split('(')[0] for _, _, w in miss[kind])
+                    if pct < a.min and rel not in low:
+                        low.append(rel)
+                print('  '.join(cols) + '  %4d names  %s' % (len(ns), rel), flush=True)
+                for kind in KINDS:
+                    for ln, c, w in miss[kind][:a.show]:
+                        print('      no %-10s %s:%d:%d  %s' % (kind, rel, ln + 1, c + 1, w))
+            except RuntimeError:
+                crashed.append(f.as_posix())
+                print('  CRASH  basalt lsp exited on %s' % f.as_posix(), flush=True)
+                lsp = Lsp(cmd, open(log_path, 'ab'))
+                file_tokens.clear()
     finally:
         lsp.close()
     print('total (%d files, %.0fs):' % (len(files), time.time() - t0))
+    if crashed:
+        print('  CRASHED (%d files — basalt lsp exited): ' % len(crashed) + ', '.join(crashed))
     for kind in KINDS:
         print('  %-10s %5.1f%% (%d/%d)  most missed: %s' % (kind, 100.0 * hits[kind] / max(total[kind], 1), hits[kind], total[kind],
                                                          ', '.join('%s×%d' % kv for kv in missed[kind].most_common(15))))

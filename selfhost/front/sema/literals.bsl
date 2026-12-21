@@ -208,7 +208,7 @@ fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
         const v = it.value;
         if (v.data != .enum_lit) continue;
         const name = v.data.enum_lit;
-        const span = ast.Span{ .begin = v.span.end - (name.len as u32), .end = v.span.end };
+        const span = name_span_at_end(b, v.span, name) ?? v.span; // 合成出来的（零长度）字面量：没有名字的位置，沿用它自己的
         const id = mem.create(b.al(), ast.Node);
         id.* = .{ .span, .data = .{ .ident = name } };
         it.* = .{ .name, .name_span = span, .value = id };
@@ -281,6 +281,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
             bad = true;
             continue;
         }
+        if (named) index_field_here(b, it.name_span, it.name, v.ty);
         if (v.ty.is_untyped() or v.ty.data == .void_ or v.ty.data == .noreturn) {
             const what = if (named) "give the field a type" else "give the tuple element a type";
             if (v.ty.is_untyped()) {

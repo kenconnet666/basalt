@@ -45,6 +45,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         }
         for it in args[1].data.anon_init {
             const v = it.value;
+            if (b.x.c.w.opts.index != null and it.name.len != 0) code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (#asm: {asm_option_doc(it.name)})"), .field, .{}); // LSP：选项名着色、悬停
             if (it.name == "out") { // .{ "=r", u32 }
                 const pair = asm_pair(b, v, usage) ?? return error_expr(b, s);
                 if (!pair.c.starts_with("=")) {
@@ -124,6 +125,15 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     for c in clobbers.items { cons.push(b.al(), c); }
     const constraints = cons.items.join(b.al(), ",");
     return mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
+}
+
+// #asm 的选项（悬停的说明）
+fn asm_option_doc(name: []const u8) []const u8 {
+    if (name == "out") return "the output, .{ \"=r\", T }";
+    if (name == "in") return "the inputs, .{ .{ \"r\", value }, … }";
+    if (name == "clobber") return "registers and memory it changes, .{ \"memory\", \"cc\" }";
+    if (name == "pure") return "no side effects: removable when the output isn't used";
+    return "unknown option";
 }
 
 const AsmPair = struct { c: []const u8, c_span: ast.Span, v: *ast.Node };
@@ -579,7 +589,7 @@ fn gpu_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir
     const tt = b.tt();
     if (name == "gpu_barrier") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .gpu_barrier, &.{}) else error_expr(b, s);
     if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-    const which: []const u8 = if (args[0].data == .enum_lit) args[0].data.enum_lit else "";
+    const which: []const u8 = if (args[0].data == .enum_lit) member_name(b, args[0], name) else "";
     const op: hir.Intr = if (which == "global") .gpu_global_id else if (which == "local") .gpu_local_id else if (which == "group") .gpu_group_id else if (which == "groups") .gpu_num_groups else {
         rep(b, "S002", args[0].span, $"'#gpu_id' takes .global, .local, .group or .groups");
         return error_expr(b, s);
