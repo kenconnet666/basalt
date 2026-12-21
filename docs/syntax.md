@@ -1721,6 +1721,8 @@ void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->i
 | `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
 | `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
 
+`Fn(A) R` 在要值的地方也按类型读（`Fn` 后面跟 `(` 就是函数类型，不是调用）：`const Task = Fn() !void;`、`List(Fn() !void)`；返回 `!R` 的照样写。
+
 lambda 的参数后统一写 `=>`。表达式体直接给出结果，块体用 `return` 显式返回。参数类型从上下文推断，也可以写成 `|x: i32| => x + 1`。lambda 和其他实参一样放在调用的括号里。保存带捕获的闭包见第 13.3 节。
 
 ```zig

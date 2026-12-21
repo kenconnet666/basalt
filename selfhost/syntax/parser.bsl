@@ -884,7 +884,8 @@ const Parser = struct {
 
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
-        var lhs = self.as_expr(flags);
+        // Fn(A) R 当值（const Task = Fn() !void;、List(Fn() !void)）：按类型解析，不然 Fn() 成了调用、后面的 !R 成了错误集
+        var lhs = if (self.is_ident("Fn") and self.peek(1) == .l_paren) self.fn_type(true) else self.as_expr(flags);
         if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // !T 当值
         while (true) {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
