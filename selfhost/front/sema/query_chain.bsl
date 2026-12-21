@@ -44,6 +44,7 @@ fn collect(b: *Body, n: *ast.Node, links: *RawList(Link)) *ast.Node {
         if (c.callee.data != .field) break;
         const f = c.callee.data.field;
         if (!is_clause_method(f.name)) break;
+        if (f.name == "select" and links.items.len != 0) break; // (….select(…)).where(…)：里面那条查询是派生表，当根
         links.push(b.al(), .{ .name = f.name, .name_span = f.name_span, .args = c.args, .span = cur.span });
         cur = f.base;
     }
@@ -99,8 +100,8 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
             break;
         }
         if (l.name == "cross_join") {
-            if (l.args.len != 1 or !named or cross_at != null) {
-                rep(b, "S002", l.name_span, $"'cross_join' takes another source and comes after a lambda that names the range variable");
+            if (l.args.len != 1 or cross_at != null) {
+                rep(b, "S002", l.name_span, $"'cross_join' takes another source");
                 failed = true;
                 break;
             }
@@ -144,6 +145,13 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
                 clauses.items[0].name_span = p0.span;
             }
             named = true;
+            if (cross_at) |ci| { // 第一个 lambda 前面就 cross_join 了：第二个参数是连进来的变量
+                const p = lam.params[lam.params.len - 1].pattern;
+                clauses.items[ci].name = p.name;
+                clauses.items[ci].name_span = p.span;
+                names.push(b.al(), p.name);
+                cross_at = null;
+            }
         } else {
             for nm, k in names.items, [0..) {
                 if (lam.params[k].pattern.name != nm) {

@@ -459,7 +459,7 @@ const Formatter = struct {
         if (k == .dot and p == .annotation) return 0; // @orm.primary_key
         if (k == .dot or k == .dot_star or k == .dot_bang or k == .question_dot) return if (self.operand_end(i - 1)) 0 else 1; // a.b；= .red
         if (k == .l_paren) {
-            if (p == .identifier and self.text[self.t[i - 1].begin..self.t[i - 1].end] == "where" and !(i >= 2 and self.t[i - 2].kind == .kw_fn)) return 1; // switch 分支的守卫 where (…)；fn where(…) 是函数名
+            if (p == .identifier and self.text[self.t[i - 1].begin..self.t[i - 1].end] == "where" and !(i >= 2 and (self.t[i - 2].kind == .kw_fn or self.t[i - 2].kind == .dot))) return 1; // switch 分支的守卫 where (…)；fn where(…) 是函数名、x.where(…) 是方法（链式查询）
             if (r == .call_paren or p == .identifier or p == .builtin or p == .annotation or p == .kw_union or p == .kw_enum or p == .kw_struct or p == .kw_pub) return 0;
             return 1; // if (、fn (、) (
         }
@@ -682,6 +682,7 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },
         .{ "\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n", "// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n" },
         .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" },
+        .{ "const q=users.where(|u|=>u.age>1);", "const q = users.where(|u| => u.age > 1);\n" }, // 链式查询：. 后面的 where 是方法
         .{ "fn f()void{if(v is .circle r)g(r);}", "fn f() void { if (v is .circle r) g(r); }\n" }, // is 后面的 .名字：留空格 // 上下文关键字当函数名：不当 switch 分支的守卫
         .{ "fn f(p:**u8,q:?**const T)u32{return 2**3+x|>g()+a∪b;}", "fn f(p: **u8, q: ?**const T) u32 { return 2 ** 3 + x |> g() + a ∪ b; }\n" }, // 类型里的 ** 是前缀，运算符的两边空格
         .{ "import m.{operator∪,  f};", "import m.{operator∪, f};\n" },
