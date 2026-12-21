@@ -43,6 +43,7 @@ import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
+import com.intellij.ui.EditorNotifications
 import org.eclipse.lsp4j.DefinitionParams
 import org.eclipse.lsp4j.Position
 import org.eclipse.lsp4j.Range
@@ -77,7 +78,10 @@ class BasaltLspIntegrationProvider : LspIntegrationProvider {
             val now = stamp(project) ?: return
             val before = project.getUserData(STARTED_WITH)
             project.putUserData(STARTED_WITH, now)
-            if (before != null && before != now) restart(project)
+            if (before != null && before != now) {
+                restart(project)
+                EditorNotifications.getInstance(project).updateAllNotifications() // 重编时弹过的“找不到 basalt”收起来
+            }
         }
 
         /** 换了 basalt 的路径后重启所有项目里的服务 */

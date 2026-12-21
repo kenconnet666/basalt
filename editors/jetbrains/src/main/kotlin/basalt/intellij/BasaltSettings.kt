@@ -22,7 +22,10 @@ import com.intellij.ui.EditorNotificationProvider
 import com.intellij.ui.EditorNotifications
 import java.util.function.Function
 import javax.swing.JComponent
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.util.concurrency.AppExecutorUtil
+import java.util.concurrent.TimeUnit
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.bindSelected
@@ -136,10 +139,26 @@ class BasaltConfigurable : BoundConfigurable("basalt") {
     }
 }
 
-/** 找不到 basalt（没设路径、项目里没有构建输出、PATH 上也没有）：.bsl 的编辑器上方说一声、点了去设置（同 intellij-rust 缺工具链时的提示） */
+/**
+ * 找不到 basalt（没设路径、项目里没有构建输出、PATH 上也没有）：.bsl 的编辑器上方说一声、点了去设置（同 intellij-rust 缺工具链时的提示）。
+ * 重编的时候 build/<预设>/ 里的 basalt、basalt-core 有几十秒是改了名、还没链好的：这时不说；连续 15 秒以上都找不到才说，
+ * 之间每 5 秒再看一次（2026-12-21 用户的截图：重编时弹了，编完也没消）
+ */
 class BasaltMissingCompilerNotification : EditorNotificationProvider, DumbAware {
     override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
-        if (file.fileType != BasaltFileType || BasaltSettings.getInstance().resolveExecutable(project) != null) return null
+        if (file.fileType != BasaltFileType) return null
+        val settings = BasaltSettings.getInstance()
+        if (settings.resolveExecutable(project) != null) {
+            project.putUserData(MISSING_SINCE, null)
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val since = project.getUserData(MISSING_SINCE) ?: now.also { project.putUserData(MISSING_SINCE, it) }
+        if (settings.rebuilding(project) || now - since < GRACE_MS) {
+            if (settings.rebuilding(project)) project.putUserData(MISSING_SINCE, now) // 正在重编：从编完那一刻重新算
+            recheckLater(project)
+            return null
+        }
         return Function { editor ->
             EditorNotificationPanel(editor, EditorNotificationPanel.Status.Warning).apply {
                 text = "basalt not found: no highlighting from the compiler, navigation, completion or diagnostics"
@@ -148,6 +167,18 @@ class BasaltMissingCompilerNotification : EditorNotificationProvider, DumbAware 
                     EditorNotifications.getInstance(project).updateAllNotifications()
                 }
             }
+        }
+    }
+
+    companion object {
+        /** 这个项目从什么时候起找不到 basalt（找到了是 null） */
+        private val MISSING_SINCE = Key.create<Long>("basalt.missing.since")
+        private const val GRACE_MS = 15_000L
+
+        private fun recheckLater(project: Project) {
+            AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                if (!project.isDisposed) EditorNotifications.getInstance(project).updateAllNotifications()
+            }, 5, TimeUnit.SECONDS)
         }
     }
 }
