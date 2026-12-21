@@ -372,9 +372,16 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
 pub fn is_source_expr(e: *ast.Node) bool {
     return switch (e.data) {
         .ident, .field => true,
-        .call => |c| c.args.len == 1 and c.callee.data == .field and c.callee.data.field.name == "skipping" and is_source_expr(c.callee.data.field.base),
+        // users.skipping(…)、(from p in posts … select …).take(2) / .skip(n) / .distinct_rows()……：SQL 源、查询上返回同类的方法（类型再由调用处查）
+        .call => |c| c.callee.data == .field and is_source_method(c.callee.data.field.name) and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
         else => false,
     };
+}
+
+// basalt-query 的 Src / Query 上返回同类源的方法（当 from 的源时认）
+fn is_source_method(name: []const u8) bool {
+    const names = [_][]const u8{ "skipping", "take", "skip", "distinct_rows", "with_deleted", "no_interceptor", "use_interceptor", "with_interceptors", "union_all", "union_distinct" };
+    return names[0..].contains(name);
 }
 
 // e 是不是一条 SQL 源上的查询（它自己的 from 是 SQL 源）：只有这样才把它当外层查询的数据源（内存里的查询照旧展开成循环）
