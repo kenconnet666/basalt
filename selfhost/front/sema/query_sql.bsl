@@ -682,6 +682,20 @@ const Cx = struct {
                 const base = self.ser(f.base);
                 return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)), self.item("n", self.int(leaf)) });
             },
+            .index => |x| { // p.settings.tags[0]：JSON 列里数组的第几个元素（下标是整数字面量，接在路径后面；没有这个元素是 NULL）
+                if (x.index.data != .int_lit) {
+                    self.bad(x.index.span, "an index into a JSON array in a query is an integer literal");
+                    return 0;
+                }
+                const leaf: usize = if (self.chain_type(n)) |t| (if (is_string(t)) 1 else switch (t.data) {
+                    .int => 2,
+                    .float => 3,
+                    .bool_ => 4,
+                    else => 0,
+                }) else 0;
+                const base = self.ser(x.base);
+                return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(x.index.data.int_lit)), self.item("n", self.int(leaf)) });
+            },
             .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
                 if (x.otherwise) |other| {
                     if (x.capture == null and x.else_capture == null) {
@@ -1088,7 +1102,14 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if (f.base.data != .field) return v;
             const rel = f.base.data.field;
             const bt = cx.chain_type(rel.base) ?? return v;
-            if (cx.relation_of(bt, rel.name) == null) return v;
+            if (cx.relation_of(bt, rel.name) == null) { // 不是关系：JSON 列里的数组（o.body.items.count() / any(…)）也换
+                const at = cx.chain_type(f.base) ?? return v;
+                const arr = if (at.data == .optional) at.data.optional else at;
+                if (arr.data != .slice) return v;
+                if (f.name == "count" and c.args.len == 0) return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+                if (f.name == "any" and c.args.len <= 1) return cx.mk(.{ .bool_lit = false });
+                return v;
+            }
             if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
             if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
             if (!is_rel_agg(c)) return v;

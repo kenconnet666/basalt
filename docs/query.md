@@ -110,6 +110,7 @@ pub const User = struct {
 | `(from p in u.posts orderby p.id descending select p.title).first()` / `.at(1)` | 标量子查询：`(SELECT 值 … ORDER BY … LIMIT 1 OFFSET i)`，`?T`（没有行是 null），select、where 里都能用；`i` 是整数字面量（2026-12-21） |
 | `u.latest_post.title`（`one_of_many(Post, .{ .to, .order_by, .descending })`） | 一对多里排序取第一行当一对一：LEFT JOIN，ON 里“主键 = (SELECT 主键 … ORDER BY … LIMIT 1)”（2026-12-21，basalt-query 的关系） |
 | `from t in (from p in posts orderby p.id select …).take(2) …` | 查询上返回同类的方法（`take` / `skip` / `distinct_rows` / `with_deleted`……）的结果也能当源：派生表里的 take 在外层排序之前生效（2026-12-21） |
+| `p.settings.tags[0]`（JSON 列里数组的元素） | 下标是整数字面量，接在 JSON 路径后面（SQLite / MySQL `$.tags[0]`、PG `#>> '{tags,0}'`）；`p.settings.tags.count()` 在 select 里也行（2026-12-21） |
 | `u.age as f64` / `as i64` / `as d64` / `as []const u8` | `CAST(… AS 各家的类型名)`（2026-12-21；SQLite REAL / INTEGER / NUMERIC / TEXT，PG double precision / bigint / numeric / text，MySQL DOUBLE / SIGNED / DECIMAL(38, 10) / CHAR） |
 | `$"用户 {u.name}，{u.age} 岁"`（文字模板） | 文字和洞（`CAST(… AS 文本)`）一段段拼起来（2026-12-21）；洞里不能写格式 `{x:…}` |
 | `d.status == .published`（枚举字面量） | 成员名的文本（basalt-query 把枚举列存成成员名；2026-12-21） |
