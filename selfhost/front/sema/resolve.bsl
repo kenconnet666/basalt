@@ -352,7 +352,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
                     s.kind = .type;
                     s.ty = t;
-                    name_instance(c, t, v.name);
+                    name_instance(c, t, v.name, v.name_span, v.value);
                     return;
                 }
                 // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
@@ -459,13 +459,50 @@ fn prefixed(c: *Checker, name: []const u8) []const u8 {
 // 泛型的实例起了别名（const IntList = RawList(i32);）：导出给 C 时叫这个名字。
 // 类型函数用 #Struct / #Union / #Enum 造的类型（没有 struct { … } 的声明）：报错、悬停、#type_name 里也叫第一个别名
 // （const User = query.Entity(…)：叫 User，不是 Entity(EntitySpec(…))；2026-12-21 自己定的，ORM 的 Schema 按名字认实体）
-fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
+fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, init: ?*ast.Node) void {
     const nd = t.named() ?? return;
-    if (nd.decl == null and nd.display.index_of_byte('(') != null) nd.display = mem.dupe(c.w.a, u8, name);
+    if (nd.alias_init == null and nd.display.index_of_byte('(') != null) {
+        nd.alias_init = init;
+        nd.alias_unit = c.unit;
+    }
+    if (nd.decl == null and nd.display.index_of_byte('(') != null) {
+        nd.display = mem.dupe(c.w.a, u8, name);
+        if (init) |n| place_made_fields(c, t, name_span, n);
+    }
     if (nd.alias.len != 0 or nd.name.index_of_byte('(') == null) return;
     const prefix = c.src().prefix;
     if (!nd.name.starts_with(prefix) or nd.name.len <= prefix.len or nd.name[prefix.len] != '.') return;
     nd.alias = prefixed(c, name);
+}
+
+// #Struct 造的结构体的字段没有源码（零长度、在类型函数里）：别名的右边（const User = query.Entity(… .fields(.{ .id = …, .name = … }))）
+// 里按名字找匿名字面量的项，字段的位置指到那一项（LSP 的跳转、悬停、着色落到用户写的那一行），类型本身指到别名；都找到了才改
+fn place_made_fields(c: *Checker, t: *Type, name_span: ast.Span, init: *ast.Node) void {
+    if (t.data != .struct_) return;
+    const fs = t.data.struct_.fields.items;
+    if (fs.len == 0) return;
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(c.al());
+    ast.walk(c.al(), init, &nodes);
+    const spans = mem.alloc(c.al(), ast.Span, fs.len);
+    for *f, i in fs, [0..) {
+        var found = false;
+        for n in nodes.items {
+            if (n.data != .anon_init) continue;
+            for it in n.data.anon_init {
+                if (!found and it.name == f.name and it.name_span.end > it.name_span.begin) {
+                    spans[i] = it.name_span;
+                    found = true;
+                }
+            }
+        }
+        if (!found) return;
+    }
+    for *f, i in fs, [0..) { f.span = spans[i]; }
+    const nd = t.named().!;
+    nd.unit = c.unit;
+    nd.span = name_span;
+    nd.name_span = name_span;
 }
 
 // 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给 null（不报错）

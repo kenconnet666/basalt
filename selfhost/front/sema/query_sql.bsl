@@ -198,7 +198,7 @@ const Cx = struct {
         const te = const_field(r, "target") ?? return null;
         const target: ?*Type = if (te.data == .type_value and te.data.type_value.data == .struct_) te.data.type_value else null;
         const tn = if (target) |x| tname(self.b, x) else "?";
-        return .{ .decl = r.span, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
+        return .{ .decl = written_at(self.al(), g, owner_name, name) ?? r.span, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
     }
 
     // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
@@ -1728,6 +1728,25 @@ fn const_field(e: *hir.Expr, name: []const u8) ?*hir.Expr {
     if (e.data != .struct_init or e.ty.data != .struct_) return null;
     for f, i in e.ty.data.struct_.fields.items, [0..) {
         if (f.name == name and i < e.data.struct_init.len) return e.data.struct_init[i];
+    }
+    return null;
+}
+
+// 关系在 Schema 的实参里写在哪：.{ .User = .{ .posts = … } } 里 posts 那一项的名字（App 起别名时记下的右边；没记下给 null）
+fn written_at(a: mem.Allocator, g: *Type, owner: []const u8, name: []const u8) ?Span {
+    const nd = g.named() ?? return null;
+    const init = nd.alias_init ?? return null;
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
+    ast.walk(a, init, &nodes);
+    for n in nodes.items {
+        if (n.data != .anon_init) continue;
+        for it in n.data.anon_init {
+            if (it.name != owner or it.value.data != .anon_init) continue;
+            for r in it.value.data.anon_init {
+                if (r.name == name) return .{ .unit = nd.alias_unit, .begin = r.name_span.begin, .end = r.name_span.end };
+            }
+        }
     }
     return null;
 }

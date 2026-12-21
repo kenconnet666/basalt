@@ -60,6 +60,8 @@ pub const Named = struct {
     name: []const u8 = "", // 符号里的名字：geo.Vec2
     display: []const u8 = "", // 报错里的名字：Vec2
     alias: []const u8 = "", // 泛型的实例在定义它的模块里起的名字（导出给 C 时叫它）
+    alias_init: ?*ast.Node = null, // 类型函数的实例第一次起别名时别名的右边（const App = query.Schema(…) 的调用）：LSP 按它找写在实参里的项
+    alias_unit: u32 = 0, // alias_init 在哪个模块
     decl: ?*ast.Node = null, // 它的 struct { … }
     span: ast.Span = .{},
     name_span: ast.Span = .{},
