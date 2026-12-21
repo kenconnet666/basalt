@@ -43,6 +43,11 @@ pub fn Texture3D(T: type) type {
     return #GpuTexture(T, 1);
 }
 
+/// 立方体纹理：坐标是方向（vec3<f32>，不用归一化），只能采样（SPIR-V 的 OpImageFetch、WGSL 的 textureLoad 都不认立方体）
+pub fn TextureCube(T: type) type {
+    return #GpuTexture(T, 4);
+}
+
 /// 1D 纹理：坐标是标量（f32；load 是 i32）
 pub fn Texture1D(T: type) type {
     return #GpuTexture(T, 3);

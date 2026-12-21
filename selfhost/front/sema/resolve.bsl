@@ -999,7 +999,7 @@ fn gpu_texture_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     var dim: u8 = 0;
     if (b.args.len == 2) {
         dim = switch (b.args[1].data) {
-            .int_lit => |t| if (t == "1") 1 else if (t == "2") 2 else if (t == "3") 3 else 0,
+            .int_lit => |t| if (t == "1") 1 else if (t == "2") 2 else if (t == "3") 3 else if (t == "4") 4 else 0,
             else => 0,
         };
     }

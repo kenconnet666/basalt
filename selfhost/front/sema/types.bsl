@@ -1197,7 +1197,7 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
         },
         .gpu_tex => |g| {
             if (g.elem) |e| {
-                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else if (g.dim == 3) "gpu.Texture1D(" else "gpu.Texture2D(");
+                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else if (g.dim == 3) "gpu.Texture1D(" else if (g.dim == 4) "gpu.TextureCube(" else "gpu.Texture2D(");
                 write_name(a, out, e, key);
                 put(a, out, ")");
             } else {

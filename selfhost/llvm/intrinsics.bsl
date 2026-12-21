@@ -192,7 +192,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             }
             const ret_t = e.value_type(c.ty);
             const tex_dim = c.args[0].data.gpu_tex.dim;
-            const off_t = if (tex_dim == 3) e.int_t(32) else api.vector_type(e.int_t(32), if (tex_dim == 1) 3 else 2); // 偏移：3D 是三个分量，2D 和 2D 数组是两个（层不带偏移），1D 是一个标量
+            const off_t = if (tex_dim == 3) e.int_t(32) else api.vector_type(e.int_t(32), if (tex_dim == 1 or tex_dim == 4) 3 else 2); // 偏移：3D 是三个分量，2D 和 2D 数组是两个（层不带偏移），1D 是一个标量
             const offset = api.const_null(off_t);
             const tys = [_]?*llvm.Type{ ret_t, api.type_of(v[0].a), api.type_of(v[1].a), api.type_of(v[2].a), off_t };
             if (c.op == .gpu_sample_level) {
@@ -207,7 +207,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             }
             const ret_t = e.value_type(c.ty);
             const tex_dim = c.args[0].data.gpu_tex.dim;
-            const off_t = if (tex_dim == 3) e.int_t(32) else api.vector_type(e.int_t(32), if (tex_dim == 1) 3 else 2);
+            const off_t = if (tex_dim == 3) e.int_t(32) else api.vector_type(e.int_t(32), if (tex_dim == 1 or tex_dim == 4) 3 else 2);
             const tys = [_]?*llvm.Type{ ret_t, api.type_of(v[0].a), api.type_of(v[1].a), api.type_of(v[2].a), off_t };
             return .{ .a = e.call_intrinsic("llvm.spv.resource.load.level", &tys, &.{ v[0].a, v[1].a, v[2].a, api.const_null(off_t) }) };
         },

@@ -633,6 +633,10 @@ fn gpu_load_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         rep(b, "S002", args[0].span, $"the first argument of '#gpu_load' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
         return error_expr(b, s);
     }
+    if (tex.ty.data.gpu_tex.dim == 4) {
+        rep(b, "S002", args[0].span, "'#gpu_load' can't read a cube texture (SPIR-V's OpImageFetch and WGSL's textureLoad don't take cubes): use gpu.sample");
+        return error_expr(b, s);
+    }
     const coord = expr(b, args[1], tex_coord_type(b, tt.int_t(32, true, false), tex.ty.data.gpu_tex.dim));
     const lod = expr(b, args[2], tt.int_t(32, true, false));
     return intrinsic(b, tt.vector(tex.ty.data.gpu_tex.elem.!, 4, 0), s, .gpu_load, &.{ tex, coord, lod }); // 像素是纹理的分量类型（f32、i32、u32）的四元组
