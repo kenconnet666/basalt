@@ -41,6 +41,7 @@ const Cx = struct {
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
+    windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
@@ -213,6 +214,7 @@ const Cx = struct {
             .unary => |x| return self.uses_var(x.operand),
             .call => |c| {
                 if (self.uses_var(c.callee)) return true;
+                if (self.is_win_call(c)) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
                 for a in c.args {
                     if (self.uses_var(a)) return true;
                 }
@@ -355,6 +357,66 @@ const Cx = struct {
         return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
     }
 
+    // n 是不是 basalt-query 的 query.win 模块（import query.win; 绑的 win）
+    fn is_win_module(self: *Cx, n: *ast.Node) bool {
+        const name = switch (n.data) {
+            .ident => |x| x,
+            else => return false,
+        };
+        if (self.var_index(name) != null) return false;
+        const s = lookup(self.b.x.c, name, self.b.at(n.span)) ?? return false;
+        if (s.kind != .module or s.unit == no_unit) return false;
+        return self.b.x.c.w.prog.units.items[s.unit].prefix == "query.win";
+    }
+
+    fn is_win_call(self: *Cx, c: ast.Call) bool {
+        return c.callee.data == .field and is_win_func(c.callee.data.field.name) and self.is_win_module(c.callee.data.field.base);
+    }
+
+    // win.row_number(win.over().partition_by(…).order_by(…)) 这些：Tree.windows 里记一项，表达式里放 window 节点
+    fn win_call(self: *Cx, c: ast.Call) u32 {
+        const f = c.callee.data.field;
+        code_index.index_callee(self.b, c.callee);
+        const takes_value = !(f.name == "row_number" or f.name == "rank" or f.name == "dense_rank" or f.name == "count");
+        if (c.args.len != (if (takes_value) 2 else 1)) {
+            self.bad(c.callee.span, if (takes_value) "this window function takes a value and a window: win.sum(p.amount, win.over()…)" else "this window function takes a window: win.row_number(win.over()…)");
+            return 0;
+        }
+        var parts = RawList(u32){};
+        var orders = RawList(ast.InitItem){};
+        var o = c.args[c.args.len - 1];
+        while (true) { // 从外往里走：最后写的在最外面
+            const ok = o.data == .call and o.data.call.callee.data == .field;
+            if (!ok) {
+                self.bad(o.span, "a window is written win.over().partition_by(…).order_by(…)");
+                return 0;
+            }
+            const of = o.data.call.callee.data.field;
+            if (of.name == "over" and o.data.call.args.len == 0 and self.is_win_module(of.base)) break;
+            if (o.data.call.args.len != 1 or !(of.name == "partition_by" or of.name == "order_by" or of.name == "order_by_desc")) {
+                self.bad(o.span, "a window takes partition_by(…), order_by(…) and order_by_desc(…)");
+                return 0;
+            }
+            const key = self.ser(o.data.call.args[0]);
+            if (of.name == "partition_by") {
+                parts.push(self.al(), key);
+            } else {
+                orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(key)), self.item("desc", self.mk(.{ .bool_lit = of.name == "order_by_desc" })) })));
+            }
+            o = of.base;
+        }
+        parts.items.reverse(); // 按写的先后
+        orders.items.reverse();
+        const value: u32 = if (takes_value) self.ser(c.args[0]) + 1 else 0;
+        self.windows.push(self.al(), self.item("", self.anon(&.{
+            self.item("func", self.enum_of(f.name)),
+            self.item("value", self.int(value)),
+            self.item("partition", index_list(self, parts.to_owned_slice(self.al()))),
+            self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
+        })));
+        return self.push_node("window", &.{self.item("n", self.int(self.windows.items.len - 1))});
+    }
+
     // 整数字面量的节点
     fn int_node(self: *Cx, v: usize) u32 {
         return self.push_node("int", &.{self.item("n", self.int(v))});
@@ -492,6 +554,7 @@ const Cx = struct {
                 }
             },
             .call => |c| {
+                if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
                 // fmt.alloc_print(a, $"{p.name}#{p.id}")：拼接（SQLite / PG 的 ||，MySQL 的 CONCAT）；插值里不能带格式（{x:02} 这些）
                 if (c.callee.data == .field and c.callee.data.field.name == "alloc_print" and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == "fmt" and c.args.len == 2 and c.args[1].data == .istring) {
                     var acc: ?u32 = null;
@@ -763,6 +826,14 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), k: usiz
     return cx.call(cx.field(rel_call, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
+fn is_win_func(name: []const u8) bool {
+    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead" };
+    for x in names {
+        if (x == name) return true;
+    }
+    return false;
+}
+
 // take(n) 的 n：字面量直接用，别的当 i64 参数（字面量的算式推不出类型）
 fn as_limit(cx: *Cx, n: *ast.Node) *ast.Node {
     if (n.data == .int_lit) return n;
@@ -924,6 +995,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     tree_items.push(cx.al(), cx.item("nodes", cx.addr(cx.anon(node_items(&cx)))));
     tree_items.push(cx.al(), cx.item("joins", cx.addr(cx.anon(joins.to_owned_slice(cx.al())))));
     if (nested_count != 0) tree_items.push(cx.al(), cx.item("nested", cx.addr(cx.anon(nested.to_owned_slice(cx.al())))));
+    if (cx.windows.items.len != 0) tree_items.push(cx.al(), cx.item("windows", cx.addr(cx.anon(cx.windows.to_owned_slice(cx.al())))));
     if (group_node != 0) {
         tree_items.push(cx.al(), cx.item("group", cx.int(group_node)));
         tree_items.push(cx.al(), cx.item("having", index_list(&cx, havings.to_owned_slice(cx.al()))));
