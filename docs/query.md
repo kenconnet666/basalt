@@ -122,7 +122,7 @@ pub const User = struct {
 | `nulls.same(a, b)`（basalt-query 的 query.nulls） | 空值也能比的相等：SQLite `IS`、PG `IS NOT DISTINCT FROM`、MySQL `<=>`（内存里 null 和 null 相等；`==` 照旧是 `=`） |
 | `u.age == null`、`u.age != null` | `IS NULL` / `IS NOT NULL`（TS 版要求写 `isNull()`，我们 `== null` 本来就是可空的判断） |
 | `a and b`、`a or b`、`not a` | 三值逻辑照 SQL；内存里按同一张真值表展开 |
-| `x in [1, 2, 3]`、`x in 子查询` | `IN (…)`；空列表是常量 `1 = 0`（`not in` 空是 `1 = 1`） |
+| `x in ids`（运行时的切片）、`x in [lo..hi)`（区间）、`x in 子查询` | 切片：`IN (…)`（已做，2026-12-21：参数是 `sql.Value.many`，渲染时展开；空列表是常量 `1 = 0`，`not in` 空是 `1 = 1`）；区间翻成比较（已做）；子查询还没做 |
 | `s.starts_with(p)`、`ends_with`、`contains`、`like` | `LIKE ? ESCAPE '\'`，参数里的 `%` `_` `\` 转义，前后缀的 `%` 在渲染时加 |
 | `a ?? b` | `COALESCE(a, b)`（已做） |
 | `if (c) a else b`（不带捕获） | `CASE WHEN … THEN … ELSE … END`（已做）；带捕获的 `if (x) \|v\| …` 翻不了 |

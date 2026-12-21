@@ -222,6 +222,7 @@ const Cx = struct {
             },
             .as_expr => |x| return self.uses_var(x.value),
             .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
+            .in_expr => |x| return self.uses_var(x.value) or self.uses_var(x.set),
             .slice => |x| return self.uses_var(x.base) or self.uses_var(x.lo) or (if (x.hi) |h| self.uses_var(h) else false),
             .istring => |parts| {
                 for part in parts {
@@ -459,6 +460,11 @@ const Cx = struct {
         return self.call_node("concat", a, x);
     }
 
+    // 两个节点号的二元运算
+    fn bin_ids(self: *Cx, op: []const u8, a: u32, bb: u32) u32 {
+        return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
     // 白名单里的函数：一个参数时 b = a
     fn call_node(self: *Cx, func: []const u8, a: u32, bb: u32) u32 {
         return self.push_node("call", &.{ self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
@@ -564,6 +570,27 @@ const Cx = struct {
                     .question2 => return self.call_node("coalesce", self.ser(x.lhs), self.ser(x.rhs)), // a ?? b：COALESCE(a, b)
                     else => {},
                 }
+            },
+            .in_expr => |x| { // x in [lo..hi)：区间翻成比较；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开
+                const v = self.ser(x.value);
+                var cond: u32 = 0;
+                if (x.set.data == .range) {
+                    const r = x.set.data.range;
+                    var parts: ?u32 = null;
+                    if (r.lo) |lo| parts = self.bin_ids(if (r.open_left) "gt" else "ge", v, self.ser(lo));
+                    if (r.hi) |hi| {
+                        const c2 = self.bin_ids(if (r.inclusive) "le" else "lt", v, self.ser(hi));
+                        parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
+                    }
+                    cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+                } else {
+                    if (self.uses_var(x.set)) {
+                        self.bad(x.set.span, "on a SQL source 'in' takes a range or a list of values from outside the query (x in ids)");
+                        return 0;
+                    }
+                    return self.push_node("in_many", &.{ self.item("a", self.int(v)), self.item("b", self.int(self.ser(x.set))), self.item("n", self.int(if (x.negated) 1 else 0)) });
+                }
+                return if (x.negated) self.push_node("not", &.{self.item("a", self.int(cond))}) else cond;
             },
             .unary => |x| {
                 if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
