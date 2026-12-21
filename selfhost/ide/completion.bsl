@@ -144,6 +144,7 @@ fn item_kind(k: SymbolKind) protocol.CompletionItemKind {
         .enum_member => .enum_member,
         .module => .module,
         .operator => .operator,
+        .label => .text,
     };
 }
 

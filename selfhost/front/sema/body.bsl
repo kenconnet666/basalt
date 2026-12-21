@@ -17,6 +17,36 @@ import .eval;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
+const LabelDecl = struct { name: []const u8, at: Span };
+
+// LSP：带标签的循环、switch 的标签（节点开头的那个词）登记成声明、记进 labels；返回之前的个数（离开时退回去）
+fn enter_label(b: *Body, n: *ast.Node, label: []const u8) usize {
+    const k = b.labels.items.len;
+    if (label.len == 0 or b.x.c.w.opts.index == null) return k;
+    const at = b.at(.{ .begin = n.span.begin, .end = n.span.begin + label.len as u32 });
+    if (b.x.c.span_text(at) != label) return k;
+    code_index.index_decl(b.x.c, at, label, .label, false);
+    b.labels.push(b.al(), .{ .name = label, .at });
+    return k;
+}
+
+// LSP：break :x / continue :x 的 x 跳到标签
+fn label_use(b: *Body, n: *ast.Node, label: []const u8) void {
+    if (label.len == 0 or b.x.c.w.opts.index == null) return;
+    var i = b.labels.items.len;
+    while (i > 0) {
+        i -= 1;
+        const d = b.labels.items[i];
+        if (d.name != label) continue;
+        const text = b.x.c.span_text(b.at(n.span));
+        const k = text.index_of(":") ?? return;
+        if (k + 1 + label.len > text.len or text[k + 1 .. k + 1 + label.len] != label) return;
+        const begin = n.span.begin + (k + 1) as u32;
+        code_index.index_label_ref(b.x.c, b.at(.{ .begin, .end = begin + label.len as u32 }), d.at, label);
+        return;
+    }
+}
+
 const Loop = struct {
     label: []const u8,
     w: *hir.While,
@@ -46,6 +76,7 @@ pub const Body = struct {
     facts: RawList(ChoiceFact) = .{},
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
     loops: RawList(Loop) = .{},
+    labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
     masks: RawList(Mask) = .{}, // #where 的块里：现在的掩码（套着的和外层与起来了）
@@ -729,14 +760,20 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             }
             return st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
         },
-        .while_loop => |w| return while_loop(b, n, w),
+        .while_loop => |w| {
+            const k = enter_label(b, n, w.label);
+            defer b.labels.items = b.labels.items[0..k];
+            return while_loop(b, n, w);
+        },
         .return_expr => |value| return return_stmt(b, n, value),
         .break_expr => |label| {
+            label_use(b, n, label);
             const l = find_loop(b, label, n.span, true) ?? return null;
             l.used_break = true;
             return st(b, n.span, .{ .break_ = .{ .target = l.w } });
         },
         .continue_expr => |cn| {
+            label_use(b, n, cn.label);
             const l = find_loop(b, cn.label, n.span, false) ?? return null;
             if (l.dispatch) |cur| { // continue :sw 值：带标签的 switch 再分派一次
                 const v = cn.value;
@@ -761,8 +798,16 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             return st(b, n.span, .{ .continue_ = l.w });
         },
         .unreachable_lit => return st(b, n.span, .unreachable_),
-        .for_loop => |f| return for_loop(b, n, f),
-        .switch_expr => |sw| return switch_lower(b, n, sw, null, false),
+        .for_loop => |f| {
+            const k = enter_label(b, n, f.label);
+            defer b.labels.items = b.labels.items[0..k];
+            return for_loop(b, n, f);
+        },
+        .switch_expr => |sw| {
+            const k = enter_label(b, n, sw.label);
+            defer b.labels.items = b.labels.items[0..k];
+            return switch_lower(b, n, sw, null, false);
+        },
         .comptime_expr => |value| {
             if (value.data == .block) {
                 if (b.ct_block_depth != 0 or in_type_fn(b)) return st(b, n.span, .{ .block = block(b, value, value.data.block.stmts) }); // 已经在编译期跑了
@@ -2177,8 +2222,18 @@ pub fn shadow_loop_typed(b: *Body, n: *ast.Node, caps: []ast.Capture, cap_types:
     shadow(b, n, true, caps, cap_types);
 }
 
+// 剪掉的分支当值试查，带着它该有的类型（const regs: Regs = if (编译期假) .{ .walk = .above } else …：字段名能登记）
+pub fn shadow_typed(b: *Body, n: *ast.Node, expected: ?*Type) void {
+    shadow_as(b, n, false, &.{}, &.{}, expected);
+}
+
 // cap_types：捕获的类型（下标对上 caps；没给的、null 的是错误类型）
 pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_types: []const ?*Type) void {
+    shadow_as(b, n, is_stmt, caps, cap_types, null);
+}
+
+// expected：当值试查时期望的类型
+fn shadow_as(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_types: []const ?*Type, expected: ?*Type) void {
     const w = b.x.c.w;
     if (b.func) |f| f.pruned = true;
     if (w.opts.index == null and w.opts.probe == null) return;
@@ -2193,21 +2248,21 @@ pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_ty
     var queued = List(usize).init(b.al());
     for *m in w.mods { queued.push(m.bodies.items.len); }
     b.runtime_depth += 1;
+    b.push_scope();
+    for *cap, k in caps, [0..) { // 捕获（for 的、catch |e| 的）先声明好
+        const t: *Type = if (k < cap_types.len) cap_types[k] ?? b.tt().error_t else b.tt().error_t;
+        if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, t, false);
+    }
     if (is_stmt) {
-        b.push_scope();
-        for *cap, k in caps, [0..) {
-            const t: *Type = if (k < cap_types.len) cap_types[k] ?? b.tt().error_t else b.tt().error_t;
-            if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, t, false);
-        }
         const w0 = new_while(b); // 体里的 break / continue 有地方去
         w0.once = true;
         if (caps.len != 0) b.loops.push(b.al(), .{ .label = "", .w = w0, .iter = w0 });
         _ = branch(b, n);
         if (caps.len != 0) _ = b.loops.pop();
-        b.pop_scope();
     } else {
-        _ = check(b, n, null);
+        _ = check(b, n, expected);
     }
+    b.pop_scope();
     w.rewind(mark);
     w.functions.items = w.functions.items[0..fns];
     for *m, i in w.mods, [0..) {

@@ -163,6 +163,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         },
         .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
             const func = decl_fn(b, c.callee, name, expected) ?? return call_failed(b, n, c);
+            const cs = c.callee.span;
+            if (cs.end > cs.begin + 1) code_index.index_fn_use(b.x.c, b.at(.{ .begin = cs.begin + 1, .end = cs.end }), func); // .from_ms(50) 的 from_ms
             return call_direct(b, n, func, null, c);
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
@@ -496,6 +498,13 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
 // owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
 fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr) *hir.Expr {
     const w = b.x.c.w;
+    if (w.opts.index != null) { // LSP：当值传给 $F 的函数（thread.spawn(…, serve, …)）绑进实例、实参不留在 HIR 里：名字暂定登记
+        code_index.set_tentative(b.x.c, true);
+        for arg in c.args {
+            if (arg.data == .ident or arg.data == .field) code_index.index_callee(b, arg);
+        }
+        code_index.set_tentative(b.x.c, false);
+    }
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {
         rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}");

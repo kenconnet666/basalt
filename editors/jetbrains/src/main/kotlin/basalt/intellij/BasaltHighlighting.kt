@@ -60,6 +60,7 @@ object BasaltColors {
     @JvmField val VARIABLE = createTextAttributesKey("BASALT_VARIABLE", D.LOCAL_VARIABLE)
     @JvmField val CONSTANT = createTextAttributesKey("BASALT_CONSTANT", D.CONSTANT)
     @JvmField val FIELD = createTextAttributesKey("BASALT_FIELD", D.INSTANCE_FIELD)
+    @JvmField val LABEL = createTextAttributesKey("BASALT_LABEL", D.LABEL) // outer: while、break :outer
     @JvmField val OPERATOR = createTextAttributesKey("BASALT_OPERATOR", D.OPERATION_SIGN)
     @JvmField val PARENTHESES = createTextAttributesKey("BASALT_PARENTHESES", D.PARENTHESES)
     @JvmField val BRACKETS = createTextAttributesKey("BASALT_BRACKETS", D.BRACKETS)
@@ -212,6 +213,7 @@ class BasaltColorSettingsPage : ColorSettingsPage {
             AttributesDescriptor("Semantic//Parameter", BasaltColors.PARAMETER),
             AttributesDescriptor("Semantic//Local or global variable", BasaltColors.VARIABLE),
             AttributesDescriptor("Semantic//Compile-time constant", BasaltColors.CONSTANT),
+            AttributesDescriptor("Semantic//Loop or switch label", BasaltColors.LABEL),
             AttributesDescriptor("Semantic//Field (also .name = in initializers)", BasaltColors.FIELD),
             AttributesDescriptor("Builtin (#name)", BasaltColors.BUILTIN),
             AttributesDescriptor("Annotation (@name)", BasaltColors.ANNOTATION),

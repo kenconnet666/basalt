@@ -7,7 +7,10 @@
 - 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（改不了名回 RequestFailed 带上为什么）；
   参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换（format.bsl，和 C++ 版逐字节对照过）
 - 打开、存盘时在后台收优化备注（按 release 档编一遍，向量化了的、没做成的优化记成提示，和分析的诊断合起来发，同 C++ 版）
-- 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
+- 打开文档时有同一代、装着它的分析就共用（最近的几份分析文件都关了也留着，keepAnalyses）；没有的在读的循环里当场查，
+  parallelAnalyses 大于 1 时放到别的线程查（读的循环接着收别的文档的请求，几份分析同时查；这个文档的请求等它查完），
+  开着的、在查的同一个入口的世界常常装着后来打开的文件：等一份查完先试试能不能共用再自己查（同 typescript-go 的
+  RefCountCache.AcquireOrError：同一份东西的并发未命中排在一起）；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
   （连着打字时不每个键都整个重查；debounce_ms 是 0 时都当场做）；备注排在查之后、一次一个；请求在别的任务里并发查：会话一把锁（没存盘的文件），分析表一把锁（只管换和拿），
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
 *//
@@ -98,6 +101,15 @@ pub const Server = struct {
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
+    // 文件都关了也留着的最近几份分析（table_lock 管；新的在后）：同一代里再打开它装着的文件直接用（关掉再打开、换着看文件、LSP 扫描）。
+    // initializationOptions.keepAnalyses 改（0 是不留）；一份整个 std 的分析几百 MB 到 1 GB
+    kept: RawList(*analysis.Analysis) = .{},
+    keep_max: usize = 1,
+    // 打开文件时同时查几份（initializationOptions.parallelAnalyses）：1 是在读的循环里当场查（默认）
+    parallel_max: u32 = 1,
+    opening: RawList([]u8) = .{}, // 在别的线程查着的打开的文档（URI；queue_lock 管）
+    analyzing: u32 = 0, // 正在查的打开（原子）
+    openers: u32 = 0, // 还活着的查打开的线程（原子；stop 等它们）
 
     const Entry = struct {
         path: []u8,
@@ -112,6 +124,10 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.stop();
+        for an in self.kept.items { an.release(); }
+        self.kept.deinit(self.a);
+        for u in self.opening.items { mem.free(self.a, u); }
+        self.opening.deinit(self.a);
         for u in self.dirty.items { mem.free(self.a, u); }
         self.dirty.deinit(self.a);
         for u in self.remarks_due.items { mem.free(self.a, u); }
@@ -134,8 +150,10 @@ pub const Server = struct {
         return srv.run(self as lsp.Handler);
     }
 
-    // 停掉后台的线程（正在做的那一件做完；再调没事）
+    // 停掉后台的线程（正在做的那一件做完；再调没事）；查打开的线程等它们查完
     fn stop(self: *Server) void {
+        #atomic_store(&self.stopping, true, .release);
+        while (#atomic_load(&self.openers, .acquire) != 0) thread.sleep(time.Duration.from_ms(2));
         if (self.worker) |*w| {
             #atomic_store(&self.stopping, true, .release);
             self.wake.set();
@@ -149,6 +167,14 @@ pub const Server = struct {
     pub fn capabilities(self: *Server, p: *const lsp.protocol.InitializeParams) lsp.protocol.ServerCapabilities {
         if (p.capabilities.workspace) |w| {
             if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration ?? false;
+        }
+        if (p.initialization_options) |o| { // 扫描工具这样的批量客户端要多留几份、同时查几份
+            if (o.get("keepAnalyses")) |v| {
+                if (v == .integer and v.integer >= 0) self.keep_max = v.integer as usize;
+            }
+            if (o.get("parallelAnalyses")) |v| {
+                if (v == .integer and v.integer >= 1) self.parallel_max = v.integer as u32;
+            }
         }
         const legend = queries.semantic_legend();
         return .{
@@ -181,9 +207,7 @@ pub const Server = struct {
             if (self.watch) srv.call_detached("client/registerCapability", watch_registration) catch {};
         } else if (m == "textDocument/didOpen") {
             const id = msg.params(UriOnly) catch return;
-            if (!self.reuse_on_open(srv, msg.a, id.text_document.uri)) {
-                self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
-            }
+            if (!self.reuse_on_open(srv, msg.a, id.text_document.uri)) self.open_fresh(srv, msg.a, id.text_document.uri);
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "textDocument/didChange") {
             const id = msg.params(UriOnly) catch return;
@@ -461,6 +485,73 @@ pub const Server = struct {
         var g = self.session_lock.lock(self.fs);
         self.session.invalidate();
         g.deinit();
+        var tg = self.table_lock.lock(self.fs); // 留着的都是旧的一代：不会再用上
+        for an in self.kept.items { an.release(); }
+        self.kept.clear();
+        tg.deinit();
+    }
+
+    // ------------------------------------------------------------ 打开时的分析
+
+    // 打开的文档没有能共用的分析：parallel_max 是 1 当场查；否则交给一个线程（读的循环接着收消息）
+    fn open_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
+        if (self.parallel_max <= 1 or #atomic_load(&self.stopping, .acquire)) {
+            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            return;
+        }
+        var g = self.queue_lock.lock(self.fs);
+        self.opening.push(self.a, mem.dupe(self.a, u8, uri));
+        g.deinit();
+        _ = #atomic_rmw(&self.openers, .add, 1, .acq_rel);
+        var t = thread.spawn(self.a, .{ .name = "lsp-open" }, Server.open_work, .{ self, srv, mem.dupe(self.a, u8, uri) }) catch {
+            _ = #atomic_rmw(&self.openers, .sub, 1, .acq_rel);
+            self.done_opening(uri);
+            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            return;
+        };
+        t.detach();
+    }
+
+    // 查一个打开的文档：同时查的满了先等；等的时候有一份查完了就先试试能不能共用（同一个世界不查两遍）
+    fn open_work(self: *Server, srv: *lsp.Server, uri: []u8) void {
+        defer _ = #atomic_rmw(&self.openers, .sub, 1, .acq_rel);
+        defer mem.free(self.a, uri);
+        defer self.done_opening(uri);
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var seen = #atomic_load(&self.analyzing, .acquire);
+        while (true) {
+            if (#atomic_load(&self.stopping, .acquire) or !srv.docs.contains(uri)) return; // 要停了、查之前关掉了
+            const now = #atomic_load(&self.analyzing, .acquire);
+            if (now < seen and self.reuse_on_open(srv, a, uri)) return; // 有一份查完了：装着它就用
+            seen = now;
+            if (now < self.parallel_max and #atomic_cmpxchg(&self.analyzing, now, now + 1, .acq_rel, .acquire) == null) break;
+            thread.sleep(time.Duration.from_ms(5));
+        }
+        defer _ = #atomic_rmw(&self.analyzing, .sub, 1, .acq_rel);
+        self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+        if (!srv.docs.contains(uri)) self.replace(lsp.uri_to_path(a, uri), null); // 查的时候关掉了：不留在表里
+    }
+
+    fn is_opening(self: *Server, uri: []const u8) bool {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        for u in self.opening.items {
+            if (u == uri) return true;
+        }
+        return false;
+    }
+
+    fn done_opening(self: *Server, uri: []const u8) void {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        for u, i in self.opening.items, [0..) {
+            if (u == uri) {
+                mem.free(self.a, self.opening.remove(i));
+                return;
+            }
+        }
     }
 
     // 打开一个文件：文字和会话里的一样（没改过）、已经有一份同一代的分析装着它（同一个包里先打开的文件查出来的），
@@ -483,6 +574,15 @@ pub const Server = struct {
                 break;
             }
         }
+        if (found == null) {
+            for an in self.kept.items {
+                if (an.generation == gen and an.covers(a, path)) {
+                    an.retain();
+                    found = an;
+                    break;
+                }
+            }
+        }
         tg.deinit();
         const an = found ?? return false;
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch {
@@ -500,8 +600,10 @@ pub const Server = struct {
         const doc = (srv.docs.get(a, uri)) ?? return;
         var g = self.session_lock.lock(self.fs);
         self.session.set_file(path, doc.text.bytes);
-        const an = (self.session.analyze(path));
+        var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
         g.deinit();
+        defer job.deinit();
+        const an = job.run();
 
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
             an.release();
@@ -521,6 +623,24 @@ pub const Server = struct {
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
     fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) void {
+        var g = self.table_lock.lock(self.fs);
+        if (self.analyses.get(path)) |old| {
+            if (old.version > version) { // 别的线程查的新一版先装上了（打开时在别的线程查、中途改了）：这份作废
+                g.deinit();
+                an.release();
+                return;
+            }
+        }
+        if (self.keep_max > 0) { // 留着：文件关了同一代里还能用
+            var have = false;
+            for k in self.kept.items { have = have or k == an; }
+            if (!have) {
+                an.retain();
+                self.kept.push(self.a, an);
+                while (self.kept.items.len > self.keep_max) self.kept.remove(0).release();
+            }
+        }
+        g.deinit();
         const e = mem.create(self.a, Entry);
         e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version };
         self.replace(path, e);
@@ -542,7 +662,7 @@ pub const Server = struct {
     fn wait_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) void {
         const doc = (srv.docs.get(a, uri)) ?? return;
         const start = time.Instant.now();
-        while (start.elapsed().ms() < 10_000) {
+        while (start.elapsed().ms() < (if (self.is_opening(uri)) 600_000 else 10_000)) { // 打开时在别的线程查的：查完为止（整个 std 要几十秒）
             var table_guard = self.table_lock.lock(self.fs);
             if (self.analyses.get(path)) |e| {
                 if (e.version >= doc.version) { table_guard.deinit(); return; };
@@ -551,6 +671,7 @@ pub const Server = struct {
             var queue_guard = self.queue_lock.lock(self.fs);
             var queued = #atomic_load(&self.busy, .acquire) != 0;
             for u in self.dirty.items { queued = queued or u == uri; }
+            for u in self.opening.items { queued = queued or u == uri; }
             if (!queued) { queue_guard.deinit(); return; };
             queue_guard.deinit();
             thread.sleep(time.Duration.from_ms(5));

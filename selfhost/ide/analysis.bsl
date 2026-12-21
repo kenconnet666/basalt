@@ -86,9 +86,18 @@ pub const Session = struct {
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）
     pub fn analyze(self: *Session, path: []const u8) *Analysis {
-        const an = Analysis.run(self.a, path, &self.overlay, null);
-        an.generation = self.generation;
-        return an;
+        var job = self.begin(path);
+        defer job.deinit();
+        return job.run();
+    }
+
+    // 一次分析要的东西：入口、这一刻没存盘的文字（拷一份）和代数。拿着会话的锁调 begin、放了锁再 job.run：
+    // 查的时候不占着会话，几份分析能同时查（同 gopls 每次编辑的 Snapshot、typescript-go 的 overlay 快照）
+    pub fn begin(self: *Session, path: []const u8) Job {
+        var job = Job{ .a = self.a, .path = mem.dupe(self.a, u8, path), .generation = self.generation };
+        var it = self.overlay.iter();
+        while (it.next()) |e| (job.overlay.put(self.a, mem.dupe(self.a, u8, e.key), mem.dupe(self.a, u8, e.value)));
+        return job;
     }
 
     // 补全：path 的文字换成 text（光标处的名字换成了探针）再查一遍，探针记下那里能写的名字（不记索引）
@@ -102,6 +111,30 @@ pub const Session = struct {
         while (it.next()) |e| (ov.put(al, e.key, e.value));
         ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
         return Analysis.run(self.a, path, &ov, p);
+    }
+};
+
+// Session.begin 给的：不拿锁就能跑的一次分析
+pub const Job = struct {
+    a: mem.Allocator,
+    path: []u8,
+    generation: u64,
+    overlay: HashMap([]const u8, []u8) = .{},
+
+    pub fn run(self: *Job) *Analysis {
+        const an = Analysis.run(self.a, self.path, &self.overlay, null);
+        an.generation = self.generation;
+        return an;
+    }
+
+    pub fn deinit(self: *Job) void {
+        var it = self.overlay.iter();
+        while (it.next()) |e| {
+            mem.free(self.a, e.key);
+            mem.free(self.a, e.value);
+        }
+        self.overlay.deinit(self.a);
+        mem.free(self.a, self.path);
     }
 };
 

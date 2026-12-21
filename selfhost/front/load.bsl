@@ -1365,7 +1365,8 @@ pub const Program = struct {
         const key = self.key_of(file);
         if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
-        const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
+        // 没存盘的文字拷进程序自己的 arena：overlay 归给的人（LSP 的会话改了文档就放掉旧的），分析还要用好一阵
+        const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| mem.dupe(a, u8, t) as []const u8 else null) else null;
         const text = if (unsaved != null) unsaved else (read_source(a, file) catch |e| {
             if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file)}: {#error_name(e)}"));
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}");

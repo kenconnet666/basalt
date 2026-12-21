@@ -211,7 +211,14 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                 else fix(b, "drop the 'catch' (this can't fail; it stays optional)", .{ .begin = c.lhs.span.end, .end = n.span.end }, "");
             }
         }
-        shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
+        // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳；catch |e| 的 e 当任意的错误声明好
+        if (c.capture) |cap| {
+            var caps = [_]ast.Capture{cap.*};
+            const cap_types = [_]?*Type{tt.any_error()};
+            shadow(b, c.rhs, false, caps[0..], cap_types[0..]);
+        } else {
+            shadow_expr(b, c.rhs);
+        }
         return error_expr(b, n.span);
     }
     const payload = parts.success.ty;

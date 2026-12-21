@@ -16,7 +16,7 @@ import .checker.{Span, Checker};
 import .body.{Body};
 
 // 名字是什么（LSP 的语义着色、补全的图标；同 C++ 的 SymbolKind）
-pub const SymbolKind = enum { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface_, type, enum_member, module, type_param, operator }; // operator：调了 operator 函数的运算符
+pub const SymbolKind = enum { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface_, type, enum_member, module, type_param, operator, label }; // operator：调了 operator 函数的运算符；label：循环、switch 的标签
 
 pub const ExprType = struct { span: Span, ty: []const u8 };
 
@@ -38,6 +38,22 @@ fn pos_key(s: Span) u64 {
     return (s.unit as u64) << 32 | s.begin as u64;
 }
 
+// break :x / continue :x 的 x → 标签
+pub fn index_label_ref(c: *Checker, use: Span, decl: Span, name: []const u8) void {
+    const ix = c.w.opts.index ?? return;
+    ix.ref(use, decl, fmt.alloc_print(c.al(), $"label {name}"), .label, false, false);
+}
+
+pub const AliasUse = struct { decl: Span, name: []const u8 };
+
+// use 处的名字经常量别名 s（const 声明，不是 import 绑的名字）找到的：记下，收尾时跳到别名
+pub fn note_alias(c: *Checker, use: Span, s: *const Symbol) void {
+    const ix = c.w.opts.index ?? return;
+    const d = s.decl ?? return;
+    if (d.data != .var_decl or use.end <= use.begin) return;
+    ix.via_alias.put(ix.a, pos_key(use), .{ .decl = s.span, .name = s.name });
+}
+
 // 接下来的登记是暂定的（on）/ 正式的
 pub fn set_tentative(c: *Checker, on: bool) void {
     const ix = c.w.opts.index ?? return;
@@ -56,6 +72,8 @@ pub const CodeIndex = struct {
     tentative: bool = false,
     tentative_refs: RawList(Ref) = .{},
     tentative_decls: RawList(Decl) = .{},
+    // 经常量别名（pub const write = bs_write;）用到的地方 → 别名的名字：收尾时这些用处跳到别名那一行（悬停照旧是函数）
+    via_alias: HashMap(u64, AliasUse) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
         for t in self.types.items { mem.free(self.a, t.ty); }
@@ -97,6 +115,16 @@ pub const CodeIndex = struct {
         }
         self.tentative_refs.clear();
         self.tentative_decls.clear();
+        for *r in self.refs.items {
+            const u = self.via_alias.get(pos_key(r.use)) ?? continue;
+            r.decl = u.decl;
+            // 悬停写出用的名字指着谁（system_alloc = fn bs_sys_alloc …）
+            if (r.detail.index_of(u.name) == null) {
+                const old = r.detail;
+                r.detail = fmt.alloc_print(self.a, $"{u.name} = {old}");
+                mem.free(self.a, old);
+            }
+        }
     }
 
     // 刚记的那条引用的值的类型（悬停时展开）
@@ -558,6 +586,12 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
             if (resolve.module_named(b.ctx(), f.base)) |m| {
                 found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
                 use = f.name_span;
+            } else if (f.base.data == .ident and b.find_local(f.base.data.ident) == null) { // Capture.drain：类型里的函数
+                const t = resolve.alias_type(b.ctx(), f.base) ?? return;
+                if (t.named() == null) return;
+                const func = resolve.method_of(c.w, t, f.name) ?? return;
+                index_fn_use(c, c.at(f.name_span), func);
+                return;
             }
         },
         else => {},
@@ -871,7 +905,8 @@ fn members_of(m: *Checker, t: *Type, depth: u32) void {
     const nd = t.named() ?? return;
     for *ms in nd.members.items {
         if (ms.owner != m.unit) continue;
-        if (ms.state == .unresolved) resolve.resolve(m, ms);
+        // 按类型的成员解析（套着的 struct 成了类型、泛型实例里带着实例的绑定）；当模块的全局量解析会把它标成做完了的全局量，之后再也不当类型
+        if (ms.state == .unresolved) _ = resolve.type_member(m.w, t, ms.name);
         if (ms.kind == .type) {
             if (ms.ty) |inner| members_of(m, inner, depth + 1);
         }
@@ -906,7 +941,8 @@ fn placeholder_type(c: *Checker, name: []const u8, shape: Shape) *Type {
 // 一个编译期参数的占位绑定；给不出的是 null
 fn placeholder_value(x: resolve.Ctx, p: ast.Param, shape: Shape) ?hir.Value {
     if (module.is_type_kw(p.ty)) return .{ .ty = placeholder_type(x.c, p.name, shape) };
-    if (!p.is_comptime or module.has_infer(p.ty)) return null;
+    if (!p.is_comptime) return null;
+    if (module.has_infer(p.ty) and !infer_bound(x, p.ty)) return null; // comptime s: $S：S 先绑好了才给
     const t = resolve.resolve_type(x, p.ty);
     return switch (t.data) {
         .int => .{ .int = .{ .v = 1, .ty = t } },
@@ -915,6 +951,17 @@ fn placeholder_value(x: resolve.Ctx, p: ast.Param, shape: Shape) ?hir.Value {
         .slice => |sl| if (sl.elem.data == .int) hir.Value{ .str = .{ .text = "" } } else undef_value(x, t),
         else => undef_value(x, t),
     };
+}
+
+// 类型写法里的推断变量（$S）都绑上了
+fn infer_bound(x: resolve.Ctx, n0: ?*ast.Node) bool {
+    var vars: RawList([]const u8) = .{};
+    defer vars.deinit(x.c.al());
+    calls.infer_vars(n0, &vars, x.c.al());
+    for v in vars.items {
+        if (resolve.bound(x, v) == null) return false;
+    }
+    return true;
 }
 
 // 别的类型（comptime tree: Tree 这种结构体）：这个类型的 undefined 常量，体里用到它的地方照常查、登记（算不出的报错丢掉）
@@ -942,8 +989,8 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
         }
     }
     const x = resolve.Ctx{ .c = m, .owner, .env };
-    for p in f.params {
-        if (!p.is_comptime and !module.is_type_kw(p.ty)) continue;
+    for p in f.params { // 先是类型参数（T: type）；comptime 的值参数等推断变量都有了再造（comptime s: $S 要先有 S）
+        if (!module.is_type_kw(p.ty)) continue;
         if (placeholder_value(x, p, shape)) |v| env.put(a, p.name, v);
     }
     var vars: RawList([]const u8) = .{};
@@ -965,6 +1012,10 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     }
     for v in ints.items {
         if (!env.contains(v)) env.put(a, v, .{ .int = .{ .v = 1, .ty = m.w.types.usize_t() } });
+    }
+    for p in f.params {
+        if (!p.is_comptime or module.is_type_kw(p.ty)) continue;
+        if (placeholder_value(x, p, shape)) |v| env.put(a, p.name, v);
     }
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;

@@ -9,7 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
-import .code_index.{index_guessed_member};
+import .code_index.{index_guessed_member, index_builtin};
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
@@ -311,6 +311,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
                 }
                 const name = item.data.error_lit;
                 b.x.c.w.note_error(name);
+                if (b.x.c.w.opts.index != null) index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = item.span.end - name.len as u32, .end = item.span.end }, fmt.alloc_print(b.al(), $"error.{name}"), .enum_member, b.x.c.w.error_decls.get(name) ?? .{}); // 同 error_lit
                 if (!mark_name(b, &seen_names, name, item.span, fmt.alloc_print(b.al(), $"'error.{name}'"), guarded)) continue;
                 errors.push(name);
                 hit = hit or kc.named(name);

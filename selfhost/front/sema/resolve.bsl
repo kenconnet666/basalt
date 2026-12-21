@@ -91,6 +91,7 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
             return s;
         }
         resolve(c, s);
+        if (s.target != null) code_index.note_alias(c, at, s);
         return s.target ?? s;
     }
     const u = c.src();
@@ -176,7 +177,9 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
         return null;
     }
     resolve(m, s);
-    return if (s.kind == .alias) s.target else s;
+    if (s.kind != .alias) return s;
+    if (s.target != null) code_index.note_alias(m, at, s);
+    return s.target;
 }
 
 // pub import .x.*：x 导出的全部也由 m 转出（自己的声明和具名的 import 优先）；两个模块互相转出对方的 .* 时不绕圈
@@ -461,7 +464,7 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
 }
 
 // 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给 null（不报错）
-fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
+pub fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
     const n = n0 ?? return null;
     switch (n.data) {
         .unary => |op| {

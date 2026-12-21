@@ -391,8 +391,8 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
 fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected;
-    if (t == null) {
-        rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
+    if (t == null or t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
+        if (t == null) rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
         if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
             if (name_span_at_end(b, n.span, name)) |at| {
                 set_tentative(b.x.c, true);
@@ -1088,7 +1088,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         const k = ct_value(b, cond);
         if (k.data == .bool_) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
             mark_used_in(b, if (k.data.bool_) other else i.then);
-            shadow_expr(b, if (k.data.bool_) other else i.then);
+            shadow_typed(b, if (k.data.bool_) other else i.then, expected);
             const v = check(b, if (k.data.bool_) i.then else other, expected);
             return if (expected) |t| coerce(b, v, t) else v;
         }
