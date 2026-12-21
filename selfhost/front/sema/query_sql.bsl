@@ -1026,6 +1026,22 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 cx.vars.items = cx.vars.items[0..1];
                 cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
             },
+            .from => { // 第二个 from：cross join（每一对；条件写在 where 里）——当 ON 恒真的内连接（拦截器的条件照常进 ON）
+                const src = c.expr.!;
+                const ok = is_source_expr(src) and is_sql_source(b, check(b, src, null).ty);
+                if (!ok) {
+                    rep(b, "S002", src.span, $"a second 'from' on a SQL source takes another SQL source (a name or a field)");
+                    cx.failed = true;
+                    continue;
+                }
+                cx.vars.push(cx.al(), c.name);
+                cx.join_entities.push(cx.al(), if (type_member(b.x.c.w, check(b, src, null).ty, "Entity")) |m| m.ty else null);
+                nullable.push(cx.al(), false);
+                const vi = cx.vars.items.len - 1;
+                const on = cx.push_node("boolean", &.{cx.item("n", cx.int(1))});
+                joins.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("var_", cx.int(vi)), cx.item("kind", cx.enum_of("inner")), cx.item("on", cx.int(on)) })));
+                join_srcs.push(cx.al(), src);
+            },
             .join, .left_join, .right_join => { // join / left join / right join o in 另一个 SQL 源 on kl equals kr
                 const src = c.expr.!;
                 const ok = is_source_expr(src) and is_sql_source(b, check(b, src, null).ty);
