@@ -359,6 +359,10 @@ const Cx = struct {
         return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
     }
 
+    fn as_f64(self: *Cx, x: *ast.Node) *ast.Node {
+        return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "f64" }) } });
+    }
+
     // n 是不是 basalt-query 的 query.win 模块（import query.win; 绑的 win）
     fn is_win_module(self: *Cx, n: *ast.Node) bool {
         return self.is_module(n, "query.win");
@@ -494,11 +498,13 @@ const Cx = struct {
                 .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
                 .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
                 .null_lit => return self.push_node("null_", &.{}),
-                .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）
+                .float_lit => return self.param(self.as_f64(n)), // 1.5：当参数，类型给成 f64（字面量自己推不出来）
+                .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）；-1.5 同上
                     if (x.op == .minus and x.operand.data == .int_lit) {
                         const lit = self.mk(.{ .int_lit = x.operand.data.int_lit });
                         return self.push_node("int", &.{self.item("n", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
                     }
+                    if (x.op == .minus and x.operand.data == .float_lit) return self.param(self.as_f64(n));
                     return self.param(n);
                 },
                 else => return self.param(n),
