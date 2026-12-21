@@ -233,7 +233,7 @@ pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []?*Functio
 pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
 
 pub const MakeKind = enum { struct_, union_, enum_ };
-pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8 };
+pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8, name_span: ast.Span = .{} }; // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
 
 // 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
 pub const Intr = enum {

@@ -477,12 +477,17 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
         },
         .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type, .fn_type => return resolve_type(x, n),
         .ident => |name| {
-            if (bound(x, name)) |b| return switch (b.*) {
-                .ty => |t| t,
-                else => null,
-            };
+            if (bound(x, name)) |b| {
+                if (b.* != .ty) return null;
+                code_index.index_binding(x.c, x.c.at(n.span), name, b.*); // pub const Out = T; 的 T
+                return b.ty;
+            }
             if (x.tt().builtin(name)) |t| return t;
-            if (member_here(x, name)) |m| return if (m.kind == .type) m.ty else null;
+            if (member_here(x, name)) |m| {
+                if (m.kind != .type) return null;
+                code_index.index_type_use(x.c, x.c.at(n.span), m);
+                return m.ty;
+            }
             const s = lookup(x.c, name, x.c.at(n.span)) ?? return null;
             if (s.kind == .global) resolve(x.c, s);
             return if (s.kind == .type) resolve_type(x, n) else null;
@@ -624,25 +629,31 @@ const FnAlias = struct {
     func: ?*hir.Function = null,
 };
 
+// 函数别名右边写的函数名：着色、悬停、跳到函数（泛型的模板没有 func，指到它的声明）
+fn index_alias_target(x: Ctx, name_span: ast.Span, s: *Symbol) void {
+    if (x.c.w.opts.index == null) return;
+    resolve(x.c, s);
+    if (s.func) |func| {
+        code_index.index_fn_use(x.c, x.c.at(name_span), func);
+    } else {
+        code_index.index_builtin(x.c, x.c.at(name_span), fmt.alloc_print(x.al(), $"fn {s.name}"), .function, s.span);
+    }
+}
+
 // const dot = F.dot; / const area = geo.area;：右边是不是函数
 fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
     switch (n.data) {
         .ident => |name| {
             const s = lookup(x.c, name, x.c.at(n.span)) ?? return .{};
-            return if (s.kind == .fn_) .{ .sym = s } else .{};
+            if (s.kind != .fn_) return .{};
+            index_alias_target(x, n.span, s); // pub const stat_path = bs_stat_path; 的右边
+            return .{ .sym = s };
         },
         .field => |f| {
             if (module_named(x, f.base)) |m| { // geo.area
                 const s = module_member(x, m, f.base, f.name, f.name_span, true) ?? return .{};
                 if (s.kind != .fn_) return .{};
-                if (x.c.w.opts.index != null) { // pub const print = host.print; 的 print：着色、悬停、跳到函数
-                    resolve(x.c, s);
-                    if (s.func) |func| {
-                        code_index.index_fn_use(x.c, x.c.at(f.name_span), func);
-                    } else {
-                        code_index.index_builtin(x.c, x.c.at(f.name_span), fmt.alloc_print(x.al(), $"fn {s.name}"), .function, s.span);
-                    }
-                }
+                index_alias_target(x, f.name_span, s); // pub const print = host.print; 的 print
                 return .{ .sym = s };
             }
             const t = alias_type(x, f.base);
@@ -2465,7 +2476,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     }
     func.params = locals.to_owned_slice();
     func.defaults = compact_defaults(x, f, defaults);
-    code_index.index_fn(x.c, f, func.owner != null);
+    code_index.index_fn(x.c, f, func.owner != null or func.iface != null); // 接口的默认实现（Io.make_path）也是方法：同它用到处的颜色
     var ret = x.tt().void_t;
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）

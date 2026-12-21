@@ -581,7 +581,10 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return call_failed(b, n, c);
     const sig = inst.ty ?? return call_failed(b, n, c);
-    if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);
+    if (sig.data.function.ret.data == .meta) {
+        index_callee(b, c, inst); // 类型函数的调用（Item([]const u32)）：结果是类型、没有调用的 HIR，名字在这里登记
+        return type_fn_result(b, inst, n.span);
+    }
     if (wants_paste(b, inst)) {
         var pre = List(?*hir.Expr).init(b.al());
         defer pre.deinit();

@@ -3,7 +3,7 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{force_type_members, index_guessed_member, is_placeholder_type, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -393,6 +393,13 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
     const t = expected;
     if (t == null) {
         rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
+        if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
+            if (name_span_at_end(b, n.span, name)) |at| {
+                set_tentative(b.x.c, true);
+                index_builtin(b.x.c, b.at(at), fmt.alloc_print(b.al(), $".{name} (its type isn't known here)"), .enum_member, .{});
+                set_tentative(b.x.c, false);
+            }
+        }
         return error_expr(b, n.span);
     }
     switch (t.data) {

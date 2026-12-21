@@ -90,6 +90,7 @@ fn made_named(t: *Type, m: *hir.MakeType, at: ast.Span, unit: u32) void {
     nd.name = m.name;
     nd.display = m.display;
     nd.span = at;
+    nd.name_span = m.name_span;
     nd.unit = unit;
     nd.state = .resolved;
 }
@@ -733,7 +734,7 @@ const Interp = struct {
         }
         const tt = self.w.types;
         const wa = self.w.a;
-        const at = ast.Span{ .begin = span.begin, .end = span.end };
+        const at = ast.Span{ .begin = span.begin, .end = span.begin }; // 造出来的字段没有源码：零长度（LSP 不把整个 #Struct(…) 着成一个字段；跳转落到调用开头）
         var seen: RawList([]const u8) = .{};
         defer seen.deinit(self.a);
         switch (m.make) {

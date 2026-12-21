@@ -59,7 +59,7 @@ pub const Session = struct {
                 if (cur == t) return; // 一样的文字（打开一个没改过的文件）：不算变
             }
         }
-        self.generation += 1;
+        if (!same_as_before(self, key, text)) self.generation += 1;
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
@@ -68,6 +68,15 @@ pub const Session = struct {
         const k = mem.dupe(self.a, u8, key);
         const v = mem.dupe(self.a, u8, t);
         self.overlay.put(self.a, k, v);
+    }
+
+    // 分析看到的这个文件会不会变：原来是编辑器里的文字（overlay）就比它，原来读的磁盘就比磁盘上的（打开 / 关掉一个没改过的文件都不算变）
+    fn same_as_before(self: *Session, key: []const u8, text: ?[]const u8) bool {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const before: []const u8 = if (self.overlay.get(key)) |cur| cur else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
+        const after: []const u8 = if (text) |t| t else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
+        return before == after;
     }
 
     // 磁盘上的文件变了（存盘、外面改的）：以前的分析都不能再给新打开的文件用

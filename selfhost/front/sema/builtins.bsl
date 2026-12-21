@@ -1109,7 +1109,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         }
         const mt = mem.create(b.al(), hir.MakeType);
         const f = b.func.!;
-        mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display };
+        mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display, .name_span = f.decl.name_span };
         return mk(b, tt.meta_t, s, .{ .make_type = mt });
     }
     // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（只是提示）；locality 0～3

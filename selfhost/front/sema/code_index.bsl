@@ -240,7 +240,8 @@ pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) v
     const ix = c.w.opts.index ?? return;
     if (l.hidden and l.index_name.len == 0) return;
     const shown = if (l.index_name.len != 0) l.index_name else l.name;
-    ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{shown}: {tname(c, ty)}"), if (l.is_param or l.pasted_param) .param else .local, l.is_mut, false); // 参数着参数色，同它的声明
+    const kind: SymbolKind = if (l.is_param or l.pasted_param) .param else if (l.ty.data == .meta) .type else .local; // 参数着参数色、类型的局部着类型色，同它的声明
+    ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{shown}: {tname(c, ty)}"), kind, l.is_mut, false);
 }
 
 // 一个局部名字的用处，按位置登记（decl 是声明处的位置、text 是悬停的文字）：SQL 数据源的范围变量（from p 的 p）不是真的局部变量，
@@ -281,7 +282,8 @@ pub fn index_guessed_type(c: *Checker, use: Span, bt: *Type, name: []const u8) v
 pub fn index_guessed_member(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, kind: SymbolKind) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    if (!body.in_placeholder(b)) return;
+    // 占位实例里（占位函数，或者占位类型实例的方法：Box(<T>).reason 里的 self.inner.reason），或者被取成员的就是占位类型 / 推不出的类型
+    if (!body.in_placeholder(b) and !placeholder_named(t) and t.data != .error_) return;
     const of = if (t.data == .error_) "a value whose type depends on the type parameters" else fmt.alloc_print(c.al(), $"type parameter {tname(c, t)}");
     const was = ix.tentative;
     ix.tentative = true; // 暂定：另一份占位实例查得出时用那份的
@@ -314,7 +316,7 @@ pub fn index_local_at(b: *Body, use: ast.Span, decl: ast.Span, text: []const u8)
 fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
     const decl_at = c.at_unit(f.unit, f.decl.name_span);
     const sig = if (f.ty) |t| tname(c, t) else "?";
-    ix.ref(at, decl_at, fmt.alloc_print(c.al(), $"fn {f.display}: {sig}"), if (f.owner != null) .method else .function, false, false);
+    ix.ref(at, decl_at, fmt.alloc_print(c.al(), $"fn {f.display}: {sig}"), if (f.owner != null or f.iface != null) .method else .function, false, false);
 }
 
 // 成员用到的地方：字段、枚举的成员、联合的变体（同 C++ 的 index_member）
@@ -534,7 +536,7 @@ pub const builtin_detail = "module builtin: the target and the build's settings,
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）
 pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     const ix = c.w.opts.index ?? return;
-    ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}"), if (f.owner != null) .method else .function, false, false);
+    ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}"), if (f.owner != null or f.iface != null) .method else .function, false, false);
 }
 
 // 出错的调用：被调的名字记进索引（模块里的函数、模块.函数；同 C++ 的 index_callee）。找名字时报的错丢掉
@@ -580,7 +582,9 @@ pub fn index_module_use(c: *Checker, use: Span, name: []const u8, s: *Symbol) vo
     const units = c.w.prog.units.items;
     const known = s.unit < units.len;
     const to = if (known) Span{ .unit = s.unit, .begin = 0, .end = 0 } else Span{};
-    ix.ref(use, to, fmt.alloc_print(c.al(), $"module {if (known) units[s.unit].prefix else name}"), .module, false, false);
+    const full = if (known) units[s.unit].prefix else name;
+    const shown = if (full.ends_with(name)) full else fmt.alloc_print(c.al(), $"{name} = {full}"); // import … as vk：悬停写出这个名字和它指的模块
+    ix.ref(use, to, fmt.alloc_print(c.al(), $"module {shown}"), .module, false, false);
 }
 
 // 泛型实例的签名 / 函数体里的名字：检查它的检查器不一定是节点所在文件的（泛型方法的实例是在实例化处的检查器里查的，位置却是模板所在文件的偏移）。
@@ -1090,11 +1094,14 @@ pub fn instantiate_unused(m: *Checker) bool {
                     var given: RawList(hir.Value) = .{};
                     var ok = true;
                     var has_type_param = false;
+                    const env = mem.create(a, hir.Env); // 前面的参数造好的占位值：后面参数的类型能用（edges: []const Edge(S, E)）
+                    env.* = .{};
                     for p in v.params {
                         has_type_param = has_type_param or module.is_type_kw(p.ty);
                         var q = p;
                         q.is_comptime = true; // 类型构造器的参数（Bits(T: type, bit: u8) 的 bit）本来就是编译期的，不写 comptime
-                        const b = placeholder_value(.{ .c = m }, q, shape);
+                        const b = placeholder_value(.{ .c = m, .env = env }, q, shape);
+                        if (b) |bv| env.put(a, p.name, bv);
                         if (b == null) {
                             ok = p.value != null; // 给不出的有默认值：它和后面的都用默认值
                             break;

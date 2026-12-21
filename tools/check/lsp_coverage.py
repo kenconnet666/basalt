@@ -50,8 +50,34 @@ def utf16(s):
     return len(s.encode('utf-16-le')) // 2
 
 
+def string_end(s, i):
+    """s[i] 是引号：给配上的那个引号的位置。插值字符串 $"…{…}…" 的洞里还可以有字符串（{if (x) "a" else "b"}），洞里的引号不算结束"""
+    q = s[i]
+    interp = q == '"' and i > 0 and s[i - 1] == '$'
+    depth = 0
+    j = i + 1
+    while j < len(s):
+        ch = s[j]
+        if ch == '\\':
+            j += 2
+            continue
+        if interp and ch == '{':
+            if depth == 0 and j + 1 < len(s) and s[j + 1] == '{':  # {{ 是字面的 {
+                j += 2
+                continue
+            depth += 1
+        elif interp and ch == '}' and depth > 0:
+            depth -= 1
+        elif ch == q and depth == 0:
+            return j
+        elif depth > 0 and ch in '"\'':
+            j = string_end(s, j)
+        j += 1
+    return len(s) - 1
+
+
 def names(text):
-    """文件里的名字：(行, 列, 名字)，行列从 0 起、列按 UTF-16（同 LSP）"""
+    """文件里的名字：(行, 列, 名字)，行列从 0 起、列按 UTF-16（同 LSP）。插值字符串 $"…{代码}…" 洞里的代码照样算"""
     out = []
     in_doc = False
     for ln, s in enumerate(text.split('\n')):
@@ -65,37 +91,70 @@ def names(text):
             continue
         if st.startswith('\\\\') or st.startswith('$\\\\'):  # 多行字符串的一行
             continue
-        i = col = 0
-        while i < len(s):
-            c = s[i]
-            if s.startswith('//', i):
-                break
-            if c in '"\'':
-                j = i + 1
-                while j < len(s) and s[j] != c:
-                    j += 2 if s[j] == '\\' else 1
-                col += utf16(s[i:j + 1])
-                i = j + 1
-                continue
-            if c == '#' or c == '@':  # #min、#fields：内建；@inline：属性
-                m = IDENT.match(s, i + 1)
-                n = 1 + (len(m.group()) if m else 0)
-                i += n
-                col += n
-                continue
-            m = IDENT.match(s, i)
-            if m:
-                w = m.group()
-                int_type = re.fullmatch(r'[iu][0-9]+', w) is not None  # u5、i48：任意宽度的整数是基本类型
-                test_kw = w == 'test' and s[i + 4:].lstrip().startswith('"')  # test "名字" { … }：上下文关键字
-                if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
-                    out.append((ln, col, w))
-                i += len(w)
-                col += len(w)
-                continue
-            col += utf16(c)
-            i += 1
+        scan_code(s, 0, len(s), ln, out)
     return out
+
+
+def scan_code(s, i, end, ln, out):
+    """s[i:end] 当代码找名字（列按整行算）"""
+    while i < end:
+        c = s[i]
+        if s.startswith('//', i):
+            return
+        if c in '"\'':
+            j = min(string_end(s, i), end - 1)
+            if c == '"' and i > 0 and s[i - 1] == '$':
+                scan_holes(s, i + 1, j, ln, out)
+            i = j + 1
+            continue
+        if c == '#' or c == '@':  # #min、#fields：内建；@inline：属性
+            m = IDENT.match(s, i + 1)
+            i += 1 + (len(m.group()) if m else 0)
+            continue
+        m = IDENT.match(s, i)
+        if m:
+            w = m.group()
+            int_type = re.fullmatch(r'[iu][0-9]+', w) is not None  # u5、i48：任意宽度的整数是基本类型
+            test_kw = w == 'test' and s[i + 4:].lstrip().startswith('"')  # test "名字" { … }：上下文关键字
+            if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
+                out.append((ln, utf16(s[:i]), w))
+            i += len(w)
+            continue
+        i += 1
+
+
+def scan_holes(s, i, end, ln, out):
+    """插值字符串的内容 s[i:end]：{代码} 洞里的照代码找名字（{{ 是字面的 {；洞里第一层的 : 后面是格式，不算）"""
+    while i < end:
+        ch = s[i]
+        if ch == '\\':
+            i += 2
+            continue
+        if ch == '{':
+            if i + 1 < end and s[i + 1] == '{':
+                i += 2
+                continue
+            depth, j, fmt_at = 0, i + 1, None
+            while j < end:
+                cj = s[j]
+                if cj in '"\'':
+                    j = string_end(s, j) + 1
+                    continue
+                if cj in '([{':
+                    depth += 1
+                elif cj in ')]':
+                    depth -= 1
+                elif cj == '}':
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif cj == ':' and depth == 0 and fmt_at is None:
+                    fmt_at = j
+                j += 1
+            scan_code(s, i + 1, fmt_at if fmt_at is not None else j, ln, out)
+            i = j + 1
+            continue
+        i += 1
 
 
 class Lsp:
@@ -455,6 +514,8 @@ def main():
                 for kind in KINDS:
                     for ln, c, w in miss[kind][:a.show]:
                         print('      no %-10s %s:%d:%d  %s' % (kind, rel, ln + 1, c + 1, w))
+                # 量完就关：开着的文件 basalt lsp 各留一份整个程序的分析（std + selfhost 一份约 1 GB），不关的话一个进程量几个文件就是几 GB
+                lsp.send('textDocument/didClose', {'textDocument': {'uri': uri}}, notify=True)
             except RuntimeError:
                 crashed.append(f.as_posix())
                 print('  CRASH  basalt lsp exited on %s' % f.as_posix(), flush=True)

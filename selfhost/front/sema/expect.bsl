@@ -166,6 +166,7 @@ pub fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         return error_expr(b, s);
     }
     const want = args[0].data.error_lit;
+    if (b.x.c.w.opts.index != null) _ = check(b, args[0], tt.any_error()); // LSP：error.x 照普通的写法登记（着色、悬停）
     if (e.ty.data != .error_union) {
         if (!is_err(e.ty)) rep(b, "S002", args[1].span, $"#expect_error needs an error union, found {tname(b, e.ty)}");
         return error_expr(b, s);
