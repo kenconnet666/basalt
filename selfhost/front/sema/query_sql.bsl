@@ -220,7 +220,13 @@ const Cx = struct {
             },
             .as_expr => |x| return self.uses_var(x.value),
             .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
-            .lambda, .switch_expr, .if_expr, .block, .query => return true, // 不翻：按用到范围变量处理，报“翻不了”
+            // if (c) a else b：三段都没用到范围变量就整个当参数（运行时算好）；带捕获的、没有 else 的翻不了
+            .if_expr => |x| {
+                const other = x.otherwise ?? return true;
+                if (x.capture != null or x.else_capture != null) return true;
+                return self.uses_var(x.cond) or self.uses_var(x.then) or self.uses_var(other);
+            },
+            .lambda, .switch_expr, .block, .query => return true, // 不翻：按用到范围变量处理，报“翻不了”
             else => return false,
         }
     }
@@ -328,6 +334,11 @@ const Cx = struct {
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
 
+    // 白名单里的函数：一个参数时 b = a
+    fn call_node(self: *Cx, func: []const u8, a: u32, bb: u32) u32 {
+        return self.push_node("call", &.{ self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
     fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
         const a = self.ser(l);
         const bb = self.ser(r);
@@ -358,9 +369,28 @@ const Cx = struct {
                         return 0;
                     }
                 }
+                // s.len：字节数（同内存里的 len）
+                if (f.name == "len") {
+                    if (self.chain_type(f.base)) |bt| {
+                        if (is_string(bt)) {
+                            const a = self.ser(f.base);
+                            return self.call_node("octet_length", a, a);
+                        }
+                    }
+                }
                 _ = self.chain_type(n);
                 const base = self.ser(f.base);
                 return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)) });
+            },
+            .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
+                if (x.otherwise) |other| {
+                    if (x.capture == null and x.else_capture == null) {
+                        const c = self.ser(x.cond);
+                        const t = self.ser(x.then);
+                        const e = self.ser(other);
+                        return self.push_node("cond", &.{ self.item("a", self.int(c)), self.item("b", self.int(t)), self.item("n", self.int(e)) });
+                    }
+                }
             },
             .binary => |x| {
                 const is_null_rhs = x.rhs.data == .null_lit;
@@ -383,6 +413,8 @@ const Cx = struct {
                     .minus => return self.bin("sub", x.lhs, x.rhs),
                     .star => return self.bin("mul", x.lhs, x.rhs),
                     .slash => return self.bin("div", x.lhs, x.rhs),
+                    .percent => return self.bin("mod", x.lhs, x.rhs),
+                    .question2 => return self.call_node("coalesce", self.ser(x.lhs), self.ser(x.rhs)), // a ?? b：COALESCE(a, b)
                     else => {},
                 }
             },
@@ -457,6 +489,21 @@ const Cx = struct {
                         }
                         self.vars.items = self.vars.items[0..vi];
                         return self.push_node(if (f.name == "any") "exists" else "count", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                    }
+                }
+                // 白名单里的方法（内存里是 std 的 str / num 的方法，同一句两边一样）：s.trim() / trim_start / trim_end、x.abs()、
+                // s.to_lower_ascii(a) / to_upper_ascii(a)（分配器在 SQL 里不用）、x.min(y) / x.max(y)（两个值里小的 / 大的）
+                if (c.callee.data == .field and self.uses_var(c.callee.data.field.base)) {
+                    const f = c.callee.data.field;
+                    const one: ?[]const u8 = if (c.args.len == 0) (if (f.name == "trim") "trim" else if (f.name == "trim_start") "ltrim" else if (f.name == "trim_end") "rtrim" else if (f.name == "abs") "abs" else null)
+                        else if (c.args.len == 1) (if (f.name == "to_lower_ascii") "lower" else if (f.name == "to_upper_ascii") "upper" else null)
+                        else null;
+                    if (one) |func| {
+                        const a = self.ser(f.base);
+                        return self.call_node(func, a, a);
+                    }
+                    if (c.args.len == 1 and (f.name == "min" or f.name == "max")) {
+                        return self.call_node(if (f.name == "min") "least" else "greatest", self.ser(f.base), self.ser(c.args[0]));
                     }
                 }
                 // x.contains("字面") / starts_with / ends_with：LIKE；字面文本必须是字符串字面量（要用变量时先拼好再传：以后再支持）

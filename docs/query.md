@@ -122,10 +122,10 @@ pub const User = struct {
 | `a and b`、`a or b`、`not a` | 三值逻辑照 SQL；内存里按同一张真值表展开 |
 | `x in [1, 2, 3]`、`x in 子查询` | `IN (…)`；空列表是常量 `1 = 0`（`not in` 空是 `1 = 1`） |
 | `s.starts_with(p)`、`ends_with`、`contains`、`like` | `LIKE ? ESCAPE '\'`，参数里的 `%` `_` `\` 转义，前后缀的 `%` 在渲染时加 |
-| `a ?? b` | `COALESCE(a, b)` |
-| `if c then a else b` | `CASE WHEN … THEN … ELSE … END` |
-| `+ - * /`、`%`、`abs`、`min` / `max`（两个值） | 算术；整数除是整数除；`decimal` 类型走数值文字（不经浮点） |
-| 字符串：`len`、`lower`、`upper`、`trim`、`substr`、拼接 | 白名单里的函数，方言不同的在渲染器里换（`LENGTH` / `LEN`） |
+| `a ?? b` | `COALESCE(a, b)`（已做） |
+| `if (c) a else b`（不带捕获） | `CASE WHEN … THEN … ELSE … END`（已做）；带捕获的 `if (x) \|v\| …` 翻不了 |
+| `+ - * /`、`%`、`x.abs()`、`x.min(y)` / `x.max(y)`（两个值） | 算术（已做）；`min` / `max` 是 `LEAST` / `GREATEST`（SQLite 的两参数 `min` / `max`）；整数除是整数除；`decimal` 类型走数值文字（不经浮点） |
+| 字符串：`s.len`、`s.to_lower_ascii(a)` / `to_upper_ascii(a)`、`s.trim()` / `trim_start()` / `trim_end()` | 已做：std 里真实的方法（内存里照常跑），SQL 里 `len` 是字节数（`octet_length`，MySQL 的 `length`），大小写的分配器实参在 SQL 里不用；`substr`、拼接还没做 |
 | 时间：`year()`、`month()`、`day()`，日期加减 | 白名单；按方言渲染 |
 
 **白名单之外的一切都是编译错误**（用户 2026-12-20 定），报错带源码位置和原因，例如：

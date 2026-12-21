@@ -12,8 +12,7 @@ fn Src(E: type) type {
             _ = self;
             _ = tree;
             _ = params;
-            _ = f;
-            return undefined;
+                    return undefined;
         }
     };
 }
@@ -31,6 +30,9 @@ fn uses() void {
     const c = from p in people select p collect list(a); // #error(S002): this collector isn't supported on a SQL source
     const d = from p in people join q in people on p.id equals q.id join r in people on p.id equals r.id join s in people on p.id equals s.id select p; // #error(S002): a query on a SQL source joins at most two other sources so far
     const e = from p in people join q in plain on p.id equals q select p; // #error(S002): a join on a SQL source takes another SQL source
+    // ?? / if / % / 字符串和数的方法翻得了（basalt-query 的真库测试）；带捕获的 if 翻不了
+    const g = from p in people where (if (p.age) |v| v > 3 else false) select p; // #error(S002): this can't be translated to SQL
+    _ = g;
     _ = a;
     _ = b;
     _ = c;
