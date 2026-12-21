@@ -278,6 +278,48 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) []u8 {
 
 // ---------------------------------------------------------------- 测试
 
+/// 按字节的字典序比：s 在前给 -1、一样给 0、在后给 1（UTF-8 的字节序就是码点的先后；同 C 的 strcmp 的符号）
+pub fn compare(s: []const u8, other: []const u8) i32 {
+    const n = if (s.len < other.len) s.len else other.len;
+    for i in [0..n) {
+        if (s[i] != other[i]) return if (s[i] < other[i]) -1 else 1;
+    }
+    if (s.len == other.len) return 0;
+    return if (s.len < other.len) -1 else 1;
+}
+
+/// 拷一份（从 a 分配）：拿着驱动、缓冲给的借用的文本，要留到以后用时
+pub fn dupe(s: []const u8, a: mem.Allocator) []u8 {
+    return mem.dupe(a, u8, s);
+}
+
+/// 前面补 fill，补到 width 个码点（够长的原样，不截断；同 JavaScript 的 padStart）；结果从 a 分配
+pub fn pad_start(s: []const u8, a: mem.Allocator, width: usize, fill: u8) []u8 {
+    return pad(s, a, width, fill, true);
+}
+
+/// 后面补 fill，补到 width 个码点（同 padEnd）；结果从 a 分配
+pub fn pad_end(s: []const u8, a: mem.Allocator, width: usize, fill: u8) []u8 {
+    return pad(s, a, width, fill, false);
+}
+
+fn pad(s: []const u8, a: mem.Allocator, width: usize, fill: u8, front: bool) []u8 {
+    var n: usize = 0; // 码点数：不是 10xxxxxx 的字节各算一个
+    for c in s {
+        if ((c & 0xC0) != 0x80) n += 1;
+    }
+    const extra = if (width > n) width - n else 0;
+    const out = mem.alloc(a, u8, s.len + extra);
+    const at = if (front) extra else 0;
+    for i in [0..extra) {
+        out[if (front) i else s.len + i] = fill;
+    }
+    for c, i in s, [0..) {
+        out[at + i] = c;
+    }
+    return out;
+}
+
 import std.core.testing;
 
 test "去空白、前后缀" {
@@ -371,4 +413,15 @@ test "要分配的：大小写、替换、重复、接起来" {
     const j = (&parts).join(a, ", ");
     defer mem.free(a, j);
     try #expect(j == "x, y, z");
+}
+
+test "比先后、拷一份、补齐（按码点数）" {
+    try #expect("abc".compare("abd") == -1 and "abd".compare("abc") == 1 and "ab".compare("abc") == -1 and "abc".compare("abc") == 0);
+    try #expect("中".compare("a") == 1);
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    try #expect("x".dupe(a) == "x");
+    try #expect("alice".pad_start(a, 7, '*') == "**alice" and "alice".pad_end(a, 7, '-') == "alice--");
+    try #expect("alice".pad_start(a, 3, '*') == "alice" and "中文".pad_start(a, 4, ' ') == "  中文");
 }
