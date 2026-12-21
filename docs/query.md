@@ -67,13 +67,13 @@
 **编译期整棵翻成 Plan（已做，2026-12-20）**：现在 `translate` 在运行时跑，编译期只跑不分配的 `check_tree`。要把整棵树在编译期翻成 `Plan` 常量，编译期解释器要三样：① 堆分配；② 接口值；③ 把结果物化成运行时的常量。**这三样已经做了**（`run/comptime_alloc`）：`std.core.mem` 的 `try_alloc` / `try_create` / `try_realloc` / `realloc_bytes` / `free` / `destroy` 在编译期是内建（落在求值的格子上，分配器参数只是占位，所以 `List(T)` 的扩容、`mem.create` 都能跑；`HashMap` 不行：`#hash` 依赖运行时的种子）；接口值编译期是 `[指针, 各槽的函数]`，按槽调用；结果里的 `*const T`（指向单个值）物化成只有一个元素的私有常量数组、指针指着它（每个指针各拷一份，不保持别名）。探针里 `plan.bsl` 的 `bin(a, …)` 在编译期造的 `Expr`（带 `*const Bin`）运行时读对了。**basalt-query 这边也做了**：Plan 有 `Expr.param(i)` 占位和 `Select.bound`；`run_query` / `run_join` 在编译期跑 `translate_sym`，`Query.plan` 在运行时只填参数、`limit` / `offset`，聚合由 `apply_agg` 套上去；`plan_nested` 的父键是运行时的值，仍在运行时翻。
 
 **编译期校验（已做）**：数据源的 `run_query` / `run_join` 把树收成 `comptime` 参数，里面编译期跑一个不分配的校验（basalt-query 的 `check_tree`）：字段名、关系名拼错、对一对多关系直接导航都是编译错误（S029）。这靠编译期求值能通过函数指针调用具名函数（2026-12-20，`tests/cases/run/comptime_fn_ptr.bsl`；闭包不行）。
-**聚合和分组（已做，2026-12-20）**：`from p in people where … select p.age collect sum`（`count` / `sum` / `min` / `max` / `avg` / `first`）：编译器在 `run_*` 的结果上接同名方法，`Query` 改 `Tree.agg`，`translate` 把选的值包进聚合函数（`count` 是 `COUNT(*)`，没有行时 `sum` / `min` / `max` / `avg` 是 `null`，结果类型是 `?T`）；适配器用 `scalar`（聚合的值）、`fetch_one`（`first`，没有行是 `null`）取。`select p.name` 这类一列的结果，行类型就是那一列的类型（`std.db.decode` 对非结构体读第 0 列）。
+**聚合和分组（已做，2026-12-20）**：`from p in people where … select p.age collect sum`（`count` / `sum` / `min` / `max` / `avg` / `first`）：编译器在 `run_*` 的结果上接同名方法，`Query` 改 `Tree.agg`，`translate` 把选的值包进聚合函数（`count` 是 `COUNT(*)`，没有行时 `sum` / `min` / `max` / `avg` 是 `null`，结果类型是 `?T`）；适配器用 `scalar`（聚合的值）、`fetch_one`（`first`，没有行是 `null`）取。`select p.name` 这类一列的结果，行类型就是那一列的类型（`sql.decode` 对非结构体读第 0 列）。
 `group o by o.user_id into g where g.count() >= 2 orderby g.key descending select .{ .user = g.key, .n = g.count(), .sum = g.sum(|x| => x.total) }`：`GROUP BY 键`，`g` 后面的 `where` 是 `HAVING`，`g.key` 是键表达式，`g.count()` / `sum` / `min` / `max` / `avg` 是聚合；lambda 里的 `g` 是 `GroupView(E, K)`（只为推类型，运行时不构造）。可以接一个 `join`（`from o in orders join b in buyers on … group o by b.name into g …`，聚合的 lambda 收所有范围变量：`g.sum(|x, y| => x.total)`，对应 `group_join` / `GroupView2`）。限制：`orderby` 要写在 `group` 后面，最多一个 `join`，`any` / `all` / `first` 这类聚合还没有。
-**嵌套投影（已做，2026-12-20）**：`select .{ .name = u.name, .posts = from p in u.posts where … orderby … select .{ .title = p.title } }`。编译器把子查询序列化进 `Tree.nested`（关系名、内层范围变量、列、条件、排序），在 lambda 里换成占位 `源.rel("posts").nest(|p| => …)`（类型是 `Nested(子行的类型)`，结果行里字段 `posts.items` 是子行）。主查询只多选一列父键（实体的主键，要单列主键），适配器（`query.fetch_nested`）再发**一条**按外键 `IN (所有父键)` 的子查询，按键拼回——两条查询，不是 N+1。子查询的列和外键之间是 `std.db.decode_keyed`（跳过 `Nested` 占位字段、读后面的键列）。认一对多（`has_many`）和多对多（`many_to_many`：子查询从中间表出发连目标表）、单列外键、子查询的基是 select 的那个实体。
+**嵌套投影（已做，2026-12-20）**：`select .{ .name = u.name, .posts = from p in u.posts where … orderby … select .{ .title = p.title } }`。编译器把子查询序列化进 `Tree.nested`（关系名、内层范围变量、列、条件、排序），在 lambda 里换成占位 `源.rel("posts").nest(|p| => …)`（类型是 `Nested(子行的类型)`，结果行里字段 `posts.items` 是子行）。主查询只多选一列父键（实体的主键，要单列主键），适配器（`query.fetch_nested`）再发**一条**按外键 `IN (所有父键)` 的子查询，按键拼回——两条查询，不是 N+1。子查询的列和外键之间是 `sql.decode_keyed`（跳过 `Nested` 占位字段、读后面的键列）。认一对多（`has_many`）和多对多（`many_to_many`：子查询从中间表出发连目标表）、单列外键、子查询的基是 select 的那个实体。
 **还没做的（⏸ 以后再说）**：编译期就把树翻成 Plan：要编译期求值能用分配器（解释器还不支持接口调用，`mem.Arena.allocator()` 就是一次接口调用）；做法是给 `translate` 一个编译期用的、写进固定缓冲区的分配器，或者让 Plan 的节点用索引放进定长数组。现在的编译期校验（`check_tree`）已经拦住字段名、关系名写错这类最常见的错误。
 
 翻译函数是库代码，不是编译器的一部分：SQLite、PG、MySQL 各自一份（方言就是数据源类型的一个参数，`Db(Postgres)`），
-共用 `std.db.sql` 里的渲染器和白名单。
+共用 basalt-query 核心包里的渲染器和白名单；执行照 basalt-sql-drive 的驱动契约 `sql.Conn` 写一份泛型（`query.Adapter`）。
 
 ## 4. 实体和关系：结构体加编译期声明
 
@@ -261,10 +261,10 @@ easy-query-ts 里这几样各是一套 API；在我们这里**都归结成同一
 |---|---|---|---|
 | 1 | 本仓库 | 内存侧：`collect`（取代 `into` 的收集器，旧写法报带改法的错）、`group … into g` 可继续、`where` 接 `?bool` | `tests/cases/run/query*.bsl`、`sema/query.bsl` 补 |
 | 2 | 本仓库 | 联接：`left join` / `right join` / `full join`、`join … into g`、`on` 接任意 `bool`；口子：`#QueryExpr`（函数调用节点带被调函数的体）、`translate` 协议、查询里的可空传播、关系成员的类型协议；`left join` / `right join` 子句（范围变量是 `?T`） | 假数据源的 sema 用例（树的形状、类型、位置、绑定参数、错误位置） |
-| 3 | 新仓库 | `std.db`：`orm.one / many`、SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定）、SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
+| 3 | 新仓库 | basalt-query：`orm.one / many`、SQLite 的 `translate`（from / where / orderby / select / take / skip / 导航 `any` `count` 和隐式 JOIN / 白名单函数 / 参数绑定）、SQLite 驱动 | **SQL 文本的对照测试**：照 easy-query-ts 的 `sqlite.sql.test.ts`、`relation-filter`、`group-join` 逐条移植；再跑真 SQLite（内存库）核对和内存查询结果一致 |
 | 4 | 新仓库 | 嵌套投影、`to_page`、`having`、一对多聚合合并成分组 JOIN、多对多、`path` | 同上；差分测试：同一批查询在内存数据和 SQLite 上结果一样 |
 | 5 | 新仓库 | PG、MySQL 的方言；方言能力（`RETURNING`、`ON CONFLICT`、行锁）写进数据源类型 | |
-| 后续 | 新仓库 | 写入（`insert` / `update` / `delete` / `save` 一棵树）、拦截器（租户、逻辑删除）、`validators(Entity)`、DDL 与迁移快照——都不是 LINQ，是 `std.db` 的方法 API | |
+| 后续 | 新仓库 | 写入（`insert` / `update` / `delete` / `save` 一棵树）、拦截器（租户、逻辑删除）、`validators(Entity)`、DDL 与迁移快照——都不是 LINQ，是 basalt-query 的方法 API | |
 
 ## 9. 不做
 
