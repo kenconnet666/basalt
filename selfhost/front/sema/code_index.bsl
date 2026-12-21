@@ -38,6 +38,15 @@ fn pos_key(s: Span) u64 {
     return (s.unit as u64) << 32 | s.begin as u64;
 }
 
+// 一个名字的写法（字母、数字、_、非 ASCII）
+fn is_name_text(t: []const u8) bool {
+    if (t.len == 0) return false;
+    for ch in t {
+        if (!(ch == '_' or (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch >= 0x80)) return false;
+    }
+    return true;
+}
+
 // break :x / continue :x 的 x → 标签
 pub fn index_label_ref(c: *Checker, use: Span, decl: Span, name: []const u8) void {
     const ix = c.w.opts.index ?? return;
@@ -232,6 +241,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     switch (x.data) {
         .local => |l| {
             if (l.hidden and l.index_name.len == 0) return;
+            if (!is_name_text(c.span_text(at))) return; // 展开出来的值（贴进来的回调 |x| => …）位置是整个表达式：不当成用到这个局部
             const was = ix.tentative;
             if (l.guessed) ix.tentative = true; // 占位实例里推不出类型的：暂定（另一份实例推得出时用那份的）
             defer ix.tentative = was;
@@ -267,6 +277,7 @@ pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) v
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
     if (l.hidden and l.index_name.len == 0) return;
+    if (!is_name_text(c.span_text(b.at(span)))) return; // 位置是整个表达式（展开的回调）：不登记
     const shown = if (l.index_name.len != 0) l.index_name else l.name;
     const kind: SymbolKind = if (l.is_param or l.pasted_param) .param else if (l.ty.data == .meta) .type else .local; // 参数着参数色、类型的局部着类型色，同它的声明
     ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{shown}: {tname(c, ty)}"), kind, l.is_mut, false);
@@ -324,6 +335,7 @@ pub fn index_captured(b: *Body, span: ast.Span, l: *hir.Local) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
     if (l.hidden and l.index_name.len == 0) return;
+    if (!is_name_text(c.span_text(b.at(span)))) return;
     const kind: SymbolKind = if (l.is_param or l.pasted_param) .param else if (l.ty.data == .meta) .type else .local;
     ix.ref(b.at(span), l.span, fmt.alloc_print(c.al(), $"{if (l.index_name.len != 0) l.index_name else l.name}: {tname(c, l.ty)}"), kind, l.is_mut, false);
 }
@@ -586,7 +598,7 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
             if (resolve.module_named(b.ctx(), f.base)) |m| {
                 found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
                 use = f.name_span;
-            } else if (f.base.data == .ident and b.find_local(f.base.data.ident) == null) { // Capture.drain：类型里的函数
+            } else if (f.base.data != .ident or b.find_local(f.base.data.ident) == null) { // Capture.drain、GenBody(T, F, A).run：类型里的函数
                 const t = resolve.alias_type(b.ctx(), f.base) ?? return;
                 if (t.named() == null) return;
                 const func = resolve.method_of(c.w, t, f.name) ?? return;

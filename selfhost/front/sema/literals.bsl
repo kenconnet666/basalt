@@ -9,12 +9,20 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .code_index;
 
 // .{ … }：要的类型定了它是什么；没有要的类型的是元组、编译器造的结构体
 pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
     const t = expected ?? return anon_literal(b, n, items);
     if (is_err(t)) { // 期望的类型出过错（占位实例里猜的类型参数）：LSP 时照样试查，里面的名字要着色
-        if (b.x.c.w.opts.index != null) shadow_expr(b, n);
+        if (b.x.c.w.opts.index != null) {
+            shadow_expr(b, n);
+            code_index.set_tentative(b.x.c, true); // 字段名暂定登记（着色；真查过的登记优先）
+            for it in items {
+                if (it.name.len != 0 and it.name_span.end > it.name_span.begin) code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"), .field, .{});
+            }
+            code_index.set_tentative(b.x.c, false);
+        }
         return error_expr(b, n.span);
     }
     if (t.is_untyped()) return anon_literal(b, n, items);
