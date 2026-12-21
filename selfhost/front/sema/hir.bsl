@@ -237,6 +237,7 @@ pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, dis
 
 // 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
 pub const Intr = enum {
+    str_concat, // 编译期跑的代码里（comptime { … }、类型函数）的 a ++ b：两边是解释器里的字符串（检查时还不是常量，比如属性里的值），解释器拼
     checked_add, checked_sub, checked_mul,
     mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
     ctz, clz, pop_count,

@@ -1216,11 +1216,29 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     return cx.call(cx.field(src, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
+// 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体（或它的可空）：给那个结构体
+fn embedded_struct(sf: StructField) ?*Type {
+    var embed = false;
+    for u in sf.udas {
+        if (u.ty.data == .struct_ and u.ty.data.struct_.named.display == "Embed") embed = true;
+    }
+    if (!embed) return null;
+    const t = if (sf.ty.data == .optional) sf.ty.data.optional else sf.ty;
+    return if (t.data == .struct_) t else null;
+}
+
 // select 的一项：套着的对象（.stats = .{ .posts = u.posts.count(), … }）按叶子拆成一列一列（次序同字段，解码时按 #is_anon 拼回），别的是一列
 fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
     if (entity_of(cx, v)) |et| { // 整个实体（.user = u、.company = u.company、嵌套投影的 select p）：展开成它的每一列（解码时按字段接着读回实体）
         for sf in et.data.struct_.fields.items {
-            ids.push(cx.al(), cx.ser(cx.field(v, sf.name)));
+            const item = cx.field(v, sf.name);
+            if (embedded_struct(sf)) |vt| { // 值对象（basalt-query 的 @Embed）：它的每个字段一列（u.home.city …）
+                for leaf in vt.data.struct_.fields.items {
+                    ids.push(cx.al(), cx.ser(cx.field(item, leaf.name)));
+                }
+                continue;
+            }
+            ids.push(cx.al(), cx.ser(item));
         }
         return;
     }

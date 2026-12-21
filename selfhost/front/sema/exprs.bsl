@@ -775,6 +775,7 @@ fn shl_checked(x: i512, n: u9) ?i512 {
 }
 
 // a ++ b：编译期拼字符串、数组（syntax.md 第 8 节，同 Zig）：两边都要编译期就知道，结果是常量；
+// 编译期跑的代码里（comptime { … }、类型函数）两边是字符串就行（属性里的值、comptime var：检查时还不是常量），交给解释器拼；
 // 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
 fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const x = ct_value(b, check(b, bin.lhs, null));
@@ -791,6 +792,10 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         items.append_slice(x.data.array_init);
         items.append_slice(y.data.array_init);
         return mk(b, b.tt().array(ea, items.items.len), n.span, .{ .array_init = items.to_owned_slice() });
+    }
+    if ((b.ct_block_depth != 0 or in_type_fn(b)) and types.is_string(x.ty) and types.is_string(y.ty)) {
+        const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
+        return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
     }
     rep(b, "S002", bin.op_span, $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)");
     return error_expr(b, n.span);

@@ -291,6 +291,17 @@ const Interp = struct {
         return .{ .slice = .{ .at = xs.ptr, .len = s.len, .room = s.len } };
     }
 
+    // 编译期跑的代码里的 a ++ b（两个字节的切片）：新的一串
+    fn str_concat(self: *Interp, x: Val, y: Val) Val {
+        if (x != .slice or y != .slice) return .undef;
+        const la = x.slice.len as usize;
+        const lb = y.slice.len as usize;
+        const xs = self.cells(la + lb);
+        for i in [0..la) { xs[i] = x.slice.at.![i]; }
+        for i in [0..lb) { xs[la + i] = y.slice.at.![i]; }
+        return .{ .slice = .{ .at = xs.ptr, .len = la + lb, .room = la + lb } };
+    }
+
     // 字节的切片 → 字符串（报错、#compile_error 的消息）
     fn bytes_of(self: *Interp, v: Val) []const u8 {
         if (v != .slice) return "?";
@@ -1215,6 +1226,7 @@ const Interp = struct {
             vs[i] = self.eval(a);
             if (self.stop()) return .undef;
         }
+        if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
         const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;
         if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
