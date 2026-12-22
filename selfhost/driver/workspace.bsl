@@ -1,5 +1,5 @@
 //*
-工作区（docs/std.md 第 6 节；同 C++ 版的 main.cpp 和 package.cpp 的 workspace_members）：有 basalt.workspace.jsonc 的文件夹，
+工作区（docs/std.md 第 6 节）：有 basalt.workspace.jsonc 的文件夹，
 { "members": ["std/core", …] }，每个成员是一个包。在它的根上 test / check 每个成员起一个子进程同时跑（用户 2026-12-11：CI 的测试能并行
 就并行）：各用各的输出目录（目标文件同名，一起写会互相盖掉）、共用按内容的缓存，CPU 的核数分给它们，输出攒着按成员的先后打；
 build 一个个来（成员有 main.bsl 就编它，没有就是测试构建）。

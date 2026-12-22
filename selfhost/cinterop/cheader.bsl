@@ -1,5 +1,5 @@
 //*
-export 的函数生成 C 头文件（syntax.md 第 17.6 节；同 C++ 版 compiler/cinterop/abi.cpp 的 export_header）：basalt-out/include/包名.h，
+export 的函数生成 C 头文件（syntax.md 第 17.6 节）：basalt-out/include/包名.h，
 包里的 C / C++ 源文件能 include 它；std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h（std.md 第 9.1 节）。
 类型翻成同样内存布局的 C 类型，给人看的写法：stdint 的名字、带类型的指针、字段的原名；结构体按 basalt 的符号名起名（std 的叫 bs_ 加最后一段），
 每个定义包一层 #ifndef（几个生成的头文件一起 include 不重复定义）。

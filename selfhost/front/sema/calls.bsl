@@ -1,5 +1,5 @@
 //*
-调用（同 C++ 的 check/exprs.cpp 的调用、generics.cpp、lambdas.cpp）：直接调和方法、默认值，泛型函数的实例，
+调用：直接调和方法、默认值，泛型函数的实例，
 lambda、函数当值、调一个值，贴进来的 fn 和回调。
 *//
 
@@ -295,7 +295,7 @@ fn has_self(d: *const ast.FnDecl) bool {
 }
 
 // 方法、运算符的 self（what 是报错里的名字）：要 T 给值（经指针的解一层），要 *T / *const T 自动取地址（要能取、要改时要能改）；
-// 参数不是 self 的形式返回空（调用处报）；取不了地址、不能改报错返回空（同 C++ 的 self_arg）
+// 参数不是 self 的形式返回空（调用处报）；取不了地址、不能改报错返回空
 pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Span, what: []const u8) ?*hir.Expr {
     if (self_t == t) return if (base.ty.data == .pointer) mk_at(b, t, base.span, .{ .deref = base }) else base;
     if (self_t.data != .pointer) return null;
@@ -1576,7 +1576,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
     ib.push_scope();
     for l in binds.items { ib.names.push(b.al(), .{ .name = l.name, .local = l }); }
-    // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
+    // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（位置带着文件）
     const fbody = f.body.!;
     const inner = new_block(&ib, fbody.span);
     push_stmts(&ib, inner, fbody.data.block.stmts);

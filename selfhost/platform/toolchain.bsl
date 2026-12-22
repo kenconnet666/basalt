@@ -1,5 +1,5 @@
 //*
-工具链（照 C++ 的 compiler/codegen/toolchain.cpp 的 find_toolchain_in）：编译器旁边或者装好的 llvm-mingw（Windows）/ LLVM 官方包（Linux）的 clang，
+工具链：编译器旁边或者装好的 llvm-mingw（Windows）/ LLVM 官方包（Linux）的 clang，
 运行时的头文件和 Tracy（runtime/basalt_rt.h：BASALT_HOME 的，或者从编译器所在的目录往上找）。不从 PATH 找 clang：PATH 上可能先是系统装的别的版本。
 版本和 tools/toolchain/toolchain.ps1、tools/toolchain/toolchain.sh 里的一样。
 *//
@@ -57,13 +57,13 @@ pub fn find(a: mem.Allocator, dir: []const u8) ?Toolchain {
     return .{ .clang = cc.path, .root = cc.root, .runtime };
 }
 
-// 全局的缓存目录（所有项目共用的东西：Tracy 的客户端编出来的目标文件）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
+// 全局的缓存目录（所有项目共用的东西：Tracy 的客户端编出来的目标文件、算好的链接命令）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
 // 都没有时是 null（调用方退回项目自己的缓存）
 pub fn cache_home(a: mem.Allocator) ?[]const u8 {
     if (process.env_var(a, "BASALT_CACHE") catch null) |d| {
         if (d.len != 0) return d;
     }
-    return io.path.app_dir(a, .cache, "basalt").!;
+    return io.path.app_dir(a, .cache, "basalt") ?? return null;
 }
 
 // 编译器所在的目录：测试、selfhost 的外壳里按 BASALT_LIB（编译器的库，basalt 跑程序前设好）

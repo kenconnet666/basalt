@@ -1,7 +1,6 @@
 //*
-HIR（第十三批“自举”的 ③）：检查的产物、生成 IR 的输入——函数和全局变量、局部变量、表达式和语句（节点同 C++ 版的
-compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的绑定。和 C++ 版（compiler/sema/hir.h）不同的、自己定的：编译期的值是一个标签联合
-（`Value`），不借表达式节点；泛型实例的绑定、接口默认实现的 Self 直接放在函数上，不另开旁表。
+HIR：检查的产物、生成 IR 的输入——函数和全局变量、局部变量、表达式和语句（一个标签联合一种节点）、编译期的值（`Value`，
+不借表达式节点）、泛型实例的绑定（和接口默认实现的 Self 一样直接放在函数上，不另开旁表）。
 *//
 
 import std.core.atomic.{Order};
@@ -19,7 +18,7 @@ pub const Value = union(enum) {
     expr: *Expr,
 };
 
-// 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里，同 C++ 绑定的是那个 StrConst）
+// 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里）
 pub const Str = struct { text: []const u8, at: Span = .{} };
 
 pub const Int = struct {
@@ -67,7 +66,7 @@ pub const Function = struct {
     comptime_only: bool = false, // 收插值字符串、每次贴时定的回调：只能贴进调用处，自己不生成
     pruned: bool = false, // 体里有编译期就知道走不到、没查的代码（别的平台的那支）：错误种类随目标变，S117 不报
     inline_always: bool = false,
-    // 属性（同 C++ 的 fn_attrs）：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
+    // 属性：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
     inline_never: bool = false,
     cold: bool = false,
     hot: bool = false,
@@ -166,7 +165,7 @@ pub const Local = struct {
     align: u32 = 0, // @align(64)；0 是类型自己的
 };
 
-// ---------------------------------------------------------------- 表达式（同 C++ 的 hir::Expr，一个标签联合）
+// ---------------------------------------------------------------- 表达式
 
 // 每个表达式带类型和位置（位置带模块：贴进来的 fn 的代码在别的文件里）
 pub const Expr = struct {
@@ -249,7 +248,7 @@ pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Exp
 pub const MakeKind = enum { struct_, union_, enum_ };
 pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8, name_span: ast.Span = .{}, attrs: ?*Expr = null }; // attrs：#Struct 的第二个参数，类型上的属性（#attr_set 给的编号） // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
 
-// 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
+// 要生成特别的 IR 的内建
 pub const Intr = enum {
     attr_set, // #attr_set(.{ 属性的值, … })：编译期跑的代码里造一组库定义的属性，给编号（#StructField 的 .attrs、#Struct 的第二个参数用）
     str_concat, // 编译期跑的代码里（comptime { … }、类型函数）的 a ++ b：两边是解释器里的字符串（检查时还不是常量，比如属性里的值），解释器拼

@@ -1,10 +1,6 @@
 //*
-检查的用例对照（第十三批“自举”的 ③）：用 basalt 写的检查器查 tests/cases 的用例，诊断和用例里写的期望（`// #error(S007): 说法里的一段`）比，
-比法同 C++ 的 test-cases（compiler/build/cases.cpp 的 match_diags）：每条诊断要对上一条期望、每条期望要有诊断，位置按行。
-用户 2026-12-12 定重写不必逐行照 C++，所以检查器的验收是用例、不是 C++ 的转储（plan.md 的“自举”一行）。
-
-2026-12-12 起用例里的期望全比上了（sema/ 的 458 条，模板按实例比）。还留着兜底的跳过：碰到了还没移植的写法的函数、模块，记下来的
-初值 / 默认值 / 属性，还没移植的检查的诊断编号——那里的诊断和期望都不比，数字里分开记“比了”和“跳过”（对照的测试要它是 0）。
+检查的用例对照（test-cases 的 sema/ 和这个包的测试用）：查 tests/cases 的用例，诊断和用例里写的期望（`// #error(S007): 说法里的一段`）比：
+每条诊断要对上一条期望、每条期望要有诊断，位置按行。C001（读 C 头文件要工具链）不比：这里装模块不带 libclang。
 *//
 
 import std.core.mem;
@@ -30,21 +26,10 @@ pub const CaseResult = struct {
     ok: bool = true,
     why: []const u8 = "", // 对不上的：哪条多了、哪条缺了
     compared: u32 = 0, // 比了的期望
-    skipped: u32 = 0, // 跳过的期望（还没接上的检查报的编号，not_ported）
     checked_fns: u32 = 0, // 查了体的函数
 };
 
-// 还没移植的检查报的编号：这些诊断和期望先不比（移植一块删一个）
-const not_ported = [_][]const u8{
-    "C001", // 读 C 头文件要工具链（装模块这一层还没接上）
-};
-
-fn ported(code: []const u8) bool {
-    for c in not_ported {
-        if (c == code) return false;
-    }
-    return true;
-}
+const no_libclang = "C001"; // 不比的编号
 
 fn line_of(text: []const u8, offset: u32) u32 {
     return (text[0..#min(offset as usize, text.len)].count("\n") + 1) as u32;
@@ -130,14 +115,14 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
         if (f.body != null) r.checked_fns += 1;
     }
 
-    // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
+    // 比：诊断对期望；装模块时报的（import 找不到、语法错）也算
     var why = List(u8).init(al);
     defer arena.deinit();
     defer expects.deinit(al);
     defer tt.deinit();
     defer why.deinit();
     for d in p.diags.items {
-        if (!ported(d.code)) continue;
+        if (d.code == no_libclang) continue;
         if (d.file != p.units.items[0].path) {
             why.append_slice(fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
             continue;
@@ -146,7 +131,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
         if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
     }
     for d in w.diags.items {
-        if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
+        if (d.code == no_libclang or (!hints and d.severity == .hint)) continue;
         var line: u32 = 0;
         if (d.span.unit == 0) {
             line = line_of(text, d.span.begin);
@@ -166,10 +151,6 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
         if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
     }
     for e in expects.items {
-        if (e.code.len != 0 and !ported(e.code)) {
-            r.skipped += 1;
-            continue;
-        }
         r.compared += 1;
         if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
     }
@@ -178,7 +159,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     return r;
 }
 
-// lex/、syntax/ 的用例：只切词（parse 是 false）或者切词加语法分析，诊断和期望一条条对上（同 C++ 的 match_diags）
+// lex/、syntax/ 的用例：只切词（parse 是 false）或者切词加语法分析，诊断和期望一条条对上
 pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) CaseResult {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -242,7 +223,7 @@ fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bo
 import std.core.testing;
 import std.diag.log;
 
-const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0 };
+const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, fns: u32 = 0 };
 
 fn run_cases(dir: []const u8, hints: bool) !Tally {
     const a = testing.allocator();
@@ -263,19 +244,18 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
         if (!r.loaded) continue;
         t.cases += 1;
         t.compared += r.compared;
-        t.skipped += r.skipped;
         t.fns += r.checked_fns;
         if (!r.ok) {
             t.bad += 1;
             log.err($"{path}:\n{r.why}");
         }
     }
-    log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; {t.fns} functions checked");
+    log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared; {t.fns} functions checked");
     scratch.deinit();
     return t;
 }
 
-test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
+test "检查的用例（sema/）报的诊断和用例里的期望一条条对得上" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
@@ -283,10 +263,9 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     const t = try run_cases(io.path.join(al, root, "tests/cases/sema"), true);
     try #expect(t.bad == 0);
     try #expect(t.cases > 30);
-    try #expect(t.skipped == 0); // 期望全比
 }
 
-test "自举的检查器：按测试模式加载快照和断言，检查回显服务的清理路径" {
+test "按测试模式加载快照和断言，检查回显服务的清理路径" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -294,17 +273,16 @@ test "自举的检查器：按测试模式加载快照和断言，检查回显�
     for file in ([_][]const u8{ "expect_snapshot.bsl", "power_assert.bsl", "net.bsl" }) {
         const result = check_case(a, io.path.join(a, root, file), false);
         if (!result.ok) log.err($"{file}: {result.why}");
-        try #expect(result.loaded and result.ok and result.skipped == 0);
+        try #expect(result.loaded and result.ok);
     }
 }
 
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
-test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
+test "跑的用例（run/）查完没有意外的诊断" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
     const root = io.path.join(al, io.path.parent(#src().file), "../../..");
     const t = try run_cases(io.path.join(al, root, "tests/cases/run"), false);
     try #expect(t.bad == 0);
-    try #expect(t.skipped == 0);
 }

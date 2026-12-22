@@ -1,8 +1,8 @@
 //*
-给 LSP 的索引（同 C++ 版的 CodeIndex，compiler/sema/check/index.cpp）：Options.index 给了时检查顺手记，不开不花钱。
+给 LSP 的索引：Options.index 给了时检查顺手记，不开不花钱。
 - 表达式的类型（悬停）；名字用到的地方 → 声明的地方，带种类（语义着色）和悬停的说明（找引用、跳转、改名）；
 - 声明（名字着色：没用到的也着色）；行内提示（没写类型的 const / var 推出来的类型）。
-泛型实例、贴进来的 fn 里同一处代码会记几次：查的时候取第一个、去重。查（悬停、跳转……）在 driver/commands/queries.bsl。
+泛型实例、贴进来的 fn 里同一处代码会记几次：查的时候取第一个、去重。查（悬停、跳转……）在 ide/queries.bsl。
 *//
 
 import std.core.mem;
@@ -15,7 +15,7 @@ import .types.{Type};
 import .checker.{Span, Checker};
 import .body.{Body};
 
-// 名字是什么（LSP 的语义着色、补全的图标；同 C++ 的 SymbolKind）
+// 名字是什么（LSP 的语义着色、补全的图标）
 pub const SymbolKind = enum { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface_, type, enum_member, module, type_param, operator, label }; // operator：调了 operator 函数的运算符；label：循环、switch 的标签
 
 pub const ExprType = struct { span: Span, ty: []const u8 };
@@ -203,12 +203,7 @@ pub fn index_decl(c: *Checker, span: Span, name: []const u8, kind: SymbolKind, i
     if (ix.tentative) ix.tentative_decls.push(ix.a, .{ .name = at, .kind, .is_mut }) else ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut });
 }
 
-pub fn index_decl_type(c: *Checker, t: *Type) void {
-    const nt = t.named() ?? return;
-    if (nt.name_span.end > nt.name_span.begin) index_decl(c, c.at(nt.name_span), c.span_text(c.at(nt.name_span)), kind_of_type(t), false);
-}
-
-// 一个表达式查完（同 C++ 的 index_expr）：它的类型；名字（局部变量、全局变量、函数、类型）用到的地方 → 声明
+// 一个表达式查完：它的类型；名字（局部变量、全局变量、函数、类型）用到的地方 → 声明
 // （字段、枚举成员、变体在查到它们的地方记：exprs.bsl 的 member_use）
 pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const c = b.x.c;
@@ -365,7 +360,7 @@ fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
     ix.ref(at, decl_at, fmt.alloc_print(c.al(), $"fn {f.display}: {sig}"), if (f.owner != null or f.iface != null) .method else .function, false, false);
 }
 
-// 成员用到的地方：字段、枚举的成员、联合的变体（同 C++ 的 index_member）
+// 成员用到的地方：字段、枚举的成员、联合的变体
 pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthand: bool) void {
     const ix = c.w.opts.index ?? return;
     const unit = info_unit(t);
@@ -644,7 +639,7 @@ pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}"), if (f.owner != null or f.iface != null) .method else .function, false, false);
 }
 
-// 出错的调用：被调的名字记进索引（模块里的函数、模块.函数；同 C++ 的 index_callee）。找名字时报的错丢掉
+// 出错的调用：被调的名字记进索引（模块里的函数、模块.函数）。找名字时报的错丢掉
 pub fn index_callee(b: *Body, callee: *ast.Node) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
@@ -796,7 +791,7 @@ import .checker.{Symbol};
 
 // ---------------------------------------------------------------- 补全的探针
 
-// 补全时光标处打了一半的名字换成探针名再查一遍：第一次碰到它时记下那里能写的名字（同 C++ 的 CompletionProbe）。
+// 补全时光标处打了一半的名字换成探针名再查一遍：第一次碰到它时记下那里能写的名字。
 // 单独的名字：作用域里的局部（里层的先）、泛型绑定、所在类型里的成员、模块的名字；x.探针：值的字段和方法；
 // T.探针：变体、常量、方法；模块.探针：它 pub 的声明；.探针：按期望的类型
 pub const ProbeItem = struct {
@@ -994,7 +989,7 @@ fn members_of(m: *Checker, t: *Type, depth: u32) void {
 
 // 泛型的体只在实例里查：没人用的泛型、泛型类型里没人调的方法从来没查过，跳转、悬停、着色都没有。LSP 时给它们造占位的实例：
 // 编译期的整数给 1、布尔给 false、枚举给第一个成员、字符串给空的，别的类型给它的 undefined 常量。
-// 照 rust-analyzer 拿占位类型查泛型体的做法（同 C++ 版 generics.cpp 的 instantiate_unused）；不同的是 basalt 的泛型不写约束，
+// 照 rust-analyzer 拿占位类型查泛型体的做法；不同的是 basalt 的泛型不写约束，
 // 占位的类型参数（显示成参数名 K、V）只能猜它的样子：泛型函数各造两份——没有字段的结构体（#type_kind(T) == .struct_ 那一支、存取拷贝）
 // 和数（#bits(T)、比较、算术那一支），索引取两份的并集。用到猜不中的地方必然报错，这些实例里报的错 check_world 都丢掉，只要索引
 

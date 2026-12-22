@@ -1,10 +1,10 @@
 //*
-编译期求值（syntax.md 第 16 节；同 C++ 版的 compiler/sema/comptime.cpp）：检查时直接解释查好的 HIR（和生成 IR 用的是同一份）。
+编译期求值（syntax.md 第 16 节）：检查时直接解释查好的 HIR（和生成 IR 用的是同一份）。
   值：整数、浮点、bool、错误（按名字）、复合值（结构体、数组、元组、向量；可选、错误联合、联合都是两项：有没有 / 错误 / 标签，和载荷）、
   指针 / 切片（指着某个格子）、类型。格子在求值自己的 arena 上不挪；复合值存进格子、放进别的复合值时整个拷一份，读出来可以共用。
   出错（除以 0、越界、调 extern、读运行时的变量、步数超限……）报 S028：报在求值的那段里，note 指出在哪、经过哪些调用。
   整数运算同运行时（第 2.2 节：溢出是错、+% 回绕、除以 0 是错），as 装不下是错。
-和 C++ 版不同的（自己定的）：值是一个标签联合；整数按 i512 存（编译期的整数最宽同没落地的常量：512 位有符号、511 位无符号，
+自己定的：值是一个标签联合；整数按 i512 存（编译期的整数最宽同没落地的常量：512 位有符号、511 位无符号，
 更宽的运算报算不了）；浮点按 f64 存，f16 / bf16 / f32 的每一步舍入到自己的精度，f80 / f128 只认 f64 装得下的值（字面量、转换、取反、比较，
 结果精确的加减乘除；别的报算不了，运行时照常算，同超过 512 位的整数）；检查器要帮的忙（调到的函数先查体、外层函数里初值是常量的 const）
 经 `Hooks` 给，这个文件不认识检查器；求值的格子和帧放在一个 arena 里，算完整个放掉，结果做成 HIR 放进 World 的分配器。
@@ -1610,7 +1610,7 @@ const Interp = struct {
         for p, i in func.params, [0..) {
             if (i < args.len) self.frame().locals.put(self.a, p, &args[i]);
         }
-        if (self.frames.items.len % new_stack_every == 0) { // 同 C++ 版的 runOnNewStack：在一个新栈上的协程里跑完
+        if (self.frames.items.len % new_stack_every == 0) { // 在一个新栈上的协程里跑完
             var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.! }) catch {
                 self.fail(s, "out of memory for the compile-time call stack");
                 _ = self.frames.pop();

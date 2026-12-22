@@ -1,5 +1,5 @@
 //*
-目标机器、优化管线、出目标文件（照 C++ 的 compiler/codegen/target.cpp；做法和数字见 docs/daemon.md 第 2.2 节）。
+目标机器、优化管线、出目标文件（做法和数字见 docs/daemon.md 第 2.2 节）。
 目标按 selfhost/platform/target.bsl 的 Target（三元组、CPU 的基线）：默认是宿主，`--target=` 交叉编译。
 管线经 llvm-c 的 LLVMRunPasses 按文字给：debug 档也跑 O0 的管线（AlwaysInliner、协程的 pass 在里面），最后再去一次没人用的内部函数。
 ELF 的启动和退出记录在出目标文件前由 Basalt 降级。插桩、优化备注和覆盖率中 llvm-c 缺少的接口仍经 native。
@@ -85,7 +85,7 @@ pub fn init(api: *const llvm.Api) void {
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
 pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) !*llvm.TargetMachine {
-    // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
+    // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（第八批踩过）
     const norm = api.normalize_target_triple(t.triple()).!;
     defer api.dispose_message(norm);
     var lt: ?*llvm.Target = null;
@@ -108,7 +108,7 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
 }
 
 // run --hot：优化完留下来的、标了 basalt-hot 的内部函数改成外部可见（补丁按名字链到它们、热重载的线程按名字找）。
-// 先按内部链接生成、GlobalDCE 删过再改：只在别的平台的分支里用到的函数（引用着那个平台的符号）先删掉了（同 C++ 版）
+// 先按内部链接生成、GlobalDCE 删过再改：只在别的平台的分支里用到的函数（引用着那个平台的符号）先删掉了
 pub fn expose_hot(api: *const llvm.Api, m: *llvm.Module) void {
     const key = "basalt-hot";
     var f = api.get_first_function(m);
@@ -141,7 +141,7 @@ pub const Passes = struct {
 };
 
 // 优化管线；插桩和消毒器（--sanitize=address / thread）同 clang 放在管线的后面（先插桩、再消毒器），只插标了 sanitize_* 的函数；
-// 最后再去一次没人用的内部函数和全局变量（同 C++ 版）
+// 最后再去一次没人用的内部函数和全局变量
 pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) !void {
     const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>" else if (p.release) "default<O2>" else "default<O0>";
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
@@ -170,7 +170,7 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     api.dispose_pass_builder_options(o);
 }
 
-// “优化完再过一遍 -O2”的自查（llvm.md 第 7 节，同 C++ 版的 o2_again）：在一份拷贝上再跑 O2，还能再省 10% 以上的函数列出来
+// “优化完再过一遍 -O2”的自查（llvm.md 第 7 节）：在一份拷贝上再跑 O2，还能再省 10% 以上的函数列出来
 // （前后的指令数），没有时为空。变小说明生成的 IR 有 O2 一遍收拾不完的写法，要查生成器；BASALT_O2_DUMP=文件夹 时把这些函数
 // 两遍以后的 IR 写成 名字.1.ll / 名字.2.ll。从 a 分配
 pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) []u8 {

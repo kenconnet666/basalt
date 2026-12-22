@@ -685,10 +685,6 @@ const Cx = struct {
         return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
     }
 
-    fn as_f64(self: *Cx, x: *ast.Node) *ast.Node {
-        return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "f64" }) } });
-    }
-
     // n 是不是 basalt-query 的 query.win 模块（import query.win; 绑的 win）
     fn is_win_module(self: *Cx, n: *ast.Node) bool {
         return self.is_module(n, "query.win");

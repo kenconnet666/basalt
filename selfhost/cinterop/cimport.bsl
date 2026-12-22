@@ -1,6 +1,6 @@
 //*
 读 C 头文件（syntax.md 第 17.1、17.2 节）：libclang 读模块写的头文件，把声明翻成一段 basalt 源码，之后和别的模块一样检查、生成
-（同 Zig 的 translate-c；不另造一套“C 声明”的内部表示）。翻法同 C++ 版（compiler/cinterop/cimport.cpp 开头那几条）：
+（同 Zig 的 translate-c；不另造一套“C 声明”的内部表示）。翻法：
 - 只翻模块写的头文件里的声明；常见的 typedef（size_t、int32_t……）认出来，用到的别处的结构体跟着翻（没有定义的是空结构体）
 - 整数按 clang 算的大小和符号（long 在 Windows 是 32 位、Linux 是 64 位），char 当 u8；指针 → ?*T，const char * → ?[*:0]const u8，
   void * → ?*anyopaque，函数指针 → ?*fn (…) R；数组 → [N]T
@@ -10,7 +10,7 @@
 - static inline 函数生成 C 包装（__bs_w_名字，weak）；按值传布局不自然的结构体的经按指针收的包装（__bs_v_）
 - strip_prefix 去掉 basalt 这边名字的前缀，链接名照旧（@link_name）；撞关键字、基本类型名的后面加 _
 - 翻不了的（va_list、long double、函数式的宏……）跳过，写在生成的源码末尾（名字 + 原因）
-和 C++ 版不同的（自己定的）：C 包装里的类型写成 __typeof__(clang 给的拼写)——libclang 没有“带着声明符打印类型”的接口，
+C 包装里的类型写成 __typeof__(clang 给的拼写)（自己定的）——libclang 没有“带着声明符打印类型”的接口，
 typeof 里放类型名对函数指针、数组都成立；匿名的结构体 / 枚举用的 typedef 名字先扫一遍 typedef 记下（libclang 没有 getTypedefNameForAnonDecl）。
 *//
 
@@ -974,7 +974,7 @@ import std.core.testing;
 import basalt.platform.toolchain;
 import basalt.platform.target as platform;
 
-test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
+test "读 C 头文件：package_c 的 geo.h 翻出来的样子（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();

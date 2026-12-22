@@ -1,9 +1,8 @@
 //*
-格式化（第十三批“自举”的 ③ 的第三步）：照 C++ 版的 compiler/syntax/format.cpp 改写，只有一种格式、只动空白——
+格式化：只有一种格式、只动空白——
 记号之间的空格按记号的种类和它在语法树里的角色定、缩进 4 个空格（按没关上的括号和续行算）、连续的空行并成一行、
 去掉行尾空白、文件结尾一个换行、BOM 去掉、CRLF 换成 LF；换行和注释照原样留。格式化完再切一遍词和原文比：记号、换行的位置、
-注释都得一样，不一样（格式化器的错）就不给结果，绝不改坏代码。包里的测试把仓库里每个 .bsl 两边都格式化一遍、逐字节比到全一样
-（C 接口的 bs_format 给 C++ 版的）。
+注释都得一样，不一样（格式化器的错）就不给结果，绝不改坏代码。
 
     const out = format.format(a, text) catch |err| return err; // 有语法错、格式化器的错是 null；结果归调用方 mem.free
 *//
@@ -671,7 +670,7 @@ fn fmt_text(a: mem.Allocator, text: []const u8) []u8 {
     return (format(a, text)) ?? (mem.dupe(a, u8, "<format failed>"));
 }
 
-test "自举的格式化：记号之间的空格、缩进、空行、注释、幂等（C++ 版的用例照搬）" {
+test "格式化：记号之间的空格、缩进、空行、注释、幂等" {
     const a = testing.allocator();
     const cases = [_][2][]const u8{
         .{ "fn f()void{use(|n|=>n.xx,||=>1,|_|=>{return;});mask|=2;}", "fn f() void { use(|n| => n.xx, || => 1, |_| => { return; }); mask |= 2; }\n" },

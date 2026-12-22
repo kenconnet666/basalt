@@ -1,5 +1,5 @@
 //*
-表达式（同 C++ 的 check/exprs.cpp、operators.cpp、types.cpp）：字面量、名字、运算和常量的折叠、as、字段和下标、切片、
+表达式：字面量、名字、运算和常量的折叠、as、字段和下标、切片、
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
@@ -31,7 +31,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const c = b.x.c;
     if (c.w.opts.index != null) index_expr(b, n, e); // LSP 的索引：类型、名字 → 声明
     // LSP：出错的调用常是被调的或者一个实参不对就返回了、后面的没查（占位的实例、试查里最常见）：被调的名字记进索引、
-    // 实参试查一遍。套着出错的调用每层都再查一遍，限三层，免得指数地多（同 C++ 版）
+    // 实参试查一遍。套着出错的调用每层都再查一遍，限三层，免得指数地多
     if ((c.w.opts.index != null or c.w.opts.probe != null) and is_err(e.ty) and n.data == .call and c.fallback_depth < 3) {
         c.fallback_depth += 1;
         index_callee(b, n.data.call.callee);

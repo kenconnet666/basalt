@@ -1,5 +1,5 @@
 //*
-运算符的重载（syntax.md 第 6 节，同 C++ 的 check/operators.cpp 的重载部分和 attrs.cpp 的结构比较）：类型里写 operator 函数，
+运算符的重载（syntax.md 第 6 节）：类型里写 operator 函数，
 用到运算符就是调它；挑重载先找每个实参的类型都一模一样的，再找都能不丢信息落过去的；只写了 == / < 时推出别的比较；
 元组和编译器造的结构体的 == 逐个元素比。
 *//
@@ -55,7 +55,7 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.
 }
 
 // f 收得下这些实参时，一模一样的有几个（参数是 *T、实参是 T 也算一模一样，自动取地址）；别的都要能不丢信息落过去，不然是 null。
-// 挑重载按它从大到小，一样多的按写的先后（同 C++ 的重载决议按转换的好坏排）
+// 挑重载按它从大到小，一样多的按写的先后
 fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
     const sig = f.ty ?? return null;
     const ps = sig.data.function.params;

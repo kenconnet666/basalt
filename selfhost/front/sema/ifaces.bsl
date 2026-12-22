@@ -1,5 +1,5 @@
 //*
-接口值（syntax.md 第 12.1 节，同 C++ 的 check/types.cpp 的接口部分）和插值字符串的展开（第 15 节，同 check/format.cpp）。
+接口值（syntax.md 第 12.1 节）和插值字符串的展开（第 15 节）。
 *//
 
 import ..load;

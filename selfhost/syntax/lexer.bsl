@@ -1,7 +1,5 @@
 //*
-词法（第十三批“自举”的 ③ 的第一步：前端用 basalt 重写，先从写法变动最少的词法开始）：把源文件切成记号。
-照 C++ 版的 compiler/syntax/lexer.cpp 一条条改写（规则、记号的种类和名字、报错的编号和说法都一样）；包里的测试把 std、用例、
-selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置、前面有没有换行）和诊断逐个比到全一样（C 接口的 bs_lex 给 C++ 版的）。
+词法：把源文件切成记号。
 出错时记诊断、出一个 invalid 记号接着切，不停。插值字符串 $"…" 和 $\\ 行里的洞按代码切：一个模式栈记“现在在字符串里还是在洞里”、
 洞里括号的深度。
 
@@ -16,10 +14,9 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{decode, first_invalid};
 import std.core.fmt;
-import std.io;
 import std.core.collections.{RawList};
 
-// 记号的种类：名字同 C++ 版的 tok_id（转储、对照用 #tag_name）
+// 记号的种类：转储用标签的名字（#tag_name）
 pub const Tok = enum(u8) {
     eof, invalid, identifier, builtin, annotation, infer, int_lit, float_lit, char_lit, string_lit, ml_string_line,
     istring_begin, istring_text, istring_end, hole_begin, hole_end, format_spec,
@@ -119,7 +116,7 @@ pub const keywords = [_]Keyword{
     .{ .text = "volatile", .kind = .kw_volatile },   .{ .text = "while", .kind = .kw_while },
 };
 
-// 记号的显示文字（报错里用）：同 C++ 的 tok_text（"("、"identifier"、"fn"）
+// 记号的显示文字（报错里用）：如 "("、"identifier"、"fn"
 pub fn tok_text(k: Tok) []const u8 {
     for kw in keywords {
         if (kw.kind == k) return kw.text;
@@ -868,24 +865,6 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
         ls = le + 1;
     }
     return null;
-}
-
-// 转储：一行一个记号“种类 起 止”（前面有换行的加“ nl”），然后一行一条诊断“! 编号 起 止 说明”（同 C 接口的 bs_lex，对照用）
-pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const toks = lex(a, text, &diags);
-    defer mem.free(a, toks);
-    var out: RawList(u8) = .{};
-    errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a };
-    for t in toks {
-        w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
-    }
-    for d in diags.list.items {
-        w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
-    }
-    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试

@@ -34,7 +34,6 @@ const pt_traceme: i32 = 0;
 const pt_peek: i32 = 1;
 const pt_poke: i32 = 4;
 const pt_cont: i32 = 7;
-const pt_kill: i32 = 8;
 const pt_singlestep: i32 = 9;
 const pt_peekuser: i32 = 3;
 const pt_pokeuser: i32 = 6;

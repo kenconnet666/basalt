@@ -1,7 +1,7 @@
 //*
-内建 → IR（hir.Intrinsic，syntax.md 第 11 节的表；照 C++ emit_ir.cpp 的“内建”一节）：带溢出的运算、位运算、数学函数（LLVM 的内建）、
+内建 → IR（hir.Intrinsic，syntax.md 第 11 节的表）：带溢出的运算、位运算、数学函数（LLVM 的内建）、
 原子操作（在内存里的表示上做，对齐按大小）、#cpu_supports（读 compiler-rt 启动时填的 __cpu_model / __cpu_features2）、
-#bit_cast（经一格临时的内存）、#assume、#panic 这些。向量 / 矩阵的内建是下一步（记进 Emitter.unsupported）。
+#bit_cast（经一格临时的内存）、#assume、#panic 这些。
 *//
 
 import std.core.atomic.{Order};

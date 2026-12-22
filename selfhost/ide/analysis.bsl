@@ -1,13 +1,12 @@
 //*
-给编辑器和代理的分析（同 C++ 版 compiler/daemon/queries.cpp 的 analyze、diagnostics）：把一个文件当入口装整个程序、
+给编辑器和代理的分析：把一个文件当入口装整个程序、
 按测试构建查一遍（test / bench / fuzz 块也查），顺手记 LSP 的索引（sema/code_index.bsl）；没存盘的文件由 Session 给。
 查完的 Analysis 只读，几个请求并发查同一份；位置按协商的编码换算（std.lsp 的 Encoding）。
 
     // Session.init(a) 创建会话，set_file 更新未保存的文本，analyze 得到本次分析。
     // diagnostics 读取结果后调用 an.destroy()，整个会话结束时再调用 s.deinit()。
 
-和 C++ 版不同（自己定的）：编译器出了 bug（越界、断言）时整个进程停下，没有 C++ 版那样从崩溃里恢复的办法
-（basalt 没有跨栈帧的恢复；以后按需要放到子进程里分析）。
+编译器出了 bug（越界、断言）时整个进程停下（自己定的：basalt 没有跨栈帧的恢复；以后按需要放到子进程里分析）。
 *//
 
 import std.core.mem;
@@ -358,7 +357,7 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 // ---------------------------------------------------------------- 优化备注
 
 // path 的程序按 release 档、测试构建编一遍（只出目标文件、不链接；产物放在临时目录，不碰项目的 basalt-out），
-// 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl（同 C++ 版的 remark_diagnostics）
+// 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl
 pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）

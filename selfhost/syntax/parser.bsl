@@ -1,8 +1,7 @@
 //*
-语法（第十三批“自举”的 ③ 的第二步）：记号 → 语法树（ast.bsl）。照 C++ 版的 compiler/syntax/parser.cpp 一个函数一个函数改写：
+语法：记号 → 语法树（ast.bsl）。
 递归下降，表达式按优先级爬升；出错时报 P001、跳到这条语句 / 这个声明的结尾接着分析；别的语言里有、basalt 里没有的写法
-认出来、出 Unsupported 节点（语义层报 S005）。报错的编号、说法、改法和 C++ 版一样，包里的测试把仓库里每个 .bsl 两边都分析一遍、
-语法树和诊断的转储逐行比到全一样（C 接口的 bs_parse 给 C++ 版的）。
+认出来、出 Unsupported 节点（语义层报 S005）。
 
 树和字符串都从给的分配器分配（用 Arena，整块扔）；分配失败直接停（编译器的前端没有能接着做的办法）。
 
@@ -29,7 +28,7 @@ import .ast;
 const no_init: u32 = 1;
 
 fn hex_digit(d: u8) u32 {
-    // 词法查过是十六进制；写错的照 C++ 一样按无符号回绕算
+    // 词法查过是十六进制；写错的按无符号回绕算
     return if (d <= '9') (d as u32) -% ('0' as u32) else ((d | 0x20) as u32) -% ('a' as u32) +% 10;
 }
 
@@ -1911,33 +1910,6 @@ pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
 pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags) Module {
     var p = Parser{ .a, .src = text, .t = toks, .diags };
     return p.run();
-}
-
-// 转储：语法树（ast.dump），然后一行一条诊断“! 编号 起 止 说法”、改法“  fix "标题" 起-止 "新文字"”（同 C 接口的 bs_parse）
-pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const m = parse(arena.allocator(), text, &diags);
-    var out: RawList(u8) = .{};
-    errdefer out.deinit(a);
-    ast.dump(a, &out, &m);
-    for d in diags.list.items {
-        const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
-        out.append_slice(a, line);
-        if (d.fix) |f| {
-            out.append_slice(a, "  fix ");
-            ast.quote(a, &out, f.title);
-            out.append_slice(a, " ");
-            ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end });
-            out.append_slice(a, " ");
-            ast.quote(a, &out, f.text);
-            out.append_slice(a, "\n");
-        }
-        mem.free(a, line);
-    }
-    return out.to_owned_slice(a);
 }
 
 // ---------------------------------------------------------------- 测试

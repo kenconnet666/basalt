@@ -1,5 +1,5 @@
 //*
-LSP 的查询（同 C++ 版 compiler/daemon/queries.cpp）：悬停、跳转、找引用、改名、语义着色、类型提示查分析时记的索引
+LSP 的查询：悬停、跳转、找引用、改名、语义着色、类型提示查分析时记的索引
 （sema/code_index.bsl）；大纲、参数提示、代码动作看语法树。结果是 std.lsp 的协议类型，从调用的人给的分配器分配
 （多半是请求的 arena）；位置按 enc 换算。泛型实例、贴进来的 fn 里同一处会记几次：取第一个、去重。
 *//
@@ -125,11 +125,6 @@ fn fn_named(an: *const Analysis, a: mem.Allocator, unit: u32, name: []const u8) 
         if (n.data.fn_decl.name == name) return n;
     }
     return null;
-}
-
-// 带参数名字的签名（pub fn area(w: u32, h: u32) u32）
-pub fn signature_of(an: *const Analysis, a: mem.Allocator, n: *ast.Node, params: ?*RawList([2]u32)) []u8 {
-    return doc.fn_signature(a, an.text_of(unit_of_node(an, n)).bytes, n.data.fn_decl, params);
 }
 
 // 函数节点在哪个模块（fn_nodes 给的节点都在 decl 的模块里：调的人知道；这里按名字的位置找回来）

@@ -1,7 +1,6 @@
 //*
-C 的调用约定（syntax.md 第 17 节）：extern / export 的函数、*fn 按 C 的约定传参。C++ 版是把签名翻成 C 原型交给进程里的 clang 算；
-这里照 clang 的 X86_64ABIInfo（SysV）和 WinX86_64ABIInfo（Win64）用 basalt 写（docs/plan.md 的自举一行，参考 Zig 的 x86_64/abi.zig），
-目标是 x86-64-v3（AVX2：256 位的向量放寄存器）。basalt 的类型照 C++ 的 cinterop/abi.cpp 对到 C：切片、接口值、Fn 是两个字段的结构体，
+C 的调用约定（syntax.md 第 17 节）：extern / export 的函数、*fn 按 C 的约定传参。照 clang 的 X86_64ABIInfo（SysV）和 WinX86_64ABIInfo（Win64）用 basalt 写（docs/plan.md 的自举一行，参考 Zig 的 x86_64/abi.zig），
+目标是 x86-64-v3（AVX2：256 位的向量放寄存器）。basalt 的类型对到 C：切片、接口值、Fn 是两个字段的结构体，
 ?T 是 { T, u8 }、!T 是 { T, u16 }、联合是 { 标签, union { 各变体 } }；C 里没有的（数组当参数、bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）
 plan 给 null（*fn 照 basalt 之间的约定，extern / export 记进 Emitter.unsupported）。
 
@@ -390,13 +389,6 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 
 // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定。
 // 裸函数也是它自己：汇编本来就照平台的约定读参数（套一层转接就多了一个帧、返回地址也不对）
-// *fn 取 f 的地址要不要转接函数（同 c_fn_ptr：C 的函数、裸函数、两边传法一样的不要）
-pub fn needs_thunk(e: *Emitter, f: *hir.Function, sig: *Type) bool {
-    if (f.is_extern or f.naked) return false;
-    const l = lower(e, sig, false) ?? return false;
-    return !(plain(l) and l.fty == e.declare(f).ty);
-}
-
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern or f.naked) return e.declare(f).func;
     const l = lower(e, sig, false) ?? return e.declare(f).func;

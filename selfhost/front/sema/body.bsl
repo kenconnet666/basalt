@@ -1,8 +1,7 @@
 //*
-函数体的检查（第十三批“自举”的 ③）：查一段代码时的状态 `Body`（所在的模块、类型、泛型绑定、函数、作用域、循环），函数体、语句、
+函数体的检查：查一段代码时的状态 `Body`（所在的模块、类型、泛型绑定、函数、作用域、循环），函数体、语句、
 捕获，函数体以外的一段表达式（初值、默认值、长度）和编译期求值的接口。switch 在 switches.bsl、for 在 for_loops.bsl，表达式在 exprs.bsl、调用在 calls.bsl、
-接口和插值字符串在 ifaces.bsl，内建在 builtins.bsl（向量和矩阵的在 vectors.bsl、反射的在 reflect.bsl、测试断言在 expect.bsl）。语义照 C++ 版的 compiler/sema/check/，写法是自己定的（用户 2026-12-12：
-不必逐行照 C++）：C++ 版是 Checker 上存了又恢复的一堆字段，这里是显式的 `Body`。
+接口和插值字符串在 ifaces.bsl，内建在 builtins.bsl（向量和矩阵的在 vectors.bsl、反射的在 reflect.bsl、测试断言在 expect.bsl）。
 *//
 
 import std.core.mem;
@@ -94,7 +93,7 @@ pub const Body = struct {
     plain_defer_depth: u32 = 0, // 现在在几层 defer（不含 errdefer）的体里
     defer_keys: RawList([]const u8) = .{}, // 正在查的 defer 体给全局 / 调用方内存赋的非局部值（escape_key）
     restores: RawList([]const u8) = .{}, // 作用域里登记了的 defer 离开时会恢复的地方：先暂存局部地址、defer 恢复的不算逃逸（S031）
-    keep_optional: bool = false, // 过渡期：.? / ?? / ?. / == null / 捕获的左边不缩小（删旧写法时去掉）
+    keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
@@ -1707,8 +1706,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
 }
 
 // 顶层的 comptime { … }：一个编译期跑一次的函数（不生成；断言布局、查编译期算的表对不对用），模块的函数体都查完以后跑
-// 实例套实例（泛型函数里又造了别的实例、调了泛型类型实例的方法）：造它的函数也是实例时一层层往外附注，直到用的人自己的代码
-//（同 C++ 的 required from here）；最多 8 层
+// 实例套实例（泛型函数里又造了别的实例、调了泛型类型实例的方法）：造它的函数也是实例时一层层往外附注，直到用的人自己的代码；最多 8 层
 pub fn note_made_chain(w: *World, first_diag: usize, func: *hir.Function) void {
     var f = func.made_in;
     var depth: u32 = 0;
@@ -2125,7 +2123,7 @@ pub fn ct_known(e: *hir.Expr) *hir.Expr {
     return e;
 }
 
-// 编译期求值（selfhost/front/sema/eval.bsl）：检查器帮的忙——调到的函数先查体（还没移植完的函数不跑，这段也记成没移植）、
+// 编译期求值（selfhost/front/sema/eval.bsl）：检查器帮的忙——调到的函数先查体、
 // 外层的 const 局部变量的初值；quiet 时算不了不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn ct_eval(b: *Body, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     const w = b.x.c.w;
@@ -2219,7 +2217,7 @@ fn ct_leaves(b: *Body, e: *hir.Expr) bool {
 // 编译期就知道走不到、没有查的代码（if (builtin.os == .windows) 的另一支）：里面出现的名字对应的局部变量、本模块的声明记成用过
 // （不然只在那支里用的参数、import 会报 S103 / S102）
 // LSP（索引、补全开着）：不查的那支（别的平台的代码）也试着查一遍，只为它里面的名字的着色、跳转、悬停、补全。
-// 报的错、要生成和要查体的函数、登记的局部变量都去掉（同 C++ 版的 shadow_check）；按运行时的分支查（里面改不了 comptime var，
+// 报的错、要生成和要查体的函数、登记的局部变量都去掉；按运行时的分支查（里面改不了 comptime var，
 // 不然会改掉真走的代码看到的值）
 pub fn shadow_check(b: *Body, n: *ast.Node) void {
     shadow(b, n, true, &.{}, &.{});
@@ -2330,7 +2328,7 @@ pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
     return .{ .v = const_int(e), .failed = is_err(e.ty) };
 }
 
-// 全局变量的初值（同 C++ 的 resolve_global）：有错的报，没定类型的常量（const page = 4096;）不生成变量；
+// 全局变量的初值：有错的报，没定类型的常量（const page = 4096;）不生成变量；
 // 别的常量算出来的（const m = n * 2）编译期直接算（check_outside 里折好了）
 pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) void {
     var e = check_outside(x, val, t0);

@@ -1,5 +1,5 @@
 //*
-按属性生成的方法（syntax.md 第 5.2、12.2 节，同 C++ 的 check/attrs.cpp 的 derive / delegate 和 format.cpp 的 derive_format）：
+按属性生成的方法（syntax.md 第 5.2、12.2 节）：
 @derive(.eq, .order, .hash, .deinit, .format)，字段上的 @delegate(接口 / .{ .名字, … })；手写了的用手写的。
 生成的函数没有语法树（给一个只有名字和参数名的 FnDecl），体直接用 HIR 搭，不进查体的队列。
 *//

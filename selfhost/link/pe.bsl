@@ -53,8 +53,6 @@ const scn_kinds: u32 = scn_code | scn_idata | scn_udata | scn_exec | scn_read | 
 // 符号的存储类
 const cls_external: u8 = 2;
 const cls_static: u8 = 3;
-const cls_label: u8 = 6;
-const cls_file: u8 = 103;
 const cls_weak: u8 = 105;
 
 // COMDAT 的选择方式

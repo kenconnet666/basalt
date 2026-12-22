@@ -105,11 +105,9 @@ const oid_san = "\x55\x1d\x11";
 const oid_basic_constraints = "\x55\x1d\x13";
 const oid_key_usage = "\x55\x1d\x0f";
 const oid_ext_key_usage = "\x55\x1d\x25";
-const oid_name_constraints = "\x55\x1d\x1e";
 const oid_cert_policies = "\x55\x1d\x20";
 const oid_policy_constraints = "\x55\x1d\x24";
 const oid_inhibit_any = "\x55\x1d\x36";
-const oid_common_name = "\x55\x04\x03";
 
 // AlgorithmIdentifier 里的签名算法（RSA-PSS 的参数要是“同一个哈希、MGF1 同一个哈希、盐长等于哈希长”，TLS / 证书里都是这样）
 fn sig_algo(alg: []const u8) !SigAlgo {

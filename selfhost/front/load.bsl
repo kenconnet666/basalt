@@ -1,13 +1,10 @@
 //*
-装模块（第十三批“自举”的 ③ 的检查器，第二块）：照 C++ 版的 compiler/build/package.cpp（包和依赖图）、driver.cpp 的 Loader 改写——
-入口所在的包（往上找 package.jsonc，散文件是只有它自己的隐式包）和它（递归）的依赖、标准库（std.core）；从入口起读文件、解析，
+装模块：入口所在的包（往上找 package.jsonc，散文件是只有它自己的隐式包）和它（递归）的依赖、标准库（std.core）；从入口起读文件、解析，
 顺着 import 读进用到的模块，每条 import 落到哪个模块（和它里面的哪个声明）；包里的模块还有同文件夹的兄弟和往上各层的 index.bsl。
-模块的先后、前缀、import 的落点、兄弟、index 链、报错的编号和说法都同 C++ 版；包里的测试拿 C 接口的 bs_units 逐行对照。
 
-和 C++ 版不同的（自己定的，记在 plan.md）：
-- 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
-- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时同 C++ 不带工具链时报 C001（外部包的下载在 basalt.pkg，上层经 fetcher 给）；
-- package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
+- 文件的键是绝对路径去掉 . 和 ..（同一个文件经链接进来会读两次：std 还没有 real_path）；
+- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时报 C001（外部包的下载在 basalt.pkg，上层经 fetcher 给）；
+- package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置）。
 
     var p = Program.init(a);
     if (!p.load("app/main.bsl")) …       // p.units、p.packages、p.diags
@@ -444,7 +441,7 @@ pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
     return if (t == .string) platform.parse(t.string) else null;
 }
 
-// ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）
+// ---------------------------------------------------------------- 程序
 
 // 常驻进程（driver/daemon/server.bsl）设上：没变的文件不再开（Windows 上开文件要等杀毒软件扫；没改的小程序读包的 65 ms 大半卡在这里）。
 // 只在常驻进程处理请求的那个线程上用（同时一个请求）；给出去的内容归缓存，请求做完由它 sweep
@@ -645,7 +642,7 @@ pub const Program = struct {
     ws_overrides: ?json.Value = null,
     ws_overrides_dir: []const u8 = "",
     ws_overrides_file: []const u8 = "",
-    failure: []const u8 = "", // load 是 false 时：入口为什么读不了（不进 diags，同 C++ 写到 diag 流里的）
+    failure: []const u8 = "", // load 是 false 时：入口为什么读不了（不进 diags）
 
     pub fn init(a: mem.Allocator) Program {
         return .{ .arena = mem.Arena.init(a) };
@@ -662,7 +659,7 @@ pub const Program = struct {
         return self.arena.allocator();
     }
 
-    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
+    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去）
     pub fn corpus_dir(self: *const Program, a: mem.Allocator, unit: u32, name: []const u8) []const u8 {
         const dir = self.packages.items[self.units.items[unit].package].dir;
         return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name)}");
@@ -691,7 +688,7 @@ pub const Program = struct {
     // 读入口所在的包和它的依赖图、标准库，再从入口起读模块；入口读不了是 false（为什么在 diags 里）
     pub fn load(self: *Program, input: []const u8) bool {
         const a = self.al();
-        // 测试构建（tests）可以给包的文件夹（同 C++ 版）：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
+        // 测试构建（tests）可以给包的文件夹：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
         const folder = self.tests and is_dir(input);
         if (!folder and !is_file(input)) {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file");
@@ -2026,57 +2023,6 @@ fn std_sort(a: mem.Allocator, items: [][]const u8) void {
         items[j] = x;
     }
     _ = a;
-}
-
-// ---------------------------------------------------------------- 转储（同 C 接口的 bs_units）
-
-fn put_list(a: mem.Allocator, out: *RawList(u8), what: []const u8, xs: []const u32) void {
-    if (xs.len == 0) return;
-    out.append_slice(a, "  ");
-    out.append_slice(a, what);
-    for x in xs { (out.append_slice(a, fmt.alloc_print(a, $" {x}"))); }
-    out.append_slice(a, "\n");
-}
-
-// 装 path 的程序，转储成 bs_units 的写法；结果从 a 分配
-pub fn dump(a: mem.Allocator, path: []const u8) []u8 {
-    var p = Program.init(a);
-    defer p.deinit();
-    const al = p.al();
-    var out: RawList(u8) = .{};
-    defer out.deinit(al);
-    if (!p.load(path)) (out.append_slice(al, "failed\n"));
-    for pk, i in p.packages.items, [0..) {
-        out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
-        if (pk.implicit) (out.append_slice(al, " implicit"));
-        if (pk.external) (out.append_slice(al, " external"));
-        for d in pk.deps.items { (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}"))); }
-        out.append_slice(al, "\n");
-    }
-    for u, i in p.units.items, [0..) {
-        out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}"));
-        if (u.is_index) (out.append_slice(al, " index"));
-        if (u.lazy) (out.append_slice(al, " lazy"));
-        out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n"));
-        for imp in u.imports.items {
-            var at: u32 = 0;
-            for n in u.module.decls { // import 语句的起点（ImportEntry 只记了声明）
-                switch (n.data) {
-                    .import_decl => |d| {
-                        if (d == imp.decl) at = n.span.begin;
-                    },
-                    else => {},
-                }
-            }
-            const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}");
-            const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}");
-            out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
-        }
-        put_list(al, &out, "siblings", u.siblings.items);
-        put_list(al, &out, "chain", u.index_chain.items);
-    }
-    for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"))); }
-    return mem.dupe(a, u8, out.items);
 }
 
 // ---------------------------------------------------------------- 对照的测试用的入口

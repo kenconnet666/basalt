@@ -1,7 +1,6 @@
 //*
-模块（第十三批“自举”的 ③ 的检查器，第三块，移植中）：照 C++ 版的 compiler/sema/check/module.cpp 改写——收名字、import、
-别的模块的名字、命名约定（S107）。做了：命名约定、收名字（每个模块的符号表、import 绑的名字、`import x.*`、顶层的 comptime 块和测试块、
-@allow 管的范围；和收名字时报的诊断）。C 接口 bs_names 给 C++ 版收完名字的转储，包里的测试逐行对照。
+模块：收名字（每个模块的符号表、import 绑的名字、`import x.*`、顶层的 comptime 块和测试块、@allow 管的范围；和收名字时报的诊断）、
+别的模块的名字、命名约定（S107）。
 名字的解析（别名走到声明、按类型 / 函数 / 全局变量定下来）在 resolve.bsl。
 *//
 
@@ -58,7 +57,6 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
 
 // ---------------------------------------------------------------- 收名字（三步的第一步，所有模块都收完再解析）
 
-// 同 C++ 的 Checker::collect_names
 pub fn collect_names(c: *Checker) void {
     if (!c.external()) collect_allows(c); // 先于收名字：收名字时就报命名的警告（@allow 只管警告，外部包的警告最后都丢掉）
     collect(c);
@@ -186,7 +184,7 @@ fn is_pascal(name: []const u8) bool {
     return name.len > 0 and ascii.is_upper(name[0]);
 }
 
-// 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type
+// 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）
 pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
     const n = n0 ?? return false;
     switch (n.data) {
@@ -209,7 +207,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
     }
 }
 
-// 命名约定（S107）：同 C++ 的 check_name
+// 命名约定（S107）
 pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
     if (name.len == 0 or name == "_") return;
     if (c.w.prog.units.items[c.unit].is_c) return; // C 头文件翻出来的：名字照 C 的
@@ -227,7 +225,7 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
     c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'"));
 }
 
-// 泛型函数：有 $T、comptime 参数或者类型参数（T: type）——同 C++ 的 is_generic_fn
+// 泛型函数：有 $T、comptime 参数或者类型参数（T: type）
 pub fn is_generic_fn(f: *const ast.FnDecl) bool {
     if (is_type_kw(f.ret)) return true;
     for p in f.params {
@@ -276,7 +274,7 @@ pub fn has_infer(n0: ?*ast.Node) bool {
 }
 
 // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；auto import 绑进这个文件夹的自动导入
-// （只在 index.bsl 里），pub import 是转出。同 C++ 的 Checker::import
+// （只在 index.bsl 里），pub import 是转出
 fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     for a in imp.attrs { other_attr(c, a, "an import"); } // 只认 @allow
     if (imp.path.len == 0 or imp.path[^1].len == 0) return; // 语法错，报过了
@@ -372,7 +370,7 @@ fn add_symbol(c: *Checker, in_auto: bool, name: []const u8, span: Span, given: S
     c.symbols.push(c.al(), s);
 }
 
-// ---------------------------------------------------------------- 属性（C++ 的 attrs.cpp 里收名字用到的几个）
+// ---------------------------------------------------------------- 属性（收名字用到的几个）
 
 pub fn known_attr(name: []const u8) bool {
     for n in attribute_names {
@@ -415,60 +413,11 @@ fn allow_attr(c: *Checker, a: ast.Attr) void {
     kinds.deinit(c.al());
 }
 
-// ---------------------------------------------------------------- 收完名字的转储（同 C++ 的 dump_collected / C 接口 bs_names）
-
-const kind_names = [_][]const u8{ "type", "fn", "global", "builtin_module", "module", "alias", "ctor" };
-const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
-
-// 装 path 的程序、每个模块收名字，转储成 bs_names 的写法；结果从 a 分配
-pub fn names_dump(a: mem.Allocator, path: []const u8) []u8 {
-    var p = load.Program.init(a);
-    defer p.deinit();
-    if (!p.load(path)) return mem.dupe(a, u8, "failed\n");
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    var tt = TypeTable.init(al);
-    defer tt.deinit();
-    var w = World{ .a = al, .prog = &p, .types = &tt };
-    w.setup();
-    for *m in w.mods { collect_names(m); }
-    var out = List(u8).init(al);
-    defer out.deinit();
-    for *m, i in w.mods, [0..) {
-        const prefix = p.units.items[i].prefix;
-        out.append_slice(fmt.alloc_print(al, $"unit {i} {prefix}\n"));
-        for s in m.symbols.items {
-            const kind = kind_names[s.kind as usize];
-            out.append_slice(fmt.alloc_print(al, $"  {s.name} {kind}"));
-            if (s.is_pub) (out.append_slice(" pub"));
-            if (s.is_auto) (out.append_slice(" auto"));
-            if (s.is_import) (out.append_slice(" import"));
-            if (s.generic) (out.append_slice(" generic"));
-            if (s.state == .done) (out.append_slice(" done"));
-            if (s.unit != no_unit) (out.append_slice(fmt.alloc_print(al, $" unit={s.unit}")));
-            if (s.member.len != 0) (out.append_slice(fmt.alloc_print(al, $" member={s.member}")));
-            out.append_slice(fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
-        }
-        for g in m.globs.items {
-            const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}");
-            out.append_slice(fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
-        }
-        if (m.ct_decls.items.len != 0) (out.append_slice(fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n")));
-    }
-    for d in w.diags.items {
-        const sev = severity_names[d.severity as usize];
-        out.append_slice(fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
-        for n in d.notes.items { (out.append_slice(fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"))); }
-    }
-    return mem.dupe(a, u8, out.items);
-}
-
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
 
-test "命名约定：改好的名字（C++ 的用例照搬）" {
+test "命名约定：改好的名字" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();

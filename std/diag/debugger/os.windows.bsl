@@ -34,7 +34,6 @@ extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, ds
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
-extern fn DebugActiveProcessStop(pid: u32) i32;
 
 const ev_exception: u32 = 1;
 const ev_create_process: u32 = 3;

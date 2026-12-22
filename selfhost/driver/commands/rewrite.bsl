@@ -1,5 +1,5 @@
 //*
-改写源码的命令（build.md 第 4.1 节；同 C++ 版的 fmt.cpp）：
+改写源码的命令（build.md 第 4.1 节）：
 
   - fmt [--check] [路径…]：按 syntax/format.bsl 的唯一格式改写 .bsl 文件（只动空白）；语法错的文件报出来、不动。
     路径是文件或文件夹（在文件夹里递归找 .bsl，跳过 basalt-out、node_modules、. 开头的）；不给路径就是当前文件夹。
@@ -22,7 +22,7 @@ import basalt.platform.target as platform;
 import ..workspace;
 import basalt.front.checker.{World};
 
-// fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check、C++ 版）
+// fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check）
 fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
     if (paths.items.len > 1) return;
     const dir: []const u8 = if (paths.items.len == 0) "." else paths.items[0];
@@ -42,7 +42,7 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     for x in args {
         if (x == "--check") check = true else paths.push(al, x);
     }
-    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
+    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
     var files: RawList([]const u8) = .{};
     defer files.deinit(al);
     for p in paths.items { collect(al, p, &files); }
@@ -103,7 +103,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             paths.push(al, x);
         }
     }
-    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
+    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
     var got = Fixes{ .al, .only = only.items };
     for p in paths.items {
         _ = build.build(a, p, .{ .check_only = true, .quiet = true, .target, .on_checked = .{ .ctx = &got, .f = collect_fixes } });

@@ -49,7 +49,7 @@ pub fn main() void {
 fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (argv.len < 2) return usage(argv[0]);
     const what: []const u8 = argv[1];
-    // 转储（对照 C++ 版的 basalt dump）：记号、语法树、检查器做到哪了
+    // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release") return dump_llvm(a, argv[3], true);
     if (what == "dump" and argv.len == 4) {
         const kind = argv[2];
@@ -129,7 +129,7 @@ fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     return daemon_server.serve(a, p, idle, run_command);
 }
 
-// basalt dump llvm（同 C++ 版）：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
+// basalt dump llvm：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
 fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
     const r = build.build(a, file, .{ .release, .dump_ir = true, .quiet = false });
     defer build.free_result(a, r);
@@ -193,7 +193,7 @@ fn explain_cmd(a: mem.Allocator, code: []const u8) u8 {
     return 0;
 }
 
-// 工具链的各个路径（JSON，同 C++ 版的 basalt env、zig env；编辑器插件读它找 lldb 和格式化器）；路径用本机的分隔符
+// 工具链的各个路径（JSON；编辑器插件读它找 lldb 和格式化器）；路径用本机的分隔符
 fn env_cmd(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
@@ -316,7 +316,7 @@ const Cursor = struct {
 // build / run：编出来打出产物的路径；run 接着跑它、退出码照它的
 // build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
-    // bench：按 O2 编（同 C++ 版），跑 bench 块
+    // bench：按 O2 编，跑 bench 块
     var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null, .package_target = true };
     var pass: RawList([]const u8) = .{};
     defer pass.deinit(a);
@@ -326,7 +326,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     var minimize = false;
     var runner: RawList([]const u8) = .{}; // --runner=
     defer runner.deinit(a);
-    var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
+    var input: ?[]const u8 = null; // 文件和选项的先后随便
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const x = rest[i];
@@ -357,7 +357,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.objects_to = x["--objects=".len..];
         } else if (x.starts_with("--preload=")) { // 这个库放在链接输入的最前面、进程一起来先载它（编译器自己接 mimalloc）
             opts.preload = x["--preload=".len..];
-        } else if ((x == "--test" or x == "--tests") and what == "build") { // --tests 同 C++ 版的写法
+        } else if ((x == "--test" or x == "--tests") and what == "build") { // --test 的另一种写法
             opts.tests = true;
         } else if (x == "--format=json") { // 诊断一条一行 JSON；test / bench 的结果也是（交给测试程序）
             opts.json_diags = true;
@@ -383,7 +383,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.lld_only = true;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
-        } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法
+        } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --jobs= 的另一种写法
             opts.jobs = fmt.parse_int(u32, x[(x.index_of("=").! + 1) ..], 10) catch 0;
         } else if (x == "--profile") {
             opts.profile = true;
@@ -430,7 +430,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         log.err($"{what}: which file?");
         return 2;
     };
-    // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员（同 C++ 版）
+    // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员
     if (what == "test" or what == "check" or what == "build") {
         if (workspace.members(a, file)) |ms| {
             defer workspace.free(a, ms);

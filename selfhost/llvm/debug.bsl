@@ -1,5 +1,5 @@
 //*
-调试信息（照 C++ emit_ir.cpp 的“调试信息”一节）：Windows 出 CodeView、Linux 出 DWARF 5，位置都指向 .bsl。
+调试信息：Windows 出 CodeView、Linux 出 DWARF 5，位置都指向 .bsl。
 编译单元一个模块一个；函数一个 DISubprogram，参数、局部变量各一个变量（栈槽上 dbg_declare），块是词法块；
 贴进来的 fn 记成内联（作用域换成它自己的 DISubprogram、位置带 inlinedAt）；
 位置不在这一层的文件里的（调用方写的实参、插值的洞）记在内联栈里同一个文件的那一层。
@@ -220,7 +220,7 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
 }
 
-// lambda 抓到的外层变量在调试器里按原名看（同 C++ 版的 captured_vars）：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
+// lambda 抓到的外层变量在调试器里按原名看：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
 // #fn_box 的字段就是值就取字段的地址），变量记成“在这个地址指着的地方”——DWARF 是 DW_OP_deref，CodeView 是引用
 // （CodeView 对栈上的变量只认一层 deref 或一个偏移；老的调试器不认 S_DEFRANGE_REGISTER_REL_INDIR，引用谁都认）
 pub fn captured_vars(e: *Emitter, f: *hir.Function) void {

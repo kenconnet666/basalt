@@ -1,7 +1,7 @@
 //*
 C 的调用约定的分类（syntax.md 第 17 节）：extern / export 的函数、*fn 按 C 的约定传参，每个参数 / 返回值怎么传（Arg：直接 / 扩展 /
 按地址 / 不传，按什么样子 Coerce）。照 clang 的各 ABIInfo 用 basalt 写（X86_64ABIInfo、WinX86_64ABIInfo、AArch64、RISC-V / LoongArch、
-PPC64 ELFv2、SystemZ、MIPS N64、i386、ARM AAPCS），参考 Zig 的 x86_64/abi.zig。basalt 的类型照 C++ 的 cinterop/abi.cpp 对到 C：
+PPC64 ELFv2、SystemZ、MIPS N64、i386、ARM AAPCS），参考 Zig 的 x86_64/abi.zig。basalt 的类型对到 C：
 切片、接口值、Fn 是两个字段的结构体，?T 是 { T, u8 }、!T 是 { T, u16 }、联合是 { 标签, union { 各变体 } }；C 里没有的（数组当参数、
 bool 的向量、矩阵、不是 8 / 16 / 32 / 64 / 128 位的整数）给 null。
 

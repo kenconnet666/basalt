@@ -1,8 +1,7 @@
 //*
-类型（第十三批“自举”的 ③ 的检查器，第一块）：照 C++ 版的 compiler/sema/types.h / types.cpp 改写。结构上一样的类型只有一个对象
-（TypeTable 里驻留），比较就是比指针；结构体、枚举、联合按声明各是各的。名字（type_name 给报错、type_key 给符号）、
-布局（type_size / type_align / field_offset，照生成时的 LLVM 类型和 x86-64 的 DataLayout 算）都和 C++ 版一样。
-所有类型从 TypeTable 自己的 Arena 分配，表放掉时一起放。方法表、默认值这些指向 HIR 的东西等 HIR 移植过来再加（plan.md 的“自举”一行）。
+类型：结构上一样的类型只有一个对象（TypeTable 里驻留），比较就是比指针；结构体、枚举、联合按声明各是各的。
+名字（type_name 给报错、type_key 给符号）、布局（type_size / type_align / field_offset，照生成时的 LLVM 类型和 x86-64 的 DataLayout 算）。
+所有类型从 TypeTable 自己的 Arena 分配，表放掉时一起放。
 
     var tt = TypeTable.init(a);
     const s = tt.slice(tt.u8_t(), true);        // []const u8，再要一次还是同一个对象
@@ -52,7 +51,7 @@ pub const UnionVariant = struct {
 
 pub const NamedState = enum { unresolved, resolving, resolved };
 
-// 整数最宽多少位：LLVM 的上限 2^23（同 C++ 的 kMaxIntBits；用户 2026-12-12 定只做 LLVM 支持的、不做模拟）
+// 整数最宽多少位：LLVM 的上限 2^23（用户 2026-12-12 定只做 LLVM 支持的、不做模拟）
 pub const max_int_bits = 1 << 23;
 
 // 按声明各是各的类型（结构体、枚举、联合）共有的
@@ -66,7 +65,7 @@ pub const Named = struct {
     span: ast.Span = .{},
     name_span: ast.Span = .{},
     state: NamedState = .unresolved,
-    // 解析时填的（selfhost/front/sema/resolve.bsl）。C++ 版放在 Checker / World 的几张旁表里（type_env_、outer_types_、W.members、type_attrs_），
+    // 解析时填的（selfhost/front/sema/resolve.bsl）。
     // 这里跟着类型走（自己定的：查的时候不用再按类型找一遍）
     unit: u32 = 0, // 在哪个模块里声明（它的成员、方法在那个模块的检查器里解析）
     attrs: []ast.Attr = &.{}, // 声明上的属性（@flags、@align……）
@@ -430,7 +429,7 @@ pub const FixedInfo = struct { int: *Type, frac: u32 };
 pub const ErrorUnionInfo = struct { payload: *Type }; // !T：错误都是 anyerror
 pub const FnInfo = struct { params: []*Type, ret: *Type };
 
-// 类型的种类和内容：标签的名字同 C++ 的 TK（关键字的后面加 _）
+// 类型的种类和内容：标签的名字撞关键字的后面加 _
 pub const Data = union(enum) {
     void_,
     noreturn,
@@ -522,8 +521,6 @@ const VecKey = struct { elem: *Type, len: u32, rows: u32 };
 const GpuBufferKey = struct { elem: *Type, writable: bool, uniform: bool };
 @derive(.eq, .hash)
 const FixedKey = struct { int: *Type, frac: u32 };
-@derive(.eq, .hash)
-const PairKey = struct { a: *Type, b: *Type };
 
 pub const TypeTable = struct {
     arena: mem.Arena,
@@ -839,7 +836,7 @@ pub const TypeTable = struct {
     pub fn struct_field_t(self: *TypeTable) *Type {
         if (self.struct_field) |t| return t;
         const str = self.slice(self.u8_t(), true);
-        const none = mem.create(self.al(), hir.Expr); // .default 不写是“没有默认值”（同 C++：一个 anyval 的 undef）
+        const none = mem.create(self.al(), hir.Expr); // .default 不写是“没有默认值”（一个 anyval 的 undef）
         none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
         // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造类型时不用）
         const no_attrs = mem.create(self.al(), hir.Expr);
@@ -1077,7 +1074,7 @@ pub const TypeTable = struct {
         if (decimal_kind(name)) |k| return self.decimal_t(k);
         if (name == "usize") return self.int_t((self.layout.ptr * 8) as u32, false, true);
         if (name == "isize") return self.int_t((self.layout.ptr * 8) as u32, true, true);
-        // u1 … u8388608、i2 … i8388608 任意位宽（同 C++ 的 kMaxIntBits）
+        // u1 … u8388608、i2 … i8388608 任意位宽
         if (name.len >= 2 and (name[0] == 'u' or name[0] == 'i')) {
             if (name[1] == '0') return null;
             var bits: u32 = 0;
@@ -1101,13 +1098,6 @@ pub fn decimal_kind(name: []const u8) ?DecimalKind {
     if (name == "d256") return .d256;
     if (name == "d512") return .d512;
     return null;
-}
-
-// 位模式（生成、编译期求值看的样子）：整数、枚举的标签，十进制是同样宽的无符号整数；别的是 null
-pub fn bits_repr(tt: *TypeTable, t: *Type) ?*Type {
-    if (t.data == .decimal) return tt.int_t(t.data.decimal.bits(), false, false);
-    if (t.data == .fixed) return t.data.fixed.int;
-    return int_repr(t);
 }
 
 // f16 / bf16 / f32 / f64 / f80 / f128 这几个名字
@@ -1388,7 +1378,7 @@ fn field_comptime_only(t: *const Type) bool {
     };
 }
 
-// ---------------------------------------------------------------- 布局（同 C++ 的：照生成时的 LLVM 类型和 x86-64 的 DataLayout）
+// ---------------------------------------------------------------- 布局（照生成时的 LLVM 类型和 x86-64 的 DataLayout）
 
 // 整数在内存里：扩到整字节，LLVM 按不小于它的 2 的幂对齐（最多 16），大小取到对齐的倍数；33～64 位的按目标（i386 的 SysV 上 4）
 fn int_align(lay: *const platform.Layout, bits: u64) u64 {
@@ -1405,7 +1395,7 @@ fn round_up(v: u64, al: u64) u64 {
     return if (al > 0) num.next_multiple_of(v, al) else v; // 没有对齐（0）的原样
 }
 
-// 一个值在 GPU 缓冲里占多大、按多少对齐（rule：1 std430、2 std140、3 scalar；同 C++ 的 gpu_slot）
+// 一个值在 GPU 缓冲里占多大、按多少对齐（rule：1 std430、2 std140、3 scalar）
 pub const GpuSlot = struct { size: u64, align: u64 };
 
 pub fn gpu_slot(t: *const Type, rule: u8) GpuSlot {
@@ -1523,17 +1513,6 @@ pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: us
     return off;
 }
 
-// 带标签的联合里载荷从哪开始：标签后面按变体里最严的对齐（同 emit.union_type 的布局）
-pub fn union_payload_offset(lay: *const platform.Layout, t: *const Type) u64 {
-    const ut = t.data.union_;
-    var alignment: u64 = 1;
-    for v in ut.variants.items {
-        if (v.payload.data == .void_ or v.payload.data == .error_) continue;
-        alignment = #max(alignment, type_align(lay, v.payload));
-    }
-    return round_up(type_size(lay, ut.tag.!), alignment);
-}
-
 pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
     switch (t.data) {
         .bool_ => return 1,
@@ -1588,7 +1567,7 @@ test "整数范围：区分符号相反的同位模式，覆盖窄标签和大�
     try #expect(fits((1 as i512) << 510, tt.int_t(511, false, false)));
 }
 
-test "类型：结构一样的类型是同一个对象，名字照 basalt 的写法（C++ 的用例照搬，另加几种）" {
+test "类型：结构一样的类型是同一个对象，名字照 basalt 的写法" {
     const a = testing.allocator();
     var t = TypeTable.init(a);
     defer t.deinit();
@@ -1627,7 +1606,7 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup));
 }
 
-test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
+test "类型的布局（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
     const a = testing.allocator();
     var t = TypeTable.init(a);
     defer t.deinit();

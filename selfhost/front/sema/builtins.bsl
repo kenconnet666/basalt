@@ -1,5 +1,5 @@
 //*
-内建（syntax.md 第 11 节的表，同 C++ 的 check/meta.cpp、vectors.cpp）：常用的一组、原子和提示和类型自省、向量和矩阵。
+内建（syntax.md 第 11 节的表）：常用的一组、原子和提示和类型自省、向量和矩阵。
 *//
 
 import std.core.mem;
@@ -224,7 +224,7 @@ fn wrap_int(v: i512, t: *const Type) i512 {
     return r;
 }
 
-// 认的内建（# 后面的名字；LSP 的补全列它们），按 syntax.md 第 11 节的表（同 C++ 的 builtin_names）
+// 认的内建（# 后面的名字；LSP 的补全列它们），按 syntax.md 第 11 节的表
 pub const builtin_names = [_][]const u8{
     // 类型和编译期
     "TypeOf", "Item", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "is_anon", "elem", "fields", "field",
@@ -1324,7 +1324,7 @@ pub fn cpu_feature_bit(name: []const u8) ?u32 {
     return null;
 }
 
-// compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（LLVM 的 X86TargetParser.def，同 C++ 版）
+// compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（LLVM 的 X86TargetParser.def）
 const cpu_features = [_][]const u8{
     "cmov", "mmx", "popcnt", "sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "sse4a", "fma4", "xop", "fma", "avx512f", "bmi",
     "bmi2", "aes", "pclmul", "avx512vl", "avx512bw", "avx512dq", "avx512cd", "avx512vbmi", "avx512ifma", "avx512vpopcntdq", "avx512vbmi2", "gfni",

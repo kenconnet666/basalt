@@ -1,12 +1,10 @@
 //*
-声明的解析（第十三批“自举”的 ③ 的检查器，第四块）：名字的查找（build.md 第 1 节）、类型表达式、每个声明解析成什么——
+声明的解析：名字的查找（build.md 第 1 节）、类型表达式、每个声明解析成什么——
 类型（字段、枚举成员、联合变体、类型里的声明、方法和运算符的签名）、函数的签名、全局变量写了的类型、import 的别名指到的声明；
-泛型类型的实例。语义照 C++ 版的 compiler/sema/check/{module,resolve,types}.cpp，写法是自己定的（用户 2026-12-12：
-重写不必逐行照 C++，写得更优雅简洁）：
+泛型类型的实例。
 
-- 解析时“在哪”是显式传的 `Ctx`（哪个模块、哪个类型里、泛型实例的绑定、接口签名的 Self），C++ 版是 cur_struct_ / env_ /
-  self_type_ / iface_ctx_ 几个字段存了又恢复；
-- 类型的成员、方法、实例的绑定、套在谁里面跟着类型走（types.bsl 的 `Named`），C++ 版是 Checker / World 的几张旁表；
+- 解析时“在哪”是显式传的 `Ctx`（哪个模块、哪个类型里、泛型实例的绑定、接口签名的 Self）；
+- 类型的成员、方法、实例的绑定、套在谁里面跟着类型走（types.bsl 的 `Named`）；
 - 编译期的值是 hir.bsl 的 `Value`。
 
 类型里要编译期求值的（数组和 #Vector 的长度、#Int 的位数、泛型的值实参、类型函数、#TypeOf、编译期 if 选类型）：函数体里
@@ -2071,7 +2069,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         if (f.ty) |ft| {
             if (ft.data == .container_type) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
                 pt = new_named(x.c, ft, fmt.alloc_print(x.al(), $"{nd.display}.{f.name}"), f.span);
-                pt.named().!.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定（C++ 版没带）
+                pt.named().!.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定
                 pt.named().!.outer = t;
                 resolve_named(x.c, pt);
             } else {
@@ -2555,7 +2553,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
             ret = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result"), .{});
-            ret.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定（C++ 版没带）
+            ret.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定
             ret.named().!.outer = func.owner;
             resolve_named(x.c, ret);
         } else {
@@ -2656,7 +2654,7 @@ fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
     return s;
 }
 
-// 函数声明上的属性（同 C++ 的 fn_attrs）
+// 函数声明上的属性
 fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     var udas = List(*hir.Expr).init(x.al());
     for a in f.attrs {
@@ -2855,7 +2853,7 @@ pub fn push_size(t: *Type) ?u64 {
     return if (bits == 32 or bits == 64) (bits / 8) as u64 else null;
 }
 
-// 全局变量的属性（同 C++ 的 global_attrs）
+// 全局变量的属性
 fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     for a in v.attrs {
         if (a.name == "shared") { // @shared var tile: [64]f32;：GPU 的工作组共享内存

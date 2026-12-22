@@ -1,5 +1,5 @@
 //*
-basalt fuzz（同 C++ 版的 run_fuzz / minimize_corpus）：一个模糊测试块按 libFuzzer 的入口编出来（build.Options.fuzz：所有模块加 SanitizerCoverage
+basalt fuzz：一个模糊测试块按 libFuzzer 的入口编出来（build.Options.fuzz：所有模块加 SanitizerCoverage
 和 ASan，同 clang 的 -fsanitize=fuzzer,address），交给 libFuzzer 跑；语料在模糊测试块所在的包的 fuzz/<名字>/。
 
   - run：libFuzzer 跑这份语料（新找到的输入放进去）；出事的输入（artifact）拷进语料，basalt test 拿它跑到修好为止；

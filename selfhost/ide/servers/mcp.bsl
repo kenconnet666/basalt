@@ -1,15 +1,14 @@
 //*
 给 AI 代理的工具：MCP 服务器（basalt mcp）和同样的命令行（basalt def / refs / types / symbols / rename / actions / complete，见文件末尾的 cli；
 用户 2026-12-14 要的：编辑、重构、类型、LSP 这些也有命令行，代理直接调）。两边是同一套实现：类型化的实参进、一行一行的文字出。
-工具的名字、描述、参数照 C++ 版的 compiler/daemon/mcp.cpp（tool_list 是从它的 tools/list 生成的；actions、complete 是后加的），
-输出也一样（对照过：同样的调用两边回的文字一样；不一样的只有 run，见下）。
+工具的名字、描述、参数在 tool_list。
 - check / definition / references / symbols / types / rename 查 basalt 写的分析（analysis.bsl、queries.bsl），排成一行一条的文字
-  （行从 1 数、列按码点数，同 C++ 版）；actions 列出一段上的快速修复和重构（同编辑器的灯泡）、apply 给编号就套上写回，complete 是光标处的补全；
+  （行从 1 数、列按码点数）；actions 列出一段上的快速修复和重构（同编辑器的灯泡）、apply 给编号就套上写回，complete 是光标处的补全；
 - build / run / test / explain / format / fix 起这个程序自己（basalt 的同名命令），输出一行一行收（限时 120 s：编译加运行，
-  到时间连它起的进程一起结束；C++ 版在进程里编、只给运行限时 30 s，标准输出和标准错误交错在一起——run 的描述照这里的实际写了）。
+  到时间连它起的进程一起结束）。
 - debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop：basalt 自己的调试器（mcp_debug.bsl，会话在专用线程里）；
 - check / symbols 收 files 一次几个文件，definition / references 收 at 一次答同一个文件里的几个位置（只分析一次）。
-输出同 C++ 版：最多 200 行、24 KiB，多的说一声还有几行；出错的那一行加上去、结果标成 isError。
+输出最多 200 行、24 KiB，多的说一声还有几行；出错的那一行加上去、结果标成 isError。
 文件相对服务器的当前目录也行；显示时在当前目录下面的写成相对的。一次调用分析一次（以磁盘上的为准）；调用并发地来，各分析各的。
 *//
 
@@ -189,7 +188,7 @@ pub const Tools = struct {
             out.add($"{self.where(a, an, decl)}: {detail}");
             out.add($"    {trimmed_line(an, decl)}");
             var rest = queries.doc_of(an, a, decl, if (r != null) r.kind else .function, o.text[b..e]).trim_end();
-            while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
+            while (rest.len > 0) { // 文档的每一行（去掉末尾的空白再按 \n 分）
                 const cut_at = rest.index_of("\n") ?? rest.len;
                 out.add($"    | {rest[0..cut_at]}");
                 rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
@@ -491,7 +490,7 @@ pub const Tools = struct {
             }
             argv.push(if (n == "format") "fmt" else n);
             if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push("--check");
-            argv.push(self.shown(a, file)); // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
+            argv.push(self.shown(a, file)); // 在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
             if (args.release and n != "format" and n != "fix") argv.push("--release");
             var extra = List([]const u8).init(a);
             if (n == "run") {
@@ -551,7 +550,7 @@ pub const Tools = struct {
         return .{ .path, .text, .lines, .an, .unit };
     }
 
-    // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错（同 C++ 版的说法）、给 null
+    // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错、给 null
     fn name_or_fail(self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64) ?u32 {
         if (line < 1 or line > (o.lines.count() as i64) or name.len == 0) {
             out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
@@ -617,7 +616,7 @@ const Opened = struct {
     }
 };
 
-// 一行一行攒的输出（从调用的 arena 分配）；同 C++ 版：最多 200 行、24 KiB，多的只数着，最后说一声
+// 一行一行攒的输出（从调用的 arena 分配）：最多 200 行、24 KiB，多的只数着，最后说一声
 const Lines = struct {
     a: mem.Allocator,
     buf: RawList(u8) = .{},
@@ -674,7 +673,7 @@ const Lines = struct {
     }
 };
 
-// 一行上的名字并成 "a; b"，同一个只一次（同 C++ 版：空的也算见过、不加分隔）
+// 一行上的名字并成 "a; b"，同一个只一次（空的也算见过、不加分隔）
 const Joined = struct {
     a: mem.Allocator,
     seen: RawList([]const u8) = .{},
@@ -720,13 +719,6 @@ pub const instructions =
 
 const FileArgs = struct {
     file: []const u8,
-};
-
-const NameArgs = struct {
-    file: []const u8,
-    line: i64,
-    name: []const u8,
-    column: ?i64 = null,
 };
 
 // check / symbols：一个文件或几个
@@ -855,7 +847,7 @@ const RunArgs = struct {
     filter: ?json.Value = null,
 };
 
-// 照 C++ 版的 tools/list 生成（描述、JSON Schema 一字不差；run 的描述照这里的实际）
+// tools/list 的回答：描述、参数的 JSON Schema
 const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "search", .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.", .input_schema = .{ .text =
         \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched)","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["file","query"],"type":"object"}
@@ -931,7 +923,7 @@ const tool_list = [_]mcp.protocol.Tool{
 // ---------------------------------------------------------------- 小工具
 
 // 文字里第 line 行（从 1 数）上叫 name 的那个名字（整个词）的字节偏移；
-// 给了 column（从 1 数、按码点，同 C++ 版）时挑离它最近的
+// 给了 column（从 1 数、按码点）时挑离它最近的
 fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32 {
     const l = ix.line_text(line);
     var best: ?usize = null;
@@ -1177,7 +1169,7 @@ const Seen = struct {
     result: ?json.Value = null,
 };
 
-test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 查分析（输出同 C++ 版），explain 起 basalt" {
+test "MCP 服务器：check / definition / references / symbols / types / rename 查分析，explain 起 basalt" {
     const a = testing.allocator();
     var tools = try Tools.init(io.blocking(), a);
     defer tools.deinit();

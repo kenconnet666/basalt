@@ -36,7 +36,7 @@ pub fn is_absolute(p: []const u8) bool {
     return windows and p.len >= 3 and p[1] == ':' and is_sep(p[2]);
 }
 
-// 最后一个分隔符前面的（同 C++ 的 path::parent_path；根留着分隔符）；没有分隔符是空的
+// 最后一个分隔符前面的（根留着分隔符）；没有分隔符是空的
 pub fn parent(p: []const u8) []const u8 {
     var i = p.len;
     while (i > 0 and !is_sep(p[i - 1])) i -= 1;

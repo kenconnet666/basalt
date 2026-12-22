@@ -1,10 +1,8 @@
 //*
-检查器共用的部分（第十三批“自举”的 ③，照 C++ 版的 compiler/sema/check/checker.h 和 check.h）：整个程序的状态（`World`：
-装好的模块、类型表、诊断、`@allow` 管的范围）、每个模块一个的检查器（`Checker`：符号表、`import x.*`、顶层的 comptime 块和测试块）、
-符号、诊断和警告的种类。
+检查器共用的部分：整个程序的状态（`World`：装好的模块、类型表、诊断、`@allow` 管的范围）、每个模块一个的检查器（`Checker`：符号表、
+`import x.*`、顶层的 comptime 块和测试块）、符号、诊断和警告的种类。
 
-查的各步写在这个文件夹的别的文件里，都是收 `*Checker` 的函数（自己定的：basalt 的方法要写在类型的声明里，一个类型拆不到几个文件；
-C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹里各文件的函数，名字照 C++ 的方法名）。
+查的各步写在这个文件夹的别的文件里，都是收 `*Checker` 的函数（自己定的：basalt 的方法要写在类型的声明里，一个类型拆不到几个文件）。
 *//
 
 import std.core.mem;
@@ -24,7 +22,7 @@ pub const no_unit = load.no_unit;
 
 pub const Severity = enum { error_, warning, note, hint };
 
-// 位置：哪个模块（一个模块一个文件，同 C++ 的 Span 里的文件）、字节范围
+// 位置：哪个模块（一个模块一个文件）、字节范围
 pub const Span = struct {
     unit: u32 = no_unit,
     begin: u32 = 0,
@@ -45,7 +43,7 @@ pub const Edit = struct {
     text: []const u8,
 };
 
-// 诊断带的改法（同 C++ 的 Fix；basalt fix 改进文件、编辑器的代码动作）：只给改了不会变意思的
+// 诊断带的改法（basalt fix 改进文件、编辑器的代码动作）：只给改了不会变意思的
 pub const Fix = struct {
     title: []const u8,
     edits: []const Edit,
@@ -60,7 +58,7 @@ pub const Diag = struct {
     fixes: RawList(Fix) = .{},
 };
 
-// 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类，同 C++ 的 kWarningKinds / kWarningCodes
+// 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
 pub const warning_kinds = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
 
 const CodeKind = struct {
@@ -86,7 +84,7 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
     return null;
 }
 
-// 编译器认的属性（同 C++ 的 attribute_names）
+// 编译器认的属性
 pub const attribute_names = [_][]const u8{
     "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
     "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "vertex", "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
@@ -105,7 +103,7 @@ pub fn kind_index(name: []const u8) ?u32 {
 pub const SymbolKind = enum { type, fn_, global, builtin_module, module, alias, ctor };
 pub const SymbolState = enum { unresolved, resolving, done };
 
-// 模块里的一个名字（同 C++ 的 Symbol）：声明、import 绑的模块或别名、builtin
+// 模块里的一个名字：声明、import 绑的模块或别名、builtin
 pub const Symbol = struct {
     name: []const u8,
     kind: SymbolKind,
@@ -146,7 +144,7 @@ pub const Allow = struct {
 pub const Options = struct {
     tests: bool = false, // 测试构建：test 块、test const / test fn 才有
     release: bool = false, // builtin.mode：发布档
-    sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
+    sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread
     profile: bool = false, // builtin.profile：带剖析
     hot: bool = false, // builtin.hot：basalt run --hot 的开发档（运行时起热重载的线程）
     counters: bool = false, // builtin.counters：编进了 LLVM 的计数（--coverage、--pgo-gen；运行时结束前写出计数）
@@ -277,11 +275,11 @@ fn drain(w: *World) void {
 
 // ---------------------------------------------------------------- 检查器
 
-// 一个模块的检查器（同 C++ 的 Checker）
+// 一个模块的检查器
 pub const Checker = struct {
     w: *World,
     unit: u32,
-    symbols: RawList(Symbol) = .{}, // 收的先后（同 C++ 的 order_）
+    symbols: RawList(Symbol) = .{}, // 收的先后
     syms: HashMap([]const u8, u32) = .{}, // 这个模块的声明和 import → symbols 的下标
     auto_syms: HashMap([]const u8, u32) = .{}, // index.bsl 的 auto import → symbols 的下标
     globs: RawList(Glob) = .{},
@@ -363,7 +361,7 @@ pub const Checker = struct {
         self.w.fix(title, &.{.{ .span, .text }});
     }
 
-    // ---- 改法用的位置（同 C++ 版）
+    // ---- 改法用的位置
 
     // 位置的源码（哪个模块的都行）
     pub fn span_text(self: *const Checker, s: Span) []const u8 {
@@ -416,7 +414,7 @@ pub const Checker = struct {
 // 类型里的一个 comptime { … }，和它在那个类型里是第几个（符号名用）
 pub const TypeBlock = struct { ty: *Type, node: *ast.Node, index: usize };
 
-// 整个程序（同 C++ 的 World）：都从 a 分配（调用方给 Arena，检查完一起放）
+// 整个程序：都从 a 分配（调用方给 Arena，检查完一起放）
 pub const World = struct {
     a: mem.Allocator,
     prog: *load.Program,
@@ -429,7 +427,7 @@ pub const World = struct {
     functions: RawList(*hir.Function) = .{}, // 要生成的函数（定了签名的）
     globals: RawList(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
-    error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（numbered_errors；同 C++ 的 W.errors）
+    error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（numbered_errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
@@ -475,7 +473,7 @@ pub const World = struct {
         _ = self.error_names.put(self.a, name);
     }
 
-    // 按编号排的错误名：用到的名字排好序从 1 起（[0] 空着，0 是没错；同 C++ 的 Program::error_code）。两个后端生成时各取一份
+    // 按编号排的错误名：用到的名字排好序从 1 起（[0] 空着，0 是没错）。两个后端生成时各取一份
     pub fn numbered_errors(self: *const World, a: mem.Allocator) [][]const u8 {
         var names = RawList([]const u8){};
         defer names.deinit(a);
@@ -510,7 +508,7 @@ pub const World = struct {
         self.diags.items[i].notes.push(self.a, .{ .span, .message });
     }
 
-    // 查完：警告按它所在的包调（同 C++ 的驱动，build.md 第 4.5 节）——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
+    // 查完：警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn adjust_warnings(self: *World) void {
         var kept: RawList(Diag) = .{};
         for d in self.diags.items {
@@ -533,7 +531,7 @@ pub const World = struct {
         self.diags = kept;
     }
 
-    // 试着做一件事前记下诊断的位置，不行时退回去（同 C++ 的 D.count() / D.truncate()）
+    // 试着做一件事前记下诊断的位置，不行时退回去
     pub const Mark = struct { diags: usize, errors: u32 };
 
     // LSP 的分析被取消了（Options.cancel）：结果不全，不能用

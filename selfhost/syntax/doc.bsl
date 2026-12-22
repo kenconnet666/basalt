@@ -1,19 +1,17 @@
 //*
-文档注释（第十三批“自举”的 ③：语法这一层的最后一块）：照 C++ 版的 compiler/syntax/doc.cpp 改写，写法见 doc.h——
+文档注释：
 贴在声明上面的一段注释（一串整行的 //，或者 //* … *// 的块；中间可以隔着属性行，隔了空行就不是）就是它的文档，
 文件第一行代码之前最后一段没贴着声明的是模块的说明；正文是 Markdown，第一段是概要，
 行首的 @param / @return / @error / @example / @see 是块标签（像拼错了的也当标签，检查器报 S108）。
-包里的测试把仓库里每个 .bsl 两边都取一遍、逐行比到全一样（C 接口的 bs_docs 给 C++ 版的）。字符串都从给的分配器分配（用 Arena）。
+字符串都从给的分配器分配（用 Arena）。
 *//
 
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{LineIndex};
 import std.core.collections.{List, RawList};
-import .lexer.{Diags, block_mark, block_comment_end};
-import .ast.{Span, Node, FnDecl, FieldDecl};
-import .ast;
-import .parser;
+import .lexer.{block_mark, block_comment_end};
+import .ast.{Span, FnDecl};
 
 pub const DocTag = struct {
     tag: []const u8, // param / return / error / example / see / deprecated，别的是拼错了的
@@ -475,107 +473,6 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
     return s.to_owned_slice(a);
 }
 
-// ---------------------------------------------------------------- 转储
-
-fn dump_doc(a: mem.Allocator, out: *RawList(u8), d: ?DocComment) void {
-    const doc = d;
-    if (doc == null) {
-        out.append_slice(a, "  none\n");
-        return;
-    }
-    out.append_slice(a, "  span ");
-    ast.put_span(a, out, doc.span);
-    out.append_slice(a, "\n  summary ");
-    ast.quote(a, out, doc.summary);
-    out.append_slice(a, "\n  body ");
-    ast.quote(a, out, doc.body);
-    out.append_slice(a, "\n");
-    for t in doc.tags {
-        out.append_slice(a, "  tag ");
-        ast.quote(a, out, t.tag);
-        out.append_slice(a, " ");
-        ast.quote(a, out, t.name);
-        out.append_slice(a, " ");
-        ast.quote(a, out, t.text);
-        out.append_slice(a, " ");
-        ast.put_span(a, out, t.span);
-        out.append_slice(a, "\n");
-    }
-    out.append_slice(a, "  markdown ");
-    ast.quote(a, out, doc.markdown(a));
-    out.append_slice(a, "\n");
-}
-
-// “种类 名字 起”一行
-fn head(a: mem.Allocator, out: *RawList(u8), what: []const u8, name: []const u8, begin: u32) void {
-    out.append_slice(a, what);
-    out.append_slice(a, " ");
-    ast.quote(a, out, name);
-    var buf: [16]u8 = undefined;
-    var n: usize = 0;
-    var x = begin;
-    while (true) {
-        buf[15 - n] = #trunc(u8, '0' + x % 10);
-        n += 1;
-        x /= 10;
-        if (x == 0) break;
-    }
-    out.append_slice(a, " ");
-    out.append_slice(a, buf[16 - n ..]);
-    out.append_slice(a, "\n");
-}
-
-fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *RawList(u8), fs: []FieldDecl) void {
-    for fd in fs {
-        head(a, out, "field", fd.name, fd.span.begin);
-        dump_doc(a, out, doc_before(a, f, fd.span.begin));
-    }
-}
-
-// 同 C 接口的 bs_docs：模块的说明，每个函数、变量、字段、接口的关联类型的文档，函数另带签名；结果从 a 分配
-pub fn dump(a: mem.Allocator, text: []const u8) []u8 {
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator(); // 树、文档、转储都在这里，最后拷一份给 a
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const m = parser.parse(al, text, &diags);
-    const f = LineIndex.init(al, text);
-    var out: RawList(u8) = .{};
-    defer out.deinit(al);
-    out.append_slice(al, "module\n");
-    dump_doc(al, &out, module_doc(al, &f));
-    var nodes: RawList(*Node) = .{};
-    defer nodes.deinit(al);
-    for d in m.decls { (ast.walk(al, d, &nodes)); }
-    for n in nodes.items {
-        switch (n.data) {
-            .fn_decl => |fd| {
-                head(al, &out, "fn", fd.name, n.span.begin);
-                dump_doc(al, &out, doc_before(al, &f, n.span.begin));
-                var ps: RawList([2]u32) = .{};
-                const sig = fn_signature(al, text, fd, &ps);
-                out.append_slice(al, "  signature ");
-                ast.quote(al, &out, sig);
-                for p in ps.items {
-                    out.append_slice(al, " ");
-                    ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] });
-                }
-                out.append_slice(al, "\n");
-                ps.deinit(al);
-            },
-            .var_decl => |vd| {
-                head(al, &out, "var", vd.name, n.span.begin);
-                dump_doc(al, &out, doc_before(al, &f, n.span.begin));
-            },
-            .container_type => |c| (field_docs(al, &f, &out, c.fields)),
-            .interface_type => |i| (field_docs(al, &f, &out, i.assoc)),
-            else => {},
-        }
-    }
-    return mem.dupe(a, u8, out.items);
-}
-
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
@@ -584,7 +481,7 @@ fn find(text: []const u8, what: []const u8) u32 {
     return (text.index_of(what) ?? unreachable) as u32;
 }
 
-test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的（C++ 的用例照搬）" {
+test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -617,7 +514,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     try #expect(sd.summary == "开始一个事务" and sd.body == "第二段");
 }
 
-test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段（C++ 的用例照搬）" {
+test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();

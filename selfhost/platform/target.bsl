@@ -370,21 +370,6 @@ pub const Target = struct {
         return self.is_wasm() or (self.os == .linux and (self.soft_f16() or self.arch == .riscv64));
     }
 
-    // 给人看的系统名（报错里用）
-    pub fn os_label(self: Target) []const u8 {
-        return switch (self.os) {
-            .windows => "Windows",
-            .linux => "Linux",
-            .macos => "macOS",
-            .android => "Android",
-            .wasi => "WASI",
-            .vulkan => "Vulkan",
-            .amdhsa => "AMD HSA",
-            .webgpu => "WebGPU",
-            .none => "bare metal",
-        };
-    }
-
     pub fn exe_suffix(self: Target) []const u8 {
         return switch (self.os) {
             .windows => ".exe",

@@ -143,13 +143,11 @@ const Cursor = struct {
 
 const tag_formal_parameter: u64 = 0x05;
 const tag_variable: u64 = 0x34;
-const tag_label: u64 = 0x0a;
 const tag_lexical_block: u64 = 0x0b;
 const tag_compile_unit: u64 = 0x11;
 const tag_inlined_subroutine: u64 = 0x1d;
 const tag_subprogram: u64 = 0x2e;
 
-const at_sibling: u64 = 0x01;
 const at_name: u64 = 0x03;
 const at_location: u64 = 0x02;
 const at_frame_base: u64 = 0x40;
@@ -165,7 +163,6 @@ const at_low_pc: u64 = 0x11;
 const at_high_pc: u64 = 0x12;
 const at_comp_dir: u64 = 0x1b;
 const at_abstract_origin: u64 = 0x31;
-const at_call_column: u64 = 0x57;
 const at_call_file: u64 = 0x58;
 const at_call_line: u64 = 0x59;
 const at_linkage_name: u64 = 0x6e;

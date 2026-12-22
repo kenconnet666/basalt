@@ -1,5 +1,5 @@
 //*
-HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写，不逐行照搬）。LLVM 经它的 C 接口：llvm.bsl 是 tools/gen/llvm_c.py
+HIR → LLVM IR。LLVM 经它的 C 接口：llvm.bsl 是 tools/gen/llvm_c.py
 照 SDK 的头文件生成的绑定，运行时从库里按名字取函数（同下面载 basalt.dll 的 Ext）。
 
 照 clang -O0 的样子生成（docs/llvm.md 第 7 节）：局部变量都在入口块的栈槽里（SROA / mem2reg 收拾），不造聚合类型的值（结构体、数组按地址处理，
@@ -8,7 +8,7 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 结构体，放在内存里的写进调用方给的 sret。debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic。
 
 这个文件：载库、Emitter（类型、常量和全局变量、栈槽和读写、函数）；函数体在 body.bsl，运算的辅助在 ops.bsl。
-还没移植的写法（C 的调用约定、调试信息、协程、内建、覆盖率……）记进 Emitter.unsupported，生成照常往下走（docs/plan.md 的自举一行）。
+生成不了的写法记进 Emitter.unsupported，生成照常往下走，最后报错。
 
     var e = Emitter.init(api, a, &world, module, data_layout, .{});
     e.emit_unit(0); // 模块 0 的函数和全局变量；用到的别的模块的只声明
@@ -226,7 +226,7 @@ pub const Emitter = struct {
     error_list: [][]const u8 = &.{}, // 按编号排的错误名（[0] 是空的）
     lines: HashMap(u32, LineIndex) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
-    unsupported: RawList([]const u8) = .{}, // 碰到的还没移植的写法
+    unsupported: RawList([]const u8) = .{}, // 碰到的生成不了的写法
     off_target: RawList([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
@@ -292,7 +292,7 @@ pub const Emitter = struct {
         debug.finish(self);
     }
 
-    // 指令集标在模块里每个定义上（同 clang 的 -march、C++ 版）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2——
+    // 指令集标在模块里每个定义上（同 clang 的 -march）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2——
     // 漏标的函数（C 的 main、测试 / 模糊测试的入口、转接函数）按 SSE 传 <16 x float> 这类参数，和按 AVX2 收的一边对不上（2026-12-12 run/math 的崩溃）
     // riscv64、loongarch64 另外标 target-features（CPU 本身不带全：RV64GC / LA64 加上 @target 的）和模块的 target-abi（lp64d）：
     // 同 clang，ThinLTO 在 lld 里生成时只看它们，漏了就按软浮点出、lld 不链浮点 ABI 不一样的目标文件（2026-12-13 移植 riscv64）
@@ -361,7 +361,7 @@ pub const Emitter = struct {
             }
             if (f.stage != 0) self.shader_entry(f);
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
-                if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
+                if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("the signature of an export fn can't be written in C");
             }
         }
     }
@@ -517,7 +517,7 @@ pub const Emitter = struct {
         self.func = saved;
     }
 
-    // 还没移植的写法：记下来（生成照常往下走，产物不能用）
+    // 生成不了的写法：记下来（生成照常往下走，产物不能用）
     pub fn todo(self: *Emitter, what: []const u8) void {
         if (!self.unsupported.items.contains(what)) self.unsupported.push(self.a, what);
     }
@@ -604,14 +604,6 @@ pub const Emitter = struct {
 
     pub fn void_t(self: *Emitter) *llvm.Type {
         return self.api.void_type_in_context(self.ctx);
-    }
-
-    // 常量的整数表示：整数、枚举的标签、packed struct 底下的整数
-    pub fn const_repr(t: *Type) types.IntInfo {
-        return switch (t.data) {
-            .struct_ => |s| s.backing.!.data.int,
-            else => types.int_repr(t).!.data.int,
-        };
     }
 
     // 值的类型（标量）：iN、i1、float、ptr
@@ -1192,7 +1184,7 @@ pub const Emitter = struct {
         return self.w.prog.corpus_dir(self.names.allocator(), unit, name);
     }
 
-    // basalt fuzz：没有 main（libFuzzer 自己带），生成它要的两个函数（同 C++ 版）——
+    // basalt fuzz：没有 main（libFuzzer 自己带），生成它要的两个函数——
     //   int LLVMFuzzerInitialize(int *argc, char ***argv)：运行时初始化
     //   int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)：调这个模糊测试块（返回了错误、漏了内存在运行时里按崩溃算）
     fn fuzz_main(self: *Emitter, block: *hir.Function) void {
@@ -1711,9 +1703,9 @@ pub const Emitter = struct {
         self.api.add_call_site_attribute(call, 1, self.type_attr("sret", self.mem_type(ret)));
     }
 
-    // basalt 之间的调用约定给优化器的保证（同 C++ 版）：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；
+    // basalt 之间的调用约定给优化器的保证：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；
     // 传地址的结构体等是调用方拷的一份——只读、不重叠、不被存起来
-    // on_call：标在调用上（同 C++ 版直接调用时带上函数的属性表；优化器有的地方只看调用上的）
+    // on_call：标在调用上（优化器有的地方只看调用上的）
     pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, callee: *const hir.Function, sret: bool, first: []const u32) void {
         const ft = callee.ty.!.data.function;
         const put: Fn(u32, *llvm.Attribute) void = |at, attr| => if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
@@ -1822,7 +1814,7 @@ pub const Emitter = struct {
         const pass = self.new_block("check.ok");
         const bad = self.new_block("check.fail");
         const br = self.api.build_cond_br(self.b, ok, pass, bad);
-        self.branch_weights(br, &.{ (1 << 20) - 1, 1 }); // 同 C++ 版的 createLikelyBranchWeights：检查几乎总是过
+        self.branch_weights(br, &.{ (1 << 20) - 1, 1 }); // 检查几乎总是过
         self.at_end(bad);
         fail();
         _ = self.api.build_unreachable(self.b);
@@ -1924,7 +1916,7 @@ pub const Emitter = struct {
                 self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l });
                 return self.fns.get_ptr(f).!;
             }
-            self.todo("extern fn 的签名 C 里写不出来");
+            self.todo("the signature of an extern fn can't be written in C");
         }
         var sret = false;
         var first: RawList(u32) = .{};
@@ -2321,7 +2313,7 @@ const TestJit = struct {
     }
 
     // 编译临时源码和依赖，交给 LLJIT，返回入口函数地址。
-    // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
+    // 查出错、碰到生成不了的写法、IR 校验不过的，打出原因、返回错误
     fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) !u64 {
         const api = &self.l.api;
         var cs = try Case.open(a, name, src, self.tests);
@@ -2602,7 +2594,7 @@ test "生成：向量（运算、比较、读写、shuffle、归约、掩码、g
     try #expect(f(2.0) == 700000 + 40000 + 1200 + 130 + 13);
 }
 
-// C 的调用约定的测试：宿主这边（C++ 版编的，传法是 clang 算的）的函数和生成的代码互相调
+// C 的调用约定的测试：宿主这边（种子编的，传法照 clang）的函数和生成的代码互相调
 const Pair = struct { a: i32, b: i32 }; // 8 字节：Win64 按 i64、SysV 按 i64
 const Big = struct { x: i64, y: i64, z: i64 }; // 24 字节：Win64 传地址、SysV 按值压栈
 const Mix = struct { f: f32, d: f64 }; // SysV：{ float, double }
@@ -3064,7 +3056,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("!DISubprogram(name: \"dbg_main.dbg_main\"") != null or ir.index_of("!DISubprogram(name: \"dbg_main") != null);
     try #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null);
     try #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null);
-    try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名（同 C++）
+    try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名
     try #expect(ir.index_of("!DISubprogram(name: \"twice(") != null); // 按回调参数特化的函数保留调用处的内联位置
     try #expect(ir.index_of("inlinedAt:") != null);
 }
@@ -3360,7 +3352,7 @@ test "生成：测试构建的入口（测试表、bs_test_main）" {
     try #expect(ir.index_of("@bs_expect_str(") != null); // #expect 的两边：字符串
 }
 
-// GPU 布局（std430）：Vec3 只占 12 字节、后面的 f32 接上，Vec2 按 8 字节对齐；宿主这边（C++ 版编的）同样的结构体当对照
+// GPU 布局（std430）：Vec3 只占 12 字节、后面的 f32 接上，Vec2 按 8 字节对齐；宿主这边（种子编的）同样的结构体当对照
 @layout(.std430)
 const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 

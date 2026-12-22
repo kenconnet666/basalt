@@ -1,7 +1,7 @@
 //*
 basalt explain <编号>（build.md 第 4.5 节）：每个报错编号的详细说明和例子。文本在旁边的 explain.txt（#embed_file 编进来），
 一条从 "@@ 编号" 那行起、到下一条为止；警告的说明后面接上就地消掉、按包改级别的写法。编号不复用：加了新编号就在 explain.txt 加一条
-（这里的测试查：selfhost 的源码里出现的编号都有）。C++ 版的 explain.cpp 是同一份文本（它冻结了，新编号只加在这里）。
+（这里的测试查：selfhost 的源码里出现的编号都有）。
 
     const text = explain.explain(a, "S021") ?? …;   // 不分大小写
 *//

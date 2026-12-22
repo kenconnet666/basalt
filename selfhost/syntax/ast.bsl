@@ -1,10 +1,8 @@
 //*
-语法树（第十三批“自举”的 ③ 的第二步：用 basalt 写的语法分析 parser.bsl 出它）：照 C++ 版的 compiler/syntax/ast.h。
-节点是一个带标签的联合（标签的名字同 C++ 的 NK），子节点是指针；整棵树、解过转义的字符串、数组都从一个 Arena 分配，
-文件改了整块扔（同 C++ 的 AstArena）。名字是指向源码的切片。
+语法树（语法分析 parser.bsl 出它）：节点是一个带标签的联合，子节点是指针；整棵树、解过转义的字符串、数组都从一个 Arena 分配，
+文件改了整块扔。名字是指向源码的切片。
 
-dump 照 C++ 的 dump_ast（compiler/syntax/ast.cpp）一字不差地转储：一行一个节点“角色 种类 起-止 字段……”、子节点缩进两格，
-最后一行是上下文关键字的位置；包里的测试拿它和 C 接口的 bs_parse 逐行对照。
+dump：一行一个节点“角色 种类 起-止 字段……”、子节点缩进两格，最后一行是上下文关键字的位置（basalt dump ast）。
 *//
 
 import std.core.mem;
@@ -237,7 +235,7 @@ pub const Import = struct {
     alias_span: Span = .{},
 };
 
-// 节点的种类和内容：标签的名字同 C++ 的 NK（转储用 #tag_name）
+// 节点的种类和内容：转储用标签的名字（#tag_name）
 pub const Data = union(enum) {
     ident: []const u8,
     int_lit: []const u8, // 原样（带 _ 和前缀）
@@ -330,7 +328,7 @@ pub const Module = struct {
 
 // ---------------------------------------------------------------- 遍历
 
-// 一个节点的直接子节点按写的先后放进 out（同 C++ 的 for_each_child：捕获、名字不算节点；表测试的体是表的 for 的体）
+// 一个节点的直接子节点按写的先后放进 out（捕获、名字不算节点；表测试的体是表的 for 的体）
 pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
@@ -493,7 +491,7 @@ fn field_children(a: mem.Allocator, out: *RawList(*Node), list: []FieldDecl) voi
     }
 }
 
-// 先序遍历整棵子树（含 n 自己），一个个放进 out（同 C++ 的 walk 的先后）
+// 先序遍历整棵子树（含 n 自己），一个个放进 out
 pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
     var stack: RawList(*Node) = .{};
     defer stack.deinit(a);
@@ -516,7 +514,7 @@ pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
 
 // ---------------------------------------------------------------- 转储
 
-// 一行一个节点：缩进、角色、内容；字段的先后、写法同 C++ 的 Dumper（compiler/syntax/ast.cpp）
+// 一行一个节点：缩进、角色、内容
 const Dumper = struct {
     a: mem.Allocator,
     out: *RawList(u8),
@@ -924,7 +922,7 @@ const Dumper = struct {
                 self.opt(c, "value", x.value);
             },
             .ptr_type => |x| {
-                // 旗标之间一个空格，第一个前面也是一个（同 C++ 的 flags(…).substr(1) 再接在空格后面）
+                // 旗标之间一个空格，第一个前面也是一个
                 self.flag(x.is_const, "const");
                 self.flag(x.is_volatile, "volatile");
                 self.flag(x.many, "many");

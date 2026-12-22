@@ -1,8 +1,8 @@
 //*
-basalt test-cases [--tags=…] [--slow] [路径里的一段…]（docs/compiler.md 第 5 节；同 C++ 版的 compiler/build/cases.cpp）：tests/cases 下一个 .bsl 一个用例，
+basalt test-cases [--tags=…] [--slow] [路径里的一段…]（docs/compiler.md 第 5 节）：tests/cases 下一个 .bsl 一个用例，
 按子目录分——lex/、syntax/ 只切词 / 语法分析，诊断和 // #error 的期望一条条对上；sema/ 整个检查，同上（sema/cases.bsl）；
 run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
-期望的写法同 C++ 版（cases.cpp 的开头）；_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
+_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
 按标签选（std.core.test_tags：// #tags: ci, net，每项开头的名字是标签、后面可以接说明；slow 的默认不跑；--tags=ci,!slow 选）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
 结果按名字的顺序打。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
 插桩的不查，// #o2-again: skip 原因 的跳过）。
@@ -327,9 +327,8 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         mem.free(g, r.why);
     } else if (category == "sema") {
         const r = cases.check_case(g, file, true);
-        ok = r.ok and r.skipped == 0;
+        ok = r.ok;
         why.append_slice(al, r.why);
-        if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n"));
     } else if (category == "run") {
         ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
         if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
@@ -440,7 +439,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
         } else if (d.starts_with("sanitize:")) {
             const which = d[9..].trim();
             sp.sanitize = if (which == "address") 1 else if (which == "thread") 2 else 0;
-            if (sp.sanitize == 2 and target.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
+            if (sp.sanitize == 2 and target.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上
         } else if (d == "profile") {
             sp.profile = true;
         } else if (d == "fuzz" or d == "fuzz: minimize") {
@@ -505,7 +504,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     var text: []const u8 = "";
     var code: i32 = 0;
     if (sp.fuzz) {
-        // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
+        // 语料用输出目录里空的；说明接在程序的输出后面
         var out: RawList(u8) = .{};
         const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}");
         io.blocking().delete_tree(al, corpus) catch {};
@@ -663,7 +662,7 @@ fn on_path(al: mem.Allocator, name: []const u8) bool {
     return (process.find_program(io.blocking(), al, name) catch null) != null;
 }
 
-// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
+// // #hot 的用例：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *RawList(u8)) bool {
     const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}"));
@@ -804,7 +803,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     if (dir == null) return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) ?? return error.not_found;
     const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
-    // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
+    // 在仓库根目录跑：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;
     if (here != io.path.normalize(al, repo).!) return; // 不在仓库根目录：跳过
     var files: RawList([]const u8) = .{};

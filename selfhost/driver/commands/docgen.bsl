@@ -1,5 +1,5 @@
 //*
-basalt doc [路径] [--out=目录]（syntax.md 第 1.2 节；同 C++ 版的 doc.cpp）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
+basalt doc [路径] [--out=目录]（syntax.md 第 1.2 节）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
 一个模块一个文件（文件名是模块的名字：app.geo.md），再加一个 index.md 列出各模块和它的概要（模块说明的第一段）。默认写到 basalt-out/doc；
 标准库的是 basalt doc std/core。
 

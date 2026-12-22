@@ -42,12 +42,6 @@ pub fn variant_addr(e: *Emitter, t: *Type, base: *llvm.Value, index: u32, checke
     if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low);
     return ptr;
 }
-
-fn gep2(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: u64, j: u64) *llvm.Value {
-    var idx = [_]?*llvm.Value{ e.usize_const(i), e.usize_const(j) };
-    return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 2, "");
-}
-
 pub fn gep1(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.Value {
     var idx = [_]?*llvm.Value{i};
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 1, "");
@@ -94,7 +88,7 @@ pub fn poison(e: *Emitter, t: *Type) Val {
 
 // 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
 pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vol: bool, span: Span) *llvm.Value {
-    if (checked) { // x.!（和过渡期的 x.!）：两档都查
+    if (checked) { // x.!：两档都查
         e.require(e.read_status(t, base, vol), || => {
             e.panic("unwrapped an empty optional ('.!')", span);
         });

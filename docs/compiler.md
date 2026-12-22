@@ -2,7 +2,7 @@
 
 编译器是 **basalt 写的**（`selfhost/`，第十三批“自举”）：直接出 LLVM IR（经 llvm-c，不经 C），调试信息直接指向 `.bsl`。
 历史：用户 2026-12-09 定 C++ 从头写、仓库重新 `git init`；2026-12-12 自举做完以后，用户定**删掉 C++ 版的前端、检查器、后端，只留调 clang、lld 的薄层**——
-删掉以前的最后一版打了标签 `stage0-final`（代码注释里“同 C++ 版的……”指的是它）。现在的 C++ 只有 `native/`：llvm-c 没有的几样包成 C 函数。
+删掉以前的最后一版打了标签 `stage0-final`。现在的 C++ 只有 `native/`：llvm-c 没有的几样包成 C 函数。
 语言的写法见 [syntax.md](syntax.md)，贴着 LLVM 的取舍见 [llvm.md](llvm.md)，常驻进程见 [daemon.md](daemon.md)，模块 / 包 / 构建的规则见 [build.md](build.md)。
 
 ## 1. 目录
@@ -33,7 +33,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 .github/       GitHub 的 CI（两个平台、交叉编译到别的目标在 QEMU 里跑，plan.md 的“其他操作系统和 CPU 架构”）
 ```
 
-- 每个项目的输出在 `basalt-out/`（不进 git）；编译器自己的在 `basalt-out/selfhost`；`basalt dump tokens|ast|units|names|decls|check|ir|llvm` 把每一层转成文字。
+- 每个项目的输出在 `basalt-out/`（不进 git）；编译器自己的在 `basalt-out/selfhost`；`basalt dump tokens|ast|check|c-import|index|llvm` 把每一层转成文字。
 - 文件夹少于 3 个文件时合并或上提；一个组件在一个文件里讲完，单元测试写在被测文件的末尾（第 5 节）。
 
 ### 1.1 编译器的包（用户 2026-12-17 定照推荐拆的）

@@ -1,5 +1,5 @@
 //*
-构建（自举 ④ 的驱动，同 C++ 的 compiler/build/driver.cpp）：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块，几个工作线程同时
+构建：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块，几个工作线程同时
 生成、优化、出目标文件（按内容缓存；release 档出 ThinLTO 的 bitcode）→ 包里的 C / C++、
 export 的头文件 → 用工具链的 clang 当链接的驱动（lld）链成可执行文件。档：消毒器、--profile、--coverage（llvm/coverage.bsl）、
 fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）。
@@ -40,7 +40,7 @@ import basalt.link.pe as pe_link;
 import .fuzz;
 import .bare;
 
-// 编译器的版本（同 C++ 版 build/driver.h 的 kVersion；语言服务器、MCP 报给客户端）
+// 编译器的版本（语言服务器、MCP 报给客户端）
 pub const version = "0.9";
 
 pub const Options = struct {
@@ -55,10 +55,10 @@ pub const Options = struct {
     output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
     quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
     on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
-    out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
+    out_dir: []const u8 = "basalt-out/selfhost",
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
     hints: bool = false, // 弱警告也打出来
-    json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
+    json_diags: bool = false, // --format=json：诊断一条一行 JSON（severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     // 自己的链接器（selfhost/link，toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序默认用它，碰到不认的退回 lld；--linker=lld 只用 lld
     lld_only: bool = false,
@@ -84,7 +84,7 @@ pub const Options = struct {
     // 符号记成一定要有的（没人引用时链接器不链它）。编译器自己用它接 mimalloc（build.ps1），程序换整个进程的分配器也能用
     preload: []const u8 = "",
     time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
-    dump_ir: bool = false, // basalt dump llvm（同 C++ 版）：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
+    dump_ir: bool = false, // basalt dump llvm：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
 };
 
@@ -132,7 +132,7 @@ pub const Result = struct {
     remarks: []Remark = &.{}, // Options.remarks：用户自己的包里的，按位置排好、去重（也从 a 分配）
 };
 
-// 一条优化备注（同 C++ 版的 Remark）：位置是调试信息里的 .bsl，行列从 1 数（列按码点）
+// 一条优化备注：位置是调试信息里的 .bsl，行列从 1 数（列按码点）
 pub const Remark = struct {
     kind: u8, // 0 做了、1 没做、2 分析
     pass: []const u8, // inline、loop-vectorize、slp-vectorizer、loop-unroll
@@ -273,6 +273,14 @@ const Builder = struct {
         return self.arena.allocator();
     }
 
+    // Tracy 客户端的目标文件：所有项目共用（build.md 第 4.3 节），工具链、源码、CPU 档不同的分开放
+    fn tracy_dir(self: *Builder) []const u8 {
+        const al = self.al();
+        const root = toolchain.cache_home(al) ?? self.cache_root;
+        const key = hash.rapidhash(fmt.alloc_print(al, $"{self.tc.clang}|{self.tc.runtime}|{self.cpu.flag}"), 0);
+        return fmt.alloc_print(al, $"{root}/{self.plat}tracy/{key:x}");
+    }
+
     fn ext(self: *Builder) ?*const emit.Ext {
         return if (self.llvm_lib) |*x| &x.ext else null;
     }
@@ -338,7 +346,7 @@ const Builder = struct {
         }
         self.tt = types.TypeTable.init(al);
         self.tt_ok = true;
-        // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
+        // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
         self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .counters = opts.coverage or opts.pgo_gen, .nocrt = p.nocrt, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
@@ -409,10 +417,10 @@ const Builder = struct {
                 self.on_reload = f.symbol;
             }
         };
-        // LLVM 的 release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
+        // LLVM 的 release 档交给 lld 做 ThinLTO：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
         self.thin = opts.release and !opts.target.is_wasm() and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
-        // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
+        // 插桩的（消毒器、覆盖率）和不插桩的分开放
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
         // 选了 --cpu 的再加上档的名字：x86-64-v4-release
@@ -536,7 +544,7 @@ const Builder = struct {
         const al = self.al();
         const opts = self.opts;
         self.tr.begin(al, "C sources", "");
-        const name = self.p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
+        const name = self.p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名）
         // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
         const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
         var link_args: RawList([]const u8) = .{};
@@ -560,7 +568,7 @@ const Builder = struct {
             bare.link_flags(al, script, self.cpu.flag, &link_args);
         }
         if (san_flag(opts.sanitize)) |f| link_args.push(al, f); // clang 驱动链上消毒器的运行时
-        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, fmt.alloc_print(al, $"{self.cache_root}/{self.plat}tracy"), &self.objs, &link_args)) return .failed; // Tracy 的客户端
+        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.tracy_dir(), &self.objs, &link_args)) return .failed; // Tracy 的客户端
         if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
         if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
         if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
@@ -658,7 +666,7 @@ const Builder = struct {
         }
         if (!linked) return .failed;
         if (opts.target.is_windows() and opts.sanitize == 1) {
-            // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
+            // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑）
             for dll in ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) {
                 const to = io.path.sibling(al, exe, dll);
                 if (cache_entry_ok(to)) continue; // 拷过了（断电留下的全 0 的重拷）
@@ -848,7 +856,7 @@ fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]cons
     return out_z.ptr;
 }
 
-// 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层；同 C++ 的 coverage_report）；出错时报告里写一行
+// 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层）；出错时报告里写一行
 pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     var l = emit.Llvm.open(a) catch return mem.dupe(a, u8, "coverage report failed: can't load the compiler's library\n");
     defer l.deinit();
@@ -867,7 +875,7 @@ pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     return fmt.alloc_print(a, $"coverage report failed: {if (why) |w| c.span(w) else "?"}\n");
 }
 
-// 目标文件按内容缓存（同 C++ 的 object_cache_key，build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
+// 目标文件按内容缓存：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）
 const Cache = struct {
     dir: []const u8,
@@ -1024,7 +1032,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         for u in e.unsupported.items { io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}"); }
         return null;
     }
-    // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
+    // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层）
     if (opts.coverage) work.l.!.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
     // PGO：插计数、按数据标权重都在优化以前、同一份没优化的 IR 上（函数的 CFG 校验和两次对得上）；缓存的键在这以后算
     if (opts.pgo_gen) work.l.!.ext.pgo_generate(m, work.pgo.raw);
@@ -1222,7 +1230,7 @@ fn amd_code_object(al: mem.Allocator, obj: []const u8, out: []const u8) bool {
 }
 
 // @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不出目标文件，只为收向量化的备注；
-// ThinLTO 的构建在链接时才向量化，那时拿不到备注），这个位置要有“向量化了”的备注，没有的报 S032、附上 LLVM 说的原因（同 C++ 版）
+// ThinLTO 的构建在链接时才向量化，那时拿不到备注），这个位置要有“向量化了”的备注，没有的报 S032、附上 LLVM 说的原因
 fn vector_check(work: *const Work, al: mem.Allocator) bool {
     const w = work.w;
     var rs = RemarkList{ .a = al, .only = "loop-vectorize" };
@@ -1283,7 +1291,7 @@ const Trace = struct {
     }
 };
 
-// 所有线程记的写成 <out_dir>/time-trace.json（同 C++ 版的说法）
+// 所有线程记的写成 <out_dir>/time-trace.json
 fn write_trace(al: mem.Allocator, x: *const emit.Ext, out_dir: []const u8) void {
     io.blocking().make_path(out_dir) catch {};
     const file = fmt.alloc_print(al, $"{out_dir}/time-trace.json");
@@ -1294,7 +1302,7 @@ fn write_trace(al: mem.Allocator, x: *const emit.Ext, out_dir: []const u8) void 
     }
 }
 
-// 清理缓存（同 C++ 用的 LLVM pruneCache 的默认策略）：最多二十分钟清一次（目录里的 prune.stamp 记着上次），
+// 清理缓存：最多二十分钟清一次（目录里的 prune.stamp 记着上次），
 // 删掉一个星期没用到的（用到时 touch 过）
 // 缓存的目标文件至多留这么多（自己定的，同 ccache 的 max_size：编译器自己一改，所有模块的键都变，旧的一夜之间就是几万个；
 // 一个文件夹里文件太多时 Windows 上建文件、找文件都慢下来——CI 的工作树一天跑十几遍，攒到五万多个，用例那一步从两分钟拖到四十多分钟）
@@ -1380,7 +1388,7 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
     mem.free(a, name);
 }
 
-// --profile：Tracy 的客户端（runtime/third_party/tracy，C++；同 C++ 版的 profiler_objects），比目标文件新才重编。
+// --profile：Tracy 的客户端（runtime/third_party/tracy，C++），比目标文件新才重编。
 // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器；TRACY_FIBERS：有栈协程切换时报纤程
 fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, out: *RawList([]const u8), link_args: *RawList([]const u8)) bool {
     const src = fmt.alloc_print(al, $"{tc.runtime}/third_party/tracy/TracyClient.cpp");
@@ -1845,7 +1853,7 @@ fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, 
     return true;
 }
 
-// 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里。
+// 链接：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里。
 // 交叉编译到 Linux 时目标的 C 库、crt 文件 clang 照 Debian 的布局自己找（装 gcc-<三元组> 那套交叉的包，/usr/lib/gcc-cross）
 // 驱动的命令行照旧拼，目标文件先用一个占位的：clang 算出的 lld 命令（crt 文件、库的绝对路径）按它缓存，
 // 以后直接起 lld（2026-12-13 量过：clang 驱动光探测文件、再起 lld 就要 0.25～0.6 s）；拿不到 lld 的命令时照旧经驱动。
@@ -2089,7 +2097,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         io.eprintln($"error: linking this program needs {no_clang}");
         return false;
     }
-    const shared = io.path.app_dir(al, .cache, "basalt");
+    const shared = toolchain.cache_home(al);
     const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link") else fmt.alloc_print(al, $"{cache_root}/link");
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o");
     const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else if (exe.ends_with(io.path.dll_suffix)) io.path.dll_suffix else ""; // -o 给的可能不带 .exe；热重载的补丁是 .dll（不带后缀给 clang 它会补 .exe：补丁装不上，装补丁报 126）
@@ -2152,7 +2160,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     return true;
 }
 
-// 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
+// 包里的 C / C++（syntax.md 第 17.1 节）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
 // std 的钩子头文件，std.md 第 9 节）先写好，再编包里的源文件、C 头文件模块的包装；"libs"、"lib_dirs"、模块的 "link" 交给链接。
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）
 fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8, obj_dir: []const u8, objs: *RawList([]const u8), link_args: *RawList([]const u8)) bool {
@@ -2266,7 +2274,7 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
     return false;
 }
 
-// dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装（同 C++ 版）
+// dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装
 pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -2294,7 +2302,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     return 0;
 }
 
-// 跑编出来的程序以前（同 C++ 版的 add_toolchain_to_path）：编译器的 C 接口库在旁边时设 BASALT_LIB（selfhost 的外壳、它的测试按它找）；
+// 跑编出来的程序以前：编译器的 C 接口库在旁边时设 BASALT_LIB（selfhost 的外壳、它的测试按它找）；
 // 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) ?? "";
@@ -2398,7 +2406,7 @@ const Lines = struct {
     }
 };
 
-// 文件:行:列: error[S002]: 说明（同 C++ 的格式；附注缩进两格）
+// 文件:行:列: error[S002]: 说明（附注缩进两格）
 fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8, s: Span, message: []const u8) void {
     const kind = switch (sev) {
         .error_ => "error",
@@ -2418,7 +2426,7 @@ fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8,
     snippet(al, ls, indent, s.begin, s.end);
 }
 
-// 诊断下面的那一行源码和 ^（同 C++ 版的 Diags::render）：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
+// 诊断下面的那一行源码和 ^：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
 fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
     const text = ls.text;
     const line = ls.line_of(begin);
@@ -2469,7 +2477,7 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     snippet(al, &ls, "", d.begin, d.end);
 }
 
-// ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json，同 C++ 版的 json_diag）
+// ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json）
 
 // "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
 fn json_span(al: mem.Allocator, path: []const u8, ls: *const LineIndex, begin: u32, end0: u32) []const u8 {
