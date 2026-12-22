@@ -218,6 +218,7 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 return cx.call(cx.field(agg_source(f.base), fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
             }
             if (fb.data != .field) return v;
+            if (nav_method(cx, v, c)) |r| return r;
             const rel = fb.data.field;
             const bt = cx.chain_type(rel.base) ?? return v;
             if (cx.relation_of(bt, rel.name) == null) { // 不是关系：JSON 列里的数组（o.body.items.count() / any(…)）也换
@@ -241,6 +242,27 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         else => return v,
     }
+}
+
+// 导航到的列上调方法（s.class.name.to_upper_ascii(a)）：没有关联的行时整个是 null——if (替身) |x| x.方法(…) else null
+fn nav_method(cx: *Cx, v: *ast.Node, c: ast.Call) ?*ast.Node {
+    const f = c.callee.data.field;
+    if (f.base.data != .field or is_rel_agg(c)) return null;
+    const bt = cx.chain_type(f.base) ?? return null;
+    const text = if (bt.data == .optional) bt.data.optional else bt;
+    if (text.data != .slice or text.data.slice.elem != cx.b.tt().u8_t()) return null;
+    const col = nav_stand_in(cx, f.base) ?? return null;
+    const ty = check(cx.b, col, null).ty;
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = "nav_col", .span = cx.synth(), .quiet = true };
+    const on = if (ty.data == .optional) cx.ident("nav_col") else col;
+    const callee = mem.create(cx.al(), ast.Node);
+    callee.* = c.callee.*;
+    callee.data.field.base = on;
+    const call = mem.create(cx.al(), ast.Node);
+    call.* = .{ .span = v.span, .data = .{ .call = .{ .callee, .args = c.args } } };
+    if (ty.data != .optional) return call;
+    return cx.mk(.{ .if_expr = .{ .cond = col, .capture = cap, .then = call, .else_capture = null, .otherwise = cx.mk(.null_lit) } });
 }
 
 // 经过关系的字段链（u.company.name、u.company.owner.name、整个 u.company）：多对一的导航，SQL 里是 LEFT JOIN 出来的列；
