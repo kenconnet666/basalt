@@ -1537,8 +1537,14 @@ pub fn instantiate_unused(m: *Checker) bool {
                 }
             },
             .fn_decl => |f| {
-                if (f.is_test or f.body == null or !module.is_generic_fn(f) or made.contains(#int_from_ptr(f)))
+                if (f.is_test or f.body == null or !module.is_generic_fn(f)) continue;
+                if (made.contains(#int_from_ptr(f))) { // 有实例的类型函数（Signal(T)）：返回的类型的方法都在一个实例上定下来，没人调的也查
+                    const t = made_by(m, f) ?? continue;
+                    if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
+                    force_type_members(m.w, t);
+                    any = true;
                     continue;
+                }
                 if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
                 placeholder_fn(m, f, null); // 类型函数（返回 type 的）也造：只查体记索引，不跑它
                 any = true;
@@ -1593,6 +1599,16 @@ pub fn instantiate_unused(m: *Checker) bool {
         }
     }
     return any;
+}
+
+// 类型函数的一个实例造出来的类型；不是类型函数、返回的是别处的类型时是 null
+fn made_by(m: *Checker, f: *ast.FnDecl) ?*Type {
+    var it = m.fn_instances.iter();
+    while (it.next()) |e| {
+        if (e.value.decl != f) continue;
+        if (e.value.type_made) |t| { if (t == e.value.type_result) return t; }
+    }
+    return null;
 }
 
 // 接口的这个默认实现展开过没有（ifaces.bsl 的 iface_default 按“声明/类型”记在 defaults 里）
