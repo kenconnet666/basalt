@@ -324,13 +324,17 @@ fn depfile(al: mem.Allocator, text: []const u8) []const []const u8 {
     while (i <= text.len) : (i += 1) {
         const ch = if (i < text.len) text[i] else ' ';
         const next = if (i + 1 < text.len) text[i + 1] else ' ';
-        if (ch == '\\' and next in .{ ' ', '#' }) {
+        if (ch == '\\' and (next == ' ' or next == '#')) {
             name.push(next);
             i += 1;
         } else if (ch == '$' and next == '$') {
             name.push('$');
             i += 1;
-        } else if (ch in .{ ' ', '\t', '\r', '\n' } or (ch == '\\' and next in .{ '\n', '\r' })) {
+        } else if (ch == ' '
+                or ch == '\t'
+                or ch == '\r'
+                or ch == '\n'
+                or (ch == '\\' and (next == '\n' or next == '\r'))) {
             if (name.items.len != 0 and !out.items.contains(name.items)) out.push(mem.dupe(al, u8, name.items));
             name.clear();
         } else name.push(ch);
