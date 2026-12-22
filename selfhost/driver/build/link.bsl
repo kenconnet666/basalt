@@ -53,10 +53,10 @@ pub const OwnLink = enum { linked, failed, fallback }; // fallback：它链不�
 
 // 自己的链接器链一次。链 C 运行时、带 C 源码和库的是试着链：库找得不全、C 的目标文件认不了都退回 lld（真有错 lld 也会报）；
 // 不链 C 库的只有“还不会”（error.unsupported）才退回
-pub fn own_link(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8) OwnLink {
+pub fn own_link(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8, inputs: ?*pe_link.Inputs) OwnLink {
     if (!how.own()) return .fallback;
     var why: []const u8 = "";
-    if (run_own(al, tc, how, objs, exe, &why)) |_| {
+    if (run_own(al, tc, how, objs, exe, inputs, &why)) |_| {
         return .linked;
     } else |e| {
         if (e != error.unsupported and (how == .elf or how == .pe)) {
@@ -68,7 +68,7 @@ pub fn own_link(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: [
     }
 }
 
-fn run_own(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8, why: *[]const u8) !void {
+fn run_own(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8, inputs: ?*pe_link.Inputs, why: *[]const u8) !void {
     const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
     const pdb_name = fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb");
     const pdb = io.path.absolute(al, pdb_name) catch pdb_name; // RSDS 里写全路径（同 lld）
@@ -77,9 +77,9 @@ fn run_own(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []cons
         .glibc => |g| return elf_link.link(al, objs, exe, .{ .libs = g.libs, .archives = g.archives, .libc_start = true }, why),
         .pe => {
             const dlls = system_dlls(al);
-            return pe_link.link(al, objs, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, tc) else &.{}, .dlls, .pdb }, why);
+            return pe_link.link(al, objs, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, tc) else &.{}, .dlls, .pdb, .inputs }, why);
         },
-        .mingw => |m| return pe_link.link(al, m.objects(al, objs), pe_exe, .{ .libs = m.libs, .pdb, .mingw = true }, why),
+        .mingw => |m| return pe_link.link(al, m.objects(al, objs), pe_exe, .{ .libs = m.libs, .pdb, .mingw = true, .inputs }, why),
         .lld, .wasm => return error.unsupported,
     }
 }

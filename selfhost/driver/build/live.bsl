@@ -290,6 +290,23 @@ pub fn remember(b: *Builder, results: []const ?[]const u8) void {
 
 // ---------------------------------------------------------------- 核对
 
+// 留着的目标文件链出来的程序、PDB 和全部从头读一遍链的逐字节一样吗：放掉留着的，原处重链一次比
+fn links_same(al: mem.Allocator, input: []const u8, opts: Options, exe: []const u8) bool {
+    const fs = io.blocking();
+    const pdb = fmt.alloc_print(al, $"{exe.strip_suffix(".exe") ?? exe}.pdb");
+    const was = io.read_file(fs, al, exe) catch return false;
+    const was_pdb: []const u8 = io.read_file(fs, al, pdb) catch "";
+    const b = &kept.items[^1].b;
+    if (b.inputs) |*x| x.deinit();
+    b.inputs = null;
+    fs.delete(exe) catch return false;
+    const r = build(al, input, opts);
+    if (!r.ok) return false;
+    const now = io.read_file(fs, al, exe) catch return false;
+    const now_pdb: []const u8 = io.read_file(fs, al, pdb) catch "";
+    return was == now and was_pdb == now_pdb;
+}
+
 // basalt dump live <入口> <要改的文件> [<几处>]：在 file 的函数体里一处处加一句再编，核对该重新生成的模块一个没漏，报用时。
 // 会改写 file（做完改回来）：给拷出来的一份
 pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize) u8 {
@@ -322,6 +339,7 @@ pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize
     var i: usize = 0;
     var steps: usize = 0;
     var failed: usize = 0;
+    var differ: usize = 0; // 链出来和从头链的不一样
     var whole: usize = 0;
     while (i < opens.items.len) : (i += step) {
         const cut = opens.items[i];
@@ -333,12 +351,14 @@ pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize
         defer free_result(a, r);
         steps += 1;
         if (!r.ok) failed += 1;
+        const regenerated = made_again;
+        if (checking and r.ok and !links_same(al, input, opts, r.exe)) differ += 1;
         const again = kept.items[^1].edits <= before;
         if (again) whole += 1;
-        io.println($"edit {steps}: {ms} ms, {if (again) "built from scratch" else if (checking) fmt.alloc_print(al, $"{made_again} modules regenerated") else fmt.alloc_print(al, $"catch up {laps[0]}, plan {laps[1]}, generate {laps[2]}, link {laps[3]}")}");
+        io.println($"edit {steps}: {ms} ms, {if (again) "built from scratch" else if (checking) fmt.alloc_print(al, $"{regenerated} modules regenerated") else fmt.alloc_print(al, $"catch up {laps[0]}, plan {laps[1]}, generate {laps[2]}, link {laps[3]}")}");
     }
-    io.println($"{file}: {steps} edits, {whole} from scratch, {failed} failed to build, {missed} modules missed");
-    return if (failed == 0 and missed == 0) 0 else 1;
+    io.println($"{file}: {steps} edits, {whole} from scratch, {failed} failed to build, {missed} modules missed, {differ} linked differently");
+    return if (failed == 0 and missed == 0 and differ == 0) 0 else 1;
 }
 
 test "留着的构建：改函数体只重新生成用到的模块，程序和从头编的一样；改声明、有错再改好都接得上" {
@@ -390,6 +410,7 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
         defer got.deinit(a);
         try #expect(got.stdout == s.want);
         try #expect(made_again <= s.at_most);
+        try #expect(links_same(a, main_file, .{ .out_dir = io.path.join(a, dir, "out"), .quiet = true }, r.exe));
     }
     try #expect(missed == 0);
     while (kept.pop()) |x| x.destroy();

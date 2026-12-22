@@ -20,6 +20,7 @@ import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.types;
 import basalt.front.checker.{World, check_world};
+import basalt.link.pe as pe_link;
 import basalt.llvm.emit;
 import basalt.llvm.llvm;
 import basalt.llvm.target;
@@ -186,6 +187,7 @@ pub const Builder = struct {
     fp_path: []const u8 = "",
     fp: []const u8 = "",
     reused: bool = false,
+    inputs: ?pe_link.Inputs = null, // 链接器读进来的目标文件：常驻时留着，下次只读变了的
     llvm_lib: ?emit.Llvm = null, // 载了就留到最后：链接时用它的薄层在进程内跑 lld
     // link_program
     exe: []const u8 = "", // 从 a 分配：链好时交给 Result
@@ -239,6 +241,7 @@ pub const Builder = struct {
     // 收尾：放 LLVM → 各自的内存 → 写时间线
     pub fn deinit(self: *Builder) void {
         if (self.llvm_lib) |*x| x.deinit();
+        if (self.inputs) |*x| x.deinit();
         self.objs.deinit(self.al());
         self.mine.deinit(self.al());
         if (self.tt_ok) self.tt.deinit();
@@ -591,7 +594,10 @@ pub const Builder = struct {
             if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
             // Linux：静态链接，入口是 std/crt/start/start.linux.bsl 的 _start，C 库的那几样是 std/crt/linux/ 给的
             if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
-            linked = switch (own_link(al, self.tc, how, self.objs.items, exe)) {
+            if (self.live and self.inputs == null) self.inputs = .{ .a = self.a };
+            var scratch = mem.Arena.init(self.a); // 自己的链接器一次要几十到上百 MB：不从 al 分（常驻时它一直不放）
+            defer scratch.deinit();
+            linked = switch (own_link(scratch.allocator(), self.tc, how, self.objs.items, exe, if (self.inputs) |*x| x else null)) {
                 .linked => true,
                 .failed => false,
                 .fallback => if (how == .wasm) link_wasm(al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt)

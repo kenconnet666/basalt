@@ -12,7 +12,7 @@
 // 不认的（大目标文件、别的重定位、要运行时伪重定位的数据导入）报 error.unsupported，构建退回 lld；真的错（找不到符号、重复定义）是 error.link_failed。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{ArenaList, ArenaMap};
+import std.core.collections.{ArenaList, ArenaMap, HashMap, RawList};
 import std.io;
 import std.io.process;
 import std.core.time;
@@ -33,6 +33,7 @@ pub const Options = struct {
     stack_reserve: u64 = main_stack,
     stack_commit: u64 = 0x1000,
     pdb: []const u8 = "", // 写 PDB 的路径；空的不写调试信息
+    inputs: ?*Inputs = null, // 上几次读进来的目标文件（常驻时）；null 是都从头读
     mingw: bool = false, // 链 mingw 的 C 运行时（crt2.o、libmingw32.a 这些；入口是 crt2.o 的 mainCRTStartup）
 };
 
@@ -114,6 +115,156 @@ const Imp = struct {
 
 const Dll = struct { name: []const u8, imps: ArenaList(u32), ilt: u64 = 0, iat: u64 = 0, name_rva: u64 = 0 };
 
+// 目标文件里写着的：节表、符号表（名字、内容都指着 data）；认不了的给 null，why 是说明。只看内容，常驻时留着接着用（Inputs）
+fn parse(al: mem.Allocator, path: []const u8, data: []const u8, why: *[]const u8) ?Obj {
+    if (data.len < 20) {
+        why.* = fmt.alloc_print(al, $"{path}: not a COFF object");
+        return null;
+    }
+    const machine = mem.int_at(u16, data, 0, .little);
+    const nsec = mem.int_at(u16, data, 2, .little) as usize;
+    if (machine == 0 and nsec == 0xffff) {
+        why.* = fmt.alloc_print(al, $"{path}: big object file");
+        return null;
+    }
+    if (machine != 0x8664) {
+        why.* = fmt.alloc_print(al, $"{path}: not an x86_64 COFF object");
+        return null;
+    }
+    const symptr = mem.int_at(u32, data, 8, .little) as usize;
+    const nsym = mem.int_at(u32, data, 12, .little) as usize;
+    const opt = mem.int_at(u16, data, 16, .little) as usize;
+    const strtab = symptr + nsym * 18;
+    if (20 + opt + nsec * 40 > data.len or strtab > data.len) {
+        why.* = fmt.alloc_print(al, $"{path}: bad headers");
+        return null;
+    }
+    const strings = data[strtab..];
+    const secs = mem.alloc(al, Sec, nsec);
+    for i in [0..nsec) {
+        const h = 20 + opt + i * 40;
+        const chars = mem.int_at(u32, data, h + 36, .little);
+        const size = mem.int_at(u32, data, h + 16, .little) as usize;
+        const at = mem.int_at(u32, data, h + 20, .little) as usize;
+        const relptr = mem.int_at(u32, data, h + 24, .little) as usize;
+        const nrel = mem.int_at(u16, data, h + 32, .little) as usize;
+        if (chars & scn_nreloc_ovfl != 0) {
+            why.* = fmt.alloc_print(al, $"{path}: more than 65535 relocations in a section");
+            return null;
+        }
+        const udata = chars & scn_udata != 0;
+        if ((!udata and at + size > data.len) or relptr + nrel * 10 > data.len) {
+            why.* = fmt.alloc_print(al, $"{path}: section {i + 1} is outside the file");
+            return null;
+        }
+        const align_bits = (chars >> 20) & 0xf;
+        secs[i] = .{
+            .name = section_name(data[h .. h + 8], strings),
+            .chars,
+            .alignment = if (align_bits == 0) 1 else (1 as u64) << (align_bits - 1),
+            .data = if (udata) "" else data[at .. at + size],
+            .size = size as u64,
+            .relocs = data[relptr .. relptr + nrel * 10],
+        };
+    }
+    // 符号表：附加记录的格留着（重定位按下标找符号）
+    const syms = mem.alloc(al, Sym, nsym);
+    const defined = mem.alloc(al, bool, nsec); // 节符号见过了（后面同一节的第一个符号是 COMDAT 的主符号）
+    for *d in defined { d.* = false; }
+    var i: usize = 0;
+    while (i < nsym) {
+        const s = symptr + i * 18;
+        const cls = data[s + 16];
+        const naux = data[s + 17] as usize;
+        syms[i] = .{ .name = symbol_name(data[s .. s + 8], strings), .value = mem.int_at(u32, data, s + 8, .little), .sec = mem.int_at(i16, data, s + 12, .little) as i32, .cls };
+        for k in [1 .. naux + 1) {
+            if (i + k < nsym) syms[i + k] = .{ .aux = true };
+        }
+        if (cls == cls_weak and naux >= 1 and i + 1 < nsym) syms[i].alias = mem.int_at(u32, data, symptr + (i + 1) * 18, .little);
+        // COMDAT：节的符号（这一节的第一个符号：静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节；
+        // 它后面第一个在这一节里的符号是主符号
+        if (syms[i].sec > 0 and syms[i].sec as usize <= nsec) {
+            const x = (syms[i].sec - 1) as usize;
+            const sec = &secs[x];
+            if (!defined[x]) {
+                defined[x] = true;
+                if (sec.chars & scn_lnk_comdat != 0 and cls == cls_static and naux >= 1 and i + 1 < nsym) {
+                    const aux = symptr + (i + 1) * 18;
+                    sec.sel = data[aux + 14];
+                    if (sec.sel == sel_assoc) sec.assoc = mem.int_at(u16, data, aux + 12, .little) as u32;
+                }
+            } else if (sec.leader == none) sec.leader = i as u32;
+        }
+        i += 1 + naux;
+    }
+    return .{ .path, .secs, .syms };
+}
+
+/// 解析好的目标文件：常驻进程里一次次链同一个程序时留着，只重读变了的（按路径认，大小或者修改时间不一样就重来）；
+/// 这一次没用到的链完放掉
+pub const Inputs = struct {
+    a: mem.Allocator,
+    files: HashMap([]const u8, *Input) = .{},
+    round: u32 = 0,
+
+    const Input = struct { arena: mem.Arena, size: u64, modified_ns: i64, hash: u64, obj: Obj, round: u32 };
+
+    pub fn deinit(self: *Inputs) void {
+        self.round += 1;
+        self.sweep();
+        self.files.deinit(self.a);
+    }
+
+    fn drop(self: *Inputs, x: *Input) void {
+        x.arena.deinit();
+        mem.destroy(self.a, x);
+    }
+
+    // 放掉这一次没用到的
+    fn sweep(self: *Inputs) void {
+        var old: RawList([]const u8) = .{};
+        defer old.deinit(self.a);
+        var it = self.files.iter();
+        while (it.next()) |e| {
+            if (e.value.round != self.round) old.push(self.a, e.key);
+        }
+        for path in old.items {
+            const x = self.files.get(path).!;
+            _ = self.files.remove(path); // 名字也在它的 arena 里：先从表里拿掉
+            self.drop(x);
+        }
+    }
+
+    // 读不了、认不了的给 null（why 从 al 分配；空的是读不了）
+    fn get(self: *Inputs, al: mem.Allocator, path: []const u8, why: *[]const u8) ?*Input {
+        const st = io.blocking().stat(path) catch return null;
+        if (self.files.get(path)) |x| {
+            if (x.size == st.size and x.modified_ns == st.modified_ns) {
+                x.round = self.round;
+                return x;
+            }
+            _ = self.files.remove(path);
+            self.drop(x);
+        }
+        const x = mem.create(self.a, Input);
+        x.* = .{ .arena = mem.Arena.init(self.a), .size = st.size, .modified_ns = st.modified_ns, .hash = 0, .obj = undefined, .round = self.round };
+        const xa = x.arena.allocator();
+        const own = mem.dupe(xa, u8, path);
+        const data = io.read_file(io.blocking(), xa, own) catch {
+            self.drop(x);
+            return null;
+        };
+        x.hash = hash.rapidhash(data, 0);
+        x.obj = parse(xa, own, data, why) ?? {
+            why.* = mem.dupe(al, u8, why.*);
+            self.drop(x);
+            return null;
+        };
+        self.files.put(self.a, own, x);
+        return x;
+    }
+};
+
 const Linker = struct {
     arena: *mem.Arena,
     a: mem.Allocator, // 说明（why）从它分配
@@ -161,70 +312,20 @@ const Linker = struct {
 
     // ------------------------------------------------------------ 读目标文件
 
+    // 一个目标文件（库的成员、现成的内容）
     fn read(self: *Linker, path: []const u8, data: []const u8) !void {
+        var what: []const u8 = "";
+        try self.admit(parse(self.al(), path, data, &what) ?? return self.unsupported(what));
+    }
+
+    // 登记：这一次链接里才定得下来的——COMDAT 留哪一份、COMMON 多大
+    fn admit(self: *Linker, o: Obj) !void {
         const al = self.al();
-        if (data.len < 20) return self.unsupported(fmt.alloc_print(al, $"{path}: not a COFF object"));
-        const machine = mem.int_at(u16, data, 0, .little);
-        const nsec = mem.int_at(u16, data, 2, .little) as usize;
-        if (machine == 0 and nsec == 0xffff) return self.unsupported(fmt.alloc_print(al, $"{path}: big object file"));
-        if (machine != 0x8664) return self.unsupported(fmt.alloc_print(al, $"{path}: not an x86_64 COFF object"));
-        const symptr = mem.int_at(u32, data, 8, .little) as usize;
-        const nsym = mem.int_at(u32, data, 12, .little) as usize;
-        const opt = mem.int_at(u16, data, 16, .little) as usize;
-        const strtab = symptr + nsym * 18;
-        if (20 + opt + nsec * 40 > data.len or strtab > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad headers"));
-        const strings = data[strtab..];
-        const secs = mem.alloc(al, Sec, nsec);
-        for i in [0..nsec) {
-            const h = 20 + opt + i * 40;
-            const chars = mem.int_at(u32, data, h + 36, .little);
-            const size = mem.int_at(u32, data, h + 16, .little) as usize;
-            const at = mem.int_at(u32, data, h + 20, .little) as usize;
-            const relptr = mem.int_at(u32, data, h + 24, .little) as usize;
-            const nrel = mem.int_at(u16, data, h + 32, .little) as usize;
-            if (chars & scn_nreloc_ovfl != 0) return self.unsupported(fmt.alloc_print(al, $"{path}: more than 65535 relocations in a section"));
-            const udata = chars & scn_udata != 0;
-            if ((!udata and at + size > data.len) or relptr + nrel * 10 > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: section {i + 1} is outside the file"));
-            const align_bits = (chars >> 20) & 0xf;
-            secs[i] = .{
-                .name = section_name(data[h .. h + 8], strings),
-                .chars,
-                .alignment = if (align_bits == 0) 1 else (1 as u64) << (align_bits - 1),
-                .data = if (udata) "" else data[at .. at + size],
-                .size = size as u64,
-                .relocs = data[relptr .. relptr + nrel * 10],
-            };
-        }
-        // 符号表：附加记录的格留着（重定位按下标找符号）
-        const syms = mem.alloc(al, Sym, nsym);
-        const defined = mem.alloc(al, bool, nsec); // 节符号见过了（后面同一节的第一个符号是 COMDAT 的主符号）
-        for *d in defined { d.* = false; }
-        var i: usize = 0;
-        while (i < nsym) {
-            const s = symptr + i * 18;
-            const cls = data[s + 16];
-            const naux = data[s + 17] as usize;
-            syms[i] = .{ .name = symbol_name(data[s .. s + 8], strings), .value = mem.int_at(u32, data, s + 8, .little), .sec = mem.int_at(i16, data, s + 12, .little) as i32, .cls };
-            for k in [1 .. naux + 1) {
-                if (i + k < nsym) syms[i + k] = .{ .aux = true };
-            }
-            if (cls == cls_weak and naux >= 1 and i + 1 < nsym) syms[i].alias = mem.int_at(u32, data, symptr + (i + 1) * 18, .little);
-            if (cls == cls_external and syms[i].sec == 0 and syms[i].value != 0) self.note_common(syms[i].name, syms[i].value as u64);
-            // COMDAT：节的符号（这一节的第一个符号：静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节；
-            // 它后面第一个在这一节里的符号是主符号
-            if (syms[i].sec > 0 and syms[i].sec as usize <= nsec) {
-                const x = (syms[i].sec - 1) as usize;
-                const sec = &secs[x];
-                if (!defined[x]) {
-                    defined[x] = true;
-                    if (sec.chars & scn_lnk_comdat != 0 and cls == cls_static and naux >= 1 and i + 1 < nsym) {
-                        const aux = symptr + (i + 1) * 18;
-                        sec.sel = data[aux + 14];
-                        if (sec.sel == sel_assoc) sec.assoc = mem.int_at(u16, data, aux + 12, .little) as u32;
-                    }
-                } else if (sec.leader == none) sec.leader = i as u32;
-            }
-            i += 1 + naux;
+        const path = o.path;
+        const secs = o.secs;
+        const syms = o.syms;
+        for s in syms {
+            if (!s.aux and s.cls == cls_external and s.sec == 0 and s.value != 0) self.note_common(s.name, s.value as u64);
         }
         const id = self.objs.len() as u32;
         self.objs.push(.{ .path, .secs, .syms });
@@ -917,7 +1018,7 @@ const Linker = struct {
 
 // ---------------------------------------------------------------- PDB
 
-fn write_pdb(l: *Linker, why: *[]const u8) !void {
+fn write_pdb(l: *Linker, step: Fn([]const u8) void, why: *[]const u8) !void {
     const al = l.al();
     var w = pdb.Writer.init(al);
     defer w.deinit();
@@ -946,6 +1047,7 @@ fn write_pdb(l: *Linker, why: *[]const u8) !void {
             if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.merger.ipi, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
         }
     }
+    step("pdb: types, symbols");
     // 公开符号：每个外部定义（按目标文件、符号表的先后：结果稳定）
     for o, oi in l.objs.items(), [0..) {
         for sym, si in o.syms, [0..) {
@@ -958,8 +1060,11 @@ fn write_pdb(l: *Linker, why: *[]const u8) !void {
             w.add_public(.{ .name = sym.name, .isect = l.out_number(sec.out), .off = #trunc(u32, sec.off + sym.value as u64), .function = out.chars & scn_exec != 0 });
         }
     }
+    step("pdb: publics");
     const file = w.finish(al);
+    step("pdb: streams");
     io.write_file(io.blocking(), l.pdb_path, file) catch return l.fail(fmt.alloc_print(al, $"can't write {l.pdb_path}"));
+    step("pdb: write");
 }
 
 // 按名字找的符号：外部的没定义的、定义在丢掉的 COMDAT 节里的（重复的那份，落到留下的那份）、弱外部符号（有强定义时用强定义）
@@ -1019,14 +1124,20 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     var h1: u64 = 0x9e3779b97f4a7c15;
     var h2: u64 = 0x2545f4914f6cdd1d;
     if (opts.mingw) l.add_mingw();
+    var fresh = Inputs{ .a };
+    defer fresh.deinit();
+    const inputs = opts.inputs ?? &fresh;
+    inputs.round += 1;
     for path in objs {
-        const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        var what: []const u8 = "";
+        const x = inputs.get(al, path, &what) ?? return if (what.len != 0) l.unsupported(what) else l.fail(fmt.alloc_print(al, $"can't read {path}"));
         // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
         // 用固定的种子（#hash 的种子每个进程随机，以前每次链出来的 GUID 都不一样）
-        h1 = hash.rapidhash(data, h1);
+        h1 = #rotl(h1 ^ x.hash, 29) *% 0x9e3779b97f4a7c15;
         h2 = hash.rapidhash(path, h2 ^ h1);
-        try l.read(path, data);
+        try l.admit(.{ .path = x.obj.path, .secs = mem.dupe(al, Sec, x.obj.secs), .syms = x.obj.syms }); // 节表里记这一次放在哪：拷一份
     }
+    inputs.sweep();
     mem.write(u64, l.guid[0..].ptr, h1, .little);
     mem.write(u64, l.guid[8..].ptr, h2, .little);
     for path in opts.libs {
@@ -1042,7 +1153,6 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
     step("write");
     if (opts.pdb.len != 0) {
-        try write_pdb(&l, why);
-        step("pdb");
+        try write_pdb(&l, step, why);
     }
 }
