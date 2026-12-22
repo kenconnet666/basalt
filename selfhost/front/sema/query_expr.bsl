@@ -437,8 +437,10 @@ pub const Cx = struct {
                     const bt = self.chain_type(c.callee.data.field.base) ?? return null;
                     if (is_date_type(bt)) return bt;
                 }
-                return null;
+                return self.text_call_type(c);
             },
+            .slice => |x| return self.text_of(x.base), // 子串接着取子串
+            .binary => |x| return if (x.op == .question2) self.text_of(x.lhs) ?? self.text_of(x.rhs) else null, // (t.title ?? "")[0..2]
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
@@ -466,6 +468,25 @@ pub const Cx = struct {
             },
             else => return null,
         }
+    }
+
+    // n 是文字时给文字的类型（后面能接着取子串），不是给 null
+    fn text_of(self: *Cx, n: *ast.Node) ?*Type {
+        if (n.data == .string_lit) return self.b.tt().slice(self.b.tt().u8_t(), true);
+        const t = self.chain_type(n) ?? return null;
+        return if (is_string(t)) t else null;
+    }
+
+    // 结果还是文字的方法和函数：x.trim()、x.to_upper_ascii(a)、x.replace(…)、fmt.alloc_print(…)
+    fn text_call_type(self: *Cx, c: ast.Call) ?*Type {
+        if (c.callee.data != .field) return null;
+        const f = c.callee.data.field;
+        if (f.name == "alloc_print" and f.base.data == .ident and f.base.data.ident == "fmt") return self.b.tt().slice(self.b.tt().u8_t(), true);
+        if (!self.uses_var(f.base)) return null;
+        for m in ([_][]const u8{ "trim", "trim_start", "trim_end", "to_lower_ascii", "to_upper_ascii", "replace", "repeat", "pad_start", "pad_end" }) {
+            if (m == f.name) return self.text_of(f.base);
+        }
+        return null;
     }
 
     // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）。可空的 x.! 传 x 本身（null 就是 SQL 的 NULL）：
