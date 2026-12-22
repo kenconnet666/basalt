@@ -7,6 +7,7 @@ CodeView 的类型记录，下标从 0x1000 起、只在这个文件里有效。
 *//
 import std.core.mem;
 import std.core.collections.{List, RawList, HashMap};
+import std.core.hash;
 import .strings.{hash_v1};
 
 pub const first_index: u32 = 0x1000;
@@ -44,6 +45,8 @@ pub const Merger = struct {
     a: mem.Allocator,
     tpi: Stream = .{},
     ipi: Stream = .{},
+    tpi_hashes: RawList(u8) = .{}, // 各自的哈希流：第一次写的时候算
+    ipi_hashes: RawList(u8) = .{},
 
     pub fn init(a: mem.Allocator) Merger {
         return .{ .a };
@@ -52,6 +55,16 @@ pub const Merger = struct {
     pub fn deinit(self: *Merger) void {
         self.tpi.deinit(self.a);
         self.ipi.deinit(self.a);
+        self.tpi_hashes.deinit(self.a);
+        self.ipi_hashes.deinit(self.a);
+    }
+
+    // 两个流的哈希流（合并完以后才能要）
+    pub fn hashes(self: *Merger, ids: bool) []const u8 {
+        const out = if (ids) &self.ipi_hashes else &self.tpi_hashes;
+        const from = if (ids) &self.ipi else &self.tpi;
+        if (out.items.len == 0) write_hashes(from, self.a, out);
+        return out.items;
     }
 
     // 合并一个目标文件的 .debug$T（开头 4 字节的签名是 4）；给出这个文件的对照表（第 i 条 → 合并以后的下标，从 a 分配）。
@@ -300,12 +313,7 @@ fn is_anonymous(name: []const u8) bool {
 
 // JamCRC：反射的 CRC32（多项式 0xedb88320），初值 0、结束不取反（同 LLVM 的 JamCRC(0)、microsoft-pdb 的 hashBufv8）
 fn crc32(data: []const u8) u32 {
-    var c: u32 = 0;
-    for byte in data {
-        c ^= byte as u32;
-        for _ in [0..8) { c = if (c & 1 != 0) (c >> 1) ^ 0xedb88320 else c >> 1; }
-    }
-    return c;
+    return ~hash.crc32_update(0xffffffff, data);
 }
 
 // 一个流的哈希流：每条记录一个 u32（哈希 % 桶数 0x3ffff）
@@ -370,4 +378,17 @@ test "类型合并：下标按文件换成合并以后的，一样的只留一�
     const map2 = m.merge(a, t1.items, &why) ?? return error.merge_failed;
     defer mem.free(a, map2);
     try #expect(map2[2] == 0x1002 and m.tpi.count() == 3 and m.ipi.count() == 1);
+}
+
+test "记录的 CRC32 和一位一位算的一样" {
+    var data: [67]u8 = undefined;
+    for *x, i in &data, [0..) { x.* = #trunc(u8, i *% 37 +% 11); }
+    for n in [0..data.len] {
+        var c: u32 = 0;
+        for byte in data[0..n] {
+            c ^= byte as u32;
+            for _ in [0..8) { c = if (c & 1 != 0) (c >> 1) ^ 0xedb88320 else c >> 1; }
+        }
+        try #expect(crc32(data[0..n]) == c);
+    }
 }

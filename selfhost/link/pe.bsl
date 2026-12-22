@@ -200,12 +200,27 @@ fn parse(al: mem.Allocator, path: []const u8, data: []const u8, why: *[]const u8
     return .{ .path, .secs, .syms };
 }
 
+// 各目标文件的类型记录（.debug$T）合并好的：只改函数体时它们多半一个字节不变，这时整份接着用
+const Types = struct {
+    a: mem.Allocator,
+    key: u64, // 所有 .debug$T 的内容，按目标文件的先后
+    merger: pdb.types.Merger,
+    maps: RawList([]u32) = .{}, // 每个目标文件自己的下标 → 合并以后的；没有类型的是空的
+
+    fn deinit(self: *Types) void {
+        for m in self.maps.items { mem.free(self.a, m); }
+        self.maps.deinit(self.a);
+        self.merger.deinit();
+    }
+};
+
 /// 解析好的目标文件：常驻进程里一次次链同一个程序时留着，只重读变了的（按路径认，大小或者修改时间不一样就重来）；
 /// 这一次没用到的链完放掉
 pub const Inputs = struct {
     a: mem.Allocator,
     files: HashMap([]const u8, *Input) = .{},
     round: u32 = 0,
+    types: ?*Types = null, // 上一次合并好的类型
 
     const Input = struct { arena: mem.Arena, size: u64, modified_ns: i64, hash: u64, obj: Obj, round: u32 };
 
@@ -213,11 +228,19 @@ pub const Inputs = struct {
         self.round += 1;
         self.sweep();
         self.files.deinit(self.a);
+        self.drop_types();
     }
 
     fn drop(self: *Inputs, x: *Input) void {
         x.arena.deinit();
         mem.destroy(self.a, x);
+    }
+
+    fn drop_types(self: *Inputs) void {
+        const t = self.types ?? return;
+        t.deinit();
+        mem.destroy(self.a, t);
+        self.types = null;
     }
 
     // 放掉这一次没用到的
@@ -1018,9 +1041,43 @@ const Linker = struct {
 
 // ---------------------------------------------------------------- PDB
 
-fn write_pdb(l: *Linker, step: Fn([]const u8) void, why: *[]const u8) !void {
+// 合并各目标文件的类型；内容和上一次一样就是上一次的那份。归 inputs 管
+fn merged_types(l: *Linker, inputs: *Inputs, why: *[]const u8) !*Types {
     const al = l.al();
-    var w = pdb.Writer.init(al);
+    var key: u64 = 0;
+    for o in l.objs.items() {
+        for s in o.secs {
+            if (!s.discarded and s.name == ".debug$T") key = hash.rapidhash(s.data, key);
+        }
+        key = #rotl(key, 29) *% 0x9e3779b97f4a7c15; // 哪个目标文件的也算进去
+    }
+    if (inputs.types) |t| {
+        if (t.key == key and t.maps.items.len == l.objs.len()) return t;
+        inputs.drop_types();
+    }
+    const a = inputs.a;
+    const t = mem.create(a, Types);
+    t.* = .{ .a, .key, .merger = pdb.types.Merger.init(a) };
+    inputs.types = t; // 半路认不了也归它放
+    for o in l.objs.items() {
+        var map: []u32 = &.{};
+        for s in o.secs {
+            if (s.discarded or s.name != ".debug$T") continue;
+            map = t.merger.merge(a, s.data, why) ?? {
+                inputs.drop_types();
+                return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$T: {why.*}"));
+            };
+        }
+        t.maps.push(a, map);
+    }
+    return t;
+}
+
+fn write_pdb(l: *Linker, inputs: *Inputs, step: Fn([]const u8) void, why: *[]const u8) !void {
+    const al = l.al();
+    const types = try merged_types(l, inputs, why);
+    step("pdb: types");
+    var w = pdb.Writer.init(al, &types.merger);
     defer w.deinit();
     w.guid = l.guid;
     var secs = l.arena.list(pdb.Section);
@@ -1035,11 +1092,7 @@ fn write_pdb(l: *Linker, step: Fn([]const u8) void, why: *[]const u8) !void {
             if (s.out == none or s.size == 0) continue;
             w.add_contrib(.{ .isect = l.out_number(s.out), .off = #trunc(u32, s.off), .size = #trunc(u32, s.size), .chars = s.chars, .module = mi });
         }
-        var map: []u32 = &.{};
-        for s in o.secs {
-            if (s.discarded or s.name != ".debug$T") continue;
-            map = w.merger.merge(al, s.data, why) ?? return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$T: {why.*}"));
-        }
+        const map = types.maps.items[oi];
         for s in o.secs {
             if (s.discarded or s.name != ".debug$S") continue;
             const copy = mem.dupe(al, u8, s.data);
@@ -1047,7 +1100,7 @@ fn write_pdb(l: *Linker, step: Fn([]const u8) void, why: *[]const u8) !void {
             if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.merger.ipi, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
         }
     }
-    step("pdb: types, symbols");
+    step("pdb: symbols");
     // 公开符号：每个外部定义（按目标文件、符号表的先后：结果稳定）
     for o, oi in l.objs.items(), [0..) {
         for sym, si in o.syms, [0..) {
@@ -1153,6 +1206,6 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     io.write_executable(io.blocking(), al, out, buf) catch return l.fail(fmt.alloc_print(al, $"can't write {out}"));
     step("write");
     if (opts.pdb.len != 0) {
-        try write_pdb(&l, step, why);
+        try write_pdb(&l, inputs, step, why);
     }
 }

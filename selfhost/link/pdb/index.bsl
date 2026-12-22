@@ -23,7 +23,7 @@ const Mod = struct { name: []const u8, m: module.Module = .{}, first: ?Contrib =
 
 pub const Writer = struct {
     a: mem.Allocator,
-    merger: types.Merger,
+    merger: *types.Merger, // 合并好的类型：调的人给、调的人放（常驻时几次链接共用）
     names: strings.Names,
     mods: RawList(Mod) = .{},
     contribs: RawList(Contrib) = .{},
@@ -32,8 +32,8 @@ pub const Writer = struct {
     guid: [16]u8 = #zero([16]u8),
     age: u32 = 1,
 
-    pub fn init(a: mem.Allocator) Writer {
-        return .{ .a, .merger = types.Merger.init(a), .names = strings.Names.init(a) };
+    pub fn init(a: mem.Allocator, merger: *types.Merger) Writer {
+        return .{ .a, .merger, .names = strings.Names.init(a) };
     }
 
     pub fn deinit(self: *Writer) void {
@@ -41,7 +41,6 @@ pub const Writer = struct {
         self.mods.deinit(self.a);
         self.contribs.deinit(self.a);
         self.publics.deinit(self.a);
-        self.merger.deinit();
         self.names.deinit();
     }
 
@@ -141,9 +140,9 @@ pub const Writer = struct {
             sh.append_int(a, u32, s.chars, .little);
         }
         const tpi_hash = f.add();
-        types.write_hashes(&self.merger.tpi, a, f.stream(tpi_hash));
+        f.stream(tpi_hash).append_slice(a, self.merger.hashes(false));
         const ipi_hash = f.add();
-        types.write_hashes(&self.merger.ipi, a, f.stream(ipi_hash));
+        f.stream(ipi_hash).append_slice(a, self.merger.hashes(true));
         self.write_tpi(a, f.stream(2), &self.merger.tpi, tpi_hash);
         self.write_tpi(a, f.stream(4), &self.merger.ipi, ipi_hash);
         self.write_dbi(a, f.stream(3), mod_sn, gsi_sn as u16, psi_sn as u16, sym_sn as u16, sec_sn as u16);
@@ -384,7 +383,9 @@ import std.diag.sym.pdb as read_pdb;
 
 test "PDB：拼好的文件读回来：GUID、age、/names、模块表、节贡献、公开符号" {
     const a = mem.c_allocator();
-    var w = Writer.init(a);
+    var merger = types.Merger.init(a);
+    defer merger.deinit();
+    var w = Writer.init(a, &merger);
     defer w.deinit();
     w.guid = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
     const secs = [_]Section{.{ .name = ".text", .vsize = 0x100, .rva = 0x1000, .raw_size = 0x200, .raw_ptr = 0x400, .chars = 0x60000020 }};
