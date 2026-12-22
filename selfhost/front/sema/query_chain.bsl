@@ -35,7 +35,7 @@ pub fn is_runtime_modifier(name: []const u8) bool {
 pub fn is_exit_method(name: []const u8) bool {
     return name == "to_list" or name == "stream" or name == "first" or name == "first_or_error" or name == "single" or name == "count" or
         name == "any" or name == "page" or name == "to_map" or name == "explain" or name == "to_sql" or name == "delete" or name == "hard_delete" or
-        name == "update" or name == "set" or name == "update_json" or name == "all" or name == "to_tree";
+        name == "update" or name == "set" or name == "update_json" or name == "all" or name == "to_tree" or name == "fill_many" or name == "fill_one";
 }
 
 // 链上的一个子句方法的调用
