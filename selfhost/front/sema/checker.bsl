@@ -452,6 +452,8 @@ pub const World = struct {
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: RawList(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build/）
     embedded: RawList([]const u8) = .{}, // #embed_file 读进来的：路径、内容、路径、内容……（整个程序没变的那条快路要连它们一起比，driver/build/）
+    resolving_types: u32 = 0, // 正在解析几层类型
+    late_defaults: RawList(LateDefault) = .{}, // 等最外层的类型解析完再查的字段默认值（resolve.bsl 的 run_late_defaults）
     type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
     // 泛型的类型实参只要类型对象（实例按名字分）：解析实参时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段

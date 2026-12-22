@@ -1247,8 +1247,11 @@ pub fn fn_box(site: *const Site) *hir.Expr {
     }
     var ct: ?*Type = null;
     if (expected != null) {
-        if (expected.data == .closure) ct = expected;
-        if (expected.data == .error_union and expected.data.error_union.payload.data == .closure) ct = expected.data.error_union.payload;
+        var t = if (expected.data == .error_union) expected.data.error_union.payload else expected;
+        if (t.data == .optional) t = t.data.optional; // 可空的回调字段：on_click: ?Fn(…)
+        if (t.data == .closure) ct = t;
+    } else {
+        ct = own_lambda_type(b, bc.args[1], bc.args[1].data.lambda); // 参数的类型都写了
     }
     const w = b.x.c.w;
     const ai = mem_allocator(w);
@@ -1311,7 +1314,7 @@ pub fn fn_box(site: *const Site) *hir.Expr {
     const cc = mk(b, tt.pointer(ctx_t, true, false, false), s, .{ .cast = .{ .kind = .slice_to_const, .value = local_ref(b, cl, s) } });
     const closure = mk(b, fn_t, s, .{ .make_closure = .{ .func = made.data.make_closure.func, .ctx = cc } });
     const res = stmt_expr(b, fn_t, s, pre, closure);
-    return if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
+    return if (expected != null and expected != fn_t) coerce(b, res, expected) else res;
 }
 
 // #fn_free(a, f)：还回 #fn_box 分配的上下文（头里记着大小和对齐）

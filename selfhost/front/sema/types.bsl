@@ -93,6 +93,8 @@ pub const StructInfo = struct {
     byte_packed: bool = false, // @layout(.packed)：按字节紧排
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
+    filling: bool = false, // 字段、字段的默认值还没定完（类型互相引用时解析到一半会看到）
+    late_defaults: u32 = 0, // 还有几个默认值在排队（World.late_defaults）
 
     pub fn structural(self: *const StructInfo) bool {
         return self.shape != .declared;

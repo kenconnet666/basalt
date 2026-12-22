@@ -4,7 +4,8 @@
 // #output: ok   存起来以后再调
 // #output: ok   拷的是值
 // #output: ok   lambda 里的 #fn_box 和 lambda
-// #output: 3 passed, 0 failed
+// #output: ok   交给可空的回调字段；参数的类型都写了的不用外面给
+// #output: 4 passed, 0 failed
 import std.core.mem;
 import std.core.testing;
 
@@ -49,4 +50,16 @@ test "lambda 里的 #fn_box 和 lambda" {
         return value;
     }, 2);
     try #expect(r == 42);
+}
+
+const Maybe = struct { on_click: ?Fn(u32) u32 = null };
+
+test "交给可空的回调字段；参数的类型都写了的不用外面给" {
+    const a = testing.allocator();
+    const base: u32 = 40;
+    const m = Maybe{ .on_click = #fn_box(a, [base] |x| => x + base) };
+    const f = #fn_box(a, [base] |x: u32| => x * base);
+    defer #fn_free(a, f);
+    try #expect(m.on_click.!(2) == 42 and f(2) == 80);
+    if (m.on_click) |g| #fn_free(a, g);
 }
