@@ -1065,8 +1065,11 @@ const Cx = struct {
                     const f = c.callee.data.field;
                     const rel_agg = is_rel_agg(c); // u.posts.sum(|p| => p.amount) / min / max / avg：关系上的聚合（标量子查询）
                     const is_all = f.name == "all" and c.args.len == 1; // u.posts.all(|p| => 条件)：NOT EXISTS (… AND NOT 条件)（没有相关的行也算满足）
-                    if ((f.name == "any" or f.name == "count" or is_all or rel_agg) and f.base.data == .field and self.uses_var(f.base)) {
-                        const rel = f.base.data.field;
+                    // u.posts.group_join().count()：同 u.posts.count()，标上 g = 1（同一个关系上的几个聚合共用一个分组的 LEFT JOIN，对照 easy-query 的 groupJoin）
+                    const gj = group_join_of(f.base);
+                    const fbase = gj ?? f.base;
+                    if ((f.name == "any" or f.name == "count" or is_all or rel_agg) and fbase.data == .field and self.uses_var(fbase)) {
+                        const rel = fbase.data.field;
                         // LSP：关系名、any / count、lambda 参数和它的类型（关系的目标实体）
                         var target: ?*Type = null;
                         if (self.chain_type(rel.base)) |bt| {
@@ -1116,9 +1119,12 @@ const Cx = struct {
                         self.vars.items = self.vars.items[0..vi];
                         if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
                             const sep = if (f.name == "join_text") c.args[1].data.string_lit else "";
+                            if (gj != null) return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)), self.item("g", self.int(1)) });
                             return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)) });
                         }
-                        const sub = self.push_node(if (f.name == "count") "count" else "exists", &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                        const kind = if (f.name == "count") "count" else "exists";
+                        const sub = if (gj != null) self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("g", self.int(1)) }) // 只在写了 group_join() 时带 g（自己定义 Node 的数据源可以没有这个字段）
+                            else self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
                         return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
                     }
                 }
@@ -1311,6 +1317,13 @@ fn math_func(name: []const u8, n: usize) ?[]const u8 {
     return null;
 }
 
+// x.group_join()（没有参数）：给 x；不是给 null
+fn group_join_of(n: *ast.Node) ?*ast.Node {
+    if (n.data != .call or n.data.call.args.len != 0 or n.data.call.callee.data != .field) return null;
+    const f = n.data.call.callee.data.field;
+    return if (f.name == "group_join") f.base else null;
+}
+
 // u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
 fn is_rel_agg(c: ast.Call) bool {
     if (c.callee.data != .field or c.args.len == 0 or c.args[0].data != .lambda) return false;
@@ -1354,11 +1367,12 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if (scalar_query(c)) |qn| return scalar_stand_in(cx, qn) ?? v;
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
-            if (f.base.data != .field) return v;
-            const rel = f.base.data.field;
+            const fb = group_join_of(f.base) ?? f.base; // u.posts.group_join().count()：换法同 u.posts.count()
+            if (fb.data != .field) return v;
+            const rel = fb.data.field;
             const bt = cx.chain_type(rel.base) ?? return v;
             if (cx.relation_of(bt, rel.name) == null) { // 不是关系：JSON 列里的数组（o.body.items.count() / any(…)）也换
-                const at = cx.chain_type(f.base) ?? return v;
+                const at = cx.chain_type(fb) ?? return v;
                 const arr = if (at.data == .optional) at.data.optional else at;
                 if (arr.data != .slice) return v;
                 if (f.name == "count" and c.args.len == 0) return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
