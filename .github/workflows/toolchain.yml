@@ -76,7 +76,8 @@ jobs:
           CCACHE_MAXSIZE: 8G
           BASALT_LLVM_PYTHON: ${{ github.workspace }}/python
           BASALT_LLVM_LINK_JOBS: "1"
-        run: gtimeout 300m bash tools/toolchain/build_llvm.sh src build install
+        run: |
+          gtimeout 300m bash tools/toolchain/build_llvm.sh src build install || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
       - name: 存编译缓存
         if: always()
         run: bash tools/ci/ccache.sh pack .ccache ccache.tar
@@ -90,7 +91,8 @@ jobs:
       - name: 编完了没有
         if: steps.build.outcome != 'success'
         run: |
-          echo "没编完（缓存存下了）：重跑这个失败的任务接着编"
+          if [ "${{ steps.build.outputs.code }}" = 124 ]; then echo "到 5 小时了还没编完（缓存存下了）：重跑这个失败的任务接着编"
+          else echo "编译出错了（退出码 ${{ steps.build.outputs.code }}）：看上面编的那一步"; fi
           exit 1
       - name: 打包（同 Linux 的，tools/toolchain/pack_llvm.sh：Python 放进包里，liblldb 顺着 lib/ 的链接找到它）
         run: bash tools/toolchain/pack_llvm.sh src install python pkg
@@ -141,7 +143,7 @@ jobs:
           BASALT_LLVM_PYTHON=$(ls -d "$BASE"/python-*)
           export PATH=$BASE/bin:$PATH BASALT_LLVM_PYTHON
           if [ ${{ matrix.cpu }} = v4 ]; then export BASALT_LLVM_TOOLS_ONLY=1 BASALT_LLVM_NATIVE_TOOLS=$BASE/bin; fi
-          timeout 300m bash tools/toolchain/build_llvm.sh /mnt/work/src /mnt/work/build /mnt/work/install
+          timeout 300m bash tools/toolchain/build_llvm.sh /mnt/work/src /mnt/work/build /mnt/work/install || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
       - name: 存编译缓存
         if: always()
         run: bash tools/ci/ccache.sh pack /mnt/work/ccache /mnt/work/ccache.tar
@@ -154,7 +156,10 @@ jobs:
           retention-days: 7
       - name: 编完了没有
         if: steps.build.outcome != 'success'
-        run: echo "没编完（缓存存下了）：重跑这个失败的任务接着编"; exit 1
+        run: |
+          if [ "${{ steps.build.outputs.code }}" = 124 ]; then echo "到 5 小时了还没编完（缓存存下了）：重跑这个失败的任务接着编"
+          else echo "编译出错了（退出码 ${{ steps.build.outputs.code }}）：看上面编的那一步"; fi
+          exit 1
       - name: 打包
         env:
           BASALT_LLVM_CPU: x86-64-${{ matrix.cpu }}
@@ -189,7 +194,7 @@ jobs:
           sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
           mkdir -p ~/.local/share/basalt /mnt/work/toolchain && ln -sfn /mnt/work/toolchain ~/.local/share/basalt/toolchain
           sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
-          sudo apt-get install -y cmake ninja-build ccache swig zstd zip unzip autoconf automake libtool autoconf-archive texinfo
+          sudo apt-get install -y cmake ninja-build ccache swig zstd zip unzip autoconf automake libtool libltdl-dev autoconf-archive texinfo # libltdl-dev：libffi 的 configure 要它的 m4
       - name: 现在发布的包（Linux 的给编译器和 tblgen，Windows 的取链进程序的运行时；v4 换掉它的 bin/）
         env:
           BASALT_TOOLCHAIN_V4: "0"
@@ -220,7 +225,7 @@ jobs:
           BASALT_LLVM_LINK_JOBS: "1"
         run: |
           export PATH=$HOST/bin:$PATH
-          timeout 300m bash tools/toolchain/build_mingw.sh /mnt/work/llvm-mingw "/mnt/work/$MINGW" /mnt/work/install ${{ matrix.arch }}
+          timeout 300m bash tools/toolchain/build_mingw.sh /mnt/work/llvm-mingw "/mnt/work/$MINGW" /mnt/work/install ${{ matrix.arch }} || { code=$?; echo "code=$code" >> "$GITHUB_OUTPUT"; exit $code; }
       - name: 存编译缓存
         if: always()
         run: bash tools/ci/ccache.sh pack /mnt/work/ccache /mnt/work/ccache.tar
@@ -233,7 +238,10 @@ jobs:
           retention-days: 7
       - name: 编完了没有
         if: steps.build.outcome != 'success'
-        run: echo "没编完（缓存存下了）：重跑这个失败的任务接着编"; exit 1
+        run: |
+          if [ "${{ steps.build.outputs.code }}" = 124 ]; then echo "到 5 小时了还没编完（缓存存下了）：重跑这个失败的任务接着编"
+          else echo "编译出错了（退出码 ${{ steps.build.outputs.code }}）：看上面编的那一步"; fi
+          exit 1
       - name: 打包
         env:
           BASALT_LLVM_CPU: ${{ matrix.cpu }}
