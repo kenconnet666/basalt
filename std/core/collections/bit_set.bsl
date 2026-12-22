@@ -1,5 +1,7 @@
 //*
-位集合（docs/std.md 第 1、5 节）：n 位，每位一个 bool，按 u64 一组存；count 用 #pop_count，遍历设了的位用 #ctz。
+位集合（docs/std.md 第 1、5 节）。
+
+BitSet：n 位，每位一个 bool，按 u64 一组存；count 用 #pop_count，遍历设了的位用 #ctz。
 全 0（.{}）是 0 位的；resize 改位数（新加的位是 0）。要分配的方法收分配器。只给一个线程用。
 
     var seen = try BitSet.init(a, 1000);
@@ -8,6 +10,14 @@
     if (seen.is_set(42)) …
     var it = seen.iter();
     while (it.next()) |i| …
+
+EnumSet(E)：枚举的成员的集合，一个整数那么大，不用分配，能直接复制、比相等；成员按声明的次序占一位（值不连续也行，最多 128 个）。
+
+    var channels = EnumSet(Channel).of(&.{ .email, .sms });
+    channels = channels.with(.sms, false);
+    if (channels.contains(.email)) …
+    var it = channels.iter();
+    while (it.next()) |x| …
 *//
 
 import std.core.mem;
@@ -138,3 +148,109 @@ pub const BitIter = struct {
         return self.word_index * 64 + bit;
     }
 };
+
+/// 枚举 E 的成员的集合：值，改动都给一个新的（with）或者原地改（set）
+pub fn EnumSet(E: type) type {
+    const members = #fields(E);
+    if (members.len > 128) #compile_error("EnumSet: at most 128 members");
+    const Word = if (members.len <= 8) u8 else if (members.len <= 16) u16 else if (members.len <= 32) u32
+        else if (members.len <= 64) u64 else u128;
+    return struct {
+        bits: Word = 0,
+
+        pub fn of(xs: []const E) EnumSet(E) {
+            var out = EnumSet(E){};
+            for x in xs { out.set(x, true); }
+            return out;
+        }
+
+        pub fn all() EnumSet(E) {
+            var out = EnumSet(E){};
+            for f in #fields(E) { out.set(#field(E, f.name), true); }
+            return out;
+        }
+
+        pub fn contains(self: EnumSet(E), x: E) bool {
+            return self.bits & place(x) != 0;
+        }
+
+        pub fn set(self: *EnumSet(E), x: E, on: bool) void {
+            if (on) self.bits |= place(x) else self.bits &= ~place(x);
+        }
+
+        /// 加上或去掉一个以后的
+        pub fn with(self: EnumSet(E), x: E, on: bool) EnumSet(E) {
+            var out = self;
+            out.set(x, on);
+            return out;
+        }
+
+        pub fn count(self: EnumSet(E)) usize {
+            return #pop_count(self.bits) as usize;
+        }
+
+        pub fn is_empty(self: EnumSet(E)) bool {
+            return self.bits == 0;
+        }
+
+        /// 按声明的次序一个个给：while (it.next()) |x| …
+        pub fn iter(self: EnumSet(E)) EnumIter(E) {
+            return .{ .left = self };
+        }
+
+        pub fn operator==(a: EnumSet(E), b: EnumSet(E)) bool {
+            return a.bits == b.bits;
+        }
+
+        pub fn operator|(a: EnumSet(E), b: EnumSet(E)) EnumSet(E) {
+            return .{ .bits = a.bits | b.bits };
+        }
+
+        pub fn operator&(a: EnumSet(E), b: EnumSet(E)) EnumSet(E) {
+            return .{ .bits = a.bits & b.bits };
+        }
+
+        pub fn operator⊆(a: EnumSet(E), b: EnumSet(E)) bool {
+            return a.bits & ~b.bits == 0;
+        }
+
+        // 第几个成员那一位；值从 0 挨着排的（没写值的枚举）就是值自己
+        fn place(x: E) Word {
+            if (comptime dense(E)) return (1 as Word) << (x as u32);
+            for f, i in #fields(E), [0..) { if (x == #field(E, f.name)) return (1 as Word) << (i as u32); }
+            return 0; // 不是声明的成员
+        }
+    };
+}
+
+fn dense(E: type) bool {
+    for f, i in #fields(E), [0..) { if (f.value != i as i64) return false; }
+    return true;
+}
+
+pub fn EnumIter(E: type) type {
+    return struct {
+        left: EnumSet(E),
+
+        pub fn next(self: *EnumIter(E)) ?E {
+            if (self.left.bits == 0) return null;
+            const i = #ctz(self.left.bits) as usize;
+            self.left.bits &= self.left.bits - 1;
+            for f, k in #fields(E), [0..) { if (k == i) return #field(E, f.name); }
+            return null;
+        }
+    };
+}
+
+test "EnumSet：值不挨着的也行；加、去、并、交、子集；按声明的次序给" {
+    const Day = enum { mon, tue, wed };
+    const Code = enum(i32) { ok = 200, moved = 301, gone = 410, bad = -1 };
+    var d = EnumSet(Day).of(&.{ .wed, .mon });
+    try #expect(d.contains(.mon) and !d.contains(.tue) and d.count() == 2 and #size_of(EnumSet(Day)) == 1);
+    d = d.with(.mon, false).with(.tue, true);
+    try #expect(d == EnumSet(Day).of(&.{ .tue, .wed }) and d ⊆ EnumSet(Day).all() and !(EnumSet(Day).all() ⊆ d));
+    const c = EnumSet(Code).of(&.{ .bad, .moved });
+    var it = (c | EnumSet(Code).of(&.{ .ok })).iter();
+    try #expect(it.next().! == .ok and it.next().! == .moved and it.next().! == .bad and it.next() == null);
+    try #expect((c & EnumSet(Code).of(&.{ .gone })).is_empty());
+}

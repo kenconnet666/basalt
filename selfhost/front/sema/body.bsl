@@ -1369,7 +1369,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             // 增量重查的：名字和上一版的分开（实例按名字认，不然 List(Arch) 会拿到上一版的 Arch 的）
             const again = if (b.x.c.w.edits == 0) "" else fmt.alloc_print(b.al(), $"'{b.x.c.w.edits}");
             const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}{again}") else v.name;
-            const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span, null);
+            const lt = local_type(with_consts(b, value), value, v.name, symbol, v.name_span, null, null);
             const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));
             return st(b, n.span, .{ .block = new_block(b, n.span) });
@@ -2481,6 +2481,22 @@ fn const_init(b: *Body, l: *hir.Local) ?*hir.Expr {
         if (x.ct_values.get(l)) |e| return e;
     }
     return null;
+}
+
+// 函数体里写的类型（n 是它的 struct { … }）能用的绑定：实例的绑定，加上里面提到的、编译期就知道的局部常量和局部类型
+pub fn with_consts(b: *Body, n: *ast.Node) Ctx {
+    var x = b.ctx();
+    const text = x.c.src().text[n.span.begin..n.span.end];
+    var env: ?*hir.Env = null;
+    for s in b.names.items {
+        if (!text.contains(s.name)) continue; // 源码里没提到的不抄
+        const v = plain_value(const_init(b, s.local) ?? continue) ?? continue;
+        if (env == null) env = own_env(b.al(), x.env);
+        env.!.put(b.al(), s.name, v);
+        s.local.used = true;
+    }
+    if (env != null) x.env = env;
+    return x;
 }
 
 // 正在查的是类型函数（返回 type 的函数：整个在编译期跑）

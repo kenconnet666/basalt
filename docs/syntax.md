@@ -482,7 +482,7 @@ static void geo_use(void) {
 - 字段同名简写（用户 2026-12-11 定，同 Rust / JS）：结构体字面量里单独写的 `.名字` 就是 `.名字 = 名字`：`return .{ .x, .y };`、`P{ .x, .y = 0 }`、
   没有期望类型时造的结构体 `.{ .n, .id }`。和解构 `const .{ .lo, .hi } = …` 对称（`=` 左边是拆、右边是装）。要的是元组、数组时 `.{ .red, .green }` 照旧是枚举字面量
   （语法上分不出，检查时按要的类型定）。
-- 函数体里也能声明类型（`const Local = struct { … };`，enum / union / `distinct` / 接口一样；2026-12-13 自己定的，同 Zig）：当类型、当值用都是它，C 里的名字带着所在的函数（`mod.f.Local`），泛型实例里带着实例的绑定；字段和方法按模块和绑定解析，看不到函数里的局部常量（要用的放到模块级）。写在表达式里的 `struct { … }` 只在类型函数里（`return struct { … };`，名字是实例名，第 16.2 节）。
+- 函数体里也能声明类型（`const Local = struct { … };`，enum / union / `distinct` / 接口一样；2026-12-13 自己定的，同 Zig）：当类型、当值用都是它，C 里的名字带着所在的函数（`mod.f.Local`），泛型实例里带着实例的绑定；里面能写自己的名字，也能用前面编译期就知道的局部常量和局部类型（`const n = 3;`、`const Word = if (…) u8 else u16;`；运行时的局部变量不行，要当参数交进来）。写在表达式里的 `struct { … }` 只在类型函数里（`return struct { … };`，名字是实例名，第 16.2 节）。
 - 字段的默认值是编译期常量；要调函数算的写 `comptime f(…)`（`h: H = comptime H.init(21)`，同全局变量的初值：编译时跑函数要看得出来）。类型里写 `Self{ … }` 同 `T{ … }`。
 - 方法就是 `类型_名字` 的普通函数；`x.f(…)` 第一个参数要指针时自动取地址（唯一的自动取址，规则固定）。
 - 布局同 C（声明顺序、C 的对齐）；`@layout(.packed)` 按字节紧排，`@align(64)` 对齐。
@@ -2163,7 +2163,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 }
 ```
 
-- 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
+- 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。返回的 `struct { … }` 里能用前面算好的局部常量和类型，也能写自己（`fn Chain(T: type) type { return struct { next: ?*Chain(T) = null }; }`，字段、方法、运算符的签名都行；写在 `struct { … }` 外面的不行，那时还没有它；2026-12-22 自己定的）。参数写 `T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
 - `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
 - 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `Entity(table("t").fields(.{ .id = Cols.i64_().primary() }))`），交给编译期的解释器算成常量
   （2026-12-21，自己定的，同 Zig 的 comptime 参数；用例 `run/comptime_builder`）；算出来要是整数、bool、字符串或者由它们组成的结构体、数组。

@@ -7,7 +7,7 @@ pub import .grouping.{Grouping, Group};
 pub import .array_hash_map.{ArrayHashMap};
 pub import .deque.{Deque, DequeIter};
 pub import .priority_queue.{PriorityQueue};
-pub import .bit_set.{BitSet, BitIter};
+pub import .bit_set.{BitSet, BitIter, EnumSet, EnumIter};
 pub import .small_list.{SmallList};
 pub import .soa.{SoA};
 pub import .arena_containers.{ArenaList, ArenaMap};

@@ -524,20 +524,28 @@ fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
 pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthand: bool) void {
     const ix = c.w.opts.index ?? return;
     const unit = info_unit(t);
+    // 照着别的类型造的（类型函数里的 #Struct、#Enum、#Union）：跳到原来那个字段、成员；
     // 编译器造的类型（builtin.Os、#StructField）的成员没有写在源码里：只着色、悬停，没有跳过去的地方
-    const where: Fn(ast.Span) Span = |sp| => if (sp.end == 0) Span{} else c.at_unit(unit, sp);
+    const where: Fn(Span, ast.Span) Span = |origin, sp| => if (origin.end != 0) origin else if (sp.end == 0) Span{}
+        else c.at_unit(unit, sp);
     switch (t.data) {
         .struct_ => |info| {
             const i = info.field_index(name) ?? return;
             const f = info.fields.items[i];
-            const decl = if (f.origin.end != 0) f.origin else where (f.span); // 照着别的结构体造的：跳到原来那个字段
-            ix.ref(use, decl, .{ .lead = "field ", .name = f.name, .ty = f.ty }, .field, false, shorthand);
+            ix.ref(
+                use,
+                where (f.origin, f.span),
+                .{ .lead = "field ", .name = f.name, .ty = f.ty },
+                .field,
+                false,
+                shorthand
+            );
             ix.typed(c, f.ty);
         },
         .enum_ => |info| {
-            const i = info.member_index(name) ?? return;
+            const m = info.members.items[info.member_index(name) ?? return];
             ix.ref(
-                use, where (info.members.items[i].span), said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}")),
+                use, where (m.origin, m.span), said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}")),
                 .enum_member, false, false
             );
         },
@@ -546,7 +554,8 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
             const v = info.variants.items[i];
             const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}");
             ix.ref(
-                use, where (v.span), said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}")),
+                use, where (v.origin, v.span),
+                said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}")),
                 .enum_member, false, false
             );
         },
@@ -945,7 +954,7 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span
     for n in decls {
         if (use.begin < n.span.begin or use.end > n.span.end) continue;
         switch (n.data) {
-            .fn_decl => |f| return param_named(use.unit, f.params, name),
+            .fn_decl => |f| return param_named(use.unit, f.params, name) ?? const_named(use, f.body, name),
             .var_decl => |v| {
                 if (v.value) |val| {
                     if (val.data == .container_type) {
@@ -958,6 +967,23 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span
         }
     }
     return null;
+}
+
+// use 所在的函数体里（一层层的块）前面写的 const name：写在函数里的类型能用它（body.bsl 的 with_consts）
+fn const_named(use: Span, block: ?*ast.Node, name: []const u8) ?Span {
+    const n = block ?? return null;
+    if (n.data != .block) return null;
+    var hit: ?Span = null;
+    for s in n.data.block.stmts {
+        if (s.span.begin > use.begin) break;
+        if (s.data == .var_decl and s.data.var_decl.name == name) {
+            const at = s.data.var_decl.name_span;
+            hit = .{ .unit = use.unit, .begin = at.begin, .end = at.end };
+        } else if (s.span.end >= use.end) {
+            hit = const_named(use, s, name) ?? hit;
+        }
+    }
+    return hit;
 }
 
 fn param_named(unit: u32, params: []ast.Param, name: []const u8) ?Span {

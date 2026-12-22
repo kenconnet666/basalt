@@ -441,10 +441,12 @@ fn settle_idle(w: *World) void {
 
 // 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
 // symbol 是 C 里的名字（带着所在的函数，不和别处的重名）；泛型 / 类型函数的实例里带着实例的绑定（字段能写 T）。
-// 函数里的局部常量、局部类型它看不到（字段、方法按模块和绑定解析），要用的放到模块级
+// 函数里编译期就知道的局部常量、局部类型由调用的人抄进绑定（body.bsl 的 with_consts）；别的局部变量它看不到
+// made：正在跑的类型函数，造出来的就是它的结果（里面的字段、签名能用自己）
 // outer：套在哪个类型里（类型的成员函数造的类型：里面直接写的名字也查那个类型，Adapter 里的 Bound(Q) 能写 Session）
 pub fn local_type(
-    x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span, outer: ?*Type
+    x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span, outer: ?*Type,
+    made: ?*hir.Function
 ) *Type {
     switch (val.data) {
         .interface_type => |ie| return new_interface(x, val, ie, display),
@@ -455,11 +457,24 @@ pub fn local_type(
             nd.name = symbol;
             nd.env = x.env;
             if (x.env) |e| nd.depth = env_depth(e);
+            if (made == null and x.c.src().text[val.span.begin..val.span.end].contains(display)) { // const Row = struct { fn sum(self: *const Row) … }：里面能写自己
+                nd.env = own_env(x.al(), x.env);
+                nd.env.!.put(x.al(), display, .{ .ty = t });
+            }
             nd.outer = outer;
+            if (made) |f| { if (f.type_made == null) f.type_made = t; }
             resolve_named(x.c, t);
             return t;
         },
     }
+}
+
+// 绑定的一份拷贝：再往里加名字，不影响别处
+pub fn own_env(a: mem.Allocator, old: ?*const hir.Env) *hir.Env {
+    const e = mem.create(a, hir.Env);
+    e.* = .{};
+    if (old) |x| { for kv in x.* { e.put(a, kv.key, kv.value); } }
+    return e;
 }
 
 pub fn is_type_decl_node(n: *ast.Node) bool {

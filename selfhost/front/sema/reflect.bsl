@@ -70,6 +70,7 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
         for m in t.data.enum_.members.items {
             const xs = mem.alloc(b.al(), *hir.Expr, 4);
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
+            note_origin(b, xs[0], m.origin, unit, m.span);
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
             xs[2] = attrs_value(b, m.udas, s);
             xs[3] = str_value(b, if (m.span.end > 0) doc_text(b, unit, m.span.begin) else "", s);
@@ -95,19 +96,18 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
                     b, sf, fd.name, fd.ty, default_of(b.x.c.w, si, i), fd.udas,
                     if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s
                 );
-                if (declared and b.x.c.w.opts.index != null) {
-                    const from = if (fd.origin.end != 0) fd.origin else b.x.c.at_unit(si.named.unit, fd.span);
-                    if (from.end > from.begin) b.x.c.w.name_origins.put(b.al(), item.data.struct_init[0], from);
-                }
+                if (declared) note_origin(b, item.data.struct_init[0], fd.origin, si.named.unit, fd.span);
                 items.push(item);
             }
         },
         .union_ => |ut| {
             for v in ut.variants.items {
-                items.push(field_item(
+                const item = field_item(
                     b, sf, v.name, v.payload, null, v.udas,
                     if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s
-                ));
+                );
+                note_origin(b, item.data.struct_init[0], v.origin, ut.named.unit, v.span);
+                items.push(item);
             }
         },
         else => {
@@ -119,6 +119,14 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     }
     const n = items.items.len;
     return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice() });
+}
+
+// LSP：记下反射给出的这个名字是哪个字段、成员、变体的（照它造的类型里再认回来，eval.bsl 的 make_type）
+fn note_origin(b: *Body, name: *hir.Expr, origin: Span, unit: u32, span: ast.Span) void {
+    const w = b.x.c.w;
+    if (w.opts.index == null) return;
+    const from = if (origin.end != 0) origin else b.x.c.at_unit(unit, span);
+    if (from.end > from.begin) w.name_origins.put(b.al(), name, from);
 }
 
 fn field_item(

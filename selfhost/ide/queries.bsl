@@ -2120,6 +2120,19 @@ test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是�
     try #expect(count == 3);
 }
 
+test "LSP：类型函数里的局部常量在返回的类型里也认得；照着枚举的成员造的字段跳到那个成员；not in 有说明" {
+    const source = "fn Bits(comptime n: usize) type {\n    const Word = if (n <= 8) u8 else u16;\n    return struct {\n        bits: Word = 0,\n        next: ?*Bits(n) = null,\n    };\n}\n\nconst State = enum { hover, focus };\n\nfn Flags(E: type) type {\n    comptime var out: [#fields(E).len]#StructField = undefined;\n    for f, i in #fields(E), [0..) { out[i] = .{ .name = f.name, .type = bool, .default = false }; }\n    return #Struct(out[0..]);\n}\n\npub fn main() void {\n    const b = Bits(4){};\n    const f = Flags(State){ .hover = true, .focus = b.bits not in [0..3) };\n    _ = f.focus;\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "local_types", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "Word = 0"), .utf16)).index_of("\"line\":1,") != null);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "hover = true"), .utf16)).index_of("\"line\":8,") != null);
+    try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "not in"), .utf16)).index_of("不在里面") != null);
+}
+
 test "LSP：类型函数照着别的结构体造的字段（#fields → #Struct，再套一层也一样）跳到原来写的那个字段，找引用也算上" {
     const source = "const Rules = struct {\n    color: u32 = 0,\n    width: u32 = 0,\n};\n\nfn Partial(T: type) type {\n    comptime var out: [#fields(T).len]#StructField = undefined;\n    for f, i in #fields(T), [0..) { out[i] = .{ .name = f.name, .type = ?f.type, .default = null }; }\n    return #Struct(out[0..]);\n}\n\nconst Patch = Partial(Rules);\n\nfn lay(p: Patch, q: Partial(Patch)) bool {\n    return p.width == null and q.color == null;\n}\n\npub fn main() void {\n    _ = lay(.{ .color = 1 }, .{});\n}\n";
     const files = [_][2][]const u8{.{ "app.bsl", source }};

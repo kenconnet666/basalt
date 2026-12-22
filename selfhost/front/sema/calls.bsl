@@ -757,12 +757,7 @@ fn generic_call(
 // 不是的报 S019，报过错的给 null
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     switch (e.data) {
-        .int => |v| return .{ .int = .{ .v = v as i128, .ty = e.ty } },
-        .bool_ => |v| return .{ .bool_ = v },
-        .str => |v| {
-            if (e.ty.data == .enum_literal) return .{ .expr = e }; // 枚举字面量：带着类型（$C 照它推），体里它是常量、能落到枚举上
-            return .{ .str = .{ .text = v, .at = e.span } };
-        },
+        .int, .bool_, .str => return plain_value(e),
         else => {
             if (is_err(e.ty)) return null;
             // 调了函数的（构建链：query.table("t").fields(.{ .id = col.i64().pk() })）：交给编译期的解释器算成常量（同 Zig 的 comptime 参数）
@@ -780,6 +775,19 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
             return .{ .expr = k };
         },
     }
+}
+
+// 整数、bool、字符串、类型的常量 → 绑定里的值；别的是 null
+pub fn plain_value(e: *hir.Expr) ?hir.Value {
+    return switch (e.data) {
+        .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
+        .bool_ => |v| .{ .bool_ = v },
+        // 枚举字面量：带着类型（$C 照它推），体里它是常量、能落到枚举上
+        .str => |v| if (e.ty.data == .enum_literal) hir.Value{ .expr = e }
+            else .{ .str = .{ .text = v, .at = e.span } },
+        .type_value => |t| .{ .ty = t },
+        else => null,
+    };
 }
 
 // 没有运行时实参的 fn 实例、体走下去就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
@@ -903,6 +911,7 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
         return error_expr(b, at);
     }
     if (inst.making) {
+        if (inst.type_made) |t| { inst.self_used = true; return type_value(b, t, at); } // struct { next: ?*Node(T) }、方法和运算符的签名里的自己
         rep(b, "S028", at, $"'{inst.display}' needs its own result while making it (a type function can't use itself)");
         return error_expr(b, at);
     }
@@ -913,6 +922,13 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     const r = ct_eval(b, run, b.at(at), false);
     inst.making = false;
     const t = if (r != null and r.data == .type_value) r.data.type_value else tt.error_t;
+    if (inst.type_made != null and inst.type_made != t and !is_err(t)) { // 里面当成自己用了，返回的却是另一个
+        if (inst.self_used)
+            rep(
+                b, "S028", at,
+                $"'{inst.display}' uses its own result inside a 'struct {{ … }}' that isn't what it returns in the end"
+            );
+    }
     inst.type_result = t;
     // 没造成类型：报的错可能正在被退回去（推断泛型参数的类型时试着解析），实例留着的话之后都悄悄拿到出错的类型、错没了；
     // 拿掉它，下次用到时重造、体重查、错照报

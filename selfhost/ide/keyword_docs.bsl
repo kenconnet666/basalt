@@ -6,7 +6,11 @@
 pub const Doc = struct { word: []const u8, text: []const u8 };
 
 pub const docs = [_]Doc{
-    .{ .word = "in", .text = "`for x in xs`：x 取遍 xs 里的元素" },
+    .{
+        .word = "in",
+        .text = "`for x in xs`：x 取遍 xs 里的元素；`x in [a..b)`、`x in xs`：x 在不在这个范围、这几个里（docs/syntax.md 的“成员判断”）"
+    },
+    .{ .word = "not", .text = "`x not in xs`：x 不在里面，就是 `!(x in xs)`" },
     .{ .word = "where", .text = "声明里的 `where T: Shape` 是泛型的约束；switch 分支的 `where (条件)` 是守卫" },
     .{ .word = "test", .text = "`test \"名字\" { … }`：测试，`basalt test` 跑它（docs/syntax.md 第 17 节）" },
     .{ .word = "bench", .text = "`bench \"名字\" { … }`：基准，`basalt bench` 跑它" },

@@ -240,7 +240,12 @@ fn move_types(w: *World, m: *const Moves) void {
     for t in w.types.named_types.items {
         if (t.data == .interface_) continue;
         const nd = t.named() ?? continue;
-        if (t.data == .struct_) for *f in t.data.struct_.fields.items { m.move_whole(&f.origin); }; // 可能抄自别的模块
+        switch (t.data) { // 照着别的类型造的：可能抄自别的模块
+            .struct_ => |s| for *f in s.fields.items { m.move_whole(&f.origin); },
+            .enum_ => |e| for *x in e.members.items { m.move_whole(&x.origin); },
+            .union_ => |u| for *v in u.variants.items { m.move_whole(&v.origin); },
+            else => {},
+        }
         if (nd.site.unit == m.unit) m.move_whole(&nd.site);
         if (nd.unit != m.unit or nd.decl == null) continue;
         m.move(&nd.span);

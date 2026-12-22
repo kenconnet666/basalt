@@ -816,14 +816,13 @@ const Interp = struct {
                         else null; // .default
                     const udas = if (f.agg.len > 3) self.attr_list(f.agg[3]) else &.{}; // .attrs：#fields 抄来的、#attr_set 造的
                     positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null and udas.len == 0;
-                    const from = if (f.agg[0].slice.at) |p| self.origins.get(p) ?? Span{} else Span{};
                     fields.push(wa, .{
                         .name = nm,
                         .ty = ft,
                         .span = at,
                         .default = def,
                         .udas = udas,
-                        .origin = from
+                        .origin = self.origin_of(f)
                     });
                 }
                 if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
@@ -862,7 +861,7 @@ const Interp = struct {
                             return .undef;
                         }
                     }
-                    et.members.push(wa, .{ .name = nm, .value = v, .span = at });
+                    et.members.push(wa, .{ .name = nm, .value = v, .span = at, .origin = self.origin_of(f) });
                     lo = #min(lo, v);
                     hi = #max(hi, v);
                 }
@@ -891,13 +890,19 @@ const Interp = struct {
                     if (!self.need(f == .agg, f, span)) return .undef;
                     const nm = self.made_name(f, "variant", &seen, span) ?? return .undef;
                     const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
-                    ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at });
-                    tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at });
+                    const from = self.origin_of(f);
+                    ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at, .origin = from });
+                    tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at, .origin = from });
                 }
                 ut.tag = tag;
                 return .{ .ty = t };
             },
         }
+    }
+
+    // 造类型的一项的名字抄自源码里的哪个字段、成员（只在有代码索引时记着）；自己拼出来的名字没有
+    fn origin_of(self: *Interp, f: Val) Span {
+        return self.origins.get(f.agg[0].slice.at ?? return .{}) ?? .{};
     }
 
     // 造类型的一项的名字（#StructField / #EnumField 的第 0 个字段）：要有、不重复；复制到 World 里
