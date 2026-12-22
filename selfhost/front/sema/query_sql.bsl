@@ -1028,7 +1028,9 @@ const Cx = struct {
                         if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
                         // g.join_text(|x| => x.title, "|")：拼成一段文字（GROUP_CONCAT / string_agg），分隔符是字符串字面量
                         const joins = m == "join_text" and c.args.len == 2 and c.args[0].data == .lambda and c.args[1].data == .string_lit;
-                        if (((m == "sum" or m == "min" or m == "max" or m == "avg") and c.args.len == 1 and c.args[0].data == .lambda) or joins) {
+                        // g.count(|x| => 条件)：满足条件的有几行（COUNT(CASE WHEN 条件 THEN 1 END)，n = 1 标出有条件）；g.count_distinct(|x| => 值)
+                        const counts_if = m == "count" and c.args.len == 1 and c.args[0].data == .lambda;
+                        if (((m == "sum" or m == "min" or m == "max" or m == "avg" or m == "count_distinct") and c.args.len == 1 and c.args[0].data == .lambda) or joins or counts_if) {
                             const lam = c.args[0].data.lambda;
                             if (lam.params.len == self.group_vars and lam.body != null) {
                                 const mark = self.extra.items.len;
@@ -1038,10 +1040,11 @@ const Cx = struct {
                                 const body = self.ser(lam.body.!);
                                 self.extra.items = self.extra.items[0..mark];
                                 if (joins) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("s2", self.str(c.args[1].data.string_lit)) });
+                                if (counts_if) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("n", self.int(1)) });
                                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
                             }
                         }
-                        self.bad(n.span, "after 'group … into g' the aggregates are g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
+                        self.bad(n.span, "after 'group … into g' the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…)");
                         return 0;
                     }
                 }

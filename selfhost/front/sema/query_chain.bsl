@@ -267,9 +267,16 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
         }
     }
     if (order_at) |oi| clauses.items[oi].keys = keys.to_owned_slice(b.al());
-    if (group_at != null and !named and !failed) {
-        rep(b, "S002", n.span, $"after 'group_by' write a 'select(|g| => …)' (g.key, g.count(), g.sum(|x| => …))");
-        failed = true;
+    if (group_at) |gi| { // 分组以后没写 lambda（group_by(…).count() 数有几组）：选分组的键
+        if (!named and !failed) {
+            const gname = "__group";
+            clauses.items[gi].name = gname;
+            clauses.items[gi].name_span = n.span;
+            names.push(b.al(), gname);
+            const key = mem.create(b.al(), ast.Node);
+            key.* = .{ .span = n.span, .data = .{ .field = .{ .base = mk_ident(b, gname, n.span), .name = "key", .name_span = n.span } } };
+            sel = key;
+        }
     }
     if (failed) {
         n.data = .error_node;
