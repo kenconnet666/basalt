@@ -1,13 +1,26 @@
 # 从 fork 的源码编工具链（docs/toolchain.md 第 3 节，用户 2026-12-19 定：编一次、用很久，只有改上游时才重编）。
-# 这里只编本机编不了的宿主：macOS（Apple Silicon）。Linux、Windows 的包在本机 WSL 里编（核多，tools/toolchain/build_llvm.sh、llvm-mingw 的脚本）。
-# 源码是 kenconnet666/llvm-project 的 basalt/23.x（补丁已经是提交，build_llvm.sh 套补丁那步会跳过）。
-# macos-15 只有 3 核、7 GB、一个 job 限 6 小时：ccache 存进 actions/cache（编不完也存），再跑一次接着编；链接一次只跑一个（ThinLTO 吃内存）。
+# 本机 WSL 里只编 x86_64 的 v3，别的都由这里出（用户 2026-12-21 定）：macOS（Apple Silicon）、Windows ARM64、x86_64 的 v4（AVX-512）。
+# 别的目标（Linux ARM64、RISC-V……）都从 x86_64 上交叉编、模拟着跑，不要宿主的工具链。
+# v4 只重编工具（BASALT_LLVM_TOOLS_ONLY）：发布的 v3 的包换掉 bin/ 和共享库，运行时照旧；tblgen 用 v3 包里的，编的机器不用有 AVX-512。
+# 编好的有没有问题由 seed-v4.yml 在有 AVX-512 的机器上验。
+# 源码是 kenconnet666/llvm-project 的 basalt/23.x（补丁已经是提交）。
+# GitHub 的机器核少、一个 job 限 6 小时：ccache 存进 actions/cache（编不完也存），再跑一次接着编。
 # 编好的包作为制品上传，下载下来发到 fork 的 releases（GITHUB_TOKEN 写不了别的仓库，不另放密钥）。
-# 手动跑：gh workflow run toolchain.yml
+# 改了构建脚本的 PR 自己跑；手动跑：gh workflow run toolchain.yml
 name: toolchain
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - tools/toolchain/build_llvm.sh
+      - tools/toolchain/build_mingw.sh
+      - tools/toolchain/pack_llvm.sh
+      - .github/workflows/toolchain.yml
+
+concurrency:
+  group: toolchain-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   FORK_BRANCH: basalt/23.x
@@ -72,4 +85,141 @@ jobs:
         with:
           name: toolchain-macos-arm64
           path: pkg/
+          retention-days: 30
+
+  linux-v4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、装构建要的工具
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          mkdir -p ~/.local/share/basalt /mnt/work/toolchain && ln -sfn /mnt/work/toolchain ~/.local/share/basalt/toolchain
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build ccache swig zstd
+      - name: 发布的 v3 的包（编译器、tblgen、Python 都用它的）
+        env:
+          BASALT_TOOLCHAIN_V4: "0"
+        run: |
+          bash tools/ci/fetch_toolchain.sh
+          echo "BASE=$(bash tools/toolchain/toolchain.sh --print)" >> "$GITHUB_ENV"
+      - name: fork 的源码
+        run: |
+          git clone --depth 1 --branch "$FORK_BRANCH" https://github.com/kenconnet666/llvm-project.git /mnt/work/src
+          echo "FORK_SHA=$(git -C /mnt/work/src rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: /mnt/work/ccache
+          key: toolchain-linux-v4-${{ env.FORK_SHA }}-${{ github.run_id }}
+          restore-keys: toolchain-linux-v4-
+      - name: 编工具（5 小时还没完就停下，存缓存，再跑一次接着编）
+        id: build
+        continue-on-error: true
+        env:
+          CCACHE_DIR: /mnt/work/ccache
+          CCACHE_MAXSIZE: 8G
+          BASALT_LLVM_CPU: x86-64-v4
+          BASALT_LLVM_TOOLS_ONLY: "1"
+          BASALT_LLVM_LINK_JOBS: "1"
+        run: |
+          export PATH=$BASE/bin:$PATH BASALT_LLVM_NATIVE_TOOLS=$BASE/bin BASALT_LLVM_PYTHON=$(ls -d "$BASE"/python-*)
+          timeout 300m bash tools/toolchain/build_llvm.sh /mnt/work/src /mnt/work/build /mnt/work/install
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: /mnt/work/ccache
+          key: toolchain-linux-v4-${{ env.FORK_SHA }}-${{ github.run_id }}
+      - name: 编完了没有
+        if: steps.build.outcome != 'success'
+        run: echo "没编完（缓存存下了），再跑一次接着编"; exit 1
+      - name: 打包
+        env:
+          BASALT_LLVM_CPU: x86-64-v4
+        run: bash tools/toolchain/pack_llvm.sh /mnt/work/src "$BASE" - /mnt/work/pkg /mnt/work/install
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-linux-x86_64-v4
+          path: /mnt/work/pkg/
+          retention-days: 30
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86_64-v4, arch: x86_64, cpu: x86-64-v4 }
+          - { name: aarch64, arch: aarch64, cpu: "" }
+    name: windows-${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      MINGW: llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、装构建要的工具
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          mkdir -p ~/.local/share/basalt /mnt/work/toolchain && ln -sfn /mnt/work/toolchain ~/.local/share/basalt/toolchain
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ccache swig zstd zip unzip autoconf automake libtool autoconf-archive texinfo
+      - name: 发布的 v3 的包（Linux 的给 tblgen，Windows 的换掉 bin/）
+        env:
+          BASALT_TOOLCHAIN_V4: "0"
+        run: |
+          bash tools/ci/fetch_toolchain.sh
+          echo "HOST=$(bash tools/toolchain/toolchain.sh --print)" >> "$GITHUB_ENV"
+          url=$(bash tools/toolchain/toolchain.sh --url)
+          pkg=$(sed -nE "s/^[$]Package = '([^']+)'.*/\1/p" tools/toolchain/toolchain.ps1 | head -1)
+          sha=$(sed -nE "s/^[$]Sha256 = '([^']+)'.*/\1/p" tools/toolchain/toolchain.ps1 | head -1)
+          curl -fL --retry 3 -o /mnt/work/base.zip "${url%/*}/$pkg.zip"
+          echo "$sha  /mnt/work/base.zip" | sha256sum -c
+          unzip -q /mnt/work/base.zip -d /mnt/work/base && rm /mnt/work/base.zip
+          echo "BASE=/mnt/work/base/$pkg" >> "$GITHUB_ENV"
+      - name: llvm-mingw 的脚本和 Linux 上跑的那份（交叉编用；进包的运行时是 v3 包里的）
+        run: |
+          git clone --depth 1 --branch 20261202 https://github.com/mstorsjo/llvm-mingw.git /mnt/work/llvm-mingw
+          curl -fL --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$MINGW.tar.xz" | tar -xJ -C /mnt/work
+          echo "FORK_SHA=$(git ls-remote https://github.com/kenconnet666/llvm-project.git "refs/heads/$FORK_BRANCH" | cut -c1-12)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        with:
+          path: /mnt/work/ccache
+          key: toolchain-windows-${{ matrix.name }}-${{ env.FORK_SHA }}-${{ github.run_id }}
+          restore-keys: toolchain-windows-${{ matrix.name }}-
+      - name: 交叉编（5 小时还没完就停下，存缓存，再跑一次接着编）
+        id: build
+        continue-on-error: true
+        env:
+          CCACHE_DIR: /mnt/work/ccache
+          CCACHE_MAXSIZE: 8G
+          BASALT_LLVM_CPU: ${{ matrix.cpu }}
+          BASALT_LLVM_LINK_JOBS: "1"
+        run: |
+          export PATH=$HOST/bin:$PATH
+          timeout 300m bash tools/toolchain/build_mingw.sh /mnt/work/llvm-mingw "/mnt/work/$MINGW" /mnt/work/install ${{ matrix.arch }}
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: /mnt/work/ccache
+          key: toolchain-windows-${{ matrix.name }}-${{ env.FORK_SHA }}-${{ github.run_id }}
+      - name: 编完了没有
+        if: steps.build.outcome != 'success'
+        run: echo "没编完（缓存存下了），再跑一次接着编"; exit 1
+      - name: 打包
+        env:
+          BASALT_LLVM_CPU: ${{ matrix.cpu }}
+          BASALT_LLVM_ARCH: ${{ matrix.arch }}
+        run: |
+          if [ ${{ matrix.arch }} = x86_64 ]; then # v3 的包换掉工具
+            bash tools/toolchain/pack_llvm.sh /mnt/work/llvm-mingw/llvm-project "$BASE" - /mnt/work/pkg /mnt/work/install
+          else # 整个包；链进程序的运行时、头文件换成 v3 包里的那份（自己的 fork 编的，不是上游 llvm-mingw 的）
+            for d in "$BASE"/*-w64-mingw32; do rm -rf "/mnt/work/install/$(basename "$d")"; cp -a "$d" /mnt/work/install/; done
+            for d in "$BASE"/lib/clang/*/lib; do t=/mnt/work/install/${d#"$BASE"/}; rm -rf "$t"; cp -a "$d" "$t"; done
+            bash tools/toolchain/pack_llvm.sh /mnt/work/llvm-mingw/llvm-project /mnt/work/install - /mnt/work/pkg
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-windows-${{ matrix.name }}
+          path: /mnt/work/pkg/
           retention-days: 30
