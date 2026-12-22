@@ -1,7 +1,7 @@
 //*
 f80 和 f128 互转 LLVM 调的两个函数（名字、参数、返回值同 compiler-rt / libgcc）：__extendxftf2、__trunctfxf2。
 只在 x87 的 long double 的目标（platform.Target.x87_long_double）上、和 soft_f128_abi 一起读进来（selfhost/front/load.bsl）：
-不链 C 运行时（nocrt）时没有 compiler-rt；f80 只在 x86 上有，放进 soft_f128_abi 的话 wasm、ARM 这些目标编不过。
+不链 C 运行时（nocrt）时没有 compiler-rt。f80 只在 x86 上有，所以文件名带 .x86：整个包一起编时（basalt test std/core）别的架构不读它。
 *//
 
 // f80（x87 的扩展精度：1 位符号、15 位指数、显式的整数位、63 位小数）和 f128 互转。两者的指数偏置一样（16383），

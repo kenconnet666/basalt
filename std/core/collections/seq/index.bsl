@@ -685,7 +685,7 @@ pub const StepBy(I: type) = struct {
 
     pub fn next(self: *Self) ?Item(I) {
         if (self.started) {
-            for _ in [0..self.n - 1) {
+            for _ in [0 .. self.n - 1) {
                 _ = self.src.next() ?? return null;
             }
         }

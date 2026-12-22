@@ -569,7 +569,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         }
         const from = types.type_size(&b.tt().layout, a.ty);
         const to = types.type_size(&b.tt().layout, t);
-        if (from != to) {
+        // f80 的值只有 80 位，存的时候补到几个字节由目标定（x86_64 是 16、i686 是 12）：和 80 位的整数互转按位数算
+        if (from != to and !x87_bits(a.ty, t) and !x87_bits(t, a.ty)) {
             rep(b, "S012", s, $"#bit_cast needs the same size: {tname(b, a.ty)} is {from} bytes, {tname(b, t)} is {to}");
             return error_expr(b, s);
         }
@@ -673,6 +674,11 @@ fn gpu_stage_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node
 
 // 浮点的数学函数：名字 → 内建、几个参数
 const FloatFn = struct { name: []const u8, op: hir.Intr, arity: u32 };
+
+// f 是 f80、i 是 80 位的整数
+fn x87_bits(f: *Type, i: *Type) bool {
+    return f.data == .float and f.data.float == .f80 and i.data == .int and i.data.int.bits == 80;
+}
 
 fn float_fn(name: []const u8) ?FloatFn {
     const table = [_]FloatFn{

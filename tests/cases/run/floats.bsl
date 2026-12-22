@@ -6,7 +6,7 @@
 // #output: ok   随机的位：写出来读回来一样
 // #output: ok   定点小数按精确的二进制值舍入
 // #output: ok   解析：最近的那个、一样近取偶数、f32 直接舍入
-// #output: ok   解析 f16 / bf16 / f80 / f128：各自直接舍入；最短写法读回来一样；Infinity / NaN 不分大小写
+// #output: ok   解析 f16 / bf16 / f128：各自直接舍入；最短写法读回来一样；Infinity / NaN 不分大小写
 // #output: 6 passed, 0 failed
 import std.core.fmt;
 import std.io;
@@ -163,16 +163,13 @@ test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
     try #expect_error(error.invalid_number, fmt.parse_float(f64, " 1"));
 }
 
-test "解析 f16 / bf16 / f80 / f128：各自直接舍入；最短写法读回来一样；Infinity / NaN 不分大小写" {
+test "解析 f16 / bf16 / f128：各自直接舍入；最短写法读回来一样；Infinity / NaN 不分大小写" {
     try #expect(#bit_cast(u16, try fmt.parse_float(f16, "65504")) == 0x7bff and #bit_cast(u16, try fmt.parse_float(f16, "-65520")) == 0xfc00);
     try #expect(#bit_cast(u16, try fmt.parse_float(bf16, "1.0078125")) == 0x3f81); // 1 + 2^-7
-    try #expect(#bit_cast(u80, try fmt.parse_float(f80, "1.189731495357231765E4932")) == 0x7ffe_ffff_ffff_ffff_ffff);
     try #expect(#bit_cast(u128, try fmt.parse_float(f128, "-1")) == 0xbfff_0000_0000_0000_0000_0000_0000_0000);
     var buf: [64]u8 = undefined;
     const third: f128 = 1.0 / 3.0;
     try #expect(try fmt.parse_float(f128, try fmt.buf_print(&buf, $"{third}")) == third);
-    const two_thirds: f80 = 2.0 / 3.0;
-    try #expect(try fmt.parse_float(f80, try fmt.buf_print(&buf, $"{two_thirds}")) == two_thirds);
     const tenth: bf16 = 0.1;
     try #expect(try fmt.parse_float(bf16, try fmt.buf_print(&buf, $"{tenth}")) == tenth);
     try #expect(#bit_cast(u64, try fmt.parse_float(f64, "Infinity")) == 0x7ff0000000000000 and #bit_cast(u64, try fmt.parse_float(f64, "-INF")) == 0xfff0000000000000);

@@ -1197,11 +1197,6 @@ pub const Program = struct {
             if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical);
         }
         for f in d.files.items {
-            // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
-            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f80_abi.bsl" or f == "soft_f16_abi.bsl" or f == "soft_aeabi.bsl")) {
-                const core = self.packages.items[self.std_package as usize].source;
-                if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math"))) continue;
-            }
             if (io.path.extension(f) == ".bsl") d.bsl.push(a, f);
         }
         std_sort(a, d.bsl.items);
@@ -1375,7 +1370,7 @@ pub const Program = struct {
                     self.soft_f128_read = true;
                     const u = self.std_module("core", "math/soft_f128_abi.bsl");
                     if (u != no_unit) self.units.items[u].runtime = true;
-                    if (self.target.x87_long_double()) { // f80 ↔ f128 的两个转换（f80 只在 x86 上有）
+                    if (self.target.x87_long_double()) { // f80 ↔ f128 的两个转换（f80 只在 x86 上有：文件是 soft_f80_abi.x86.bsl）
                         const x = self.std_module("core", "math/soft_f80_abi.bsl");
                         if (x != no_unit) self.units.items[x].runtime = true;
                     }

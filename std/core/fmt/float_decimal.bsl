@@ -136,7 +136,7 @@ const Dec = struct {
         }
         var total = self.n + up;
         if (w > 0) {
-            for i in [0..total - w) {
+            for i in [0 .. total - w) {
                 self.d[i] = self.d[i + w];
             }
             total -= w;
