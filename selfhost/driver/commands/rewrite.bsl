@@ -162,10 +162,11 @@ const Fixes = struct {
     }
 
     fn file(self: *Fixes, path: []const u8, text: []const u8) *FileFixes {
+        const full: []const u8 = io.path.absolute(self.al, path) catch path; // 几个入口查到同一个文件时有的是相对路径、有的是绝对的
         for *f in self.files.items {
-            if (f.path == path) return f;
+            if (f.path == full) return f;
         }
-        self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path), .text = mem.dupe(self.al, u8, text) });
+        self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, full), .text = mem.dupe(self.al, u8, text) });
         const files = self.files.items; // 先放进局部变量：种子只认局部变量上的 [^1] 是能取地址的位置
         return &files[^1];
     }
