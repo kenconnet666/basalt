@@ -13,6 +13,7 @@
 // #output: lines2 a!|b |$(12.35) |2,1234 |中|文|字。|「引」|x|——|y
 // #output: words2 étude|中|文|カタカナ|🇨🇳|🇺🇸|a_b
 // #output: emoji true false false true true true false
+// #output: shaping 230 0 | 65 768 | 44032 4520 | 197 - | 41 -
 import std.io;
 import std.core.mem;
 import std.core.text;
@@ -113,6 +114,10 @@ pub fn main() !void {
     const shown = [_][]const u8{ "\u{1F600}", "\u{1F600}\u{FE0E}", "★", "❤\u{FE0F}", "✋\u{1F3FD}", "1\u{FE0F}\u{20E3}", "a" };
     for c in shown { io.print($" {text.shows_as_emoji(c)}"); }
     io.println("");
+    // 整形要的几样：合并类、拆一步、合成、镜像
+    const split = text.decompose_once(0xc0).!;
+    const syllable = text.decompose_once(0xac01).!;
+    io.println($"shaping {text.combining_class(0x301)} {text.combining_class('a')} | {split.first} {split.second} | {syllable.first} {syllable.second} | {text.compose('A', 0x30a) ?? 0} {if (text.decompose_once('A') == null) "-" else "x"} | {text.mirrored('(').!} {if (text.mirrored('a') == null) "-" else "x"}");
 }
 
 // 用 | 连起来的几段（定长的缓冲，够用例用）

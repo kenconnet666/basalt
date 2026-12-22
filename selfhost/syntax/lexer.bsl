@@ -717,7 +717,7 @@ const Lexer = struct {
                 else if (c1 == '!') Op.of(2, .dot_bang)
                 else if (c1 == '{') Op.of(2, .dot_brace)
                 else Op.of(1, .dot),
-            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot)
+            '?' => if (c1 == '.' and c2 != '.' and c2 != '{') Op.of(2, .question_dot) // ?.{ A, B }：可选的元组类型
                 else if (c1 == '?') Op.of(2, .question2)
                 else Op.of(1, .question), // ??：没有值时（表达式里）、两层可空（类型里）
             '=' => if (c1 == '=') Op.of(2, .eq_eq) else if (c1 == '>') Op.of(2, .fat_arrow) else Op.of(1, .eq),

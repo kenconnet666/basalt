@@ -161,6 +161,8 @@ const script_names = #embed_file("ucd/script_names.bin");
 const emoji_table = #embed_file("ucd/emoji.bin");
 const bidi_table = #embed_file("ucd/bidi.bin");
 const bracket_table = #embed_file("ucd/bracket.bin");
+const mirror_table = #embed_file("ucd/mirror.bin");
+const decomp1_table = #embed_file("ucd/decomp1.bin");
 
 // 区间表：每条 8 字节（lo、hi | 值 << 21），按 lo 排好；没列的是 0
 fn range_value(t: []const u8, cp: u32) u32 {
@@ -225,6 +227,11 @@ pub const Bracket = struct { opening: u32, is_open: bool };
 pub fn paired_bracket(cp: u32) ?Bracket {
     const at = map_lookup(bracket_table, cp) ?? return null;
     return .{ .opening = at.at(0), .is_open = at.at(1) != 0 };
+}
+
+// 从右往左排时换成的镜像字（( → )、« → »）；没有的是 null
+pub fn mirrored(cp: u32) ?u32 {
+    return if (map_lookup(mirror_table, cp)) |x| x.at(0) else null;
 }
 
 // 码点属于哪种文字（Scripts.txt 的长名字："Latin"、"Greek"、"Han"、"Common"……）；没列的是 "Unknown"
@@ -835,9 +842,28 @@ const t_count: u32 = 28;
 const n_count: u32 = 588; // v_count * t_count
 const s_count: u32 = 11172; // l_count * n_count
 
+// 规范合并类：跟在基字后面的记号按它排先后；0 是不参加排的（基字）
+pub fn combining_class(cp: u32) u8 {
+    return ccc(cp) as u8;
+}
+
 fn ccc(cp: u32) u32 {
     if (cp < 0x300) return 0;
     return range_value(ccc_table, cp);
+}
+
+// 规范分解拆一步：ệ → ẹ + ̂（拆到底是 normalize 的 .nfd）；只换成一个字的 second 是 0；不能拆是 null
+pub const Split = struct { first: u32, second: u32 };
+
+pub fn decompose_once(cp: u32) ?Split {
+    if (cp >= s_base and cp < s_base + s_count) {
+        const i = cp - s_base;
+        if (i % t_count != 0) return .{ .first = cp - i % t_count, .second = t_base + i % t_count };
+        return .{ .first = l_base + i / n_count, .second = v_base + (i % n_count) / t_count };
+    }
+    if (cp < 0xc0) return null;
+    const x = map_lookup(decomp1_table, cp) ?? map_lookup(decomp_table, cp) ?? return null;
+    return .{ .first = x.at(0), .second = if (x.len > 1) x.at(1) else 0 };
 }
 
 // 一个码点的规范（compat 时是兼容）分解（递归到底）追加到 out
@@ -865,7 +891,7 @@ fn decompose_into(a: mem.Allocator, out: *collections.RawList(u32), cp: u32, com
 }
 
 // 两个码点能合成的（主合成字）；不能是 null
-fn compose(first: u32, second: u32) ?u32 {
+pub fn compose(first: u32, second: u32) ?u32 {
     if (first >= l_base and first < l_base + l_count and second >= v_base and second < v_base + v_count)
         return s_base + ((first - l_base) * v_count + (second - v_base)) * t_count;
     if (first >= s_base
