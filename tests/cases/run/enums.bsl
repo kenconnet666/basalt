@@ -66,6 +66,8 @@ pub fn main() void {
     const s: Shape = .none;
     if (s != .none) io.println("wrong");
     if ((6 as Color) != .blue) io.println("wrong enum");
+    const names = [_][]const u8{ "circle", "rect", "none" };
+    if (names[#tag(shapes[0]) as usize] != "rect" or #tag(shapes[1]) != .circle or #tag(s) == #tag(shapes[0])) io.println("wrong tag");
     // 一支是 .名字：照另一支的类型；两支都是、经泛型的参数传：落到参数的类型上
     const c: Color = .green;
     const other = if (scores[1] > 50) .red else c;

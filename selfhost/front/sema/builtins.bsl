@@ -54,6 +54,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "is_constant", .run = on_is_constant, .args = 1 },
     .{ .name = "zero", .run = on_zero, .args = 1 },
     .{ .name = "tag_name", .run = on_name, .args = 1 },
+    .{ .name = "tag", .run = on_tag, .args = 1 },
     .{ .name = "error_name", .run = on_name, .args = 1 },
     .{ .name = "error_code", .run = on_error_code, .args = 1 },
     .{ .name = "src", .run = on_src, .args = 0 },
@@ -292,6 +293,18 @@ fn on_panic(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const msg = expr(b, args[0], tt.slice(tt.u8_t(), true));
     return intrinsic(b, tt.noreturn_t, s, .panic, &.{msg});
+}
+
+// #tag(v)：带标签的联合现在是哪个变体，一个枚举值（能比、能当下标的 as usize）
+fn on_tag(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const a = check(b, site.args[0], null);
+    if (is_err(a.ty)) return error_expr(b, site.n.span);
+    if (a.ty.data == .union_) {
+        if (a.ty.data.union_.tag) |t| return mk(b, t, site.n.span, .{ .tag_of = a });
+    }
+    rep(b, "S002", site.args[0].span, $"'#tag' takes a tagged union, found {tname(b, a.ty)}");
+    return error_expr(b, site.n.span);
 }
 
 fn on_name(site: *const Site) *hir.Expr {
