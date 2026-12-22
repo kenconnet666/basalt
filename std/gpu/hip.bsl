@@ -78,8 +78,13 @@ pub const Device = struct {
             .memcpy = try lib.require(*fn (?*anyopaque, ?*const anyopaque, usize, i32) i32, "hipMemcpy"),
             .module_load_data = try lib.require(*fn (*?*anyopaque, *const anyopaque) i32, "hipModuleLoadData"),
             .module_unload = try lib.require(*fn (?*anyopaque) i32, "hipModuleUnload"),
-            .module_get_function = try lib.require(*fn (*?*anyopaque, ?*anyopaque, [*:0]const u8) i32, "hipModuleGetFunction"),
-            .launch = try lib.require(*fn (?*anyopaque, u32, u32, u32, u32, u32, u32, u32, ?*anyopaque, ?[*]?*anyopaque, ?[*]?*anyopaque) i32, "hipModuleLaunchKernel"),
+            .module_get_function = try lib.require(
+                *fn (*?*anyopaque, ?*anyopaque, [*:0]const u8) i32, "hipModuleGetFunction"
+            ),
+            .launch = try lib.require(
+                *fn (?*anyopaque, u32, u32, u32, u32, u32, u32, u32, ?*anyopaque, ?[*]?*anyopaque, ?[*]?*anyopaque) i32,
+                "hipModuleLaunchKernel"
+            ),
             .synchronize = try lib.require(*fn () i32, "hipDeviceSynchronize"),
             .stream_create = try lib.require(*fn (*?*anyopaque) i32, "hipStreamCreate"),
             .stream_sync = try lib.require(*fn (?*anyopaque) i32, "hipStreamSynchronize"),
@@ -172,12 +177,16 @@ pub const DeviceBuffer(T: type) = struct {
 
     fn upload(self: *Self) !void {
         if (self.items.len == 0 or self.managed) return;
-        try check(self.dev.f.memcpy(self.ptr, self.items.ptr as *const anyopaque, self.items.len * #size_of(T), memcpy_host_to_device));
+        try check(self.dev.f.memcpy(
+            self.ptr, self.items.ptr as *const anyopaque, self.items.len * #size_of(T), memcpy_host_to_device
+        ));
     }
 
     fn download(self: *Self) !void {
         if (self.items.len == 0 or self.managed) return;
-        try check(self.dev.f.memcpy(self.items.ptr as *anyopaque, self.ptr, self.items.len * #size_of(T), memcpy_device_to_host));
+        try check(self.dev.f.memcpy(
+            self.items.ptr as *anyopaque, self.ptr, self.items.len * #size_of(T), memcpy_device_to_host
+        ));
     }
 };
 
@@ -285,7 +294,10 @@ pub const Kernel = struct {
             n += 1;
         }
         const f = &self.dev.f;
-        try check(f.launch(self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0, if (async_) stream else null, &params, null));
+        try check(f.launch(
+            self.func, groups[0], groups[1], groups[2], self.local[0], self.local[1], self.local[2], 0,
+            if (async_) stream else null, &params, null
+        ));
         if (async_) return; // 参数在下发时已经拷进命令里：params 这个栈数组可以放掉
         try check(f.synchronize());
         for fd in #fields(A) {
@@ -306,5 +318,6 @@ fn is_buffer(T: type) bool {
 
 fn check_number(T: type) void {
     const k = #type_kind(T);
-    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8)) #compile_error("a dispatch takes buffers and 32- or 64-bit numbers");
+    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8))
+        #compile_error("a dispatch takes buffers and 32- or 64-bit numbers");
 }

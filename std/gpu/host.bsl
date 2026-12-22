@@ -55,7 +55,9 @@ pub const Device = struct {
     descriptors: u64 = 0, // 描述符池：一个集、至多 max_bindings 个存储缓冲，每次下发重置
 
     pub fn init(a: mem.Allocator) !Device {
-        const name = if (builtin.os == .windows) "vulkan-1.dll" else if (builtin.os == .macos) "libvulkan.1.dylib" else "libvulkan.so.1";
+        const name = if (builtin.os == .windows) "vulkan-1.dll"
+            else if (builtin.os == .macos) "libvulkan.1.dylib"
+            else "libvulkan.so.1";
         var lib = sys.Library.open(name) catch return error.no_vulkan;
         errdefer lib.deinit();
         const f = vk.Fns.load(&lib);
@@ -71,14 +73,27 @@ pub const Device = struct {
         try d.pick();
         f.get_physical_device_memory_properties(d.physical, &d.memory);
         const priority: f32 = 1;
-        const queue_info = vk.DeviceQueueCreateInfo{ .queue_family_index = d.family, .queue_priorities = (&priority) as [*]const f32 };
-        try check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device));
+        const queue_info = vk.DeviceQueueCreateInfo{
+            .queue_family_index = d.family,
+            .queue_priorities = (&priority) as [*]const f32
+        };
+        try check(f.create_device(
+            d.physical,
+            &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo },
+            null,
+            &d.device
+        ));
         f.get_device_queue(d.device, d.family, 0, &d.queue);
         try check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands));
         try check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd));
         try check(f.create_fence(d.device, &.{}, null, &d.fence));
         const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
-        try check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors));
+        try check(f.create_descriptor_pool(
+            d.device,
+            &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize },
+            null,
+            &d.descriptors
+        ));
         return d;
     }
 
@@ -127,7 +142,12 @@ pub const Device = struct {
         f.get_buffer_memory_requirements(self.device, b.handle, &req);
         const want = vk.memory_host_visible | vk.memory_host_coherent;
         const kind = self.memory_type(req.memory_type_bits, want) ?? return error.out_of_memory;
-        try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
+        try check(f.allocate_memory(
+            self.device,
+            &.{ .allocation_size = req.size, .memory_type_index = kind },
+            null,
+            &b.memory
+        ));
         try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
         var mapped: ?*anyopaque = null;
         try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
@@ -137,7 +157,8 @@ pub const Device = struct {
 
     fn memory_type(self: *const Device, allowed: u32, want: u32) ?u32 {
         for i in [0..self.memory.memory_type_count) {
-            if (allowed & ((1 as u32) << (i as u5)) != 0 and self.memory.memory_types[i].property_flags & want == want) return i as u32;
+            if (allowed & ((1 as u32) << (i as u5)) != 0 and self.memory.memory_types[i].property_flags & want == want)
+                return i as u32;
         }
         return null;
     }
@@ -151,7 +172,12 @@ pub const Device = struct {
         mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
         var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) };
         errdefer k.deinit();
-        try check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module));
+        try check(self.f.create_shader_module(
+            self.device,
+            &.{ .code_size = spv.len, .code = words.ptr },
+            null,
+            &k.module
+        ));
         return k;
     }
 };
@@ -209,7 +235,12 @@ pub const Kernel = struct {
         const d = self.dev.device;
         var bindings: [max_bindings]vk.DescriptorSetLayoutBinding = undefined;
         for i in [0..n) { bindings[i] = .{ .binding = i as u32 }; }
-        try check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout));
+        try check(f.create_descriptor_set_layout(
+            d,
+            &.{ .binding_count = n, .bindings = &bindings },
+            null,
+            &self.set_layout
+        ));
         const push = vk.PushConstantRange{ .stage_flags = vk.stage_compute, .offset = 0, .size = max_push };
         const layout_info = vk.PipelineLayoutCreateInfo{
             .set_layout_count = 1,
@@ -218,7 +249,10 @@ pub const Kernel = struct {
             .push_constant_ranges = (&push) as [*]const vk.PushConstantRange,
         };
         try check(f.create_pipeline_layout(d, &layout_info, null, &self.layout));
-        const info = vk.ComputePipelineCreateInfo{ .stage = .{ .module = self.module, .name = self.entry.ptr }, .layout = self.layout };
+        const info = vk.ComputePipelineCreateInfo{
+            .stage = .{ .module = self.module, .name = self.entry.ptr },
+            .layout = self.layout
+        };
         try check(f.create_compute_pipelines(d, 0, 1, &info, null, &self.pipeline));
         self.bindings = n;
     }
@@ -228,7 +262,8 @@ pub const Kernel = struct {
     pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) !void {
         comptime {
             if (buffer_count(A) > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
-            if (push_bytes(A) > max_push) #compile_error("a dispatch's numbers (push constants) take at most 128 bytes");
+            if (push_bytes(A) > max_push)
+                #compile_error("a dispatch's numbers (push constants) take at most 128 bytes");
         }
         var handles: [max_bindings]u64 = undefined;
         var n: usize = 0;
@@ -258,7 +293,11 @@ pub const Kernel = struct {
         const d = dev.device;
         try check(f.reset_descriptor_pool(d, dev.descriptors, 0));
         var set: u64 = 0;
-        try check(f.allocate_descriptor_sets(d, &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 }, &set));
+        try check(f.allocate_descriptor_sets(
+            d,
+            &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 },
+            &set
+        ));
         var infos: [max_bindings]vk.DescriptorBufferInfo = undefined;
         var writes: [max_bindings]vk.WriteDescriptorSet = undefined;
         for b, i in buffers, [0..) {
@@ -270,7 +309,10 @@ pub const Kernel = struct {
         try check(f.begin_command_buffer(dev.cmd, &.{}));
         f.cmd_bind_pipeline(dev.cmd, vk.pipeline_bind_point_compute, self.pipeline);
         f.cmd_bind_descriptor_sets(dev.cmd, vk.pipeline_bind_point_compute, self.layout, 0, 1, &set, 0, null);
-        if (push.len != 0) f.cmd_push_constants(dev.cmd, self.layout, vk.stage_compute, 0, push.len as u32, push.ptr as *const anyopaque);
+        if (push.len != 0)
+            f.cmd_push_constants(
+                dev.cmd, self.layout, vk.stage_compute, 0, push.len as u32, push.ptr as *const anyopaque
+            );
         f.cmd_dispatch(dev.cmd, groups[0], groups[1], groups[2]);
         try check(f.end_command_buffer(dev.cmd));
         try check(f.reset_fences(d, 1, &dev.fence));
@@ -288,7 +330,8 @@ fn is_buffer(T: type) bool {
 // push constant 的数：32 / 64 位的整数和浮点（同计算核那边认的）
 fn check_number(T: type) void {
     const k = #type_kind(T);
-    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8)) #compile_error("a dispatch takes buffers and 32- or 64-bit numbers (push constants)");
+    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8))
+        #compile_error("a dispatch takes buffers and 32- or 64-bit numbers (push constants)");
 }
 
 // 元组里有几个缓冲

@@ -388,7 +388,7 @@ const Formatter = struct {
         if (self.open_widest(open + 1, close - 1, open as u32)
                 or self.break_operators(open + 1, close - 1, open as u32))
             return true;
-        if (self.kind(open) == .l_paren or self.stop[close] - self.pos[open] < 40) return false;
+        if (self.kind(open) == .l_paren or self.stop[close] < self.pos[open] + 40) return false;
         _ = self.break_at(open + 1); // T{ .x = 长的 }：里面拆不动，另起一行
         return self.break_at(close);
     }
@@ -406,7 +406,9 @@ const Formatter = struct {
                         or self.pair[i] > last as u32
                         or self.role[i] == .index)
                     continue;
-                const w = self.stop[self.pair[i]] - self.pos[i];
+                const end = self.stop[self.pair[i]];
+                if (end < self.pos[i]) continue; // 里面已经换过行：两头是不同行上的列，比不了宽度
+                const w = end - self.pos[i];
                 if (w <= width or w >= limit) continue;
                 width = w;
                 best = i;
@@ -549,7 +551,7 @@ const Formatter = struct {
             if (self.outer[i] != home) continue;
             switch (self.kind(i)) {
                 .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .kw_catch, .question2 => {
-                    if (self.pos[i] - self.pos[first] > 40 and self.stop[last] - self.pos[i] > 40)
+                    if (self.pos[i] > self.pos[first] + 40 and self.stop[last] > self.pos[i] + 40)
                         return self.break_at(i);
                 },
                 else => {},

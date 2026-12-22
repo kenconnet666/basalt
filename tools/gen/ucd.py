@@ -2,8 +2,8 @@
 # 用法：python tools/gen/ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
-# - 区间表（gcb / wb / lb / width / ccc / gc / script）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
-# - 映射表（decomp / kdecomp / lower / upper / fold）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
+# - 区间表（gcb / wb / lb / width / ccc / gc / script / bidi）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
+# - 映射表（decomp / kdecomp / lower / upper / fold / bracket）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
 # 谚文音节（AC00..D7A3）的分解、组合按算法做，不在表里。
@@ -27,6 +27,10 @@ FILES = {
     'NormalizationTest.txt': 'NormalizationTest.txt',
     'emoji-data.txt': 'emoji/emoji-data.txt',
     'Scripts.txt': 'Scripts.txt',
+    'DerivedBidiClass.txt': 'extracted/DerivedBidiClass.txt',
+    'BidiBrackets.txt': 'BidiBrackets.txt',
+    'BidiTest.txt': 'BidiTest.txt',
+    'BidiCharacterTest.txt': 'BidiCharacterTest.txt',
 }
 CACHE = os.path.join('basalt-out', f'ucd-{VERSION}')
 OUT = os.path.join('std', 'core', 'text', 'ucd')
@@ -56,6 +60,11 @@ LB_PICT = 1 << 7
 # 一般类别：值是下面的下标（0 是 Cn，没分配的码点不在表里）；顺序和 std.core.text.Category 一样
 GC = ['Cn', 'Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Nl', 'No', 'Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po',
       'Sm', 'Sc', 'Sk', 'So', 'Zs', 'Zl', 'Zp', 'Cc', 'Cf', 'Cs', 'Co']
+
+# 双向类别（UAX #9）：值是下面的下标（0 是 L，不进表）；顺序和 std.core.text.bidi.Class 一样
+BIDI = ['L', 'R', 'AL', 'EN', 'ES', 'ET', 'AN', 'CS', 'NSM', 'BN', 'B', 'S', 'WS', 'ON', 'LRE', 'LRO', 'RLE', 'RLO', 'PDF',
+        'LRI', 'RLI', 'FSI', 'PDI']
+BIDI_LONG = {'Left_To_Right': 'L', 'Right_To_Left': 'R', 'Arabic_Letter': 'AL', 'European_Terminator': 'ET'}
 
 
 def fetch():
@@ -297,7 +306,31 @@ def main():
     with open(os.path.join(OUT, 'script_names.bin'), 'wb') as f:
         f.write(''.join(name + chr(10) for name in names).encode())
 
+    # 双向类别：没分配的码点按所在的区间有默认值（文件头 @missing 的那几行，后面的盖前面的），再盖上写明的
+    bidi = {}
+    with open(os.path.join(CACHE, 'DerivedBidiClass.txt'), encoding='utf-8') as f:
+        for line in f:
+            if line.startswith('# @missing:'):
+                rng, name = (x.strip() for x in line[len('# @missing:'):].split(';'))
+                lo, hi = cp_range(rng)
+                for c in range(lo, hi + 1) if lo else ():
+                    bidi[c] = BIDI.index(BIDI_LONG[name])
+    for f in lines('DerivedBidiClass.txt'):
+        lo, hi = cp_range(f[0])
+        for c in range(lo, hi + 1):
+            bidi[c] = BIDI.index(f[1])
+    bidi = {c: v for c, v in bidi.items() if v}
+
+    # 配对括号：每个括号 → 它那一对的开括号（规范等价的归到一起：〈 U+2329 和 〈 U+3008）、自己是不是开的
+    bracket = {}
+    for f in lines('BidiBrackets.txt'):
+        cp, other = int(f[0], 16), int(f[1], 16)
+        if f[2] != 'n':
+            bracket[cp] = [full(cp if f[2] == 'o' else other)[0], 1 if f[2] == 'o' else 0]
+
     n = {
+        'bidi.bin': write_ranges('bidi.bin', bidi),
+        'bracket.bin': write_map('bracket.bin', bracket),
         'gc.bin': write_ranges('gc.bin', gc),
         'script.bin': write_ranges('script.bin', script),
         'gcb.bin': write_ranges('gcb.bin', gcb),

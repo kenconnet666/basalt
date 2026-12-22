@@ -153,7 +153,9 @@ export fn bs_expect_f64(ok: bool, code: u16, text: Z, left: f64, op: Z, right: f
     return code;
 }
 
-export fn bs_expect_ptr(ok: bool, code: u16, text: Z, left: ?*const anyopaque, op: Z, right: ?*const anyopaque, file: Z, line: i32) u16 {
+export fn bs_expect_ptr(
+    ok: bool, code: u16, text: Z, left: ?*const anyopaque, op: Z, right: ?*const anyopaque, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     var out = Buffer{};
     start(&out, text, file, line, "#expect");
@@ -166,7 +168,9 @@ export fn bs_expect_ptr(ok: bool, code: u16, text: Z, left: ?*const anyopaque, o
     return code;
 }
 
-export fn bs_expect_str(ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize, op: Z, rp: [*]const u8, rl: usize, file: Z, line: i32) u16 {
+export fn bs_expect_str(
+    ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize, op: Z, rp: [*]const u8, rl: usize, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     var out = Buffer{};
     start(&out, text, file, line, "#expect");
@@ -180,7 +184,9 @@ export fn bs_expect_str(ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize
     return code;
 }
 
-export fn bs_expect_error_cmp(ok: bool, code: u16, text: Z, left: u16, op: Z, right: u16, names: [*]const Z, file: Z, line: i32) u16 {
+export fn bs_expect_error_cmp(
+    ok: bool, code: u16, text: Z, left: u16, op: Z, right: u16, names: [*]const Z, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     var out = Buffer{};
     start(&out, text, file, line, "#expect");
@@ -193,7 +199,9 @@ export fn bs_expect_error_cmp(ok: bool, code: u16, text: Z, left: u16, op: Z, ri
     return code;
 }
 
-export fn bs_expect_error(ok: bool, code: u16, text: Z, got: u16, want: u16, names: [*]const Z, file: Z, line: i32) u16 {
+export fn bs_expect_error(
+    ok: bool, code: u16, text: Z, got: u16, want: u16, names: [*]const Z, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     var out = Buffer{};
     start(&out, text, file, line, "#expect_error");

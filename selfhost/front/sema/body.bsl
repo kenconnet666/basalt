@@ -2614,13 +2614,29 @@ fn shadow_as(
     }
     b.pop_scope();
     w.rewind(mark);
-    w.functions.items = w.functions.items[0..fns];
-    for *m, i in w.mods, [0..) {
-        if (m.bodies.items.len > queued.items[i])
-            m.bodies.items = m.bodies.items[0..#max(queued.items[i], m.next_body)];
-    }
+    const trial = b.at(n.span);
+    drop_trial(&w.functions, fns, trial, false);
+    for *m, i in w.mods, [0..) { drop_trial(&m.bodies, #max(queued.items[i], m.next_body), trial, true); }
     b.runtime_depth -= 1;
     queued.deinit();
+}
+
+// 试查完 trial 那一段：里面写的函数（lambda、局部类型的方法）从 from 以后去掉。别处的留着——正经的声明恰好在试查里第一次解析到，
+// 丢了以后再也不会查（没有着色、也不报错，还跟打开文件的先后有关）。泛型的实例也记在缓存里、之后真用到时拿到的是同一个：
+// 排着的体（queue）先不查，标成等用到了再查（reach.bsl）
+fn drop_trial(list: *RawList(*hir.Function), from: usize, trial: Span, queue: bool) void {
+    var kept = #min(from, list.items.len);
+    for f in list.items[kept..] {
+        const at = f.decl.name_span;
+        if (f.unit == trial.unit and at.begin >= trial.begin and at.end <= trial.end) continue;
+        if (queue and (f.env != null or f.self_t != null)) {
+            f.body_pending = true;
+            continue;
+        }
+        list.items[kept] = f;
+        kept += 1;
+    }
+    list.items = list.items[0..kept];
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {

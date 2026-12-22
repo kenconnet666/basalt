@@ -33,7 +33,31 @@ fn outside(x: i32) bool {
     return x not in [2..5];
 }
 
+const Kind = enum { red, green, blue };
+const Shape = union(enum) { circle: f32, square: f32, none };
+
+fn small(T: type) bool {
+    return T in .{ u8, i8 };
+}
+
+// 在列出的几个值里：按左边的类型查，左边只算一次，后面的不一定算
+fn listed(k: Kind, s: *const Shape) void {
+    if (k not in .{ .red, .blue } or k in .{ .green } or k in .{}) #panic("enum list");
+    if (s.* in .{ .circle, .none } or s.* not in .{ .square, .none }) #panic("union list");
+    calls = 0;
+    value = 5;
+    if (mark(1, 7) not in .{ mark(2, 3), mark(3, 7), mark(4, 9) } or calls != 123) #panic("list order");
+    const word: []const u8 = "two";
+    if (word not in .{ "one", "two" } or word in .{ "tw", "three" }) #panic("text list");
+    if (comptime !small(u8) or small(u16)) #panic("type list");
+    const maybe: ?u8 = 3;
+    if (maybe not in .{ null, 3 } or maybe in .{ null, 4 }) #panic("optional list");
+}
+
 pub fn main() void {
+    listed(.blue, &.{ .square = 2 });
+    calls = 0;
+    value = 5;
     const not: i32 = 2;
     const in: i32 = 5;
     if (not not in [not..in) or in in [not..in) or in not in [not..in]) #panic("contextual names");

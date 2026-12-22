@@ -653,6 +653,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
             else mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
         return if (pre.stmts.items.len == 0) both else stmt_expr(b, tt.bool_t, n.span, pre, both);
     }
+    if (ie.set.data is .anon_init items) return listed(b, n, ie, items);
     const set = check(b, ie.set, null);
     if (is_err(set.ty)) return error_expr(b, n.span);
     const args = mem.alloc(b.al(), *ast.Node, 1);
@@ -664,6 +665,41 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     const pre = new_block(b, n.span);
     result.data.call.args[1] = membership_value(b, pre, result.data.call.args[1], ie.value.span);
     return if (pre.stmts.items.len == 0) result else stmt_expr(b, result.ty, n.span, pre, result);
+}
+
+// x in .{ a, b, c }：x == a or x == b or x == c（x 只算一次）；列出的按 x 的类型查（.名字 是它的成员），x 是联合时比的是标签
+fn listed(b: *Body, n: *ast.Node, ie: ast.InExpr, items: []ast.InitItem) *hir.Expr {
+    const tt = b.tt();
+    var x = check(b, ie.value, null);
+    if (is_err(x.ty)) return error_expr(b, n.span);
+    if (x.ty.is_untyped()) x = coerce(b, x, if (x.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t());
+    if (x.ty.data == .union_ and !x.ty.named().!.ops.contains("operator==")) {
+        if (x.ty.data.union_.tag) |tag| x = mk_at(b, tag, x.span, .{ .tag_of = x });
+    }
+    const pre = new_block(b, n.span);
+    x = membership_value(b, pre, x, ie.value.span);
+    var any: ?*hir.Expr = null;
+    for it in items {
+        if (it.name.len != 0 or it.spread) {
+            rep(b, "S002", it.value.span, $"'in .{{ … }}' takes a list of values");
+            return error_expr(b, n.span);
+        }
+        const y = expr(b, it.value, x.ty);
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        const same: ?*hir.Expr = if (x.data == .type_value and y.data == .type_value) // T in .{ u8, u16 }：编译期就知道
+            mk(b, tt.bool_t, it.value.span, .{ .bool_ = x.data.type_value == y.data.type_value })
+            else value_eq(b, x, y, it.value.span);
+        if (same == null) {
+            rep(b, "S002", ie.op_span, $"can't compare {tname(b, x.ty)} with '=='");
+            return error_expr(b, n.span);
+        }
+        if (any == null) b.runtime_depth += 1; // 第二个起不一定算
+        any = if (any) |prev| mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = same } })
+            else same;
+    }
+    if (any != null) b.runtime_depth -= 1;
+    const r = any ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    return if (pre.stmts.items.len == 0) r else stmt_expr(b, tt.bool_t, n.span, pre, r);
 }
 
 fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hir.Expr {

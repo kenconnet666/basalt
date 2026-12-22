@@ -581,3 +581,50 @@ test "共用的语法树查完一个字不变：链式查询改写在自己拷�
         try #expect(got.items == want.items);
     }
 }
+
+test "剪掉的分支里试查：别处的声明第一次解析到也照样查，局部类型的不留，真用到的泛型实例还会查" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-trial-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    // 数组的长度在收声明时就要算：len 的体（和里面剪掉的分支）比 box.bsl 的声明先查
+    try io.write_file(io.blocking(), path,
+        \\import .box.{Box, half};
+        \\pub const Row = struct { cells: [comptime len()]u8 = undefined };
+        \\fn len() usize {
+        \\    if (comptime false) {
+        \\        const Local = struct {
+        \\            fn bad() i32 { return "x"; }
+        \\        };
+        \\        _ = Local.bad();
+        \\        _ = Box{};
+        \\        _ = half(1.5 as f32);
+        \\    }
+        \\    return 4;
+        \\}
+        \\pub fn use() f32 { return half(2 as f32); }
+    );
+    const box = tmp.file(a, "box.bsl");
+    const text =
+        \\pub const Box = struct {
+        \\    w: i32 = 0,
+        \\    pub fn twice(self: *const Box) i32 { return self.w * 2; }
+        \\};
+        \\pub fn half(x: $T) T { return x + "half"; }
+    ;
+    try io.write_file(io.blocking(), box, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const an = s.analyze(path);
+    defer an.release();
+    try #expect(an.w.errors == 1);
+    try #expect(an.span_text(an.w.diags.items[0].span) == "+");
+    const u = an.unit_of(a, box).!;
+    const at = text.index_of("self.w").! as u32;
+    var found = false;
+    for r in an.index.refs.items { found = found or (r.use.unit == u and r.use.begin == at); }
+    try #expect(found);
+}

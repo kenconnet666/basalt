@@ -66,4 +66,10 @@ pub fn main() void {
     const s: Shape = .none;
     if (s != .none) io.println("wrong");
     if ((6 as Color) != .blue) io.println("wrong enum");
+    // 一支是 .名字：照另一支的类型；两支都是、经泛型的参数传：落到参数的类型上
+    const c: Color = .green;
+    const other = if (scores[1] > 50) .red else c;
+    var filled = [2]Color{ .blue, .blue };
+    filled[0..1].fill(if (scores[0] > 50) .red else .green);
+    if (other != .green or filled[0] != .red or filled[1] != .blue) io.println("wrong if");
 }

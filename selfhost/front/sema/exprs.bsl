@@ -440,7 +440,7 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
     if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected;
     // 没有期望的类型（泛型的参数、$T 的匿名结构体的字段）：枚举字面量，只在编译期有（同 Zig；ORM 的 query.one(Company, .{ .from = .company_id })）
-    if (t == null) return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
+    if (t == null or t.data == .enum_literal) return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
     if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
         if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
             if (name_span_at_end(b, n.span, name)) |at| {
@@ -2336,6 +2336,13 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     if (to.is_fixed()) { // 定点：只有字面量（舍入到最近的一格，sema/fixed_point.bsl）
         if (to_fixed(b, e, to)) |r| return r;
     }
+    if (from.data == .enum_literal and e.data == .if_expr and to.data != .enum_literal) { // if (c) .a else .b：两支各自落下去
+        const f = e.data.if_expr;
+        const then = coerce(b, f.then, to);
+        const otherwise = coerce(b, f.otherwise, to);
+        if (is_err(then.ty) or is_err(otherwise.ty)) return mk_at(b, b.tt().error_t, e.span, .undef);
+        return mk_at(b, to, e.span, .{ .if_expr = .{ .cond = f.cond, .then, .otherwise } });
+    }
     if (from.data == .enum_literal and e.data == .str) { // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字
         if (to.data == .enum_literal) return e;
         var node = ast.Node{
@@ -2483,11 +2490,11 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         }
         return true;
     }
-    if (ta.is_untyped()) {
+    if (ta.is_untyped() or (ta.data == .enum_literal and tb.data != .enum_literal)) { // if (c) .r else prev：.r 照另一边的类型查
         x.* = coerce(b, x.*, tb);
         return !is_err(x.*.ty);
     }
-    if (tb.is_untyped()) {
+    if (tb.is_untyped() or (tb.data == .enum_literal and ta.data != .enum_literal)) {
         y.* = coerce(b, y.*, ta);
         return !is_err(y.*.ty);
     }

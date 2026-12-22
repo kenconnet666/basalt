@@ -24,6 +24,7 @@ pub import .edits.{Edits, Edit}; // 一批改动（照 magic-string）：text.Ed
 pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.lines / unified
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
+pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：text.bidi.resolve(a, s, null)
 pub import .url; // URL 解析（RFC 3986）和百分号编码：text.url.parse("postgres://u:p@h:5432/db?x=1")
 import std.core.mem;
 import std.core.collections;
@@ -157,6 +158,8 @@ const fold_table = #embed_file("ucd/fold.bin");
 const gc_table = #embed_file("ucd/gc.bin");
 const script_table_bin = #embed_file("ucd/script.bin");
 const script_names = #embed_file("ucd/script_names.bin");
+const bidi_table = #embed_file("ucd/bidi.bin");
+const bracket_table = #embed_file("ucd/bracket.bin");
 
 // 区间表：每条 8 字节（lo、hi | 值 << 21），按 lo 排好；没列的是 0
 fn range_value(t: []const u8, cp: u32) u32 {
@@ -208,6 +211,19 @@ pub const Category = enum(u8) {
 
 pub fn category(cp: u32) Category {
     return range_value(gc_table, cp) as u8 as Category;
+}
+
+// 双向类别（UAX #9；阿拉伯字母是 al、数字是 en……）：bidi.bsl 用
+pub fn bidi_class(cp: u32) bidi.Class {
+    return range_value(bidi_table, cp) as u8 as bidi.Class;
+}
+
+// 成对的括号：它那一对里开的那个（规范等价的归到一起，比的时候不管写的是哪个）、自己是不是开的；不是括号给 null
+pub const Bracket = struct { opening: u32, is_open: bool };
+
+pub fn paired_bracket(cp: u32) ?Bracket {
+    const at = map_lookup(bracket_table, cp) ?? return null;
+    return .{ .opening = at.at(0), .is_open = at.at(1) != 0 };
 }
 
 // 码点属于哪种文字（Scripts.txt 的长名字："Latin"、"Greek"、"Han"、"Common"……）；没列的是 "Unknown"
