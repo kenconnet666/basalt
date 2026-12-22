@@ -4,8 +4,8 @@ C# 的方法语法补齐）：把迭代器（next() 给 ?T 的）包成 Seq，�
 - 不分配的一节：filter / map / filter_map / flat_map / take / skip / take_while / skip_while / step_by / enumerate / zip / chain /
   inspect / scan / dedup；源头：items(切片)、range、of(迭代器)、rev(切片)、chunks(切片, n)、windows(切片, n)；
 - 要分配的一节（分配器写在调用处）：order_by / order_by_desc / then_by / then_by_desc（sort.bsl）、group_by、unique / unique_by、
-  join / left_join（group.bsl）；
-- 出口：collect / to_list / to_set / to_map / partition / join_text（分配）、count / sum / avg / fold / reduce / min / max / min_by / max_by /
+  join / left_join / right_join / group_join / cross_join（group.bsl）、union_distinct / intersect / except / batches（sets.bsl）、reversed；
+- 出口：collect / to_list / to_set / to_map / associate / fold_by / count_by / partition / join_text（分配）、is_empty / equals / min_max / count / sum / avg / fold / reduce / min / max / min_by / max_by /
   any / all / none / contains / find / position / first / last / nth / single / for_each。
 
     var names = seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name).collect(a) catch |err| return err;
@@ -247,6 +247,57 @@ pub const Seq(I: type) = struct {
         return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
     }
 
+    // 同 left_join，方向反过来：另一边的每个都给，自己没配上的 .a 是 null（先走自己配上的，剩下的照另一边的先后放在最后）
+    @releases
+    pub fn right_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(RightJoin(I, Item(J), K)) {
+        return .{ .inner = RightJoin(I, Item(J), K).init(a, self.inner, other, kl, kr) };
+    }
+
+    // 每个配上它的一组：.{ .a = 自己的, .b = 另一边键一样的（借的切片，没有的是空的） }（C# 的 GroupJoin）
+    @releases
+    pub fn group_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(GroupJoin(I, Item(J), K)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
+    }
+
+    // 每一对（另一边先收进 a）
+    @releases
+    pub fn cross_join(self: Self, a: mem.Allocator, other: $J) Seq(CrossJoin(I, Item(J))) {
+        var list: RawList(Item(J)) = .{};
+        for u in other { list.push(a, u); }
+        return .{ .inner = .{ .a = a, .src = self.inner, .list = list } };
+    }
+
+    // 两边合起来去重（自己的在前）
+    @releases
+    pub fn union_distinct(self: Self, a: mem.Allocator, other: $J) Seq(Distinct(Chain(I, IterOf(J)), T)) {
+        return .{ .inner = .{ .a = a, .src = .{ .a = self.inner, .b = iter_of(other) } } };
+    }
+
+    // 两边都有的（去重）
+    @releases
+    pub fn intersect(self: Self, a: mem.Allocator, other: $J) Seq(Within(I, true)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .other = set_of(a, T, other) } };
+    }
+
+    // 只有自己有的（去重）
+    @releases
+    pub fn except(self: Self, a: mem.Allocator, other: $J) Seq(Within(I, false)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .other = set_of(a, T, other) } };
+    }
+
+    // 每 n 个一批（最后一批可能不满）；一批借到取下一批为止
+    @releases
+    pub fn batches(self: Self, a: mem.Allocator, n: usize) Seq(Batches(I)) {
+        return .{ .inner = .{ .a = a, .src = self.inner, .n = #max(n, 1) } };
+    }
+
+    // 倒过来（收进 a；切片上不分配的是 rev）
+    @releases
+    pub fn reversed(self: Self, a: mem.Allocator) Seq(Reversed(T)) {
+        const list = self.collect(a);
+        return .{ .inner = .{ .a = a, .i = list.items.len, .list = list } };
+    }
+
     // ---- 跑完：拿结果、放掉整条链 ----
 
     // 同 collect（C#、Kotlin 的叫法）
@@ -272,6 +323,69 @@ pub const Seq(I: type) = struct {
         defer s.deinit();
         var out = HashMap(K, T){};
         while (s.next()) |x| out.put(a, f(x), x);
+        return out;
+    }
+
+    // 键、值各由一个函数给（同一个键后来的盖掉先来的；Kotlin 的 associate、C# 的 ToDictionary(键, 值)）
+    @releases
+    pub fn associate(self: Self, a: mem.Allocator, key: Fn(T) $K, value: Fn(T) $V) HashMap(K, V) {
+        var s = self;
+        defer s.deinit();
+        var out = HashMap(K, V){};
+        while (s.next()) |x| out.put(a, key(x), value(x));
+        return out;
+    }
+
+    // 按键各折各的，不留成员：组多、只要汇总时比 group_by 省内存（C# 的 AggregateBy、Java 的 groupingBy(键, reducing)）
+    @releases
+    pub fn fold_by(self: Self, a: mem.Allocator, key: Fn(T) $K, init: $A, f: Fn(A, T) A) HashMap(K, A) {
+        var s = self;
+        defer s.deinit();
+        var out = HashMap(K, A){};
+        while (s.next()) |x| {
+            const k = key(x);
+            if (out.get_ptr(k)) |acc| acc.* = f(acc.*, x) else out.put(a, k, f(init, x));
+        }
+        return out;
+    }
+
+    // 每个键出现几次（C# 的 CountBy、Kotlin 的 eachCount）
+    @releases
+    pub fn count_by(self: Self, a: mem.Allocator, key: Fn(T) $K) HashMap(K, usize) {
+        return self.fold_by(a, key, 0 as usize, |n, _| => n + 1);
+    }
+
+    // 一个都没有
+    @releases
+    pub fn is_empty(self: Self) bool {
+        return self.first() == null;
+    }
+
+    // 和另一边一样长、逐个相等（C# 的 SequenceEqual、Rust 的 eq）
+    @releases
+    pub fn equals(self: Self, other: $J) bool {
+        var s = self;
+        defer s.deinit();
+        var o = of(iter_of(other));
+        defer o.deinit();
+        while (s.next()) |x| {
+            const y = o.next() ?? return false;
+            if (x != y) return false;
+        }
+        return o.next() == null;
+    }
+
+    // 最小和最大的，走一遍（空的是 null）
+    @releases
+    pub fn min_max(self: Self) ?MinMax(T) {
+        var s = self;
+        defer s.deinit();
+        const x0 = s.next() ?? return null;
+        var out = MinMax(T){ .min = x0, .max = x0 };
+        while (s.next()) |x| {
+            if (order_of(T, x, out.min) < 0) out.min = x;
+            if (order_of(T, x, out.max) > 0) out.max = x;
+        }
         return out;
     }
 
@@ -608,6 +722,24 @@ pub const Windows(T: type) = struct {
         if (self.i + self.n > self.xs.len) return null;
         defer self.i += 1;
         return self.xs[self.i .. self.i + self.n];
+    }
+};
+
+pub const MinMax(T: type) = struct { min: T, max: T };
+
+pub const Reversed(T: type) = struct {
+    a: mem.Allocator,
+    list: RawList(T),
+    i: usize,
+
+    pub fn next(self: *Self) ?T {
+        if (self.i == 0) return null;
+        self.i -= 1;
+        return self.list.items[self.i];
+    }
+
+    pub fn deinit(self: *Self) void {
+        self.list.deinit(self.a);
     }
 };
 

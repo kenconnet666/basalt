@@ -1918,9 +1918,11 @@ const names = seq.items(users).map(|u| => u.name).join_text(a, ", ");
   `chain` / `inspect` / `scan` / `dedup`。
 - 要分配的一节，分配器写在调用处（不藏分配）：`order_by` / `order_by_desc` 后面接 `then_by` / `then_by_desc`（稳定排序，键是文本的按字节比、
   可空的 null 在前）；`group_by`（键按第一次出现的先后，组是 `Group`：`.key`、`.items`、`count` / `sum(|x| => …)` / `min` / `max` / `avg`）；
-  `unique` / `unique_by`（`distinct` 是关键字）；`join` / `left_join`（哈希连接，给 `.{ .a, .b }`，left 的 `.b` 是 `?U`）。
-- 出口：`collect` / `to_list` / `to_set` / `to_map(a, 键)` / `partition` / `join_text`（分配）；`count` / `sum` / `avg` / `fold` / `reduce` /
-  `min` / `max` / `min_by` / `max_by` / `any` / `all` / `none` / `contains` / `find` / `position` / `first` / `last` / `nth` / `single` / `for_each`。
+  `unique` / `unique_by`（`distinct` 是关键字）；`join` / `left_join` / `right_join`（哈希连接，给 `.{ .a, .b }`，left 的 `.b`、right 的 `.a` 可空）、
+  `group_join`（每个配上它的一组，`.b` 是切片）、`cross_join`（每一对）；`union_distinct` / `intersect` / `except`（集合运算：去重、照自己这边的先后；
+  `union` 是关键字，名字同数据库那边）；`batches(a, n)`（每 n 个一批，借到取下一批为止）；`reversed`。
+- 出口：`collect` / `to_list` / `to_set` / `to_map(a, 键)` / `associate(a, 键, 值)` / `count_by(a, 键)` / `fold_by(a, 键, 初值, 折)`（按键各折各的，不留成员）/ `partition` / `join_text`（分配）；`count` / `sum` / `avg` / `fold` / `reduce` /
+  `min` / `max` / `min_max` / `min_by` / `max_by` / `is_empty` / `equals`（和另一边逐个相等）/ `any` / `all` / `none` / `contains` / `find` / `position` / `first` / `last` / `nth` / `single` / `for_each`。
 - 生命周期：链拿走它包的迭代器，跑完、`for` 结束或者 `deinit` 时放掉整条链（排序收的 List、分组表、连接表一起放）；带捕获的 lambda 的上下文
   在写它的函数的栈上，链要在这个函数里用完；`group_by` 的组的成员是借的，链放掉以后失效。
 
