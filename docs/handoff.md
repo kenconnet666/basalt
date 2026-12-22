@@ -1,5 +1,7 @@
 # 开发交接
 
+**查询 / ORM / 驱动这条线（2026-12-21）的交接在 basalt-query 的 [docs/handoff.md](https://github.com/kenconnet666/basalt-query/blob/master/docs/handoff.md)**（本机 `C:\code\basalt-query\docs\handoff.md`）：仓库和工作树、推送顺序、全量的命令、做完的、接下来的、踩过的坑。
+
 进度、剩余限制和临时实现查 [plan.md](plan.md)。现在这一轮（用户 2026-12-19 定）：后端全靠 LLVM，HIR 直接出 LLVM IR，工具链从 fork 的源码统一编；步骤见 [工具链路线](toolchain.md) 第 3 节。
 调试器命令、动态库与编辑器接口见 [build.md 第 4.1 节](build.md)，编译器自举和种子见 [compiler.md](compiler.md)。
 
