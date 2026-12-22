@@ -12,6 +12,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.collections.{List};
 
+@derive(.eq, .order, .hash)
 pub const Duration = struct {
     ns: u64,
 
@@ -42,6 +43,7 @@ pub const Duration = struct {
 pub threadlocal var virtual_clock: ?*const u64 = null;
 
 // 单调时钟的一个时刻（只拿来和别的时刻比）
+@derive(.eq, .order, .hash)
 pub const Instant = struct {
     ns: u64,
 
@@ -116,6 +118,11 @@ pub const DateTime = struct {
             + (self.minute as i64) * 60
             + (self.second as i64) - (self.offset as i64);
     }
+
+    // 比的是时刻，不看偏移怎么写：2000-01-01T08:00:00+08:00 == 2000-01-01T00:00:00Z（数据库里比也是这样）
+    pub fn operator==(a: DateTime, b: DateTime) bool { return a.to_unix() == b.to_unix(); }
+    pub fn operator<(a: DateTime, b: DateTime) bool { return a.to_unix() < b.to_unix(); }
+    pub fn hash(self: DateTime) u64 { return #hash(self.to_unix()); }
 
     // 同一个时刻换成别的偏移下的写法
     pub fn in_offset(self: DateTime, offset: i32) DateTime {
@@ -310,7 +317,7 @@ fn push_two(out: *List(u8), n: u32) void {
 }
 
 // 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
-@derive(.eq)
+@derive(.eq, .order, .hash)
 pub const Date = struct {
     year: i32,
     month: u8,
@@ -802,6 +809,21 @@ fn unix_now() i64 {
 }
 
 import std.core.testing;
+
+test "时间能比先后：时刻不看偏移，日期、时长照字段" {
+    const z = DateTime{ .year = 2000, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
+    const east = z.in_offset(28800);
+    try #expect(east.hour == 8
+        and east == z
+        and east.hash() == z.hash()
+        and z < z.add_seconds(1)
+        and z.add_days(-1) <= z);
+    const d = Date{ .year = 2024, .month = 5, .day = 6 };
+    try #expect(d < Date{ .year = 2024, .month = 6, .day = 1 }
+        and d > Date{ .year = 2023, .month = 12, .day = 31 }
+        and d >= d);
+    try #expect(Duration.from_ms(5) < Duration.from_secs(1) and Duration.from_ms(1000) == Duration.from_secs(1));
+}
 
 test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     const saved = virtual_clock;
