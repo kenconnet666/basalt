@@ -38,7 +38,8 @@ const Cx = struct {
     schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
     filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
     filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
-    remap_var: ?[2]usize = null, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
+    remaps: RawList([2]usize) = .{}, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
+    filter_next: usize = filter_var_base, // 下一个关系条件的变量号
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
@@ -205,22 +206,32 @@ const Cx = struct {
         const target: ?*Type = if (te.data == .type_value and te.data.type_value.data == .struct_) te.data.type_value else null;
         const tn = if (target) |x| tname(self.b, x) else "?";
         const entry = schema_item(self.al(), g, owner_name, name);
-        if (entry) |en| self.note_filter(owner_name, name, en);
+        if (entry) |en| self.note_filter(owner_name, name, en, t, target);
         const decl: Span = if (entry) |en| .{ .unit = en.unit, .begin = en.item.name_span.begin, .end = en.item.name_span.end } else r.span;
         return .{ .decl = decl, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
     }
 
     // 关系上固定的条件（query.many(Post, .{ .to = .user_id, .where = big_post })：条件是一个体只有一句 return 的函数）：
     // 第一次用到这个关系时把函数内联、参数换成一个专用的范围变量，序列化成节点，记进 Tree.rel_filters（运行时连这个关系时并进 ON / 子查询的条件）
-    fn note_filter(self: *Cx, owner: []const u8, name: []const u8, en: SchemaItem) void {
+    fn note_filter(self: *Cx, owner: []const u8, name: []const u8, en: SchemaItem, owner_t: *Type, target_t: ?*Type) void {
         const call = en.item.value;
-        if (call.data != .call or call.data.call.args.len < 2 or call.data.call.args[1].data != .anon_init) return;
+        if (call.data != .call or call.data.call.args.len < 2) return;
+        const callee = call.data.call.callee;
+        const cname = if (callee.data == .field) callee.data.field.name else if (callee.data == .ident) callee.data.ident else "";
+        const on = cname == "many_on" or cname == "one_on"; // 任意条件的关系：第二个实参就是条件函数（我, 它）
         var fname: []const u8 = "";
         var fspan: ast.Span = .{};
-        for it in call.data.call.args[1].data.anon_init {
-            if (it.name == "where" and it.value.data == .ident) {
-                fname = it.value.data.ident;
-                fspan = it.value.span;
+        if (on) {
+            if (call.data.call.args[1].data == .ident) {
+                fname = call.data.call.args[1].data.ident;
+                fspan = call.data.call.args[1].span;
+            }
+        } else if (call.data.call.args[1].data == .anon_init) {
+            for it in call.data.call.args[1].data.anon_init {
+                if (it.name == "where" and it.value.data == .ident) {
+                    fname = it.value.data.ident;
+                    fspan = it.value.span;
+                }
             }
         }
         if (fname.len == 0) return;
@@ -235,8 +246,8 @@ const Cx = struct {
             return;
         };
         const d = s.decl ?? return;
-        if (s.kind != .fn_ or d.data != .fn_decl or d.data.fn_decl.params.len != 1) {
-            self.bad(fspan, "a relation's 'where' is a function of the target row: fn big(p: Post) bool { return p.amount > 100; }");
+        if (s.kind != .fn_ or d.data != .fn_decl or d.data.fn_decl.params.len != (if (on) 2 else 1)) {
+            self.bad(fspan, if (on) "many_on / one_on take a function of both rows: fn under(d: Dept, c: Dept) bool { return c.path.starts_with(d.path); }" else "a relation's 'where' is a function of the target row: fn big(p: Post) bool { return p.amount > 100; }");
             return;
         }
         const f = d.data.fn_decl;
@@ -248,21 +259,35 @@ const Cx = struct {
             self.bad(fspan, "a relation's 'where' function is one 'return' of a condition (it's turned into SQL)");
             return;
         };
-        const vname = fmt.alloc_print(self.al(), $"__rel_filter{self.filters.items.len}");
-        const arg = self.mk(.{ .ident = vname });
-        const cond = self.subst(r, f.params, mem.dupe(self.al(), *ast.Node, &.{arg})) ?? {
-            self.bad(fspan, "a relation's 'where' function may only use its parameter and literals");
+        // 参数换成专用的范围变量（目标行；many_on / one_on 还有主人那一行），序列化时号写成 32 起的
+        const tvar_name = fmt.alloc_print(self.al(), $"__rel_t{self.filter_next}");
+        const oname = fmt.alloc_print(self.al(), $"__rel_o{self.filter_next}");
+        const targ = self.mk(.{ .ident = tvar_name });
+        const args = if (on) mem.dupe(self.al(), *ast.Node, &.{ self.mk(.{ .ident = oname }), targ }) else mem.dupe(self.al(), *ast.Node, &.{targ});
+        const cond = self.subst(r, f.params, args) ?? {
+            self.bad(fspan, "a relation's condition function may only use its parameters and literals");
             return;
         };
-        const vi = filter_var_base + self.filters.items.len;
+        const vi = self.filter_next;
+        const ovi: usize = if (on) vi + 1 else 0;
+        self.filter_next += if (on) 2 else 1;
         const mark = self.vars.items.len;
-        self.vars.push(self.al(), vname);
-        const saved = self.remap_var;
-        self.remap_var = .{ mark, vi };
+        const rmark = self.remaps.items.len;
+        self.vars.push(self.al(), tvar_name);
+        self.remaps.push(self.al(), .{ mark, vi });
+        if (on) {
+            self.vars.push(self.al(), oname);
+            self.remaps.push(self.al(), .{ mark + 1, ovi });
+        }
+        // 两个变量带上类型（p.path.len 这种要看类型才翻得出来）
+        const lmark = self.lambda_vars.items.len;
+        self.lambda_vars.push(self.al(), .{ .name = tvar_name, .span = .{}, .ty = target_t });
+        if (on) self.lambda_vars.push(self.al(), .{ .name = oname, .span = .{}, .ty = owner_t });
         const node = self.ser(cond);
-        self.remap_var = saved;
+        self.lambda_vars.items = self.lambda_vars.items[0..lmark];
+        self.remaps.items = self.remaps.items[0..rmark];
         self.vars.items = self.vars.items[0..mark];
-        self.filters.push(self.al(), self.item("", self.anon(&.{ self.item("owner", self.str(owner)), self.item("rel", self.str(name)), self.item("var_", self.int(vi)), self.item("cond", self.int(node)) })));
+        self.filters.push(self.al(), self.item("", self.anon(&.{ self.item("owner", self.str(owner)), self.item("rel", self.str(name)), self.item("var_", self.int(vi)), self.item("owner_var", self.int(ovi)), self.item("cond", self.int(node)) })));
     }
 
     // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
@@ -770,7 +795,7 @@ const Cx = struct {
                     self.failed = true;
                 }
                 var vn = self.var_index(name).!;
-                if (self.remap_var) |rm| {
+                for rm in self.remaps.items {
                     if (rm[0] == vn) vn = rm[1];
                 }
                 return self.push_node("var_", &.{self.item("n", self.int(vn))});
