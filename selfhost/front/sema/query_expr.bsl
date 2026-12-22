@@ -427,6 +427,14 @@ pub const Cx = struct {
                         return if (ft.data == .optional) ft.data.optional else ft;
                     }
                 }
+                if (bt.data is .union_ ut) { // 多态的值对象（p.method.card.card_no）：变体的载荷
+                    if (ut.variant_index(f.name)) |i| {
+                        member_use(self.b, f.name_span, bt, f.name, false);
+                        return ut.variants.items[i].payload;
+                    }
+                    self.fail(f.name_span, $"'{tname(self.b, bt)}' has no variant '{f.name}'");
+                    return null;
+                }
                 if (self.relation_of(bt, f.name)) |r| { // u.company.name：导航到关系的目标实体，往下接着查字段
                     self.note_relation(f.name_span, f.name, r);
                     return r.target;

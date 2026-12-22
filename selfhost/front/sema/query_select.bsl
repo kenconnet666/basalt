@@ -286,7 +286,7 @@ pub fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     return cx.call(cx.field(src, if (all_required) "nav_req_of" else "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
-// 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体（或它的可空）：给那个结构体
+// 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体或者带标签的联合（或它们的可空）：给那个类型
 pub fn embedded_struct(sf: StructField) ?*Type {
     var embed = false;
     for u in sf.udas {
@@ -294,7 +294,7 @@ pub fn embedded_struct(sf: StructField) ?*Type {
     }
     if (!embed) return null;
     const t = if (sf.ty.data == .optional) sf.ty.data.optional else sf.ty;
-    return if (t.data == .struct_) t else null;
+    return if (t.data == .struct_ or t.data == .union_) t else null;
 }
 
 // select 的一项：套着的对象（.stats = .{ .posts = u.posts.count(), … }）按叶子拆成一列一列（次序同字段，解码时按 #is_anon 拼回），别的是一列
@@ -303,6 +303,15 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
         for sf in et.data.struct_.fields.items {
             const item = cx.field(v, sf.name);
             if (embedded_struct(sf)) |vt| { // 值对象（basalt-query 的 @Embed）：它的每个字段一列（u.home.city …）
+                if (vt.data is .union_ ut) { // 多态：一列标签（是哪个变体），再是每个变体的每个字段一列
+                    ids.push(cx.al(), cx.ser(item));
+                    for vr in ut.variants.items {
+                        const p = vr.payload;
+                        if (p.data != .struct_) continue;
+                        for leaf in p.data.struct_.fields.items { ids.push(cx.al(), cx.ser(cx.field(cx.field(item, vr.name), leaf.name))); }
+                    }
+                    continue;
+                }
                 for leaf in vt.data.struct_.fields.items {
                     ids.push(cx.al(), cx.ser(cx.field(item, leaf.name)));
                 }
