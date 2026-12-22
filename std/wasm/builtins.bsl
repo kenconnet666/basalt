@@ -1,6 +1,6 @@
 //*
 LLVM 在裸的 wasm 上会调的运行时函数（compiler-rt 的那一份里要的几个，用 basalt 写）：目标是 wasm64-none 时编译器同 rt.bsl 一起总把它读进来
-（selfhost/front/load.bsl 的 bare_runtime），不用 import。带 bulk-memory 时 llvm.memcpy 这些直接成 memory.copy / memory.fill，
+（selfhost/front/load/runtime.bsl 的 bare_runtime），不用 import。带 bulk-memory 时 llvm.memcpy 这些直接成 memory.copy / memory.fill，
 memcmp、bcmp、strlen 和显式调的 memcpy 这几个还要；这个模块的函数带 "no-builtins"（load.Unit.runtime），循环不会被换成调它们自己。
 128 位整数的乘、移位在 std/core/math/soft/soft_ti.bsl（wasm 都读），除法、软浮点在 std 的 soft_int_abi、soft_f128_abi（按目标读）。
 同 std.cortex_m 的 builtins.bsl 的内存那段：两份都要在各自的运行时包里（"no-builtins" 按模块给），所以没有抽成一份

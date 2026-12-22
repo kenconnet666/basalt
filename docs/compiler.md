@@ -45,13 +45,13 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 |---|---|---|
 | `platform/` | 目标平台的描述（三元组、数据布局、CPU 档：`target.bsl`）、找工具链（clang、lld、sysroot：`toolchain.bsl`） | 只有 std |
 | `syntax/` | 词法、语法树、语法分析、格式化、文档注释 | 只有 std |
-| `front/` | 装模块（`load`：包、依赖图、import 的落点、按目标挑变体、同文件夹的兄弟）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
+| `front/` | 装模块（`load/`：入口 `index` 是模块和 import 的落点、同文件夹的兄弟，`packages` 是包和依赖图，`targets` 按目标挑变体，`runtime` 是编译器自己要的 std 模块——看选项就要的和源码用到才读的一张表，`files` 是共用的解析结果）、语义检查（`sema/`：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引、HIR）。读 C 头文件经上层给的 `load.CHeaders` | platform、syntax |
 | `pkg/` | 外部包：下载（链接 + 哈希，https 经 std.http / std.tls）、解开（std.compress）、全机器一份的仓库，`basalt add / pack / update / deps / pkgs`；装模块经 `Program.fetcher` 用它，front 不碰网络（2026-12-18 从 front 拆出来） | front |
 | `cinterop/` | libclang 读 C 头文件（`reader` 是 `CHeaders` 的实现、`cimport` 翻成 basalt）、导出的头文件（`cheader`）；可选（要 libclang） | front |
 | `abi/` | 调用约定的分类，不碰 LLVM：C 的（`cconv`），LLVM 那边按它生成 | front |
 | `link/` | 自己的链接器（ELF；Windows 的 PE / COFF 和 PDB：`pdb/`；收不了的退回 lld） | 只有 std |
 | `llvm/` | 生成：HIR 出 LLVM IR（`emit` 管模块、全局变量和函数的声明，`body` 出函数体，`ops` / `intrinsics` 是运算和内建）、调试信息（`debug`）、C 调用约定的生成（`cabi`）、目标机器和优化管线（`target`）、覆盖率、SPIR-V | abi、front |
-| `driver/` | 构建（`build`、`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
+| `driver/` | 构建（`build/`：入口 `index` 按阶段走，`codegen` 并行出目标文件，`link` 先选链接器再链，`cache`、`tools`、`instrument`、`report` 是缓存、外部工具、插桩、报诊断；`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
 | `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
 
 

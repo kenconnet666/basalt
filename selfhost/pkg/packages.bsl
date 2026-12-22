@@ -6,7 +6,7 @@
   不调系统的 curl / tar（2026-12-17 起：只剩机器码和系统接口的目标）；包里的路径要是相对的、不带 ..；下载和构建都不执行包里的代码；
 - 镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/ 这个前缀，私有仓库的令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址。
 
-装模块（basalt.front 的 load.bsl）读依赖时缺的就经 Program.fetcher 下载（这里的 fetch：驱动、编辑器给）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
+装模块（basalt.front.load）读依赖时缺的就经 Program.fetcher 下载（这里的 fetch：驱动、编辑器给）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
 "deps"（别的文字、注释照原样）；basalt pack [文件夹] 把包打成发布用的 .tar.gz（GitHub release 的产物），打出内容哈希和贴进别人 deps 的一段；
 basalt update [名字] 把 GitHub release 的依赖换成最新的 release；basalt deps 打依赖树；basalt pkgs [list | gc] 看、清全机器的仓库。
 *//

@@ -348,7 +348,7 @@ pub const Target = struct {
     }
 
     // C 运行时没有 f128 的软件运算（__addtf3 这些）：aarch64 的 macOS、Windows 上 long double 只是 double，系统的 compiler-rt 不带。
-    // 这些目标上源码里有 f128 时装模块会读 std.core.math.soft_f128_abi（selfhost/front/load.bsl）
+    // 这些目标上源码里有 f128 时装模块会读 std.core.math.soft_f128_abi（selfhost/front/load/runtime.bsl）
     pub fn soft_f128(self: Target) bool {
         // i686：i386 的 libgcc 有 f128 的四则运算，但没有和 128 位整数之间的转换（__floattitf 这些：i386 上 C 没有 __int128）
         // armv7：ARM 上 C 没有四精度，libgcc 里也没有 __addtf3 这些

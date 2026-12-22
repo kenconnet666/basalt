@@ -1,7 +1,7 @@
 //*
 f128 的运算 LLVM 调的那些函数（名字、参数、返回值同 compiler-rt / libgcc），用 soft_float 的 Soft(f128) 导出。
 只在 C 运行时不带它们的目标上读进来（aarch64 的 macOS、Windows，i686：platform.Target.soft_f128），而且源码里出现了 f128 时
-（selfhost/front/load.bsl，同十进制读进 std.core.math.decimal 的做法）；别的目标上不读，免得盖掉系统自带的同名函数。
+（selfhost/front/load/runtime.bsl，同十进制读进 std.core.math.decimal 的做法）；别的目标上不读，免得盖掉系统自带的同名函数。
 比较的几个返回 int（i32）：小于是 -1、等于是 0、大于是 1，有 NaN 时 le / lt / eq / ne 给 1、ge / gt 给 -1。
 *//
 

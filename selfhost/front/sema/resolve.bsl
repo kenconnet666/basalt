@@ -2616,7 +2616,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     } else if (func.version_checks.len != 0) {
         make_versions(x, func);
     } else {
-        // 有人要的模块的 export fn、@export / @interrupt 的函数：C 那边、硬件会调，当根（load.bsl 的 Unit.requested）
+        // 有人要的模块的 export fn、@export / @interrupt 的函数：C 那边、硬件会调，当根（load.Unit.requested）
         const root = func.is_export and x.c.src().requested;
         if (x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）

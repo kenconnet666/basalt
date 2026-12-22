@@ -1,5 +1,5 @@
 //*
-裸的 wasm 上代替 C 运行时的：目标是 wasm64-none 时编译器总把这个文件读进来（selfhost/front/load.bsl 的 bare_runtime），不用 import。
+裸的 wasm 上代替 C 运行时的：目标是 wasm64-none 时编译器总把这个文件读进来（selfhost/front/load/runtime.bsl 的 bare_runtime），不用 import。
 入口 _start（链接时 --entry=_start）调编译器生成的 bs_main、带它的退出码经宿主退出；生成的代码要调的 panic 和错误报告经宿主打到标准错误
 （消息的写法同宿主的 std.diag.runtime、std.cortex_m 的 rt.bsl）。
 *//

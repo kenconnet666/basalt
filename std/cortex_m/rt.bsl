@@ -1,5 +1,5 @@
 //*
-Cortex-M 上代替 C 运行时的（syntax.md 第 19.3 节）：目标是 Cortex-M 时编译器总把这个文件读进来（selfhost/front/load.bsl 的 bare_runtime），
+Cortex-M 上代替 C 运行时的（syntax.md 第 19.3 节）：目标是 Cortex-M 时编译器总把这个文件读进来（selfhost/front/load/runtime.bsl 的 bare_runtime），
 不用 import。有向量表、复位处理（开 FPU、拷 .data、清 .bss、调编译器生成的 bs_main，返回了经 semihosting 退出）、默认的异常处理，
 生成的代码要调的 panic 和错误报告（经 semihosting 打到宿主的标准错误）。LLVM 要调的 memcpy、除法、软浮点这些在 builtins.bsl。
 

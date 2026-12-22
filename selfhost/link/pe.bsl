@@ -21,7 +21,7 @@ import .archive;
 import .pdb;
 
 /// 主线程的栈保留多少：8 MB，同 std.thread 的线程、Linux 的主线程（Windows 的惯例是 1 MB，编译器套十几层泛型就爆了）；
-/// 只是保留地址空间，用到哪才提交到哪。lld 那条路也传它（driver/build.bsl 的 link）
+/// 只是保留地址空间，用到哪才提交到哪。lld 那条路也传它（driver/build/link.bsl）
 pub const main_stack: u64 = 8 << 20;
 
 pub const Options = struct {

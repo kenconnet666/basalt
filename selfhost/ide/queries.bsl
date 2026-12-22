@@ -15,7 +15,7 @@ import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
-import basalt.front.code_index.{Ref, Decl, SymbolKind};
+import basalt.front.code_index.{Ref, Decl, SymbolKind, detail_text};
 import basalt.front.types;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
@@ -190,7 +190,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var regions: RawList(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
     defer regions.deinit(a);
     if (ref_at(an, unit, offset)) |r| {
-        text = r.detail;
+        text = detail_text(a, r);
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
         self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
         of_type = r.of_type;
@@ -238,7 +238,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
             if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best].span))) best = i;
         }
         const i = best ?? return null;
-        text = an.index.types.items[i].ty;
+        text = types.type_name(a, an.index.types.items[i].ty);
         at = an.index.types.items[i].span;
     }
     var md: RawList(u8) = .{};
@@ -1027,7 +1027,7 @@ pub fn inlay_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32,
     defer seen.deinit(a);
     for h in an.index.hints.items {
         if (h.at.unit == unit and h.at.begin >= begin and h.at.begin <= end and !seen.put(a, h.at.begin)) {
-            out.push(a, .{ .position = an.position(unit, h.at.begin, enc), .label = .{ .string = h.label }, .kind = .type_ });
+            out.push(a, .{ .position = an.position(unit, h.at.begin, enc), .label = .{ .string = fmt.alloc_print(a, $": {types.type_name(a, h.ty)}") }, .kind = .type_ });
         }
     }
     param_hints(an, a, unit, begin, end, enc, &out);

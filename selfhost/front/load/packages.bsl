@@ -1,0 +1,571 @@
+//*
+包：package.jsonc 的内容（依赖、C 的设置、警告、裸机的内存和中断）、依赖图、外部包的位置（build.md 第 2 节）。
+*//
+
+import std.core.mem;
+import std.core.text.ascii;
+import std.core.fmt;
+import std.io;
+import std.io.process;
+import std.core.json;
+import basalt.platform.toolchain;
+import basalt.platform.target as platform;
+import std.core.collections.{List, RawList};
+
+pub const Dep = struct {
+    name: []const u8,
+    index: u32,
+};
+
+// 包里起了名字的 C 头文件模块（"c": { "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }）
+pub const CModule = struct {
+    name: []const u8,
+    headers: [][]const u8 = &.{},
+    strip_prefix: [][]const u8 = &.{},
+    link: [][]const u8 = &.{},
+    defines: [][]const u8 = &.{}, // NAME=value
+};
+
+// 包的 "c"：sources / include / lib_dirs 是规整过的绝对路径（相对包的目录）
+pub const CConfig = struct {
+    sources: [][]const u8 = &.{},
+    include: [][]const u8 = &.{},
+    libs: [][]const u8 = &.{},
+    lib_dirs: [][]const u8 = &.{},
+    defines: [][]const u8 = &.{},
+};
+
+// 外部包的下载（链接 + 哈希）：上层给（basalt.pkg 的 packages.fetcher，经 std.http、std.compress）：装模块这一层不碰网络；
+// 没给时缺的依赖报 B002。fetch 给仓库里的哈希（成功）或 null、原因写进 why
+pub const Fetch = struct {
+    ctx: *anyopaque,
+    fetch: *fn (*anyopaque, mem.Allocator, []const u8, []const u8, []const u8, *[]const u8) ?[]const u8,
+};
+
+// 外部包的仓库（全机器一份，pkgs/<哈希>/）
+pub const hash_prefix = "sha256-";
+
+// 外部包的仓库：BASALT_PKGS_DIR，不然是用户的数据目录（io.path.app_dir）下的 pkgs
+pub fn store_dir(a: mem.Allocator) []const u8 {
+    if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
+        if (v.len > 0) return v;
+    }
+    const d = io.path.app_dir(a, .data, "basalt") ?? return "basalt-pkgs";
+    return io.path.join(a, d, "pkgs");
+}
+
+// 哈希 → 仓库里的目录；哈希的样子不对是空串
+pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
+    if (!hash.starts_with(hash_prefix) or hash.len != hash_prefix.len + 64) return "";
+    for c in hash[hash_prefix.len..] {
+        if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return "";
+    }
+    return io.path.join(a, store, hash[hash_prefix.len..]);
+}
+
+// 裸机的内存（package.jsonc 的 "memory"，syntax.md 第 19.3 节）：一段的名字、起点、大小；链接脚本按它生成（driver/bare.bsl）
+pub const MemRegion = struct { name: []const u8, origin: u64, length: u64 };
+
+pub const Package = struct {
+    name: []const u8,
+    prefix: []const u8,
+    dir: []const u8, // file_key 过的；隐式包是文件所在的目录
+    implicit: bool = false,
+    external: bool = false, // 下载的包
+    source: []const u8 = "", // 来源：下载的是 url，本地的是目录
+    deps: RawList(Dep) = .{},
+    c_modules: RawList(CModule) = .{},
+    c: CConfig = .{},
+    hooks: bool = false, // "c": { "hooks": true }
+    libc: bool = false, // "c": { "libc": true }：直接用系统的 C 库（调它的函数、f80 / f128 的数学函数）：不走 std.crt
+    dlopen: bool = false, // "c": { "dlopen": true }：运行时载动态库（std.sys.Library）；Linux 的动态加载器是 C 库的一部分，那里不走 std.crt
+    state: u8 = 0, // 读依赖图时用：1 在读、2 读完
+    // "warnings"：每种警告的级别（下标同检查器的 warning_kinds）：0 照常、1 当错误、2 不报（build.md 第 4.5 节）
+    warn: [warning_kind_names.len]u8 = #zero([warning_kind_names.len]u8),
+};
+
+// 警告的种类（同检查器的 sema.checker.warning_kinds；装模块这一层不依赖检查器）
+pub const warning_kind_names = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
+
+// 名字的一段：不是名字的字符换成 _，数字开头的前面加 _
+pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
+    var out = List(u8).init(a);
+    if (s.len == 0 or ascii.is_digit(s[0])) out.push('_');
+    for c in s { out.push(if (ascii.is_alpha(c) or ascii.is_digit(c) or c == '_') c else '_'); }
+    return out.to_owned_slice();
+}
+
+// 能当代码里的名字（字母、数字、_，不以数字开头）
+pub fn good_name(s: []const u8) bool {
+    if (s.len == 0 or ascii.is_digit(s[0])) return false;
+    for c in s {
+        if (!(ascii.is_alpha(c) or ascii.is_digit(c) or c == '_')) return false;
+    }
+    return true;
+}
+
+// 包名：一段或者几段名字用 . 连起来
+fn good_package_name(s: []const u8) bool {
+    var start: usize = 0;
+    for i in [0 .. s.len + 1) {
+        if (i < s.len and s[i] != '.') continue;
+        if (!good_name(s[start..i])) return false;
+        start = i + 1;
+    }
+    return true;
+}
+
+// 依赖的 "dir"：压缩包里的相对路径，不许往外走
+pub fn good_subdir(s: []const u8) bool {
+    if (s.len == 0 or io.path.is_absolute(s) or io.path.is_sep(s[0])) return false;
+    var start: usize = 0;
+    for i in [0 .. s.len + 1) {
+        if (i < s.len and !io.path.is_sep(s[i])) continue;
+        if (s[start..i] == "..") return false;
+        start = i + 1;
+    }
+    return true;
+}
+
+// 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
+pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
+    var dir: []const u8 = io.path.absolute(a, start).!;
+    if (!is_dir(dir)) dir = io.path.parent(dir);
+    while (true) {
+        if (is_file(io.path.join(a, dir, "package.jsonc"))) return dir;
+        const up = io.path.parent(dir);
+        if (up.len == 0 or up == dir) return "";
+        dir = up;
+    }
+}
+
+// entry 所在的包的 package.jsonc 里写的 "target"（syntax.md 第 19.2、19.3 节）：没写 --target= 时按它编、LSP 按它查。
+// 没有包、没写、写的认不出（读包时报 B001）都是 null。目标在装模块以前就要定（C 头文件的读取器、运行时……），所以单独先读一遍
+pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = package_dir_of(al, entry);
+    if (dir.len == 0) return null;
+    const text = read_source(al, io.path.join(al, dir, "package.jsonc")) catch return null;
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch return null;
+    const t = j.get("target") ?? return null;
+    return if (t == .string) platform.parse(t.string) else null;
+}
+
+pub fn load_packages(self: *Program, entry: []const u8) void {
+    const a = self.al();
+    self.store = store_dir(a);
+    const sd = if (self.std_near_entry) std_dir_for(a, entry) else std_dir(a);
+    if (sd.len > 0) self.std_root = io.path.parent(io.path.absolute(a, sd).!);
+    const dir = package_dir_of(a, entry);
+    if (dir.len > 0) {
+        _ = load_package(self, dir, true, .{});
+    } else { // 散文件：只有它自己的隐式包
+        const n = name_part(a, io.path.stem(entry));
+        self.packages.push(a, .{ .name = n, .prefix = n, .dir = io.path.parent(io.path.absolute(a, entry).!), .implicit = true });
+    }
+    if (sd.len > 0) {
+        const id = load_package(self, io.path.absolute(a, sd).!, false, .{});
+        if (id != no_unit) {
+            self.std_package = id as i32;
+            const p = &self.packages.items[id];
+            if (id != 0) p.external = true;
+            if (!(p.name == "std.core")) self.err("B001", "", 0, 0, "the standard library's package.jsonc must have \"name\": \"std.core\" (import std.core.… looks for that name)");
+        }
+    }
+}
+
+// dir 里的包；同一个目录只读一次。from：要它的那个依赖
+// 是不是同一个文件夹：规整成绝对路径再比，Windows 上不分大小写（测 std 里的包时，根包是命令行给的路径、
+// 按 std 的根拼出来的是 BASALT_HOME 那边的写法：同一个包不认出来就会读两份，std.crt 的 memcpy 这些重复定义）
+fn same_dir(a: mem.Allocator, x: []const u8, y: []const u8) bool {
+    if (x == y) return true;
+    const ax = io.path.absolute(a, x) catch return false;
+    const ay = io.path.absolute(a, y) catch return false;
+    return if (io.path.case_insensitive) ascii.eql_ignore_case(ax, ay) else ax == ay;
+}
+
+pub fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32 {
+    const a = self.al();
+    for p, i in self.packages.items, [0..) {
+        if (p.implicit or !same_dir(a, p.dir, dir)) continue;
+        if (p.state == 1) {
+            self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir)})"));
+            return no_unit;
+        }
+        return i as u32;
+    }
+    // 常驻进程监视包的目录（连子目录）：之后没改的构建不再一个个 stat 这里的文件
+    if (file_cache) |fc| fc.watch(io.blocking(), dir);
+    const config = io.path.join(a, dir, "package.jsonc");
+    if (!is_file(config)) {
+        self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir)}"));
+        return no_unit;
+    }
+    const n = name_part(a, io.path.file_name(dir)); // package.jsonc 读坏时用目录名
+    self.packages.push(a, .{ .name = n, .prefix = n, .dir, .source = dir, .state = 1 });
+    const id = (self.packages.items.len - 1) as u32;
+    if (id != 0 and self.in_std(dir)) self.packages.items[id].external = true; // 工具链的 std 不是根包时同下载的包
+    read_config(self, id, config, root);
+    self.packages.items[id].state = 2;
+    return id;
+}
+
+// "warnings": { "unused": "error", "naming": "off" }：只管这个包自己的代码；种类只认名字（不认 S101）
+fn warnings_config(self: *Program, id: u32, shown: []const u8, wv: json.Value) void {
+    const a = self.al();
+    if (!(wv == .object)) {
+        self.err("B001", shown, 0, 0, "\"warnings\" must be an object");
+        return;
+    }
+    for m in wv.object {
+        var k: ?usize = null;
+        for name, i in warning_kind_names, [0..) {
+            if (name == m.key) k = i;
+        }
+        const level: ?u8 = if (!(m.value == .string)) null else if (m.value.string == "warn") 0 else if (m.value.string == "error") 1 else if (m.value.string == "off") 2 else null;
+        if (k == null) {
+            var kinds = List(u8).init(a);
+            for name, i in warning_kind_names, [0..) {
+                if (i != 0) kinds.append_slice(", ");
+                kinds.append_slice(name);
+            }
+            self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"unknown kind of warning '{m.key}' ({kinds.items})"));
+            kinds.deinit();
+        } else if (level == null) {
+            self.err("B001", shown, 0, 0, "a warning's level is \"warn\", \"error\" or \"off\"");
+        } else {
+            self.packages.items[id].warn[k] = level;
+        }
+    }
+}
+
+// package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides、target、memory
+fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
+    const a = self.al();
+    const shown = io.path.display(a, config);
+    const text = read_source(a, config) catch |e| {
+        self.err("B001", "", 0, 0, fmt.alloc_print(a, $"can't read {shown}: {#error_name(e)}"));
+        return;
+    };
+    const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch |e| {
+        self.err("B001", shown, 0, 1, fmt.alloc_print(a, $"package.jsonc: {#error_name(e)}"));
+        return;
+    };
+    if (!(j == .object)) {
+        self.err("B001", shown, 0, 0, "package.jsonc holds an object: { \"name\": \"…\" }");
+        return;
+    }
+    const pk = &self.packages.items[id];
+    const name = j.get("name");
+    const prefix = j.get("prefix");
+    const name_ok = if (name != null) (name == .string and good_package_name(name.string)) else false;
+    if (!name_ok) {
+        self.err("B001", shown, 0, 0, "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
+    } else {
+        pk.name = name.!.string;
+        pk.prefix = name.!.string;
+    }
+    if (prefix != null) {
+        if (!(prefix == .string) or !good_name(prefix.string)) {
+            self.err("B001", shown, 0, 0, "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+        } else {
+            pk.prefix = prefix.string;
+        }
+    }
+    for q, k in self.packages.items, [0..) { // 符号名靠前缀分开：两个包撞了就撞名
+        if (k != id and q.prefix == pk.prefix) {
+            self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc"));
+        }
+    }
+    if (j.get("c")) |c| c_config(self, id, shown, c);
+    if (j.get("warnings")) |wv| warnings_config(self, id, shown, wv);
+    if (j.get("basalt")) |need| { // 要的最低工具链版本：旧编译器编新包时一句话说清楚，别报一堆名字没定义
+        if (!(need == .string) or need.string.len == 0) {
+            self.err("B001", shown, 0, 0, "\"basalt\" is the lowest toolchain version the package needs, like \"0.1\"");
+        } else if (toolchain.version_less(toolchain.version, need.string)) {
+            self.err("B007", shown, 0, 0, fmt.alloc_print(a, $"this package needs basalt {need.string} or newer; this is basalt {toolchain.version} (update the toolchain)"));
+        }
+    }
+    if (root) {
+        if (j.get("target")) |t| { // 没写 --target= 时按它（package_target 先读了；这里报写错的）
+            if (!(t == .string) or platform.parse(t.string) == null) {
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"target\" is a target basalt knows, like \"spirv-vulkan\" or \"thumbv7em-none-eabihf\" (known: {platform.known})"));
+            }
+        }
+        if (j.get("memory")) |m| memory_config(self, shown, m);
+        if (j.get("interrupts")) |v| interrupts_config(self, shown, v);
+        if (j.get("overrides")) |ov| {
+            if (!(ov == .object)) {
+                self.err("B001", shown, 0, 0, "\"overrides\" must be an object");
+            } else {
+                self.overrides = ov;
+                self.overrides_dir = self.packages.items[id].dir;
+                self.overrides_file = shown;
+            }
+        }
+        workspace_overrides(self, self.packages.items[id].dir);
+    }
+    const deps = j.get("deps") ?? return;
+    if (!(deps == .object)) {
+        self.err("B001", shown, 0, 0, "\"deps\" must be an object");
+        return;
+    }
+    for m in deps.object {
+        const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
+        const wv: ?json.Value = if (self.ws_overrides) |o| o.get(m.key) else null; // 没有时工作区选定的那个
+        const d = if (ov != null) dep(self, id, m.key, ov, self.overrides_dir, self.overrides_file) else if (wv != null) dep(self, id, m.key, wv, self.ws_overrides_dir, self.ws_overrides_file) else dep(self, id, m.key, m.value, self.packages.items[id].dir, shown);
+        if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d });
+    }
+}
+
+// 从根包往上找工作区（basalt.workspace.jsonc）：根包是它的成员时读它的 "overrides"（build.md 第 2 节；自己定的，2026-12-17，
+// 用户要求照推荐完善包管理：工作区几个成员各是根包，以前要各写一遍）
+fn workspace_overrides(self: *Program, root_dir: []const u8) void {
+    const a = self.al();
+    var dir: []const u8 = io.path.absolute(a, root_dir) catch return;
+    while (true) {
+        const file = io.path.join(a, dir, "basalt.workspace.jsonc");
+        if (is_file(file)) {
+            const text = read_source(a, file) catch return;
+            const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch return; // 写错了由 basalt test 这些在工作区上报
+            const ms = (if (j == .object) j.get("members") else null) ?? return;
+            if (!(ms == .array)) return;
+            var member = false;
+            for m in ms.array {
+                if (m == .string and same_dir(a, io.path.join(a, dir, m.string), root_dir)) member = true;
+            }
+            if (!member) return;
+            const ov = j.get("overrides") ?? return;
+            if (!(ov == .object)) {
+                self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");
+                return;
+            }
+            self.ws_overrides = ov;
+            self.ws_overrides_dir = dir;
+            self.ws_overrides_file = io.path.display(a, file);
+            return;
+        }
+        const up = io.path.parent(dir);
+        if (up.len == 0 or up == dir) return;
+        dir = up;
+    }
+}
+
+// "interrupts": ["WWDG", "PVD", …]：芯片的外设中断（IRQ0、IRQ1……）按编号排的名字（照芯片手册 / SVD，同 cortex-m-rt 的 device.x）；
+// 名字要能当符号用、不和内核的异常重名；空着的编号写 ""（向量表里那格指到 DefaultHandler）
+fn interrupts_config(self: *Program, shown: []const u8, v: json.Value) void {
+    const a = self.al();
+    if (!(v == .array)) {
+        self.err("B001", shown, 0, 0, "\"interrupts\" lists the chip's interrupt names by number: [\"WWDG\", \"PVD\", …]");
+        return;
+    }
+    if (v.array.len > 480) self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"interrupts\" has {v.array.len} entries; the NVIC has at most 480 (ARMv6-M 32)")); // 按架构的上限构建时查
+    for x in v.array {
+        const name = if (x == .string) x.string else "?";
+        if (name.len != 0 and (!good_name(name) or platform.cortex_m_exceptions[0..].contains(name) or name == "DefaultHandler" or name == "Reset")) {
+            self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"interrupt name '{name}' must be a name usable in code and not a core exception's (\"\" leaves a number unused)"));
+            continue;
+        }
+        self.interrupts.push(a, name);
+    }
+}
+
+// "memory": { "FLASH": { "origin": "0x0800_0000", "length": "256K" }, "RAM": { … } }（syntax.md 第 19.3 节）：起点、大小是数或者字符串
+// （0x 开头的十六进制、可以带 _、大小可以带 K / M）；要有 FLASH（代码、常量、.data 的初值）和 RAM（.data、.bss、栈）
+fn memory_config(self: *Program, shown: []const u8, m: json.Value) void {
+    const a = self.al();
+    const usage = "\"memory\" is { \"FLASH\": { \"origin\": \"0x0\", \"length\": \"256K\" }, \"RAM\": { \"origin\": \"0x2000_0000\", \"length\": \"64K\" } }";
+    if (!(m == .object)) {
+        self.err("B001", shown, 0, 0, usage);
+        return;
+    }
+    for r in m.object {
+        const origin = if (r.value == .object) (if (r.value.get("origin")) |v| mem_number(v) else null) else null;
+        const length = if (r.value == .object) (if (r.value.get("length")) |v| mem_number(v) else null) else null;
+        if (!good_name(r.key) or origin == null or length == null) {
+            self.err("B001", shown, 0, 0, usage);
+            return;
+        }
+        self.memory.push(a, .{ .name = r.key, .origin = origin, .length = length });
+    }
+    var flash = false;
+    var ram = false;
+    for r in self.memory.items {
+        flash = flash or r.name == "FLASH";
+        ram = ram or r.name == "RAM";
+    }
+    if (!flash or !ram) self.err("B001", shown, 0, 0, "\"memory\" needs a \"FLASH\" region (code, constants) and a \"RAM\" region (variables, the stack)");
+}
+
+// "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "libc": true, "dlopen": true, "modules": { … } }
+fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
+    const a = self.al();
+    if (!(c == .object)) {
+        self.err("B001", shown, 0, 0, "\"c\" must be an object");
+        return;
+    }
+    const dir = self.packages.items[id].dir;
+    var cc = &self.packages.items[id].c;
+    cc.sources = c_strings(self, shown, c, "sources", dir);
+    cc.include = c_strings(self, shown, c, "include", dir);
+    cc.libs = c_strings(self, shown, c, "libs", "");
+    cc.lib_dirs = c_strings(self, shown, c, "lib_dirs", dir);
+    cc.defines = c_defines(self, shown, c);
+    if (c.get("hooks")) |h| {
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
+    }
+    if (c.get("libc")) |h| {
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"libc\" must be true or false") else self.packages.items[id].libc = h.boolean;
+    }
+    if (c.get("dlopen")) |h| {
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"dlopen\" must be true or false") else self.packages.items[id].dlopen = h.boolean;
+    }
+    const ms = c.get("modules") ?? return;
+    if (!(ms == .object)) {
+        self.err("B001", shown, 0, 0, "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
+        return;
+    }
+    for m in ms.object {
+        if (!(m.value == .object) or !good_name(m.key)) {
+            self.err("B001", shown, 0, 0, "a C module is \"name\": { \"headers\": […] } with a name usable in code");
+            continue;
+        }
+        self.packages.items[id].c_modules.push(a, .{
+            .name = m.key,
+            .headers = c_strings(self, shown, m.value, "headers", ""),
+            .strip_prefix = c_strings(self, shown, m.value, "strip_prefix", ""),
+            .link = c_strings(self, shown, m.value, "link", ""),
+            .defines = c_defines(self, shown, m.value),
+        });
+    }
+}
+
+// "c" 里的一串字符串；dir 不空时是相对它的路径（规整成键）
+fn c_strings(self: *Program, shown: []const u8, obj: json.Value, k: []const u8, dir: []const u8) [][]const u8 {
+    const a = self.al();
+    const v = obj.get(k) ?? return &.{};
+    var out = List([]const u8).init(a);
+    if (!(v == .array)) {
+        self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings"));
+        return &.{};
+    }
+    for x in v.array {
+        if (!(x == .string)) {
+            self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings"));
+            continue;
+        }
+        out.push(if (dir.len != 0) io.path.absolute(a, io.path.join(a, dir, x.string)).! else x.string);
+    }
+    return out.to_owned_slice();
+}
+
+// "defines": { "NAME": "value" | 数 | true / false } → NAME=value
+fn c_defines(self: *Program, shown: []const u8, obj: json.Value) [][]const u8 {
+    const a = self.al();
+    const d = obj.get("defines") ?? return &.{};
+    if (!(d == .object)) {
+        self.err("B001", shown, 0, 0, "\"defines\" must be an object: { \"NAME\": \"value\" }");
+        return &.{};
+    }
+    var out = List([]const u8).init(a);
+    for e in d.object {
+        const val = switch (e.value) {
+            .string => |x| x,
+            .boolean => |x| if (x) "1" else "0",
+            .integer => |x| fmt.alloc_print(a, $"{x}"),
+            .float => |x| fmt.alloc_print(a, $"{x}"),
+            else => "",
+        };
+        out.push(fmt.alloc_print(a, $"{e.key}={val}"));
+    }
+    return out.to_owned_slice();
+}
+
+// 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（可以再带 "dir"）
+fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []const u8, file: []const u8) u32 {
+    const a = self.al();
+    const p = spec.get("path");
+    const url = spec.get("url");
+    const hash = spec.get("hash");
+    const sub = spec.get("dir");
+    const shape_ok = spec == .object and (p != null) != (url != null) and (if (p != null) p == .string else true) and (if (url != null) url == .string else true);
+    if (!shape_ok) {
+        self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\""));
+        return no_unit;
+    }
+    if (url != null and (hash == null or !(hash == .string))) {
+        self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)"));
+        return no_unit;
+    }
+    if (sub != null) {
+        if (url == null or !(sub == .string) or !good_subdir(sub.string)) {
+            self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)"));
+            return no_unit;
+        }
+    }
+    const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}") else url.string) else "";
+    var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string)).! else "";
+    for q in self.packages.items {
+        for qd in q.deps.items {
+            const d = &self.packages.items[qd.index];
+            const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
+            if (!(qd.name == dname) or same_one) continue;
+            const want = if (url != null) source else io.path.display(a, ddir);
+            self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\""));
+            return qd.index;
+        }
+    }
+    if (url != null) {
+        ddir = hash_dir(a, self.store, hash.!.string);
+        if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（上层给的 fetcher）
+            const fetcher = self.fetcher ?? {
+                self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' isn't in the package store yet (run 'basalt build' to download it)"));
+                return no_unit;
+            };
+            io.eprintln($"basalt: fetching '{dname}' from {url.string}");
+            io.blocking().make_path(self.store) catch {};
+            var why: []const u8 = "";
+            const got = fetcher.fetch(fetcher.ctx, a, self.store, url.string, hash.!.string, &why);
+            if (got == null) {
+                self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': {why}"));
+                return no_unit;
+            }
+            ddir = hash_dir(a, self.store, got);
+        }
+        if (sub != null) ddir = io.path.join(a, ddir, sub.string);
+    }
+    const d = load_package(self, ddir, false, .{ .file });
+    if (d != no_unit and url != null) {
+        self.packages.items[d].external = true;
+        self.packages.items[d].source = source;
+    }
+    return d;
+}
+
+// ---------------------------------------------------------------- 测试
+
+// "memory" 里的数：JSON 的数，或者字符串 "0x2000_0000"、"64K"、"1M"、"4096"
+fn mem_number(v: json.Value) ?u64 {
+    if (v == .integer) return if (v.integer >= 0) v.integer as u64 else null;
+    if (!(v == .string)) return null;
+    var t = v.string;
+    var unit: u64 = 1;
+    if (t.ends_with("K") or t.ends_with("k")) {
+        unit = 1024;
+        t = t[0..^1];
+    } else if (t.ends_with("M") or t.ends_with("m")) {
+        unit = 1024 * 1024;
+        t = t[0..^1];
+    }
+    const hex = t.starts_with("0x") or t.starts_with("0X");
+    const n = fmt.parse_int(u64, if (hex) t[2..] else t, if (hex) 16 else 10) catch return null;
+    return n * unit;
+}
+
+test "裸机的内存：数和带单位的字符串" {
+    try #expect(mem_number(.{ .string = "0x2000_0000" }).! == 0x2000_0000);
+    try #expect(mem_number(.{ .string = "64K" }).! == 65536 and mem_number(.{ .string = "1M" }).! == 1048576);
+    try #expect(mem_number(.{ .integer = 4096 }).! == 4096 and mem_number(.{ .string = "x" }) == null);
+}

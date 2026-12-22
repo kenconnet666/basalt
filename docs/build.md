@@ -336,7 +336,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
   生成 IR 很快、慢的是优化和出目标文件；按 IR 算不用记依赖关系（别的模块改了签名，用到它的模块的 IR 自然变了），自己定的。
   热重载要优化完的模块记指纹、`--remarks` 要备注、“再过一遍 O2”的自查要优化完的模块，这三种不走缓存。
   release 档的普通构建缓存的是 ThinLTO 的 bitcode，链接时 lld 的 ThinLTO 另有自己的缓存（`cache/lto/`，lld 自己清理）。
-  清理（自己定的，`driver/build.bsl` 的 `prune_cache`，至多二十分钟一次）：一周没用的删掉；还多于 2 万个、或者超过 4 GiB 时从最旧的删起（同 ccache 的 `max_size`：
+  清理（自己定的，`driver/build/cache.bsl` 的 `prune_cache`，至多二十分钟一次）：一周没用的删掉；还多于 2 万个、或者超过 4 GiB 时从最旧的删起（同 ccache 的 `max_size`：
   编译器自己一改所有模块的键都变，CI 的工作树一天跑十几遍能攒到五万多个，Windows 上一个文件夹里文件太多时建文件、找文件都慢，用例那一步从两分钟拖到四十多分钟）。release 档一个小程序第二次构建 3.1 s → 1.6 s（debug 版的编译器，剩下的是前端和链接）。
 - 整个程序没变（2026-12-13 加的，自己定的）：每个模块的路径和文字、包的 `package.jsonc`、编译档、目标、CPU 档、编译器算一个指纹，和上次一样就直接用上次的目标文件清单
   （`obj/<档>/objects.fp`），不生成 IR、不载 LLVM；要这次生成过程的（备注、钩子、转储、覆盖率、`@vectorize(.require)` 的查）不走这条。

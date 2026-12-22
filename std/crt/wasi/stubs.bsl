@@ -1,6 +1,6 @@
 //! wasm32-wasi：WASI 没有的那几个 POSIX 函数给失败的桩（errno 是 ENOSYS），std 的 posix 那条路照常编得过，用到时报错（链 wasi-libc 时
 //! 补它没有的，不链 C 库时同文件夹的 sys / file / process 给别的）——
-//! WASI（preview1）没有进程、信号、套接字的建立、inotify、eventfd、文件锁、线程的名字。selfhost/front/load.bsl 在 wasm32 上当运行时
+//! WASI（preview1）没有进程、信号、套接字的建立、inotify、eventfd、文件锁、线程的名字。selfhost/front/load/runtime.bsl 在 wasm32 上当运行时
 //! 的叶子读（同 std.crt 给不链 C 库的程序补 C 库的那几样，签名照 std/crt/linux 的：wasm-ld 按函数的类型链，对不上的调用会变成陷阱）
 
 const enosys: i32 = 52; // WASI 的 ENOSYS

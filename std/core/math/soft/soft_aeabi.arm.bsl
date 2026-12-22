@@ -1,6 +1,6 @@
 //*
 ARM 的运行时 ABI（RTABI）里 LLVM 会调的辅助函数（compiler-rt 的 builtins 那一份，用 basalt 写）：Cortex-M 的裸机（std.cortex_m）、
-32 位 ARM 的 Linux 不链 C 库时（std.crt）都由编译器读进来（selfhost/front/load.bsl），不用 import；没用到的链接时按段删掉。
+32 位 ARM 的 Linux 不链 C 库时（std.crt）都由编译器读进来（selfhost/front/load/runtime.bsl），不用 import；没用到的链接时按段删掉。
 - 内存：__aeabi_mem*（RTABI 第 4.3.4 节，转给 memcpy / memmove / memset：裸机的在 std.cortex_m，Linux 的在 std.crt）；
 - 整数：M0 没有除法、clz，32 位的核上（ARMv7-A 也没有整数除法）64 位的除法、M0 上 64 位的乘和按变量移位（soft_int）；
 - 浮点：M0、M3 没有 FPU，M4F 只有单精度——加减乘除、比较、转换；ARMv7-A 的 VFP 没有 64 位整数和浮点的互转（soft_float 的 Soft(f32) / Soft(f64)）。

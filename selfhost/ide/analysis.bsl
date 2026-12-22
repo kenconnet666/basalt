@@ -21,6 +21,7 @@ import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
+import basalt.front.code_index;
 import basalt.front.code_index.{CodeIndex, Probe};
 import basalt.driver.build;
 import basalt.syntax.ast;
@@ -426,17 +427,17 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         return 1;
     }
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
-    for r in an.index.refs.items {
+    for *r in an.index.refs.items {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);
         const e = an.position(unit, r.use.end, .utf8);
-        line(fmt.alloc_print(al, $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}"));
+        line(fmt.alloc_print(al, $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"));
     }
     for d in an.index.decls.items {
         if (d.name.unit == unit) line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
     }
     for h in an.index.hints.items {
-        if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} {h.label}"));
+        if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} : {types.type_name(al, h.ty)}"));
     }
     return 0;
 }

@@ -1,0 +1,1111 @@
+//*
+装模块：入口所在的包（往上找 package.jsonc，散文件是只有它自己的隐式包）和它（递归）的依赖、标准库（std.core）；从入口起读文件、解析，
+顺着 import 读进用到的模块，每条 import 落到哪个模块（和它里面的哪个声明）；包里的模块还有同文件夹的兄弟和往上各层的 index.bsl。
+
+- 文件的键是绝对路径去掉 . 和 ..（同一个文件经链接进来会读两次：std 还没有 real_path）；
+- C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时报 C001（外部包的下载在 basalt.pkg，上层经 fetcher 给）；
+- package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置）。
+
+    var p = Program.init(a);
+    if (!p.load("app/main.bsl")) …       // p.units、p.packages、p.diags
+    p.deinit();
+*//
+
+import builtin;
+import std.core.mem;
+import std.core.fmt;
+import std.io;
+import std.io.process;
+import std.core.json;
+import basalt.platform.target as platform;
+import std.core.collections.{List, HashMap, RawList, Set};
+import basalt.syntax.lexer.{Diags, Fix};
+import basalt.syntax.ast;
+import basalt.syntax.parser;
+import std.core.testing;
+pub import .packages.*;
+pub import .targets.*;
+pub import .runtime.*;
+pub import .files.*;
+
+pub const no_unit: u32 = ~(0 as u32);
+
+// 一条报错：编号、哪个文件（显示的路径；没有是空）、字节范围、说法
+pub const Diag = struct {
+    code: []const u8,
+    file: []const u8,
+    begin: u32 = 0,
+    end: u32 = 0,
+    message: []const u8,
+    fix: ?Fix = null, // 语法报的带改法（缺的 ';'）：basalt fix 改进文件
+};
+
+// 读 C 头文件模块：头文件翻成 basalt 源码。上层给（basalt.cinterop 的 Reader，要 libclang）：装模块这一层不依赖 libclang
+pub const CHeaders = struct {
+    ctx: *anyopaque,
+    translate: *fn (*anyopaque, mem.Allocator, CRequest) CResult,
+};
+
+pub const CRequest = struct {
+    headers: []const []const u8, // 模块写的头文件（和 #include 里的写法一样）
+    flags: []const []const u8, // 包给的 -I / -D
+    strip_prefix: []const []const u8,
+};
+
+pub const CResult = struct {
+    source: []const u8 = "", // basalt 源码
+    wrappers: []const u8 = "", // C 包装（static inline 的、字段读写的），和包里的 C 源文件一起编
+    flags: []const []const u8 = &.{}, // 实际用的全部参数（编包装时照用）
+    failure: ?[]const u8 = null,
+    unavailable: bool = false, // 没有工具链 / libclang（failure 是原因），不是头文件本身的错
+};
+
+// C 头文件模块的 static inline / 字段读写的 C 包装：和包里的 C 源文件一起编
+pub const CWrap = struct {
+    name: []const u8,
+    text: []const u8, // 先 #include 模块的头文件
+    flags: [][]const u8,
+};
+
+// import 的路径落到哪：一个模块，最后一段也可以是它里面的一个声明
+pub const ImportTarget = struct {
+    unit: u32 = no_unit,
+    member: []const u8 = "",
+};
+
+pub const ImportEntry = struct {
+    decl: *ast.Import,
+    target: ImportTarget,
+};
+
+pub const Unit = struct {
+    path: []const u8, // 显示的路径（/ 分隔）
+    key: []const u8,
+    prefix: []const u8,
+    package: u32,
+    module: ast.Module,
+    text: []const u8,
+    is_index: bool = false,
+    is_c: bool = false, // C 头文件翻出来的（名字照 C 的，不查命名的约定）
+    lazy: bool = false, // 依赖包的
+    imports: RawList(ImportEntry) = .{},
+    siblings: RawList(u32) = .{},
+    index_chain: RawList(u32) = .{},
+    // 有人要它：import 到的、装模块时点名读的（入口、测试 / 基准的运行器、钩子……）。只是作为同文件夹的兄弟读进来的不算：
+    // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
+    requested: bool = false,
+    standalone: bool = false, // 宿主运行时的独立模块：只解析显式依赖，不引入同目录和上层 index
+    has_variants: bool = false, // 按平台各写一份的模块（x.bsl 和 x.windows.bsl……）读进来的那份：pub 的签名各份要一样
+    // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
+    // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）
+    runtime: bool = false,
+    native: bool = false, // 出本机的目标文件、不进 ThinLTO：后端才生成的引用（__main、_tls_index、strlen）要找得到它定义的符号（nocrt 的模块）
+};
+
+// 一个文件夹的内容（只列一遍）。按目标挑的变体（名字.windows.bsl 这些，build.md 第 1 节）在这里就换好了：
+// files / bsl 里是逻辑名（名字.bsl），real 记着它实际是哪个文件；对不上目标的变体不在里面
+const Dir = struct {
+    files: RawList([]const u8) = .{},
+    dirs: RawList([]const u8) = .{},
+    bsl: RawList([]const u8) = .{}, // .bsl 文件（逻辑名），按名字排
+    real: HashMap([]const u8, []const u8) = .{}, // 逻辑名 → 挑中的变体的文件名（evented.bsl → evented.windows.bsl）
+    variants: RawList(Variants) = .{}, // 有变体的模块（接口检查：check_variants）
+    folded: bool = false,
+    runtime_root: bool = false, // 独立的宿主运行时目录只查本层，不沿 index 链把整个诊断包拉进来
+    units: RawList(u32) = .{},
+    chain: RawList(u32) = .{},
+};
+
+// 一个模块的几份按目标的实现：逻辑名和全部的文件名（不带标签的那份也算）；clash 是两份一样贴切时的另一份（报错用）
+const Variants = struct {
+    logical: []const u8,
+    files: RawList([]const u8) = .{},
+    clash: []const u8 = "",
+};
+
+// ---------------------------------------------------------------- 路径
+
+pub const windows = builtin.os == .windows;
+
+pub const Program = struct {
+    arena: mem.Arena,
+    packages: RawList(Package) = .{},
+    units: RawList(Unit) = .{},
+    diags: RawList(Diag) = .{},
+    std_package: i32 = -1,
+    std_root: []const u8 = "", // 工具链里 std 的文件夹（std.core 的上一级）：下面一个子目录一个 std. 包（std.md 第 0.3 节）
+    hooks: bool = false,
+    // 装之前由调用方设
+    tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
+    test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
+    bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
+    object_library: bool = false, // --objects 只导出库时，启动入口与整程序的符号化表交给最终链接方
+    hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
+    std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
+    symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
+    hot: bool = false, // 再读 std.diag.hot（basalt run --hot 的构建，builtin.hot：热重载的线程，std.sys.startup 起）
+    nocrt: bool = false, // 不链 C 运行时（Windows x86_64）：再读 std.crt（入口、TLS、memcpy、Linux 的小 C 库、libm/ 的数学函数）
+    c_code: bool = false, // 有包带 C / C++（源码、库、C 头文件的模块、钩子）：要 clang 编、经 lld 链（只直接调 C 库的、载动态库的不算）
+    demanded: u32 = 0, // 源码里用到才读的 std 模块读过哪些（runtime.bsl 的 Demand，一样一位）
+    math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
+    wide_div: u32 = no_unit, // 先读辅助入口的签名，检查过的函数体用到宽除法时才生成
+    quad: u32 = no_unit, // 不链 C 库时 f128 的数学函数（std/crt/libm/quad.bsl）：同 wide_div，用到才生成（检查器的 quad_needed）
+    soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
+    soft_f16: bool = false,
+    target: platform.Target = platform.host, // 按它挑 名字.标签.bsl 的变体（build.md 第 1 节）
+    bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
+    memory: RawList(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
+    interrupts: RawList([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
+    c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
+    fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002
+    overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
+    shared: ?*SharedParses = null, // 解析结果借共用的（LSP 的会话给；没给时用 parse_cache）；借的在 deinit 时还
+    borrowed: RawList(*SharedParses.Entry) = .{},
+    c_wraps: RawList(CWrap) = .{},
+    c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
+    // 装的时候用的
+    entry_dir: []const u8 = "",
+    disk: RawList([]const u8) = .{}, // 每个模块的路径（照入口的写法拼的）
+    by_key: HashMap([]const u8, u32) = .{},
+    dirs: HashMap([]const u8, *Dir) = .{},
+    keys: HashMap([]const u8, []const u8) = .{},
+    store: []const u8 = "",
+    overrides: ?json.Value = null,
+    overrides_dir: []const u8 = "",
+    overrides_file: []const u8 = "",
+    // 根包是某个工作区的成员时，工作区写的 overrides（成员共用；根包自己写了同名的，用根包的）
+    ws_overrides: ?json.Value = null,
+    ws_overrides_dir: []const u8 = "",
+    ws_overrides_file: []const u8 = "",
+    failure: []const u8 = "", // load 是 false 时：入口为什么读不了（不进 diags）
+
+    pub fn init(a: mem.Allocator) Program {
+        return .{ .arena = mem.Arena.init(a) };
+    }
+
+    pub fn deinit(self: *Program) void {
+        if (self.shared) |sp| {
+            for e in self.borrowed.items { sp.release(e); }
+        }
+        self.arena.deinit(); // 全部从 Arena 分配
+    }
+
+    pub fn al(self: *Program) mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去）
+    pub fn corpus_dir(self: *const Program, a: mem.Allocator, unit: u32, name: []const u8) []const u8 {
+        const dir = self.packages.items[self.units.items[unit].package].dir;
+        return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name)}");
+    }
+
+    pub fn err(self: *Program, code: []const u8, file: []const u8, begin: u32, end: u32, message: []const u8) void {
+        self.diags.push(self.al(), .{ .code, .file, .begin, .end, .message });
+    }
+
+    // 语法的诊断（连同改法）记下来
+    fn parse_diags(self: *Program, shown: []const u8, diags: *const Diags) void {
+        const a = self.al();
+        for d in diags.list.items {
+            self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message));
+            if (d.fix) |f| {
+                const ds = self.diags.items;
+                ds[^1].fix = .{ .title = mem.dupe(a, u8, f.title), .begin = f.begin, .end = f.end, .text = mem.dupe(a, u8, f.text) };
+            }
+        }
+    }
+
+    pub fn err_at(self: *Program, code: []const u8, from: Span, message: []const u8) void {
+        self.err(code, from.file, from.begin, from.end, message);
+    }
+
+    // 读入口所在的包和它的依赖图、标准库，再从入口起读模块；入口读不了是 false（为什么在 diags 里）
+    pub fn load(self: *Program, input: []const u8) bool {
+        const a = self.al();
+        // 测试构建（tests）可以给包的文件夹：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
+        const folder = self.tests and is_dir(input);
+        if (!folder and !is_file(input)) {
+            self.failure = fmt.alloc_print(a, $"can't read {input}: no such file");
+            return false;
+        }
+        const before = self.error_count();
+        load_packages(self, input);
+        if (self.error_count() > before) return false; // 包和依赖有错时不读代码
+        var entry = input;
+        if (folder) {
+            if (self.packages.items[0].implicit) {
+                self.failure = fmt.alloc_print(a, $"{input} isn't in a package (a folder with package.jsonc, or below one)");
+                return false;
+            }
+            entry = io.path.join(a, input, "index.bsl");
+            if (!is_file(entry)) {
+                const all = self.package_files(self.packages.items[0].dir);
+                if (all.len == 0) {
+                    self.failure = fmt.alloc_print(a, $"{input} has no .bsl files");
+                    return false;
+                }
+                entry = all[0];
+            }
+        }
+        return self.run(entry);
+    }
+
+    fn error_count(self: *const Program) usize {
+        return self.diags.items.len;
+    }
+
+    // ------------------------------------------------------------ 读模块
+
+    fn key_of(self: *Program, p: []const u8) []const u8 {
+        if (self.keys.get(p)) |k| return k;
+        const k = io.path.absolute(self.al(), p).!;
+        self.keys.put(self.al(), mem.dupe(self.al(), u8, p), k);
+        return k;
+    }
+
+    // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out，也不进名字是别的目标的标签的文件夹：
+    // Windows 上测 std.crt 时不读 linux/ 那个小 C 库，不然它的 memcpy 和 crt.windows.bsl 的重复）
+    pub fn package_files(self: *Program, dir: []const u8) [][]const u8 {
+        const a = self.al();
+        var out: RawList([]const u8) = .{};
+        var todo = List([]const u8).init(a);
+        defer todo.deinit();
+        todo.push(dir);
+        while (todo.pop()) |d| {
+            const here = self.list_dir(d); // 逻辑名：对不上目标的变体不在里面，module() 换成挑中的那份
+            for n in here.bsl.items { out.push(a, io.path.join(a, d, n)); }
+            for n in here.dirs.items {
+                const p = io.path.join(a, d, n);
+                if (n.starts_with(".") or n == "basalt-out" or is_file(io.path.join(a, p, "package.jsonc"))) continue;
+                if (is_tag(n) and tag_score(n, self.target) == null) continue;
+                todo.push(p);
+            }
+        }
+        std_sort(a, out.items);
+        return out.to_owned_slice(a);
+    }
+
+    pub fn list_dir(self: *Program, dir: []const u8) *Dir {
+        if (self.dirs.get(dir)) |d| return d;
+        const a = self.al();
+        const d = mem.create(a, Dir);
+        d.* = .{};
+        const entries = read_dir(a, if (dir.len == 0) "." else dir);
+        var tagged = List([]const u8).init(a);
+        for e in entries {
+            if (e.is_dir) {
+                d.dirs.push(a, e.name);
+            } else if (variant_tag(e.name) != null) {
+                tagged.push(e.name); // 下面按逻辑名分组挑
+            } else {
+                d.files.push(a, e.name);
+            }
+        }
+        // 名字.标签.bsl：按逻辑名（名字.bsl）分组，每组留对目标最贴切的；不带标签的那份是别的目标都用的
+        for name in tagged.items {
+            const tag = variant_tag(name).!;
+            const logical = fmt.alloc_print(a, $"{name[0 .. name.len - tag.len - 5]}.bsl");
+            var v: ?*Variants = null;
+            for *x in d.variants.items {
+                if (x.logical == logical) v = x;
+            }
+            if (v == null) {
+                d.variants.push(a, .{ .logical });
+                v = &d.variants.items[^1];
+                if (d.files.items.contains(logical)) v.!.files.push(a, logical);
+            }
+            v.!.files.push(a, name);
+        }
+        for *v in d.variants.items {
+            var best: []const u8 = "";
+            var best_score: u8 = 0;
+            for f in v.files.items {
+                const tag = variant_tag(f) ?? continue;
+                const s = tag_score(tag, self.target) ?? continue;
+                if (s > best_score) {
+                    best = f;
+                    best_score = s;
+                    v.clash = "";
+                } else if (s == best_score) {
+                    v.clash = f; // 两份一样贴切（linux 和 x86_64 都对得上）：读的时候报
+                }
+            }
+            if (best.len == 0) continue; // 没有对得上的：用不带标签的那份（没有就是这个目标上没有这个模块）
+            d.real.put(a, v.logical, best);
+            if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical);
+        }
+        for f in d.files.items {
+            if (io.path.extension(f) == ".bsl") d.bsl.push(a, f);
+        }
+        std_sort(a, d.bsl.items);
+        self.dirs.put(a, mem.dupe(a, u8, dir), d);
+        tagged.deinit();
+        return d;
+    }
+
+    fn run(self: *Program, input: []const u8) bool {
+        const a = self.al();
+        const entry = self.module(input, .{}, 0, true);
+        if (entry == no_unit) return false;
+        self.units.items[entry].requested = true;
+        if (self.object_library) {
+            // 和语义检查的 find_main 一样只看入口模块。带 main 的交叉自举仍要完整运行时。
+            for decl in self.units.items[entry].module.decls {
+                if (decl.data == .fn_decl and !decl.data.fn_decl.is_test and decl.data.fn_decl.name == "main") {
+                    self.object_library = false;
+                    break;
+                }
+            }
+            if (self.object_library) {
+                self.hosted_runtime = false;
+                self.symbolizer = false;
+                self.hot = false;
+                self.nocrt = false;
+            }
+        }
+        if (self.tests and !self.packages.items[0].implicit) {
+            for f in self.package_files(self.packages.items[0].dir) { _ = self.module(f, .{}, 0, false); }
+        }
+        if (!fixed_modules(self)) return false;
+        // 一层层往下读：units 会变长，按下标走。读完以后包都知道了（只经 import 用到的 std 包也在里面），再定 std.crt 读不读；
+        // 读的话它的模块接着按同一个循环往下读
+        var crt_decided = !self.nocrt;
+        var i: usize = 0;
+        while (true) {
+            while (i < self.units.items.len) : (i += 1) {
+                const decls = self.units.items[i].module.decls;
+                for n in decls {
+                    switch (n.data) {
+                        .import_decl => |imp| {
+                            const t = self.resolve(i as u32, imp, self.units.items[i].path);
+                            if (t.unit != no_unit) self.units.items[t.unit].requested = true;
+                            self.units.items[i].imports.push(a, .{ .decl = imp, .target = t });
+                        },
+                        else => {},
+                    }
+                }
+                const pkg = self.units.items[i].package;
+                if (!self.units.items[i].standalone and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+                if (!used_modules(self, i)) return false;
+            }
+            if (crt_decided) break;
+            crt_decided = true;
+            if (!load_crt(self)) return false;
+        }
+        self.check_variants();
+        return true;
+    }
+
+    // 符号名前缀：包的 prefix + 包里的路径（index.bsl 是它的文件夹）；散文件是 入口的文件名 + 相对它的路径
+    fn prefix_of(self: *Program, key: []const u8, pkg: u32, entry: bool) []const u8 {
+        const a = self.al();
+        const pk = &self.packages.items[pkg];
+        if (pk.implicit and entry) return pk.prefix;
+        const base = if (pk.implicit) self.entry_dir else pk.dir;
+        if (!io.path.inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, logical_stem(io.path.stem(key)))}");
+        const skip = if (io.path.is_sep(base[^1])) base.len else base.len + 1;
+        const rel = key[skip..];
+        var parts: RawList([]const u8) = .{};
+        var start: usize = 0;
+        for k in [0 .. rel.len + 1) {
+            if (k < rel.len and !io.path.is_sep(rel[k])) continue;
+            if (k > start) parts.push(a, rel[start..k]);
+            start = k + 1;
+        }
+        if (parts.items.len > 0 and parts.items[^1] == "index.bsl") {
+            parts.items = parts.items[0..^1];
+        } else if (parts.items.len > 0) {
+            const ps = parts.items;
+            ps[^1] = logical_stem(io.path.stem(ps[^1])); // evented.windows.bsl 也是模块 evented
+        }
+        var out = List(u8).init(a);
+        out.append_slice(pk.prefix);
+        for s in parts.items {
+            out.push('.');
+            out.append_slice(name_part(a, s));
+        }
+        parts.deinit(a);
+        return out.to_owned_slice();
+    }
+
+    // 点名读一个模块（不是 import 来的：测试运行器、钩子这些），记下有人要它
+    pub fn wanted(self: *Program, file: []const u8, pkg: u32) u32 {
+        const u = self.module(file, .{}, pkg, false);
+        if (u != no_unit) self.units.items[u].requested = true;
+        return u;
+    }
+
+    // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit
+    fn module(self: *Program, file0: []const u8, from: Span, pkg: u32, entry: bool) u32 {
+        const a = self.al();
+        const file = self.variant_file(file0, from, entry) ?? return no_unit;
+        const key = self.key_of(file);
+        if (entry) self.entry_dir = io.path.parent(key);
+        if (self.by_key.get(key)) |u| return u;
+        // 没存盘的文字拷进程序自己的 arena：overlay 归给的人（LSP 的会话改了文档就放掉旧的），分析还要用好一阵
+        const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| mem.dupe(a, u8, t) as []const u8 else null) else null;
+        const text = if (unsaved != null) unsaved else (read_source(a, file) catch |e| {
+            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file)}: {#error_name(e)}"));
+            if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}");
+            return no_unit;
+        });
+        const id = self.units.items.len as u32;
+        self.by_key.put(a, key, id);
+        const shown = io.path.display(a, file);
+        var m: ast.Module = undefined;
+        var unit_text = text;
+        if (self.shared == null) self.shared = parse_cache;
+        if (self.shared) |sp| { // 语法树指着条目自己的那份文字：单元的文字也用它
+            const e = sp.acquire(key, text);
+            self.borrowed.push(a, e);
+            self.parse_diags(shown, &e.diags);
+            m = e.module;
+            unit_text = e.text;
+        } else {
+            var diags = Diags{ .a };
+            m = parser.parse(a, text, &diags);
+            self.parse_diags(shown, &diags);
+            diags.deinit();
+        }
+        self.units.push(a, .{
+            .path = shown,
+            .key,
+            .prefix = self.prefix_of(key, pkg, entry),
+            .package = pkg,
+            .module = m,
+            .text = unit_text,
+            .is_index = io.path.file_name(file) == "index.bsl",
+            .lazy = pkg != 0,
+        });
+        self.disk.push(a, file);
+        return id;
+    }
+
+    // 按目标换成该读的那份（build.md 第 1 节）：逻辑名（evented.bsl）换成挑中的变体；直接点名一个对不上目标的变体、
+    // 两份一样贴切时报错、给 null
+    fn variant_file(self: *Program, file: []const u8, from: Span, entry: bool) ?[]const u8 {
+        const a = self.al();
+        const name = io.path.file_name(file);
+        const d = self.list_dir(io.path.parent(file));
+        for v in d.variants.items {
+            if (v.logical == name and v.clash.len != 0) {
+                const why = fmt.alloc_print(a, $"{d.real.get(name).!} and {v.clash} both fit {self.target.name()}: give one of them a more specific target ('linux-aarch64')");
+                if (entry) self.failure = why else self.err_at("B006", from, why);
+                return null;
+            }
+        }
+        if (d.real.get(name)) |r| return io.path.sibling(a, file, r);
+        if (variant_tag(name)) |tag| {
+            if (tag_score(tag, self.target) == null) {
+                const why = fmt.alloc_print(a, $"{io.path.display(a, file)} is the '{tag}' variant: it isn't built for {self.target.name()} (import '{logical_stem(io.path.stem(name))}', or build with a --target= it fits)");
+                if (entry) self.failure = why else self.err_at("B006", from, why);
+                return null;
+            }
+        }
+        return file;
+    }
+
+    // 有变体的模块：读进来的那份和别的变体的 pub 声明（名字、种类、签名的写法）要一样——在哪个平台上编都能发现
+    // 别的平台少实现了、写得不一样的（build.md 第 1 节）。别的变体只解析，不查
+    fn check_variants(self: *Program) void {
+        const a = self.al();
+        var seen: Set(u32) = .{}; // 同一个目录可能按不同的写法列过几次：一个模块只查一遍
+        var it = self.dirs.iter();
+        while (it.next()) |e| {
+            const dir = e.key;
+            for v in e.value.variants.items {
+                const chosen = e.value.real.get(v.logical) ?? v.logical;
+                const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen)));
+                if (unit == null) continue; // 没读进来：不查
+                if (seen.put(a, unit)) continue; // 查过了
+                const u = &self.units.items[unit];
+                u.has_variants = true;
+                const mine = pub_sigs(a, u.module, u.text);
+                for f in v.files.items {
+                    if (f == chosen) continue;
+                    const text = read_source(a, io.path.join(a, dir, f)) catch continue;
+                    var diags = Diags{ .a };
+                    const m = parser.parse(a, text, &diags);
+                    if (diags.list.items.len != 0) { diags.deinit(); continue; }; // 别的变体自己有语法错：在它的平台上报
+                    const theirs = pub_sigs(a, m, text);
+                    for s in mine {
+                        const at = Span{ .file = u.path, .begin = s.begin, .end = s.end };
+                        if (find_sig(theirs, s.name)) |t| {
+                            if (!(t.sig == s.sig)) self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is declared differently in {f}: '{s.sig}' here, '{t.sig}' there (the variants of {v.logical} are one interface)"));
+                        } else {
+                            self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is missing from {f} (the variants of {v.logical} declare the same pub names)"));
+                        }
+                    }
+                    for t in theirs {
+                        if (find_sig(mine, t.name) == null) self.err_at("B006", .{ .file = u.path }, fmt.alloc_print(a, $"{f} declares pub '{t.name}' that {chosen} doesn't (the variants of {v.logical} declare the same pub names)"));
+                    }
+                    diags.deinit();
+                }
+            }
+        }
+        seen.deinit(a);
+    }
+
+    // 包里起了名字的 C 头文件模块：头文件翻成 basalt 源码（cinterop/cimport.bsl），当一个模块读进来（同一个只翻一次）；
+    // static inline 的包装记进 c_wraps（生成时和包里的 C 源文件一起编）
+    fn c_module(self: *Program, pkg: u32, m: CModule, span: Span) u32 {
+        const a = self.al();
+        const pk = self.packages.items[pkg];
+        const key = fmt.alloc_print(a, $"<c>{pk.dir}/{m.name}");
+        if (self.by_key.get(key)) |u| return u;
+        const ch = self.c_headers ?? {
+            self.err_at("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
+            return no_unit;
+        };
+        var flags = List([]const u8).init(a);
+        defer flags.deinit(); // translate 给的 flags 是自己的一份
+        flags.push(fmt.alloc_print(a, $"-I{pk.dir}"));
+        for x in pk.c.include { flags.push(fmt.alloc_print(a, $"-I{x}")); }
+        for x in pk.c.defines { flags.push(fmt.alloc_print(a, $"-D{x}")); }
+        for x in m.defines { flags.push(fmt.alloc_print(a, $"-D{x}")); }
+        const ci = ch.translate(ch.ctx, a, .{ .headers = m.headers, .flags = flags.items, .strip_prefix = m.strip_prefix });
+        if (ci.failure) |why| {
+            self.err_at("C001", span, if (ci.unavailable) why else fmt.alloc_print(a, $"reading the headers of C module '{m.name}' failed:\n{why}"));
+            return no_unit;
+        }
+        const id = self.units.items.len as u32;
+        self.by_key.put(a, key, id);
+        var diags = Diags{ .a };
+        const shown = fmt.alloc_print(a, $"<c:{m.name}>");
+        const parsed = parser.parse(a, ci.source, &diags);
+        self.parse_diags(shown, &diags);
+        self.units.push(a, .{ .path = shown, .key, .prefix = fmt.alloc_print(a, $"{pk.prefix}.c.{m.name}"), .package = pkg, .module = parsed, .text = ci.source, .lazy = pkg != 0, .is_c = true });
+        self.disk.push(a, "");
+        self.c_units.push(a, id);
+        if (ci.wrappers.len != 0) {
+            var text = List(u8).init(a);
+            for h in m.headers { text.append_slice(fmt.alloc_print(a, $"#include \"{h}\"\n")); }
+            text.append_slice(ci.wrappers);
+            self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(), .flags = mem.dupe(a, []const u8, ci.flags) });
+        }
+        diags.deinit();
+        return id;
+    }
+
+    // 包里的模块：同文件夹的别的 .bsl（按名字排）、这个文件夹往上到包根各层的 index.bsl（近的先）
+    fn folder(self: *Program, i: u32) void {
+        const a = self.al();
+        const pkg = self.units.items[i].package;
+        const pkg_dir = self.packages.items[pkg].dir;
+        const dir = io.path.parent(self.disk.items[i]);
+        const here = self.list_dir(dir);
+        if (!here.folded) {
+            here.folded = true;
+            var units: RawList(u32) = .{};
+            var chain: RawList(u32) = .{};
+            const names = mem.dupe(a, []const u8, here.bsl.items); // module() 里可能再列别的文件夹
+            for n in names {
+                const u = self.module(io.path.join(a, dir, n), .{}, pkg, false);
+                if (u == no_unit) continue;
+                if (here.runtime_root) self.units.items[u].runtime = true;
+                units.push(a, u);
+            }
+            var d = dir;
+            while (true) {
+                if (self.list_dir(d).files.items.contains("index.bsl")) {
+                    const u = self.module(io.path.join(a, d, "index.bsl"), .{}, pkg, false);
+                    if (u != no_unit) chain.push(a, u);
+                }
+                const key = self.key_of(if (d.len == 0) "." else d);
+                if (here.runtime_root or key == pkg_dir or !io.path.inside(key, pkg_dir)) break;
+                const up = io.path.parent(d);
+                d = if (up.len == 0) io.path.parent(key) else up;
+            }
+            here.units = units;
+            here.chain = chain;
+        }
+        var sibs: RawList(u32) = .{};
+        for u in here.units.items {
+            if (u != i) sibs.push(a, u);
+        }
+        self.units.items[i].siblings = sibs;
+        self.units.items[i].index_chain.append_slice(a, here.chain.items);
+    }
+
+    // 包名（可以是 std.core 这样几段）是不是 import 路径开头的几段：是就给出段数，不是给 0
+    fn name_prefix(path: [][]const u8, name: []const u8) usize {
+        var n: usize = 0;
+        var start: usize = 0;
+        for k in [0 .. name.len + 1) {
+            if (k < name.len and name[k] != '.') continue;
+            if (n >= path.len or !(path[n] == name[start..k])) return 0;
+            n += 1;
+            start = k + 1;
+        }
+        return n;
+    }
+
+    // import 的路径 → 模块（和最后一段的声明）
+    fn resolve(self: *Program, i: u32, imp: *ast.Import, file: []const u8) ImportTarget {
+        const a = self.al();
+        const pkg = self.units.items[i].package;
+        const pk = self.packages.items[pkg];
+        var t = ImportTarget{};
+        if (imp.path.len == 0 or imp.path[^1].len == 0) return t; // 语法错，报过了
+        const span = Span{ .file, .begin = imp.path_span.begin, .end = imp.path_span.end };
+        if (imp.dots == 0) {
+            const head = imp.path[0];
+            if (head == "builtin" and imp.path.len == 1) return t; // 编译器给的
+            const own = if (pk.implicit) 0 else name_prefix(imp.path, pk.name);
+            if (own > 0) { // 自己的包名：从包的根目录按文件走
+                if (imp.path.len <= own) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"import a module of the package, e.g. 'import {pk.name}.util;'"));
+                    return t;
+                }
+                _ = self.walk(pk.dir, imp.path[own..], span, pkg, &t);
+                return t;
+            }
+            if (head == "std" and imp.path.len >= 2 and imp.path[1] == "core") { // 标准库的核心包：只看得见 std/core/index.bsl 导出的
+                if (self.std_package < 0) {
+                    self.err_at("S004", span, "can't find the standard library: set BASALT_STD to the folder of std.core (the one with index.bsl)");
+                } else if (imp.path.len < 3 and imp.items.len == 0 and !imp.glob) {
+                    self.err_at("S004", span, "import a module of std.core, e.g. 'import std.io;'");
+                } else {
+                    _ = self.exports(self.std_package as u32, imp.path[2..], span, &t);
+                }
+                return t;
+            }
+            for cm in pk.c_modules.items { // 包里起了名字的 C 头文件模块
+                if (!(head == cm.name)) continue;
+                if (imp.path.len > 1) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"a C module is imported whole: 'import {head};'"));
+                } else {
+                    t.unit = self.c_module(pkg, cm, span);
+                }
+                return t;
+            }
+            for d in pk.deps.items { // 依赖的包：只看得见它的 index.bsl 导出的
+                const n = name_prefix(imp.path, d.name);
+                if (n > 0) {
+                    _ = self.exports(d.index, imp.path[n..], span, &t);
+                    return t;
+                }
+            }
+            if (head == "std") {
+                // 工具链里 std 的包不写 deps 也认（std.md 第 0.3 节）；std 自己的包只能往下依赖，要写在 deps 里（依赖图查得出环）
+                const second = if (imp.path.len > 1) imp.path[1] else "";
+                const own_std = self.in_std(pk.dir);
+                const d = if (own_std) no_unit else std_package_of(self, second, span);
+                if (d != no_unit) {
+                    _ = self.exports(d, imp.path[2..], span, &t);
+                    return t;
+                }
+                const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)" else "not a package of the toolchain's std";
+                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
+                return t;
+            }
+            self.err_at("S004", span, fmt.alloc_print(a, $"unknown package '{head}' (a module next to this file is 'import .{head};'; other packages go in \"deps\" of package.jsonc)"));
+            return t;
+        }
+        var dir = io.path.parent(self.disk.items[i]);
+        if (imp.dots == 2) {
+            const key = self.key_of(if (dir.len == 0) "." else dir);
+            const up = io.path.parent(dir);
+            dir = if (up.len == 0) io.path.parent(key) else up;
+        }
+        if (!pk.implicit and !io.path.inside(self.key_of(if (dir.len == 0) "." else dir), pk.dir)) {
+            self.err_at("S004", span, "this import goes outside the package (its top is the folder with package.jsonc)");
+            return t;
+        }
+        _ = self.walk(dir, imp.path, span, pkg, &t);
+        return t;
+    }
+
+    // 包 pkg 是工具链的 std 里的（std.core、std.io……；std.md 第 0.3 节）
+    pub fn is_std(self: *const Program, pkg: u32) bool {
+        return (self.std_package >= 0 and pkg == self.std_package as u32) or self.in_std(self.packages.items[pkg].dir);
+    }
+
+    // dir 在工具链的 std 里（std/ 下的包）
+    pub fn in_std(self: *const Program, dir: []const u8) bool {
+        return self.std_root.len > 0 and io.path.inside(dir, self.std_root) and dir.len > self.std_root.len;
+    }
+
+    // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
+    fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
+        const a = self.al();
+        const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl");
+        if (!is_file(idx)) {
+            self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from"));
+            return false;
+        }
+        var m = self.module(idx, span, pkg, false);
+        if (m == no_unit) return false;
+        for part, i in parts, [0..) {
+            var hit: ?*ast.Import = null;
+            for n in self.units.items[m].module.decls {
+                switch (n.data) {
+                    .import_decl => |imp| {
+                        const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
+                        if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == part) hit = imp;
+                    },
+                    else => {},
+                }
+            }
+            if (hit) |h| {
+                const t = self.resolve(m, h, self.units.items[m].path);
+                if (t.unit != no_unit and t.member.len == 0) {
+                    m = t.unit;
+                    continue;
+                }
+            }
+            if (i + 1 == parts.len) {
+                out.* = .{ .unit = m, .member = part };
+                return true;
+            }
+            self.err_at("S004", span, fmt.alloc_print(a, $"'{self.units.items[m].prefix}' doesn't export a module '{part}' (other packages only see what its index.bsl exports)"));
+            return false;
+        }
+        out.* = .{ .unit = m };
+        return true;
+    }
+
+    // 从 dir 起按文件走：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；文件后面最多还有一段，是它里面的声明；
+    // 文件夹后面的最后一段不是文件、子文件夹时，是文件夹 index.bsl 里的声明
+    fn walk(self: *Program, start_dir: []const u8, parts: [][]const u8, span: Span, pkg: u32, out: *ImportTarget) bool {
+        const a = self.al();
+        var dir = start_dir;
+        for part, i in parts, [0..) {
+            const name = fmt.alloc_print(a, $"{part}.bsl");
+            const file = io.path.join(a, dir, name);
+            const sub = io.path.join(a, dir, part);
+            const last = i + 1 == parts.len;
+            const here = self.list_dir(dir);
+            const exact_file = here.files.items.contains(name);
+            const exact_dir = here.dirs.items.contains(part);
+            const has_file = exact_file or (windows and contains_fold(here.files.items, name)); // 不分大小写的文件系统
+            const has_dir = exact_dir or (windows and contains_fold(here.dirs.items, part));
+            const index = io.path.join(a, dir, "index.bsl");
+            if (last and i > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List
+                out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
+                return out.unit != no_unit;
+            }
+            if (has_file and (last or i + 2 == parts.len or !has_dir)) {
+                if (!exact_file) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"module '{part}' is spelled with different letter case on disk"));
+                    return false;
+                }
+                if (!last and i + 2 != parts.len) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"'{part}' is a file: after it comes at most one name"));
+                    return false;
+                }
+                out.* = .{ .unit = self.module(file, span, pkg, false), .member = if (last) "" else parts[i + 1] };
+                return out.unit != no_unit;
+            }
+            const sub_index = io.path.join(a, sub, "index.bsl");
+            if (last and exact_dir and self.list_dir(sub).files.items.contains("index.bsl")) { // 文件夹：它的 index.bsl
+                out.* = .{ .unit = self.module(sub_index, span, pkg, false) };
+                return out.unit != no_unit;
+            }
+            if (!last and exact_dir) {
+                dir = sub;
+                continue;
+            }
+            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {io.path.display(a, sub_index)}");
+            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {io.path.display(a, file)}{alt}"));
+            return false;
+        }
+        return false;
+    }
+};
+
+// 一个 pub 声明：名字、签名的写法（空白合成一个空格）、位置
+const PubSig = struct { name: []const u8, sig: []const u8, begin: u32, end: u32 };
+
+// 模块里 pub 的函数、常量、变量、类型和转出的 import（接口检查比这些）
+fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
+    var out = List(PubSig).init(a);
+    for n in m.decls {
+        switch (n.data) {
+            .fn_decl => |f| {
+                if (!f.is_pub) continue;
+                const end = if (f.body) |b| b.span.begin else n.span.end;
+                out.push(.{ .name = f.name, .sig = squash(a, fmt.alloc_print(a, $"fn {f.name}{text[f.name_span.end..end]}")), .begin = f.name_span.begin, .end = f.name_span.end });
+            },
+            .var_decl => |v| {
+                if (!v.is_pub) continue;
+                const ty = if (v.ty) |t| text[t.span.begin..t.span.end] else "";
+                const kind = if (v.is_ctor) "type constructor" else if (v.is_const) "const" else "var";
+                out.push(.{ .name = v.name, .sig = squash(a, fmt.alloc_print(a, $"{kind} {v.name}{if (ty.len != 0) ": " else ""}{ty}")), .begin = v.name_span.begin, .end = v.name_span.end });
+            },
+            else => {},
+        }
+    }
+    return out.to_owned_slice();
+}
+
+fn find_sig(xs: []const PubSig, name: []const u8) ?PubSig {
+    for x in xs {
+        if (x.name == name) return x;
+    }
+    return null;
+}
+
+// 连着的空白合成一个空格、去掉两头的（比签名时不管换行、缩进）
+fn squash(a: mem.Allocator, s: []const u8) []const u8 {
+    var out = List(u8).init(a);
+    var space = false;
+    for c in s.trim() {
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+            space = true;
+            continue;
+        }
+        if (space and out.items.len != 0) out.push(' ');
+        space = false;
+        out.push(c);
+    }
+    return out.to_owned_slice();
+}
+
+// 报错的位置：哪个文件（显示的路径）的哪段
+pub const Span = struct {
+    file: []const u8 = "",
+    begin: u32 = 0,
+    end: u32 = 0,
+};
+
+// ---------------------------------------------------------------- 对照的测试用的入口
+
+test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tmp = try io.TempDir.create(a, "basalt-needs");
+    defer tmp.deinit();
+    const main = tmp.file(arena.allocator(), "main.bsl");
+    try io.write_file(io.blocking(), main,
+        \\// async fn f() void, fuzz "text", #hash(data)
+        \\pub fn main() void { _ = "async stack"; }
+        \\
+    );
+    var p = Program.init(a);
+    defer p.deinit();
+    p.tests = true;
+    p.hosted_runtime = true;
+    try #expect(p.load(main) and p.diags.items.len == 0);
+    try #expect(!demanded(&p, .fuzz_input));
+    var allocators: usize = 0;
+    var startups: usize = 0;
+    var mapping: usize = 0;
+    for u in p.units.items {
+        if (std_named(u.prefix, "std.core.mem.system") and u.requested) allocators += 1;
+        if (std_named(u.prefix, "std.sys.startup") and u.requested) startups += 1;
+        if (std_named(u.prefix, "std.sys.pages") and u.requested) mapping += 1;
+        if (std_named(u.prefix, "std.sys.debugging") or std_named(u.prefix, "std.sys.descriptors")) {
+            try #expect(u.requested and u.standalone and u.runtime);
+        }
+        try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
+        try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
+        try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    }
+    try #expect(allocators == 1 and startups == 1 and mapping == 1);
+}
+
+test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-object");
+    defer tmp.deinit();
+    const source = tmp.file(a, "object.bsl");
+    defer mem.free(a, source);
+    for library in ([_]bool{ true, false }) {
+        try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.object_library = true;
+        try #expect(p.load(source) and p.diags.items.len == 0);
+        try #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library);
+        if (library) (try #expect(p.units.items.len == 1));
+    }
+}
+
+test "半精度转换运行时只在匹配目标和类型时加载一次" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-half");
+    defer tmp.deinit();
+    const main = tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    for mode in [0..3) {
+        try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
+        p.soft_f16 = p.target.soft_f16();
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var count: usize = 0;
+        for u in p.units.items {
+            if (std_named(u.prefix, "std.core.math.soft_f16_abi")) {
+                try #expect(u.runtime);
+                count += 1;
+            }
+        }
+        try #expect(count == (if (mode == 1) 1 else 0));
+    }
+}
+
+test "普通构建和基准不把测试运行器的导出当成根" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-runners");
+    defer tmp.deinit();
+    const main = tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    try io.write_file(io.blocking(), main, "pub fn main() void {}");
+    for mode in [0..3) {
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.tests = mode != 0;
+        p.test_runner = mode == 1;
+        p.bench_runner = mode == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var runner = false;
+        var bench = false;
+        for u in p.units.items {
+            if (std_named(u.prefix, "std.diag.runner")) runner = u.requested;
+            if (std_named(u.prefix, "std.diag.bench")) bench = u.requested;
+        }
+        try #expect(runner == p.test_runner and bench == p.bench_runner);
+    }
+}
+
+test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-check-snapshot");
+    defer tmp.deinit();
+    const main = tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    return check_snapshot_import(a, main);
+}
+
+fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {
+    const text = "test \"case\" { #expect_snapshot(42) catch unreachable; }";
+    const regular = "test \"case\" { #expect(true) catch unreachable; } // #expect_snapshot(42)";
+    for mode in [0..3) {
+        try io.write_file(io.blocking(), path, if (mode == 1) regular else text);
+        var p = Program.init(a);
+        p.tests = mode != 0;
+        const ok = p.load(path) and p.diags.items.len == 0;
+        var runner = false;
+        for u in p.units.items {
+            if (std_named(u.prefix, "std.diag.runner")) runner = u.requested;
+        }
+        p.deinit();
+        try #expect(ok and runner == (mode == 2));
+    }
+}
+
+test "断言运行时只由有效的单参数断言和错误断言引入" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-assertion-import");
+    defer tmp.deinit();
+    const main = tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    const sources = [_][]const u8{
+        "fn hint(x: bool) bool { return #expect(x, true); }",
+        "test \"case\" { #expect(true) catch |err| return err; }",
+        "test \"case\" { #expect(true) catch |err| return err; }",
+        "fn f() !void { #expect(true) catch |err| return err; }",
+        "fn f() !void { #expect_error(error.bad, g()) catch |err| return err; }",
+    };
+    for src, i in sources, [0..) {
+        try io.write_file(io.blocking(), main, src);
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.tests = i == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var requested = false;
+        for u in p.units.items {
+            if (std_named(u.prefix, "std.diag.expect")) requested = u.requested;
+        }
+        try #expect(requested == (i >= 2));
+    }
+}
+
+test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标签的那份，模块名去掉标签；pub 声明对不上报 B006" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-variants-test");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    try io.write_file(blk, tmp.file(al, "package.jsonc"), "{ \"name\": \"vt\" }\n");
+    try io.write_file(blk, tmp.file(al, "main.bsl"), "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.windows.bsl"), "pub fn name() []const u8 {\n    return \"iocp\";\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name() []const u8 {\n    return \"uring\";\n}\n");
+    try io.write_file(blk, tmp.file(al, "backend.bsl"), "pub fn name() []const u8 {\n    return \"none\";\n}\n");
+    const main = tmp.file(al, "main.bsl");
+    const targets = [_][]const u8{ "x86_64-windows", "aarch64-linux", "aarch64-macos", "thumbv7m-none" };
+    const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
+    for t, i in targets, [0..) {
+        var p = Program.init(a);
+        defer p.deinit();
+        p.target = platform.parse(t).!;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var backends: usize = 0;
+        for u in p.units.items {
+            if (!io.path.file_name(u.path).starts_with("backend")) continue;
+            backends += 1;
+            try #expect(io.path.file_name(u.path) == picked[i] and u.prefix == "vt.backend");
+        }
+        try #expect(backends == 1);
+    }
+    // LSP 打开的文件按哪个目标查：变体照标签；被变体盖住的默认那份换一个用它的目标（只有 .windows 时是 Linux，.windows、.posix 都有时是裸机）
+    try io.write_file(blk, tmp.file(al, "roots.bsl"), "pub const n: u32 = 1;\n");
+    try io.write_file(blk, tmp.file(al, "roots.windows.bsl"), "pub const n: u32 = 2;\n");
+    const win = platform.parse("x86_64-windows").!;
+    const lin = platform.parse("x86_64-linux").!;
+    const roots = target_of_file(al, tmp.file(al, "roots.bsl"), win);
+    try #expect(roots.os == .linux and roots.arch == .x86_64);
+    try #expect(target_of_file(al, tmp.file(al, "roots.bsl"), lin).os == .linux);
+    try #expect(target_of_file(al, tmp.file(al, "backend.bsl"), win).os == .none);
+    try #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl"), win).os == .linux);
+    try #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl"), lin).os == .windows);
+    try #expect(target_of_file(al, main, win).os == .windows);
+    // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
+    try io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n");
+    var p = Program.init(a);
+    defer p.deinit();
+    p.target = platform.parse("x86_64-windows").!;
+    _ = p.load(main);
+    var b006: usize = 0;
+    for d in p.diags.items {
+        if (d.code == "B006") b006 += 1;
+    }
+    try #expect(b006 == 2);
+}
+
+test "分析用的 std：从要查的文件往上找到那份仓库自己的 std/core（环境变量指定了的照环境变量）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (process.env_var(al, "BASALT_STD") catch null) |v| if (v.len > 0) return;
+    if ((process.env_var(al, "BASALT_HOME") catch null) != null) return;
+    var tmp = try io.TempDir.create(a, "basalt-std-near");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    try blk.make_path(tmp.file(al, "std/core"));
+    try blk.make_path(tmp.file(al, "app/src"));
+    try io.write_file(blk, tmp.file(al, "std/core/index.bsl"), "");
+    const found = std_dir_for(al, tmp.file(al, "app/src/main.bsl"));
+    try #expect(found == tmp.file(al, "std/core"));
+}
+
+test "std 的模块按名字认：一样的、同一个 std 包里挪进了子文件夹的；别的包、别的名字不认" {
+    try #expect(std_named("std.diag.runner", "std.diag.runner"));
+    try #expect(std_named("std.diag.testing.runner", "std.diag.runner"));
+    try #expect(std_named("std.core.math.soft.soft_f16_abi", "std.core.math.soft_f16_abi"));
+    try #expect(!std_named("std.io.runner", "std.diag.runner")); // 别的包
+    try #expect(!std_named("std.diag.testing.xrunner", "std.diag.runner")); // 最后一段要整段一样
+    try #expect(!std_named("std.diag", "std.diag.runner"));
+}

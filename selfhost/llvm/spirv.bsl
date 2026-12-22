@@ -1,5 +1,5 @@
 //*
-SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build.bsl 的 gpu_link 调）。
+SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调）。
 
 LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的接口（SPIRVAsmPrinter::outputEntryPoints），Vulkan 却要求一个入口
 至多用一个 push constant 的块（VUID-StandaloneSpirv-OpVariable-06673）：一个模块里几个计算核各有各的块时，每个入口都“有几个”。

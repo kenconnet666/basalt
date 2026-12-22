@@ -1,5 +1,5 @@
 // 128 位整数的乘、移位的库函数（compiler-rt 的 __multi3、__muloti4、__ashlti3、__lshrti3、__ashrti3）：wasm32 上 LLVM 把这些运算换成调它们
-// （i686、armv7 上就地展开），wasi 的 sysroot 不带 compiler-rt，wasi-libc 自己也调 __muloti4。selfhost/front/load.bsl 在 wasm32 上当运行时
+// （i686、armv7 上就地展开），wasi 的 sysroot 不带 compiler-rt，wasi-libc 自己也调 __muloti4。selfhost/front/load/runtime.bsl 在 wasm32 上当运行时
 // 的叶子读（总是生成：生成的代码、C 库都可能引用）。按两段 u64 算：这里不用 128 位的乘、移位（不然又调回自己）
 
 const Halves = struct { lo: u64, hi: u64 };

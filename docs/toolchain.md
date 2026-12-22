@@ -20,7 +20,7 @@ HIR 直接出 LLVM IR；对上游（LLVM、clang、lld、compiler-rt、运行时
 |---|---|---|---|
 | 运行时 | std 的 `crt`、`diag.runtime`、`sys`、`core.context` | 启动、哈希、错误追踪、测试支持、崩溃报告、协程栈、libm | 系统接口 |
 | 生成 | [HIR](../selfhost/front/sema/hir.bsl) → [函数体](../selfhost/llvm/body.bsl)、[模块](../selfhost/llvm/emit.bsl) | 语言语义到 LLVM IR、C 的调用约定分类（[cabi](../selfhost/llvm/cabi.bsl)、[abi](../selfhost/abi/cconv.bsl)）、调试信息的内容 | 优化、选指令、寄存器、目标文件、向量化、PGO、消毒器 |
-| 链接 | [构建驱动](../selfhost/driver/build.bsl)、[进程内 lld](../native/lld.cpp)、[自己的链接器](../selfhost/link/) | x86_64 的 ELF / PE 小链接器（debug 档快，碰到不认的退回 lld） | lld（ThinLTO、Mach-O、别的架构） |
+| 链接 | [构建驱动](../selfhost/driver/build/index.bsl)、[进程内 lld](../native/lld.cpp)、[自己的链接器](../selfhost/link/) | x86_64 的 ELF / PE 小链接器（debug 档快，碰到不认的退回 lld） | lld（ThinLTO、Mach-O、别的架构） |
 | 调试 | [调试器](../std/diag/debugger/)、[符号化](../std/diag/sym/) | 读 DWARF / PDB、按 basalt 显示变量和类型、CLI / DAP | 调试信息由 LLVM 的 DIBuilder 写 |
 | C 互通 | [cimport](../selfhost/cinterop/cimport.bsl)、[cheader](../selfhost/cinterop/cheader.bsl)、[std.hooks](../std/hooks/index.bsl) | 常用声明子集自己读 | 复杂头文件、编 C / C++ 源码交给 clang |
 | 分析工具 | [覆盖率](../native/coverage.cpp)、[插桩](../native/passes.cpp)、[性能接口](../std/core/prof.bsl) | 覆盖映射的区域、Tracy 的接入 | 插桩 pass、compiler-rt 的 profile、消毒器、libFuzzer |

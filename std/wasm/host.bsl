@@ -1,4 +1,4 @@
-// 宿主给的导入（模块 env；selfhost/driver/build.bsl 的 wasm_host_imports 只许这几个没定义）：tools/ci/wasm_run.mjs 在 Node 里给。
+// 宿主给的导入（模块 env；selfhost/driver/build/link.bsl 的 wasm_host_imports 只许这几个没定义）：tools/ci/wasm_run.mjs 在 Node 里给。
 // 指针、长度按 wasm64 的 i64 传
 
 extern fn basalt_write(fd: i32, ptr: [*]const u8, len: usize) void;

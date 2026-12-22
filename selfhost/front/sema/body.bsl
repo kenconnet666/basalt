@@ -2253,6 +2253,8 @@ fn shadow_as(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_typ
     const w = b.x.c.w;
     if (b.func) |f| f.pruned = true;
     if (w.opts.index == null and w.opts.probe == null) return;
+    // 依赖包里的不管（同 instantiate_unused）：看它的文件时以那个文件当入口另查一份。std 的泛型每个实例都把剪掉的分支重查一遍很费
+    if (b.x.c.src().lazy) return;
     const mark = w.mark();
     const fns = w.functions.items.len;
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复

@@ -29,7 +29,7 @@ FIRST = 'selfhost/front/sema/exprs.bsl'
 SAME_PACKAGE = 'selfhost/front/sema/calls.bsl'
 OTHER_PACKAGE = 'std/core/collections/seq.bsl'
 MORE = ['selfhost/front/sema/code_index.bsl', 'selfhost/ide/queries.bsl', 'std/core/fmt/json.bsl',
-        'std/io/net/index.bsl', 'selfhost/driver/build.bsl']
+        'std/io/net/index.bsl', 'selfhost/driver/build/index.bsl']
 
 
 def memory(pid):

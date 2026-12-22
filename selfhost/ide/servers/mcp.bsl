@@ -26,6 +26,7 @@ import std.lsp.protocol;
 import basalt.front.checker.{Span};
 import basalt.front.code_index;
 import basalt.front.load;
+import basalt.front.types;
 import basalt.driver.docgen;
 import ..analysis;
 import ..queries;
@@ -177,9 +178,9 @@ pub const Tools = struct {
                 return;
             }
             const r = queries.ref_at(an, o.unit, at);
-            var detail: []const u8 = if (r != null) r.detail else "";
-            for x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
-                if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = x.detail;
+            var detail: []const u8 = if (r != null) code_index.detail_text(a, r) else "";
+            for *x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
+                if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = code_index.detail_text(a, x);
             }
             var b = at; // 光标上的名字（文档里按名字找 @param 这些）
             var e = at;
@@ -343,10 +344,10 @@ pub const Tools = struct {
                 if (h.at.unit != o.unit or line_of_off(h.at.begin) != n) continue;
                 var b = h.at.begin;
                 while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
-                names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}{h.label}"));
+                names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}: {types.type_name(a, h.ty)}"));
             }
-            for r in an.index.refs.items {
-                if (r.use.unit == o.unit and line_of_off(r.use.begin) == n) names.add(r.detail);
+            for *r in an.index.refs.items {
+                if (r.use.unit == o.unit and line_of_off(r.use.begin) == n) names.add(code_index.detail_text(a, r));
             }
             if (names.text.items.len > 0) out.add($"    {names.text.items}");
         }
