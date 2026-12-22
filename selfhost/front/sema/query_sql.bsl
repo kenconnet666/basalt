@@ -35,6 +35,7 @@ const Cx = struct {
     span: ast.Span,
     src: *ast.Node, // 数据源表达式
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    methods: ?*Type = null, // 数据源的 Methods：标准库的字符串方法在各方言里怎么写（同名的函数带着 @SqlFn）
     schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
     filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
     filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
@@ -329,6 +330,7 @@ const Cx = struct {
             .call => |c| {
                 if (self.uses_var(c.callee)) return true;
                 if (self.is_win_call(c)) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
+                if (self.is_sql_fn(c.callee)) return true; // 参数里没有列也交给库里算：库里才有的函数，内存里的体只是占位，跑它会静默地错
                 for a in c.args {
                     if (self.uses_var(a)) return true;
                 }
@@ -399,6 +401,106 @@ const Cx = struct {
             },
             else => return null,
         }
+    }
+
+    // 带 @SqlFn(.{ .sqlite = "…", .postgres = "…", .mysql = "…" })（basalt-query 的 model/attrs.bsl）的函数：不看体，按方言的模板翻（渲染时才知道方言）。
+    // f(…)、模块.f(…)；x.replace(a, …) 这样的方法在数据源的 Methods 里找同名的函数（$1 是 x）
+    fn sql_fn_call(self: *Cx, c: ast.Call) ?u32 {
+        var recv: ?*ast.Node = null;
+        var func: ?*hir.Function = null;
+        const d = self.sql_fn_decl(c.callee, &recv, &func) ?? return null;
+        const attr = sql_fn_attr(d) ?? return null;
+        code_index.index_callee(self.b, c.callee);
+        var args = RawList(*ast.Node){};
+        defer args.deinit(self.al());
+        if (recv) |r| args.push(self.al(), r);
+        args.append_slice(self.al(), c.args);
+        if (!self.sql_fn_args(c, d, func, args.items, recv != null)) return 0;
+        var used: u32 = 0; // 模板用到第几个参数（从 1 数）的位图
+        var sqls = RawList(ast.InitItem){};
+        const items: []const ast.InitItem = if (attr.args.len == 1 and attr.args[0].data == .anon_init) attr.args[0].data.anon_init else &.{};
+        for it in items {
+            if (it.value.data != .string_lit) {
+                self.bad(c.callee.span, "the SQL of an @SqlFn function must be a string literal");
+                return 0;
+            }
+            const text = it.value.data.string_lit;
+            for ch, i in text, [0..) {
+                if (ch == '$' and i + 1 < text.len and text[i + 1] >= '1' and text[i + 1] <= '9') used |= (1 as u32) << ((text[i + 1] - '0') as u5);
+            }
+            sqls.push(self.al(), self.item(it.name, self.str(text)));
+        }
+        var ids = RawList(ast.InitItem){};
+        for x, i in args.items, [0..) { // 模板没用到的参数（分配器）不翻
+            ids.push(self.al(), self.item("", self.int(if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) self.ser(x) + 1 else 0)));
+        }
+        return self.push_node("native", &.{ self.item("sql", self.anon(sqls.to_owned_slice(self.al()))), self.item("args", self.addr(self.anon(ids.to_owned_slice(self.al())))) });
+    }
+
+    fn is_sql_fn(self: *Cx, callee: *ast.Node) bool {
+        var recv: ?*ast.Node = null;
+        var func: ?*hir.Function = null;
+        const d = self.sql_fn_decl(callee, &recv, &func) ?? return false;
+        return sql_fn_attr(d) != null;
+    }
+
+    // where 里的 lambda 不当普通函数查：个数、类型在这里照声明查（不然到数据库才报）。不带范围变量的实参当普通表达式查一遍
+    // （模板没用到的分配器也算用过了），字段比类型（可空的不管：NULL 在 SQL 里传下去；数之间不分宽度）
+    fn sql_fn_args(self: *Cx, c: ast.Call, d: *ast.FnDecl, func: ?*hir.Function, args: []*ast.Node, method: bool) bool {
+        const first: usize = if (method) 1 else 0;
+        if (args.len != d.params.len) {
+            const want = d.params.len -| first;
+            const plural = if (want == 1) "" else "s";
+            if (!self.failed) rep(self.b, "S010", c.callee.span, $"'{d.name}' takes {want} argument{plural}, got {c.args.len}");
+            self.failed = true;
+            return false;
+        }
+        const sig = if (func) |f| f.ty else null;
+        const errors = self.b.x.c.w.errors;
+        for x, i in args, [0..) {
+            const want = if (sig) |t| t.data.function.params[i] else null;
+            if (!self.uses_var(x)) {
+                _ = expr(self.b, x, want);
+                if (self.b.x.c.w.errors != errors) self.failed = true;
+            } else if (want) |w| {
+                const have = self.chain_type(x) ?? continue;
+                const to = if (w.data == .optional) w.data.optional else w;
+                if (have == to or (have.is_numeric() and to.is_numeric())) continue;
+                if (!self.failed) rep(self.b, "S002", x.span, $"expected {tname(self.b, to)}, found {tname(self.b, have)}");
+                self.failed = true;
+            }
+        }
+        return !self.failed;
+    }
+
+    fn sql_fn_decl(self: *Cx, callee: *ast.Node, recv: *?*ast.Node, func: *?*hir.Function) ?*ast.FnDecl {
+        const w = self.b.x.c.w;
+        var s: ?*Symbol = null;
+        switch (callee.data) {
+            .ident => |name| if (self.var_index(name) == null) s = lookup(self.b.x.c, name, self.b.at(callee.span)),
+            .field => |f| {
+                if (self.uses_var(f.base)) {
+                    const nd = (self.methods ?? return null).named() ?? return null;
+                    recv.* = f.base;
+                    if (method_of(w, self.methods.!, f.name)) |m| {
+                        func.* = m;
+                        return m.decl;
+                    }
+                    return nd.generic_fns.get(f.name);
+                }
+                const m = module_named(self.b.ctx(), f.base) ?? return null;
+                s = module_member(self.b.ctx(), m, f.base, f.name, f.name_span, true);
+            },
+            else => {},
+        }
+        const sym = s ?? return null;
+        const d = sym.decl ?? return null;
+        if (d.data != .fn_decl) return null;
+        if (!sym.generic) {
+            resolve(&w.mods[sym.owner], sym);
+            func.* = sym.func;
+        }
+        return d.data.fn_decl;
     }
 
     // 查询里调用户的函数：体是一句 return（前面可以有 comptime { … } 的检查）、参数个数对得上时，复制返回的表达式、参数换成实参。
@@ -792,6 +894,7 @@ const Cx = struct {
         if (!self.uses_var(n)) {
             switch (n.data) {
                 .int_lit => |t| return self.push_node("int", &.{self.item("n", self.mk(.{ .int_lit = t }))}),
+                .char_lit => |ch| return self.push_node("int", &.{self.item("n", self.int(ch as usize))}), // '*'：码点（同内存里的 u8）
                 .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
                 .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
                 .null_lit => return self.push_node("null_", &.{}),
@@ -1015,6 +1118,7 @@ const Cx = struct {
             .call => |c| {
                 if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // (from p in u.posts … select 值).first() / .at(i)
                 if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
+                if (self.sql_fn_call(c)) |nn| return nn; // 带 @SqlFn 的函数、Methods 里有的字符串方法
                 // query.nulls 的 same(a, b)：空值也能比的相等
                 if (c.callee.data == .field and c.args.len == 2 and c.callee.data.field.name == "same" and self.is_module(c.callee.data.field.base, "query.nulls")) {
                     code_index.index_callee(self.b, c.callee);
@@ -1194,6 +1298,13 @@ const Cx = struct {
 };
 
 // std.core.time 的 Date / DateTime：查询里取它们的字段、调 add_days / to_days 翻成日期函数
+fn sql_fn_attr(d: *const ast.FnDecl) ?ast.Attr {
+    for x in d.attrs {
+        if (x.name == "SqlFn" or x.name.ends_with(".SqlFn")) return x;
+    }
+    return null;
+}
+
 fn is_date_type(t: *Type) bool {
     const nd = t.named() ?? return false;
     return nd.name == "std.core.time.Date" or nd.name == "std.core.time.DateTime";
@@ -1700,6 +1811,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var cx = Cx{ .b, .span = n.span, .src = first.expr.!, .vars = names, .clauses = q.clauses };
     const root_t = check(b, first.expr.!, null).ty;
     if (type_member(b.x.c.w, root_t, "Entity")) |m| cx.entity = m.ty;
+    if (type_member(b.x.c.w, root_t, "Methods")) |m| cx.methods = m.ty;
     if (type_member(b.x.c.w, root_t, "Schema")) |m| cx.schema = m.ty; // query.NoSchema 没有 graph：照旧读实体上的 relations
     // collect count / sum / min / max / avg / first：Query 上的同名方法（聚合只剩一行一列、first 是 LIMIT 1）；别的收集器（list、map、set、last、any、all）和 group 在 SQL 源上还没有
     const agg: ?[]const u8 = switch (q.into) {

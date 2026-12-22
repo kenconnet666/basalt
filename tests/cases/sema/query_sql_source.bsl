@@ -22,7 +22,21 @@ fn helper(x: i64) i64 { // 体不止一句 return：不内联，照旧翻不了�
     return y;
 }
 
+const SqlFn = struct { any: []const u8 = "" };
+const tpl = "md5($1)";
+
+@SqlFn(.{ .any = "md5($1)" })
+fn md5(s: []const u8) []const u8 {
+    return s;
+}
+
+@SqlFn(.{ .any = tpl })
+fn by_const(s: []const u8) []const u8 {
+    return s;
+}
+
 fn uses() void {
+    const nth: i64 = 1;
     const people = Src(Person){};
     const plain = [_]i64{ 1, 2 };
     const a = people.where(|p| => p.agee > 3).select(|p| => p); // #error(S012): 'Person' has no field 'agee'
@@ -34,11 +48,21 @@ fn uses() void {
     // 嵌套投影是另一条查询：条件里不能读外层的行
     const h = people.select(|p| => .{ .kids = p.kids.where(|k| => k.name == p.name).select(|k| => k.id)}); // #error(S002): a nested projection runs as its own query and can't read the outer row's 'p'
     _ = h;
+    // @SqlFn 的函数：不看体，参数照声明查；模板在翻译时就要，得是字面量
+    const k1 = people.where(|p| => md5() == "x").select(|p| => p); // #error(S010): 'md5' takes 1 argument, got 0
+    const k2 = people.where(|p| => md5(p.name, 1) == "x").select(|p| => p); // #error(S010): 'md5' takes 1 argument, got 2
+    const k3 = people.where(|p| => md5(p.age) == "x").select(|p| => p); // #error(S002): expected []const u8, found i32
+    const k4 = people.where(|p| => by_const(p.name) == "x").select(|p| => p); // #error(S002): the SQL of an @SqlFn function must be a string literal
+    _ = k1;
+    _ = k2;
+    _ = k3;
+    _ = k4;
+    const k5 = people.where(|p| => p.id == 1 and md5(nth) == "x").select(|p| => p); // #error(S002): expected []const u8, found i64
+    _ = k5;
     // select 里套着的对象按列拆开；嵌套投影要写在 select 的最外层
     const i = people.select(|p| => .{ .o = .{ .kids = p.kids.select(|k| => k.id)} }); // #error(S002): a nested projection goes at the top level of select
     _ = i;
     // 标量子查询的 at(i)：i 是整数字面量（主查询的计划在编译期定）
-    const nth: i64 = 1;
     const j = people.select(|p| => .{ .k = (p.kids.order_by(|k| => k.id).select(|k| => k.name)).at(nth) }); // #error(S002): this can't be translated to SQL: at(i) takes an integer literal
     _ = j;
     _ = g;

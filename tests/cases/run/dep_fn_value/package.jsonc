@@ -1,0 +1,5 @@
+{
+  "name": "dep_fn_value",
+  "version": "0.1.0",
+  "deps": { "rules": { "path": "lib" } },
+}

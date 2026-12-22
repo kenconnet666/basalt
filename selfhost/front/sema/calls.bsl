@@ -1362,7 +1362,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     const tt = b.tt();
     const sig = f.ty.!.data.function;
     const fn_ = mem.create(b.al(), hir.Function);
-    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn"), .unit = c.unit, .home = f.home, .udas = f.udas }; // 属性跟着（#attr(f, T)）；跟着原函数生成
+    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn"), .unit = c.unit, .home = f.home, .udas = f.udas, .thunk_of = f }; // 属性跟着（#attr(f, T)）；跟着原函数生成
     var params = List(*hir.Local).init(b.al());
     var ps = List(*Type).init(b.al());
     defer ps.deinit();

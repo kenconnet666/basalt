@@ -88,6 +88,7 @@ pub const Function = struct {
     body: ?*Block = null, // extern 的没有
     has_errors: bool = false, // 查函数体时报过错
     checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
+    thunk_of: ?*Function = null, // 具名函数交给 Fn 的转接函数（calls.thunk_for）：转给谁
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
     used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
     ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
