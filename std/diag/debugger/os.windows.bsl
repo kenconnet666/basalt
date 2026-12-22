@@ -601,7 +601,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 continue;
             }
             if (regs == null) regs = try os_regs(d);
-            vals.push(register_pair(d, s, out, l.name, l.is_param, ti, index, regs.!.r[a.!], regs.!.r[b.!]));
+            vals.push(register_pair(d, s, out, l.name, l.is_param, ti, index, regs.!.r[a], regs.!.r[b]));
             continue;
         }
         if (l.reg) |code| {
