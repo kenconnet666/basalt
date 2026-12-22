@@ -151,7 +151,7 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
     while (n < pcs.len) {
         const pc = ctx.pc().*;
         if (pc == 0) break;
-        pcs[n] = pc as usize;
+        pcs[n] = pc as usize + (if (n == 0) 1 else 0) as usize; // 第一个是出错的指令，按返回地址的写法存（符号化统一减一）
         n += 1;
         const sp = ctx.sp().*;
         var base: u64 = 0;

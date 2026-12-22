@@ -319,7 +319,16 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 | 档 | 生成 | 运行时检查 | 调试信息 |
 |---|---|---|---|
 | 开发（默认） | LLVM `-O0`（局部变量都在栈槽里，调试器都看得到） | 开 | 完整（调试器看 `.bsl`） |
-| `--release` | LLVM 的 O2 + ThinLTO | 关 | 只有行号 |
+| `--release` | LLVM 的 O2 + ThinLTO | 关 | 完整（见下） |
+| `--release --checks` | 同上 | 开（同开发档） | 同上 |
+
+- **release 档也留着查问题要的东西**（用户 2026-12-21 定）：
+  - panic 和崩溃的调用栈每层都有函数名、文件和行，内联进去的函数也展开成各自的一层。编译器自己造的函数（C 入口 `main`、给 C 的转接）也写调试信息：
+    LLVM 把有调试信息的函数内联进没有的里面时会把位置全抹掉，整个程序内联进 `main` 以后调用栈就只剩一行。
+  - 错误返回追踪照记（syntax.md 第 10.2 节）。只在出错的路上走，编译器自己量不出变慢，可执行文件大 1.7%。
+  - `--checks` 留着下标、溢出、切片这些运行时检查。编译器自己的发布版就带着它：检查 basalt-query 的 `sqlite/exec_test.bsl`、`selfhost/front` 各慢 3%～6%，文件反而小 8%。
+  - 调试器里断点、单步、调用栈都能用；值已经不在了的变量列出名字、写 `<optimized out>`。Windows 上看得到的比 Linux 少：
+    LLVM 写 CodeView 时，有一处是常量的变量（`var sum = 0` 这种）别处的位置也一起丢掉，只剩那个常量，不能当真，所以也写 `<optimized out>`。
 
 - 机器码都由 LLVM 出（用户 2026-12-19 定，去掉了 BIR 和自己的后端；toolchain.md 第 3 节）。x86_64 的 Windows、Linux 上不链 C 库的程序默认由自己的链接器链（ELF、PE 和 PDB），
   碰到不认的、别的目标、ThinLTO、热重载、插桩的照旧 lld。构建脚本编的编译器本体是 LLVM 的 release 档（`-Pgo` 再按 PGO 编）。

@@ -1217,7 +1217,7 @@ fn start(a: mem.Allocator, path: []const u8) !void {
 ```c
 bs_res_app_Config t2 = app_parse(text);
 if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
-/* BS_ERR_TRACE：把 .bsl 的文件和行记进线程局部的环形缓冲；release 档是空的 */
+/* BS_ERR_TRACE：把 .bsl 的文件和行记进线程局部的环形缓冲；release 档也记（只在出错的路上走，函数标成冷的） */
 ```
 
 - **错误** 写 `error.名字`，随写随有，不用声明；不带载荷，要细节写进调用方给的诊断结构体。全程序一张表里的编号（`uint16_t`，0 是没错）。没有错误集：签名里不列会出哪几种（`E!T`、`error{…}`、`T | !E` 都删了，用户 2026-12-16 定）。
@@ -1271,11 +1271,11 @@ counter.with_lock(|_| => { record_visit(); });
 
 ### 10.2 错误返回追踪
 
-Debug 档在首次返回错误时记录起点。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
+首次返回错误时记录起点（各档都记，release 档也是：用户 2026-12-21 定）。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
 
-入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
+入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
-普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。Debug 输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/codegen/error_callback.bsl)。
+普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/codegen/error_callback.bsl)。
 
 ```text
 error.unavailable
@@ -1298,7 +1298,7 @@ fn load(a: mem.Allocator, path: []const u8) !Config {
 ```c
 bs_res_app_Config t2 = app_parse(text);
 if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
-/* BS_ERR_TRACE：把 .bsl 的文件和行（编译器直接填）记进线程局部的环形缓冲；release 档是空的 */
+/* BS_ERR_TRACE：把 .bsl 的文件和行（编译器直接填）记进线程局部的环形缓冲；release 档也记（只在出错的路上走，函数标成冷的） */
 ```
 
 ```

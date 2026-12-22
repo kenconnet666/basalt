@@ -113,6 +113,16 @@ def inline_source(basalt):
     check('内联初始化完成才显示接收变量', after, r'inline_stack\.bsl:20.*local result: u32 = 19.*exited with code 0')
 
 
+def release_source(basalt):
+    """release 档：断点落在源码行上，内联进去的每层都展开，没有值了的变量说明白。"""
+    out = subprocess.check_output([basalt, 'debug', '--batch', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
+                                  input='b show\nc\nlocals\nbt\nframe 1\nlocals\nq\n', encoding='utf-8', errors='replace', timeout=90)
+    check('release 档的断点、内联层和优化掉的变量', out,
+          r'#\d+ release\.show [^\n]*release\.bsl:6\b[^\n]*\n#\d+ release\.twice [^\n]*release\.bsl:11 \[inlined\]\s+'
+          r'#\d+ release\.main [^\n]*release\.bsl:17\b')
+    assert '[thunk]' not in out and '<optimized out>' in out, out
+
+
 def inline_debug(basalt, clang, tool):
     """同一个机器帧里嵌套两次内联，第二次命中时已经离开两个内联范围。"""
     windows = sys.platform == 'win32'
@@ -444,6 +454,7 @@ def main():
             sys.exit('native debugger missing from basalt env')
         before = failed
         inline_source(basalt)
+        release_source(basalt)
         coroutine_debug(basalt, tool)
         if x64:
             inline_debug(basalt, env['clang'], tool)

@@ -194,7 +194,9 @@ pub const FnInfo = struct {
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
 
 pub const Options = struct {
-    checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
+    checks: bool = true, // 运行时的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）：debug 档，release 档写 --checks
+    optimized: bool = false, // release 档：调试信息里标明优化过（调试器就知道变量可能没有值、行会跳）
+    err_trace: bool = true, // 错误返回追踪：return error.x、try 往上交时记下位置（release 档也记：都在出错的冷路上）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
     cpu: ?platform.Cpu = null, // --cpu= 的档：函数的 target-cpu（空的是目标的默认档）
@@ -330,7 +332,7 @@ pub const Emitter = struct {
         } else if (self.w.main) |m| {
             self.main_wrapper(m);
         }
-        if (self.opts.debug_info and self.opts.checks and !self.w.prog.object_library) self.debug_tables();
+        if (self.opts.debug_info and !self.w.prog.object_library) self.debug_tables();
     }
 
     fn emit_defs(self: *Emitter, unit: u32) void {
@@ -1064,7 +1066,7 @@ pub const Emitter = struct {
         self.func = f;
         if (bare) self.interrupt_table();
         self.at_end(self.new_block("entry"));
-        debug.no_location(self);
+        debug.wrapper(self, f, "main");
         if (!bare) {
             const init = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, self.ptr_t() }, false);
             _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
@@ -1081,6 +1083,7 @@ pub const Emitter = struct {
             self.at_end(ok);
         }
         _ = api.build_ret(self.b, self.i32_const(0));
+        debug.end_function(self);
         self.func = null;
     }
     fn report_main_error(self: *Emitter, code: *llvm.Value, names: *llvm.Value) void {
@@ -1141,7 +1144,7 @@ pub const Emitter = struct {
         self.common_attrs(f);
         self.func = f;
         self.at_end(self.new_block("entry"));
-        debug.no_location(self);
+        debug.wrapper(self, f, "main");
         if (!bare) {
             const init_rt = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, p }, false);
             _ = self.call_rt(init_rt, &.{ api.get_param(f, 0), api.get_param(f, 1) });
@@ -1150,6 +1153,7 @@ pub const Emitter = struct {
         const argc = if (bare) self.i32_const(0) else api.get_param(f, 0);
         const argv = if (bare) self.null_ptr() else api.get_param(f, 1);
         _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.len as u32), argc, argv, self.error_names() }));
+        debug.end_function(self);
         self.func = null;
     }
 

@@ -726,30 +726,54 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
     for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
+        const gone = lost_value(s, v.name, v.is_param, ti, v.type_ref);
+        if (v.lost) {
+            vals.push(gone);
+            continue;
+        }
+        if (v.constant) |bits| {
+            vals.push(register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits));
+            continue;
+        }
+        if (v.halves) |two| {
+            if (!current or two[0] >= indices.len or two[1] >= indices.len) {
+                vals.push(gone);
+                continue;
+            }
+            if (!loaded) (try get_regs(d, &raw));
+            loaded = true;
+            vals.push(register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, raw[indices[two[0]]], raw[indices[two[1]]]));
+            continue;
+        }
         var base = rbp;
         if (v.frame_cfa) {
             if (cfa == null) cfa = locals_cfa(d, pc_now, rsp, rbp);
-            base = cfa ?? continue;
+            if (cfa == null) {
+                vals.push(gone);
+                continue;
+            }
+            base = cfa;
         } else if (v.reg ?? v.base_reg) |code| {
-            if (code >= indices.len) continue;
+            if (code >= indices.len or (!current and code != 6 and code != 7)) {
+                vals.push(gone);
+                continue;
+            }
             if (code == 6) {
                 base = rbp;
             } else if (code == 7) {
                 base = rsp;
             } else {
-                if (!current) continue;
                 if (!loaded) (try get_regs(d, &raw));
                 loaded = true;
                 base = raw[indices[code]];
             }
             if (v.reg != null) {
-                const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base) ?? continue;
-                vals.push(value);
+                vals.push(register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base));
                 continue;
             }
         }
-        const addr = local_address(d, base, v.fbreg, v.indirect) ?? continue;
-        vals.push(read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref));
+        const addr = local_address(d, base, v.fbreg, v.indirect);
+        vals.push(if (addr) |at| read_value(d, s, out, v.name, v.is_param, at, ti, v.type_ref) else gone);
     }
     return vals.to_owned_slice();
 }

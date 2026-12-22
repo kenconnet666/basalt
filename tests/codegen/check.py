@@ -178,9 +178,9 @@ def check_error_trace(compiler, root, release):
                   f"--out-dir={root / route}", f"--cache-dir={root / 'cache'}", "-o", dest)
         output = run(dest, code=1)
         lines = output.splitlines()
-        expected = [] if release else [*origin, *(f"{chain.name}:{number}  {name}" for number, name in frames)]
+        expected = [*origin, *(f"{chain.name}:{number}  {name}" for number, name in frames)]
         require(len(lines) == 1 + len(expected) and lines[0] == f"error.{error_name}", output)
-        for line, suffix in zip(lines[1:], expected):
+        for line, suffix in zip(lines[1:], expected):  # release 档也记（用户 2026-12-21 定）
             require(line.endswith(suffix), output)
 
     check_chain(source.with_name("error_chain.bsl"),

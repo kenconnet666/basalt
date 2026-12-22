@@ -785,11 +785,30 @@ pub const LocalValue = struct {
     ref: ValueRef,
     expandable: bool,
     in_register: bool = false,
+    lost: bool = false, // 优化掉了：调试信息里有这个变量，此刻哪里都没有它的值
 };
 
+// 优化过的程序里常见：变量还在作用域里，值已经没有了（用完就被覆盖、算进别的式子里）。列出名字、说明白，不能当它不存在
+pub fn lost_value(symbols: *Symbols, name: []const u8, param: bool, ti: TypeInfo, index: u32) LocalValue {
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true, .lost = true, .text = "<optimized out>",
+        .expandable = false, .ref = .{ .symbols, .address = 0, .type_index = index, .size = ti.size } };
+}
+
+// 拆成两半放在两个寄存器里的 16 字节的值（切片的 ptr、len）
+pub fn register_pair(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, lo: u64, hi: u64) LocalValue {
+    if (ti.size != 16) return lost_value(symbols, name, param, ti, index);
+    var storage: [16]u8 = undefined;
+    mem.write(u64, &storage, lo, .little);
+    mem.write(u64, storage[8..].ptr, hi, .little);
+    var v = lost_value(symbols, name, param, ti, index);
+    v.lost = false;
+    v.text = format_value(d, symbols, out, ti, index, &storage, 0);
+    return v;
+}
+
 // 只使用通用寄存器里有完整表示的标量。没有可观察的内存地址。
-pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, bits: u64) ?LocalValue {
-    if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array) return null;
+pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, bits: u64) LocalValue {
+    if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array) return lost_value(symbols, name, param, ti, index);
     var storage: [8]u8 = undefined;
     mem.write(u64, &storage, bits, .little);
     return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true,
@@ -1175,6 +1194,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     }
     try #expect(found_x and found_y);
     for v in vars {
+        if (v.lost) continue; // release 档（tests/codegen 也按它跑）没再用到的变量没有值
         if (v.name == "tag") (try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7")));
         if (v.name == "half") (try #expect(v.text == "2.5"));
         if (v.name == "pair") {

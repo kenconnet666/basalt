@@ -300,7 +300,11 @@ pub const Dwarf = struct {
     pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) !bool {
         for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
-            if (try self.lookup_unit(out, u, addr, frames)) return true;
+            const first = frames.items.len;
+            if (try self.lookup_unit(out, u, addr, frames)) {
+                frame.drop_thunks(frames, first);
+                return true;
+            }
         }
         return false;
     }
@@ -686,6 +690,9 @@ pub const Dwarf = struct {
         reg: ?u8 = null, // DW_OP_reg：寄存器里就是值
         frame_cfa: bool = false, // DW_OP_fbreg 相对调用帧地址，而非栈帧寄存器
         base_reg: ?u8 = null, // DW_OP_breg：寄存器里是基址，偏移后还要读内存
+        halves: ?[2]u8 = null, // 16 字节的值拆在两个寄存器里（切片的 ptr、len）：DW_OP_reg DW_OP_piece 8 各一份
+        constant: ?u64 = null, // DW_OP_stack_value：值就是这个常量
+        lost: bool = false, // 这个地址上没有它的值（优化掉了，或位置的写法不认识）
 
         pub fn address(self: *const Var, base: u64) ?u64 {
             return frame.offset_address(base, self.fbreg);
@@ -706,9 +713,24 @@ pub const Dwarf = struct {
             return true;
         }
 
+        // DW_OP_lit / constu / consts 接 DW_OP_stack_value
+        fn decode_constant(loc: []const u8) ?u64 {
+            if (loc.len < 2 or loc[^1] != 0x9f) return null;
+            if (loc[0] >= 0x30 and loc[0] <= 0x4f) return if (loc.len == 2) (loc[0] - 0x30) as u64 else null;
+            if (loc[0] != 0x10 and loc[0] != 0x11) return null;
+            var c = Cursor{ .b = loc, .at = 1 };
+            const v = if (loc[0] == 0x10) c.uleb() else #bit_cast(u64, c.sleb());
+            return if (!c.bad and c.at == loc.len - 1) v else null;
+        }
+
         // 只接受已知的寄存器和内存位置。协程帧、捕获变量可追加一次解引用和常量偏移。
         fn decode(self: *Var, loc: []const u8) bool {
             if (loc.len == 0) return false;
+            self.constant = decode_constant(loc);
+            self.halves = null;
+            if (loc.len == 6 and loc[1] == 0x93 and loc[2] == 8 and loc[4] == 0x93 and loc[5] == 8 and loc[0] -% 0x50 < 32 and loc[3] -% 0x50 < 32)
+                self.halves = .{ loc[0] - 0x50, loc[3] - 0x50 };
+            if (self.constant != null or self.halves != null) return true;
             var c = Cursor{ .b = loc, .at = 1 };
             const op = loc[0];
             var reg: ?u8 = null;
@@ -820,10 +842,9 @@ pub const Dwarf = struct {
                         } else if (d.loc_offset) |off| {
                             expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                         }
-                        if (v.decode_in_frame(expr, scopes.items[^1].base)) {
-                            v.name = mem.dupe(out, u8, self.name_of(u, d, 0));
-                            vars.push(v);
-                        }
+                        v.lost = !v.decode_in_frame(expr, scopes.items[^1].base);
+                        v.name = mem.dupe(out, u8, self.name_of(u, d, 0));
+                        if (v.name.len != 0) vars.push(v);
                     }
                     if (d.children) depth += 1;
                 } else if (d.children) {

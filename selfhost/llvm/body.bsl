@@ -996,8 +996,8 @@ fn same_len(e: *Emitter, a: *llvm.Value, b: *llvm.Value, span: Span) void {
 }
 
 fn err_trace(e: *Emitter, begin: bool, span: Span) void {
-    // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
-    if (!e.opts.checks) return;
+    // 错误返回追踪：bs_err_trace(begin, 文件, 行, 函数名)
+    if (!e.opts.err_trace) return;
     const p = e.ptr_t();
     const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
     e.zext_param(f.func, 0);

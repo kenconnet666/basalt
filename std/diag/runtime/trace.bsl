@@ -1,4 +1,4 @@
-// 错误返回追踪（syntax.md 第 10.2 节）。记录编译器提供的静态文件名和函数名；
+// 错误返回追踪（syntax.md 第 10.2 节；release 档也记）。记录编译器提供的静态文件名和函数名；
 // 每线程只保留最后 32 处，测试和模糊测试复用线程时由运行时重置。
 import .output.{Buffer};
 import .streams;
@@ -18,6 +18,8 @@ export fn bs_trace_reset() void {
     history.printing = false;
 }
 
+@cold
+@inline(.never)
 export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]const u8) void {
     // 输出重定向的回调也可能返回错误，不让回调改写正在输出的路径。
     if (history.printing) return;

@@ -24,6 +24,19 @@ const Md = llvm.Metadata;
 // 不能只恢复最内层的词法作用域。编号 0 表示没有调用方。
 pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, caller: usize = 0 };
 
+// 生成一个函数的中间插进来造另一个（cabi.c_thunk）：连插入点的位置一起存、还原
+pub const Interrupted = struct { saved: Saved, at: ?*Md };
+
+pub fn interrupt(e: *Emitter) Interrupted {
+    return .{ .saved = save(e), .at = if (e.dbg != null) e.api.get_current_debug_location2(e.b) else null };
+}
+
+pub fn resume(e: *Emitter, x: Interrupted) void {
+    if (e.dbg == null) return;
+    restore(e, x.saved);
+    e.api.set_current_debug_location2(e.b, x.at);
+}
+
 @derive(.eq, .hash)
 const FileScope = struct { scope: *Md, unit: u32 };
 
@@ -49,6 +62,7 @@ const dw_ate_signed: u32 = 0x05;
 const dw_ate_unsigned: u32 = 0x07; // 0x08 是 DW_ATE_unsigned_char：CodeView 认不出 8 字节的“字符”，切片的 len、u32 这些在调试器里没有类型
 const dw_tag_structure_type: u32 = 0x13;
 const flag_prototyped: i32 = 1 << 8; // DIFlagPrototyped
+const flag_artificial: i32 = 1 << 6; // DIFlagArtificial
 
 // 开一个模块的调试信息：编译单元（文件是 unit 的）、模块标记
 pub fn begin(e: *Emitter, unit: u32) void {
@@ -58,7 +72,7 @@ pub fn begin(e: *Emitter, unit: u32) void {
     d.* = .{ .di, .cu = undefined };
     e.dbg = d;
     const producer = "basalt";
-    d.cu = api.di_builder_create_compile_unit(di, .c11, file(e, unit), producer.ptr, producer.len, if (e.opts.checks) 0 else 1, "", 0, 0, "", 0, .full, 0, 0, 0, "", 0, "", 0);
+    d.cu = api.di_builder_create_compile_unit(di, .c11, file(e, unit), producer.ptr, producer.len, if (e.opts.optimized) 1 else 0, "", 0, 0, "", 0, .full, 0, 0, 0, "", 0, "", 0);
     if (e.opts.platform.is_windows()) flag(e, "CodeView", 1) else flag(e, "Dwarf Version", 5);
     flag(e, "Debug Info Version", api.debug_metadata_version());
 }
@@ -162,7 +176,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const sty = api.di_builder_create_subroutine_type(d.di, df, sig.items.ptr, sig.items.len as u32, 0);
     const span = fn_span(e, f);
     const ln = e.line(span);
-    const sp = api.di_builder_create_function(d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped, if (e.opts.checks) 0 else 1);
+    const sp = api.di_builder_create_function(d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped, if (e.opts.optimized) 1 else 0);
     api.set_subprogram(e.func.!, sp);
     d.scope = sp;
     d.inlined_at = null;
@@ -170,6 +184,23 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     d.caller = 0;
     d.parents.clear();
     sig.deinit();
+}
+
+// 编译器自己造的函数（C 的入口、测试和模糊测试的入口、给 C 的转接）也要有 DISubprogram：LLVM 把带调试信息的函数内联进
+// 不带的里面时把位置全抹掉——release 档整个程序内联进 main，panic、崩溃的调用栈就只剩一行 main。里面的指令都在第 0 行（没有对应的源码）
+pub fn wrapper(e: *Emitter, func: *llvm.Value, name: []const u8) void {
+    const d = e.dbg ?? return;
+    const api = e.api;
+    const df = file(e, 0);
+    var sig = [_]?*Md{null};
+    const sty = api.di_builder_create_subroutine_type(d.di, df, &sig, 1, 0);
+    const sp = api.di_builder_create_function(d.di, df, name.ptr, name.len, "", 0, df, 0, sty, 0, 1, 0, flag_artificial, if (e.opts.optimized) 1 else 0);
+    api.set_subprogram(func, sp);
+    d.scope = sp;
+    d.inlined_at = null;
+    d.unit = 0;
+    d.caller = 0; // parents 不清：可能在生成别的函数中间造（cabi.c_thunk）
+    artificial(e);
 }
 
 pub fn end_function(e: *Emitter) void {
@@ -299,7 +330,7 @@ fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
     const df = file(e, f.unit);
     const sty = e.api.di_builder_create_subroutine_type(d.di, df, null, 0, 0);
     const ln = e.line(fn_span(e, f));
-    const sp = e.api.di_builder_create_function(d.di, df, f.display.ptr, f.display.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped, if (e.opts.checks) 0 else 1);
+    const sp = e.api.di_builder_create_function(d.di, df, f.display.ptr, f.display.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped, if (e.opts.optimized) 1 else 0);
     d.inline_sps.put(e.a, f, sp);
     return sp;
 }

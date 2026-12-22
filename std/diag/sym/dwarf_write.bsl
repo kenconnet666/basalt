@@ -734,8 +734,8 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
     defer d.deinit();
     for off in ([_]u64{ 8, 9, 19, 20 }) {
         const found = try d.locals_at(a, 0x1100 + off);
-        try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
-        if (found.len != 0) (try #expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v"));
+        try #expect(found.len == 1 and found[0].name == "v" and found[0].lost == !(off >= 9 and off < 20));
+        if (!found[0].lost) (try #expect(found[0].frame_cfa and found[0].fbreg == -24));
     }
     vars[0].live = .{ .begin = 10, .end = 33 };
     try #expect_error(error.invalid_range, encode(a, &unit));

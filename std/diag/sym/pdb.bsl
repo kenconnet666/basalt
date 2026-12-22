@@ -226,11 +226,13 @@ pub const Pdb = struct {
     }
 
     pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *RawList(Frame)) !bool {
+        const first = frames.items.len;
         var f = Frame{};
         if (self.module_at(isect, off)) |m| (try self.in_module(out, m, isect, off, &f, frames));
         if (f.func.len == 0) (try self.in_publics(out, isect, off, &f));
         if (f.func.len == 0 and f.line == 0) return false;
         frames.push(out, f);
+        frame.drop_thunks(frames, first);
         return true;
     }
 
@@ -335,8 +337,9 @@ pub const Pdb = struct {
         if (best.len != 0) f.func = mem.dupe(out, u8, best);
     }
 
-    // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）
-    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null, base_reg: ?u16 = null, indirect: ?i64 = null };
+    // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）。
+    // halves：16 字节的值拆在两个寄存器里（切片的 ptr、len）；lost：这个地址上没有它的值（优化掉了）
+    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null, base_reg: ?u16 = null, indirect: ?i64 = null, halves: [2]?u16 = .{ null, null }, lost: bool = false };
     // 函数的帧：局部变量相对哪个寄存器（CodeView 编号：x64 的 RSP = 1、RBP = 2、R13 = 3 是 S_FRAMEPROC 里的编码）
     pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
 
@@ -350,6 +353,7 @@ pub const Pdb = struct {
         var sites = List(usize).init(out);
         defer sites.deinit();
         var in_proc = false;
+        var optimized = false;
         var depth: usize = 0;
         var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
         var local_base: u8 = 0;
@@ -399,11 +403,28 @@ pub const Pdb = struct {
                     const flags = try read_int(u32, d, 22);
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
+                    optimized = (flags >> 20) & 1 != 0; // OptimizedForSpeed（S_GPROC32 的 OPTDBGINFO 不能用：LLVM 没优化时也写）
                 } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
                     const flags = try read_int(u16, d, 4);
                     items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 6)), .type_index = try read_int(u32, d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
                     cur = items.items.len - 1;
                     cur_ok = false;
+                } else if (kind == 0x1107 and d.len >= 6 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) {
+                    // S_CONSTANT：LLVM 给“有一处是常量”的变量写的，别处的位置都丢了，那个常量多半不是现在的值，不能当真
+                    const n = try numeric(d, 4);
+                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 4 + n[1] as usize)), .type_index = try read_int(u32, d, 0), .is_param = false, .offset = 0, .lo = 0, .hi = 0 });
+                    cur = null;
+                } else if (kind == 0x1143 and cur != null and !cur_ok) { // S_DEFRANGE_SUBFIELD_REGISTER：值的一部分在寄存器里
+                    if (d.len < 16) return error.bad_pdb;
+                    const part = (try read_int(u32, d, 4)) & 0xfff;
+                    if ((part == 0 or part == 8) and try covers(d, 8, isect, off)) {
+                        const l = &items.items[cur];
+                        l.halves[(part / 8) as usize] = try read_int(u16, d, 0);
+                        if (l.halves[0] != null and l.halves[1] != null) {
+                            l.hi = off + 1;
+                            cur_ok = true;
+                        }
+                    }
                 } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
                     // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
                     // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
@@ -411,17 +432,9 @@ pub const Pdb = struct {
                     const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
                     if (d.len < header + 8) return error.bad_pdb;
                     const lo = try read_int(u32, d, header);
-                    const rseg = try read_int(u16, d, header + 4);
                     const rlen = (try read_int(u16, d, header + 6)) as u32;
-                    var valid = rseg == isect and off >= lo and off - lo < rlen;
-                    if (relative and ((try read_int(u16, d, 2)) & 1) != 0) valid = false;
-                    var gap = header + 8;
-                    while (valid and gap + 4 <= d.len) : (gap += 4) {
-                        const start = (try read_int(u16, d, gap)) as u32;
-                        const size = (try read_int(u16, d, gap + 2)) as u32;
-                        if (off - lo >= start and off - lo < start + size) valid = false;
-                    }
-                    if (valid) {
+                    const spilled = relative and ((try read_int(u16, d, 2)) & 1) != 0;
+                    if (!spilled and try covers(d, header, isect, off)) {
                         const l = &items.items[cur];
                         if (relative) {
                             l.base_reg = try read_int(u16, d, 0);
@@ -437,12 +450,28 @@ pub const Pdb = struct {
             at += 2 + len;
         }
         if (!in_proc) return null;
-        // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
         var keep = List(Local).init(out);
         for l in items.items {
-            if (l.hi != 0) keep.push(l);
+            var x = l;
+            x.lost = l.hi == 0; // 位置不认识的、这个地址上没有值的
+            if (!x.lost or optimized) keep.push(x); // 没优化过的函数里是还没初始化完（或者已经离开）的，不列
         }
         return .{ .items = keep.to_owned_slice(), .local_base, .param_base };
+    }
+
+    // 位置记录的有效区间（起点 4、段 2、长度 2，后面每 4 字节一个空洞）盖不盖得住这个地址
+    fn covers(d: []const u8, at: usize, isect: u16, off: u32) !bool {
+        const lo = try read_int(u32, d, at);
+        const seg = try read_int(u16, d, at + 4);
+        const n = (try read_int(u16, d, at + 6)) as u32;
+        if (seg != isect or off < lo or off - lo >= n) return false;
+        var gap = at + 8;
+        while (gap + 4 <= d.len) : (gap += 4) {
+            const start = (try read_int(u16, d, gap)) as u32;
+            const size = (try read_int(u16, d, gap + 2)) as u32;
+            if (off - lo >= start and off - lo < start + size) return false;
+        }
+        return true;
     }
 
     // ---- 类型流（TPI）：类型的名字和大小

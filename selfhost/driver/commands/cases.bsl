@@ -356,6 +356,7 @@ const Spec = struct {
     outputs: RawList([]const u8) = .{},
     exit_code: u32 = 0,
     release: bool = false,
+    checks: bool = false, // // #checks：release 那一遍带 --checks
     tests: bool = false,
     args: RawList([]const u8) = .{},
     sanitize: u8 = 0, // // #sanitize: address / thread
@@ -404,6 +405,9 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
         } else if (d == "release") {
             sp.release = true;
+        } else if (d == "checks") { // release 档带着运行时检查（--checks）再跑一遍
+            sp.release = true;
+            sp.checks = true;
         } else if (d.starts_with("o2-again:")) {
             const rest = d["o2-again:".len..].trim();
             if (rest.starts_with("skip")) {
@@ -495,7 +499,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .checks = sp.checks, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n"));
         return false;

@@ -214,7 +214,7 @@ pub const Cli = struct {
         const pc = frame.state.source_pc(frame.physical);
         if (frame.loc) |fr| {
             const suffix = if (fr.inlined) " [inlined]" else "";
-            if (fr.file.len == 0) {
+            if (fr.file.len == 0 or fr.line == 0) { // 第 0 行：编译器造的入口、转接函数
                 self.putf(fmt.alloc_print(t, $"#{i} {fr.func} 0x{pc:x}")); // 只有符号表里的名字
             } else {
                 self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}"));

@@ -2,7 +2,6 @@
 // #not: wasm32（wasm 上没有调用栈、栈的保护页）
 // #release
 // #output: trace ok
-import builtin;
 import std.core.mem;
 import std.io;
 import std.thread;
@@ -89,12 +88,11 @@ pub fn main() !void {
     _ = bs_report_error(1, &names);
     io.redirect_output(null, null);
     const log = buf[0..used];
-    if (builtin.mode == .debug) {
-        const origin = log.index_of("  read_item\n");
-        if (origin == null) #panic("missing origin");
-        const caller = log.index_of("  forward_item\n");
-        if (caller == null) #panic("missing caller");
-        if (caller <= origin or log.index_of("previous.bsl") != null) #panic("wrong trace");
-    } else if (log.index_of("read_item") != null or log.index_of("forward_item") != null) #panic("release trace");
+    // debug 和 release 档一样都有来路
+    const origin = log.index_of("  read_item\n");
+    if (origin == null) #panic("missing origin");
+    const caller = log.index_of("  forward_item\n");
+    if (caller == null) #panic("missing caller");
+    if (caller <= origin or log.index_of("previous.bsl") != null) #panic("wrong trace");
     io.println("trace ok");
 }

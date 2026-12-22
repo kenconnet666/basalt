@@ -37,6 +37,7 @@ import basalt.pkg.packages;
 
 pub const Options = struct {
     release: bool = false,
+    checks: bool = false, // --checks：release 档也留着运行时的检查（下标、溢出、切片……，同 debug 档）；编译器自己的发布版带着它
     target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform/target.bsl）；交叉编译的产物、缓存和本机的分开放
     package_target: bool = false, // 调用的人没挑目标（命令行没写 --target=）：入口的包的 package.jsonc 写了 "target" 就按它（GPU 的计算核、固件的包）
     cpu: []const u8 = "", // --cpu=：CPU 档（x86-64-v4、apple-m1、znver4、native……；空的是目标的默认档，platform.cpu_of）
@@ -354,7 +355,7 @@ pub const Builder = struct {
         // 选了 --cpu 的再加上档的名字：x86-64-v4-release
         const plat_t = if (opts.target.eql(platform.host)) "" else fmt.alloc_print(al, $"{opts.target.name()}-");
         self.plat = if (opts.cpu.len == 0) plat_t else fmt.alloc_print(al, $"{plat_t}{self.cpu.name}-");
-        self.kind = fmt.alloc_print(al, $"{self.plat}{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}");
+        self.kind = fmt.alloc_print(al, $"{self.plat}{if (opts.release) "release" else "debug"}{if (opts.release and opts.checks) "_checks" else ""}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}");
         self.suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (self.fuzzing) "_fuzz" else "";
         // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
         if (opts.coverage) self.cov = coverage_setup(al, p, opts.out_dir, self.suffix);

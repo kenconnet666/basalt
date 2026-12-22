@@ -49,7 +49,7 @@ use_pgo=()
 if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据编正式的（同 build.ps1 -Pgo）
     out="$PWD/basalt-out/pgo-core"
     rm -rf "$out"
-    "./build/$preset/basalt-stage1" build selfhost/main.bsl --release --pgo-gen "--out-dir=$out" -o "build/$preset/basalt-core-pgo-gen" >/dev/null 2>&1
+    "./build/$preset/basalt-stage1" build selfhost/main.bsl --release --checks --pgo-gen "--out-dir=$out" -o "build/$preset/basalt-core-pgo-gen" >/dev/null 2>&1
     "./build/$preset/basalt-core-pgo-gen" check selfhost >/dev/null
     "./build/$preset/basalt-core-pgo-gen" test-cases tests/cases/sema >/dev/null
     "./build/$preset/basalt-core-pgo-gen" build selfhost/main.bsl --release "--out-dir=$out/train" -o "$out/train/basalt-core" >/dev/null
@@ -58,7 +58,7 @@ if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据
     step "PGO: build with counters, train"
 fi
 # 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）
-"./build/$preset/basalt-stage1" build selfhost/main.bsl --release ${cpu[@]+"${cpu[@]}"} -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
+"./build/$preset/basalt-stage1" build selfhost/main.bsl --release --checks ${cpu[@]+"${cpu[@]}"} -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
 "./build/$preset/basalt-stage1" build selfhost/driver/daemon/client.bsl --release ${cpu[@]+"${cpu[@]}"} -o "build/$preset/basalt"
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then

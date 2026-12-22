@@ -1092,16 +1092,14 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     }
     // 直接转交调用或已保存的结果时，先求值，再检查实际标签。成功和 null 都不记录。
     const forwards = v.data != .err_wrap_ok and v.data != .undef and v.ty.data == .error_union;
-    if (forwards and (!b.x.c.w.opts.release or b.live_errdefers > 0)) {
+    if (forwards) {
         const blk = new_block(b, span);
         const saved = hidden_local(b, "__returned", v.ty, span);
         blk.stmts.push(b.al(), var_stmt(b, span, saved, v));
         const ref = local_ref(b, saved, span);
         const failed = failure_test(b, ref);
-        if (!b.x.c.w.opts.release) {
-            const append = st(b, span, .{ .err_trace = false });
-            blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } }));
-        }
+        const append = st(b, span, .{ .err_trace = false });
+        blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } }));
         const errors: hir.ErrExit = if (b.live_errdefers > 0) .{ .when = failure_test(b, ref) } else .no;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref, .errors } }));
         return st(b, span, .{ .block = blk });

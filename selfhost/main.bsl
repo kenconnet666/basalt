@@ -169,7 +169,7 @@ fn usage(self_name: []const u8) u8 {
         \\  def | refs | types | symbols | rename | actions | complete FILE:LINE[:COL] …   for agents: the MCP tools on the command line
         \\                                              (where a name is declared, its uses, types per line, declarations, rename,
         \\                                              quick fixes and refactorings, completion; run one without arguments for its usage)
-        \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\options: --release [--checks: keep the debug build's bounds and overflow checks] --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
         \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
         \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
         \\         --target=t (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-linux-musl, x86_64-windows, aarch64-macos …, or a triple; default: this machine)
@@ -355,6 +355,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.output = rest[i];
         } else if (x == "--release") {
             opts.release = true;
+        } else if (x == "--checks") { // release 档也查下标、溢出这些
+            opts.checks = true;
         } else if (x.starts_with("--objects=") and what == "build") { // 出完目标文件就停、拷到这个目录、不链接（macOS 的种子：Linux 上交叉编出、macOS 上链）
             opts.objects_to = x["--objects=".len..];
         } else if (x.starts_with("--preload=")) { // 这个库放在链接输入的最前面、进程一起来先载它（编译器自己接 mimalloc）

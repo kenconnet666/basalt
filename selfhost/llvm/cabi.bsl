@@ -15,6 +15,7 @@ import std.core.collections.{List, RawList};
 import basalt.front.hir;
 import basalt.front.types;
 import .llvm;
+import .debug;
 import .emit.{Emitter, Val};
 import basalt.abi.cconv;
 import basalt.abi.cconv.{Scalar, Part, Coerce, Arg, pieces, is_padding};
@@ -320,8 +321,10 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     const outer_block = api.get_insert_block(e.b);
     const outer_fn = e.func;
     const outer_point = e.alloca_point;
+    const outer_debug = debug.interrupt(e);
     e.func = cf;
     e.at_end(e.new_block("entry"));
+    debug.wrapper(e, cf, fmt.alloc_print(e.names.allocator(), $"[thunk] {name}")); // 打调用栈时去掉这一层（std/diag/sym/frame.bsl 的 drop_thunks）
     e.alloca_point = api.build_alloca(e.b, e.int_t(8), "alloca.point");
     const rt = ft.ret;
     var args = List(?*llvm.Value).init(e.a);
@@ -382,8 +385,10 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     }
     api.instruction_erase_from_parent(e.alloca_point.!);
     e.alloca_point = outer_point;
+    debug.end_function(e);
     e.func = outer_fn;
     if (outer_block != null) e.at_end(outer_block);
+    debug.resume(e, outer_debug);
     return cf;
 }
 

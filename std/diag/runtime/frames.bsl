@@ -116,6 +116,9 @@ export fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void {
     _ = symbolize(pc, out as [*]FrameInfo, 1);
 }
 
+var crash_entries: [16]FrameInfo = undefined;
+var crash_busy: bool = false;
+
 const Trace = struct {
     out: Buffer = .{},
     shown: u32 = 0,
@@ -144,42 +147,45 @@ const Trace = struct {
         self.out.flush();
     }
 
-    // 只给 panic 预留内联展开区。崩溃时可能只有一小段备用栈。
     @inline(.never)
     fn panic_frames(self: *Trace, pcs: []const usize) void {
         var entries: [16]FrameInfo = undefined;
         for pc in pcs {
-            const n = symbolize(#ptr_from_int(*const anyopaque, pc), &entries, 16);
-            for *frame in entries[0..n] {
-                const name = frame.function();
-                if (frame.runtime()) continue;
-                self.write(frame);
-                if (name == "main") return;
-            }
+            if (self.layers(pc, &entries)) return;
         }
     }
 
+    // 崩溃：可能只有一小段备用栈，展开内联层的地方用静态的那块（几个线程同时崩时别的线程用一层的）。
+    // 递归爆了栈的有几千层一样的：同一个返回地址连着出现的只数个数
     fn crash_frames(self: *Trace, pcs: []const usize) void {
-        var prev: FrameInfo = undefined;
+        const own = !#atomic_rmw(&crash_busy, .xchg, true, .acquire);
         var repeats: u32 = 0;
-        for pc in pcs {
-            var frame: FrameInfo = undefined;
-            frame.resolve(pc);
-            const name = frame.function();
-            if (frame.runtime()) continue;
-            // Linux 信号跳板可能既没有名字也没有行号。
-            if (self.shown == 0 and frame.line == 0 and name.len != 0 and name[0] == '?') continue;
-            if (self.shown != 0 and frame.line == prev.line and name == prev.function() and frame.path() == prev.path()) {
+        for pc, i in pcs, [0..) {
+            if (i != 0 and pc == pcs[i - 1]) {
                 repeats += 1;
                 continue;
             }
             self.repeat(repeats);
             repeats = 0;
-            self.write(&frame);
-            if (name == "main") return;
-            prev = frame;
+            var one: [1]FrameInfo = undefined;
+            if (self.layers(pc, if (own) crash_entries[0..] else one[0..])) return;
         }
         self.repeat(repeats);
+        if (own) #atomic_store(&crash_busy, false, .release);
+    }
+
+    // 一个返回地址的全部内联层（最内层在前）；到 main 了给 true
+    fn layers(self: *Trace, pc: usize, entries: []FrameInfo) bool {
+        const n = symbolize(#ptr_from_int(*const anyopaque, pc), entries.ptr, entries.len as u32);
+        for *frame in entries[0..n] {
+            const name = frame.function();
+            if (frame.runtime()) continue;
+            // Linux 信号跳板可能既没有名字也没有行号
+            if (self.shown == 0 and frame.line == 0 and name.len != 0 and name[0] == '?') continue;
+            self.write(frame);
+            if (name == "main") return true;
+        }
+        return false;
     }
 };
 

@@ -87,7 +87,7 @@ if ($Pgo) {
     $Gen = Join-Path $PSScriptRoot "build\$Preset\basalt-core-pgo-gen.exe"
     $PgoOut = Join-Path $PSScriptRoot 'basalt-out\pgo-core'
     Remove-Item -Recurse -Force $PgoOut -ErrorAction SilentlyContinue
-    & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release --pgo-gen "--out-dir=$PgoOut" -o $Gen "--preload=${Preload}:mi_version" 2>$null | Out-Null
+    & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release --checks --pgo-gen "--out-dir=$PgoOut" -o $Gen "--preload=${Preload}:mi_version" 2>$null | Out-Null
     if ($LASTEXITCODE) { throw "插计数编 basalt 失败" }
     Push-Location $PSScriptRoot
     & $Gen check selfhost | Out-Null
@@ -98,10 +98,10 @@ if ($Pgo) {
     $UsePgo = @("--pgo-use=$PgoOut\pgo")
     Step 'PGO: build with counters, train'
 }
-# 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
+# 编译器本体按 LLVM 的 release 档编（O2 + ThinLTO），留着运行时检查（--checks：慢 3%～5%，出错报在那一行，不会悄悄读错内存）。mimalloc 只换 ucrt 的 malloc（LLVM 用的；basalt 的代码用进程堆），预载要 lld 链
 $Core_Args = @(if (-not $Arm64) { "--preload=${Preload}:mi_version" }) # ARM64 原生的没有 mimalloc
 $Cpu_Args = @(if ($Cpu) { "--cpu=$Cpu" }) # 外面套 @()：一个元素时 if 的结果会被展开成字符串，摊开（@Cpu_Args）就成了一个个字符
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Core_Args @Cpu_Args -o $Core @UsePgo
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release --checks @Core_Args @Cpu_Args -o $Core @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\driver\daemon\client.bsl') --release @Cpu_Args -o $Exe
 if ($LASTEXITCODE) { throw "第一级编客户端失败" }

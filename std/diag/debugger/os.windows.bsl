@@ -588,26 +588,54 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         const ref = info.is_reference and info.size == 8;
         const index = if (ref) info.target else l.type_index;
         const ti = if (ref) db.type_info(out, index) catch return error.no_symbols else info;
+        const gone = lost_value(s, l.name, l.is_param, ti, index);
+        if (l.lost) {
+            vals.push(gone);
+            continue;
+        }
+        if (l.halves[0]) |first| {
+            const a = cv_register(first);
+            const b = cv_register(l.halves[1].!);
+            if (!current or a == null or b == null) {
+                vals.push(gone);
+                continue;
+            }
+            if (regs == null) regs = try os_regs(d);
+            vals.push(register_pair(d, s, out, l.name, l.is_param, ti, index, regs.!.r[a.!], regs.!.r[b.!]));
+            continue;
+        }
         if (l.reg) |code| {
-            if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
-            const ri = cv_register(code) ?? continue;
+            const known = cv_register(code);
+            if (!current or known == null) { // 外层帧里易失寄存器的旧值不可恢复
+                vals.push(gone);
+                continue;
+            }
+            const ri = known.!;
             if (regs == null) regs = try os_regs(d);
             const bits = regs.!.r[ri];
-            if (ref and bits == 0) continue;
-            const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits) ?? continue;
+            if (ref and bits == 0) {
+                vals.push(gone);
+                continue;
+            }
+            const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits);
             vals.push(value);
             continue;
         }
         var base: u64 = 0;
         if (l.base_reg) |code| {
-            if (code < 328 or code >= 344) continue; // 地址只接受 64 位通用寄存器
-            const ri = cv_register(code) ?? continue;
-            if (ri == 4) {
+            const ri = if (code < 328 or code >= 344) 16 else cv_register(code) ?? 16; // 地址只接受 64 位通用寄存器
+            if (ri >= 16) {
+                vals.push(gone);
+                continue;
+            } else if (ri == 4) {
                 base = rsp;
             } else if (ri == 5) {
                 base = rbp;
             } else {
-                if (!current) continue;
+                if (!current) {
+                    vals.push(gone);
+                    continue;
+                }
                 if (regs == null) regs = try os_regs(d);
                 base = regs.!.r[ri];
             }
@@ -619,9 +647,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 else => continue,
             };
         }
-        const slot = local_address(d, base, l.offset, l.indirect) ?? continue;
-        const addr = if (ref) local_address(d, slot, 0, 0) ?? continue else slot;
-        vals.push(read_value(d, s, out, l.name, l.is_param, addr, ti, index));
+        const slot = local_address(d, base, l.offset, l.indirect);
+        const addr = if (ref and slot != null) local_address(d, slot, 0, 0) else slot;
+        vals.push(if (addr) |at| read_value(d, s, out, l.name, l.is_param, at, ti, index) else gone);
     }
     return vals.to_owned_slice();
 }

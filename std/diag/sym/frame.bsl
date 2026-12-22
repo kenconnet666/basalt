@@ -1,4 +1,5 @@
 // 调用栈里的一帧（符号读取的统一结果：PDB、DWARF 都给这个）
+import std.core.collections.{RawList};
 
 // 只存在于调试信息里。状态号的作用域是对应协程的恢复函数。
 
@@ -9,6 +10,25 @@ pub const Frame = struct {
     site: usize = 0, // 内联调用在调试记录中的偏移。0 表示包含它的实体函数。
     inlined: bool = false, // 这一层是内联进去的函数（它的位置在 file:line，它的调用者在下一帧）
 };
+
+// 编译器造的转接函数（给 C 的入口、*fn 的转接，selfhost/llvm/cabi.bsl 的 c_thunk）没有对应的源码：和它转接的函数在一起时去掉这一层，
+// 只剩它时留着名字。frames 从 first 起是同一个地址的各层
+pub fn drop_thunks(frames: *RawList(Frame), first: usize) void {
+    const mark = "[thunk] ";
+    var n = first;
+    for i in [first..frames.items.len) {
+        const f = frames.items[i];
+        if (f.func.starts_with(mark)) continue;
+        frames.items[n] = f;
+        n += 1;
+    }
+    if (n == first and frames.items.len > first) {
+        const only = &frames.items[first];
+        only.func = only.func[mark.len..];
+        n += 1;
+    }
+    frames.items = frames.items[0..n];
+}
 
 // 地址加带符号的字节偏移。调试记录可能来自损坏的文件，禁止回绕到地址空间另一端。
 pub fn offset_address(base: u64, delta: i64) ?u64 {

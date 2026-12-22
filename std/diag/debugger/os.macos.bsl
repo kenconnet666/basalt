@@ -302,6 +302,12 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     return stack.to_owned_slice();
 }
 
+// 通用寄存器此刻的值：只有当前帧的还在，外层帧里的已经被覆盖
+fn live_reg(d: *Debugger, code: u8, current: bool) ?u64 {
+    if (!current) return null;
+    return read_reg(d, code) catch null;
+}
+
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
@@ -309,11 +315,17 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     defer vals.deinit();
     for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
-        if (v.reg) |code| {
-            if (!current) continue;
-            const bits = read_reg(d, code) catch continue;
-            const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) ?? continue;
-            vals.push(value);
+        const gone = lost_value(s, v.name, v.is_param, ti, v.type_ref);
+        if (v.lost) {
+            vals.push(gone);
+        } else if (v.constant) |bits| {
+            vals.push(register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits));
+        } else if (v.halves) |two| {
+            const lo = live_reg(d, two[0], current);
+            const hi = live_reg(d, two[1], current);
+            vals.push(if (lo == null or hi == null) gone else register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, lo, hi));
+        } else if (v.reg) |code| {
+            vals.push(if (live_reg(d, code, current)) |bits| register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) else gone);
         } else {
             // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
             var base = rbp;
@@ -321,12 +333,14 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 if (reg == 31) {
                     base = rsp;
                 } else if (reg != 29) {
-                    if (!current) continue;
-                    base = read_reg(d, reg) catch continue;
+                    base = live_reg(d, reg, current) ?? {
+                        vals.push(gone);
+                        continue;
+                    };
                 }
             }
-            const addr = local_address(d, base, v.fbreg, v.indirect) ?? continue;
-            vals.push(read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref));
+            const addr = local_address(d, base, v.fbreg, v.indirect);
+            vals.push(if (addr) |at| read_value(d, s, out, v.name, v.is_param, at, ti, v.type_ref) else gone);
         }
     }
     return vals.to_owned_slice();

@@ -163,7 +163,7 @@ pub const builtins = [_]Doc{
     .{ .name = "store", .line = 777, .text = "`#store(ys[i..], v, .{ .nontemporal = true })` —— 非时序存储（`!nontemporal`，x86 上是 `movnt*`）：绕过缓存直接写，写了不马上读的大块用（上传到 GPU 的缓冲、大的清零）；用户 2026-12-11 同意" },
     .{ .name = "store_aligned", .line = 776, .text = "`#load_aligned` / `#store_aligned` —— 按向量的大小取 2 的幂对齐（debug 档查地址）" },
     .{ .name = "tag_name", .line = 1477, .text = "`#tag_name(v)` —— 枚举成员、联合标签的名字（`[]const u8`） —— `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`）" },
-    .{ .name = "tail", .line = 1274, .text = "Debug 档在首次返回错误时记录起点。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。" },
+    .{ .name = "tail", .line = 1274, .text = "首次返回错误时记录起点（各档都记，release 档也是：用户 2026-12-21 定）。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。" },
     .{ .name = "tan", .line = 790, .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算" },
     .{ .name = "transpose", .line = 830, .text = "`#transpose(m)` —— `shufflevector`" },
     .{ .name = "trap", .line = 1500, .text = "`#trap()` / `#breakpoint()` —— 立刻终止 / 停在调试器里 —— `llvm.trap` / `llvm.debugtrap`" },
