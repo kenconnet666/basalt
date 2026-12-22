@@ -760,9 +760,34 @@ pub const Cx = struct {
         return null;
     }
 
+    // 比较的一边：另一边是枚举的列、这边写 .名字 时，成员名对着枚举查；枚举写了 DbType（存成员的数值）的把数值也带上（b = 1），
+    // 是普通的列还是 JSON 里的字段（那里一直存名字）由 basalt-query 渲染时挑
+    fn side(self: *Cx, n: *ast.Node, other: *ast.Node) u32 {
+        if (n.data != .enum_lit) return self.ser(n);
+        const name = n.data.enum_lit;
+        const t = self.chain_type(other) ?? return self.ser(n);
+        if (t.data != .enum_) return self.ser(n);
+        const i = t.data.enum_.member_index(name) ?? {
+            self.fail(n.span, $"'{tname(self.b, t)}' has no member '{name}'");
+            return 0;
+        };
+        const w = self.b.x.c.w;
+        if (type_member(w, t, "DbType") == null) return self.ser(n);
+        if (method_of(w, t, "to_db") != null) {
+            self.bad(n.span, "this enum has its own to_db: write the member with its type (Status.name)");
+            return 0;
+        }
+        const v = t.data.enum_.members.items[i].value;
+        const digits = self.mk(.{ .int_lit = fmt.alloc_print(self.al(), $"{if (v < 0) -v else v}") });
+        return self.push_node("text", &.{
+            self.item("s", self.str(name)), self.item("b", self.int(1)),
+            self.item("n", if (v < 0) self.mk(.{ .unary = .{ .op = .minus, .operand = digits } }) else digits)
+        });
+    }
+
     pub fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
-        const a = self.ser(l);
-        const bb = self.ser(r);
+        const a = self.side(l, r);
+        const bb = self.side(r, l);
         return self.push_node("bin", &.{
             self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb))
         });

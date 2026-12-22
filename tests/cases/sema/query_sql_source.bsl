@@ -17,6 +17,22 @@ fn Src(E: type) type {
     };
 }
 
+const State = enum(i32) {
+    open = 1, done = 5,
+
+    pub const DbType = i32;
+};
+const Rank = enum {
+    low, high,
+
+    pub const DbType = i64;
+
+    pub fn to_db(self: Rank) i64 {
+        return if (self == .low) 10 else 20;
+    }
+};
+const Task = struct { id: i64, state: State, rank: Rank };
+
 fn helper(x: i64) i64 { // 体不止一句 return：不内联，照旧翻不了（体是一句 return 的会内联成 SQL）
     const y = x + 1;
     return y;
@@ -65,6 +81,12 @@ fn uses() void {
     // 标量子查询的 at(i)：i 是整数字面量（主查询的计划在编译期定）
     const j = people.select(|p| => .{ .k = (p.kids.order_by(|k| => k.id).select(|k| => k.name)).at(nth) }); // #error(S002): this can't be translated to SQL: at(i) takes an integer literal
     _ = j;
+    // 枚举的列和 .名字 比：成员名对着枚举查；自己写了 to_db 的不知道存成什么，要写全
+    const tasks = Src(Task){};
+    const n1 = tasks.where(|t| => t.state == .opne).select(|t| => t); // #error(S012): 'State' has no member 'opne'
+    const n2 = tasks.where(|t| => t.rank == .low).select(|t| => t); // #error(S002): this enum has its own to_db: write the member with its type
+    _ = n1;
+    _ = n2;
     _ = g;
     _ = a;
     _ = b;
