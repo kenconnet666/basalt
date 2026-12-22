@@ -23,6 +23,11 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
     const sg = signed_int(t);
     const api = e.api;
     const a0 = v[0].a;
+    if (ops.soft_bf16(e, a0.!)) { // 软 bf16：放宽到 f32 算完收回来（powi 的指数是整数，原样）
+        var w: [3]Val = undefined;
+        for x, i in v, [0..) { w[i] = if (ops.soft_bf16(e, x.a.!)) .{ .a = ops.widen_bf16(e, x.a.!) } else x; }
+        return .{ .a = ops.narrow_bf16(e, emit_numeric(e, op, input, w[0..v.len]).a.!, api.type_of(a0)) };
+    }
     switch (op) {
         .ctz, .clz, .pop_count => {
             const ty = api.type_of(a0);
@@ -672,13 +677,17 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
             const r = if (va.rows > 0) va.rows else 1;
             const k = if (va.rows > 0) va.len / va.rows else va.len;
             const cols = if (vb.rows > 0) vb.len / vb.rows else 1;
-            return .{ .a = mat_multiply(e, c.ty, v[0].a.!, v[1].a.!, r, k, cols, va.elem.data == .float) };
+            const ma = v[0].a.!;
+            const mb = v[1].a.!;
+            if (ops.soft_bf16(e, ma)) return .{ .a = ops.narrow_bf16(e, mat_multiply(e, ops.widen_bf16(e, ma), ops.widen_bf16(e, mb), r, k, cols, true), e.value_type(c.ty)) };
+            return .{ .a = mat_multiply(e, ma, mb, r, k, cols, va.elem.data == .float) };
         },
         else => {},
     }
     // #reduce_*：llvm.vector.reduce.*；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 #min：有 NaN 时取不是 NaN 的
     const et = c.args[0].data.vector.elem;
-    const a = v[0].a.!;
+    const soft = ops.soft_bf16(e, v[0].a.!);
+    const a = if (soft) ops.widen_bf16(e, v[0].a.!) else v[0].a.!;
     const vt = api.type_of(a);
     const fl = et.data == .float;
     const sg = signed_int(et);
@@ -687,7 +696,7 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
         const start = api.const_real(st, if (c.op == .reduce_add) -0.0 else 1.0);
         const r = e.call_intrinsic(if (c.op == .reduce_add) "llvm.vector.reduce.fadd" else "llvm.vector.reduce.fmul", &.{vt}, &.{ start, a });
         api.set_fast_math_flags(r, allow_reassoc);
-        return .{ .a = r };
+        return .{ .a = if (soft) ops.narrow_bf16(e, r, e.value_type(c.ty)) else r };
     }
     const name = switch (c.op) {
         .reduce_add => "llvm.vector.reduce.add",
@@ -698,7 +707,8 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
         .reduce_or => "llvm.vector.reduce.or",
         else => "llvm.vector.reduce.xor",
     };
-    return .{ .a = e.call_intrinsic(name, &.{vt}, &.{a}) };
+    const r = e.call_intrinsic(name, &.{vt}, &.{a});
+    return .{ .a = if (soft) ops.narrow_bf16(e, r, e.value_type(c.ty)) else r };
 }
 
 const allow_reassoc: u32 = 1; // LLVMFastMathAllowReassoc
@@ -844,9 +854,9 @@ fn iota(e: *Emitter, n: u32) *llvm.Value {
 // 矩阵乘（按列主序）：R × K 乘 K × C，结果的第 j 列 = Σ A 的第 k 列 × B[k, j]（广播），浮点用 fmuladd 累加、整数回绕。
 // 同 LLVM 的 LowerMatrixIntrinsics 的拆法（那个 pass 只在全局的 -enable-matrix 开着时进流水线，直接拆开 O0 / O2 一样）；
 // 向量当一列（C = 1）或一行（R = 1）；各列最后按分量拼起来（优化器折成 shufflevector）
-fn mat_multiply(e: *Emitter, rt: *Type, a: *llvm.Value, b: *llvm.Value, r: u32, k: u32, c: u32, fl: bool) *llvm.Value {
+fn mat_multiply(e: *Emitter, a: *llvm.Value, b: *llvm.Value, r: u32, k: u32, c: u32, fl: bool) *llvm.Value {
     const api = e.api;
-    var out = api.get_poison(e.value_type(rt));
+    var out = api.get_poison(api.vector_type(api.get_element_type(api.type_of(a)).!, r * c));
     for j in [0..c) {
         var acc: ?*llvm.Value = null;
         for q in [0..k) {

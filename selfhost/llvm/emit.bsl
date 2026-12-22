@@ -1442,8 +1442,9 @@ pub const Emitter = struct {
     // 软 bf16 的目标上 bf16 按 i16 读再换成 bfloat：直接读 bfloat 时 LLVM 把读和后面的扩展并成“从 bf16 扩展的读”，
     // ppc64le、s390x、mips64el 选不了指令（2026-12-18：export 的 __trunctfbf2 的转接函数从返回值的槽里读）
     pub fn ld(self: *Emitter, t: *llvm.Type, addr: *llvm.Value, al: u32) *llvm.Value {
-        const bf16 = self.api.get_type_kind(t) == .b_float and self.opts.platform.soft_bf16();
-        const l = self.api.build_load2(self.b, if (bf16) self.int_t(16) else t, addr, "");
+        const et = if (self.api.get_type_kind(t) == .vector) self.api.get_element_type(t).! else t;
+        const bf16 = self.api.get_type_kind(et) == .b_float and self.opts.platform.soft_bf16();
+        const l = self.api.build_load2(self.b, if (bf16) self.same_shape(t, self.int_t(16)) else t, addr, "");
         self.api.set_alignment(l, al);
         if (self.vol) self.api.set_volatile(l, 1);
         return if (bf16) self.api.build_bit_cast(self.b, l, t, "") else l;

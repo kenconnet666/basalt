@@ -286,6 +286,7 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         return api.build_gep2(e.b, e.mem_type(vt.data.pointer.elem), a, &idx, 1, "");
     }
     if (t.data == .float) {
+        if (soft_bf16(e, a)) return narrow_bf16(e, binop(e, op, vt, widen_bf16(e, a), widen_bf16(e, c), rhs_t, s), e.api.type_of(a));
         return e.fp(switch (op) {
             .add => api.build_f_add(e.b, a, c, ""),
             .sub => api.build_f_sub(e.b, a, c, ""),
@@ -381,7 +382,10 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
         .not, .bnot => return api.build_not(e.b, v, ""),
         .neg_wrap => return api.build_neg(e.b, v, ""),
         .neg => {
-            if (types.scalar_of(ty).data == .float) return e.fp(api.build_f_neg(e.b, v, ""));
+            if (types.scalar_of(ty).data == .float) {
+                if (soft_bf16(e, v)) return narrow_bf16(e, api.build_f_neg(e.b, widen_bf16(e, v), ""), e.api.type_of(v));
+                return e.fp(api.build_f_neg(e.b, v, ""));
+            }
             if (e.opts.checks) {
                 const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{ api.const_null(api.type_of(v)), v });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || => {
@@ -405,6 +409,7 @@ pub fn scalar_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *
             .gt => .ogt,
             .ge => .oge,
         };
+        if (soft_bf16(e, a)) return e.fp(e.api.build_f_cmp(e.b, p, widen_bf16(e, a), widen_bf16(e, d), ""));
         return e.fp(e.api.build_f_cmp(e.b, p, a, d, ""));
     }
     const it = types.int_repr(t);
@@ -463,67 +468,104 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
     return .{ .a = r };
 }
 
-// bf16 和 f32 的指数布局相同。先取舍入位的奇偶再加偏置，中点取偶。
-// NaN 单独保留符号和高位载荷，强制安静位，避免截成无穷。
 // 比 f32 宽的浮点按“向奇数舍入”变成 f32：不精确时先往 0 靠一格、再把最低位置 1。f32 比 bf16 多 16 位，
 // 接着 narrow_bf16 的就近舍入和一次舍入到 bf16 的结果一样（不会两次舍入出错）。NaN 原样（fptrunc 给的就是 NaN）
 fn to_f32_odd(e: *Emitter, x: *llvm.Value) *llvm.Value {
     const api = e.api;
-    const single = api.float_type_in_context(e.ctx);
     const wt = api.type_of(x);
+    const single = e.same_shape(wt, api.float_type_in_context(e.ctx));
+    const it = e.same_shape(wt, e.int_t(32));
     const f = api.build_fp_trunc(e.b, x, single, "");
     const back = api.build_fp_ext(e.b, f, wt, "");
     const inexact = api.build_f_cmp(e.b, .one, x, back, "");
     const over = api.build_f_cmp(e.b, .ogt, e.call_intrinsic("llvm.fabs", &.{wt}, &.{back}), e.call_intrinsic("llvm.fabs", &.{wt}, &.{x}), "");
-    const fb = api.build_bit_cast(e.b, f, e.int_t(32), "");
-    const toward0 = api.build_select(e.b, over, api.build_sub(e.b, fb, e.i32_const(1), ""), fb, "");
-    const odd = api.build_select(e.b, inexact, api.build_or(e.b, toward0, e.i32_const(1), ""), fb, "");
+    const fb = api.build_bit_cast(e.b, f, it, "");
+    const toward0 = api.build_select(e.b, over, api.build_sub(e.b, fb, e.const_like(it, 1), ""), fb, "");
+    const odd = api.build_select(e.b, inexact, api.build_or(e.b, toward0, e.const_like(it, 1), ""), fb, "");
     return api.build_bit_cast(e.b, odd, single, "");
 }
 
-fn narrow_bf16(e: *Emitter, operand: *llvm.Value, tt: *llvm.Type) Val {
+// 软 bf16 的目标（Target.soft_bf16）上，bf16（或它的向量）的运算、比较、数学内建都先放宽到 f32 再收回来：
+// 直接给 LLVM 的 bfloat 运算，有的后端选不了指令、有的去调没有的库函数。f32 的精度够（24 >= 2 * 8 + 2），四则、开方的两次舍入和一次的一样
+pub fn soft_bf16(e: *Emitter, v: *llvm.Value) bool {
+    if (!e.opts.platform.soft_bf16()) return false;
+    const t = e.api.type_of(v);
+    return e.api.get_type_kind(if (e.api.get_type_kind(t) == .vector) e.api.get_element_type(t).! else t) == .b_float;
+}
+
+// bf16 → f32 是精确的：位模式放到高 16 位
+pub fn widen_bf16(e: *Emitter, v: *llvm.Value) *llvm.Value {
     const api = e.api;
-    const bits = api.build_bit_cast(e.b, operand, e.int_t(32), "");
-    const high = api.build_l_shr(e.b, bits, e.i32_const(16), "");
-    const odd = api.build_and(e.b, high, e.i32_const(1), "");
-    const bias = api.build_add(e.b, odd, e.i32_const(0x7fff), "");
-    const rounded = api.build_l_shr(e.b, api.build_add(e.b, bits, bias, ""), e.i32_const(16), "");
-    const magnitude = api.build_and(e.b, bits, e.i32_const(0x7fffffff), "");
-    const nan = api.build_i_cmp(e.b, .ugt, magnitude, e.i32_const(0x7f800000), "");
-    const raw = api.build_select(e.b, nan, api.build_or(e.b, high, e.i32_const(0x40), ""), rounded, "");
-    return .{ .a = api.build_bit_cast(e.b, api.build_trunc(e.b, raw, e.int_t(16), ""), tt, "") };
+    const t = e.api.type_of(v);
+    const it = e.same_shape(t, e.int_t(32));
+    const bits = api.build_bit_cast(e.b, v, e.same_shape(t, e.int_t(16)), "");
+    const high = api.build_shl(e.b, api.build_z_ext(e.b, bits, it, ""), e.const_like(it, 16), "");
+    return api.build_bit_cast(e.b, high, e.same_shape(t, api.float_type_in_context(e.ctx)), "");
+}
+
+// 标量浮点变成 f64（#expect 打印、哈希这些收 f64 的运行时函数用）；比 f64 宽的舍入
+fn to_f64(e: *Emitter, v: *llvm.Value) *llvm.Value {
+    return e.api.build_fp_cast(e.b, if (soft_bf16(e, v)) widen_bf16(e, v) else v, e.api.double_type_in_context(e.ctx), "");
+}
+
+// f32 → bf16（tt 是 bf16 或它的向量）：指数布局相同，先取舍入位的奇偶再加偏置，中点取偶。
+// NaN 单独保留符号和高位载荷，强制安静位，避免截成无穷
+pub fn narrow_bf16(e: *Emitter, operand: *llvm.Value, tt: *llvm.Type) *llvm.Value {
+    const api = e.api;
+    const it = e.same_shape(tt, e.int_t(32));
+    const bits = api.build_bit_cast(e.b, operand, it, "");
+    const high = api.build_l_shr(e.b, bits, e.const_like(it, 16), "");
+    const odd = api.build_and(e.b, high, e.const_like(it, 1), "");
+    const bias = api.build_add(e.b, odd, e.const_like(it, 0x7fff), "");
+    const rounded = api.build_l_shr(e.b, api.build_add(e.b, bits, bias, ""), e.const_like(it, 16), "");
+    const magnitude = api.build_and(e.b, bits, e.const_like(it, 0x7fffffff), "");
+    const nan = api.build_i_cmp(e.b, .ugt, magnitude, e.const_like(it, 0x7f800000), "");
+    const raw = api.build_select(e.b, nan, api.build_or(e.b, high, e.const_like(it, 0x40), ""), rounded, "");
+    return api.build_bit_cast(e.b, api.build_trunc(e.b, raw, e.same_shape(tt, e.int_t(16)), ""), tt, "");
+}
+
+// 54 到 64 位的整数变成 f64 能精确表示的数，再舍入到更窄的浮点结果不变：装不进 53 位的，低 12 位只留“是不是零”（粘滞位）。
+// 更宽的整数原样（到 f64 就近舍入一次）
+fn sticky53(e: *Emitter, x: *llvm.Value, bits: u32, sg: bool) *llvm.Value {
+    if (bits <= 53 or bits > 64) return x;
+    const api = e.api;
+    const t = api.type_of(x);
+    const low = api.build_and(e.b, x, e.const_like(t, 0xfff), "");
+    const high = api.build_sub(e.b, x, low, "");
+    const sticky = api.build_select(e.b, api.build_i_cmp(e.b, .ne, low, api.const_null(t), ""), e.const_like(t, 0x800), api.const_null(t), "");
+    const kept = api.build_or(e.b, high, sticky, "");
+    // 有符号的装得下是 -2^52 ≤ x < 2^52：加 2^52 后当无符号数比
+    const moved = if (sg) api.build_add(e.b, x, e.const_like(t, 1 << 52), "") else x;
+    return api.build_select(e.b, api.build_i_cmp(e.b, .ult, moved, e.const_like(t, 1 << 53), ""), x, kept, "");
 }
 
 // 两条生成路径共用浮点转换规则。from 和 to 是元素类型，tt 保留向量形状。
 pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) Val {
     const api = e.api;
-    if (from.data == .int) return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") };
-    // 饱和转换将 NaN 映成零。SPIR-V 的着色器不能使用 OpenCL 的 SaturatedConversion。
-    if (to.data == .int) {
-        const sg = to.data.int.is_signed;
-        if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, v.a.!, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
-        return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
+    // bf16 收下来：比 f32 宽的（整数先变成 f64）向奇数舍入到 f32 再转——编译器运行时没有 __truncdfbf2 这类库函数，LLVM 的 fptrunc 会去调它
+    const soft = e.opts.platform.soft_bf16();
+    if (from.data == .int) {
+        const sg = from.data.int.is_signed;
+        if (to.data.float != .bf16) return .{ .a = if (sg) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") };
+        const wide = e.same_shape(tt, api.double_type_in_context(e.ctx));
+        const x = sticky53(e, v.a.!, from.data.int.bits, sg);
+        const single = to_f32_odd(e, if (sg) api.build_si_to_fp(e.b, x, wide, "") else api.build_ui_to_fp(e.b, x, wide, ""));
+        return .{ .a = if (soft) narrow_bf16(e, single, tt) else api.build_fp_trunc(e.b, single, tt, "") };
     }
-    // f64 / f80 / f128 → bf16：各平台都先向奇数舍入到 f32 再转（编译器运行时没有 __truncdfbf2 这类库函数，LLVM 的 fptrunc 会去调它）
-    if (to.data.float == .bf16 and from.data.float.bits() > 32 and api.get_type_kind(tt) != .vector) {
+    if (soft_bf16(e, v.a.!) and !(to.data == .float and to.data.float == .bf16)) { // bf16 出去：放宽到 f32 接着转
+        const wide = widen_bf16(e, v.a.!);
+        if (to.data == .int) return float_to_int(e, wide, to, tt);
+        const tb = to.data.float.bits();
+        return .{ .a = if (tb == 32) wide else if (tb > 32) api.build_fp_ext(e.b, wide, tt, "") else api.build_fp_trunc(e.b, wide, tt, "") };
+    }
+    if (to.data == .int) return float_to_int(e, v.a.!, to, tt);
+    if (to.data.float == .bf16 and from.data.float.bits() > 32) {
         const single = to_f32_odd(e, v.a.!);
-        if (e.opts.platform.soft_bf16()) return narrow_bf16(e, single, tt);
-        return .{ .a = api.build_fp_trunc(e.b, single, tt, "") };
+        return .{ .a = if (soft) narrow_bf16(e, single, tt) else api.build_fp_trunc(e.b, single, tt, "") };
     }
-    if (e.opts.platform.soft_bf16() and api.get_type_kind(tt) != .vector) {
-        const single = api.float_type_in_context(e.ctx);
-        if (to.data.float == .bf16 and (from.data.float == .f16 or from.data.float == .f32)) {
-            const wide = if (from.data.float == .f16) api.build_fp_ext(e.b, v.a, single, "") else v.a.!;
-            return narrow_bf16(e, wide, tt);
-        }
-        if (from.data.float == .bf16) {
-            const bits = api.build_bit_cast(e.b, v.a, e.int_t(16), "");
-            const high = api.build_shl(e.b, api.build_z_ext(e.b, bits, e.int_t(32), ""), e.i32_const(16), "");
-            const wide = api.build_bit_cast(e.b, high, single, "");
-            if (to.data.float == .f16) return .{ .a = api.build_fp_trunc(e.b, wide, tt, "") };
-            if (to.data.float == .f32) return .{ .a = wide };
-            return .{ .a = api.build_fp_ext(e.b, wide, tt, "") };
-        }
+    if (soft and to.data.float == .bf16 and from.data.float != .bf16) {
+        const single = e.same_shape(tt, api.float_type_in_context(e.ctx));
+        return .{ .a = narrow_bf16(e, if (from.data.float == .f16) api.build_fp_ext(e.b, v.a, single, "") else v.a.!, tt) };
     }
     if (from.data.float == to.data.float) return v; // 同一种浮点（distinct 和它底下的类型：f64 as Meters）：不用转
     const fb = from.data.float.bits();
@@ -534,6 +576,13 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
     const f = api.float_type_in_context(e.ctx);
     const mid = if (api.get_type_kind(tt) == .vector) api.vector_type(f, api.get_vector_size(tt)) else f;
     return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
+}
+
+// 饱和转换将 NaN 映成零。SPIR-V 的着色器不能使用 OpenCL 的 SaturatedConversion
+fn float_to_int(e: *Emitter, x: *llvm.Value, to: *Type, tt: *llvm.Type) Val {
+    const sg = to.data.int.is_signed;
+    if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, x, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
+    return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, e.api.type_of(x) }, &.{x}) };
 }
 
 // 按源整数的数学值检查。位模式相同的 i8(-1) 和 u8(255) 不能互认。
@@ -598,7 +647,7 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
             name = "bs_expect_f64";
             const dbl = api.double_type_in_context(e.ctx);
             ps.append_slice(&.{ dbl, p, dbl });
-            vs.append_slice(&.{ api.build_fp_cast(e.b, lhs.a, dbl, ""), op, api.build_fp_cast(e.b, rhs.a, dbl, "") });
+            vs.append_slice(&.{ to_f64(e, lhs.a.!), op, to_f64(e, rhs.a.!) });
         },
         .bool_, .ptr => {
             name = if (kind == .bool_) "bs_expect_bool" else "bs_expect_ptr";
@@ -701,7 +750,7 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
                 return hash_u64(e, api.build_xor(e.b, api.build_trunc(e.b, w, i64, ""), hi, ""));
             }
             const dbl = api.double_type_in_context(e.ctx);
-            if (api.type_of(v) != dbl) v = api.build_fp_ext(e.b, v, dbl, "");
+            v = to_f64(e, v);
             const zero = api.const_real(dbl, 0.0);
             v = api.build_select(e.b, api.build_f_cmp(e.b, .oeq, v, zero, ""), zero, v, ""); // -0.0 和 0.0 相等，哈希也要一样
             return hash_u64(e, api.build_bit_cast(e.b, v, i64, ""));
