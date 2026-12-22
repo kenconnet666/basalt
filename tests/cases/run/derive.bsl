@@ -48,7 +48,22 @@ fn yes(b: bool) void {
     io.print(if (b) " true" else " false");
 }
 
+// 切片的字段：一样长、逐个元素一样
+@derive(.eq, .hash)
+const Path = struct { points: []const Point, names: []const []const u8 = &.{} };
+
+fn paths() void {
+    const p = [_]Point{ .{ .x = 1, .y = 2 }, .{ .x = 3, .y = 4 } };
+    const q = [_]Point{ .{ .x = 1, .y = 2 }, .{ .x = 3, .y = 4 } };
+    const a = Path{ .points = &p, .names = &.{ "a", "bc" } };
+    if (a != Path{ .points = &q, .names = &.{ "a", "bc" } }) #panic("equal slices");
+    if (a == Path{ .points = q[0..1], .names = a.names } or a == Path{ .points = &q, .names = &.{ "ab", "c" } }) #panic("different slices");
+    if (a.hash() != (Path{ .points = &q, .names = &.{ "a", "bc" } }).hash()) #panic("same hash");
+    if (a.hash() == (Path{ .points = &q, .names = &.{ "ab", "c" } }).hash()) #panic("different hash");
+}
+
 pub fn main() void {
+    paths();
     const p = Point{ .x = 1, .y = 2 };
     const q = Point{ .x = 1, .y = 3 };
     io.print("eq:");

@@ -2,7 +2,7 @@
 # 用法：python tools/gen/ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
-# - 区间表（gcb / wb / lb / width / ccc / gc / script / bidi）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
+# - 区间表（gcb / wb / lb / width / ccc / gc / script / bidi / emoji）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
 # - 映射表（decomp / kdecomp / lower / upper / fold / bracket）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
@@ -306,6 +306,15 @@ def main():
     with open(os.path.join(OUT, 'script_names.bin'), 'wb') as f:
         f.write(''.join(name + chr(10) for name in names).encode())
 
+    # 表情（UTS #51）：1 是默认就按表情显示的（Emoji_Presentation），2 是能画成图的（Extended_Pictographic），可以都有
+    emoji = {}
+    for f in lines('emoji-data.txt'):
+        bit = {'Emoji_Presentation': 1, 'Extended_Pictographic': 2}.get(f[1])
+        if bit:
+            lo, hi = cp_range(f[0])
+            for c in range(lo, hi + 1):
+                emoji[c] = emoji.get(c, 0) | bit
+
     # 双向类别：没分配的码点按所在的区间有默认值（文件头 @missing 的那几行，后面的盖前面的），再盖上写明的
     bidi = {}
     with open(os.path.join(CACHE, 'DerivedBidiClass.txt'), encoding='utf-8') as f:
@@ -329,6 +338,7 @@ def main():
             bracket[cp] = [full(cp if f[2] == 'o' else other)[0], 1 if f[2] == 'o' else 0]
 
     n = {
+        'emoji.bin': write_ranges('emoji.bin', emoji),
         'bidi.bin': write_ranges('bidi.bin', bidi),
         'bracket.bin': write_map('bracket.bin', bracket),
         'gc.bin': write_ranges('gc.bin', gc),

@@ -10,7 +10,7 @@ const C = enum { a, b }; // #error(S025): applies to structs
 
 @derive(.eq)
 const D = struct {
-    xs: []i32, // #error(S002): @derive(.eq) can't handle field 'xs'
+    xs: [100]i32, // #error(S002): @derive(.eq) can't handle field 'xs'
     name: []const u8,
 };
 

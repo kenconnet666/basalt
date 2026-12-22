@@ -283,6 +283,13 @@ pub fn op_binary(
 
 // 只写了返回 bool 的 == / < 时推出别的比较：!= 是 !(==)，> 是 < 两边换，<= 是 !(两边换的 <)，>= 是 !(<)。
 // 两边换时先按从左到右存进临时变量（变量、常量本身不用存），求值顺序照旧
+// std.core.collections.slice 里的泛型函数（逐个元素的比较、哈希要循环，写在 std 里）；没读进来（没有 std）是 null
+pub fn slice_helper(b: *Body, name: []const u8, args: []const *hir.Expr, span: ast.Span) ?*hir.Expr {
+    const s = std_decl(b.x.c.w, "std.core.collections.slice", name) ?? return null;
+    const f = instantiate(b, s, args, span) ?? return null;
+    return call_op(b, f, args, span);
+}
+
 pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const tt = b.tt();
     const name = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
@@ -524,6 +531,11 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
                 else e;
         }
         return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
+    }
+    if (t.data == .slice) { // 一样长、逐个元素一样（字符串在上面）：元素比得了才行
+        const probe = mk(b, t.data.slice.elem, span, .undef);
+        if (value_eq(b, probe, probe, span) == null) return null;
+        return slice_helper(b, "eql", &.{ x, y }, span);
     }
     if (t.data == .optional and !t.is_optional_pointer()) { // 两边都没有值，或者都有而且一样
         const vx = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = x, .checked = false } });

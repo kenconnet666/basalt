@@ -12,6 +12,7 @@
 // #output: tailor あッ|た / あ|ッ|た | 안|녕 |세|계 / 안녕 |세계
 // #output: lines2 a!|b |$(12.35) |2,1234 |中|文|字。|「引」|x|——|y
 // #output: words2 étude|中|文|カタカナ|🇨🇳|🇺🇸|a_b
+// #output: emoji true false false true true true false
 import std.io;
 import std.core.mem;
 import std.core.text;
@@ -108,6 +109,10 @@ pub fn main() !void {
     const ko2 = breaks_with(hangul, .{ .keep_hangul = true });
     io.println($"tailor {kj1.text()} / {kj2.text()} | {ko1.text()} / {ko2.text()}");
     mem.free(a, t5);
+    io.print("emoji");
+    const shown = [_][]const u8{ "\u{1F600}", "\u{1F600}\u{FE0E}", "★", "❤\u{FE0F}", "✋\u{1F3FD}", "1\u{FE0F}\u{20E3}", "a" };
+    for c in shown { io.print($" {text.shows_as_emoji(c)}"); }
+    io.println("");
 }
 
 // 用 | 连起来的几段（定长的缓冲，够用例用）

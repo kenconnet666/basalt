@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include "decls_dep.h"
+#include "dep/decls_dep.h"
+#include "decls_more.h"
 
 #ifdef __cplusplus
 extern "C" {

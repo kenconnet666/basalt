@@ -7,7 +7,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{ArenaList, ArenaMap};
+import std.core.collections.{ArenaList, ArenaMap, RawList};
 import std.io;
 
 pub const Kind = enum { ident, number, string, character, punct };
@@ -404,17 +404,61 @@ pub fn run(arena: *mem.Arena, o: Options) !*Pre {
         const path = p.find_quoted(h, "./main.c") ?? return error.unsupported;
         try p.run_file(path, true);
     }
-    // 模块头文件：#include 进来的若是同一个文件（写法不同）也算
+    const own = ModuleFiles.init(al, p.files.items(), o.headers, o.flags);
     for path, i in p.files.items(), [0..) {
-        for h in o.headers {
-            const hs = slashes(al, h);
-            if (path == hs or path.ends_with(fmt.alloc_print(al, $"/{hs}"))) p.module.items()[i] = true;
-        }
+        if (own.has(path)) p.module.items()[i] = true;
     }
     return p;
 }
 
-fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
+// 哪些文件里的声明算这个模块的：模块写的头文件，和它带进来的、同一个文件夹里的（hb.h、SDL.h 这种只有一串 #include 的总头文件；自己定的）。
+// 只在包给的 -I 文件夹里找到的才带同一个文件夹的：系统的头文件（windows.h）带的太多，要哪个写哪个
+pub const ModuleFiles = struct {
+    headers: [][]const u8,
+    dirs: []const []const u8,
+
+    // files：读到的全部文件
+    pub fn init(
+        al: mem.Allocator, files: []const []const u8, headers: []const []const u8, flags: []const []const u8
+    ) ModuleFiles {
+        const hs = mem.alloc(al, []const u8, headers.len);
+        for h, i in headers, [0..) { hs[i] = slashes(al, h); }
+        var dirs: RawList([]const u8) = .{};
+        for f0 in files {
+            const f = slashes(al, f0);
+            const dir = dir_of(f);
+            if (!named(hs, f) or dirs.items.contains(dir)) continue;
+            for x in flags {
+                if (!x.starts_with("-I")) continue;
+                const root = slashes(al, x[2..]);
+                if (f.starts_with(root) and f.len > root.len and f[root.len] == '/') {
+                    dirs.push(al, dir);
+                    break;
+                }
+            }
+        }
+        return .{ .headers = hs, .dirs = dirs.to_owned_slice(al) };
+    }
+
+    // file 的斜杠是 /
+    pub fn has(self: *const ModuleFiles, file: []const u8) bool {
+        return named(self.headers, file) or self.dirs.contains(dir_of(file));
+    }
+
+    fn named(headers: []const []const u8, file: []const u8) bool {
+        for h in headers {
+            if (file == h) return true;
+            if (file.ends_with(h) and file[file.len - h.len - 1] == '/') return true;
+        }
+        return false;
+    }
+};
+
+fn dir_of(path: []const u8) []const u8 {
+    return path[0 .. path.last_index_of("/") ?? 0];
+}
+
+pub fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
     const out = mem.dupe(a, u8, s);
     for *ch in out {
         if (ch.* == '\\') ch.* = '/';

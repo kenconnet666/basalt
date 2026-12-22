@@ -1268,6 +1268,8 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
             .strip_prefix = k.strip
         });
         try #expect(want.failure == null);
+        if (k.header == "decls.h") // 同一个文件夹里带进来的算这个模块的，别的文件夹里的不算
+            try #expect(want.source.contains("fn more_count") and !want.source.contains("dep_open"));
         const got = import_module(&arena, .{
             .triple,
             .headers = &headers,

@@ -68,7 +68,7 @@ fn hosted(self: *Program) bool {
 
 // 源码里用到才读的：一次构建里每样至多读一次（Program.demanded 记着）
 pub const Demand = enum {
-    snapshots, assertions, contains, math_ops, hash, decimals, soft_f16, soft_f128, f80_f128, kf128, fuzz_input
+    snapshots, assertions, contains, slices, math_ops, hash, decimals, soft_f16, soft_f128, f80_f128, kf128, fuzz_input
 };
 
 pub fn demanded(self: *const Program, d: Demand) bool {
@@ -109,6 +109,8 @@ pub fn used_modules(self: *Program, i: usize) bool {
         },
         // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice
         .{ .demand = .contains, .when = has_std and needs.contains, .file = "text/str.bsl" },
+        // @derive(.eq / .hash) 的切片字段逐个元素比；不带子串查找（它要 fmt）
+        .{ .demand = .slices, .when = has_std and needs.slices, .file = "collections/slice.bsl" },
         .{ .demand = .math_ops, .when = has_std and needs.math_ops, .file = "math/operators.bsl" },
         // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出
         .{

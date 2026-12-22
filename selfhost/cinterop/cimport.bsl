@@ -22,6 +22,7 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList, Set};
 import basalt.syntax.lexer;
 import .clang;
+import .cpp.{ModuleFiles, slashes};
 
 const Cursor = clang.Cursor;
 const CType = clang.Type;
@@ -71,6 +72,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var heads = Heads{ .a, .api };
     api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
     out.headers_read = heads.list.to_owned_slice(a);
+    tr.own = ModuleFiles.init(a, out.headers_read, s.headers, s.flags);
     const top = children(a, api, api.get_translation_unit_cursor(tu));
     tr.scan_typedef_names(top);
     var macros: RawList([]const u8) = .{};
@@ -314,14 +316,6 @@ pub fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
     return out.to_owned_slice();
 }
 
-fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, s);
-    for *ch in out {
-        if (ch.* == '\\') ch.* = '/';
-    }
-    return out;
-}
-
 // 结构体的一个字段：basalt 里的名字、类型（翻不了是空）
 const RecField = struct { cur: Cursor, name: []const u8, ty: []const u8 };
 
@@ -333,6 +327,7 @@ const Tr = struct {
     a: mem.Allocator,
     api: *const clang.Api,
     s: Setup,
+    own: ModuleFiles = .{ .headers = &.{}, .dirs = &.{} }, // 哪些文件里的声明要翻
     out: RawList(u8) = .{},
     wrappers: RawList(u8) = .{},
     extern_fns: RawList(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
@@ -390,11 +385,7 @@ const Tr = struct {
         self.api.get_expansion_location(self.api.get_cursor_location(cur), &f, null, null, null);
         if (f == null) return false;
         const file = slashes(self.a, self.api.take(self.a, self.api.get_file_name(f)));
-        for h0 in self.s.headers {
-            const h = slashes(self.a, h0);
-            if (file == h or file.ends_with(fmt.alloc_print(self.a, $"/{h}"))) return true;
-        }
-        return false;
+        return self.own.has(file);
     }
 
     // basalt 这边的名字：去掉 strip_prefix（剩下的不是合法的名字时不去），撞上关键字时加 _

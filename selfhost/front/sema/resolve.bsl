@@ -790,6 +790,14 @@ pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
 
 // ---------------------------------------------------------------- 类型表达式
 
+// 指针、切片指着的，函数类型的参数和返回值，泛型的类型实参：只要类型对象，字段等外面的声明解析完再说。
+// const F = *fn (*S) void; 写在 const S = struct { f: F }; 前面也行（C 的头文件里到处是），不算自己依赖自己
+fn pointee(x: Ctx, n: ?*ast.Node) *Type {
+    x.c.w.shallow_args += 1;
+    defer x.c.w.shallow_args -= 1;
+    return resolve_type(x, n);
+}
+
 pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
     const n = n0 ?? return x.error_t();
     switch (n.data) {
@@ -886,7 +894,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 return x.tt().pointer(fn_sig(x, p.elem.data.fn_type), false, false, false); // *fn (A) R：C 的函数指针
             return x.tt()
                 .pointer_of(.{
-                    .elem = resolve_type(x, p.elem),
+                    .elem = pointee(x, p.elem),
                     .is_const = p.is_const,
                     .many = p.many,
                     .zero_end = p.zero_end,
@@ -910,7 +918,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             );
             return x.tt().closure(fn_sig(x, ft));
         },
-        .slice_type => |s| return x.tt().slice_z(resolve_type(x, s.elem), s.is_const, s.zero_end),
+        .slice_type => |s| return x.tt().slice_z(pointee(x, s.elem), s.is_const, s.zero_end),
         .array_type => |a| {
             const elem = resolve_type(x, a.elem);
             if (a.len.data == .ident and a.len.data.ident == "_") {
@@ -1102,8 +1110,8 @@ pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps = List(*Type).init(x.al());
     defer ps.deinit();
-    for p in ft.params { ps.push(resolve_type(x, p)); }
-    const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
+    for p in ft.params { ps.push(pointee(x, p)); }
+    const ret = if (ft.ret) |r| pointee(x, r) else x.tt().void_t;
     return x.tt().function(ps.items, ret);
 }
 
@@ -1384,9 +1392,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     for arg, i in args, [0..) {
         const p = v.params[i];
         if (is_type_kw(p.ty)) {
-            x.c.w.shallow_args += 1;
-            const t = resolve_type(x, arg);
-            x.c.w.shallow_args -= 1;
+            const t = pointee(x, arg);
             if (is_error(t)) return t;
             given.push(x.al(), .{ .ty = t });
             env.put(x.al(), p.name, .{ .ty = t });

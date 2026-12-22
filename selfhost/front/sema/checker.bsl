@@ -470,14 +470,14 @@ pub const World = struct {
     settling: bool = false, // 正在算排队的默认值
     type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
-    // 泛型的类型实参只要类型对象（实例按名字分）：解析实参时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
+    // 泛型的类型实参（实例按名字分）、指针指着的只要类型对象：解析它们时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
     guessing: bool = false, // LSP：在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错都丢掉）
     edits: u32 = 0, // 增量检查改过几次（update.bsl）
     borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查
     instancing: u32 = 0, // 正在解析第几层套着的泛型实例（type_instance；太深是泛型实例化自己没完）
-    shallow_args: u32 = 0, // 正在解析泛型的类型实参（大于 0 时 type_decl 只建对象）
+    shallow_args: u32 = 0, // 正在解析只要类型对象的（resolve.pointee；大于 0 时 type_decl 只建对象）
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 

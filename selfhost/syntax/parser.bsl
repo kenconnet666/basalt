@@ -662,6 +662,27 @@ const Parser = struct {
         return self.make(self.since(start), .{ .import_decl = d });
     }
 
+    // @derive(.eq / .hash) 的结构体有切片的字段：要逐个元素比、算哈希（std.core.collections.slice）；字节的切片按字符串比，不用
+    fn derives_slices(at: []Attr, value: *const Node) bool {
+        if (value.data != .container_type) return false;
+        var derives = false;
+        for x in at {
+            if (x.name != "derive") continue;
+            for a in x.args {
+                derives = derives or (a.data == .enum_lit and (a.data.enum_lit == "eq" or a.data.enum_lit == "hash"));
+            }
+        }
+        if (!derives) return false;
+        for f in value.data.container_type.fields {
+            var t = f.ty ?? continue;
+            while (t.data == .optional_type) t = t.data.optional_type;
+            if (t.data != .slice_type) continue;
+            const e = t.data.slice_type.elem;
+            if (e.data != .ident or e.data.ident != "u8") return true;
+        }
+        return false;
+    }
+
     fn var_decl(self: *Parser, start: usize, is_pub: bool, at: []Attr, top: bool) ?*Node {
         const is_threadlocal = self.accept(.kw_threadlocal);
         const is_const = self.cur() == .kw_const;
@@ -691,6 +712,7 @@ const Parser = struct {
         d.attrs = at;
         if (self.accept(.colon)) d.ty = self.declared_type();
         if (self.accept(.eq)) d.value = self.expr(0);
+        if (d.value) |v| self.needs.slices = self.needs.slices or derives_slices(at, v);
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .var_decl = d });
     }

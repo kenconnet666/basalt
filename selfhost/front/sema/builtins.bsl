@@ -997,6 +997,10 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
             .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } })
         } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
+    if (t.data == .slice) { // 长度和逐个元素的混在一起
+        if (hash_of(b, mk(b, t.data.slice.elem, span, .undef), span, new_block(b, span)) == null) return null;
+        return slice_helper(b, "hash", &.{x}, span);
+    }
     if (t.data == .optional and !t.is_optional_pointer()) { // 没有值的是 0；值的哈希只在有值时算
         const o = hoist(b, x, pre, "__hash_opt");
         const v = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = o, .checked = false } });

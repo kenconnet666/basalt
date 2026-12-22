@@ -158,6 +158,7 @@ const fold_table = #embed_file("ucd/fold.bin");
 const gc_table = #embed_file("ucd/gc.bin");
 const script_table_bin = #embed_file("ucd/script.bin");
 const script_names = #embed_file("ucd/script_names.bin");
+const emoji_table = #embed_file("ucd/emoji.bin");
 const bidi_table = #embed_file("ucd/bidi.bin");
 const bracket_table = #embed_file("ucd/bracket.bin");
 
@@ -407,6 +408,22 @@ pub fn count_graphemes(s: []const u8) usize {
     var n: usize = 0;
     while (g.next()) |_| n += 1;
     return n;
+}
+
+// 一个字素按彩色的表情显示，还是按普通文字（UTS #51）：U+FE0F / U+FE0E 说了算；没写的看基字符默认哪种，
+// 带肤色、用 ZWJ 连起来的、键帽都是表情
+pub fn shows_as_emoji(cluster: []const u8) bool {
+    if (cluster.len < 2) return false; // ASCII 的一个字
+    if (cluster.contains("\u{FE0F}")) return true;
+    if (cluster.contains("\u{FE0E}")) return false;
+    const base = decode(cluster);
+    const kind = range_value(emoji_table, base.cp);
+    if (kind & 1 != 0) return true;
+    if (kind & 2 != 0) {
+        var it = chars(cluster[base.len..]);
+        while (it.next()) |cp| if (cp == 0x200D or cp in [0x1F3FB..0x1F3FF]) return true;
+    }
+    return cluster.ends_with("\u{20E3}");
 }
 
 // ---------------------------------------------------------------- 词（UAX #29 的词边界）

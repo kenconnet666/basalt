@@ -83,6 +83,13 @@ pub fn eql(xs: []const $T, ys: []const T) bool {
     return true;
 }
 
+// 长度和每个元素的 #hash 混在一起（@derive(.hash) 的切片字段用它；字节的切片 #hash(s) 直接按字节算，更快）
+pub fn hash(xs: []const $T) u64 {
+    var h = #hash(xs.len);
+    for x in xs { h = #hash(.{ h, #hash(x) }); }
+    return h;
+}
+
 pub fn reverse(xs: []$T) void {
     if (xs.len < 2) return;
     var i: usize = 0;

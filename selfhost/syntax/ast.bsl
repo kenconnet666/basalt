@@ -331,6 +331,7 @@ pub const ModuleNeeds = struct {
     half_float: bool = false, // 类型或表达式中的 f16，按目标引入转换函数
     math_ops: bool = false,
     contains: bool = false,
+    slices: bool = false, // @derive(.eq / .hash) 的结构体有切片的字段
     hash: bool = false, // #hash 或 @derive(.hash)
     fuzz_input: bool = false, // fuzz 块
     test_assertions: bool = false, // test、bench、fuzz 块或 test fn 里的断言

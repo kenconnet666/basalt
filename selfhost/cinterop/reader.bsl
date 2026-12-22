@@ -110,7 +110,7 @@ fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
 
 // ------------------------------------------------------------ 缓存
 
-const magic = "basalt cimport 1\n";
+const magic = "basalt cimport 2\n";
 
 // 条目的文件名：请求、目标、工具链、编译器的 Blake3（前 16 字节）
 fn entry_path(a: mem.Allocator, r: *const Reader, req: load.CRequest, flags: []const []const u8) []const u8 {
