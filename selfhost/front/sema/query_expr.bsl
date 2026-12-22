@@ -970,7 +970,8 @@ pub const Cx = struct {
             const gj = group_join_of(f.base);
             const fbase = gj ?? f.base;
             if (f.name == "any" or f.name == "count" or is_all or rel_agg) {
-                const from = self.sub_owner(fbase) ?? return null;
+                const flt = only_where(fbase); // 先筛再聚合：db.from(Post).where(|p| => p.user_id == u.id).sum(|p| => p.score)
+                const from = self.sub_owner(agg_source(fbase)) ?? return null;
                 const target = from.target; // LSP：lambda 参数的类型
                 if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
                     index_builtin(self.b.x.c, self.b.at(f.name_span), if (f.name == "any") "any(|x| => condition): there is a related row that matches (EXISTS)" else "count(): how many related rows (a subquery)", .method, self.b.at(f.name_span));
@@ -978,6 +979,18 @@ pub const Cx = struct {
                 const owner = from.node;
                 const vi = self.vars.items.len;
                 var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
+                var filter: u32 = 0; // 前面 where 的条件，同上
+                if (flt) |q| {
+                    const v = q.clauses[0];
+                    self.vars.push(self.al(), v.name);
+                    self.lambda_vars.push(self.al(), .{ .name = v.name, .span = v.name_span, .ty = target });
+                    self.note_params(q);
+                    var all = q.clauses[1].expr.!;
+                    for x in q.clauses[2..] { all = self.mk(.{ .binary = .{ .op = .kw_and, .op_span = self.synth(), .lhs = all, .rhs = x.expr.! } }); }
+                    filter = self.ser(all) + 1;
+                    _ = self.lambda_vars.pop();
+                    self.vars.items = self.vars.items[0..vi];
+                }
                 if (c.args.len == 1 or rel_agg) { // join_text 的第二个参数是分隔符
                     const lam = switch (c.args[0].data) {
                         .lambda => |l| l,
@@ -1004,14 +1017,16 @@ pub const Cx = struct {
                     self.vars.push(self.al(), "");
                 }
                 self.vars.items = self.vars.items[0..vi];
+                var items = RawList(ast.InitItem){};
+                defer items.deinit(self.al());
+                items.append_slice(self.al(), &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(from.rel)), self.item("b", self.int(cond)) });
+                if (filter != 0) items.push(self.al(), self.item("w", self.int(filter))); // w、g 用到才带（自己定义 Node 的数据源可以没有这两个字段）
+                if (gj != null) items.push(self.al(), self.item("g", self.int(1)));
                 if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
-                    const sep = if (f.name == "join_text") c.args[1].data.string_lit else "";
-                    if (gj != null) return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(from.rel)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)), self.item("g", self.int(1)) });
-                    return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(from.rel)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)) });
+                    items.append_slice(self.al(), &.{ self.item("func", self.enum_of(f.name)), self.item("s2", self.str(if (f.name == "join_text") c.args[1].data.string_lit else "")) });
+                    return self.push_node("rel_agg", items.items);
                 }
-                const kind = if (f.name == "count") "count" else "exists";
-                const sub = if (gj != null) self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(from.rel)), self.item("b", self.int(cond)), self.item("g", self.int(1)) }) // 只在写了 group_join() 时带 g（自己定义 Node 的数据源可以没有这个字段）
-                    else self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(from.rel)), self.item("b", self.int(cond)) });
+                const sub = self.push_node(if (f.name == "count") "count" else "exists", items.items);
                 return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
             }
         }
@@ -1060,7 +1075,23 @@ pub fn free_agg(cx: *Cx, c: ast.Call) bool {
     if (c.callee.data != .field) return false;
     const f = c.callee.data.field;
     if (f.name != "any" and f.name != "count" and f.name != "all" and !is_rel_agg(c)) return false;
-    return cx.free_source(f.base) != null;
+    return cx.free_source(agg_source(f.base)) != null;
+}
+
+// 源.where(…).where(…)（lambda 里的已经改写成查询）：只有条件时给这条查询
+fn only_where(n: *ast.Node) ?*const ast.Query {
+    if (n.data != .query) return null;
+    const q = n.data.query;
+    if (q.clauses.len < 2) return null;
+    for c in q.clauses[1..] { if (c.kind != .where) return null; }
+    const sel = q.select ?? return q;
+    return if (sel.data == .ident and sel.data.ident == q.clauses[0].name) q else null;
+}
+
+// 聚合读的是哪个源：越过前面的 where
+pub fn agg_source(n: *ast.Node) *ast.Node {
+    const q = only_where(n) ?? return n;
+    return q.clauses[0].expr ?? n;
 }
 
 pub fn is_date_type(t: *Type) bool {

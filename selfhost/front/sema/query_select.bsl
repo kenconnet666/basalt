@@ -211,11 +211,11 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             }
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
-            const fb = group_join_of(f.base) ?? f.base; // u.posts.group_join().count()：换法同 u.posts.count()
+            const fb = agg_source(group_join_of(f.base) ?? f.base); // u.posts.group_join().count()：换法同 u.posts.count()
             if (free_agg(cx, c)) { // posts.count(|p| => p.user_id == u.id)：别的源上的子查询，聚合的类型从那个源推
                 if (f.name == "count" or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
                 if (f.name == "any" or f.name == "all") return cx.mk(.{ .bool_lit = false });
-                return cx.call(cx.field(f.base, fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
+                return cx.call(cx.field(agg_source(f.base), fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
             }
             if (fb.data != .field) return v;
             const rel = fb.data.field;

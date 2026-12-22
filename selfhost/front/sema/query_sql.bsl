@@ -129,7 +129,7 @@ const Plan = struct {
         self.body = sel;
         switch (sel.data) {
             .ident => |nm| {
-                if (nm != self.q.clauses[0].name) self.select.push(al, cx.ser(sel)); // select u：全部的列（空），别的变量不支持
+                if (nm != self.q.clauses[0].name) flat_select(cx, sel, &self.select); // select u：全部的列（空）；连进来的那个（select(|t, b| => b)）展开成它的每一列
             },
             .anon_init => |its| {
                 var items = RawList(ast.InitItem){};
