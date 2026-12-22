@@ -1564,6 +1564,12 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
     const base = field_base(b, n, f);
+    if (base.ty.data == .meta) { // 值是类型：f.type.name（for f in #fields(T) 的字段的类型）
+        const t = resolve_type(b.ctx(), f.base);
+        if (is_err(t)) return error_expr(b, n.span);
+        if (probe) probe_type(b.x.c, t, true);
+        return type_member_value(b, t, name, n.span, f.name_span, expected);
+    }
     if (probe) probe_type(b.x.c, base.ty, false);
     return member_of(b, base, name, n.span, f.name_span);
 }

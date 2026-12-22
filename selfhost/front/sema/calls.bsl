@@ -27,7 +27,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来
     if (c.callee.data == .field) {
         const nm = c.callee.data.field.name;
-        const made = if (is_clause_method(nm) or is_runtime_modifier(nm)) chain_to_query(b, n) else null;
+        const made = if (is_clause_method(nm) or is_runtime_modifier(nm)) chain_to_query(b, n) else if (nm == "count") rewrites(b).get(n) else null; // count：分组里带条件的（note_rows）
         if (made) |m| {
             return switch (m.data) {
                 .query => |q| query_value(b, m, q),
@@ -105,24 +105,13 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const func = s.func ?? return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
             }
-            if (as_type_name(b.ctx(), f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
-                if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
-                if (t.named()) |nd| {
-                    if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
-                }
-                const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
-                if (func == null) {
-                    if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
-                    code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
-                    return call_failed(b, n, c);
-                }
-                return call_direct(b, n, func, null, c);
-            }
+            if (as_type_name(b.ctx(), f.base)) |t| return static_call(b, n, t, f, c);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) {
                 code_index.index_guessed_member(b, f.name_span, base.ty, f.name, .method);
                 return call_failed(b, n, c);
             }
+            if (base.ty.data == .meta) return static_call(b, n, resolve_type(b.ctx(), f.base), f, c); // f.type.make(…)：值是类型
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
             if (base.ty.data == .pointer and !base.ty.data.pointer.many and base.ty.data.pointer.elem.data == .interface_) {
                 const iv = base.ty.data.pointer.elem;
@@ -257,6 +246,21 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
         if (s.kind == .fn_ and s.is_pub) return s;
     }
     return null;
+}
+
+// 类型上的函数 Vec2.len(…)：self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
+fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
+    if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
+    if (t.named()) |nd| {
+        if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
+    }
+    const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
+    if (func == null) {
+        if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
+        code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
+        return call_failed(b, n, c);
+    }
+    return call_direct(b, n, func, null, c);
 }
 
 // recv.name(args…)：按名字调方法（self 自动取地址同 x.f()），给 for 的迭代器、查询用；没有这个方法报 S012、给 null
@@ -580,6 +584,8 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
         if (want) |t| {
             checked[i] = check(b, a, t);
+        } else if (a.data == .lambda and p.ty.!.data == .infer_type and lambda_types(b, a) != null) {
+            checked[i] = check(b, a, null); // f: $F，参数的类型都写了的 lambda
         } else if ((a.data != .anon_init or p.ty.!.data == .infer_type) and (a.data != .enum_lit or p.ty.!.data == .infer_type) and a.data != .null_lit and a.data != .lambda) {
             const e = check(b, a, null); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体），.名字 是枚举字面量
             checked[i] = e;
@@ -726,6 +732,36 @@ fn empty_stmt(s: *const hir.Stmt) bool {
         .if_ => |i| return i.otherwise == null and i.cond.data == .bool_ and i.cond.data.bool_ and empty_stmt(i.then),
         else => return false,
     }
+}
+
+// 记下 lambda 的参数是什么类型（编译器造的、查询里分组聚合的 lambda）
+pub fn know_lambda(b: *Body, n: *ast.Node, params: []const *Type) void {
+    top_body(b).lambda_params.put(b.al(), n, params);
+}
+
+fn top_body(b: *Body) *Body {
+    var top = b;
+    while (top.parent) |p| top = p;
+    return top;
+}
+
+// lambda 自己带着的参数类型：都写了（|x: i32, y: i32|）或者编译器知道；有一个没有就是 null
+fn lambda_types(b: *Body, n: *ast.Node) ?[]const *Type {
+    if (top_body(b).lambda_params.get(n)) |ts| return ts;
+    const params = n.data.lambda.params;
+    for p in params { if (p.ty == null) return null; }
+    const out = mem.alloc(b.al(), *Type, params.len);
+    for p, i in params, [0..) { out[i] = resolve_type(b.ctx(), p.ty); }
+    return out;
+}
+
+// 外面没给函数类型、参数的类型都知道的 lambda：结果的类型从体来（只对表达式体的，同 Fn(T) $R）
+fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
+    const body = lam.body ?? return null;
+    if (body.data == .block) return null;
+    const ps = lambda_types(b, n) ?? return null;
+    const ret = lambda_body_type(b, lam, ps) ?? return null;
+    return b.tt().closure(b.tt().function(ps, ret));
 }
 
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
@@ -1055,9 +1091,9 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
 
 // boxed：#fn_box 列出来的局部变量——上下文按值放它们（类型交给 box_ctx），结果的 make_closure 不带上下文，由 #fn_box 接上
 fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed: ?[]const *hir.Local, box_ctx: ?**Type) *hir.Expr {
-    const found_expected = expected0;
+    const found_expected = expected0 ?? own_lambda_type(b, n, lam);
     if (found_expected == null) {
-        rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
+        rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R'), or give every parameter one ('|x: i32| => x + 1')");
         return lambda_untyped(b, n, lam);
     }
     var expected = found_expected;
@@ -1078,6 +1114,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         return lambda_untyped(b, n, lam);
     }
     const want = s.data.function;
+    const in_query = top_body(b).lambda_params.contains(n); // 查询里收全部范围变量的 lambda：没全用上不报
     if (lam.params.len != want.params.len) {
         const plural = if (lam.params.len == 1) "" else "s";
         rep(b, "S010", n.span, $"this lambda takes {lam.params.len} parameter{plural}, but here it must take {want.params.len}");
@@ -1129,7 +1166,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         if (cap.by_ref) rep(b, "S005", cap.span, $"a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')");
         const l = mem.create(b.al(), hir.Local);
         const pname = if (cap.destructure) fmt.alloc_print(b.al(), $"__arg{i}") else cap.name;
-        l.* = .{ .name = pname, .ty = t, .span = b.at(cap.span), .is_param = true, .hidden = cap.destructure, .param_index = ps.items.len as u32, .used = cap.quiet };
+        l.* = .{ .name = pname, .ty = t, .span = b.at(cap.span), .is_param = true, .hidden = cap.destructure, .param_index = ps.items.len as u32, .used = cap.quiet or in_query };
         if (cap.destructure) {
             patterns.push(.{ .cap, .local = l }); // |.{ .x, .y }|：体的开头拆
         } else if (cap.name != "_") {

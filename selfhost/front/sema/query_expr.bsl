@@ -35,6 +35,7 @@ pub const Cx = struct {
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
+    group_rows: []const *Type = &.{}, // 分组前各个范围变量在 lambda 里的类型（可空的源是 ?实体）
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group_by 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     group_fields: RawList([]const u8) = .{}, // 多列的键（group p by .{ .a = …, .b = … }）：各列的名字（g.key.a 按它找第几列）
@@ -867,6 +868,12 @@ pub const Cx = struct {
         return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)), self.item("n", self.int(self.leaf_kind(n))) });
     }
 
+    // x in 数组：参数要的是切片，换成 数组[0..]
+    fn whole_list(self: *Cx, set: *ast.Node) *ast.Node {
+        if (check(self.b, set, null).ty.data != .array) return set;
+        return self.mk(.{ .slice = .{ .base = set, .lo = self.mk(.{ .int_lit = "0" }), .hi = null } });
+    }
+
     // x in [lo..hi)：区间翻成比较；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开；x in 子查询
     pub fn in_expr(self: *Cx, x: ast.InExpr) u32 {
         const v = self.ser(x.value);
@@ -893,7 +900,7 @@ pub const Cx = struct {
                 self.bad(x.set.span, "on a SQL source 'in' takes a range or a list of values from outside the query (x in ids)");
                 return 0;
             }
-            return self.push_node("in_many", &.{ self.item("a", self.int(v)), self.item("b", self.int(self.ser(x.set))), self.item("n", self.int(if (x.negated) 1 else 0)) });
+            return self.push_node("in_many", &.{ self.item("a", self.int(v)), self.item("b", self.int(self.ser(self.whole_list(x.set)))), self.item("n", self.int(if (x.negated) 1 else 0)) });
         }
         return if (x.negated) self.push_node("not", &.{self.item("a", self.int(cond))}) else cond;
     }
@@ -953,6 +960,19 @@ pub const Cx = struct {
         return null;
     }
 
+    // 连接以后分组的聚合 g.sum(|o, b| => …)：GroupRows 上的 f 是 $F，lambda 的参数类型由这里给；带条件的 count 是它的 count_if
+    pub fn note_rows(self: *Cx, n: *ast.Node, c: ast.Call) void {
+        if (self.group_rows.len < 2 or c.args.len == 0 or c.args[0].data != .lambda) return;
+        know_lambda(self.b, c.args[0], self.group_rows);
+        if (c.callee.data.field.name != "count" or rewrites(self.b).contains(n)) return;
+        const callee = mem.create(self.al(), ast.Node);
+        callee.* = c.callee.*;
+        callee.data.field.name = "count_if";
+        const made = mem.create(self.al(), ast.Node);
+        made.* = .{ .span = n.span, .data = .{ .call = .{ .callee, .args = c.args } } };
+        rewrites(self.b).put(self.al(), n, made);
+    }
+
     // g.count() / g.sum(|x| => e) / min / max / avg：group_by 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
     pub fn group_agg(self: *Cx, n: *ast.Node, c: ast.Call) u32 {
         const m = c.callee.data.field.name;
@@ -965,6 +985,7 @@ pub const Cx = struct {
         if (((m == "sum" or m == "min" or m == "max" or m == "avg" or m == "count_distinct") and c.args.len == 1 and c.args[0].data == .lambda) or joins or counts_if) {
             const lam = c.args[0].data.lambda;
             if (lam.params.len == self.group_vars and lam.body != null) {
+                self.note_rows(n, c);
                 const mark = self.extra.items.len;
                 for p, pi in lam.params, [0..) {
                     self.extra.push(self.al(), .{ .name = p.pattern.name, .idx = pi });

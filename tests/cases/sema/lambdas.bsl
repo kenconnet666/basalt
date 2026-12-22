@@ -23,6 +23,10 @@ fn uses() void {
     _ = apply(|| => 1, 0); // #error(S010): this lambda takes 0 parameters, but here it must take 1
     const k: i32 = 2;
     const loose = |x| => x; // #error(S006): a lambda needs to know its function type here
+    const half = |x: i32, y| => x; // #error(S006): or give every parameter one
+    const typed = |x: i32, y: u8| => x + y as i32 + k; // 参数的类型都写了：结果的类型从体来
+    const kept: Fn(i32, u8) i32 = typed;
+    _ = kept(1, "a"); // #error(S002): expected u8
     _ = apply_ptr(|x| => x * k, 1); // #error(S002): it can't use 'k'
     _ = apply(|x, y| => x + y, 1); // #error(S010): this lambda takes 2 parameters, but here it must take 1
     _ = apply(|x: u8| => x, 1); // #error(S002): this parameter is i32 here, not u8
@@ -31,6 +35,7 @@ fn uses() void {
     _ = twice(|g| => g(k)); // 抓外层的 k：行
     _ = twice(|g| => apply(|v| => v + k, g(1))); // lambda 里的 lambda 抓最外层的 k：行
     _ = loose;
+    _ = half;
 }
 
 // 带捕获的 lambda 返回出去、存到这一帧外面（上下文在栈上）：要 #fn_box

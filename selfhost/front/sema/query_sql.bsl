@@ -21,6 +21,8 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
     return type_member(b.x.c.w, t, "Entity") != null and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
+const max_joins = 9; // 加上 from 的一共十张表（ORM 按它定长：query/run/source.bsl 的 max_tables）
+
 // 一条查询：按写的先后收下各子句（clause），再是 select，最后拼成 源.run_query(树, &参数们, |u| => 选的值) 的调用（call）
 const Plan = struct {
     cx: Cx,
@@ -119,6 +121,7 @@ const Plan = struct {
         cx.group_name = c.name;
         cx.group_decl = c.name_span;
         cx.group_vars = cx.vars.items.len;
+        cx.group_rows = self.row_types();
         cx.vars.items = cx.vars.items[0..1];
         cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
     }
@@ -186,6 +189,17 @@ const Plan = struct {
         return cx.anon(items.to_owned_slice(al));
     }
 
+    // 各个范围变量在 lambda 里的类型：源的实体，可空的源是 ?实体
+    fn row_types(self: *Plan) []const *Type {
+        const cx = &self.cx;
+        const out = mem.alloc(cx.al(), *Type, self.nullable.items.len);
+        for *t, i in out, [0..) {
+            const e = (if (i == 0) cx.entity else cx.join_entities.items[i - 1]) ?? cx.b.tt().error_t;
+            t.* = if (self.nullable.items[i] and e.data != .optional) cx.b.tt().optional(e) else e;
+        }
+        return out;
+    }
+
     // |各个范围变量| => 体：结果的类型从它来（select u 就是实体自己）
     fn lambda(self: *Plan, names: []const []const u8, body: *ast.Node) *ast.Node {
         const cx = &self.cx;
@@ -195,11 +209,13 @@ const Plan = struct {
             cap.* = .{ .name, .span = cx.decl_span(name) ?? (if (i == 0) self.q.clauses[0].name_span else cx.span), .quiet = true }; // 只用在 on / group 里也算用了
             params[i] = .{ .pattern = cap };
         }
-        return cx.mk(.{ .lambda = .{ .params, .body } });
+        const n = cx.mk(.{ .lambda = .{ .params, .body } });
+        if (names.len > 1) know_lambda(cx.b, n, self.row_types()); // 几张表的：run_join 的 f 是 $F，参数的类型由这里给
+        return n;
     }
 
-    // 源.run_query(树, &参数们, |u| => 值)；有连接时 run_join / run_join3 多收连接的源；
-    // 分组：源.grouped_by(|o| => 键).run_query(…)（有连接：源.group_join(连接的源, |o, b| => 键)），select 的 lambda 的参数是 GroupView（g.key、g.count() 的类型从它来）
+    // 源.run_query(树, &参数们, |u| => 值)；有连接时是 run_join(树, &参数们, .{ 连接的源… }, |u, o| => 值)；
+    // 分组：源.grouped_by(|o| => 键).run_query(…)（有连接：源.group_join(.{ 连接的源… }, |o, b| => 键)），select 的 lambda 的参数是 GroupView（g.key、g.count() 的类型从它来）
     fn call(self: *Plan) ?*ast.Node {
         const cx = &self.cx;
         const al = cx.al();
@@ -208,8 +224,8 @@ const Plan = struct {
             if (self.nullable.items[i]) mark_opt(body, name);
         }
         const srcs = cx.join_srcs.items;
-        if (srcs.len > 2) {
-            self.bad(cx.span, $"a query on a SQL source joins at most two other sources so far");
+        if (srcs.len > max_joins) {
+            self.bad(cx.span, $"a query on a SQL source joins at most {max_joins} other sources");
             return null;
         }
         var args = RawList(*ast.Node){};
@@ -218,19 +234,18 @@ const Plan = struct {
         for p, i in cx.params.items, [0..) { params[i] = cx.item("", p); }
         args.push(al, cx.addr(cx.anon(params)));
         var recv = self.source_arg(cx.src, 0);
-        const joined = mem.alloc(al, *ast.Node, srcs.len);
-        for x, i in srcs, [0..) { joined[i] = self.source_arg(x, i + 1); }
+        const joined = mem.alloc(al, ast.InitItem, srcs.len); // 连进来的源：一个元组 .{ b, c }
+        for x, i in srcs, [0..) { joined[i] = cx.item("", self.source_arg(x, i + 1)); }
         var method: []const u8 = "run_query";
         if (self.group) |g| {
-            if (srcs.len > 1) self.bad(cx.span, $"a grouped query on a SQL source takes at most one join");
             if (cx.subs.items.len != 0) self.bad(cx.span, $"'in' a subquery isn't supported in a grouped query on a SQL source yet");
             if (cx.frees.items.len != 0) self.bad(cx.span, $"a subquery over another source isn't supported in a grouped query on a SQL source yet");
             if (cx.failed) return null;
             const key = self.lambda(g.vars, g.key);
-            recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key})) else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ joined[0], key }));
+            recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key})) else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ cx.anon(joined), key }));
         } else if (srcs.len != 0) {
-            method = if (srcs.len == 1) "run_join" else "run_join3";
-            args.append_slice(al, joined);
+            method = "run_join";
+            args.push(al, cx.anon(joined));
         }
         args.push(al, self.lambda(cx.vars.items, body));
         if (cx.subs.items.len != 0 or cx.frees.items.len != 0) { // x in 子查询：子查询的计划当最后一个参数（as_sub：编译期的计划和它自己的参数）

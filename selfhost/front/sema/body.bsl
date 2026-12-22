@@ -97,6 +97,7 @@ pub const Body = struct {
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
+    lambda_params: HashMap(*ast.Node, []const *Type) = .{}, // 编译器知道参数类型的 lambda（SQL 查询的范围变量）：没有写出来，也不用外面给函数类型；记在最外层的 Body 上
     rewrites: HashMap(*ast.Node, *ast.Node) = .{}, // 链式查询改写成的节点（键是原来的；query_chain.bsl，记在最外层的 Body 上）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
