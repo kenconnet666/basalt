@@ -350,6 +350,11 @@ fn props(cp: u32) Props {
     return .{ .gb = v & 15, .pict = (v >> 4) & 1 == 1, .incb = (v >> 5) & 3 };
 }
 
+// 是不是图形表情（Extended_Pictographic）：零宽连接符后面跟着它才连成一个
+pub fn pictographic(cp: u32) bool {
+    return props(cp).pict;
+}
+
 // 一个一个字素地走（扩展字素簇，UAX #29 的 GB3～GB999，含 Unicode 15.1 的 GB9c）
 pub const Graphemes = struct {
     s: []const u8,
