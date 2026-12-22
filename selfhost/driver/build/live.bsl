@@ -255,7 +255,8 @@ fn shapes_of(al: mem.Allocator, w: *const World) []u64 {
 
 // BASALT_LIVE_VERIFY：该重新生成的一个都没漏掉吗。没清掉的模块也重出一遍（目标文件按内容起名），名字应该和上次的一样
 pub fn verifying(b: *Builder) bool {
-    return b.live and b.plain and b.made.len != 0 and (checking or (process.env_var(b.al(), "BASALT_LIVE_VERIFY") catch null) != null);
+    const asked = (process.env_var(b.al(), "BASALT_LIVE_VERIFY") catch null) ?? "0"; // 0 和没设一样：dump live 拿它只看用时
+    return b.live and b.plain and b.made.len != 0 and (checking or asked != "0");
 }
 
 var checking = false;
