@@ -860,22 +860,34 @@ fn lambda_types(b: *Body, n: *ast.Node) ?[]const *Type {
     return out;
 }
 
-// 外面没给函数类型、参数的类型都知道的 lambda：表达式体的结果类型从体来（同 Fn(T) $R），语句体的当 void（要返回值的写函数类型）
+// 外面没给函数类型、参数的类型都知道的 lambda：结果类型从体来（同 Fn(T) $R）
 fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
-    const body = lam.body ?? return null;
+    if (lam.body == null) return null;
     const ps = lambda_types(b, n) ?? return null;
-    const ret = if (body.data == .block) b.tt().void_t else lambda_body_type(b, lam, ps) ?? return null;
+    const ret = lambda_body_type(b, n, ps) ?? return null;
     return b.tt().closure(b.tt().function(ps, ret));
 }
 
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
 // （造出来的泛型实例留着：实例的缓存记着它）
-fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
+fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
+    const lam = n.data.lambda;
     const body = lam.body ?? return null;
-    if (body.data == .block or lam.params.len != ps.len) return null;
+    if (lam.params.len != ps.len) return null;
     const w = b.x.c.w;
     const mark = w.mark();
     const fns = w.functions.items.len;
+    if (body.data == .block) { // 语句块：照返回 void 的查一遍，碰到的 return 记下类型；没有带值的 return 就是 void
+        const count = b.x.c.lambda_count;
+        var got = Returns{};
+        b.trial = &got;
+        _ = lambda_with(b, n, lam, b.tt().closure(b.tt().function(ps, b.tt().void_t)), null, null);
+        b.trial = null;
+        b.x.c.lambda_count = count;
+        drop_trial(b, mark, fns);
+        const t = got.first ?? return if (got.null_) null else b.tt().void_t;
+        return if (got.null_ and t.data != .optional and t.data != .void_) b.tt().optional(t) else t;
+    }
     b.push_scope();
     for lp, i in lam.params, [0..) {
         const cap = lp.pattern;
@@ -884,6 +896,14 @@ fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
     }
     const v = check(b, body, null);
     b.pop_scope();
+    drop_trial(b, mark, fns);
+    if (is_err(v.ty) or v.ty.is_untyped()) return null;
+    return v.ty;
+}
+
+// 试查时报的错、造的 lambda 都不要
+fn drop_trial(b: *Body, mark: World.Mark, fns: usize) void {
+    const w = b.x.c.w;
     w.rewind(mark);
     if (b.func) |of| {
         const pre = fmt.alloc_print(b.al(), $"{of.symbol}.");
@@ -895,8 +915,6 @@ fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
         }
         w.functions.items = w.functions.items[0..k];
     }
-    if (is_err(v.ty) or v.ty.is_untyped()) return null;
-    return v.ty;
 }
 
 // 类型函数的实例在检查时跑一遍（eval.bsl），得到类型；同一个实例只跑一次，各处拿到同一个类型；类型函数自己不生成
@@ -999,7 +1017,7 @@ pub fn fn_instance(
         ok = ok and m.w.errors == mark.errors;
         m.w.rewind(mark);
         if (!ok) { ps.deinit(); rv.deinit(a); continue; };
-        if (lambda_body_type(b, ln.data.lambda, ps.items)) |rt| infer(b, ft.ret, rt, env, vars.items);
+        if (lambda_body_type(b, ln, ps.items)) |rt| infer(b, ft.ret, rt, env, vars.items);
         ps.deinit();
         rv.deinit(a);
     }
@@ -1305,7 +1323,8 @@ fn lambda_with(
         }
     }
     const errors = c.w.errors;
-    var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame };
+    var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame, .returns = b.trial };
+    b.trial = null;
     inner.push_scope();
     var patterns = List(ParamPattern).init(b.al());
     defer patterns.deinit();

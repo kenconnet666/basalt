@@ -86,6 +86,8 @@ pub const Body = struct {
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
+    returns: ?*Returns = null, // 正在试查一个 lambda 的体：return 只记类型
+    trial: ?*Returns = null, // 交给下一个查的 lambda 的 returns
     only_hint: ?*ast.Node = null, // 传给这个 if 的“要的类型”只是前一支的类型（else if）：可以给别的
     query_cmp: u32 = 0, // 现在在查询的 where 条件里：?T 和 T 比较时没有值算不成立（同 SQL 的 NULL，docs/query.md）
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
@@ -1129,11 +1131,27 @@ fn return_outside(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     return null;
 }
 
+/// 试查 lambda 的语句块时碰到的 return（calls.bsl 的 block_result）
+pub const Returns = struct { first: ?*Type = null, null_: bool = false };
+
+fn note_return(b: *Body, r: *Returns, value: ?*ast.Node) void {
+    const v = value ?? { r.first = r.first ?? b.tt().void_t; return; };
+    if (v.data == .null_lit) { r.null_ = true; return; }
+    const t = check(b, v, r.first).ty; // 后面的字面量照第一个的类型落
+    if (is_err(t) or t.is_untyped() or t.data == .noreturn) return;
+    const old = r.first ?? { r.first = t; return; };
+    if (either_optional(old, t)) |both| r.first = both;
+}
+
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'defer' block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
     if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
     const func = b.func ?? return return_outside(b, n, value);
+    if (b.returns) |r| {
+        note_return(b, r, value);
+        return st(b, n.span, .{ .return_ = .{ .value = null } });
+    }
     const ret = func.ty.!.data.function.ret;
     const v = value;
     if (v == null) {
