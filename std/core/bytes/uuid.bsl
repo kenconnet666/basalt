@@ -38,6 +38,41 @@ pub const Uuid = struct {
         return u;
     }
 
+    /// 单调的 v7（RFC 9562 第 6.2 节的方法 2）：时间往前走了就是新的 v7；没走（同一毫秒、时钟回拨）就沿用 prev 的毫秒，
+    /// 后面 74 位随机位当计数加 1（溢出时毫秒进 1）——连续生成的严格递增。prev 是 nil 时同 v7
+    pub fn v7_after(prev: Uuid, unix_ms: u64, rand: [16]u8) Uuid {
+        const prev_ms = prev.unix_ms();
+        if (prev.is_nil() or unix_ms > prev_ms) return Uuid.v7(unix_ms, rand);
+        const b = prev.bytes;
+        var c: u128 = ((b[6] & 0x0f) as u128) << 70 | (b[7] as u128) << 62 | ((b[8] & 0x3f) as u128) << 56;
+        for i in [9..16) {
+            c |= (b[i] as u128) << (((15 - i) * 8) as u7);
+        }
+        c += 1;
+        var ms = prev_ms;
+        if (c >> 74 != 0) { // 这一毫秒的计数用完了：借下一毫秒
+            ms += 1;
+            c = 0;
+        }
+        var u = Uuid.v7(ms, rand);
+        u.bytes[6] = 0x70 | ((c >> 70) & 0x0f) as u8;
+        u.bytes[7] = ((c >> 62) & 0xff) as u8;
+        u.bytes[8] = 0x80 | ((c >> 56) & 0x3f) as u8;
+        for i in [9..16) {
+            u.bytes[i] = ((c >> (((15 - i) * 8) as u7)) & 0xff) as u8;
+        }
+        return u;
+    }
+
+    /// v7 的前 48 位：Unix 毫秒
+    pub fn unix_ms(self: Uuid) u64 {
+        var ms: u64 = 0;
+        for i in [0..6) {
+            ms = (ms << 8) | self.bytes[i] as u64;
+        }
+        return ms;
+    }
+
     pub fn version(self: Uuid) u8 {
         return self.bytes[6] >> 4;
     }
@@ -119,4 +154,31 @@ test "UUID：文本往返、版本位、v7 按时间有序" {
     const x = Uuid.v7(1_700_000_000_000, ones);
     const y = Uuid.v7(1_700_000_000_001, ones);
     try #expect(x.version() == 7 and mem.less(x.bytes[0..6], y.bytes[0..6]));
+}
+
+test "UUID：单调的 v7——同一毫秒、时钟回拨也严格递增，版本和变体位不变，计数用完借下一毫秒" {
+    var zeros: [16]u8 = undefined;
+    for i in [0..16) {
+        zeros[i] = 0;
+    }
+    var prev = Uuid.nil;
+    var i: usize = 0;
+    while (i < 1000) {
+        const ms: u64 = if (i < 500) 1_700_000_000_000 else 1_699_999_999_000; // 后半截时钟往回拨了
+        const next = Uuid.v7_after(prev, ms, zeros);
+        try #expect(next.version() == 7 and (next.bytes[8] >> 6) == 2);
+        if (!prev.is_nil()) try #expect(mem.less(prev.bytes[0..], next.bytes[0..]));
+        prev = next;
+        i += 1;
+    }
+    try #expect(prev.unix_ms() == 1_700_000_000_000);
+    var full = Uuid.v7(5, zeros); // 74 位计数全是 1：再加 1 就借下一毫秒
+    full.bytes[6] |= 0x0f;
+    full.bytes[7] = 0xff;
+    full.bytes[8] |= 0x3f;
+    for k in [9..16) {
+        full.bytes[k] = 0xff;
+    }
+    const after = Uuid.v7_after(full, 5, zeros);
+    try #expect(after.unix_ms() == 6 and after.version() == 7 and mem.less(full.bytes[0..], after.bytes[0..]));
 }

@@ -141,6 +141,20 @@ pub fn uuid_v7(unix_ms: u64) bytes.Uuid {
     return bytes.Uuid.v7(unix_ms, r);
 }
 
+/// 单调的 v7 生成器：记着上一个，同一毫秒里连续生成的也严格递增（Uuid.v7_after）。只给一个线程用（多线程各拿一个，或者加锁）
+///     var ids = crypto.UuidV7{};
+///     const id = ids.next(unix_ms);
+pub const UuidV7 = struct {
+    last: bytes.Uuid = bytes.Uuid.nil,
+
+    pub fn next(self: *UuidV7, unix_ms: u64) bytes.Uuid {
+        var r: [16]u8 = undefined;
+        io.random_bytes(&r);
+        self.last = bytes.Uuid.v7_after(self.last, unix_ms, r);
+        return self.last;
+    }
+};
+
 // ---------------------------------------------------------------- 测试
 
 import .hash.sha2.{Sha224, Sha256, Sha384, Sha512};
