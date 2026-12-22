@@ -157,6 +157,8 @@ const upper_table = #embed_file("ucd/upper.bin");
 const fold_table = #embed_file("ucd/fold.bin");
 const gc_table = #embed_file("ucd/gc.bin");
 const script_table_bin = #embed_file("ucd/script.bin");
+const gc_ranges = #embed_file("ucd/gc_ranges.bin"); // 同样的内容写成区间：正则的 \p{…} 要整张走一遍
+const script_ranges = #embed_file("ucd/script_ranges.bin");
 const script_names = #embed_file("ucd/script_names.bin");
 const script_codes = #embed_file("ucd/script_codes.bin");
 const emoji_table = #embed_file("ucd/emoji.bin");
@@ -165,17 +167,13 @@ const bracket_table = #embed_file("ucd/bracket.bin");
 const mirror_table = #embed_file("ucd/mirror.bin");
 const decomp1_table = #embed_file("ucd/decomp1.bin");
 
-// 区间表：每条 8 字节（lo、hi | 值 << 21），按 lo 排好；没列的是 0
-fn range_value(t: []const u8, cp: u32) u32 {
-    var lo: usize = 0;
-    var hi: usize = t.len / 8;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        const first = mem.int_at(u32, t, mid * 8, .little);
-        const packed = mem.int_at(u32, t, mid * 8 + 4, .little);
-        if (cp < first) hi = mid else if (cp > (packed & 0x1FFFFF)) lo = mid + 1 else return packed >> 21;
-    }
-    return 0;
+// 值表：每个码点一个字节，三级（码点的高 12 位、中 5 位、低 4 位），查一次读三个数；不是码点的是 0。
+// 原来是区间表加二分，排版时是最费的几个函数之一；换成三级一共从 92 KB 变成 119 KB
+fn value_of(t: []const u8, cp: u32) u32 {
+    if (cp >= 0x110000) return 0;
+    const middle = t[4 + (cp >> 9)] as usize * 32 + ((cp >> 4) & 31);
+    const leaf = mem.int_at(u16, t, 4 + 0x880 + middle * 2, .little) as usize;
+    return t[mem.int_at(u32, t, 0, .little) as usize + leaf * 16 + (cp & 15)];
 }
 
 // 映射表里的一串码点（池里的 [start, start + len)）
@@ -214,12 +212,12 @@ pub const Category = enum(u8) {
 };
 
 pub fn category(cp: u32) Category {
-    return range_value(gc_table, cp) as u8 as Category;
+    return value_of(gc_table, cp) as u8 as Category;
 }
 
 // 双向类别（UAX #9；阿拉伯字母是 al、数字是 en……）：bidi.bsl 用
 pub fn bidi_class(cp: u32) bidi.Class {
-    return range_value(bidi_table, cp) as u8 as bidi.Class;
+    return value_of(bidi_table, cp) as u8 as bidi.Class;
 }
 
 // 成对的括号：它那一对里开的那个（规范等价的归到一起，比的时候不管写的是哪个）、自己是不是开的；不是括号给 null
@@ -237,14 +235,14 @@ pub fn mirrored(cp: u32) ?u32 {
 
 // 码点属于哪种文字（Scripts.txt 的长名字："Latin"、"Greek"、"Han"、"Common"……）；没列的是 "Unknown"
 pub fn script(cp: u32) []const u8 {
-    const v = range_value(script_table_bin, cp);
+    const v = value_of(script_table_bin, cp);
     if (v == 0) return "Unknown";
     return script_name(v - 1) ?? "Unknown";
 }
 
 // 同 script，给四个字母的代码（ISO 15924："Latn"、"Hani"、"Zyyy" 通用、"Zinh" 跟着前面的……）：字体、BCP 47 的语言标签用它；没列的是 "Zzzz"
 pub fn script_code(cp: u32) []const u8 {
-    const v = range_value(script_table_bin, cp) as usize * 4;
+    const v = value_of(script_table_bin, cp) as usize * 4;
     return if (v == 0) "Zzzz" else script_codes[v - 4 .. v];
 }
 
@@ -264,10 +262,10 @@ fn script_name(k: u32) ?[]const u8 {
 // 码点的闭区间
 pub const Range = struct { lo: u32, hi: u32 };
 
-// 区间表里的一段：[lo, hi] 的码点都是 value
+// 值一样的一段码点：[lo, hi] 都是 value
 pub const TableRange = struct { lo: u32, hi: u32, value: u32 };
 
-// 按码点从小到大走一张区间表（不用分配，编译期也能跑；表里没列的码点值是 0）
+// 按码点从小到大走一张区间表（不用分配，编译期也能跑；表里没列的码点值是 0）。查一个码点用上面的值表，这种只给要整张走的用
 pub const TableIter = struct {
     t: []const u8,
     i: usize = 0,
@@ -283,12 +281,12 @@ pub const TableIter = struct {
 
 // 一般类别的区间：value 是 Category 的序号（没分配的码点 cn 不在里面）。正则编 \p{L} 这类用
 pub fn category_table() TableIter {
-    return .{ .t = gc_table };
+    return .{ .t = gc_ranges };
 }
 
 // 文字的区间：value 是 script_id 给的编号
 pub fn script_table() TableIter {
-    return .{ .t = script_table_bin };
+    return .{ .t = script_ranges };
 }
 
 // 文字的编号（名字不分大小写，"greek" 也行）；没有这个文字是 null
@@ -310,7 +308,7 @@ pub fn script_id(name: []const u8) ?u32 {
 pub fn char_width(cp: u32) u8 {
     if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) return 0;
     if (cp < 0x300) return 1;
-    const v = range_value(width_table, cp);
+    const v = value_of(width_table, cp);
     return if (v == 1) 0 else if (v == 2) 2 else 1;
 }
 
@@ -353,7 +351,7 @@ fn props(cp: u32) Props {
             else gb_other;
         return .{ .gb, .pict = false, .incb = 0 };
     }
-    const v = range_value(gcb_table, cp);
+    const v = value_of(gcb_table, cp);
     return .{ .gb = v & 15, .pict = (v >> 4) & 1 == 1, .incb = (v >> 5) & 3 };
 }
 
@@ -436,7 +434,7 @@ pub fn shows_as_emoji(cluster: []const u8) bool {
     if (cluster.contains("\u{FE0F}")) return true;
     if (cluster.contains("\u{FE0E}")) return false;
     const base = decode(cluster);
-    const kind = range_value(emoji_table, base.cp);
+    const kind = value_of(emoji_table, base.cp);
     if (kind & 1 != 0) return true;
     if (kind & 2 != 0) {
         var it = chars(cluster[base.len..]);
@@ -473,7 +471,7 @@ fn wb_raw(cp: u32) u32 {
         if ((cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z')) return wb_aletter;
         if (cp >= '0' and cp <= '9') return wb_numeric;
     }
-    return range_value(wb_table, cp);
+    return value_of(wb_table, cp);
 }
 
 fn wb_of(cp: u32) u32 {
@@ -643,7 +641,7 @@ const LbUnit = struct {
 
 fn lb_raw(cp: u32) u32 {
     if ((cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z')) return 0; // AL
-    return range_value(lb_table, cp);
+    return value_of(lb_table, cp);
 }
 
 fn lb_unit(s: []const u8, at: usize, opts: LineBreakOptions) LbUnit {
@@ -861,8 +859,33 @@ pub fn combining_class(cp: u32) u8 {
 
 fn ccc(cp: u32) u32 {
     if (cp < 0x300) return 0;
-    return range_value(ccc_table, cp);
+    return value_of(ccc_table, cp);
 }
+
+// 快速否定：能当合成的后一个的、能拆的码点各散进一张位表，不在里面的不用二分（整形时一个字问一次，绝大多数都不能）
+const Bits = [256]u64;
+
+fn spread(cp: u32) u32 {
+    return (cp *% 0x9e3779b1) >> 18; // 14 位
+}
+
+fn seen_in(bits: *const Bits, cp: u32) bool {
+    const h = spread(cp);
+    return bits[(h >> 6) as usize] >> (h & 63) as u6 & 1 != 0;
+}
+
+fn mark_all(t: []const u8, from: usize, step: usize, n: usize) Bits {
+    var bits: Bits = undefined;
+    for *w in bits { w.* = 0; }
+    for i in [0..n) {
+        const h = spread(mem.int_at(u32, t, from + i * step, .little));
+        bits[(h >> 6) as usize] |= (1 as u64) << (h & 63) as u6;
+    }
+    return bits;
+}
+
+const seconds = comptime mark_all(comp_table, 4, 12, comp_table.len / 12);
+const splittable = comptime mark_all(decomp_table, 4, 8, mem.int_at(u32, decomp_table, 0, .little) as usize);
 
 // 规范分解拆一步：ệ → ẹ + ̂（拆到底是 normalize 的 .nfd）；只换成一个字的 second 是 0；不能拆是 null
 pub const Split = struct { first: u32, second: u32 };
@@ -873,7 +896,7 @@ pub fn decompose_once(cp: u32) ?Split {
         if (i % t_count != 0) return .{ .first = cp - i % t_count, .second = t_base + i % t_count };
         return .{ .first = l_base + i / n_count, .second = v_base + (i % n_count) / t_count };
     }
-    if (cp < 0xc0) return null;
+    if (cp < 0xc0 or !seen_in(&splittable, cp)) return null;
     const x = map_lookup(decomp1_table, cp) ?? map_lookup(decomp_table, cp) ?? return null;
     return .{ .first = x.at(0), .second = if (x.len > 1) x.at(1) else 0 };
 }
@@ -912,6 +935,7 @@ pub fn compose(first: u32, second: u32) ?u32 {
             and second > t_base
             and second < t_base + t_count)
         return first + (second - t_base);
+    if (!seen_in(&seconds, second)) return null;
     var lo: usize = 0;
     var hi: usize = comp_table.len / 12;
     while (lo < hi) {

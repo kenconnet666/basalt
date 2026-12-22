@@ -2,7 +2,9 @@
 # 用法：python tools/gen/ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
-# - 区间表（gcb / wb / lb / width / ccc / gc / script / bidi / emoji）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
+# - 值表（gcb / wb / lb / width / ccc / gc / script / bidi / emoji）：每个码点一个字节的值，三级：u32 第三级从哪开始；0x880 个 u8（码点 >> 9 → 第二级的第几块）；
+#   第二级每块 32 个 u16（再看 5 位 → 第三级的第几块）；第三级每块 16 个 u8（低 4 位 → 值）。查一次读三个数，没列的码点是 0。
+# - 区间表（gc_ranges / script_ranges，内容同上）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)，按 lo 排好；给要整张走一遍的用。
 # - 映射表（decomp / decomp1 / kdecomp / lower / upper / fold / bracket / mirror）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
@@ -112,25 +114,34 @@ def unicode_data():
     return data
 
 
-def ranges_from(values):
-    # {码点: 值}（值非 0）→ 合并相邻、值一样的区间
+def write_ranges(name, values):
+    # {码点: 值}（没列的是 0）→ 相邻、值一样的并成一段
     out = []
-    for cp in sorted(values):
-        v = values[cp]
-        if out and out[-1][1] == cp - 1 and out[-1][2] == v:
+    for cp in sorted(cp for cp in values if values[cp]):
+        if out and out[-1][1] == cp - 1 and out[-1][2] == values[cp]:
             out[-1][1] = cp
         else:
-            out.append([cp, cp, v])
-    return out
-
-
-def write_ranges(name, values):
-    rs = ranges_from(values)
+            out.append([cp, cp, values[cp]])
     with open(os.path.join(OUT, name), 'wb') as f:
-        for lo, hi, v in rs:
-            assert v < (1 << 11) and hi < (1 << 21)
+        for lo, hi, v in out:
             f.write(struct.pack('<II', lo, hi | (v << 21)))
-    return len(rs)
+    return len(out)
+
+
+def write_values(name, values):
+    # {码点: 值}（没列的是 0）→ 三级表：码点的高 12 位、中 5 位、低 4 位；一样的块只存一份
+    assert max(values.values()) < 256
+    def share(xs, n):
+        blocks = {}
+        index = [blocks.setdefault(tuple(xs[i:i + n]), len(blocks)) for i in range(0, len(xs), n)]
+        return index, [x for block in blocks for x in block]
+    middle, leaves = share([values.get(cp, 0) for cp in range(0x110000)], 16)
+    top, middle = share(middle, 32)
+    assert len(top) == 0x880 and max(top) < 256 and max(middle) < 65536
+    with open(os.path.join(OUT, name), 'wb') as f:
+        f.write(struct.pack('<I', 4 + len(top) + 2 * len(middle)))
+        f.write(bytes(top) + struct.pack(f'<{len(middle)}H', *middle) + bytes(leaves))
+    return len(values)
 
 
 def write_map(name, m):
@@ -349,16 +360,18 @@ def main():
     n = {
         'mirror.bin': write_map('mirror.bin', mirror),
         'decomp1.bin': write_map('decomp1.bin', {c: v for c, v in raw.items() if v != decomp[c]}),
-        'emoji.bin': write_ranges('emoji.bin', emoji),
-        'bidi.bin': write_ranges('bidi.bin', bidi),
+        'emoji.bin': write_values('emoji.bin', emoji),
+        'bidi.bin': write_values('bidi.bin', bidi),
         'bracket.bin': write_map('bracket.bin', bracket),
-        'gc.bin': write_ranges('gc.bin', gc),
-        'script.bin': write_ranges('script.bin', script),
-        'gcb.bin': write_ranges('gcb.bin', gcb),
-        'wb.bin': write_ranges('wb.bin', wb),
-        'lb.bin': write_ranges('lb.bin', lb),
-        'width.bin': write_ranges('width.bin', width),
-        'ccc.bin': write_ranges('ccc.bin', ccc),
+        'gc.bin': write_values('gc.bin', gc),
+        'script.bin': write_values('script.bin', script),
+        'gc_ranges.bin': write_ranges('gc_ranges.bin', gc),
+        'script_ranges.bin': write_ranges('script_ranges.bin', script),
+        'gcb.bin': write_values('gcb.bin', gcb),
+        'wb.bin': write_values('wb.bin', wb),
+        'lb.bin': write_values('lb.bin', lb),
+        'width.bin': write_values('width.bin', width),
+        'ccc.bin': write_values('ccc.bin', ccc),
         'decomp.bin': write_map('decomp.bin', decomp),
         'kdecomp.bin': write_map('kdecomp.bin', kdecomp),
         'lower.bin': write_map('lower.bin', lower),
