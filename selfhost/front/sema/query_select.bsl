@@ -315,6 +315,14 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             } };
             return p;
         },
+        .unwrap_error => |x| { // u.company.name.!
+            const o = select_stand_in(cx, x);
+            if (o == x) return v;
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = v.*;
+            p.data = .{ .unwrap_error = o };
+            return p;
+        },
         .unary => |x| {
             const o = select_stand_in(cx, x.operand);
             if (o == x.operand) return v;

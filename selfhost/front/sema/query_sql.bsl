@@ -137,11 +137,14 @@ const Plan = struct {
         var keys = RawList(u32){};
         if (key.data is .anon_init its) {
             for it in its {
-                keys.push(al, cx.ser(it.value));
+                const id = cx.ser(it.value);
+                keys.push(al, id);
+                cx.group_ints.push(al, cx.is_int(id));
                 cx.group_fields.push(al, it.name);
             }
         }
         const node = if (keys.items.len != 0) keys.items[0] else cx.ser(key);
+        if (keys.items.len == 0) cx.group_ints.push(al, cx.is_int(node));
         self.group = .{
             .key = c.key_l.!,
             .node = node + 1,

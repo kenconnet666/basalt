@@ -43,12 +43,26 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
         sqls.push(cx.al(), cx.item(it.name, cx.str(text)));
     }
     var ids = RawList(ast.InitItem){};
+    var first: ?u32 = null; // 第一个参数的节点
     for x, i in args.items, [0..) { // 模板没用到的参数（分配器）不翻
-        ids.push(cx.al(), cx.item("", cx.int(if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) cx.ser(x) + 1 else 0)));
+        const v: u32 = if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) cx.ser(x) + 1 else 0;
+        if (i == 0 and v != 0) first = v - 1;
+        ids.push(cx.al(), cx.item("", cx.int(v)));
     }
     const sql = cx.item("sql", cx.anon(sqls.to_owned_slice(cx.al())));
     const list = cx.item("args", cx.addr(cx.anon(ids.to_owned_slice(cx.al()))));
-    return if (over) |o| window(cx, o, sql, list) else cx.push_node("native", &.{ sql, list });
+    const id = if (over) |o| window(cx, o, sql, list) else cx.push_node("native", &.{ sql, list });
+    return cx.int_if(id, returns_int(cx, d, first));
+}
+
+// 函数的返回类型是整数；写成 T（win.sum(v: $T, …) T）的看第一个参数的节点
+fn returns_int(cx: *Cx, d: *const ast.FnDecl, first: ?u32) bool {
+    var t = d.ret ?? return false;
+    if (t.data == .optional_type) t = t.data.optional_type;
+    if (cast_kind(t)) |k| return k == "cast_int";
+    if (t.data != .ident or d.params.len == 0) return false;
+    const p = d.params[0].ty ?? return false;
+    return p.data == .infer_type and first != null and cx.is_int(first);
 }
 
 // 带 @SqlCall(.{ .func = "ts_trunc_$2" }) 的函数：计划里有的函数（plan.Func），每个方言自己知道怎么写。
@@ -104,7 +118,8 @@ pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
         ids[n] = cx.ser(x);
         n += 1;
     }
-    return cx.call_node(mem.dupe(cx.al(), u8, name.items), ids[0], if (n == 2) ids[1] else ids[0]);
+    const id = cx.call_node(mem.dupe(cx.al(), u8, name.items), ids[0], if (n == 2) ids[1] else ids[0]);
+    return cx.int_if(id, returns_int(cx, d, ids[0]));
 }
 
 // 键外面套的函数带 @SqlGroup：分组的方式（plan.GroupMode 的成员名）

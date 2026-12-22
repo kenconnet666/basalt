@@ -48,6 +48,8 @@ pub const Cx = struct {
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
+    ints: RawList(bool) = .{}, // 和 nodes 一一对应：这个节点的值是整数（两边都是整数的除法是整除，MySQL 要写成 DIV）
+    group_ints: RawList(bool) = .{}, // 分组的键（多列的是各列）是不是整数
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
     rows: RawList(ast.InitItem) = .{}, // 聚合前面排好、取了一段的（Tree.rows）
     scalars: RawList(ast.InitItem) = .{}, // u.posts.select(|p| => 值).first() / .at(i) 这些标量子查询（Tree.scalars）
@@ -122,7 +124,26 @@ pub const Cx = struct {
             items.push(self.al(), e);
         }
         self.nodes.push(self.al(), self.anon(items.to_owned_slice(self.al())));
+        self.ints.push(self.al(), kind == "int" or kind == "count");
         return (self.nodes.items.len - 1) as u32;
+    }
+
+    // 节点 id 的值是不是整数记下来，还给 id
+    pub fn int_if(self: *Cx, id: u32, yes: bool) u32 {
+        if (id < self.ints.items.len) self.ints.items[id] = yes;
+        return id;
+    }
+
+    pub fn is_int(self: *Cx, id: u32) bool {
+        return id < self.ints.items.len and self.ints.items[id];
+    }
+
+    // n 翻成了节点 id：是不是整数。外面的变量（参数）看它自己的类型
+    fn int_value(self: *Cx, n: *ast.Node, id: u32) bool {
+        if (self.is_int(id)) return true;
+        if (self.uses_var(n) or n.data == .enum_lit or n.data == .null_lit) return false;
+        const t = check(self.b, n, null).ty;
+        return t.data == .int or t.data == .untyped_int;
     }
 
     pub fn bad(self: *Cx, at: ast.Span, what: []const u8) void {
@@ -452,6 +473,7 @@ pub const Cx = struct {
                 return false;
             },
             .as_expr => |x| return self.uses_var(x.value),
+            .unwrap_error => |x| return self.uses_var(x),
             .builtin_call => |x| { // #sqrt(m.x) 这些：参数用到范围变量就整个翻成 SQL
                 for a in x.args {
                     if (self.uses_var(a)) return true;
@@ -500,6 +522,7 @@ pub const Cx = struct {
                 return self.text_call_type(c);
             },
             .slice => |x| return self.text_of(x.base), // 子串接着取子串
+            .unwrap_error => |x| return self.chain_type(x),
             .binary => |x| return if (x.op == .question2) self.text_of(x.lhs) ?? self.text_of(x.rhs) else null, // (t.title ?? "")[0..2]
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
@@ -559,6 +582,12 @@ pub const Cx = struct {
         var n = n0;
         if (n.data == .unwrap_error and check(self.b, n.data.unwrap_error, null).ty.data == .optional)
             n = n.data.unwrap_error;
+        if (n.data == .ident or n.data == .binary or n.data == .unary) { // const two = 2：没写类型的常量按 i64 / f64 送
+            const t = check(self.b, n, null).ty;
+            if (t.data == .untyped_int) n = self.as_i64(n);
+            if (t.data == .untyped_float)
+                n = self.mk(.{ .as_expr = .{ .value = n, .ty = self.mk(.{ .ident = "f64" }) } });
+        }
         self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
         return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
     }
@@ -611,7 +640,14 @@ pub const Cx = struct {
             self.item("orders", self.addr(self.anon(terms.orders))),
             self.item("offset", offset),
         })));
-        return self.push_node("scalar_sub", &.{self.item("n", self.int(self.scalars.items.len - 1))});
+        const id = self.push_node("scalar_sub", &.{self.item("n", self.int(self.scalars.items.len - 1))});
+        return self.int_if(id, self.is_int(value));
+    }
+
+    // 聚合的值是不是整数：个数总是，和、最小、最大同里面的值，平均不是
+    fn int_agg(self: *Cx, name: []const u8, value: u32) bool {
+        if (name == "count" or name == "count_distinct") return true;
+        return (name == "sum" or name == "sum_distinct" or name == "min" or name == "max") and self.is_int(value);
     }
 
     // 子查询里的条件和排序，各成节点
@@ -697,9 +733,13 @@ pub const Cx = struct {
 
     // 白名单里的函数：一个参数时 b = a
     pub fn call_node(self: *Cx, func: []const u8, a: u32, bb: u32) u32 {
-        return self.push_node("call", &.{
+        const id = self.push_node("call", &.{
             self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb))
         });
+        if (func == "abs") return self.int_if(id, self.is_int(a));
+        if (func == "coalesce" or func == "least" or func == "greatest")
+            return self.int_if(id, self.is_int(a) and self.is_int(bb));
+        return self.int_if(id, is_date_part(func) or int_func(func));
     }
 
     // x 是 Date / DateTime 时给它的类型：字段链（e.at）、或者日期的加减接着加减（e.at.add_hours(2).add_minutes(30)：类型同它的基）
@@ -756,9 +796,7 @@ pub const Cx = struct {
             const from = self.call_node("to_days", a, a);
             const o = self.ser(arg);
             const to = self.call_node("to_days", o, o);
-            return self.push_node("bin", &.{
-                self.item("op", self.enum_of("sub")), self.item("a", self.int(to)), self.item("b", self.int(from))
-            });
+            return self.int_if(self.bin_ids("sub", to, from), true);
         }
         return null;
     }
@@ -791,9 +829,9 @@ pub const Cx = struct {
     pub fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
         const a = self.side(l, r);
         const bb = self.side(r, l);
-        return self.push_node("bin", &.{
-            self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb))
-        });
+        if (!is_arith(op)) return self.bin_ids(op, a, bb);
+        const whole = self.int_value(l, a) and self.int_value(r, bb);
+        return self.int_if(self.bin_ids(if (whole and op == "div") "idiv" else op, a, bb), whole);
     }
 
     pub fn ser(self: *Cx, n: *ast.Node) u32 {
@@ -814,6 +852,7 @@ pub const Cx = struct {
                 }
                 return self.push_node("var_", &.{self.item("n", self.int(vn))});
             },
+            .unwrap_error => |x| return self.ser(x), // t.title.!：SQL 里就是那一列（NULL 照 SQL 的规矩传下去）
             .istring => |parts| return self.concat_parts(parts, true), // $"用户 {u.name}，{u.age} 岁"
             .as_expr => |x| { // u.age as f64：CAST(… AS 各家的类型名)；整数 / 浮点 / 文本（[]const u8）/ 十进制
                 const kind = cast_kind(x.ty) ?? {
@@ -830,10 +869,12 @@ pub const Cx = struct {
                     return 0;
                 }
                 const base = self.ser(x.base);
-                return self.push_node("field", &.{
+                const kind = self.leaf_kind(n);
+                const id = self.push_node("field", &.{
                     self.item("a", self.int(base)), self.item("s", self.str(x.index.data.int_lit)),
-                    self.item("n", self.int(self.leaf_kind(n)))
+                    self.item("n", self.int(kind))
                 });
+                return self.int_if(id, kind == 2);
             },
             .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
                 if (x.otherwise) |other| {
@@ -841,9 +882,10 @@ pub const Cx = struct {
                         const c = self.ser(x.cond);
                         const t = self.ser(x.then);
                         const e = self.ser(other);
-                        return self.push_node("cond", &.{
+                        const id = self.push_node("cond", &.{
                             self.item("a", self.int(c)), self.item("b", self.int(t)), self.item("n", self.int(e))
                         });
+                        return self.int_if(id, self.int_value(x.then, t) and self.int_value(other, e));
                     }
                 }
             },
@@ -878,11 +920,11 @@ pub const Cx = struct {
             .in_expr => |x| return self.in_expr(x),
             .unary => |x| {
                 if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
-                if (x.op == .minus)
-                    return self.push_node("bin", &.{
-                        self.item("op", self.enum_of("sub")), self.item("a", self.int(self.int_node(0))),
-                        self.item("b", self.int(self.ser(x.operand)))
-                    });
+                if (x.op == .minus) {
+                    const zero = self.int_node(0);
+                    const v = self.ser(x.operand);
+                    return self.int_if(self.bin_ids("sub", zero, v), self.is_int(v));
+                }
             },
             .slice => |x| if (self.slice_expr(x)) |r| return r,
             .builtin_call => |bc| { // 数学的内建：#sqrt(x) / #floor / #pow(x, y) / #atan2(y, x) …（同名的 SQL 函数；内存里是 llvm 的同名内建）
@@ -951,7 +993,9 @@ pub const Cx = struct {
                 }
                 const v = self.ser(e);
                 const t = self.chain_type(e);
-                const turn = as_text or (alone and !(t != null and is_string(t)));
+                const is_text = t != null and is_string(t);
+                // 本来就是文字的列不转：MySQL 的 CAST 会把列的排序规则换成连接的，再和别的列比就报错
+                const turn = (as_text or alone) and !(is_text and (self.uses_var(e) or !as_text));
                 acc = self.concat_with(acc, if (turn) self.call_node("cast_text", v, v) else v);
             }
         }
@@ -979,7 +1023,9 @@ pub const Cx = struct {
                     and f.base.data.field.base.data == .ident
                     and f.base.data.field.base.data.ident == g) {
                 for nm, i in self.group_fields.items, [0..) {
-                    if (nm == f.name) return self.push_node("group_key", &.{self.item("n", self.int(i + 1))});
+                    if (nm != f.name) continue;
+                    const id = self.push_node("group_key", &.{self.item("n", self.int(i + 1))});
+                    return self.int_if(id, self.group_ints.items[i]);
                 }
                 self.bad(n.span, "the group key has no such column");
                 return 0;
@@ -991,7 +1037,7 @@ pub const Cx = struct {
                         self.bad(n.span, "a key of several columns is read a column at a time: g.key.name");
                         return 0;
                     }
-                    return self.push_node("group_key", &.{});
+                    return self.int_if(self.push_node("group_key", &.{}), self.group_ints.items[0]);
                 }
                 self.bad(
                     n.span,
@@ -1019,10 +1065,11 @@ pub const Cx = struct {
             }
         }
         const base = self.ser(f.base);
-        return self.push_node("field", &.{
-            self.item("a", self.int(base)), self.item("s", self.str(f.name)),
-            self.item("n", self.int(self.leaf_kind(n)))
+        const kind = self.leaf_kind(n);
+        const id = self.push_node("field", &.{
+            self.item("a", self.int(base)), self.item("s", self.str(f.name)), self.item("n", self.int(kind))
         });
+        return self.int_if(id, kind == 2);
     }
 
     // x in 数组：参数要的是切片，换成 数组[0..]
@@ -1185,7 +1232,7 @@ pub const Cx = struct {
         const m = c.callee.data.field.name;
         self.note_group_use(c.callee.data.field.base, m, c.callee.data.field.name_span);
         if (m == "count" and c.args.len == 0)
-            return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
+            return self.int_if(self.push_node("agg", &.{self.item("func", self.enum_of("count"))}), true);
         // g.join_text(|x| => x.title, "|")：拼成一段文字（GROUP_CONCAT / string_agg），分隔符是字符串字面量
         const joins = is_join_text(m)
             and c.args.len == 2
@@ -1211,11 +1258,16 @@ pub const Cx = struct {
                         self.item("func", self.enum_of(m)), self.item("a", self.int(body)),
                         self.item("s2", self.str(c.args[1].data.string_lit))
                     });
-                if (counts_if)
-                    return self.push_node("agg", &.{
+                if (counts_if) {
+                    const id = self.push_node("agg", &.{
                         self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("n", self.int(1))
                     });
-                return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
+                    return self.int_if(id, true);
+                }
+                const id = self.push_node("agg", &.{
+                    self.item("func", self.enum_of(m)), self.item("a", self.int(body))
+                });
+                return self.int_if(id, self.int_agg(m, body));
             }
         }
         self.bad(
@@ -1329,7 +1381,7 @@ pub const Cx = struct {
                         self.item("func", self.enum_of(f.name)),
                         self.item("s2", self.str(if (is_join_text(f.name)) c.args[1].data.string_lit else ""))
                     });
-                    return self.push_node("rel_agg", items.items);
+                    return self.int_if(self.push_node("rel_agg", items.items), self.int_agg(f.name, cond - 1));
                 }
                 const sub = self.push_node(if (f.name == "count") "count" else "exists", items.items);
                 return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
@@ -1387,6 +1439,18 @@ pub const Cx = struct {
         return null;
     }
 };
+
+fn is_arith(op: []const u8) bool {
+    return op == "add" or op == "sub" or op == "mul" or op == "div" or op == "mod";
+}
+
+// 结果总是整数的函数（plan.Func 的名字）
+fn int_func(name: []const u8) bool {
+    for f in ([_][]const u8{ "to_days", "day_of_year", "weekday", "ts_seconds_between", "octet_length", "cast_int" }) {
+        if (f == name) return true;
+    }
+    return false;
+}
 
 // std.core.time 的 Date / DateTime：查询里取它们的字段、调 add_days / to_days 翻成日期函数
 // posts.count() / posts.any(…) 这些，posts 是和范围变量无关的 SQL 源
