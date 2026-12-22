@@ -158,6 +158,7 @@ const fold_table = #embed_file("ucd/fold.bin");
 const gc_table = #embed_file("ucd/gc.bin");
 const script_table_bin = #embed_file("ucd/script.bin");
 const script_names = #embed_file("ucd/script_names.bin");
+const script_codes = #embed_file("ucd/script_codes.bin");
 const emoji_table = #embed_file("ucd/emoji.bin");
 const bidi_table = #embed_file("ucd/bidi.bin");
 const bracket_table = #embed_file("ucd/bracket.bin");
@@ -239,6 +240,12 @@ pub fn script(cp: u32) []const u8 {
     const v = range_value(script_table_bin, cp);
     if (v == 0) return "Unknown";
     return script_name(v - 1) ?? "Unknown";
+}
+
+// 同 script，给四个字母的代码（ISO 15924："Latn"、"Hani"、"Zyyy" 通用、"Zinh" 跟着前面的……）：字体、BCP 47 的语言标签用它；没列的是 "Zzzz"
+pub fn script_code(cp: u32) []const u8 {
+    const v = range_value(script_table_bin, cp) as usize * 4;
+    return if (v == 0) "Zzzz" else script_codes[v - 4 .. v];
 }
 
 // 第 k 个文字的名字（script_names.bin 的第 k 行）
